@@ -41,7 +41,6 @@ import {
   orchestrationCommandDuration,
   orchestrationCommandsTotal,
 } from "../observability/Metrics.ts";
-import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/codexIdentity.ts";
 import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -56,7 +55,6 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistryTestkit from "./ProviderAdapterRegistry.testkit.ts";
 import { restartStopRequested } from "./RestartContinuation.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
-import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import {
   commands,
   events as testEvents,
@@ -65,6 +63,7 @@ import {
   runFixture,
   turnItemFixture,
 } from "./testkit/OrchestrationBuilders.ts";
+import { makeStubAdapter } from "../testUtils/layers.ts";
 
 declare module "node:sqlite" {
   interface StatementSync {
@@ -75,24 +74,8 @@ declare module "node:sqlite" {
 
 const instanceId = ProviderInstanceId.make("codex");
 const modelSelection = { instanceId, model: "gpt-5.1-codex" };
-const adapter = {
-  instanceId,
-  driver: ProviderDriverKind.make("codex"),
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
-  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
-  openSession: () => Effect.die("No provider process needed for metadata controls"),
-} as ProviderAdapter.ProviderAdapterV2["Service"];
-const layerDatabase = SqliteTestkit.layerMemory;
-const layerTest = Layer.mergeAll(
-  layerDatabase,
-  ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
-  EffectOutbox.layer.pipe(Layer.provide(layerDatabase)),
-  ProviderReplayHarness.layerWithRegistry(
-    { name: "control-reads" },
-    ProviderAdapterRegistryTestkit.layerFromAdapters([adapter]),
-    { databaseLayer: layerDatabase, runEffectWorker: false },
-  ),
-);
+const adapter = makeStubAdapter("No provider process needed for metadata controls");
+const layerTest = ProviderReplayHarness.replayHarnessLayer("control-reads", [adapter]);
 
 it.effect.each(
   (["provider.switch", "thread.model-selection.set"] as const).flatMap((type) =>
@@ -243,27 +226,18 @@ it.effect.each(
     }
   }).pipe(
     Effect.provide(
-      Layer.mergeAll(
-        layerDatabase,
-        ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
-        EffectOutbox.layer.pipe(Layer.provide(layerDatabase)),
-        ProviderReplayHarness.layerWithRegistry(
-          { name: "instance-switch" },
-          ProviderAdapterRegistryTestkit.layerFromAdapters([
-            {
-              ...adapter,
-              planSelectionTransition: () =>
-                Effect.succeed(
-                  selectionChange === "restart"
-                    ? { type: "restart_session" as const }
-                    : { type: "apply_on_next_turn" as const },
-                ),
-            },
-            { ...adapter, instanceId: ProviderInstanceId.make("codex-other") },
-          ]),
-          { databaseLayer: layerDatabase, runEffectWorker: false },
-        ),
-      ),
+      ProviderReplayHarness.replayHarnessLayer("instance-switch", [
+        {
+          ...adapter,
+          planSelectionTransition: () =>
+            Effect.succeed(
+              selectionChange === "restart"
+                ? { type: "restart_session" as const }
+                : { type: "apply_on_next_turn" as const },
+            ),
+        },
+        { ...adapter, instanceId: ProviderInstanceId.make("codex-other") },
+      ]),
     ),
   ),
 );

@@ -22,9 +22,10 @@ import {
   claimPendingAttachments,
   releaseClaimedAttachments,
 } from "./AttachmentClaims.ts";
+import { configTest } from "../testUtils/layers.ts";
 
 const layerTest = Layer.mergeAll(NodeServices.layer).pipe(
-  Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-attachment-claims-" })),
+  Layer.provideMerge(configTest("t3-attachment-claims-")),
   Layer.provideMerge(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),
 );
 

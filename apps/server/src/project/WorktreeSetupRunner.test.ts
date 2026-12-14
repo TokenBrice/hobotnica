@@ -1,4 +1,3 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { ProjectId, type ProjectScript, ThreadId } from "@hobotnica/contracts";
@@ -16,6 +15,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as ProjectService from "./ProjectService.ts";
 import * as WorktreeSetupRunner from "./WorktreeSetupRunner.ts";
 import * as WorktreeSetupTracker from "./WorktreeSetupTracker.ts";
+import { layerNodePlatform } from "../testUtils/layers.ts";
 
 const makeRunnerLayer = () =>
   WorktreeSetupRunner.layer.pipe(
@@ -28,7 +28,7 @@ const makeRunnerLayer = () =>
         ServerSettings.layerTest(),
       ),
     ),
-    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    Layer.provideMerge(layerNodePlatform),
   );
 
 function isPidAlive(pid: number): boolean {

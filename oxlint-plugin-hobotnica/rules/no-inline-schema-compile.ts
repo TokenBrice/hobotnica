@@ -1,8 +1,16 @@
-import { defineRule } from "@oxlint/plugins";
+import { defineRule, type ESTree } from "@oxlint/plugins";
 import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
+import type * as Schema from "effect/Schema";
 
-import { getPropertyName, isIdentifier, unwrapExpression } from "../utils.ts";
+import {
+  TEST_FILE_PATTERN,
+  findAncestor,
+  getPropertyName,
+  isAstNode,
+  isFunctionNode,
+  isIdentifier,
+  unwrapExpression,
+} from "../utils.ts";
 
 const COMPILER_METHODS = new Set<keyof typeof Schema>([
   "is",
@@ -52,12 +60,38 @@ const isStaticSchemaReference = (node: unknown): boolean => {
   const expression = unwrapExpression(node);
   if (Option.isNone(expression)) return false;
 
-  if (expression.value.type === "Identifier") {
-    const [firstChar] = expression.value.name;
-    return firstChar !== undefined && firstChar.toUpperCase() === firstChar;
-  }
-
+  if (expression.value.type === "Identifier") return startsUppercase(expression.value.name);
   return expression.value.type === "MemberExpression";
+};
+
+const startsUppercase = (name: string) => {
+  const [firstChar] = name;
+  return firstChar !== undefined && firstChar.toUpperCase() === firstChar;
+};
+
+// `User` or `Schemas.User`: rooted at a module-level name, never a parameter like `options.schema`.
+const isModuleSchemaReference = (node: unknown): boolean => {
+  const expression = unwrapExpression(node);
+  if (Option.isNone(expression)) return false;
+  if (expression.value.type === "Identifier") return startsUppercase(expression.value.name);
+  return (
+    expression.value.type === "MemberExpression" && isModuleSchemaReference(expression.value.object)
+  );
+};
+
+// `Schema.fromJsonString(User)` or `Schema.Struct({...})`: built only from module-level names.
+const isModuleSchemaCall = (node: unknown): boolean => {
+  const expression = unwrapExpression(node);
+  if (Option.isNone(expression) || expression.value.type !== "CallExpression") return false;
+  const callee = unwrapExpression(expression.value.callee);
+  if (Option.isNone(callee) || callee.value.type !== "MemberExpression") return false;
+  if (!isIdentifier(unwrapExpression(callee.value.object), "Schema")) return false;
+  return expression.value.arguments.every(
+    (argument) =>
+      isModuleSchemaReference(argument) ||
+      isModuleSchemaCall(argument) ||
+      argument.type === "ObjectExpression",
+  );
 };
 
 const isNestedStaticSchemaCall = (node: unknown): boolean => {
@@ -94,6 +128,47 @@ const isImmediatelyInvoked = (node: unknown): boolean => {
   );
 };
 
+// Every reference to `name` under `node`, with whether it sits in a nested function.
+const references = (
+  node: unknown,
+  name: string,
+  found: Array<{ node: ESTree.Node; nested: boolean }> = [],
+  nested = false,
+): Array<{ node: ESTree.Node; nested: boolean }> => {
+  if (Array.isArray(node)) {
+    for (const child of node) references(child, name, found, nested);
+    return found;
+  }
+  if (!isAstNode(node)) return found;
+  if (node.type === "Identifier" && node.name === name) found.push({ node, nested });
+  const inner = nested || isFunctionNode(node);
+  for (const [key, value] of Object.entries(node)) {
+    if (key !== "parent") references(value, name, found, inner);
+  }
+  return found;
+};
+
+// `const decode = Schema.decodeEffect(User)` compiles on every call when the function body only
+// calls it. A factory or service constructor that hands it to closures, returns it, or passes it
+// on compiles once, so those stay allowed.
+const isPerCallBinding = (node: ESTree.CallExpression): boolean => {
+  const declarator = node.parent;
+  if (declarator?.type !== "VariableDeclarator" || declarator.init !== node) return false;
+  if (declarator.id.type !== "Identifier") return false;
+  const fn = findAncestor(node, isFunctionNode);
+  if (fn === undefined || !("body" in fn)) return false;
+  const uses = references(fn.body, declarator.id.name).filter(
+    (reference) => reference.node !== declarator.id,
+  );
+  return (
+    uses.length > 0 &&
+    uses.every(
+      ({ node: use, nested }) =>
+        !nested && use.parent?.type === "CallExpression" && use.parent.callee === use,
+    )
+  );
+};
+
 const messageHigh = (method: string) =>
   `Hoist Schema.${method}(...) to module scope: both the inline schema literal and the compiled function are rebuilt on every call. Move the compiled function to a module-level const.`;
 
@@ -110,9 +185,11 @@ export default defineRule({
   },
   createOnce(context) {
     let functionDepth = 0;
+    let testFile = false;
 
     const resetFunctionDepth = () => {
       functionDepth = 0;
+      testFile = TEST_FILE_PATTERN.test(context.filename);
     };
 
     const enterFunction = () => {
@@ -136,11 +213,17 @@ export default defineRule({
 
         const method = getSchemaCompilerMethod(node.callee);
         if (Option.isNone(method)) return;
-        if (!isImmediatelyInvoked(node)) return;
-
         const firstArg = node.arguments[0];
-        const high = firstArg && isNestedStaticSchemaCall(firstArg);
-        if (!high && !isStaticSchemaReference(firstArg)) return;
+        const high = firstArg !== undefined && isNestedStaticSchemaCall(firstArg);
+        if (isImmediatelyInvoked(node)) {
+          if (!high && !isStaticSchemaReference(firstArg)) return;
+        } else if (
+          testFile ||
+          !(isModuleSchemaReference(firstArg) || isModuleSchemaCall(firstArg)) ||
+          !isPerCallBinding(node)
+        ) {
+          return;
+        }
 
         context.report({
           node: node.callee,

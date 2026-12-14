@@ -59,5 +59,6 @@ describe("hobotnica/namespace-node-imports", () => {
       assert.match(output, /namespace named NodeCrypto/);
       assert.match(output, /namespace named NodeOS/);
     },
+    2,
   );
 });

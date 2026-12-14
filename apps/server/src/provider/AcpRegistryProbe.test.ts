@@ -1,9 +1,6 @@
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
-import * as Layer from "effect/Layer";
 import { ProviderInstanceId } from "@hobotnica/contracts";
 import { AcpRegistrySettings } from "@hobotnica/provider-acp-registry/settings";
 import { describe, expect, it } from "@effect/vitest";
@@ -22,6 +19,7 @@ import {
   probeAcpRegistryConfiguration,
 } from "@hobotnica/provider-acp-registry/testing";
 import * as AcpRegistrySupport from "@hobotnica/provider-acp-registry/server/AcpRegistrySupport";
+import { layerNodePlatform } from "../testUtils/layers.ts";
 
 const instanceId = ProviderInstanceId.make("acpRegistry_codex");
 const __dirname = NodePath.dirname(NodeURL.fileURLToPath(import.meta.url));
@@ -397,7 +395,7 @@ describe("ACP Registry probe", () => {
         expect(requests.filter((request) => request.method === "session/delete")).toEqual([
           expect.objectContaining({ params: { sessionId: "mock-session-1" } }),
         ]);
-      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+      }).pipe(Effect.scoped, Effect.provide(layerNodePlatform)),
   );
 
   it.live.each([
@@ -475,7 +473,7 @@ describe("ACP Registry probe", () => {
         expect(requests.filter((request) => request.method === "session/delete")).toEqual([
           expect.objectContaining({ params: { sessionId: "mock-session-1" } }),
         ]);
-      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+      }).pipe(Effect.scoped, Effect.provide(layerNodePlatform)),
   );
 
   it("distinguishes authentication failures from generic probe failures", () => {
@@ -594,7 +592,7 @@ describe("ACP Registry probe", () => {
         if (result._tag === "Failure") expect(result.failure.detail).toContain(detail);
         expect(requests.map((request) => request.method)).not.toContain("session/prompt");
         expect(requests.filter((request) => request.method === "session/delete")).toHaveLength(1);
-      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+      }).pipe(Effect.scoped, Effect.provide(layerNodePlatform)),
   );
 
   it.live("applies the advertised options the title request names, never a mode", () =>
@@ -624,7 +622,7 @@ describe("ACP Registry probe", () => {
         expect.objectContaining({ configId: "thought_level", value: "low" }),
       ]);
       expect(requests.map((request) => request.method)).not.toContain("session/set_mode");
-    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    }).pipe(Effect.scoped, Effect.provide(layerNodePlatform)),
   );
 
   it.live.each(["max_tokens", "refusal", "cancelled"])(
@@ -642,7 +640,7 @@ describe("ACP Registry probe", () => {
             detail: `The ACP agent stopped before finishing its reply (${stopReason}).`,
           },
         });
-      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+      }).pipe(Effect.scoped, Effect.provide(layerNodePlatform)),
   );
 
   it.live("never applies an uncategorized mode option or switches away from an auto model", () =>
@@ -655,7 +653,7 @@ describe("ACP Registry probe", () => {
       expect(result._tag).toBe("Success");
       expect(requests.map((request) => request.method)).not.toContain("session/set_config_option");
       expect(requests.map((request) => request.method)).not.toContain("session/set_model");
-    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    }).pipe(Effect.scoped, Effect.provide(layerNodePlatform)),
   );
 
   it.live("surfaces a prompt's redacted error when it stops with an error", () =>
@@ -678,7 +676,7 @@ describe("ACP Registry probe", () => {
       expect(result.failure.detail).toContain("401");
       expect(result.failure.detail).not.toContain("zai-secret-key");
       expect(result.failure.cause).toMatchObject({ class: "permission_error", code: "401" });
-    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    }).pipe(Effect.scoped, Effect.provide(layerNodePlatform)),
   );
 
   it.live("keeps GLM title sessions in a temporary session directory", () =>
@@ -696,7 +694,7 @@ describe("ACP Registry probe", () => {
       expect(sessionDirectory).toContain("hobotnica-glm-text-");
       expect(sessionDirectory).not.toBe(userSessions);
       expect(yield* fs.exists(sessionDirectory!)).toBe(false);
-    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    }).pipe(Effect.scoped, Effect.provide(layerNodePlatform)),
   );
 
   it.live("keeps GLM probe sessions in a temporary session directory", () =>
@@ -732,6 +730,6 @@ describe("ACP Registry probe", () => {
         { directory: expect.stringContaining("hobotnica-glm-probe-"), existed: true },
       ]);
       expect(yield* fs.exists(seen[0]!.directory!)).toBe(false);
-    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    }).pipe(Effect.scoped, Effect.provide(layerNodePlatform)),
   );
 });

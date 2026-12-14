@@ -52,7 +52,6 @@ import * as Statement from "effect/sql/Statement";
 
 import { vi } from "vite-plus/test";
 
-import * as ServerConfig from "../config.ts";
 import * as DatabaseStorage from "../persistence/DatabaseStorage.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { LIVE_STREAM_MAX_ITEMS, LiveStreamBufferError } from "./LiveStreamBudget.ts";
@@ -83,6 +82,7 @@ import {
   threadFixture,
   turnItemFixture,
 } from "./testkit/OrchestrationBuilders.ts";
+import { configTest } from "../testUtils/layers.ts";
 
 const workerStatements = vi.hoisted(
   (): Array<{ readonly readOnly: boolean; readonly sql: string }> => [],
@@ -274,7 +274,7 @@ it.effect("paces scheduled compaction while preserving retention state and fixed
     }).pipe(
       Effect.provide(
         DatabaseStorage.layer.pipe(
-          Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "compaction-" })),
+          Layer.provide(configTest("compaction-")),
           Layer.provide(NodeServices.layer),
         ),
       ),

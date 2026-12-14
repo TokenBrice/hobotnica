@@ -1,5 +1,3 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
   MessageId,
@@ -16,7 +14,6 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
-import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
@@ -48,6 +45,7 @@ import {
   backgroundExecTranscript,
 } from "./CodexAdapterV2.testkit.ts";
 import { provideAdapterTestServices } from "./adapterTestServices.testkit.ts";
+import { layerNodePlatform } from "../../testUtils/layers.ts";
 
 describe("CodexAdapterV2 post-settle continuation", () => {
   it.effect.each(["queued", "notification", "response", "queued after Stop"] as const)(
@@ -776,7 +774,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           ),
         ),
       );
-    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+    }).pipe(Effect.provide(layerNodePlatform));
   });
 
   it.effect("ends a background command when its Codex process is gone", () =>
@@ -887,7 +885,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           ),
         ),
       );
-    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    }).pipe(Effect.provide(layerNodePlatform)),
   );
 
   const INTERRUPT_SCENARIO = "codex-interrupt-mid-command";

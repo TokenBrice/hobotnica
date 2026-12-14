@@ -26,6 +26,7 @@ export function Panel() {
       assert.notInclude(output, "the compiler memoizes");
       assert.notInclude(output, "from an atom");
     },
+    3,
   );
 
   component.valid(
@@ -298,6 +299,7 @@ const alias = useEffect;
 }
 `,
     (output) => assert.strictEqual(reports(output), 2),
+    2,
   );
 
   for (const filename of [

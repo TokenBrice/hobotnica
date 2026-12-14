@@ -5,8 +5,6 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ClaudeSdk from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   AntigravitySettings,
   EnvironmentId,
@@ -50,6 +48,7 @@ import * as ProviderOrchestrationAdapterInfrastructure from "./ProviderOrchestra
 import * as ProviderHostLive from "./ProviderHostLive.ts";
 import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import type { AnyProviderDriver, ProviderInstance } from "@hobotnica/provider-core/server/driver";
+import { layerNodePlatform } from "../testUtils/layers.ts";
 
 vi.mock("@anthropic-ai/claude-agent-sdk", { spy: true });
 
@@ -150,7 +149,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         endpoint: Effect.succeed("unused-private-pipe"),
       }),
     ),
-    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    Layer.provideMerge(layerNodePlatform),
     Layer.provideMerge(
       Layer.mock(CodexInstallation.CodexInstallation)({
         managedDirectory: "unused-managed-installation",

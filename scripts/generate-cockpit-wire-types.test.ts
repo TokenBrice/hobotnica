@@ -2,7 +2,7 @@ import * as NodePath from "node:path";
 import ts from "typescript-legacy";
 import { describe, expect, it } from "vite-plus/test";
 
-import { renderCockpitWireTypes } from "./generate-cockpit-wire-types.ts";
+import { renderCockpitWireTypes, staleDiff } from "./generate-cockpit-wire-types.ts";
 
 const root = NodePath.resolve(import.meta.dirname, "..");
 const render = (source: string) => renderCockpitWireTypes(root, source);
@@ -34,6 +34,42 @@ const diagnostics = (code: string, extra = "") => {
 };
 
 describe("generate-cockpit-wire-types", () => {
+  it("shows a stale file as one capped unified hunk with context", () => {
+    const committed = Array.from({ length: 20 }, (_, index) => `line ${index}`);
+    const generated = committed.toSpliced(10, 1, "line 10 changed", "line 10b");
+    expect(staleDiff(committed.join("\n"), generated.join("\n"), "gen.ts")).toBe(
+      [
+        "--- gen.ts (committed)",
+        "+++ gen.ts (generated)",
+        "@@ -8,7 +8,8 @@",
+        " line 7",
+        " line 8",
+        " line 9",
+        "-line 10",
+        "+line 10 changed",
+        "+line 10b",
+        " line 11",
+        " line 12",
+        " line 13",
+      ].join("\n"),
+    );
+
+    const rewritten = staleDiff(
+      committed.join("\n"),
+      committed.map((line) => `${line}!`).join("\n"),
+      "gen.ts",
+      5,
+    );
+    expect(rewritten.split("\n").slice(3)).toEqual([
+      "-line 0",
+      "-line 1",
+      "-line 2",
+      "-line 3",
+      "-line 4",
+      "... 35 more diff lines",
+    ]);
+  });
+
   it("emits optional tuple elements as valid TypeScript that accepts a shorter tuple", () => {
     const code = render(
       [

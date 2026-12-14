@@ -1,5 +1,3 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -10,12 +8,11 @@ import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as PlatformError from "effect/PlatformError";
 
-import * as ServerConfig from "../config.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
 import { layerAt } from "./ServerSecretStore.testkit.ts";
+import { configTest, layerNodePlatform } from "../testUtils/layers.ts";
 
-const layerServerConfig = () =>
-  ServerConfig.layerTest(process.cwd(), { prefix: "t3-secret-store-test-" });
+const layerServerConfig = () => configTest("t3-secret-store-test-");
 
 const layerServerSecretStore = () => Layer.provide(ServerSecretStore.layer, layerServerConfig());
 
@@ -38,7 +35,7 @@ const layerPermissionDeniedFileSystem = Layer.effect(
         ),
     } satisfies FileSystem.FileSystem;
   }),
-).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+).pipe(Layer.provide(layerNodePlatform));
 
 const layerPermissionDeniedSecretStore = () =>
   ServerSecretStore.layer.pipe(
@@ -65,7 +62,7 @@ const layerRenameFailureFileSystem = Layer.effect(
         ),
     } satisfies FileSystem.FileSystem;
   }),
-).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+).pipe(Layer.provide(layerNodePlatform));
 
 const layerRenameFailureSecretStore = () =>
   ServerSecretStore.layer.pipe(
@@ -107,7 +104,7 @@ const layerConcurrentReadMissFileSystem = Layer.effect(
           : fileSystem.readFile(path),
     } satisfies FileSystem.FileSystem;
   }),
-).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+).pipe(Layer.provide(layerNodePlatform));
 
 const layerConcurrentCreateSecretStore = () =>
   ServerSecretStore.layer.pipe(
@@ -156,7 +153,7 @@ const layerConcurrentEmptyRepairFileSystem = (firstReturned: Deferred.Deferred<v
             : fileSystem.remove(path, options),
       } satisfies FileSystem.FileSystem;
     }),
-  ).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+  ).pipe(Layer.provide(layerNodePlatform));
 
 const layerConcurrentEmptyRepairSecretStore = (firstReturned: Deferred.Deferred<void>) =>
   ServerSecretStore.layer.pipe(
@@ -164,7 +161,7 @@ const layerConcurrentEmptyRepairSecretStore = (firstReturned: Deferred.Deferred<
     Layer.provideMerge(layerConcurrentEmptyRepairFileSystem(firstReturned)),
   );
 
-it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerSecretStore.layer", (it) => {
+it.layer(layerNodePlatform)("ServerSecretStore.layer", (it) => {
   it.effect("reuses an existing secret instead of regenerating it", () =>
     Effect.gen(function* () {
       const secretStore = yield* ServerSecretStore.ServerSecretStore;

@@ -98,6 +98,8 @@ describe("hobotnica/no-raw-mcp-registration", () => {
       export const resource = McpServer.resource({ uri: "t3://x", name: "x", content: "x" });
       export const prompt = McpServer.prompt({ name: "x", content: () => "x" });
     `,
+    undefined,
+    2,
   );
 
   rule.invalid(

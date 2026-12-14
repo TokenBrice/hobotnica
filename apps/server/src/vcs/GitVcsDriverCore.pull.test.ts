@@ -1,6 +1,4 @@
 import * as NodeFS from "node:fs";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it, describe } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
@@ -25,6 +23,7 @@ import {
   git,
   initRepoWithCommit,
 } from "./GitVcsDriverCore.testkit.ts";
+import { layerNodePlatform } from "../testUtils/layers.ts";
 
 const layerTest = makeLayerTest();
 
@@ -579,13 +578,7 @@ describe("pullCurrentBranch", () => {
             assert.equal(yield* git(cwd, ["rev-parse", "HEAD"]), remoteHead);
           }).pipe(Effect.provideService(GitVcsDriver.GitVcsDriver, driver));
         }),
-      ).pipe(
-        Effect.provide(
-          layerServerConfig.pipe(
-            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-          ),
-        ),
-      ),
+      ).pipe(Effect.provide(layerServerConfig.pipe(Layer.provideMerge(layerNodePlatform)))),
   );
 
   it.effect("still fails a pull that Git rejects, whatever its output size", () =>
@@ -607,13 +600,7 @@ describe("pullCurrentBranch", () => {
           assert.lengthOf(pulls, 1);
         }).pipe(Effect.provideService(GitVcsDriver.GitVcsDriver, driver));
       }),
-    ).pipe(
-      Effect.provide(
-        layerServerConfig.pipe(
-          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-        ),
-      ),
-    ),
+    ).pipe(Effect.provide(layerServerConfig.pipe(Layer.provideMerge(layerNodePlatform)))),
   );
 
   // A slow smudge filter (LFS) can hold the checkout past 30 seconds; killing it there leaves a

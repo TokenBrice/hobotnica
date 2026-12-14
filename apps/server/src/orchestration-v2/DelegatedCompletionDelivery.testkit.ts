@@ -36,7 +36,6 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
-import { CodexProviderCapabilitiesV2 } from "./Adapters/codexIdentity.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -44,7 +43,6 @@ import * as RuntimeLayer from "./runtimeLayer.ts";
 import * as RuntimeLayerTestkit from "./runtimeLayer.testkit.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ProviderTurnStartServiceTestkit from "./ProviderTurnStartService.testkit.ts";
-import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import {
   commands,
@@ -55,6 +53,7 @@ import {
   threadFixture,
 } from "./testkit/OrchestrationBuilders.ts";
 import { makeDelegatedTaskLifecycleOracle } from "./testkit/delegatedTaskLifecycleOracle.ts";
+import { makeStubAdapter } from "../testUtils/layers.ts";
 
 const layerPlatformTest = Layer.merge(
   Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, ProviderRegistryMock.layer()),
@@ -79,13 +78,10 @@ const layerVcsDriverRegistryTest = VcsDriverRegistry.layer.pipe(
 );
 
 export const driver = ProviderDriverKind.make("codex");
-const orchestrationAdapter = {
-  instanceId: modelSelection.instanceId,
-  driver,
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
-  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
-  openSession: () => Effect.die("sessions are not used by delegated completion tests"),
-} as ProviderAdapter.ProviderAdapterV2["Service"];
+const orchestrationAdapter = makeStubAdapter(
+  "sessions are not used by delegated completion tests",
+  { instanceId: modelSelection.instanceId },
+);
 const providerInstance = {
   instanceId: modelSelection.instanceId,
   driverKind: driver,

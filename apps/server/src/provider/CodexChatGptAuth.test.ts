@@ -2,7 +2,6 @@
 import * as NodeNet from "node:net";
 import * as Context from "effect/Context";
 import * as Scope from "effect/Scope";
-import * as ServerConfig from "../config.ts";
 import * as CodexManagedTokenBroker from "./CodexManagedTokenBroker.ts";
 import * as NodeHttp from "node:http";
 import * as NodeCrypto from "node:crypto";
@@ -21,6 +20,7 @@ import * as ServerSecretStore from "../security/ServerSecretStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProviderCredentialStore from "./ProviderCredentialStore.ts";
 import { makeCodexChatGptAuth } from "./CodexChatGptAuth.ts";
+import { configTest } from "../testUtils/layers.ts";
 
 const assertSameCallback = (actual: string | null, expected: string | null) => {
   const left = new URL(actual!);
@@ -1632,7 +1632,7 @@ const provideBroker = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   effect.pipe(
     Effect.scoped,
     Effect.provide(
-      ServerConfig.layerTest(process.cwd(), { prefix: "t3-renewal-test-" }).pipe(
+      configTest("t3-renewal-test-").pipe(
         Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer)),
       ),
     ),

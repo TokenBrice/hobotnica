@@ -19,24 +19,23 @@ import {
   selectGlobalNeedsYouCount,
   selectOlderSettledCursorForScope,
 } from "./shellReducer.ts";
-import { CODEX_SOL_THREAD, makeThreadShell } from "../testUtils/cockpitFixtures.ts";
+import {
+  CODEX_SOL_THREAD,
+  makeNamedProject,
+  makeThreadShell,
+} from "../testUtils/cockpitFixtures.ts";
 
-function makeProject(
+const makeProject = (
   id: string,
   title: string,
   overrides: Partial<WireOrchestrationProjectShell> = {},
-): WireOrchestrationProjectShell {
-  return {
-    id,
-    title,
-    workspaceRoot: `/workspace/${id}`,
+) =>
+  makeNamedProject(id, title, {
     defaultModelSelection: null,
-    scripts: [],
     createdAt: "2026-11-27T09:00:00.000Z",
     updatedAt: "2026-11-27T09:00:00.000Z",
     ...overrides,
-  };
-}
+  });
 
 function makeThread(
   id: string,

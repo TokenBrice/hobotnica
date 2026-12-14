@@ -1,8 +1,6 @@
 import * as NodeEvents from "node:events";
 import * as NodeFSP from "node:fs/promises";
 
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { it } from "@effect/vitest";
 import {
@@ -33,6 +31,7 @@ import * as Manager from "./Manager.ts";
 import * as ServerBrowser from "./ServerBrowser.ts";
 import { SessionControl } from "./SessionControl.ts";
 import * as PreviewBrowser from "./PreviewBrowser.ts";
+import { configTest, layerNodePlatform } from "../testUtils/layers.ts";
 
 vi.mock("./ServerBrowserContexts.ts", () => ({
   presentAsChrome: async () => {},
@@ -255,10 +254,7 @@ const dependencies = Layer.mergeAll(
     executable: Effect.die("mock Chromium does not need an executable"),
     installed: Effect.die("mock Chromium does not need an executable"),
   }),
-).pipe(
-  Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-server-browser-" })),
-  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-);
+).pipe(Layer.provideMerge(configTest("t3-server-browser-")), Layer.provideMerge(layerNodePlatform));
 const layer = ServerBrowser.layer.pipe(Layer.provideMerge(dependencies));
 const ready = Effect.gen(function* () {
   const broker = yield* Broker.PreviewAutomationBroker;

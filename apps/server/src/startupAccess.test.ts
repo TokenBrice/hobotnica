@@ -17,6 +17,7 @@ import {
   resolveHeadlessConnectionString,
   resolveLocalOrigin,
 } from "./startupAccess.ts";
+import { configTest } from "./testUtils/layers.ts";
 
 vi.mock("node:os", async (importOriginal) => ({
   ...(await importOriginal<typeof NodeOS>()),
@@ -102,9 +103,7 @@ describe("headlessServeOutput", () => {
                 ServerConfig.make({ ...config, host }),
               ),
             ).pipe(
-              Layer.provide(
-                ServerConfig.layerTest(process.cwd(), { prefix: "hobotnica-startup-access-test-" }),
-              ),
+              Layer.provide(configTest("hobotnica-startup-access-test-")),
               Layer.provide(NodeServices.layer),
             ),
           ),

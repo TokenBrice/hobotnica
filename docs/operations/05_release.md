@@ -19,12 +19,13 @@ Run the gate on the release commit:
 
 ```sh
 vp run check:versions
-vp run check:changed
+vp run check:changed --server-suite
 vp run build && TMPDIR=/tmp vp run smoke:artifact
 vp run desktop:test && vp run desktop:clippy && vp run desktop:fmt:check
 vp run desktop:build
-vp test run apps/server/integration/transferBudgetV2.integration.test.ts
 ```
+
+Plain `check:changed` leaves the server shards to CI; `--server-suite` also runs CI's four server shards, the transfer budgets, and (with a local Chromium) the server browser tests, so a red shard never lands on `main` with the version bump.
 
 [`check-versions.ts`](../../scripts/check-versions.ts) fails unless every manifest, the latest `CHANGELOG.md` heading, the `[X.Y.Z]` compare link, and the `[Unreleased]` compare base all name the same version and the release section has notes. The artifact smoke test uses a local Chromium when available; set `HOBOTNICA_BROWSER_EXECUTABLE` to choose one.
 

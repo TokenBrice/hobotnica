@@ -15,6 +15,7 @@ import * as Layer from "effect/Layer";
 
 import * as ServerConfig from "../config.ts";
 import * as ProviderProcesses from "./providerProcesses.ts";
+import { configTest } from "../testUtils/layers.ts";
 
 // Real child processes stand in for servers and CLIs; only PIDs captured at spawn are signalled.
 const ownedProcess = Effect.gen(function* () {
@@ -117,9 +118,7 @@ describe.runIf(HostProcess.Platform.defaultValue() === "linux")("ProviderProcess
       Effect.scoped,
       Effect.provideService(HostProcess.Platform, "linux"),
       Effect.provide(
-        ServerConfig.layerTest(process.cwd(), { prefix: "t3-restart-ownership-" }).pipe(
-          Layer.provideMerge(NodeServices.layer),
-        ),
+        configTest("t3-restart-ownership-").pipe(Layer.provideMerge(NodeServices.layer)),
       ),
     ),
   );

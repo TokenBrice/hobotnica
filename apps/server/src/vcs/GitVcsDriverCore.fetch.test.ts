@@ -1,6 +1,4 @@
 import * as NodeFS from "node:fs";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { assert, it, describe } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
@@ -30,6 +28,7 @@ import {
   git,
   initRepoWithCommit,
 } from "./GitVcsDriverCore.testkit.ts";
+import { layerNodePlatform } from "../testUtils/layers.ts";
 
 const layerTest = makeLayerTest();
 
@@ -60,13 +59,7 @@ it.effect("retries a fetch that lost a ref update to another Git process", () =>
     const cwd = yield* makeTmpDir();
     yield* driver.fetchWorktreeBaseCommit({ cwd, refName: "main", remote: originMain });
     assert.equal(yield* Ref.get(attempts), 2);
-  }).pipe(
-    Effect.provide(
-      layerServerConfig.pipe(
-        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-      ),
-    ),
-  ),
+  }).pipe(Effect.provide(layerServerConfig.pipe(Layer.provideMerge(layerNodePlatform)))),
 );
 
 it.effect("does not fetch for status when the branch tracks a local branch", () =>
@@ -168,13 +161,7 @@ it.effect.each(["healthy", "hung"] as const)("bounds a %s remote fetch at five m
       Result.isFailure(result) ? result.failure.detail : "fetched",
       fetch === "healthy" ? "fetched" : "Git command timed out.",
     );
-  }).pipe(
-    Effect.provide(
-      layerServerConfig.pipe(
-        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-      ),
-    ),
-  ),
+  }).pipe(Effect.provide(layerServerConfig.pipe(Layer.provideMerge(layerNodePlatform)))),
 );
 
 it.layer(layerTest)("GitVcsDriver core integration", (it) => {

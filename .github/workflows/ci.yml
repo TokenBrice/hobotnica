@@ -69,15 +69,19 @@ jobs:
         run: vp run lint
 
       - name: Check unused files & dependencies
+        if: needs.changes.outputs.typecheck != 'false'
         run: vp run knip:check:files
 
       - name: Check unused exports
+        if: needs.changes.outputs.typecheck != 'false'
         run: vp run knip:check:exports
 
       - name: Check unused production code
+        if: needs.changes.outputs.typecheck != 'false'
         run: vp run knip:check:production
 
       - name: Check release versions
+        if: needs.changes.outputs.typecheck != 'false' || needs.changes.outputs.test_desktop != 'false'
         run: vp run check:versions
 
       - name: Zero phone-home audit

@@ -1,15 +1,19 @@
 import { defineRule, type ESTree } from "@oxlint/plugins";
 import * as Option from "effect/Option";
 
-import { getPropertyName, unwrapExpression } from "../utils.ts";
+import {
+  TEST_FILE_PATTERN,
+  findAncestor,
+  getPropertyName,
+  isFunctionNode,
+  unwrapExpression,
+} from "../utils.ts";
 
-const TEST_FILE_PATTERN = /\.(?:test|spec)\.[cm]?[jt]sx?$/u;
 // node:test has no `.each`, so files written against it keep their loops.
 const NODE_TEST_IMPORT_PATTERN = /["']node:test["']/u;
 const TEST_FUNCTIONS = new Set(["describe", "it", "suite", "test"]);
 const EACH_CAPABLE_MODIFIERS = new Set(["effect", "live"]);
 const LOOPS = new Set(["ForStatement", "ForInStatement", "ForOfStatement"]);
-const FUNCTIONS = new Set(["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"]);
 
 const testCallName = (callee: unknown): Option.Option<string> => {
   const expression = unwrapExpression(callee);
@@ -32,15 +36,8 @@ const testCallName = (callee: unknown): Option.Option<string> => {
   return Option.some(`${object.value.name}.${property.value}`);
 };
 
-const isInsideLoop = (node: ESTree.Node): boolean => {
-  let current = node.parent;
-  while (current) {
-    if (LOOPS.has(current.type)) return true;
-    if (FUNCTIONS.has(current.type)) return false;
-    current = current.parent;
-  }
-  return false;
-};
+const isInsideLoop = (node: ESTree.Node): boolean =>
+  findAncestor(node, (current) => LOOPS.has(current.type), isFunctionNode) !== undefined;
 
 export default defineRule({
   meta: {

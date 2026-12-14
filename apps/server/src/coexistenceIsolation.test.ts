@@ -42,6 +42,7 @@ import * as ServerOwnership from "./serverOwnership.ts";
 import * as SourceControlProviderRegistry from "./sourceControl/SourceControlProviderRegistry.ts";
 import * as SourceControlRepositoryService from "./sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
+import { configTest } from "./testUtils/layers.ts";
 
 const isStockT3HomeForbiddenError = Schema.is(StockT3HomeForbiddenError);
 
@@ -696,7 +697,7 @@ describe("Stage 0.1 hard coexistence isolation", () => {
       }).pipe(
         Effect.scoped,
         Effect.provide(
-          ServerConfig.layerTest(process.cwd(), { prefix: "hobotnica-scope-proof-" }).pipe(
+          configTest("hobotnica-scope-proof-").pipe(
             Layer.provideMerge(NodeServices.layer),
             Layer.provide(
               Layer.succeed(

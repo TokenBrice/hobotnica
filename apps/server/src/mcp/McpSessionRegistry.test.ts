@@ -1,5 +1,3 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
 import { expect, it } from "@effect/vitest";
 import { EnvironmentId, ProviderInstanceId, ThreadId } from "@hobotnica/contracts";
@@ -14,6 +12,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSecretStore from "../security/ServerSecretStore.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
+import { layerNodePlatform } from "../testUtils/layers.ts";
 
 const environmentId = EnvironmentId.make("environment-1");
 const makeFakeHttpServer = (hostname: string, port = 43123) =>
@@ -78,7 +77,7 @@ it.live("never rehydrates persisted v0.2.8 worker credentials with the pilot opt
     Effect.provide(
       ServerSecretStore.layer.pipe(
         Layer.provideMerge(ServerConfig.layerTest("/example", { prefix: "hb-legacy-mcp-" })),
-        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        Layer.provideMerge(layerNodePlatform),
       ),
     ),
   ),
@@ -92,7 +91,7 @@ const makeRegistry = (now: (() => number) | undefined, httpServer = fakeHttpServ
   }).pipe(
     Effect.provideService(HttpServer.HttpServer, httpServer),
     Effect.provideService(ServerEnvironment.ServerEnvironment, fakeEnvironment),
-    Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    Effect.provide(layerNodePlatform),
   );
 
 it.effect("stores only a token hash, resolves the bearer token, and revokes by thread", () =>

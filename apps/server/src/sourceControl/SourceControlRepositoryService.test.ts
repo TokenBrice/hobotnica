@@ -1,6 +1,5 @@
 import { SourceControlProviderKind } from "@hobotnica/contracts";
 import * as NodePath from "@effect/platform-node/NodePath";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
@@ -29,6 +28,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import type * as SourceControlProvider from "@hobotnica/source-control-core/server/SourceControlProvider";
 import * as SourceControlProviderRegistry from "./SourceControlProviderRegistry.ts";
 import * as SourceControlRepositoryService from "./SourceControlRepositoryService.ts";
+import { layerNodePlatform } from "../testUtils/layers.ts";
 
 const CLONE_URLS = {
   nameWithOwner: "octocat/t3code",
@@ -108,7 +108,7 @@ function layer(input: {
         Layer.provide(Layer.succeed(FileSystem.FileSystem, input.fileSystem)),
         Layer.provideMerge(NodePath.layer),
       )
-    : layerService.pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+    : layerService.pipe(Layer.provideMerge(layerNodePlatform));
 }
 
 const lookupFailingWith = (cause: unknown, detail: string) =>
@@ -201,7 +201,7 @@ it.effect("clones a looked-up repository after creating missing parent directori
         }),
       ),
     );
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  }).pipe(Effect.provide(layerNodePlatform)),
 );
 
 it.effect.each(["--bare", "source.git"])(
@@ -235,7 +235,7 @@ it.effect.each(["--bare", "source.git"])(
               prefix: "t3-clone-options-config-",
             }),
           ),
-          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          Layer.provideMerge(layerNodePlatform),
         ),
       ),
     ),
@@ -301,7 +301,7 @@ it.effect.each([
             prefix: "t3-clone-refs-config-",
           }),
         ),
-        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        Layer.provideMerge(layerNodePlatform),
       ),
     ),
   ),
@@ -364,7 +364,7 @@ it.effect("reports clone progress from git's stderr and keeps its error text on 
       error.detail,
       "fatal: early EOF fatal: unable to access 'https://github.com/octocat/t3code.git/': could not resolve host",
     );
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  }).pipe(Effect.provide(layerNodePlatform)),
 );
 
 it.effect("reports a Git LFS download as progress only while its partial files change", () =>
@@ -442,7 +442,7 @@ it.effect("reports a Git LFS download as progress only while its partial files c
     yield* Deferred.succeed(secondLanded, undefined);
     yield* Fiber.join(clone);
     assert.strictEqual(yield* Queue.size(progress), 0);
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  }).pipe(Effect.provide(layerNodePlatform)),
 );
 
 it.effect("says a clone that ran out of time timed out, not git's last remote line", () =>
@@ -550,7 +550,7 @@ const cloneInTemporaryDirectory = (
         destinationPath: path.join(parent, "t3code"),
       });
     }).pipe(Effect.provide(layer({ git }).pipe(Layer.orDie)));
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+  }).pipe(Effect.provide(layerNodePlatform));
 
 it.effect("retries a clone over HTTPS when the SSH login is refused", () =>
   Effect.gen(function* () {
@@ -699,7 +699,7 @@ it.effect("strips embedded credentials from the remote URL it reports", () =>
     );
     assert.equal(result.remoteUrl, "https://github.com/octocat/t3code.git");
     assert.equal(result.cloneUrl, "https://user:s3cret@github.com/octocat/t3code.git");
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  }).pipe(Effect.provide(layerNodePlatform)),
 );
 
 it.effect("discards only a directory git wrote to", () =>
@@ -730,7 +730,7 @@ it.effect("discards only a directory git wrote to", () =>
     assert.deepStrictEqual(yield* fs.readDirectory(partial), []);
     assert.deepStrictEqual(yield* fs.readDirectory(foreign), ["notes.txt"]);
     assert.strictEqual(yield* fs.readFileString(replaced), "not a directory");
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  }).pipe(Effect.provide(layerNodePlatform)),
 );
 
 it.effect("redacts query tokens and userinfo containing '@' from reported URLs", () =>
@@ -751,7 +751,7 @@ it.effect("redacts query tokens and userinfo containing '@' from reported URLs",
       });
       assert.equal(nested.remoteUrl, "https://github.com/octocat/t3code.git");
     }).pipe(Effect.provide(layer({})));
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  }).pipe(Effect.provide(layerNodePlatform)),
 );
 
 it.effect("preserves destination probe failures instead of treating them as missing paths", () => {
@@ -1047,5 +1047,5 @@ it.effect("rejects cloning into or discarding paths inside stock ~/.t3 before mk
 
     assert.strictEqual(gitCalls, 0);
     assert.deepStrictEqual(yield* fs.readDirectory(stockT3Dir), []);
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  }).pipe(Effect.provide(layerNodePlatform)),
 );

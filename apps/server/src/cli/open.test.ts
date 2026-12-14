@@ -34,6 +34,7 @@ import {
 } from "../serverRuntimeState.ts";
 import { openCommand } from "./open.ts";
 import { serverClient } from "./runningServer.ts";
+import { layerNodePlatform } from "../testUtils/layers.ts";
 
 class OpenTestApi extends HttpApi.make("environment").add(EnvironmentHttpApi.groups.auth) {}
 
@@ -70,7 +71,7 @@ describe("hobotnica open", () => {
             port: 0,
           });
           const layerConfig = ServerConfig.layerTest(process.cwd(), baseDir).pipe(
-            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            Layer.provideMerge(layerNodePlatform),
           );
           const layerEnv = Layer.mock(ServerEnvironment.ServerEnvironment)({
             getEnvironmentId: Effect.succeed(EnvironmentId.make("env-open-test")),
@@ -267,6 +268,6 @@ describe("hobotnica open", () => {
           expect(String(error)).toContain("No running Hobotnica server");
           expect(requests).toBe(0);
         }),
-      ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+      ).pipe(Effect.provide(layerNodePlatform)),
   );
 });

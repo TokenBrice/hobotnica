@@ -19,7 +19,6 @@ import * as NodeNet from "node:net";
 import * as NodeURL from "node:url";
 import { vi } from "vite-plus/test";
 
-import * as ServerConfig from "../config.ts";
 import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
 import * as PreviewBrowserHost from "../preview/PreviewBrowserHost.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -31,6 +30,7 @@ import {
   type LaunchBrowser,
 } from "./headlessChrome.ts";
 import * as HtmlRender from "./HtmlRender.ts";
+import { configTest } from "../testUtils/layers.ts";
 
 // Real-Chromium cases; CI runs them in the test_server_browser job (see serverCiExcludes.ts).
 // The fake-browser cases live in HtmlRender.test.ts.
@@ -86,7 +86,7 @@ const layerHtmlRender = (executable: string, browserLayer: Layer.Layer<never> = 
     ),
     Layer.provideMerge(McpProviderSessions.layer),
     Layer.provideMerge(ServerSettings.layerTest()),
-    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "hobotnica-html-render-" })),
+    Layer.provideMerge(configTest("hobotnica-html-render-")),
     Layer.provideMerge(NodeServices.layer),
   );
 

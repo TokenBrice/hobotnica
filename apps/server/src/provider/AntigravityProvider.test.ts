@@ -1,5 +1,3 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
@@ -22,7 +20,6 @@ import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
-import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProviderHostLive from "./ProviderHostLive.ts";
 import * as ServerSecretStore from "../security/ServerSecretStore.ts";
@@ -33,6 +30,7 @@ import {
   makeAntigravityProvider,
 } from "./AntigravityProvider.ts";
 import { mergeProviderSnapshot } from "./ProviderRegistry.ts";
+import { configTest, layerNodePlatform } from "../testUtils/layers.ts";
 
 const decodeSettings = Schema.decodeSync(AntigravitySettings);
 const instanceId = ProviderInstanceId.make("antigravity-test");
@@ -125,9 +123,7 @@ const makeLayerTest = (runBackgroundWork: boolean) =>
     Layer.provideMerge(ServerSettings.layerTest()),
     Layer.provideMerge(ServerSecretStore.layer),
     Layer.provide(
-      ServerConfig.layerTest(process.cwd(), { prefix: "t3-antigravity-provider-test-" }).pipe(
-        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-      ),
+      configTest("t3-antigravity-provider-test-").pipe(Layer.provideMerge(layerNodePlatform)),
     ),
   );
 const layerTest = makeLayerTest(false);

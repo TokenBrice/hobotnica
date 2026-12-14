@@ -47,6 +47,7 @@ import * as ClaudeVilleBridge from "./ClaudeVilleBridge.ts";
 import * as CockpitUiCommandHub from "./CockpitUiCommandHub.ts";
 import * as HyprlandFocus from "./HyprlandFocus.ts";
 import { subagentFixture } from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
+import { configTest } from "../testUtils/layers.ts";
 
 function makeEntry(
   index: number,
@@ -538,9 +539,7 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
             NodeServices.layer,
             NodeCrypto.layer,
             FetchHttpClient.layer,
-            ServerConfig.layerTest(process.cwd(), { prefix: "hobotnica-bridge-http-" }).pipe(
-              Layer.provide(NodeServices.layer),
-            ),
+            configTest("hobotnica-bridge-http-").pipe(Layer.provide(NodeServices.layer)),
           ),
         ),
       ),
@@ -603,9 +602,7 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
             NodeServices.layer,
             NodeCrypto.layer,
             FetchHttpClient.layer,
-            ServerConfig.layerTest(process.cwd(), { prefix: "hobotnica-bridge-peer-" }).pipe(
-              Layer.provide(NodeServices.layer),
-            ),
+            configTest("hobotnica-bridge-peer-").pipe(Layer.provide(NodeServices.layer)),
           ),
         ),
       ),
@@ -1175,9 +1172,7 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
           Layer.mergeAll(
             NodeServices.layer,
             NodeCrypto.layer,
-            ServerConfig.layerTest(process.cwd(), { prefix: "hobotnica-bridge-test-" }).pipe(
-              Layer.provide(NodeServices.layer),
-            ),
+            configTest("hobotnica-bridge-test-").pipe(Layer.provide(NodeServices.layer)),
           ),
         ),
       ),
@@ -1756,9 +1751,7 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
           Layer.mergeAll(
             NodeServices.layer,
             NodeCrypto.layer,
-            ServerConfig.layerTest(process.cwd(), { prefix: "hobotnica-bridge-push-" }).pipe(
-              Layer.provide(NodeServices.layer),
-            ),
+            configTest("hobotnica-bridge-push-").pipe(Layer.provide(NodeServices.layer)),
           ),
         ),
       ),
@@ -2400,9 +2393,7 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
           Layer.mergeAll(
             NodeServices.layer,
             NodeCrypto.layer,
-            ServerConfig.layerTest(process.cwd(), { prefix: "hobotnica-bridge-portrait-" }).pipe(
-              Layer.provide(NodeServices.layer),
-            ),
+            configTest("hobotnica-bridge-portrait-").pipe(Layer.provide(NodeServices.layer)),
           ),
         ),
       ),
@@ -2651,9 +2642,7 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
           Layer.mergeAll(
             NodeServices.layer,
             NodeCrypto.layer,
-            ServerConfig.layerTest(process.cwd(), { prefix: "hobotnica-bridge-dedup-" }).pipe(
-              Layer.provide(NodeServices.layer),
-            ),
+            configTest("hobotnica-bridge-dedup-").pipe(Layer.provide(NodeServices.layer)),
           ),
         ),
       ),

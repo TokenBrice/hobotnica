@@ -1,6 +1,4 @@
 import * as NodeFS from "node:fs";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { assert, it, describe } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -16,6 +14,7 @@ import {
   makeTmpDir,
   initRepoWithCommit,
 } from "./GitVcsDriverCore.testkit.ts";
+import { layerNodePlatform } from "../testUtils/layers.ts";
 
 const layerTest = makeLayerTest();
 
@@ -83,7 +82,7 @@ describe("Windows long path configuration", () => {
   ) {
     const layer = GitVcsDriver.layer.pipe(
       Layer.provide(layerServerConfig),
-      Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      Layer.provideMerge(layerNodePlatform),
       Layer.provide(Layer.succeed(HostProcess.Platform, platform)),
     );
     return yield* Effect.gen(function* () {

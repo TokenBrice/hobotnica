@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 import { COCKPIT_HTML_RENDER_THEME, HtmlRenderFrame } from "../components/HtmlRenderFrame.tsx";
 import { useCockpitStore } from "./cockpitStore.ts";
-import { PERSISTENCE_KEYS, type StorageLike } from "./localPersistence.ts";
+import { PERSISTENCE_KEYS } from "./localPersistence.ts";
 import {
   applyCachedThemeBeforeMount,
   loadObsidianStylesheet,
@@ -14,24 +14,7 @@ import {
   sanitizeThemeTokenMap,
   syncServerTheme,
 } from "./themeSync.ts";
-import { useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
-
-function makeMemoryStorage(initial: Record<string, string> = {}): StorageLike {
-  const map = new Map<string, string>(Object.entries(initial));
-  return {
-    get length() {
-      return map.size;
-    },
-    key: (index) => [...map.keys()][index] ?? null,
-    getItem: (key) => map.get(key) ?? null,
-    setItem: (key, value) => {
-      map.set(key, value);
-    },
-    removeItem: (key) => {
-      map.delete(key);
-    },
-  };
-}
+import { makeMemoryStorage, useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
 
 const CORE_CAELESTIA_TOKENS = {
   "--surface-canvas": "#141218",

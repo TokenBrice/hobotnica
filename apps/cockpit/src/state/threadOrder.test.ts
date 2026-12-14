@@ -14,25 +14,11 @@ import {
   planThreadReorder,
   type ThreadDropPlacement,
 } from "./threadOrder.ts";
-import { makeNavThread } from "../testUtils/cockpitFixtures.ts";
-
-const T0 = "2026-11-28T00:00:00.000Z";
-
-function makeProject(id: string, title = id): WireOrchestrationProjectShell {
-  return {
-    id,
-    title,
-    workspaceRoot: `/workspace/${id}`,
-    defaultModelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
-    scripts: [],
-    createdAt: T0,
-    updatedAt: T0,
-  };
-}
+import { makeNamedProject, makeNavThread } from "../testUtils/cockpitFixtures.ts";
 
 function makeShell(
   threads: ReadonlyArray<WireOrchestrationV2ThreadShell>,
-  projects: ReadonlyArray<WireOrchestrationProjectShell> = [makeProject("proj-1")],
+  projects: ReadonlyArray<WireOrchestrationProjectShell> = [makeNamedProject("proj-1")],
 ) {
   return applyShellStreamItem(createInitialShellState(), {
     kind: "snapshot",
@@ -218,7 +204,7 @@ describe("threadOrder", () => {
   });
 
   it("preserves hidden projects' relative order when dragging inside a project-filtered view", () => {
-    const projects = [makeProject("proj-a", "Alpha"), makeProject("proj-b", "Beta")];
+    const projects = [makeNamedProject("proj-a", "Alpha"), makeNamedProject("proj-b", "Beta")];
     const threads = [
       makeNavThread("a-1", "proj-a", { activeOrderKey: "db" }),
       makeNavThread("b-1", "proj-b", { activeOrderKey: "hb" }),

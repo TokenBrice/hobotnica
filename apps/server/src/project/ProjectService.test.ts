@@ -3,7 +3,6 @@ import * as Context from "effect/Context";
 import * as Queue from "effect/Queue";
 import * as Tracer from "effect/Tracer";
 import { assert, it } from "@effect/vitest";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { CommandId, type Project, ProjectId, ProviderInstanceId } from "@hobotnica/contracts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
@@ -20,7 +19,6 @@ import * as Ref from "effect/Ref";
 import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import * as ServerConfig from "../config.ts";
 import {
   orchestrationCommandDuration,
   orchestrationCommandsTotal,
@@ -40,6 +38,7 @@ import * as ProjectFaviconResolver from "./ProjectFaviconResolver.ts";
 import * as ProjectService from "./ProjectService.ts";
 import * as RepositoryIdentityResolver from "./RepositoryIdentityResolver.ts";
 import * as ProjectFileLoader from "./ProjectFileLoader.ts";
+import { configTest, layerNodePlatform } from "../testUtils/layers.ts";
 
 const layerWorkspacePaths = Layer.succeed(WorkspacePaths.WorkspacePaths, {
   normalizeWorkspaceRoot: (workspaceRoot) => Effect.succeed(workspaceRoot.replace(/\/$/, "")),
@@ -107,8 +106,8 @@ const layerTestFor = (
     Layer.provideMerge(projectMetadataLayer),
     Layer.provideMerge(SqliteTestkit.layerMemory),
     Layer.provideMerge(ServerSettings.layerTest()),
-    Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "project-service-test-" })),
-    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    Layer.provide(configTest("project-service-test-")),
+    Layer.provide(layerNodePlatform),
     Layer.provideMerge(layerEnrichmentCompletions),
   );
 
@@ -208,8 +207,8 @@ const layerProjectServiceDependencies = Layer.mergeAll(
   Layer.provideMerge(layerMetadata),
   Layer.provideMerge(SqliteTestkit.layerMemory),
   Layer.provideMerge(ServerSettings.layerTest()),
-  Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "project-service-race-" })),
-  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  Layer.provideMerge(configTest("project-service-race-")),
+  Layer.provideMerge(layerNodePlatform),
 );
 
 const waitForProject = Effect.fn("ProjectServiceTest.waitForProject")(function* (
@@ -1094,8 +1093,8 @@ it.effect("refuses stock ~/.t3 home paths on create, update, and bootstrap", () 
       Layer.provideMerge(layerMetadata),
       Layer.provideMerge(SqliteTestkit.layerMemory),
       Layer.provideMerge(ServerSettings.layerTest()),
-      Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "project-t3-guard-" })),
-      Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      Layer.provide(configTest("project-t3-guard-")),
+      Layer.provide(layerNodePlatform),
     );
 
     const forbiddenRoots = [

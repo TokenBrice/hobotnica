@@ -1,5 +1,4 @@
 import type {
-  WireOrchestrationProjectShell,
   WireProviderStatus,
   WireSubagentTelemetryEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
@@ -20,13 +19,14 @@ import { NavRail } from "./NavRail.tsx";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
 import { NeedsYouTray } from "./NeedsYouTray.tsx";
 import {
-  makeProvider,
+  makeNamedProject,
   makeNavThread,
-  T0 as FIXTURE_T0,
   makeProject as fixtureMakeProject,
   makeProjection,
+  makeProvider,
   makeTelemetryEntry as fixtureMakeTelemetryEntry,
   makeThreadShell,
+  T0 as FIXTURE_T0,
   useCockpitTestRoot,
 } from "../testUtils/cockpitFixtures.ts";
 
@@ -56,23 +56,6 @@ const T0 = "2026-11-28T00:00:00.000Z";
 const T1 = "2026-11-28T00:05:00.000Z";
 const T2 = "2026-11-28T00:10:00.000Z";
 const T3 = "2026-11-28T00:15:00.000Z";
-
-function makeProject(
-  id: string,
-  title: string,
-  overrides: Partial<WireOrchestrationProjectShell> = {},
-): WireOrchestrationProjectShell {
-  return {
-    id,
-    title,
-    workspaceRoot: `/workspace/${id}`,
-    defaultModelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
-    scripts: [],
-    createdAt: T0,
-    updatedAt: T0,
-    ...overrides,
-  };
-}
 
 function makeRailProvider(
   instanceId: string,
@@ -212,10 +195,10 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       ...createInitialShellState(),
       synchronized: true,
       projectsById: {
-        "proj-alpha": makeProject("proj-alpha", "Alpha Repo"),
-        "proj-beta": makeProject("proj-beta", "Beta Repo"),
-        "proj-empty": makeProject("proj-empty", "Empty Project"),
-        "proj-scratch": makeProject("proj-scratch", "No project"),
+        "proj-alpha": makeNamedProject("proj-alpha", "Alpha Repo"),
+        "proj-beta": makeNamedProject("proj-beta", "Beta Repo"),
+        "proj-empty": makeNamedProject("proj-empty", "Empty Project"),
+        "proj-scratch": makeNamedProject("proj-scratch", "No project"),
       },
       threadsById: {
         "t-act-old": makeNavThread("t-act-old", "proj-alpha", {
@@ -317,7 +300,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       ...createInitialShellState(),
       synchronized: true,
       projectsById: {
-        "proj-1": makeProject("proj-1", "Hobotnica"),
+        "proj-1": makeNamedProject("proj-1", "Hobotnica"),
       },
       threadsById: {
         "t-goal": makeNavThread("t-goal", "proj-1", {
@@ -499,8 +482,8 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       ...createInitialShellState(),
       synchronized: true,
       projectsById: {
-        "proj-alpha": makeProject("proj-alpha", "Alpha Repo"),
-        "proj-beta": makeProject("proj-beta", "Beta Repo"),
+        "proj-alpha": makeNamedProject("proj-alpha", "Alpha Repo"),
+        "proj-beta": makeNamedProject("proj-beta", "Beta Repo"),
       },
       threadsById: {
         "t-a1": makeNavThread("t-a1", "proj-alpha", {
@@ -604,9 +587,9 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
         ...createInitialShellState(),
         synchronized: true,
         projectsById: {
-          "proj-alpha": makeProject("proj-alpha", "Alpha Repo"),
-          "proj-beta": makeProject("proj-beta", "Beta Repo"),
-          "proj-scratch": makeProject("proj-scratch", "Scratch"),
+          "proj-alpha": makeNamedProject("proj-alpha", "Alpha Repo"),
+          "proj-beta": makeNamedProject("proj-beta", "Beta Repo"),
+          "proj-scratch": makeNamedProject("proj-scratch", "Scratch"),
         },
         threadsById: { "t-a1": makeNavThread("t-a1", "proj-alpha", { title: "Alpha Thread" }) },
       },
@@ -743,7 +726,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       ...createInitialShellState(),
       synchronized: true,
       projectsById: {
-        "proj-1": makeProject("proj-1", "Hobotnica"),
+        "proj-1": makeNamedProject("proj-1", "Hobotnica"),
       },
       threadsById: {
         "t-active": makeNavThread("t-active", "proj-1", {
@@ -866,7 +849,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     const shell = {
       ...createInitialShellState(),
       synchronized: true,
-      projectsById: { "proj-1": makeProject("proj-1", "Hobotnica") },
+      projectsById: { "proj-1": makeNamedProject("proj-1", "Hobotnica") },
       threadsById: {
         "t-del": makeNavThread("t-del", "proj-1", { title: "Delete Me", updatedAt: T2 }),
       },
@@ -932,7 +915,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     const shell = {
       ...createInitialShellState(),
       synchronized: true,
-      projectsById: { "proj-1": makeProject("proj-1", "Hobotnica") },
+      projectsById: { "proj-1": makeNamedProject("proj-1", "Hobotnica") },
       threadsById: {},
     };
 
@@ -1048,7 +1031,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       ...createInitialShellState(),
       synchronized: true,
       projectsById: {
-        "proj-1": makeProject("proj-1", "Hobotnica"),
+        "proj-1": makeNamedProject("proj-1", "Hobotnica"),
       },
       threadsById: {
         "t-1": makeNavThread("t-1", "proj-1", { title: "Obsidian Polish", updatedAt: T2 }),
@@ -1094,8 +1077,8 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
 
   it("pages older settled threads per project scope so exhausting Project A keeps Show 25 more available for Project B", async () => {
     const cut = T1;
-    const projA = makeProject("proj-a", "Alpha Repo");
-    const projB = makeProject("proj-b", "Beta Repo");
+    const projA = makeNamedProject("proj-a", "Alpha Repo");
+    const projB = makeNamedProject("proj-b", "Beta Repo");
 
     const loadOlderSettledThreads = vi.fn(async (projectIds?: ReadonlyArray<string>) => {
       const current = useCockpitStore.getState().shell;
@@ -1254,7 +1237,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       shell: {
         ...createInitialShellState(),
         synchronized: true,
-        projectsById: { "proj-1": makeProject("proj-1", "Hobotnica") },
+        projectsById: { "proj-1": makeNamedProject("proj-1", "Hobotnica") },
         threadsById: {
           "t-act": makeNavThread("t-act", "proj-1", { title: "Current Work", updatedAt: T2 }),
         },
@@ -1391,7 +1374,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     const shell = {
       ...createInitialShellState(),
       synchronized: true,
-      projectsById: { "proj-1": makeProject("proj-1", "Hobotnica") },
+      projectsById: { "proj-1": makeNamedProject("proj-1", "Hobotnica") },
       threadsById: {
         "t-parent-only": makeNavThread("t-parent-only", "proj-1", {
           title: "Parent Audience Only",
@@ -1534,7 +1517,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       shell: {
         ...createInitialShellState(),
         synchronized: true,
-        projectsById: { "proj-1": makeProject("proj-1", "Hobotnica") },
+        projectsById: { "proj-1": makeNamedProject("proj-1", "Hobotnica") },
         threadsById: {
           "t-active-body": activeBodyMatch,
         },
@@ -1600,7 +1583,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       shell: {
         ...createInitialShellState(),
         synchronized: true,
-        projectsById: { "proj-1": makeProject("proj-1", "claude-ville") },
+        projectsById: { "proj-1": makeNamedProject("proj-1", "claude-ville") },
         threadsById: { "t-ctx": activeThread },
       },
       dispatchCommand,
@@ -1827,8 +1810,8 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       ...createInitialShellState(),
       synchronized: true,
       projectsById: {
-        "proj-alpha": makeProject("proj-alpha", "Alpha Repo"),
-        "proj-beta": makeProject("proj-beta", "Beta Repo"),
+        "proj-alpha": makeNamedProject("proj-alpha", "Alpha Repo"),
+        "proj-beta": makeNamedProject("proj-beta", "Beta Repo"),
       },
       threadsById: {
         "t-merged": makeNavThread("t-merged", "proj-alpha", {
@@ -2030,7 +2013,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     const shell = {
       ...createInitialShellState(),
       synchronized: true,
-      projectsById: { "proj-1": makeProject("proj-1", "Hobotnica") },
+      projectsById: { "proj-1": makeNamedProject("proj-1", "Hobotnica") },
       threadsById: {
         "t-active": makeNavThread("t-active", "proj-1", {
           title: "Active Offline Card",
@@ -2094,7 +2077,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     const shell = {
       ...createInitialShellState(),
       synchronized: true,
-      projectsById: { "proj-1": makeProject("proj-1", "Hobotnica") },
+      projectsById: { "proj-1": makeNamedProject("proj-1", "Hobotnica") },
       threadsById: {
         "t-active": makeNavThread("t-active", "proj-1", {
           title: "Villager Active Thread",
@@ -2278,7 +2261,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       ...createInitialShellState(),
       synchronized: true,
       projectsById: {
-        "proj-1": makeProject("proj-1", "Hobotnica"),
+        "proj-1": makeNamedProject("proj-1", "Hobotnica"),
       },
       threadsById: {
         "t-fleet-1": makeNavThread("t-fleet-1", "proj-1", {
@@ -2370,7 +2353,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       ...createInitialShellState(),
       synchronized: true,
       projectsById: {
-        "proj-1": makeProject("proj-1", "Hobotnica"),
+        "proj-1": makeNamedProject("proj-1", "Hobotnica"),
       },
       threadsById: {
         "t-act-1": makeNavThread("t-act-1", "proj-1", {
@@ -2477,7 +2460,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       shell: {
         ...createInitialShellState(),
         synchronized: true,
-        projectsById: { "proj-1": makeProject("proj-1", "Hobotnica") },
+        projectsById: { "proj-1": makeNamedProject("proj-1", "Hobotnica") },
         threadsById: {
           "t-bare": makeNavThread("t-bare", "proj-1", {
             title: "Bare",
@@ -2539,7 +2522,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       shell: {
         ...createInitialShellState(),
         synchronized: true,
-        projectsById: { "proj-1": makeProject("proj-1", "Hobotnica") },
+        projectsById: { "proj-1": makeNamedProject("proj-1", "Hobotnica") },
         threadsById: {
           "t-act-1": makeNavThread("t-act-1", "proj-1", {
             title: "Active 1",
@@ -2648,7 +2631,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     const shell = {
       ...createInitialShellState(),
       synchronized: true,
-      projectsById: { "proj-1": makeProject("proj-1", "Hobotnica") },
+      projectsById: { "proj-1": makeNamedProject("proj-1", "Hobotnica") },
       threadsById: baseThreads,
     };
     useCockpitStore.setState({ shell, dispatchCommand: dispatchCommand as never });
@@ -2707,7 +2690,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     const shell = {
       ...createInitialShellState(),
       synchronized: true,
-      projectsById: { "proj-1": makeProject("proj-1", "Hobotnica") },
+      projectsById: { "proj-1": makeNamedProject("proj-1", "Hobotnica") },
       threadsById: baseThreads,
     };
     useCockpitStore.setState({ shell, dispatchCommand: dispatchCommand as never });
@@ -2756,7 +2739,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       shell: {
         ...createInitialShellState(),
         synchronized: true,
-        projectsById: { "proj-1": makeProject("proj-1", "Hobotnica") },
+        projectsById: { "proj-1": makeNamedProject("proj-1", "Hobotnica") },
         threadsById: {
           "t-a": makeNavThread("t-a", "proj-1", { title: "A", activeOrderKey: "eb" }),
           "t-b": makeNavThread("t-b", "proj-1", { title: "B", activeOrderKey: "mb" }),
@@ -2799,7 +2782,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       shell: {
         ...createInitialShellState(),
         synchronized: true,
-        projectsById: { "proj-1": makeProject("proj-1", "claude-ville") },
+        projectsById: { "proj-1": makeNamedProject("proj-1", "claude-ville") },
         threadsById: {
           "t-long": makeNavThread("t-long", "proj-1", {
             title: longTitle,
@@ -2911,7 +2894,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       shell: {
         ...createInitialShellState(),
         synchronized: true,
-        projectsById: { "proj-1": makeProject("proj-1", "claude-ville") },
+        projectsById: { "proj-1": makeNamedProject("proj-1", "claude-ville") },
         threadsById: { "t-a": makeNavThread("t-a", "proj-1", { title: "Alpha" }) },
       },
     });

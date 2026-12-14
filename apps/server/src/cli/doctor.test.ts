@@ -1,5 +1,3 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as NetService from "@hobotnica/shared/Net";
 import * as NodeSqliteClient from "../lib/nodeSqliteClient.ts";
@@ -21,6 +19,7 @@ import { DatabaseMaintenance, DatabaseMissingError } from "../persistence/Databa
 import * as ProcessRunner from "../processRunner.ts";
 import { acquireServerOwnership } from "../serverOwnership.ts";
 import { makePersistedServerRuntimeState } from "../serverRuntimeState.ts";
+import { layerNodePlatform } from "../testUtils/layers.ts";
 
 // An empty home, so no boot service unit installed on this machine is read.
 const layerHost = Layer.mergeAll(
@@ -32,7 +31,7 @@ const layerHost = Layer.mergeAll(
     }),
   ),
   Layer.succeed(HostProcess.Environment, {}),
-).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+).pipe(Layer.provideMerge(layerNodePlatform));
 
 it.effect("doctor --dry-run leaves missing and existing homes alone", () =>
   Effect.gen(function* () {

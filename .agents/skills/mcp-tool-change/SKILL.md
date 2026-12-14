@@ -1,0 +1,25 @@
+---
+name: mcp-tool-change
+description: Procedure for adding, renaming or changing a Hobotnica MCP tool, its schema, description or access rule, so the toolkit, McpToolAccess declaration, McpHttpServer registration, deferred listing, instruction smoke tests and agent context budget stay aligned. Use when editing apps/server/src/mcp/toolkits or McpToolExposure.ts.
+---
+
+# Change an MCP tool
+
+[08_mcp-tools.md](../../../docs/internals/08_mcp-tools.md) owns the rules; this is the order to apply them. Every step has a test that fails if you skip it.
+
+1. **Toolkit.** Define the tool in its toolkit's `tools.ts` under [apps/server/src/mcp/toolkits](../../../apps/server/src/mcp/toolkits/) (`Tool.make`, schema, annotations). Keep the handler thin: put the logic in a service method.
+2. **Access declaration.** In the toolkit's `handlers.ts`, build the handler with the narrowest [McpToolAccess.ts](../../../apps/server/src/mcp/McpToolAccess.ts) declaration (`reads` before `readsAsCaller` before any `writes*`). Write declarations refuse `workspaceAccess: "read_only"`; a `writesEnvironment` handler reruns its check after every wait. Visibility annotations (`hiddenFromSubagents`, `hiddenFromOutsideClients`) only hide, they never authorize.
+3. **Registration.** A new toolkit goes in `SERVER_MCP_TOOLKITS` in [McpHttpServer.ts](../../../apps/server/src/mcp/McpHttpServer.ts), the only file allowed to touch `McpServer` (`hobotnica/no-raw-mcp-registration`).
+4. **Deferred listing.** Leave the tool out of `DIRECT_TOOLS` in [McpToolExposure.ts](../../../apps/server/src/mcp/McpToolExposure.ts) unless almost every session needs it before `tool_search`: each direct tool is also `anthropic/alwaysLoad` and costs every session context. Give it a searchable name, parameter names and description.
+5. **Instruction smoke.** Run [AgentInstructionsSmoke.test.ts](../../../apps/server/src/provider/AgentInstructionsSmoke.test.ts); it requires a non-empty description and valid JSON Schema for every advertised tool, and pins wording other tools rely on. Update instruction text in `@hobotnica/provider-core` when the tool changes how agents should work.
+6. **Context budget.** Run [AgentContextBudget.test.ts](../../../apps/server/src/provider/AgentContextBudget.test.ts). When it fails, shorten descriptions and schemas first. Raise a ceiling in [agentContextBudget.json](../../../apps/server/src/provider/agentContextBudget.json) only for a deliberate addition, and only after writing down the measured value, the old ceiling, and why the bytes are worth paying in every session; put that justification in the PR. Never bump it to make a red test green.
+
+## Verify
+
+```sh
+vp test run apps/server/src/mcp/McpToolAccess.test.ts apps/server/src/mcp/McpHttpServer.test.ts
+vp test run apps/server/src/provider/AgentInstructionsSmoke.test.ts apps/server/src/provider/AgentContextBudget.test.ts
+vp run check:changed
+```
+
+When the tool's wire shape reaches the cockpit, also follow [wire-contract-change](../wire-contract-change/SKILL.md).

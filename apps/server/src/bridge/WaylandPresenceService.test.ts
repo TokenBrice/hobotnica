@@ -1,5 +1,4 @@
 import * as NodeFS from "node:fs";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
@@ -43,6 +42,7 @@ import {
   sendAttentionNotification,
 } from "./WaylandPresenceService.ts";
 import { runFixture } from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
+import { layerNodePlatform } from "../testUtils/layers.ts";
 
 it.effect("suppresses focused alerts, escapes external text, and tolerates a missing daemon", () =>
   Effect.gen(function* () {
@@ -222,7 +222,7 @@ it.effect(
       expect(
         yield* openPresenceFile({ runtimeDir, uid, stateDir: runtimeDir, serviceManaged: true }),
       ).toBeNull();
-    }).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
+    }).pipe(Effect.provide(layerNodePlatform)),
 );
 
 it.effect("rejects a runtime directory inside stock T3 before creating a presence directory", () =>
@@ -239,7 +239,7 @@ it.effect("rejects a runtime directory inside stock T3 before creating a presenc
       ),
     ).toBeNull();
     expect(yield* fs.readDirectory(runtimeDir)).toEqual([]);
-  }).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
+  }).pipe(Effect.provide(layerNodePlatform)),
 );
 
 const threadId = ThreadId.make("thread");
@@ -482,7 +482,7 @@ it.effect("announces a secret behind nine approvals and keeps IDs outside the sh
     actions = before;
     yield* TestClock.adjust("2 seconds");
     expect(yield* Queue.size(notifications)).toBe(0);
-  }).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
+  }).pipe(Effect.provide(layerNodePlatform)),
 );
 
 it.effect("summarizes queued runs and waves while suppressing delegated run toasts", () =>
@@ -574,7 +574,7 @@ it.effect("summarizes queued runs and waves while suppressing delegated run toas
     next.complete();
     yield* TestClock.adjust("150 millis");
     expect(yield* Queue.size(notifications)).toBe(0);
-  }).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
+  }).pipe(Effect.provide(layerNodePlatform)),
 );
 
 it.effect(
@@ -713,7 +713,7 @@ it.effect(
       });
       const onShutdown = yield* Effect.scoped(scoped);
       expect(yield* Queue.take(cancelled)).toEqual(onShutdown);
-    }).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
+    }).pipe(Effect.provide(layerNodePlatform)),
 );
 
 const terminalRunEvent = (index: number, targetThreadId = threadId): OrchestrationV2DomainEvent => {
@@ -797,7 +797,7 @@ it.effect(
       });
       expect(notifyCalls).toEqual([]);
       expect(hyprctlCalls).toBe(0);
-    }).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
+    }).pipe(Effect.provide(layerNodePlatform)),
 );
 
 it.effect(
@@ -839,7 +839,7 @@ it.effect(
       yield* TestClock.adjust("2 seconds");
       expect(yield* Queue.size(notifications)).toBe(0);
       expect(yield* fs.exists(presence.statusPath)).toBe(false);
-    }).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
+    }).pipe(Effect.provide(layerNodePlatform)),
 );
 
 it.effect("switches desktop notification modes live without recreating the status file", () =>
@@ -931,5 +931,5 @@ it.effect("switches desktop notification modes live without recreating the statu
     yield* Queue.take(presence.statusRemoved);
     expect(yield* fs.exists(presence.statusPath)).toBe(false);
     expect(presence.getStatusCounts()).toEqual({ linked: 1, removed: 1 });
-  }).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
+  }).pipe(Effect.provide(layerNodePlatform)),
 );

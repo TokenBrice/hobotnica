@@ -149,22 +149,38 @@ describe("hobotnica/no-real-time-wait-in-tests", () => {
     },
   );
 
+  rule.valid(
+    "leaves a predicate polling loop to no-polling-loop-in-tests, which reports it once",
+    `
+      import { it } from "@effect/vitest";
+      import * as Effect from "effect/Effect";
+
+      let ready = false;
+      it.live("waits", () =>
+        Effect.gen(function* () {
+          while (!ready) {
+            yield* Effect.sleep("10 millis");
+          }
+        }),
+      );
+    `,
+  );
+
   rule.invalid(
-    "reports polling helpers even when the file drives the TestClock",
+    "reports looping helpers even when the file drives the TestClock",
     `
       import { it } from "@effect/vitest";
       import * as Effect from "effect/Effect";
       import * as TestClock from "effect/testing/TestClock";
 
-      let ready = false;
-      const waitUntilReady = Effect.gen(function* () {
-        while (!ready) {
+      const waitThreeTimes = Effect.gen(function* () {
+        for (let attempt = 0; attempt < 3; attempt++) {
           yield* Effect.sleep("10 millis");
         }
       });
 
       it.effect("advances", () => TestClock.adjust(1));
-      it.live("waits", () => waitUntilReady);
+      it.live("waits", () => waitThreeTimes);
     `,
     (output) => {
       assert.match(output, REAL_CLOCK);
@@ -235,6 +251,7 @@ describe("hobotnica/no-real-time-wait-in-tests", () => {
       assert.equal(output.match(/Real-clock wait in a test/g)?.length, 2);
       assert.notMatch(output, MIXED);
     },
+    2,
   );
 
   rule.invalid(
@@ -252,6 +269,7 @@ describe("hobotnica/no-real-time-wait-in-tests", () => {
     (output) => {
       assert.equal(output.match(/Real-clock wait in a test/g)?.length, 2);
     },
+    2,
   );
 });
 

@@ -55,6 +55,7 @@ import type * as EffectAcpSchema from "effect-acp/compat";
 import * as TestProviderHost from "@hobotnica/provider-testing/TestProviderHost";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
+import { layerNodePlatform } from "../../testUtils/layers.ts";
 
 export {
   bundledMockAgentPath,
@@ -386,12 +387,10 @@ export function makeTurnInput(input: {
   };
 }
 
-const layerHost = TestProviderHost.layer().pipe(
-  Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-);
+const layerHost = TestProviderHost.layer().pipe(Layer.provide(layerNodePlatform));
 
 export const layerTest = Layer.mergeAll(
-  DocumentText.layer.pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  DocumentText.layer.pipe(Layer.provide(layerNodePlatform)),
   NodeServices.layer,
   NodeCrypto.layer,
   IdAllocator.layer,

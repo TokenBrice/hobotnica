@@ -2,8 +2,6 @@ import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { assert, it, describe } from "@effect/vitest";
 import * as Cause from "effect/Cause";
@@ -37,6 +35,7 @@ import {
   withGitFileProtocol,
   initRepoWithCommit,
 } from "./GitVcsDriverCore.testkit.ts";
+import { layerNodePlatform } from "../testUtils/layers.ts";
 
 const layerTest = makeLayerTest();
 
@@ -86,13 +85,7 @@ it.effect("lets a worktree checkout that is still working run past five minutes"
     const result = yield* Fiber.join(creation);
     assert.equal(result.worktree.path, worktreePath);
     assert.equal(result.worktree.refName, "t3/slow-checkout");
-  }).pipe(
-    Effect.provide(
-      layerServerConfig.pipe(
-        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-      ),
-    ),
-  ),
+  }).pipe(Effect.provide(layerServerConfig.pipe(Layer.provideMerge(layerNodePlatform)))),
 );
 
 it.effect("cancels a slow submodule checkout without reporting best-effort success", () =>
@@ -147,13 +140,7 @@ it.effect("cancels a slow submodule checkout without reporting best-effort succe
     assert.isTrue(yield* Deferred.isDone(updateStopped));
     assert.equal(yield* Ref.get(claimed), worktreePath);
     assert.isEmpty(yield* Ref.get(finished));
-  }).pipe(
-    Effect.provide(
-      layerServerConfig.pipe(
-        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-      ),
-    ),
-  ),
+  }).pipe(Effect.provide(layerServerConfig.pipe(Layer.provideMerge(layerNodePlatform)))),
 );
 
 it.layer(layerTest)("GitVcsDriver core integration", (it) => {

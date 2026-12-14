@@ -1,5 +1,3 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { beforeAll } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -17,6 +15,7 @@ import { GitCommandError } from "@hobotnica/contracts";
 import * as ServerConfig from "../config.ts";
 import { makeGitVcsDriverCore } from "./GitVcsDriverCore.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
+import { layerNodePlatform } from "../testUtils/layers.ts";
 
 export const originMain = { remoteName: "origin", branchName: "main" };
 export const encodeGitCommandError = Schema.encodeEffect(Schema.fromJsonString(GitCommandError));
@@ -27,7 +26,7 @@ export const layerServerConfig = ServerConfig.layerTest(process.cwd(), {
 export const makeLayerTest = () =>
   GitVcsDriver.layer.pipe(
     Layer.provideMerge(layerServerConfig),
-    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    Layer.provideMerge(layerNodePlatform),
   );
 
 export const makeNonRepositoryHandle = () =>

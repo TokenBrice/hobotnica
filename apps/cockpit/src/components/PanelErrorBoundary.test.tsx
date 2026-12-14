@@ -3,30 +3,9 @@ import type { Root } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { createCockpitStore } from "../state/cockpitStore.ts";
-import {
-  PERSISTENCE_KEYS,
-  readPersistedDrafts,
-  type StorageLike,
-} from "../state/localPersistence.ts";
+import { PERSISTENCE_KEYS, readPersistedDrafts } from "../state/localPersistence.ts";
 import { PanelErrorBoundary, PanelErrorReloadContext } from "./PanelErrorBoundary.tsx";
-import { useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
-
-function makeMemoryStorage(): StorageLike {
-  const data = new Map<string, string>();
-  return {
-    get length() {
-      return data.size;
-    },
-    key: (index) => [...data.keys()][index] ?? null,
-    getItem: (key) => data.get(key) ?? null,
-    setItem: (key, value) => {
-      data.set(key, value);
-    },
-    removeItem: (key) => {
-      data.delete(key);
-    },
-  };
-}
+import { makeMemoryStorage, useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
 
 function ThrowingChild({ message }: { readonly message: string }): ReactNode {
   throw new Error(message);

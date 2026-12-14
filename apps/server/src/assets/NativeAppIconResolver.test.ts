@@ -1,5 +1,3 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import * as Digest from "effect/crypto/Digest";
 import * as Hex from "effect/encoding/Hex";
@@ -12,6 +10,7 @@ import * as HostProcess from "@hobotnica/shared/HostProcess";
 
 import * as ServerConfig from "../config.ts";
 import * as NativeAppIconResolver from "./NativeAppIconResolver.ts";
+import { layerNodePlatform } from "../testUtils/layers.ts";
 
 it.effect("resolves the exact bundle path without Spotlight and caches the converted icon", () =>
   Effect.gen(function* () {
@@ -76,5 +75,5 @@ it.effect("resolves the exact bundle path without Spotlight and caches the conve
       Effect.provideService(HostProcess.Platform, "darwin"),
       Effect.provideService(HostProcess.HomeDirectory, root),
     );
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  }).pipe(Effect.provide(layerNodePlatform)),
 );

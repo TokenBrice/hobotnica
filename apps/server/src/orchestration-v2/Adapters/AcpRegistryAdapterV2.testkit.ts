@@ -27,6 +27,7 @@ import {
   makeAcpRegistryAdapterV2,
 } from "@hobotnica/provider-acp-registry/testing";
 import * as AcpRegistrySupport from "@hobotnica/provider-acp-registry/server/AcpRegistrySupport";
+import { layerNodePlatform } from "../../testUtils/layers.ts";
 
 const REPLAY_SETTINGS = Schema.decodeSync(AcpRegistrySettings)({
   agentId: "replay-agent",
@@ -37,9 +38,7 @@ function layerAcpRegistryProviderAdapterRegistryReplay(
   transcript: AcpReplayTranscript,
   options: { readonly replayGate?: ProviderReplayGate } = {},
 ) {
-  const layerHost = TestProviderHost.layer().pipe(
-    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-  );
+  const layerHost = TestProviderHost.layer().pipe(Layer.provide(layerNodePlatform));
 
   return ProviderAdapterRegistryTestkit.layerFromAdaptersEffect(
     Effect.gen(function* () {

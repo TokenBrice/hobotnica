@@ -1,5 +1,3 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -55,6 +53,7 @@ import {
   materializeReplayTranscriptWorkspace,
   readProviderReplayTranscript,
 } from "@hobotnica/provider-testing/replayTranscript";
+import { layerNodePlatform } from "../../testUtils/layers.ts";
 
 const FIRST_FINAL = "provider thread resume fixture first turn complete";
 const SECOND_FINAL = "provider thread resume fixture second turn complete";
@@ -200,7 +199,7 @@ describe("orchestrator replay recovery", () => {
         };
         const options = {
           databaseLayer: SqlitePersistence.layerFromPath(dbPath).pipe(
-            Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            Layer.provide(layerNodePlatform),
           ),
         };
 
@@ -250,9 +249,7 @@ describe("orchestrator replay recovery", () => {
         assert.lengthOf(projection.providerThreads, 1);
       }).pipe(
         provideDeterministicTestRuntime,
-        Effect.provide(
-          Layer.merge(IdAllocator.layer, Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-        ),
+        Effect.provide(Layer.merge(IdAllocator.layer, layerNodePlatform)),
       ),
   );
 
@@ -283,7 +280,7 @@ describe("orchestrator replay recovery", () => {
       const { harness, assertComplete } = makeClaudeRestartReplayHarness(transcript);
       const options = {
         databaseLayer: SqlitePersistence.layerFromPath(path.join(tempDir, "state.sqlite")).pipe(
-          Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          Layer.provide(layerNodePlatform),
         ),
       };
 
@@ -361,9 +358,7 @@ describe("orchestrator replay recovery", () => {
       );
     }).pipe(
       provideDeterministicTestRuntime,
-      Effect.provide(
-        Layer.merge(IdAllocator.layer, Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-      ),
+      Effect.provide(Layer.merge(IdAllocator.layer, layerNodePlatform)),
     ),
   );
   it.effect("reopens the thread of a Claude subagent the restart cancelled when resumed", () =>
@@ -393,7 +388,7 @@ describe("orchestrator replay recovery", () => {
       const { harness, assertComplete } = makeClaudeRestartReplayHarness(transcript);
       const options = {
         databaseLayer: SqlitePersistence.layerFromPath(path.join(tempDir, "state.sqlite")).pipe(
-          Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          Layer.provide(layerNodePlatform),
         ),
       };
       const childThreadOf = (result: OrchestratorV2ScenarioResult, parentThreadId: ThreadId) =>
@@ -447,7 +442,7 @@ describe("orchestrator replay recovery", () => {
           harness,
           {
             databaseLayer: SqlitePersistence.layerFromPath(snapshotPath).pipe(
-              Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+              Layer.provide(layerNodePlatform),
             ),
             recoverOnStartup: true,
             continueThreadsAfterServerUpdate: false,
@@ -482,9 +477,7 @@ describe("orchestrator replay recovery", () => {
       );
     }).pipe(
       provideDeterministicTestRuntime,
-      Effect.provide(
-        Layer.merge(IdAllocator.layer, Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-      ),
+      Effect.provide(Layer.merge(IdAllocator.layer, layerNodePlatform)),
     ),
   );
 });

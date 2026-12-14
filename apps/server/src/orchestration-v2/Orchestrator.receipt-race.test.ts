@@ -4,7 +4,6 @@ import {
   CommandId,
   MessageId,
   ProjectId,
-  ProviderDriverKind,
   ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
@@ -15,40 +14,24 @@ import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
-import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/codexIdentity.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import * as ProviderAdapterRegistryTestkit from "./ProviderAdapterRegistry.testkit.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
-import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import { commands } from "./testkit/OrchestrationBuilders.ts";
+import { makeStubAdapter } from "../testUtils/layers.ts";
 
 const instanceId = ProviderInstanceId.make("codex");
 const modelSelection = { instanceId, model: "gpt-5.1-codex" };
 // Holds model-selection planning until both racing commands have read no receipt.
 let capabilityGate: Effect.Effect<void> | undefined;
-const adapter = {
-  instanceId,
-  driver: ProviderDriverKind.make("codex"),
+const adapter = makeStubAdapter("No provider process needed for metadata controls", {
   getCapabilities: () =>
     (capabilityGate ?? Effect.void).pipe(Effect.as(CodexProviderCapabilitiesV2)),
-  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
-  openSession: () => Effect.die("No provider process needed for metadata controls"),
-} as ProviderAdapter.ProviderAdapterV2["Service"];
-const layerDatabase = SqliteTestkit.layerMemory;
-const layerTest = Layer.mergeAll(
-  layerDatabase,
-  ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
-  ProviderReplayHarness.layerWithRegistry(
-    { name: "receipt-race" },
-    ProviderAdapterRegistryTestkit.layerFromAdapters([adapter]),
-    { databaseLayer: layerDatabase, runEffectWorker: false },
-  ),
-);
+});
+const layerTest = ProviderReplayHarness.replayHarnessLayer("receipt-race", [adapter]);
 
 it.effect("a receipt for a different command type cannot resume the same thread's queue", () =>
   Effect.gen(function* () {

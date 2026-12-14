@@ -1,7 +1,5 @@
 import * as NodeFSP from "node:fs/promises";
 
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
 import { assert, it } from "@effect/vitest";
 import {
@@ -29,7 +27,6 @@ import * as AcpErrors from "effect-acp/errors";
 import type * as AcpSchema from "effect-acp/compat";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
-import * as ServerConfig from "../config.ts";
 import * as ServerSecretStore from "../security/ServerSecretStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
@@ -47,6 +44,7 @@ import {
   resolveAgyCliTokenPath,
 } from "./antigravityAuthSupport.ts";
 import type * as AcpSessionRuntime from "@hobotnica/provider-acp/server/AcpSessionRuntime";
+import { configTest, layerNodePlatform } from "../testUtils/layers.ts";
 
 const instanceId = ProviderInstanceId.make("antigravity-auth-test");
 const owner = "t3-auth-session-owner";
@@ -213,7 +211,7 @@ const makeHarness = Effect.fn("makeAuthTestHarness")(function* (
   };
 });
 
-it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AntigravityAuth", (it) => {
+it.layer(layerNodePlatform)("AntigravityAuth", (it) => {
   it.effect("accepts a delayed duplicate after callback completion starts", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness();
@@ -1142,9 +1140,7 @@ const providerLayerTest = ProviderHostLive.layer.pipe(
   Layer.provideMerge(ServerSettings.layerTest()),
   Layer.provideMerge(ServerSecretStore.layer),
   Layer.provideMerge(
-    ServerConfig.layerTest(process.cwd(), { prefix: "t3-antigravity-auth-email-test-" }).pipe(
-      Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-    ),
+    configTest("t3-antigravity-auth-email-test-").pipe(Layer.provideMerge(layerNodePlatform)),
   ),
 );
 

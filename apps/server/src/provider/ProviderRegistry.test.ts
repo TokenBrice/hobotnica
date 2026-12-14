@@ -85,6 +85,7 @@ import * as ProviderRegistry from "./ProviderRegistry.ts";
 import { ProviderDriverError } from "@hobotnica/provider-core/server/errors";
 import { mergeProviderInstanceEnvironment } from "@hobotnica/provider-core/server/instanceEnvironment";
 import { makeManualOnlyProviderMaintenanceCapabilities } from "@hobotnica/provider-core/server/maintenanceResolver";
+import { configTest, layerNodePlatform } from "../testUtils/layers.ts";
 vi.mock("@anthropic-ai/claude-agent-sdk", { spy: true });
 
 const decodeServerProvider = Schema.decodeSync(ServerProvider);
@@ -250,8 +251,8 @@ const makeWorkspaceRescanHarness = Effect.gen(function* () {
           subscribeChanges: PubSub.subscribe(changes),
         }),
       ),
-      Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-workspace-rescan-" })),
-      Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      Layer.provideMerge(configTest("t3-workspace-rescan-")),
+      Layer.provideMerge(layerNodePlatform),
     ),
   ).pipe(Scope.provide(scope));
   const registry = yield* ProviderRegistry.ProviderRegistry.pipe(Effect.provide(services));
@@ -546,11 +547,9 @@ const buildRegistryOverSnapshot = Effect.fn("buildRegistryOverSnapshot")(functio
     ProviderRegistry.layer.pipe(
       Layer.provide(layerUnusedMutator),
       Layer.provideMerge(layerInstanceRegistry),
-      Layer.provideMerge(
-        ServerConfig.layerTest(process.cwd(), { prefix: "t3-provider-registry-update-state-" }),
-      ),
+      Layer.provideMerge(configTest("t3-provider-registry-update-state-")),
       Layer.provideMerge(layerBackgroundPolicyAlwaysRun),
-      Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      Layer.provideMerge(layerNodePlatform),
     ),
   ).pipe(Scope.provide(scope));
 });
@@ -1717,7 +1716,7 @@ it.layer(
           Effect.provide(
             ServerConfig.layerTest(process.cwd(), {
               prefix: "t3-codex-retired-model-cache-",
-            }).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+            }).pipe(Layer.provideMerge(layerNodePlatform)),
           ),
         ),
       );
@@ -1766,7 +1765,7 @@ it.layer(
           Effect.provide(
             ServerConfig.layerTest(process.cwd(), {
               prefix: "t3-codex-probed-before-boot-",
-            }).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+            }).pipe(Layer.provideMerge(layerNodePlatform)),
           ),
         ),
       );
@@ -2340,7 +2339,7 @@ it.layer(
                   prefix: "t3-provider-registry-shared-workspace-scan-",
                 }),
               ),
-              Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+              Layer.provideMerge(layerNodePlatform),
             ),
           ).pipe(Scope.provide(scope));
 
@@ -2441,7 +2440,7 @@ it.layer(
                     prefix: "t3-provider-registry-path-",
                   }),
                 ),
-                Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+                Layer.provideMerge(layerNodePlatform),
               ),
             ),
           );
@@ -2505,10 +2504,8 @@ it.layer(
                 subscribeChanges: PubSub.subscribe(changes),
               }),
             ),
-            Layer.provideMerge(
-              ServerConfig.layerTest(process.cwd(), { prefix: "t3-provider-registry-label-" }),
-            ),
-            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            Layer.provideMerge(configTest("t3-provider-registry-label-")),
+            Layer.provideMerge(layerNodePlatform),
           ),
         ).pipe(Scope.provide(scope));
         const registry = yield* ProviderRegistry.ProviderRegistry.pipe(Effect.provide(services));
@@ -2752,7 +2749,7 @@ it.layer(
                 prefix: "t3-provider-registry-scan-cwd-",
               }),
             ),
-            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            Layer.provideMerge(layerNodePlatform),
           ),
         ).pipe(Scope.provide(scope));
 
@@ -2823,7 +2820,7 @@ it.layer(
                 prefix: "t3-provider-registry-unhealthy-workspace-",
               }),
             ),
-            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            Layer.provideMerge(layerNodePlatform),
           ),
         ).pipe(Scope.provide(scope));
 
@@ -3011,7 +3008,7 @@ it.layer(
                 prefix: "t3-provider-registry-shared-refresh-",
               }),
             ),
-            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            Layer.provideMerge(layerNodePlatform),
           ),
         ).pipe(Scope.provide(scope));
 
@@ -3072,7 +3069,7 @@ it.layer(
                   prefix: "t3-provider-registry-interrupted-claim-",
                 }),
               ),
-              Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+              Layer.provideMerge(layerNodePlatform),
             ),
           ).pipe(Scope.provide(scope));
 
@@ -3175,7 +3172,7 @@ it.layer(
                   prefix: "t3-provider-registry-shared-targeted-",
                 }),
               ),
-              Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+              Layer.provideMerge(layerNodePlatform),
             ),
           ).pipe(Scope.provide(scope));
 
@@ -3329,7 +3326,7 @@ it.layer(
                   prefix: "t3-provider-registry-replace-targeted-",
                 }),
               ),
-              Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+              Layer.provideMerge(layerNodePlatform),
             ),
           ).pipe(Scope.provide(scope));
 
@@ -3429,7 +3426,7 @@ it.layer(
                   prefix: "t3-provider-registry-retired-refresh-",
                 }),
               ),
-              Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+              Layer.provideMerge(layerNodePlatform),
             ),
           ).pipe(Scope.provide(scope));
 
@@ -3640,7 +3637,7 @@ it.layer(
               }),
             ),
             Layer.provideMerge(layerBackgroundPolicyAlwaysRun),
-            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            Layer.provideMerge(layerNodePlatform),
           ),
         ).pipe(Scope.provide(scope));
 
@@ -3875,7 +3872,7 @@ it.layer(
                   prefix: "t3-provider-registry-opencode-authoritative-persist-",
                 }),
               ),
-              Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+              Layer.provideMerge(layerNodePlatform),
             ),
           ).pipe(Scope.provide(scope));
 
@@ -3950,7 +3947,7 @@ it.layer(
               }),
             ),
             Layer.provideMerge(layerBackgroundPolicyAlwaysRun),
-            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            Layer.provideMerge(layerNodePlatform),
           ),
         ).pipe(Scope.provide(scope));
 
@@ -4109,7 +4106,7 @@ it.layer(
               return beforeSpawn.pipe(Effect.andThen(spawner.spawn(command)));
             }),
           ),
-          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          Layer.provideMerge(layerNodePlatform),
           Layer.provideMerge(layerBackgroundPolicyAlwaysRun),
           Layer.provideMerge(Layer.succeed(HostProcess.HomeDirectory, isolatedHome)),
           Layer.provideMerge(
@@ -4225,7 +4222,7 @@ it.layer(
           Layer.provideMerge(ProviderLatestVersions.layer),
           Layer.provideMerge(McpProviderSessions.layer),
           Layer.provideMerge(ModelManifestTestkit.layerTest),
-          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          Layer.provideMerge(layerNodePlatform),
           Layer.provideMerge(layerBackgroundPolicyAlwaysRun),
         );
         const runtimeServices = yield* Layer.build(layerProviderRegistry).pipe(
@@ -4315,9 +4312,7 @@ it.layer(
           Layer.provideMerge(
             Layer.succeed(ServerSettingsModule.ServerSettingsService, serverSettings),
           ),
-          Layer.provideMerge(
-            ServerConfig.layerTest(process.cwd(), { prefix: "t3-provider-registry-" }),
-          ),
+          Layer.provideMerge(configTest("t3-provider-registry-")),
           Layer.provideMerge(layerTestHttpClient),
           Layer.provideMerge(
             Layer.succeed(

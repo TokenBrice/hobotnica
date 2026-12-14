@@ -1,5 +1,4 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import * as ServerConfig from "../config.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import { assert, it, vi } from "@effect/vitest";
 import {
@@ -17,6 +16,7 @@ import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderA
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as RuntimeRequestService from "./RuntimeRequestService.ts";
+import { configTest } from "../testUtils/layers.ts";
 
 it.effect.each(["expired", "resolved"] as const)(
   "responds only to resolved requests and preserves feedback (%s)",
@@ -54,9 +54,7 @@ it.effect.each(["expired", "resolved"] as const)(
       Layer.provide(
         Layer.mergeAll(
           NodeServices.layer,
-          ServerConfig.layerTest(process.cwd(), { prefix: "hobotnica-response-test-" }).pipe(
-            Layer.provide(NodeServices.layer),
-          ),
+          configTest("hobotnica-response-test-").pipe(Layer.provide(NodeServices.layer)),
           DocumentText.layer.pipe(Layer.provide(NodeServices.layer)),
           Layer.mock(ProjectionStore.ProjectionStoreV2)({
             getRuntimeRequest: (_threadId, requestId) =>

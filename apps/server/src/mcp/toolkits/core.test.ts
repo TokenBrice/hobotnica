@@ -4,7 +4,6 @@ import { AttachmentToolkit } from "./attachment/tools.ts";
 import * as AssetSigner from "../../assets/AssetSigner.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
   ChatImageAttachment,
@@ -72,6 +71,7 @@ const declaredFailure = (result: McpSchema.CallToolResult) => {
 };
 import { htmlRenderFromToolItem } from "@hobotnica/shared/toolOutput";
 import { turnItemFixture } from "../../orchestration-v2/testkit/OrchestrationBuilders.ts";
+import { configTest, layerNodePlatform } from "../../testUtils/layers.ts";
 
 const decodeMcpAttachmentInput = Schema.decodeUnknownEffect(McpAttachmentInput);
 const decodeThreadReadResult = Schema.decodeUnknownEffect(OrchestratorMcpThreadReadResult);
@@ -374,12 +374,8 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
         Layer.provide(McpProviderSessions.layer),
         Layer.provide(PreviewBrowser.layer),
-        Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-html-render-" })),
-        Layer.provide(
-          DocumentText.layer.pipe(
-            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-          ),
-        ),
+        Layer.provide(configTest("t3-mcp-html-render-")),
+        Layer.provide(DocumentText.layer.pipe(Layer.provideMerge(layerNodePlatform))),
         Layer.provide(FetchHttpClient.layer),
         Layer.provide(
           Layer.mock(ThreadManagement.ThreadManagementService)({
@@ -1346,12 +1342,8 @@ it.effect("only the caller that prepared a pending upload can discard it", () =>
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
         Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
         Layer.provide(AssetSigner.layer.pipe(Layer.provideMerge(ServerSecretStore.layer))),
-        Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-attachment-" })),
-        Layer.provide(
-          DocumentText.layer.pipe(
-            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-          ),
-        ),
+        Layer.provide(configTest("t3-mcp-attachment-")),
+        Layer.provide(DocumentText.layer.pipe(Layer.provideMerge(layerNodePlatform))),
         Layer.provide(NodeCrypto.layer),
       ),
     ),
@@ -1437,10 +1429,10 @@ it.effect("stages only caller-owned local files and enforces the combined attach
   }).pipe(
     Effect.scoped,
     Effect.provide(
-      ServerConfig.layerTest(process.cwd(), { prefix: "mcp-local-attachment-test-" }).pipe(
+      configTest("mcp-local-attachment-test-").pipe(
         Layer.provideMerge(ServerSettings.layerTest()),
         Layer.provideMerge(DocumentText.layer),
-        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        Layer.provideMerge(layerNodePlatform),
       ),
     ),
   ),
@@ -1530,12 +1522,8 @@ it.effect.each([
           }),
         ),
         Layer.provide(AssetSigner.layer.pipe(Layer.provideMerge(ServerSecretStore.layer))),
-        Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-attachment-" })),
-        Layer.provide(
-          DocumentText.layer.pipe(
-            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-          ),
-        ),
+        Layer.provide(configTest("t3-mcp-attachment-")),
+        Layer.provide(DocumentText.layer.pipe(Layer.provideMerge(layerNodePlatform))),
         Layer.provide(NodeCrypto.layer),
       ),
     ),

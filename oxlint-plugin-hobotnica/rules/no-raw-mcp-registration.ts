@@ -1,7 +1,7 @@
 import { defineRule } from "@oxlint/plugins";
 import * as Option from "effect/Option";
 
-import { getPropertyName, isIdentifier, unwrapExpression } from "../utils.ts";
+import { TEST_FILE_PATTERN, getPropertyName, isIdentifier, unwrapExpression } from "../utils.ts";
 
 const MCP_SERVER_MODULE = "effect/ai/McpServer";
 const AI_MODULES = new Set(["effect/ai", "effect/ai/index"]);
@@ -19,7 +19,6 @@ const SERVICE_REGISTRATIONS = new Set([
   "addResourceTemplate",
   "addPrompt",
 ]);
-const TEST_FILE_PATTERN = /\.(?:test|spec)\.[cm]?[jt]sx?$/u;
 
 const HOW =
   "Build the handlers with McpToolAccess.toLayer and register them through McpHttpServer's toolkitRegistration.";

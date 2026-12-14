@@ -14,6 +14,7 @@ import * as ServerConfig from "../config.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 import * as DatabaseStorage from "./DatabaseStorage.ts";
 import * as SqliteTestkit from "./Sqlite.testkit.ts";
+import { configTest } from "../testUtils/layers.ts";
 
 const freePages = Effect.map(
   Effect.flatMap(
@@ -33,7 +34,7 @@ const storageLayer = <E>(
     Layer.provide(NodeServices.layer),
   );
 
-const testConfig = ServerConfig.layerTest(process.cwd(), { prefix: "database-storage-" });
+const testConfig = configTest("database-storage-");
 
 it.effect("a new database returns freed pages online without losing data", () =>
   Effect.gen(function* () {

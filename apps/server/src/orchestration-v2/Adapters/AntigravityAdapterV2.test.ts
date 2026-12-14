@@ -61,6 +61,7 @@ import {
   makeAntigravityAdapterV2,
 } from "./AntigravityAdapterV2.ts";
 import { threadFixture } from "../testkit/OrchestrationBuilders.ts";
+import { layerNodePlatform } from "../../testUtils/layers.ts";
 
 const flavor = makeAntigravityAcpAdapterFlavor({
   instanceId: ProviderInstanceId.make("antigravity-test"),
@@ -212,9 +213,7 @@ const layerSession = Layer.mergeAll(
   NodeCrypto.layer,
   IdAllocator.layer,
   McpProviderSessions.layer,
-  TestProviderHost.layer().pipe(
-    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-  ),
+  TestProviderHost.layer().pipe(Layer.provide(layerNodePlatform)),
 );
 
 describe("AntigravityAdapterV2 compaction", () => {

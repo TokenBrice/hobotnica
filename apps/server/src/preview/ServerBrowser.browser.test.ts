@@ -1,5 +1,3 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
 import { EnvironmentId, ProviderInstanceId, ThreadId } from "@hobotnica/contracts";
 import * as Effect from "effect/Effect";
@@ -8,7 +6,6 @@ import * as PubSub from "effect/PubSub";
 import { chromium, type BrowserContext } from "playwright-core";
 import { beforeEach, expect, vi } from "vite-plus/test";
 
-import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as Broker from "../mcp/PreviewAutomationBroker.ts";
 import {
@@ -19,6 +16,7 @@ import {
 import * as Manager from "./Manager.ts";
 import * as PreviewBrowser from "./PreviewBrowser.ts";
 import * as ServerBrowser from "./ServerBrowser.ts";
+import { configTest, layerNodePlatform } from "../testUtils/layers.ts";
 
 // Real-Chromium cases; CI runs them in the test_server_browser job (see serverCiExcludes.ts).
 // Each case hands the pool its own real context; the mocked unit cases live in ServerBrowser.test.ts.
@@ -58,10 +56,7 @@ const dependencies = Layer.mergeAll(
     executable: Effect.die("the test hands the pool its own browser"),
     installed: Effect.die("the test hands the pool its own browser"),
   }),
-).pipe(
-  Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-server-browser-" })),
-  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-);
+).pipe(Layer.provideMerge(configTest("t3-server-browser-")), Layer.provideMerge(layerNodePlatform));
 const layer = ServerBrowser.layer.pipe(Layer.provideMerge(dependencies));
 const executable = testBrowserExecutable();
 

@@ -8,7 +8,6 @@ import {
   type ServerSettings,
   type ServerSettingsError,
 } from "@hobotnica/contracts";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { it as effectIt } from "@effect/vitest";
@@ -37,6 +36,7 @@ import {
   seedLocalGlmInstance,
 } from "./ProviderInstanceRegistryHydration.ts";
 import { ProviderInstanceRegistryMutator } from "./ProviderInstanceRegistryMutator.ts";
+import { configTest, layerNodePlatform } from "../testUtils/layers.ts";
 
 const projectId = ProjectId.make("project-a");
 const instanceId = ProviderInstanceId.make("codex_work");
@@ -132,7 +132,7 @@ describe("seedDevReplayInstance", () => {
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
-          ServerConfig.layerTest(process.cwd(), { prefix: "t3-dev-replay-seed-" }),
+          configTest("t3-dev-replay-seed-"),
           ServerSettingsService.layerTest({
             providerInstances: {
               [DEV_REPLAY_INSTANCE_ID]: {
@@ -636,7 +636,7 @@ describe("seedLocalGlmInstance ownership", () => {
       Effect.provide(
         Layer.mergeAll(
           settingsWithConcurrentWrite(initialProviderInstances, concurrentWrite),
-          ServerConfig.layerTest(process.cwd(), { prefix: "t3-glm-owner-state-" }),
+          configTest("t3-glm-owner-state-"),
         ).pipe(Layer.provideMerge(NodeServices.layer)),
       ),
     );
@@ -909,10 +909,8 @@ describe("v0.3.3 GLM upgrade", () => {
   const layerWithSecrets = ServerSettingsModule.layer.pipe(
     Layer.provideMerge(ServerSecretStore.layer),
     Layer.provideMerge(Layer.fresh(SqliteTestkit.layerMemory)),
-    Layer.provideMerge(
-      Layer.fresh(ServerConfig.layerTest(process.cwd(), { prefix: "t3-glm-upgrade-" })),
-    ),
-    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    Layer.provideMerge(Layer.fresh(configTest("t3-glm-upgrade-"))),
+    Layer.provideMerge(layerNodePlatform),
   );
 
   effectIt.effect(

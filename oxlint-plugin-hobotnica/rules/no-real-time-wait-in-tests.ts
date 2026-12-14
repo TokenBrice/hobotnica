@@ -1,15 +1,21 @@
 import { defineRule, type ESTree } from "@oxlint/plugins";
 import * as Option from "effect/Option";
 
-import { getPropertyName, isIdentifier, unwrapExpression } from "../utils.ts";
-
-const TEST_FILE_PATTERN = /\.(?:test|spec)\.[cm]?[jt]sx?$/u;
+import {
+  TEST_FILE_PATTERN,
+  findAncestor,
+  getPropertyName,
+  isFunctionNode,
+  isIdentifier,
+  memberName,
+  unwrapExpression,
+} from "../utils.ts";
+import { isCoveredByPollingLoop } from "./no-polling-loop-in-tests.ts";
 const TEST_CLOCK_DRIVERS = new Set(["adjust", "setTime"]);
 const TIMER_PROMISES_MODULES = new Set(["node:timers/promises", "timers/promises"]);
 const TIMER_FUNCTIONS = new Set(["setTimeout", "setInterval", "setImmediate"]);
 const SCHEDULE_WAITS = new Set(["spaced", "fixed", "exponential"]);
 const TESTER_ROOTS = new Set(["it", "test"]);
-const FUNCTIONS = new Set(["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"]);
 
 const REAL_CLOCK_MESSAGE =
   "Real-clock wait in a test. Await the `Deferred`/`Queue`/event that marks the milestone, or run under `it.effect` and `TestClock.adjust`. `it.live` is for subprocess/network fixtures, not for sleeping.";
@@ -115,19 +121,6 @@ const enclosingTester = (node: ESTree.Node): Option.Option<Tester> => {
   return tester;
 };
 
-const memberCallName = (callee: unknown): Option.Option<readonly [string, string]> => {
-  const expression = unwrapExpression(callee);
-  if (Option.isNone(expression) || expression.value.type !== "MemberExpression") {
-    return Option.none();
-  }
-  const object = unwrapExpression(expression.value.object);
-  const property = getPropertyName(expression.value.property);
-  if (Option.isNone(property) || Option.isNone(object) || object.value.type !== "Identifier") {
-    return Option.none();
-  }
-  return Option.some([object.value.name, property.value] as const);
-};
-
 const LOOPS = new Set([
   "DoWhileStatement",
   "ForInStatement",
@@ -141,7 +134,7 @@ const LOOPS = new Set([
 const isPollingLoopStep = (node: ESTree.Node): boolean => {
   let statement: ESTree.Node | null = node.parent;
   while (statement && statement.type !== "ExpressionStatement") {
-    if (FUNCTIONS.has(statement.type)) return false;
+    if (isFunctionNode(statement)) return false;
     statement = statement.parent;
   }
   const block = statement?.parent;
@@ -160,12 +153,8 @@ const isPromiseExecutor = (fn: ESTree.Node) => {
 };
 
 const isInsidePromiseExecutor = (node: ESTree.Node): boolean => {
-  let current = node.parent;
-  while (current) {
-    if (FUNCTIONS.has(current.type)) return isPromiseExecutor(current);
-    current = current.parent;
-  }
-  return false;
+  const fn = findAncestor(node, isFunctionNode);
+  return fn !== undefined && isPromiseExecutor(fn);
 };
 
 export default defineRule({
@@ -190,7 +179,7 @@ export default defineRule({
       if (expression.value.type === "Identifier") {
         return timerPromiseLocals.has(expression.value.name);
       }
-      return Option.match(memberCallName(callee), {
+      return Option.match(memberName(callee), {
         onNone: () => false,
         onSome: ([object, property]) =>
           timerPromiseNamespaces.has(object) && TIMER_FUNCTIONS.has(property),
@@ -222,6 +211,8 @@ export default defineRule({
         }
       },
       CallExpression(node) {
+        // no-polling-loop-in-tests reports the whole loop; a second report per wait is noise.
+        if (isCoveredByPollingLoop(node)) return;
         const reportFor = (message: string) => context.report({ node: node.callee, message });
 
         if (
@@ -237,7 +228,7 @@ export default defineRule({
           return;
         }
 
-        const name = memberCallName(node.callee);
+        const name = memberName(node.callee);
         if (Option.isNone(name)) return;
         const [object, property] = name.value;
         if (object === "TestClock" && TEST_CLOCK_DRIVERS.has(property)) {

@@ -1,5 +1,4 @@
 import { assert, it } from "@effect/vitest";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
@@ -37,6 +36,7 @@ import * as ProjectFaviconResolver from "./ProjectFaviconResolver.ts";
 import * as ProjectService from "./ProjectService.ts";
 import * as RepositoryIdentityResolver from "./RepositoryIdentityResolver.ts";
 import * as ManagedProjectFolders from "./ManagedProjectFolders.ts";
+import { layerNodePlatform } from "../testUtils/layers.ts";
 
 const layerGitWorkflow = (vcsProcess?: Layer.Layer<VcsProcess.VcsProcess>) =>
   GitWorkflow.layer.pipe(
@@ -86,7 +86,7 @@ const layer = (baseDir: string, options?: HarnessOptions) =>
     Layer.provideMerge(SqliteTestkit.layerMemory),
     Layer.provideMerge(ServerSettings.layerTest()),
     Layer.provideMerge(ServerConfig.layerTest(baseDir, baseDir)),
-    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    Layer.provideMerge(layerNodePlatform),
   );
 
 const withScratch = <A, E>(
@@ -106,7 +106,7 @@ const withScratch = <A, E>(
     const fileSystem = yield* FileSystem.FileSystem;
     const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-managed-folders-" });
     return yield* body({ baseDir }).pipe(Effect.provide(layer(baseDir, options)));
-  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+  }).pipe(Effect.scoped, Effect.provide(layerNodePlatform));
 
 const git = (cwd: string, args: ReadonlyArray<string>) =>
   ProcessRunner.ProcessRunner.pipe(
@@ -149,7 +149,7 @@ it.effect("offers nothing, and says why once, when the data dir sits inside a Gi
     );
     assert.equal(warnings.length, 1);
     assert.include(warnings[0], baseDir);
-  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+  }).pipe(Effect.scoped, Effect.provide(layerNodePlatform));
 });
 
 it.effect("offers a Scratch folder when Git is not installed", () =>
@@ -210,10 +210,7 @@ it.effect("offers the Scratch folder once a Git check that timed out is asked ag
               }),
           });
         }),
-      ).pipe(
-        Layer.provide(ProcessRunner.layer),
-        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-      ),
+      ).pipe(Layer.provide(ProcessRunner.layer), Layer.provide(layerNodePlatform)),
     },
   ),
 );

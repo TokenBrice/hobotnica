@@ -37,6 +37,7 @@ import * as ProjectionMaintenance from "../ProjectionMaintenance.ts";
 import * as ProjectionStore from "../ProjectionStore.ts";
 import * as ProjectStore from "../ProjectStore.ts";
 import * as ProviderAdapterRegistry from "../ProviderAdapterRegistry.ts";
+import * as ProviderAdapterRegistryTestkit from "../ProviderAdapterRegistry.testkit.ts";
 import * as ProviderAuthService from "../../provider/ProviderAuthService.ts";
 import * as ProviderContinuationRequests from "@hobotnica/provider-core/server/ProviderContinuationRequests";
 import * as ProviderContinuationService from "../ProviderContinuationService.ts";
@@ -255,6 +256,28 @@ export function layerProviderReplay<Transcript extends ProviderReplayTranscript,
   );
   return layerWithRegistry(scenario, layerRegistry, options);
 }
+
+/**
+ * An in-memory orchestrator over `adapters` with its effect worker off, plus the shared database
+ * and projection store: the setup of tests that dispatch commands but never run a provider.
+ */
+export const replayHarnessLayer = (
+  name: string,
+  adapters: ReadonlyArray<ProviderAdapter.ProviderAdapterV2["Service"]>,
+  options: Omit<Parameters<typeof layerWithRegistry>[2] & {}, "databaseLayer"> = {},
+) => {
+  const layerDatabase = SqliteTestkit.layerMemory;
+  return Layer.mergeAll(
+    layerDatabase,
+    ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
+    EffectOutbox.layer.pipe(Layer.provide(layerDatabase)),
+    layerWithRegistry({ name }, ProviderAdapterRegistryTestkit.layerFromAdapters(adapters), {
+      runEffectWorker: false,
+      ...options,
+      databaseLayer: layerDatabase,
+    }),
+  );
+};
 
 export function layerWithRegistry<Error>(
   scenario: Pick<OrchestratorV2ProviderReplayScenario, "name" | "runtimePolicyOverride">,

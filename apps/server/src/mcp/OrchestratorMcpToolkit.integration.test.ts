@@ -1,7 +1,5 @@
 import { layerTestSubagentActivity, liveThreadShell } from "./McpToolAccess.testkit.ts";
 import * as NodeURL from "node:url";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import {
   CommandId,
@@ -65,6 +63,7 @@ import {
   makeThreadProjection,
   type SubagentInput,
 } from "./OrchestratorMcpService.testkit.ts";
+import { layerNodePlatform } from "../testUtils/layers.ts";
 
 const layerOrchestratorToolkit = McpHttpServer.layerOrchestratorToolkit.pipe(
   Layer.provide(layerTestSubagentActivity),
@@ -269,30 +268,29 @@ const delegatedTaskStatusTranscriptFile = new URL(
   import.meta.url,
 );
 
-const readDelegatedTaskStatusTranscript = Effect.fn("readDelegatedTaskStatusTranscript")(
-  function* (followupResult: string) {
-    const fs = yield* FileSystem.FileSystem;
-    const text = yield* fs.readFileString(NodeURL.fileURLToPath(delegatedTaskStatusTranscriptFile));
-    // The recording names the parent, then the child, after the fixture's titles; this test's differ.
-    const threadNames = ["MCP replay parent", delegatedPrompt];
-    const transcript = yield* decodeProviderReplayNdjson(
-      text
-        .replaceAll(queuedFollowupResult, followupResult)
-        .replace(
-          /"name":"Replay fixture: delegated_task_status"/g,
-          () => `"name":${JSON.stringify(threadNames.shift())}`,
-        ),
-    );
-    // The recording ends when the recorder closes the app-server while the parent
-    // turn is still open. This test keeps acting as that parent afterwards, and
-    // replaying the exit would kill the shared process and fail the parent run.
-    return {
-      ...transcript,
-      entries: transcript.entries.filter((entry) => entry.type !== "runtime_exit"),
-    };
-  },
-  Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-);
+const readDelegatedTaskStatusTranscript = Effect.fn("readDelegatedTaskStatusTranscript")(function* (
+  followupResult: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const text = yield* fs.readFileString(NodeURL.fileURLToPath(delegatedTaskStatusTranscriptFile));
+  // The recording names the parent, then the child, after the fixture's titles; this test's differ.
+  const threadNames = ["MCP replay parent", delegatedPrompt];
+  const transcript = yield* decodeProviderReplayNdjson(
+    text
+      .replaceAll(queuedFollowupResult, followupResult)
+      .replace(
+        /"name":"Replay fixture: delegated_task_status"/g,
+        () => `"name":${JSON.stringify(threadNames.shift())}`,
+      ),
+  );
+  // The recording ends when the recorder closes the app-server while the parent
+  // turn is still open. This test keeps acting as that parent afterwards, and
+  // replaying the exit would kill the shared process and fail the parent run.
+  return {
+    ...transcript,
+    entries: transcript.entries.filter((entry) => entry.type !== "runtime_exit"),
+  };
+}, Effect.provide(layerNodePlatform));
 
 function makeProviderSnapshot(input: {
   readonly instanceId: ProviderInstanceId;
@@ -439,7 +437,7 @@ describe("orchestrator MCP toolkit", () => {
             Layer.provide(layerOrchestration),
           ),
         ),
-        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        Layer.provide(layerNodePlatform),
       );
 
       yield* Effect.gen(function* () {

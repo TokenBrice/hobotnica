@@ -10,6 +10,7 @@
 //   vp run check:changed --exact-base <ref>  compare against <ref> itself, as the pre-push hook does
 //   vp run check:changed --concurrency 1  run the steps one at a time
 //   vp run check:changed --no-fail-fast   finish every step after one fails
+//   vp run check:changed --server-suite   also run CI's server shards, transfer and browser tests
 //
 // Uncommitted and untracked files count. Affected packages come from
 // .github/scripts/ci-changes.cjs, the same mapping CI uses to gate its jobs.
@@ -371,7 +372,47 @@ export interface PlannedCommand {
   readonly args: ReadonlyArray<string>;
   readonly weight?: number;
   readonly lock?: "vitest" | "cargo";
+  // Relative to the repository root.
+  readonly cwd?: string;
 }
+
+// The commands of ci.yml's test_server and test_server_browser jobs, run from apps/server
+// (check-changed.test.ts pins them to the workflow).
+export const SERVER_SUITE_SHARDS = 4;
+export const serverSuiteCommands = (
+  concurrency: number,
+  browser: boolean,
+): ReadonlyArray<PlannedCommand> => {
+  const workers = Math.min(concurrency, VITEST_WORKERS);
+  const lane = (name: string, args: ReadonlyArray<string>, weight = 1): PlannedCommand => ({
+    name,
+    args: ["test", "run", ...args],
+    weight,
+    lock: "vitest",
+    cwd: "apps/server",
+  });
+  return [
+    ...Array.from({ length: SERVER_SUITE_SHARDS }, (_, index) =>
+      lane(
+        `server shard ${index + 1}/${SERVER_SUITE_SHARDS}`,
+        [
+          "--shard",
+          `${index + 1}/${SERVER_SUITE_SHARDS}`,
+          "--project",
+          "parallel",
+          "--project",
+          "isolated",
+          "--project",
+          "serial",
+          `--maxWorkers=${workers}`,
+        ],
+        workers,
+      ),
+    ),
+    lane("server transfer budgets", ["--project", "transfer"]),
+    ...(browser ? [lane("server browser tests", ["--project", "browser"])] : []),
+  ];
+};
 
 // Tests of a changed file that no test beside it covers.
 export const RELATED_TESTS: ReadonlyArray<readonly [RegExp, ReadonlyArray<string>]> = [
@@ -397,7 +438,10 @@ export const RELATED_TESTS: ReadonlyArray<readonly [RegExp, ReadonlyArray<string
       "scripts/generate-cockpit-wire-types.test.ts",
     ],
   ],
-  [/^\.github\/scripts\/ci-changes\.cjs$/, ["scripts/check-changed.test.ts"]],
+  [
+    /^\.github\/(?:scripts\/ci-changes\.cjs|workflows\/ci\.yml)$/,
+    ["scripts/check-changed.test.ts"],
+  ],
   [
     /^apps\/server\/src\/testUtils\/(?:serverCiExcludes\.ts|shardWeights\.json|parallelServerTests\.(?:json|ts)|weightedShardSequencer\.ts)$/,
     ["apps/server/src/testUtils/serverCiJobs.test.ts"],
@@ -804,6 +848,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   readonly timeout: Option.Option<number>;
   readonly totalTimeout: Option.Option<number>;
   readonly failFast: boolean;
+  readonly serverSuite: boolean;
 }) {
   const startedAt = yield* Clock.currentTimeMillis;
   const fs = yield* FileSystem.FileSystem;
@@ -932,7 +977,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const snapshot = Effect.fnUntraced(function* (changes: typeof listed) {
     const hash = NodeCrypto.createHash("sha256");
     // CI changes test behavior (vite.config.ts rejects .only under CI).
-    hash.update(`${process.version}\0${base}\0${ci}\0`);
+    hash.update(`${process.version}\0${base}\0${ci}\0server-suite=${input.serverSuite}\0`);
     for (const [index, name] of BROWSER_ENV.entries()) {
       hash.update(`${name}=${browserEnv[index]}\0`);
     }
@@ -1073,9 +1118,16 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     }),
   ).pipe(Effect.catch((error) => Effect.succeed({ ok: false, output: error.message })));
 
+  const serverSuite = input.serverSuite ? serverSuiteCommands(concurrency, browser) : [];
+  const ciOnly = input.serverSuite
+    ? plan.ciOnly.filter((job) => !job.startsWith("server "))
+    : plan.ciOnly;
   const steps: Array<Step<never>> = [
     ...(plan.runPatchCheck ? [{ name: "unused patches", run: checkPatches }] : []),
-    ...plan.commands.map(({ args, ...command }) => ({ ...command, run: vp(args) })),
+    ...[...plan.commands, ...serverSuite].map(({ args, cwd, ...command }) => ({
+      ...command,
+      run: vp(args, cwd === undefined ? root : inRoot(cwd)),
+    })),
   ];
 
   const results = yield* runSteps(steps, {
@@ -1100,8 +1152,9 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       "  cancelled: stopped after the first FAIL; pass --no-fail-fast to run every step.",
     );
   }
-  if (plan.ciOnly.length > 0) summary.push(`  CI also runs: ${plan.ciOnly.join(", ")}`);
-  if (plan.browserTestsSkipped) summary.push("  browser tests skipped: no local Chromium found");
+  if (ciOnly.length > 0) summary.push(`  CI also runs: ${ciOnly.join(", ")}`);
+  if (plan.browserTestsSkipped || (input.serverSuite && !browser))
+    summary.push("  browser tests skipped: no local Chromium found");
   if (!plan.runPatchCheck)
     summary.push("  unused patch check skipped: no dependency files changed");
   if (!plan.commands.some((command) => command.name.startsWith("knip")))
@@ -1174,6 +1227,12 @@ export const checkChangedCommand = Command.make(
         "Kill the running steps and skip the queued ones after the first FAIL (not TIMEOUT). On by default; --no-fail-fast runs every step.",
       ),
       Flag.withDefault(true),
+    ),
+    serverSuite: Flag.Boolean("server-suite").pipe(
+      Flag.withDescription(
+        "Also run CI's full server suite: its four shards, the transfer budgets and, with a local Chromium, the browser tests. Release pushes need it.",
+      ),
+      Flag.withDefault(false),
     ),
   },
   (input) =>

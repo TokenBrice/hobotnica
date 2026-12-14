@@ -5,7 +5,6 @@ import {
   MessageId,
   NodeId,
   ProjectId,
-  ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
@@ -17,37 +16,17 @@ import {
 } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
-import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/codexIdentity.ts";
-import * as EffectOutbox from "./EffectOutbox.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import * as ProviderAdapterRegistryTestkit from "./ProviderAdapterRegistry.testkit.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
-import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import { commands, providerThreadFixture, runFixture } from "./testkit/OrchestrationBuilders.ts";
+import { makeStubAdapter } from "../testUtils/layers.ts";
 
 const instanceId = ProviderInstanceId.make("codex");
 const modelSelection = { instanceId, model: "gpt-5.1-codex" };
-const adapter = {
-  instanceId,
-  driver: ProviderDriverKind.make("codex"),
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
-  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
-  openSession: () => Effect.die("No provider process needed for record controls"),
-} as ProviderAdapter.ProviderAdapterV2["Service"];
-const layerDatabase = SqliteTestkit.layerMemory;
-const layerTest = Layer.mergeAll(
-  layerDatabase,
-  ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
-  EffectOutbox.layer.pipe(Layer.provide(layerDatabase)),
-  ProviderReplayHarness.layerWithRegistry(
-    { name: "secret-request-record" },
-    ProviderAdapterRegistryTestkit.layerFromAdapters([adapter]),
-    { databaseLayer: layerDatabase, runEffectWorker: false },
-  ),
-);
+const adapter = makeStubAdapter("No provider process needed for record controls");
+const layerTest = ProviderReplayHarness.replayHarnessLayer("secret-request-record", [adapter]);
 
 const projectId = ProjectId.make("project:secret-request-record");
 const threadId = ThreadId.make("thread:secret-request-record");

@@ -7,7 +7,6 @@ import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
-import * as ServerConfig from "../config.ts";
 import * as ModelManifest from "./ModelManifest.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
 import * as ProviderLatestVersions from "@hobotnica/provider-core/server/ProviderLatestVersions";
@@ -21,6 +20,7 @@ import {
   ProviderCompatibilityPolicy,
   resolveProviderCompatibility,
 } from "./providerCompatibility.ts";
+import { configTest } from "../testUtils/layers.ts";
 import bundledManifest from "./model-manifest.json" with { type: "json" };
 
 const decodeCompatibilityPolicies = Schema.decodeUnknownSync(
@@ -232,9 +232,7 @@ it.effect("the static policy classifies provider health after a refresh", () =>
         streamChanges: Stream.empty,
         subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
       }),
-      ServerConfig.layerTest(process.cwd(), { prefix: "compatibility-registry-test" }).pipe(
-        Layer.provideMerge(NodeServices.layer),
-      ),
+      configTest("compatibility-registry-test").pipe(Layer.provideMerge(NodeServices.layer)),
     );
     yield* Effect.gen(function* () {
       const registry = yield* ProviderRegistry.ProviderRegistry;

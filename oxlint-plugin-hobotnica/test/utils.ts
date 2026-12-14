@@ -55,7 +55,13 @@ interface RuleHarness {
     NodeServices.NodeServices
   >;
   readonly valid: (name: string, source: string) => void;
-  readonly invalid: (name: string, source: string, assertion?: (output: string) => void) => void;
+  // Expects exactly one diagnostic unless `diagnostics` gives the count, or "any" for at least one.
+  readonly invalid: (
+    name: string,
+    source: string,
+    assertion?: (output: string) => void,
+    diagnostics?: number | "any",
+  ) => void;
 }
 
 interface RuleHarnessOptions {
@@ -158,13 +164,15 @@ export const createOxlintRuleHarness = (
         it.effect("passes", () => run(source));
       });
     },
-    invalid(name, source, assertion) {
+    invalid(name, source, assertion, diagnostics = 1) {
       test(name, (it) => {
         it.effect("reports the rule diagnostic", () =>
           runAndExpectFailure(source).pipe(
             Effect.tap((output) =>
               Effect.sync(() => {
-                assert.match(output, new RegExp(diagnosticRuleName));
+                const reported = output.match(new RegExp(diagnosticRuleName, "g"))?.length ?? 0;
+                if (diagnostics === "any") assert.isAbove(reported, 0, output);
+                else assert.strictEqual(reported, diagnostics, output);
                 assertion?.(output);
               }),
             ),

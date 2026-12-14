@@ -1,5 +1,3 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
@@ -24,6 +22,7 @@ import * as PreviewBrowser from "../../../preview/PreviewBrowser.ts";
 import * as McpHttpServer from "../../McpHttpServer.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "../../McpToolAccess.testkit.ts";
+import { configTest, layerNodePlatform } from "../../../testUtils/layers.ts";
 
 const threadId = ThreadId.make("thread:html-image-permission");
 const providerThreadId = ProviderThreadId.make("provider-thread:html-image-permission");
@@ -146,10 +145,6 @@ it.effect("only inlines workspace images for supervised HTML tool callers", () =
       yield* checkAllowed(outside);
     }).pipe(Effect.provide(registration));
   }).pipe(
-    Effect.provide(
-      ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-html-scope-" }).pipe(
-        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-      ),
-    ),
+    Effect.provide(configTest("t3-mcp-html-scope-").pipe(Layer.provideMerge(layerNodePlatform))),
   ),
 );

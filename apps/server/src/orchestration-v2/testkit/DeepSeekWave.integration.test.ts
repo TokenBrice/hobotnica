@@ -46,6 +46,7 @@ import * as ThreadManagementService from "../ThreadManagementService.ts";
 import * as WaveCoordinator from "../WaveCoordinator.ts";
 import * as ProviderReplayHarness from "./ProviderReplayHarness.ts";
 import { commands } from "./OrchestrationBuilders.ts";
+import { layerNodePlatform } from "../../testUtils/layers.ts";
 
 const instanceId = ProviderInstanceId.make("deepseek");
 const modelSelection = { instanceId, model: "model-one" };
@@ -274,11 +275,11 @@ it.live(
               ProviderEventLoggers.ProviderEventLoggers,
               ProviderEventLoggers.NoOpProviderEventLoggers,
             ),
-          ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+          ).pipe(Layer.provideMerge(layerNodePlatform)),
         ),
       );
       const database = SqlitePersistence.layerFromPath(path.join(temp, "state.sqlite")).pipe(
-        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        Layer.provide(layerNodePlatform),
       );
       const scenario = { name: "deepseek-wave", runtimePolicyOverride: { cwd: workspace } };
       const options = {

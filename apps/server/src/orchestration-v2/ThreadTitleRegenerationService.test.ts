@@ -7,7 +7,6 @@ import {
   EventId,
   MessageId,
   ProjectId,
-  ProviderDriverKind,
   ProviderInstanceId,
   ProviderThreadId,
   RunId,
@@ -26,7 +25,6 @@ import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
-import { CodexProviderCapabilitiesV2 } from "./Adapters/codexIdentity.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
@@ -37,7 +35,6 @@ import * as ThreadTitleRegeneration from "./ThreadTitleRegenerationService.ts";
 import { formatThreadTitleContext } from "@hobotnica/provider-core/server/threadTitleContext";
 import { markHistoricalSideChat } from "./testkit/HistoricalSideChat.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
-import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import {
   commands,
   events,
@@ -45,6 +42,7 @@ import {
   providerThreadFixture,
   runFixture,
 } from "./testkit/OrchestrationBuilders.ts";
+import { makeStubAdapter } from "../testUtils/layers.ts";
 
 const projectId = ProjectId.make("project:title-regeneration");
 const modelSelection = {
@@ -52,13 +50,9 @@ const modelSelection = {
   model: "gpt-5.1-codex",
 } as const;
 
-const adapter = {
+const adapter = makeStubAdapter("provider execution is disabled in title regeneration tests", {
   instanceId: modelSelection.instanceId,
-  driver: ProviderDriverKind.make("codex"),
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
-  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
-  openSession: () => Effect.die("provider execution is disabled in title regeneration tests"),
-} as ProviderAdapter.ProviderAdapterV2["Service"];
+});
 
 function makeHarness(
   options: {

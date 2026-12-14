@@ -1,6 +1,4 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import type { ServerSettings } from "@hobotnica/contracts";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -14,6 +12,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as ServerConfig from "../config.ts";
 import * as Settings from "../serverSettings.ts";
 import { make, mapCaelestiaScheme, meetsWcagAa } from "./ThemeSyncService.ts";
+import { layerNodePlatform } from "../testUtils/layers.ts";
 
 const scheme = (surface = "121019", mode = "dark", extraColours = {}) =>
   JSON.stringify({
@@ -260,7 +259,7 @@ it.effect(
       expect(Option.isSome(afterReplacement)).toBe(true);
       expect(yield* fs.exists(path.join(oldDirectory, "scheme.json"))).toBe(true);
       expect(yield* fs.readFileString(background)).toBe("#14111a");
-    }).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
+    }).pipe(Effect.provide(layerNodePlatform)),
 );
 
 it.effect("writes the Nightrunner background by default and clears it for Obsidian", () =>
@@ -301,5 +300,5 @@ it.effect("writes the Nightrunner background by default and clears it for Obsidi
         ),
       ),
     );
-  }).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
+  }).pipe(Effect.provide(layerNodePlatform)),
 );

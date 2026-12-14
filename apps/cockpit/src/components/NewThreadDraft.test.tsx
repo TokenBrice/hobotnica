@@ -1,5 +1,4 @@
 import type {
-  WireOrchestrationProjectShell,
   WireOrchestrationV2ThreadLaunchResult,
   WireOrchestrationV2ThreadShell,
   WireProjectEnsureScratchResult,
@@ -16,27 +15,15 @@ import type { CockpitStoreState } from "../state/store/types.ts";
 import type { NewThreadDraftProps } from "./NewThreadDraft.tsx";
 import {
   makeClaudeProvider,
-  useCockpitTestRoot,
+  makeProject as makeProjectShell,
   makeThreadShell,
+  useCockpitTestRoot,
 } from "../testUtils/cockpitFixtures.ts";
 
-const T0 = "2026-11-27T10:00:00.000Z";
+const makeProject = (id: string, title: string, workspaceRoot: string) =>
+  makeProjectShell({ id, title, workspaceRoot, defaultModelSelection: null });
 
-function makeProject(
-  id: string,
-  title: string,
-  workspaceRoot: string,
-): WireOrchestrationProjectShell {
-  return {
-    id,
-    title,
-    workspaceRoot,
-    defaultModelSelection: null,
-    scripts: [],
-    createdAt: T0,
-    updatedAt: T0,
-  };
-}
+const T0 = "2026-11-27T10:00:00.000Z";
 
 describe("NewThreadDraft delayed lazy mount focus", () => {
   let container: HTMLDivElement;

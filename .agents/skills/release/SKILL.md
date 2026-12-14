@@ -17,7 +17,7 @@ disable-model-invocation: true
 
    [release-bump.mjs](../../../scripts/release-bump.mjs) updates every version manifest, inserts the `## [X.Y.Z] - <date>` heading under **Unreleased** in [CHANGELOG.md](../../../CHANGELOG.md), and rewrites the compare links. Write the release notes under that heading if it warns they are missing.
 
-2. **Verify locally.** Run `vp run check:versions`, then the rest of the gate in [05_release.md](../../../docs/operations/05_release.md).
+2. **Verify locally.** Run `vp run check:versions` and `vp run check:changed --server-suite` (plain `check:changed` skips CI's server shards), then the rest of the gate in [05_release.md](../../../docs/operations/05_release.md). Do not push while either fails.
 3. **Push.** Commit the bump and push it to `main`. When CI succeeds on that commit, [auto-release.yml](../../../.github/workflows/auto-release.yml) tags `vX.Y.Z` through `workflow_run` and dispatches [release.yml](../../../.github/workflows/release.yml), which publishes the changelog section to GitHub Releases.
 4. **Watch.** Follow CI, Auto Release and Release with `gh run list --branch main` and `gh run watch <run-id>`, then confirm the GitHub release points at the tag with the expected notes.
 

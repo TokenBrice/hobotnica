@@ -113,6 +113,7 @@ import {
   subagentFixture,
   turnItemFixture,
 } from "./testkit/OrchestrationBuilders.ts";
+import { layerNodePlatform, makeStubAdapter } from "../testUtils/layers.ts";
 
 const layerPlatformTest = Layer.mergeAll(
   DocumentText.layer.pipe(Layer.provide(NodeServices.layer)),
@@ -120,7 +121,7 @@ const layerPlatformTest = Layer.mergeAll(
     runForThread: () => Effect.succeed({ status: "no-script" }),
     isActive: () => Effect.succeed(false),
   }),
-  Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
+  layerNodePlatform,
   Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
     resolveLink: () => Effect.die("unused title link"),
   }),
@@ -154,13 +155,9 @@ const layerProjectServiceTest = Layer.mock(ProjectService.ProjectService)({
 });
 
 const driver = ProviderDriverKind.make("codex");
-const orchestrationAdapter = {
+const orchestrationAdapter = makeStubAdapter("sessions are not used by lifecycle tests", {
   instanceId: modelSelection.instanceId,
-  driver,
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
-  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
-  openSession: () => Effect.die("sessions are not used by lifecycle tests"),
-} as ProviderAdapter.ProviderAdapterV2["Service"];
+});
 const providerInstance = {
   instanceId: modelSelection.instanceId,
   driverKind: driver,

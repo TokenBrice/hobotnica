@@ -2,24 +2,8 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { installChunkReloadGuard, recordChunkReloadAttempt } from "./chunkReloadGuard.ts";
 import { createCockpitStore } from "./cockpitStore.ts";
-import { PERSISTENCE_KEYS, readPersistedDrafts, type StorageLike } from "./localPersistence.ts";
-
-function makeMemoryStorage(): StorageLike {
-  const data = new Map<string, string>();
-  return {
-    get length() {
-      return data.size;
-    },
-    key: (index) => [...data.keys()][index] ?? null,
-    getItem: (key) => data.get(key) ?? null,
-    setItem: (key, value) => {
-      data.set(key, value);
-    },
-    removeItem: (key) => {
-      data.delete(key);
-    },
-  };
-}
+import { PERSISTENCE_KEYS, readPersistedDrafts } from "./localPersistence.ts";
+import { makeMemoryStorage } from "../testUtils/cockpitFixtures.ts";
 
 function dispatchPreloadError(target: EventTarget): Event {
   const event = new Event("vite:preloadError", { cancelable: true });

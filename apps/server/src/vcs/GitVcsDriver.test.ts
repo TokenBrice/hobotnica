@@ -1,5 +1,3 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Exit from "effect/Exit";
 import * as Deferred from "effect/Deferred";
 import * as DateTime from "effect/DateTime";
@@ -22,6 +20,7 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
 import * as VcsDriver from "./VcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
+import { layerNodePlatform } from "../testUtils/layers.ts";
 
 const layerServerConfig = ServerConfig.layerTest(process.cwd(), {
   prefix: "t3-git-vcs-contract-",
@@ -32,7 +31,7 @@ const layerGitContract = Layer.mergeAll(
 ).pipe(
   Layer.provide(layerServerConfig),
   Layer.provideMerge(VcsProcess.layer),
-  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  Layer.provideMerge(layerNodePlatform),
 );
 
 const runGit = (cwd: string, args: ReadonlyArray<string>) =>
@@ -156,7 +155,7 @@ it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
           Layer.provideMerge(VcsProcess.layer),
           // The server's spawner stack, as server.ts builds it.
           Layer.provide(ProcessLauncher.layerServer),
-          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          Layer.provideMerge(layerNodePlatform),
         ),
       ),
     ),
@@ -169,10 +168,7 @@ const vcsProcessSpawning = (command: string) =>
     Effect.map(VcsProcess.make, (vcsProcess) =>
       VcsProcess.VcsProcess.of({ run: (input) => vcsProcess.run({ ...input, command }) }),
     ),
-  ).pipe(
-    Layer.provide(ProcessRunner.layer),
-    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-  );
+  ).pipe(Layer.provide(ProcessRunner.layer), Layer.provideMerge(layerNodePlatform));
 
 it.effect("GitVcsDriver treats a missing git executable as outside any repository", () =>
   Effect.gen(function* () {
@@ -184,7 +180,7 @@ it.effect("GitVcsDriver treats a missing git executable as outside any repositor
     );
 
     assert.strictEqual(yield* driver.detectRepository(cwd), null);
-  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  }).pipe(Effect.scoped, Effect.provide(layerNodePlatform)),
 );
 
 it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
@@ -240,7 +236,7 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
 
       const detectionError = yield* driver.detectRepository(process.cwd()).pipe(Effect.flip);
       assert.strictEqual(detectionError._tag, "VcsProcessSpawnError");
-    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    }).pipe(Effect.scoped, Effect.provide(layerNodePlatform)),
 );
 
 it.effect("GitVcsDriver fails repository probes when git cannot read the repository config", () =>
@@ -322,7 +318,7 @@ it.effect("GitVcsDriver reports no repository when old Git answers false before 
     });
 
     assert.equal(yield* driver.detectRepository(globalThis.process.cwd()), null);
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  }).pipe(Effect.provide(layerNodePlatform)),
 );
 
 const gitCommandCount = (operation: string, outcome: string) =>
@@ -375,7 +371,7 @@ it.effect("GitVcsDriver meters each git command once under its operation", () =>
     assert.strictEqual(timing.count, 2);
     assert.strictEqual(timing.sum, 500);
   }).pipe(
-    Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    Effect.provide(layerNodePlatform),
     Effect.provideService(Metric.MetricRegistry, new Map()),
   ),
 );
@@ -399,7 +395,7 @@ it.effect("GitVcsDriver counts an allowed non-zero exit as a success", () =>
     assert.strictEqual(timing.count, 1);
     assert.strictEqual(timing.sum, 250);
   }).pipe(
-    Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    Effect.provide(layerNodePlatform),
     Effect.provideService(Metric.MetricRegistry, new Map()),
   ),
 );
@@ -420,7 +416,7 @@ it.effect("GitVcsDriver counts a failed git command as a failure", () =>
     assert.strictEqual(timing.count, 1);
     assert.strictEqual(timing.sum, 250);
   }).pipe(
-    Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    Effect.provide(layerNodePlatform),
     Effect.provideService(Metric.MetricRegistry, new Map()),
   ),
 );
@@ -450,7 +446,7 @@ it.effect("git metrics finalize cancellation without exposing arbitrary operatio
     assert.strictEqual(timing.count, 1);
     assert.strictEqual(timing.sum, 250);
   }).pipe(
-    Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    Effect.provide(layerNodePlatform),
     Effect.provideService(Metric.MetricRegistry, new Map()),
   ),
 );

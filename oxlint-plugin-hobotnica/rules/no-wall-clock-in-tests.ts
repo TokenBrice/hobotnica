@@ -1,9 +1,8 @@
 import { defineRule, type ESTree } from "@oxlint/plugins";
 import * as Option from "effect/Option";
 
-import { getPropertyName, isIdentifier, unwrapExpression } from "../utils.ts";
+import { TEST_FILE_PATTERN, getPropertyName, isIdentifier, unwrapExpression } from "../utils.ts";
 
-const TEST_FILE_PATTERN = /\.(?:test|spec)\.[cm]?[jt]sx?$/u;
 const WALL_CLOCK_CALLS = new Set([
   "Date.now",
   "performance.now",

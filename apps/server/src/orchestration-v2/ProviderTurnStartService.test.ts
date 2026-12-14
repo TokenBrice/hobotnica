@@ -1,6 +1,5 @@
 import { expandAssistantCitationsForProvider } from "@hobotnica/shared/assistantCitations";
 import { serializeAssistantCitation } from "@hobotnica/shared/testing/assistantCitations";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it, vi } from "vite-plus/test";
 import { it as effectIt } from "@effect/vitest";
@@ -90,6 +89,7 @@ import {
   subagentFixture,
   turnItemFixture,
 } from "./testkit/OrchestrationBuilders.ts";
+import { layerNodePlatform } from "../testUtils/layers.ts";
 
 const isDomainEvent = Schema.is(OrchestrationV2DomainEvent);
 
@@ -2260,7 +2260,7 @@ effectIt.effect.each([
         },
       ]);
     }
-  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  }).pipe(Effect.scoped, Effect.provide(layerNodePlatform)),
 );
 
 effectIt.effect("runs setup for a worktree a send recreated before dispatch", () =>
@@ -2284,7 +2284,7 @@ effectIt.effect("runs setup for a worktree a send recreated before dispatch", ()
     expect(harness.createWorktree).not.toHaveBeenCalled();
     expect(runSetup).toHaveBeenCalledWith(expect.objectContaining({ worktreePath }));
     expect(harness.open).toHaveBeenCalledTimes(1);
-  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  }).pipe(Effect.scoped, Effect.provide(layerNodePlatform)),
 );
 
 effectIt.effect(
@@ -2346,7 +2346,7 @@ effectIt.effect(
         },
       ]);
       expect(JSON.stringify(harness.events)).not.toContain("private git diagnostic");
-    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    }).pipe(Effect.scoped, Effect.provide(layerNodePlatform)),
 );
 
 effectIt.effect("recovers an abandoned failed turn before continuing its native conversation", () =>
@@ -3262,7 +3262,7 @@ effectIt.effect.each(["cleanup-first", "startup-first"])(
           runtimePolicy: expect.objectContaining({ cwd: worktreePath }),
         }),
       );
-    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    }).pipe(Effect.scoped, Effect.provide(layerNodePlatform)),
 );
 
 // regression: #12341 a turn start overlapping a workspace rewrite wrote into the checkout

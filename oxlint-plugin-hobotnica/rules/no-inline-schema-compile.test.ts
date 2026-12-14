@@ -54,6 +54,35 @@ describe("hobotnica/no-inline-schema-compile", () => {
     `,
   );
 
+  rule.valid(
+    "allows a local decoder compiled from a parameter's schema",
+    `
+      import { Schema } from "effect";
+
+      export const parseWith = (options: { schema: Schema.Top }, input: unknown) => {
+        const decode = Schema.decodeUnknownEffect(options.schema);
+        return decode(input);
+      };
+    `,
+  );
+
+  rule.invalid(
+    "reports a static schema compiled into a local const on every call",
+    `
+      import { Schema } from "effect";
+
+      const User = Schema.Struct({ name: Schema.String });
+
+      export const parseUser = (input: unknown) => {
+        const decode = Schema.decodeUnknownEffect(User);
+        return decode(input);
+      };
+    `,
+    (output) => {
+      assert.match(output, /Hoist Schema\.decodeUnknownEffect/);
+    },
+  );
+
   rule.invalid(
     "reports schema compilers inside function bodies",
     `

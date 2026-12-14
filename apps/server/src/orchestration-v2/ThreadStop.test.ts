@@ -75,19 +75,14 @@ import {
   turnItemFixture,
 } from "./testkit/OrchestrationBuilders.ts";
 import { makeDelegatedTaskLifecycleOracle } from "./testkit/delegatedTaskLifecycleOracle.ts";
+import { makeStubAdapter } from "../testUtils/layers.ts";
 
 const lifecycleOracle = makeDelegatedTaskLifecycleOracle();
 afterAll(lifecycleOracle.assertLegal);
 
 const instanceId = ProviderInstanceId.make("codex");
 const modelSelection = { instanceId, model: "gpt-5.1-codex" };
-const adapter = {
-  instanceId,
-  driver: ProviderDriverKind.make("codex"),
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
-  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
-  openSession: () => Effect.die("Runs here never reach a provider"),
-} as ProviderAdapter.ProviderAdapterV2["Service"];
+const adapter = makeStubAdapter("Runs here never reach a provider");
 const layerDatabase = SqliteTestkit.layerMemory;
 const layerTest = ThreadManagementServiceTestkit.layer.pipe(
   Layer.provideMerge(

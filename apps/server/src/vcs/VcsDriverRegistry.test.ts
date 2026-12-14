@@ -1,6 +1,4 @@
 import { assert, it, describe } from "@effect/vitest";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -10,6 +8,7 @@ import { VcsProcessExitError } from "@hobotnica/contracts";
 
 import * as VcsProcess from "./VcsProcess.ts";
 import * as VcsDriverRegistry from "./VcsDriverRegistry.ts";
+import { layerNodePlatform } from "../testUtils/layers.ts";
 
 const processOutput = (stdout: string): VcsProcess.VcsProcessOutput => ({
   exitCode: ChildProcessSpawner.ExitCode(0),
@@ -27,7 +26,7 @@ const DETECT_COMMAND = "rev-parse --is-inside-work-tree --show-toplevel --git-co
 describe("VcsDriverRegistry", () => {
   const makeDiskBackedLayer = (rootDir: string, calls: string[]) =>
     Layer.effect(VcsDriverRegistry.VcsDriverRegistry, VcsDriverRegistry.make).pipe(
-      Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      Layer.provide(layerNodePlatform),
       Layer.provide(
         Layer.mock(VcsProcess.VcsProcess)({
           run: (input) =>
@@ -53,10 +52,7 @@ describe("VcsDriverRegistry", () => {
                 );
               }
               return processOutput("");
-            }).pipe(
-              Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-              Effect.orDie,
-            ),
+            }).pipe(Effect.provide(layerNodePlatform), Effect.orDie),
         }),
       ),
     );
@@ -78,7 +74,7 @@ describe("VcsDriverRegistry", () => {
         assert.equal(yield* registry.detect({ cwd: repoDir }), null);
         assert.equal(calls.filter((call) => call === DETECT_COMMAND).length, 2);
       }).pipe(Effect.provide(makeDiskBackedLayer(repoDir, calls)));
-    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    }).pipe(Effect.provide(layerNodePlatform)),
   );
 
   it.effect("detects again when git init creates a repository inside a cached one", () =>
@@ -106,7 +102,7 @@ describe("VcsDriverRegistry", () => {
           assert.equal((yield* registry.detect({ cwd }))?.repository.rootPath, nestedRepoDir);
         }
       }).pipe(Effect.provide(makeDiskBackedLayer(parentDir, calls)));
-    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    }).pipe(Effect.provide(layerNodePlatform)),
   );
 
   it.effect("detects a repository created after a negative lookup", () =>
@@ -125,11 +121,11 @@ describe("VcsDriverRegistry", () => {
         assert.equal((yield* registry.detect({ cwd: repoDir }))?.repository.rootPath, repoDir);
         assert.equal(calls.filter((call) => call === DETECT_COMMAND).length, 2);
       }).pipe(Effect.provide(makeDiskBackedLayer(repoDir, calls)));
-    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    }).pipe(Effect.provide(layerNodePlatform)),
   );
   const makeFailingLayer = (detectOutput: VcsProcess.VcsProcessOutput) =>
     Layer.effect(VcsDriverRegistry.VcsDriverRegistry, VcsDriverRegistry.make).pipe(
-      Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      Layer.provide(layerNodePlatform),
       Layer.provide(
         Layer.mock(VcsProcess.VcsProcess)({
           run: (input) =>
@@ -205,6 +201,6 @@ describe("VcsDriverRegistry", () => {
         );
         assert.equal((yield* registry.detect({ cwd: subDir }))?.repository.rootPath, repoDir);
       }).pipe(Effect.provide(makeDiskBackedLayer(repoDir, calls)));
-    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    }).pipe(Effect.provide(layerNodePlatform)),
   );
 });

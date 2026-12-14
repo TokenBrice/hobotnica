@@ -1,5 +1,3 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   EnvironmentId,
@@ -44,6 +42,7 @@ import * as ProviderEventIngestor from "../orchestration-v2/ProviderEventIngesto
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
+import { layerNodePlatform } from "../testUtils/layers.ts";
 
 const sqlite = SqliteTestkit.layerMemory;
 const stores = Layer.merge(EventStoreTestkit.layer, ProjectionStore.layer).pipe(
@@ -77,7 +76,7 @@ const deps = Layer.mergeAll(
   Layer.mock(ProviderEventIngestor.ProviderEventIngestorV2)({
     ingestNormalized: () => Effect.succeed([]),
   }),
-).pipe(Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer)));
+).pipe(Layer.provideMerge(layerNodePlatform));
 
 const decodeFrame = Schema.decodeUnknownSync(
   Schema.fromJsonString(

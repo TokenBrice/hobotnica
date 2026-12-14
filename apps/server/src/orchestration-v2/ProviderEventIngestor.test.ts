@@ -1,6 +1,4 @@
 import { assert, it } from "@effect/vitest";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   MessageId,
   GitCommandError,
@@ -40,7 +38,6 @@ import * as Tracer from "effect/Tracer";
 
 import { toolOutputImages } from "@hobotnica/shared/toolOutput";
 import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
-import * as ServerConfig from "../config.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventSinkTestkit from "./EventSink.testkit.ts";
@@ -70,6 +67,7 @@ import {
   threadFixture,
   turnItemFixture,
 } from "./testkit/OrchestrationBuilders.ts";
+import { configTest, layerNodePlatform } from "../testUtils/layers.ts";
 
 const layerTestDatabase = SqliteTestkit.layerMemory;
 const layerTestStores = Layer.merge(EventStoreTestkit.layer, ProjectionStore.layer).pipe(
@@ -81,8 +79,8 @@ const layerTestEventSink = EventSinkTestkit.layer.pipe(
 );
 
 const layerGit = GitVcsDriver.layer.pipe(
-  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "ingestor-git-" })),
-  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  Layer.provide(configTest("ingestor-git-")),
+  Layer.provideMerge(layerNodePlatform),
 );
 
 const layerEmptyInstances = Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({

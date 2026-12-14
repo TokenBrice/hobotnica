@@ -32,30 +32,14 @@ import { resolveCouncilSeatKeys } from "./store/uiSlice.ts";
 import { resetThemeSyncForTest } from "./themeSync.ts";
 import {
   CODEX_SOL_THREAD,
-  makeProvider,
   makeLocalTurnItems,
-  makeThreadShell as baseMakeThreadShell,
+  makeMemoryStorage,
   makeProjection,
+  makeProvider,
   makeSubagentSummary,
   makeTelemetryEntry,
+  makeThreadShell as baseMakeThreadShell,
 } from "../testUtils/cockpitFixtures.ts";
-
-function makeMemoryStorage(): StorageLike {
-  const data = new Map<string, string>();
-  return {
-    get length() {
-      return data.size;
-    },
-    key: (index) => [...data.keys()][index] ?? null,
-    getItem: (key) => data.get(key) ?? null,
-    setItem: (key, value) => {
-      data.set(key, value);
-    },
-    removeItem: (key) => {
-      data.delete(key);
-    },
-  };
-}
 
 const T0 = "2026-11-27T10:00:00.000Z";
 

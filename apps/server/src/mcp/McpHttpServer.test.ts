@@ -71,6 +71,7 @@ import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import { PreviewToolkit } from "./toolkits/preview/tools.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
+import { configTest, layerNodePlatform } from "../testUtils/layers.ts";
 
 const environmentId = EnvironmentId.make("environment-mcp-test");
 const threadId = ThreadId.make("thread-mcp-test");
@@ -105,8 +106,8 @@ const layerTest = McpHttpServer.layerPreviewToolkit.pipe(
   Layer.provideMerge(McpToolAccessTestkit.liveThreadsLayer),
   Layer.provideMerge(Layer.mock(PreviewManager.PreviewManager)({})),
   Layer.provideMerge(PreviewAutomationBroker.layer),
-  Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-http-server-test-" })),
-  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  Layer.provideMerge(configTest("t3-mcp-http-server-test-")),
+  Layer.provideMerge(layerNodePlatform),
 );
 const layerPullRequestsTest = McpHttpServer.layerPullRequestsToolkit.pipe(
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
@@ -279,7 +280,7 @@ const layerRecordingTools = (calls: Array<unknown>) => {
         Layer.mock(ServerSettings.ServerSettingsService)({}),
         Layer.mock(DocumentText.DocumentText)({}),
         Layer.mock(ProviderRegistry.ProviderRegistry)({}),
-        ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-http-server-test-" }),
+        configTest("t3-mcp-http-server-test-"),
         NodeCrypto.layer,
       ),
     ),
@@ -549,10 +550,8 @@ const layerHtmlPreviewTest = McpHttpServer.layerHtmlToolkitRegistration.pipe(
         }),
     }),
   ),
-  Layer.provideMerge(
-    ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-http-server-html-test-" }),
-  ),
-  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  Layer.provideMerge(configTest("t3-mcp-http-server-html-test-")),
+  Layer.provideMerge(layerNodePlatform),
 );
 
 it.effect("html_preview looks for read-only callers and saves only for writable ones", () =>
@@ -1710,11 +1709,7 @@ it.effect(
             }),
           ),
           Layer.provide(ServerHttp.layerBrowserApiCors),
-          Layer.provide(
-            ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-origin-test-" }).pipe(
-              Layer.provide(NodeServices.layer),
-            ),
-          ),
+          Layer.provide(configTest("t3-mcp-origin-test-").pipe(Layer.provide(NodeServices.layer))),
         );
         const traced = recordSpans();
         yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
@@ -1846,7 +1841,7 @@ it.effect(
         );
         const layerConfig = ServerConfig.layerTest(process.cwd(), {
           prefix: "hobotnica-mcp-cli-owner-",
-        }).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+        }).pipe(Layer.provideMerge(layerNodePlatform));
         const layerEnv = Layer.mock(ServerEnvironment.ServerEnvironment)({
           getEnvironmentId: Effect.succeed(environmentId),
         });
@@ -1975,8 +1970,8 @@ it.effect("accepts case-insensitive MCP bearer schemes and diagnoses rejected cr
         getEnvironmentId: Effect.succeed(environmentId),
       }),
     ),
-    Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-auth-header-test-" })),
-    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    Layer.provide(configTest("t3-mcp-auth-header-test-")),
+    Layer.provideMerge(layerNodePlatform),
   );
   return Effect.scoped(
     Effect.gen(function* () {
@@ -2065,9 +2060,9 @@ it.effect("gives external callers an upload URL on the origin their request reac
         Layer.provide(
           AssetSigner.layer.pipe(
             Layer.provideMerge(ServerSecretStore.layer),
-            Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-upload-" })),
+            Layer.provideMerge(configTest("t3-mcp-upload-")),
             Layer.provideMerge(DocumentText.layer),
-            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            Layer.provideMerge(layerNodePlatform),
           ),
         ),
       );
@@ -2708,7 +2703,7 @@ it.effect(
                 },
               }),
               DocumentText.layer,
-              ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-launch-policy-" }),
+              configTest("t3-mcp-launch-policy-"),
               NodeCrypto.layer,
             ).pipe(Layer.provideMerge(NodeServices.layer)),
           ),

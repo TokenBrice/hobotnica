@@ -43,8 +43,8 @@ describe("hobotnica/no-wall-clock-in-tests", () => {
     `,
     (output) => {
       assert.match(output, /Wall-clock reading in a test/);
-      assert.equal(output.match(/no-wall-clock-in-tests/g)?.length, 2);
     },
+    2,
   );
 
   rule.invalid(
@@ -67,9 +67,8 @@ describe("hobotnica/no-wall-clock-in-tests", () => {
       export const a = process.hrtime();
       export const b = process.hrtime.bigint();
     `,
-    (output) => {
-      assert.equal(output.match(/no-wall-clock-in-tests/g)?.length, 2);
-    },
+    undefined,
+    2,
   );
 
   rule.invalid(

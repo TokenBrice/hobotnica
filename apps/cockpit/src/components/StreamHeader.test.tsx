@@ -1,7 +1,6 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import type {
-  WireOrchestrationProjectShell,
   WireOrchestrationV2Run,
   WireOrchestrationV2ThreadProjection,
   WireOrchestrationV2ThreadShell,
@@ -24,16 +23,17 @@ import { StreamHeader } from "./StreamHeader.tsx";
 import {
   makeAutoProjection,
   makeAutoShell,
+  makeLaunchShell,
+  makeProject,
   makeProject as fixtureMakeProject,
+  makeProjection,
+  makeRepoProject,
   makeTelemetryEntry,
+  makeThreadShell,
+  PARENT_THREAD_ID,
+  refsResult,
   setWindowWidth as fixtureSetWindowWidth,
   useCockpitTestRoot,
-  PARENT_THREAD_ID,
-  makeLaunchShell,
-  makeRepoProject,
-  refsResult,
-  makeThreadShell,
-  makeProjection,
 } from "../testUtils/cockpitFixtures.ts";
 
 function ContextMenuHost() {
@@ -69,21 +69,6 @@ function StreamHeaderWithContextMenu() {
 
 const T0 = "2026-11-27T10:00:00.000Z";
 const T0_MS = Date.parse(T0);
-
-function makeProject(
-  overrides: Partial<WireOrchestrationProjectShell> = {},
-): WireOrchestrationProjectShell {
-  return {
-    id: "proj-1",
-    title: "Hobotnica",
-    workspaceRoot: "/workspace/hobotnica",
-    defaultModelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
-    scripts: [],
-    createdAt: T0,
-    updatedAt: T0,
-    ...overrides,
-  };
-}
 
 function makeHeaderThread(
   id: string,

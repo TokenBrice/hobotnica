@@ -19,24 +19,7 @@ import {
   writePersistedScrollPositions,
   type StorageLike,
 } from "./localPersistence.ts";
-
-function makeMemoryStorage(): StorageLike & { readonly data: Map<string, string> } {
-  const data = new Map<string, string>();
-  return {
-    data,
-    get length() {
-      return data.size;
-    },
-    key: (index) => [...data.keys()][index] ?? null,
-    getItem: (key) => data.get(key) ?? null,
-    setItem: (key, value) => {
-      data.set(key, value);
-    },
-    removeItem: (key) => {
-      data.delete(key);
-    },
-  };
-}
+import { makeMemoryStorage } from "../testUtils/cockpitFixtures.ts";
 
 describe("localPersistence", () => {
   it("persists and restores navigation, composer drafts, and scroll positions", () => {

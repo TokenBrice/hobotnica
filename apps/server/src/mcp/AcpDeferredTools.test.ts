@@ -35,6 +35,7 @@ import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import * as McpToolAccessTestkit from "./McpToolAccess.testkit.ts";
+import { layerNodePlatform } from "../testUtils/layers.ts";
 
 const environmentId = EnvironmentId.make("deferred-acp");
 const providerInstanceId = ProviderInstanceId.make("acp");
@@ -399,5 +400,5 @@ it.live("renegotiates an ordinary credential after the server restarts", () =>
     yield* agent.search("echo");
     expect((yield* agent.registry()).listChanged).toBe(1);
     yield* agent.disconnect;
-  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  }).pipe(Effect.scoped, Effect.provide(layerNodePlatform)),
 );

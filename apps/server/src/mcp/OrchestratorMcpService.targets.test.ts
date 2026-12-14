@@ -58,7 +58,6 @@ import { OrchestratorDispatchError } from "../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderAdapterRegistryTestkit from "../orchestration-v2/ProviderAdapterRegistry.testkit.ts";
 import { REVIEW_OUTPUT_SCHEMA } from "../orchestration-v2/runOutput.ts";
-import * as ServerConfig from "../config.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -84,6 +83,7 @@ import {
   makeThreadShell,
   type SubagentInput,
 } from "./OrchestratorMcpService.testkit.ts";
+import { configTest, layerNodePlatform } from "../testUtils/layers.ts";
 
 const lifecycleOracle = makeDelegatedTaskLifecycleOracle();
 
@@ -2964,10 +2964,8 @@ describe("OrchestratorMcpService provider resolution", () => {
           NodeServices.layer,
           NodeCrypto.layer,
           GitVcsDriver.layer.pipe(
-            Layer.provideMerge(
-              ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-delegate-base-" }),
-            ),
-            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            Layer.provideMerge(configTest("t3-mcp-delegate-base-")),
+            Layer.provideMerge(layerNodePlatform),
           ),
         ),
       ),
@@ -3829,7 +3827,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           assert.equal(task?.status, "running");
           assert.equal(task?.completionWake, grouped ? "group_barrier" : "always");
         }).pipe(Effect.provide(layerTest));
-      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+      }).pipe(Effect.provide(layerNodePlatform)),
   );
 
   it.effect(

@@ -1,7 +1,5 @@
 import { providerThreadFixture } from "../testkit/OrchestrationBuilders.ts";
 import { historyResponseItems, selectHistory } from "@hobotnica/provider-core/server/handoffBudget";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
   EventId,
@@ -28,7 +26,6 @@ import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
-import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
@@ -57,6 +54,7 @@ import {
   makeCodexReplayHarness,
 } from "./CodexAdapterV2.testkit.ts";
 import { provideAdapterTestServices } from "./adapterTestServices.testkit.ts";
+import { layerNodePlatform } from "../../testUtils/layers.ts";
 
 describe("CodexAdapterV2 fork boundary", () => {
   const providerThreadId = ProviderThreadId.make("provider-thread-codex-fork-boundary");
@@ -1056,7 +1054,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             ),
           ),
         );
-      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+      }).pipe(Effect.provide(layerNodePlatform)),
   );
 
   const codexReplayThreadResult = (input: {

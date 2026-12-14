@@ -1,5 +1,3 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   EventId,
@@ -33,6 +31,7 @@ import {
   taskFoldersTestProjectId as projectId,
   type TaskFoldersTestState,
 } from "./TaskFolders.testkit.ts";
+import { configTest, layerNodePlatform } from "../testUtils/layers.ts";
 
 const threadId = ThreadId.make("thread:task-folders");
 
@@ -42,8 +41,8 @@ const layerFor = (
 ) => layerTaskFoldersWithGit(state, options).pipe(Layer.provideMerge(testDependencies));
 
 const testDependencies = GitVcsDriver.layer.pipe(
-  Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "hobotnica-task-folders-" })),
-  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  Layer.provideMerge(configTest("hobotnica-task-folders-")),
+  Layer.provideMerge(layerNodePlatform),
 );
 
 const fixture = Effect.gen(function* () {

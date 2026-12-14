@@ -33,6 +33,7 @@ import * as ProjectFaviconResolver from "./ProjectFaviconResolver.ts";
 import * as ProjectService from "./ProjectService.ts";
 import * as RepositoryIdentityResolver from "./RepositoryIdentityResolver.ts";
 import { threadFixture } from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
+import { configTest } from "../testUtils/layers.ts";
 
 const layerEventPersistence = EventSinkTestkit.layer.pipe(
   Layer.provideMerge(Layer.merge(EventStoreTestkit.layer, ProjectionStore.layer)),
@@ -66,7 +67,7 @@ const layerServices = Layer.mergeAll(
   Layer.provideMerge(ServerSettings.layerTest()),
 );
 const layerDatabase = SqliteTestkit.layerMemory.pipe(
-  Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "project-deletion-test-" })),
+  Layer.provideMerge(configTest("project-deletion-test-")),
   Layer.provideMerge(NodeServices.layer),
 );
 

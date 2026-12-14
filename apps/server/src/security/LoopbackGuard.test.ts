@@ -1,8 +1,6 @@
 import * as NodeHttp from "node:http";
 
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as NetService from "@hobotnica/shared/Net";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -15,9 +13,9 @@ import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "e
 import * as NetAddress from "effect/net/NetAddress";
 
 import { resolveServerConfig } from "../cli/config.ts";
-import * as ServerConfig from "../config.ts";
 import * as LoopbackGuard from "./LoopbackGuard.ts";
 import { SESSION_COOKIE_NAME, sessionCookieName } from "./utils.ts";
+import { configTest, layerNodePlatform } from "../testUtils/layers.ts";
 
 const sendRawHttp = (input: {
   readonly port: number;
@@ -269,10 +267,8 @@ describe("LoopbackGuard", () => {
             Layer.provideMerge(
               NodeHttpServer.layer(NodeHttp.createServer, { host: "127.0.0.1", port: 0 }),
             ),
-            Layer.provide(
-              ServerConfig.layerTest(process.cwd(), { prefix: "hobotnica-loopback-guard-" }),
-            ),
-            Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            Layer.provide(configTest("hobotnica-loopback-guard-")),
+            Layer.provide(layerNodePlatform),
           ),
         );
         const server = Context.get(context, HttpServer.HttpServer);
@@ -506,6 +502,6 @@ describe("LoopbackGuard", () => {
             "127.0.0.1",
           );
         }),
-      ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+      ).pipe(Effect.provide(layerNodePlatform)),
   );
 });

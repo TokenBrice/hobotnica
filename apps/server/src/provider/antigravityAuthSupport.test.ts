@@ -46,6 +46,7 @@ import {
   resolveAntigravityInstanceDirectories,
   restoreAntigravityTokenBackup,
 } from "./antigravityAuthSupport.ts";
+import { layerNodePlatform } from "../testUtils/layers.ts";
 
 const authorizationUrl =
   "https://accounts.google.com/o/oauth2/v2/auth?response_type=code" +
@@ -889,399 +890,393 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
   );
 });
 
-it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
-  "agy CLI credential inspection and import",
-  (it) => {
-    const posixOnly = it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32");
+it.layer(layerNodePlatform)("agy CLI credential inspection and import", (it) => {
+  const posixOnly = it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32");
 
-    const validTokenJson = (overrides: Record<string, unknown> = {}) =>
-      JSON.stringify({
-        token: {
-          access_token: "ya29.synthetic-access-token-never-logged",
-          refresh_token: "1//synthetic-refresh-token-never-logged",
-        },
-        id_token_email: "alice@example.com",
-        auth_method: "oauth-personal",
-        ...overrides,
-      });
-
-    it("directs sign-in errors to Settings → Providers and resolves default agy CLI token path", () => {
-      expect(ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE).toContain("Settings → Providers");
-      expect(AGY_CLI_IMPORT_METHOD_ID).toBe("agy-cli-import");
-      expect(resolveAgyCliTokenPath("/synthetic/home")).toBe(
-        "/synthetic/home/.gemini/antigravity-cli/antigravity-oauth-token",
-      );
+  const validTokenJson = (overrides: Record<string, unknown> = {}) =>
+    JSON.stringify({
+      token: {
+        access_token: "ya29.synthetic-access-token-never-logged",
+        refresh_token: "1//synthetic-refresh-token-never-logged",
+      },
+      id_token_email: "alice@example.com",
+      auth_method: "oauth-personal",
+      ...overrides,
     });
 
-    it.effect(
-      "inspects valid 0600 token files with or without email and rejects malformed/invalid shapes cleanly",
-      () =>
-        Effect.gen(function* () {
-          const fs = yield* FileSystem.FileSystem;
-          const path = yield* Path.Path;
-          const root = yield* fs.makeTempDirectoryScoped();
-          const homeDir = path.join(root, "home");
-          const tokenPath = resolveAgyCliTokenPath(homeDir);
-          yield* fs.makeDirectory(path.dirname(tokenPath), { recursive: true, mode: 0o700 });
+  it("directs sign-in errors to Settings → Providers and resolves default agy CLI token path", () => {
+    expect(ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE).toContain("Settings → Providers");
+    expect(AGY_CLI_IMPORT_METHOD_ID).toBe("agy-cli-import");
+    expect(resolveAgyCliTokenPath("/synthetic/home")).toBe(
+      "/synthetic/home/.gemini/antigravity-cli/antigravity-oauth-token",
+    );
+  });
 
-          // Missing file returns unavailable without throwing.
+  it.effect(
+    "inspects valid 0600 token files with or without email and rejects malformed/invalid shapes cleanly",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped();
+        const homeDir = path.join(root, "home");
+        const tokenPath = resolveAgyCliTokenPath(homeDir);
+        yield* fs.makeDirectory(path.dirname(tokenPath), { recursive: true, mode: 0o700 });
+
+        // Missing file returns unavailable without throwing.
+        expect(yield* inspectAgyCliTokenFile(tokenPath, { homeDir })).toEqual({
+          available: false,
+        });
+
+        // Valid 0600 file with email.
+        yield* fs.writeFileString(tokenPath, validTokenJson());
+        yield* Effect.promise(() => NodeFSP.chmod(tokenPath, 0o600));
+        expect(yield* inspectAgyCliTokenFile(tokenPath, { homeDir })).toEqual({
+          available: true,
+          accountEmail: "alice@example.com",
+        });
+
+        // Valid refresh-token-only file with no email.
+        yield* fs.writeFileString(
+          tokenPath,
+          JSON.stringify({ token: { refresh_token: "1//refresh-only" } }),
+        );
+        yield* Effect.promise(() => NodeFSP.chmod(tokenPath, 0o600));
+        expect(yield* inspectAgyCliTokenFile(tokenPath, { homeDir })).toEqual({
+          available: true,
+        });
+
+        // Oversized (> 64 KiB), malformed JSON, and invalid shapes all return unavailable.
+        const badPayloads = [
+          "{not-json",
+          "",
+          "null",
+          "[]",
+          "{}",
+          JSON.stringify({ token: {} }),
+          JSON.stringify({ token: { access_token: "   " } }),
+          JSON.stringify({ token: { access_token: 123 } }),
+          JSON.stringify({ token: { access_token: "ok" }, id_token_email: 123 }),
+          JSON.stringify({ token: { access_token: "ok" }, auth_method: {} }),
+          JSON.stringify({
+            token: { access_token: "a".repeat(65 * 1024) },
+          }),
+        ];
+        for (const payload of badPayloads) {
+          yield* fs.writeFileString(tokenPath, payload);
+          yield* Effect.promise(() => NodeFSP.chmod(tokenPath, 0o600));
           expect(yield* inspectAgyCliTokenFile(tokenPath, { homeDir })).toEqual({
             available: false,
           });
+        }
+      }),
+  );
 
-          // Valid 0600 file with email.
-          yield* fs.writeFileString(tokenPath, validTokenJson());
-          yield* Effect.promise(() => NodeFSP.chmod(tokenPath, 0o600));
+  posixOnly(
+    "rejects world-readable (0644), group-readable (0640), wrong-owner, and symlink tokens",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped();
+        const homeDir = path.join(root, "home");
+        const profileDirectory = path.join(root, "profile");
+        const tokenPath = resolveAgyCliTokenPath(homeDir);
+        yield* fs.makeDirectory(path.dirname(tokenPath), { recursive: true, mode: 0o700 });
+        yield* fs.writeFileString(tokenPath, validTokenJson());
+
+        for (const badMode of [0o644, 0o640, 0o604]) {
+          yield* Effect.promise(() => NodeFSP.chmod(tokenPath, badMode));
           expect(yield* inspectAgyCliTokenFile(tokenPath, { homeDir })).toEqual({
-            available: true,
-            accountEmail: "alice@example.com",
+            available: false,
           });
-
-          // Valid refresh-token-only file with no email.
-          yield* fs.writeFileString(
-            tokenPath,
-            JSON.stringify({ token: { refresh_token: "1//refresh-only" } }),
-          );
-          yield* Effect.promise(() => NodeFSP.chmod(tokenPath, 0o600));
-          expect(yield* inspectAgyCliTokenFile(tokenPath, { homeDir })).toEqual({
-            available: true,
-          });
-
-          // Oversized (> 64 KiB), malformed JSON, and invalid shapes all return unavailable.
-          const badPayloads = [
-            "{not-json",
-            "",
-            "null",
-            "[]",
-            "{}",
-            JSON.stringify({ token: {} }),
-            JSON.stringify({ token: { access_token: "   " } }),
-            JSON.stringify({ token: { access_token: 123 } }),
-            JSON.stringify({ token: { access_token: "ok" }, id_token_email: 123 }),
-            JSON.stringify({ token: { access_token: "ok" }, auth_method: {} }),
-            JSON.stringify({
-              token: { access_token: "a".repeat(65 * 1024) },
-            }),
-          ];
-          for (const payload of badPayloads) {
-            yield* fs.writeFileString(tokenPath, payload);
-            yield* Effect.promise(() => NodeFSP.chmod(tokenPath, 0o600));
-            expect(yield* inspectAgyCliTokenFile(tokenPath, { homeDir })).toEqual({
-              available: false,
-            });
-          }
-        }),
-    );
-
-    posixOnly(
-      "rejects world-readable (0644), group-readable (0640), wrong-owner, and symlink tokens",
-      () =>
-        Effect.gen(function* () {
-          const fs = yield* FileSystem.FileSystem;
-          const path = yield* Path.Path;
-          const root = yield* fs.makeTempDirectoryScoped();
-          const homeDir = path.join(root, "home");
-          const profileDirectory = path.join(root, "profile");
-          const tokenPath = resolveAgyCliTokenPath(homeDir);
-          yield* fs.makeDirectory(path.dirname(tokenPath), { recursive: true, mode: 0o700 });
-          yield* fs.writeFileString(tokenPath, validTokenJson());
-
-          for (const badMode of [0o644, 0o640, 0o604]) {
-            yield* Effect.promise(() => NodeFSP.chmod(tokenPath, badMode));
-            expect(yield* inspectAgyCliTokenFile(tokenPath, { homeDir })).toEqual({
-              available: false,
-            });
-            const importErr = yield* importAgyCliTokenToProfile({
-              sourcePath: tokenPath,
-              profileDirectory,
-              homeDir,
-            }).pipe(Effect.flip);
-            expect(importErr._tag).toBe("AgyCliTokenImportError");
-            if (importErr._tag === "AgyCliTokenImportError") {
-              expect(importErr.reason).toBe("unsafe-permissions");
-            }
-            expect(encodeUnknownJson(importErr)).not.toContain("synthetic-access-token");
-          }
-
-          // Wrong UID check.
-          yield* Effect.promise(() => NodeFSP.chmod(tokenPath, 0o600));
-          const wrongUid = (process.getuid?.() ?? 1000) + 1;
-          expect(
-            yield* inspectAgyCliTokenFile(tokenPath, { homeDir, expectedUid: wrongUid }),
-          ).toEqual({ available: false });
-          const ownerErr = yield* importAgyCliTokenToProfile({
+          const importErr = yield* importAgyCliTokenToProfile({
             sourcePath: tokenPath,
             profileDirectory,
             homeDir,
-            expectedUid: wrongUid,
           }).pipe(Effect.flip);
-          expect(ownerErr._tag).toBe("AgyCliTokenImportError");
-          if (ownerErr._tag === "AgyCliTokenImportError") {
-            expect(ownerErr.reason).toBe("wrong-owner");
+          expect(importErr._tag).toBe("AgyCliTokenImportError");
+          if (importErr._tag === "AgyCliTokenImportError") {
+            expect(importErr.reason).toBe("unsafe-permissions");
           }
+          expect(encodeUnknownJson(importErr)).not.toContain("synthetic-access-token");
+        }
 
-          // Symlink to a valid 0600 file must still be refused.
+        // Wrong UID check.
+        yield* Effect.promise(() => NodeFSP.chmod(tokenPath, 0o600));
+        const wrongUid = (process.getuid?.() ?? 1000) + 1;
+        expect(
+          yield* inspectAgyCliTokenFile(tokenPath, { homeDir, expectedUid: wrongUid }),
+        ).toEqual({ available: false });
+        const ownerErr = yield* importAgyCliTokenToProfile({
+          sourcePath: tokenPath,
+          profileDirectory,
+          homeDir,
+          expectedUid: wrongUid,
+        }).pipe(Effect.flip);
+        expect(ownerErr._tag).toBe("AgyCliTokenImportError");
+        if (ownerErr._tag === "AgyCliTokenImportError") {
+          expect(ownerErr.reason).toBe("wrong-owner");
+        }
+
+        // Symlink to a valid 0600 file must still be refused.
+        if (symlinksSupported) {
+          const realTarget = path.join(root, "real-token");
+          yield* fs.writeFileString(realTarget, validTokenJson());
+          yield* Effect.promise(() => NodeFSP.chmod(realTarget, 0o600));
+          yield* fs.remove(tokenPath);
+          yield* fs.symlink(realTarget, tokenPath);
+
+          expect(yield* inspectAgyCliTokenFile(tokenPath, { homeDir })).toEqual({
+            available: false,
+          });
+          const symlinkErr = yield* importAgyCliTokenToProfile({
+            sourcePath: tokenPath,
+            profileDirectory,
+            homeDir,
+          }).pipe(Effect.flip);
+          expect(symlinkErr._tag).toBe("AgyCliTokenImportError");
+          if (symlinkErr._tag === "AgyCliTokenImportError") {
+            expect(symlinkErr.reason).toBe("not-regular-file");
+          }
+        }
+      }),
+  );
+
+  it.effect(
+    "atomically copies token and origin marker with 0600 permissions and clears only imported files",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped();
+        const homeDir = path.join(root, "home");
+        const profileDirectory = path.join(root, "profile");
+        const tokenPath = resolveAgyCliTokenPath(homeDir);
+        const raw = validTokenJson();
+        yield* fs.makeDirectory(path.dirname(tokenPath), { recursive: true, mode: 0o700 });
+        yield* fs.writeFileString(tokenPath, raw);
+        yield* Effect.promise(() => NodeFSP.chmod(tokenPath, 0o600));
+
+        const imported = yield* importAgyCliTokenToProfile({
+          sourcePath: tokenPath,
+          profileDirectory,
+          homeDir,
+        });
+        expect(imported.accountEmail).toBe("alice@example.com");
+        expect(imported.tokenPath).toBe(
+          path.join(profileDirectory, "antigravity-acp", "antigravity-oauth-token"),
+        );
+        expect(imported.originPath).toBe(
+          path.join(profileDirectory, "antigravity-acp", "hobotnica-credential-origin.json"),
+        );
+        expect(yield* fs.readFileString(imported.tokenPath)).toBe(raw);
+
+        const origin = yield* readAntigravityCredentialOrigin(profileDirectory, { homeDir });
+        expect(origin?.origin).toBe("agy-cli-import");
+        expect(typeof origin?.importedAt).toBe("string");
+
+        if ((yield* HostProcess.Platform) !== "win32") {
+          const acpDirStat = yield* Effect.promise(() =>
+            NodeFSP.lstat(path.join(profileDirectory, "antigravity-acp")),
+          );
+          const tokenStat = yield* Effect.promise(() => NodeFSP.lstat(imported.tokenPath));
+          const originStat = yield* Effect.promise(() => NodeFSP.lstat(imported.originPath));
+          expect(acpDirStat.mode & 0o777).toBe(0o700);
+          expect(tokenStat.mode & 0o777).toBe(0o600);
+          expect(originStat.mode & 0o777).toBe(0o600);
+        }
+
+        // Sibling files and source file survive clearImportedAntigravityToken.
+        const siblingPath = path.join(profileDirectory, "antigravity-acp", "settings.json");
+        yield* fs.writeFileString(siblingPath, '{"auth":{"type":"oauth-personal"}}\n');
+        yield* clearImportedAntigravityToken(profileDirectory, { homeDir });
+
+        expect(yield* fs.exists(imported.tokenPath)).toBe(false);
+        expect(yield* fs.exists(imported.originPath)).toBe(false);
+        expect(
+          yield* readAntigravityCredentialOrigin(profileDirectory, { homeDir }),
+        ).toBeUndefined();
+        expect(yield* fs.exists(siblingPath)).toBe(true);
+        expect(yield* fs.readFileString(tokenPath)).toBe(raw);
+
+        // clearAntigravityCredentialOrigin removes only the marker.
+        yield* importAgyCliTokenToProfile({ sourcePath: tokenPath, profileDirectory, homeDir });
+        yield* clearAntigravityCredentialOrigin(profileDirectory, { homeDir });
+        expect(yield* fs.exists(imported.tokenPath)).toBe(true);
+        expect(yield* fs.exists(imported.originPath)).toBe(false);
+      }),
+  );
+
+  it.effect(
+    "snapshots prior token and origin bytes and restores them atomically with 0600 permissions or unlinks when previously empty",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped();
+        const homeDir = path.join(root, "home");
+        const sourceTokenPath = resolveAgyCliTokenPath(homeDir);
+        const importedPayload = validTokenJson({
+          token: { access_token: "ya29.newly-imported", refresh_token: "1//newly-imported" },
+          id_token_email: "imported@example.com",
+        });
+        yield* fs.makeDirectory(path.dirname(sourceTokenPath), { recursive: true, mode: 0o700 });
+        yield* fs.writeFileString(sourceTokenPath, importedPayload);
+        yield* Effect.promise(() => NodeFSP.chmod(sourceTokenPath, 0o600));
+
+        // 1. Existing in-app Google sign-in token (no origin marker) is restored byte-for-byte.
+        const googleProfile = path.join(root, "google-profile");
+        const googleAcpDir = path.join(googleProfile, "antigravity-acp");
+        const googleTokenPath = path.join(googleAcpDir, "antigravity-oauth-token");
+        const googleOriginPath = path.join(googleAcpDir, "hobotnica-credential-origin.json");
+        const existingGoogleBytes = Buffer.from(
+          JSON.stringify({
+            token: { access_token: "ya29.existing-google", refresh_token: "1//existing-google" },
+            id_token_email: "existing@example.com",
+            auth_method: "oauth-personal",
+          }),
+          "utf8",
+        );
+        yield* fs.makeDirectory(googleAcpDir, { recursive: true, mode: 0o700 });
+        yield* fs.writeFile(googleTokenPath, existingGoogleBytes);
+        yield* Effect.promise(() => NodeFSP.chmod(googleTokenPath, 0o600));
+
+        const overGoogle = yield* importAgyCliTokenToProfile({
+          sourcePath: sourceTokenPath,
+          profileDirectory: googleProfile,
+          homeDir,
+        });
+        expect(overGoogle.backup.previousToken).not.toBeNull();
+        expect(Buffer.from(overGoogle.backup.previousToken!)).toEqual(existingGoogleBytes);
+        expect(overGoogle.backup.previousOrigin).toBeNull();
+        expect(yield* fs.readFileString(googleTokenPath)).toBe(importedPayload);
+        expect(yield* fs.exists(googleOriginPath)).toBe(true);
+
+        yield* restoreAntigravityTokenBackup(googleProfile, overGoogle.backup, { homeDir });
+        expect(Buffer.from(yield* fs.readFile(googleTokenPath))).toEqual(existingGoogleBytes);
+        expect(yield* fs.exists(googleOriginPath)).toBe(false);
+        if ((yield* HostProcess.Platform) !== "win32") {
+          expect((yield* Effect.promise(() => NodeFSP.lstat(googleTokenPath))).mode & 0o777).toBe(
+            0o600,
+          );
+        }
+
+        // 2. Existing token + origin marker are both restored byte-for-byte.
+        const priorOriginBytes = Buffer.from(
+          `${JSON.stringify({ origin: "agy-cli-import", importedAt: "2026-11-01T00:00:00.000Z" })}\n`,
+          "utf8",
+        );
+        yield* fs.writeFile(googleOriginPath, priorOriginBytes);
+        yield* Effect.promise(() => NodeFSP.chmod(googleOriginPath, 0o600));
+
+        const overImported = yield* importAgyCliTokenToProfile({
+          sourcePath: sourceTokenPath,
+          profileDirectory: googleProfile,
+          homeDir,
+        });
+        expect(Buffer.from(overImported.backup.previousOrigin!)).toEqual(priorOriginBytes);
+
+        yield* restoreAntigravityTokenBackup(googleProfile, overImported.backup, { homeDir });
+        expect(Buffer.from(yield* fs.readFile(googleTokenPath))).toEqual(existingGoogleBytes);
+        expect(Buffer.from(yield* fs.readFile(googleOriginPath))).toEqual(priorOriginBytes);
+        if ((yield* HostProcess.Platform) !== "win32") {
+          expect((yield* Effect.promise(() => NodeFSP.lstat(googleOriginPath))).mode & 0o777).toBe(
+            0o600,
+          );
+        }
+
+        // 3. Empty profile backup unlinks both newly copied files.
+        const emptyProfile = path.join(root, "empty-profile");
+        const overEmpty = yield* importAgyCliTokenToProfile({
+          sourcePath: sourceTokenPath,
+          profileDirectory: emptyProfile,
+          homeDir,
+        });
+        expect(overEmpty.backup).toEqual({ previousToken: null, previousOrigin: null });
+        expect(yield* fs.exists(overEmpty.tokenPath)).toBe(true);
+        expect(yield* fs.exists(overEmpty.originPath)).toBe(true);
+
+        yield* restoreAntigravityTokenBackup(emptyProfile, overEmpty.backup, { homeDir });
+        expect(yield* fs.exists(overEmpty.tokenPath)).toBe(false);
+        expect(yield* fs.exists(overEmpty.originPath)).toBe(false);
+
+        // 4. Non-regular origin path fails before overwriting existing token.
+        const blockedProfile = path.join(root, "blocked-profile");
+        const blockedAcpDir = path.join(blockedProfile, "antigravity-acp");
+        const blockedTokenPath = path.join(blockedAcpDir, "antigravity-oauth-token");
+        const blockedOriginPath = path.join(blockedAcpDir, "hobotnica-credential-origin.json");
+        yield* fs.makeDirectory(blockedOriginPath, { recursive: true, mode: 0o700 });
+        yield* fs.writeFile(blockedTokenPath, existingGoogleBytes);
+        const blockedErr = yield* importAgyCliTokenToProfile({
+          sourcePath: sourceTokenPath,
+          profileDirectory: blockedProfile,
+          homeDir,
+        }).pipe(Effect.flip);
+        expect(blockedErr._tag).toBe("AgyCliTokenImportError");
+        if (blockedErr._tag === "AgyCliTokenImportError") {
+          expect(blockedErr.reason).toBe("not-regular-file");
+        }
+        expect(Buffer.from(yield* fs.readFile(blockedTokenPath))).toEqual(existingGoogleBytes);
+      }),
+  );
+
+  it.effect(
+    "readProfileAccountEmail extracts id_token_email from valid profile OAuth tokens and returns undefined otherwise",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped();
+        const homeDir = path.join(root, "home");
+        const profileDirectory = path.join(root, "profile");
+        const acpDir = path.join(profileDirectory, "antigravity-acp");
+        const profileTokenPath = path.join(acpDir, "antigravity-oauth-token");
+
+        expect(yield* readProfileAccountEmail(profileDirectory, { homeDir })).toBeUndefined();
+        expect(yield* readProfileAccountEmail("   ", { homeDir })).toBeUndefined();
+
+        yield* fs.makeDirectory(acpDir, { recursive: true, mode: 0o700 });
+        yield* fs.writeFileString(
+          profileTokenPath,
+          validTokenJson({ id_token_email: "  alice@example.com  " }),
+        );
+        yield* Effect.promise(() => NodeFSP.chmod(profileTokenPath, 0o600));
+        expect(yield* readProfileAccountEmail(profileDirectory, { homeDir })).toBe(
+          "alice@example.com",
+        );
+
+        // Valid token without id_token_email returns undefined.
+        yield* fs.writeFileString(
+          profileTokenPath,
+          JSON.stringify({ token: { refresh_token: "1//refresh-only" } }),
+        );
+        yield* Effect.promise(() => NodeFSP.chmod(profileTokenPath, 0o600));
+        expect(yield* readProfileAccountEmail(profileDirectory, { homeDir })).toBeUndefined();
+
+        // Malformed JSON and invalid shape return undefined.
+        for (const bad of ["{not-json", JSON.stringify({ id_token_email: "alice@example.com" })]) {
+          yield* fs.writeFileString(profileTokenPath, bad);
+          yield* Effect.promise(() => NodeFSP.chmod(profileTokenPath, 0o600));
+          expect(yield* readProfileAccountEmail(profileDirectory, { homeDir })).toBeUndefined();
+        }
+
+        if ((yield* HostProcess.Platform) !== "win32") {
+          // Broad permissions return undefined.
+          yield* fs.writeFileString(profileTokenPath, validTokenJson());
+          yield* Effect.promise(() => NodeFSP.chmod(profileTokenPath, 0o644));
+          expect(yield* readProfileAccountEmail(profileDirectory, { homeDir })).toBeUndefined();
+
+          // Symlink to a valid 0600 token returns undefined.
           if (symlinksSupported) {
-            const realTarget = path.join(root, "real-token");
-            yield* fs.writeFileString(realTarget, validTokenJson());
-            yield* Effect.promise(() => NodeFSP.chmod(realTarget, 0o600));
-            yield* fs.remove(tokenPath);
-            yield* fs.symlink(realTarget, tokenPath);
-
-            expect(yield* inspectAgyCliTokenFile(tokenPath, { homeDir })).toEqual({
-              available: false,
-            });
-            const symlinkErr = yield* importAgyCliTokenToProfile({
-              sourcePath: tokenPath,
-              profileDirectory,
-              homeDir,
-            }).pipe(Effect.flip);
-            expect(symlinkErr._tag).toBe("AgyCliTokenImportError");
-            if (symlinkErr._tag === "AgyCliTokenImportError") {
-              expect(symlinkErr.reason).toBe("not-regular-file");
-            }
-          }
-        }),
-    );
-
-    it.effect(
-      "atomically copies token and origin marker with 0600 permissions and clears only imported files",
-      () =>
-        Effect.gen(function* () {
-          const fs = yield* FileSystem.FileSystem;
-          const path = yield* Path.Path;
-          const root = yield* fs.makeTempDirectoryScoped();
-          const homeDir = path.join(root, "home");
-          const profileDirectory = path.join(root, "profile");
-          const tokenPath = resolveAgyCliTokenPath(homeDir);
-          const raw = validTokenJson();
-          yield* fs.makeDirectory(path.dirname(tokenPath), { recursive: true, mode: 0o700 });
-          yield* fs.writeFileString(tokenPath, raw);
-          yield* Effect.promise(() => NodeFSP.chmod(tokenPath, 0o600));
-
-          const imported = yield* importAgyCliTokenToProfile({
-            sourcePath: tokenPath,
-            profileDirectory,
-            homeDir,
-          });
-          expect(imported.accountEmail).toBe("alice@example.com");
-          expect(imported.tokenPath).toBe(
-            path.join(profileDirectory, "antigravity-acp", "antigravity-oauth-token"),
-          );
-          expect(imported.originPath).toBe(
-            path.join(profileDirectory, "antigravity-acp", "hobotnica-credential-origin.json"),
-          );
-          expect(yield* fs.readFileString(imported.tokenPath)).toBe(raw);
-
-          const origin = yield* readAntigravityCredentialOrigin(profileDirectory, { homeDir });
-          expect(origin?.origin).toBe("agy-cli-import");
-          expect(typeof origin?.importedAt).toBe("string");
-
-          if ((yield* HostProcess.Platform) !== "win32") {
-            const acpDirStat = yield* Effect.promise(() =>
-              NodeFSP.lstat(path.join(profileDirectory, "antigravity-acp")),
-            );
-            const tokenStat = yield* Effect.promise(() => NodeFSP.lstat(imported.tokenPath));
-            const originStat = yield* Effect.promise(() => NodeFSP.lstat(imported.originPath));
-            expect(acpDirStat.mode & 0o777).toBe(0o700);
-            expect(tokenStat.mode & 0o777).toBe(0o600);
-            expect(originStat.mode & 0o777).toBe(0o600);
-          }
-
-          // Sibling files and source file survive clearImportedAntigravityToken.
-          const siblingPath = path.join(profileDirectory, "antigravity-acp", "settings.json");
-          yield* fs.writeFileString(siblingPath, '{"auth":{"type":"oauth-personal"}}\n');
-          yield* clearImportedAntigravityToken(profileDirectory, { homeDir });
-
-          expect(yield* fs.exists(imported.tokenPath)).toBe(false);
-          expect(yield* fs.exists(imported.originPath)).toBe(false);
-          expect(
-            yield* readAntigravityCredentialOrigin(profileDirectory, { homeDir }),
-          ).toBeUndefined();
-          expect(yield* fs.exists(siblingPath)).toBe(true);
-          expect(yield* fs.readFileString(tokenPath)).toBe(raw);
-
-          // clearAntigravityCredentialOrigin removes only the marker.
-          yield* importAgyCliTokenToProfile({ sourcePath: tokenPath, profileDirectory, homeDir });
-          yield* clearAntigravityCredentialOrigin(profileDirectory, { homeDir });
-          expect(yield* fs.exists(imported.tokenPath)).toBe(true);
-          expect(yield* fs.exists(imported.originPath)).toBe(false);
-        }),
-    );
-
-    it.effect(
-      "snapshots prior token and origin bytes and restores them atomically with 0600 permissions or unlinks when previously empty",
-      () =>
-        Effect.gen(function* () {
-          const fs = yield* FileSystem.FileSystem;
-          const path = yield* Path.Path;
-          const root = yield* fs.makeTempDirectoryScoped();
-          const homeDir = path.join(root, "home");
-          const sourceTokenPath = resolveAgyCliTokenPath(homeDir);
-          const importedPayload = validTokenJson({
-            token: { access_token: "ya29.newly-imported", refresh_token: "1//newly-imported" },
-            id_token_email: "imported@example.com",
-          });
-          yield* fs.makeDirectory(path.dirname(sourceTokenPath), { recursive: true, mode: 0o700 });
-          yield* fs.writeFileString(sourceTokenPath, importedPayload);
-          yield* Effect.promise(() => NodeFSP.chmod(sourceTokenPath, 0o600));
-
-          // 1. Existing in-app Google sign-in token (no origin marker) is restored byte-for-byte.
-          const googleProfile = path.join(root, "google-profile");
-          const googleAcpDir = path.join(googleProfile, "antigravity-acp");
-          const googleTokenPath = path.join(googleAcpDir, "antigravity-oauth-token");
-          const googleOriginPath = path.join(googleAcpDir, "hobotnica-credential-origin.json");
-          const existingGoogleBytes = Buffer.from(
-            JSON.stringify({
-              token: { access_token: "ya29.existing-google", refresh_token: "1//existing-google" },
-              id_token_email: "existing@example.com",
-              auth_method: "oauth-personal",
-            }),
-            "utf8",
-          );
-          yield* fs.makeDirectory(googleAcpDir, { recursive: true, mode: 0o700 });
-          yield* fs.writeFile(googleTokenPath, existingGoogleBytes);
-          yield* Effect.promise(() => NodeFSP.chmod(googleTokenPath, 0o600));
-
-          const overGoogle = yield* importAgyCliTokenToProfile({
-            sourcePath: sourceTokenPath,
-            profileDirectory: googleProfile,
-            homeDir,
-          });
-          expect(overGoogle.backup.previousToken).not.toBeNull();
-          expect(Buffer.from(overGoogle.backup.previousToken!)).toEqual(existingGoogleBytes);
-          expect(overGoogle.backup.previousOrigin).toBeNull();
-          expect(yield* fs.readFileString(googleTokenPath)).toBe(importedPayload);
-          expect(yield* fs.exists(googleOriginPath)).toBe(true);
-
-          yield* restoreAntigravityTokenBackup(googleProfile, overGoogle.backup, { homeDir });
-          expect(Buffer.from(yield* fs.readFile(googleTokenPath))).toEqual(existingGoogleBytes);
-          expect(yield* fs.exists(googleOriginPath)).toBe(false);
-          if ((yield* HostProcess.Platform) !== "win32") {
-            expect((yield* Effect.promise(() => NodeFSP.lstat(googleTokenPath))).mode & 0o777).toBe(
-              0o600,
-            );
-          }
-
-          // 2. Existing token + origin marker are both restored byte-for-byte.
-          const priorOriginBytes = Buffer.from(
-            `${JSON.stringify({ origin: "agy-cli-import", importedAt: "2026-11-01T00:00:00.000Z" })}\n`,
-            "utf8",
-          );
-          yield* fs.writeFile(googleOriginPath, priorOriginBytes);
-          yield* Effect.promise(() => NodeFSP.chmod(googleOriginPath, 0o600));
-
-          const overImported = yield* importAgyCliTokenToProfile({
-            sourcePath: sourceTokenPath,
-            profileDirectory: googleProfile,
-            homeDir,
-          });
-          expect(Buffer.from(overImported.backup.previousOrigin!)).toEqual(priorOriginBytes);
-
-          yield* restoreAntigravityTokenBackup(googleProfile, overImported.backup, { homeDir });
-          expect(Buffer.from(yield* fs.readFile(googleTokenPath))).toEqual(existingGoogleBytes);
-          expect(Buffer.from(yield* fs.readFile(googleOriginPath))).toEqual(priorOriginBytes);
-          if ((yield* HostProcess.Platform) !== "win32") {
-            expect(
-              (yield* Effect.promise(() => NodeFSP.lstat(googleOriginPath))).mode & 0o777,
-            ).toBe(0o600);
-          }
-
-          // 3. Empty profile backup unlinks both newly copied files.
-          const emptyProfile = path.join(root, "empty-profile");
-          const overEmpty = yield* importAgyCliTokenToProfile({
-            sourcePath: sourceTokenPath,
-            profileDirectory: emptyProfile,
-            homeDir,
-          });
-          expect(overEmpty.backup).toEqual({ previousToken: null, previousOrigin: null });
-          expect(yield* fs.exists(overEmpty.tokenPath)).toBe(true);
-          expect(yield* fs.exists(overEmpty.originPath)).toBe(true);
-
-          yield* restoreAntigravityTokenBackup(emptyProfile, overEmpty.backup, { homeDir });
-          expect(yield* fs.exists(overEmpty.tokenPath)).toBe(false);
-          expect(yield* fs.exists(overEmpty.originPath)).toBe(false);
-
-          // 4. Non-regular origin path fails before overwriting existing token.
-          const blockedProfile = path.join(root, "blocked-profile");
-          const blockedAcpDir = path.join(blockedProfile, "antigravity-acp");
-          const blockedTokenPath = path.join(blockedAcpDir, "antigravity-oauth-token");
-          const blockedOriginPath = path.join(blockedAcpDir, "hobotnica-credential-origin.json");
-          yield* fs.makeDirectory(blockedOriginPath, { recursive: true, mode: 0o700 });
-          yield* fs.writeFile(blockedTokenPath, existingGoogleBytes);
-          const blockedErr = yield* importAgyCliTokenToProfile({
-            sourcePath: sourceTokenPath,
-            profileDirectory: blockedProfile,
-            homeDir,
-          }).pipe(Effect.flip);
-          expect(blockedErr._tag).toBe("AgyCliTokenImportError");
-          if (blockedErr._tag === "AgyCliTokenImportError") {
-            expect(blockedErr.reason).toBe("not-regular-file");
-          }
-          expect(Buffer.from(yield* fs.readFile(blockedTokenPath))).toEqual(existingGoogleBytes);
-        }),
-    );
-
-    it.effect(
-      "readProfileAccountEmail extracts id_token_email from valid profile OAuth tokens and returns undefined otherwise",
-      () =>
-        Effect.gen(function* () {
-          const fs = yield* FileSystem.FileSystem;
-          const path = yield* Path.Path;
-          const root = yield* fs.makeTempDirectoryScoped();
-          const homeDir = path.join(root, "home");
-          const profileDirectory = path.join(root, "profile");
-          const acpDir = path.join(profileDirectory, "antigravity-acp");
-          const profileTokenPath = path.join(acpDir, "antigravity-oauth-token");
-
-          expect(yield* readProfileAccountEmail(profileDirectory, { homeDir })).toBeUndefined();
-          expect(yield* readProfileAccountEmail("   ", { homeDir })).toBeUndefined();
-
-          yield* fs.makeDirectory(acpDir, { recursive: true, mode: 0o700 });
-          yield* fs.writeFileString(
-            profileTokenPath,
-            validTokenJson({ id_token_email: "  alice@example.com  " }),
-          );
-          yield* Effect.promise(() => NodeFSP.chmod(profileTokenPath, 0o600));
-          expect(yield* readProfileAccountEmail(profileDirectory, { homeDir })).toBe(
-            "alice@example.com",
-          );
-
-          // Valid token without id_token_email returns undefined.
-          yield* fs.writeFileString(
-            profileTokenPath,
-            JSON.stringify({ token: { refresh_token: "1//refresh-only" } }),
-          );
-          yield* Effect.promise(() => NodeFSP.chmod(profileTokenPath, 0o600));
-          expect(yield* readProfileAccountEmail(profileDirectory, { homeDir })).toBeUndefined();
-
-          // Malformed JSON and invalid shape return undefined.
-          for (const bad of [
-            "{not-json",
-            JSON.stringify({ id_token_email: "alice@example.com" }),
-          ]) {
-            yield* fs.writeFileString(profileTokenPath, bad);
-            yield* Effect.promise(() => NodeFSP.chmod(profileTokenPath, 0o600));
+            const targetPath = path.join(root, "real-profile-token");
+            yield* fs.writeFileString(targetPath, validTokenJson());
+            yield* Effect.promise(() => NodeFSP.chmod(targetPath, 0o600));
+            yield* fs.remove(profileTokenPath);
+            yield* fs.symlink(targetPath, profileTokenPath);
             expect(yield* readProfileAccountEmail(profileDirectory, { homeDir })).toBeUndefined();
           }
-
-          if ((yield* HostProcess.Platform) !== "win32") {
-            // Broad permissions return undefined.
-            yield* fs.writeFileString(profileTokenPath, validTokenJson());
-            yield* Effect.promise(() => NodeFSP.chmod(profileTokenPath, 0o644));
-            expect(yield* readProfileAccountEmail(profileDirectory, { homeDir })).toBeUndefined();
-
-            // Symlink to a valid 0600 token returns undefined.
-            if (symlinksSupported) {
-              const targetPath = path.join(root, "real-profile-token");
-              yield* fs.writeFileString(targetPath, validTokenJson());
-              yield* Effect.promise(() => NodeFSP.chmod(targetPath, 0o600));
-              yield* fs.remove(profileTokenPath);
-              yield* fs.symlink(targetPath, profileTokenPath);
-              expect(yield* readProfileAccountEmail(profileDirectory, { homeDir })).toBeUndefined();
-            }
-          }
-        }),
-    );
-  },
-);
+        }
+      }),
+  );
+});

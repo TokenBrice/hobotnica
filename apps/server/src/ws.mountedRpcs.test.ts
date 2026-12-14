@@ -1,4 +1,3 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as FeatureFlags from "@hobotnica/shared/FeatureFlags";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
@@ -45,7 +44,6 @@ import * as Stream from "effect/Stream";
 
 import * as AssetSigner from "./assets/AssetSigner.ts";
 import * as WorkspacePreviewRevisions from "./assets/WorkspacePreviewRevisions.ts";
-import * as ServerConfig from "./config.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import { RPC_AGGREGATES } from "./observability/RpcInstrumentation.ts";
@@ -88,6 +86,7 @@ import * as VcsStatusBroadcaster from "./vcs/VcsStatusBroadcaster.ts";
 import * as WorkspaceEntries from "./workspace/WorkspaceEntries.ts";
 import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
 import { layerWsRpc, ServerWsRpcGroup, WS_RPC_SERVER_OPTIONS } from "./ws.ts";
+import { configTest, layerNodePlatform } from "./testUtils/layers.ts";
 
 const EXPECTED_MOUNTED_WS_RPC_TAGS = [
   "assets.createMarkdownMediaUrls",
@@ -361,7 +360,7 @@ describe("mounted WS RPC surface", () => {
       });
       const intakeEnv = Layer.mergeAll(
         mockThreads,
-        ServerConfig.layerTest(process.cwd(), { prefix: "t3-ws-allowlist-" }).pipe(
+        configTest("t3-ws-allowlist-").pipe(
           Layer.provideMerge(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),
           Layer.provideMerge(ServerSettings.layerTest()),
         ),
@@ -568,10 +567,8 @@ describe("server.refreshProviders", () => {
       options.providerInstances,
       options.providerInstanceMutator ?? Layer.empty,
     ).pipe(
-      Layer.provideMerge(
-        ServerConfig.layerTest(process.cwd(), { prefix: "t3-ws-refresh-providers-" }),
-      ),
-      Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      Layer.provideMerge(configTest("t3-ws-refresh-providers-")),
+      Layer.provideMerge(layerNodePlatform),
     );
 
   it.effect(

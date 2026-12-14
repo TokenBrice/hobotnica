@@ -19,6 +19,7 @@ import { makeCodexAppServerSpawnCommand } from "../orchestration-v2/Adapters/cod
 import * as ProcessRunner from "../processRunner.ts";
 import * as ProviderProcesses from "./providerProcesses.ts";
 import { classifyScope, make, ownedAgentSlice, type ScopeState } from "./agentScope.ts";
+import { configTest } from "../testUtils/layers.ts";
 
 const GiB = 1024 ** 3;
 const memory = vi.hoisted(() => ({ total: 16 * 1024 ** 3, swapKb: 2 * 1024 ** 2 }));
@@ -154,11 +155,7 @@ const withFakeSystemd = <A, E>(
     );
   }).pipe(
     Effect.scoped,
-    Effect.provide(
-      ServerConfig.layerTest(process.cwd(), { prefix: "t3-agent-scope-" }).pipe(
-        Layer.provideMerge(NodeServices.layer),
-      ),
-    ),
+    Effect.provide(configTest("t3-agent-scope-").pipe(Layer.provideMerge(NodeServices.layer))),
   );
 
 const unitOf = (launch: Pick<ChildProcess.StandardCommand, "args">) =>

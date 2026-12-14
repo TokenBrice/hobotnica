@@ -2,9 +2,7 @@ import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import * as NodePath from "node:path";
 
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { WebSocket } from "@effect/platform-node/NodeWS";
 import { describe, expect, it } from "@effect/vitest";
 import {
@@ -60,6 +58,7 @@ import * as LocalAuthHttp from "./localAuthHttp.ts";
 import * as LoopbackGuard from "./LoopbackGuard.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
 import { SESSION_COOKIE_NAME, sessionCookieName } from "./utils.ts";
+import { layerNodePlatform } from "../testUtils/layers.ts";
 
 class IntegrationAuthApi extends HttpApi.make("environment").add(EnvironmentHttpApi.groups.auth) {}
 
@@ -85,7 +84,7 @@ describe("integrated security round-trips", () => {
           const environmentId = EnvironmentId.make("env-stage1c2-integration");
           const layerConfig = ServerConfig.layerTest(process.cwd(), {
             prefix: "hobotnica-stage1c2-",
-          }).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+          }).pipe(Layer.provideMerge(layerNodePlatform));
           const layerSecrets = ServerSecretStore.layer.pipe(Layer.provideMerge(layerConfig));
           const layerEnv = Layer.mock(ServerEnvironment.ServerEnvironment)({
             getEnvironmentId: Effect.succeed(environmentId),

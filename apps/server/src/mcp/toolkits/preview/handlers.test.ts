@@ -16,7 +16,6 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 
-import * as ServerConfig from "../../../config.ts";
 import * as Preview from "../../../preview/Manager.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -25,6 +24,7 @@ import { liveThreadsLayer } from "../../McpToolAccess.testkit.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
 import { layerSnapshot, layerStandard } from "./handlers.ts";
 import { PreviewSnapshotToolkit, PreviewStandardToolkit } from "./tools.ts";
+import { configTest, layerNodePlatform } from "../../../testUtils/layers.ts";
 
 it.effect("preview_open navigates the opened tab to a dev server in one tool call", () =>
   Effect.gen(function* () {
@@ -92,7 +92,7 @@ it.effect("preview_open navigates the opened tab to a dev server in one tool cal
     }),
     Effect.provide(
       Layer.mergeAll(PreviewAutomationBroker.layer, liveThreadsLayer).pipe(
-        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        Layer.provide(layerNodePlatform),
       ),
     ),
   ),
@@ -128,18 +128,14 @@ it.effect.each([
     const manager = yield* Preview.make.pipe(
       Effect.provide(
         Layer.merge(
-          ServerConfig.layerTest(process.cwd(), { prefix: "t3-preview-controls-" }).pipe(
-            Layer.provide(NodeServices.layer),
-          ),
+          configTest("t3-preview-controls-").pipe(Layer.provide(NodeServices.layer)),
           NodeCrypto.layer,
         ),
       ),
     );
     const tab = yield* manager.open({ threadId, url: "http://localhost:3000" });
     const layerDependencies = Layer.mergeAll(
-      PreviewAutomationBroker.layer.pipe(
-        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-      ),
+      PreviewAutomationBroker.layer.pipe(Layer.provide(layerNodePlatform)),
       Layer.succeed(Preview.PreviewManager, manager),
       Layer.succeed(McpInvocationContext.McpInvocationContext, scope),
       liveThreadsLayer,
@@ -257,7 +253,7 @@ it.effect.each([
     }),
     Effect.provide(
       Layer.mergeAll(PreviewAutomationBroker.layer, liveThreadsLayer).pipe(
-        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        Layer.provide(layerNodePlatform),
       ),
     ),
   ),

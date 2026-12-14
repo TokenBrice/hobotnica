@@ -1,5 +1,4 @@
 import type {
-  WireOrchestrationProjectShell,
   WireOrchestrationV2ApprovalRequestTurnItem,
   WireOrchestrationV2RuntimeRequest,
   WireOrchestrationV2ThreadProjection,
@@ -19,34 +18,23 @@ import { createInitialActiveThreadState } from "../state/threadSync.ts";
 import { CommandPalette } from "./CommandPalette.tsx";
 import { NEW_THREAD_DRAFT_KEY } from "../state/store/pendingLaunch.ts";
 import {
-  T0 as FIXTURE_T0,
-  T0_MS,
-  T1,
+  makeAutoProjection,
+  makeAutoShell,
+  makeProject,
   makeProject as fixtureMakeProject,
+  makeProjection,
   makeTelemetryEntry,
   makeThreadShell,
   setNativeValue,
   setWindowWidth,
+  T0 as FIXTURE_T0,
+  T0_MS,
+  T1,
   useCockpitTestRoot,
-  makeAutoProjection,
-  makeAutoShell,
-  makeProjection,
 } from "../testUtils/cockpitFixtures.ts";
 import { StreamHeader } from "./StreamHeader.tsx";
 
 const T0 = "2026-11-27T10:00:00.000Z";
-
-function makeProject(): WireOrchestrationProjectShell {
-  return {
-    id: "proj-1",
-    title: "Hobotnica",
-    workspaceRoot: "/workspace/hobotnica",
-    defaultModelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
-    scripts: [],
-    createdAt: T0,
-    updatedAt: T0,
-  };
-}
 
 function makeProjectionWithPlan(threadId: string): WireOrchestrationV2ThreadProjection {
   return makeProjection(threadId, {

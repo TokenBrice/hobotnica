@@ -20,6 +20,7 @@ import { afterEach, beforeEach, vi } from "vite-plus/test";
 import { loadWordsMarkdown } from "../markdown/wordsBridge.ts";
 import { resetClaudeVillePortraitCacheForTest } from "../state/claudevillePortraitCache.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import type { StorageLike } from "../state/localPersistence.ts";
 
 export const T0 = "2026-11-27T10:00:00.000Z";
 export const T0_MS = Date.parse(T0);
@@ -149,6 +150,36 @@ export function makeProject(
     createdAt: T0,
     updatedAt: T0,
     ...overrides,
+  };
+}
+
+/** A project named `id`, rooted at `/workspace/<id>`. */
+export function makeNamedProject(
+  id: string,
+  title = id,
+  overrides: Partial<WireOrchestrationProjectShell> = {},
+): WireOrchestrationProjectShell {
+  return makeProject({ id, title, workspaceRoot: `/workspace/${id}`, ...overrides });
+}
+
+/** An in-memory `localStorage`, with its map exposed for seeding and inspection. */
+export function makeMemoryStorage(
+  initial: Record<string, string> = {},
+): StorageLike & { readonly data: Map<string, string> } {
+  const data = new Map(Object.entries(initial));
+  return {
+    data,
+    get length() {
+      return data.size;
+    },
+    key: (index) => [...data.keys()][index] ?? null,
+    getItem: (key) => data.get(key) ?? null,
+    setItem: (key, value) => {
+      data.set(key, value);
+    },
+    removeItem: (key) => {
+      data.delete(key);
+    },
   };
 }
 

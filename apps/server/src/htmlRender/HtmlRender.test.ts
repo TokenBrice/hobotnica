@@ -40,6 +40,7 @@ import {
 import * as WarmChromePool from "./warmChromePool.ts";
 import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
 import * as PreviewBrowserHost from "../preview/PreviewBrowserHost.ts";
+import { configTest } from "../testUtils/layers.ts";
 
 const layerHtmlRender = (
   executable?: string,
@@ -64,7 +65,7 @@ const layerHtmlRender = (
     ),
     Layer.provideMerge(McpProviderSessions.layer),
     Layer.provideMerge(ServerSettings.layerTest()),
-    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "hobotnica-html-render-" })),
+    Layer.provideMerge(configTest("hobotnica-html-render-")),
     Layer.provideMerge(NodeServices.layer),
   );
 const layerTest = layerHtmlRender();

@@ -10,7 +10,6 @@ import {
   NodeId,
   type OrchestrationV2Run,
   ProjectId,
-  ProviderDriverKind,
   ProviderInstanceId,
   RunId,
   ThreadId,
@@ -23,11 +22,8 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import { McpSchema, McpServer } from "effect/ai";
 
-import * as ServerConfig from "../config.ts";
-import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/codexIdentity.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
-import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderAdapterRegistryTestkit from "../orchestration-v2/ProviderAdapterRegistry.testkit.ts";
 import { makeSubagentChildThread } from "@hobotnica/provider-core/server/subagentProjection";
@@ -50,6 +46,7 @@ import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
 import { commands } from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
+import { configTest, makeStubAdapter } from "../testUtils/layers.ts";
 
 // A linked environment's session drives this one's real orchestrator through
 // its real T3 tools. What the link starts carries its origin, and the link
@@ -57,13 +54,7 @@ import { commands } from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
 
 const instanceId = ProviderInstanceId.make("codex");
 const projectId = ProjectId.make("project:link-origin");
-const adapter = {
-  instanceId,
-  driver: ProviderDriverKind.make("codex"),
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
-  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
-  openSession: () => Effect.die("No provider process needed for these commands"),
-} as ProviderAdapter.ProviderAdapterV2["Service"];
+const adapter = makeStubAdapter("No provider process needed for these commands");
 const layerDatabase = SqliteTestkit.layerMemory;
 const layerOrchestrator = Layer.mergeAll(
   layerDatabase,
@@ -191,11 +182,7 @@ const layerTools = Layer.mergeAll(
         }),
     }),
   ),
-  Layer.provide(
-    ServerConfig.layerTest(process.cwd(), { prefix: "t3-link-origin-" }).pipe(
-      Layer.provide(NodeServices.layer),
-    ),
-  ),
+  Layer.provide(configTest("t3-link-origin-").pipe(Layer.provide(NodeServices.layer))),
   Layer.provide(NodeServices.layer),
 );
 

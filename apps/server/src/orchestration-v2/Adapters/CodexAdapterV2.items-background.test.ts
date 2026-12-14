@@ -2,8 +2,6 @@ import {
   makeProviderTextDeltaCoalescer,
   type ProviderTextDeltaUpdate,
 } from "@hobotnica/provider-core/server/textDeltaCoalescer";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
   MessageId,
@@ -20,7 +18,6 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import { toolOutputImages } from "@hobotnica/shared/toolOutput";
 import * as Fiber from "effect/Fiber";
-import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -53,6 +50,7 @@ import {
   backgroundExecTranscript,
 } from "./CodexAdapterV2.testkit.ts";
 import { provideAdapterTestServices } from "./adapterTestServices.testkit.ts";
+import { layerNodePlatform } from "../../testUtils/layers.ts";
 
 const encodeUnknownJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
@@ -1641,7 +1639,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           ),
         ),
       );
-    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    }).pipe(Effect.provide(layerNodePlatform)),
   );
 
   const FAILED_SCENARIO = "codex-failed-mid-command";

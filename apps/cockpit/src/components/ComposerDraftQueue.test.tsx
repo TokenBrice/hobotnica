@@ -1,6 +1,5 @@
 import type {
   WireChatAttachment,
-  WireOrchestrationProjectShell,
   WireOrchestrationV2Run,
   WireOrchestrationV2ThreadProjection,
   WireOrchestrationV2ThreadShell,
@@ -19,31 +18,19 @@ import { NeedsYouTray } from "./NeedsYouTray.tsx";
 import { NewThreadDraft } from "./NewThreadDraft.tsx";
 import { QueueTray } from "./QueueTray.tsx";
 import {
-  makeClaudeProvider,
-  makeRunningTurn,
   makeActiveRun,
-  useCockpitTestRoot,
+  makeClaudeProvider,
+  makeProject as makeProjectShell,
   makeProjection,
+  makeRunningTurn,
   makeThreadShell,
+  useCockpitTestRoot,
 } from "../testUtils/cockpitFixtures.ts";
 
-const T0 = "2026-11-27T10:00:00.000Z";
+const makeProject = (id: string, title: string, workspaceRoot: string) =>
+  makeProjectShell({ id, title, workspaceRoot, defaultModelSelection: null });
 
-function makeProject(
-  id: string,
-  title: string,
-  workspaceRoot: string,
-): WireOrchestrationProjectShell {
-  return {
-    id,
-    title,
-    workspaceRoot,
-    defaultModelSelection: null,
-    scripts: [],
-    createdAt: T0,
-    updatedAt: T0,
-  };
-}
+const T0 = "2026-11-27T10:00:00.000Z";
 
 function makeBaseProjection(threadId = "thread-1"): WireOrchestrationV2ThreadProjection {
   return makeProjection(

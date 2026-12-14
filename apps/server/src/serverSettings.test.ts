@@ -1,5 +1,3 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   DEFAULT_SERVER_SETTINGS,
   ModelSelection,
@@ -48,6 +46,7 @@ import * as SqliteTestkit from "./persistence/Sqlite.testkit.ts";
 import { writeFileStringAtomically } from "@hobotnica/shared/atomicWrite";
 import * as ServerSettingsModule from "./serverSettings.ts";
 import { SECRET_REDACTED } from "./settingsSecrets.ts";
+import { configTest, layerNodePlatform } from "./testUtils/layers.ts";
 
 const decodeServerSettings = Schema.decodeUnknownEffect(ServerSettings);
 const decodeServerSettingsJson = Schema.decodeUnknownEffect(Schema.fromJsonString(ServerSettings));
@@ -110,7 +109,7 @@ function strictSecretReferencePaths(
   return [];
 }
 
-it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings", (it) => {
+it.layer(layerNodePlatform)("server settings", (it) => {
   it.effect("validates the global quota failover chain against the full settings patch", () =>
     Effect.gen(function* () {
       const codex = ProviderInstanceId.make("codex");
@@ -1289,11 +1288,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     const layerSettings = ServerSettingsModule.layer.pipe(
       Layer.provide(layerSecret),
       Layer.provideMerge(Layer.fresh(SqliteTestkit.layerMemory)),
-      Layer.provideMerge(
-        Layer.fresh(
-          ServerConfig.layerTest(process.cwd(), { prefix: "t3code-settings-secret-cache-test-" }),
-        ),
-      ),
+      Layer.provideMerge(Layer.fresh(configTest("t3code-settings-secret-cache-test-"))),
     );
     return Effect.gen(function* () {
       const instanceId = ProviderInstanceId.make("codex_cached");
@@ -2816,7 +2811,7 @@ it.live("reloads a symlinked settings file after its target directory is replace
     Effect.scoped,
     // @effect-diagnostics-next-line multipleEffectProvide:off -- the settings layer reads the Node services provided below.
     Effect.provide(layerServerSettings()),
-    Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    Effect.provide(layerNodePlatform),
   ),
 );
 
@@ -2855,7 +2850,7 @@ it.effect("starts with symlinked settings when the settings directory watch fail
       const settings = yield* service.getSettings;
       assert.equal(settings.responseStreamingMode, "paragraph");
     }).pipe(Effect.provide(settingsLayer));
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  }).pipe(Effect.provide(layerNodePlatform)),
 );
 
 it.effect("publishes edits made before the restored settings watch is registered", () =>
@@ -2934,5 +2929,5 @@ it.effect("publishes edits made before the restored settings watch is registered
       const published = yield* changes.pipe(Stream.runHead);
       assert.equal(Option.getOrThrow(published).responseStreamingMode, "paragraph");
     }).pipe(Effect.provide(settingsLayer));
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  }).pipe(Effect.provide(layerNodePlatform)),
 );

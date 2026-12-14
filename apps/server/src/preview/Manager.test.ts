@@ -7,8 +7,8 @@ import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import { expect } from "vite-plus/test";
 
-import * as ServerConfig from "../config.ts";
 import * as PreviewManager from "./Manager.ts";
+import { configTest } from "../testUtils/layers.ts";
 
 const DRAIN_LIMIT = 100;
 
@@ -31,7 +31,7 @@ const collectEvents = Effect.gen(function* () {
 }).pipe(Effect.withSpan("preview.test.collectEvents"));
 
 const layer = PreviewManager.layer.pipe(
-  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-preview-manager-" })),
+  Layer.provide(configTest("t3-preview-manager-")),
   Layer.provide(NodeCrypto.layer),
   Layer.provide(NodeServices.layer),
 );

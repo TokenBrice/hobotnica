@@ -110,6 +110,7 @@ import {
 } from "./testkit/OrchestrationBuilders.ts";
 import { makeDelegatedTaskLifecycleOracle } from "./testkit/delegatedTaskLifecycleOracle.ts";
 import { GLM_PRODUCTION_FAILURES } from "./testkit/glmFailureFixtures.ts";
+import { makeStubAdapter } from "../testUtils/layers.ts";
 
 const lifecycleOracle = makeDelegatedTaskLifecycleOracle();
 afterAll(lifecycleOracle.assertLegal);
@@ -128,13 +129,7 @@ const decodeSeatTarget = Schema.decodeEffect(
   ),
 );
 const altInstanceId = ProviderInstanceId.make("claudeAgent");
-const adapter = {
-  instanceId,
-  driver: ProviderDriverKind.make("codex"),
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
-  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
-  openSession: () => Effect.die("Wave tests settle recorded runs without provider processes"),
-} as ProviderAdapter.ProviderAdapterV2["Service"];
+const adapter = makeStubAdapter("Wave tests settle recorded runs without provider processes");
 const altAdapter = {
   ...adapter,
   instanceId: altInstanceId,

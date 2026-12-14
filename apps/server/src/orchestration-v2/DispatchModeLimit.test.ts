@@ -1,40 +1,15 @@
 import { assert, it } from "@effect/vitest";
-import {
-  CommandId,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ThreadId,
-} from "@hobotnica/contracts";
+import { CommandId, ProjectId, ProviderInstanceId, ThreadId } from "@hobotnica/contracts";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
-import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
-import { CodexProviderCapabilitiesV2 } from "./Adapters/codexIdentity.ts";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import * as ProviderAdapterRegistryTestkit from "./ProviderAdapterRegistry.testkit.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
-import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
+import { makeStubAdapter } from "../testUtils/layers.ts";
 
 const instanceId = ProviderInstanceId.make("codex");
-const adapter = {
-  instanceId,
-  driver: ProviderDriverKind.make("codex"),
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
-  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
-  openSession: () => Effect.die("No provider process needed for metadata commands"),
-} as ProviderAdapter.ProviderAdapterV2["Service"];
-const layerDatabase = SqliteTestkit.layerMemory;
-const layerTest = Layer.mergeAll(
-  layerDatabase,
-  ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
-  ProviderReplayHarness.layerWithRegistry(
-    { name: "dispatch-mode-limit" },
-    ProviderAdapterRegistryTestkit.layerFromAdapters([adapter]),
-    { databaseLayer: layerDatabase, runEffectWorker: false },
-  ),
-);
+const adapter = makeStubAdapter("No provider process needed for metadata commands");
+const layerTest = ProviderReplayHarness.replayHarnessLayer("dispatch-mode-limit", [adapter]);
 
 const supervised = { runtimeMode: "approval-required", interactionMode: "default" } as const;
 

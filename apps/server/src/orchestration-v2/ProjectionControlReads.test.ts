@@ -1,4 +1,3 @@
-import * as ServerConfig from "../config.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -41,6 +40,7 @@ import {
   runFixture,
   threadFixture,
 } from "./testkit/OrchestrationBuilders.ts";
+import { configTest } from "../testUtils/layers.ts";
 
 const threadId = ThreadId.make("thread:control-reads");
 const providerThreadId = ProviderThreadId.make("provider-thread:control-reads");
@@ -381,9 +381,7 @@ it.effect.each(storageCases)(
                 layerSessions,
                 layerEvents,
                 NodeServices.layer,
-                ServerConfig.layerTest(process.cwd(), { prefix: "hobotnica-response-test-" }).pipe(
-                  Layer.provide(NodeServices.layer),
-                ),
+                configTest("hobotnica-response-test-").pipe(Layer.provide(NodeServices.layer)),
                 DocumentText.layer.pipe(Layer.provide(NodeServices.layer)),
                 ServerSettings.layerTest(),
                 Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),

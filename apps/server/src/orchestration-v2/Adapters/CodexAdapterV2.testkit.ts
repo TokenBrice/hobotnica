@@ -50,6 +50,7 @@ import type * as ProviderContinuationRequests from "@hobotnica/provider-core/ser
 import type { CodexAppServerClientFactoryShape } from "./codexAppServer.ts";
 import { CODEX_THREAD_CONFIG } from "./codexTurnStart.ts";
 import { threadFixture } from "../testkit/OrchestrationBuilders.ts";
+import { layerNodePlatform } from "../../testUtils/layers.ts";
 
 export const DEFAULT_CODEX_SETTINGS = Schema.decodeSync(CodexSettings)({});
 
@@ -155,7 +156,7 @@ export function layer(input: {
   const layerServerConfig = Layer.effect(
     ServerConfig.ServerConfig,
     makeReplayServerConfig(input.transcript.scenario).pipe(Effect.orDie),
-  ).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+  ).pipe(Layer.provide(layerNodePlatform));
   const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdaptersEffect(
     CodexAdapterV2.createCodexAdapterV2({
       instanceId: CODEX_DEFAULT_INSTANCE_ID,

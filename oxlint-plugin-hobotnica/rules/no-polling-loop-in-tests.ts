@@ -1,52 +1,27 @@
 import { defineRule, type ESTree } from "@oxlint/plugins";
 import * as Option from "effect/Option";
 
-import { getPropertyName, isIdentifier, unwrapExpression } from "../utils.ts";
+import {
+  FUNCTION_TYPES,
+  TEST_FILE_PATTERN,
+  isAstNode,
+  isIdentifier,
+  isMember,
+  someDescendant,
+  unwrapExpression,
+} from "../utils.ts";
 
-const TEST_FILE_PATTERN = /\.(?:test|spec)\.[cm]?[jt]sx?$/u;
-const FUNCTIONS = new Set(["ArrowFunctionExpression", "FunctionExpression", "FunctionDeclaration"]);
+const LOOP_TYPES: ReadonlySet<string> = new Set([
+  "ForStatement",
+  "WhileStatement",
+  "DoWhileStatement",
+]);
 const COUNTER_OPERATORS = new Set(["<", "<=", ">", ">="]);
 const TIMERS = new Set(["setImmediate", "setTimeout"]);
 const MESSAGE =
   "Polling loop in a test. Spinning on `yieldNow`/`sleep` is scheduler- and load-dependent. Await the `Deferred`, `Queue.take`, `Stream` element, `drain()`, or `expect.poll` that marks the milestone.";
 
 type LoopNode = ESTree.ForStatement | ESTree.WhileStatement | ESTree.DoWhileStatement;
-
-const isNode = (value: unknown): value is ESTree.Node =>
-  typeof value === "object" && value !== null && "type" in value && typeof value.type === "string";
-
-// Visits `node` and its descendants, skipping nested functions: a wait or exit
-// inside a callback runs on the callback's schedule, not the loop's.
-const someDescendant = (node: unknown, match: (node: ESTree.Node) => boolean): boolean => {
-  if (Array.isArray(node)) return node.some((child) => someDescendant(child, match));
-  if (!isNode(node)) return false;
-  if (match(node)) return true;
-  if (FUNCTIONS.has(node.type)) return false;
-  for (const [key, value] of Object.entries(node)) {
-    if (key === "parent") continue;
-    if (someDescendant(value, match)) return true;
-  }
-  return false;
-};
-
-const memberName = (node: unknown): Option.Option<readonly [string, string]> => {
-  const expression = unwrapExpression(node);
-  if (Option.isNone(expression) || expression.value.type !== "MemberExpression") {
-    return Option.none();
-  }
-  const object = unwrapExpression(expression.value.object);
-  const property = getPropertyName(expression.value.property);
-  if (Option.isNone(object) || object.value.type !== "Identifier" || Option.isNone(property)) {
-    return Option.none();
-  }
-  return Option.some([object.value.name, property.value] as const);
-};
-
-const isMember = (node: unknown, object: string, property: string): boolean =>
-  Option.match(memberName(node), {
-    onNone: () => false,
-    onSome: ([name, key]) => name === object && key === property,
-  });
 
 const isTimerReference = (node: unknown): boolean => {
   const expression = unwrapExpression(node);
@@ -68,7 +43,7 @@ const isTickPromise = (node: unknown): boolean => {
   }
   const [executor] = value.arguments;
   if (isTimerReference(executor)) return true;
-  if (!isNode(executor) || !FUNCTIONS.has(executor.type)) return false;
+  if (!isAstNode(executor) || !FUNCTION_TYPES.has(executor.type)) return false;
   return someDescendant(
     (executor as ESTree.ArrowFunctionExpression).body,
     (child) => child.type === "CallExpression" && isTimerReference(child.callee),
@@ -76,7 +51,7 @@ const isTickPromise = (node: unknown): boolean => {
 };
 
 const thunkReturnsTick = (node: unknown): boolean => {
-  if (!isNode(node) || node.type !== "ArrowFunctionExpression") return false;
+  if (!isAstNode(node) || node.type !== "ArrowFunctionExpression") return false;
   const body = node.body;
   if (body.type !== "BlockStatement") return isTickPromise(body);
   const last = body.body.at(-1);
@@ -167,6 +142,31 @@ const hasPredicateExit = (loop: LoopNode): boolean =>
   hasConditionalExit(loop.body) ||
   (loop.test != null && !isTrueLiteral(loop.test) && !isCounterTest(loop));
 
+const isPollingLoop = (loop: LoopNode) =>
+  someDescendant(loop.body, isWait) && hasPredicateExit(loop);
+
+const contains = (outer: ESTree.Node, node: ESTree.Node) => {
+  for (let current: ESTree.Node | null = node; current; current = current.parent) {
+    if (current === outer) return true;
+  }
+  return false;
+};
+
+// Whether this rule already reports the loop `node` waits in, so other wait rules can skip it.
+export const isCoveredByPollingLoop = (node: ESTree.Node): boolean => {
+  for (let current = node.parent; current; current = current.parent) {
+    if (!LOOP_TYPES.has(current.type)) continue;
+    const loop = current as LoopNode;
+    if (
+      hasPredicateExit(loop) &&
+      someDescendant(loop.body, (wait) => isWait(wait) && contains(wait, node))
+    ) {
+      return true;
+    }
+  }
+  return false;
+};
+
 export default defineRule({
   meta: {
     type: "problem",
@@ -180,9 +180,7 @@ export default defineRule({
     if (!TEST_FILE_PATTERN.test(context.filename)) return {};
 
     const check = (loop: LoopNode) => {
-      if (!someDescendant(loop.body, isWait)) return;
-      if (!hasPredicateExit(loop)) return;
-      context.report({ node: loop, message: MESSAGE });
+      if (isPollingLoop(loop)) context.report({ node: loop, message: MESSAGE });
     };
 
     return {

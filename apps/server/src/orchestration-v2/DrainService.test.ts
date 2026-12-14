@@ -5,13 +5,11 @@ import {
   CommandId,
   MessageId,
   ProjectId,
-  ProviderDriverKind,
   ProviderInstanceId,
   RunId,
   ServerDrainError,
   ThreadId,
 } from "@hobotnica/contracts";
-import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -26,13 +24,13 @@ import type * as Tracer from "effect/Tracer";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
-import { CodexProviderCapabilitiesV2 } from "./Adapters/codexIdentity.ts";
 import * as DrainService from "./DrainService.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistryTestkit from "./ProviderAdapterRegistry.testkit.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import { commands } from "./testkit/OrchestrationBuilders.ts";
+import { makeStubAdapter } from "../testUtils/layers.ts";
 
 const database = SqliteTestkit.layerMemory;
 const outbox = EffectOutbox.layer.pipe(Layer.provideMerge(database));
@@ -78,13 +76,7 @@ it.effect("reports live provider work at the deadline and holds until the operat
 );
 
 const instanceId = ProviderInstanceId.make("codex");
-const adapter = {
-  instanceId,
-  driver: ProviderDriverKind.make("codex"),
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
-  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
-  openSession: () => Effect.die("No provider should start in this test"),
-} as ProviderAdapter.ProviderAdapterV2["Service"];
+const adapter = makeStubAdapter("No provider should start in this test");
 const layer = Layer.merge(
   outbox,
   ProviderReplayHarness.layerWithRegistry(

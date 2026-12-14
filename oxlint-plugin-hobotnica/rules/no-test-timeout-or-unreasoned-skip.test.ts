@@ -60,8 +60,8 @@ describe(RULE, () => {
     `,
     (output) => {
       assertTimeoutMessage(output);
-      assert.equal(output.match(/no-test-timeout-or-unreasoned-skip/g)?.length, 2);
     },
+    2,
   );
 
   rule.invalid(
@@ -77,8 +77,8 @@ describe(RULE, () => {
     `,
     (output) => {
       assertTimeoutMessage(output);
-      assert.equal(output.match(/no-test-timeout-or-unreasoned-skip/g)?.length, 3);
     },
+    3,
   );
 
   rule.invalid(
@@ -115,8 +115,8 @@ describe(RULE, () => {
     `,
     (output) => {
       assertSkipMessage(output);
-      assert.equal(output.match(/no-test-timeout-or-unreasoned-skip/g)?.length, 4);
     },
+    4,
   );
   rule.invalid(
     "flags an options-object timeout when the callback is a reference",

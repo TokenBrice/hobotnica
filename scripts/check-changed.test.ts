@@ -21,6 +21,7 @@ import {
   DOCS_AUDITS,
   RELATED_TESTS,
   SERVER_AUDITS as SELECTED_SERVER_AUDITS,
+  SERVER_SUITE_SHARDS,
   changeInventory,
   comparisonBase,
   defaultConcurrency,
@@ -28,6 +29,7 @@ import {
   ignoredCheckInputs,
   planChecks,
   runSteps,
+  serverSuiteCommands,
   snapshotChanges,
   withinDeadline,
   type Step,
@@ -954,6 +956,46 @@ describe("planChecks test selection", () => {
   });
 });
 
+describe("--server-suite", () => {
+  const workflow = NodeFS.readFileSync(NodePath.join(repoRoot, ".github/workflows/ci.yml"), "utf8");
+  const serverStep = (step: string) => {
+    const match = new RegExp(
+      `- name: ${step}\\n(?:\\s+if: .*\\n)?\\s+working-directory: (.+)\\n\\s+run: vp (.+)\\n`,
+    ).exec(workflow);
+    assert.isNotNull(match, `ci.yml step "${step}"`);
+    return { cwd: match![1]!.trim(), run: match![2]!.trim() };
+  };
+
+  it.each([1, 2, 8])("runs ci.yml's server jobs from apps/server with %i slots", (slots) => {
+    const workers = Math.min(slots, 4);
+    const matrix = /\n {8}shard: \[([\d, ]+)\]\n/.exec(workflow)?.[1]?.split(", ") ?? [];
+    assert.strictEqual(matrix.length, SERVER_SUITE_SHARDS);
+    const shard = serverStep("Test server");
+    const expected = [
+      ...matrix.map((index) =>
+        shard.run
+          .replace("${{ matrix.shard }}/${{ strategy.job-total }}", `${index}/${matrix.length}`)
+          .replace(/--maxWorkers=\d+$/, `--maxWorkers=${workers}`),
+      ),
+      serverStep("Check orchestration transfer budgets").run,
+      serverStep("Test server browser").run,
+    ].map((run) => run.split(" "));
+    const commands = serverSuiteCommands(slots, true);
+    assert.deepStrictEqual(
+      commands.map(({ args }) => args),
+      expected,
+    );
+    for (const command of commands) {
+      assert.strictEqual(command.cwd, shard.cwd);
+      assert.strictEqual(command.lock, "vitest");
+    }
+    assert.deepStrictEqual(
+      serverSuiteCommands(slots, false).map(({ name }) => name),
+      commands.map(({ name }) => name).filter((name) => name !== "server browser tests"),
+    );
+  });
+});
+
 // Hooks export GIT_DIR and GIT_INDEX_FILE, and user config or the default
 // ~/.config/git/ignore can ignore or sign fixture files.
 // Git for Windows rejects the null device as a config path, so use an empty file.
@@ -1427,6 +1469,33 @@ it("caches a pass and invalidates it when a configured browser is installed", ()
   const reconfigured = project.run("", { env: { HOBOTNICA_TEST_HEADLESS_SHELL: browser } });
   expect(reconfigured.stdout).not.toContain("Nothing changed since the last passing run.");
   expect(project.calls().length).toBeGreaterThan(0);
+});
+
+it("runs the server suite from apps/server and keeps its pass apart from a plain run", () => {
+  using project = launcherFixture([["apps/server/package.json", "{}"]]);
+  project.write(project.source, "export const value = 2;\n");
+  const plain = project.run();
+  expect(plain.status, plain.stdout + plain.stderr).toBe(0);
+  expect(project.calls().some(({ cwd }) => cwd.endsWith("apps/server"))).toBe(false);
+  project.clearCalls();
+
+  const suite = project.run("", { args: ["--server-suite"] });
+  expect(suite.status, suite.stdout + suite.stderr).toBe(0);
+  expect(suite.stdout).not.toContain("Nothing changed since the last passing run.");
+  const serverCalls = project
+    .calls()
+    .filter(({ cwd }) => cwd.replaceAll("\\", "/").endsWith("/apps/server"));
+  expect(serverCalls.map(({ args }) => args.slice(0, 4))).toEqual(
+    expect.arrayContaining([
+      ["test", "run", "--shard", "1/4"],
+      ["test", "run", "--shard", "4/4"],
+      ["test", "run", "--project", "transfer"],
+    ]),
+  );
+  expect(suite.stdout).toContain("server shard 1/4");
+  expect(project.run("", { args: ["--server-suite"] }).stdout).toContain(
+    "Nothing changed since the last passing run.",
+  );
 });
 
 describe.skipIf(isWindows)("browser changes behind a cached pass", () => {

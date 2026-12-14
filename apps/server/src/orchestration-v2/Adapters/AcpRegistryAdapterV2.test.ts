@@ -66,14 +66,13 @@ import {
 } from "@hobotnica/provider-acp-registry/testing";
 import { threadFixture } from "../testkit/OrchestrationBuilders.ts";
 import { GLM_PRODUCTION_FAILURES } from "../testkit/glmFailureFixtures.ts";
+import { layerNodePlatform } from "../../testUtils/layers.ts";
 
 const decodeAcpRegistryAdapterSettings = Schema.decodeUnknownEffect(
   AcpRegistryAdapterV2Driver.configSchema,
 );
 
-const layerHost = TestProviderHost.layer().pipe(
-  Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-);
+const layerHost = TestProviderHost.layer().pipe(Layer.provide(layerNodePlatform));
 
 const layerInjectedRuntimeCatalog = Layer.mock(AcpRegistrySupport.AcpRegistryCatalog)({
   resolve: () => Effect.die("the runtime is injected"),

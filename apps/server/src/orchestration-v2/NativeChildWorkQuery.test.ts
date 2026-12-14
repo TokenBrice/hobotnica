@@ -20,6 +20,7 @@ import {
 } from "../provider/acp/AntigravityChildWork.testkit.ts";
 import * as NativeChildWorkQuery from "./NativeChildWorkQuery.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
+import { configTest, layerNodePlatform } from "../testUtils/layers.ts";
 
 const instanceId = ProviderInstanceId.make("antigravity");
 const childThreadId = ThreadId.make("thread-child");
@@ -104,9 +105,7 @@ it.layer(
   Layer.mergeAll(
     NodeServices.layer,
     NodeCrypto.layer,
-    ServerConfig.layerTest(process.cwd(), { prefix: "native-child-work-" }).pipe(
-      Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-    ),
+    configTest("native-child-work-").pipe(Layer.provide(layerNodePlatform)),
   ),
 )("NativeChildWorkQuery", (it) => {
   it.effect("weighs only batches from the same agent session", () =>

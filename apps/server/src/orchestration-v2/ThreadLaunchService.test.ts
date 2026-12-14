@@ -13,7 +13,6 @@ import {
 } from "../attachmentStore.ts";
 import * as ThreadMessageIntake from "./ThreadMessageIntake.ts";
 import { assert, it, vi } from "@effect/vitest";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   ChatAttachmentId,
   ComposerContextId,
@@ -60,7 +59,6 @@ import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMoc
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import { ClaudeProviderCapabilitiesV2 } from "./Adapters/claudeIdentity.ts";
-import { CodexProviderCapabilitiesV2 } from "./Adapters/codexIdentity.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -77,6 +75,7 @@ import * as ThreadTitleRegeneration from "./ThreadTitleRegenerationService.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import { commands } from "./testkit/OrchestrationBuilders.ts";
+import { configTest, layerNodePlatform, makeStubAdapter } from "../testUtils/layers.ts";
 
 const projectId = ProjectId.make("project:launch-test");
 const otherProjectId = ProjectId.make("project:launch-other");
@@ -111,13 +110,9 @@ const otherProject = {
   workspaceRoot: "/other-repo",
 } as const;
 
-const adapter = {
+const adapter = makeStubAdapter("provider execution is disabled in launch tests", {
   instanceId: modelSelection.instanceId,
-  driver: ProviderDriverKind.make("codex"),
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
-  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
-  openSession: () => Effect.die("provider execution is disabled in launch tests"),
-} as ProviderAdapter.ProviderAdapterV2["Service"];
+});
 
 const claudeModelSelection = {
   instanceId: ProviderInstanceId.make("claudeAgent"),
@@ -1311,8 +1306,8 @@ it.effect.each(["stable", "upstream/release"])(
     }).pipe(
       Effect.provide(
         GitVcsDriver.layer.pipe(
-          Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "launch-remote-git-" })),
-          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          Layer.provide(configTest("launch-remote-git-")),
+          Layer.provideMerge(layerNodePlatform),
         ),
       ),
     ),
@@ -1371,8 +1366,8 @@ const withRealGitRepo = <A, E, R>(
   }).pipe(
     Effect.provide(
       GitVcsDriver.layer.pipe(
-        Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "launch-base-git-" })),
-        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        Layer.provide(configTest("launch-base-git-")),
+        Layer.provideMerge(layerNodePlatform),
       ),
     ),
   );
@@ -1578,10 +1573,8 @@ it.effect("names the missing base branch when a worktree cannot be created from 
   }).pipe(
     Effect.provide(
       GitVcsDriver.layer.pipe(
-        Layer.provide(
-          ServerConfig.layerTest(process.cwd(), { prefix: "launch-missing-base-git-" }),
-        ),
-        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        Layer.provide(configTest("launch-missing-base-git-")),
+        Layer.provideMerge(layerNodePlatform),
       ),
     ),
   ),
@@ -2302,7 +2295,7 @@ it.effect("routes web and MCP defaults under the effective policy and pins expli
       Effect.provide(
         Layer.merge(
           harness.layer,
-          ServerConfig.layerTest(process.cwd(), { prefix: "quota-launch-" }).pipe(
+          configTest("quota-launch-").pipe(
             Layer.provideMerge(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),
           ),
         ),
@@ -2783,7 +2776,7 @@ it.effect(
   "shared intake preserves attachment bytes after a lost result, compaction, and upload sweep",
   () => {
     const harness = makeHarness();
-    const layerFiles = ServerConfig.layerTest(process.cwd(), { prefix: "t3-message-intake-" }).pipe(
+    const layerFiles = configTest("t3-message-intake-").pipe(
       Layer.provideMerge(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),
     );
     return Effect.gen(function* () {
@@ -3804,8 +3797,8 @@ it.effect("refuses a new worktree whose explicit branch already exists", () =>
   }).pipe(
     Effect.provide(
       GitVcsDriver.layer.pipe(
-        Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "launch-branch-exists-" })),
-        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        Layer.provide(configTest("launch-branch-exists-")),
+        Layer.provideMerge(layerNodePlatform),
       ),
     ),
   ),
@@ -3847,7 +3840,7 @@ it.effect.each([
 
 it.effect("replays an accepted send after the project disables the instance", () => {
   const harness = makeHarness();
-  const layerFiles = ServerConfig.layerTest(process.cwd(), { prefix: "t3-send-retry-" }).pipe(
+  const layerFiles = configTest("t3-send-retry-").pipe(
     Layer.provideMerge(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),
   );
   return Effect.gen(function* () {

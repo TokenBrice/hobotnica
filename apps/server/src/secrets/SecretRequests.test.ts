@@ -31,6 +31,7 @@ import { layerAt as layerSecretStoreAt } from "../security/ServerSecretStore.tes
 import { holdServerOwnershipLock } from "../serverOwnership.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as SecretRequests from "./SecretRequests.ts";
+import { layerNodePlatform } from "../testUtils/layers.ts";
 
 const threadId = ThreadId.make("thread-orchestrator");
 const turnItemId = TurnItemId.make("turn-item:secret-request:1");
@@ -770,7 +771,7 @@ it.effect("server startup unlinks orphan and committed request temp files", () =
       options,
     );
     assert.isFalse(yield* fs.exists(committed));
-  }).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
+  }).pipe(Effect.provide(layerNodePlatform)),
 );
 
 it.effect("expiry, settlement, and consumption serialize behind an in-progress answer", () =>

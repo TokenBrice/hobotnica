@@ -664,6 +664,73 @@ export const generateCockpitWireTypes = Effect.fn("generateCockpitWireTypes")(fu
   return yield* formatCockpitWireTypes(code);
 });
 
+const DIFF_CONTEXT = 3;
+// Beyond this many line pairs a full LCS costs more than it explains; show the region replaced.
+const DIFF_LCS_LIMIT = 4_000_000;
+
+const lineOps = (before: ReadonlyArray<string>, after: ReadonlyArray<string>) => {
+  const ops: Array<string> = [];
+  if (before.length * after.length > DIFF_LCS_LIMIT) {
+    return [...before.map((line) => `-${line}`), ...after.map((line) => `+${line}`)];
+  }
+  const width = after.length + 1;
+  const lcs = new Uint32Array((before.length + 1) * width);
+  for (let i = before.length - 1; i >= 0; i--) {
+    for (let j = after.length - 1; j >= 0; j--) {
+      lcs[i * width + j] =
+        before[i] === after[j]
+          ? lcs[(i + 1) * width + j + 1]! + 1
+          : Math.max(lcs[(i + 1) * width + j]!, lcs[i * width + j + 1]!);
+    }
+  }
+  let i = 0;
+  let j = 0;
+  while (i < before.length || j < after.length) {
+    if (i < before.length && j < after.length && before[i] === after[j]) {
+      ops.push(` ${before[i++]}`);
+      j++;
+    } else if (
+      j >= after.length ||
+      (i < before.length && lcs[(i + 1) * width + j]! >= lcs[i * width + j + 1]!)
+    ) {
+      ops.push(`-${before[i++]}`);
+    } else {
+      ops.push(`+${after[j++]}`);
+    }
+  }
+  return ops;
+};
+
+// One unified hunk around the changed lines, capped at `maxLines` so CI logs stay readable.
+export const staleDiff = (before: string, after: string, label: string, maxLines = 60) => {
+  const a = before.split("\n");
+  const b = after.split("\n");
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start++;
+  let endA = a.length;
+  let endB = b.length;
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
+    endA--;
+    endB--;
+  }
+  const from = Math.max(0, start - DIFF_CONTEXT);
+  const toA = Math.min(a.length, endA + DIFF_CONTEXT);
+  const toB = Math.min(b.length, endB + DIFF_CONTEXT);
+  const body = [
+    ...a.slice(from, start).map((line) => ` ${line}`),
+    ...lineOps(a.slice(start, endA), b.slice(start, endB)),
+    ...a.slice(endA, toA).map((line) => ` ${line}`),
+  ];
+  const lines = [
+    `--- ${label} (committed)`,
+    `+++ ${label} (generated)`,
+    `@@ -${from + 1},${toA - from} +${from + 1},${toB - from} @@`,
+    ...body.slice(0, maxLines),
+  ];
+  if (body.length > maxLines) lines.push(`... ${body.length - maxLines} more diff lines`);
+  return lines.join("\n");
+};
+
 export const cockpitWireTypesCommand = Command.make(
   "generate-cockpit-wire-types",
   {
@@ -686,7 +753,7 @@ export const cockpitWireTypesCommand = Command.make(
       }
       if (check) {
         return yield* new CockpitWireTypesError({
-          reason: `${generatedFile} is stale. Run \`vp run generate:cockpit-wire-types\`.`,
+          reason: `${generatedFile} is stale. Run \`vp run generate:cockpit-wire-types\`.\n${staleDiff(current, code, generatedFile)}`,
         });
       }
       yield* fs.writeFileString(target, code);

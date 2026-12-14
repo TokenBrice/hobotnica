@@ -19,15 +19,11 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 
-import { CodexProviderCapabilitiesV2 } from "./Adapters/codexIdentity.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
-import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import * as ProviderAdapterRegistryTestkit from "./ProviderAdapterRegistry.testkit.ts";
 import * as ProviderContinuationRequests from "@hobotnica/provider-core/server/ProviderContinuationRequests";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
-import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import {
   commands,
   events,
@@ -35,6 +31,7 @@ import {
   runFixture,
   turnItemFixture,
 } from "./testkit/OrchestrationBuilders.ts";
+import { makeStubAdapter } from "../testUtils/layers.ts";
 
 // A delegated task recorded before linked environments were removed still has
 // its child there. Its stored record replays, a Stop or result for it still
@@ -43,13 +40,7 @@ import {
 const instanceId = ProviderInstanceId.make("codex");
 const driver = ProviderDriverKind.make("codex");
 const modelSelection = { instanceId, model: "gpt-5.4" };
-const adapter = {
-  instanceId,
-  driver,
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
-  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
-  openSession: () => Effect.die("No provider process needed for delegated task records"),
-} as ProviderAdapter.ProviderAdapterV2["Service"];
+const adapter = makeStubAdapter("No provider process needed for delegated task records");
 
 /** Every parent wake the orchestrator offers, for the tests to read. */
 class Offers extends Context.Service<
@@ -60,16 +51,7 @@ const layerOffers = Layer.effect(
   Offers,
   Ref.make<ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>>([]),
 );
-const layerDatabase = SqliteTestkit.layerMemory;
-const layerTest = Layer.mergeAll(
-  layerDatabase,
-  ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
-  ProviderReplayHarness.layerWithRegistry(
-    { name: "remote-delegated-task" },
-    ProviderAdapterRegistryTestkit.layerFromAdapters([adapter]),
-    { databaseLayer: layerDatabase, runEffectWorker: false },
-  ),
-).pipe(
+const layerTest = ProviderReplayHarness.replayHarnessLayer("remote-delegated-task", [adapter]).pipe(
   Layer.provide(
     Layer.effect(
       ProviderContinuationRequests.ProviderContinuationRequests,

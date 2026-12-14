@@ -29,10 +29,14 @@ import { NavRail } from "./NavRail.tsx";
 import { PullRequestPopover } from "./PullRequestPopover.tsx";
 import { StreamHeader } from "./StreamHeader.tsx";
 import {
+  makeProject as makeProjectShell,
   makeProjection,
   makeThreadShell,
   useCockpitTestRoot,
 } from "../testUtils/cockpitFixtures.ts";
+
+const makeProject = (overrides: Partial<WireOrchestrationProjectShell> = {}) =>
+  makeProjectShell({ workspaceRoot: "/repo/hobotnica", defaultModelSelection: null, ...overrides });
 
 const T0 = "2026-11-29T10:00:00.000Z";
 
@@ -44,21 +48,6 @@ function StreamHeaderWithMenu() {
       {menu ? <ContextMenu key={menu.id} menu={menu} /> : null}
     </>
   );
-}
-
-function makeProject(
-  overrides: Partial<WireOrchestrationProjectShell> = {},
-): WireOrchestrationProjectShell {
-  return {
-    id: "proj-1",
-    title: "Hobotnica",
-    workspaceRoot: "/repo/hobotnica",
-    defaultModelSelection: null,
-    scripts: [],
-    createdAt: T0,
-    updatedAt: T0,
-    ...overrides,
-  };
 }
 
 function makeHandoffThread(

@@ -19,13 +19,13 @@ import * as Cleanup from "../orchestration-v2/ResourceCleanupService.ts";
 import * as PreviewManager from "../preview/Manager.ts";
 import * as NodeZlib from "node:zlib";
 import { appendUserInputAttachmentPaths } from "./userInputAttachments.ts";
+import { configTest } from "../testUtils/layers.ts";
 
 vi.mock("node:child_process", { spy: true });
 
-const layer = Layer.merge(
-  ServerConfig.layerTest(process.cwd(), { prefix: "t3-answer-paths-" }),
-  DocumentText.layer,
-).pipe(Layer.provideMerge(NodeServices.layer));
+const layer = Layer.merge(configTest("t3-answer-paths-"), DocumentText.layer).pipe(
+  Layer.provideMerge(NodeServices.layer),
+);
 const attachment = {
   type: "file" as const,
   id: "thread-1-00000000-0000-4000-8000-0000000000aa-txt",

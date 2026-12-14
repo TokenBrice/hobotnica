@@ -1,6 +1,4 @@
 import * as NetAddress from "effect/net/NetAddress";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { AgentScope } from "@hobotnica/shared/AgentScope";
 import {
@@ -79,6 +77,7 @@ import {
   threadFixture,
   turnItemFixture,
 } from "./testkit/OrchestrationBuilders.ts";
+import { layerNodePlatform } from "../testUtils/layers.ts";
 
 const layerTestDatabase = SqliteTestkit.layerMemory;
 const layerTestStores = Layer.merge(EventStoreTestkit.layer, ProjectionStore.layer).pipe(
@@ -773,7 +772,7 @@ function layerTest(input: {
         ),
       ),
     ),
-  ).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+  ).pipe(Layer.provide(layerNodePlatform));
 }
 
 const fakeHttpServer = HttpServer.HttpServer.of({
@@ -792,7 +791,7 @@ const layerTestMcpRegistry = Layer.effect(
 ).pipe(
   Layer.provide(Layer.succeed(HttpServer.HttpServer, fakeHttpServer)),
   Layer.provide(Layer.succeed(ServerEnvironment.ServerEnvironment, fakeEnvironment)),
-  Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  Layer.provide(layerNodePlatform),
 );
 
 const layerPausingMcpRegistry = (pause: {
@@ -5987,7 +5986,7 @@ it.effect.each(["missing", "file"] as const)(
           [],
         );
       }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })));
-    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    }).pipe(Effect.provide(layerNodePlatform)),
 );
 
 it.effect(
@@ -6037,7 +6036,7 @@ it.effect(
           before.providerSessions,
         );
       }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })));
-    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    }).pipe(Effect.provide(layerNodePlatform)),
 );
 
 it.effect.each([false, true])(

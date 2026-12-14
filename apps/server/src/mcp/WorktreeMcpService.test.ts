@@ -39,7 +39,6 @@ import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import * as ServerConfig from "../config.ts";
 import { OrchestratorDispatchError } from "../orchestration-v2/Orchestrator.ts";
 import { OrchestratorProjectionError } from "../orchestration-v2/orchestrator/errors.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -58,6 +57,7 @@ import {
 } from "../workspace/TaskFolders.testkit.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as WorktreeMcpService from "./WorktreeMcpService.ts";
+import { configTest, layerNodePlatform } from "../testUtils/layers.ts";
 
 const encodeStatus = Schema.encodeEffect(WorktreeMcpStatusResult);
 const environmentId = EnvironmentId.make("environment-worktree-test");
@@ -675,8 +675,8 @@ describe("t3_worktree_handoff", () => {
           ),
           Layer.provideMerge(GitVcsDriver.layer),
           Layer.provide(VcsProcess.layer),
-          Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "worktree-dirty-test-" })),
-          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          Layer.provide(configTest("worktree-dirty-test-")),
+          Layer.provideMerge(layerNodePlatform),
         ),
       ),
     ),
@@ -748,8 +748,8 @@ describe("t3_worktree_handoff", () => {
     }).pipe(
       Effect.provide(
         GitVcsDriver.layer.pipe(
-          Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "handoff-remote-git-" })),
-          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          Layer.provide(configTest("handoff-remote-git-")),
+          Layer.provideMerge(layerNodePlatform),
         ),
       ),
     ),
@@ -2422,10 +2422,8 @@ it.live.each(["fresh", "same", "new"] as const)(
       Effect.provide(
         layerTaskFoldersWithGit(state).pipe(
           Layer.provideMerge(GitVcsDriver.layer),
-          Layer.provideMerge(
-            ServerConfig.layerTest(process.cwd(), { prefix: "t3-cleanup-receipt-" }),
-          ),
-          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          Layer.provideMerge(configTest("t3-cleanup-receipt-")),
+          Layer.provideMerge(layerNodePlatform),
         ),
       ),
     );
@@ -2537,10 +2535,8 @@ it.live(
       Effect.provide(
         layerTaskFoldersWithGit(state).pipe(
           Layer.provideMerge(GitVcsDriver.layer),
-          Layer.provideMerge(
-            ServerConfig.layerTest(process.cwd(), { prefix: "t3-cleanup-receipt-fail-" }),
-          ),
-          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          Layer.provideMerge(configTest("t3-cleanup-receipt-fail-")),
+          Layer.provideMerge(layerNodePlatform),
         ),
       ),
     );

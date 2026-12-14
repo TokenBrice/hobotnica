@@ -1,5 +1,4 @@
 import type {
-  WireOrchestrationProjectShell,
   WireOrchestrationV2ThreadProjection,
   WireOrchestrationV2ThreadShell,
 } from "@hobotnica/contracts/cockpitWireTypes";
@@ -11,21 +10,9 @@ import type { ContextMenuItem, ContextMenuPayload } from "../state/contextMenu.t
 import { createInitialShellState } from "../state/shellReducer.ts";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
 import { resolveContextMenuContent } from "./contextMenuBuilders.ts";
-import { makeNavThread } from "../testUtils/cockpitFixtures.ts";
+import { makeNamedProject, makeNavThread } from "../testUtils/cockpitFixtures.ts";
 
 const T0 = "2026-11-28T00:00:00.000Z";
-
-function makeProject(id: string, title: string): WireOrchestrationProjectShell {
-  return {
-    id,
-    title,
-    workspaceRoot: `/workspace/${id}`,
-    defaultModelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
-    scripts: [],
-    createdAt: T0,
-    updatedAt: T0,
-  };
-}
 
 function makeMenuThread(
   id: string,
@@ -75,7 +62,7 @@ describe("unified thread context menu builder", () => {
     useCockpitStore.setState({
       shell: {
         ...createInitialShellState(),
-        projectsById: { "proj-1": makeProject("proj-1", "Hobotnica") },
+        projectsById: { "proj-1": makeNamedProject("proj-1", "Hobotnica") },
         threadsById: {
           active: makeMenuThread("active"),
           settled: makeMenuThread("settled", { settledAt: T0 }),
