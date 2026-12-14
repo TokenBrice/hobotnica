@@ -167,14 +167,16 @@ it.each(REASON_FAILURES)(
       expect(failure.retryable).toBe(row.retryable);
       expect(failure.causeTag).toBe("OrchestratorDispatchError");
     }
-    expect(dispatchFailure(error).message).toBe(
-      "Thread thread:a is still running. Stop it first, then settle.",
-    );
+    const expectedMessage =
+      row.reason === "busy" || row.reason === "conflict"
+        ? "Thread thread:a is still running. Stop it first, then settle. Use a new clientRequestId when retrying."
+        : "Thread thread:a is still running. Stop it first, then settle.";
+    expect(dispatchFailure(error).message).toBe(expectedMessage);
   },
 );
 
-it("maps a replayed refusal to a non-retryable invalid request", () => {
-  const failure = dispatchRejectionFailure(
+it("maps a replayed refusal to a non-retryable invalid request and replayed infrastructure failures to orchestration_error", () => {
+  const userRefusal = dispatchRejectionFailure(
     new OrchestratorCommandPreviouslyRejectedError({
       commandId: CommandId.make("command:refused"),
       commandType: "delegated_task.request",
@@ -182,5 +184,22 @@ it("maps a replayed refusal to a non-retryable invalid request", () => {
     }),
     "Refused earlier.",
   );
-  expect(failure).toMatchObject({ code: "invalid_request", retryable: false });
+  expect(userRefusal).toMatchObject({ code: "invalid_request", retryable: false });
+
+  for (const detail of [
+    "Failed to dispatch orchestration command delegated_task.request (command:refused).",
+    "Failed to dispatch orchestration V2 command",
+    "   ",
+  ]) {
+    const infraFailure = dispatchRejectionFailure(
+      new OrchestratorCommandPreviouslyRejectedError({
+        commandId: CommandId.make("command:refused"),
+        commandType: "delegated_task.request",
+        detail,
+      }),
+      "The earlier call failed.",
+    );
+    expect(infraFailure.code, detail).toBe("orchestration_error");
+    expect(infraFailure.retryable, detail).toBeUndefined();
+  }
 });

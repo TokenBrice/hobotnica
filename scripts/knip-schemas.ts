@@ -108,6 +108,11 @@ if (!NodeWorkerThreads.isMainThread) {
 // workers cost more than they save.
 const WORKERS = Math.min(3, NodeOS.availableParallelism());
 
+// Contracts schemas stay ratcheted in production baseline; locally composed schemas are already
+// exempted by Knip's ignoreExportsUsedInFile.
+const isRatchetedContractFile = (filePath: string) =>
+  filePath.replaceAll("\\", "/").startsWith("packages/contracts/src/");
+
 // Drops unused-export issues whose every symbol is an Effect schema.
 const preprocess = async (options: Parameters<Preprocessor>[0]) => {
   const categories = ["exports", "nsExports", "duplicates"] as const;
@@ -115,6 +120,7 @@ const preprocess = async (options: Parameters<Preprocessor>[0]) => {
   for (const category of categories) {
     for (const [filePath, issues] of Object.entries(options.issues[category])) {
       if (Object.keys(issues).length === 0) continue;
+      if (isRatchetedContractFile(filePath)) continue;
       const configPath = ts.findConfigFile(
         NodePath.dirname(NodePath.resolve(options.cwd, filePath)),
         ts.sys.fileExists,

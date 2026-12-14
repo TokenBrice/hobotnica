@@ -428,6 +428,214 @@ describe("selectConstellationSystems", () => {
     expect(selectConstellationTopbarSummary(source)).toBe(`${systems.length}:${expectedActive}`);
     expect(selectConstellationTopbarSummary(source)).toBe("3:2");
   });
+
+  const summaryParityCases: ReadonlyArray<{
+    readonly name: string;
+    readonly build: () => ConstellationSourceState;
+    readonly expected: string;
+  }> = [
+    {
+      name: "empty shell",
+      build: () => buildSource([], []),
+      expected: "0:0",
+    },
+    {
+      name: "mixed active, completed, failed, and settled roots",
+      build: () =>
+        buildSource(ALL_THREADS, [
+          seatClaude,
+          seatCodex,
+          seatDone,
+          betaSeat,
+          { ...seatDone, key: "seat-failed", subagentId: "seat-failed", phase: "failed" },
+        ]),
+      expected: "3:3",
+    },
+    {
+      name: "archived root and archived project excluded",
+      build: () => {
+        const base = buildSource(
+          [{ ...alphaRunning, archivedAt: LATER }, alphaIdle, betaNeedsYou, betaSettled],
+          [seatClaude, betaSeat],
+        );
+        return {
+          ...base,
+          shell: {
+            ...base.shell,
+            projectsById: {
+              ...base.shell.projectsById,
+              "proj-b": makeProject({ id: "proj-b", title: "Beta", archivedAt: LATER }),
+            },
+          },
+        };
+      },
+      expected: "1:0",
+    },
+    {
+      name: "nested delegates, deduplicated subagentIds, and unowned active/paused tasks",
+      build: () => {
+        const nestedChild = makeThreadShell("alpha-child", {
+          projectId: "proj-a",
+          lineage: {
+            parentThreadId: "alpha-run",
+            rootThreadId: "alpha-run",
+            relationshipToParent: "subagent",
+          },
+        });
+        const archivedChild = makeThreadShell("archived-child", {
+          projectId: "proj-b",
+          status: "running",
+        });
+        const base = buildSource(
+          [...ALL_THREADS, nestedChild, archivedChild],
+          [
+            makeTelemetryEntry({
+              key: "direct",
+              subagentId: "shared-id",
+              owningThreadId: "alpha-run",
+              phase: "tool_running",
+            }),
+            makeTelemetryEntry({
+              key: "nested-dup",
+              subagentId: "shared-id",
+              owningThreadId: "alpha-child",
+              parentThreadId: "alpha-child",
+              phase: "tool_running",
+            }),
+            makeTelemetryEntry({
+              key: "nested-active",
+              subagentId: "nested-active",
+              owningThreadId: "alpha-child",
+              parentThreadId: "alpha-child",
+              phase: "thinking",
+            }),
+            makeTelemetryEntry({
+              key: "unowned-active",
+              subagentId: "unowned-active",
+              owningThreadId: "missing-owner",
+              phase: "tool_running",
+            }),
+            makeTelemetryEntry({
+              key: "unowned-paused",
+              subagentId: "unowned-paused",
+              owningThreadId: "missing-owner",
+              phase: "thinking",
+              workState: "paused",
+              pause: {
+                reason: "turn_limit",
+                sourceRunId: "run-unowned-paused",
+                requiredNativeSessionId: null,
+                canContinueInSession: true,
+                partialSummary: null,
+                remainingContinuations: 1,
+              },
+            }),
+            makeTelemetryEntry({
+              key: "unowned-archived",
+              subagentId: "unowned-archived",
+              owningThreadId: "missing-archived",
+              childThreadId: "archived-child",
+              phase: "tool_running",
+            }),
+          ],
+        );
+        return {
+          ...base,
+          shell: {
+            ...base.shell,
+            projectsById: {
+              ...base.shell.projectsById,
+              "proj-b": makeProject({ id: "proj-b", title: "Beta", archivedAt: LATER }),
+            },
+          },
+        };
+      },
+      expected: "2:3",
+    },
+    {
+      name: "rootThreadsById projection contributes active agents on mounted roots",
+      build: () => {
+        const base = buildSource([alphaRunning], []);
+        return {
+          ...base,
+          rootThreadsById: {
+            "alpha-run": {
+              ...createInitialActiveThreadState(),
+              threadId: "alpha-run",
+              projection: {
+                thread: alphaRunning,
+                messages: [],
+                runs: [],
+                nodes: [],
+                turnItems: [],
+                visibleTurnItems: [],
+                subagents: [
+                  {
+                    id: "proj-seat",
+                    threadId: "alpha-run",
+                    origin: "app_owned",
+                    childThreadId: null,
+                    providerInstanceId: "claudeAgent",
+                    model: "claude-opus-5-5",
+                    status: "running",
+                    title: "Projected worker",
+                    role: "general",
+                    createdAt: T0,
+                    updatedAt: T0,
+                  },
+                ],
+                approvals: [],
+                userInputRequests: [],
+                secretRequests: [],
+                pendingQueuedMessages: [],
+                pullRequests: [],
+                issues: [],
+                checkpoints: [],
+              } as never,
+            },
+          },
+        };
+      },
+      expected: "1:1",
+    },
+  ];
+
+  it.each(summaryParityCases)(
+    "matches selectConstellationSystems + selectVisibleUnownedTasks for $name",
+    ({ build, expected }) => {
+      const source = build();
+      const systems = selectConstellationSystems(source);
+      const unowned = selectVisibleUnownedTasks(source);
+      const expectedActive =
+        systems.reduce(
+          (sum, system) => sum + system.agents.filter((entry) => entry.agent.isActive).length,
+          0,
+        ) + unowned.filter((task) => task.agent.isActive).length;
+
+      const summary = selectConstellationTopbarSummary(source);
+      expect(summary).toBe(`${systems.length}:${expectedActive}`);
+      expect(summary).toBe(expected);
+    },
+  );
+
+  it("memoizes selectConstellationTopbarSummary across the 5 source references", () => {
+    const source = buildSource(ALL_THREADS, [seatClaude]);
+    expect(selectConstellationTopbarSummary(source)).toBe("3:1");
+
+    // Mutating shell in place without changing any of the 5 references hits the memoized cache.
+    const originalThreads = source.shell.threadsById;
+    (source.shell as { threadsById: typeof originalThreads }).threadsById = {};
+    const withNewProviders: ConstellationSourceState = { ...source, providers: [] };
+    expect(selectConstellationTopbarSummary(withNewProviders)).toBe("3:1");
+
+    // Replacing any of the 5 references invalidates the memoized summary.
+    expect(
+      selectConstellationTopbarSummary({
+        ...source,
+        shell: { ...source.shell, threadsById: {} },
+      }),
+    ).toBe("0:1");
+  });
 });
 
 describe("fiber telemetry vocabulary", () => {

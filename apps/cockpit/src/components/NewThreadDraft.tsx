@@ -1,3 +1,4 @@
+import "../styles/night-panes.css";
 import { hudSelectOwnsEscape } from "./hudSelectModel.ts";
 import { HudSelect } from "./HudSelect.tsx";
 import type {

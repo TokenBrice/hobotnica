@@ -71,13 +71,7 @@ function resolveUnownedProjectId(
   return null;
 }
 
-/**
- * Packed topbar readout (`orchestrators:activeAgents`) in one pass without importing
- * the lazy Constellation or FleetIndex selector graph into the entry bundle.
- */
-export function selectConstellationTopbarSummary(
-  state: ConstellationTopbarSummarySourceState,
-): string {
+function computeConstellationTopbarSummary(state: ConstellationTopbarSummarySourceState): string {
   const { projectsById, threadsById } = state.shell;
   const owners = collectFleetOwners(state);
   const rootThreads = Object.values(threadsById).filter(
@@ -138,4 +132,29 @@ export function selectConstellationTopbarSummary(
   }
 
   return `${orchestrators}:${activeAgents}`;
+}
+
+let lastSummary: { readonly inputs: ReadonlyArray<unknown>; readonly summary: string } | null =
+  null;
+
+/**
+ * Packed topbar readout (`orchestrators:activeAgents`) in one pass without importing
+ * the lazy Constellation or FleetIndex selector graph into the entry bundle.
+ */
+export function selectConstellationTopbarSummary(
+  state: ConstellationTopbarSummarySourceState,
+): string {
+  const inputs = [
+    state.shell,
+    state.activeThread,
+    state.subagentTelemetryByKey,
+    state.threadSubagentsByThreadId,
+    state.rootThreadsById,
+  ];
+  if (lastSummary !== null && lastSummary.inputs.every((input, index) => input === inputs[index])) {
+    return lastSummary.summary;
+  }
+  const summary = computeConstellationTopbarSummary(state);
+  lastSummary = { inputs, summary };
+  return summary;
 }

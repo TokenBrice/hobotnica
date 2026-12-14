@@ -2179,11 +2179,11 @@ it.effect("refuses foreign target.environmentId and target.projectId on delegate
     });
     expect(directEnv.message).toContain('Unknown argument "target.environmentId"');
 
-    const directJsonTarget = yield* call("delegate_task", {
+    const directProject = yield* call("delegate_task", {
       task: "Review",
-      target: JSON.stringify({ projectId: "project:other" }),
+      target: { projectId: "project:other" },
     });
-    expect(directJsonTarget.message).toContain('Unknown argument "target.projectId"');
+    expect(directProject.message).toContain('Unknown argument "target.projectId"');
 
     const waveEnv = yield* call("delegate_wave", {
       clientRequestId: "wave-foreign",

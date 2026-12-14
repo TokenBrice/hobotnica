@@ -96,11 +96,14 @@ export const checkCockpitBudgets = Effect.fn("checkCockpitBudgets")(function* (
       new CockpitBudgetCheckError({
         reason: error instanceof Error ? error.message : String(error),
       }),
-  });
+  }).pipe(
+    Effect.ensuring(
+      Effect.suspend(() =>
+        Effect.forEach(warnings, (warning) => Console.warn(warning), { discard: true }),
+      ),
+    ),
+  );
 
-  for (const warning of warnings) {
-    yield* Console.warn(warning);
-  }
   yield* Console.log(
     `check:cockpit-budgets passed (entryJsGz=${budgets.entryJsGzipBytes}B/${ENTRY_JS_GZIP_BUDGET_BYTES}B, entryCssGz=${budgets.entryCssGzipBytes}B/${ENTRY_CSS_GZIP_BUDGET_BYTES}B, pierreWordsGz=${budgets.pierreWordsGzipBytes}B/${PIERRE_WORDS_CHUNK_GZIP_BUDGET_BYTES}B)`,
   );

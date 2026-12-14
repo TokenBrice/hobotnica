@@ -508,6 +508,8 @@ const COCKPIT_BUDGET_SHARED_INPUTS = new Set(
   COCKPIT_ALLOWED_SHARED_SOURCES.map((source) => `packages/shared/src/${source}`),
 );
 const COCKPIT_BUDGET_TOOLING_INPUTS = new Set([
+  "pnpm-lock.yaml",
+  "vite.config.ts",
   "scripts/lib/cockpitAllowedShared.ts",
   "scripts/lib/cockpit-budgets.ts",
   "scripts/check-cockpit-budgets.ts",
@@ -705,7 +707,7 @@ export const planChecks = Effect.fn("checkChanged.planChecks")(function* <E>(
   const cockpitWireTypes = files.some((file) => COCKPIT_WIRE_TYPES_INPUT.test(file));
   const cockpitBudgets = files.some(
     (file) =>
-      file.startsWith("apps/cockpit/") ||
+      (file.startsWith("apps/cockpit/") && !TEST.test(file) && !DOCS.test(file)) ||
       COCKPIT_BUDGET_SHARED_INPUTS.has(file) ||
       COCKPIT_BUDGET_TOOLING_INPUTS.has(file),
   );

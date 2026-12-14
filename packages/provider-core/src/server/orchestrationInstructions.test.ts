@@ -73,9 +73,17 @@ describe("Hobotnica orchestration instructions", () => {
         "Codex truncates orchestration sections over 4,000 bytes",
       );
     }
+    assert.include(
+      HOBOTNICA_CHILD_ORCHESTRATION_INSTRUCTIONS,
+      "Never call a push, merge or release shipped while CI is still running.",
+    );
+    assert.include(
+      HOBOTNICA_CHILD_ORCHESTRATION_INSTRUCTIONS,
+      'Concurrent child edits need `isolation:"worktree"`.',
+    );
     assert.isBelow(
       Buffer.byteLength(HOBOTNICA_CHILD_ORCHESTRATION_INSTRUCTIONS.trim(), "utf8"),
-      700,
+      900,
       "writable-child instructions should stay lean",
     );
   });

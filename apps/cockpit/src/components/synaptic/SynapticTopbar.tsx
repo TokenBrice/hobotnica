@@ -229,7 +229,7 @@ export const SynapticTopbar = memo(function SynapticTopbar({
               className="syn-runtime-popover absolute top-full right-0 z-[var(--z-popover)] mt-1.5 rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-3"
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="syn-runtime-eyebrow font-mono text-[10px] leading-none font-semibold tracking-wider text-[var(--ink-muted)] uppercase">
+                <span className="syn-runtime-eyebrow font-mono text-[10px] leading-none font-semibold tracking-[0.12em] text-[var(--ink-muted)] uppercase">
                   {t("LOCAL RUNTIME")}
                 </span>
                 <span className="syn-runtime-state inline-flex items-center gap-1.5 font-mono text-[11px] leading-none font-medium">
@@ -246,7 +246,7 @@ export const SynapticTopbar = memo(function SynapticTopbar({
                   setRuntimeOpen(false);
                   setActiveLens("grid");
                 }}
-                className="syn-runtime-link mt-2.5 inline-flex h-7 w-full cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-panel)] font-mono text-[11px] leading-none font-medium text-[var(--ink-secondary)]"
+                className="syn-runtime-link mt-2.5 inline-flex h-[30px] w-full cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-panel)] font-mono text-[11px] leading-none font-medium text-[var(--ink-secondary)]"
               >
                 {t("Open Neural Grid")}
               </button>

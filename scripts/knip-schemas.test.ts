@@ -13,8 +13,11 @@ const preprocessor = NodePath.join(import.meta.dirname, "knip-schemas.ts");
 it("allows types and schemas through the real Knip CLI without hiding runtime or file findings", () => {
   // Outside the checkout so check:changed never sees it; the symlink shares the scripts' Effect.
   const cwd = NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "knip-test-")));
-  const write = (file: string, content: string) =>
-    NodeFS.writeFileSync(NodePath.join(cwd, file), content);
+  const write = (file: string, content: string) => {
+    const fullPath = NodePath.join(cwd, file);
+    NodeFS.mkdirSync(NodePath.dirname(fullPath), { recursive: true });
+    NodeFS.writeFileSync(fullPath, content);
+  };
   const run = (filtered: boolean) =>
     NodeChildProcess.spawnSync(
       NodeProcess.execPath,
@@ -151,6 +154,81 @@ it("allows types and schemas through the real Knip CLI without hiding runtime or
     expect(
       issues.find((issue: { file: string }) => issue.file === "package.json").dependencies,
     ).toEqual([expect.objectContaining({ name: "unused-knip-fixture-dependency" })]);
+  } finally {
+    NodeFS.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+it("does not drop unused Effect schemas under packages/contracts/src/", () => {
+  const cwd = NodeFS.realpathSync(
+    NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "knip-contracts-test-")),
+  );
+  const write = (file: string, content: string) => {
+    const fullPath = NodePath.join(cwd, file);
+    NodeFS.mkdirSync(NodePath.dirname(fullPath), { recursive: true });
+    NodeFS.writeFileSync(fullPath, content);
+  };
+  try {
+    NodeFS.symlinkSync(
+      NodePath.join(import.meta.dirname, "node_modules"),
+      NodePath.join(cwd, "node_modules"),
+      "junction",
+    );
+    write(
+      "package.json",
+      JSON.stringify({ private: true, type: "module", dependencies: { effect: "*" } }),
+    );
+    write(
+      "tsconfig.json",
+      JSON.stringify({ compilerOptions: { module: "NodeNext", strict: true } }),
+    );
+    write(
+      "knip.json",
+      JSON.stringify({
+        entry: ["packages/contracts/src/index.ts"],
+        project: ["packages/contracts/src/*.ts"],
+        includeEntryExports: true,
+        ignoreExportsUsedInFile: true,
+        include: ["exports"],
+        rules: { types: "off", nsTypes: "off" },
+      }),
+    );
+    write(
+      "packages/contracts/src/index.ts",
+      `
+      import * as S from "effect/Schema";
+      export const UsedLocally = S.String;
+      export const Composed = S.Struct({ value: UsedLocally });
+      export const DeadContractSchema = S.Number;
+      console.log(Composed);
+    `,
+    );
+    const result = NodeChildProcess.spawnSync(
+      NodeProcess.execPath,
+      [
+        cli,
+        "--directory",
+        cwd,
+        "--config",
+        NodePath.join(cwd, "knip.json"),
+        "--no-config-hints",
+        "--include",
+        "exports",
+        "--reporter",
+        "json",
+        "--preprocessor",
+        preprocessor,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(result.status, result.stderr).toBe(1);
+    const issues = JSON.parse(result.stdout).issues;
+    const contractFile = issues.find(
+      (issue: { file: string }) => issue.file === "packages/contracts/src/index.ts",
+    );
+    expect(contractFile.exports.map((issue: { name: string }) => issue.name)).toEqual([
+      "DeadContractSchema",
+    ]);
   } finally {
     NodeFS.rmSync(cwd, { recursive: true, force: true });
   }

@@ -2691,7 +2691,7 @@ describe("source control tools", () => {
       yield* harness.call("pull_request_update", {
         addLabels: ["bug"],
         removeLabels: ["wip"],
-        requestReviewers: ["Octo", "acme/core", "@hubot"],
+        requestReviewers: ["Octo", "T3TOOLS/core", "@hubot"],
         state: "closed",
         updateBranch: true,
       });
@@ -2709,6 +2709,16 @@ describe("source control tools", () => {
         ["action", "update-branch"],
         ["action", "close"],
       ]);
+
+      for (const bad of ["other-org/core", "t3tools/", "/core", "t3tools/sub/core", "@"]) {
+        const error = yield* Effect.flip(
+          harness.call("pull_request_update", {
+            requestReviewers: [bad],
+          }),
+        );
+        expect(error._tag, bad).toBe("PullRequestForgeError");
+      }
+      expect(calls).toHaveLength(5);
     }),
   );
 });

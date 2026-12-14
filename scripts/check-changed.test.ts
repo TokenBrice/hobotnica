@@ -916,6 +916,8 @@ describe("planChecks test selection", () => {
     "apps/cockpit/src/App.tsx",
     "apps/cockpit/src/styles/synaptic.css",
     "packages/shared/src/rosterMatch.ts",
+    "pnpm-lock.yaml",
+    "vite.config.ts",
     "scripts/lib/cockpitAllowedShared.ts",
     "scripts/lib/cockpit-budgets.ts",
     "scripts/check-cockpit-budgets.ts",
@@ -928,6 +930,9 @@ describe("planChecks test selection", () => {
   });
 
   it.each([
+    "apps/cockpit/src/App.test.tsx",
+    "apps/cockpit/src/state/constellationSelectors.test.ts",
+    "apps/cockpit/README.md",
     "apps/server/src/http.ts",
     "packages/shared/src/HostProcess.ts",
     "apps/desktop/src/main.rs",

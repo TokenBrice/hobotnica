@@ -3405,6 +3405,12 @@ export const make = Effect.gen(function* () {
       });
     }
     const named = yield* checksNamed(project, input, "rerunChecks");
+    if (input.check !== undefined && named.exact === 0 && named.checks.length > 1) {
+      return yield* new PullRequestOperationError({
+        operation: "rerunChecks",
+        detail: `Check name ${input.check} matched multiple checks: ${named.checks.map(({ name }) => name).join(", ")}. Pass an exact check name.`,
+      });
+    }
     // A name that matches one check exactly re-runs only that one.
     const checks = (named.exact > 0 ? named.checks.slice(0, named.exact) : named.checks).map(
       ({ name, url }) => ({ name, url }),

@@ -27,8 +27,10 @@ import * as Schema from "effect/Schema";
 import type { OrchestratorV2Error } from "../orchestration-v2/Orchestrator.ts";
 import {
   type DispatchRejectionReason,
+  OrchestratorCommandPreviouslyRejectedError,
   OrchestratorDispatchError,
 } from "../orchestration-v2/orchestrator/errors.ts";
+import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
@@ -103,6 +105,7 @@ export const unavailable = () =>
   });
 
 const isDispatchError = Schema.is(OrchestratorDispatchError);
+const isPreviouslyRejectedError = Schema.is(OrchestratorCommandPreviouslyRejectedError);
 
 const DISPATCH_REJECTION_FAILURES = {
   invalid: { code: "invalid_request", retryable: false },
@@ -114,16 +117,23 @@ const DISPATCH_REJECTION_FAILURES = {
   Pick<OrchestratorMcpFailure, "code" | "retryable">
 >;
 
+const withRetryClientRequestIdHint = (message: string) =>
+  message.includes("clientRequestId")
+    ? message
+    : `${message} Use a new clientRequestId when retrying.`;
+
 /** The one mapping from a refused orchestration command to an MCP failure. */
 export const dispatchRejectionFailure = (error: { readonly _tag: string }, message: string) => {
   const reason = isDispatchError(error)
     ? error.reason
-    : // A recorded refusal replays identically for the same command ID.
-      error._tag === "OrchestratorCommandPreviouslyRejectedError"
+    : // A recorded refusal replays identically for the same command ID; replayed
+      // infrastructure failures (generic dispatch message or blank detail) stay orchestration_error.
+      isPreviouslyRejectedError(error) && userFacingDispatchErrorMessage(error.detail) !== undefined
       ? "invalid"
       : undefined;
   return new OrchestratorMcpFailure({
-    message,
+    message:
+      reason === "busy" || reason === "conflict" ? withRetryClientRequestIdHint(message) : message,
     causeTag: error._tag,
     ...(reason === undefined
       ? { code: "orchestration_error" }

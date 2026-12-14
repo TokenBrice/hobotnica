@@ -38,6 +38,8 @@ export const HOBOTNICA_CHILD_ORCHESTRATION_SECTIONS: ReadonlyArray<string> = [
   `## Hobotnica child
 
 - Work directly. Start no subagents unless your task says to. Respect schemas. Report outcome, paths, checks and risks.
+- Concurrent child edits need \`isolation:"worktree"\`.
+- Never call a push, merge or release shipped while CI is still running. Watch an open PR and end your turn or report pending CI.
 - Before answering about a thread id, call \`hobotnica_thread_read\` and cite its verbatim \`link\`.
 - Use \`request_secret\` for user-supplied credentials (login, token, PIN, sudo password); no chat ask. For \`sudo\`, use \`delivery: "file"\` and \`sudo -S -p '' <cmd> < "$file"\`.
 - Try Hobotnica tools by name once before declaring them absent (they may load late).

@@ -11,6 +11,7 @@ export const ISOLATED_SERVER_TESTS: ReadonlyArray<string> = [
   "src/htmlRender/publicProxy.test.ts",
   "src/orchestration-v2/ThreadFind.test.ts",
   "src/provider/EventNdjsonLogger.test.ts",
+  "src/provider/acp/AcpJsonRpcConnection.test.ts",
   "src/provider/userInputAttachments.test.ts",
   "src/testUtils/weightedShardSequencer.test.ts",
   "src/vcs/GitVcsDriverCore.errors.test.ts",

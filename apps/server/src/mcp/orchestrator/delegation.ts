@@ -833,12 +833,15 @@ export const makeDelegation = (
   ): Effect.fn.Return<never, OrchestratorMcpFailure> {
     if (isThreadManagementError(error)) return yield* threadManagementFailure(error);
     const replayed = error._tag === "OrchestratorCommandPreviouslyRejectedError";
+    const busy = error._tag === "OrchestratorDispatchError" && error.reason === "busy";
     const detail =
       userFacingDispatchErrorMessage(replayed ? error.detail : error) ??
       (replayed ? "The earlier call was refused." : errorMessage(error));
     const message = replayed
       ? `task_resume was refused earlier for this clientRequestId: ${detail} Use a new clientRequestId to try again.`
-      : `task_resume refused: ${detail}`;
+      : busy
+        ? `task_resume refused: ${detail} Check task_status before retrying with a new clientRequestId.`
+        : `task_resume refused: ${detail}`;
     const rows = yield* loadTasks(scope.thread.threadId, [input.taskId]).pipe(
       Effect.orElseSucceed(() => undefined),
     );

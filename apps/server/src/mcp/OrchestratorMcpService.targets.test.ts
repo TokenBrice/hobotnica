@@ -4718,9 +4718,21 @@ describe("OrchestratorMcpService provider resolution", () => {
             detail: `Failed to dispatch orchestration command ${command.commandType} (${command.commandId}).`,
           }),
           rows: [failed],
-          code: "invalid_request",
+          code: "orchestration_error",
           message:
             "task_resume was refused earlier for this clientRequestId: The earlier call was refused. Use a new clientRequestId to try again.",
+        },
+        {
+          name: "busy rejection",
+          error: new OrchestratorDispatchError({
+            ...command,
+            reason: "busy",
+            cause: "Another run is active on this thread.",
+          }),
+          rows: [failed],
+          code: "invalid_request",
+          message:
+            "task_resume refused: Another run is active on this thread. Check task_status before retrying with a new clientRequestId.",
         },
         {
           name: "missing task",

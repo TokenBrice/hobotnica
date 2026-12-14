@@ -1236,13 +1236,14 @@ it.effect(
       const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
       yield* service.checkLogs({ ...reference, tailLines: 50 });
       yield* service.checkLogs({ ...reference, check: "lIn", tailLines: 50 });
-      // ci_rerun matches names as ci_logs does, and an exact name re-runs only that check.
+      // ci_rerun matches names as ci_logs does, refuses ambiguous substrings, and an exact name re-runs only that check.
       yield* service.rerunChecks({ ...reference, check: "lIn" });
-      yield* service.rerunChecks({ ...reference, check: "t" });
+      const ambiguous = yield* Effect.flip(service.rerunChecks({ ...reference, check: "t" }));
+      assert.include(ambiguous.message, "Lint, Test");
       yield* service.rerunChecks({ ...reference, check: "test" });
       const refused = yield* Effect.flip(service.rerunChecks({ ...reference, check: "Deploy" }));
       assert.include(refused.message, "No check matches Deploy");
-      assert.deepStrictEqual(reran, [["Lint"], ["Lint", "Test"], ["Test"]]);
+      assert.deepStrictEqual(reran, [["Lint"], ["Test"]]);
       const missing = yield* Effect.flip(
         service.checkLogs({ ...reference, check: "Deploy", tailLines: 50 }),
       );

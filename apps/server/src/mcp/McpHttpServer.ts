@@ -685,16 +685,8 @@ const MAX_NAMED_ARGUMENTS = 5;
 const MAX_ARGUMENT_NAME_CHARS = 64;
 const REFUSED_NESTED_TARGET_KEYS = ["environmentId", "projectId"] as const;
 
-const parseTargetObject = (value: unknown): Readonly<Record<string, unknown>> | undefined => {
-  if (Predicate.isObject(value) && !Array.isArray(value)) return value;
-  if (typeof value !== "string") return undefined;
-  try {
-    const parsed: unknown = JSON.parse(value);
-    return Predicate.isObject(parsed) && !Array.isArray(parsed) ? parsed : undefined;
-  } catch {
-    return undefined;
-  }
-};
+const parseTargetObject = (value: unknown): Readonly<Record<string, unknown>> | undefined =>
+  Predicate.isObject(value) && !Array.isArray(value) ? value : undefined;
 
 const unknownTargetKeys = (
   input: Readonly<Record<string, unknown>>,

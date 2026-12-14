@@ -1343,7 +1343,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // A secret card may have already reached a terminal status.
           command.type === "secret_request.record" ||
           (command.type === "thread.delete" && command.onlyIfUnused === true),
-        (_planned) => reject(command, "invalid", "Command produced no domain events."),
+        (_planned) =>
+          new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "Command produced no domain events.",
+          }),
       ),
       Effect.catch((cause) =>
         Effect.gen(function* () {

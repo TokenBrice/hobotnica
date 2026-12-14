@@ -474,13 +474,33 @@ const make = Effect.gen(function* () {
   });
 
   /** A login, or org/team whose slug the host takes as a team reviewer. */
-  const reviewerNamed = (name: string) => {
+  const reviewerNamed = Effect.fn("PullRequestsToolkit.reviewerNamed")(function* (
+    name: string,
+    repository: string,
+  ) {
     const login = name.trim().replace(/^@/, "");
-    const slash = login.lastIndexOf("/");
-    return slash === -1
-      ? { id: login, kind: "user" as const }
-      : { id: login.slice(slash + 1), kind: "team" as const };
-  };
+    if (login.length === 0) {
+      return yield* new PullRequestForgeError({
+        detail: `Invalid reviewer "${name}": pass a username or org/team slug.`,
+      });
+    }
+    const slash = login.indexOf("/");
+    if (slash === -1) return { id: login, kind: "user" as const };
+    const org = login.slice(0, slash).trim();
+    const slug = login.slice(slash + 1).trim();
+    if (org.length === 0 || slug.length === 0 || slug.includes("/")) {
+      return yield* new PullRequestForgeError({
+        detail: `Invalid team reviewer "${name}": pass org/team with non-empty org and team slug.`,
+      });
+    }
+    const owner = repository.split("/")[0]?.trim() ?? "";
+    if (owner.length > 0 && org.toLowerCase() !== owner.toLowerCase()) {
+      return yield* new PullRequestForgeError({
+        detail: `Team reviewer "${name}" must belong to repository owner ${owner}.`,
+      });
+    }
+    return { id: slug, kind: "team" as const };
+  });
 
   /** Line comments placed by the PR's diff, which says whether each line was added, removed, or kept. */
   const reviewComments = Effect.fn("PullRequestsToolkit.reviewComments")(function* (
@@ -1429,10 +1449,13 @@ const make = Effect.gen(function* () {
           }
         }
         if (input.requestReviewers !== undefined) {
+          const reviewers = yield* Effect.forEach(input.requestReviewers, (name) =>
+            reviewerNamed(name, target.repository),
+          );
           yield* pullRequests
             .requestReviewers({
               ...ref,
-              reviewers: input.requestReviewers.map(reviewerNamed),
+              reviewers,
               requested: true,
             })
             .pipe(Effect.mapError(forgeFailure));

@@ -34,7 +34,11 @@ const CORE_ORCHESTRATION_TOKENS = [
   "hobotnica_thread_read",
 ] as const;
 
-const CHILD_CONSTRAINT_TOKENS = ["Start no subagents unless your task says to."] as const;
+const CHILD_CONSTRAINT_TOKENS = [
+  "Start no subagents unless your task says to.",
+  'Concurrent child edits need `isolation:"worktree"`.',
+  "Never call a push, merge or release shipped while CI is still running.",
+] as const;
 
 const FORBIDDEN_LEGACY_TOKENS = [
   "t3-code",
