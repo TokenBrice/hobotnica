@@ -364,11 +364,12 @@ const acpRegistryDriver = ProviderDriverKind.make("acpRegistry");
 const decodeAntigravitySettings = Schema.decodeUnknownOption(AntigravitySettings);
 const decodeDeepSeekSettings = Schema.decodeUnknownOption(DeepSeekSettings);
 const DEEPSEEK_API_KEY_NAME = deepseekClient.environmentFields[0].name;
+const GLM_BASE_URL_ENV_NAME = "ACP_GLM_BASE_URL";
+const GLM_CODING_PLAN_BASE_URL = "https://api.z.ai/api/coding/paas/v4";
 
 // Non-account `glm-acp-agent` runtime tuning variables (including the GLM settings card's own
 // `ACP_GLM_MAX_TOKENS` and `ACP_GLM_MAX_TURNS`) stay on the default Z.AI account and endpoint;
-// endpoint/credential/home overrides such as `ACP_GLM_BASE_URL`, `Z_AI_BASE_URL`, and
-// `XDG_CONFIG_HOME` remain rejected.
+// non-default endpoints, credential/home overrides, and unknown variables remain rejected.
 const GLM_DASHBOARD_ALLOWED_ENV_NAMES: ReadonlySet<string> = new Set([
   ...GLM_API_KEY_NAMES,
   "ACP_GLM_MAX_TOKENS",
@@ -387,6 +388,34 @@ const GLM_DASHBOARD_ALLOWED_ENV_NAMES: ReadonlySet<string> = new Set([
   "ACP_GLM_PROMPT_IMAGES",
   "ACP_GLM_DEBUG",
 ]);
+
+// Earlier GLM settings saves wrote the default Coding Plan URL into `ACP_GLM_BASE_URL`; keeping
+// that exact endpoint still targets the same Coding Plan quota the dashboard reports.
+function isDefaultGlmCodingPlanBaseUrl(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  if (!URL.canParse(trimmed)) return false;
+  const parsed = new URL(trimmed);
+  if (
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    parsed.search !== "" ||
+    parsed.hash !== ""
+  ) {
+    return false;
+  }
+  parsed.pathname = parsed.pathname.replace(/\/+$/, "");
+  return parsed.href === GLM_CODING_PLAN_BASE_URL;
+}
+
+function isAllowedGlmDashboardEnv(variable: {
+  readonly name: string;
+  readonly value: unknown;
+}): boolean {
+  const name = variable.name.trim().toUpperCase();
+  if (GLM_DASHBOARD_ALLOWED_ENV_NAMES.has(name)) return true;
+  return name === GLM_BASE_URL_ENV_NAME && isDefaultGlmCodingPlanBaseUrl(variable.value);
+}
 
 const environmentNames = (entry: ProviderInstanceConfig) =>
   (entry.environment ?? []).map((variable) => variable.name.toUpperCase());
@@ -428,7 +457,7 @@ const DASHBOARD_TARGETS: ReadonlyArray<{
     hasDefaultEntry: false,
     accepts: (instanceId, entry) =>
       isGlmAcpInstance(instanceId, entry) &&
-      environmentNames(entry).every((name) => GLM_DASHBOARD_ALLOWED_ENV_NAMES.has(name)),
+      (entry.environment ?? []).every(isAllowedGlmDashboardEnv),
   },
   {
     // DeepSeek takes its key only from the instance, so only a saved native instance with no

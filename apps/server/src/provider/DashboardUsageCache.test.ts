@@ -479,13 +479,19 @@ it("attributes readings only to the default local Antigravity, Grok, and GLM ins
     ["antigravity", 4],
     ["grok", 1],
   ]);
-  // GLM settings card and runtime tuning variables keep the same Z.AI account and endpoint.
+  // GLM settings card and runtime tuning variables keep the same Z.AI account and endpoint,
+  // including an explicit Coding Plan `ACP_GLM_BASE_URL` saved by earlier versions.
   expect(
     dashboardOwners([providerRow("glm-acp", "acpRegistry")], {
       "glm-acp": {
         ...glmConfig,
         environment: [
           ...glmConfig.environment,
+          {
+            name: "ACP_GLM_BASE_URL",
+            value: "https://api.z.ai/api/coding/paas/v4",
+            sensitive: false,
+          },
           { name: "ACP_GLM_MAX_TOKENS", value: "98304", sensitive: false },
           { name: "ACP_GLM_MAX_TURNS", value: "250", sensitive: false },
           { name: "acp_glm_stream_thinking", value: "false", sensitive: false },
@@ -497,7 +503,14 @@ it("attributes readings only to the default local Antigravity, Grok, and GLM ins
     dashboardOwners([providerRow("glm-acp", "acpRegistry")], {
       "glm-acp": {
         ...glmConfig,
-        environment: [{ name: "ACP_GLM_MAX_TOKENS", value: "65536", sensitive: false }],
+        environment: [
+          {
+            name: "ACP_GLM_BASE_URL",
+            value: "https://API.Z.AI:443/api/coding/paas/v4/",
+            sensitive: false,
+          },
+          { name: "ACP_GLM_MAX_TOKENS", value: "65536", sensitive: false },
+        ],
       },
     }),
   ).toEqual([["glm-acp", 2]]);
@@ -544,7 +557,15 @@ it("refuses readings when an instance id, driver, flavor, or account is ambiguou
     }),
   ).toEqual([["grok", 1]]);
   for (const foreignVar of [
+    { name: "ACP_GLM_BASE_URL", value: "https://api.z.ai/api/paas/v4", sensitive: false },
     { name: "ACP_GLM_BASE_URL", value: "https://example.invalid", sensitive: false },
+    { name: "ACP_GLM_BASE_URL", value: "http://api.z.ai/api/coding/paas/v4", sensitive: false },
+    {
+      name: "ACP_GLM_BASE_URL",
+      value: "https://api.z.ai/api/coding/paas/v4?other=1",
+      sensitive: false,
+    },
+    { name: "ACP_GLM_BASE_URL", value: "", sensitive: false },
     { name: "XDG_CONFIG_HOME", value: "/srv/other-config", sensitive: false },
     { name: "HOME", value: "/srv/other", sensitive: false },
     { name: "ACP_GLM_SESSION_DIR", value: "/srv/other-sessions", sensitive: false },
