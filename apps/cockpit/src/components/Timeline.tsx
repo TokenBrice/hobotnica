@@ -85,10 +85,6 @@ const DelegationWaveCard = retryableLazy(() =>
   import("./DelegationWaveCard.tsx").then((mod) => ({ default: mod.DelegationWaveCard })),
 );
 
-const RunControlBar = retryableLazy(() =>
-  import("./RunControlBar.tsx").then((mod) => ({ default: mod.RunControlBar })),
-);
-
 const RESTORE_PAGE_LIMIT = 4;
 const ROW_BATCH_SIZE = 32;
 const BASE_STREAM_SIDE_PADDING_PX = 16;
@@ -101,7 +97,6 @@ export interface TimelineProps {
   readonly threadId: string;
   readonly fleetVisible?: boolean;
   readonly rightColumnVisible?: boolean;
-  readonly hideRunControlBar?: boolean | undefined;
   readonly onOpenImage: (images: ReadonlyArray<LightboxImage>, index: number) => void;
   readonly onForwardedShortcut?: ((shortcut: ForwardedShortcutEvent) => void) | undefined;
   /** Drafts of other open threads that assistant prose may be quoted into; the parent scopes them. */
@@ -1181,7 +1176,6 @@ export const Timeline = memo(function Timeline({
   threadId,
   fleetVisible = false,
   rightColumnVisible,
-  hideRunControlBar = false,
   onOpenImage,
   onForwardedShortcut,
   quoteTargets,
@@ -1282,7 +1276,6 @@ export const Timeline = memo(function Timeline({
     [fleetAgents, threadsById],
   );
   const hasStickyPlan = useMemo(() => selectStickyTodoPlan(projection) !== null, [projection]);
-  const shouldMountRunControlBar = !hideRunControlBar && hasStickyPlan;
 
   const delegationWaveLookups = useMemo(() => buildDelegationWaveLookups(fleetWaves), [fleetWaves]);
 
@@ -1790,18 +1783,6 @@ export const Timeline = memo(function Timeline({
         data-thread-timeline=""
         className="relative flex min-h-[min(160px,28vh)] flex-1 flex-col"
       >
-        {shouldMountRunControlBar ? (
-          <PanelErrorBoundary panelName={t("Run controls")} inline={true}>
-            <Suspense fallback={null}>
-              <RunControlBar
-                threadId={threadId}
-                fleetAgents={fleetAgents}
-                fleetWaves={fleetWaves}
-              />
-            </Suspense>
-          </PanelErrorBoundary>
-        ) : null}
-
         <div
           ref={scrollerRef}
           onScroll={handleScroll}

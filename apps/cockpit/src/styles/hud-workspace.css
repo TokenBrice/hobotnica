@@ -30,7 +30,8 @@
     var(--hud-tag-fill, color-mix(in oklab, var(--hud-tag-c) 9%, transparent));
   color: var(--hud-tag-c);
   font-weight: 500;
-  letter-spacing: 0.12em;
+  font-variation-settings: "wdth" var(--hud-mono-wdth, 85);
+  letter-spacing: var(--hud-tracking, 0.12em);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -146,7 +147,7 @@ button.hud-stamp.hud-tag:hover {
   margin-bottom: 2px;
   color: color-mix(in oklab, var(--syn-cyan) 72%, transparent);
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 10px;
   font-weight: 500;
   line-height: 12px;
   letter-spacing: 0.18em;
@@ -230,31 +231,39 @@ button.hud-stamp.hud-tag:hover {
 }
 
 .hud-composer.hud-rim-dual[data-ultrathink="true"] {
-  --hud-composer-diag: color-mix(in oklab, var(--provider-claude) 60%, transparent);
+  --hud-composer-diag: color-mix(
+    in oklab,
+    var(--hud-ultrathink-c, var(--provider-claude)) 60%,
+    transparent
+  );
   background:
     linear-gradient(var(--hud-rim-fill), var(--hud-rim-fill)) padding-box,
     linear-gradient(
         135deg,
-        color-mix(in oklab, var(--provider-claude) 70%, transparent),
-        color-mix(in oklab, var(--provider-claude) 38%, transparent)
+        color-mix(in oklab, var(--hud-ultrathink-c, var(--provider-claude)) 70%, transparent),
+        color-mix(in oklab, var(--hud-ultrathink-c, var(--provider-claude)) 38%, transparent)
       )
       border-box;
 }
 
 .hud-composer.hud-rim-dual[data-ultrathink="true"]:focus-within {
-  --hud-composer-diag: color-mix(in oklab, var(--provider-claude) 90%, transparent);
+  --hud-composer-diag: color-mix(
+    in oklab,
+    var(--hud-ultrathink-c, var(--provider-claude)) 90%,
+    transparent
+  );
   background:
     linear-gradient(var(--hud-rim-fill), var(--hud-rim-fill)) padding-box,
     linear-gradient(
         135deg,
-        color-mix(in oklab, var(--provider-claude) 95%, transparent),
-        color-mix(in oklab, var(--provider-claude) 60%, transparent)
+        color-mix(in oklab, var(--hud-ultrathink-c, var(--provider-claude)) 95%, transparent),
+        color-mix(in oklab, var(--hud-ultrathink-c, var(--provider-claude)) 60%, transparent)
       )
       border-box;
   box-shadow:
     var(--shadow-composer),
     0 0 calc(18px * var(--hud-glow-scale)) -8px
-      color-mix(in oklab, var(--provider-claude) 55%, transparent);
+      color-mix(in oklab, var(--hud-ultrathink-c, var(--provider-claude)) 55%, transparent);
 }
 
 .hud-composer.hud-rim-dual[data-drag-over="true"] {
@@ -332,9 +341,9 @@ button.hud-stamp.hud-tag:hover {
   border-radius: 2px;
   color: var(--ink-muted);
   font-family: var(--font-mono);
-  font-size: 8.5px;
+  font-size: 10px;
   font-weight: 500;
-  line-height: 10px;
+  line-height: 12px;
   letter-spacing: 0.14em;
   text-transform: uppercase;
   user-select: none;
@@ -555,7 +564,8 @@ button.hud-stamp.hud-tag:hover {
 }
 
 @container composer (width >= 480px) {
-  .hud-composer-input {
+  .hud-composer-input,
+  .hud-composer-highlight {
     font-size: 15px;
   }
 }
@@ -595,7 +605,7 @@ button.hud-stamp.hud-tag:hover {
   padding: 6px 8px 0;
   color: var(--ink-muted);
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 10px;
   line-height: 14px;
   letter-spacing: 0.16em;
   text-transform: uppercase;
@@ -813,7 +823,7 @@ button.hud-stamp.hud-tag:hover {
   flex-shrink: 0;
   color: var(--ink-muted);
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 500;
   line-height: 12px;
   letter-spacing: 0.16em;
@@ -903,7 +913,7 @@ button.hud-stamp.hud-tag:hover {
 .hud-failover-quota {
   color: var(--hud-failover-c);
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 10px;
   letter-spacing: 0.1em;
   text-transform: uppercase;
 }

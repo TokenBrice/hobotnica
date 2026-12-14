@@ -4,7 +4,7 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act } from "react";
 import type { Root } from "react-dom/client";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { createInitialActiveThreadState } from "../../state/threadSync.ts";
@@ -401,5 +401,135 @@ describe("SynapticPlanStrip", () => {
     expect(container.querySelector('[data-pane="a"] [data-synaptic-plan-strip]')).toBeNull();
     expect(useCockpitStore.getState().runControlBarExpandedByThreadId[THREAD_A]).toBe(true);
     expect(toggleB.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("correlates subagent waves to matching plan steps, opens inspector on click, and hides on fleet-only runs", () => {
+    const T0 = "2026-12-01T10:00:00.000Z";
+    const T1 = "2026-12-01T10:00:10.000Z";
+    const T2 = "2026-12-01T10:00:30.000Z";
+    const inspectSubagent = vi.fn();
+    const requestFocusNeedsYou = vi.fn();
+
+    seedSingleThread(
+      makePlanProjection(
+        THREAD_A,
+        [
+          {
+            id: "s1",
+            text: "Audit codebase",
+            status: "completed",
+            durationAnchorAt: T0,
+            durationMs: 20_000,
+          },
+          {
+            id: "s2",
+            text: "Implement changes",
+            status: "running",
+            durationAnchorAt: T2,
+          },
+          { id: "s3", text: "Run checks", status: "pending" },
+        ],
+        { runId: "run-1" },
+      ),
+    );
+
+    useCockpitStore.setState({
+      inspectSubagent,
+      requestFocusNeedsYou,
+      runControlBarExpandedByThreadId: { [THREAD_A]: true },
+      subagentTelemetryByKey: {
+        "child-audit": {
+          key: "child-audit",
+          subagentId: "sub-audit",
+          owningThreadId: THREAD_A,
+          parentThreadId: THREAD_A,
+          childThreadId: "child-audit",
+          origin: "app_owned",
+          waveId: "run-1:wave-0",
+          role: "research",
+          title: "Code Auditor",
+          providerDriver: "codex",
+          providerInstanceId: "codex",
+          model: "gpt-5.4",
+          nativeSessionId: null,
+          cwd: "/repo",
+          projectName: "Repo",
+          phase: "completed",
+          activeToolName: null,
+          currentActivityLabel: "Done",
+          latestSnippet: null,
+          workingSet: [],
+          planProgress: null,
+          tokenUsage: null,
+          pendingActions: [],
+          startedAtMs: Date.parse(T1),
+          updatedAtMs: Date.parse(T1) + 4_000,
+          completedAtMs: Date.parse(T1) + 4_000,
+        },
+        "child-impl": {
+          key: "child-impl",
+          subagentId: "sub-impl",
+          owningThreadId: THREAD_A,
+          parentThreadId: THREAD_A,
+          childThreadId: "child-impl",
+          origin: "app_owned",
+          waveId: "run-1:wave-1",
+          role: "implementer",
+          title: "Seat Builder",
+          providerDriver: "claudeAgent",
+          providerInstanceId: "claudeAgent",
+          model: "claude-opus-4-6",
+          nativeSessionId: null,
+          cwd: "/repo",
+          projectName: "Repo",
+          phase: "thinking",
+          activeToolName: null,
+          currentActivityLabel: "Thinking",
+          latestSnippet: null,
+          workingSet: [],
+          planProgress: null,
+          tokenUsage: null,
+          pendingActions: [],
+          startedAtMs: Date.parse(T2) + 5_000,
+          updatedAtMs: Date.parse(T2) + 8_000,
+          completedAtMs: null,
+        },
+      },
+    });
+
+    act(() => root.render(<SynapticPlanStrip threadId={THREAD_A} />));
+
+    const step1Agents = container.querySelector(
+      '[data-plan-step="s1"] [data-plan-step-waves="s1"]',
+    );
+    const step2Agents = container.querySelector(
+      '[data-plan-step="s2"] [data-plan-step-waves="s2"]',
+    );
+    const step3Agents = container.querySelector(
+      '[data-plan-step="s3"] [data-plan-step-waves="s3"]',
+    );
+    expect(step1Agents?.textContent).toContain("Code Auditor");
+    expect(step2Agents?.textContent).toContain("Seat Builder");
+    expect(step3Agents).toBeNull();
+
+    // Clicking a correlated subagent inspects it and collapses the mission drawer.
+    const builderBtn = container.querySelector<HTMLButtonElement>(
+      '[data-plan-step-agent="child-impl"] button.syn-plan-agent-btn',
+    )!;
+    act(() => builderBtn.click());
+    expect(inspectSubagent).toHaveBeenCalledWith({
+      key: "child-impl",
+      owningThreadId: THREAD_A,
+      subagentId: "sub-impl",
+      childThreadId: "child-impl",
+      origin: "app_owned",
+    });
+    expect(useCockpitStore.getState().runControlBarExpandedByThreadId[THREAD_A]).toBe(false);
+
+    // Fleet-only threads without a todo plan render nothing.
+    act(() => {
+      seedSingleThread(makeCodexProjection(THREAD_A, { runs: [makeActiveRun(THREAD_A, "run-1")] }));
+    });
+    expect(container.querySelector("[data-synaptic-plan-strip]")).toBeNull();
   });
 });

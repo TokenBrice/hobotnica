@@ -1,5 +1,5 @@
 import { useT } from "../../i18n/index.ts";
-import { useLayoutEffect, useRef, type CSSProperties, type RefObject } from "react";
+import { useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 
 import "../../styles/synaptic-fan.css";
 import { FAN_ANGLES, type FanItemId } from "./synapticFan.ts";
@@ -27,15 +27,16 @@ export interface SynapticCommandFanProps {
 // Fan box is 360 x 340 with the crest center at its lower-left origin.
 const ORIGIN_X = 24;
 const ORIGIN_Y = 340;
-const ARM_LENGTHS = [280, 250, 226, 209, 197] as const;
+const ARM_LENGTHS = [296, 268, 244, 224, 208, 198] as const;
 const LABEL_POSITIONS = [
-  [15, 51],
-  [87, 95],
-  [146, 150],
-  [195, 218],
-  [213, 290],
+  [18, 36],
+  [82, 86],
+  [134, 138],
+  [176, 192],
+  [202, 248],
+  [212, 304],
 ] as const;
-const LENS_ITEMS = new Set<FanItemId>(["constellation", "grid", "triage"]);
+const LENS_ITEMS = new Set<FanItemId>(["constellation", "council", "grid", "triage"]);
 
 const polar = (radius: number, deg: number) => {
   const rad = (deg * Math.PI) / 180;
@@ -54,7 +55,10 @@ const ARMS = FAN_ANGLES.map((angle, index) => {
   const length = ARM_LENGTHS[index] ?? 200;
   return {
     d: `M${fmt(polar(22, angle))}Q${fmt(polar(length * 0.5, angle - 5))} ${fmt(polar(length, angle))}`,
+    tendon: `M${fmt(polar(28, angle))}Q${fmt(polar(length * 0.52, angle - 7.5))} ${fmt(polar(length - 2, angle))}`,
+    snapTick: `M${fmt(polar(112, angle))}L${fmt(polar(136, angle))}`,
     node: polar(162, angle),
+    tip: polar(length, angle),
   };
 });
 
@@ -69,6 +73,8 @@ export function SynapticCommandFan({
 }: SynapticCommandFanProps) {
   const t = useT("shell");
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const [hoveredItem, setHoveredItem] = useState<FanItemId | null>(null);
+  const activeArmId = highlighted ?? hoveredItem;
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- focus handoff into the fan and back to the trigger on unmount
   useLayoutEffect(() => {
@@ -100,7 +106,7 @@ export function SynapticCommandFan({
         id={id}
         role="group"
         aria-label={t("Commands")}
-        data-highlighted={highlighted ?? undefined}
+        data-highlighted={activeArmId ?? undefined}
         className="syn-fan"
       >
         <svg className="syn-fan-disc" aria-hidden="true" viewBox="0 0 360 340" fill="none">
@@ -116,12 +122,21 @@ export function SynapticCommandFan({
           <path d={TICKS} className="syn-fan-ticks" />
           {ARMS.map((arm, index) => {
             const itemId = items[index]?.id;
-            const lit = itemId !== undefined && itemId === highlighted;
+            const lit = itemId !== undefined && itemId === activeArmId;
             return (
               <g key={itemId ?? index} className="syn-fan-arm" data-lit={lit ? "true" : undefined}>
                 <path d={arm.d} className="syn-fan-arm-glow" />
                 <path d={arm.d} className="syn-fan-arm-core" />
+                <path d={arm.tendon} data-fan-tendon={itemId} className="syn-fan-tendon-trail" />
+                <path d={arm.snapTick} data-fan-snap-tick={itemId} className="syn-fan-snap-tick" />
                 <circle cx={arm.node[0]} cy={arm.node[1]} r={3} className="syn-fan-node" />
+                <circle
+                  cx={arm.tip[0]}
+                  cy={arm.tip[1]}
+                  r={3.5}
+                  data-fan-tip={itemId}
+                  className="syn-fan-tip"
+                />
               </g>
             );
           })}
@@ -143,6 +158,12 @@ export function SynapticCommandFan({
               disabled={item.disabled}
               className="syn-fan-item"
               style={position}
+              onPointerEnter={() => setHoveredItem(item.id)}
+              onPointerLeave={() =>
+                setHoveredItem((current) => (current === item.id ? null : current))
+              }
+              onFocus={() => setHoveredItem(item.id)}
+              onBlur={() => setHoveredItem((current) => (current === item.id ? null : current))}
               onClick={() => onActivate(item.id)}
             >
               <span className="syn-fan-item-label">{item.label}</span>

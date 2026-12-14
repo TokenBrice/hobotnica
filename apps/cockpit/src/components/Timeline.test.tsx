@@ -1251,8 +1251,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     expect(container.textContent).not.toMatch(/[◆▲●■]/u);
   });
 
-  it("aligns Timeline and RunControlBar to --stream-measure with left-aligned terminal › prompt blocks and long-prompt auto-fold", async () => {
-    await import("./RunControlBar.tsx");
+  it("aligns Timeline to --stream-measure with left-aligned terminal › prompt blocks and long-prompt auto-fold", async () => {
     const threadId = "thread-stream-align";
     const shortUser = makeUserRow(threadId, "u-short", 0, "Keep the stream aligned.");
     const longPromptText = Array.from({ length: 12 }, (_, idx) => `Line ${idx + 1} of prompt`).join(
@@ -1349,18 +1348,11 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       await Promise.resolve();
     });
 
-    // Both RunControlBar and timeline stream lock onto var(--stream-measure) with zero 920px or 74ch caps.
+    // Timeline stream locks onto var(--stream-measure) with zero 920px or 74ch caps.
     const measureContainers = container.querySelectorAll(".max-w-\\[var\\(--stream-measure\\)\\]");
-    expect(measureContainers.length).toBeGreaterThanOrEqual(2);
+    expect(measureContainers.length).toBeGreaterThanOrEqual(1);
     expect(container.innerHTML).not.toContain("max-w-[920px]");
     expect(container.innerHTML).not.toContain("max-w-[74ch]");
-    expect(container.querySelector('section[aria-label="Task list"]')).not.toBeNull();
-    expect(container.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe(
-      "1",
-    );
-    expect(container.querySelector('[role="progressbar"]')?.getAttribute("aria-valuemax")).toBe(
-      "2",
-    );
     expect(container.innerHTML).not.toContain("text-[var(--provider-codex)]");
 
     // User messages render as left-aligned full-measure terminal › prompt blocks with preserved data-message-item-id.
@@ -1604,161 +1596,6 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       expect(container.textContent).not.toContain("hobotnica.hobotnica_");
       expect(container.textContent).not.toContain("hobotnica.orchestrator_");
     }
-  });
-
-  it("renders RunControlBar plan-only narratives, non-reflow overlay drawer with Escape focus restore, and completed plan dismiss", async () => {
-    await import("./RunControlBar.tsx");
-    const threadId = "thread-run-control";
-    const requestFocusNeedsYou = vi.fn();
-    const setFleetRailOpen = vi.fn();
-    const projection: WireOrchestrationV2ThreadProjection = {
-      ...makeTimelineProjection(threadId, [makeUserRow(threadId, "u1", 0, "Build feature")]),
-      runs: [
-        {
-          id: "run-active",
-          threadId,
-          ordinal: 1,
-          providerInstanceId: "claudeAgent",
-          modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
-          providerThreadId: null,
-          userMessageId: "msg-u1",
-          rootNodeId: null,
-          activeAttemptId: null,
-          status: "running",
-          requestedAt: T0,
-          startedAt: T0,
-          completedAt: null,
-          contextHandoffId: null,
-        },
-      ],
-      plans: [
-        {
-          id: "plan-active",
-          kind: "todo_list",
-          threadId,
-          runId: "run-active",
-          nodeId: "node-p1",
-          status: "active",
-          explanation: "Wave 3A implementation",
-          steps: [
-            { id: "s1", text: "Audit tokens", status: "completed", durationMs: 3_000 },
-            { id: "s2", text: "Build RunControlBar", status: "running", durationAnchorAt: T0 },
-            { id: "s3", text: "Upgrade CommandRow", status: "running" },
-            { id: "s4", text: "Run tests", status: "pending" },
-          ],
-        },
-      ],
-    };
-
-    useCockpitStore.setState({
-      activeThreadId: threadId,
-      activeThread: {
-        ...createInitialActiveThreadState(),
-        threadId,
-        projection,
-      },
-      requestFocusNeedsYou,
-      setFleetRailOpen,
-    });
-
-    await act(async () => {
-      root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />);
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    const bar = container.querySelector<HTMLElement>('section[aria-label="Task list"]');
-    expect(bar).not.toBeNull();
-    expect(bar?.textContent).toContain("1/4");
-    expect(bar?.textContent).toContain("Build RunControlBar");
-    expect(bar?.textContent).toContain("+1 active");
-    // Must not show Dismiss X while run is active or plan is incomplete.
-    expect(bar?.querySelector('button[aria-label="Dismiss completed task list"]')).toBeNull();
-
-    // Expand overlay drawer; verify Lucide icons (zero ASCII [x]/[>]/[ ]) and Escape restores focus to trigger.
-    const trigger = bar!.querySelector<HTMLButtonElement>(
-      'button[aria-controls="sticky-todo-drawer"]',
-    );
-    expect(trigger).not.toBeNull();
-    act(() => {
-      trigger!.click();
-    });
-
-    const drawer = container.querySelector<HTMLOListElement>("#sticky-todo-drawer");
-    expect(drawer).not.toBeNull();
-    expect(drawer?.textContent).toContain("Audit tokens");
-    expect(drawer?.textContent).toContain("Run tests");
-    expect(drawer?.textContent).not.toContain("[x]");
-    expect(drawer?.textContent).not.toContain("[>]");
-    expect(drawer?.textContent).not.toContain("[ ]");
-
-    act(() => {
-      bar!.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
-      );
-    });
-    expect(container.querySelector("#sticky-todo-drawer")).toBeNull();
-    expect(document.activeElement).toBe(trigger);
-
-    // Pending operator actions stay owned by NeedsYouTray; the bar keeps showing plan progress.
-    const pendingProjection: WireOrchestrationV2ThreadProjection = {
-      ...projection,
-      runtimeRequests: [
-        {
-          id: "req-approve-1",
-          nodeId: "node-1",
-          providerTurnId: null,
-          nativeRequestRef: null,
-          kind: "command",
-          status: "pending",
-          responseCapability: { type: "message" },
-          createdAt: T0,
-          resolvedAt: null,
-        },
-      ],
-    };
-    act(() => {
-      useCockpitStore.setState((state) => ({
-        activeThread: { ...state.activeThread, projection: pendingProjection },
-      }));
-    });
-    const reviewBtn = Array.from(bar!.querySelectorAll("button")).find(
-      (btn) => btn.textContent?.trim() === "Review",
-    );
-    expect(reviewBtn).toBeUndefined();
-    expect(bar?.textContent).not.toContain("Needs you");
-    expect(bar?.textContent).toContain("Build RunControlBar");
-    expect(requestFocusNeedsYou).not.toHaveBeenCalled();
-
-    // Completed idle plan shows Dismiss button and hides bar once dismissed.
-    const completedProjection: WireOrchestrationV2ThreadProjection = {
-      ...projection,
-      runs: [{ ...projection.runs[0]!, status: "completed", completedAt: T1 }],
-      plans: [
-        {
-          ...projection.plans[0]!,
-          kind: "todo_list",
-          status: "completed",
-          steps: [
-            { id: "s1", text: "Audit tokens", status: "completed" },
-            { id: "s2", text: "Build RunControlBar", status: "completed" },
-          ],
-        },
-      ],
-    };
-    act(() => {
-      useCockpitStore.setState((state) => ({
-        activeThread: { ...state.activeThread, projection: completedProjection },
-      }));
-    });
-    const dismissBtn = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Dismiss completed task list"]',
-    );
-    expect(dismissBtn).not.toBeNull();
-    act(() => {
-      dismissBtn!.click();
-    });
-    expect(container.querySelector('section[aria-label="Task list"]')).toBeNull();
   });
 
   it("dims mid-turn narration without hover footer, computes Worked duration on final answer, groups reasoning/todo/file edits with U+2212 diff-stat chip, and computes plan delta chips", () => {
@@ -2321,8 +2158,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     expect(container.innerHTML).not.toContain("bg-[var(--surface-canvas)]");
   });
 
-  it("hardens Timeline main scroller with overflow-x-hidden and keeps fleet-only runs out of RunControlBar", async () => {
-    const { RunControlBar } = await import("./RunControlBar.tsx");
+  it("hardens Timeline main scroller with overflow-x-hidden without rendering a legacy task list inside Timeline", async () => {
     const threadId = "thread-rcb-inspect";
     const inspectSubagent = vi.fn();
     const setFleetRailOpen = vi.fn();
@@ -2390,15 +2226,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     expect(scroller).not.toBeNull();
     expect(scroller.className).toContain("overflow-x-hidden");
     expect(scroller.className).toContain("overflow-y-auto");
-
-    // Fleet-only activity (no todo plan) stays out of RunControlBar: StreamHeader owns fleet status.
     expect(container.querySelector('section[aria-label="Task list"]')).toBeNull();
-
-    act(() => {
-      root.render(<RunControlBar threadId={threadId} />);
-    });
-    expect(container.querySelector('section[aria-label="Task list"]')).toBeNull();
-    expect(container.querySelector('button[aria-label="Open fleet rail"]')).toBeNull();
     expect(inspectSubagent).not.toHaveBeenCalled();
     expect(setFleetRailOpen).not.toHaveBeenCalled();
   });

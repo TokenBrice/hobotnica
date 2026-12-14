@@ -241,7 +241,6 @@ export function ChatPane({
           }}
           quoteTargets={quoteTargets}
           threadId={activeThreadId}
-          showSynapticPlanStrip={true}
           hasNeedsYou={hasNeedsYou}
           composer={{
             recipient,

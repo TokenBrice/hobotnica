@@ -1,22 +1,23 @@
 // Shared by the eager command strip (gesture hit-testing) and the lazy fan (artwork).
 
-export type FanItemId = "threads" | "constellation" | "grid" | "triage" | "focus";
+export type FanItemId = "threads" | "constellation" | "council" | "grid" | "triage" | "focus";
 
 /** Fixed order from upward to rightward. */
 const FAN_ITEM_IDS: ReadonlyArray<FanItemId> = [
   "threads",
   "constellation",
+  "council",
   "grid",
   "triage",
   "focus",
 ];
 
 /** Degrees clockwise from straight up, one per item. */
-export const FAN_ANGLES: ReadonlyArray<number> = [6, 25, 44, 63, 82];
+export const FAN_ANGLES: ReadonlyArray<number> = [5, 20, 35, 50, 66, 82];
 
 const FAN_CANCEL_RADIUS_PX = 24;
 export const FAN_DRAG_THRESHOLD_PX = 6;
-const FAN_ANGLE_TOLERANCE_DEG = 18;
+const FAN_ANGLE_TOLERANCE_DEG = 14;
 
 /** Resolve a pointer offset from the crest center (screen axes, y down) to one wedge or null. */
 export function resolveFanWedge(dx: number, dy: number): FanItemId | null {
