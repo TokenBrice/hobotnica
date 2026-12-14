@@ -1,4 +1,4 @@
-import { isCommitSha, normalizeHost } from "@hobotnica/source-control-core/server/pullRequestUtils";
+import { normalizeHost } from "@hobotnica/source-control-core/server/pullRequestUtils";
 import {
   diffFileSection,
   truncateLongDiffLines,
@@ -22,22 +22,18 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import {
-  resolvePullRequestAuthorFilter,
   PositiveInt,
   TrimmedNonEmptyString,
   type PullRequestAction,
   type PullRequestStackHead,
   type PullRequestActor,
   type PullRequestComment,
-  type PullRequestCommit,
   type PullRequestInvolvement,
-  type PullRequestListFilters,
   type PullRequestListState,
   type PullRequestMergeMethod,
   type PullRequestOmittedFileStat,
   type PullRequestReviewCommentDraft,
   type PullRequestReviewVerdict,
-  type PullRequestReviewerCandidateList,
   type PullRequestReviewerKind,
   type PullRequestThreadCommentsResult,
   type PullRequestUpdateMethod,
@@ -64,7 +60,6 @@ import * as SourceControlRateLimit from "@hobotnica/source-control-core/server/S
 import {
   buildReviewSubmission,
   buildReviewerRequest,
-  decodeCommitFilesJson,
   pullRequestChecksFromContexts,
   decodeWorkflowRunsJson,
   decodeUnfinishedWorkflowRunsJson,
@@ -78,7 +73,6 @@ import {
   searchPhrase,
   toPullRequestActivityPage,
   toPullRequestActionSummary,
-  toPullRequestCommitStats,
   toPullRequestCheckContextsPage,
   toPullRequestCore,
   toPullRequestHeads,
@@ -86,8 +80,6 @@ import {
   toPullRequestRows,
   toPullRequestSummary,
   toPullRequestWatchFingerprint,
-  toReviewDismissalsPage,
-  toReviewerCandidates,
   toReviewThreadCommentsPage,
   toLaterReviewThreadPage,
   toReviewThreadPage,
@@ -96,14 +88,12 @@ import {
   decodePullRequestFilesJson,
   decodePullRequestStacksJson,
   buildLabelRequest,
-  PULL_REQUEST_SEARCH_MAX_ROWS,
   reviewThreadConversation,
   type GitHubPullRequestActivity,
   type GitHubPullRequestActivityPage,
   type GitHubWorkflowRunPage,
   type GitHubPullRequestHead,
   type GitHubPullRequestListItem,
-  type GitHubPullRequestSearchItem,
   type GitHubPullRequestStack,
   type GitHubReviewThreadComments,
   type GitHubRepositoryAccess,
@@ -116,7 +106,6 @@ import {
 import {
   gitHubActionsJobId,
   tailLogLines,
-  type ProviderAcrossListCursor,
   type ProviderChangeRequestSummary,
   type ProviderCheckLog,
   type ProviderCheckReference,
@@ -156,17 +145,6 @@ export class GitHubDiffCursorError extends Schema.TaggedError<GitHubDiffCursorEr
 ) {
   override get message(): string {
     return "The diff cursor was not one this pull request handed out.";
-  }
-}
-
-export class GitHubDiffCommitError extends Schema.TaggedError<GitHubDiffCommitError>()(
-  "GitHubDiffCommitError",
-  {
-    cwd: Schema.String,
-  },
-) {
-  override get message(): string {
-    return "The named commit was not a commit sha.";
   }
 }
 
@@ -304,7 +282,6 @@ export type GitHubPullRequestApiError =
   | GitHubRequestPolicy.GitHubApiError
   | GitHubPullRequestReadError
   | GitHubDiffCursorError
-  | GitHubDiffCommitError
   | GitHubDiffRevisionsUnavailableError
   | GitHubDiffFileContentsUnavailableError
   | GitHubRepositorySelectorError
@@ -451,11 +428,6 @@ const STAT_ALIASES_PER_REQUEST = 25;
 // Cache checks stagger reads across scheduler ticks; allow time to batch.
 const SUMMARY_BATCH_WINDOW = "10 millis";
 
-export interface GitHubPullRequestSearchBatch {
-  readonly items: ReadonlyArray<GitHubPullRequestSearchItem>;
-  readonly truncated: boolean;
-}
-
 export interface GitHubPullRequestDiffSlice {
   readonly sourceKind?: "whole" | "filesPage" | "path";
   readonly sourcePageCursor?: string | null;
@@ -500,21 +472,7 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly limit: number;
       readonly query?: string | undefined;
       readonly cursor?: ProviderListCursor | undefined;
-      readonly filters?: PullRequestListFilters | undefined;
     }) => Effect.Effect<GitHubPullRequestListBatch, GitHubPullRequestApiError>;
-
-    readonly searchPullRequests: (input: {
-      readonly cwd: string;
-      readonly host: string;
-      readonly repositories: ReadonlyArray<string>;
-      readonly state: PullRequestListState;
-      readonly involvement: PullRequestInvolvement;
-      readonly viewer: string;
-      readonly limit: number;
-      readonly query?: string | undefined;
-      readonly cursor?: ProviderAcrossListCursor | undefined;
-      readonly filters?: PullRequestListFilters | undefined;
-    }) => Effect.Effect<GitHubPullRequestSearchBatch, GitHubPullRequestApiError>;
 
     readonly getPullRequestSummary: (input: {
       readonly cwd: string;
@@ -580,7 +538,6 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly host: string;
       readonly number: number;
       readonly cursor?: string | undefined;
-      readonly commit?: string | undefined;
       readonly path?: string | undefined;
       readonly raw?: boolean;
     }) => Effect.Effect<GitHubPullRequestDiffSlice, GitHubPullRequestApiError>;
@@ -608,14 +565,6 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly number: number;
       readonly allowReserve?: boolean | undefined;
     }) => Effect.Effect<GitHubViewerAccess & GitHubRepositoryAccess, GitHubPullRequestApiError>;
-
-    readonly listReviewerCandidates: (input: {
-      readonly cwd: string;
-      readonly repository: string;
-      readonly host: string;
-      readonly number: number;
-      readonly query?: string | undefined;
-    }) => Effect.Effect<PullRequestReviewerCandidateList, GitHubPullRequestApiError>;
 
     readonly setReviewerRequest: (input: {
       readonly cwd: string;
@@ -684,6 +633,16 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly expectedHeadSha?: string;
     }) => Effect.Effect<void, GitHubPullRequestApiError>;
 
+    /** Fails unless the thread belongs to the pull request; run it before the thread writes. */
+    readonly requireReviewThread: (input: {
+      readonly cwd: string;
+      readonly repository: string;
+      readonly host: string;
+      readonly number: number;
+      readonly threadId: string;
+    }) => Effect.Effect<void, GitHubPullRequestApiError>;
+
+    /** Trusts `threadId`: check it with `requireReviewThread` first. */
     readonly replyToReviewThread: (input: {
       readonly cwd: string;
       readonly repository: string;
@@ -693,6 +652,7 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly body: string;
     }) => Effect.Effect<void, GitHubPullRequestApiError>;
 
+    /** Trusts `threadId`: check it with `requireReviewThread` first. */
     readonly setReviewThreadResolution: (input: {
       readonly cwd: string;
       readonly repository: string;
@@ -808,70 +768,12 @@ function diffCursorPage(cursor: string): number | null {
   return /^[1-9][0-9]{0,6}$/.test(cursor) ? Number(cursor) : null;
 }
 
-const REVIEW_QUALIFIERS = {
-  approved: "approved",
-  "changes-requested": "changes_requested",
-  "review-required": "required",
-  none: "none",
-} as const;
-
-/** Labels/logins cannot contain quotes; strip them to prevent qualifier injection. */
-function qualifierValue(value: string): string {
-  return `"${value.replaceAll('"', "").trim()}"`;
-}
-
-function filterQualifiers(
-  filters: PullRequestListFilters | undefined,
-  viewer: string,
-): ReadonlyArray<string> {
-  if (filters === undefined) return [];
-  return [
-    // Commas within a qualifier mean OR to GitHub.
-    ...(filters.labels ?? []).flatMap((group) =>
-      group.length === 0 ? [] : [`label:${group.map(qualifierValue).join(",")}`],
-    ),
-    ...(filters.excludedLabels ?? []).map((label) => `-label:${qualifierValue(label)}`),
-    ...(filters.author === undefined
-      ? []
-      : [`author:${qualifierValue(resolvePullRequestAuthorFilter(filters.author, viewer))}`]),
-    ...(filters.draft === undefined ? [] : [`draft:${filters.draft === "only"}`]),
-    ...(filters.review === undefined ? [] : [`review:${REVIEW_QUALIFIERS[filters.review]}`]),
-    ...(filters.checks === undefined
-      ? []
-      : [`status:${filters.checks === "passing" ? "success" : "failure"}`]),
-  ];
-}
-
-function matchesFilters(
-  item: GitHubPullRequestListItem,
-  filters: PullRequestListFilters | undefined,
-  viewer: string,
-): boolean {
-  if (filters === undefined) return true;
-  const labels = new Set(item.labels.map((label) => label.name.trim().toLowerCase()));
-  const holds = (label: string) => labels.has(label.trim().toLowerCase());
-  return (
-    (filters.draft === undefined || item.isDraft === (filters.draft === "only")) &&
-    (filters.review === undefined ||
-      (filters.review === "none"
-        ? item.reviewDecision === null
-        : item.reviewDecision === filters.review)) &&
-    (filters.checks === undefined || item.checksState === filters.checks) &&
-    (filters.labels === undefined || filters.labels.every((group) => group.some(holds))) &&
-    (filters.excludedLabels === undefined || !filters.excludedLabels.some(holds)) &&
-    (filters.author === undefined ||
-      item.author?.login.toLowerCase() ===
-        resolvePullRequestAuthorFilter(filters.author, viewer).toLowerCase())
-  );
-}
-
 function matchesUnsortedListing(
   item: GitHubPullRequestListItem,
   input: {
     readonly state: PullRequestListState;
     readonly involvement: PullRequestInvolvement;
     readonly viewer: string;
-    readonly filters?: PullRequestListFilters | undefined;
   },
 ): boolean {
   const matchesState = input.state === "all" || item.state === input.state;
@@ -882,7 +784,7 @@ function matchesUnsortedListing(
       ? item.author?.login.toLowerCase() === viewer
       : item.hasTeamReviewRequest ||
         item.reviewRequestLogins.some((login) => login.toLowerCase() === viewer));
-  return matchesState && matchesInvolvement && matchesFilters(item, input.filters, input.viewer);
+  return matchesState && matchesInvolvement;
 }
 
 const SEARCH_REPOSITORY = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
@@ -895,7 +797,6 @@ function searchQuery(input: {
   readonly viewer: string;
   readonly query?: string | undefined;
   readonly cursor?: Pick<ProviderListCursor, "updatedBefore"> | undefined;
-  readonly filters?: PullRequestListFilters | undefined;
 }): string | null {
   if (input.repositories.length === 0) return null;
   const repositories = input.repositories.map((repository) => repository.trim());
@@ -910,7 +811,6 @@ function searchQuery(input: {
     ...(input.involvement === "reviewing" ? [`review-requested:${input.viewer}`] : []),
     ...(query.length === 0 ? [] : [searchPhrase(query)]),
     ...(input.cursor === undefined ? [] : [`updated:<=${input.cursor.updatedBefore}`]),
-    ...filterQualifiers(input.filters, input.viewer),
     "sort:updated-desc",
     ...repositories.map((repository) => `repo:${repository}`),
   ].join(" ");
@@ -1281,7 +1181,6 @@ export const make = Effect.gen(function* () {
     readonly host: string;
     readonly number: number;
     readonly page: number;
-    readonly commit?: string | undefined;
   }): Effect.Effect<GitHubPullRequestDiffSlice, GitHubPullRequestApiError> => {
     const { owner, name } = parseRepositorySelector(input.repository);
     const paging = `per_page=${DIFF_FILES_PAGE_SIZE}&page=${input.page}`;
@@ -1289,10 +1188,7 @@ export const make = Effect.gen(function* () {
       .rest({
         host: input.host,
         operation: "getPullRequestDiff",
-        path:
-          input.commit === undefined
-            ? `repos/${owner}/${name}/pulls/${input.number}/files?${paging}`
-            : `repos/${owner}/${name}/commits/${input.commit}?${paging}`,
+        path: `repos/${owner}/${name}/pulls/${input.number}/files?${paging}`,
         maxResponseBytes: DIFF_MAX_OUTPUT_BYTES,
         timeout: DIFF_TIMEOUT,
       })
@@ -1311,7 +1207,7 @@ export const make = Effect.gen(function* () {
           return decodeWith(
             input.cwd,
             "getPullRequestDiff",
-            input.commit === undefined ? decodePullRequestFilesJson : decodeCommitFilesJson,
+            decodePullRequestFilesJson,
             response.body,
           );
         }),
@@ -1906,61 +1802,6 @@ export const make = Effect.gen(function* () {
       );
     }),
 
-    searchPullRequests: Effect.fn("GitHubPullRequestApi.searchPullRequests")(function* (input) {
-      const query = searchQuery(input);
-      if (query === null) {
-        return yield* new GitHubRepositorySelectorError({
-          cwd: input.cwd,
-          operation: "searchPullRequests",
-        });
-      }
-      // Search cannot exclude numbers, so the rows already delivered at the boundary come back
-      // first; read past them so they do not use up the limit.
-      const seenAt = new Set(
-        (input.cursor?.seenAt ?? []).map(
-          ({ repository, number }) => `${repository.trim().toLowerCase()}#${number}`,
-        ),
-      );
-      const stacks = input.host.toLowerCase() === "github.com";
-      let endedShort = false;
-      const {
-        items: rawItems,
-        rawCount,
-        truncated,
-      } = yield* collect(
-        Math.min(input.limit + 1, PULL_REQUEST_SEARCH_MAX_ROWS) + seenAt.size,
-        (after, rows) =>
-          client
-            .PullRequestSearch({ q: query, first: pageRows(rows), after, stacks, stats: false })
-            .pipe(
-              graphql({ ...input, operation: "searchPullRequests" }),
-              Effect.map(({ search }) => {
-                const page = toPullRequestRows(search);
-                // A short page that says it has more is where this read stops, not a gap to read past.
-                const short = page.endCursor !== null && page.rawCount < pageRows(rows);
-                if (short) endedShort = true;
-                return {
-                  items: page.rows.flatMap(({ item, repository }) =>
-                    repository === null ? [] : [{ ...item, repository }],
-                  ),
-                  rawCount: page.rawCount,
-                  endCursor: short ? null : page.endCursor,
-                };
-              }),
-            ),
-      );
-      const items = rawItems.filter(
-        (item) =>
-          item.updatedAt !== input.cursor?.updatedBefore ||
-          !seenAt.has(`${item.repository.trim().toLowerCase()}#${item.number}`),
-      );
-      return {
-        items: items.slice(0, input.limit),
-        truncated:
-          truncated || endedShort || rawCount - (rawItems.length - items.length) > input.limit,
-      };
-    }),
-
     getPullRequestSummary,
     getPullRequestWatchFingerprint,
     pullRequestEvents: yield* GitHubPullRequestEvents.make,
@@ -2013,8 +1854,6 @@ export const make = Effect.gen(function* () {
       function* (input) {
         const { owner, name } = parseRepositorySelector(input.repository);
         let author: PullRequestActor | null = null;
-        let commits: ReadonlyArray<PullRequestCommit> = [];
-        let nonMergeCommitIds: ReadonlyArray<string> = [];
         const remarks: PullRequestComment[] = [];
         let commentsAfter: string | null = null;
         let reviewsAfter: string | null = null;
@@ -2042,8 +1881,6 @@ export const make = Effect.gen(function* () {
             );
           if (page === 0) {
             author = read.author ?? null;
-            commits = read.commits ?? [];
-            nonMergeCommitIds = read.nonMergeCommitIds;
           }
           remarks.push(...read.remarks);
           commentsAfter = read.nextCommentsCursor;
@@ -2051,33 +1888,15 @@ export const make = Effect.gen(function* () {
           withComments = withComments && commentsAfter !== null;
           withReviews = withReviews && reviewsAfter !== null;
         });
-        yield* readPage(0);
-        const laterPages = Effect.gen(function* () {
-          for (let page = 1; page < REVIEW_THREAD_PAGES; page++) {
-            if (!withComments && !withReviews) return;
-            yield* readPage(page);
-          }
-        });
-        const emptyStats = toPullRequestCommitStats({ nodes: [] });
-        const [, commitStats] = yield* Effect.all(
-          [
-            laterPages,
-            nonMergeCommitIds.length === 0
-              ? Effect.succeed(emptyStats)
-              : client.PullRequestCommitStats({ ids: nonMergeCommitIds }).pipe(
-                  graphql(target),
-                  Effect.map(toPullRequestCommitStats),
-                  Effect.orElseSucceed(() => emptyStats),
-                ),
-          ],
-          { concurrency: 2 },
-        );
+        for (let page = 0; page < REVIEW_THREAD_PAGES; page++) {
+          if (page > 0 && !withComments && !withReviews) break;
+          yield* readPage(page);
+        }
         return {
           author,
           comments: remarks.toSorted((left, right) =>
             left.createdAt.localeCompare(right.createdAt),
           ),
-          commits: commits.map((commit) => ({ ...commit, ...commitStats.get(commit.oid) })),
           truncated: commentsAfter !== null || reviewsAfter !== null,
         } satisfies GitHubPullRequestActivity;
       },
@@ -2091,20 +1910,13 @@ export const make = Effect.gen(function* () {
           host: input.host,
           number: input.number,
           page,
-          ...(input.commit === undefined ? {} : { commit: input.commit }),
         });
-      if (input.commit !== undefined && !isCommitSha(input.commit)) {
-        return Effect.fail(new GitHubDiffCommitError({ cwd: input.cwd }));
-      }
       const { owner, name } = parseRepositorySelector(input.repository);
       const fullDiff = (maxResponseBytes: number) =>
         api.rest({
           host: input.host,
           operation: "getPullRequestDiff",
-          path:
-            input.commit === undefined
-              ? `repos/${owner}/${name}/pulls/${input.number}`
-              : `repos/${owner}/${name}/commits/${input.commit}`,
+          path: `repos/${owner}/${name}/pulls/${input.number}`,
           accept: "application/vnd.github.diff",
           maxResponseBytes,
           timeout: DIFF_TIMEOUT,
@@ -2163,9 +1975,6 @@ export const make = Effect.gen(function* () {
             withheldFilesReadable: true,
           })),
         );
-      if (input.commit !== undefined) {
-        return readableFirstPage();
-      }
       return fullDiff(DIFF_MAX_OUTPUT_BYTES).pipe(
         Effect.flatMap((response) =>
           response.truncated
@@ -2224,58 +2033,24 @@ export const make = Effect.gen(function* () {
             client.ReviewThreads({ owner, name, number: input.number, requestedReviewers }),
         ).pipe(graphql(target), Effect.map(toReviewThreadPage), Effect.flatMap(found(target)));
         const entries: GitHubReviewThreadEntry[] = [...first.threads];
-        const avatarsByLogin = new Map(first.avatarsByLogin);
         const botLogins = new Set(first.botLogins);
-        const { reviewers, reactions, reactionsById, editedAtById, commits, viewer } = first;
-        const dismissalsByReviewId = new Map(first.dismissalsByReviewId);
-        const dismissalCursor = first.nextDismissalCursor;
+        const { reviewers, viewer, dismissalsByReviewId } = first;
         let cursor = first.nextCursor;
         let page = 1;
         // Later pages carry the threads alone; the PR-wide fields above come from the first.
         while (cursor !== null && page < REVIEW_THREAD_PAGES) {
-          const later: Pick<
-            GitHubReviewThreadPage,
-            "threads" | "nextCursor" | "avatarsByLogin" | "botLogins"
-          > = yield* client
-            .ReviewThreadPages({ owner, name, number: input.number, after: cursor })
-            .pipe(
-              graphql(target),
-              Effect.map(toLaterReviewThreadPage),
-              Effect.flatMap(found(target)),
-            );
-          entries.push(...later.threads);
-          for (const login of later.botLogins) botLogins.add(login);
-          for (const [login, avatarUrl] of later.avatarsByLogin)
-            avatarsByLogin.set(login, avatarUrl);
-          cursor = later.nextCursor;
-          page += 1;
-        }
-
-        if (dismissalCursor !== null) {
-          let after: string | null = dismissalCursor;
-          const pages: Array<{
-            readonly dismissalsByReviewId: ReadonlyMap<string, string>;
-          }> = [];
-          const seen = new Set<string>();
-          // Carries on from the thread read's own cursor, which `GraphQLClient.pages` cannot.
-          while (after !== null && pages.length < REVIEW_THREAD_PAGES && !seen.has(after)) {
-            seen.add(after);
-            const read: {
-              readonly dismissalsByReviewId: ReadonlyMap<string, string>;
-              readonly nextCursor: string | null;
-            } = yield* client
-              .ReviewDismissals({ owner, name, number: input.number, after })
+          const later: Pick<GitHubReviewThreadPage, "threads" | "nextCursor" | "botLogins"> =
+            yield* client
+              .ReviewThreadPages({ owner, name, number: input.number, after: cursor })
               .pipe(
                 graphql(target),
-                Effect.map(toReviewDismissalsPage),
+                Effect.map(toLaterReviewThreadPage),
                 Effect.flatMap(found(target)),
               );
-            pages.push(read);
-            after = read.nextCursor;
-          }
-          for (const read of pages)
-            for (const [id, message] of read.dismissalsByReviewId)
-              dismissalsByReviewId.set(id, message);
+          entries.push(...later.threads);
+          for (const login of later.botLogins) botLogins.add(login);
+          cursor = later.nextCursor;
+          page += 1;
         }
 
         const reviewThreads = entries.map((entry) => ({
@@ -2292,13 +2067,8 @@ export const make = Effect.gen(function* () {
           commentCount: entries.reduce((total, entry) => total + entry.commentCount, 0),
           truncated: cursor !== null || entries.some((entry) => entry.nextCommentCursor !== null),
           reviewThreadsTruncated: cursor !== null,
-          reactions,
-          reactionsById,
-          editedAtById,
           reviewers,
-          avatarsByLogin,
           botLogins,
-          commits,
           viewer,
         };
       },
@@ -2315,20 +2085,6 @@ export const make = Effect.gen(function* () {
           Effect.flatMap(found({ ...input, operation })),
         );
     }),
-
-    listReviewerCandidates: Effect.fn("GitHubPullRequestApi.listReviewerCandidates")(
-      function (input) {
-        const { owner, name } = parseRepositorySelector(input.repository);
-        const operation = "listReviewerCandidates";
-        return client
-          .ReviewerCandidates({ owner, name, number: input.number, query: input.query ?? null })
-          .pipe(
-            graphql({ ...input, operation, allowReserve: true }),
-            Effect.map((result) => toReviewerCandidates(result, input.query)),
-            Effect.flatMap(found({ ...input, operation })),
-          );
-      },
-    ),
 
     setReviewerRequest: Effect.fn("GitHubPullRequestApi.setReviewerRequest")(function (input) {
       const { owner, name } = parseRepositorySelector(input.repository);
@@ -2931,28 +2687,23 @@ export const make = Effect.gen(function* () {
         .pipe(Effect.asVoid);
     }),
 
+    requireReviewThread: Effect.fn("GitHubPullRequestApi.requireReviewThread")(function (input) {
+      return requireThreadOfPullRequest({ ...input, operation: "requireReviewThread" });
+    }),
+
     replyToReviewThread: Effect.fn("GitHubPullRequestApi.replyToReviewThread")(function (input) {
-      const target = { ...input, operation: "replyToReviewThread" };
-      return requireThreadOfPullRequest(target).pipe(
-        Effect.andThen(
-          client
-            .AddReviewThreadReply({ threadId: input.threadId, body: input.body })
-            .pipe(graphql(target), Effect.asVoid),
-        ),
-      );
+      return client
+        .AddReviewThreadReply({ threadId: input.threadId, body: input.body })
+        .pipe(graphql({ ...input, operation: "replyToReviewThread" }), Effect.asVoid);
     }),
 
     setReviewThreadResolution: Effect.fn("GitHubPullRequestApi.setReviewThreadResolution")(
       function (input) {
-        const target = { ...input, operation: "setReviewThreadResolution" };
-        return requireThreadOfPullRequest(target).pipe(
-          Effect.andThen(
-            (input.resolved
-              ? client.ResolveReviewThread({ threadId: input.threadId }).pipe(Effect.asVoid)
-              : client.UnresolveReviewThread({ threadId: input.threadId }).pipe(Effect.asVoid)
-            ).pipe(graphql(target)),
-          ),
-        );
+        return (
+          input.resolved
+            ? client.ResolveReviewThread({ threadId: input.threadId }).pipe(Effect.asVoid)
+            : client.UnresolveReviewThread({ threadId: input.threadId }).pipe(Effect.asVoid)
+        ).pipe(graphql({ ...input, operation: "setReviewThreadResolution" }));
       },
     ),
 

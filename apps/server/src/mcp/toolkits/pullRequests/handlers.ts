@@ -85,7 +85,7 @@ const watchFeedback = ({ state, checksState, watching }: WatchPullRequestResult)
     case "failing":
       return {
         checksState,
-        next: "Checks already failed. Inspect the failures now with pull_request_read and ci_logs.",
+        next: "Checks already failed. Inspect the failures now with ci_logs.",
       };
     case "pending":
       return {
@@ -159,6 +159,8 @@ const listCursors = {
 /** Keeps one conversation page near the size of a capped CI log. */
 const CONVERSATION_PAGE_CHARS = 32_000;
 const THREAD_COMMENT_PAGES = 4;
+/** Bytes of patch one pull_request_read page returns. */
+const DIFF_PAGE_BYTES = 32_768;
 /** Diff pages searched for review comment lines; a PR past this is too big to review by line. */
 const REVIEW_DIFF_PAGES = 10;
 
@@ -204,6 +206,10 @@ function conversationPage(
     next: done ? null : { threads: thread, comments: comment, includeResolved },
   };
 }
+
+const passes = (check: PullRequestCheck) =>
+  check.placeholder !== true &&
+  (check.status === "success" || check.status === "skipped" || check.status === "neutral");
 
 function checksSummary(checks: ReadonlyArray<PullRequestCheck>) {
   let passed = 0;
@@ -711,7 +717,8 @@ const make = Effect.gen(function* () {
     sections: ReadonlyArray<PullRequestReadSection>,
     includeResolved: boolean,
     cursor: ReadCursor | undefined,
-    requestedPath?: string,
+    requestedPath: string | undefined,
+    includePassingChecks: boolean,
   ) {
     const wants = (section: PullRequestReadSection) => sections.includes(section);
     const diffCursor = cursor !== undefined && "diff" in cursor ? cursor.diff : undefined;
@@ -745,20 +752,30 @@ const make = Effect.gen(function* () {
     ) {
       return yield* new PullRequestCursorInvalidError({});
     }
+    // Pinned to the revision just read, so later pages of this diff reuse the same raw patch.
+    // A host that does not name both commits gives nothing to pin to, so that diff is read fresh.
+    const pinnedHead = beforeDetail.headSha;
+    const pinnedBase = beforeDetail.baseSha;
     const diff = wantsDiff
       ? yield* pullRequests
           .diff({
             ...ref,
-            fresh: true,
+            ...(pinnedHead == null || pinnedBase == null
+              ? {}
+              : { revision: { headSha: pinnedHead, baseSha: pinnedBase } }),
             ...(path === null ? {} : { path }),
             ...(sourcePage === null ? {} : { cursor: sourcePage }),
           })
           .pipe(Effect.asSome, Effect.mapError(forgeFailure))
       : Option.none();
+    // A push between the detail and the first diff read would file the new patch under the old
+    // revision, so a diff that hands out a cursor is checked against a second detail read.
     const needsPostDiffRevisionCheck =
       Option.isSome(diff) &&
       ((diffCursor !== undefined && diffCursor.sliceFingerprint === null) ||
-        (diffCursor === undefined && diff.value.nextCursor !== null));
+        (diffCursor === undefined &&
+          (diff.value.nextCursor !== null ||
+            (wants("diff") && Buffer.byteLength(diff.value.patch) > DIFF_PAGE_BYTES))));
     const detail = needsPostDiffRevisionCheck
       ? yield* readFreshDetail().pipe(Effect.mapError(forgeFailure))
       : beforeDetail;
@@ -768,6 +785,7 @@ const make = Effect.gen(function* () {
         detail.baseBranch !== beforeDetail.baseBranch ||
         (detail.baseSha ?? null) !== (beforeDetail.baseSha ?? null))
     ) {
+      yield* pullRequests.invalidate({ reference: ref });
       return yield* new PullRequestCursorInvalidError({});
     }
     const wantsThreads = wants("threads");
@@ -827,7 +845,7 @@ const make = Effect.gen(function* () {
       )
         return yield* new PullRequestCursorInvalidError({});
       const patch = new TextDecoder("utf-8", { ignoreBOM: true }).decode(
-        bytes.subarray(offset, offset + 32768),
+        bytes.subarray(offset, offset + DIFF_PAGE_BYTES),
         { stream: true },
       );
       const nextOffset = wants("diff") ? offset + Buffer.byteLength(patch) : bytes.length;
@@ -876,7 +894,7 @@ const make = Effect.gen(function* () {
           ]),
         ];
     }
-    const result: Omit<ReadPullRequestResult, "host" | "repository" | "number" | "url"> = {
+    const header = {
       title: detail.title,
       state: detail.state,
       isDraft: detail.isDraft,
@@ -884,14 +902,13 @@ const make = Effect.gen(function* () {
       author: detail.author?.login ?? null,
       headBranch: detail.headBranch,
       baseBranch: detail.baseBranch,
-      headSha: detail.headSha ?? null,
       mergeability: detail.mergeability,
       behindBy: detail.behindBy ?? null,
       autoMergeEnabled: detail.autoMergeEnabled ?? null,
       checks: checksSummary(detail.checks),
       reviewDecision: detail.reviewDecision ?? null,
-      reviewers: detail.reviewers,
-      labels: detail.labels,
+      reviewers: detail.reviewers.map((reviewer) => reviewer.login),
+      labels: detail.labels.map((label) => label.name),
       changedFiles: detail.changedFiles,
       additions: detail.additions,
       deletions: detail.deletions,
@@ -905,9 +922,22 @@ const make = Effect.gen(function* () {
       mergeCommitSha: detail.mergeCommitSha ?? null,
       unresolvedThreads:
         activity?.reviewThreads.filter((thread) => !thread.isResolved).length ?? null,
-      ...(activity?.reviewThreadsTruncated === true ? { unresolvedThreadsTruncated: true } : {}),
+      ...(activity?.reviewThreadsTruncated === true
+        ? { unresolvedThreadsTruncated: true as const }
+        : {}),
+    };
+    const result: Omit<ReadPullRequestResult, "host" | "repository" | "number" | "url"> = {
+      // A continuation carries on one section of a read whose header it already returned.
+      ...(cursor === undefined ? header : {}),
+      headSha: detail.headSha ?? null,
       ...(wants("body") ? { body: detail.body } : {}),
-      ...(wants("checks") ? { checkRuns: detail.checks } : {}),
+      ...(wants("checks")
+        ? {
+            checkRuns: includePassingChecks
+              ? detail.checks
+              : detail.checks.filter((check) => !passes(check)),
+          }
+        : {}),
       ...(Option.isSome(page) && activity !== null
         ? {
             conversation: {
@@ -1232,7 +1262,14 @@ const make = Effect.gen(function* () {
             : input.includeResolved === true;
         return {
           ...identityOf(target),
-          ...(yield* readSections(ref, sections, includeResolved, cursor, input.diffPath)),
+          ...(yield* readSections(
+            ref,
+            sections,
+            includeResolved,
+            cursor,
+            input.diffPath,
+            input.includePassingChecks === true,
+          )),
         };
       }),
     ),
@@ -1501,6 +1538,44 @@ const make = Effect.gen(function* () {
     ),
     pull_request_respond: McpToolAccess.writesWithCapability((input) =>
       Effect.gen(function* () {
+        if (input.responses !== undefined) {
+          if (
+            input.body !== undefined ||
+            input.reviewThreadId !== undefined ||
+            input.resolved !== undefined
+          ) {
+            return yield* new PullRequestNothingToDoError({
+              detail: "Pass responses alone, or body/reviewThreadId/resolved without it.",
+            });
+          }
+          const empty = input.responses.find(
+            (response) => response.body === undefined && response.resolved === undefined,
+          );
+          if (empty !== undefined) {
+            return yield* new PullRequestNothingToDoError({
+              detail: `Response for ${empty.reviewThreadId} needs body or resolved.`,
+            });
+          }
+          const { target, ref } = yield* locate(input);
+          const outcomes = yield* pullRequests
+            .respondToThreads({
+              ...ref,
+              responses: input.responses.map(({ reviewThreadId, ...response }) => ({
+                threadId: reviewThreadId,
+                ...response,
+              })),
+            })
+            .pipe(Effect.mapError(forgeFailure));
+          return {
+            ...identityOf(target),
+            responses: outcomes.map((outcome) => ({
+              reviewThreadId: outcome.threadId,
+              replied: outcome.replied,
+              resolved: outcome.resolved,
+              ...(outcome.error === undefined ? {} : { error: outcome.error.message }),
+            })),
+          };
+        }
         if (
           input.body === undefined &&
           (input.reviewThreadId === undefined || input.resolved === undefined)
@@ -1516,27 +1591,28 @@ const make = Effect.gen(function* () {
         }
         const { target, ref } = yield* locate(input);
         const reviewThreadId = input.reviewThreadId;
-        if (input.body !== undefined) {
-          yield* (
-            reviewThreadId === undefined
-              ? pullRequests.comment({ ...ref, body: input.body })
-              : pullRequests.replyToThread({ ...ref, threadId: reviewThreadId, body: input.body })
-          ).pipe(Effect.mapError(forgeFailure));
-        }
-        if (reviewThreadId !== undefined && input.resolved !== undefined) {
-          yield* pullRequests
-            .setThreadResolution({ ...ref, threadId: reviewThreadId, resolved: input.resolved })
-            .pipe(
-              Effect.mapError((error) =>
-                input.body === undefined
-                  ? forgeFailure(error)
-                  : new PullRequestForgeError({
-                      // A retry with the body would post the reply twice.
-                      detail: `The reply was posted, but setting resolved failed: ${error.message} Retry without body.`,
-                      cause: error,
-                    }),
-              ),
-            );
+        if (reviewThreadId === undefined) {
+          if (input.body !== undefined)
+            yield* pullRequests
+              .comment({ ...ref, body: input.body })
+              .pipe(Effect.mapError(forgeFailure));
+        } else {
+          const [outcome] = yield* pullRequests
+            .respondToThreads({
+              ...ref,
+              responses: [{ threadId: reviewThreadId, body: input.body, resolved: input.resolved }],
+            })
+            .pipe(Effect.mapError(forgeFailure));
+          const error = outcome?.error;
+          if (error !== undefined) {
+            return yield* outcome?.replied === true
+              ? new PullRequestForgeError({
+                  // A retry with the body would post the reply twice.
+                  detail: `The reply was posted, but setting resolved failed: ${error.message} Retry without body.`,
+                  cause: error,
+                })
+              : forgeFailure(error);
+          }
         }
         return {
           ...identityOf(target),

@@ -22,6 +22,7 @@ import {
   ThreadId,
 } from "@hobotnica/contracts";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
@@ -404,18 +405,14 @@ const ReadComment = Schema.Struct({
   createdAt: Schema.String,
 });
 
-export const ReadPullRequestResult = Schema.Struct({
-  ...PullRequestIdentity,
+/** Omitted on continuation pages (`cursor`/`diffCursor`), which carry only `headSha` and the paged section. */
+const PullRequestReadHeader = {
   title: Schema.String,
   state: PullRequestState,
   isDraft: Schema.Boolean,
-  visibility: Schema.optional(PullRequestVisibility).annotate({
-    description: "Only on a host with private PRs.",
-  }),
   author: Schema.NullOr(Schema.String),
   headBranch: Schema.String,
   baseBranch: Schema.String,
-  headSha: Schema.NullOr(Schema.String),
   mergeability: PullRequestMergeability,
   behindBy: Schema.NullOr(Schema.Int),
   autoMergeEnabled: Schema.NullOr(Schema.Boolean),
@@ -428,18 +425,27 @@ export const ReadPullRequestResult = Schema.Struct({
     }),
   }),
   reviewDecision: Schema.NullOr(PullRequestReviewDecision),
-  reviewers: PullRequestDetail.fields.reviewers,
-  labels: PullRequestDetail.fields.labels,
+  reviewers: Schema.Array(Schema.String),
+  labels: Schema.Array(Schema.String),
   changedFiles: PullRequestDetail.fields.changedFiles,
   additions: PullRequestDetail.fields.additions,
   deletions: PullRequestDetail.fields.deletions,
   rebaseRequired: Schema.NullOr(Schema.Boolean),
   mergeCapabilities: PullRequestDetail.fields.mergeCapabilities,
-  mergeQueueRemoval: PullRequestDetail.fields.mergeQueueRemoval,
   workflowApprovalsRequired: Schema.NullOr(Schema.Int),
   mergedAt: PullRequestDetail.fields.mergedAt,
   mergeCommitSha: Schema.NullOr(Schema.String),
   unresolvedThreads: Schema.NullOr(Schema.Int),
+};
+
+export const ReadPullRequestResult = Schema.Struct({
+  ...PullRequestIdentity,
+  ...Struct.map(PullRequestReadHeader, Schema.optionalKey),
+  visibility: Schema.optional(PullRequestVisibility).annotate({
+    description: "Only on a host with private PRs.",
+  }),
+  headSha: Schema.NullOr(Schema.String),
+  mergeQueueRemoval: PullRequestDetail.fields.mergeQueueRemoval,
   files: Schema.optionalKey(Schema.Array(Schema.String)),
   unresolvedThreadsTruncated: Schema.optional(Schema.Literal(true)).annotate({
     description: "unresolvedThreads is a lower bound.",
@@ -524,8 +530,18 @@ export type CreatePullRequestResult = typeof CreatePullRequestResult.Type;
 
 export const RespondToPullRequestResult = Schema.Struct({
   ...PullRequestIdentity,
-  replied: Schema.Boolean,
-  resolved: Schema.NullOr(Schema.Boolean),
+  replied: Schema.optionalKey(Schema.Boolean),
+  resolved: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
+  responses: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        reviewThreadId: Schema.String,
+        replied: Schema.Boolean,
+        resolved: Schema.NullOr(Schema.Boolean),
+        error: Schema.optionalKey(Schema.String),
+      }),
+    ),
+  ),
 });
 export type RespondToPullRequestResult = typeof RespondToPullRequestResult.Type;
 
@@ -547,6 +563,11 @@ const ReadPullRequestTool = Tool.make("pull_request_read", {
       }),
     ),
     includeResolved: Schema.optional(Schema.Boolean),
+    includePassingChecks: Schema.optional(
+      Schema.Boolean.annotate({
+        description: "Also list passing checkRuns.",
+      }),
+    ),
     diffPath: Schema.optionalKey(TrimmedNonEmptyString),
     diffCursor: Schema.optionalKey(TrimmedNonEmptyString),
     cursor: Schema.optional(TrimmedNonEmptyString),
@@ -640,13 +661,23 @@ const UpdatePullRequestTool = Tool.make("pull_request_update", {
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutForge);
 
+const ThreadResponse = Schema.Struct({
+  reviewThreadId: TrimmedNonEmptyString,
+  body: Schema.optional(TrimmedNonEmptyString),
+  resolved: Schema.optional(Schema.Boolean),
+});
+
 const RespondToPullRequestTool = Tool.make("pull_request_respond", {
-  description: "Reply, resolve, or reopen a review thread. Omit `reviewThreadId` for a PR comment.",
+  description:
+    "Reply, resolve, or reopen review threads (`responses` batches). Omit `reviewThreadId` for a PR comment.",
   parameters: Schema.Struct({
     ...ThreadPullRequestInput.fields,
     reviewThreadId: Schema.optional(TrimmedNonEmptyString),
     body: Schema.optional(TrimmedNonEmptyString),
     resolved: Schema.optional(Schema.Boolean),
+    responses: Schema.optional(
+      Schema.Array(ThreadResponse).check(Schema.isMinLength(1), Schema.isMaxLength(25)),
+    ),
   }),
   success: RespondToPullRequestResult,
   failure: PullRequestToolError,

@@ -1,31 +1,5 @@
 # The review conversation: threads, their comments, and what the people on the review said.
 
-# A reaction group as every reactable node reports it. `reactors` is bounded rather than paged: a
-# hover says who reacted, and a hundred and forty names is a count, not a sentence.
-fragment Reactions on Reactable {
-  reactionGroups {
-    content
-    viewerHasReacted
-    reactors(first: 10) {
-      totalCount
-      nodes {
-        ... on User {
-          login
-        }
-        ... on Bot {
-          login
-        }
-        ... on Organization {
-          login
-        }
-        ... on Mannequin {
-          login
-        }
-      }
-    }
-  }
-}
-
 fragment ThreadComment on PullRequestReviewComment {
   id
   author {
@@ -42,7 +16,6 @@ fragment ThreadComment on PullRequestReviewComment {
   pullRequestReview {
     url
   }
-  ...Reactions
 }
 
 # One page of review threads. Only ten comments ride with each thread. A hundred threads times a
@@ -79,9 +52,6 @@ fragment ReviewThreadPage on PullRequestReviewThreadConnection {
 # come from `ReviewThreadPages`, so a pull request with more threads than one page holds is walked
 # rather than cut off.
 #
-# `viewer` rides along: GitHub names who reacted but never says whether that is the reader, so the
-# comparison is made locally rather than paid for with a request of its own.
-#
 # Reviewers come from here because `reviewRequests` holds only requests still outstanding, so
 # anyone who has already reviewed drops off it; `latestReviews` adds them back. A reviewer can be a
 # person or an app, and both are asked for by name because they are different GraphQL types.
@@ -89,9 +59,6 @@ fragment ReviewThreadPage on PullRequestReviewThreadConnection {
 # `viewerCanUpdate` and `viewerDidAuthor` belong to the pull request this query is already
 # standing on, so what the reader may do with it arrives with the conversation.
 query ReviewThreads($owner: String!, $name: String!, $number: Int!, $requestedReviewers: Int!) {
-  viewer {
-    login
-  }
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       reviewThreads(first: 100) {
@@ -103,32 +70,6 @@ query ReviewThreads($owner: String!, $name: String!, $number: Int!, $requestedRe
         __typename
         login
         avatarUrl
-      }
-      ...Reactions
-      comments(first: 100) {
-        nodes {
-          id
-          lastEditedAt
-          author {
-            __typename
-            login
-            avatarUrl
-          }
-          ...Reactions
-        }
-      }
-      # For their reactions and edit times: the words and the verdict arrive with the activity read.
-      reviews(first: 100) {
-        nodes {
-          id
-          lastEditedAt
-          author {
-            __typename
-            login
-            avatarUrl
-          }
-          ...Reactions
-        }
       }
       reviewRequests(first: $requestedReviewers) {
         nodes {
@@ -164,36 +105,13 @@ query ReviewThreads($owner: String!, $name: String!, $number: Int!, $requestedRe
           }
         }
       }
+      # Dismissal reasons for the empty-bodied reviews they replaced; a hundred covers any real PR.
       reviewDismissals: timelineItems(itemTypes: [REVIEW_DISMISSED_EVENT], first: 100) {
-        pageInfo {
-          hasNextPage
-          endCursor
-        }
         nodes {
           ... on ReviewDismissedEvent {
             dismissalMessage
             review {
               id
-            }
-          }
-        }
-      }
-      # `last` rather than `first`: a pull request with more than a hundred commits keeps the
-      # newest ones, which is what a reader scoping a diff wants.
-      commits(last: 100) {
-        nodes {
-          commit {
-            oid
-            messageHeadline
-            committedDate
-            authors(first: 3) {
-              nodes {
-                name
-                avatarUrl
-                user {
-                  login
-                }
-              }
             }
           }
         }
@@ -205,9 +123,6 @@ query ReviewThreads($owner: String!, $name: String!, $number: Int!, $requestedRe
 # The review threads past the first page. Everything else `ReviewThreads` asks for describes the
 # whole pull request and arrived with that page, so later pages carry the threads alone.
 query ReviewThreadPages($owner: String!, $name: String!, $number: Int!, $after: String!) {
-  viewer {
-    login
-  }
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       reviewThreads(first: 100, after: $after) {
@@ -227,9 +142,6 @@ query ReviewThreadComments(
   $threadId: ID!
   $after: String
 ) {
-  viewer {
-    login
-  }
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       id
@@ -247,29 +159,6 @@ query ReviewThreadComments(
         }
         nodes {
           ...ThreadComment
-        }
-      }
-    }
-  }
-}
-
-# The dismissal events past the page the thread read carries. A pull request rarely has any: this
-# is followed only while the embedded page reports more.
-query ReviewDismissals($owner: String!, $name: String!, $number: Int!, $after: String) {
-  repository(owner: $owner, name: $name) {
-    pullRequest(number: $number) {
-      timelineItems(itemTypes: [REVIEW_DISMISSED_EVENT], first: 100, after: $after) {
-        pageInfo {
-          hasNextPage
-          endCursor
-        }
-        nodes {
-          ... on ReviewDismissedEvent {
-            dismissalMessage
-            review {
-              id
-            }
-          }
         }
       }
     }

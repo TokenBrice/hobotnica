@@ -19,7 +19,7 @@ const FULL_REVIEW: PullRequestReviewCapabilities = {
   verdicts: ["comment", "approve", "request-changes"],
 };
 
-const FULL_REVIEWERS: PullRequestReviewerCapabilities = { request: true, listCandidates: true };
+const FULL_REVIEWERS: PullRequestReviewerCapabilities = { request: true };
 
 const kindOf = (kind: string) => SourceControlProviderKind.make(kind);
 
@@ -39,7 +39,6 @@ export function fakePullRequestProvider(
       actions: ["merge", "ready", "draft", "close", "reopen"],
       mergeMethods: ["merge"],
       search: true,
-      reactions: true,
       review: FULL_REVIEW,
       reviewers: FULL_REVIEWERS,
       edit: { changeRequest: true, comment: true },
@@ -62,9 +61,7 @@ export function fakePullRequestProvider(
     updateChangeRequest: () => Effect.void,
     comment: () => Effect.void,
     submitReview: () => Effect.void,
-    replyToThread: () => Effect.void,
-    setThreadResolution: () => Effect.void,
-    listReviewerCandidates: () => Effect.succeed({ candidates: [], truncated: false }),
+    respondToThread: () => Effect.void,
     setReviewerRequest: () => Effect.void,
     ...overrides,
   };

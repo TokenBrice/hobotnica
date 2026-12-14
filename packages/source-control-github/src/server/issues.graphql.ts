@@ -65,7 +65,7 @@ export const SearchPageInfoPageInfo = Schema.Struct({
 export interface SearchPageInfoPageInfo extends Schema.Struct.Type<typeof SearchPageInfoPageInfo.fields> {}
 
 /** A user is an individual's account on GitHub that owns repositories and can make new content. */
-export const AssigneesNodesUser = Schema.Struct({
+export const NodesUser = Schema.Struct({
   /** The username used to login. */
   login: Schema.String,
   /** The user's public profile name. */
@@ -73,23 +73,23 @@ export const AssigneesNodesUser = Schema.Struct({
   /** A URL pointing to the user's public avatar. */
   avatarUrl: Shared.URI
 })
-export interface AssigneesNodesUser extends Schema.Struct.Type<typeof AssigneesNodesUser.fields> {}
+export interface NodesUser extends Schema.Struct.Type<typeof NodesUser.fields> {}
 
 /** A label for categorizing Issues, Pull Requests, Milestones, or Discussions with a given Repository. */
-export const NodesLabel = Schema.Struct({
+export const Label = Schema.Struct({
   /** Identifies the label name. */
   name: Schema.String,
   /** Identifies the label color. */
   color: Schema.String
 })
-export interface NodesLabel extends Schema.Struct.Type<typeof NodesLabel.fields> {}
+export interface Label extends Schema.Struct.Type<typeof Label.fields> {}
 
 /** A list of users. */
 export const IssueDetailFieldsAssigneesUserConnection = Schema.Struct({
   /** Information to aid in pagination. */
   pageInfo: SearchPageInfoPageInfo,
   /** A list of nodes. */
-  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(AssigneesNodesUser)))
+  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(NodesUser)))
 })
 export interface IssueDetailFieldsAssigneesUserConnection extends Schema.Struct.Type<typeof IssueDetailFieldsAssigneesUserConnection.fields> {}
 
@@ -98,73 +98,9 @@ export const IssueDetailFieldsLabelsLabelConnection = Schema.Struct({
   /** Information to aid in pagination. */
   pageInfo: SearchPageInfoPageInfo,
   /** A list of nodes. */
-  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(NodesLabel)))
+  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(Label)))
 })
 export interface IssueDetailFieldsLabelsLabelConnection extends Schema.Struct.Type<typeof IssueDetailFieldsLabelsLabelConnection.fields> {}
-
-/** A user is an individual's account on GitHub that owns repositories and can make new content. */
-export const ReactorsNodesUser = Schema.Struct({
-  __typename: Schema.Literal("User"),
-  /** The username used to login. */
-  login: Schema.String
-})
-export interface ReactorsNodesUser extends Schema.Struct.Type<typeof ReactorsNodesUser.fields> {}
-
-/** A special type of user which takes actions on behalf of GitHub Apps. */
-export const Bot = Schema.Struct({
-  __typename: Schema.Literal("Bot"),
-  /** The username of the actor. */
-  login: Schema.String
-})
-export interface Bot extends Schema.Struct.Type<typeof Bot.fields> {}
-
-/** An account on GitHub, with one or more owners, that has repositories, members and teams. */
-export const Organization = Schema.Struct({
-  __typename: Schema.Literal("Organization"),
-  /** The organization's login name. */
-  login: Schema.String
-})
-export interface Organization extends Schema.Struct.Type<typeof Organization.fields> {}
-
-/** A placeholder user for attribution of imported data on GitHub. */
-export const Mannequin = Schema.Struct({
-  __typename: Schema.Literal("Mannequin"),
-  /** The username of the actor. */
-  login: Schema.String
-})
-export interface Mannequin extends Schema.Struct.Type<typeof Mannequin.fields> {}
-
-/** Types that can be assigned to reactions. */
-export const ReactorOther = Schema.Struct({
-  __typename: GraphQL.otherTypename<Shared.Typename.Reactor>()(["User", "Bot", "Organization", "Mannequin"])
-})
-export interface ReactorOther extends Schema.Struct.Type<typeof ReactorOther.fields> {}
-
-/** The connection type for Reactor. */
-export const ReactorConnection = Schema.Struct({
-  /** Identifies the total count of items in the connection. */
-  totalCount: Shared.Int,
-  /** A list of nodes. */
-  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(Schema.Union([
-    ReactorsNodesUser,
-    Bot,
-    Organization,
-    Mannequin,
-    ReactorOther
-  ]))))
-})
-export interface ReactorConnection extends Schema.Struct.Type<typeof ReactorConnection.fields> {}
-
-/** A group of emoji reactions to a particular piece of content. */
-export const ReactionGroup = Schema.Struct({
-  /** Identifies the emoji reaction. */
-  content: GraphQL.enumLiterals(Shared.ReactionContent.literals),
-  /** Whether or not the authenticated user has left a reaction on the subject. */
-  viewerHasReacted: Schema.Boolean,
-  /** Reactors to the reaction subject with the emotion represented by this reaction group. */
-  reactors: ReactorConnection
-})
-export interface ReactionGroup extends Schema.Struct.Type<typeof ReactionGroup.fields> {}
 
 /** Information about pagination in a connection. */
 export const CommentsPageInfoPageInfo = Schema.Struct({
@@ -196,9 +132,7 @@ export const IssueComment = Schema.Struct({
   /** Identifies the date and time when the object was created. */
   createdAt: Shared.DateTime,
   /** The HTTP URL for this issue comment */
-  url: Shared.URI,
-  /** A list of reactions grouped by content left on the subject. */
-  reactionGroups: Schema.NullOr(Schema.Array(ReactionGroup))
+  url: Shared.URI
 })
 export interface IssueComment extends Schema.Struct.Type<typeof IssueComment.fields> {}
 
@@ -245,131 +179,6 @@ export const PullRequestConnection = Schema.Struct({
   nodes: Schema.NullOr(Schema.Array(Schema.NullOr(NodesPullRequest)))
 })
 export interface PullRequestConnection extends Schema.Struct.Type<typeof PullRequestConnection.fields> {}
-
-/** Represents a 'closed' event on any `Closable`. */
-export const ClosedEvent = Schema.Struct({
-  __typename: Schema.Literal("ClosedEvent"),
-  /** The Node ID of the ClosedEvent object */
-  id: Shared.ID,
-  /** Identifies the date and time when the object was created. */
-  createdAt: Shared.DateTime,
-  /** Identifies the actor who performed the event. */
-  actor: Schema.NullOr(Actor)
-})
-export interface ClosedEvent extends Schema.Struct.Type<typeof ClosedEvent.fields> {}
-
-/** Represents a 'reopened' event on any `Closable`. */
-export const ReopenedEvent = Schema.Struct({
-  __typename: Schema.Literal("ReopenedEvent"),
-  /** The Node ID of the ReopenedEvent object */
-  id: Shared.ID,
-  /** Identifies the date and time when the object was created. */
-  createdAt: Shared.DateTime,
-  /** Identifies the actor who performed the event. */
-  actor: Schema.NullOr(Actor)
-})
-export interface ReopenedEvent extends Schema.Struct.Type<typeof ReopenedEvent.fields> {}
-
-/** A label for categorizing Issues, Pull Requests, Milestones, or Discussions with a given Repository. */
-export const LabelLabel = Schema.Struct({
-  /** Identifies the label name. */
-  name: Schema.String
-})
-export interface LabelLabel extends Schema.Struct.Type<typeof LabelLabel.fields> {}
-
-/** Represents a 'labeled' event on a given issue or pull request. */
-export const LabeledEvent = Schema.Struct({
-  __typename: Schema.Literal("LabeledEvent"),
-  /** The Node ID of the LabeledEvent object */
-  id: Shared.ID,
-  /** Identifies the date and time when the object was created. */
-  createdAt: Shared.DateTime,
-  /** Identifies the actor who performed the event. */
-  actor: Schema.NullOr(Actor),
-  /** Identifies the label associated with the 'labeled' event. */
-  label: LabelLabel
-})
-export interface LabeledEvent extends Schema.Struct.Type<typeof LabeledEvent.fields> {}
-
-/** Represents an 'unlabeled' event on a given issue or pull request. */
-export const UnlabeledEvent = Schema.Struct({
-  __typename: Schema.Literal("UnlabeledEvent"),
-  /** The Node ID of the UnlabeledEvent object */
-  id: Shared.ID,
-  /** Identifies the date and time when the object was created. */
-  createdAt: Shared.DateTime,
-  /** Identifies the actor who performed the event. */
-  actor: Schema.NullOr(Actor),
-  /** Identifies the label associated with the 'unlabeled' event. */
-  label: LabelLabel
-})
-export interface UnlabeledEvent extends Schema.Struct.Type<typeof UnlabeledEvent.fields> {}
-
-/** A user is an individual's account on GitHub that owns repositories and can make new content. */
-export const AssigneeUser = Schema.Struct({
-  __typename: Schema.Literal("User"),
-  /** The username used to login. */
-  login: Schema.String,
-  /** The user's public profile name. */
-  name: Schema.NullOr(Schema.String)
-})
-export interface AssigneeUser extends Schema.Struct.Type<typeof AssigneeUser.fields> {}
-
-/** Types that can be assigned to issues. */
-export const AssigneeOther = Schema.Struct({
-  __typename: GraphQL.otherTypename<Shared.Typename.Assignee>()(["User", "Bot"])
-})
-export interface AssigneeOther extends Schema.Struct.Type<typeof AssigneeOther.fields> {}
-
-/** Represents an 'assigned' event on any assignable object. */
-export const AssignedEvent = Schema.Struct({
-  __typename: Schema.Literal("AssignedEvent"),
-  /** The Node ID of the AssignedEvent object */
-  id: Shared.ID,
-  /** Identifies the date and time when the object was created. */
-  createdAt: Shared.DateTime,
-  /** Identifies the actor who performed the event. */
-  actor: Schema.NullOr(Actor),
-  /** Identifies the user or mannequin that was assigned. */
-  assignee: Schema.NullOr(Schema.Union([
-    AssigneeUser,
-    Bot,
-    AssigneeOther
-  ]))
-})
-export interface AssignedEvent extends Schema.Struct.Type<typeof AssignedEvent.fields> {}
-
-/** Represents an 'unassigned' event on any assignable object. */
-export const UnassignedEvent = Schema.Struct({
-  __typename: Schema.Literal("UnassignedEvent"),
-  /** The Node ID of the UnassignedEvent object */
-  id: Shared.ID,
-  /** Identifies the date and time when the object was created. */
-  createdAt: Shared.DateTime,
-  /** Identifies the actor who performed the event. */
-  actor: Schema.NullOr(Actor),
-  /** Identifies the user or mannequin that was unassigned. */
-  assignee: Schema.NullOr(Schema.Union([
-    AssigneeUser,
-    Bot,
-    AssigneeOther
-  ]))
-})
-export interface UnassignedEvent extends Schema.Struct.Type<typeof UnassignedEvent.fields> {}
-
-/** Represents a 'renamed' event on a given issue or pull request */
-export const RenamedTitleEvent = Schema.Struct({
-  __typename: Schema.Literal("RenamedTitleEvent"),
-  /** The Node ID of the RenamedTitleEvent object */
-  id: Shared.ID,
-  /** Identifies the date and time when the object was created. */
-  createdAt: Shared.DateTime,
-  /** Identifies the actor who performed the event. */
-  actor: Schema.NullOr(Actor),
-  /** Identifies the current title of the issue or pull request. */
-  currentTitle: Schema.String
-})
-export interface RenamedTitleEvent extends Schema.Struct.Type<typeof RenamedTitleEvent.fields> {}
 
 /** A repository pull request. */
 export const SourcePullRequest = Schema.Struct({
@@ -427,7 +236,7 @@ export interface CrossReferencedEvent extends Schema.Struct.Type<typeof CrossRef
 
 /** An item in an issue timeline */
 export const IssueTimelineItemsOther = Schema.Struct({
-  __typename: GraphQL.otherTypename<Shared.Typename.IssueTimelineItems>()(["ClosedEvent", "ReopenedEvent", "LabeledEvent", "UnlabeledEvent", "AssignedEvent", "UnassignedEvent", "RenamedTitleEvent", "CrossReferencedEvent"])
+  __typename: GraphQL.otherTypename<Shared.Typename.IssueTimelineItems>()(["CrossReferencedEvent"])
 })
 export interface IssueTimelineItemsOther extends Schema.Struct.Type<typeof IssueTimelineItemsOther.fields> {}
 
@@ -435,13 +244,6 @@ export interface IssueTimelineItemsOther extends Schema.Struct.Type<typeof Issue
 export const IssueTimelineItemsConnection = Schema.Struct({
   /** A list of nodes. */
   nodes: Schema.NullOr(Schema.Array(Schema.NullOr(Schema.Union([
-    ClosedEvent,
-    ReopenedEvent,
-    LabeledEvent,
-    UnlabeledEvent,
-    AssignedEvent,
-    UnassignedEvent,
-    RenamedTitleEvent,
     CrossReferencedEvent,
     IssueTimelineItemsOther
   ]))))
@@ -467,8 +269,6 @@ export const IssueDetailFields = Schema.Struct({
   viewerCanClose: Schema.Boolean,
   /** Indicates if the object can be reopened by the viewer. */
   viewerCanReopen: Schema.Boolean,
-  /** A list of reactions grouped by content left on the subject. */
-  reactionGroups: Schema.NullOr(Schema.Array(ReactionGroup)),
   /** A list of comments associated with the Issue. */
   comments: IssueDetailFieldsCommentsIssueCommentConnection,
   /** List of open pull requests referenced from this issue */
@@ -514,14 +314,14 @@ export interface PlanningStatusFields extends Schema.Struct.Type<typeof Planning
 /** A list of users. */
 export const NodesAssigneesUserConnection = Schema.Struct({
   /** A list of nodes. */
-  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(AssigneesNodesUser)))
+  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(NodesUser)))
 })
 export interface NodesAssigneesUserConnection extends Schema.Struct.Type<typeof NodesAssigneesUserConnection.fields> {}
 
 /** The connection type for Label. */
 export const NodesLabelsLabelConnection = Schema.Struct({
   /** A list of nodes. */
-  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(NodesLabel)))
+  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(Label)))
 })
 export interface NodesLabelsLabelConnection extends Schema.Struct.Type<typeof NodesLabelsLabelConnection.fields> {}
 
@@ -626,9 +426,8 @@ export const IssueDetail = GraphQL.query("IssueDetail", {
       { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){viewerPermission issue(number:$", "number", "){...IssueDetailFields}}"] }
     ],
     fragments: [
-      { name: "IssueDetailFields", body: ["on Issue{...IssueRow assignees(first:100){pageInfo{hasNextPage endCursor}nodes{login name avatarUrl}}labels(first:100){pageInfo{hasNextPage endCursor}nodes{name color}}body viewerCanUpdate viewerCanClose viewerCanReopen...Reactions comments(last:100){totalCount pageInfo{hasPreviousPage startCursor}nodes{id author{__typename login avatarUrl}body createdAt url...Reactions}}closedByPullRequestsReferences(first:20 includeClosedPrs:true){pageInfo{hasNextPage endCursor}nodes{number title url state isDraft repository{nameWithOwner}}}timelineItems(last:100 itemTypes:[CLOSED_EVENT REOPENED_EVENT LABELED_EVENT UNLABELED_EVENT ASSIGNED_EVENT UNASSIGNED_EVENT RENAMED_TITLE_EVENT CROSS_REFERENCED_EVENT]){nodes{__typename...on ClosedEvent{id createdAt actor{__typename login avatarUrl}}...on ReopenedEvent{id createdAt actor{__typename login avatarUrl}}...on LabeledEvent{id createdAt actor{__typename login avatarUrl}label{name}}...on UnlabeledEvent{id createdAt actor{__typename login avatarUrl}label{name}}...on AssignedEvent{id createdAt actor{__typename login avatarUrl}assignee{__typename...on User{login name}...on Bot{login}}}...on UnassignedEvent{id createdAt actor{__typename login avatarUrl}assignee{__typename...on User{login name}...on Bot{login}}}...on RenamedTitleEvent{id createdAt actor{__typename login avatarUrl}currentTitle}...on CrossReferencedEvent{id createdAt actor{__typename login avatarUrl}source{__typename...on PullRequest{number title url state isDraft repository{nameWithOwner}}...on Issue{number url repository{nameWithOwner}}}}}}}"] },
-      { name: "IssueRow", body: ["on Issue{number title url state stateReason createdAt updatedAt closedAt author{__typename login avatarUrl...on User{name}}}"] },
-      { name: "Reactions", body: ["on Reactable{__typename reactionGroups{content viewerHasReacted reactors(first:10){totalCount nodes{__typename...on User{login}...on Bot{login}...on Organization{login}...on Mannequin{login}}}}}"] }
+      { name: "IssueDetailFields", body: ["on Issue{...IssueRow assignees(first:100){pageInfo{hasNextPage endCursor}nodes{login name avatarUrl}}labels(first:100){pageInfo{hasNextPage endCursor}nodes{name color}}body viewerCanUpdate viewerCanClose viewerCanReopen comments(last:100){totalCount pageInfo{hasPreviousPage startCursor}nodes{id author{__typename login avatarUrl}body createdAt url}}closedByPullRequestsReferences(first:20 includeClosedPrs:true){pageInfo{hasNextPage endCursor}nodes{number title url state isDraft repository{nameWithOwner}}}timelineItems(last:100 itemTypes:[CROSS_REFERENCED_EVENT]){nodes{__typename...on CrossReferencedEvent{id createdAt actor{__typename login avatarUrl}source{__typename...on PullRequest{number title url state isDraft repository{nameWithOwner}}...on Issue{number url repository{nameWithOwner}}}}}}}"] },
+      { name: "IssueRow", body: ["on Issue{number title url state stateReason createdAt updatedAt closedAt author{__typename login avatarUrl...on User{name}}}"] }
     ]
   },
   variables: {
@@ -681,12 +480,9 @@ export const IssueComments = GraphQL.query("IssueComments", {
       { name: "cursor", body: "String!" }
     ],
     selections: [
-      { name: "viewer", body: ["{login}"] },
-      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){issue(number:$", "number", "){comments(last:100 before:$", "cursor", "){pageInfo{hasPreviousPage startCursor}nodes{id author{__typename login avatarUrl}body createdAt url...Reactions}}}}"] }
+      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){issue(number:$", "number", "){comments(last:100 before:$", "cursor", "){pageInfo{hasPreviousPage startCursor}nodes{id author{__typename login avatarUrl}body createdAt url}}}}"] }
     ],
-    fragments: [
-      { name: "Reactions", body: ["on Reactable{__typename reactionGroups{content viewerHasReacted reactors(first:10){totalCount nodes{__typename...on User{login}...on Bot{login}...on Organization{login}...on Mannequin{login}}}}}"] }
-    ]
+    fragments: []
   },
   variables: {
     owner: Schema.String,
@@ -695,8 +491,6 @@ export const IssueComments = GraphQL.query("IssueComments", {
     cursor: Schema.String
   },
   result: Schema.Struct({
-    /** The currently authenticated user. */
-    viewer: ViewerUser,
     /** Lookup a given repository by the owner and repository name. */
     repository: Schema.NullOr(IssueCommentsRepositoryRepository)
   })
@@ -995,9 +789,8 @@ export const IssueDetailWithStatus = GraphQL.query("IssueDetailWithStatus", {
     ],
     fragments: [
       { name: "PlanningStatusFields", body: ["on PlanningStatus{id name category{key state stateReason}}"] },
-      { name: "IssueDetailFields", body: ["on Issue{...IssueRow assignees(first:100){pageInfo{hasNextPage endCursor}nodes{login name avatarUrl}}labels(first:100){pageInfo{hasNextPage endCursor}nodes{name color}}body viewerCanUpdate viewerCanClose viewerCanReopen...Reactions comments(last:100){totalCount pageInfo{hasPreviousPage startCursor}nodes{id author{__typename login avatarUrl}body createdAt url...Reactions}}closedByPullRequestsReferences(first:20 includeClosedPrs:true){pageInfo{hasNextPage endCursor}nodes{number title url state isDraft repository{nameWithOwner}}}timelineItems(last:100 itemTypes:[CLOSED_EVENT REOPENED_EVENT LABELED_EVENT UNLABELED_EVENT ASSIGNED_EVENT UNASSIGNED_EVENT RENAMED_TITLE_EVENT CROSS_REFERENCED_EVENT]){nodes{__typename...on ClosedEvent{id createdAt actor{__typename login avatarUrl}}...on ReopenedEvent{id createdAt actor{__typename login avatarUrl}}...on LabeledEvent{id createdAt actor{__typename login avatarUrl}label{name}}...on UnlabeledEvent{id createdAt actor{__typename login avatarUrl}label{name}}...on AssignedEvent{id createdAt actor{__typename login avatarUrl}assignee{__typename...on User{login name}...on Bot{login}}}...on UnassignedEvent{id createdAt actor{__typename login avatarUrl}assignee{__typename...on User{login name}...on Bot{login}}}...on RenamedTitleEvent{id createdAt actor{__typename login avatarUrl}currentTitle}...on CrossReferencedEvent{id createdAt actor{__typename login avatarUrl}source{__typename...on PullRequest{number title url state isDraft repository{nameWithOwner}}...on Issue{number url repository{nameWithOwner}}}}}}}"] },
-      { name: "IssueRow", body: ["on Issue{number title url state stateReason createdAt updatedAt closedAt author{__typename login avatarUrl...on User{name}}}"] },
-      { name: "Reactions", body: ["on Reactable{__typename reactionGroups{content viewerHasReacted reactors(first:10){totalCount nodes{__typename...on User{login}...on Bot{login}...on Organization{login}...on Mannequin{login}}}}}"] }
+      { name: "IssueDetailFields", body: ["on Issue{...IssueRow assignees(first:100){pageInfo{hasNextPage endCursor}nodes{login name avatarUrl}}labels(first:100){pageInfo{hasNextPage endCursor}nodes{name color}}body viewerCanUpdate viewerCanClose viewerCanReopen comments(last:100){totalCount pageInfo{hasPreviousPage startCursor}nodes{id author{__typename login avatarUrl}body createdAt url}}closedByPullRequestsReferences(first:20 includeClosedPrs:true){pageInfo{hasNextPage endCursor}nodes{number title url state isDraft repository{nameWithOwner}}}timelineItems(last:100 itemTypes:[CROSS_REFERENCED_EVENT]){nodes{__typename...on CrossReferencedEvent{id createdAt actor{__typename login avatarUrl}source{__typename...on PullRequest{number title url state isDraft repository{nameWithOwner}}...on Issue{number url repository{nameWithOwner}}}}}}}"] },
+      { name: "IssueRow", body: ["on Issue{number title url state stateReason createdAt updatedAt closedAt author{__typename login avatarUrl...on User{name}}}"] }
     ]
   },
   variables: {

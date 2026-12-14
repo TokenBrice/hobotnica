@@ -70,7 +70,7 @@ const capabilities = (checksAlwaysReport: boolean): Detail["capabilities"] => ({
   mergeMethods: [],
   search: false,
   review: { inlineComment: false, reply: false, resolve: false, verdicts: [] },
-  reviewers: { request: false, listCandidates: false },
+  reviewers: { request: false },
   checksAlwaysReport,
 });
 

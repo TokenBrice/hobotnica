@@ -97,13 +97,6 @@ const DETAIL_RESPONSE = JSON.stringify({
         timelineItems: {
           nodes: [
             {
-              __typename: "LabeledEvent",
-              id: "LE_1",
-              createdAt: "2026-07-01T01:00:00Z",
-              actor: { __typename: "User", login: "theo", avatarUrl: "https://avatars/theo" },
-              label: { name: "bug" },
-            },
-            {
               __typename: "CrossReferencedEvent",
               id: "CRE_1",
               createdAt: "2026-07-02T01:00:00Z",
@@ -117,13 +110,6 @@ const DETAIL_RESPONSE = JSON.stringify({
                 isDraft: false,
                 repository: { nameWithOwner: "acme/web" },
               },
-            },
-            { __typename: "MentionedEvent", id: "ME_1", createdAt: "2026-07-02T02:00:00Z" },
-            {
-              __typename: "ClosedEvent",
-              id: "CE_1",
-              createdAt: "2026-07-03T00:00:00Z",
-              actor: null,
             },
           ],
         },
@@ -764,10 +750,6 @@ describe("GitHubIssueTracker", () => {
         },
         commentsCursor: "Y3Vyc29y",
       });
-      // The viewer is left out of `actors` and shown as "You"; an empty group is dropped.
-      expect(issue.comments[0]?.reactions).toEqual([
-        { content: "thumbs-up", count: 2, actors: ["theo"], viewerHasReacted: true },
-      ]);
       // The closing reference wins over the cross-reference sighting of the same pull request.
       expect(issue.linkedPullRequests).toEqual([
         {
@@ -790,11 +772,8 @@ describe("GitHubIssueTracker", () => {
           closesIssue: true,
         },
       ]);
-      // An event kind this page has no vocabulary for is dropped rather than guessed at.
       expect(issue.events.map((event) => [event.kind, event.detail])).toEqual([
-        ["labeled", "bug"],
         ["referenced", "acme/web#50"],
-        ["closed", null],
       ]);
       // A cross-reference keeps what a surface needs to open its source, not only a label.
       expect(issue.events.find((event) => event.kind === "referenced")).toMatchObject({

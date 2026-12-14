@@ -1,16 +1,10 @@
 import { SourceControlProviderKind } from "@hobotnica/contracts";
 import { removeAgentCredits } from "@hobotnica/source-control-core/server/mergeMessage";
-import * as Cache from "effect/Cache";
-import * as Duration from "effect/Duration";
-import * as Equal from "effect/Equal";
-import * as Exit from "effect/Exit";
-import * as Hash from "effect/Hash";
 import * as Effect from "effect/Effect";
 import type {
   PullRequestActor,
   PullRequestCapabilities,
   PullRequestCheck,
-  PullRequestReaction,
   PullRequestViewerPermissions,
 } from "@hobotnica/contracts";
 
@@ -56,7 +50,6 @@ const CAPABILITIES: PullRequestCapabilities = {
   deleteBranch: true,
   updateMethods: ["merge", "rebase"],
   search: true,
-  reactions: true,
   mentions: true,
   referenceSigils: ["#"],
   viewedFiles: "host",
@@ -67,7 +60,7 @@ const CAPABILITIES: PullRequestCapabilities = {
     resolve: true,
     verdicts: ["comment", "approve", "request-changes"],
   },
-  reviewers: { request: true, listCandidates: true, searchCandidates: true },
+  reviewers: { request: true },
   edit: { changeRequest: true, comment: true, maintainerEdits: true },
   stacks: true,
   stackActions: true,
@@ -170,14 +163,13 @@ const REPOSITORY_ACCESS_HINTS: Record<Exclude<GitHubCredentialSource, "app">, st
 
 function withAvatar(
   actor: PullRequestActor | null,
-  avatarsByLogin: ReadonlyMap<string, string>,
   host: string,
   botLogins?: ReadonlySet<string>,
 ): PullRequestActor | null {
   if (actor === null) return actor;
   if (botLogins?.has(actor.login)) actor = { ...actor, isBot: true };
   if (actor.avatarUrl !== null) return actor;
-  const avatarUrl = avatarsByLogin.get(actor.login) ?? loginAvatarUrl(actor.login, host);
+  const avatarUrl = loginAvatarUrl(actor.login, host);
   return avatarUrl === null ? actor : { ...actor, avatarUrl };
 }
 
@@ -251,97 +243,11 @@ export function loginAvatarUrl(login: string, host: string): string | null {
   return /^[a-z0-9][a-z0-9-]{0,38}$/iu.test(login) ? `https://${host}/${login}.png?size=80` : null;
 }
 
-// Whether search covers a repository changes only when the repository is renamed or moved.
-const SEARCH_COVERAGE_TTL = Duration.hours(1);
-const SEARCH_COVERAGE_CAPACITY = 4096;
-const SEARCH_COVERAGE_CONCURRENCY = 4;
-
-/**
- * Whether GitHub search covers a repository. `cwd` only says where to ask, so equality ignores
- * it and `lookup`, and every checkout of a repository shares one answer.
- */
-class SearchCoverage {
-  readonly key: string;
-  readonly lookup: Effect.Effect<boolean, GitHubPullRequestApi.GitHubPullRequestApiError>;
-
-  constructor(
-    host: string,
-    repository: string,
-    lookup: Effect.Effect<boolean, GitHubPullRequestApi.GitHubPullRequestApiError>,
-  ) {
-    this.key = `${host.toLowerCase()}\n${repository.trim().toLowerCase()}`;
-    this.lookup = lookup;
-  }
-
-  [Equal.symbol](that: unknown): boolean {
-    return that instanceof SearchCoverage && that.key === this.key;
-  }
-  [Hash.symbol](): number {
-    return Hash.string(this.key);
-  }
-}
-
 const rendersEmpty = (body: string): boolean =>
   body.replace(/<!--[\s\S]*?-->/g, "").trim().length === 0;
 
 export const make = Effect.gen(function* () {
   const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
-
-  // GitHub does not index every repository for search: a renamed one answers for its old name
-  // with silence rather than with an error. Where search has any pull request for a repository it
-  // covers it, so its silence on a page is a real empty answer; any other the caller reads on its
-  // own. A failed check is not kept.
-  const searchCoverage = yield* Cache.makeWith((request: SearchCoverage) => request.lookup, {
-    capacity: SEARCH_COVERAGE_CAPACITY,
-    timeToLive: (exit) => (Exit.isSuccess(exit) ? SEARCH_COVERAGE_TTL : Duration.zero),
-  });
-  const coverageOf = (
-    input: Parameters<NonNullable<PullRequestProviderApi["listChangeRequestsAcross"]>>[0],
-    repository: string,
-  ) =>
-    new SearchCoverage(
-      input.host,
-      repository,
-      Effect.suspend(() =>
-        cli.searchPullRequests({
-          cwd: input.cwd,
-          host: input.host,
-          repositories: [repository],
-          state: "all",
-          involvement: "all",
-          viewer: input.viewer,
-          limit: 1,
-        }),
-      ).pipe(Effect.map((batch) => batch.items.length > 0)),
-    );
-  const unresolvedBySearch = Effect.fn("GitHubPullRequestProvider.unresolvedBySearch")(function* (
-    input: Parameters<NonNullable<PullRequestProviderApi["listChangeRequestsAcross"]>>[0],
-    batch: GitHubPullRequestApi.GitHubPullRequestSearchBatch,
-  ) {
-    // A repository a page has rows for is covered without asking.
-    yield* Effect.forEach(
-      batch.items,
-      (item) => Cache.set(searchCoverage, coverageOf(input, item.repository), true),
-      { discard: true },
-    );
-    const answered = new Set(batch.items.map((item) => item.repository.trim().toLowerCase()));
-    const silent = input.repositories.filter(
-      (repository) => !answered.has(repository.trim().toLowerCase()),
-    );
-    // A truncated first slice can be silent about a covered repository whose rows are just
-    // older than the cut, so it vouches for none. Past the first slice silence from a covered
-    // repository means its rows are older rather than absent.
-    if (input.cursor === undefined && batch.truncated) return silent;
-    return yield* Effect.filter(
-      silent,
-      (repository) =>
-        Cache.get(searchCoverage, coverageOf(input, repository)).pipe(
-          Effect.map((covered) => !covered),
-          Effect.orElseSucceed(() => true),
-        ),
-      { concurrency: SEARCH_COVERAGE_CONCURRENCY },
-    );
-  });
 
   const fail = (operation: string) => (error: GitHubPullRequestApi.GitHubPullRequestApiError) =>
     new PullRequestProviderError({
@@ -402,7 +308,7 @@ export const make = Effect.gen(function* () {
           ),
           Effect.map(([workflowApprovals, unfinishedRuns]) => ({
             ...pullRequest,
-            author: withAvatar(pullRequest.author, new Map(), input.host),
+            author: withAvatar(pullRequest.author, input.host),
             checks: withWorkflowApprovals(
               withUnfinishedWorkflowRuns(pullRequest.checks, unfinishedRuns),
               workflowApprovals.runs,
@@ -423,8 +329,6 @@ export const make = Effect.gen(function* () {
     readsPublicHostWithoutCheckout: true,
     batchesReads: true,
     mergeMessageRewrite: removeAgentCredits,
-    getRoutingIdentity: (input) =>
-      cli.getRoutingIdentity(input).pipe(Effect.mapError(fail("routeIdentity"))),
     withVerifiedCredential: (input, use) =>
       cli
         .withVerifiedCredential(input, (identity) => use(identity).pipe(Effect.result))
@@ -447,7 +351,6 @@ export const make = Effect.gen(function* () {
           limit: input.limit,
           query: input.query,
           cursor: input.cursor,
-          filters: input.filters,
         })
         .pipe(
           Effect.mapError(fail("listChangeRequests")),
@@ -455,37 +358,9 @@ export const make = Effect.gen(function* () {
             ...page,
             items: page.items.map((item) => ({
               ...(page.continues ? withViewerRequested(item, input) : item),
-              author: withAvatar(item.author, new Map<string, string>(), input.host),
+              author: withAvatar(item.author, input.host),
             })),
           })),
-        ),
-
-    listChangeRequestsAcross: (input) =>
-      cli
-        .searchPullRequests({
-          cwd: input.cwd,
-          host: input.host,
-          repositories: input.repositories,
-          state: input.state,
-          involvement: input.involvement,
-          viewer: input.viewer,
-          limit: input.limit,
-          query: input.query,
-          cursor: input.cursor,
-          filters: input.filters,
-        })
-        .pipe(
-          Effect.mapError(fail("listChangeRequestsAcross")),
-          Effect.flatMap((batch) =>
-            Effect.map(unresolvedBySearch(input, batch), (unresolved) => ({
-              truncated: batch.truncated,
-              items: batch.items.map((item) => ({
-                ...withViewerRequested(item, input),
-                author: withAvatar(item.author, new Map<string, string>(), input.host),
-              })),
-              unresolved,
-            })),
-          ),
         ),
 
     getChangeRequestSummary: (input) =>
@@ -494,7 +369,7 @@ export const make = Effect.gen(function* () {
           ...summary,
           ...(summary.author === undefined
             ? {}
-            : { author: withAvatar(summary.author, new Map(), input.host) }),
+            : { author: withAvatar(summary.author, input.host) }),
         })),
         Effect.mapError(fail("getChangeRequestSummary")),
       ),
@@ -523,7 +398,7 @@ export const make = Effect.gen(function* () {
       readChecks(input).pipe(
         Effect.map((pullRequest): ProviderChangeRequestDetail => ({
           ...pullRequest,
-          author: withAvatar(pullRequest.author, new Map<string, string>(), input.host),
+          author: withAvatar(pullRequest.author, input.host),
           reviewers: [
             ...pullRequest.reviewRequestLogins.map((login) => ({
               login,
@@ -563,17 +438,12 @@ export const make = Effect.gen(function* () {
             Effect.succeed({
               comments: [],
               dismissalsByReviewId: new Map<string, string>(),
-              reactions: [],
-              reactionsById: new Map<string, ReadonlyArray<PullRequestReaction>>(),
-              editedAtById: new Map<string, string>(),
               reviewThreads: [],
               commentCount: 0,
               truncated: true,
               reviewThreadsTruncated: true,
               reviewers: [],
-              avatarsByLogin: new Map<string, string>(),
               botLogins: new Set<string>(),
-              commits: [],
               viewer: { canUpdate: true, didAuthor: false },
             }),
         ),
@@ -583,37 +453,11 @@ export const make = Effect.gen(function* () {
       }).pipe(
         Effect.mapError(fail("getChangeRequestActivity")),
         Effect.map(([pullRequest, reviewThreads]): ProviderChangeRequestActivity => {
-          const commitStats = new Map(
-            pullRequest.commits.map(({ oid, additions, deletions }) => [
-              oid,
-              additions === undefined ? {} : { additions, deletions },
-            ]),
-          );
+          const actor = (raw: PullRequestActor | null) =>
+            withAvatar(raw, input.host, reviewThreads.botLogins);
           return {
-            author: withAvatar(
-              pullRequest.author,
-              reviewThreads.avatarsByLogin,
-              input.host,
-              reviewThreads.botLogins,
-            ),
+            author: actor(pullRequest.author),
             reviewers: reviewThreads.reviewers,
-            reactions: reviewThreads.reactions,
-            commits: (reviewThreads.commits.length > 0
-              ? reviewThreads.commits
-              : pullRequest.commits
-            ).map((commit) => ({
-              ...commit,
-              ...commitStats.get(commit.oid),
-              authors: commit.authors?.map(
-                (author) =>
-                  withAvatar(
-                    author,
-                    reviewThreads.avatarsByLogin,
-                    input.host,
-                    reviewThreads.botLogins,
-                  ) ?? author,
-              ),
-            })),
             comments: [...pullRequest.comments, ...reviewThreads.comments]
               .map((comment) => ({
                 ...comment,
@@ -624,14 +468,8 @@ export const make = Effect.gen(function* () {
                   rendersEmpty(comment.body)
                     ? (reviewThreads.dismissalsByReviewId.get(comment.id) ?? comment.body)
                     : comment.body,
-                author: withAvatar(
-                  comment.author,
-                  reviewThreads.avatarsByLogin,
-                  input.host,
-                  reviewThreads.botLogins,
-                ),
-                reactions: comment.reactions ?? reviewThreads.reactionsById.get(comment.id) ?? [],
-                editedAt: reviewThreads.editedAtById.get(comment.id) ?? comment.editedAt ?? null,
+                author: actor(comment.author),
+                editedAt: comment.editedAt ?? null,
               }))
               .toSorted((left, right) => left.createdAt.localeCompare(right.createdAt)),
             commentCount: pullRequest.comments.length + reviewThreads.commentCount,
@@ -641,12 +479,7 @@ export const make = Effect.gen(function* () {
               ...thread,
               comments: thread.comments.map((comment) => ({
                 ...comment,
-                author: withAvatar(
-                  comment.author,
-                  reviewThreads.avatarsByLogin,
-                  input.host,
-                  reviewThreads.botLogins,
-                ),
+                author: actor(comment.author),
               })),
             })),
           };
@@ -684,9 +517,6 @@ export const make = Effect.gen(function* () {
     },
 
     getDiff: (input) => cli.getPullRequestDiff(input).pipe(Effect.mapError(fail("getDiff"))),
-
-    listReviewerCandidates: (input) =>
-      cli.listReviewerCandidates(input).pipe(Effect.mapError(fail("listReviewerCandidates"))),
 
     setReviewerRequest: (input) =>
       cli
@@ -755,29 +585,31 @@ export const make = Effect.gen(function* () {
 
     submitReview: (input) => cli.submitReview(input).pipe(Effect.mapError(fail("submitReview"))),
 
-    replyToThread: (input) =>
-      cli
-        .replyToReviewThread({
-          cwd: input.cwd,
-          repository: input.repository,
-          host: input.host,
-          number: input.number,
-          threadId: input.threadId,
-          body: input.body,
-        })
-        .pipe(Effect.mapError(fail("replyToThread"))),
-
-    setThreadResolution: (input) =>
-      cli
-        .setReviewThreadResolution({
-          cwd: input.cwd,
-          repository: input.repository,
-          host: input.host,
-          number: input.number,
-          threadId: input.threadId,
-          resolved: input.resolved,
-        })
-        .pipe(Effect.mapError(fail("setThreadResolution"))),
+    respondToThread: (input) => {
+      const thread = {
+        cwd: input.cwd,
+        repository: input.repository,
+        host: input.host,
+        number: input.number,
+        threadId: input.threadId,
+      };
+      const { body, resolved } = input;
+      return cli
+        .requireReviewThread(thread)
+        .pipe(
+          Effect.andThen(
+            body === undefined ? Effect.void : cli.replyToReviewThread({ ...thread, body }),
+          ),
+          Effect.mapError(fail(body === undefined ? "setThreadResolution" : "replyToThread")),
+          Effect.andThen(
+            resolved === undefined
+              ? Effect.void
+              : cli
+                  .setReviewThreadResolution({ ...thread, resolved })
+                  .pipe(Effect.mapError(fail("setThreadResolution"))),
+          ),
+        );
+    },
   };
 
   return provider;

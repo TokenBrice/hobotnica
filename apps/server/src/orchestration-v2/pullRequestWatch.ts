@@ -659,8 +659,21 @@ function listed<T>(items: ReadonlyArray<T>, line: (item: T) => string): Array<st
   return lines;
 }
 
+const CHECK_DESCRIPTION_LENGTH = 120;
+
+function checkDescription(check: PullRequestCheck): string {
+  const text = check.description?.replaceAll(/\s+/g, " ").trim() ?? "";
+  if (text.length === 0) return "";
+  if (text.length <= CHECK_DESCRIPTION_LENGTH) return `: ${text}`;
+  // Same lone-surrogate guard as `snippet`.
+  const last = text.charCodeAt(CHECK_DESCRIPTION_LENGTH - 4);
+  const end =
+    last >= 0xd800 && last <= 0xdbff ? CHECK_DESCRIPTION_LENGTH - 4 : CHECK_DESCRIPTION_LENGTH - 3;
+  return `: ${text.slice(0, end).trimEnd()}...`;
+}
+
 const failedCheckLine = (check: PullRequestCheck) =>
-  `  - ${check.name}${check.status === "failure" ? "" : ` (${check.status})`}${check.url ? ` ${check.url}` : ""}`;
+  `  - ${check.name}${check.status === "failure" ? "" : ` (${check.status})`}${checkDescription(check)}${check.url ? ` ${check.url}` : ""}`;
 
 function changeLines(
   change: PullRequestWatchChange,

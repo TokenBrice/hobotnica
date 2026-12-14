@@ -274,7 +274,7 @@ const watchedPullRequestDetail = (input: {
     search: false,
     checksAlwaysReport: true,
     review: { inlineComment: false, reply: false, resolve: false, verdicts: [] },
-    reviewers: { request: false, listCandidates: false },
+    reviewers: { request: false },
   },
   viewerPermissions: {
     actions: [],

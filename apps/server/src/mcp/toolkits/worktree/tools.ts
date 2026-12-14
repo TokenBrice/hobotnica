@@ -70,10 +70,13 @@ const WorktreeHandoffTool = Tool.make("hobotnica_worktree_handoff", {
 const WorktreeStatusTool = Tool.make("hobotnica_worktree_status", {
   description:
     "Report this thread’s worktree, branch, root, startFromOrigin default and setup script result. Check setupScript.status after setupActive clears.",
-  // No `parameters`: Tool.make defaults to Tool.EmptyParams, which serializes
-  // to a top-level `type: "object"` JSON Schema. An explicit empty
-  // Schema.Struct({}) serializes to `anyOf: [object, array]`, which is not a
+  // Never an empty Schema.Struct({}): it serializes to `anyOf: [object, array]`, which is not a
   // valid MCP tool input schema and makes clients reject the whole server.
+  parameters: Schema.Struct({
+    verbose: Schema.optional(
+      Schema.Boolean.annotate({ description: "Full scripts and PR/issue links." }),
+    ),
+  }),
   success: WorktreeMcpStatusResult,
   failure: WorktreeToolFailure,
   failureMode: "return",

@@ -15,7 +15,6 @@ import type {
   IssueListSort,
   IssueLinkedPullRequest,
   IssueListState,
-  IssueReaction,
   IssueSummary,
   IssueTrackerKind,
   IssueViewerPermissions,
@@ -81,7 +80,6 @@ export interface TrackerIssueDetail extends TrackerIssueSummary {
   readonly viewerPermissions: IssueViewerPermissions;
   /** Every state the issue can be in, in workflow order; `setState` is asked for one by name or category. */
   readonly states: ReadonlyArray<IssueState>;
-  readonly reactions?: ReadonlyArray<IssueReaction>;
   readonly comments: ReadonlyArray<IssueComment>;
   /** Where older comments carry on; null once the conversation is whole. */
   readonly commentsCursor: string | null;

@@ -40,7 +40,6 @@ const CAPABILITIES: IssueCapabilities = {
   comment: true,
   labels: true,
   assignees: true,
-  reactions: true,
   linkedPullRequests: true,
   events: true,
   search: true,

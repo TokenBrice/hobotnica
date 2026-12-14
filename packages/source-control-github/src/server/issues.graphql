@@ -73,7 +73,6 @@ fragment IssueDetailFields on Issue {
   viewerCanUpdate
   viewerCanClose
   viewerCanReopen
-  ...Reactions
   comments(last: 100) {
     totalCount
     pageInfo {
@@ -89,7 +88,6 @@ fragment IssueDetailFields on Issue {
       body
       createdAt
       url
-      ...Reactions
     }
   }
   closedByPullRequestsReferences(first: 20, includeClosedPrs: true) {
@@ -108,102 +106,10 @@ fragment IssueDetailFields on Issue {
       }
     }
   }
-  timelineItems(
-    last: 100
-    itemTypes: [
-      CLOSED_EVENT
-      REOPENED_EVENT
-      LABELED_EVENT
-      UNLABELED_EVENT
-      ASSIGNED_EVENT
-      UNASSIGNED_EVENT
-      RENAMED_TITLE_EVENT
-      CROSS_REFERENCED_EVENT
-    ]
-  ) {
+  # Cross-references only: they are how an issue learns of pull requests that cite it.
+  timelineItems(last: 100, itemTypes: [CROSS_REFERENCED_EVENT]) {
     nodes {
       __typename
-      ... on ClosedEvent {
-        id
-        createdAt
-        actor {
-          login
-          avatarUrl
-        }
-      }
-      ... on ReopenedEvent {
-        id
-        createdAt
-        actor {
-          login
-          avatarUrl
-        }
-      }
-      ... on LabeledEvent {
-        id
-        createdAt
-        actor {
-          login
-          avatarUrl
-        }
-        label {
-          name
-        }
-      }
-      ... on UnlabeledEvent {
-        id
-        createdAt
-        actor {
-          login
-          avatarUrl
-        }
-        label {
-          name
-        }
-      }
-      ... on AssignedEvent {
-        id
-        createdAt
-        actor {
-          login
-          avatarUrl
-        }
-        assignee {
-          ... on User {
-            login
-            name
-          }
-          ... on Bot {
-            login
-          }
-        }
-      }
-      ... on UnassignedEvent {
-        id
-        createdAt
-        actor {
-          login
-          avatarUrl
-        }
-        assignee {
-          ... on User {
-            login
-            name
-          }
-          ... on Bot {
-            login
-          }
-        }
-      }
-      ... on RenamedTitleEvent {
-        id
-        createdAt
-        actor {
-          login
-          avatarUrl
-        }
-        currentTitle
-      }
       ... on CrossReferencedEvent {
         id
         createdAt
@@ -249,9 +155,6 @@ query IssueDetail($owner: String!, $name: String!, $number: Int!) {
 }
 
 query IssueComments($owner: String!, $name: String!, $number: Int!, $cursor: String!) {
-  viewer {
-    login
-  }
   repository(owner: $owner, name: $name) {
     issue(number: $number) {
       comments(last: 100, before: $cursor) {
@@ -268,7 +171,6 @@ query IssueComments($owner: String!, $name: String!, $number: Int!, $cursor: Str
           body
           createdAt
           url
-          ...Reactions
         }
       }
     }

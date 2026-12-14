@@ -55,11 +55,11 @@ const handlers = {
       return yield* service.handoff(scope, input);
     }),
   ),
-  hobotnica_worktree_status: McpToolAccess.readsAsCaller(() =>
+  hobotnica_worktree_status: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const service = yield* WorktreeMcpService.WorktreeMcpService;
-      return yield* service.status(scope);
+      return yield* service.status(scope, { verbose: input.verbose === true });
     }),
   ),
 } satisfies McpToolAccess.Handlers<typeof WorktreeToolkit.tools>;

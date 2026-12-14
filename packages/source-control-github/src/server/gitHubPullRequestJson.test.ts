@@ -15,7 +15,6 @@ import {
   toPullRequestActivityPage,
   toPullRequestCore,
   toPullRequestRows,
-  toReviewerCandidates,
   toReviewThreadCommentsPage,
   toCanWrite,
   toReviewThreadPage,
@@ -25,7 +24,6 @@ import { PullRequestWatchFingerprint } from "./pullRequestBatches.graphql.ts";
 import {
   PullRequestActivity,
   PullRequestCore,
-  ReviewerCandidates,
   ViewerPermissions,
 } from "./pullRequestReads.graphql.ts";
 import { ReviewThreadComments, ReviewThreads } from "./pullRequestReviews.graphql.ts";
@@ -90,17 +88,7 @@ const nodesIn = (connection: Json | null | undefined): ReadonlyArray<Json> =>
   connection?.["nodes"] ?? [];
 const actor = (raw: Json | null | undefined) =>
   raw === null || raw === undefined ? null : { __typename: "User", avatarUrl: "", ...raw };
-const reactionGroups = (groups: ReadonlyArray<Json> | undefined) =>
-  (groups ?? []).map(({ reactors, ...group }) => ({
-    viewerHasReacted: false,
-    ...group,
-    reactors: {
-      totalCount: 0,
-      ...reactors,
-      nodes: nodesIn(reactors).map((node) => ({ __typename: "User", ...node })),
-    },
-  }));
-const remark = ({ author, reactionGroups: groups, ...raw }: Json) => ({
+const remark = ({ author, ...raw }: Json) => ({
   body: "",
   lastEditedAt: null,
   isMinimized: false,
@@ -108,7 +96,6 @@ const remark = ({ author, reactionGroups: groups, ...raw }: Json) => ({
   pullRequestReview: null,
   ...raw,
   author: actor(author),
-  reactionGroups: reactionGroups(groups),
 });
 const threadCommentsOf = ({ nodes, ...connection }: Json) => ({
   totalCount: (nodes ?? []).length,
@@ -122,45 +109,17 @@ const requestedReviewer = (raw: Json | null) =>
     : "login" in raw
       ? { name: null, ...actor(raw) }
       : { __typename: "Team", ...raw };
-const reviewCommit = ({ commit: { authors, ...commit } }: Json) => ({
-  commit: {
-    messageHeadline: "",
-    committedDate: "",
-    ...commit,
-    authors: {
-      nodes: nodesIn(authors).map((author) => ({
-        name: null,
-        avatarUrl: "",
-        user: null,
-        ...author,
-      })),
-    },
-  },
-});
 const withReviewDefaults = (raw: string): string => {
   const { data } = JSON.parse(raw) as { data: Json };
   const pr = data["repository"]?.["pullRequest"];
   if (pr?.["reviewThreads"] !== undefined) {
-    const {
-      reviewThreads,
-      author,
-      reactionGroups: groups,
-      comments,
-      reviews,
-      reviewRequests,
-      latestReviews,
-      commits,
-      ...rest
-    } = pr;
+    const { reviewThreads, author, reviewRequests, latestReviews, ...rest } = pr;
     data["repository"]["pullRequest"] = {
       viewerCanUpdate: true,
       viewerDidAuthor: false,
-      reviewDismissals: { pageInfo: LAST_PAGE, nodes: [] },
+      reviewDismissals: { nodes: [] },
       ...rest,
       author: actor(author),
-      reactionGroups: reactionGroups(groups),
-      comments: { nodes: nodesIn(comments).map(remark) },
-      reviews: { nodes: nodesIn(reviews).map(remark) },
       reviewRequests: {
         nodes: nodesIn(reviewRequests).map((node) => ({
           requestedReviewer: requestedReviewer(node["requestedReviewer"]),
@@ -174,7 +133,6 @@ const withReviewDefaults = (raw: string): string => {
           author: actor(node["author"]),
         })),
       },
-      commits: { nodes: nodesIn(commits).map(reviewCommit) },
       reviewThreads: {
         totalCount: nodesIn(reviewThreads).length,
         pageInfo: LAST_PAGE,
@@ -197,7 +155,6 @@ const withReviewDefaults = (raw: string): string => {
       comments: threadCommentsOf(data["node"]["comments"]),
     };
   }
-  data["viewer"] ??= { login: "viewer" };
   return JSON.stringify({ data });
 };
 const decodeReviewThreadsJson = (raw: string) =>
@@ -205,7 +162,6 @@ const decodeReviewThreadsJson = (raw: string) =>
 const decodeReviewThreadCommentsJson = (raw: string) =>
   through(ReviewThreadComments.result, toReviewThreadCommentsPage)(withReviewDefaults(raw));
 const decodeViewerPermissionsJson = through(ViewerPermissions.result, toViewerPermissions);
-const decodeReviewerCandidatesJson = through(ReviewerCandidates.result, toReviewerCandidates);
 
 function listJson(entries: ReadonlyArray<Record<string, unknown>>): string {
   return JSON.stringify({
@@ -477,17 +433,6 @@ describe("pull request detail decoding", () => {
       { id: "r1", body: "first", state: "CHANGES_REQUESTED", submittedAt: "2026-07-03T00:00:00Z" },
       { id: "r2", body: "   ", state: "APPROVED", submittedAt: "2026-07-06T00:00:00Z" },
     ],
-    commits: [
-      {
-        oid: "abc1234",
-        messageHeadline: "Ship the timeline",
-        committedDate: "2026-07-05T00:00:00Z",
-        authors: [
-          { login: "octocat", name: "Octo Cat", email: "octo@example.com" },
-          { name: "Pair Author", email: "pair@example.com" },
-        ],
-      },
-    ],
   });
 
   const activityJson = (raw: Record<string, unknown>) =>
@@ -521,27 +466,6 @@ describe("pull request detail decoding", () => {
                 }),
               ),
             },
-            commits: {
-              nodes: ((raw["commits"] ?? []) as ReadonlyArray<Record<string, unknown>>).map(
-                ({ authors, ...commit }) => ({
-                  commit: {
-                    id: "commit-id",
-                    parents: { totalCount: 1 },
-                    ...commit,
-                    authors: {
-                      nodes: ((authors ?? []) as ReadonlyArray<Record<string, unknown>>).map(
-                        ({ login, ...author }) => ({
-                          name: null,
-                          email: null,
-                          ...author,
-                          user: login === undefined ? null : { login },
-                        }),
-                      ),
-                    },
-                  },
-                }),
-              ),
-            },
           },
         },
       },
@@ -551,7 +475,6 @@ describe("pull request detail decoding", () => {
       comments: page.remarks.toSorted((left, right) =>
         left.createdAt.localeCompare(right.createdAt),
       ),
-      commits: page.commits ?? [],
     }));
 
   it("keeps a workflow waiting for approval out of the passing state", () => {
@@ -1503,90 +1426,6 @@ describe("review thread decoding", () => {
       },
     });
 
-  it("selects stats only for non-merge activity commits", () => {
-    const result = expectSuccess(
-      decodePullRequestActivityJson(
-        JSON.stringify({
-          data: {
-            repository: {
-              pullRequest: {
-                author: null,
-                comments: { nodes: [], pageInfo: LAST_PAGE },
-                reviews: { nodes: [], pageInfo: LAST_PAGE },
-                commits: {
-                  nodes: [1, 2].map((parents) => ({
-                    commit: {
-                      id: "commit-" + parents,
-                      oid: "sha-" + parents,
-                      messageHeadline: "Commit",
-                      committedDate: "2026-07-05T00:00:00Z",
-                      parents: { totalCount: parents },
-                      authors: { nodes: [] },
-                    },
-                  })),
-                },
-              },
-            },
-          },
-        }),
-      ),
-    );
-    expect(result.nonMergeCommitIds).toEqual(["commit-1"]);
-    expect(result.commits?.map((commit) => commit.oid)).toEqual(["sha-1", "sha-2"]);
-  });
-
-  it("decodes the newest commits off the same connection, oldest to newest", () => {
-    const result = expectSuccess(
-      decodeReviewThreadsJson(
-        JSON.stringify({
-          data: {
-            repository: {
-              pullRequest: {
-                reviewThreads: { totalCount: 0, nodes: [] },
-                commits: {
-                  nodes: [
-                    {
-                      commit: {
-                        oid: "abc123",
-                        messageHeadline: "Ship the timeline",
-                        committedDate: "2026-07-05T00:00:00Z",
-                        additions: 18,
-                        deletions: 7,
-                        authors: { nodes: [{ name: "Julius", user: { login: "julius" } }] },
-                      },
-                    },
-                    {
-                      commit: {
-                        oid: "def456",
-                        messageHeadline: "Fix the flaky test",
-                        committedDate: "2026-07-06T00:00:00Z",
-                      },
-                    },
-                  ],
-                },
-              },
-            },
-          },
-        }),
-      ),
-    );
-
-    expect(result.commits).toEqual([
-      {
-        oid: "abc123",
-        messageHeadline: "Ship the timeline",
-        committedDate: "2026-07-05T00:00:00Z",
-        authors: [{ login: "julius", name: "Julius", avatarUrl: null }],
-      },
-      {
-        oid: "def456",
-        messageHeadline: "Fix the flaky test",
-        committedDate: "2026-07-06T00:00:00Z",
-        authors: [],
-      },
-    ]);
-  });
-
   it("lists someone who was asked and then answered only once", () => {
     const result = expectSuccess(
       decodeReviewThreadsJson(
@@ -1790,50 +1629,6 @@ describe("review thread decoding", () => {
   });
 });
 
-describe("reaction decoding", () => {
-  const commentWithGroups = (reactionGroups: ReadonlyArray<Record<string, unknown>>) =>
-    JSON.stringify({
-      data: {
-        repository: { pullRequest: { id: "PR_1" } },
-        node: {
-          pullRequest: { id: "PR_1" },
-          comments: {
-            pageInfo: { hasNextPage: false, endCursor: null },
-            nodes: [{ id: "t1", body: "nice", createdAt: "2026-07-01T00:00:00Z", reactionGroups }],
-          },
-        },
-      },
-    });
-
-  it("keeps a named group, widens a group whose reactors were cut short, drops an unknown content and an empty group", () => {
-    const decoded = expectSuccess(
-      decodeReviewThreadCommentsJson(
-        commentWithGroups([
-          {
-            content: "THUMBS_UP",
-            viewerHasReacted: true,
-            reactors: { totalCount: 2, nodes: [{ login: "julius" }, { login: "bilal" }] },
-          },
-          {
-            content: "PARTY_PARROT",
-            reactors: { totalCount: 1, nodes: [{ login: "hubot" }] },
-          },
-          { content: "HEART", reactors: { totalCount: 0, nodes: [] } },
-          {
-            content: "ROCKET",
-            reactors: { totalCount: 140, nodes: [{ login: "a" }, { login: "b" }, { login: "c" }] },
-          },
-        ]),
-      ),
-    );
-
-    expect(decoded.comments[0]?.reactions).toEqual([
-      { content: "thumbs-up", count: 2, actors: ["julius", "bilal"], viewerHasReacted: true },
-      { content: "rocket", count: 140, actors: ["a", "b", "c"], viewerHasReacted: false },
-    ]);
-  });
-});
-
 describe("repository access decoding", () => {
   const repositoryJson = (viewerPermission?: string | null) =>
     JSON.stringify({
@@ -2012,7 +1807,6 @@ describe("review thread decoding", () => {
             createdAt: "2026-07-01T00:00:00Z",
             editedAt: "2026-07-02T00:00:00Z",
             url: "https://github.com/acme/web/pull/1#discussion_rc1",
-            reactions: [],
           },
           {
             id: "c2",
@@ -2021,7 +1815,6 @@ describe("review thread decoding", () => {
             createdAt: "2026-07-01T00:00:00Z",
             editedAt: null,
             url: "https://github.com/acme/web/pull/1#discussion_rc2",
-            reactions: [],
           },
         ],
       },
@@ -2053,55 +1846,6 @@ describe("review thread decoding", () => {
       isResolved: true,
     });
   });
-
-  it("reads edit times for issue comments and reviews without using reaction updates", () => {
-    const editedAt = "2026-10-02T12:06:00Z";
-    const result = expectSuccess(
-      decodeReviewThreadsJson(
-        threadsJson([], {
-          comments: {
-            nodes: [
-              { id: "edited", lastEditedAt: editedAt },
-              { id: "reaction-only", lastEditedAt: null, updatedAt: editedAt },
-            ],
-          },
-          reviews: { nodes: [{ id: "review", lastEditedAt: editedAt }] },
-        }),
-      ),
-    );
-    expect([...result.editedAtById]).toEqual([
-      ["edited", editedAt],
-      ["review", editedAt],
-    ]);
-  });
-
-  it("leaves the viewer's own login out of the pull request's own reactions, matched case-insensitively, while count still counts them", () => {
-    const result = expectSuccess(
-      decodeReviewThreadsJson(
-        JSON.stringify({
-          data: {
-            viewer: { login: "Bilal" },
-            repository: {
-              pullRequest: {
-                reviewThreads: { totalCount: 0, nodes: [] },
-                reactionGroups: [
-                  {
-                    content: "HEART",
-                    viewerHasReacted: true,
-                    reactors: { totalCount: 2, nodes: [{ login: "bilal" }, { login: "julius" }] },
-                  },
-                ],
-              },
-            },
-          },
-        }),
-      ),
-    );
-
-    expect(result.reactions).toEqual([
-      { content: "heart", count: 2, actors: ["julius"], viewerHasReacted: true },
-    ]);
-  });
 });
 
 describe("ReviewThreads", () => {
@@ -2115,95 +1859,6 @@ describe("ReviewThreads", () => {
     expect(comments).not.toBeNull();
     if (match === null || comments === null) throw new Error("expected review-thread connections");
     expect(Number(match[1]) * Number(comments[1])).toBeLessThanOrEqual(1_000);
-  });
-});
-
-describe("reviewer candidate decoding", () => {
-  const candidatesJson = (input: {
-    readonly assignable: ReadonlyArray<Record<string, unknown> | null>;
-    readonly requested?: ReadonlyArray<Record<string, unknown> | null>;
-    readonly author?: string;
-    readonly hasNextPage?: boolean;
-  }) =>
-    JSON.stringify({
-      data: {
-        repository: {
-          assignableUsers: {
-            pageInfo: { hasNextPage: input.hasNextPage ?? false },
-            nodes: input.assignable.map((node) =>
-              node === null ? null : { name: null, avatarUrl: "", ...node },
-            ),
-          },
-          pullRequest: {
-            author: input.author === undefined ? null : { __typename: "User", login: input.author },
-            reviewRequests: {
-              nodes: (input.requested ?? []).map((requestedReviewer) => ({
-                requestedReviewer:
-                  requestedReviewer === null
-                    ? null
-                    : "slug" in requestedReviewer
-                      ? {
-                          __typename: "Team",
-                          teamAvatarUrl: null,
-                          ...requestedReviewer,
-                        }
-                      : { __typename: "User", name: null, avatarUrl: "", ...requestedReviewer },
-              })),
-            },
-          },
-        },
-      },
-    });
-
-  it("leaves the author out of the people their own pull request can be sent to", () => {
-    const list = expectSuccess(
-      decodeReviewerCandidatesJson(
-        candidatesJson({
-          assignable: [{ login: "bilal" }, { login: "octocat", name: "The Octocat" }],
-          author: "bilal",
-        }),
-      ),
-    );
-    expect(list.candidates).toEqual([
-      {
-        id: "octocat",
-        kind: "user",
-        login: "octocat",
-        name: "The Octocat",
-        avatarUrl: null,
-        isRequested: false,
-      },
-    ]);
-    expect(list.truncated).toBe(false);
-  });
-
-  it("keeps a requested team apart from the people, so the request can be taken back", () => {
-    const list = expectSuccess(
-      decodeReviewerCandidatesJson(
-        candidatesJson({
-          assignable: [{ login: "octocat" }],
-          requested: [{ slug: "reviewers", combinedSlug: "acme/reviewers", teamName: "Reviewers" }],
-        }),
-      ),
-    );
-    expect(list.candidates).toEqual([
-      {
-        id: "reviewers",
-        kind: "team",
-        login: "acme/reviewers",
-        name: "Reviewers",
-        avatarUrl: null,
-        isRequested: true,
-      },
-      {
-        id: "octocat",
-        kind: "user",
-        login: "octocat",
-        name: null,
-        avatarUrl: null,
-        isRequested: false,
-      },
-    ]);
   });
 });
 

@@ -13,6 +13,7 @@ import { ThreadIssueLink } from "./issue.ts";
 import { OrchestratorMcpClientRequestId } from "./orchestratorMcp.ts";
 import { WorktreeCleanupOutcome } from "./orchestrationV2.ts";
 import { ProjectScript } from "./project.ts";
+import { PullRequestState } from "./pullRequest.ts";
 import { ThreadPullRequestLink } from "./threadPullRequest.ts";
 import { WorktreeSetupStage } from "./worktreeSetup.ts";
 import { TaskFolder } from "./workspaceFolders.ts";
@@ -163,7 +164,7 @@ export const WorktreeMcpStatusResult = Schema.Struct({
   defaultBranch: Schema.NullOr(Schema.String),
   repositoryIdentity: Schema.NullOr(RepositoryIdentity),
   taskFolder: Schema.NullOr(TaskFolder),
-  scripts: Schema.Array(ProjectScript),
+  scripts: Schema.Array(Schema.String),
   setupActive: Schema.Boolean,
   setupScript: Schema.NullOr(
     Schema.Struct({
@@ -177,8 +178,22 @@ export const WorktreeMcpStatusResult = Schema.Struct({
       durationMs: Schema.optionalKey(NonNegativeInt),
     }),
   ),
-  pullRequests: Schema.Array(ThreadPullRequestLink),
-  issues: Schema.Array(ThreadIssueLink),
+  pullRequests: Schema.Array(
+    Schema.Struct({
+      url: TrimmedNonEmptyString,
+      number: Schema.Number,
+      state: Schema.NullOr(PullRequestState),
+    }),
+  ),
+  issues: Schema.Array(Schema.Struct({ url: TrimmedNonEmptyString, key: TrimmedNonEmptyString })),
+  /** Full scripts and links, only when the call sets `verbose`. */
+  details: Schema.optionalKey(
+    Schema.Struct({
+      scripts: Schema.Array(ProjectScript),
+      pullRequests: Schema.Array(ThreadPullRequestLink),
+      issues: Schema.Array(ThreadIssueLink),
+    }),
+  ),
   attached: Schema.Boolean,
   worktreePath: Schema.NullOr(TrimmedNonEmptyString),
   branch: Schema.NullOr(GitRefName),

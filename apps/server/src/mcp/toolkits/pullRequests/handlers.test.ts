@@ -203,6 +203,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
     }),
     Layer.mock(PullRequestService.PullRequestService)({
       addressedProject: () => Effect.succeed(project ?? undefined),
+      invalidate: () => Effect.void,
       ...options.pullRequests,
     }),
     Layer.mock(GitManager.GitManager)(options.git ?? {}),
@@ -767,7 +768,6 @@ describe("source control tools", () => {
     commentCount: 0,
     commentsTruncated: false,
     reviewThreads: [reviewThread("open-thread", false), reviewThread("done-thread", true)],
-    commits: [],
   };
 
   it.effect("reads the thread's branch PR compactly, adding only the sections asked", () =>
@@ -824,6 +824,35 @@ describe("source control tools", () => {
       expect(commentsOnly.conversation?.truncated).toBe(false);
       const threadsOnly = yield* harness.call("pull_request_read", { include: ["threads"] });
       expect(threadsOnly.conversation?.truncated).toBe(true);
+    }),
+  );
+
+  it.effect("names reviewers and labels, and lists passing check runs only when asked", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        thread: branchThread,
+        pullRequests: {
+          detail: () =>
+            Effect.succeed({
+              ...detail,
+              reviewers: [{ login: "ana", name: "Ana", avatarUrl: null }],
+              labels: [{ name: "bug", color: "d73a4a" }],
+            }),
+        },
+      });
+      const failing = yield* harness.call("pull_request_read", { include: ["checks"] });
+      expect(failing).toMatchObject({ reviewers: ["ana"], labels: ["bug"] });
+      expect(failing.checkRuns?.map((check) => check.name)).toEqual([
+        "Lint",
+        "E2E",
+        "Deploy",
+        "Approval",
+      ]);
+      const every = yield* harness.call("pull_request_read", {
+        include: ["checks"],
+        includePassingChecks: true,
+      });
+      expect(every.checkRuns).toHaveLength(6);
     }),
   );
 
@@ -972,13 +1001,18 @@ describe("source control tools", () => {
           },
         },
       });
-      const first = (yield* harness.call("pull_request_read", { include: ["diff"] })).diff!;
+      const opening = yield* harness.call("pull_request_read", { include: ["diff"] });
+      expect(opening.title).toBe("Add tools");
+      const first = opening.diff!;
       let rebuilt = first.patch;
       let cursor = first.diffCursor;
       while (cursor !== null) {
-        const { diff } = yield* harness.call("pull_request_read", { diffCursor: cursor });
-        rebuilt += diff!.patch;
-        cursor = diff!.diffCursor;
+        const page = yield* harness.call("pull_request_read", { diffCursor: cursor });
+        // A continuation leaves out the header the opening read already returned.
+        expect(page.title).toBeUndefined();
+        expect(page.headSha).toBe("abc123");
+        rebuilt += page.diff!.patch;
+        cursor = page.diff!.diffCursor;
       }
       expect(rebuilt).toBe(patches.join(""));
       baseSha = "base-after";
@@ -2535,16 +2569,23 @@ describe("source control tools", () => {
       const harness = yield* makeHarness({
         thread: branchThread,
         pullRequests: {
-          replyToThread: (input) => Effect.sync(() => calls.push(`reply ${input.threadId}`)),
-          setThreadResolution: (input) =>
-            input.threadId === "locked-thread"
-              ? Effect.fail(
-                  new PullRequestOperationError({
-                    operation: "setThreadResolution",
-                    detail: "Locked.",
-                  }),
-                )
-              : Effect.sync(() => void calls.push(`resolve ${input.threadId} ${input.resolved}`)),
+          respondToThreads: (input) =>
+            Effect.sync(() => {
+              calls.push(`batch ${input.responses.length}`);
+              return input.responses.map(({ threadId, body, resolved }) =>
+                threadId === "locked-thread"
+                  ? {
+                      threadId,
+                      replied: body !== undefined,
+                      resolved: null,
+                      error: new PullRequestOperationError({
+                        operation: "setThreadResolution",
+                        detail: "Locked.",
+                      }),
+                    }
+                  : { threadId, replied: body !== undefined, resolved: resolved ?? null },
+              );
+            }),
         },
       });
       const result = yield* harness.call("pull_request_respond", {
@@ -2553,7 +2594,7 @@ describe("source control tools", () => {
         resolved: true,
       });
       expect(result).toMatchObject({ replied: true, resolved: true });
-      expect(calls).toEqual(["reply open-thread", "resolve open-thread true"]);
+      expect(calls).toEqual(["batch 1"]);
       const partial = yield* harness
         .call("pull_request_respond", {
           reviewThreadId: "locked-thread",
@@ -2566,6 +2607,36 @@ describe("source control tools", () => {
         .call("pull_request_respond", { body: "Done", resolved: true })
         .pipe(Effect.flip);
       expect(error._tag).toBe("PullRequestNothingToDoError");
+
+      calls.length = 0;
+      const batch = yield* harness.call("pull_request_respond", {
+        responses: [
+          { reviewThreadId: "open-thread", body: "Fixed.", resolved: true },
+          { reviewThreadId: "done-thread", resolved: false },
+          { reviewThreadId: "locked-thread", body: "Fixed.", resolved: true },
+        ],
+      });
+      expect(calls).toEqual(["batch 3"]);
+      expect(batch).toMatchObject({
+        responses: [
+          { reviewThreadId: "open-thread", replied: true, resolved: true },
+          { reviewThreadId: "done-thread", replied: false, resolved: false },
+          {
+            reviewThreadId: "locked-thread",
+            replied: true,
+            resolved: null,
+            error: expect.stringContaining("Locked."),
+          },
+        ],
+      });
+      const mixed = yield* harness
+        .call("pull_request_respond", {
+          reviewThreadId: "open-thread",
+          responses: [{ reviewThreadId: "open-thread", resolved: true }],
+        })
+        .pipe(Effect.flip);
+      expect(mixed.message).toContain("responses");
+      expect(calls).toEqual(["batch 3"]);
     }),
   );
 

@@ -222,8 +222,8 @@ query PullRequestCheckContexts(
 }
 
 # The conversation a pull request carries outside its review threads: who opened it, its issue
-# comments, its reviews and its newest commits. The two remark connections page independently, so
-# each is switched on only while it has more to give; the first read (`$head`) asks for everything.
+# comments and its reviews. The two remark connections page independently, so each is switched on
+# only while it has more to give; the first read (`$head`) also asks for the author.
 query PullRequestActivity(
   $owner: String!
   $name: String!
@@ -243,28 +243,6 @@ query PullRequestActivity(
           name
         }
       }
-      commits(last: 100) @include(if: $head) {
-        nodes {
-          commit {
-            id
-            oid
-            messageHeadline
-            committedDate
-            parents(first: 1) {
-              totalCount
-            }
-            authors(first: 10) {
-              nodes {
-                name
-                email
-                user {
-                  login
-                }
-              }
-            }
-          }
-        }
-      }
       comments(first: 100, after: $commentsAfter) @include(if: $withComments) {
         pageInfo {
           hasNextPage
@@ -278,6 +256,7 @@ query PullRequestActivity(
           url
           isMinimized
           author {
+            __typename
             login
             avatarUrl
             ... on User {
@@ -300,6 +279,7 @@ query PullRequestActivity(
           url
           isMinimized
           author {
+            __typename
             login
             avatarUrl
             ... on User {
@@ -308,18 +288,6 @@ query PullRequestActivity(
           }
         }
       }
-    }
-  }
-}
-
-# Merge commits include upstream changes in their stats, which the timeline does not display.
-# Read only the non-merge commits named by the activity connection.
-query PullRequestCommitStats($ids: [ID!]!) {
-  nodes(ids: $ids) {
-    ... on Commit {
-      oid
-      additions
-      deletions
     }
   }
 }
@@ -403,58 +371,6 @@ query ViewerPermissions($owner: String!, $name: String!, $number: Int!) {
       viewerDidAuthor
       headRepository {
         viewerPermission
-      }
-    }
-  }
-}
-
-# Who a review may be asked of, and who it has already been asked of, in one read.
-#
-# `assignableUsers` is the list GitHub's own reviewer picker is built from (everyone with access to
-# the repository) rather than `collaborators`, which the REST API refuses to anyone without push
-# access and which would therefore be empty for exactly the reader most likely to be looking.
-#
-# Teams are asked for only where one has already been requested, so a request to a team can be
-# taken back. The teams a repository could newly be sent to live on the owning organization and
-# need `read:org`, which a repository-scoped token need not carry, and a query GitHub refuses
-# fails whole, taking the people down with the teams.
-query ReviewerCandidates($owner: String!, $name: String!, $number: Int!, $query: String) {
-  repository(owner: $owner, name: $name) {
-    assignableUsers(first: 100, query: $query) {
-      pageInfo {
-        hasNextPage
-      }
-      nodes {
-        login
-        name
-        avatarUrl
-      }
-    }
-    pullRequest(number: $number) {
-      author {
-        login
-      }
-      reviewRequests(first: 100) {
-        nodes {
-          requestedReviewer {
-            ... on User {
-              login
-              name
-              avatarUrl
-            }
-            # Aliased apart from a person's: their nullability differs.
-            ... on Team {
-              slug
-              combinedSlug
-              teamName: name
-              teamAvatarUrl: avatarUrl
-            }
-            ... on Bot {
-              login
-              avatarUrl
-            }
-          }
-        }
       }
     }
   }

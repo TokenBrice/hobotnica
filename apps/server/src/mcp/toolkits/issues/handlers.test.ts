@@ -120,7 +120,6 @@ const detail: IssueDetail = {
     comment: true,
     labels: true,
     assignees: true,
-    reactions: false,
     linkedPullRequests: true,
     events: true,
     search: true,

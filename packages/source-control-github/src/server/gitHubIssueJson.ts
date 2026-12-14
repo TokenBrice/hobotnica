@@ -15,7 +15,6 @@ import { decodeJsonResult } from "@hobotnica/shared/schemaJson";
 import type { TrackerIssueSummary } from "@hobotnica/source-control-core/server/IssueTracker";
 
 import type * as Issues from "./issues.graphql.ts";
-import { toReactions } from "./gitHubPullRequestJson.ts";
 
 type DetailIssue = NonNullable<NonNullable<Issues.IssueDetail.Result["repository"]>["issue"]>;
 type Actor = {
@@ -173,30 +172,6 @@ function toEventFields(
   raw: TimelineItem,
 ): Pick<IssueEvent, "kind" | "detail" | "reference"> | null {
   switch (raw.__typename) {
-    case "ClosedEvent":
-      return { kind: "closed", detail: null };
-    case "ReopenedEvent":
-      return { kind: "reopened", detail: null };
-    case "LabeledEvent":
-      return { kind: "labeled", detail: trimmed(raw.label?.name) };
-    case "UnlabeledEvent":
-      return { kind: "unlabeled", detail: trimmed(raw.label?.name) };
-    case "AssignedEvent":
-      return {
-        kind: "assigned",
-        detail: trimmed(
-          raw.assignee != null && "login" in raw.assignee ? raw.assignee.login : null,
-        ),
-      };
-    case "UnassignedEvent":
-      return {
-        kind: "unassigned",
-        detail: trimmed(
-          raw.assignee != null && "login" in raw.assignee ? raw.assignee.login : null,
-        ),
-      };
-    case "RenamedTitleEvent":
-      return { kind: "renamed", detail: trimmed(raw.currentTitle) };
     case "CrossReferencedEvent": {
       const source =
         raw.source.__typename === "PullRequest" || raw.source.__typename === "Issue"
@@ -227,10 +202,7 @@ function toEventFields(
   }
 }
 
-function toComments(
-  raw: Comments | null | undefined,
-  viewer: string | null,
-): ReadonlyArray<IssueComment> {
+function toComments(raw: Comments | null | undefined): ReadonlyArray<IssueComment> {
   return (raw?.nodes ?? []).flatMap((comment) => {
     const id = trimmed(comment?.id);
     if (comment == null || id === null) return [];
@@ -241,7 +213,6 @@ function toComments(
         body: comment.body ?? "",
         createdAt: comment.createdAt,
         url: trimmed(comment.url),
-        reactions: toReactions(comment.reactionGroups, viewer),
       },
     ];
   });
@@ -289,7 +260,6 @@ interface GitHubIssueDetail extends TrackerIssueSummary {
   readonly viewer: string | null;
   readonly viewerPermissions: IssueViewerPermissions;
   readonly states: ReadonlyArray<IssueState>;
-  readonly reactions: ReturnType<typeof toReactions>;
   readonly comments: ReadonlyArray<IssueComment>;
   readonly commentsCursor: string | null;
   readonly events: ReadonlyArray<IssueEvent>;
@@ -343,8 +313,7 @@ export function toIssueDetail(
       hasStatuses: statuses.length > 0,
     }),
     states: statuses.length > 0 ? statuses.map(toPlanningState) : ISSUE_STATES,
-    reactions: toReactions(issue.reactionGroups, viewer),
-    comments: toComments(issue.comments, viewer),
+    comments: toComments(issue.comments),
     commentsCursor: previousCursorOf(issue.comments?.pageInfo),
     events,
     linkedPullRequests: [...links.values()],
@@ -362,10 +331,10 @@ export function toIssueSearch({
   };
 }
 
-export function toIssueComments({ viewer, repository }: Issues.IssueComments.Result) {
+export function toIssueComments({ repository }: Issues.IssueComments.Result) {
   const comments = repository?.issue?.comments;
   return {
-    comments: toComments(comments, viewer.login),
+    comments: toComments(comments),
     nextCursor: previousCursorOf(comments?.pageInfo),
   };
 }

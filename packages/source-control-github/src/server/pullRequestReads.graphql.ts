@@ -254,12 +254,12 @@ export const RequestedReviewerUser = Schema.Struct({
 export interface RequestedReviewerUser extends Schema.Struct.Type<typeof RequestedReviewerUser.fields> {}
 
 /** A special type of user which takes actions on behalf of GitHub Apps. */
-export const PullRequestCoreRepositoryPullRequestReviewRequestsNodesRequestedReviewerBot = Schema.Struct({
+export const Bot = Schema.Struct({
   __typename: Schema.Literal("Bot"),
   /** The username of the actor. */
   login: Schema.String
 })
-export interface PullRequestCoreRepositoryPullRequestReviewRequestsNodesRequestedReviewerBot extends Schema.Struct.Type<typeof PullRequestCoreRepositoryPullRequestReviewRequestsNodesRequestedReviewerBot.fields> {}
+export interface Bot extends Schema.Struct.Type<typeof Bot.fields> {}
 
 /** A team of users in an organization. */
 export const Team = Schema.Struct({
@@ -282,23 +282,23 @@ export const RequestedReviewerOther = Schema.Struct({
 export interface RequestedReviewerOther extends Schema.Struct.Type<typeof RequestedReviewerOther.fields> {}
 
 /** A request for a user to review a pull request. */
-export const PullRequestCoreRepositoryPullRequestReviewRequestsNodesReviewRequest = Schema.Struct({
+export const ReviewRequest = Schema.Struct({
   /** The reviewer that is requested. */
   requestedReviewer: Schema.NullOr(Schema.Union([
     RequestedReviewerUser,
-    PullRequestCoreRepositoryPullRequestReviewRequestsNodesRequestedReviewerBot,
+    Bot,
     Team,
     RequestedReviewerOther
   ]))
 })
-export interface PullRequestCoreRepositoryPullRequestReviewRequestsNodesReviewRequest extends Schema.Struct.Type<typeof PullRequestCoreRepositoryPullRequestReviewRequestsNodesReviewRequest.fields> {}
+export interface ReviewRequest extends Schema.Struct.Type<typeof ReviewRequest.fields> {}
 
 /** The connection type for ReviewRequest. */
-export const PullRequestCoreRepositoryPullRequestReviewRequestsReviewRequestConnection = Schema.Struct({
+export const ReviewRequestConnection = Schema.Struct({
   /** A list of nodes. */
-  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(PullRequestCoreRepositoryPullRequestReviewRequestsNodesReviewRequest)))
+  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(ReviewRequest)))
 })
-export interface PullRequestCoreRepositoryPullRequestReviewRequestsReviewRequestConnection extends Schema.Struct.Type<typeof PullRequestCoreRepositoryPullRequestReviewRequestsReviewRequestConnection.fields> {}
+export interface ReviewRequestConnection extends Schema.Struct.Type<typeof ReviewRequestConnection.fields> {}
 
 /** A label for categorizing Issues, Pull Requests, Milestones, or Discussions with a given Repository. */
 export const Label = Schema.Struct({
@@ -319,20 +319,20 @@ export const LabelConnection = Schema.Struct({
 export interface LabelConnection extends Schema.Struct.Type<typeof LabelConnection.fields> {}
 
 /** Information about pagination in a connection. */
-export const ContextsPageInfoPageInfo = Schema.Struct({
+export const PageInfo = Schema.Struct({
   /** When paginating forwards, are there more items? */
   hasNextPage: Schema.Boolean,
   /** When paginating forwards, the cursor to continue. */
   endCursor: Schema.NullOr(Schema.String)
 })
-export interface ContextsPageInfoPageInfo extends Schema.Struct.Type<typeof ContextsPageInfoPageInfo.fields> {}
+export interface PageInfo extends Schema.Struct.Type<typeof PageInfo.fields> {}
 
 /** The connection type for StatusCheckRollupContext. */
 export const StatusCheckRollupContextConnection = Schema.Struct({
   /** A list of nodes. */
   nodes: Schema.NullOr(Schema.Array(Schema.NullOr(CheckContext))),
   /** Information to aid in pagination. */
-  pageInfo: ContextsPageInfoPageInfo
+  pageInfo: PageInfo
 })
 export interface StatusCheckRollupContextConnection extends Schema.Struct.Type<typeof StatusCheckRollupContextConnection.fields> {}
 
@@ -346,25 +346,25 @@ export const StatusCheckRollup = Schema.Struct({
 export interface StatusCheckRollup extends Schema.Struct.Type<typeof StatusCheckRollup.fields> {}
 
 /** Represents a Git commit. */
-export const PullRequestCoreRepositoryPullRequestCommitsNodesCommitCommit = Schema.Struct({
+export const CommitCommit = Schema.Struct({
   /** Check and Status rollup information for this commit. */
   statusCheckRollup: Schema.NullOr(StatusCheckRollup)
 })
-export interface PullRequestCoreRepositoryPullRequestCommitsNodesCommitCommit extends Schema.Struct.Type<typeof PullRequestCoreRepositoryPullRequestCommitsNodesCommitCommit.fields> {}
+export interface CommitCommit extends Schema.Struct.Type<typeof CommitCommit.fields> {}
 
 /** Represents a Git commit part of a pull request. */
-export const PullRequestCoreRepositoryPullRequestCommitsNodesPullRequestCommit = Schema.Struct({
+export const PullRequestCommit = Schema.Struct({
   /** The Git commit object */
-  commit: PullRequestCoreRepositoryPullRequestCommitsNodesCommitCommit
+  commit: CommitCommit
 })
-export interface PullRequestCoreRepositoryPullRequestCommitsNodesPullRequestCommit extends Schema.Struct.Type<typeof PullRequestCoreRepositoryPullRequestCommitsNodesPullRequestCommit.fields> {}
+export interface PullRequestCommit extends Schema.Struct.Type<typeof PullRequestCommit.fields> {}
 
 /** The connection type for PullRequestCommit. */
-export const PullRequestCoreRepositoryPullRequestCommitsPullRequestCommitConnection = Schema.Struct({
+export const PullRequestCommitConnection = Schema.Struct({
   /** A list of nodes. */
-  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(PullRequestCoreRepositoryPullRequestCommitsNodesPullRequestCommit)))
+  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(PullRequestCommit)))
 })
-export interface PullRequestCoreRepositoryPullRequestCommitsPullRequestCommitConnection extends Schema.Struct.Type<typeof PullRequestCoreRepositoryPullRequestCommitsPullRequestCommitConnection.fields> {}
+export interface PullRequestCommitConnection extends Schema.Struct.Type<typeof PullRequestCommitConnection.fields> {}
 
 /** A repository pull request. */
 export const PullRequestCoreRepositoryPullRequestPullRequest = Schema.Struct({
@@ -446,11 +446,11 @@ export const PullRequestCoreRepositoryPullRequestPullRequest = Schema.Struct({
   /** Identifies the base Ref associated with the pull request. */
   baseRef: Schema.NullOr(BaseRefRef),
   /** A list of review requests associated with the pull request. */
-  reviewRequests: Schema.NullOr(PullRequestCoreRepositoryPullRequestReviewRequestsReviewRequestConnection),
+  reviewRequests: Schema.NullOr(ReviewRequestConnection),
   /** A list of labels associated with the object. */
   labels: Schema.NullOr(LabelConnection),
   /** A list of commits present in this pull request's head branch not present in the base branch. */
-  commits: PullRequestCoreRepositoryPullRequestCommitsPullRequestCommitConnection
+  commits: PullRequestCommitConnection
 })
 export interface PullRequestCoreRepositoryPullRequestPullRequest extends Schema.Struct.Type<typeof PullRequestCoreRepositoryPullRequestPullRequest.fields> {}
 
@@ -517,7 +517,7 @@ export const PullRequestCheckContextsRepositoryPullRequestPullRequest = Schema.S
   /** Identifies the oid of the head ref associated with the pull request, even if the ref has been deleted. */
   headRefOid: Shared.GitObjectID,
   /** A list of commits present in this pull request's head branch not present in the base branch. */
-  commits: PullRequestCoreRepositoryPullRequestCommitsPullRequestCommitConnection
+  commits: PullRequestCommitConnection
 })
 export interface PullRequestCheckContextsRepositoryPullRequestPullRequest extends Schema.Struct.Type<typeof PullRequestCheckContextsRepositoryPullRequestPullRequest.fields> {}
 
@@ -562,72 +562,6 @@ export declare namespace PullRequestCheckContexts {
   export type Result = typeof PullRequestCheckContexts.result.Type
 }
 
-/** The connection type for Commit. */
-export const CommitConnection = Schema.Struct({
-  /** Identifies the total count of items in the connection. */
-  totalCount: Shared.Int
-})
-export interface CommitConnection extends Schema.Struct.Type<typeof CommitConnection.fields> {}
-
-/** A user is an individual's account on GitHub that owns repositories and can make new content. */
-export const UserUser = Schema.Struct({
-  /** The username used to login. */
-  login: Schema.String
-})
-export interface UserUser extends Schema.Struct.Type<typeof UserUser.fields> {}
-
-/** Represents an actor in a Git commit (ie. an author or committer). */
-export const GitActor = Schema.Struct({
-  /** The name in the Git commit. */
-  name: Schema.NullOr(Schema.String),
-  /** The email in the Git commit. */
-  email: Schema.NullOr(Schema.String),
-  /** The GitHub user corresponding to the email field. Null if no such user exists. */
-  user: Schema.NullOr(UserUser)
-})
-export interface GitActor extends Schema.Struct.Type<typeof GitActor.fields> {}
-
-/** The connection type for GitActor. */
-export const GitActorConnection = Schema.Struct({
-  /** A list of nodes. */
-  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(GitActor)))
-})
-export interface GitActorConnection extends Schema.Struct.Type<typeof GitActorConnection.fields> {}
-
-/** Represents a Git commit. */
-export const PullRequestActivityRepositoryPullRequestCommitsNodesCommitCommit = Schema.Struct({
-  /** The Node ID of the Commit object */
-  id: Shared.ID,
-  /** The Git object ID */
-  oid: Shared.GitObjectID,
-  /** The Git commit message headline */
-  messageHeadline: Schema.String,
-  /** The datetime when this commit was committed. */
-  committedDate: Shared.DateTime,
-  /** The parents of a commit. */
-  parents: CommitConnection,
-  /**
-   * The list of authors for this commit based on the git author and the Co-authored-by
-   * message trailer. The git author will always be first.
-   */
-  authors: GitActorConnection
-})
-export interface PullRequestActivityRepositoryPullRequestCommitsNodesCommitCommit extends Schema.Struct.Type<typeof PullRequestActivityRepositoryPullRequestCommitsNodesCommitCommit.fields> {}
-
-/** Represents a Git commit part of a pull request. */
-export const PullRequestActivityRepositoryPullRequestCommitsNodesPullRequestCommit = Schema.Struct({
-  /** The Git commit object */
-  commit: PullRequestActivityRepositoryPullRequestCommitsNodesCommitCommit
-})
-export interface PullRequestActivityRepositoryPullRequestCommitsNodesPullRequestCommit extends Schema.Struct.Type<typeof PullRequestActivityRepositoryPullRequestCommitsNodesPullRequestCommit.fields> {}
-
-/** The connection type for PullRequestCommit. */
-export const PullRequestActivityRepositoryPullRequestCommitsPullRequestCommitConnection = Schema.Struct({
-  /** A list of nodes. */
-  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(PullRequestActivityRepositoryPullRequestCommitsNodesPullRequestCommit)))
-})
-export interface PullRequestActivityRepositoryPullRequestCommitsPullRequestCommitConnection extends Schema.Struct.Type<typeof PullRequestActivityRepositoryPullRequestCommitsPullRequestCommitConnection.fields> {}
-
 /** Represents a comment on an Issue. */
 export const NodesIssueComment = Schema.Struct({
   /** The Node ID of the IssueComment object */
@@ -653,7 +587,7 @@ export interface NodesIssueComment extends Schema.Struct.Type<typeof NodesIssueC
 /** The connection type for IssueComment. */
 export const IssueCommentConnection = Schema.Struct({
   /** Information to aid in pagination. */
-  pageInfo: ContextsPageInfoPageInfo,
+  pageInfo: PageInfo,
   /** A list of nodes. */
   nodes: Schema.NullOr(Schema.Array(Schema.NullOr(NodesIssueComment)))
 })
@@ -686,7 +620,7 @@ export interface NodesPullRequestReview extends Schema.Struct.Type<typeof NodesP
 /** The connection type for PullRequestReview. */
 export const PullRequestReviewConnection = Schema.Struct({
   /** Information to aid in pagination. */
-  pageInfo: ContextsPageInfoPageInfo,
+  pageInfo: PageInfo,
   /** A list of nodes. */
   nodes: Schema.NullOr(Schema.Array(Schema.NullOr(NodesPullRequestReview)))
 })
@@ -699,8 +633,6 @@ export const PullRequestActivityRepositoryPullRequestPullRequest = Schema.Struct
     MergedByUser,
     ActorOther
   ]))),
-  /** A list of commits present in this pull request's head branch not present in the base branch. */
-  commits: Schema.optionalKey(PullRequestActivityRepositoryPullRequestCommitsPullRequestCommitConnection),
   /** A list of comments associated with the pull request. */
   comments: Schema.optionalKey(IssueCommentConnection),
   /** A list of reviews associated with the pull request. */
@@ -729,7 +661,7 @@ export const PullRequestActivity = GraphQL.query("PullRequestActivity", {
       { name: "reviewsAfter", body: "String" }
     ],
     selections: [
-      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){pullRequest(number:$", "number", "){author@include(if:$", "head", "){__typename login avatarUrl...on User{name}}commits(last:100)@include(if:$", "head", "){nodes{commit{id oid messageHeadline committedDate parents(first:1){totalCount}authors(first:10){nodes{name email user{login}}}}}}comments(first:100 after:$", "commentsAfter", ")@include(if:$", "withComments", "){pageInfo{hasNextPage endCursor}nodes{id body createdAt lastEditedAt url isMinimized author{__typename login avatarUrl...on User{name}}}}reviews(first:100 after:$", "reviewsAfter", ")@include(if:$", "withReviews", "){pageInfo{hasNextPage endCursor}nodes{id body state submittedAt lastEditedAt url isMinimized author{__typename login avatarUrl...on User{name}}}}}}"] }
+      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){pullRequest(number:$", "number", "){author@include(if:$", "head", "){__typename login avatarUrl...on User{name}}comments(first:100 after:$", "commentsAfter", ")@include(if:$", "withComments", "){pageInfo{hasNextPage endCursor}nodes{id body createdAt lastEditedAt url isMinimized author{__typename login avatarUrl...on User{name}}}}reviews(first:100 after:$", "reviewsAfter", ")@include(if:$", "withReviews", "){pageInfo{hasNextPage endCursor}nodes{id body state submittedAt lastEditedAt url isMinimized author{__typename login avatarUrl...on User{name}}}}}}"] }
     ],
     fragments: []
   },
@@ -753,51 +685,6 @@ export declare namespace PullRequestActivity {
   export type Result = typeof PullRequestActivity.result.Type
 }
 
-/** Represents a Git commit. */
-export const NodesCommit = Schema.Struct({
-  __typename: Schema.Literal("Commit"),
-  /** The Git object ID */
-  oid: Shared.GitObjectID,
-  /** The number of additions in this commit. */
-  additions: Shared.Int,
-  /** The number of deletions in this commit. */
-  deletions: Shared.Int
-})
-export interface NodesCommit extends Schema.Struct.Type<typeof NodesCommit.fields> {}
-
-/** An object with an ID. */
-export const NodesNodeOther = Schema.Struct({
-  __typename: GraphQL.otherTypename<Shared.Typename.Node>()(["Commit"])
-})
-export interface NodesNodeOther extends Schema.Struct.Type<typeof NodesNodeOther.fields> {}
-
-/** `query PullRequestCommitStats` */
-export const PullRequestCommitStats = GraphQL.query("PullRequestCommitStats", {
-  document: {
-    variables: [
-      { name: "ids", body: "[ID!]!" }
-    ],
-    selections: [
-      { name: "nodes", body: ["(ids:$", "ids", "){__typename...on Commit{oid additions deletions}}"] }
-    ],
-    fragments: []
-  },
-  variables: {
-    ids: Schema.Array(Shared.ID)
-  },
-  result: Schema.Struct({
-    /** Lookup nodes by a list of IDs. */
-    nodes: Schema.Array(Schema.NullOr(Schema.Union([
-      NodesCommit,
-      NodesNodeOther
-    ])))
-  })
-})
-export declare namespace PullRequestCommitStats {
-  export type Variables = typeof PullRequestCommitStats.variables.Type
-  export type Result = typeof PullRequestCommitStats.result.Type
-}
-
 /** A repository pull request. */
 export const NodesPullRequest = Schema.Struct({
   /** Identifies the pull request number. */
@@ -814,7 +701,7 @@ export interface NodesPullRequest extends Schema.Struct.Type<typeof NodesPullReq
 /** The connection type for PullRequest. */
 export const PullRequestConnection = Schema.Struct({
   /** Information to aid in pagination. */
-  pageInfo: ContextsPageInfoPageInfo,
+  pageInfo: PageInfo,
   /** A list of nodes. */
   nodes: Schema.NullOr(Schema.Array(Schema.NullOr(NodesPullRequest)))
 })
@@ -1052,118 +939,6 @@ export declare namespace ViewerPermissions {
   export type Result = typeof ViewerPermissions.result.Type
 }
 
-/** Information about pagination in a connection. */
-export const AssignableUsersPageInfoPageInfo = Schema.Struct({
-  /** When paginating forwards, are there more items? */
-  hasNextPage: Schema.Boolean
-})
-export interface AssignableUsersPageInfoPageInfo extends Schema.Struct.Type<typeof AssignableUsersPageInfoPageInfo.fields> {}
-
-/** A user is an individual's account on GitHub that owns repositories and can make new content. */
-export const NodesUser = Schema.Struct({
-  /** The username used to login. */
-  login: Schema.String,
-  /** The user's public profile name. */
-  name: Schema.NullOr(Schema.String),
-  /** A URL pointing to the user's public avatar. */
-  avatarUrl: Shared.URI
-})
-export interface NodesUser extends Schema.Struct.Type<typeof NodesUser.fields> {}
-
-/** A list of users. */
-export const UserConnection = Schema.Struct({
-  /** Information to aid in pagination. */
-  pageInfo: AssignableUsersPageInfoPageInfo,
-  /** A list of nodes. */
-  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(NodesUser)))
-})
-export interface UserConnection extends Schema.Struct.Type<typeof UserConnection.fields> {}
-
-/** Represents an object which can take actions on GitHub. Typically a User or Bot. */
-export const Actor = Schema.Struct({
-  __typename: GraphQL.otherTypename<Shared.Typename.Actor>()([]),
-  /** The username of the actor. */
-  login: Schema.String
-})
-export interface Actor extends Schema.Struct.Type<typeof Actor.fields> {}
-
-/** A special type of user which takes actions on behalf of GitHub Apps. */
-export const ReviewerCandidatesRepositoryPullRequestReviewRequestsNodesRequestedReviewerBot = Schema.Struct({
-  __typename: Schema.Literal("Bot"),
-  /** The username of the actor. */
-  login: Schema.String,
-  /** A URL pointing to the GitHub App's public avatar. */
-  avatarUrl: Shared.URI
-})
-export interface ReviewerCandidatesRepositoryPullRequestReviewRequestsNodesRequestedReviewerBot extends Schema.Struct.Type<typeof ReviewerCandidatesRepositoryPullRequestReviewRequestsNodesRequestedReviewerBot.fields> {}
-
-/** A request for a user to review a pull request. */
-export const ReviewerCandidatesRepositoryPullRequestReviewRequestsNodesReviewRequest = Schema.Struct({
-  /** The reviewer that is requested. */
-  requestedReviewer: Schema.NullOr(Schema.Union([
-    MergedByUser,
-    Team,
-    ReviewerCandidatesRepositoryPullRequestReviewRequestsNodesRequestedReviewerBot,
-    RequestedReviewerOther
-  ]))
-})
-export interface ReviewerCandidatesRepositoryPullRequestReviewRequestsNodesReviewRequest extends Schema.Struct.Type<typeof ReviewerCandidatesRepositoryPullRequestReviewRequestsNodesReviewRequest.fields> {}
-
-/** The connection type for ReviewRequest. */
-export const ReviewerCandidatesRepositoryPullRequestReviewRequestsReviewRequestConnection = Schema.Struct({
-  /** A list of nodes. */
-  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(ReviewerCandidatesRepositoryPullRequestReviewRequestsNodesReviewRequest)))
-})
-export interface ReviewerCandidatesRepositoryPullRequestReviewRequestsReviewRequestConnection extends Schema.Struct.Type<typeof ReviewerCandidatesRepositoryPullRequestReviewRequestsReviewRequestConnection.fields> {}
-
-/** A repository pull request. */
-export const ReviewerCandidatesRepositoryPullRequestPullRequest = Schema.Struct({
-  /** The actor who authored the comment. */
-  author: Schema.NullOr(Actor),
-  /** A list of review requests associated with the pull request. */
-  reviewRequests: Schema.NullOr(ReviewerCandidatesRepositoryPullRequestReviewRequestsReviewRequestConnection)
-})
-export interface ReviewerCandidatesRepositoryPullRequestPullRequest extends Schema.Struct.Type<typeof ReviewerCandidatesRepositoryPullRequestPullRequest.fields> {}
-
-/** A repository contains the content for a project. */
-export const ReviewerCandidatesRepositoryRepository = Schema.Struct({
-  /** A list of users that can be assigned to issues in this repository. */
-  assignableUsers: UserConnection,
-  /** Returns a single pull request from the current repository by number. */
-  pullRequest: Schema.NullOr(ReviewerCandidatesRepositoryPullRequestPullRequest)
-})
-export interface ReviewerCandidatesRepositoryRepository extends Schema.Struct.Type<typeof ReviewerCandidatesRepositoryRepository.fields> {}
-
-/** `query ReviewerCandidates` */
-export const ReviewerCandidates = GraphQL.query("ReviewerCandidates", {
-  document: {
-    variables: [
-      { name: "owner", body: "String!" },
-      { name: "name", body: "String!" },
-      { name: "number", body: "Int!" },
-      { name: "query", body: "String" }
-    ],
-    selections: [
-      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){assignableUsers(first:100 query:$", "query", "){pageInfo{hasNextPage}nodes{login name avatarUrl}}pullRequest(number:$", "number", "){author{__typename login}reviewRequests(first:100){nodes{requestedReviewer{__typename...on User{login name avatarUrl}...on Team{slug combinedSlug teamName:name teamAvatarUrl:avatarUrl}...on Bot{login avatarUrl}}}}}}"] }
-    ],
-    fragments: []
-  },
-  variables: {
-    owner: Schema.String,
-    name: Schema.String,
-    number: Shared.Int,
-    query: Schema.optional(Schema.NullOr(Schema.String))
-  },
-  result: Schema.Struct({
-    /** Lookup a given repository by the owner and repository name. */
-    repository: Schema.NullOr(ReviewerCandidatesRepositoryRepository)
-  })
-})
-export declare namespace ReviewerCandidates {
-  export type Variables = typeof ReviewerCandidates.variables.Type
-  export type Result = typeof ReviewerCandidates.result.Type
-}
-
 /** A repository pull request. */
 export const PullRequestMergeMessageRepositoryPullRequestPullRequest = Schema.Struct({
   /** Indicates whether the pull request's base ref has a merge queue enabled. */
@@ -1389,4 +1164,4 @@ export declare namespace PullRequestSourceBranch {
 }
 
 /** Every operation in pullRequestReads.graphql. */
-export const PullRequestReadsGraphQLGroup = GraphQLGroup.make(RoutingIdentityViewer, PullRequestCore, PullRequestCheckContexts, PullRequestActivity, PullRequestCommitStats, PullRequestHeads, PullRequestNodeId, PullRequestSubject, ViewerPermissions, ReviewerCandidates, PullRequestMergeMessage, PullRequestActionState, PullRequestBranchToDelete, PullRequestSourceBranch)
+export const PullRequestReadsGraphQLGroup = GraphQLGroup.make(RoutingIdentityViewer, PullRequestCore, PullRequestCheckContexts, PullRequestActivity, PullRequestHeads, PullRequestNodeId, PullRequestSubject, ViewerPermissions, PullRequestMergeMessage, PullRequestActionState, PullRequestBranchToDelete, PullRequestSourceBranch)

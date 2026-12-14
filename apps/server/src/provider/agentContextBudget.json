@@ -8,12 +8,12 @@
   "antigravityChildInstructionsBytes": 3101,
   "acpChildInstructionsBytes": 3052,
   "capabilitiesResultBytes": 2376,
-  "mcpToolListJsonBytes": 46016,
+  "mcpToolListJsonBytes": 46341,
   "callerToolListJsonBytes": {
-    "topLevelFull": 42593,
+    "topLevelFull": 42918,
     "topLevelNoPreviewNoForge": 26759,
     "topLevelNoPreviewNoForgeWithTracker": 30286,
-    "subagent": 35060,
+    "subagent": 35436,
     "deferredFirstList": 10557
   }
 }

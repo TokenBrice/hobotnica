@@ -173,21 +173,6 @@ export const PullRequestState = Schema.Literals(["CLOSED", "MERGED", "OPEN"])
 export type PullRequestState = typeof PullRequestState.Type
 
 /**
- * Emojis that can be attached to Issues, Pull Requests and Comments.
- *
- * - `CONFUSED`: Represents the `:confused:` emoji.
- * - `EYES`: Represents the `:eyes:` emoji.
- * - `HEART`: Represents the `:heart:` emoji.
- * - `HOORAY`: Represents the `:hooray:` emoji.
- * - `LAUGH`: Represents the `:laugh:` emoji.
- * - `ROCKET`: Represents the `:rocket:` emoji.
- * - `THUMBS_DOWN`: Represents the `:-1:` emoji.
- * - `THUMBS_UP`: Represents the `:+1:` emoji.
- */
-export const ReactionContent = Schema.Literals(["CONFUSED", "EYES", "HEART", "HOORAY", "LAUGH", "ROCKET", "THUMBS_DOWN", "THUMBS_UP"])
-export type ReactionContent = typeof ReactionContent.Type
-
-/**
  * The access level to a repository
  *
  * - `ADMIN`: Can read, clone, and push to this repository. Can also manage issues, pull requests, and repository settings, including adding collaborators
@@ -306,8 +291,6 @@ export interface UpdateRefsInput extends Schema.Struct.Type<typeof UpdateRefsInp
 export declare namespace Typename {
   /** Every possible `__typename` of interface `Actor`. */
   export type Actor = "Bot" | "EnterpriseUserAccount" | "Mannequin" | "Organization" | "User"
-  /** Every possible `__typename` of union `Assignee`. */
-  export type Assignee = "Bot" | "Mannequin" | "Organization" | "User"
   /** Every possible `__typename` of interface `GitObject`. */
   export type GitObject = "Blob" | "Commit" | "Tag" | "Tree"
   /** Every possible `__typename` of union `IssueTimelineItems`. */
@@ -419,12 +402,6 @@ export declare namespace Typename {
     | "ReviewRequestedEvent" | "SubIssueAddedEvent" | "SubIssueRemovedEvent" | "SubscribedEvent" | "TransferredEvent"
     | "UnassignedEvent" | "UnlabeledEvent" | "UnlockedEvent" | "UnmarkedAsDuplicateEvent" | "UnpinnedEvent"
     | "UnsubscribedEvent" | "UserBlockedEvent"
-  /** Every possible `__typename` of interface `Reactable`. */
-  export type Reactable =
-    | "CommitComment" | "Discussion" | "DiscussionComment" | "Issue" | "IssueComment" | "PullRequest"
-    | "PullRequestReview" | "PullRequestReviewComment" | "Release"
-  /** Every possible `__typename` of union `Reactor`. */
-  export type Reactor = "Bot" | "Mannequin" | "Organization" | "User"
   /** Every possible `__typename` of union `ReferencedSubject`. */
   export type ReferencedSubject = "Issue" | "PullRequest"
   /** Every possible `__typename` of interface `RepositoryOwner`. */

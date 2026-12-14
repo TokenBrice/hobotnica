@@ -90,7 +90,6 @@ function fakeTracker(overrides: Partial<IssueTrackerApi> = {}): IssueTrackerApi 
       comment: true,
       labels: true,
       assignees: true,
-      reactions: false,
       linkedPullRequests: true,
       events: true,
       search: true,

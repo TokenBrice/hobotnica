@@ -113,6 +113,7 @@ export class WorktreeMcpService extends Context.Service<
     ) => Effect.Effect<WorktreeMcpHandoffResult, WorktreeMcpFailure>;
     readonly status: (
       scope: McpInvocationScope,
+      options?: { readonly verbose?: boolean },
     ) => Effect.Effect<WorktreeMcpStatusResult, WorktreeMcpFailure>;
     readonly listRefs: (
       input: Omit<VcsListRefsInput, "cwd"> & {
@@ -667,7 +668,7 @@ const make = Effect.gen(function* () {
   );
 
   const status: WorktreeMcpService["Service"]["status"] = Effect.fn("WorktreeMcpService.status")(
-    function* (callerScope) {
+    function* (callerScope, options) {
       yield* requireCapability(callerScope);
       const scope = yield* requireThreadScope(callerScope);
       const projection = yield* loadThread(scope);
@@ -691,6 +692,9 @@ const make = Effect.gen(function* () {
           : null;
       const stage = setup?.stages.find((entry) => entry.id === "setup-script");
       const script = setup?.setupScript;
+      const scripts = resolveProjectScripts(saved, project);
+      const pullRequests = visibleThreadPullRequests(threadPullRequestsOf(projection.thread));
+      const issues = projection.thread.issues ?? [];
       const result: WorktreeMcpStatusResult = {
         projectId: project.id,
         threadId: projection.thread.id,
@@ -702,7 +706,7 @@ const make = Effect.gen(function* () {
             : yield* taskFolders
                 .find(projection.thread.worktreePath)
                 .pipe(asOperationFailed("Unable to read task folder")),
-        scripts: resolveProjectScripts(saved, project),
+        scripts: scripts.map((entry) => entry.name),
         setupScript:
           stage === undefined
             ? null
@@ -724,8 +728,13 @@ const make = Effect.gen(function* () {
           (yield* (
             setupScriptRunner.isActive?.(projection.thread.id, "setup") ?? Effect.succeed(false)
           )),
-        pullRequests: visibleThreadPullRequests(threadPullRequestsOf(projection.thread)),
-        issues: projection.thread.issues ?? [],
+        pullRequests: pullRequests.map((link) => ({
+          url: link.url,
+          number: link.number,
+          state: link.snapshot?.state ?? null,
+        })),
+        issues: issues.map((link) => ({ url: link.url, key: link.displayKey })),
+        ...(options?.verbose === true ? { details: { scripts, pullRequests, issues } } : {}),
         attached: projection.thread.worktreePath !== null,
         worktreePath: projection.thread.worktreePath,
         branch: projection.thread.branch,

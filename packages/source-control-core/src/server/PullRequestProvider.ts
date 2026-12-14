@@ -13,24 +13,20 @@ import type {
   PullRequestCheckAnnotation,
   PullRequestChecks,
   PullRequestComment,
-  PullRequestCommit,
   PullRequestInvolvement,
   PullRequestLabel,
-  PullRequestListFilters,
   PullRequestListState,
   PullRequestMergeCapabilities,
   PullRequestMergeMethod,
   PullRequestMergeQueueRemoval,
   PullRequestMergeability,
   PullRequestOmittedFileStat,
-  PullRequestReaction,
   PullRequestReviewCommentDraft,
   PullRequestReviewDecision,
   PullRequestOverviewThread,
   PullRequestReviewThread,
   PullRequestThreadCommentsResult,
   PullRequestReviewVerdict,
-  PullRequestReviewerCandidateList,
   PullRequestReviewerKind,
   PullRequestState,
   PullRequestUpdateMethod,
@@ -180,30 +176,6 @@ export interface ProviderListCursor {
   readonly resumeAfter?: string | undefined;
 }
 
-/** One search spans several repositories, so the rows seen at the boundary name theirs. */
-export interface ProviderAcrossListCursor extends Omit<ProviderListCursor, "seenAt"> {
-  readonly seenAt?: ReadonlyArray<ProviderRepositoryNumber> | undefined;
-}
-
-export interface ProviderRepositoryNumber {
-  readonly repository: string;
-  readonly number: number;
-}
-
-export interface ProviderBatchedChangeRequest extends ProviderChangeRequest {
-  readonly repository: string;
-}
-
-export interface ProviderBatchedChangeRequestPage {
-  readonly items: ReadonlyArray<ProviderBatchedChangeRequest>;
-  readonly truncated: boolean;
-  /**
-   * Repositories asked about that the page cannot vouch for: its silence about them may be an
-   * omission rather than an empty answer, so the caller reads each on its own.
-   */
-  readonly unresolved?: ReadonlyArray<string>;
-}
-
 /** A check as the change request's checks name it; the host finds its log or run from the URL. */
 export interface ProviderCheckReference {
   readonly checkRunId?: string;
@@ -285,8 +257,6 @@ export interface ProviderChangeRequestActivity {
   readonly reviewThreadsTruncated?: boolean;
   readonly reviewThreads: ReadonlyArray<PullRequestReviewThread>;
   readonly overviewThreads?: ReadonlyArray<PullRequestOverviewThread>;
-  readonly commits: ReadonlyArray<PullRequestCommit>;
-  readonly reactions?: ReadonlyArray<PullRequestReaction>;
 }
 
 export interface ProviderDiffSlice {
@@ -316,13 +286,6 @@ export interface PullRequestProviderApi {
       readonly credentialFingerprint: string;
     }) => Effect.Effect<A, E, R>,
   ) => Effect.Effect<A, E | PullRequestProviderError, R>;
-  readonly getRoutingIdentity?: (input: {
-    readonly cwd: string;
-    readonly host: string;
-  }) => Effect.Effect<
-    { readonly accountId: string; readonly viewer: string },
-    PullRequestProviderError
-  >;
   readonly kind: SourceControlProviderKind;
   readonly capabilities: PullRequestCapabilities;
   /**
@@ -363,24 +326,8 @@ export interface PullRequestProviderApi {
       /** Hosts may ignore unsupported search; the caller filters returned rows. */
       readonly query?: string | undefined;
       readonly cursor?: ProviderListCursor | undefined;
-      /** The caller applies any filters the host ignores. */
-      readonly filters?: PullRequestListFilters | undefined;
     },
   ) => Effect.Effect<ProviderChangeRequestPage, PullRequestProviderError>;
-
-  /** Newest `limit` rows total across repositories, under one cursor boundary. */
-  readonly listChangeRequestsAcross?: (input: {
-    readonly cwd: string;
-    readonly host: string;
-    readonly repositories: ReadonlyArray<string>;
-    readonly state: PullRequestListState;
-    readonly involvement: PullRequestInvolvement;
-    readonly viewer: string;
-    readonly limit: number;
-    readonly query?: string | undefined;
-    readonly cursor?: ProviderAcrossListCursor | undefined;
-    readonly filters?: PullRequestListFilters | undefined;
-  }) => Effect.Effect<ProviderBatchedChangeRequestPage, PullRequestProviderError>;
 
   readonly getChangeRequestChecks?: (
     input: ProviderRepositoryRef & { readonly number: number },
@@ -445,7 +392,6 @@ export interface PullRequestProviderApi {
     input: ProviderRepositoryRef & {
       readonly number: number;
       readonly cursor?: string | undefined;
-      readonly commit?: string | undefined;
       readonly path?: string | undefined;
       readonly raw?: boolean;
     },
@@ -506,15 +452,6 @@ export interface PullRequestProviderApi {
     },
   ) => Effect.Effect<void, PullRequestProviderError>;
 
-  /** Exclude the author using host-specific account identities. */
-  readonly listReviewerCandidates: (
-    input: ProviderRepositoryRef & {
-      readonly number: number;
-      /** Asks the host to search past its first page of candidates. */
-      readonly query?: string | undefined;
-    },
-  ) => Effect.Effect<PullRequestReviewerCandidateList, PullRequestProviderError>;
-
   readonly setReviewerRequest: (
     input: ProviderRepositoryRef & {
       readonly number: number;
@@ -534,19 +471,17 @@ export interface PullRequestProviderApi {
     },
   ) => Effect.Effect<void, PullRequestProviderError>;
 
-  readonly replyToThread: (
+  /**
+   * Replies to a review thread and then sets whether it is resolved, either step optional, behind
+   * one check that the thread belongs to the change request. A failed resolution names the
+   * `setThreadResolution` operation, so the caller knows the reply already went out.
+   */
+  readonly respondToThread: (
     input: ProviderRepositoryRef & {
       readonly number: number;
       readonly threadId: string;
-      readonly body: string;
-    },
-  ) => Effect.Effect<void, PullRequestProviderError>;
-
-  readonly setThreadResolution: (
-    input: ProviderRepositoryRef & {
-      readonly number: number;
-      readonly threadId: string;
-      readonly resolved: boolean;
+      readonly body?: string | undefined;
+      readonly resolved?: boolean | undefined;
     },
   ) => Effect.Effect<void, PullRequestProviderError>;
 }

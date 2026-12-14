@@ -579,7 +579,6 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
               comment: true,
               labels: true,
               assignees: true,
-              reactions: false,
               linkedPullRequests: false,
               events: false,
               search: true,

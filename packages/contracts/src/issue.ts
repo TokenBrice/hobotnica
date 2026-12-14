@@ -10,12 +10,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
-import {
-  PullRequestActor,
-  PullRequestLabel,
-  PullRequestReaction,
-  PullRequestState,
-} from "./pullRequest.ts";
+import { PullRequestActor, PullRequestLabel, PullRequestState } from "./pullRequest.ts";
 
 /**
  * Which tracker an issue lives in. Git hosts reuse their `SourceControlProviderKind` spelling
@@ -62,9 +57,6 @@ export type IssueInvolvement = typeof IssueInvolvement.Type;
 /** Newest first by the named date. */
 export const IssueListSort = Schema.Literals(["updated", "created"]);
 export type IssueListSort = typeof IssueListSort.Type;
-
-export const IssueReaction = PullRequestReaction;
-export type IssueReaction = typeof IssueReaction.Type;
 
 /**
  * Addresses one issue: `scope` is the tracker's own container (`owner/repo`, a team key) and
@@ -123,8 +115,6 @@ export const IssueComment = Schema.Struct({
   body: Schema.String,
   createdAt: IsoDateTime,
   url: Schema.NullOr(Schema.String),
-  /** Absent from a tracker with no reactions, which differs from none on this comment. */
-  reactions: Schema.optional(Schema.Array(IssueReaction)),
 });
 export type IssueComment = typeof IssueComment.Type;
 
@@ -190,8 +180,6 @@ export const IssueCapabilities = Schema.Struct({
   comment: Schema.Boolean,
   labels: Schema.Boolean,
   assignees: Schema.Boolean,
-  /** The issue and its comments carry reactions. */
-  reactions: Schema.Boolean,
   /** The tracker reports linked change requests of its own accord. */
   linkedPullRequests: Schema.Boolean,
   /** State changes arrive as events beside the comments, not only as comments. */
@@ -231,7 +219,6 @@ export const IssueDetail = Schema.Struct({
   /** The signed-in account, so a comment edit is offered only on the viewer's own remarks. */
   viewer: Schema.NullOr(TrimmedNonEmptyString),
   body: Schema.String,
-  reactions: Schema.optional(Schema.Array(IssueReaction)),
   comments: Schema.Array(IssueComment),
   /** Where older comments carry on; null once the conversation is whole. */
   commentsCursor: Schema.NullOr(TrimmedNonEmptyString),

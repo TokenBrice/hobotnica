@@ -8,7 +8,6 @@ import {
   PullRequestDetail,
   PullRequestListResult,
   PullRequestOperationError,
-  resolvePullRequestAuthorFilter,
 } from "./pullRequest.ts";
 
 const decodeDetail = Schema.decodeUnknownSync(Schema.toCodecJson(PullRequestDetail));
@@ -85,7 +84,7 @@ describe("PullRequestCapabilities", () => {
     mergeMethods: [],
     search: true,
     review: { inlineComment: true, reply: true, resolve: true, verdicts: [] },
-    reviewers: { request: true, listCandidates: true },
+    reviewers: { request: true },
   };
 
   it("loads a newer server's detail response, dropping unknown options in order", () => {
@@ -131,23 +130,6 @@ describe("PullRequestCapabilities", () => {
       requestReviewers: true,
     });
     expect(decoded.title).toBe(detail.title);
-  });
-});
-
-describe("resolvePullRequestAuthorFilter", () => {
-  it("reads me as the signed-in account on the host", () => {
-    expect(resolvePullRequestAuthorFilter("me", "bilal")).toBe("bilal");
-    expect(resolvePullRequestAuthorFilter(" @Me ", "bilal")).toBe("bilal");
-  });
-
-  it("keeps me as a literal login when the host has no viewer", () => {
-    expect(resolvePullRequestAuthorFilter("me", null)).toBe("me");
-    expect(resolvePullRequestAuthorFilter("@me", " ")).toBe("@me");
-  });
-
-  it("passes any other login through trimmed", () => {
-    expect(resolvePullRequestAuthorFilter(" ana ", "bilal")).toBe("ana");
-    expect(resolvePullRequestAuthorFilter("meredith", "bilal")).toBe("meredith");
   });
 });
 
