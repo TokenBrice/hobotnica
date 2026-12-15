@@ -66,72 +66,6 @@
   white-space: nowrap;
 }
 
-.syn-lens-nav {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  flex-shrink: 0;
-}
-
-.syn-lens-btn {
-  position: relative;
-  isolation: isolate;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 9px;
-  color: var(--ink-secondary);
-  font: 600 var(--t-micro) / 1 var(--font-mono);
-  font-variation-settings: "wdth" var(--hud-mono-wdth);
-  letter-spacing: var(--hud-tracking);
-  text-transform: uppercase;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.syn-lens-btn::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  transform: skewX(-14deg);
-  border: 1px solid transparent;
-  border-radius: 2px;
-  transition:
-    background-color 120ms ease,
-    border-color 120ms ease;
-}
-
-.syn-lens-btn:hover {
-  color: var(--ink-primary);
-}
-
-.syn-lens-btn:hover::before {
-  border-color: var(--hairline-strong);
-  background: var(--surface-hover);
-}
-
-.syn-lens-btn[aria-current="page"] {
-  color: var(--syn-cyan);
-}
-
-.syn-lens-btn[aria-current="page"]::before {
-  border-color: var(--syn-cyan-border);
-  background: var(--syn-cyan-surface);
-  box-shadow: inset 0 -2px 0 var(--syn-cyan);
-}
-
-.syn-lens-idx {
-  color: var(--ink-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.syn-lens-btn[aria-current="page"] .syn-lens-idx {
-  color: var(--syn-cyan);
-}
-
-.syn-lens-btn,
 .syn-topbar-alert,
 .syn-topbar-runtime,
 .syn-runtime-link,
@@ -281,14 +215,8 @@
   box-shadow: var(--shadow-popover);
 }
 
-[data-hud="stealth"] .syn-lens-btn::before {
-  transform: none;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .syn-topbar-brand,
-  .syn-lens-btn,
-  .syn-lens-btn::before,
   .syn-topbar-alert,
   .syn-topbar-runtime,
   .syn-runtime-link,
@@ -329,20 +257,6 @@
     color: CanvasText;
   }
 
-  .syn-lens-btn {
-    color: ButtonText;
-  }
-
-  .syn-lens-btn::before {
-    border-color: ButtonBorder;
-    background: ButtonFace;
-    box-shadow: none;
-  }
-
-  .syn-lens-btn[aria-current="page"]::before {
-    border-color: Highlight;
-  }
-
   .syn-topbar-alert,
   .syn-topbar-runtime,
   .syn-runtime-link {
@@ -365,6 +279,11 @@
     background: Canvas;
     color: CanvasText;
     box-shadow: none;
+  }
+
+  .syn-strip-btn:disabled {
+    opacity: 1;
+    color: GrayText;
   }
 }
 
@@ -454,10 +373,15 @@
   cursor: pointer;
 }
 
-.syn-strip-btn:hover {
+.syn-strip-btn:hover:not(:disabled) {
   color: var(--ink-primary);
   background-color: var(--surface-rail-hover);
   border-color: var(--hairline-strong);
+}
+
+.syn-strip-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
 }
 
 .syn-strip-btn[aria-pressed="true"] {

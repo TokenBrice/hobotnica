@@ -140,65 +140,26 @@ describe("SynapticTopbar", () => {
     expect(useCockpitStore.getState().runtimePopoverOpen).toBe(false);
   });
 
-  it("renders the 4-lens topbar switcher when unfused, compacts cleanly, hides when fused, and shows non-loopback host inline", async () => {
+  it("omits the center lens switcher across unfused, compact, and fused modes while showing non-loopback host inline", () => {
     seedTopbarState();
 
     act(() => {
       root.render(<SynapticTopbar compact={false} />);
     });
+    expect(container.querySelector('[data-slot="synaptic-lens-switcher"]')).toBeNull();
+    expect(container.querySelector("[data-lens-tab]")).toBeNull();
 
-    const switcher = container.querySelector<HTMLElement>('[data-slot="synaptic-lens-switcher"]')!;
-    expect(switcher).not.toBeNull();
-    const tabs = Array.from(switcher.querySelectorAll<HTMLButtonElement>("[data-lens-tab]"));
-    expect(tabs.map((tab) => tab.dataset.lensTab)).toEqual([
-      "constellation",
-      "synapse",
-      "council",
-      "grid",
-    ]);
-    expect(switcher.querySelector('[data-lens-tab="triage"]')).toBeNull();
-    expect(tabs[0]?.getAttribute("aria-current")).toBe("page");
-    expect(tabs.map((tab) => tab.textContent)).toEqual([
-      "1Constellation",
-      "2Synapse",
-      "3Council",
-      "5Grid",
-    ]);
+    // Toggling pending attention never mounts or shifts a center lens switcher.
+    act(() => {
+      useCockpitStore.setState({ globalNeedsYouCount: 0 });
+    });
+    expect(container.querySelector('[data-slot="synaptic-lens-switcher"]')).toBeNull();
 
-    act(() => tabs[2]!.click());
-    expect(useCockpitStore.getState().activeLens).toBe("council");
-    expect(tabs[2]?.getAttribute("aria-current")).toBe("page");
-    expect(tabs[0]?.getAttribute("aria-current")).toBeNull();
-
-    try {
-      await act(async () => {
-        await setLanguage("sr-Cyrl");
-      });
-      expect(tabs.map((tab) => tab.textContent)).toEqual([
-        "1Сазвежђе",
-        "2Синапса",
-        "3Веће",
-        "5Мрежа",
-      ]);
-    } finally {
-      await act(async () => {
-        await setLanguage("en");
-      });
-    }
-
-    // Compact unfused topbar folds labels into numbered pills while preserving accessible names.
     act(() => {
       root.render(<SynapticTopbar compact={true} fusedStream={false} />);
     });
-    const compactTabs = Array.from(
-      container.querySelectorAll<HTMLButtonElement>(
-        '[data-slot="synaptic-lens-switcher"] [data-lens-tab]',
-      ),
-    );
-    expect(compactTabs.map((tab) => tab.textContent)).toEqual(["1", "2", "3", "5"]);
-    expect(compactTabs[1]?.getAttribute("aria-label")).toBe("Synapse (Ctrl+2)");
+    expect(container.querySelector('[data-slot="synaptic-lens-switcher"]')).toBeNull();
 
-    // Fused stream topbar omits the lens switcher so StreamHeader owns the full horizontal slot.
     act(() => {
       root.render(<SynapticTopbar compact={false} fusedStream={true} />);
     });
@@ -951,5 +912,84 @@ describe("SynapticTopbar", () => {
         await setLanguage("en");
       });
     }
+  });
+
+  it("keeps the Synapse topbar breadcrumb stable across active pane switches in split view", async () => {
+    seedTopbarState();
+    useCockpitStore.setState((state) => ({
+      activeLens: "synapse",
+      activeThreadId: "thread-1",
+      shell: {
+        ...state.shell,
+        projectsById: {
+          ...state.shell.projectsById,
+          "proj-2": makeProject({ id: "proj-2", title: "Polaris" }),
+        },
+        threadsById: {
+          ...state.shell.threadsById,
+          "thread-2": makeThreadShell("thread-2", {
+            projectId: "proj-2",
+            title: "VE-Audit",
+          }),
+        },
+      },
+      workspace: {
+        order: ["thread-1", "thread-2"],
+        recent: ["thread-1", "thread-2"],
+        count: 2,
+        focus: false,
+        replacement: null,
+      },
+    }));
+
+    let commits = 0;
+    act(() => {
+      root.render(
+        <Profiler
+          id="topbar-split"
+          onRender={() => {
+            commits += 1;
+          }}
+        >
+          <SynapticTopbar compact={false} fusedStream={false} />
+        </Profiler>,
+      );
+    });
+
+    const lens = container.querySelector('[data-slot="synaptic-topbar-lens"]')!;
+    expect(lens.textContent).toBe("SYNAPSE // 2 PANES");
+
+    // Switching active focus between side-by-side panes never jumps the topbar title or re-renders it.
+    const commitsAfterMount = commits;
+    act(() => {
+      useCockpitStore.setState({ activeThreadId: "thread-2" });
+    });
+    expect(lens.textContent).toBe("SYNAPSE // 2 PANES");
+    expect(commits).toBe(commitsAfterMount);
+
+    try {
+      await act(async () => {
+        await setLanguage("sr-Cyrl");
+      });
+      expect(lens.textContent).toBe("СИНАПСА // 2 ОКНА");
+    } finally {
+      await act(async () => {
+        await setLanguage("en");
+      });
+    }
+
+    // Returning to a single pane restores the active session breadcrumb when unfused.
+    act(() => {
+      useCockpitStore.setState({
+        workspace: {
+          order: ["thread-2"],
+          recent: ["thread-2"],
+          count: 1,
+          focus: false,
+          replacement: null,
+        },
+      });
+    });
+    expect(lens.textContent).toBe("SYNAPSE // Polaris / VE-Audit");
   });
 });

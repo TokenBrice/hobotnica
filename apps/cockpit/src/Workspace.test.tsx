@@ -757,4 +757,49 @@ describe("independent conversation workspace", () => {
     );
     expect(button("Close pane 2")).toBeTruthy();
   });
+
+  it("keeps Threads and Focus/Two/Three in fixed dock slots across lenses and drafts", async () => {
+    seed();
+    store.getState().closePane("gamma");
+    await import("./components/synaptic/ConstellationView.tsx");
+    await import("./components/NewThreadDraft.tsx");
+    await mount();
+
+    const dockLeftLabels = () => {
+      const strip = container.querySelector<HTMLElement>('[data-slot="synaptic-dock"]')!;
+      return Array.from(strip.querySelectorAll<HTMLButtonElement>("button.syn-strip-btn"))
+        .filter((btn) => !btn.closest(".syn-strip-end") && !btn.closest(".syn-pane-tabs"))
+        .map((btn) => btn.textContent?.trim());
+    };
+
+    expect(dockLeftLabels()).toEqual(["Threads", "Focus", "Two", "Three"]);
+    expect(button("Show two panes").getAttribute("aria-pressed")).toBe("true");
+    expect(button("Focus current chat").disabled).toBe(false);
+
+    // Switching to Constellation keeps the exact same fixed slots with no Workspace swap.
+    await act(async () => {
+      store.getState().setActiveLens("constellation");
+      await vi.dynamicImportSettled();
+    });
+    expect(dockLeftLabels()).toEqual(["Threads", "Focus", "Two", "Three"]);
+    expect(container.querySelector('[aria-label^="Back to workspace"]')).toBeNull();
+    expect(button("Show two panes").getAttribute("aria-pressed")).toBe("false");
+
+    // Clicking Two from Constellation returns straight to the two-pane Synapse workspace.
+    act(() => button("Show two panes").click());
+    expect(store.getState().activeLens).toBe("synapse");
+    expect(button("Show two panes").getAttribute("aria-pressed")).toBe("true");
+
+    // Clicking Focus from Constellation returns to Synapse in Focus mode.
+    act(() => store.getState().setActiveLens("constellation"));
+    act(() => button("Focus current chat").click());
+    expect(store.getState().activeLens).toBe("synapse");
+    expect(store.getState().workspace.focus).toBe(true);
+    act(() => store.getState().toggleFocus());
+
+    // Selecting a New Thread draft disables Focus in place rather than removing its slot.
+    act(() => store.getState().selectThread(null));
+    expect(dockLeftLabels()).toEqual(["Threads", "Focus", "Two", "Three"]);
+    expect(button("Focus current chat").disabled).toBe(true);
+  });
 });

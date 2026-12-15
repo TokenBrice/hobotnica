@@ -1617,15 +1617,16 @@ function CockpitWorkspace() {
           onToggleFocus={activeThreadId ? toggleFocus : undefined}
           focusMode={focusing}
         >
-          {activeLens === "synapse" && !focusing ? (
+          {focusing ? null : (
             <PaneSwitcher
               workspace={workspace}
               activeId={activeThreadId}
               visible={visible}
+              inWorkspace={activeLens === "synapse"}
               onCount={showPanes}
               onFocus={toggleFocus}
             />
-          ) : null}
+          )}
         </SynapticDock>
       </div>
       {workspace.replacement ? <ReplacePaneDialog workspace={workspace} /> : null}

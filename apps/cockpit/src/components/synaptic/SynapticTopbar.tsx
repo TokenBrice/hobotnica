@@ -6,14 +6,6 @@ import "../../styles/synaptic.css";
 import { useCockpitStore, type CockpitStoreState } from "../../state/cockpitStore.ts";
 import { selectConstellationTopbarSummary } from "../../state/constellationTopbarSummary.ts";
 import { cancelHudImpulse, triggerHudImpulse } from "../../state/hudImpulse.ts";
-import { SHORTCUT } from "../../state/workspaceShortcuts.ts";
-
-const TOPBAR_LENSES = [
-  { id: "constellation", index: "1", labelKey: "Constellation", shortcut: SHORTCUT.constellation },
-  { id: "synapse", index: "2", labelKey: "Synapse", shortcut: SHORTCUT.synapse },
-  { id: "council", index: "3", labelKey: "Council", shortcut: SHORTCUT.council },
-  { id: "grid", index: "5", labelKey: "Grid", shortcut: SHORTCUT.grid },
-] as const;
 
 const LOOPBACK_IPV4_RE = /^127(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/u;
 
@@ -196,6 +188,12 @@ function parseOverdriveSignal(signal: string): OverdriveFleetCounters | null {
   };
 }
 
+function isSplitSynapse(state: CockpitStoreState): boolean {
+  return (
+    state.activeLens === "synapse" && !state.workspace.focus && state.workspace.order.length > 1
+  );
+}
+
 export const SynapticTopbar = memo(function SynapticTopbar({
   fusedStream = false,
   streamSlotRef,
@@ -306,19 +304,35 @@ export const SynapticTopbar = memo(function SynapticTopbar({
     const [roots, seats] = constellationSummary.split(":");
     return [Number(roots) || 0, Number(seats) || 0] as const;
   }, [constellationSummary]);
+  const splitPaneCount = useCockpitStore((state) =>
+    !fusedStream && isSplitSynapse(state) ? state.workspace.order.length : 0,
+  );
   const hasActiveThread = useCockpitStore((state) =>
-    !fusedStream && (state.activeLens === "synapse" || state.activeLens === "council")
+    !fusedStream &&
+    !isSplitSynapse(state) &&
+    (state.activeLens === "synapse" || state.activeLens === "council")
       ? Boolean(state.activeThreadId && state.shell.threadsById[state.activeThreadId])
       : false,
   );
   const activeThreadTitle = useCockpitStore((state) => {
-    if (fusedStream || (state.activeLens !== "synapse" && state.activeLens !== "council")) {
+    if (
+      fusedStream ||
+      isSplitSynapse(state) ||
+      (state.activeLens !== "synapse" && state.activeLens !== "council")
+    ) {
       return "";
     }
     return state.activeThreadId ? (state.shell.threadsById[state.activeThreadId]?.title ?? "") : "";
   });
   const activeProjectTitle = useCockpitStore((state) => {
-    if (fusedStream || state.activeLens !== "synapse" || !state.activeThreadId) return "";
+    if (
+      fusedStream ||
+      isSplitSynapse(state) ||
+      state.activeLens !== "synapse" ||
+      !state.activeThreadId
+    ) {
+      return "";
+    }
     const thread = state.shell.threadsById[state.activeThreadId];
     return thread ? (state.shell.projectsById[thread.projectId]?.title ?? "") : "";
   });
@@ -332,6 +346,9 @@ export const SynapticTopbar = memo(function SynapticTopbar({
           seats: activeSeats,
         });
       case "synapse":
+        if (splitPaneCount > 1) {
+          return t("SYNAPSE // {count} PANES", { count: splitPaneCount });
+        }
         if (hasActiveThread) {
           const projectPrefix = activeProjectTitle ? `${activeProjectTitle} / ` : "";
           return `${t("SYNAPSE")} // ${projectPrefix}${activeThreadTitle || t("Untitled thread")}`;
@@ -349,6 +366,7 @@ export const SynapticTopbar = memo(function SynapticTopbar({
   }, [
     fusedStream,
     activeLens,
+    splitPaneCount,
     activeProjectTitle,
     activeThreadTitle,
     hasActiveThread,
@@ -417,31 +435,6 @@ export const SynapticTopbar = memo(function SynapticTopbar({
           </span>
         )}
       </div>
-
-      {fusedStream ? null : (
-        <nav aria-label={t("Lenses")} data-slot="synaptic-lens-switcher" className="syn-lens-nav">
-          {TOPBAR_LENSES.map((lens) => {
-            const label = t(lens.labelKey);
-            return (
-              <button
-                key={lens.id}
-                type="button"
-                data-lens-tab={lens.id}
-                aria-current={activeLens === lens.id ? "page" : undefined}
-                aria-label={`${label} (${lens.shortcut})`}
-                title={`${label} (${lens.shortcut})`}
-                onClick={() => setActiveLens(lens.id)}
-                className="syn-lens-btn"
-              >
-                <span className="syn-lens-idx" aria-hidden="true">
-                  {lens.index}
-                </span>
-                {compact ? null : <span>{label}</span>}
-              </button>
-            );
-          })}
-        </nav>
-      )}
 
       <div className="flex shrink-0 items-center gap-2">
         {globalNeedsYouCount <= 0 ? null : (

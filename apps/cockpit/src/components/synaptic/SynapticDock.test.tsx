@@ -355,13 +355,15 @@ describe("SynapticDock command strip and fan", () => {
     expect(container.querySelector('[data-fan-item="focus"]')!.textContent).toContain("Exit focus");
   });
 
-  it("offers a way back to the workspace from a full lens", () => {
-    const setActiveLens = vi.fn();
-    useCockpitStore.setState({ activeLens: "constellation", setActiveLens });
-    render(<SynapticDock {...baseProps()} />);
-    act(() =>
-      container.querySelector<HTMLButtonElement>('[aria-label^="Back to workspace"]')!.click(),
+  it("keeps fixed strip slots without injecting a Workspace button on full lenses", () => {
+    useCockpitStore.setState({ activeLens: "constellation" });
+    render(
+      <SynapticDock {...baseProps()}>
+        <button type="button">Pane controls</button>
+      </SynapticDock>,
     );
-    expect(setActiveLens).toHaveBeenCalledWith("synapse");
+    expect(container.querySelector('[aria-label^="Back to workspace"]')).toBeNull();
+    expect(container.querySelector('[aria-label^="Threads"]')).not.toBeNull();
+    expect(container.textContent).toContain("Pane controls");
   });
 });

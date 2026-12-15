@@ -1,6 +1,6 @@
 import { SHORTCUT } from "../../state/workspaceShortcuts.ts";
 import { useT } from "../../i18n/index.ts";
-import { Command, MessagesSquare, Minimize2, PanelLeft, Settings, SquarePen } from "lucide-react";
+import { Command, Minimize2, PanelLeft, Settings, SquarePen } from "lucide-react";
 import {
   memo,
   Suspense,
@@ -408,31 +408,17 @@ export const SynapticDock = memo(function SynapticDock({
           </button>
         ) : null
       ) : (
-        <>
-          <button
-            type="button"
-            className="syn-strip-btn"
-            aria-pressed={navOpen}
-            aria-label={`${t("Threads")} (${SIDEBAR_SHORTCUT})`}
-            title={`${t("Threads")} (${SIDEBAR_SHORTCUT})`}
-            onClick={onToggleNav}
-          >
-            <PanelLeft className="h-3.5 w-3.5" aria-hidden="true" />
-            <span className="syn-strip-label">{t("Threads")}</span>
-          </button>
-          {activeLens !== "synapse" ? (
-            <button
-              type="button"
-              className="syn-strip-btn"
-              aria-label={t("Back to workspace ({keys})", { keys: SHORTCUT.synapse })}
-              title={t("Back to workspace ({keys})", { keys: SHORTCUT.synapse })}
-              onClick={() => setActiveLens("synapse")}
-            >
-              <MessagesSquare className="h-3.5 w-3.5" aria-hidden="true" />
-              <span className="syn-strip-label">{t("Workspace")}</span>
-            </button>
-          ) : null}
-        </>
+        <button
+          type="button"
+          className="syn-strip-btn"
+          aria-pressed={navOpen}
+          aria-label={`${t("Threads")} (${SIDEBAR_SHORTCUT})`}
+          title={`${t("Threads")} (${SIDEBAR_SHORTCUT})`}
+          onClick={onToggleNav}
+        >
+          <PanelLeft className="h-3.5 w-3.5" aria-hidden="true" />
+          <span className="syn-strip-label">{t("Threads")}</span>
+        </button>
       )}
 
       {children}

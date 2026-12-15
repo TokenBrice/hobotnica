@@ -81,12 +81,14 @@ export function PaneSwitcher({
   workspace,
   activeId,
   visible,
+  inWorkspace = true,
   onCount,
   onFocus,
 }: {
   readonly workspace: ChatWorkspace;
   readonly activeId: PaneId;
   readonly visible: readonly PaneId[];
+  readonly inWorkspace?: boolean;
   readonly onCount: (n: 2 | 3) => void;
   readonly onFocus: () => void;
 }) {
@@ -97,22 +99,23 @@ export function PaneSwitcher({
   return (
     <>
       <div role="group" aria-label={t("Conversation layout")} className="syn-layout-picker">
-        {activeId !== null ? (
-          <button
-            type="button"
-            aria-label={t("Focus current chat")}
-            title={t("Focus current chat")}
-            onClick={onFocus}
-            className="syn-strip-btn"
-          >
-            <Maximize2 size={14} />
-            <span>{t("Focus")}</span>
-          </button>
-        ) : null}
+        <button
+          type="button"
+          disabled={activeId === null}
+          aria-label={t("Focus current chat")}
+          title={t("Focus current chat")}
+          onClick={onFocus}
+          className="syn-strip-btn"
+        >
+          <Maximize2 size={14} />
+          <span>{t("Focus")}</span>
+        </button>
         <button
           type="button"
           className="syn-strip-btn"
-          aria-pressed={workspace.count === 2 && workspace.order.length >= 2}
+          aria-pressed={
+            inWorkspace && !workspace.focus && workspace.count === 2 && workspace.order.length >= 2
+          }
           aria-label={t("Show two panes")}
           title={t("Show two panes")}
           onClick={() => onCount(2)}
@@ -123,7 +126,9 @@ export function PaneSwitcher({
         <button
           type="button"
           className="syn-strip-btn"
-          aria-pressed={workspace.count === 3 && workspace.order.length >= 3}
+          aria-pressed={
+            inWorkspace && !workspace.focus && workspace.count === 3 && workspace.order.length >= 3
+          }
           aria-label={t("Show three panes")}
           title={t("Show three panes")}
           onClick={() => onCount(3)}
@@ -135,7 +140,12 @@ export function PaneSwitcher({
       {showTabs ? (
         <div className="syn-pane-tabs" aria-label={t("Open conversations")}>
           {workspace.order.map((id, i) => (
-            <PaneTab key={id ?? ""} id={id} number={i + 1} active={activeId === id} />
+            <PaneTab
+              key={id ?? ""}
+              id={id}
+              number={i + 1}
+              active={inWorkspace && activeId === id}
+            />
           ))}
         </div>
       ) : null}
