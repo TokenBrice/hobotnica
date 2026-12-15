@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import {
   memo,
+  Suspense,
   useDeferredValue,
   useEffect,
   useId,
@@ -41,6 +42,7 @@ import {
 } from "react";
 import { useShallow } from "zustand/react/shallow";
 
+import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 import { localizedActivityTitle } from "./activityTitle.ts";
 import { useT, type Translator } from "../i18n/index.ts";
 import {
@@ -1119,6 +1121,10 @@ function PermissionsPill({
   );
 }
 
+const VoiceControls = retryableLazy(() =>
+  import("./VoiceControls.tsx").then((mod) => ({ default: mod.VoiceControls })),
+);
+
 export const Composer = memo(function Composer({
   recipient,
   draftKey,
@@ -1147,6 +1153,9 @@ export const Composer = memo(function Composer({
 }: ComposerProps) {
   const t = useT("composer");
   const settings = useCockpitStore((state) => state.settings);
+  const voiceEnabled = settings?.voice?.enabled === true;
+  const voiceBusy = useCockpitStore((state) => state.voiceBusyDraftKey === draftKey);
+  const [voiceTriggerHost, setVoiceTriggerHost] = useState<HTMLDivElement | null>(null);
   const serverDraining = useCockpitStore(
     (state) => state.serverConfig.config?.drainState?.draining === true,
   );
@@ -1727,6 +1736,7 @@ export const Composer = memo(function Composer({
   const triggerSubmit = async (intent: ComposerSendIntent) => {
     if (
       submitting ||
+      voiceBusy ||
       !canSubmit ||
       hasBlockingAttachments ||
       hasBlockingDraftUploads(draftKey) ||
@@ -1891,7 +1901,12 @@ export const Composer = memo(function Composer({
   };
 
   const submitDisabled =
-    !hasContent || submitting || !canSubmit || hasBlockingAttachments || runChangeReview !== null;
+    !hasContent ||
+    submitting ||
+    voiceBusy ||
+    !canSubmit ||
+    hasBlockingAttachments ||
+    runChangeReview !== null;
   const textareaStyle = { fieldSizing: "content" } as CSSProperties;
   const showAttachmentStrip =
     canUndoDictation ||
@@ -2460,6 +2475,7 @@ export const Composer = memo(function Composer({
             ) : null}
             <textarea
               ref={textareaRef}
+              data-draft-key={voiceEnabled ? draftKey : undefined}
               value={storedDraft.text}
               data-syntax-active={syntaxHighlightActive ? "true" : undefined}
               onChange={(event) => {
@@ -2511,6 +2527,18 @@ export const Composer = memo(function Composer({
           </div>
 
           <div ref={barRef} className="hud-composer-bar">
+            {voiceEnabled ? (
+              <PanelErrorBoundary inline panelName={t("Voice recording")}>
+                <Suspense fallback={null}>
+                  <VoiceControls
+                    draftKey={draftKey}
+                    projectId={effectiveProjectId}
+                    triggerHost={voiceTriggerHost}
+                    getTextarea={() => textareaRef.current}
+                  />
+                </Suspense>
+              </PanelErrorBoundary>
+            ) : null}
             {hasTelemetry ? (
               <div className="hud-composer-telemetry" data-composer-telemetry="true">
                 {shellThread?.worktreePath ? (
@@ -2595,7 +2623,11 @@ export const Composer = memo(function Composer({
               data-interaction-mode={interactionMode}
               data-has-split-cta={hasSplitCta ? "true" : undefined}
             >
-              <div className="hud-deck-seg hud-deck-attach" data-deck-seg="attach">
+              <div
+                ref={voiceEnabled ? setVoiceTriggerHost : null}
+                className="hud-deck-seg hud-deck-attach"
+                data-deck-seg="attach"
+              >
                 <input
                   ref={fileInputRef}
                   type="file"

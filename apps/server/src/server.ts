@@ -79,6 +79,9 @@ import * as GitManager from "./git/GitManager.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as ServerOwnership from "./serverOwnership.ts";
 import * as ServerSettings from "./serverSettings.ts";
+import * as VoiceCapture from "./voice/VoiceCapture.ts";
+import * as VoiceTranscription from "./voice/VoiceTranscription.ts";
+import * as VoiceSessionService from "./voice/VoiceSessionService.ts";
 import * as ProjectEnrichmentService from "./project/ProjectEnrichmentService.ts";
 import * as NativeAppIconResolver from "./assets/NativeAppIconResolver.ts";
 import * as AntigravityInstallation from "./provider/AntigravityInstallation.ts";
@@ -414,6 +417,9 @@ const layerProviderInstallationRefresh = Layer.effectDiscard(
 );
 
 const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
+  VoiceSessionService.layer.pipe(
+    Layer.provide(Layer.merge(VoiceCapture.layer, VoiceTranscription.layer)),
+  ),
   layerThreadSettlementWorker,
   layerIdleCompactionWorker,
   StorageCleanup.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),

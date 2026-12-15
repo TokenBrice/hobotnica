@@ -10,6 +10,10 @@ type RpcActionKeys =
   | "getQuotaSwitchOffer"
   | "switchQuotaAndContinue"
   | "getQuotaPools"
+  | "getVoiceStatus"
+  | "testVoiceEndpoint"
+  | "stopVoiceCapture"
+  | "cancelVoiceCapture"
   | "focusInClaudeVille"
   | "searchThreads"
   | "getPullRequestSummary"
@@ -47,6 +51,10 @@ export function createRpcActions(ctx: StoreContext): Pick<CockpitStoreState, Rpc
     switchQuotaAndContinue: (input) =>
       ctx.client().callUnaryWithRetry("orchestration.switchQuotaAndContinue", input),
     getQuotaPools: () => call("orchestration.getQuotaPools", {}),
+    getVoiceStatus: forward(ctx, "voice.getStatus"),
+    testVoiceEndpoint: forward(ctx, "voice.testEndpoint"),
+    stopVoiceCapture: forward(ctx, "voice.stopCapture"),
+    cancelVoiceCapture: forward(ctx, "voice.cancelCapture"),
     focusInClaudeVille: forward(ctx, "claudeville.focus"),
     searchThreads: forward(ctx, "orchestration.searchThreads"),
     getPullRequestSummary: forward(ctx, "pullRequests.summary"),

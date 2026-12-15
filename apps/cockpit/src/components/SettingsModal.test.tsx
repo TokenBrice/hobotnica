@@ -289,6 +289,108 @@ describe("SettingsModal", () => {
     resetClaudeVillePortraitCacheForTest();
   });
 
+  it("probes local capture, validates speech settings and controls the independent dictation bridge in Voice", async () => {
+    const local = { baseUrl: "http://127.0.0.1:8000", model: "Systran/faster-whisper-small" };
+    const settings = makeSettings({
+      voice: {
+        enabled: false,
+        deviceId: null,
+        externalDictationBridgeEnabled: false,
+        language: "auto",
+        maxDurationMs: 300_000,
+        local,
+      },
+    });
+    const updateSettings = vi.fn().mockResolvedValue(settings);
+    const status = {
+      platformSupported: true,
+      pwRecordAvailable: true,
+      pipewireSocketPresent: true,
+      activeCaptureId: null,
+      devices: [{ id: "mic0", label: "USB mic" }],
+      issues: [],
+    };
+    const getVoiceStatus = vi
+      .fn()
+      .mockResolvedValue(status)
+      .mockResolvedValueOnce({
+        ...status,
+        pwRecordAvailable: false,
+        issues: [{ code: "pw_record_missing", message: "Install pw-record" }],
+      });
+    const testVoiceEndpoint = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, latencyMs: 21 })
+      .mockResolvedValueOnce({ ok: false, latencyMs: 0, detail: "Service refused connection" });
+    useCockpitStore.setState({ settings, updateSettings, getVoiceStatus, testVoiceEndpoint });
+    act(() => {
+      root.render(<SettingsModal open tab="voice" onTabChange={vi.fn()} onClose={vi.fn()} />);
+    });
+    await act(() => vi.dynamicImportSettled());
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Install pw-record");
+    await act(async () => findButtonByText(container, "Refresh")!.click());
+    expect(getVoiceStatus).toHaveBeenCalledTimes(2);
+    expect(container.querySelector("#settings-group-voice .stg-stamp")?.textContent).toBe("Ready");
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>("#settings-voice-enabled")!.click(),
+    );
+    expect(updateSettings).toHaveBeenLastCalledWith({ patch: { voice: { enabled: true } } });
+    const input = container.querySelector<HTMLSelectElement>('select[aria-hidden="true"]')!;
+    expect(input.textContent).toContain("USB mic");
+    await act(async () => setSelectValue(input, "mic0"));
+    expect(updateSettings).toHaveBeenLastCalledWith({ patch: { voice: { deviceId: "mic0" } } });
+    const probe = findButtonByText(container, "Test connection")!;
+    await act(async () => probe.click());
+    expect(testVoiceEndpoint).toHaveBeenCalledWith(local);
+    expect(container.textContent).toContain("OK · 21 ms");
+    const url = container.querySelector<HTMLInputElement>("#settings-voice-url")!;
+    const save = findButtonByText(container, /^Save$/)!;
+    for (const invalid of [
+      "https://example.com",
+      "http://127.1",
+      "http://localhost@elsewhere",
+      "http://localhost?a=1",
+      "http://localhost/#",
+      "file://localhost",
+    ]) {
+      act(() => setInputValue(url, invalid));
+      expect(probe.disabled).toBe(true);
+      expect(save.disabled).toBe(true);
+      expect(url.getAttribute("aria-invalid")).toBe("true");
+      expect(container.textContent).not.toContain("OK · 21 ms");
+    }
+    const custom = { baseUrl: "http://[::1]:8888/stt", model: "local-model" };
+    act(() => {
+      setInputValue(url, custom.baseUrl);
+      setInputValue(
+        container.querySelector<HTMLInputElement>("#settings-voice-model")!,
+        custom.model,
+      );
+    });
+    await act(async () => probe.click());
+    expect(testVoiceEndpoint).toHaveBeenLastCalledWith(custom);
+    expect(container.textContent).toContain("Service refused connection");
+    await act(async () => save.click());
+    expect(updateSettings).toHaveBeenLastCalledWith({ patch: { voice: { local: custom } } });
+
+    const dictation = container.querySelector<HTMLButtonElement>("#settings-external-dictation")!;
+    expect(dictation.getAttribute("aria-checked")).toBe("false");
+    expect(container.textContent).not.toContain("dictation-bridge-token");
+    await act(async () => dictation.click());
+    const voice = { externalDictationBridgeEnabled: true };
+    expect(updateSettings).toHaveBeenLastCalledWith({ patch: { voice } });
+    act(() => {
+      useCockpitStore.setState({
+        settings: { ...settings, voice: { ...settings.voice!, ...voice } },
+      });
+    });
+    expect(dictation.getAttribute("aria-checked")).toBe("true");
+    expect(container.textContent).toContain("POST /api/integrations/dictation/draft");
+    expect(container.textContent).toContain(
+      "$HOBOTNICA_HOME/userdata/secrets/dictation-bridge-token",
+    );
+  });
+
   it("edits quota preferences and 3-layer failover chain dropdowns without raw JSON", async () => {
     const codex = makeSettingsProvider({
       instanceId: "codex",
@@ -522,7 +624,7 @@ describe("SettingsModal", () => {
 
     // ClaudeVille Bridge is folded into General -> Integrations (4 tabs total).
     expect(findButtonByText(container, "ClaudeVille Bridge")).toBeNull();
-    expect(primarySettingsTabs(container)).toHaveLength(4);
+    expect(primarySettingsTabs(container)).toHaveLength(5);
     act(() => {
       findButtonByText(container, "General")!.click();
     });
@@ -2327,7 +2429,7 @@ describe("SettingsModal", () => {
 
       const dialog = container.querySelector<HTMLElement>('[role="dialog"]')!;
       const tabs = primarySettingsTabs(dialog);
-      expect(tabs).toHaveLength(4);
+      expect(tabs).toHaveLength(5);
       expect(tabs[0]!.getAttribute("aria-controls")).toBe("settings-tabpanel-providers");
       expect(dialog.querySelector('[role="tabpanel"]')?.id).toBe("settings-tabpanel-providers");
 
@@ -2356,6 +2458,13 @@ describe("SettingsModal", () => {
         );
       });
       expect(tabs[3]!.getAttribute("aria-selected")).toBe("true");
+      expect(dialog.querySelector('[role="tabpanel"]')?.id).toBe("settings-tabpanel-voice");
+      act(() => {
+        tabs[3]!.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(tabs[4]!.getAttribute("aria-selected")).toBe("true");
       expect(dialog.textContent).toContain("Select numbered visible model in Model Picker");
       expect(dialog.textContent).not.toContain("Select favorite model inside Model Picker");
 
@@ -2364,11 +2473,11 @@ describe("SettingsModal", () => {
           new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }),
         );
       });
-      expect(tabs[3]!.getAttribute("aria-selected")).toBe("true");
-      expect(document.activeElement).toBe(tabs[3]);
+      expect(tabs[4]!.getAttribute("aria-selected")).toBe("true");
+      expect(document.activeElement).toBe(tabs[4]);
 
       act(() => {
-        tabs[3]!.dispatchEvent(
+        tabs[4]!.dispatchEvent(
           new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true }),
         );
       });
@@ -3701,20 +3810,7 @@ describe("SettingsModal", () => {
     });
     expect(updateSettings).toHaveBeenLastCalledWith({ patch: { waylandPresence: true } });
 
-    const dictation = container.querySelector<HTMLButtonElement>("#settings-external-dictation")!;
-    expect(dictation.getAttribute("aria-checked")).toBe("false");
-    expect(container.textContent).not.toContain("dictation-bridge-token");
-    await act(async () => dictation.click());
-    const voice = { externalDictationBridgeEnabled: true };
-    expect(updateSettings).toHaveBeenLastCalledWith({ patch: { voice } });
-    act(() => {
-      useCockpitStore.setState({ settings: { ...settings, voice } });
-    });
-    expect(dictation.getAttribute("aria-checked")).toBe("true");
-    expect(container.textContent).toContain("POST /api/integrations/dictation/draft");
-    expect(container.textContent).toContain(
-      "$HOBOTNICA_HOME/userdata/secrets/dictation-bridge-token",
-    );
+    expect(container.querySelector("#settings-external-dictation")).toBeNull();
 
     const notificationsGroup = container.querySelector<HTMLElement>(
       '[role="group"][aria-label="Desktop notifications"]',

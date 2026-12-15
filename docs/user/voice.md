@@ -1,10 +1,31 @@
-# External Wayland dictation bridge
+# Voice dictation
+
+Dictation inserts text into the composer for you to review. It never sends a message. Built-in recording and the external bridge are independent and both start off.
+
+## Set up built-in recording
+
+1. On the Linux machine running the Hobotnica server, start PipeWire and make sure the server can run `pw-record`. The microphone belongs to that machine, even if you open the cockpit elsewhere.
+2. Run a local OpenAI-compatible speech-to-text service such as Speaches or faster-whisper-server. Make sure the model you intend to use is available there.
+3. Open **Settings -> Voice**. Check the PipeWire and `pw-record` status. Choose **System default** or a detected microphone. **Refresh** checks the devices again. Device discovery uses `pactl`. The system default still works without a device list.
+4. Under **Local speech-to-text**, enter the base URL (default `http://127.0.0.1:8000`) and model (default `Systran/faster-whisper-small`). Use an HTTP or HTTPS loopback address without credentials, query or fragment. Leave off `/v1/audio/transcriptions`, which Hobotnica adds when posting the recording.
+5. Select **Test connection** to check reachability and latency without recording audio. This checks `/v1/models` and falls back to `/health` on a 404. A successful probe does not verify the model. Choose **Save** to apply changes to the URL and model.
+6. Choose **Auto (multilingual)** or a language, select a maximum duration of 60, 120, 180 or 300 seconds, and turn on **Enable voice recording**.
+
+## Dictate into a draft
+
+Place the cursor or select text in the composer. Click the microphone, speak, then click **Stop recording**. The meter and timer show recording activity. Reaching the time limit also stops recording and transcribes the captured audio. To discard a recording or pending transcript, click **Cancel recording** or press **Esc**. Open menus and overlays close first.
+
+You can switch panes and stop or cancel from another pane. The transcript goes to the draft where you started. It replaces the selection or lands at the cursor. If you edited that draft in the meantime, the transcript goes at the end. Sending from that composer is disabled until the recording finishes or you cancel.
+
+**Undo** restores the draft text from immediately before insertion, including edits made during recording. It remains available until you edit, submit or clear that draft, dictate again, or reset the session.
+
+## External Wayland dictation bridge
 
 Use a dictation tool to put text in a Hobotnica draft. Your tool handles the microphone and speech recognition. Hobotnica receives text only and never sends the draft automatically.
 
-1. Open **Settings -> General -> Integrations** and turn on **External dictation bridge** under **Desktop**. It starts off.
+1. Open **Settings -> Voice** and turn on **External dictation bridge**. It starts off.
 2. Keep a signed-in cockpit window visible. Select the pane where you want the text.
-3. Send a transcript using the helper below. Review the draft before sending. **Undo** restores the text from before the latest dictation until you edit, submit or clear that draft, dictate again, or reset the session.
+3. Send a transcript using the helper below. Review the draft before sending. The same **Undo** control works here.
 
 ## Send a transcript
 

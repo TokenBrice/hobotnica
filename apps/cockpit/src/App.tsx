@@ -1,3 +1,4 @@
+import { cancelActiveVoiceCapture } from "./state/voiceBridge.ts";
 import { isCouncilInspection } from "./state/store/attentionSlice.ts";
 import { useInterruptedFocus } from "./state/useInterruptedFocus.ts";
 import { ReadingSuspended } from "./components/ReadingVisibility.ts";
@@ -869,6 +870,7 @@ function CockpitWorkspace() {
         currentState.setNavOverlayOpen(false);
         return true;
       }
+      if (cancelActiveVoiceCapture()) return true;
       if (isEditableElement(target)) return false;
       if (currentState.compareOpen) {
         currentState.setCompareOpen(false);

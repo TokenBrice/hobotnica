@@ -9,6 +9,7 @@ import * as Rpc from "effect/rpc/Rpc";
 import * as RpcMessage from "effect/rpc/RpcMessage";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as Schema from "effect/Schema";
+import { VoiceStatusResult, VoiceCaptureSessionEvent } from "./voice.ts";
 import { format } from "vite-plus/fmt";
 
 import goldenFixture from "./__fixtures__/orchestrationV2.golden.json" with { type: "json" };
@@ -188,6 +189,10 @@ const serverConfigStreamCodec = Schema.toCodecJson(ServerConfigStreamEvent);
 const encodeServerConfigStreamEvent = Schema.encodeSync(serverConfigStreamCodec);
 const decodeServerConfigStreamEvent = Schema.decodeUnknownSync(serverConfigStreamCodec);
 
+const encodeVoiceStatusResult = Schema.encodeSync(Schema.toCodecJson(VoiceStatusResult));
+const encodeVoiceCaptureSessionEvent = Schema.encodeSync(
+  Schema.toCodecJson(VoiceCaptureSessionEvent),
+);
 const encodeCockpitUiCommand = Schema.encodeSync(Schema.toCodecJson(CockpitUiCommand));
 
 const commandOutputCodec = Schema.toCodecJson(OrchestrationV2CommandOutputFrame);
@@ -2878,6 +2883,27 @@ function buildCockpitWireGoldenFixtures() {
 
   const auxiliary = {
     ...buildSubagentWireFixtures(),
+    voiceStatus: toPlainJson(
+      encodeVoiceStatusResult({
+        platformSupported: true,
+        pwRecordAvailable: true,
+        pipewireSocketPresent: true,
+        activeCaptureId: null,
+        devices: [{ id: "mic", label: "Microphone" }],
+        issues: [],
+      }),
+    ),
+    voiceCaptureEvent: toPlainJson(
+      encodeVoiceCaptureSessionEvent({
+        type: "completed",
+        captureId: "capture-1",
+        text: "Hello",
+        rawText: "Hello",
+        cleaned: false,
+        durationMs: 1300,
+        truncatedByCap: false,
+      }),
+    ),
     insertDictation: toPlainJson(
       encodeCockpitUiCommand({
         type: "insertDictation",

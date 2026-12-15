@@ -4888,8 +4888,8 @@
             "phase": "final_answer",
             "messageId": "msg-assistant-2",
             "text": "",
-            "textOmitted": true,
-            "streaming": false
+            "streaming": false,
+            "textOmitted": true
           }
         }
       },
@@ -6450,7 +6450,15 @@
         },
         "settings": {
           "voice": {
-            "externalDictationBridgeEnabled": false
+            "enabled": false,
+            "externalDictationBridgeEnabled": false,
+            "deviceId": null,
+            "maxDurationMs": 300000,
+            "language": "auto",
+            "local": {
+              "baseUrl": "http://127.0.0.1:8000",
+              "model": "Systran/faster-whisper-small"
+            }
           },
           "waylandPresence": false,
           "desktopNotifications": "off",
@@ -6675,7 +6683,15 @@
       "payload": {
         "settings": {
           "voice": {
-            "externalDictationBridgeEnabled": false
+            "enabled": false,
+            "externalDictationBridgeEnabled": false,
+            "deviceId": null,
+            "maxDurationMs": 300000,
+            "language": "auto",
+            "local": {
+              "baseUrl": "http://127.0.0.1:8000",
+              "model": "Systran/faster-whisper-small"
+            }
           },
           "waylandPresence": false,
           "desktopNotifications": "off",
@@ -6929,6 +6945,28 @@
         }
       ],
       "nextCursor": null
+    },
+    "voiceStatus": {
+      "platformSupported": true,
+      "pwRecordAvailable": true,
+      "pipewireSocketPresent": true,
+      "activeCaptureId": null,
+      "devices": [
+        {
+          "id": "mic",
+          "label": "Microphone"
+        }
+      ],
+      "issues": []
+    },
+    "voiceCaptureEvent": {
+      "type": "completed",
+      "captureId": "capture-1",
+      "text": "Hello",
+      "rawText": "Hello",
+      "cleaned": false,
+      "durationMs": 1300,
+      "truncatedByCap": false
     },
     "insertDictation": {
       "type": "insertDictation",

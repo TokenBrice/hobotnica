@@ -1,6 +1,18 @@
 import type { Messages } from "../index.ts";
 
 export default {
+  "Voice recording": "Снимање гласа",
+  "Start recording": "Покрени снимање",
+  "Stop recording": "Заустави снимање",
+  "Cancel recording (Esc)": "Откажи снимање (Esc)",
+  "Voice settings": "Подешавања гласа",
+  "Starting microphone...": "Покретање микрофона...",
+  Recording: "Снимање је у току",
+  "Recording in another pane": "Снимање у другом окну",
+  "Processing audio in another pane": "Обрада звука у другом окну",
+  "Transcribing...": "Претварање говора у текст...",
+  "Cleaning transcript...": "Сређивање транскрипта...",
+  "Recording limit reached": "Достигнуто је ограничење трајања снимка",
   "Dictated text inserted": "Диктирани текст је уметнут",
   Undo: "Опозови",
   // ModelPicker

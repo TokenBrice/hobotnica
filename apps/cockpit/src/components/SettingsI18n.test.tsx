@@ -122,7 +122,7 @@ describe("Settings Serbian Cyrillic localization", () => {
 
     expect(
       primaryTabs(container).map((tab) => tab.querySelector(".stg-tab-label")?.textContent),
-    ).toEqual(["Providers & Auth", "General", "Teams & Rosters", "Keybindings"]);
+    ).toEqual(["Providers & Auth", "General", "Teams & Rosters", "Voice", "Keybindings"]);
 
     await switchLanguage("sr-Cyrl");
 
@@ -131,12 +131,14 @@ describe("Settings Serbian Cyrillic localization", () => {
       "Провајдери и пријава",
       "Опште",
       "Тимови и састави",
+      "Глас",
       "Пречице",
     ]);
     expect(tabs.map((tab) => tab.id)).toEqual([
       "settings-tab-providers",
       "settings-tab-general",
       "settings-tab-teams",
+      "settings-tab-voice",
       "settings-tab-keybindings",
     ]);
     expect(tabs[1]!.textContent).toContain("Интерфејс, подразумевано, пројекти");
@@ -145,6 +147,7 @@ describe("Settings Serbian Cyrillic localization", () => {
       "Providers & Auth",
       "General",
       "Teams & Rosters",
+      "Voice",
       "Keybindings",
     ]);
     expect(container.querySelector('[role="dialog"]')?.getAttribute("aria-label")).toBe(

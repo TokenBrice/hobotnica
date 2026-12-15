@@ -38,7 +38,9 @@ import { ServerSettingsService } from "../serverSettings.ts";
 import * as CockpitUiCommandHub from "./CockpitUiCommandHub.ts";
 import * as DictationDraft from "./DictationDraft.ts";
 
-const enabled = { voice: { externalDictationBridgeEnabled: true } };
+const enabled = {
+  voice: { ...DEFAULT_SERVER_SETTINGS.voice, externalDictationBridgeEnabled: true },
+};
 const platform = Layer.mergeAll(
   NodeServices.layer,
   PlatformNodeCrypto.layer,

@@ -82,6 +82,7 @@ import * as LocalAuth from "./security/LocalAuth.ts";
 import * as ServerSecretStore from "./security/ServerSecretStore.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as ServerSettings from "./serverSettings.ts";
+import * as VoiceSessionService from "./voice/VoiceSessionService.ts";
 import * as VcsStatusBroadcaster from "./vcs/VcsStatusBroadcaster.ts";
 import * as WorkspaceEntries from "./workspace/WorkspaceEntries.ts";
 import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
@@ -139,6 +140,11 @@ const EXPECTED_MOUNTED_WS_RPC_TAGS = [
   "system.cancelDrain",
   "system.requestDrainAndRestart",
   "vcs.listRefs",
+  "voice.cancelCapture",
+  "voice.captureSession",
+  "voice.getStatus",
+  "voice.stopCapture",
+  "voice.testEndpoint",
 ] as const;
 
 const EXPECTED_PUBLIC_DISPATCH_COMMAND_TYPES = [
@@ -188,12 +194,12 @@ function makeMockHandle() {
 }
 
 describe("mounted WS RPC surface", () => {
-  it("mounts the exact set of 50 WS RPC tags", () => {
+  it("mounts the exact set of 55 WS RPC tags", () => {
     const serverTags = [...ServerWsRpcGroup.requests.keys()].toSorted();
     const contractTags = [...WsRpcGroup.requests.keys()].toSorted();
     const aggregateTags = Object.keys(RPC_AGGREGATES).toSorted();
 
-    expect(serverTags).toHaveLength(50);
+    expect(serverTags).toHaveLength(55);
     expect(serverTags).toEqual([...EXPECTED_MOUNTED_WS_RPC_TAGS]);
     expect(contractTags).toEqual([...EXPECTED_MOUNTED_WS_RPC_TAGS]);
     expect(aggregateTags).toEqual([...EXPECTED_MOUNTED_WS_RPC_TAGS]);
@@ -561,6 +567,7 @@ describe("server.refreshProviders", () => {
       Layer.mock(LocalAuth.LocalAuth)({}),
       Layer.mock(AssetSigner.AssetSigner)({}),
       Layer.mock(WorkspacePreviewRevisions.WorkspacePreviewRevisions)({}),
+      Layer.mock(VoiceSessionService.VoiceSessionService)({}),
       options.serverSettings ?? ServerSettings.layerTest(),
       FeatureFlags.layerTest(),
       options.providerRegistry,
@@ -570,6 +577,50 @@ describe("server.refreshProviders", () => {
       Layer.provideMerge(configTest("t3-ws-refresh-providers-")),
       Layer.provideMerge(layerNodePlatform),
     );
+
+  it.effect(
+    "rejects non-owner voice probes and recording streams before accessing the workstation",
+    () =>
+      Effect.gen(function* () {
+        const services = makeUnusedWsServices({
+          providerRegistry: Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+          providerInstances: Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({}),
+        });
+        const client = yield* RpcTest.makeClient(
+          RpcGroup.make(
+            WsRpcGroup.requests.get(WS_METHODS.voiceGetStatus)!,
+            WsRpcGroup.requests.get(WS_METHODS.voiceCaptureSession)!,
+            WsRpcGroup.requests.get(WS_METHODS.voiceStopCapture)!,
+            WsRpcGroup.requests.get(WS_METHODS.voiceCancelCapture)!,
+            WsRpcGroup.requests.get(WS_METHODS.voiceTestEndpoint)!,
+          ),
+        ).pipe(
+          Effect.provide(
+            layerWsRpc(
+              {
+                sessionId: AuthSessionId.make("limited-voice"),
+                subject: "limited" as unknown as LocalAuth.LocalAuthSession["subject"],
+                method: "browser-session-cookie",
+                scopes: [],
+              },
+              { secretReferences: true },
+            ).pipe(Layer.provide(services)),
+          ),
+        );
+        const status = yield* Effect.flip(client[WS_METHODS.voiceGetStatus]({}));
+        const stream = yield* Effect.flip(
+          Stream.runDrain(client[WS_METHODS.voiceCaptureSession]({})),
+        );
+        const stop = yield* Effect.flip(client[WS_METHODS.voiceStopCapture]({}));
+        const cancel = yield* Effect.flip(client[WS_METHODS.voiceCancelCapture]({}));
+        const testEndpoint = yield* Effect.flip(client[WS_METHODS.voiceTestEndpoint]({}));
+        expect(status._tag).toBe("EnvironmentAuthorizationError");
+        expect(stream._tag).toBe("EnvironmentAuthorizationError");
+        expect(stop._tag).toBe("EnvironmentAuthorizationError");
+        expect(cancel._tag).toBe("EnvironmentAuthorizationError");
+        expect(testEndpoint._tag).toBe("EnvironmentAuthorizationError");
+      }),
+  );
 
   it.effect(
     "uses the durable task clock and outcome in the mounted subagent page with a newer overlay",

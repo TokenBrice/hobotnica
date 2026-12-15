@@ -1,0 +1,359 @@
+import {
+  VOICE_MAX_DURATION_MS,
+  VOICE_PCM_CHANNELS,
+  VOICE_PCM_MAX_BYTES,
+  VOICE_PCM_SAMPLE_RATE,
+  VoiceCaptureError,
+  type VoiceAudioDevice,
+  type VoiceCancelCaptureResult,
+  type VoiceCaptureSessionEvent,
+  type VoiceStatusIssue,
+  type VoiceStatusResult,
+  type VoiceStopCaptureResult,
+} from "@hobotnica/contracts";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
+import type * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as Queue from "effect/Queue";
+import * as Ref from "effect/Ref";
+import type * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
+import { computePcm16Levels, encodePcm16Wav } from "./wav.ts";
+
+interface CaptureInput {
+  readonly ownerConnection: symbol;
+  readonly deviceId: string | null;
+  readonly maxDurationMs: number;
+}
+type Level = Extract<VoiceCaptureSessionEvent, { type: "level" }>;
+type Reason = "stop" | "cancel" | "cap";
+interface Slot {
+  readonly ownerConnection: symbol;
+  readonly captureId: string;
+  readonly finish: Deferred.Deferred<Reason, VoiceCaptureError>;
+}
+interface VoiceActiveCaptureHandle {
+  readonly captureId: string;
+  readonly startedAtMs: number;
+  readonly levels: Stream.Stream<Level>;
+  readonly result: Effect.Effect<
+    null | {
+      readonly wavBytes: Uint8Array;
+      readonly durationMs: number;
+      readonly truncatedByCap: boolean;
+    },
+    VoiceCaptureError
+  >;
+}
+
+export class VoiceCapture extends Context.Service<
+  VoiceCapture,
+  {
+    readonly getStatus: Effect.Effect<VoiceStatusResult>;
+    readonly startCapture: (
+      input: CaptureInput,
+    ) => Effect.Effect<VoiceActiveCaptureHandle, VoiceCaptureError, Scope.Scope>;
+    readonly stopCapture: (
+      ownerConnection: symbol,
+      captureId?: string,
+    ) => Effect.Effect<VoiceStopCaptureResult>;
+    readonly cancelCapture: (
+      ownerConnection: symbol,
+      captureId?: string,
+    ) => Effect.Effect<VoiceCancelCaptureResult>;
+  }
+>()("hobotnica/voice/VoiceCapture") {}
+
+const validDevice = (id: string) =>
+  id.trim().length > 0 &&
+  id.length <= 256 &&
+  !id.trimStart().startsWith("-") &&
+  !/\p{Cc}/u.test(id);
+
+const terminate = Effect.fn("VoiceCapture.terminate")(function* (
+  child: ChildProcessSpawner.ChildProcessHandle,
+) {
+  const running = child.isRunning.pipe(Effect.orElseSucceed(() => true));
+  if (!(yield* running)) return;
+  // The Node spawner may wait for process exit inside kill itself.
+  yield* child.kill({ killSignal: "SIGTERM" }).pipe(
+    Effect.ignore,
+    Effect.andThen(Effect.ignore(child.exitCode)),
+    Effect.timeoutOrElse({
+      duration: "1 second",
+      orElse: Effect.fn("VoiceCapture.forceKill")(function* () {
+        if (yield* running) yield* Effect.ignore(child.kill({ killSignal: "SIGKILL" }));
+      }),
+    }),
+  );
+});
+
+const make = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const platform = yield* HostProcess.Platform;
+  const env = yield* HostProcess.Environment;
+  const active = yield* Ref.make<Slot | null>(null);
+  let nextId = 0;
+
+  const executable = Effect.fn("VoiceCapture.executable")(function* (name: string) {
+    for (const dir of env.PATH?.split(":") ?? []) {
+      if (!path.isAbsolute(dir)) continue;
+      const file = path.join(dir, name);
+      const usable = yield* fs.stat(file).pipe(
+        Effect.map((info) => info.type === "File" && (info.mode & 0o111) !== 0),
+        Effect.orElseSucceed(() => false),
+      );
+      if (usable) return file;
+    }
+    return null;
+  });
+  const probe = Effect.fn("VoiceCapture.probe")(function* () {
+    const platformSupported = platform === "linux";
+    const runtime = env.PIPEWIRE_RUNTIME_DIR || env.XDG_RUNTIME_DIR;
+    const remote = env.PIPEWIRE_REMOTE || "pipewire-0";
+    const socket = path.isAbsolute(remote) ? remote : runtime ? path.resolve(runtime, remote) : "";
+    const pipewireSocketPresent =
+      platformSupported &&
+      !!socket &&
+      (yield* fs.stat(socket).pipe(
+        Effect.map((info) => info.type === "Socket"),
+        Effect.orElseSucceed(() => false),
+      ));
+    const recorder = platformSupported ? yield* executable("pw-record") : null;
+    const issues: VoiceStatusIssue[] = [];
+    if (!platformSupported)
+      issues.push({ code: "unsupported_platform", message: "Voice capture requires Linux." });
+    else {
+      if (!recorder)
+        issues.push({
+          code: "pw_record_missing",
+          message: "Install pw-record and add it to the server PATH.",
+        });
+      if (!pipewireSocketPresent)
+        issues.push({
+          code: "pipewire_unavailable",
+          message: "Start PipeWire and check the server runtime directory.",
+        });
+    }
+    return { platformSupported, recorder, pipewireSocketPresent, issues };
+  });
+  const listDevices = Effect.fn("VoiceCapture.listDevices")(
+    function* () {
+      const pactl = yield* executable("pactl");
+      if (!pactl) return [];
+      const child = yield* spawner.spawn(
+        ChildProcess.make(pactl, ["list", "short", "sources"], {
+          shell: false,
+          stdin: "ignore",
+          stdout: "pipe",
+          stderr: "ignore",
+          forceKillAfter: "1 second",
+        }),
+      );
+      const output = yield* child.stdout.pipe(Stream.decodeText(), Stream.mkString);
+      if ((yield* child.exitCode) !== 0) return [];
+      const devices: VoiceAudioDevice[] = [];
+      for (const line of output.split("\n")) {
+        const id = line.split("\t")[1];
+        if (id && validDevice(id)) devices.push({ id, label: id });
+      }
+      return devices;
+    },
+    Effect.scoped,
+    Effect.timeout("2 seconds"),
+    Effect.orElseSucceed(() => []),
+  );
+  const getStatus = Effect.fn("VoiceCapture.getStatus")(function* () {
+    const { recorder, ...status } = yield* probe();
+    const devices = status.pipewireSocketPresent ? yield* listDevices() : [];
+    return {
+      ...status,
+      devices,
+      pwRecordAvailable: recorder !== null,
+      activeCaptureId: (yield* Ref.get(active))?.captureId ?? null,
+    };
+  });
+
+  const record = Effect.fn("VoiceCapture.record")(function* (
+    input: CaptureInput,
+    slot: Slot,
+    ready: Deferred.Deferred<number, VoiceCaptureError>,
+    levels: Queue.Queue<Level, Cause.Done>,
+  ) {
+    yield* Effect.acquireRelease(
+      Ref.modify(active, (current) => [current === null, current ?? slot] as const).pipe(
+        Effect.filterOrFail(
+          (claimed) => claimed,
+          () =>
+            new VoiceCaptureError({ code: "busy", detail: "Another recording is already active." }),
+        ),
+      ),
+      () => Ref.set(active, null),
+    );
+    const { recorder, issues } = yield* probe();
+    if (!recorder || issues.length) {
+      const issue = issues[0]!;
+      return yield* new VoiceCaptureError({ code: issue.code, detail: issue.message });
+    }
+    const args = [
+      "--format",
+      "s16",
+      "--rate",
+      String(VOICE_PCM_SAMPLE_RATE),
+      "--channels",
+      String(VOICE_PCM_CHANNELS),
+      "--raw",
+      ...(input.deviceId ? ["--target", input.deviceId] : []),
+      "-",
+    ];
+    const child = yield* Effect.acquireRelease(
+      spawner
+        .spawn(
+          ChildProcess.make(recorder, args, {
+            shell: false,
+            stdin: "ignore",
+            stdout: "pipe",
+            stderr: "pipe",
+            forceKillAfter: "1 second",
+          }),
+        )
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new VoiceCaptureError({
+                code: "spawn_failed",
+                detail: "Could not start pw-record.",
+                cause,
+              }),
+          ),
+        ),
+      terminate,
+    );
+    const startedAtMs = yield* Clock.currentTimeMillis;
+    const pcm = new Uint8Array(VOICE_PCM_MAX_BYTES);
+    let size = 0;
+    let lastLevelAt = -Infinity;
+    yield* child.stderr.pipe(Stream.runDrain, Effect.ignore, Effect.forkScoped);
+    // Keep reading audio independently of WebSocket acknowledgements.
+    const reader = yield* child.stdout.pipe(
+      Stream.runForEach((bytes) =>
+        Effect.gen(function* () {
+          const offset = size;
+          const count = Math.min(bytes.length, pcm.length - size);
+          if (!count) return;
+          pcm.set(bytes.subarray(0, count), size);
+          size += count;
+          const now = yield* Clock.currentTimeMillis;
+          if (now - lastLevelAt >= 50 && size - (offset - (offset % 2)) >= 2) {
+            lastLevelAt = now;
+            yield* Queue.offer(levels, {
+              type: "level",
+              captureId: slot.captureId,
+              ...computePcm16Levels(pcm.subarray(offset - (offset % 2), size)),
+              elapsedMs: Math.max(0, now - startedAtMs),
+            });
+          }
+          if (size === pcm.length) yield* Deferred.succeed(slot.finish, "cap");
+        }),
+      ),
+      Effect.matchEffect({
+        onFailure: (cause) =>
+          Deferred.fail(
+            slot.finish,
+            new VoiceCaptureError({
+              code: "capture_failed",
+              detail: "Could not read microphone audio.",
+              cause,
+            }),
+          ),
+        onSuccess: () =>
+          Deferred.fail(
+            slot.finish,
+            new VoiceCaptureError({
+              code: "capture_failed",
+              detail: "The recorder stopped unexpectedly.",
+            }),
+          ),
+      }),
+      Effect.forkScoped,
+    );
+    yield* Effect.sleep(Duration.millis(Math.min(input.maxDurationMs, VOICE_MAX_DURATION_MS))).pipe(
+      Effect.andThen(Deferred.succeed(slot.finish, "cap")),
+      Effect.forkScoped,
+    );
+    yield* Deferred.succeed(ready, startedAtMs);
+    const reason = yield* Deferred.await(slot.finish);
+    const durationMs = Math.max(0, (yield* Clock.currentTimeMillis) - startedAtMs);
+    if (reason === "cancel") return null;
+    yield* terminate(child);
+    yield* Fiber.join(reader);
+    return {
+      wavBytes: encodePcm16Wav(pcm.subarray(0, size)),
+      durationMs,
+      truncatedByCap: reason === "cap",
+    };
+  }, Effect.scoped);
+
+  const startCapture = Effect.fn("VoiceCapture.startCapture")(function* (input: CaptureInput) {
+    if (input.deviceId !== null && !validDevice(input.deviceId))
+      return yield* new VoiceCaptureError({
+        code: "invalid_device",
+        detail: "Choose a valid microphone.",
+      });
+    const ready = yield* Deferred.make<number, VoiceCaptureError>();
+    const levels = yield* Queue.sliding<Level, Cause.Done>(16);
+    const slot: Slot = {
+      ownerConnection: input.ownerConnection,
+      captureId: String(++nextId),
+      finish: yield* Deferred.make<Reason, VoiceCaptureError>(),
+    };
+    const worker = yield* record(input, slot, ready, levels).pipe(
+      Effect.onError((cause) => Deferred.failCause(ready, cause)),
+      Effect.ensuring(Queue.end(levels)),
+      Effect.forkScoped,
+    );
+    const startedAtMs = yield* Deferred.await(ready);
+    return {
+      captureId: slot.captureId,
+      startedAtMs,
+      levels: Stream.fromQueue(levels),
+      result: Fiber.join(worker),
+    };
+  });
+  const finish = Effect.fn("VoiceCapture.finish")(function* (
+    reason: Reason,
+    ownerConnection: symbol,
+    captureId?: string,
+  ) {
+    const slot = yield* Ref.get(active);
+    if (
+      !slot ||
+      slot.ownerConnection !== ownerConnection ||
+      (captureId !== undefined && captureId !== slot.captureId)
+    )
+      return false;
+    return yield* Deferred.succeed(slot.finish, reason);
+  });
+  return VoiceCapture.of({
+    getStatus: getStatus(),
+    startCapture,
+    stopCapture: Effect.fn("VoiceCapture.stopCapture")(function* (ownerConnection, captureId) {
+      return { stopping: yield* finish("stop", ownerConnection, captureId) };
+    }),
+    cancelCapture: Effect.fn("VoiceCapture.cancelCapture")(function* (ownerConnection, captureId) {
+      return { cancelled: yield* finish("cancel", ownerConnection, captureId) };
+    }),
+  });
+});
+export const layer = Layer.effect(VoiceCapture, make);

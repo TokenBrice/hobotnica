@@ -9,6 +9,39 @@ const ROSTER_SEATS = {
 };
 
 export default {
+  Voice: "Глас",
+  "PipeWire capture, local STT": "Снимање преко PipeWire-а и локално препознавање говора",
+  "Local microphone capture, speech-to-text endpoint, and external dictation bridge.":
+    "Локално снимање микрофоном, адреса сервиса за препознавање говора и мост за спољно диктирање.",
+  "Voice capture": "Снимање гласа",
+  "Checking...": "Провера...",
+  "Enable voice recording": "Укључи снимање гласа",
+  "Record into the composer and review the transcript before sending.":
+    "Диктирајте текст поруке и прегледајте га пре слања.",
+  "PipeWire and pw-record": "PipeWire и pw-record",
+  "PipeWire: {socket} · pw-record: {recorder}": "PipeWire: {socket} · pw-record: {recorder}",
+  Refresh: "Освежи",
+  "Microphone input": "Микрофонски улаз",
+  "System default": "Системски подразумеван",
+  "Maximum duration": "Најдуже трајање снимка",
+  "{seconds} s": "{seconds} с",
+  "Local speech-to-text": "Локално претварање говора у текст",
+  "Loopback base URL": "Основна URL адреса на локалном рачунару",
+  "Use HTTP or HTTPS on localhost, 127.x.x.x or [::1] without credentials, query or fragment.":
+    "Користите HTTP или HTTPS на адреси localhost, 127.x.x.x или [::1], без приступних података, упита или фрагмента.",
+  "Speech endpoint": "Сервис за препознавање говора",
+  "Test reachability without recording audio.": "Проверите доступност сервиса без снимања звука.",
+  "Test connection": "Провери везу",
+  "OK · {latency} ms": "У реду · {latency} мс",
+  "Connection failed": "Повезивање није успело",
+  Language: "Језик",
+  "Auto (multilingual)": "Аутоматски (више језика)",
+  English: "Енглески",
+  Serbian: "Српски",
+  German: "Немачки",
+  French: "Француски",
+  Spanish: "Шпански",
+  Russian: "Руски",
   // Settings console chrome
   "Unsaved edits": "Несачуване измене",
   ready: "спремно",

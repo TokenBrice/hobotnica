@@ -100,6 +100,19 @@ import {
   WorktreeSetupStreamEvent,
   WorktreeSetupSubscribeInput,
 } from "./worktreeSetup.ts";
+import {
+  VoiceStatusResult,
+  VoiceCaptureSessionInput,
+  VoiceCaptureSessionEvent,
+  VoiceStopCaptureInput,
+  VoiceStopCaptureResult,
+  VoiceCancelCaptureInput,
+  VoiceCancelCaptureResult,
+  VoiceTestEndpointInput,
+  VoiceTestEndpointResult,
+  VoiceCaptureError,
+  VoiceTranscriptionError,
+} from "./voice.ts";
 
 export const WS_METHODS = {
   projectsMutate: "projects.mutate",
@@ -144,6 +157,12 @@ export const WS_METHODS = {
   subscribeServerConfig: "subscribeServerConfig",
   systemRequestDrainAndRestart: "system.requestDrainAndRestart",
   systemCancelDrain: "system.cancelDrain",
+
+  voiceGetStatus: "voice.getStatus",
+  voiceCaptureSession: "voice.captureSession",
+  voiceStopCapture: "voice.stopCapture",
+  voiceCancelCapture: "voice.cancelCapture",
+  voiceTestEndpoint: "voice.testEndpoint",
 
   claudevilleFocus: "claudeville.focus",
   cockpitSubscribeUiCommands: "cockpit.subscribeUiCommands",
@@ -540,7 +559,39 @@ const WsSecretsAnswerRequestRpc = Rpc.make(WS_METHODS.secretsAnswerRequest, {
   error: Schema.Union([SecretRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsVoiceGetStatusRpc = Rpc.make(WS_METHODS.voiceGetStatus, {
+  payload: Schema.Struct({}),
+  success: VoiceStatusResult,
+  error: EnvironmentAuthorizationError,
+});
+const WsVoiceCaptureSessionRpc = Rpc.make(WS_METHODS.voiceCaptureSession, {
+  payload: VoiceCaptureSessionInput,
+  success: VoiceCaptureSessionEvent,
+  error: Schema.Union([EnvironmentAuthorizationError, VoiceCaptureError, VoiceTranscriptionError]),
+  stream: true,
+});
+const WsVoiceStopCaptureRpc = Rpc.make(WS_METHODS.voiceStopCapture, {
+  payload: VoiceStopCaptureInput,
+  success: VoiceStopCaptureResult,
+  error: EnvironmentAuthorizationError,
+});
+const WsVoiceCancelCaptureRpc = Rpc.make(WS_METHODS.voiceCancelCapture, {
+  payload: VoiceCancelCaptureInput,
+  success: VoiceCancelCaptureResult,
+  error: EnvironmentAuthorizationError,
+});
+const WsVoiceTestEndpointRpc = Rpc.make(WS_METHODS.voiceTestEndpoint, {
+  payload: VoiceTestEndpointInput,
+  success: VoiceTestEndpointResult,
+  error: EnvironmentAuthorizationError,
+});
+
 export const WsRpcGroup = RpcGroup.make(
+  WsVoiceGetStatusRpc,
+  WsVoiceCaptureSessionRpc,
+  WsVoiceStopCaptureRpc,
+  WsVoiceCancelCaptureRpc,
+  WsVoiceTestEndpointRpc,
   WsServerRefreshProvidersRpc,
   WsServerUpdateSettingsRpc,
   WsSubscribeServerConfigRpc,

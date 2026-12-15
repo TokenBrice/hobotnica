@@ -75,7 +75,7 @@ Hobotnica is a local, loopback-first control plane and multi-agent cockpit for c
 
 ### Integrations & operations
 
-- [External Wayland dictation](./voice.md) lets a local speech tool insert text into a draft.
+- [Voice dictation](./voice.md) adds speech to a draft using PipeWire and a local speech service or an external dictation tool.
 - [Outside agents](./outside-agents.md) — Connecting local MCP clients to `/mcp` with bearer auth, and the outside-agent thread and project tools.
 - [Secrets](./secrets.md) — Private in-thread agent secret request cards (`request_secret`).
 - [Linux background service & Hyprland](./background-service.md) — `systemd --user` service, `hobotnica-desktop` Tauri v2 shell and Wayland Chrome fallback, ClaudeVille bridge, and `hobotnica doctor`.

@@ -953,3 +953,18 @@ describe("synchronized model preferences", () => {
     ).toEqual([{ provider: otherProvider, model: "sol" }]);
   });
 });
+
+it("merges nested voice changes and explicitly clears a selected device", () => {
+  const initial = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+    voice: { deviceId: "mic", enabled: true, local: { model: "whisper" } },
+  });
+  const updated = applyServerSettingsPatch(initial, {
+    voice: { deviceId: null, local: { baseUrl: "http://localhost:8888" } },
+  });
+  expect(updated.voice).toEqual({
+    ...initial.voice,
+    deviceId: null,
+    local: { baseUrl: "http://localhost:8888", model: "whisper" },
+  });
+  expect(initial.voice.deviceId).toBe("mic");
+});

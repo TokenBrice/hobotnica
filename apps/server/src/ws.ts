@@ -160,6 +160,7 @@ import {
 } from "./provider/ProviderInstanceRegistryHydration.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as ServerSettings from "./serverSettings.ts";
+import * as VoiceSessionService from "./voice/VoiceSessionService.ts";
 import * as SourceControlRepositoryService from "./sourceControl/SourceControlRepositoryService.ts";
 import { withOutputWindow } from "./rpc/OutputWindow.ts";
 import { withSocketHeartbeat } from "./socketHeartbeat.ts";
@@ -1352,6 +1353,7 @@ export const layerWsRpc = (
       );
       const currentSessionId = currentSession.sessionId;
       const config = yield* ServerConfig.ServerConfig;
+      const voice = yield* VoiceSessionService.VoiceSessionService;
       const serverSettings = yield* ServerSettings.ServerSettingsService;
       const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
       const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
@@ -1514,6 +1516,16 @@ export const layerWsRpc = (
             );
 
       return ServerWsRpcGroup.of({
+        [WS_METHODS.voiceGetStatus]: () => ownerOnly(() => voice.getStatus),
+        [WS_METHODS.voiceCaptureSession]: (input) =>
+          Stream.unwrap(
+            ownerOnly((connection) => Effect.succeed(voice.captureSession(connection, input))),
+          ),
+        [WS_METHODS.voiceStopCapture]: (input) =>
+          ownerOnly((connection) => voice.stopCapture(connection, input.captureId)),
+        [WS_METHODS.voiceCancelCapture]: (input) =>
+          ownerOnly((connection) => voice.cancelCapture(connection, input.captureId)),
+        [WS_METHODS.voiceTestEndpoint]: (input) => ownerOnly(() => voice.testEndpoint(input)),
         [WS_METHODS.systemRequestDrainAndRestart]: (input) =>
           ownerDrain((service) => service.request(input)),
         [WS_METHODS.systemCancelDrain]: () => ownerDrain((service) => service.cancel),

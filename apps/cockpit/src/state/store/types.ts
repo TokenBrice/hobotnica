@@ -79,7 +79,13 @@ export type UnaryRpc<Tag extends WireWsUnaryRpcTag> = (
 
 export type CockpitAuthStatus = "unknown" | "authenticated" | "unauthenticated";
 
-export type SettingsModalTab = "providers" | "general" | "teams" | "keybindings" | "bridge";
+export type SettingsModalTab =
+  | "providers"
+  | "general"
+  | "teams"
+  | "voice"
+  | "keybindings"
+  | "bridge";
 
 export type SynapticLens = "constellation" | "synapse" | "council" | "triage" | "grid";
 
@@ -363,6 +369,7 @@ export interface CockpitStoreState {
   readonly consumedModelPickerOpenNonce: number;
   readonly inspectorSteerDraftsByChildKey: Readonly<Record<string, string>>;
   readonly prRefreshGeneration: number;
+  readonly voiceBusyDraftKey: string | null;
   readonly lastDictationUndo: LastDictationUndo | null;
   readonly pendingGitHobotnicaDrafts: ReadonlyArray<PendingGitHobotnicaDraft>;
   readonly freshContextByThreadId: ReadonlyMap<string, symbol>;
@@ -493,6 +500,14 @@ export interface CockpitStoreState {
     subagentIds: ReadonlyArray<string>,
     waveId?: string,
   ) => Promise<StopWaveResult>;
+  readonly getVoiceRuntime: () => {
+    readonly epoch: number;
+    readonly client: CockpitRpcClient | null;
+  };
+  readonly getVoiceStatus: UnaryRpc<"voice.getStatus">;
+  readonly testVoiceEndpoint: UnaryRpc<"voice.testEndpoint">;
+  readonly stopVoiceCapture: UnaryRpc<"voice.stopCapture">;
+  readonly cancelVoiceCapture: UnaryRpc<"voice.cancelCapture">;
   readonly focusInClaudeVille: UnaryRpc<"claudeville.focus">;
   readonly searchThreads: UnaryRpc<"orchestration.searchThreads">;
   readonly getPullRequestSummary: UnaryRpc<"pullRequests.summary">;
@@ -580,6 +595,7 @@ export interface CockpitStoreState {
     readonly draftKey: string;
     readonly text: string;
     readonly mode: "append" | "replace";
+    readonly insertedText?: string;
   }) => void;
   readonly undoLastDictation: (draftKey: string) => boolean;
   readonly updateThreadDraft: (

@@ -4,6 +4,7 @@ import {
   HardDrive,
   Keyboard,
   type LucideIcon,
+  Mic,
   MonitorCog,
   PlugZap,
   Route,
@@ -97,6 +98,12 @@ const TAB_META: Partial<Record<SettingsModalTab, SettingsTabMeta>> = {
     blurb: "Rosters and delegation",
     description:
       "Named agent rosters the orchestrator can delegate across, and the guidance it reads.",
+  },
+  voice: {
+    icon: Mic,
+    blurb: "PipeWire capture, local STT",
+    description:
+      "Local microphone capture, speech-to-text endpoint, and external dictation bridge.",
   },
   keybindings: {
     icon: Keyboard,

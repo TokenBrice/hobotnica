@@ -170,7 +170,7 @@ export function createDraftsSlice(ctx: StoreContext) {
       writeDraft(threadId, updater(current));
     },
 
-    applyExternalDictation: ({ draftKey, text, mode }) => {
+    applyExternalDictation: ({ draftKey, text, mode, insertedText = text }) => {
       const current = get().draftsByThreadId[draftKey] ?? EMPTY_COMPOSER_DRAFT;
       const previousText = current.text;
       const prefix = mode === "append" && previousText ? previousText : "";
@@ -181,7 +181,7 @@ export function createDraftsSlice(ctx: StoreContext) {
         {
           draftKey,
           previousText,
-          insertedText: text,
+          insertedText,
         },
       );
     },

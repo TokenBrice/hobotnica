@@ -683,6 +683,9 @@ describe("Linux production cutover packaging", () => {
           });
         };
 
+        const voiceDir = NodePath.join(tempRoot, "voice-bin");
+        NodeFS.mkdirSync(voiceDir);
+        writeStub(NodePath.join(voiceDir, "pw-record"), "exit 1");
         writeStub(NodePath.join(agyDir, "agy"), "exit 0");
         writeStub(NodePath.join(legacyAntigravityDir, "antigravity"), "exit 0");
         writeStub(glmOlderBin, "exit 0");
@@ -704,7 +707,7 @@ describe("Linux production cutover packaging", () => {
           XDG_DATA_HOME: xdgDataHome,
           HOBOTNICA_BIN: stubBin,
           // Include glmOlderHashDir in caller PATH to prove the installer still refuses to pin XDG hash dirs into unit PATH.
-          PATH: `${stubToolDir}:${agyDir}:${legacyAntigravityDir}:${glmOlderHashDir}:/usr/bin:/bin`,
+          PATH: `${stubToolDir}:${voiceDir}:${agyDir}:${legacyAntigravityDir}:${glmOlderHashDir}:/usr/bin:/bin`,
         };
 
         // 1. agy in unit PATH; XDG glm-acp-agent hash dirs NOT pinned into unit PATH; missing Z_AI_API_KEY warns without failing; Hyprland 0.57 prints dofile hint.
@@ -718,6 +721,11 @@ describe("Linux production cutover packaging", () => {
           .split("\n")
           .find((line) => line.startsWith('Environment="PATH='));
         expect(unitPathLine).toBeDefined();
+        expect(unitPathLine).toContain(voiceDir);
+        expect(resLua.stdout).toContain(
+          "After=network-online.target graphical-session.target pipewire.service",
+        );
+        expect(resLua.stderr).toContain("PIPEWIRE_RUNTIME_DIR or PIPEWIRE_REMOTE");
         expect(unitPathLine).toContain(agyDir);
         expect(unitPathLine).not.toContain(legacyAntigravityDir);
         expect(unitPathLine).not.toContain(glmOlderHashDir);
@@ -730,10 +738,12 @@ describe("Linux production cutover packaging", () => {
         // 2. Z_AI_API_KEY set -> no warning; Hyprland 0.56 without hyprland.lua -> no dofile hint.
         const resLegacy = runScript(INSTALL_SCRIPT, ["--dry-run"], {
           ...baseEnv,
-          TEST_SD_ENV: "Z_AI_API_KEY=test-key-value",
+          TEST_SD_ENV:
+            "Z_AI_API_KEY=test-key-value\nPIPEWIRE_RUNTIME_DIR=/run/user/123\nPIPEWIRE_REMOTE=pipewire-0",
           TEST_HYPR_VER: "Hyprland 0.56.9 built from branch v0.56.9",
         });
         expect(resLegacy.status, resLegacy.stderr).toBe(0);
+        expect(resLegacy.stderr).not.toContain("PIPEWIRE_RUNTIME_DIR");
         expect(resLegacy.stderr).not.toMatch(/Z_AI_API_KEY|ZAI_API_KEY/);
         expect(resLegacy.stdout).not.toContain("dofile(");
 

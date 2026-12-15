@@ -22,6 +22,7 @@ import {
   signInWithToken as defaultSignInWithToken,
   uploadAttachmentFile as defaultUploadAttachmentFile,
 } from "../wire/httpClient.ts";
+import { notifyVoiceRuntimeReset } from "./voiceBridge.ts";
 import { checkpoint } from "./threadReading.ts";
 import { CockpitRpcClient } from "../wire/rpcClient.ts";
 import { deriveAttentionInbox } from "./attentionInbox.ts";
@@ -183,6 +184,7 @@ function createSessionResetState() {
     consumedModelPickerOpenNonce: 0,
     inspectorSteerDraftsByChildKey: {},
     prRefreshGeneration: 0,
+    voiceBusyDraftKey: null,
     lastDictationUndo: null,
     pendingGitHobotnicaDrafts: [],
     freshContextByThreadId: new Map(),
@@ -472,6 +474,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
     };
 
     const markUnauthenticated = () => {
+      notifyVoiceRuntimeReset();
       syncServerTheme(null, { storage });
       set({
         ...INITIAL_ATTENTION_STATE,
@@ -1331,6 +1334,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       ...subagents.actions,
       ...launches.actions,
       ...createRpcActions(ctx),
+      getVoiceRuntime: () => ({ epoch: runtime.epoch, client: ctx.connectedClient() }),
 
       flushUnsavedWork: () => {
         drafts.flushPersistedDrafts();
@@ -1746,6 +1750,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
 
       reset: () => {
         runtime.epoch += 1;
+        notifyVoiceRuntimeReset();
         drafts.cancelPersistTimer();
         drafts.forgetUploads();
         shellReadyForLaunch = false;

@@ -8,6 +8,21 @@ import type * as Duration from "effect/Duration";
 import type * as RpcGroup from "effect/rpc/RpcGroup";
 import type * as Schema from "effect/Schema";
 
+import type {
+  VoiceLocalSttSettings,
+  VoiceSettings,
+  VoiceAudioDevice,
+  VoiceStatusIssue,
+  VoiceStatusResult,
+  VoiceCaptureSessionInput,
+  VoiceCaptureSessionEvent,
+  VoiceStopCaptureInput,
+  VoiceStopCaptureResult,
+  VoiceCancelCaptureInput,
+  VoiceCancelCaptureResult,
+  VoiceTestEndpointInput,
+  VoiceTestEndpointResult,
+} from "../src/voice.ts";
 import type { AcpRegistryUrlAuthAction } from "../src/acpRegistry.ts";
 import type {
   AssetCreateMarkdownMediaUrlsInput,
@@ -327,7 +342,6 @@ import type {
   ProviderModelPreferences,
   ServerSettings,
   ServerSettingsPatch,
-  VoiceSettings,
   SourceControlWritingStyleSettings,
   StorageCleanupSettings,
   TeamRoster,
@@ -1211,7 +1225,19 @@ export type WireProjectSettingsOverrides = JsonEmitted<typeof ProjectSettingsOve
 export type WireTextGeneratorConfig = JsonEmitted<typeof TextGeneratorConfig>;
 export type WireTeamRosterSeat = JsonEmitted<typeof TeamRosterSeat>;
 export type WireTeamRoster = JsonEmitted<typeof TeamRoster>;
+export type WireVoiceLocalSttSettings = JsonEmitted<typeof VoiceLocalSttSettings>;
 export type WireVoiceSettings = JsonEmitted<typeof VoiceSettings>;
+export type WireVoiceAudioDevice = JsonEmitted<typeof VoiceAudioDevice>;
+export type WireVoiceStatusIssue = JsonEmitted<typeof VoiceStatusIssue>;
+export type WireVoiceStatusResult = JsonEmitted<typeof VoiceStatusResult>;
+export type WireVoiceCaptureSessionInput = JsonEncoded<typeof VoiceCaptureSessionInput>;
+export type WireVoiceCaptureSessionEvent = JsonEmitted<typeof VoiceCaptureSessionEvent>;
+export type WireVoiceStopCaptureInput = JsonEncoded<typeof VoiceStopCaptureInput>;
+export type WireVoiceStopCaptureResult = JsonEmitted<typeof VoiceStopCaptureResult>;
+export type WireVoiceCancelCaptureInput = JsonEncoded<typeof VoiceCancelCaptureInput>;
+export type WireVoiceCancelCaptureResult = JsonEmitted<typeof VoiceCancelCaptureResult>;
+export type WireVoiceTestEndpointInput = JsonEncoded<typeof VoiceTestEndpointInput>;
+export type WireVoiceTestEndpointResult = JsonEmitted<typeof VoiceTestEndpointResult>;
 /** Keys older servers may not send yet. */
 export type WireServerSettings = PartialKeys<
   JsonEmitted<typeof ServerSettings>,

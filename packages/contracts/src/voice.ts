@@ -1,0 +1,210 @@
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as SchemaTransformation from "effect/SchemaTransformation";
+import { NonNegativeInt, ProjectId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+
+export const VOICE_DEFAULT_BASE_URL = "http://127.0.0.1:8000";
+export const VOICE_DEFAULT_MODEL = "Systran/faster-whisper-small";
+export const VOICE_DEFAULT_MAX_DURATION_MS = 300_000;
+export const VOICE_MIN_DURATION_MS = 5_000;
+export const VOICE_MAX_DURATION_MS = 300_000;
+export const VOICE_PCM_SAMPLE_RATE = 16_000;
+export const VOICE_PCM_CHANNELS = 1;
+export const VOICE_PCM_MAX_BYTES = 10 * 1024 * 1024;
+
+export function isValidLoopbackSttBaseUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    if (
+      (url.protocol !== "http:" && url.protocol !== "https:") ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash ||
+      /[?#\\\p{Cc}]/u.test(value)
+    )
+      return false;
+    // URL normalizes short, octal and integer IPv4 forms. Require the literal host too.
+    const host = /^https?:\/\/(\[::1\]|localhost|127(?:\.\d{1,3}){3})(?::\d+)?(?:\/|$)/i.exec(
+      value,
+    )?.[1];
+    return host?.toLowerCase() === url.hostname;
+  } catch {
+    return false;
+  }
+}
+
+export const VoiceLocalSttBaseUrl = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(2048),
+  Schema.makeFilter(isValidLoopbackSttBaseUrl),
+);
+const Model = TrimmedNonEmptyString.check(Schema.isMaxLength(256));
+const DeviceId = Schema.NullOr(TrimmedNonEmptyString.check(Schema.isMaxLength(256)));
+const Language = TrimmedNonEmptyString.check(Schema.isMaxLength(32));
+const MaxDuration = Schema.Int.check(
+  Schema.isBetween({ minimum: VOICE_MIN_DURATION_MS, maximum: VOICE_MAX_DURATION_MS }),
+);
+
+export const VoiceLocalSttSettings = Schema.Struct({
+  baseUrl: VoiceLocalSttBaseUrl.pipe(
+    Schema.withDecodingDefault(Effect.succeed(VOICE_DEFAULT_BASE_URL)),
+  ),
+  model: Model.pipe(Schema.withDecodingDefault(Effect.succeed(VOICE_DEFAULT_MODEL))),
+});
+export const VoiceSettings = Schema.Struct({
+  enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  externalDictationBridgeEnabled: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(false)),
+  ),
+  deviceId: DeviceId.pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  maxDurationMs: MaxDuration.pipe(
+    Schema.withDecodingDefault(Effect.succeed(VOICE_DEFAULT_MAX_DURATION_MS)),
+  ),
+  language: Language.pipe(Schema.withDecodingDefault(Effect.succeed("auto"))),
+  local: VoiceLocalSttSettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+});
+export const VoiceSettingsPatch = Schema.Struct({
+  enabled: Schema.optionalKey(Schema.Boolean),
+  externalDictationBridgeEnabled: Schema.optionalKey(Schema.Boolean),
+  deviceId: Schema.optionalKey(DeviceId),
+  maxDurationMs: Schema.optionalKey(MaxDuration),
+  language: Schema.optionalKey(Language),
+  local: Schema.optionalKey(
+    Schema.Struct({
+      baseUrl: Schema.optionalKey(VoiceLocalSttBaseUrl),
+      model: Schema.optionalKey(Model),
+    }),
+  ),
+});
+
+const InternalCause = Schema.optionalKey(Schema.Unknown).pipe(
+  Schema.decodeTo(
+    Schema.optionalKey(Schema.Unknown),
+    SchemaTransformation.transformOptional<unknown, unknown>({
+      decode: () => Option.none(),
+      encode: () => Option.none(),
+    }),
+  ),
+);
+const CaptureCode = Schema.Literals([
+  "unsupported_platform",
+  "voice_disabled",
+  "busy",
+  "pw_record_missing",
+  "pipewire_unavailable",
+  "invalid_device",
+  "spawn_failed",
+  "capture_failed",
+]);
+const TranscriptionCode = Schema.Literals([
+  "invalid_endpoint",
+  "network_error",
+  "timeout",
+  "http_error",
+  "invalid_response",
+  "empty_transcript",
+]);
+export class VoiceCaptureError extends Schema.TaggedError<VoiceCaptureError>()(
+  "VoiceCaptureError",
+  {
+    code: CaptureCode,
+    detail: Schema.String,
+    cause: InternalCause,
+  },
+) {
+  override get message() {
+    return this.detail;
+  }
+}
+export class VoiceTranscriptionError extends Schema.TaggedError<VoiceTranscriptionError>()(
+  "VoiceTranscriptionError",
+  {
+    code: TranscriptionCode,
+    detail: Schema.String,
+    cause: InternalCause,
+  },
+) {
+  override get message() {
+    return this.detail;
+  }
+}
+
+export const VoiceAudioDevice = Schema.Struct({ id: Schema.String, label: Schema.String });
+export const VoiceStatusIssue = Schema.Struct({ code: CaptureCode, message: Schema.String });
+export const VoiceStatusResult = Schema.Struct({
+  platformSupported: Schema.Boolean,
+  pwRecordAvailable: Schema.Boolean,
+  pipewireSocketPresent: Schema.Boolean,
+  activeCaptureId: Schema.NullOr(Schema.String),
+  devices: Schema.Array(VoiceAudioDevice),
+  issues: Schema.Array(VoiceStatusIssue),
+});
+export const VoiceCaptureSessionInput = Schema.Struct({
+  deviceId: Schema.optionalKey(DeviceId),
+  language: Schema.optionalKey(Language),
+  projectId: Schema.optionalKey(Schema.NullOr(ProjectId)),
+  draftContext: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4096))),
+});
+const captureId = Schema.String;
+const timing = { durationMs: NonNegativeInt, truncatedByCap: Schema.Boolean };
+const Level = Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 1 }));
+export const VoiceCaptureSessionEvent = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("ready"),
+    captureId,
+    startedAtMs: NonNegativeInt,
+    maxDurationMs: MaxDuration,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("level"),
+    captureId,
+    rms: Level,
+    peak: Level,
+    elapsedMs: NonNegativeInt,
+  }),
+  Schema.Struct({ type: Schema.Literal("transcribing"), captureId, ...timing }),
+  Schema.Struct({ type: Schema.Literal("cleaning"), captureId, rawText: Schema.String }),
+  Schema.Struct({
+    type: Schema.Literal("completed"),
+    captureId,
+    text: Schema.String,
+    rawText: Schema.String,
+    cleaned: Schema.Boolean,
+    ...timing,
+  }),
+  Schema.Struct({ type: Schema.Literal("cancelled"), captureId }),
+  Schema.Struct({
+    type: Schema.Literal("error"),
+    captureId: Schema.NullOr(captureId),
+    code: Schema.Union([CaptureCode, TranscriptionCode]),
+    message: Schema.String,
+  }),
+]);
+export const VoiceStopCaptureInput = Schema.Struct({ captureId: Schema.optionalKey(captureId) });
+export const VoiceStopCaptureResult = Schema.Struct({ stopping: Schema.Boolean });
+export const VoiceCancelCaptureInput = Schema.Struct({ captureId: Schema.optionalKey(captureId) });
+export const VoiceCancelCaptureResult = Schema.Struct({ cancelled: Schema.Boolean });
+export const VoiceTestEndpointInput = Schema.Struct({
+  baseUrl: Schema.optionalKey(VoiceLocalSttBaseUrl),
+  model: Schema.optionalKey(Model),
+});
+export const VoiceTestEndpointResult = Schema.Struct({
+  ok: Schema.Boolean,
+  latencyMs: NonNegativeInt,
+  detail: Schema.optionalKey(Schema.String),
+});
+export type VoiceLocalSttSettings = typeof VoiceLocalSttSettings.Type;
+export type VoiceSettings = typeof VoiceSettings.Type;
+export type VoiceSettingsPatch = typeof VoiceSettingsPatch.Type;
+export type VoiceAudioDevice = typeof VoiceAudioDevice.Type;
+export type VoiceStatusIssue = typeof VoiceStatusIssue.Type;
+export type VoiceStatusResult = typeof VoiceStatusResult.Type;
+export type VoiceCaptureSessionInput = typeof VoiceCaptureSessionInput.Type;
+export type VoiceCaptureSessionEvent = typeof VoiceCaptureSessionEvent.Type;
+export type VoiceStopCaptureInput = typeof VoiceStopCaptureInput.Type;
+export type VoiceStopCaptureResult = typeof VoiceStopCaptureResult.Type;
+export type VoiceCancelCaptureInput = typeof VoiceCancelCaptureInput.Type;
+export type VoiceCancelCaptureResult = typeof VoiceCancelCaptureResult.Type;
+export type VoiceTestEndpointInput = typeof VoiceTestEndpointInput.Type;
+export type VoiceTestEndpointResult = typeof VoiceTestEndpointResult.Type;

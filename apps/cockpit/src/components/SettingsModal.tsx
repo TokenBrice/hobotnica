@@ -1,6 +1,7 @@
 import { AlertTriangle, CircleAlert, RefreshCw, X } from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -14,6 +15,7 @@ import { type SettingsModalTab, useCockpitStore } from "../state/cockpitStore.ts
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
 import { errorMessageOf } from "../state/valueHelpers.ts";
 import { hudSelectOwnsEscape } from "./hudSelectModel.ts";
+import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 import { ModalShell } from "./ModalShell.tsx";
 import {
   clearProviderSettingsTarget,
@@ -39,6 +41,10 @@ import { CANONICAL_SETTINGS_PROVIDERS, type SettingsTone } from "./settings/shar
 import { TeamsSettingsTab } from "./TeamsSettingsTab.tsx";
 import "../styles/kbd.css";
 import "../styles/settings-console.css";
+
+const VoiceSettingsTab = retryableLazy(() =>
+  import("./settings/VoiceSettingsTab.tsx").then((mod) => ({ default: mod.VoiceSettingsTab })),
+);
 
 export interface SettingsModalProps {
   readonly open: boolean;
@@ -513,6 +519,13 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
               <GeneralTab activeSection={activeGeneralSection} onActionError={setActionError} />
             ) : null}
             {activeTab === "teams" ? <TeamsSettingsTab onActionError={setActionError} /> : null}
+            {activeTab === "voice" ? (
+              <PanelErrorBoundary inline panelName={t("Voice")}>
+                <Suspense fallback={<span role="status">{t("Loading...")}</span>}>
+                  <VoiceSettingsTab onActionError={setActionError} />
+                </Suspense>
+              </PanelErrorBoundary>
+            ) : null}
             {activeTab === "keybindings" ? <KeybindingsTab /> : null}
           </div>
         </div>

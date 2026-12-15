@@ -6,6 +6,7 @@ const MAX_PENDING_CHUNKS = 8;
 
 // One ACK round trip per chunk stalls sync on high-latency links.
 const COUNT_WINDOWED_STREAMS: ReadonlySet<string> = new Set([
+  WS_METHODS.voiceCaptureSession,
   WS_METHODS.subscribeServerConfig,
   WS_METHODS.cockpitSubscribeUiCommands,
   ORCHESTRATION_V2_WS_METHODS.subscribeShell,
