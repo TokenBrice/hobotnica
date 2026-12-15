@@ -6,6 +6,7 @@ import {
   TaskFolderError,
   ThreadId,
 } from "@hobotnica/contracts";
+import { copyTemplateGitRepo } from "@hobotnica/provider-testing/templateGitRepo";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -58,13 +59,13 @@ const fixture = Effect.gen(function* () {
       .pipe(Effect.map((result) => result.stdout.trim()));
   const repository = Effect.fnUntraced(function* (relative: string) {
     const folder = path.join(tmp, relative);
-    yield* fileSystem.makeDirectory(folder, { recursive: true });
-    yield* run(folder, "init", "-b", "main");
-    yield* run(folder, "config", "user.email", "task-folders@example.test");
-    yield* run(folder, "config", "user.name", "Task folders");
-    yield* fileSystem.writeFileString(path.join(folder, "README.md"), `${relative}\n`);
-    yield* run(folder, "add", ".");
-    yield* run(folder, "commit", "-m", "initial");
+    yield* copyTemplateGitRepo(folder, {
+      branch: "main",
+      userName: "Task folders",
+      userEmail: "task-folders@example.test",
+      commitMessage: "initial",
+      files: { "README.md": `${relative}\n` },
+    });
     return folder;
   });
   const isLink = (target: string) =>

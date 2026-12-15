@@ -29,6 +29,10 @@
       "types": "./src/replayWorkspace.ts",
       "import": "./src/replayWorkspace.ts"
     },
+    "./templateGitRepo": {
+      "types": "./src/templateGitRepo.ts",
+      "import": "./src/templateGitRepo.ts"
+    },
     "./TestProviderHost": {
       "types": "./src/TestProviderHost.ts",
       "import": "./src/TestProviderHost.ts"
