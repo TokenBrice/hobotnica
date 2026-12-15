@@ -249,6 +249,11 @@ export class EffectOutboxError extends Schema.TaggedError<EffectOutboxError>()(
 
 const isEffectOutboxError = Schema.is(EffectOutboxError);
 
+export interface SettlementScriptCoUser {
+  readonly threadId: ThreadId;
+  readonly settledAtMs: number;
+}
+
 export interface EffectOutboxV2Shape {
   readonly withAdmission: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
   readonly withDrainFence: EffectOutboxV2Shape["withAdmission"];
@@ -310,6 +315,7 @@ export interface EffectOutboxV2Shape {
     effectId: string,
     workerId: string,
     claimed: boolean,
+    settledCoUsers?: ReadonlyArray<SettlementScriptCoUser>,
   ) => Effect.Effect<boolean, EffectOutboxError>;
   readonly reconcileAfterProcessLoss: Effect.Effect<
     { readonly requeued: number; readonly cancelled: number },
@@ -362,6 +368,11 @@ type EffectRow = {
 };
 
 const encodeRequest = Schema.encodeSync(Schema.fromJsonString(OrchestrationEffectRequestV2));
+const encodeSettlementScriptCoUsers = Schema.encodeEffect(
+  Schema.fromJsonString(
+    Schema.Array(Schema.Struct({ threadId: ThreadId, settledAtMs: Schema.Int })),
+  ),
+);
 const decodeRequest = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationEffectRequestV2),
 );
@@ -950,7 +961,37 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         yield* signalSettled([effectId]);
       }),
       setSettlementScriptClaim: Effect.fn("EffectOutbox.setSettlementScriptClaim")(
-        function* (effectId, workerId, claimed) {
+        function* (effectId, workerId, claimed, settledCoUsers) {
+          // Concurrent co-users tie-break on outbox enqueue order, not settledAt (auto-settle backdates it).
+          const coUserConflict =
+            claimed && settledCoUsers !== undefined && settledCoUsers.length > 0
+              ? sql`AND NOT EXISTS (
+                  SELECT 1
+                  FROM json_each(${yield* encodeSettlementScriptCoUsers(settledCoUsers)}) AS co
+                  JOIN orchestration_v2_effect_outbox AS peer
+                    ON peer.thread_id = json_extract(co.value, '$.threadId')
+                   AND peer.effect_type = 'thread.settle-cleanup'
+                   AND peer.effect_id != orchestration_v2_effect_outbox.effect_id
+                   AND json_extract(peer.payload_json, '$.settledAtMs') = json_extract(co.value, '$.settledAtMs')
+                  WHERE (
+                    (
+                      (peer.created_at > orchestration_v2_effect_outbox.created_at
+                        OR (
+                          peer.created_at = orchestration_v2_effect_outbox.created_at
+                          AND peer.effect_id > orchestration_v2_effect_outbox.effect_id
+                        ))
+                      AND (
+                        peer.status IN ('pending', 'running')
+                        OR coalesce(json_extract(peer.payload_json, '$.scriptClaimed'), 0) = 1
+                      )
+                    )
+                    OR (
+                      peer.status = 'running'
+                      AND coalesce(json_extract(peer.payload_json, '$.scriptClaimed'), 0) = 1
+                    )
+                  )
+                )`
+              : sql``;
           const rows = yield* sql<{ readonly effect_id: string }>`
             UPDATE orchestration_v2_effect_outbox
             SET payload_json = json_set(payload_json, '$.scriptClaimed', json(${String(claimed)}))
@@ -959,6 +1000,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               AND status = 'running'
               AND lease_owner = ${workerId}
               AND coalesce(json_extract(payload_json, '$.scriptClaimed'), 0) = ${claimed ? 0 : 1}
+              ${coUserConflict}
             RETURNING effect_id
           `;
           return rows.length === 1;

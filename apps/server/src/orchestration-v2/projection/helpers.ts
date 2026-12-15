@@ -834,17 +834,26 @@ export function attributePendingBackgroundTasks(
   next: OrchestrationV2ProviderThread,
   previous: Pick<OrchestrationV2ProviderThread, "pendingBackgroundTasks"> | undefined,
   runId: OrchestrationV2DomainEvent["runId"],
+  occurredAt: DateTime.Utc,
 ): OrchestrationV2ProviderThread {
   const tasks = next.pendingBackgroundTasks ?? [];
-  if (tasks.every((task) => task.runId !== undefined)) return next;
+  if (tasks.length === 0) return next;
   const known = new Map(
-    (previous?.pendingBackgroundTasks ?? []).map((task) => [task.taskId, task.runId]),
+    (previous?.pendingBackgroundTasks ?? []).map((task) => [task.taskId, task]),
   );
   return {
     ...next,
-    pendingBackgroundTasks: tasks.map((task) => {
-      const owner = task.runId ?? (known.has(task.taskId) ? known.get(task.taskId) : runId);
-      return owner === undefined ? task : { ...task, runId: owner };
+    pendingBackgroundTasks: tasks.map(({ needsUserActionAt: _, ...task }) => {
+      const prior = known.get(task.taskId);
+      const owner = task.runId ?? (prior === undefined ? runId : prior.runId);
+      const markedAt = prior?.needsUserAction === true ? prior.needsUserActionAt : undefined;
+      return {
+        ...task,
+        ...(owner === undefined ? {} : { runId: owner }),
+        ...(task.needsUserAction === true
+          ? { needsUserActionAt: markedAt ?? DateTime.formatIso(occurredAt) }
+          : {}),
+      };
     }),
   };
 }

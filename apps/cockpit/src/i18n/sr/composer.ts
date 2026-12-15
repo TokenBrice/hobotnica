@@ -214,8 +214,8 @@ export default {
   "No configured model provider is enabled yet.":
     "Још није укључен ниједан подешени провајдер модела.",
   "Configure Provider in Settings": "Подеси провајдера у Подешавањима",
-  "Ask anything · / commands · paste or drop image":
-    "Питајте било шта · / команде · налепите или превуците слику",
+  "Ask anything · / commands · paste or drop files":
+    "Питајте било шта · / команде · налепите или превуците датотеке",
   "Workspace strategy": "Стратегија радног простора",
   "New worktree": "Ново радно стабло",
   Existing: "Постојеће",
@@ -369,22 +369,23 @@ export default {
     "Прекини тренутно покретање и поново покрени са овом поруком ({shortcut})",
 
   // Composer slash commands, rosters, attachments, CTA & status
-  "Only image files can be attached.": "Могу се приложити само датотеке слика.",
-  "Drop images to attach": "Превуците слике да бисте их приложили",
-  "Attach image · upload failed": "Приложи слику · отпремање није успело",
-  "Attach image · unsupported attachment": "Приложи слику · неподржан прилог",
-  "Uploading image...": "Отпремање слике...",
-  "Uploading {count} images...": {
-    one: "Отпремање {count} слике...",
-    few: "Отпремање {count} слике...",
-    other: "Отпремање {count} слика...",
+  "Skipped folders or empty files with no file type.":
+    "Прескочене су фасцикле или празне датотеке непознатог типа.",
+  "Drop files to attach": "Превуците датотеке да бисте их приложили",
+  "Attach files · upload failed": "Приложи датотеке · отпремање није успело",
+  "Attach files · unsupported attachment": "Приложи датотеке · неподржан прилог",
+  "Uploading file...": "Отпремање датотеке...",
+  "Uploading {count} files...": {
+    one: "Отпремање {count} датотеке...",
+    few: "Отпремање {count} датотеке...",
+    other: "Отпремање {count} датотека...",
   },
-  "Attach image · {count} attached": {
-    one: "Приложи слику · {count} приложена",
-    few: "Приложи слику · {count} приложене",
-    other: "Приложи слику · {count} приложених",
+  "Attach files · {count} attached": {
+    one: "Приложи датотеке · {count} приложена",
+    few: "Приложи датотеке · {count} приложене",
+    other: "Приложи датотеке · {count} приложених",
   },
-  "Attach image": "Приложи слику",
+  "Attach files": "Приложи датотеке",
   "Slash commands": "Команде са /",
   "Start the next turn with fresh context.": "Покрените следећи потез са свежим контекстом.",
   "Switch composer interaction mode to Plan.": "Пребаците режим рада на План.",

@@ -88,6 +88,12 @@ export function hasPendingBackgroundSubagent(
   );
 }
 
+export function backgroundWorkNeedsUserAction(
+  tasks: ReadonlyArray<PendingBackgroundWorkTask>,
+): boolean {
+  return tasks.some((task) => task.needsUserAction === true);
+}
+
 export function backgroundWorkHoldsCompletion(
   tasks: ReadonlyArray<Pick<PendingBackgroundWorkTask, "kind" | "awaited">>,
 ): boolean {

@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeSqliteClient from "../lib/nodeSqliteClient.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -530,7 +531,9 @@ describe("runMigrations", () => {
       yield* sql`INSERT INTO orchestration_v2_verification_logs (thread_id, item_id, output, truncated)
         VALUES ('thread', 'item', 'output', 0)`;
 
-      assert.deepEqual(yield* runMigrations(), [[16, "DropRetiredStorage"]]);
+      assert.deepEqual(yield* runMigrations({ toMigrationInclusive: 16 }), [
+        [16, "DropRetiredStorage"],
+      ]);
       assert.deepEqual(
         yield* sql`SELECT name FROM sqlite_schema WHERE name IN (
           'issue_tracker_accounts', 'issue_tracker_bindings', 'layout_command_approvals',
@@ -581,6 +584,81 @@ describe("runMigrations", () => {
       assert.deepEqual(yield* sql`PRAGMA integrity_check`, [{ integrity_check: "ok" }]);
       assert.deepEqual(yield* sql`PRAGMA foreign_key_check`, []);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("indexes existing outbox and recovery rows from migration 016", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 16 });
+      const now = "2026-01-01T00:00:00.000Z";
+      const reset = "2026-01-01T01:00:00.000Z";
+      const cleanup = JSON.stringify({
+        type: "thread.settle-cleanup",
+        settledAtMs: Date.parse(now),
+      });
+      const recovery = JSON.stringify({ limitRecovery: { autoResume: true, resetAt: reset } });
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_threads
+          (thread_id, project_id, title, created_at, updated_at, payload_json)
+        VALUES ('parent', 'project', 'Limited', ${now}, ${now}, ${recovery}),
+               ('child', 'project', 'Completed', ${now}, ${now}, '{}'),
+               ('unreadable', 'project', 'Damaged', ${now}, ${now}, '{broken')
+      `;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_context_transfers
+          (context_transfer_id, source_thread_id, target_thread_id, type, status, updated_at, payload_json)
+        VALUES ('result', 'child', 'parent', 'subagent_result', 'pending', ${now},
+                '{"type":"subagent_result","sourceThreadId":"child","targetThreadId":"parent","status":"pending"}')
+      `;
+      yield* sql`
+        INSERT INTO orchestration_v2_effect_outbox
+          (effect_id, command_id, thread_id, effect_type, payload_json, status,
+           available_at, created_at, updated_at, completed_at)
+        VALUES ('next', 'cmd1', 'child', 'thread.settle-cleanup',
+                ${cleanup}, 'pending',
+                ${now}, ${now}, ${now}, NULL),
+               ('done', 'cmd2', 'parent', 'run.finalize.recheck', '{"type":"run.finalize.recheck","runId":"run-1"}',
+                'succeeded', ${now}, ${now}, ${now}, ${now})
+      `;
+
+      assert.deepEqual(yield* runMigrations({ toMigrationInclusive: 17 }), [
+        [17, "HotQueryOutboxAndRecoveryIndexes"],
+      ]);
+      assert.deepEqual(
+        yield* sql`
+          SELECT name FROM pragma_index_info('orchestration_v2_effect_outbox_claim_idx') ORDER BY seqno
+        `,
+        ["status", "available_at", "created_at", "effect_id"].map((name) => ({ name })),
+      );
+      assert.deepEqual(
+        yield* sql`
+          SELECT effect_id, status FROM orchestration_v2_effect_outbox ORDER BY effect_id
+        `,
+        [
+          { effect_id: "done", status: "succeeded" },
+          { effect_id: "next", status: "pending" },
+        ],
+      );
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      assert.equal(
+        yield* projections.getLimitRecoveryWakeAt(DateTime.makeUnsafe(now), false),
+        Date.parse(reset),
+      );
+      assert.deepEqual(
+        yield* sql`
+          SELECT context_transfer_id FROM orchestration_v2_projection_context_transfers
+          WHERE source_thread_id = 'child' AND target_thread_id = 'parent' AND type = 'subagent_result'
+        `,
+        [{ context_transfer_id: "result" }],
+      );
+      assert.deepEqual(yield* sql`PRAGMA integrity_check`, [{ integrity_check: "ok" }]);
+    }).pipe(
+      Effect.provide(
+        ProjectionStore.layer.pipe(
+          Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
+        ),
+      ),
+    ),
   );
 
   it.effect("adds a single inactive drain row to a migration 005 database", () =>

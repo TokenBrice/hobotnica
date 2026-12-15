@@ -7,7 +7,8 @@ function segmentBytes(segments: ReadonlyArray<MarkdownSegment>): number {
   let bytes = 0;
   for (const segment of segments) {
     bytes += 64 + 2 * segment.key.length;
-    if (segment.kind === "html") bytes += 2 * segment.html.length;
+    if (segment.kind === "html" || segment.kind === "table") bytes += 2 * segment.html.length;
+    if (segment.kind === "table" && segment.children) bytes += segmentBytes(segment.children);
     if (segment.kind === "code") bytes += 2 * (segment.code.length + segment.language.length);
     if (segment.kind === "local-media") bytes += 2 * (segment.path.length + segment.alt.length);
     if (segment.kind === "container") {

@@ -41,8 +41,12 @@ export interface TriageBlastRadiusSummary {
   readonly provenancePath: ReadonlyArray<string>;
 }
 
+function inboxCategory(row: AttentionInboxRow) {
+  return row.backgroundTask ? "question" : row.action?.kind;
+}
+
 export function matchesTriageCategory(row: AttentionInboxRow, category: TriageCategory): boolean {
-  return category === "all" || row.action?.kind === category;
+  return category === "all" || inboxCategory(row) === category;
 }
 
 export function countTriageCategories(
@@ -57,7 +61,10 @@ export function countTriageCategories(
     paused_task: 0,
     stalled: stalledCount,
   };
-  for (const row of rows) if (row.action) counts[row.action.kind] += 1;
+  for (const row of rows) {
+    const category = inboxCategory(row);
+    if (category) counts[category] += 1;
+  }
   return counts;
 }
 
@@ -137,6 +144,13 @@ export function deriveTriageBlastRadius(
           securitySeals: [t("SEAT HALTED UNTIL CONTINUED"), t("PARTIAL SUMMARY PRESERVED")],
         };
       case undefined:
+        if (row.backgroundTask) {
+          return {
+            policyLabel: t("ACTION NEEDED"),
+            policyDetail: t("Open the thread to see what the background task needs from you."),
+            securitySeals: [scopeSeal],
+          };
+        }
         return {
           policyLabel: t("OPERATOR QUEUE"),
           policyDetail: t("More actions wait in this thread. Open it to resolve them in order."),

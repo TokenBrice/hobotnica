@@ -16,6 +16,10 @@ const backgroundTaskCount = {
 
 export default {
   // Attention inbox rows
+  "ACTION NEEDED": "ПОТРЕБНА ЈЕ ВАША РАДЊА",
+  "Open thread": "Отвори нит",
+  "Open the thread to see what the background task needs from you.":
+    "Отворите нит да видите шта је потребно да урадите за позадински задатак.",
   "Approval required": "Потребно одобрење",
   "Question awaiting response": "Питање чека одговор",
   "{count} more in this thread": "Још {count} у овој нити",
@@ -247,6 +251,8 @@ export default {
   "Acts on": "Делује на",
   "Operator recovery": "Оператерски опоравак",
   'Steer "{text}"': "Усмери „{text}”",
+  "Continue the stopped run without adding a message":
+    "Настави заустављени рад без додавања поруке",
   Resume: "Настави рад",
   "SELECTION REQUIRED": "ПОТРЕБАН ИЗБОР",
   "The selected request is no longer available in this conversation. Check the queue for updates.":

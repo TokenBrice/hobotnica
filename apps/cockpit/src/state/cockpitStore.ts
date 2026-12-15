@@ -26,7 +26,7 @@ import { checkpoint } from "./threadReading.ts";
 import { CockpitRpcClient } from "../wire/rpcClient.ts";
 import { deriveAttentionInbox } from "./attentionInbox.ts";
 import { triggerClaudeVillePortraitRefresh } from "./claudevillePortraitRefresh.ts";
-import { newClientId } from "./cockpitHelpers.ts";
+import { buildMessageDispatch, newClientId } from "./cockpitHelpers.ts";
 import {
   MAX_PENDING_GITHOBOTNICA_DRAFTS,
   type PendingGitHobotnicaDraft,
@@ -186,6 +186,7 @@ function createSessionResetState() {
     freshContextByThreadId: new Map(),
     draftsByThreadId: {},
     pendingUploadsByDraftKey: {},
+    resumingThreads: new Set<string>(),
     pendingStops: new Map(),
     stopReceipt: null,
     lastError: null,
@@ -1617,6 +1618,49 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         set({ pendingStops, ...result });
       },
 
+      resumeStoppedRun: async ({
+        threadId,
+        sourceRunId,
+        modelSelection,
+        runtimeMode,
+        interactionMode,
+      }) => {
+        const epoch = runtime.epoch;
+        const state = get();
+        if (state.resumingThreads.has(threadId)) return;
+        const { projection } = rootSession(state, threadId);
+        // The public dispatch command inherits both modes from the thread and releases held runs atomically.
+        if (
+          !projection ||
+          projection.thread.id !== threadId ||
+          projection.thread.runtimeMode !== runtimeMode ||
+          projection.thread.interactionMode !== interactionMode ||
+          projection.thread.modelSelection.instanceId !== modelSelection.instanceId
+        )
+          return;
+        set({ resumingThreads: new Set(state.resumingThreads).add(threadId) });
+        try {
+          await state.dispatchCommand({
+            ...buildMessageDispatch(threadId, null, {
+              text: "",
+              attachments: [],
+              intent: "send",
+              modelSelection,
+              freshContext: false,
+            }),
+            manualContinuationOfRunId: sourceRunId,
+          });
+        } catch (error) {
+          if (epoch === runtime.epoch) set({ lastError: errorMessageOf(error) });
+        } finally {
+          if (epoch === runtime.epoch) {
+            const resumingThreads = new Set(get().resumingThreads);
+            resumingThreads.delete(threadId);
+            set({ resumingThreads });
+          }
+        }
+      },
+
       dispatchCommand: async (command) => {
         const epoch = runtime.epoch;
         const result = await ensureRpcClient().dispatchCommandWithRetry(command);
@@ -1645,7 +1689,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         return result;
       },
 
-      uploadAttachment: async (_threadId, file) => {
+      uploadAttachment: async (_threadId, file, options) => {
         const client = ensureRpcClient();
         const mimeType = file.type || "application/octet-stream";
         const meta = { name: file.name, mimeType, sizeBytes: file.size };
@@ -1666,7 +1710,12 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         }
         return isImage
           ? { type: "image", id: signed.attachmentId, ...meta, mimeType }
-          : { type: "file", id: signed.attachmentId, ...meta };
+          : {
+              type: "file",
+              id: signed.attachmentId,
+              ...meta,
+              ...(options?.source === undefined ? {} : { source: options.source }),
+            };
       },
 
       getTurnItem: async (threadId, itemId, revision) => {

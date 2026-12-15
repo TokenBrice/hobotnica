@@ -526,6 +526,8 @@
                 "taskId": "bg-cmd-1",
                 "description": "Run contract suite",
                 "awaited": true,
+                "needsUserAction": true,
+                "needsUserActionAt": "2026-06-20T12:01:00.000Z",
                 "kind": "command"
               }
             ],
@@ -954,6 +956,8 @@
             "taskId": "bg-cmd-1",
             "description": "Run contract suite",
             "awaited": true,
+            "needsUserAction": true,
+            "needsUserActionAt": "2026-06-20T12:01:00.000Z",
             "kind": "command"
           }
         ],
@@ -1152,6 +1156,8 @@
               "taskId": "bg-cmd-1",
               "description": "Run contract suite",
               "awaited": true,
+              "needsUserAction": true,
+              "needsUserActionAt": "2026-06-20T12:01:00.000Z",
               "kind": "command"
             }
           ],
@@ -1664,6 +1670,8 @@
                 "taskId": "bg-cmd-1",
                 "description": "Run contract suite",
                 "awaited": true,
+                "needsUserAction": true,
+                "needsUserActionAt": "2026-06-20T12:01:00.000Z",
                 "kind": "command"
               },
               {
@@ -2264,6 +2272,8 @@
                 "taskId": "bg-cmd-1",
                 "description": "Run contract suite",
                 "awaited": true,
+                "needsUserAction": true,
+                "needsUserActionAt": "2026-06-20T12:01:00.000Z",
                 "kind": "command"
               },
               {
@@ -2800,6 +2810,8 @@
                 "taskId": "bg-cmd-1",
                 "description": "Run contract suite",
                 "awaited": true,
+                "needsUserAction": true,
+                "needsUserActionAt": "2026-06-20T12:01:00.000Z",
                 "kind": "command"
               },
               {
@@ -4888,8 +4900,8 @@
             "phase": "final_answer",
             "messageId": "msg-assistant-2",
             "text": "",
-            "textOmitted": true,
-            "streaming": false
+            "streaming": false,
+            "textOmitted": true
           }
         }
       },
@@ -5473,6 +5485,8 @@
                   "taskId": "bg-cmd-1",
                   "description": "Run contract suite",
                   "awaited": true,
+                  "needsUserAction": true,
+                  "needsUserActionAt": "2026-06-20T12:01:00.000Z",
                   "kind": "command"
                 },
                 {
@@ -7223,6 +7237,8 @@
               "taskId": "bg-cmd-1",
               "description": "Run contract suite",
               "awaited": true,
+              "needsUserAction": true,
+              "needsUserActionAt": "2026-06-20T12:01:00.000Z",
               "kind": "command"
             }
           ],

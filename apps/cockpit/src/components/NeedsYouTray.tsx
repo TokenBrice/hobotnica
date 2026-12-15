@@ -53,7 +53,7 @@ import {
   toStrikeApprovalKind,
   type TrayCardKind,
 } from "../state/approvalResolution.ts";
-import { isImeKeyEvent, newClientId } from "../state/cockpitHelpers.ts";
+import { clipboardFiles, isImeKeyEvent, newClientId } from "../state/cockpitHelpers.ts";
 import { useCockpitStore, type InspectedChildTarget } from "../state/cockpitStore.ts";
 import { selectThreadFleet, type FleetAgentEntry } from "../state/fleetReducer.ts";
 import { resolveProviderIdentityKey } from "../state/providerOptions.ts";
@@ -985,7 +985,17 @@ function QuestionCard({
   const promoteNext = safeIndex < questions.length - 1 && hasRemainingUnansweredRequired;
 
   return (
-    <form onSubmit={(event) => void handleSubmit(event)} {...strikeCardProps("question")}>
+    <form
+      onSubmit={(event) => void handleSubmit(event)}
+      onPaste={(event) => {
+        if (!canAttach || busy) return;
+        const files = clipboardFiles(event.clipboardData);
+        if (files.length === 0) return;
+        if (!event.clipboardData.getData("text/plain")) event.preventDefault();
+        addFiles(files);
+      }}
+      {...strikeCardProps("question")}
+    >
       <StrikeRail />
       <StrikeHeader
         label={t("▲ QUESTION // INPUT")}

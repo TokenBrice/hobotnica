@@ -5,9 +5,10 @@ import {
   makeActiveRun,
   makeCodexProjection,
   makeRunningTurn,
+  makeProvider,
   T0,
 } from "../testUtils/cockpitFixtures.ts";
-import { activeMessageAction, deliveryReceipt } from "./composerDispatch.ts";
+import { activeMessageAction, deliveryReceipt, resolveResumableRunId } from "./composerDispatch.ts";
 import { buildMessageDispatch } from "./cockpitHelpers.ts";
 
 describe("active message policy", () => {
@@ -35,6 +36,52 @@ describe("active message policy", () => {
     expect(activeMessageAction(projection, projection.runs[0]!, { ...draft, ...change })).toBe(
       expected,
     );
+  });
+
+  it("requires native support, an idle open thread and the most recently executed run", () => {
+    const provider = makeProvider();
+    const stopped = { ...run, status: "interrupted" as const, completedAt: T0 };
+    const turn = makeRunningTurn(stopped, { supportsNativeResume: true });
+    const projection = makeCodexProjection(run.threadId, turn);
+    const resolve = (patch: Partial<typeof projection>) =>
+      resolveResumableRunId({ ...projection, ...patch }, provider, run.modelSelection);
+    const older = {
+      ...run,
+      id: "older",
+      ordinal: 2,
+      status: "completed" as const,
+      completedAt: "2026-01-01T00:00:00Z",
+    };
+    expect(
+      resolve({
+        runs: [...turn.runs, older, { ...older, status: "queued", id: "queued", ordinal: 3 }],
+      }),
+    ).toBe(run.id);
+    expect(resolve({ runs: [...turn.runs, { ...older, completedAt: T0 }] })).toBeNull();
+    expect(
+      resolve({ runs: [...turn.runs, { ...run, id: "active", status: "preparing" }] }),
+    ).toBeNull();
+    expect(resolve({ thread: { ...projection.thread, archivedAt: T0 } })).toBeNull();
+    expect(resolve({ thread: { ...projection.thread, deletedAt: T0 } })).toBeNull();
+    expect(resolve({ providerSessions: makeRunningTurn(stopped).providerSessions })).toBeNull();
+    expect(
+      resolve({
+        runtimeRequests: [
+          {
+            id: "approval",
+            kind: "command",
+            nodeId: "root",
+            nativeRequestRef: null,
+            providerTurnId: null,
+            createdAt: T0,
+            resolvedAt: null,
+            status: "pending",
+            responseCapability: { type: "live", providerSessionId: "session" },
+          },
+        ],
+      }),
+    ).toBeNull();
+    expect(resolveResumableRunId(projection, provider, switchProvider.modelSelection)).toBeNull();
   });
 
   it("falls back to an explicit queue for unknown capabilities, missing turns and schema requests", () => {

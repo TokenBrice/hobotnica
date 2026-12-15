@@ -102,8 +102,11 @@ export function createDraftsSlice(ctx: StoreContext) {
     uploadRunToken.set(entry.id, runToken);
     const isCurrentRun = () =>
       epoch === ctx.runtime.epoch && uploadRunToken.get(entry.id) === runToken;
-    void get()
-      .uploadAttachment(threadId, entry.file)
+    const upload =
+      entry.source === undefined
+        ? get().uploadAttachment(threadId, entry.file)
+        : get().uploadAttachment(threadId, entry.file, { source: entry.source });
+    void upload
       .then((attachment) => {
         if (!isCurrentRun()) return;
         uploadRunToken.delete(entry.id);
@@ -248,7 +251,7 @@ export function createDraftsSlice(ctx: StoreContext) {
       });
     },
 
-    startDraftImageUploads: (draftKey, threadId, files) => {
+    startDraftImageUploads: (draftKey, threadId, files, options) => {
       if (files.length === 0) return;
       const entries: PendingDraftUpload[] = files.map((file) => ({
         id: newClientId("upload"),
@@ -256,6 +259,7 @@ export function createDraftsSlice(ctx: StoreContext) {
         mimeType: file.type || "application/octet-stream",
         status: "uploading",
         file,
+        ...(options?.source === undefined ? {} : { source: options.source }),
       }));
       set((state) => ({
         pendingUploadsByDraftKey: {
@@ -277,6 +281,7 @@ export function createDraftsSlice(ctx: StoreContext) {
         mimeType: existing.mimeType,
         status: "uploading",
         file: existing.file,
+        ...(existing.source === undefined ? {} : { source: existing.source }),
       };
       set((state) => {
         const list = state.pendingUploadsByDraftKey[draftKey];

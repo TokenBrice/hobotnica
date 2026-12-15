@@ -85,6 +85,79 @@ it.effect("prunes succeeded settlement cleanup claims and keeps running claims",
   }).pipe(Effect.provide(EffectOutbox.layer.pipe(Layer.provide(SqliteTestkit.layerMemory)))),
 );
 
+it.effect("serializes settlement script claims across settled co-users by enqueue order", () =>
+  Effect.gen(function* () {
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const threadA = ThreadId.make("thread:co-a");
+    const threadB = ThreadId.make("thread:co-b");
+    const threadC = ThreadId.make("thread:co-c");
+    const settledAtA = DateTime.toEpochMillis(yield* DateTime.now);
+    const settledAtB = settledAtA - 60_000; // Backdated auto-settlement timestamp.
+
+    yield* outbox.enqueue([
+      {
+        id: "effect:co-a",
+        commandId: CommandId.make("command:co-a"),
+        threadId: threadA,
+        request: { type: "thread.settle-cleanup", settledAtMs: settledAtA },
+      },
+    ]);
+    yield* TestClock.adjust("1 second");
+    yield* outbox.enqueue([
+      {
+        id: "effect:co-b",
+        commandId: CommandId.make("command:co-b"),
+        threadId: threadB,
+        request: { type: "thread.settle-cleanup", settledAtMs: settledAtB },
+      },
+    ]);
+
+    assert.equal(Option.getOrThrow(yield* outbox.claimNext({ workerId: "w1" })).id, "effect:co-a");
+    assert.equal(Option.getOrThrow(yield* outbox.claimNext({ workerId: "w2" })).id, "effect:co-b");
+
+    // Earlier-enqueued effect yields while the later co-user cleanup is running.
+    assert.isFalse(
+      yield* outbox.setSettlementScriptClaim("effect:co-a", "w1", true, [
+        { threadId: threadB, settledAtMs: settledAtB },
+      ]),
+    );
+    // Later-enqueued effect wins even though its settledAtMs is backdated earlier.
+    assert.isTrue(
+      yield* outbox.setSettlementScriptClaim("effect:co-b", "w2", true, [
+        { threadId: threadA, settledAtMs: settledAtA },
+      ]),
+    );
+    assert.isTrue(yield* outbox.succeed({ effectId: "effect:co-b", workerId: "w2" }));
+
+    // Earlier-enqueued effect still yields after the later winner succeeded with scriptClaimed=true.
+    assert.isFalse(
+      yield* outbox.setSettlementScriptClaim("effect:co-a", "w1", true, [
+        { threadId: threadB, settledAtMs: settledAtB },
+      ]),
+    );
+    assert.isTrue(yield* outbox.succeed({ effectId: "effect:co-a", workerId: "w1" }));
+
+    // A later settlement on a third co-user is NOT blocked by earlier succeeded settlements.
+    yield* TestClock.adjust("1 minute");
+    const settledAtC = DateTime.toEpochMillis(yield* DateTime.now);
+    yield* outbox.enqueue([
+      {
+        id: "effect:co-c",
+        commandId: CommandId.make("command:co-c"),
+        threadId: threadC,
+        request: { type: "thread.settle-cleanup", settledAtMs: settledAtC },
+      },
+    ]);
+    assert.equal(Option.getOrThrow(yield* outbox.claimNext({ workerId: "w3" })).id, "effect:co-c");
+    assert.isTrue(
+      yield* outbox.setSettlementScriptClaim("effect:co-c", "w3", true, [
+        { threadId: threadA, settledAtMs: settledAtA },
+        { threadId: threadB, settledAtMs: settledAtB },
+      ]),
+    );
+  }).pipe(Effect.provide(EffectOutbox.layer.pipe(Layer.provide(SqliteTestkit.layerMemory)))),
+);
+
 it.effect("claims an answer past held starts and preserves their order when drain ends", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;

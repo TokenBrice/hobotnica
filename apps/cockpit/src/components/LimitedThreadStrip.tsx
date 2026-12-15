@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useT } from "../i18n/index.ts";
 import { newClientId } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import { useStoppedRun } from "../state/useStoppedRun.ts";
 import { useSharedClock } from "../state/elapsedTimer.ts";
 import { formatResetCountdown } from "../state/providerOptions.ts";
 import "../styles/cyber-hud.css";
@@ -38,6 +39,7 @@ export function LimitedThreadStrip({
   readonly resetAt: string | null | undefined;
 }) {
   const t = useT("approvals");
+  const { resume, resuming } = useStoppedRun(threadId);
   const providers = useCockpitStore((state) => state.providers);
   const settings = useCockpitStore((state) => state.settings);
   const getOffer = useCockpitStore((state) => state.getQuotaSwitchOffer);
@@ -128,7 +130,7 @@ export function LimitedThreadStrip({
                     type="button"
                     data-quota={quota}
                     className="hud-failover-switch"
-                    disabled={submittingTarget !== null}
+                    disabled={submittingTarget !== null || resuming}
                     onClick={() => void submit(target)}
                   >
                     <span>
@@ -148,6 +150,17 @@ export function LimitedThreadStrip({
           })}
         </div>
       )}
+      {resume ? (
+        <button
+          type="button"
+          className={pill}
+          disabled={resuming || submittingTarget !== null}
+          title={t("Continue the stopped run without adding a message")}
+          onClick={resume}
+        >
+          {t("Resume")}
+        </button>
+      ) : null}
       <button type="button" className={pill} onClick={() => openSettings("providers")}>
         {t("Providers & Auth")}
       </button>

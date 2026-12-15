@@ -92,6 +92,7 @@ const KIND_META: Readonly<Record<RowKind, { readonly pill: string; readonly tone
   paused_task: { pill: "PAUSED SEAT", tone: "amber" },
 };
 const UNKNOWN_PROJECT = "Unknown project";
+const BACKGROUND_META = { pill: "ACTION NEEDED", tone: "cyan" } as const;
 const OVERFLOW_META = { pill: "MORE PENDING", tone: "muted" } as const;
 const STALLED_META = { pill: "FLATLINE", tone: "rose" } as const;
 
@@ -140,9 +141,11 @@ const RESUME_TEXT = "Continue the task from where you stopped.";
 const metaOf = (item: QueueItem) =>
   item.type === "stalled"
     ? STALLED_META
-    : item.row.action
-      ? KIND_META[item.row.action.kind]
-      : OVERFLOW_META;
+    : item.row.backgroundTask
+      ? BACKGROUND_META
+      : item.row.action
+        ? KIND_META[item.row.action.kind]
+        : OVERFLOW_META;
 
 const matchesItem = (item: QueueItem, category: TriageCategory) =>
   item.type === "stalled"
@@ -157,10 +160,11 @@ function resolveSeatRunId(seat: StalledSeat): string | null {
 }
 
 function WaitTimer({ row }: { readonly row: AttentionInboxRow }) {
-  if (!row.action) return null;
+  const createdAt = row.action?.createdAt ?? row.backgroundTask?.createdAt;
+  if (!createdAt) return null;
   return (
     <ElapsedTimer
-      startedAtMs={Date.parse(row.action.createdAt)}
+      startedAtMs={Date.parse(createdAt)}
       completedAtMs={null}
       format="compact"
       className="shrink-0 font-mono text-2xs text-[var(--ink-muted)]"
@@ -1047,7 +1051,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
     const row = deriveAttentionInbox(state.shell).find(
       (candidate) => candidate.key === selectedKey,
     );
-    if (!row) return;
+    if (!row || row.backgroundTask) return;
     if (row.destination !== state.activeThreadId) {
       state.selectThread(row.destination, { keepLens: true });
     }
@@ -1101,7 +1105,8 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
     if (onOpenThread) onOpenThread(selectedRow.destination);
     else useCockpitStore.getState().selectThread(selectedRow.destination);
     // Selecting a different root thread clears the focus target, so it is re-requested afterwards.
-    useCockpitStore.getState().requestFocusNeedsYou(selectedRow.focus);
+    if (!selectedRow.backgroundTask)
+      useCockpitStore.getState().requestFocusNeedsYou(selectedRow.focus);
   };
 
   const checkedTargets = checked.flatMap((candidate) => {
@@ -1448,7 +1453,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
                 </div>
                 <button type="button" className="syn-triage-action" onClick={openInSynapse}>
                   <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                  {t("Open in Synapse")}
+                  {t(selectedRow.backgroundTask ? "Open thread" : "Open in Synapse")}
                 </button>
               </header>
 
@@ -1514,42 +1519,44 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
                 </div>
               ) : null}
 
-              <div
-                ref={deckRef}
-                className="syn-triage-deck"
-                role="group"
-                aria-label={t("Resolution deck")}
-              >
-                <div className="syn-triage-deck-head">
-                  <span className="syn-triage-heading">{t("Live resolution deck")}</span>
-                  <span
-                    className="syn-triage-target"
-                    data-triage-target={selectedRow.thread.id}
-                    data-tone={selectedMeta.tone}
-                  >
-                    <span className="syn-triage-heading">{t("Decides for")}</span>
-                    <OwnerTrail segments={rowTrail(selectedRow)} />
-                  </span>
+              {selectedRow.backgroundTask ? null : (
+                <div
+                  ref={deckRef}
+                  className="syn-triage-deck"
+                  role="group"
+                  aria-label={t("Resolution deck")}
+                >
+                  <div className="syn-triage-deck-head">
+                    <span className="syn-triage-heading">{t("Live resolution deck")}</span>
+                    <span
+                      className="syn-triage-target"
+                      data-triage-target={selectedRow.thread.id}
+                      data-tone={selectedMeta.tone}
+                    >
+                      <span className="syn-triage-heading">{t("Decides for")}</span>
+                      <OwnerTrail segments={rowTrail(selectedRow)} />
+                    </span>
+                  </div>
+                  {hydrated ? (
+                    <PanelErrorBoundary
+                      key={selectedRow.destination}
+                      panelName={t("Needs You")}
+                      inline={true}
+                    >
+                      <Suspense fallback={<DeckPlaceholder />}>
+                        <NeedsYouTray
+                          threadId={selectedRow.destination}
+                          activeRequestKey={selectedCardKey}
+                          isApprovalCurrent={isApprovalCurrent}
+                          onActiveRequestChange={selectTrayCard}
+                        />
+                      </Suspense>
+                    </PanelErrorBoundary>
+                  ) : (
+                    <DeckPlaceholder />
+                  )}
                 </div>
-                {hydrated ? (
-                  <PanelErrorBoundary
-                    key={selectedRow.destination}
-                    panelName={t("Needs You")}
-                    inline={true}
-                  >
-                    <Suspense fallback={<DeckPlaceholder />}>
-                      <NeedsYouTray
-                        threadId={selectedRow.destination}
-                        activeRequestKey={selectedCardKey}
-                        isApprovalCurrent={isApprovalCurrent}
-                        onActiveRequestChange={selectTrayCard}
-                      />
-                    </Suspense>
-                  </PanelErrorBoundary>
-                ) : (
-                  <DeckPlaceholder />
-                )}
-              </div>
+              )}
             </>
           ) : selectedSeat ? (
             <StalledSeatStage

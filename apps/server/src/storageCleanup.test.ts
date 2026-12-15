@@ -21,6 +21,9 @@ import {
 } from "@hobotnica/contracts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as ServerConfig from "./config.ts";
+import * as SqliteTestkit from "./persistence/Sqlite.testkit.ts";
+import * as WorktreeSetupRunner from "./project/WorktreeSetupRunner.ts";
+import * as EffectOutbox from "./orchestration-v2/EffectOutbox.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
@@ -39,6 +42,7 @@ import { ServerActivation } from "./serverActivation.ts";
 import { withWorkspaceLease } from "./workspace/workspaceLease.ts";
 import { describe, expect, it } from "@effect/vitest";
 import {
+  CommandId,
   EventId,
   ProjectId,
   ProviderDriverKind,
@@ -309,6 +313,13 @@ const allocatedBytes = (fs: FileSystem.FileSystem, file: string) =>
     ),
   );
 
+const cleanupSqlStub = (
+  read: (strings: TemplateStringsArray) => Effect.Effect<ReadonlyArray<unknown>>,
+) =>
+  Object.assign(read, {
+    in: (ids: ReadonlyArray<ThreadId>) => ids,
+  }) as unknown as SqlClient.SqlClient;
+
 const cleanupFixture = (
   storageCleanup: StorageCleanupSettings = {
     ...DEFAULT_SERVER_SETTINGS.storageCleanup,
@@ -480,7 +491,7 @@ const cleanupFixture = (
       Effect.provideService(
         SqlClient.SqlClient,
         sqlOverride ??
-          (((strings: TemplateStringsArray) =>
+          cleanupSqlStub((strings) =>
             Effect.sync(() => {
               const query = strings.join("");
               if (query.includes("AS cwd"))
@@ -508,7 +519,7 @@ const cleanupFixture = (
                       },
                     ]
                   : outboxStatus !== null &&
-                      strings.join("").includes("orchestration_v2_effect_outbox")
+                      query.includes("SELECT status FROM orchestration_v2_effect_outbox")
                     ? [{ status: outboxStatus }]
                     : strings.join("").includes("deleted_at IS NOT NULL")
                       ? deletedThreads.map((thread) => ({
@@ -521,7 +532,8 @@ const cleanupFixture = (
                             ...storedWorktreePaths,
                           ].map((worktreePath) => ({ worktreePath }))
                         : [];
-            })) as unknown as SqlClient.SqlClient),
+            }),
+          ),
       ),
       Effect.provideService(GitManager.GitManager, {
         invalidateStatus: () => Effect.void,
@@ -3535,6 +3547,96 @@ describe("storage cleanup reports and local file policies", () => {
 });
 
 describe("settled worktree rechecks", () => {
+  it.effect("keeps the worktree past grace until queued settlement cleanup succeeds", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture(undefined, yield* SqlClient.SqlClient);
+        const thread = shell({
+          branch: "feature",
+          worktreePath: fixture.worktree,
+          settledAt: at(0),
+          updatedAt: at(0),
+        });
+        fixture.setThreads([thread]);
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const effectId = "settle-cleanup";
+        const workerId = "settlement-worker";
+        yield* outbox.enqueue([
+          {
+            id: effectId,
+            threadId: thread.id,
+            commandId: CommandId.make("settle"),
+            request: { type: "thread.settle-cleanup", settledAtMs: NOW_MS },
+          },
+        ]);
+        yield* TestClock.adjust("61 seconds");
+        const expectKept = Effect.gen(function* () {
+          const report = yield* fixture.service.sweepNow;
+          expect(report.entries[0]).toMatchObject({
+            outcome: "kept",
+            reason: "Settle script is queued or running",
+          });
+          expect(fixture.gitInspections()).toBe(0);
+          expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+        });
+        yield* expectKept;
+        expect(Option.getOrThrow(yield* outbox.claimNext({ workerId })).id).toBe(effectId);
+        yield* expectKept;
+        expect(yield* outbox.succeed({ effectId, workerId })).toBe(true);
+        yield* fixture.service.sweepNow;
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+      }).pipe(
+        Effect.provide(EffectOutbox.layer.pipe(Layer.provideMerge(SqliteTestkit.layerMemory))),
+      ),
+    ),
+  );
+
+  it.effect("checks the parent's live settle script before scanning and again during removal", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const parent = shell({ settledAt: at(0), updatedAt: at(0) });
+        let active = false;
+        const fixture = yield* pausedMeasurementFixture().pipe(
+          Effect.provide(
+            Layer.mock(WorktreeSetupRunner.WorktreeSetupRunner)({
+              isActive: (id, trigger) =>
+                Effect.sync(() => active && id === parent.id && trigger === "settle"),
+            }),
+          ),
+        );
+        fixture.setThreads([
+          parent,
+          shell({
+            id: ThreadId.make("child"),
+            branch: "feature",
+            worktreePath: fixture.worktree,
+            lineage: {
+              rootThreadId: parent.id,
+              parentThreadId: parent.id,
+              relationshipToParent: "subagent",
+            },
+          }),
+        ]);
+        yield* TestClock.adjust("61 seconds");
+        const kept = { outcome: "kept", reason: "Settle script is queued or running" };
+        const run = yield* fixture.service.sweepNow.pipe(Effect.forkChild);
+        yield* Deferred.await(fixture.measuring);
+        active = true;
+        yield* Deferred.succeed(fixture.resume, undefined);
+        expect((yield* Fiber.join(run)).entries[0]).toMatchObject(kept);
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+        const inspections = fixture.gitInspections();
+        expect((yield* fixture.service.sweepNow).entries[0]).toMatchObject(kept);
+        expect(fixture.gitInspections()).toBe(inspections);
+        active = false;
+        yield* fixture.service.sweepNow;
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+      }),
+    ),
+  );
+
   it.effect.each(["autoResumeLimitedThreads"] as const)(
     "keeps a usage-limited checkout when %s is enabled during measurement",
     (preference) =>
@@ -3922,11 +4024,12 @@ it.effect("drops the logs and scratch folders left by removed verify gates", () 
   runCleanupTest(
     Effect.gen(function* () {
       const queries: string[] = [];
-      const sql = ((strings: TemplateStringsArray) =>
+      const sql = cleanupSqlStub((strings) =>
         Effect.sync(() => {
           queries.push(strings.join(""));
           return [];
-        })) as unknown as SqlClient.SqlClient;
+        }),
+      );
       const fixture = yield* cleanupFixture(undefined, sql);
       fixture.disable();
       const config = yield* ServerConfig.ServerConfig;

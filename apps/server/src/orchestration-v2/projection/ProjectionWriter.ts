@@ -1,6 +1,7 @@
 import { applyOrchestrationV2ThreadVisit } from "@hobotnica/contracts";
 import { applyThreadPullRequestLinkUpdate } from "../../sourceControl/threadPullRequests.ts";
 import { isQueuedProviderThreadPlaceholder } from "@hobotnica/contracts";
+import { backgroundWorkNeedsUserAction } from "@hobotnica/shared/orchestrationV2PendingBackgroundWork";
 import * as Effect from "effect/Effect";
 import type * as Statement from "effect/sql/Statement";
 import {
@@ -430,16 +431,16 @@ export const makeProjectionWriter = (ctx: ProjectionWriterDeps) => {
             break;
           }
           case "provider-thread.updated": {
-            const existingRows = (event.payload.pendingBackgroundTasks ?? []).some(
-              (task) => task.runId === undefined,
-            )
-              ? yield* sql<PayloadRow>`
+            const tasks = event.payload.pendingBackgroundTasks ?? [];
+            const existingRows =
+              tasks.some((task) => task.runId === undefined) || backgroundWorkNeedsUserAction(tasks)
+                ? yield* sql<PayloadRow>`
                     SELECT payload_json
                     FROM orchestration_v2_projection_provider_threads
                     WHERE provider_thread_id = ${event.payload.id}
                     LIMIT 1
                   `
-              : [];
+                : [];
             const existing = existingRows[0];
             const payloadJson = yield* encodeProviderThreadPayload(
               attributePendingBackgroundTasks(
@@ -448,6 +449,7 @@ export const makeProjectionWriter = (ctx: ProjectionWriterDeps) => {
                   ? undefined
                   : yield* decodeProviderThreadPayload(existing.payload_json),
                 event.runId,
+                event.occurredAt,
               ),
             );
             const payload = parseEncodedPayload(payloadJson);

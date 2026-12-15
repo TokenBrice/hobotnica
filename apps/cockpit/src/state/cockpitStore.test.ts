@@ -32,6 +32,7 @@ import { resolveCouncilSeatKeys } from "./store/uiSlice.ts";
 import { resetThemeSyncForTest } from "./themeSync.ts";
 import {
   CODEX_SOL_THREAD,
+  makeActiveRun,
   makeLocalTurnItems,
   makeMemoryStorage,
   makeProjection,
@@ -233,6 +234,59 @@ describe("cockpitStore", () => {
   afterEach(() => {
     vi.useRealTimers();
   });
+
+  it.each([false, true])(
+    "dispatches a single manual continuation without a follow-up queue.resume (reset: %s)",
+    async (reset) => {
+      const store = makeStoreHarness().createStore();
+      const threadId = "background";
+      const source = makeActiveRun(threadId, "stopped");
+      const projection = makeProjection(
+        threadId,
+        {
+          runs: [
+            { ...source, status: "interrupted" },
+            { ...source, id: "held", ordinal: 2, status: "queued", queueHeld: true },
+          ],
+        },
+        CODEX_SOL_THREAD,
+      );
+      const accepted = Promise.withResolvers<{ sequence: number }>();
+      const dispatchCommand = vi.fn().mockReturnValueOnce(accepted.promise);
+      const background = { ...store.getState().activeThread, threadId, projection };
+      store.setState({
+        activeThreadId: "foreground",
+        rootThreadsById: { [threadId]: background },
+        dispatchCommand,
+      });
+      const input = { ...projection.thread, threadId, sourceRunId: source.id };
+      const pending = store.getState().resumeStoppedRun(input);
+      await store.getState().resumeStoppedRun(input);
+      expect(dispatchCommand).toHaveBeenCalledOnce();
+      expect(dispatchCommand).toHaveBeenCalledWith(
+        expect.objectContaining({
+          threadId,
+          type: "message.dispatch",
+          manualContinuationOfRunId: source.id,
+          text: "",
+          attachments: [],
+          createdBy: "user",
+          modelSelection: projection.thread.modelSelection,
+          messageId: expect.stringMatching(/^msg-/u),
+          dispatchMode: { type: "start_immediately" },
+        }),
+      );
+      if (reset) {
+        store.getState().reset();
+        store.setState({ rootThreadsById: { [threadId]: background }, dispatchCommand });
+      }
+      accepted.resolve({ sequence: 1 });
+      await pending;
+      expect(dispatchCommand).toHaveBeenCalledOnce();
+      expect(store.getState().resumingThreads.size).toBe(0);
+      store.getState().reset();
+    },
+  );
 
   it("keeps three root streams independent through activation, reconnect, and closing a pane", async () => {
     const { createStore, initialize, sockets } = makeStoreHarness();
@@ -1326,6 +1380,33 @@ describe("cockpitStore", () => {
     });
     expect(uploadAttachmentFile).toHaveBeenCalledWith("/api/attachments/upload/tok-99", file, {
       contentType: "image/png",
+    });
+
+    // Folded pasted-text file uploads preserve source: { _tag: "pasted-text" }.
+    const pastedFile = new File(["long paste"], "pasted-text-1.txt", { type: "text/plain" });
+    const pastedPromise = store
+      .getState()
+      .uploadAttachment("thread-1", pastedFile, { source: { _tag: "pasted-text" } });
+    const pastedReq = ws.findRequests("attachments.createUploadUrl")[1]!;
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: pastedReq.id,
+      exit: {
+        _tag: "Success",
+        value: {
+          attachmentId: "att-100",
+          relativeUrl: "/api/attachments/upload/tok-100",
+          expiresAt: 1_900_000_000_000,
+        },
+      },
+    });
+    await expect(pastedPromise).resolves.toEqual({
+      type: "file",
+      id: "att-100",
+      name: "pasted-text-1.txt",
+      mimeType: "text/plain",
+      sizeBytes: 10,
+      source: { _tag: "pasted-text" },
     });
 
     // launchThread with worktree auto-subscribes orchestration.subscribeWorktreeSetup.

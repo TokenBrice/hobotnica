@@ -3,6 +3,7 @@ import type {
   WireComposerContextRecord,
   WireOrchestrationV2AssistantMessageTurnItem,
   WireOrchestrationV2DynamicToolTurnItem,
+  WireOrchestrationV2ModelSwitch,
   WireOrchestrationV2PlanStep,
   WireOrchestrationV2ProjectedTurnItem,
   WireOrchestrationV2Run,
@@ -36,7 +37,7 @@ import {
   type ReactNode,
 } from "react";
 import { useCopyFeedback } from "./useTimedFeedback.ts";
-import { useT, type Translator } from "../i18n/index.ts";
+import { useLanguage, useT, type Translator } from "../i18n/index.ts";
 
 import {
   extractHtmlRenderMeta,
@@ -56,7 +57,8 @@ import {
   selectThreadFleet,
   type FleetWaveGroup,
 } from "../state/fleetReducer.ts";
-import { resolveProviderVisualMeta } from "../state/providerOptions.ts";
+import { localizeModelName, localizeOptionLabel } from "../state/modelDisplay.ts";
+import { formatModelEffortLabel, resolveProviderVisualMeta } from "../state/providerOptions.ts";
 import { selectStickyTodoPlan } from "../state/threadSync.ts";
 import { toScrollAnchor } from "../state/passageAnchor.ts";
 import { useObservedMeasurement } from "../state/useElementSize.ts";
@@ -292,6 +294,36 @@ function GroupDiffRatio({
   );
 }
 
+function ModelSwitchTag({ from, to }: WireOrchestrationV2ModelSwitch) {
+  const t = useT("timeline");
+  const composerT = useT("composer");
+  const language = useLanguage();
+  const providers = useCockpitStore((state) => state.providers);
+  const describe = (selection: typeof from) => {
+    const provider = providers.find((entry) => entry.instanceId === selection.instanceId);
+    const model = provider?.models.find((entry) => entry.slug === selection.model);
+    const name = localizeModelName(model?.name ?? selection.model, language, model?.isCustom);
+    const effort = formatModelEffortLabel(provider, selection.model, selection.options);
+    return { name, effort: localizeOptionLabel(effort ?? "Default", composerT) };
+  };
+  const before = describe(from);
+  const after = describe(to);
+  const changed = from.model !== to.model || from.instanceId !== to.instanceId;
+  const effortChanged = before.effort !== after.effort;
+  const label = t("Switched from {from} to {to}", {
+    from: `${before.name} (${before.effort})`,
+    to: `${after.name} (${after.effort})`,
+  });
+  return (
+    <HudTag tone="brand">
+      <span role="img" title={label} aria-label={label}>
+        {changed ? `${before.name} → ${after.name}` : `→ ${after.name}`}
+        {effortChanged ? ` (${before.effort} → ${after.effort})` : null}
+      </span>
+    </HudTag>
+  );
+}
+
 const UserMessageRow = memo(function UserMessageRow({
   item,
   onOpenImage,
@@ -474,7 +506,7 @@ const UserMessageRow = memo(function UserMessageRow({
             </button>
           ) : null}
           {item.workflowScript ? <HudTag tone="muted">{t("workflow")}</HudTag> : null}
-          {item.modelSwitch ? <HudTag tone="brand">→ {item.modelSwitch.to.model}</HudTag> : null}
+          {item.modelSwitch ? <ModelSwitchTag {...item.modelSwitch} /> : null}
         </div>
 
         <div

@@ -256,6 +256,34 @@ describe("AttentionTriageView", () => {
     container.querySelector('.syn-triage-card[aria-current="true"]')?.textContent ?? "";
   const stage = () => container.querySelector('[aria-label="Deep context stage"]');
 
+  it("opens a background wait under Questions without mounting a request tray", () => {
+    const onOpenThread = vi.fn();
+    seedShell([
+      makeThreadShell("waiting", {
+        pendingBackgroundTasks: [
+          {
+            taskId: "login",
+            kind: "command",
+            description: "Complete sign-in",
+            awaited: true,
+            needsUserAction: true,
+            needsUserActionAt: at(0),
+          },
+        ],
+      }),
+    ]);
+    render({ onOpenThread });
+    const questions = findButtonByText(container, "Questions (1)");
+    act(() => questions!.click());
+    expect(cards()).toHaveLength(1);
+    expect(selectedText()).toContain("ACTION NEEDED");
+    expect(stage()?.textContent).toContain("Complete sign-in");
+    expect(stage()?.querySelector(".tabular-nums")).not.toBeNull();
+    expect(stage()?.querySelector('[aria-label="Resolution deck"]')).toBeNull();
+    act(() => findButtonByText(container, "Open thread")!.click());
+    expect(onOpenThread).toHaveBeenCalledWith("waiting");
+  });
+
   it("renders the priority queue with live filter counts and type pills", () => {
     seedShell([ROOT, SEAT]);
     render();

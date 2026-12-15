@@ -125,6 +125,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           missingNativeThreads,
           openedNativeThreads,
           awaitedBackgroundTasksByNativeThread,
+          userActionBackgroundTasksByNativeThread,
           activeTurn,
           sdkMessageLock,
           subagentStopOutcomes,
@@ -397,7 +398,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             yield* ctx.ops.applySessionTitle(live.query, live.nativeThreadId, title);
           }),
           awaitBackgroundTasks: Effect.fn("ClaudeAdapterV2.awaitBackgroundTasks")(
-            function* ({ providerThread, taskIds, awaited }) {
+            function* ({ providerThread, taskIds, awaited, needsUserAction }) {
               const nativeThreadId = providerThread.nativeThreadRef?.nativeId;
               if (nativeThreadId == null) return { matched: [] };
               const roster = ctx.ops.rosterForNativeThread(
@@ -406,19 +407,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               );
               const matched = [...new Set(taskIds)].filter((taskId) => roster.has(taskId));
               if (matched.length === 0) return { matched };
-              if (awaited) {
-                yield* ctx.ops.addTaskIdsToNativeThreadSet(
-                  awaitedBackgroundTasksByNativeThread,
-                  nativeThreadId,
-                  matched,
-                );
-              } else {
-                for (const taskId of matched) {
-                  yield* ctx.ops.clearTaskIdFromNativeThreadSet(
-                    awaitedBackgroundTasksByNativeThread,
-                    nativeThreadId,
-                    taskId,
-                  );
+              for (const [ref, mark] of [
+                [awaitedBackgroundTasksByNativeThread, awaited],
+                [userActionBackgroundTasksByNativeThread, awaited && needsUserAction === true],
+              ] as const) {
+                if (mark) {
+                  yield* ctx.ops.addTaskIdsToNativeThreadSet(ref, nativeThreadId, matched);
+                } else {
+                  for (const taskId of matched) {
+                    yield* ctx.ops.clearTaskIdFromNativeThreadSet(ref, nativeThreadId, taskId);
+                  }
                 }
               }
               const active = yield* Ref.get(activeTurn);

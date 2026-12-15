@@ -29,10 +29,12 @@ import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
 import * as TestClock from "effect/testing/TestClock";
 
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/codexIdentity.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
+import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -815,6 +817,59 @@ describe("GoldenSchema", () => {
         Effect.ensuring(Effect.sync(() => prepareSpy.mockRestore())),
       );
     },
+  );
+
+  it.effect("uses the outbox and recovery indexes without sorting claim candidates", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const checkPlan = Effect.fnUntraced(function* <A, E>(
+        operation: Effect.Effect<A, E>,
+        index: string,
+      ) {
+        const statements: Array<ReturnType<Statement.Statement<unknown>["compile"]>> = [];
+        yield* operation.pipe(
+          Effect.provideService(Statement.CurrentTransformer, (statement) => {
+            statements.push(statement.compile());
+            return Effect.succeed(statement);
+          }),
+        );
+        assert.lengthOf(statements, 1);
+        const [query, params] = statements[0]!;
+        const plan = yield* sql.unsafe<{ parent: number; detail: string }>(
+          `EXPLAIN QUERY PLAN ${query}`,
+          params,
+        );
+        const scan = plan.find((row) => row.detail.includes(index));
+        assert.isDefined(scan, JSON.stringify(plan));
+        // Delegated admission ranks its own queues in separate subqueries.
+        const siblings = plan.filter((row) => row.parent === scan!.parent);
+        return siblings.map((row) => row.detail).join("\n");
+      });
+
+      const claim = yield* checkPlan(
+        outbox.claimNext({ workerId: "planner" }),
+        "orchestration_v2_effect_outbox_claim_idx",
+      );
+      assert.include(claim, "SEARCH candidate");
+      assert.notInclude(claim, "TEMP B-TREE");
+      yield* checkPlan(outbox.pruneSettled, "orchestration_v2_effect_outbox_prune_settled_idx");
+      yield* checkPlan(
+        projections.getLimitRecoveryWakeAt(yield* DateTime.now, false),
+        "orchestration_v2_projection_threads_limit_recovery_wake_idx",
+      );
+      yield* checkPlan(
+        projections.getRecoveryThreadIds("subagent-results"),
+        "orchestration_v2_projection_context_transfers_subagent_result_idx",
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.merge(EffectOutbox.layer, ProjectionStore.layer).pipe(
+          Layer.provideMerge(SqliteTestkit.layerMemory),
+        ),
+      ),
+    ),
   );
 
   it.effect("verifies SQLite >= 3.45, FTS5 trigram boot, and all 17 schema triggers", () =>
