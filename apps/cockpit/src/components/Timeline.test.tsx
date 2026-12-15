@@ -34,6 +34,57 @@ import {
 const T0 = "2026-11-27T10:00:00.000Z";
 const T1 = "2026-11-27T10:01:00.000Z";
 
+interface ScrollAnchorIndexCache {
+  readonly observer: MutationObserver;
+  dirty: boolean;
+  indices: Map<Element, number>;
+}
+
+const scrollAnchorIndexCaches = new WeakMap<Element, ScrollAnchorIndexCache>();
+
+function collectScrollAnchorIndices(scrollerEl: Element): Map<Element, number> {
+  const indices = new Map<Element, number>();
+  const anchors = scrollerEl.querySelectorAll("[data-scroll-anchor]");
+  for (let index = 0; index < anchors.length; index += 1) {
+    indices.set(anchors[index]!, index);
+  }
+  return indices;
+}
+
+function scrollAnchorIndex(scrollerEl: Element, element: Element): number {
+  if (!scrollerEl.isConnected || typeof globalThis.MutationObserver !== "function") {
+    const anchors = scrollerEl.querySelectorAll("[data-scroll-anchor]");
+    for (let index = 0; index < anchors.length; index += 1) {
+      if (anchors[index] === element) return index;
+    }
+    return -1;
+  }
+  let cache = scrollAnchorIndexCaches.get(scrollerEl);
+  if (cache === undefined) {
+    const entry: ScrollAnchorIndexCache = {
+      observer: new globalThis.MutationObserver((records) => {
+        if (records.length > 0) entry.dirty = true;
+      }),
+      dirty: false,
+      indices: collectScrollAnchorIndices(scrollerEl),
+    };
+    // takeRecords() catches synchronous DOM mutations before MutationObserver microtasks run.
+    entry.observer.observe(scrollerEl, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["data-scroll-anchor"],
+    });
+    scrollAnchorIndexCaches.set(scrollerEl, entry);
+    return entry.indices.get(element) ?? -1;
+  }
+  if (cache.dirty || cache.observer.takeRecords().length > 0) {
+    cache.dirty = false;
+    cache.indices = collectScrollAnchorIndices(scrollerEl);
+  }
+  return cache.indices.get(element) ?? -1;
+}
+
 function makeTimelineProjection(
   threadId: string,
   visibleTurnItems: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>,
@@ -2857,11 +2908,9 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     ) {
       const scrollerEl = this.closest<HTMLElement>(".scrollbar-gutter-both");
       const isScroller = this.classList.contains("scrollbar-gutter-both");
-      const anchors =
-        scrollerEl === null || isScroller
-          ? []
-          : Array.from(scrollerEl.querySelectorAll("[data-scroll-anchor]"));
-      const top = isScroller ? 100 : 100 + anchors.indexOf(this) * 100 - scrollerEl!.scrollTop;
+      const anchorIndex =
+        scrollerEl === null || isScroller ? -1 : scrollAnchorIndex(scrollerEl, this);
+      const top = isScroller ? 100 : 100 + anchorIndex * 100 - scrollerEl!.scrollTop;
       return {
         top,
         bottom: top + 100,
