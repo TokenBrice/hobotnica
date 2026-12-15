@@ -179,16 +179,23 @@ export function makeClaudeWakeSignals(ctx: ClaudeSessionContext) {
     }
   });
 
-  const publishedPendingBackgroundTasks = (
+  const publishedPendingBackgroundTasks = Effect.fnUntraced(function* (
     nativeThreadId: string | null,
     roster: ReadonlyMap<string, OrchestrationV2PendingBackgroundTask>,
-    awaitedTaskIds: ReadonlySet<string>,
-  ): ReadonlyArray<OrchestrationV2PendingBackgroundTask> => {
-    const tasks = claudePendingBackgroundTasksFromRoster(roster, awaitedTaskIds);
-    return nativeThreadId !== null && scheduledWakeupsByNativeThread.has(nativeThreadId)
+  ) {
+    if (nativeThreadId === null) return [];
+    const tasks = claudePendingBackgroundTasksFromRoster(
+      roster,
+      ctx.ops.taskIdSetForNativeThread(
+        yield* Ref.get(ctx.state.awaitedBackgroundTasksByNativeThread),
+        nativeThreadId,
+      ),
+      (yield* Ref.get(ctx.state.userActionBackgroundTasksByNativeThread)).get(nativeThreadId),
+    );
+    return scheduledWakeupsByNativeThread.has(nativeThreadId)
       ? [...tasks, CLAUDE_SCHEDULED_WAKEUP_TASK]
       : tasks;
-  };
+  });
 
   const isClaudeMonitorTask = (input: {
     readonly nativeThreadId: string;

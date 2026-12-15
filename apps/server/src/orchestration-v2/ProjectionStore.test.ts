@@ -12611,6 +12611,52 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const held = yield* store.getThreadShell(threadId);
       assert.isTrue(held !== null && isLiveSubagentShell(held));
 
+      const markWait = (id: string, occurredAt: DateTime.Utc, marked: boolean) =>
+        store.apply({
+          id: EventId.make(id),
+          type: "provider-thread.updated",
+          threadId,
+          occurredAt,
+          payload: {
+            ...providerThread,
+            pendingBackgroundTasks: [
+              {
+                taskId: "watch",
+                kind: "monitor",
+                runId,
+                awaited: true,
+                ...(marked ? { needsUserAction: true as const } : {}),
+                needsUserActionAt: "stale",
+              },
+            ],
+          },
+        });
+      const markedAt = DateTime.add(completedAt, { minutes: 1 });
+      const refreshedAt = DateTime.add(completedAt, { minutes: 2 });
+      yield* markWait("event:held-completion:marked", markedAt, true);
+      yield* markWait("event:held-completion:refresh", refreshedAt, true);
+      const marked = (yield* store.getThreadShell(threadId))?.pendingBackgroundTasks;
+      assert.deepEqual(marked, [
+        {
+          taskId: "watch",
+          kind: "monitor",
+          runId,
+          awaited: true,
+          needsUserAction: true,
+          needsUserActionAt: DateTime.formatIso(markedAt),
+        },
+      ]);
+      yield* assertShellIndexCoversShells();
+      yield* markWait("event:held-completion:cleared", refreshedAt, false);
+      assert.deepEqual((yield* store.getThreadShell(threadId))?.pendingBackgroundTasks, [
+        { taskId: "watch", kind: "monitor", runId, awaited: true },
+      ]);
+      yield* markWait("event:held-completion:remarked", refreshedAt, true);
+      assert.equal(
+        (yield* store.getThreadShell(threadId))?.pendingBackgroundTasks?.[0]?.needsUserActionAt,
+        DateTime.formatIso(refreshedAt),
+      );
+
       yield* store.apply({
         id: EventId.make("event:held-completion:monitor-ended"),
         type: "provider-thread.updated",

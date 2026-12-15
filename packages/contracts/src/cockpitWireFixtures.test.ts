@@ -590,6 +590,8 @@ function buildCockpitWireGoldenFixtures() {
         command: "vp test run",
         description: "Run contract suite",
         awaited: true,
+        needsUserAction: true,
+        needsUserActionAt: T1_ISO,
       },
     ],
     providerInstanceHistory: [CODEX_INSTANCE, CLAUDE_INSTANCE],
@@ -949,6 +951,8 @@ function buildCockpitWireGoldenFixtures() {
         command: "vp test run",
         description: "Run contract suite",
         awaited: true,
+        needsUserAction: true,
+        needsUserActionAt: T1_ISO,
       },
       {
         taskId: "bg-mon-1",

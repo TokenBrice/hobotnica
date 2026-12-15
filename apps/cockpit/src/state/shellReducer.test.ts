@@ -654,6 +654,42 @@ describe("shellReducer", () => {
       attentionCount: 0,
     });
 
+    const blocked = makeThread("blocked", "p", {
+      status: "completed",
+      pendingBackgroundTasks: [
+        {
+          taskId: "second",
+          kind: "command",
+          awaited: true,
+          needsUserAction: true,
+          needsUserActionAt: tDone,
+        },
+        {
+          taskId: "first",
+          kind: "monitor",
+          awaited: true,
+          needsUserAction: true,
+          needsUserActionAt: tAct,
+        },
+      ],
+    });
+    expect(resolveThreadCardStatus(blocked)).toEqual({
+      kind: "input",
+      label: "Input",
+      startedAtMs: Date.parse(tAct),
+      attentionCount: 2,
+    });
+    expect(resolveThreadCardStatus({ ...blocked, activityRunStatus: "running" }).kind).toBe(
+      "working",
+    );
+    expect(resolveThreadCardStatus({ ...blocked, status: "preparing" }).kind).toBe("preparing");
+    expect(resolveThreadCardStatus({ ...blocked, activityRunStatus: "waiting" }).kind).toBe(
+      "input",
+    );
+    expect(resolveThreadCardStatus({ ...blocked, pendingOperatorActionCount: 1 }).kind).toBe(
+      "approval",
+    );
+
     // 7. limited
     expect(
       resolveThreadCardStatus(

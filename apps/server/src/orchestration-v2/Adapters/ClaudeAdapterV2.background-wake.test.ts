@@ -390,7 +390,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         }
       });
       const marks = (tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>) =>
-        tasks.map((task) => [task.taskId, task.awaited === true]);
+        tasks.map((task) => [task.taskId, task.awaited === true, task.needsUserAction === true]);
 
       yield* harness.runtime.startTurn(
         makeClaudeTestTurnInput({
@@ -412,13 +412,14 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         providerThread: harness.providerThread,
         taskIds: [WAKE_TASK_ID, "already-finished"],
         awaited: true,
+        needsUserAction: true,
       });
       assert.deepStrictEqual(marked.matched, [WAKE_TASK_ID]);
       assert.deepStrictEqual(
         marks(yield* nextRoster((tasks) => tasks.some((task) => task.awaited === true))),
         [
-          [WAKE_TASK_ID, true],
-          ["dev-server", false],
+          [WAKE_TASK_ID, true, true],
+          ["dev-server", false, false],
         ],
       );
       // A replacing level rebuilds every entry; the mark must survive it.
@@ -429,8 +430,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       assert.deepStrictEqual(
         marks(yield* nextRoster((tasks) => tasks[0]?.taskId === "dev-server")),
         [
-          ["dev-server", false],
-          [WAKE_TASK_ID, true],
+          ["dev-server", false, false],
+          [WAKE_TASK_ID, true, true],
         ],
       );
 
@@ -445,8 +446,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         roster(["dev-server", WAKE_TASK_ID], "00000000-0000-4000-8000-000000000304"),
       );
       assert.deepStrictEqual(marks(yield* nextRoster((tasks) => tasks.length === 2)), [
-        ["dev-server", false],
-        [WAKE_TASK_ID, false],
+        ["dev-server", false, false],
+        [WAKE_TASK_ID, false, false],
       ]);
 
       yield* awaitBackgroundTasks({
@@ -457,10 +458,21 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       assert.deepStrictEqual(
         marks(yield* nextRoster((tasks) => tasks.some((task) => task.awaited === true))),
         [
-          ["dev-server", true],
-          [WAKE_TASK_ID, false],
+          ["dev-server", true, false],
+          [WAKE_TASK_ID, false, false],
         ],
       );
+      const wait = {
+        providerThread: harness.providerThread,
+        taskIds: ["dev-server"],
+        awaited: true,
+      };
+      yield* awaitBackgroundTasks({ ...wait, needsUserAction: true });
+      assert.isTrue((yield* nextRoster(() => true))[0]?.needsUserAction);
+      yield* awaitBackgroundTasks(wait);
+      assert.deepStrictEqual(marks(yield* nextRoster(() => true))[0], ["dev-server", true, false]);
+      yield* awaitBackgroundTasks({ ...wait, needsUserAction: true });
+      assert.isTrue((yield* nextRoster(() => true))[0]?.needsUserAction);
       const released = yield* awaitBackgroundTasks({
         providerThread: harness.providerThread,
         taskIds: ["dev-server"],
@@ -470,8 +482,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       assert.deepStrictEqual(
         marks(yield* nextRoster((tasks) => !tasks.some((task) => task.awaited === true))),
         [
-          ["dev-server", false],
-          [WAKE_TASK_ID, false],
+          ["dev-server", false, false],
+          [WAKE_TASK_ID, false, false],
         ],
       );
       yield* Queue.offer(harness.sdkMessages, turnOneResult);
@@ -2517,9 +2529,14 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           providerThread: harness.providerThread,
           taskIds,
           awaited: true,
+          needsUserAction: true,
         });
         yield* Queue.offer(harness.sdkMessages, turnOneResult);
         yield* harness.awaitTerminal(1);
+        assert.isTrue(
+          providerThreadRosterEvents(harness.events).at(-1)?.providerThread
+            .pendingBackgroundTasks?.[0]?.needsUserAction,
+        );
         const afterFirstTurn = harness.events.length;
         if (emptyLevel === "before" || emptyLevel === "sibling")
           yield* harness.offerAndWait(emptyRoster);
@@ -2562,6 +2579,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
                   taskIds: (event.providerThread.pendingBackgroundTasks ?? []).map((task) => [
                     task.taskId,
                     task.awaited === true,
+                    task.needsUserAction === true,
                   ]),
                 },
               ]
@@ -2569,14 +2587,16 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         );
         assert.deepEqual(
           rosters.filter((roster) => roster.beforeWake).map((roster) => roster.taskIds),
-          rosters.filter((roster) => roster.beforeWake).map(() => taskIds.map((id) => [id, true])),
+          rosters
+            .filter((roster) => roster.beforeWake)
+            .map(() => taskIds.map((id) => [id, true, false])),
         );
         assert.isTrue(
           rosters.filter((roster) => roster.beforeWake).every((roster) => roster.pendingWork),
         );
         assert.deepEqual(
           rosters.at(-1)?.taskIds,
-          emptyLevel === "sibling" ? [[secondTaskId, true]] : [],
+          emptyLevel === "sibling" ? [[secondTaskId, true, false]] : [],
         );
         if (emptyLevel === "sibling") {
           assert.isTrue(rosters.at(-1)?.pendingWork);

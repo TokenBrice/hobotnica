@@ -828,6 +828,7 @@ it.effect.each([
   "no-match-clear",
   "no-session",
   "unsupported-runtime",
+  "held-turn",
 ] as const)(
   "marks background work awaited on the thread's active provider thread with state %s",
   (state) =>
@@ -852,10 +853,16 @@ it.effect.each([
         nativeMetadata: null,
         createdAt: now,
       });
-      const calls: Array<{ providerThreadId: ProviderThreadId; awaited: boolean }> = [];
+      const calls: Array<{
+        providerThreadId: ProviderThreadId;
+        awaited: boolean;
+        needsUserAction: boolean | undefined;
+      }> = [];
       const runtime = {
         driver,
         providerSessionId,
+        holdsTurnForBackgroundWait:
+          state === "held-turn" || state === "no-match-clear" ? true : undefined,
         ...(state === "unsupported-runtime"
           ? {}
           : {
@@ -863,11 +870,13 @@ it.effect.each([
                 readonly providerThread: OrchestrationV2ProviderThread;
                 readonly taskIds: ReadonlyArray<string>;
                 readonly awaited: boolean;
+                readonly needsUserAction?: boolean;
               }) =>
                 Effect.sync(() => {
                   calls.push({
                     providerThreadId: input.providerThread.id,
                     awaited: input.awaited,
+                    needsUserAction: input.needsUserAction,
                   });
                   return { matched: input.taskIds.filter((taskId) => taskId === "tests") };
                 }),
@@ -903,6 +912,7 @@ it.effect.each([
             threadId,
             taskIds: state.startsWith("no-match") ? ["finished"] : ["tests", "finished"],
             awaited: state !== "no-match-clear",
+            needsUserAction: state !== "no-match",
           })
           .pipe(Effect.result);
       }).pipe(Effect.provide(Layer.merge(layerTest, ThreadCommandExecutor.layer)));
@@ -911,20 +921,25 @@ it.effect.each([
         expect(result).toMatchObject({
           success: { matched: ["tests"], unmatched: ["finished"] },
         });
-        expect(calls).toEqual([{ providerThreadId, awaited: true }]);
+        expect(calls).toEqual([{ providerThreadId, awaited: true, needsUserAction: true }]);
       } else if (state === "no-match") {
         expect(result).toMatchObject({
           failure: { _tag: "ThreadManagementBackgroundWaitError", reason: "unmatched" },
         });
-        expect(calls).toEqual([{ providerThreadId, awaited: true }]);
+        expect(calls).toEqual([{ providerThreadId, awaited: true, needsUserAction: false }]);
       } else if (state === "no-match-clear") {
         expect(result).toMatchObject({ success: { matched: [], unmatched: ["finished"] } });
-        expect(calls).toEqual([{ providerThreadId, awaited: false }]);
+        expect(calls).toEqual([{ providerThreadId, awaited: false, needsUserAction: false }]);
       } else {
         expect(result).toMatchObject({
           failure: {
             _tag: "ThreadManagementBackgroundWaitError",
-            reason: state === "no-session" ? "unavailable" : "unsupported",
+            reason:
+              state === "no-session"
+                ? "unavailable"
+                : state === "held-turn"
+                  ? "user_action_unsupported"
+                  : "unsupported",
           },
         });
         expect(calls).toEqual([]);

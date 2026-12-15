@@ -62,7 +62,7 @@ const CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS = `
 
 ### Background work you wait on
 
-To wait for a background command or Monitor you started (tests, a build), call \`hobotnica_background_wait\` with its task ID before you end your turn. Do not mark work you leave running, or PRs.
+Before ending your turn, call \`hobotnica_background_wait\` for background command or Monitor IDs you await. Use needsUserAction=true for sign-in. Skip PRs and work left running.
 `;
 
 // Claude 5.1+ returns text written before a tool call as a progress update, which the API
