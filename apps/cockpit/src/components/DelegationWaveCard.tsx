@@ -618,9 +618,9 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
     ],
   ] as const;
   const Disclosure = isExpanded ? ChevronDown : ChevronRight;
-  const isCouncil = wave.rosterName !== undefined || wave.totalCount >= 2;
   const framed = isWaveLive || wave.rosterName !== undefined;
   const waveTokens = useMemo(() => sumWaveTokens(wave.agents), [wave.agents]);
+  const hasSecondaryBar = fleetVisible || foldedTools.length > 0 || ledgerText !== null;
 
   return (
     <div
@@ -631,77 +631,33 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
       className={`wave-card hud-wave-frame min-w-0 text-xs${framed ? " hud-rim-dual" : ""}`}
     >
       <div className="hud-wave-head" data-wave-hud-head="">
-        <span className="hud-wave-head-title">
-          {isCouncil
-            ? wave.totalCount === 1
-              ? t("Council wave · {count} seat", { count: wave.totalCount })
-              : t("Council wave · {count} seats", { count: wave.totalCount })
-            : wave.totalCount === 1
-              ? t("Wave · {count} seat", { count: wave.totalCount })
-              : t("Wave · {count} seats", { count: wave.totalCount })}
-        </span>
-        {waveTokens > 0 ? (
-          <span className="hud-readout" data-wave-token-total={waveTokens}>
-            {t("{tokens} tok", { tokens: formatCompactTokens(waveTokens) })}
-          </span>
-        ) : null}
-      </div>
-      <div className="rounded-lg px-2 py-1.5 hover:bg-[var(--surface-hover)]">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <button
-            type="button"
-            aria-expanded={isExpanded}
-            onClick={() => setWaveExpandedOverride(wave.waveId, !isExpanded)}
-            className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md py-1 text-left"
-            title={displayLabel}
-          >
-            <Disclosure className="size-3.5 shrink-0 text-[var(--ink-muted)]" />
-            <span className="min-w-0 truncate text-sm font-semibold text-[var(--ink-primary)]">
-              {displayLabel}
-            </span>
-            {showTopicLabel ? (
-              <span className="wave-sequence truncate text-[var(--ink-muted)]">{waveLabel}</span>
-            ) : null}
-            {!isExpanded ? (
-              <span className="wave-faces">
-                <WaveAvatarCluster agents={wave.agents} threadsById={threadsById} />
+        <button
+          type="button"
+          aria-expanded={isExpanded}
+          onClick={() => setWaveExpandedOverride(wave.waveId, !isExpanded)}
+          className="hud-wave-toggle flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
+          title={displayLabel}
+        >
+          <Disclosure className="size-3.5 shrink-0 text-[var(--ink-muted)]" />
+          <span className="hud-wave-head-title">{waveLabel}</span>
+          {showTopicLabel ? (
+            <>
+              <span aria-hidden="true" className="hud-wave-slash">
+                /
               </span>
-            ) : null}
-          </button>
-          <ElapsedTimer
-            startedAtMs={wave.startedAtMs}
-            completedAtMs={waveCompletedAtMs}
-            format="detailed"
-            className="shrink-0 font-mono text-[var(--ink-muted)]"
-          />
-          {firstAttentionAgent && !isExpanded ? (
-            <button
-              type="button"
-              className="wave-review"
-              onClick={() => handleReview(firstAttentionAgent)}
-            >
-              <AlertTriangle className="size-3" /> {t("Review")}
-            </button>
+              <span className="min-w-0 truncate text-xs font-semibold tracking-normal normal-case text-[var(--ink-primary)]">
+                {displayLabel}
+              </span>
+            </>
           ) : null}
-          {wave.agents.length >= 2 ? (
-            <button
-              type="button"
-              aria-label={t("Compare")}
-              title={t("Compare wave reports")}
-              onClick={handleCompareWave}
-              className="wave-action"
-            >
-              <Columns2 className="size-3.5" />
-              <span>{t("Compare")}</span>
-            </button>
+          {!isExpanded ? (
+            <span className="wave-faces">
+              <WaveAvatarCluster agents={wave.agents} threadsById={threadsById} />
+            </span>
           ) : null}
-        </div>
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 tabular-nums">
-          <span className="wave-total text-[var(--ink-muted)]">
-            {wave.totalCount === 1
-              ? t("{count} agent", { count: wave.totalCount })
-              : t("{count} agents", { count: wave.totalCount })}
-          </span>
+        </button>
+
+        <div className="hud-wave-counts flex shrink-0 items-center gap-2 tabular-nums">
           {counts.map(([count, label, color, Icon, text]) =>
             count > 0 ? (
               <span
@@ -714,6 +670,56 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
               </span>
             ) : null,
           )}
+        </div>
+
+        {waveTokens > 0 ? (
+          <span className="hud-readout shrink-0" data-wave-token-total={waveTokens}>
+            {t("{tokens} tok", { tokens: formatCompactTokens(waveTokens) })}
+          </span>
+        ) : null}
+
+        <ElapsedTimer
+          startedAtMs={wave.startedAtMs}
+          completedAtMs={waveCompletedAtMs}
+          format="detailed"
+          className="hud-wave-elapsed shrink-0 font-mono text-[var(--ink-muted)]"
+        />
+
+        {firstAttentionAgent && !isExpanded ? (
+          <button
+            type="button"
+            className="wave-review"
+            onClick={() => handleReview(firstAttentionAgent)}
+          >
+            <AlertTriangle className="size-3" /> {t("Review")}
+          </button>
+        ) : null}
+
+        {wave.agents.length >= 2 ? (
+          <button
+            type="button"
+            aria-label={t("Compare")}
+            title={t("Compare wave reports")}
+            onClick={handleCompareWave}
+            className="wave-action wave-compare-blade"
+          >
+            <Columns2 className="size-3.5" />
+            <span>{t("Compare")}</span>
+          </button>
+        ) : null}
+      </div>
+
+      {hasSecondaryBar ? (
+        <div className="hud-wave-sub flex flex-wrap items-center gap-2 px-2.5 py-1">
+          {ledgerText !== null ? (
+            <div
+              data-wave-run-ledger="true"
+              className="min-w-0 flex-1 truncate font-mono text-2xs text-[var(--ink-muted)] tabular-nums"
+              title={ledgerText}
+            >
+              {ledgerText}
+            </div>
+          ) : null}
           <div className="ml-auto flex items-center gap-1 empty:hidden">
             {fleetVisible ? (
               <button
@@ -742,29 +748,19 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
             ) : null}
           </div>
         </div>
-        {ledgerText !== null ? (
-          <div
-            data-wave-run-ledger="true"
-            className="mt-1 truncate font-mono text-2xs text-[var(--ink-muted)] tabular-nums"
-            title={ledgerText}
-          >
-            {ledgerText}
-          </div>
-        ) : null}
-        {isWaveLive ? (
-          <div
-            data-wave-progress-hairline="true"
-            aria-hidden="true"
-            className="hud-wave-hairline mt-2 flex h-0.5 gap-px opacity-70"
-          >
-            {counts.map(([count, label, color]) =>
-              count > 0 ? (
-                <span key={label} style={{ backgroundColor: color, flex: count }} />
-              ) : null,
-            )}
-          </div>
-        ) : null}
-      </div>
+      ) : null}
+
+      {isWaveLive ? (
+        <div
+          data-wave-progress-hairline="true"
+          aria-hidden="true"
+          className="hud-wave-hairline flex h-0.5 gap-px opacity-80"
+        >
+          {counts.map(([count, label, color]) =>
+            count > 0 ? <span key={label} style={{ backgroundColor: color, flex: count }} /> : null,
+          )}
+        </div>
+      ) : null}
 
       {isExpanded ? (
         <div

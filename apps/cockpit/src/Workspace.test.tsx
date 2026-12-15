@@ -93,7 +93,8 @@ describe("independent conversation workspace", () => {
       expect(store.getState().activeThreadId).toBe(id);
     }
     expect(input("alpha").value).toBe("message to alpha");
-    act(() => button("Focus pane 2").click());
+    act(() => input("beta").focus());
+    act(() => button("Focus current chat").click());
     expect(count()).toBe("1");
     expect(store.getState().activeThreadId).toBe("beta");
     expect(container.querySelector("[data-chat-focus]")).not.toBeNull();
@@ -187,7 +188,8 @@ describe("independent conversation workspace", () => {
           }),
         ),
       );
-    act(() => button("Focus pane 2").click());
+    act(() => input("beta").focus());
+    act(() => button("Focus current chat").click());
     await act(async () => {
       button("Toggle Fleet Rail (Ctrl+D)").click();
       await vi.dynamicImportSettled();
@@ -300,7 +302,8 @@ describe("independent conversation workspace", () => {
     });
     await import("./components/synaptic/SynapseExecutionStage.tsx");
     await mount();
-    act(() => button("Focus pane 1").click());
+    act(() => input("alpha").focus());
+    act(() => button("Focus current chat").click());
     await act(async () => {
       button("Toggle Fleet Rail (Ctrl+D)").click();
       await vi.dynamicImportSettled();
@@ -364,7 +367,8 @@ describe("independent conversation workspace", () => {
     );
     store.setState((state) => ({ activeThread: { ...state.activeThread, projection } }));
     await mount();
-    act(() => button("Focus pane 1").click());
+    act(() => input("alpha").focus());
+    act(() => button("Focus current chat").click());
     const escape = () =>
       act(() =>
         window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true })),

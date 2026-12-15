@@ -90,7 +90,6 @@ describe("SynapticDock command strip and fan", () => {
     const strip = container.querySelector<HTMLElement>('[data-slot="synaptic-dock"]')!;
     expect(strip.getAttribute("aria-label")).toBe("Command strip");
     expect(strip.querySelector("svg[data-posture]")).not.toBeNull();
-    expect(trigger().textContent).toContain("Command");
     expect(trigger().getAttribute("aria-label")).toBe("Command, 3 pending");
     expect(trigger().getAttribute("aria-expanded")).toBe("false");
     expect(strip.textContent).toContain("Parent extra");

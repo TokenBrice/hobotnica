@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { useState, type FormEvent, type KeyboardEvent } from "react";
 
+import "../styles/hud-rail.css";
 import { useT, type Translator } from "../i18n/index.ts";
 import { isImeKeyEvent, newClientId } from "../state/cockpitHelpers.ts";
 import { ACTION_LABEL, activeMessageAction, stopStatus } from "../state/composerDispatch.ts";
@@ -226,10 +227,13 @@ export function QueueTray({ threadId }: QueueTrayProps) {
       aria-label={t("Queued messages")}
       className="flex min-h-0 shrink flex-col bg-[var(--surface-canvas)] px-4 pb-1.5"
     >
-      <div className="mx-auto flex min-h-0 w-full max-w-[var(--stream-measure)] flex-col gap-1.5">
-        <div className="flex shrink-0 items-center justify-between gap-2 px-1 text-2xs">
-          <span className="font-medium text-[var(--ink-muted)]">
-            {t("Queued")} · <span className="tabular-nums font-mono">{queuedRuns.length}</span>
+      <div className="hud-queue-cartridge hud-chamfer-sm mx-auto flex min-h-0 w-full max-w-[var(--stream-measure)] flex-col">
+        <div className="hud-queue-head flex shrink-0 items-center justify-between gap-2 px-3 text-2xs">
+          <span className="hud-queue-eyebrow">
+            {t("Queued")} <span aria-hidden="true">/</span>{" "}
+            <span className="tabular-nums font-mono">
+              {String(queuedRuns.length).padStart(2, "0")}
+            </span>
           </span>
           {isDrainHeld && !isHeld ? (
             <span className="text-[var(--status-working)]">{t("Queued for after restart")}</span>
@@ -240,7 +244,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
               <button
                 type="button"
                 onClick={handleResumeQueue}
-                className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-2.5 py-0.5 text-2xs font-medium text-[var(--accent-primary-foreground)] transition-colors hover:bg-[var(--accent-primary-hover)]"
+                className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-chip)] bg-[var(--accent-primary)] px-2 py-0.5 text-2xs font-medium text-[var(--accent-primary-foreground)] transition-colors hover:bg-[var(--accent-primary-hover)]"
               >
                 <Play className="h-2.5 w-2.5" aria-hidden="true" />
                 {t("Resume Queue")}
@@ -252,7 +256,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
         {actionError ? (
           <div
             role="alert"
-            className="flex items-center justify-between gap-2 rounded-[var(--radius-card)] bg-[var(--status-failed-surface)] px-2.5 py-1.5 text-2xs text-[var(--status-failed)]"
+            className="flex items-center justify-between gap-2 border-t border-[var(--hairline-subtle)] bg-[var(--status-failed-surface)] px-3 py-1.5 text-2xs text-[var(--status-failed)]"
           >
             <span className="min-w-0 truncate">{actionError}</span>
             <button
@@ -269,8 +273,8 @@ export function QueueTray({ threadId }: QueueTrayProps) {
         <ul
           className={
             isExpanded
-              ? "max-h-48 min-h-0 space-y-1.5 overflow-x-hidden overflow-y-auto pr-0.5"
-              : "min-h-0 space-y-1.5 overflow-x-hidden overflow-y-auto"
+              ? "max-h-48 min-h-0 overflow-x-hidden overflow-y-auto"
+              : "min-h-0 overflow-x-hidden overflow-y-auto"
           }
         >
           {visibleRuns.map((run, index) => {
@@ -299,14 +303,11 @@ export function QueueTray({ threadId }: QueueTrayProps) {
               index + 2 < queuedRuns.length ? (queuedRuns[index + 2] ?? null) : null;
 
             return (
-              <li
-                key={run.id}
-                className="group rounded-[var(--radius-card)] border border-dashed border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-3 py-1.5 text-xs transition-colors hover:border-[var(--hairline-focus)]"
-              >
+              <li key={run.id} className="hud-queue-row group text-xs">
                 {isEditing ? (
                   <form
                     onSubmit={(event) => handleSaveEdit(event, run.id)}
-                    className="space-y-2 py-0.5"
+                    className="space-y-2 px-3 py-2"
                   >
                     <textarea
                       autoFocus
@@ -335,10 +336,16 @@ export function QueueTray({ threadId }: QueueTrayProps) {
                     </div>
                   </form>
                 ) : (
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <div className="flex min-h-[32px] items-stretch justify-between gap-2 pl-3">
+                    <div className="flex min-w-0 flex-1 items-center gap-2 py-1">
                       <span className="tabular-nums shrink-0 font-mono text-2xs text-[var(--ink-muted)]">
                         #{index + 1}
+                      </span>
+                      <span
+                        aria-hidden="true"
+                        className="font-mono text-2xs text-[var(--hairline-strong)]"
+                      >
+                        /
                       </span>
                       {run.drainHeld === true ? (
                         <span
@@ -372,41 +379,39 @@ export function QueueTray({ threadId }: QueueTrayProps) {
                       </span>
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-0.5">
-                      <div className="inline-flex items-center gap-0.5">
-                        <button
-                          type="button"
-                          disabled={isBusy || prevRun === null}
-                          onClick={() => prevRun && handleReorder(run.id, prevRun.id)}
-                          aria-label={t("Move queued message up")}
-                          className="inline-flex cursor-pointer items-center justify-center rounded-[var(--radius-control)] p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-30"
-                        >
-                          <ArrowUp className="h-3 w-3" aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isBusy || index >= queuedRuns.length - 1}
-                          onClick={() =>
-                            handleReorder(run.id, nextAfterNextRun ? nextAfterNextRun.id : null)
-                          }
-                          aria-label={t("Move queued message down")}
-                          className="inline-flex cursor-pointer items-center justify-center rounded-[var(--radius-control)] p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-30"
-                        >
-                          <ArrowDown className="h-3 w-3" aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => {
-                            setEditingRunId(run.id);
-                            setEditText(queued.text);
-                          }}
-                          aria-label={t("Edit queued message")}
-                          className="inline-flex cursor-pointer items-center justify-center rounded-[var(--radius-control)] p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-40"
-                        >
-                          <Pencil className="h-3 w-3" aria-hidden="true" />
-                        </button>
-                      </div>
+                    <div className="hud-queue-actions flex shrink-0 items-stretch">
+                      <button
+                        type="button"
+                        disabled={isBusy || prevRun === null}
+                        onClick={() => prevRun && handleReorder(run.id, prevRun.id)}
+                        aria-label={t("Move queued message up")}
+                        className="hud-queue-blade"
+                      >
+                        <ArrowUp className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy || index >= queuedRuns.length - 1}
+                        onClick={() =>
+                          handleReorder(run.id, nextAfterNextRun ? nextAfterNextRun.id : null)
+                        }
+                        aria-label={t("Move queued message down")}
+                        className="hud-queue-blade"
+                      >
+                        <ArrowDown className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => {
+                          setEditingRunId(run.id);
+                          setEditText(queued.text);
+                        }}
+                        aria-label={t("Edit queued message")}
+                        className="hud-queue-blade"
+                      >
+                        <Pencil className="h-3 w-3" aria-hidden="true" />
+                      </button>
                       {activeRun ? (
                         promotion === "queue" ? null : (
                           <button
@@ -418,7 +423,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
                                 ? t("Promote queued message to steer")
                                 : t("Interrupt & restart with queued message")
                             }
-                            className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs font-medium text-[var(--ink-secondary)] opacity-75 transition-opacity hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] hover:opacity-100 focus-visible:opacity-100 disabled:opacity-40"
+                            className="hud-queue-blade hud-queue-blade-steer"
                           >
                             <CornerDownRight className="h-2.5 w-2.5" aria-hidden="true" />
                             {t(ACTION_LABEL[promotion])}
@@ -430,7 +435,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
                           disabled={isBusy}
                           onClick={() => handleStart(run.id)}
                           aria-label={t("Start queued message now")}
-                          className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs font-medium text-[var(--ink-secondary)] opacity-75 transition-opacity hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] hover:opacity-100 focus-visible:opacity-100 disabled:opacity-40"
+                          className="hud-queue-blade hud-queue-blade-steer"
                         >
                           <Play className="h-2.5 w-2.5" aria-hidden="true" />
                           {t("Start")}
@@ -441,7 +446,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
                         disabled={isBusy}
                         onClick={() => handleCancel(run.id)}
                         aria-label={t("Cancel queued message")}
-                        className="inline-flex cursor-pointer items-center justify-center rounded-[var(--radius-control)] p-1 text-[var(--ink-muted)] opacity-75 transition-opacity hover:bg-[var(--surface-hover)] hover:text-[var(--status-failed)] hover:opacity-100 focus-visible:opacity-100 disabled:opacity-40"
+                        className="hud-queue-blade hud-queue-blade-cancel"
                       >
                         <X className="h-3 w-3" aria-hidden="true" />
                       </button>

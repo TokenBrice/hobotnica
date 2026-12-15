@@ -599,10 +599,10 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     });
 
     // Two consecutive completed tool rows fold into a single expandable work-log group.
-    const groupToggle = Array.from(container.querySelectorAll("button")).find((btn) =>
-      btn.textContent?.includes("Ran 2 actions"),
+    const groupToggle = container.querySelector<HTMLButtonElement>(
+      '[data-work-log-group="true"] button',
     );
-    expect(groupToggle).toBeDefined();
+    expect(groupToggle).not.toBeNull();
     act(() => {
       groupToggle!.click();
     });
@@ -1187,7 +1187,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     // 1 DelegationWaveCard anchor with 6 agents and Tool details (4).
     const anchors = container.querySelectorAll('[data-wave-card-mode="anchor"]');
     expect(anchors).toHaveLength(1);
-    expect(anchors[0]?.textContent).toContain("6 agents");
+    expect(anchors[0]?.textContent).toContain("6 running");
     expect(anchors[0]?.textContent).toContain("Tool details (4)");
 
     // 3 timeline items total: capabilities metadata row + 1 wave card + 1 failed delegate_task row.
@@ -1612,7 +1612,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     expect(running.getAttribute("aria-expanded")).toBe("true");
     expect(scroller.scrollTop).toBe(0);
     act(() => running.click());
-    expect(container.textContent).toContain("Ran 3 actions");
+    expect(container.textContent).toContain("2 searches · 1 cmd");
   });
 
   it("presents Hobotnica MCP tools with clean human labels and strips hobotnica/hobotnica-direct prefixes", () => {
@@ -1939,8 +1939,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     // Completed reasoning + todo_list + file_change compress into one work-log group surfacing diff-stat (+48 −12) and duration (4.2s).
     const groupEl = container.querySelector<HTMLElement>('[data-work-log-group="true"]');
     expect(groupEl).not.toBeNull();
-    expect(groupEl?.textContent).toContain("Ran 5 actions");
-    expect(groupEl?.textContent).toContain("2 files");
+    expect(groupEl?.textContent).toContain("Edited 2 · 2 plans · 1 thought");
     expect(groupEl?.textContent).toContain("+48");
     expect(groupEl?.textContent).toContain("−12");
     expect(groupEl?.textContent).toContain("4.2s");
@@ -3322,8 +3321,7 @@ describe("Timeline signal spine and HUD stamps", () => {
     const user = container.querySelector<HTMLElement>('[data-message-role="user"]')!;
     const frame = user.firstElementChild as HTMLElement;
     expect(frame.className).toContain("hud-chamfer-sm");
-    expect(frame.querySelector(".hud-operator-head")?.textContent).toBe("Operator");
-    expect(frame.querySelector(".hud-operator-head")?.getAttribute("aria-hidden")).toBe("true");
+    expect(frame.querySelector(".hud-operator-caret")?.textContent).toBe("›");
     const provenance = Array.from(user.querySelectorAll<HTMLElement>(".hud-tag")).map(
       (tag) => tag.textContent,
     );
@@ -3335,7 +3333,7 @@ describe("Timeline signal spine and HUD stamps", () => {
 
     const group = container.querySelector<HTMLElement>('[data-work-log-group="true"] button')!;
     expect(group.dataset.signal).toBe("file_change");
-    expect(group.querySelector(".hud-tag")?.textContent).toBe("Edit · 2 files");
+    expect(group.textContent).toContain("Edited 2 files");
     expect(group.querySelector("[data-diff-ratio]")?.getAttribute("data-diff-ratio")).toBe("6/10");
   });
 });
@@ -3960,7 +3958,6 @@ describe("Timeline hierarchy, work-log summaries, failure expansion, and turn na
     expect(groups).toHaveLength(1);
     const groupBtn = groups[0]!.querySelector<HTMLButtonElement>("button")!;
     expect(groupBtn.textContent).toContain("Read 4 · 3 cmds · Edited 2");
-    expect(groupBtn.textContent).toContain("Edit · 2 files");
     expect(groupBtn.textContent).toContain("+20");
     expect(groupBtn.textContent).toContain("−4");
     expect(container.querySelector('[data-message-item-id="n-mid"]')).toBeNull();

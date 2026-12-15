@@ -139,43 +139,10 @@ button.hud-stamp.hud-tag:hover {
   vertical-align: middle;
 }
 
-/* Operator turn: mono header index above the prompt; the caret moves down to the first line. */
-.hud-operator-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 2px;
-  color: color-mix(in oklab, var(--syn-cyan) 72%, transparent);
-  font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 500;
-  line-height: 12px;
-  letter-spacing: 0.18em;
-  text-transform: uppercase;
-  user-select: none;
-}
-
-.hud-operator-head::before {
-  content: "▍";
-  margin-right: -2px;
-  color: var(--syn-cyan);
-  letter-spacing: 0;
-}
-
-.hud-operator-head::after {
-  content: "";
-  flex: 1;
-  height: 1px;
-  background-image: linear-gradient(
-    90deg,
-    color-mix(in oklab, var(--syn-cyan) 26%, transparent),
-    transparent
-  );
-}
-
+/* Operator turn: crisp cyan left rail and inline prompt caret on line 1 (no redundant header bar). */
 .hud-operator-frame > .hud-operator-caret {
-  top: 24px;
-  color: color-mix(in oklab, var(--syn-cyan) 64%, transparent);
+  top: 10px;
+  color: color-mix(in oklab, var(--pane-signal, var(--syn-cyan)) 82%, transparent);
 }
 
 /* Assistant turn: concluding answer carries a bright provider spine; mid-turn narration demotes to quiet marginalia. */
@@ -638,48 +605,92 @@ button.hud-stamp.hud-tag:hover {
   }
 }
 
-/* Delegation wave frame and council header. */
+/* Delegation wave frame and unified flush slanted ribbon header. */
 .hud-wave-frame {
-  border: 1px solid transparent;
+  border: 1px solid var(--hairline-subtle);
   border-radius: var(--radius-card);
+  background: var(--surface-panel);
+  overflow: hidden;
 }
 
 .hud-wave-frame.hud-rim-dual {
   --hud-rim-fill: var(--surface-panel);
+  border-color: transparent;
 }
 
 .hud-wave-head {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  align-items: stretch;
+  gap: 0;
   min-width: 0;
-  padding: 6px 8px 0;
+  min-height: 34px;
+  padding: 0;
   color: var(--ink-muted);
   font-family: var(--font-mono);
-  font-size: 10px;
-  line-height: 14px;
-  letter-spacing: 0.16em;
+  font-size: 11px;
+  line-height: 1;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
 }
 
+.hud-wave-toggle {
+  padding: 0 10px 0 8px;
+  min-height: 34px;
+  transition: background-color 110ms ease;
+}
+
+.hud-wave-toggle:hover {
+  background: var(--surface-hover);
+}
+
 .hud-wave-head-title {
-  min-width: 0;
-  overflow: hidden;
-  color: color-mix(in oklab, var(--syn-cyan) 86%, transparent);
-  text-overflow: ellipsis;
+  flex-shrink: 0;
+  color: color-mix(in oklab, var(--syn-cyan) 88%, var(--ink-primary));
+  font-weight: 600;
+  letter-spacing: 0.12em;
   white-space: nowrap;
 }
 
-.hud-wave-head-title::before {
-  content: "▍";
-  margin-right: 4px;
-  letter-spacing: 0;
+.hud-wave-slash {
+  flex-shrink: 0;
+  color: var(--hairline-strong);
+  user-select: none;
 }
 
-.hud-wave-head .hud-readout {
-  margin-left: auto;
+.hud-wave-counts {
+  position: relative;
+  padding: 0 10px;
   font-size: 10px;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.06em;
+}
+
+.hud-wave-counts::before,
+.hud-wave-head .hud-readout::before,
+.hud-wave-elapsed::before {
+  content: "";
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  left: 0;
+  width: 1px;
+  transform: skewX(-18deg);
+  background: var(--hairline-subtle);
+  pointer-events: none;
+}
+
+.hud-wave-head .hud-readout,
+.hud-wave-elapsed {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 10px;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+}
+
+.hud-wave-sub {
+  border-top: 1px solid var(--hairline-subtle);
+  background: color-mix(in oklab, var(--surface-canvas) 45%, var(--surface-panel));
 }
 
 .hud-wave-hairline {

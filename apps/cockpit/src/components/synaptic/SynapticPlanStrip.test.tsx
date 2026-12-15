@@ -168,12 +168,6 @@ describe("SynapticPlanStrip", () => {
       "Nightrunner mission log verification",
     );
 
-    const objective = strip.querySelector<HTMLElement>("[data-plan-objective]")!;
-    expect(objective.dataset.tone).toBe("running");
-    expect(objective.textContent).toContain("Current objective");
-    expect(objective.textContent).toContain("Step 06/08");
-    expect(objective.textContent).toContain("Validate Wave 3 with review gate");
-
     const rows = Array.from(strip.querySelectorAll<HTMLElement>("li[data-plan-step]"));
     expect(rows).toHaveLength(8);
     expect(rows.map((row) => row.querySelector("[data-plan-step-index]")?.textContent)).toEqual([
@@ -223,8 +217,6 @@ describe("SynapticPlanStrip", () => {
     let strip = container.querySelector<HTMLElement>("[data-synaptic-plan-strip]")!;
     expect(strip.querySelector("[data-plan-explanation]")).toBeNull();
     expect(strip.querySelector("[data-plan-status-stamp]")?.textContent).toBe("Failed");
-    expect(strip.querySelector("[data-plan-objective]")?.getAttribute("data-tone")).toBe("failed");
-    expect(strip.querySelector("[data-plan-objective]")?.textContent).toContain("Step 03/04");
     expect(
       strip.querySelector('[data-plan-step="s2"] [data-plan-step-badge="skipped"]')?.textContent,
     ).toBe("Skipped");
@@ -238,7 +230,7 @@ describe("SynapticPlanStrip", () => {
       "4s",
     );
 
-    // Paused plan (no active run, pending step next) highlights the next step in amber paused tone.
+    // Paused plan (no active run, pending step next) marks the strip as paused.
     act(() => {
       seedSingleThread(
         makePlanProjection(
@@ -254,12 +246,8 @@ describe("SynapticPlanStrip", () => {
     strip = container.querySelector<HTMLElement>("[data-synaptic-plan-strip]")!;
     expect(strip.dataset.state).toBe("paused");
     expect(strip.querySelector("[data-plan-status-stamp]")?.textContent).toBe("Paused");
-    expect(strip.querySelector("[data-plan-objective]")?.getAttribute("data-tone")).toBe("paused");
-    expect(strip.querySelector("[data-plan-objective]")?.textContent).toContain(
-      "Paused before step",
-    );
 
-    // Completed plan omits the redundant objective callout.
+    // Completed plan shows Complete status stamp.
     act(() => {
       seedSingleThread(
         makePlanProjection(
@@ -274,7 +262,6 @@ describe("SynapticPlanStrip", () => {
     });
     strip = container.querySelector<HTMLElement>("[data-synaptic-plan-strip]")!;
     expect(strip.querySelector("[data-plan-status-stamp]")?.textContent).toBe("Complete");
-    expect(strip.querySelector("[data-plan-objective]")).toBeNull();
   });
 
   it("keeps long plans keyboard-scrollable while aggregating the compact LED strip", () => {
@@ -295,7 +282,9 @@ describe("SynapticPlanStrip", () => {
     const list = strip.querySelector<HTMLOListElement>("ol.syn-plan-list")!;
     expect(list.tabIndex).toBe(0);
     expect(list.querySelectorAll("li[data-plan-step]")).toHaveLength(16);
-    expect(strip.querySelector("[data-plan-objective]")?.textContent).toContain("Step 07/16");
+    expect(list.querySelector('[data-plan-step="step-7"]')?.getAttribute("data-status")).toBe(
+      "running",
+    );
   });
 
   it("isolates toggle, Escape collapse, focus restoration, and dismiss per pane", () => {

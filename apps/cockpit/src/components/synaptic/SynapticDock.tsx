@@ -391,7 +391,6 @@ export const SynapticDock = memo(function SynapticDock({
           <span ref={crestRef} className="syn-crest-mark">
             <SynapticOctopusMark className="h-8 w-8" posture={posture} />
           </span>
-          <span className="syn-crest-label">{t("Command")}</span>
           {globalNeedsYouCount > 0 ? (
             <span aria-hidden="true" data-crest-pending="true" className="syn-crest-badge">
               {pendingLabel}
@@ -424,7 +423,7 @@ export const SynapticDock = memo(function SynapticDock({
       {children}
 
       {focusMode ? null : (
-        <div className="syn-strip-end ml-auto flex items-center gap-1.5">
+        <div className="syn-strip-end ml-auto flex h-full items-stretch">
           <button
             type="button"
             className="syn-strip-btn"
@@ -465,7 +464,7 @@ export const SynapticDock = memo(function SynapticDock({
               <span
                 data-provider-health-dot="warning"
                 aria-hidden="true"
-                className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-[var(--status-needs-you)]"
+                className="absolute top-2 right-2 h-1.5 w-1.5 rounded-full bg-[var(--status-needs-you)]"
               />
             ) : null}
           </button>

@@ -351,83 +351,6 @@
   overflow-wrap: anywhere;
 }
 
-/* Crisp current objective callout pinned above the scrollable step trace. */
-.syn-plan-objective {
-  --plan-obj-c: var(--syn-cyan);
-  margin: 0.5rem 0.625rem 0.125rem;
-  max-height: 7rem;
-  overflow-y: auto;
-  padding: 0.5rem 0.6875rem;
-  border: 1px solid color-mix(in oklab, var(--plan-obj-c) 38%, var(--hairline-subtle));
-  border-left: 2px solid var(--plan-obj-c);
-  border-radius: var(--radius-control);
-  background: linear-gradient(
-    98deg,
-    color-mix(in oklab, var(--plan-obj-c) 12%, var(--surface-panel)) 0%,
-    color-mix(in oklab, var(--accent-brand) 6%, var(--surface-panel)) 100%
-  );
-}
-
-/* Reserve the pinned objective for scrolling plans. A short trace already shows the whole step. */
-@media (min-height: 800px) {
-  @container syn-plan (width >= 560px) {
-    .syn-plan-drawer:not(:has(li:nth-child(9))) .syn-plan-objective[data-tone="running"] {
-      display: none;
-    }
-  }
-}
-
-.syn-plan-objective[data-tone="failed"] {
-  --plan-obj-c: var(--status-failed);
-}
-
-.syn-plan-objective[data-tone="paused"] {
-  --plan-obj-c: var(--status-needs-you);
-}
-
-.syn-plan-objective[data-tone="pending"] {
-  --plan-obj-c: var(--ink-secondary);
-}
-
-.syn-plan-objective-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-  margin-bottom: 0.25rem;
-}
-
-.syn-plan-objective-kicker {
-  font: 600 0.6875rem / 1 var(--font-mono);
-  letter-spacing: 0.11em;
-  text-transform: uppercase;
-  color: var(--plan-obj-c);
-}
-
-.syn-plan-objective-index {
-  font: 500 0.6875rem / 1 var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  color: var(--ink-muted);
-}
-
-.syn-plan-objective-extra {
-  font: 500 0.6875rem / 1 var(--font-mono);
-  color: var(--syn-cyan);
-}
-
-.syn-plan-objective-head .syn-plan-step-time {
-  margin-left: auto;
-}
-
-.syn-plan-objective-text {
-  margin: 0;
-  font-size: 0.875rem;
-  font-weight: 500;
-  line-height: 1.4;
-  color: var(--ink-primary);
-  overflow-wrap: anywhere;
-}
-
 /* Scrollable numbered mission log with continuous vertical progress trace. */
 .syn-plan-list {
   display: flex;
@@ -779,12 +702,6 @@
   border-top-color: var(--hairline-subtle);
 }
 
-[data-hud="stealth"] .syn-plan-objective {
-  background: var(--surface-code);
-  border-color: var(--hairline-subtle);
-  border-left-color: var(--plan-obj-c);
-}
-
 [data-hud="stealth"] .syn-plan-step[data-status="running"] {
   background: var(--surface-hover);
   border-color: var(--hairline-strong);
@@ -813,10 +730,6 @@
 
   .syn-plan-log-head {
     padding-inline: 0.625rem;
-  }
-
-  .syn-plan-objective {
-    margin-inline: 0.5rem;
   }
 
   .syn-plan-list {
@@ -894,7 +807,6 @@
     background: CanvasText;
   }
 
-  .syn-plan-objective,
   .syn-plan-step[data-status="running"],
   .syn-plan-step[data-status="failed"],
   .syn-plan-status-stamp,

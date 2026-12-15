@@ -330,11 +330,9 @@ function PaneLocator({
     >
       <span className="nav-pane-slot">
         <span className="sr-only">{t("Pane")} </span>0{slot}
-      </span>
-      <span aria-hidden="true" data-pane-cuts={slot} className="nav-pane-cuts">
-        {[1, 2, 3].map((cut) => (
-          <span key={cut} data-lit={cut <= slot ? "true" : undefined} />
-        ))}
+        <span aria-hidden="true" className="opacity-60">
+          /
+        </span>
       </span>
     </span>
   );
@@ -487,7 +485,6 @@ export interface ThreadCardBodyProps {
   readonly isRenaming?: boolean | undefined;
   readonly confirmDelete?: boolean | undefined;
   readonly statusSlotVisibilityClass?: string | undefined;
-  readonly reviewPadClass?: string | undefined;
   readonly canReview?: boolean | undefined;
   readonly reviewAriaLabel?: string | undefined;
   readonly onReviewAttention?: (() => void) | undefined;
@@ -517,7 +514,6 @@ export function ThreadCardBody({
   isRenaming = false,
   confirmDelete = false,
   statusSlotVisibilityClass = "",
-  reviewPadClass = "",
   canReview = false,
   reviewAriaLabel,
   onReviewAttention,
@@ -551,7 +547,9 @@ export function ThreadCardBody({
   const cardLines = (
     <>
       <div className="flex h-5 items-center gap-1.5">
-        <ProjectFavicon project={project} title={project?.title ?? t("Scratch")} size="xs" />
+        {hideProjectLabel ? null : (
+          <ProjectFavicon project={project} title={project?.title ?? t("Scratch")} size="xs" />
+        )}
         {showPaneLocator ? <PaneLocator slot={paneNumber} showSpacer={showPaneSpacer} /> : null}
         {hideProjectLabel ? null : (
           <span data-thread-project="true" className="nav-thread-project min-w-0 flex-1 truncate">
@@ -560,7 +558,7 @@ export function ThreadCardBody({
         )}
         <div
           data-thread-status-slot="true"
-          className={`relative ml-auto flex shrink-0 items-center transition-[opacity,margin] ${statusSlotVisibilityClass}`}
+          className={`relative ml-auto flex shrink-0 items-center transition-opacity ${statusSlotVisibilityClass}`}
         >
           {canReview && onReviewAttention ? (
             <button
@@ -578,7 +576,7 @@ export function ThreadCardBody({
         </div>
       </div>
 
-      <div className={`mt-0.5 flex min-w-0 items-start ${canReview ? reviewPadClass : ""}`}>
+      <div className="mt-0.5 flex min-w-0 items-start">
         {titleOverride !== undefined ? (
           titleOverride
         ) : (

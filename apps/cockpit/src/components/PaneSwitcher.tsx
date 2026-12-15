@@ -209,7 +209,11 @@ export function ReplacePaneDialog({ workspace }: { readonly workspace: ChatWorks
         {workspace.order.map((id, i) => (
           <Option key={id ?? ""} id={id} index={i} />
         ))}
-        <button type="button" className="syn-strip-btn mt-3" onClick={dismiss}>
+        <button
+          type="button"
+          className="mt-3 inline-flex h-8 cursor-pointer items-center rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-code)] px-3 font-mono text-xs uppercase tracking-[var(--hud-tracking)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+          onClick={dismiss}
+        >
           {t("Cancel")}
         </button>
       </div>

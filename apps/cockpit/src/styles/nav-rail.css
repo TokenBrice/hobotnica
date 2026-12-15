@@ -82,21 +82,25 @@
   pointer-events: none;
 }
 
-.nav-library-search {
-  height: 33px;
+.nav-library-tools-bar {
+  height: 32px;
   border: 1px solid var(--hairline-strong);
-  background-color: var(--surface-code);
   border-radius: 2px;
+  background-color: var(--surface-code);
   box-shadow: inset 2px 0 var(--nav-etch);
+  overflow: hidden;
+  transition:
+    border-color 110ms ease,
+    box-shadow 110ms ease;
 }
-.nav-library-search > svg {
-  color: var(--syn-cyan);
-}
-.nav-library-search:focus-within {
+.nav-library-tools-bar:focus-within {
   border-color: var(--syn-cyan);
   box-shadow:
     inset 2px 0 var(--syn-cyan),
     0 0 calc(8px * var(--hud-glow-scale)) var(--syn-cyan-surface);
+}
+.nav-library-search > svg {
+  color: var(--syn-cyan);
 }
 .nav-library-search kbd {
   color: var(--ink-secondary);
@@ -107,21 +111,29 @@
 .nav-library-search:focus-within kbd {
   display: none;
 }
-.nav-library-tools > button:last-child {
-  border-radius: 2px;
-  background: var(--syn-brand-surface);
-  border-color: var(--syn-brand-border);
-  color: color-mix(in oklab, var(--accent-brand) 56%, var(--ink-primary));
-}
-.nav-library-tools > button:last-child:hover {
-  color: var(--ink-primary);
-  border-color: var(--accent-brand);
-}
+.nav-library-tool-slot,
 .nav-group-toggle {
-  border-radius: 2px;
+  position: relative;
+}
+.nav-library-tool-slot::before,
+.nav-group-toggle::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 1px;
+  transform: skewX(-18deg);
+  background: var(--hairline-strong);
+  pointer-events: none;
+}
+.nav-library-tool-btn {
+  width: 30px;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
 }
 .nav-group-toggle[aria-pressed="true"] {
-  border-color: var(--syn-cyan-border);
   background-color: var(--syn-cyan-surface);
   color: var(--syn-cyan);
 }
@@ -537,27 +549,66 @@
   box-shadow: none;
 }
 
-/* Bracketed mono status tags: [WORKING], [APPROVAL · 2]. The brackets stay out of textContent. */
+/* Crisp chamfered mono status tags: APPROVAL, INPUT, WORKING. */
 .hud-rail-tag {
+  padding: 1px 5px;
+  border: 1px solid color-mix(in oklab, currentColor 42%, transparent);
+  background: color-mix(in oklab, currentColor 10%, transparent);
   font-family: var(--font-mono);
-  font-size: 10.5px;
-  line-height: 14px;
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 13px;
   font-variation-settings: "wdth" var(--hud-mono-wdth, 85);
   letter-spacing: var(--hud-tracking, 0.08em);
   text-transform: uppercase;
   white-space: nowrap;
 }
 
-.hud-rail-tag::before {
-  content: "[";
-  margin-right: 1px;
-  opacity: 0.55;
+/* Flush bottom-right slanted hover action blade (never shifts or hides top-right status badges). */
+.nav-row-actions-blade {
+  border: 1px solid var(--hairline-strong);
+  background: var(--surface-panel);
+  overflow: hidden;
+  box-shadow: 0 4px 12px -4px rgba(0, 0, 0, 0.72);
 }
 
-.hud-rail-tag::after {
-  content: "]";
-  margin-left: 1px;
-  opacity: 0.55;
+.nav-row-action-btn {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 100%;
+  color: var(--ink-muted);
+  cursor: pointer;
+  transition: color 110ms ease;
+}
+
+.nav-row-action-btn + .nav-row-action-btn::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 1px;
+  transform: skewX(-18deg);
+  background: var(--hairline-subtle);
+  pointer-events: none;
+}
+
+.nav-row-action-btn:hover {
+  background: var(--surface-active);
+  color: var(--ink-primary);
+}
+
+.nav-row-action-split:hover {
+  color: var(--syn-cyan);
+}
+
+.nav-row-action-delete:hover {
+  background: color-mix(in oklab, var(--status-failed) 16%, var(--surface-panel));
+  color: var(--status-failed);
 }
 
 /*
@@ -679,13 +730,12 @@
   color: color-mix(in oklab, var(--pane-signal, var(--syn-cyan)) 34%, var(--ink-primary));
 }
 
-/* Pane locator: fixed 38px slot so labels align on every row while the chat is split. */
+/* Pane locator: compact 22px 01/ prefix so titles align cleanly while split. */
 .nav-pane-locator {
   display: inline-flex;
   flex-shrink: 0;
   align-items: center;
-  gap: 5px;
-  width: 38px;
+  width: 22px;
   height: 16px;
   font-family: var(--font-mono);
   font-size: var(--text-2xs);
@@ -697,34 +747,6 @@
 
 .nav-thread[data-selected] .nav-pane-slot {
   font-weight: 700;
-}
-
-.nav-pane-cuts {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  transform: skewX(-18deg);
-}
-
-.nav-pane-cuts > span {
-  width: 2.5px;
-  height: 9px;
-  border-radius: 0.5px;
-  background-color: color-mix(in oklab, var(--ink-faint) 46%, transparent);
-}
-
-.nav-pane-cuts > span[data-lit] {
-  background-color: color-mix(
-    in oklab,
-    var(--pane-signal, var(--syn-cyan)) 82%,
-    var(--ink-secondary)
-  );
-}
-
-.nav-thread[data-selected] .nav-pane-cuts > span[data-lit] {
-  background-color: var(--pane-signal, var(--syn-cyan));
-  box-shadow: 0 0 calc(3px * var(--hud-glow-scale))
-    color-mix(in oklab, var(--pane-signal, var(--syn-cyan)) 70%, transparent);
 }
 
 /* Label/value readouts on the meta line: "PLAN 3/7", "AGENTS 2". */
@@ -842,7 +864,6 @@
   .nav-spine-item::before,
   .nav-sector-head::before,
   .nav-sector-pip,
-  .nav-pane-cuts > span,
   .nav-plan-trace {
     forced-color-adjust: none;
   }
@@ -857,21 +878,6 @@
 
   .nav-thread[data-selected]::after {
     border: 2px solid Highlight;
-  }
-
-  .nav-pane-cuts > span {
-    background-color: transparent;
-    border: 1px solid GrayText;
-  }
-
-  .nav-pane-cuts > span[data-lit] {
-    background-color: CanvasText;
-    border-color: CanvasText;
-  }
-
-  .nav-thread[data-selected] .nav-pane-cuts > span[data-lit] {
-    background-color: Highlight;
-    border-color: Highlight;
   }
 
   .nav-plan-trace {

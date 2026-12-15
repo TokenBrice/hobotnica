@@ -65,22 +65,18 @@
   box-shadow: inset 0 2px 0 var(--pane-signal);
 }
 
-/* Single-row 36px split pane header with radar etched behind panes and masked clear of controls. */
+/* Single-row 34px split pane header: crisp slot bay, title, actions, close — zero orbital clutter. */
 .night-identity {
   position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 36px;
-  min-height: 36px;
+  height: 34px;
+  min-height: 34px;
   flex-shrink: 0;
-  padding: 0 10px 0 12px;
+  padding: 0 8px 0 10px;
   border-bottom: 1px solid var(--hairline-strong);
-  background: linear-gradient(
-    90deg,
-    var(--surface-panel) 26%,
-    color-mix(in oklab, var(--surface-canvas) 82%, transparent)
-  );
+  background: var(--surface-panel);
   font: 500 var(--t-label) / 1.3 var(--font-mono);
   text-transform: uppercase;
   letter-spacing: var(--hud-tracking);
@@ -89,31 +85,6 @@
 [data-split][data-pane-active="true"] .night-identity {
   border-bottom-color: color-mix(in oklab, var(--pane-signal) 52%, var(--hairline-strong));
 }
-.night-orbit {
-  position: absolute;
-  right: clamp(92px, 24%, 172px);
-  top: 0;
-  width: min(44%, 240px);
-  height: 36px;
-  z-index: -1;
-  pointer-events: none;
-  opacity: 0.14;
-  filter: none;
-  mask-image: linear-gradient(
-    to right,
-    transparent 0%,
-    rgba(0, 0, 0, 0.85) 36%,
-    rgba(0, 0, 0, 0.6) 72%,
-    transparent 100%
-  );
-  transition: opacity 110ms ease;
-}
-[data-pane-active="true"] .night-orbit {
-  opacity: 0.4;
-  filter: drop-shadow(
-    0 0 calc(4px * var(--hud-glow-scale)) color-mix(in oklab, var(--pane-signal) 55%, transparent)
-  );
-}
 .night-slot {
   display: inline-flex;
   align-items: center;
@@ -121,6 +92,9 @@
   flex-shrink: 0;
 }
 .night-slot b {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   background: var(--surface-code);
   color: var(--pane-signal);
   font-size: var(--t-label);
@@ -137,6 +111,13 @@
   color: var(--accent-primary-foreground);
   border-color: var(--pane-signal);
   font-weight: 700;
+}
+.night-slot-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
 }
 .night-title {
   display: flex;
@@ -200,22 +181,17 @@
   }
 }
 .night-state {
-  margin-left: auto;
   flex-shrink: 0;
   font-size: var(--t-micro);
   font-variation-settings: "wdth" var(--hud-mono-wdth);
   font-weight: 600;
   letter-spacing: var(--hud-tracking);
   color: var(--ink-secondary);
-  padding: 2px 6px;
+  padding: 1px 6px;
   border: 1px solid var(--hairline-subtle);
   border-radius: 2px;
   background: var(--surface-code);
   white-space: nowrap;
-}
-.night-state[data-state="Working"] {
-  color: var(--status-working);
-  border-color: color-mix(in oklab, var(--status-working) 32%, transparent);
 }
 .night-state[data-state="Needs you"] {
   color: var(--status-needs-you);
@@ -226,18 +202,18 @@
   display: grid;
   place-items: center;
   flex: none;
-  width: 24px;
-  height: 24px;
-  color: var(--ink-secondary);
-  background: var(--surface-code);
-  border: 1px solid var(--hairline-subtle);
+  width: 22px;
+  height: 22px;
+  color: var(--ink-muted);
+  background: transparent;
+  border: 1px solid transparent;
   border-radius: var(--radius-chip);
   cursor: pointer;
 }
 .night-identity > button:hover {
   color: var(--ink-primary);
   background: var(--surface-elevated);
-  border-color: var(--hairline-strong);
+  border-color: var(--hairline-subtle);
 }
 [data-split] .hud-hdr-title button:first-child {
   font-size: var(--t-ui);
@@ -335,74 +311,37 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  color: var(--ink-secondary);
+  color: var(--ink-muted);
   text-transform: uppercase;
-  font: 500 var(--t-label) / 1.4 var(--font-mono);
+  font: 500 var(--t-micro) / 1.3 var(--font-mono);
   font-variation-settings: "wdth" var(--hud-mono-wdth);
   letter-spacing: var(--hud-tracking);
-  padding: 8px 14px 0;
+  padding: 5px 12px 0;
 }
 [data-pane-active="true"] .night-recipient {
-  color: var(--pane-signal);
+  color: color-mix(in oklab, var(--pane-signal) 82%, var(--ink-secondary));
   font-weight: 600;
 }
-.night-recipient::after {
+/* In Focus mode (single quiet pane without PaneHeading), keep a subtle trailing horizon rule. */
+[data-chat-focus] .night-recipient::after {
   content: "";
   height: 1px;
   flex: 1;
-  background: linear-gradient(to right, var(--hairline-strong), transparent);
-}
-[data-pane-active="true"] .night-recipient::after {
   background: linear-gradient(
     to right,
-    color-mix(in oklab, var(--pane-signal) 54%, transparent),
+    color-mix(in oklab, var(--pane-signal) 26%, var(--hairline-subtle)),
     transparent
-  );
-}
-[data-chat-pane][data-split] .night-recipient::before {
-  --pane-cut-on: color-mix(in oklab, var(--pane-signal) 78%, var(--ink-secondary));
-  --pane-cut-off: color-mix(in oklab, var(--ink-faint) 40%, transparent);
-  content: "";
-  order: 2;
-  flex-shrink: 0;
-  width: 15px;
-  height: 9px;
-  transform: skewX(-18deg);
-  background: linear-gradient(
-    90deg,
-    var(--pane-cut-on) 0 3px,
-    transparent 3px 6px,
-    var(--pane-cut-off) 6px 9px,
-    transparent 9px 12px,
-    var(--pane-cut-off) 12px 15px
-  );
-}
-[data-chat-pane][data-split][data-pane-active="true"] .night-recipient::before {
-  --pane-cut-on: var(--pane-signal);
-  --pane-cut-off: color-mix(in oklab, var(--ink-faint) 52%, transparent);
-}
-[data-chat-pane][data-split][data-pane-number="2"] .night-recipient::before {
-  background: linear-gradient(
-    90deg,
-    var(--pane-cut-on) 0 3px,
-    transparent 3px 6px,
-    var(--pane-cut-on) 6px 9px,
-    transparent 9px 12px,
-    var(--pane-cut-off) 12px 15px
-  );
-}
-[data-chat-pane][data-split][data-pane-number="3"] .night-recipient::before {
-  background: linear-gradient(
-    90deg,
-    var(--pane-cut-on) 0 3px,
-    transparent 3px 6px,
-    var(--pane-cut-on) 6px 9px,
-    transparent 9px 12px,
-    var(--pane-cut-on) 12px 15px
   );
 }
 
 /* Pane switcher tabs & replacement dialog carry the same slot hue and 1-3 cuts. */
+.syn-pane-tab {
+  height: 100%;
+  align-items: stretch;
+}
+.syn-pane-tab .syn-strip-btn {
+  --syn-bay-accent: var(--pane-signal);
+}
 .syn-pane-tab-slot {
   color: var(--pane-signal);
   font-weight: 600;
@@ -414,9 +353,6 @@
 }
 .syn-pane-tab .syn-strip-btn[aria-pressed="true"] {
   color: var(--ink-primary);
-  background-color: color-mix(in oklab, var(--pane-signal) 14%, var(--surface-panel));
-  border-color: color-mix(in oklab, var(--pane-signal) 58%, transparent);
-  box-shadow: inset 0 -2px 0 var(--pane-signal);
 }
 .night-replace-slot {
   display: inline-flex;
@@ -488,32 +424,17 @@
   font-weight: 500;
   color: color-mix(in oklab, var(--pane-signal) 56%, var(--ink-secondary));
 }
-[data-chat-focus] .night-recipient::after {
-  background: linear-gradient(
-    to right,
-    color-mix(in oklab, var(--pane-signal) 26%, var(--hairline-subtle)),
-    transparent
-  );
-}
 [data-chat-focus] [data-chat-pane],
 [data-chat-focus] [data-chat-pane] * {
   transition-duration: 0s;
 }
-[data-hud="stealth"] .night-orbit,
-[data-chat-focus] .night-orbit {
-  display: none;
-}
 @media (max-height: 640px) {
   .night-identity {
-    height: 34px;
-    min-height: 34px;
-  }
-  .night-orbit {
-    height: 34px;
+    height: 32px;
+    min-height: 32px;
   }
 }
-[data-chat-focus]
-  :is(.hud-operator-head, .hud-operator-caret, [data-context-instrument-tone="default"]) {
+[data-chat-focus] :is(.hud-operator-caret, [data-context-instrument-tone="default"]) {
   display: none;
 }
 [data-chat-focus] .hud-operator-frame {
@@ -546,17 +467,6 @@
   border-left: 2px solid var(--pane-signal);
   border-radius: 0;
   box-shadow: none;
-  padding-inline: 14px;
-}
-[data-chat-pane][data-split] .hud-operator-head {
-  color: color-mix(in oklab, var(--pane-signal) 68%, var(--ink-primary));
-  font-size: 11px;
-  margin-bottom: 5px;
-}
-[data-chat-pane][data-split] .hud-operator-head::before,
-[data-chat-pane][data-split] .hud-operator-head::after,
-[data-chat-pane][data-split] .hud-operator-caret {
-  display: none;
 }
 [data-chat-pane][data-split]
   .hud-turn-assistant:has([data-quote-trigger])
@@ -582,11 +492,8 @@
   [data-chat-pane][data-split][data-pane-active="false"] [data-thread-timeline] > [role="region"] {
     opacity: 1;
   }
-  .pane-cuts > span,
-  [data-chat-pane][data-split] .night-recipient::before {
-    forced-color-adjust: none;
-  }
   .pane-cuts > span {
+    forced-color-adjust: none;
     background: transparent;
     border: 1px solid GrayText;
   }
@@ -598,13 +505,6 @@
   .syn-strip-btn[aria-pressed="true"] .pane-cuts > span[data-lit] {
     background: Highlight;
     border-color: Highlight;
-  }
-  [data-chat-pane][data-split] .night-recipient::before {
-    --pane-cut-on: CanvasText;
-    --pane-cut-off: transparent;
-  }
-  [data-chat-pane][data-split][data-pane-active="true"] .night-recipient::before {
-    --pane-cut-on: Highlight;
   }
   [data-split][data-pane-active="false"] .hud-cmd-deck .hud-cta:not(:disabled) {
     color: ButtonText;

@@ -1664,7 +1664,6 @@ describe("StreamHeader fused instrument header and context instrument", () => {
     ).not.toBeNull();
     expect(identity.querySelector('button[aria-label="Force stop thread"]')).not.toBeNull();
     expect(identity.querySelector('button[aria-label="Thread actions"]')).not.toBeNull();
-    expect(identity.querySelector('button[aria-label="Focus pane 2"]')).not.toBeNull();
     expect(identity.querySelector('button[aria-label="Close pane 2"]')).not.toBeNull();
 
     // Inline rename works directly inside the unified split PaneHeading row.
@@ -1796,26 +1795,27 @@ describe("StreamHeader fused instrument header and context instrument", () => {
       });
     };
 
-    // Away failure counts never appear in the split thread header.
+    // Away failure counts never appear in the split thread header, and Idle/Working stay pill-free.
     await act(async () => {
       seedHeader("idle", [baseRow, failedCmdRow]);
       root.render(<StreamHeader threadId={threadId} paneSlot={2} paneWorking={false} />);
       await Promise.resolve();
     });
-    const badge = container.querySelector<HTMLElement>("header.night-identity .night-state")!;
-    expect(badge.textContent).toBe("Idle");
-    expect(badge.dataset.state).toBe("Idle");
-    expect(badge.hasAttribute("data-thread-changes")).toBe(false);
+    const identityEl = () => container.querySelector<HTMLElement>("header.night-identity")!;
+    expect(identityEl().querySelector(".night-state")).toBeNull();
+    expect(identityEl().querySelector(".night-slot-dot")).toBeNull();
+    expect(identityEl().querySelector("[data-thread-changes]")).toBeNull();
 
-    // Away update counts never appear in the split thread header.
+    // Active runs show a compact live signal dot inside the slot badge rather than a redundant pill.
     await act(async () => {
       seedHeader("running", [baseRow, updateRow]);
       root.render(<StreamHeader threadId={threadId} paneSlot={2} paneWorking={true} />);
       await Promise.resolve();
     });
-    expect(badge.textContent).toBe("Working");
-    expect(badge.dataset.state).toBe("Working");
-    expect(badge.hasAttribute("data-thread-changes")).toBe(false);
+    expect(identityEl().querySelector(".night-state")).toBeNull();
+    expect(identityEl().querySelector(".night-slot-dot")).not.toBeNull();
+    expect(identityEl().dataset.working).toBe("true");
+    expect(identityEl().querySelector("[data-thread-changes]")).toBeNull();
 
     // Thread failed status does not display "Failed" in the split thread header.
     await act(async () => {
@@ -1823,8 +1823,8 @@ describe("StreamHeader fused instrument header and context instrument", () => {
       root.render(<StreamHeader threadId={threadId} paneSlot={2} paneWorking={false} />);
       await Promise.resolve();
     });
-    expect(badge.textContent).toBe("Idle");
-    expect(badge.dataset.state).toBe("Idle");
+    expect(identityEl().querySelector(".night-state")).toBeNull();
+    expect(identityEl().querySelector("[data-thread-changes]")).toBeNull();
   });
 });
 

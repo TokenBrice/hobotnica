@@ -242,8 +242,8 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     expect(idleCard?.classList.contains("nav-thread")).toBe(true);
     expect(idleCard?.dataset.selected).toBeUndefined();
     const rowActions = idleCard?.querySelector<HTMLElement>('[data-thread-row-actions="true"]');
-    expect(rowActions?.className).toContain("bg-[var(--row-bg)]");
-    expect(rowActions?.className).toContain("before:from-[var(--row-bg)]");
+    expect(rowActions?.classList.contains("nav-row-actions-blade")).toBe(true);
+    expect(rowActions?.className).toContain("bottom-1.5 right-1.5");
     // No translucent inner patch div sits behind the action buttons anymore.
     expect(rowActions?.querySelector(":scope > div")).toBeNull();
   });
@@ -529,14 +529,8 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     expect(scopeBtn?.getAttribute("aria-expanded")).toBe("false");
     expect(container.textContent).toContain("No active threads in Beta Repo");
 
-    // New thread compose button forwards the scoped project id.
-    const composeBtn = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="New thread"]',
-    );
-    act(() => {
-      composeBtn!.click();
-    });
-    expect(onStartDraft).toHaveBeenCalledWith("proj-beta");
+    // Expanded search bar omits the duplicate New thread button (New lives once in the bottom dock).
+    expect(container.querySelector('button[aria-label="New thread"]')).toBeNull();
 
     // Clicking "Show all projects" clears filter and restores Alpha Thread.
     const showAllBtn = Array.from(container.querySelectorAll("button")).find(
@@ -3173,15 +3167,8 @@ describe("NavRail ArmMeter, ProjectSwitcher, and Needs You badge", () => {
     expect(container.textContent).toContain("Alpha Active");
     expect(container.textContent).not.toContain("Beta Active");
 
-    // Compose button forwards scoped project ID to onStartDraft.
-    const composeBtn = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="New thread"]',
-    );
-    expect(composeBtn).not.toBeNull();
-    act(() => {
-      composeBtn!.click();
-    });
-    expect(onStartDraft).toHaveBeenCalledWith("proj-alpha");
+    // Expanded search bar omits the duplicate New thread button while preserving project scope.
+    expect(container.querySelector('button[aria-label="New thread"]')).toBeNull();
 
     // Expanding bottom Settled shelf keeps Alpha Repo scope active.
     const settledToggle = Array.from(container.querySelectorAll("button")).find((el) =>
@@ -3235,7 +3222,7 @@ describe("NavRail ArmMeter, ProjectSwitcher, and Needs You badge", () => {
     expect(actionsStrip?.className).toContain("focus-within:opacity-100");
     expect(actionsStrip?.className).toContain("focus-within:pointer-events-auto");
     expect(actionsStrip?.className).not.toContain("group-focus-within");
-    expect(actionsStrip?.className).toContain("top-7");
+    expect(actionsStrip?.className).toContain("bottom-1.5");
     expect(actionsStrip?.className).not.toContain("top-1/2");
 
     // Clicking Trash moves focus into the delete confirmation controls instead of dropping to document.body.
@@ -3251,7 +3238,7 @@ describe("NavRail ArmMeter, ProjectSwitcher, and Needs You badge", () => {
       '[data-thread-delete-confirm="true"]',
     );
     expect(confirmStrip).not.toBeNull();
-    expect(confirmStrip?.className).toContain("top-2");
+    expect(confirmStrip?.className).toContain("bottom-1.5");
     expect(confirmStrip?.contains(document.activeElement)).toBe(true);
     expect(document.activeElement?.textContent?.trim()).toBe("Cancel");
 

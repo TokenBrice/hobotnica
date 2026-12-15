@@ -285,29 +285,65 @@
     opacity: 1;
     color: GrayText;
   }
+
+  .syn-strip::before {
+    display: none;
+  }
+
+  .syn-strip-btn {
+    border-inline-start: 1px solid ButtonBorder;
+  }
+
+  .syn-strip-btn::before,
+  .syn-strip-btn::after {
+    display: none;
+  }
+
+  .syn-strip-btn[aria-pressed="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
 }
 
 .syn-strip {
   position: relative;
   display: flex;
-  align-items: center;
-  gap: 6px;
+  align-items: stretch;
+  gap: 0;
   width: 100%;
   min-width: 0;
   height: 44px;
   flex-shrink: 0;
-  padding: 0 8px;
+  padding: 0;
   border-top: 1px solid var(--hairline-subtle);
+  background: var(--surface-rail);
+  user-select: none;
+}
+
+.syn-strip::before {
+  content: "";
+  position: absolute;
+  top: -1px;
+  inset-inline: 0;
+  height: 1px;
+  pointer-events: none;
   background: linear-gradient(
     90deg,
-    color-mix(in oklab, var(--syn-cyan) 6%, var(--surface-rail)) 0%,
-    var(--surface-rail) 32%
+    color-mix(in oklab, var(--syn-cyan) 52%, transparent) 0%,
+    var(--hairline-strong) 26%,
+    var(--hairline-subtle) 50%,
+    var(--hairline-strong) 74%,
+    color-mix(in oklab, var(--accent-brand) 48%, transparent) 100%
   );
-  user-select: none;
 }
 
 .syn-strip[data-focus-mode="true"] {
   background: var(--surface-rail);
+}
+
+.syn-strip[data-focus-mode="true"]::before,
+[data-hud="stealth"] .syn-strip::before {
+  display: none;
 }
 
 .syn-crest-trigger {
@@ -315,24 +351,19 @@
   z-index: 2;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  height: 38px;
-  padding: 0 10px 0 4px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-card);
+  justify-content: center;
+  height: 100%;
+  padding: 0 15px 0 12px;
+  border: 0;
   color: color-mix(in oklab, var(--syn-cyan) 70%, var(--ink-primary));
-  font: 500 var(--t-label) / 1 var(--font-mono);
-  font-variation-settings: "wdth" var(--hud-mono-wdth);
-  letter-spacing: var(--hud-tracking);
-  text-transform: uppercase;
   cursor: pointer;
   touch-action: none;
+  transition: background-color 110ms ease;
 }
 
 .syn-crest-trigger:hover,
 .syn-crest-trigger[aria-expanded="true"] {
-  border-color: var(--syn-cyan-border);
-  background-color: var(--syn-cyan-surface);
+  background-color: color-mix(in oklab, var(--syn-cyan) 10%, var(--surface-rail));
 }
 
 .syn-crest-mark {
@@ -342,28 +373,29 @@
 
 .syn-crest-badge {
   position: absolute;
-  top: 1px;
-  left: 26px;
-  min-width: 16px;
+  top: 4px;
+  right: 8px;
+  min-width: 15px;
   padding: 0 4px;
   border-radius: 999px;
   background: var(--status-needs-you);
   color: var(--status-needs-you-foreground);
-  font: 700 var(--t-micro) / 16px var(--font-mono);
+  font: 700 var(--t-micro) / 15px var(--font-mono);
   font-variation-settings: "wdth" var(--hud-mono-wdth);
   letter-spacing: 0;
   text-align: center;
 }
 
 .syn-strip-btn {
+  --syn-bay-accent: var(--syn-cyan);
   position: relative;
+  isolation: isolate;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 30px;
-  padding: 0 9px;
-  border: 1px solid var(--hairline-subtle);
-  border-radius: var(--radius-control);
+  height: 100%;
+  padding: 0 14px;
+  border: 0;
   color: var(--ink-secondary);
   font: 500 var(--t-label) / 1 var(--font-mono);
   font-variation-settings: "wdth" var(--hud-mono-wdth);
@@ -371,59 +403,116 @@
   text-transform: uppercase;
   white-space: nowrap;
   cursor: pointer;
+  transition: color 110ms ease;
+}
+
+/* Forward-slanted -18deg machined seam and flush bay tint, keeping text/icons crisp upright. */
+.syn-strip-btn::before {
+  content: "";
+  position: absolute;
+  inset: 0 -4px;
+  z-index: -1;
+  transform: skewX(-18deg);
+  border-inline-start: 1px solid var(--hairline-subtle);
+  background: transparent;
+  pointer-events: none;
+  transition:
+    background-color 110ms ease,
+    border-color 110ms ease;
+}
+
+.syn-strip-btn::after {
+  content: "";
+  position: absolute;
+  right: -2px;
+  bottom: 0;
+  left: -2px;
+  height: 2px;
+  transform: skewX(-18deg);
+  background: transparent;
+  pointer-events: none;
+  transition: background-color 110ms ease;
 }
 
 .syn-strip-btn:hover:not(:disabled) {
   color: var(--ink-primary);
+}
+
+.syn-strip-btn:hover:not(:disabled)::before {
   background-color: var(--surface-rail-hover);
-  border-color: var(--hairline-strong);
+  border-inline-start-color: var(--hairline-strong);
 }
 
 .syn-strip-btn:disabled {
-  opacity: 0.42;
+  opacity: 0.38;
   cursor: not-allowed;
 }
 
 .syn-strip-btn[aria-pressed="true"] {
-  color: var(--syn-cyan);
-  background-color: var(--syn-cyan-surface);
-  border-color: var(--syn-cyan-border);
+  color: var(--syn-bay-accent);
+}
+
+.syn-strip-btn[aria-pressed="true"]::before {
+  background-color: color-mix(in oklab, var(--syn-bay-accent) 11%, var(--surface-rail));
+  border-inline-start-color: color-mix(in oklab, var(--syn-bay-accent) 52%, var(--hairline-strong));
+}
+
+.syn-strip-btn[aria-pressed="true"]::after {
+  background: var(--syn-bay-accent);
+}
+
+.syn-strip-btn:focus-visible {
+  outline: 2px solid var(--ring-focus);
+  outline-offset: -2px;
+  z-index: 1;
 }
 
 .syn-strip-icon {
-  padding: 0 8px;
+  padding: 0 14px;
+}
+
+.syn-strip-end > .syn-strip-btn:last-child::before {
+  inset-inline-end: 0;
+  transform-origin: bottom left;
 }
 
 .syn-layout-picker,
 .syn-pane-tabs {
   display: flex;
+  align-items: stretch;
+  height: 100%;
   min-width: 0;
-  gap: 3px;
+  gap: 0;
 }
+
 .syn-layout-picker {
+  position: relative;
   flex: none;
-  margin-left: 6px;
 }
+
+.syn-layout-picker::after {
+  content: "";
+  width: 1px;
+  height: 100%;
+  transform: skewX(-18deg);
+  background: var(--hairline-subtle);
+  pointer-events: none;
+}
+
 .syn-pane-tabs {
   overflow-x: auto;
 }
+
 .syn-pane-tabs .syn-strip-btn {
-  padding-inline: 6px;
+  padding-inline: 10px;
 }
+
 @media (max-width: 840px) {
   .syn-layout-picker span,
-  .syn-strip-label,
-  .syn-crest-label {
+  .syn-strip-label {
     display: none;
   }
-  .syn-strip,
-  .syn-strip-end {
-    gap: 3px;
-  }
   .syn-strip-btn {
-    padding-inline: 7px;
-  }
-  .syn-layout-picker {
-    margin: 0;
+    padding-inline: 10px;
   }
 }

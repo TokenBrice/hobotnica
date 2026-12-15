@@ -337,7 +337,6 @@ describe("Navigation Serbian Cyrillic localization", () => {
     // Canonical data-state stays English for CSS styling; visible text switches to Serbian.
     expect(stateBadge?.getAttribute("data-state")).toBe("Needs you");
     expect(stateBadge?.textContent).toBe("Чека на вас");
-    expect(container.querySelector('[aria-label="Фокусирај окно 1"]')).not.toBeNull();
     expect(container.querySelector('[aria-label="Затвори окно 1"]')).not.toBeNull();
     expect(container.querySelector('[aria-label="Распоред разговора"]')).not.toBeNull();
     expect(container.querySelector('[aria-label="Изаберите окно за замену"]')).not.toBeNull();

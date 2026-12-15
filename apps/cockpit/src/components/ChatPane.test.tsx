@@ -88,7 +88,7 @@ describe("ChatPane and PaneSwitcher destination identity", () => {
     });
 
     const recipient = () => container.querySelector<HTMLElement>(".night-recipient")!;
-    expect(recipient().textContent).toBe("To 02 / Fire-Sharker / Review · fix/aliases");
+    expect(recipient().textContent).toBe("02 / fix/aliases");
     expect(container.querySelector<HTMLElement>(".night-identity")?.dataset.paneNumber).toBe("2");
 
     // Opening the model picker inside ChatPane inherits slot 02, 2 cuts, and destination identity.
@@ -108,7 +108,7 @@ describe("ChatPane and PaneSwitcher destination identity", () => {
         workspace: { ...state.workspace, order: ["t2", "t3"] },
       }));
     });
-    expect(recipient().textContent).toBe("To 01 / Fire-Sharker / Review · fix/aliases");
+    expect(recipient().textContent).toBe("01 / fix/aliases");
     expect(container.querySelector<HTMLElement>(".night-identity")?.dataset.paneNumber).toBe("1");
     expect(picker().dataset.paneNumber).toBe("1");
     expect(
@@ -117,11 +117,11 @@ describe("ChatPane and PaneSwitcher destination identity", () => {
       ),
     ).toEqual([true, false, false]);
 
-    // Switching to Serbian Cyrillic localizes the prefix while keeping project/title/branch verbatim.
+    // Switching to Serbian Cyrillic keeps the compact split micro-notch verbatim.
     await act(async () => {
       await setLanguage("sr-Cyrl");
     });
-    expect(recipient().textContent).toBe("За 01 / Fire-Sharker / Review · fix/aliases");
+    expect(recipient().textContent).toBe("01 / fix/aliases");
   });
 
   it("softly shows Focus destination in fused header and composer for both split and single chats", async () => {

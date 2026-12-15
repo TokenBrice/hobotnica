@@ -397,13 +397,10 @@ const UserMessageRow = memo(function UserMessageRow({
 
   return (
     <div data-message-role="user" data-message-item-id={item.id} className="group flex flex-col">
-      <div className="hud-operator-frame hud-chamfer-sm relative rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] py-2.5 pr-3.5 pl-8 text-sm leading-[22px] text-[var(--ink-primary)] shadow-[var(--edge-light)]">
-        <div aria-hidden="true" className="hud-operator-head">
-          {t("Operator")}
-        </div>
+      <div className="hud-operator-frame hud-chamfer-sm relative rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] border-l-2 border-l-[var(--syn-cyan)] bg-[var(--surface-panel)] py-2.5 pr-3.5 pl-8 text-sm leading-[22px] text-[var(--ink-primary)] shadow-[var(--edge-light)]">
         <span
           aria-hidden="true"
-          className="hud-operator-caret pointer-events-none absolute top-2.5 left-3 select-none font-mono text-sm leading-[22px] text-[var(--ink-muted)]"
+          className="hud-operator-caret pointer-events-none absolute top-2.5 left-3 select-none font-mono text-sm leading-[22px]"
         >
           ›
         </span>
@@ -1078,7 +1075,7 @@ function summarizeToolGroup(
 
   return {
     label: parts.join(" · "),
-    actionCountLabel: count > 1 ? fallbackActionLabel : null,
+    actionCountLabel: null,
     kind: "mixed",
     hasFailure,
     editedFileCount,
@@ -1165,13 +1162,8 @@ const WorkLogGroupRow = memo(function WorkLogGroupRow({
         />
         <span className="min-w-0 flex-1 truncate">{summary.label}</span>
         {summary.hasFailure ? <HudTag tone="fail">{t("Fail")}</HudTag> : null}
-        {summary.editedFileCount > 0 ? (
+        {summary.editedFileCount > 0 && (summary.additions > 0 || summary.deletions > 0) ? (
           <span className="tabular-nums inline-flex shrink-0 items-center gap-1.5 font-mono text-2xs">
-            <HudTag tone="success">
-              {t(summary.editedFileCount === 1 ? "Edit · {count} file" : "Edit · {count} files", {
-                count: summary.editedFileCount,
-              })}
-            </HudTag>
             {summary.additions > 0 ? (
               <span className="text-[var(--status-success)]">+{summary.additions}</span>
             ) : null}
@@ -1179,11 +1171,6 @@ const WorkLogGroupRow = memo(function WorkLogGroupRow({
               <span className="text-[var(--status-failed)]">−{summary.deletions}</span>
             ) : null}
             <GroupDiffRatio additions={summary.additions} deletions={summary.deletions} />
-          </span>
-        ) : null}
-        {summary.actionCountLabel !== null ? (
-          <span className="tabular-nums shrink-0 font-mono text-2xs text-[var(--ink-muted)]">
-            {summary.actionCountLabel}
           </span>
         ) : null}
         {summary.durationMs !== null ? (

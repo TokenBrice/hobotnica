@@ -96,7 +96,6 @@ describe("DelegationWaveCard anchors and tool details", () => {
     expect(container.querySelector('[data-wave-card-mode="anchor"]')).not.toBeNull();
     expect(container.querySelector('[data-wave-expanded="false"]')).not.toBeNull();
     expect(container.textContent).toContain("Wave 1");
-    expect(container.textContent).toContain("2 agents");
     expect(container.textContent).toContain("1 running");
     expect(container.textContent).toContain("1 needs you");
     expect(container.textContent).not.toContain("Seat Alpha");
@@ -711,11 +710,11 @@ describe("DelegationWaveCard HUD frame and laser bars", () => {
     const card = container.querySelector<HTMLElement>("[data-delegation-wave-id]")!;
     expect(card.className).toContain("hud-rim-dual");
     expect(card.getAttribute("data-wave-framed")).toBe("true");
-    expect(container.querySelector("button[aria-expanded]")?.closest("[data-wave-hud-head]")).toBe(
-      null,
-    );
     const head = container.querySelector<HTMLElement>("[data-wave-hud-head]")!;
-    expect(head.querySelector(".hud-wave-head-title")?.textContent).toBe("Council wave · 2 seats");
+    expect(container.querySelector("button[aria-expanded]")?.closest("[data-wave-hud-head]")).toBe(
+      head,
+    );
+    expect(head.querySelector(".hud-wave-head-title")?.textContent).toBe("Wave 1");
     expect(head.querySelector("[data-wave-token-total]")?.textContent).toBe("15.5k tok");
 
     const planLaser = laser("child-a")!;
@@ -773,15 +772,14 @@ describe("DelegationWaveCard HUD frame and laser bars", () => {
         ?.title;
     try {
       renderLiveWave(T0_MS + 50_000, { alpha: "xhigh", beta: "persistent" });
-      expect(head()).toBe("Council wave · 2 seats");
+      expect(head()).toBe("Wave 1");
       expect(alphaTitle()).toContain("gpt-6.2-astra · xhigh");
       expect(betaTitle()).toContain("gpt-6.2-astra · persistent");
 
       await act(async () => {
         await setLanguage("sr-Cyrl");
       });
-      expect(head()).toBe("Талас већа · 2 места");
-      expect(container.textContent).toContain("2 агента");
+      expect(head()).toBe("Талас 1");
       expect(container.textContent).toContain("2 у току");
       expect(stamp("child-a")?.getAttribute("data-agent-stamp")).toBe("THINKING");
       expect(stamp("child-a")?.textContent).toBe("РАЗМИШЉА");
@@ -803,7 +801,7 @@ describe("DelegationWaveCard HUD frame and laser bars", () => {
       });
       vi.useRealTimers();
     }
-    expect(head()).toBe("Council wave · 2 seats");
+    expect(head()).toBe("Wave 1");
     expect(stamp("child-b")?.textContent).toBe("TOOL_RUN");
     expect(alphaTitle()).toContain("gpt-6.2-astra · xhigh");
     expect(betaTitle()).toContain("gpt-6.2-astra · persistent");

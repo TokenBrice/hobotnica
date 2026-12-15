@@ -497,7 +497,6 @@ function ThreadRowActions({
   confirmDelete,
   hideActions,
   positionClassName,
-  onFocusChange,
   onToggleSettle,
   onConfirmDeleteChange,
   onDelete,
@@ -508,7 +507,6 @@ function ThreadRowActions({
   readonly confirmDelete: boolean;
   readonly hideActions: boolean;
   readonly positionClassName: string;
-  readonly onFocusChange: (focused: boolean) => void;
   readonly onToggleSettle: (threadId: string, settled: boolean) => void;
   readonly onConfirmDeleteChange: (threadId: string, open: boolean) => void;
   readonly onDelete: (threadId: string) => void;
@@ -550,13 +548,7 @@ function ThreadRowActions({
   return (
     <div
       data-thread-row-actions="true"
-      onFocus={() => onFocusChange(true)}
-      onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-          onFocusChange(false);
-        }
-      }}
-      className={`pointer-events-none absolute z-10 flex h-6 items-center gap-0.5 rounded-[var(--radius-chip)] opacity-0 transition-opacity focus-within:pointer-events-auto focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 ${ROW_ACTION_FADE_CLASS} ${positionClassName}`}
+      className={`nav-row-actions-blade pointer-events-none absolute z-10 flex h-5 items-stretch opacity-0 transition-opacity focus-within:pointer-events-auto focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 ${positionClassName}`}
     >
       {onOpenBeside ? (
         <button
@@ -568,7 +560,7 @@ function ThreadRowActions({
           }}
           aria-label={t("Open beside")}
           title={t("Open beside")}
-          className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--syn-cyan)]"
+          className="nav-row-action-btn nav-row-action-split"
         >
           <Columns2 className="h-3 w-3" />
         </button>
@@ -580,7 +572,7 @@ function ThreadRowActions({
           onToggleSettle(threadId, settled);
         }}
         aria-label={settled ? t("Move thread to active") : t("Settle thread")}
-        className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
+        className="nav-row-action-btn"
       >
         {settled ? <ArchiveRestore className="h-3 w-3" /> : <Archive className="h-3 w-3" />}
       </button>
@@ -589,11 +581,10 @@ function ThreadRowActions({
         type="button"
         onClick={(event) => {
           event.stopPropagation();
-          onFocusChange(false);
           onConfirmDeleteChange(threadId, true);
         }}
         aria-label={t("Delete thread")}
-        className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--status-failed)]"
+        className="nav-row-action-btn nav-row-action-delete"
       >
         <Trash2 className="h-3 w-3" />
       </button>
@@ -647,7 +638,6 @@ const ThreadCard = memo(function ThreadCard({
   readonly onOpenBeside?: ((threadId: string) => void) | undefined;
 }) {
   const t = useT("navigation");
-  const [actionsFocused, setActionsFocused] = useState(false);
 
   const { thread, project, settled, activeSubagentCount, primaryPullRequest } = summary;
   const paneNumber = useCockpitStore((state) =>
@@ -680,31 +670,7 @@ const ThreadCard = memo(function ThreadCard({
   const canReview = attentionBadge !== null && !confirmDelete && !isRenaming;
   const tone = resolveThreadTone(status);
 
-  const statusSlotVisibilityClass =
-    confirmDelete || isRenaming
-      ? "opacity-0"
-      : isAnyDragging || canReview
-        ? ""
-        : status.kind === "failed"
-          ? actionsFocused
-            ? onOpenBeside
-              ? "mr-[90px]"
-              : "mr-[68px]"
-            : onOpenBeside
-              ? "group-hover:mr-[90px]"
-              : "group-hover:mr-[68px]"
-          : actionsFocused
-            ? "opacity-0"
-            : "group-hover:opacity-0";
-
-  // Static class strings so Tailwind sees every variant.
-  const reviewPadClass = onOpenBeside
-    ? actionsFocused
-      ? "pr-[78px]"
-      : "group-hover:pr-[78px]"
-    : actionsFocused
-      ? "pr-14"
-      : "group-hover:pr-14";
+  const statusSlotVisibilityClass = confirmDelete || isRenaming ? "opacity-0" : "";
   const displayTitle = thread.title || t("Untitled thread");
   const reviewAriaLabel =
     status.kind === "approval"
@@ -743,7 +709,6 @@ const ThreadCard = memo(function ThreadCard({
       isRenaming={isRenaming}
       confirmDelete={confirmDelete}
       statusSlotVisibilityClass={statusSlotVisibilityClass}
-      reviewPadClass={reviewPadClass}
       canReview={canReview}
       reviewAriaLabel={reviewAriaLabel}
       onReviewAttention={
@@ -820,8 +785,7 @@ const ThreadCard = memo(function ThreadCard({
         settled={settled}
         confirmDelete={confirmDelete}
         hideActions={isRenaming || isAnyDragging}
-        positionClassName={canReview ? "top-7 right-2" : "top-2 right-2"}
-        onFocusChange={setActionsFocused}
+        positionClassName="bottom-1.5 right-1.5"
         onToggleSettle={onToggleSettle}
         onConfirmDeleteChange={onConfirmDeleteChange}
         onDelete={onDelete}
@@ -865,7 +829,6 @@ function SettledThreadRow({
   readonly onOpenBeside?: ((threadId: string) => void) | undefined;
 }) {
   const t = useT("navigation");
-  const [actionsFocused, setActionsFocused] = useState(false);
 
   const { thread, project } = summary;
   const plan = useThreadPlanReadout(thread.id);
@@ -938,7 +901,7 @@ function SettledThreadRow({
               </span>
               <span
                 className={`ml-auto shrink-0 text-2xs text-[var(--ink-muted)] tabular-nums transition-opacity ${
-                  confirmDelete || actionsFocused ? "opacity-0" : "group-hover:opacity-0"
+                  confirmDelete ? "opacity-0" : ""
                 }`}
               >
                 {formatRelativeAge(ageTimestamp, nowMs)}
@@ -993,8 +956,7 @@ function SettledThreadRow({
         settled={summary.settled}
         confirmDelete={confirmDelete}
         hideActions={isRenaming}
-        positionClassName="top-1.5 right-1.5"
-        onFocusChange={setActionsFocused}
+        positionClassName="bottom-1.5 right-1.5"
         onToggleSettle={onToggleSettle}
         onConfirmDeleteChange={onConfirmDeleteChange}
         onDelete={onDelete}
@@ -2397,96 +2359,91 @@ export const NavRail = memo(function NavRail({
         </div>
       )}
 
-      <div className="nav-library-tools flex shrink-0 items-center gap-1 px-2 pb-1.5">
-        <div className="nav-library-search flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-[var(--radius-control)] border border-transparent bg-[var(--surface-subtle)] px-2 text-xs text-[var(--ink-primary)] transition-colors focus-within:border-[var(--ring-focus)] focus-within:bg-[var(--surface-hover)]">
-          <Search className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" aria-hidden="true" />
-          <input
-            ref={searchInputRef}
-            type="text"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={handleSearchKeyDown}
-            placeholder={t("Search")}
-            aria-label={t("Search threads")}
-            title={t("Search threads") + " (" + SHORTCUT.search + ")"}
-            className="min-w-0 flex-1 bg-transparent text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
-          />
-          {query.length > 0 ? (
-            <button
-              type="button"
-              onClick={() => {
-                setQuery("");
-                searchInputRef.current?.focus();
-              }}
-              aria-label={t("Clear search")}
-              className="inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
-            >
-              <X className="h-3 w-3" />
-            </button>
-          ) : (
-            <kbd aria-hidden="true">{SHORTCUT.search}</kbd>
-          )}
-        </div>
-
-        <PanelErrorBoundary panelName={t("Project filter")} inline={true}>
-          <Suspense
-            fallback={
+      <div className="nav-library-tools flex shrink-0 items-center px-2 pb-1.5">
+        <div className="nav-library-tools-bar flex min-w-0 flex-1 items-stretch">
+          <div className="nav-library-search flex min-w-0 flex-1 items-center gap-1.5 px-2 text-xs text-[var(--ink-primary)]">
+            <Search className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" aria-hidden="true" />
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={handleSearchKeyDown}
+              placeholder={t("Search")}
+              aria-label={t("Search threads")}
+              title={t("Search threads") + " (" + SHORTCUT.search + ")"}
+              className="min-w-0 flex-1 bg-transparent text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
+            />
+            {query.length > 0 ? (
               <button
                 type="button"
-                aria-haspopup="dialog"
-                aria-expanded={false}
-                aria-label={t("Filter by project")}
-                className={`inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent transition-colors ${
-                  scopedProject !== null
-                    ? "bg-[var(--surface-active)] text-[var(--ink-primary)] hover:bg-[var(--surface-active)]"
-                    : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                }`}
+                onClick={() => {
+                  setQuery("");
+                  searchInputRef.current?.focus();
+                }}
+                aria-label={t("Clear search")}
+                className="inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
               >
-                {scopedProject !== null ? (
-                  <ProjectFavicon project={scopedProject} size="xs" />
-                ) : (
-                  <Folder className="h-3.5 w-3.5" aria-hidden="true" />
-                )}
+                <X className="h-3 w-3" />
               </button>
-            }
+            ) : (
+              <kbd aria-hidden="true">{SHORTCUT.search}</kbd>
+            )}
+          </div>
+
+          <div className="nav-library-tool-slot flex shrink-0 items-stretch">
+            <PanelErrorBoundary panelName={t("Project filter")} inline={true}>
+              <Suspense
+                fallback={
+                  <button
+                    type="button"
+                    aria-haspopup="dialog"
+                    aria-expanded={false}
+                    aria-label={t("Filter by project")}
+                    className={`nav-library-tool-btn inline-flex shrink-0 cursor-pointer items-center justify-center transition-colors ${
+                      scopedProject !== null
+                        ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
+                        : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                    }`}
+                  >
+                    {scopedProject !== null ? (
+                      <ProjectFavicon project={scopedProject} size="xs" />
+                    ) : (
+                      <Folder className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                  </button>
+                }
+              >
+                <ProjectSwitcher
+                  projects={projects}
+                  selectedProjectId={effectiveSelectedProjectId}
+                  onSelectProject={(projectId) => setSelectedProjectFilterId(projectId)}
+                  onAddProject={handleOpenAddProject}
+                  onProjectContextMenu={handleProjectContextMenu}
+                  mode="filter"
+                  variant="icon-trigger"
+                  className="nav-library-tool-btn shrink-0"
+                />
+              </Suspense>
+            </PanelErrorBoundary>
+          </div>
+
+          <button
+            type="button"
+            data-nav-group-toggle="true"
+            aria-pressed={groupByProject}
+            aria-label={t("Group by project")}
+            title={t("Group by project")}
+            onClick={() => {
+              const next = !groupByProject;
+              setGroupByProject(next);
+              writeGroupByProjectPref(next);
+            }}
+            className="nav-group-toggle nav-library-tool-btn inline-flex shrink-0 cursor-pointer items-center justify-center text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
-            <ProjectSwitcher
-              projects={projects}
-              selectedProjectId={effectiveSelectedProjectId}
-              onSelectProject={(projectId) => setSelectedProjectFilterId(projectId)}
-              onAddProject={handleOpenAddProject}
-              onProjectContextMenu={handleProjectContextMenu}
-              mode="filter"
-              variant="icon-trigger"
-              className="shrink-0"
-            />
-          </Suspense>
-        </PanelErrorBoundary>
-
-        <button
-          type="button"
-          data-nav-group-toggle="true"
-          aria-pressed={groupByProject}
-          aria-label={t("Group by project")}
-          title={t("Group by project")}
-          onClick={() => {
-            const next = !groupByProject;
-            setGroupByProject(next);
-            writeGroupByProjectPref(next);
-          }}
-          className="nav-group-toggle inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-        >
-          <Layers className="h-3.5 w-3.5" aria-hidden="true" />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => handleStartDraftFromNav(effectiveSelectedProjectId)}
-          aria-label={t("New thread")}
-          className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-        >
-          <SquarePen className="h-3.5 w-3.5" />
-        </button>
+            <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
       </div>
 
       {scopedProject !== null ? (

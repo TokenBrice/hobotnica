@@ -201,8 +201,11 @@ export function ChatPane({
         ) : null}
       </div>
     );
-  const recipient =
-    split || (quiet && paneSlotNumber !== undefined)
+  const recipient = split
+    ? threadBranch
+      ? `0${slot} / ${threadBranch}`
+      : `0${slot}`
+    : quiet && paneSlotNumber !== undefined
       ? threadBranch
         ? t("To 0{slot} / {project} / {title} · {branch}", {
             slot,

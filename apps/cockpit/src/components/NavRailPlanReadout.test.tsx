@@ -108,21 +108,18 @@ describe("NavRail plan readout", () => {
       "Plan 1 of 3 steps, plan running",
     );
 
-    // Pane locator: slot number + 1-3 strong cuts matching the pane slot; unopened rows keep an aligned spacer.
-    const cutsFor = (id: string) =>
-      Array.from(
-        card(container, id).querySelectorAll<HTMLElement>(
-          "[data-open-pane] [data-pane-cuts] > span",
-        ),
-        (cut) => cut.hasAttribute("data-lit"),
-      );
+    // Pane locator: compact 01/ slot prefix matching the pane slot; unopened rows keep an aligned spacer.
+    const locatorA = card(container, A).querySelector<HTMLElement>("[data-open-pane]")!;
     const locatorB = card(container, B).querySelector<HTMLElement>("[data-open-pane]")!;
+    const locatorC = card(container, C).querySelector<HTMLElement>("[data-open-pane]")!;
+    expect(locatorA.dataset.openPane).toBe("1");
     expect(locatorB.dataset.openPane).toBe("2");
     expect(locatorB.dataset.paneNumber).toBe("2");
     expect(card(container, B).dataset.paneNumber).toBe("2");
-    expect(cutsFor(A)).toEqual([true, false, false]);
-    expect(cutsFor(B)).toEqual([true, true, false]);
-    expect(cutsFor(C)).toEqual([true, true, true]);
+    expect(locatorC.dataset.openPane).toBe("3");
+    expect(locatorA.textContent).toContain("01/");
+    expect(locatorB.textContent).toContain("02/");
+    expect(locatorC.textContent).toContain("03/");
     expect(card(container, D).querySelector("[data-pane-locator-spacer]")).not.toBeNull();
 
     // Advance the foreground plan.

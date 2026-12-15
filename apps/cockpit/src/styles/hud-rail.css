@@ -127,16 +127,11 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
-  padding: 0 14px 12px 21px;
-  border: 1px solid color-mix(in oklab, var(--strike-c) 32%, var(--hairline-strong));
+  padding: 0 14px 10px 16px;
+  border: 1px solid color-mix(in oklab, var(--strike-c) 36%, var(--hairline-strong));
   background-color: var(--surface-panel);
-  background-image: linear-gradient(
-    90deg,
-    color-mix(in oklab, var(--strike-c) 7%, transparent),
-    transparent 46%
-  );
   box-shadow: var(--edge-light);
   overflow: hidden;
 }
@@ -159,32 +154,38 @@
   --strike-c: var(--status-failed);
 }
 
-/* 7px diagonal hazard rail on the left edge; overrides the kit's thin top rail. */
+/* Crisp 2px solid laser rail on the left edge; escalated requests step up to a 5px diagonal hazard rail. */
 .hud-strike-card > .hud-strike-rail {
   position: absolute;
   top: 0;
   bottom: 0;
   left: 0;
-  width: 7px;
-  background: repeating-linear-gradient(
-    -45deg,
-    color-mix(in oklab, var(--strike-c) 86%, transparent) 0 4px,
-    color-mix(in oklab, var(--strike-c) 12%, transparent) 4px 8px
-  );
-  border-right: 1px solid color-mix(in oklab, var(--strike-c) 58%, transparent);
+  width: 2px;
+  background: var(--strike-c);
   pointer-events: none;
 }
 
-/* Crisp mono header strip: kind label on the left, request meta on the right. */
+.hud-strike-card[data-critical="true"] > .hud-strike-rail {
+  width: 5px;
+  background: repeating-linear-gradient(
+    -45deg,
+    color-mix(in oklab, var(--strike-c) 86%, transparent) 0 4px,
+    color-mix(in oklab, var(--strike-c) 14%, transparent) 4px 8px
+  );
+  border-right: 1px solid color-mix(in oklab, var(--strike-c) 58%, transparent);
+}
+
+/* Flush monolithic header ribbon: crisp solid hairline, subtle tint, zero dashed lines. */
 .hud-strike-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  margin-right: -14px;
-  padding: 6px 14px 5px 0;
-  border-bottom: 1px dashed color-mix(in oklab, var(--strike-c) 38%, transparent);
+  margin: 0 -14px 0 -14px;
+  padding: 6px 14px 6px 14px;
+  border-bottom: 1px solid color-mix(in oklab, var(--strike-c) 28%, var(--hairline-subtle));
+  background: color-mix(in oklab, var(--strike-c) 8%, var(--surface-panel));
   font-family: var(--font-mono);
   font-size: 10px;
   font-weight: 600;
@@ -286,21 +287,94 @@
 .hud-strike-actions {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
+  align-items: stretch;
+  gap: 4px;
 }
 
-/* Bracketed action buttons. The brackets are border boxes, so they never enter accessible names. */
+/* Inside a strike card, fuse decision actions into a flush slanted bottom deck matching the Transmit Bar. */
+.hud-strike-card .hud-strike-actions {
+  gap: 0;
+  margin: 4px -14px -10px -14px;
+  border-top: 1px solid var(--hairline-subtle);
+  background: var(--surface-rail);
+}
+
+.hud-strike-card .hud-strike-actions > .hud-strike-btn {
+  flex: 1 1 auto;
+  min-height: 34px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.hud-strike-card .hud-strike-actions > .hud-strike-btn::before {
+  content: "";
+  position: absolute;
+  inset: 0 -4px;
+  z-index: -1;
+  transform: skewX(-18deg);
+  border-inline-start: 1px solid var(--hairline-subtle);
+  background: color-mix(in oklab, var(--btn-c) 8%, transparent);
+  pointer-events: none;
+  transition: background-color 110ms ease;
+}
+
+.hud-strike-card .hud-strike-actions > .hud-strike-btn:first-child::before {
+  border-inline-start: 0;
+  inset-inline-start: -10px;
+}
+
+.hud-strike-card .hud-strike-actions > .hud-strike-btn:last-child::before {
+  inset-inline-end: -10px;
+}
+
+.hud-strike-card .hud-strike-actions > .hud-strike-btn:hover:not(:disabled)::before {
+  background: color-mix(in oklab, var(--btn-c) 18%, transparent);
+}
+
+.hud-strike-card .hud-strike-actions > .hud-strike-btn[data-variant="approve"] {
+  background: transparent;
+  box-shadow: none;
+}
+
+.hud-strike-card .hud-strike-actions > .hud-strike-btn[data-variant="approve"]::before {
+  background: var(--status-success);
+  border-inline-start-color: var(--status-success);
+}
+
+.hud-strike-card
+  .hud-strike-actions
+  > .hud-strike-btn[data-variant="approve"]:hover:not(:disabled)::before {
+  background: color-mix(in oklab, var(--status-success) 86%, var(--ink-primary));
+}
+
+.hud-strike-card .hud-strike-actions > .hud-strike-btn[data-variant="session"][data-warned="true"] {
+  background-image: none;
+}
+
+.hud-strike-card
+  .hud-strike-actions
+  > .hud-strike-btn[data-variant="session"][data-warned="true"]::before {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    color-mix(in oklab, var(--status-needs-you) 24%, transparent) 0 5px,
+    transparent 5px 10px
+  );
+}
+
+/* Precision monolithic strike buttons (standalone & triage contexts). */
 .hud-strike-btn {
   --btn-c: var(--ink-secondary);
   position: relative;
+  isolation: isolate;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
   min-height: 28px;
-  padding: 4px 16px;
-  border: 1px solid color-mix(in oklab, var(--btn-c) 58%, transparent);
+  padding: 4px 12px;
+  border: 1px solid color-mix(in oklab, var(--btn-c) 46%, var(--hairline-strong));
   border-radius: 0;
   background-color: color-mix(in oklab, var(--btn-c) 10%, transparent);
   color: var(--btn-c);
@@ -308,72 +382,37 @@
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.08em;
+  text-transform: uppercase;
   white-space: nowrap;
   cursor: pointer;
   transition:
-    background-color 120ms ease,
-    border-color 120ms ease,
-    color 120ms ease;
-}
-
-.hud-strike-btn::before,
-.hud-strike-btn::after {
-  content: "";
-  position: absolute;
-  top: 4px;
-  bottom: 4px;
-  width: 4px;
-  border: 1.5px solid currentColor;
-  opacity: 0.85;
-  pointer-events: none;
-}
-
-.hud-strike-btn::before {
-  left: 5px;
-  border-right: 0;
-}
-
-.hud-strike-btn::after {
-  right: 5px;
-  border-left: 0;
+    background-color 110ms ease,
+    border-color 110ms ease,
+    color 110ms ease;
 }
 
 .hud-strike-btn:hover:not(:disabled) {
   background-color: color-mix(in oklab, var(--btn-c) 20%, transparent);
-  border-color: color-mix(in oklab, var(--btn-c) 80%, transparent);
+  border-color: color-mix(in oklab, var(--btn-c) 76%, transparent);
 }
 
 .hud-strike-btn:focus-visible {
   outline: 2px solid var(--ring-focus);
-  outline-offset: 2px;
+  outline-offset: -2px;
+  z-index: 1;
 }
 
 .hud-strike-btn:disabled {
   cursor: not-allowed;
-  opacity: 0.5;
+  opacity: 0.45;
 }
 
 .hud-strike-btn[data-size="sm"] {
   min-height: 22px;
-  padding: 2px 12px;
+  padding: 2px 10px;
   font-size: 10px;
   font-variation-settings: "wdth" var(--hud-mono-wdth, 85);
   letter-spacing: var(--hud-tracking, 0.1em);
-}
-
-.hud-strike-btn[data-size="sm"]::before,
-.hud-strike-btn[data-size="sm"]::after {
-  top: 3px;
-  bottom: 3px;
-  width: 3px;
-}
-
-.hud-strike-btn[data-size="sm"]::before {
-  left: 4px;
-}
-
-.hud-strike-btn[data-size="sm"]::after {
-  right: 4px;
 }
 
 .hud-strike-btn[data-variant="approve"] {
@@ -381,8 +420,6 @@
   border-color: var(--status-success);
   background-color: var(--status-success);
   color: var(--status-success-foreground);
-  box-shadow: 0 0 calc(10px * var(--hud-glow-scale))
-    color-mix(in oklab, var(--status-success) 36%, transparent);
 }
 
 .hud-strike-btn[data-variant="approve"]:hover:not(:disabled) {
@@ -425,13 +462,99 @@
   background-color: transparent;
 }
 
-.hud-strike-btn[data-variant="ghost"]::before,
-.hud-strike-btn[data-variant="ghost"]::after {
-  opacity: 0.45;
-}
-
 .hud-strike-btn[data-variant="cyan"] {
   --btn-c: var(--syn-cyan);
+}
+
+/* Queued Uplink Cartridge docked above the Transmit Bar. */
+.hud-queue-cartridge {
+  border: 1px solid color-mix(in oklab, var(--syn-cyan) 24%, var(--hairline-strong));
+  border-left: 2px solid var(--syn-cyan);
+  background: var(--surface-panel);
+  overflow: hidden;
+}
+
+.hud-queue-head {
+  min-height: 26px;
+  background: color-mix(in oklab, var(--syn-cyan) 6%, var(--surface-rail));
+}
+
+.hud-queue-eyebrow {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  font-variation-settings: "wdth" var(--hud-mono-wdth, 85);
+  letter-spacing: var(--hud-tracking, 0.12em);
+  text-transform: uppercase;
+  color: color-mix(in oklab, var(--syn-cyan) 78%, var(--ink-secondary));
+}
+
+.hud-queue-row {
+  border-top: 1px solid var(--hairline-subtle);
+  transition: background-color 110ms ease;
+}
+
+.hud-queue-row:hover {
+  background: color-mix(in oklab, var(--surface-hover) 65%, transparent);
+}
+
+.hud-queue-blade {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 0 8px;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: color 110ms ease;
+}
+
+.hud-queue-blade::before {
+  content: "";
+  position: absolute;
+  inset: 0 -2px;
+  z-index: -1;
+  transform: skewX(-18deg);
+  border-inline-start: 1px solid var(--hairline-subtle);
+  background: transparent;
+  pointer-events: none;
+  transition: background-color 110ms ease;
+}
+
+.hud-queue-blade:hover:not(:disabled) {
+  color: var(--ink-primary);
+}
+
+.hud-queue-blade:hover:not(:disabled)::before {
+  background: var(--surface-hover);
+}
+
+.hud-queue-blade:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.hud-queue-blade-steer {
+  color: color-mix(in oklab, var(--syn-cyan) 85%, var(--ink-primary));
+}
+
+.hud-queue-blade-steer:hover:not(:disabled)::before {
+  background: color-mix(in oklab, var(--syn-cyan) 14%, transparent);
+}
+
+.hud-queue-blade-cancel:hover:not(:disabled) {
+  color: var(--status-failed);
+}
+
+.hud-queue-blade-cancel:hover:not(:disabled)::before {
+  background: color-mix(in oklab, var(--status-failed) 14%, transparent);
 }
 
 /* Fleet seat under-bars: plan ticks, token burn, and the execution-timeout fuse. */

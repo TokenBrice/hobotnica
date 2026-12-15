@@ -453,7 +453,11 @@ function ApprovalCard({
       {stamps.length > 0 ? <StrikeCriticalBand stamps={stamps} /> : null}
       <StrikeHeader
         label={t("▲ APPROVAL // {kind}", { kind: t(APPROVAL_KIND_LABEL[strikeKind]) })}
-        meta={<span data-request-kind="">{item?.requestKind ?? request.kind}</span>}
+        meta={
+          item?.requestKind && item.requestKind !== strikeKind ? (
+            <span data-request-kind="">{item.requestKind}</span>
+          ) : undefined
+        }
       />
       {provenance ? <SubagentProvenanceHeader provenance={provenance} /> : null}
       <StrikeTrail trail={trail} />
@@ -2247,7 +2251,7 @@ export function NeedsYouTray({
         <div
           className={
             collapsed
-              ? "flex shrink-0 items-center justify-between gap-2 rounded-[var(--radius-card)] border border-[var(--hairline-strong)] border-l-2 border-l-[var(--status-needs-you)] bg-[var(--surface-panel)] px-3 py-2 shadow-[var(--edge-light)]"
+              ? "hud-chamfer-sm flex shrink-0 items-center justify-between gap-2 border border-[var(--hairline-strong)] border-l-2 border-l-[var(--status-needs-you)] bg-[var(--surface-panel)] px-3 py-1.5 shadow-[var(--edge-light)]"
               : "flex shrink-0 flex-wrap items-center justify-between gap-2 px-0.5"
           }
         >

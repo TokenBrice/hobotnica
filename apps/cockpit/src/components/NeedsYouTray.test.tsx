@@ -1176,8 +1176,8 @@ describe("NeedsYouTray hazard strike deck", () => {
     expect(card.getAttribute("data-strike-kind")).toBe(kind);
     expect(card.classList.contains("hud-chamfer")).toBe(true);
     expect(card.querySelector(".hud-hazard-rail")?.getAttribute("aria-hidden")).toBe("true");
-    expect(card.querySelector("[data-strike-head]")?.textContent).toContain(label);
-    expect(card.querySelector("[data-request-kind]")?.textContent).toBe(kind);
+    expect(card.querySelector("[data-strike-head]")?.textContent).toBe(label);
+    expect(card.querySelector("[data-request-kind]")).toBeNull();
   });
 
   it("styles Approve, Session and Deny as strike buttons without autofocusing Approve", () => {
@@ -1296,9 +1296,7 @@ describe("NeedsYouTray hazard strike deck", () => {
     expect(
       container.querySelector('[aria-label="Радње које чекају на вас"]')?.textContent,
     ).toContain("Чека на вас");
-    expect(strike().querySelector("[data-strike-head]")?.textContent).toBe(
-      "▲ ОДОБРЕЊЕ // КОМАНДАcommand",
-    );
+    expect(strike().querySelector("[data-strike-head]")?.textContent).toBe("▲ ОДОБРЕЊЕ // КОМАНДА");
     expect(
       [...strike().querySelectorAll('[aria-label="Ескалирани захтев"] [data-stamp]')].map(
         (stamp) => [stamp.getAttribute("data-stamp"), stamp.textContent],
@@ -1332,9 +1330,7 @@ describe("NeedsYouTray hazard strike deck", () => {
     ]);
 
     await act(() => setLanguage("en"));
-    expect(strike().querySelector("[data-strike-head]")?.textContent).toBe(
-      "▲ APPROVAL // COMMANDcommand",
-    );
+    expect(strike().querySelector("[data-strike-head]")?.textContent).toBe("▲ APPROVAL // COMMAND");
   });
 
   it("gives questions and secrets their own strike headers", () => {

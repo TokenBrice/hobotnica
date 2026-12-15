@@ -6,7 +6,6 @@ export default {
   Preview: "Преглед",
   "Copy text": "Копирај текст",
   "Copy HTML": "Копирај HTML",
-  Operator: "Оператор",
   "Show less": "Прикажи мање",
   "Show full message (+{count} line)": "Прикажи целу поруку (+{count} ред)",
   "Show full message (+{count} lines)": {
@@ -121,12 +120,6 @@ export default {
     one: "{count} алат",
     few: "{count} алата",
     other: "{count} алата",
-  },
-  "Edit · {count} file": "Измена · {count} датотека",
-  "Edit · {count} files": {
-    one: "Измена · {count} датотека",
-    few: "Измена · {count} датотеке",
-    other: "Измена · {count} датотека",
   },
   "Delegation Wave": "Талас делегирања",
   "Tool group": "Група алата",

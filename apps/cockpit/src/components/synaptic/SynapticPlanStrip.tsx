@@ -6,7 +6,7 @@ import { memo, useId, useMemo, useRef, type KeyboardEvent } from "react";
 import "../../styles/cyber-hud.css";
 import "../../styles/kbd.css";
 import "../../styles/synaptic-plan.css";
-import { getT, useT, type Translator } from "../../i18n/index.ts";
+import { useT, type Translator } from "../../i18n/index.ts";
 import { reviewFleetAgent } from "../../state/attentionInbox.ts";
 import { rootSession } from "../../state/chatWorkspace.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
@@ -77,14 +77,6 @@ const TICK_PAD = 3;
 type PlanCellStatus = WireOrchestrationV2PlanStep["status"];
 type TraceTone = "completed" | "running" | "failed" | "skipped" | "pending";
 
-interface FeaturedObjective {
-  readonly kind: "running" | "failed" | "paused" | "pending";
-  readonly label: string;
-  readonly step: WireOrchestrationV2PlanStep;
-  readonly ordinal: number;
-  readonly extraRunning: number;
-}
-
 function overallStateLabel(state: StickyTodoPlan["overallState"], t: Translator): string {
   switch (state) {
     case "running":
@@ -149,47 +141,6 @@ function describeActiveStep(plan: StickyTodoPlan, t: Translator): string {
   if (plan.failed > 0) return t("{count} failed", { count: plan.failed });
   if (plan.nextPendingStep !== null) return t("Next: {step}", { step: plan.nextPendingStep.text });
   return plan.explanation ?? t("Mission plan");
-}
-
-function selectFeaturedObjective(plan: StickyTodoPlan): FeaturedObjective | null {
-  const t = getT("fleet");
-  const firstActive = plan.activeSteps[0];
-  if (firstActive !== undefined) {
-    const index = plan.steps.findIndex((step) => step.id === firstActive.id);
-    return {
-      kind: "running",
-      label: t("Current objective"),
-      step: firstActive,
-      ordinal: index >= 0 ? index + 1 : 1,
-      extraRunning: Math.max(0, plan.activeSteps.length - 1),
-    };
-  }
-  if (plan.failed > 0) {
-    const index = plan.steps.findIndex((step) => step.status === "failed");
-    const failedStep = index >= 0 ? plan.steps[index] : undefined;
-    if (failedStep !== undefined) {
-      return {
-        kind: "failed",
-        label: t("Failed step"),
-        step: failedStep,
-        ordinal: index + 1,
-        extraRunning: 0,
-      };
-    }
-  }
-  if (plan.overallState !== "completed" && plan.nextPendingStep !== null) {
-    const nextStep = plan.nextPendingStep;
-    const index = plan.steps.findIndex((step) => step.id === nextStep.id);
-    const paused = plan.overallState === "paused";
-    return {
-      kind: paused ? "paused" : "pending",
-      label: paused ? t("Paused before step") : t("Next objective"),
-      step: nextStep,
-      ordinal: index >= 0 ? index + 1 : 1,
-      extraRunning: 0,
-    };
-  }
-  return null;
 }
 
 function traceSegmentTone(from: PlanCellStatus, to: PlanCellStatus): TraceTone {
@@ -541,7 +492,6 @@ export const SynapticPlanStrip = memo(function SynapticPlanStrip({
     !plan.isFromActiveRun && (plan.overallState === "completed" || plan.isFromEarlierTurn);
   const activeLabel = describeActiveStep(plan, t);
   const explanation = plan.explanation?.trim() ?? "";
-  const objective = expanded ? selectFeaturedObjective(plan) : null;
   const summaryParts = expanded ? buildPlanSummaryParts(plan, t) : [];
   const toggleValues = {
     keys: SHORTCUT.plan,
@@ -659,27 +609,6 @@ export const SynapticPlanStrip = memo(function SynapticPlanStrip({
             <p data-plan-explanation="" className="syn-plan-note">
               {explanation}
             </p>
-          ) : null}
-
-          {objective !== null ? (
-            <div data-plan-objective="" data-tone={objective.kind} className="syn-plan-objective">
-              <div className="syn-plan-objective-head">
-                <span className="syn-plan-objective-kicker">{objective.label}</span>
-                <span className="syn-plan-objective-index">
-                  {t("Step {index}/{total}", {
-                    index: formatStepIndex(objective.ordinal, plan.total),
-                    total: formatStepIndex(plan.total, plan.total),
-                  })}
-                </span>
-                {objective.extraRunning > 0 ? (
-                  <span className="syn-plan-objective-extra">
-                    {t("+{count} running", { count: objective.extraRunning })}
-                  </span>
-                ) : null}
-                <StepTiming step={objective.step} />
-              </div>
-              <p className="syn-plan-objective-text">{objective.step.text}</p>
-            </div>
           ) : null}
 
           <ol
