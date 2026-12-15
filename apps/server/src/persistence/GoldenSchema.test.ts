@@ -1074,6 +1074,9 @@ describe("GoldenSchema", () => {
       const modelSelection = { instanceId, model };
       const replyText = "Golden lifecycle reply with Hobotnica verification.";
 
+      const workspaceDir = NodeFS.mkdtempSync(
+        NodePath.join(NodeOS.tmpdir(), "hobotnica-golden-lifecycle-"),
+      );
       const layerDatabase = SqliteTestkit.layerMemory;
       const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters([
         makeLifecycleAdapter({ instanceId, driver, model, replyText }),
@@ -1082,7 +1085,7 @@ describe("GoldenSchema", () => {
         {
           name: "golden-schema-lifecycle",
           runtimePolicyOverride: {
-            cwd: process.cwd(),
+            cwd: workspaceDir,
             approvalPolicy: "never",
             sandboxPolicy: {
               type: "readOnly",
@@ -1127,7 +1130,7 @@ describe("GoldenSchema", () => {
             project_id, title, workspace_root, default_model_selection_json,
             scripts_json, created_at, updated_at, deleted_at
           ) VALUES (
-            ${projectId}, 'Golden Project', ${process.cwd()},
+            ${projectId}, 'Golden Project', ${workspaceDir},
             ${JSON.stringify(modelSelection)}, '[]', ${nowIso}, ${nowIso}, NULL
           )
         `;
@@ -1143,7 +1146,7 @@ describe("GoldenSchema", () => {
           runtimeMode: "full-access",
           interactionMode: "default",
           branch: null,
-          worktreePath: process.cwd(),
+          worktreePath: workspaceDir,
           createdBy: "user",
           creationSource: "web",
         });
@@ -1274,7 +1277,12 @@ describe("GoldenSchema", () => {
           ),
         );
         assert.equal(replayItems.at(-1)?.kind, "synchronized");
-      }).pipe(Effect.provide(layerTest));
+      }).pipe(
+        Effect.provide(layerTest),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(workspaceDir, { recursive: true, force: true })),
+        ),
+      );
     },
   );
 });
