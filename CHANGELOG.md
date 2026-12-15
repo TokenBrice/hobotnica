@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-15
+
+Hobotnica 0.4.5 streamlines Cockpit thread headers, the Mission Launchpad, and the composer reading controls, alongside a comprehensive monorepo test-suite and CI overhaul that cuts full local test runs from ~11–15 minutes to ~2.3 minutes without reducing coverage.
+
+> Upgrading from `v0.4.4` requires no SQLite migrations or configuration changes.
+
+### Changed
+
+- **Cockpit chrome & composer simplification:** decluttered thread headers (`StreamHeader`, `PaneHeading`), removed Launchpad roster cards, moved tool-row grouping into **Settings → Interface**, and removed the composer feedback bar and floating turn/change pills.
+- **Monorepo test suite & CI acceleration:** defaulted new server tests to the 4-worker `isolated` lane, drained all 199 legacy `serial` server tests, promoted 275 vetted server suites into `parallel` behind a transitive-import safety guard, switched Cockpit (`133/144` files) and root packages (`227/232` files) to shared-module execution with deterministic singleton resets and post-unmount listener leak guards, unified CI package test runs into one root Vitest invocation, merged static Knip checks into `knip:check:static`, gated Tailwind CSS compilation out of Vitest runs, and introduced per-run `globalSetup` ACP mock bundling, `cp -R` template git repositories, and a pre-migrated `:memory:` SQLite template (retaining fresh migrations for all persistence, migration, golden-schema, and recovery suites).
+- **Test hotspot & suite hygiene:** split `storageCleanup.test.ts` and `ProviderSwitch.integration.test.ts` for parallel execution, batched `oxlint-plugin-hobotnica` rule fixtures to one `oxlint` spawn per harness, bounded redundant document-text CLI spawns and real-git `config.lock` exhaustion waits, converted `watchDirectoryReplacements.test.ts` to `TestClock`, relocated `cockpitUi` and `ComposerDraftQueue` tests into owning component suites, and deduplicated Desktop `ServerRecovery` test fixtures.
+
 ## [0.4.4] - 2026-12-15
 
 Hobotnica 0.4.4 introduces local Linux Voice Mode (PipeWire microphone capture, loopback OpenAI-compatible speech-to-text, custom shortcuts and global Hyprland CLI bindings, Unicode dictionaries, optional consent-gated transcript cleanup, and an external Wayland dictation bridge) alongside general file attachments, native run resume, Markdown preview/table copy, user-blocked background wait triage, and hot SQLite query indexes.
@@ -650,7 +662,8 @@ Hobotnica now puts approvals, failures and blocking reviews first when you retur
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.4.4...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.4.5...HEAD
+[0.4.5]: https://github.com/TokenBrice/hobotnica/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/TokenBrice/hobotnica/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/TokenBrice/hobotnica/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/TokenBrice/hobotnica/compare/v0.4.1...v0.4.2
