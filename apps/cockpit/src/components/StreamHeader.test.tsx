@@ -1454,15 +1454,10 @@ describe("StreamHeader fused instrument header and context instrument", () => {
       NodePath.resolve(import.meta.dirname, "../styles/hud-header.css"),
       "utf8",
     );
-    expect(css).toMatch(/\.hud-hdr-title \{\s*min-width: 0;\s*\}/u);
     const narrowRules = [
       containerBlock(css, "(width < 480px)"),
       containerBlock(css, "(width < 360px)"),
     ].join("\n");
-    for (const selector of [".hud-hdr-fold", ".hud-hdr-stop-label"]) {
-      expect(containerBlock(css, "(width < 480px)")).toContain(selector);
-    }
-    expect(containerBlock(css, "(width < 360px)")).toContain(".hud-hdr-tight");
 
     // jsdom has no container queries, so apply the sub-360px slot rules a 390px viewport reaches.
     const narrowSlot = document.createElement("style");

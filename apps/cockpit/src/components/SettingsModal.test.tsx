@@ -29,6 +29,7 @@ import {
 import { SettingsModal } from "./SettingsModal.tsx";
 import type { CockpitRpcClient } from "../wire/rpcClient.ts";
 import {
+  flushMicrotasks,
   makeProvider,
   makeProvider as fixtureMakeProvider,
   useCockpitTestRoot,
@@ -1392,10 +1393,8 @@ describe("SettingsModal", () => {
 
     await act(async () => {
       root.render(<SettingsModal open tab="bridge" onTabChange={vi.fn()} onClose={vi.fn()} />);
-      for (let i = 0; i < 6; i += 1) {
-        await Promise.resolve();
-      }
     });
+    await flushMicrotasks();
 
     // The legacy "bridge" deep link lands on General with the Integrations section.
     expect(container.querySelector("#settings-tab-general")?.getAttribute("aria-selected")).toBe(
@@ -1444,10 +1443,8 @@ describe("SettingsModal", () => {
     const testBtn = findButtonByText(container, "Test Connection / Focus ClaudeVille")!;
     await act(async () => {
       testBtn.click();
-      for (let i = 0; i < 6; i += 1) {
-        await Promise.resolve();
-      }
     });
+    await flushMicrotasks();
     expect(focusInClaudeVille).toHaveBeenCalledWith({});
     expect(fetchSpy).toHaveBeenCalledTimes(2);
     expect(fetchSpy).toHaveBeenNthCalledWith(2, "/api/claudeville/status?force=1", {
@@ -1461,10 +1458,8 @@ describe("SettingsModal", () => {
 
     await act(async () => {
       testBtn.click();
-      for (let i = 0; i < 6; i += 1) {
-        await Promise.resolve();
-      }
     });
+    await flushMicrotasks();
     expect(fetchSpy).toHaveBeenCalledTimes(3);
     expect(fetchSpy).toHaveBeenNthCalledWith(3, "/api/claudeville/status?force=1", {
       credentials: "include",
@@ -2727,10 +2722,8 @@ describe("SettingsModal", () => {
     // The Integrations section probes portrait status on mount; settle it inside act.
     await act(async () => {
       root.render(<SettingsModal open tab="general" onTabChange={vi.fn()} onClose={vi.fn()} />);
-      for (let i = 0; i < 6; i += 1) {
-        await Promise.resolve();
-      }
     });
+    await flushMicrotasks();
 
     const widthGroup = container.querySelector('[role="group"][aria-label="Stream width"]');
     expect(widthGroup).not.toBeNull();
@@ -2810,10 +2803,8 @@ describe("SettingsModal", () => {
 
     await act(async () => {
       root.render(<SettingsModal open tab="general" onTabChange={vi.fn()} onClose={vi.fn()} />);
-      for (let i = 0; i < 6; i += 1) {
-        await Promise.resolve();
-      }
     });
+    await flushMicrotasks();
 
     const scratchRemove = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Built-in scratch workspace cannot be removed"]',
@@ -2928,10 +2919,8 @@ describe("SettingsModal", () => {
 
     await act(async () => {
       root.render(<SettingsModal open tab="general" onTabChange={vi.fn()} onClose={onClose} />);
-      for (let i = 0; i < 6; i += 1) {
-        await Promise.resolve();
-      }
     });
+    await flushMicrotasks();
     const removeButton = (title: string) =>
       container.querySelector<HTMLButtonElement>(`button[aria-label="Remove project ${title}"]`)!;
     const confirm = () =>
@@ -3020,10 +3009,8 @@ describe("SettingsModal", () => {
 
     await act(async () => {
       root.render(<SettingsModal open tab="general" onTabChange={vi.fn()} onClose={vi.fn()} />);
-      for (let i = 0; i < 6; i += 1) {
-        await Promise.resolve();
-      }
     });
+    await flushMicrotasks();
 
     const loading = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Projects can be removed once server settings load"]',

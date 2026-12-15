@@ -1,9 +1,9 @@
-import * as NodeFS from "node:fs";
-import * as NodePath from "node:path";
-
 import type {
+  WireChatAttachment,
   WireProviderStatus,
   WireOrchestrationProjectShell,
+  WireOrchestrationV2Run,
+  WireOrchestrationV2ThreadProjection,
   WireServerSettings,
   WireRunLedgerRollup,
 } from "@hobotnica/contracts/cockpitWireTypes";
@@ -20,7 +20,9 @@ import { NewThreadDraft } from "./NewThreadDraft.tsx";
 import { SettingsModal } from "./SettingsModal.tsx";
 import {
   findButton,
+  findButtonByText,
   makeActiveRun,
+  makeClaudeProvider,
   makeRunningTurn,
   makeProjection,
   makeProvider,
@@ -55,6 +57,36 @@ const provider: WireProviderStatus = {
   slashCommands: [],
   skills: [],
 };
+
+const T0 = "2026-11-27T10:00:00.000Z";
+
+function makeBaseProjection(threadId = "thread-1"): WireOrchestrationV2ThreadProjection {
+  return makeProjection(
+    threadId,
+    {},
+    { title: "Root Thread", projectId: "proj-a", runtimeMode: "auto", branch: "main" },
+  );
+}
+
+function makeClaudeProviderWithUsageLimits(): WireProviderStatus {
+  const { shortName: _shortName, ...opus } = makeClaudeProvider().models[0]!;
+  return makeClaudeProvider({
+    models: [opus],
+    slashCommands: [{ name: "review", description: "Review code changes" }],
+    usageLimits: {
+      checkedAt: T0,
+      windows: [
+        {
+          id: "5h",
+          kind: "session",
+          label: "5h session",
+          usedPercent: 88,
+          resetsAt: "2026-11-27T12:00:00.000Z",
+        },
+      ],
+    },
+  });
+}
 
 describe("Composer unsupported draft attachments", () => {
   let container: HTMLDivElement;
@@ -1101,137 +1133,961 @@ describe("tactical composer instruments", () => {
   });
 });
 
-describe("tactical composer CTA stylesheet", () => {
-  const STYLES = NodePath.resolve(import.meta.dirname, "../styles");
-  const workspaceCss = NodeFS.readFileSync(NodePath.join(STYLES, "hud-workspace.css"), "utf8");
+describe("Composer upload guards, status instruments, and draft races", () => {
+  let container: HTMLDivElement;
+  let root: Root;
 
-  function ruleBody(css: string, selector: string): string {
-    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&").replace(/\s+/gu, "\\s*");
-    // Skip matches on the last line of a grouped selector list ("a,\\nb {").
-    const match = new RegExp(`(?:^|(?<!,)\\n)${escaped}\\s*\\{([^}]*)\\}`, "u").exec(css);
-    expect(match, `missing rule ${selector}`).not.toBeNull();
-    return match![1]!;
-  }
+  useCockpitTestRoot((view) => ({ container, root } = view));
 
-  function tokenHex(css: string, token: string): string {
-    const match = new RegExp(`${token}:\\s*(#[0-9a-f]{6})\\s*;`, "iu").exec(css);
-    expect(match, `missing ${token}`).not.toBeNull();
-    return match![1]!;
-  }
+  it("blocks Send, Queue, Steer, and Enter while uploadAttachment is pending, then submits once with the attachment after resolution", async () => {
+    let resolveUpload: ((attachment: WireChatAttachment) => void) | null = null;
+    const uploadAttachment = vi.fn(
+      () =>
+        new Promise<WireChatAttachment>((resolve) => {
+          resolveUpload = resolve;
+        }),
+    );
+    const onSubmitMessage = vi
+      .fn<(payload: ComposerSubmitPayload) => Promise<void>>()
+      .mockResolvedValue(undefined);
+    const providers = [makeClaudeProvider()];
+    const textareaRef = createRef<HTMLTextAreaElement>();
 
-  function contrastOnWhite(hex: string, brightness = 1): number {
-    const channel = (offset: number) => {
-      const value = Math.min(
-        1,
-        (Number.parseInt(hex.slice(offset, offset + 2), 16) / 255) * brightness,
+    useCockpitStore.setState({
+      providers,
+      uploadAttachment,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-upload",
+        projection: makeProjection(
+          "thread-upload",
+          makeRunningTurn({
+            ...makeActiveRun("thread-upload", "run-live"),
+            providerInstanceId: "claudeAgent",
+            modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+          }),
+        ),
+      },
+    });
+
+    act(() => {
+      root.render(
+        <Composer
+          draftKey="thread-upload"
+          threadId="thread-upload"
+          providers={providers}
+          modelSelection={{ instanceId: "claudeAgent", model: "claude-opus-4-6" }}
+          runtimeMode="auto"
+          interactionMode="default"
+          hasActiveRun={true}
+          textareaRef={textareaRef}
+          onChangeModelSelection={vi.fn()}
+          onChangeRuntimeMode={vi.fn()}
+          onChangeInteractionMode={vi.fn()}
+          onSubmitMessage={onSubmitMessage}
+        />,
       );
-      return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+    });
+
+    // Docked ModelPicker replaces noisy select dropdowns in the composer toolbar.
+    expect(container.querySelector('button[aria-haspopup="dialog"]')).not.toBeNull();
+    expect(container.querySelectorAll("select")).toHaveLength(0);
+
+    const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+    act(() => {
+      setNativeValue(textarea, "Inspect this screenshot");
+    });
+
+    const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const file = new File(["img-bytes"], "diagram.png", { type: "image/png" });
+    Object.defineProperty(fileInput, "files", { value: [file], configurable: true });
+    act(() => {
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+
+    expect(container.textContent).toContain("Uploading file...");
+    expect(container.querySelector('[data-attachment-status="uploading"]')).not.toBeNull();
+
+    const queueBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Queue message (Enter)"]',
+    )!;
+    const steerBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Steer active run (Ctrl+Enter)"]',
+    )!;
+    expect(queueBtn.disabled).toBe(true);
+    expect(steerBtn.disabled).toBe(true);
+
+    // Enter, Ctrl+Enter, and button clicks must NOT submit while upload is in flight.
+    await act(async () => {
+      textarea.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+      textarea.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      queueBtn.click();
+      steerBtn.click();
+      await Promise.resolve();
+    });
+    expect(onSubmitMessage).not.toHaveBeenCalled();
+
+    // Resolve upload -> chip transitions to ready and status clears.
+    const uploadedAttachment: WireChatAttachment = {
+      type: "image",
+      id: "att-diagram-1",
+      name: "diagram.png",
+      mimeType: "image/png",
+      sizeBytes: 9,
     };
-    const luminance = 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5);
-    return 1.05 / (luminance + 0.05);
-  }
+    await act(async () => {
+      resolveUpload!(uploadedAttachment);
+      await Promise.resolve();
+    });
 
-  it("clips only the ::before paint layer so the outset focus ring is never cut at the chamfer", () => {
-    const base = ruleBody(workspaceCss, ".hud-cta, .hud-cta-ghost, .hud-stop");
-    expect(base).not.toMatch(/clip-path/u);
-    expect(base).toMatch(/isolation:\s*isolate;/u);
-    const layer = ruleBody(
-      workspaceCss,
-      ".hud-cta::before, .hud-cta-ghost::before, .hud-stop::before",
+    expect(container.textContent).not.toContain("Uploading file...");
+    expect(container.querySelector('[data-attachment-status="ready"]')).not.toBeNull();
+    expect(queueBtn.disabled).toBe(false);
+
+    // Pressing Enter now submits exactly once WITH the attachment.
+    await act(async () => {
+      textarea.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+      await Promise.resolve();
+    });
+
+    expect(onSubmitMessage).toHaveBeenCalledTimes(1);
+    expect(onSubmitMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: "Inspect this screenshot",
+        intent: "queue",
+        attachments: [uploadedAttachment],
+      }),
     );
-    expect(layer).toMatch(/clip-path:\s*polygon\(/u);
-    expect(layer).toMatch(/z-index:\s*-1;/u);
-
-    const focus = ruleBody(
-      workspaceCss,
-      ".hud-cta:focus-visible, .hud-cta-ghost:focus-visible, .hud-stop:focus-visible",
-    );
-    expect(focus).toMatch(/outline:\s*2px solid var\(--ring-focus\);/u);
-    expect(focus).toMatch(/outline-offset:\s*2px;/u);
-
-    // No other CTA rule may clip the button box itself.
-    for (const [, selector, body] of workspaceCss.matchAll(/([^{}]+)\{([^}]*)\}/gu)) {
-      if (!/\.hud-(?:cta|cta-ghost|stop)\b/u.test(selector!) || !/clip-path/u.test(body!)) continue;
-      expect(selector!.trim()).toMatch(/::before$/u);
-    }
   });
 
-  it("keeps white stop ink at AA contrast on every theme's failed-solid fill, hovered or not", () => {
-    const stop = ruleBody(workspaceCss, ".hud-stop");
-    expect(stop).toMatch(/color:\s*#ffffff;/u);
-    expect(ruleBody(workspaceCss, ".hud-stop::before")).toMatch(
-      /background-color:\s*var\(--status-failed-solid\);/u,
-    );
-    const hover = ruleBody(workspaceCss, ".hud-stop:hover:not(:disabled)::before");
-    expect(hover).not.toMatch(/background-color|--status-failed\b/u);
-    const brightness = Number(/filter:\s*brightness\(([\d.]+)\);/u.exec(hover)?.[1]);
-    expect(brightness).toBeGreaterThan(0);
-
-    const caelestiaSource = NodeFS.readFileSync(
-      NodePath.resolve(import.meta.dirname, "../../../server/src/bridge/ThemeSyncService.ts"),
-      "utf8",
-    );
-    const fills = {
-      nightrunner: tokenHex(
-        NodeFS.readFileSync(NodePath.join(STYLES, "tokens.css"), "utf8"),
-        "--status-failed-solid",
-      ),
-      obsidian: tokenHex(
-        NodeFS.readFileSync(NodePath.join(STYLES, "theme-obsidian.css"), "utf8"),
-        "--status-failed-solid",
-      ),
-      caelestia: /const stop = "(#[0-9a-f]{6})";/iu.exec(caelestiaSource)?.[1] ?? "",
+  it("shows Retry and Remove on a failed upload and Retry succeeds using the preserved File", async () => {
+    const uploadedAttachment: WireChatAttachment = {
+      type: "image",
+      id: "att-retry-1",
+      name: "error-trace.png",
+      mimeType: "image/png",
+      sizeBytes: 12,
     };
-    for (const [theme, fill] of Object.entries(fills)) {
-      expect(fill, theme).toMatch(/^#[0-9a-f]{6}$/iu);
-      expect(contrastOnWhite(fill), theme).toBeGreaterThanOrEqual(4.5);
-      expect(contrastOnWhite(fill, brightness), `${theme} hover`).toBeGreaterThanOrEqual(4.5);
-    }
+    const uploadAttachment = vi
+      .fn<(threadId: string, file: File) => Promise<WireChatAttachment>>()
+      .mockRejectedValueOnce(new Error("Network dropped"))
+      .mockResolvedValueOnce(uploadedAttachment);
+    const onSubmitMessage = vi
+      .fn<(payload: ComposerSubmitPayload) => Promise<void>>()
+      .mockResolvedValue(undefined);
+    const providers = [makeClaudeProvider()];
+    const textareaRef = createRef<HTMLTextAreaElement>();
+
+    useCockpitStore.setState({ providers, uploadAttachment });
+
+    act(() => {
+      root.render(
+        <Composer
+          draftKey="thread-retry"
+          threadId="thread-retry"
+          providers={providers}
+          modelSelection={{ instanceId: "claudeAgent", model: "claude-opus-4-6" }}
+          runtimeMode="auto"
+          interactionMode="default"
+          hasActiveRun={false}
+          textareaRef={textareaRef}
+          onChangeModelSelection={vi.fn()}
+          onChangeInteractionMode={vi.fn()}
+          onSubmitMessage={onSubmitMessage}
+        />,
+      );
+    });
+
+    const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const file = new File(["trace-bytes!"], "error-trace.png", { type: "image/png" });
+    Object.defineProperty(fileInput, "files", { value: [file], configurable: true });
+
+    await act(async () => {
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+      await Promise.resolve();
+    });
+
+    const failedChip = container.querySelector('[data-attachment-status="failed"]');
+    expect(failedChip).not.toBeNull();
+    const retryBtn = findButtonByText(failedChip!, "Retry");
+    const removeBtn = findButtonByText(failedChip!, "Remove");
+    expect(retryBtn).toBeDefined();
+    expect(removeBtn).toBeDefined();
+
+    // Click Retry -> re-uploads the exact original File and moves it into draft attachments.
+    await act(async () => {
+      retryBtn!.click();
+      await Promise.resolve();
+    });
+
+    expect(uploadAttachment).toHaveBeenCalledTimes(2);
+    expect(uploadAttachment).toHaveBeenLastCalledWith("thread-retry", file);
+    expect(container.querySelector('[data-attachment-status="failed"]')).toBeNull();
+    expect(container.querySelector('[data-attachment-status="ready"]')).not.toBeNull();
+
+    const sendBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Send message (Enter)"]',
+    )!;
+    expect(sendBtn.disabled).toBe(false);
+    await act(async () => {
+      sendBtn.click();
+      await Promise.resolve();
+    });
+
+    expect(onSubmitMessage).toHaveBeenCalledTimes(1);
+    expect(onSubmitMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        attachments: [uploadedAttachment],
+      }),
+    );
   });
 
-  it("keeps chamfer clipping off interactive composer controls and supports stealth, focus, reduced-motion, and forced-colors", () => {
-    const composerCss = NodeFS.readFileSync(NodePath.join(STYLES, "hud-composer.css"), "utf8");
-    for (const [, selector, body] of composerCss.matchAll(/([^{}]+)\{([^}]*)\}/gu)) {
-      if (
-        !/\.hud-(?:cmd-deck|attach|perm|cta|cta-ghost|stop)\b/u.test(selector!) ||
-        !/clip-path/u.test(body!)
-      )
-        continue;
-      for (const part of selector!.split(",")) {
-        expect(part.trim()).toMatch(/::(?:before|after)$/u);
-      }
-    }
-    expect(composerCss).toMatch(/\.hud-perm\[data-security="elevated"\][^}]*--status-needs-you/su);
-    expect(composerCss).toContain('.hud-perm[data-security="default-full"]');
-    expect(composerCss).toMatch(
-      /\.hud-cmd-deck\[data-security="elevated"\][^}]*--status-needs-you/su,
+  it("persists pending and failed uploads in cockpitStore across unmount/remount and keeps Enter/Send blocked until settled", async () => {
+    let resolveUpload: ((attachment: WireChatAttachment) => void) | null = null;
+    const uploadAttachment = vi.fn(
+      () =>
+        new Promise<WireChatAttachment>((resolve) => {
+          resolveUpload = resolve;
+        }),
     );
-    expect(workspaceCss).toContain("--hud-ultrathink-c");
-    expect(composerCss).toContain(".hud-cmd-deck .hud-deck-model [data-model-trigger]");
-    expect(composerCss).toContain(".hud-plan-beacon");
-    expect(composerCss).toContain('[data-hud="stealth"]');
-    expect(composerCss).toContain("[data-chat-focus]");
-    expect(composerCss).toContain("@media (prefers-reduced-motion: reduce)");
-    expect(composerCss).toContain("@media (forced-colors: active)");
-    expect(workspaceCss).not.toContain(".hud-quota");
+    const onSubmitMessage = vi
+      .fn<(payload: ComposerSubmitPayload) => Promise<void>>()
+      .mockResolvedValue(undefined);
+    const providers = [makeClaudeProvider()];
+    const textareaRef = createRef<HTMLTextAreaElement>();
 
-    // Secondary inactive split panes outline only enabled Send and Queue (never Stop/Restart/Full Access).
-    expect(composerCss).toMatch(
-      /\[data-chat-pane\]\[data-split\]:not\(\[data-pane-active="true"\]\)\s*\.hud-cmd-deck\s*\.hud-cta:is\(\[data-hud-cta="transmit"\],\s*\[data-hud-cta="queue"\]\):not\(:disabled\)::before/su,
+    useCockpitStore.setState({ providers, uploadAttachment });
+
+    const renderComposer = () => (
+      <Composer
+        draftKey="thread-unmount-upload"
+        threadId="thread-unmount-upload"
+        providers={providers}
+        modelSelection={{ instanceId: "claudeAgent", model: "claude-opus-4-6" }}
+        runtimeMode="auto"
+        interactionMode="default"
+        hasActiveRun={false}
+        textareaRef={textareaRef}
+        onChangeModelSelection={vi.fn()}
+        onChangeInteractionMode={vi.fn()}
+        onSubmitMessage={onSubmitMessage}
+      />
     );
-    expect(composerCss).not.toMatch(
-      /\[data-chat-pane\]\[data-split\]:not\(\[data-pane-active="true"\]\)[^}]*\.hud-stop/su,
+
+    act(() => {
+      root.render(renderComposer());
+    });
+
+    const textareaBefore = container.querySelector<HTMLTextAreaElement>("textarea")!;
+    act(() => {
+      setNativeValue(textareaBefore, "Check after compare round-trip");
+    });
+
+    const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const file = new File(["png-bytes"], "roundtrip.png", { type: "image/png" });
+    Object.defineProperty(fileInput, "files", { value: [file], configurable: true });
+    act(() => {
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+
+    expect(container.textContent).toContain("Uploading file...");
+
+    // Unmount Composer (e.g. switch to Compare or quarter-tile Inspector) while upload is in flight.
+    act(() => {
+      root.render(<div>Compare panel open</div>);
+    });
+    expect(container.querySelector("textarea")).toBeNull();
+
+    // Remount Composer -> upload chip, status, and submit guard MUST still be active!
+    act(() => {
+      root.render(renderComposer());
+    });
+
+    expect(container.textContent).toContain("Uploading file...");
+    expect(container.querySelector('[data-attachment-status="uploading"]')).not.toBeNull();
+    const sendBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Send message (Enter)"]',
+    )!;
+    expect(sendBtn.disabled).toBe(true);
+
+    const textareaAfter = container.querySelector<HTMLTextAreaElement>("textarea")!;
+    await act(async () => {
+      textareaAfter.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+      sendBtn.click();
+      await Promise.resolve();
+    });
+    expect(onSubmitMessage).not.toHaveBeenCalled();
+
+    const uploadedAttachment: WireChatAttachment = {
+      type: "image",
+      id: "att-roundtrip-1",
+      name: "roundtrip.png",
+      mimeType: "image/png",
+      sizeBytes: 9,
+    };
+    await act(async () => {
+      resolveUpload!(uploadedAttachment);
+      await Promise.resolve();
+    });
+
+    expect(container.textContent).not.toContain("Uploading file...");
+    expect(container.querySelector('[data-attachment-status="ready"]')).not.toBeNull();
+    expect(sendBtn.disabled).toBe(false);
+
+    await act(async () => {
+      textareaAfter.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+      await Promise.resolve();
+    });
+
+    expect(onSubmitMessage).toHaveBeenCalledTimes(1);
+    expect(onSubmitMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: "Check after compare round-trip",
+        attachments: [uploadedAttachment],
+      }),
     );
-    // Focus preserves the amber Full Access rail (does not strip .hud-perm-rail under [data-chat-focus]).
-    expect(composerCss).not.toMatch(
-      /\[data-chat-focus\]\s*\.hud-perm\[data-security="elevated"\]\s*\.hud-perm-rail[^}]*background-image:\s*none/su,
+  });
+
+  it("keeps Send and Enter blocked after unmount/remount while a failed upload chip remains unresolved", async () => {
+    const uploadAttachment = vi.fn().mockRejectedValue(new Error("Upload failed"));
+    const onSubmitMessage = vi.fn().mockResolvedValue(undefined);
+    const textareaRef = createRef<HTMLTextAreaElement>();
+
+    useCockpitStore.setState({ uploadAttachment });
+
+    act(() => {
+      root.render(
+        <Composer
+          draftKey="thread-failed-upload"
+          threadId="thread-failed-upload"
+          providers={[]}
+          modelSelection={null}
+          interactionMode="default"
+          hasActiveRun={false}
+          textareaRef={textareaRef}
+          onChangeModelSelection={vi.fn()}
+          onSubmitMessage={onSubmitMessage}
+        />,
+      );
+    });
+
+    const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const file = new File(["png"], "broken.png", { type: "image/png" });
+    await act(async () => {
+      Object.defineProperty(fileInput, "files", { value: [file], configurable: true });
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Unmount and remount Composer (e.g. Compare or Inspector switch).
+    act(() => {
+      root.render(<div />);
+    });
+    act(() => {
+      root.render(
+        <Composer
+          draftKey="thread-failed-upload"
+          threadId="thread-failed-upload"
+          providers={[]}
+          modelSelection={null}
+          interactionMode="default"
+          hasActiveRun={false}
+          textareaRef={textareaRef}
+          onChangeModelSelection={vi.fn()}
+          onSubmitMessage={onSubmitMessage}
+        />,
+      );
+    });
+
+    const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+    act(() => {
+      setNativeValue(textarea, "Should wait for failed upload resolution");
+    });
+
+    const sendBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Send message (Enter)"]',
+    )!;
+    expect(sendBtn.disabled).toBe(true);
+    await act(async () => {
+      textarea.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+      sendBtn.click();
+      await Promise.resolve();
+    });
+    expect(onSubmitMessage).not.toHaveBeenCalled();
+
+    // Removing the failed chip unblocks submission.
+    const removeBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Remove failed upload broken.png"]',
+    )!;
+    act(() => {
+      removeBtn.click();
+    });
+    expect(sendBtn.disabled).toBe(false);
+  });
+
+  it("shows above-composer active status strip, circular Stop CTA when empty, Steer+Queue when typing, warning-only quota whisper, and hides default PermissionsPill on active threads", () => {
+    const onStopActiveRun = vi.fn();
+    const healthyClaude: WireProviderStatus = {
+      ...makeClaudeProvider(),
+      usageLimits: {
+        checkedAt: T0,
+        windows: [
+          {
+            id: "weekly",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 30,
+            resetsAt: "2026-11-30T10:00:00.000Z",
+            windowDurationMins: 10080,
+          },
+        ],
+      },
+    };
+    const warningClaude: WireProviderStatus = {
+      ...makeClaudeProvider(),
+      usageLimits: {
+        checkedAt: T0,
+        windows: [
+          {
+            id: "weekly",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 86,
+            resetsAt: "2026-12-03T10:00:00.000Z",
+            windowDurationMins: 10080,
+          },
+        ],
+      },
+    };
+
+    const runningRun: WireOrchestrationV2Run = {
+      id: "run-live-1",
+      threadId: "thread-live",
+      ordinal: 1,
+      providerInstanceId: "claudeAgent",
+      modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+      providerThreadId: null,
+      userMessageId: "msg-live-1",
+      rootNodeId: "node-live-1",
+      activeAttemptId: "att-live-1",
+      status: "running",
+      requestedAt: T0,
+      startedAt: T0,
+      completedAt: null,
+      contextHandoffId: null,
+    };
+    const readActivityItemType = vi.fn(() => "command_execution" as const);
+    const projection: WireOrchestrationV2ThreadProjection = {
+      ...makeBaseProjection("thread-live"),
+      ...makeRunningTurn(runningRun),
+      visibleTurnItems: [
+        {
+          position: 0,
+          visibility: "local",
+          sourceThreadId: "thread-live",
+          sourceItemId: "item-cmd-1",
+          item: {
+            id: "item-cmd-1",
+            threadId: "thread-live",
+            runId: "run-live-1",
+            nodeId: "node-live-1",
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            get type() {
+              return readActivityItemType();
+            },
+            status: "running",
+            title: "Running unit tests",
+            input: "vp test run",
+            startedAt: T0,
+            completedAt: null,
+            updatedAt: T0,
+          },
+        },
+      ],
+    };
+
+    useCockpitStore.setState({
+      providers: [healthyClaude],
+      settings: { defaultRuntimeMode: "auto" } as unknown as WireServerSettings,
+      activeThreadId: "thread-live",
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-live",
+        projection,
+      },
+    });
+
+    const textareaRef = createRef<HTMLTextAreaElement>();
+    act(() => {
+      root.render(
+        <Composer
+          draftKey="thread-live"
+          threadId="thread-live"
+          providers={[healthyClaude]}
+          modelSelection={{ instanceId: "claudeAgent", model: "claude-opus-4-6" }}
+          runtimeMode="auto"
+          interactionMode="default"
+          hasActiveRun={true}
+          textareaRef={textareaRef}
+          onChangeModelSelection={vi.fn()}
+          onChangeRuntimeMode={vi.fn()}
+          onChangeInteractionMode={vi.fn()}
+          onSubmitMessage={vi.fn().mockResolvedValue(undefined)}
+          onStopActiveRun={onStopActiveRun}
+        />,
+      );
+    });
+
+    // Above-composer status strip displays latest activity and circular red Stop CTA when draft is empty.
+    expect(container.textContent).toContain("Running unit tests");
+    expect(readActivityItemType).toHaveBeenCalled();
+    readActivityItemType.mockClear();
+    const stopBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Stop active run"]',
     );
-    expect(composerCss).not.toContain(".hud-composer-feedback");
-    expect(composerCss).toContain("--pane-signal");
-    // Short-pane height safety: shrinkable composer shell, bounded attachments, reserved bar, scroll fallback.
-    expect(composerCss).toContain(".hud-composer-shell");
-    expect(composerCss).toContain('.hud-composer-shell[data-composer-scroll="true"]');
-    expect(composerCss).toContain(".hud-composer-attachments");
-    expect(composerCss).toContain("--hud-composer-input-max");
+    expect(stopBtn).not.toBeNull();
+    expect(container.querySelector('button[aria-label="Queue message (Enter)"]')).toBeNull();
+    // Healthy quota does NOT whisper in composer toolbar; default runtimeMode renders compact Shield icon trigger.
+    expect(container.textContent).not.toContain("7d 70%");
+    const compactPermBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Permissions: Auto"]',
+    );
+    expect(compactPermBtn).not.toBeNull();
+    expect(compactPermBtn?.getAttribute("data-permissions-compact")).toBe("true");
+    expect(compactPermBtn?.textContent?.trim()).toBe("Auto");
+
+    act(() => {
+      stopBtn!.click();
+    });
+    expect(onStopActiveRun).toHaveBeenCalledTimes(1);
+
+    // Typing switches bottom CTA to Steer + Queue and moves quiet Stop to status strip; warning quota whispers; overridden runtimeMode shows PermissionsPill.
+    act(() => {
+      root.render(
+        <Composer
+          draftKey="thread-live"
+          threadId="thread-live"
+          providers={[warningClaude]}
+          modelSelection={{ instanceId: "claudeAgent", model: "claude-opus-4-6" }}
+          runtimeMode="full-access"
+          interactionMode="default"
+          hasActiveRun={true}
+          textareaRef={textareaRef}
+          onChangeModelSelection={vi.fn()}
+          onChangeRuntimeMode={vi.fn()}
+          onChangeInteractionMode={vi.fn()}
+          onSubmitMessage={vi.fn().mockResolvedValue(undefined)}
+          onStopActiveRun={onStopActiveRun}
+        />,
+      );
+    });
+    const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+    act(() => {
+      setNativeValue(textarea, "Follow up check");
+    });
+
+    expect(readActivityItemType).not.toHaveBeenCalled();
+    expect(container.querySelector("[data-quota-window]")).toBeNull();
+    expect(container.textContent).not.toContain("7d 14%");
+    const fullAccessPermBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Permissions: Full Access"]',
+    );
+    expect(fullAccessPermBtn).not.toBeNull();
+    expect(fullAccessPermBtn?.getAttribute("data-permissions-compact")).toBeNull();
+    expect(fullAccessPermBtn?.getAttribute("data-security")).toBe("elevated");
+    expect(fullAccessPermBtn?.className).toContain("hud-perm");
+    expect(
+      container.querySelector('button[aria-label="Steer active run (Ctrl+Enter)"]'),
+    ).not.toBeNull();
+    const queueBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Queue message (Enter)"]',
+    );
+    expect(queueBtn).not.toBeNull();
+    expect(queueBtn?.textContent).toContain("Queue");
+    expect(container.querySelector('button[aria-label="Stop active run"]')).not.toBeNull();
+  });
+
+  it("renders subagent-aware waiting label without a duplicate Fleet chip, filters unavailable built-in slash commands, and supports drag-and-drop image upload with thumbnails", async () => {
+    const setFleetRailOpen = vi.fn();
+    const inspectSubagent = vi.fn();
+    const uploadedAttachment: WireChatAttachment = {
+      type: "image",
+      id: "att-drop-1",
+      name: "dropped.png",
+      mimeType: "image/png",
+      sizeBytes: 2048,
+    };
+    const uploadAttachment = vi.fn().mockResolvedValue(uploadedAttachment);
+    const providers: WireProviderStatus[] = [
+      {
+        ...makeClaudeProvider(),
+        slashCommands: [{ name: "review", description: "Review diff", input: { hint: "<pr>" } }],
+      },
+    ];
+
+    const waitingRun: WireOrchestrationV2Run = {
+      id: "run-wait-1",
+      threadId: "thread-wait",
+      ordinal: 1,
+      providerInstanceId: "claudeAgent",
+      modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+      providerThreadId: null,
+      userMessageId: "msg-1",
+      rootNodeId: "node-1",
+      activeAttemptId: "att-1",
+      status: "waiting",
+      requestedAt: T0,
+      startedAt: T0,
+      completedAt: null,
+      contextHandoffId: null,
+    };
+
+    const makeAgentEntry = (key: string, subagentId: string, phase: "thinking" | "completed") => ({
+      key,
+      subagentId,
+      owningThreadId: "thread-wait",
+      parentThreadId: "thread-wait",
+      childThreadId: key,
+      origin: "app_owned" as const,
+      waveId: "run-wait-1:wave-0",
+      role: "worker",
+      title: `Worker ${subagentId}`,
+      providerDriver: "codex",
+      providerInstanceId: "codex",
+      model: "gpt-5.4",
+      nativeSessionId: null,
+      cwd: "/workspace/hobotnica",
+      projectName: "Hobotnica",
+      phase,
+      activeToolName: null,
+      currentActivityLabel: null,
+      latestSnippet: null,
+      workingSet: [],
+      planProgress: null,
+      tokenUsage: null,
+      pendingActions: [],
+      startedAtMs: Date.parse(T0),
+      updatedAtMs: Date.parse(T0) + 1_000,
+      completedAtMs: phase === "completed" ? Date.parse(T0) + 2_000 : null,
+    });
+
+    useCockpitStore.setState({
+      providers,
+      activeThreadId: "thread-wait",
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-wait",
+        projection: { ...makeBaseProjection("thread-wait"), runs: [waitingRun] },
+      },
+      subagentTelemetryByKey: {
+        "c-1": makeAgentEntry("c-1", "s-1", "thinking"),
+        "c-2": makeAgentEntry("c-2", "s-2", "thinking"),
+        "c-3": makeAgentEntry("c-3", "s-3", "completed"),
+      },
+      setFleetRailOpen,
+      inspectSubagent,
+      uploadAttachment,
+    });
+
+    const textareaRef = createRef<HTMLTextAreaElement>();
+    act(() => {
+      root.render(
+        <Composer
+          draftKey="thread-wait"
+          threadId="thread-wait"
+          providers={providers}
+          modelSelection={{ instanceId: "claudeAgent", model: "claude-opus-4-6" }}
+          runtimeMode="auto"
+          interactionMode="default"
+          hasActiveRun={true}
+          textareaRef={textareaRef}
+          onChangeModelSelection={vi.fn()}
+          onSubmitMessage={vi.fn().mockResolvedValue(undefined)}
+        />,
+      );
+    });
+
+    expect(container.textContent).toContain("Waiting on 2 agents · 1 done");
+    expect(container.textContent).not.toContain("Waiting for input...");
+    // StreamHeader owns the subagent count, so the Composer status strip carries no duplicate chip.
+    expect(container.querySelector('[data-composer-fleet-chip="true"]')).toBeNull();
+    expect(container.textContent).not.toContain("2 subagents");
+    expect(inspectSubagent).not.toHaveBeenCalled();
+    expect(setFleetRailOpen).not.toHaveBeenCalled();
+
+    // Slash menu hides /stop, /fork, /settle when handlers are undefined, and displays inputHint.
+    const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+    act(() => {
+      setNativeValue(textarea, "/");
+    });
+    const options = Array.from(container.querySelectorAll('[role="option"]')).map(
+      (el) => el.textContent ?? "",
+    );
+    expect(options.some((text) => text.includes("/stop"))).toBe(false);
+    expect(options.some((text) => text.includes("/fork"))).toBe(false);
+    expect(options.some((text) => text.includes("/settle"))).toBe(false);
+    expect(options.some((text) => text.includes("/review") && text.includes("<pr>"))).toBe(true);
+
+    // Drag-and-drop image upload highlights card and attaches with thumbnail + formatted size.
+    const card = container.querySelector<HTMLDivElement>('[data-composer-card="true"]')!;
+    const file = new File([new Uint8Array(2048)], "dropped.png", { type: "image/png" });
+    act(() => {
+      const enterEvent = new Event("dragenter", { bubbles: true, cancelable: true });
+      Object.defineProperty(enterEvent, "dataTransfer", {
+        value: { types: ["Files"], files: [file] },
+      });
+      card.dispatchEvent(enterEvent);
+    });
+    expect(card.getAttribute("data-drag-over")).toBe("true");
+    expect(container.textContent).toContain("Drop files to attach");
+
+    await act(async () => {
+      const dropEvent = new Event("drop", { bubbles: true, cancelable: true });
+      Object.defineProperty(dropEvent, "dataTransfer", {
+        value: { types: ["Files"], files: [file] },
+      });
+      card.dispatchEvent(dropEvent);
+      await Promise.resolve();
+    });
+    expect(uploadAttachment).toHaveBeenCalledWith("thread-wait", file);
+    const readyChip = container.querySelector('[data-attachment-status="ready"]')!;
+    expect(readyChip).not.toBeNull();
+    expect(readyChip.textContent).toContain("2 KB");
+    expect(readyChip.querySelector("[data-attachment-thumb]")).not.toBeNull();
+  });
+
+  it("hardens Composer textarea and slash menu against phantom horizontal scrollbars and resets inline height on clear", () => {
+    const providers = [makeClaudeProvider()];
+    const textareaRef = createRef<HTMLTextAreaElement>();
+    useCockpitStore.setState({ providers });
+
+    act(() => {
+      root.render(
+        <Composer
+          draftKey="thread-zoom"
+          threadId="thread-zoom"
+          providers={providers}
+          modelSelection={{ instanceId: "claudeAgent", model: "claude-opus-4-6" }}
+          runtimeMode="auto"
+          interactionMode="default"
+          hasActiveRun={false}
+          textareaRef={textareaRef}
+          onChangeModelSelection={vi.fn()}
+          onSubmitMessage={vi.fn().mockResolvedValue(undefined)}
+        />,
+      );
+    });
+
+    const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+    expect(textarea.className).toContain("min-w-0");
+    expect(textarea.className).toContain("overflow-x-hidden");
+    expect(textarea.className).toContain("overflow-y-auto");
+    expect(textarea.className).toContain("break-words");
+
+    act(() => {
+      setNativeValue(textarea, "/");
+    });
+    const slashMenu = container.querySelector<HTMLDivElement>(
+      '[role="listbox"][aria-label="Slash commands"]',
+    )!;
+    expect(slashMenu).not.toBeNull();
+    expect(slashMenu.className).toContain("overflow-x-hidden");
+    expect(slashMenu.className).toContain("overflow-y-auto");
+
+    // Clearing draft resets any inline height set by fallback sizing.
+    textarea.style.height = "140px";
+    act(() => {
+      setNativeValue(textarea, "");
+    });
+    expect(textarea.style.height).toBe("");
+  });
+
+  it("Composer resets non-sticky ultrathink after sending, routes Enter vs Ctrl+Enter, and avoids draft clobbering during upload/send", async () => {
+    let resolveSubmit: (() => void) | null = null;
+    const onSubmitMessage = vi
+      .fn<(payload: ComposerSubmitPayload) => Promise<void>>()
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveSubmit = resolve;
+          }),
+      );
+    const onChangeModelSelection = vi.fn();
+    const onChangeInteractionMode = vi.fn();
+    const textareaRef = createRef<HTMLTextAreaElement>();
+
+    let resolveUpload: ((attachment: WireChatAttachment) => void) | null = null;
+    const uploadAttachment = vi.fn(
+      () =>
+        new Promise<WireChatAttachment>((resolve) => {
+          resolveUpload = resolve;
+        }),
+    );
+
+    useCockpitStore.setState({
+      providers: [makeClaudeProviderWithUsageLimits()],
+      uploadAttachment,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-1",
+        projection: makeProjection(
+          "thread-1",
+          makeRunningTurn({
+            ...makeActiveRun("thread-1", "run-live"),
+            providerInstanceId: "claudeAgent",
+            modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+          }),
+        ),
+      },
+      draftsByThreadId: { "thread-1": { text: "", attachments: [], ultrathink: true } },
+    });
+
+    act(() => {
+      root.render(
+        <Composer
+          draftKey="thread-1"
+          threadId="thread-1"
+          providers={[makeClaudeProviderWithUsageLimits()]}
+          modelSelection={{ instanceId: "claudeAgent", model: "claude-opus-4-6" }}
+          interactionMode="default"
+          hasActiveRun={true}
+          textareaRef={textareaRef}
+          onChangeModelSelection={onChangeModelSelection}
+          onChangeInteractionMode={onChangeInteractionMode}
+          onSubmitMessage={onSubmitMessage}
+        />,
+      );
+    });
+
+    const ultrathinkBtn = Array.from(container.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("Ultrathink"),
+    );
+    expect(ultrathinkBtn).toBeDefined();
+    expect(ultrathinkBtn?.getAttribute("aria-pressed")).toBe("true");
+    act(() => {
+      ultrathinkBtn!.click();
+    });
+    expect(useCockpitStore.getState().draftsByThreadId["thread-1"]?.ultrathink).toBe(false);
+    act(() => {
+      useCockpitStore
+        .getState()
+        .updateThreadDraft("thread-1", (prev) => ({ ...prev, ultrathink: true }));
+    });
+    expect(
+      Array.from(container.querySelectorAll("button"))
+        .find((btn) => btn.textContent?.includes("Ultrathink"))
+        ?.getAttribute("aria-pressed"),
+    ).toBe("true");
+
+    const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+    act(() => {
+      setNativeValue(textarea, "Steer with deep reasoning");
+    });
+
+    await act(async () => {
+      textarea.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await Promise.resolve();
+    });
+
+    expect(onSubmitMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: "Steer with deep reasoning",
+        intent: "steer",
+        modelSelection: expect.objectContaining({
+          options: expect.arrayContaining([{ id: "effort", value: "ultrathink" }]),
+        }),
+      }),
+    );
+    expect(useCockpitStore.getState().draftsByThreadId["thread-1"]).toBeUndefined();
+
+    // Plain Enter while active run exists routes to queue.
+    act(() => {
+      setNativeValue(textarea, "Queue next check");
+    });
+    await act(async () => {
+      textarea.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+      await Promise.resolve();
+    });
+    expect(onSubmitMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        text: "Queue next check",
+        intent: "queue",
+      }),
+    );
+
+    // Upload race: start upload, type text while upload is in flight, resolve upload -> text stays intact!
+    const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const mockFile = new File(["png"], "shot.png", { type: "image/png" });
+    Object.defineProperty(fileInput, "files", { value: [mockFile], configurable: true });
+    act(() => {
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    act(() => {
+      setNativeValue(textarea, "Typed while uploading");
+    });
+    await act(async () => {
+      resolveUpload!({
+        type: "image",
+        id: "att-shot-1",
+        name: "shot.png",
+        mimeType: "image/png",
+        sizeBytes: 3,
+      });
+      await Promise.resolve();
+    });
+    expect(useCockpitStore.getState().draftsByThreadId["thread-1"]?.text).toBe(
+      "Typed while uploading",
+    );
+    expect(useCockpitStore.getState().draftsByThreadId["thread-1"]?.attachments).toHaveLength(1);
+
+    // Send race: submit, type new text while submit promise is in flight -> newly typed text is preserved!
+    act(() => {
+      textarea.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+    });
+    act(() => {
+      setNativeValue(textarea, "Next follow-up typed mid-send");
+    });
+    await act(async () => {
+      resolveSubmit!();
+      await Promise.resolve();
+    });
+    expect(useCockpitStore.getState().draftsByThreadId["thread-1"]?.text).toBe(
+      "Next follow-up typed mid-send",
+    );
   });
 });

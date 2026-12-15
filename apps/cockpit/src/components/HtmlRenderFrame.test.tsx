@@ -18,6 +18,7 @@ import { BOARD_CLICKJACK_GUARD_MS, HtmlRenderFrame } from "./HtmlRenderFrame.tsx
 import { useCockpitTestRoot, makeFleetTelemetry } from "../testUtils/cockpitFixtures.ts";
 
 const META = { attachmentId: "att-1", title: "Logo board", height: 300 };
+const T0 = "2026-11-27T10:00:00.000Z";
 const BOARD_KEY = "thread-1::att-1";
 
 interface FakePort {
@@ -728,5 +729,279 @@ describe("HtmlRenderFrame interactive boards", () => {
     expect(routing.send.mock.calls[1]![0]).toContain("Operator note: Ship Option A");
     expect(useCockpitStore.getState().boardOperatorNotesByKey[BOARD_KEY]).toBeUndefined();
     expect(container.querySelector("textarea")?.value).toBe("");
+  });
+
+  it("HtmlRenderFrame enforces opaque sandbox, clamps fileName <= 255, and always gates open-link behind explicit parent-origin confirmation", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(T0));
+    const mintAssetUrl = vi.fn().mockResolvedValue({
+      relativeUrl: "/api/assets/tok-html/chart.html",
+      expiresAt: 1_900_000_000_000,
+    });
+    const openExternal = vi.fn().mockResolvedValue(undefined);
+    const onOpenImage = vi.fn();
+    const onForwardedShortcut = vi.fn();
+
+    useCockpitStore.setState({ mintAssetUrl, openExternal });
+
+    const longTitle = `Latency Chart ${"x".repeat(320)}`;
+    await act(async () => {
+      root.render(
+        <HtmlRenderFrame
+          meta={{ attachmentId: "att-html-1", title: longTitle, height: 300 }}
+          onOpenImage={onOpenImage}
+          onForwardedShortcut={onForwardedShortcut}
+        />,
+      );
+      await Promise.resolve();
+    });
+
+    expect(mintAssetUrl).toHaveBeenCalledTimes(1);
+    const mintedFileName = mintAssetUrl.mock.calls[0]?.[0]?.resource?.fileName as string;
+    expect(mintedFileName.length).toBeLessThanOrEqual(255);
+    expect(mintedFileName.endsWith(".html")).toBe(true);
+
+    const iframe = container.querySelector("iframe");
+    expect(iframe).not.toBeNull();
+    expect(iframe?.getAttribute("sandbox")).toBe("allow-scripts allow-forms");
+    expect(iframe?.getAttribute("sandbox")).not.toContain("allow-same-origin");
+    expect(iframe?.getAttribute("src")).toContain(
+      "/api/assets/tok-html/chart.html#hobotnica-theme=",
+    );
+    expect(iframe?.getAttribute("src")).toContain("&hobotnica-contain-scroll");
+    expect(iframe?.getAttribute("src")).toMatch(/&t3-theme=.+&t3-contain-scroll$/);
+
+    const postMessageSpy = vi.fn();
+    const fakeFrameWindow = { postMessage: postMessageSpy } as unknown as Window;
+    Object.defineProperty(iframe!, "contentWindow", {
+      value: fakeFrameWindow,
+      configurable: true,
+    });
+    act(() => {
+      iframe!.dispatchEvent(new Event("load"));
+    });
+    expect(postMessageSpy.mock.calls.map(([message]) => message.method)).toEqual([
+      "ui/notifications/host-context-changed",
+      "t3/notifications/shortcuts",
+      "hobotnica/notifications/shortcuts",
+    ]);
+
+    // Foreign event.source must be ignored completely.
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: {} as Window,
+          data: {
+            jsonrpc: "2.0",
+            id: "forged",
+            method: "ui/open-link",
+            params: { url: "https://evil.example" },
+          },
+        }),
+      );
+    });
+    expect(openExternal).not.toHaveBeenCalled();
+
+    // Unprompted open-link without interaction must NOT auto-open; it shows the parent confirmation bar.
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: fakeFrameWindow,
+          data: {
+            jsonrpc: "2.0",
+            id: "unprompted-1",
+            method: "ui/open-link",
+            params: { url: "https://unprompted.example" },
+          },
+        }),
+      );
+    });
+    expect(openExternal).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("Render wants to open");
+    expect(container.textContent).toContain("https://unprompted.example");
+
+    const confirmBtn = Array.from(container.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("Open link"),
+    );
+    expect(confirmBtn).toBeDefined();
+    await act(async () => {
+      confirmBtn!.click();
+      await Promise.resolve();
+    });
+    expect(openExternal).toHaveBeenCalledWith("https://unprompted.example");
+    openExternal.mockClear();
+
+    // Hovering over the wrapper or iframe (pointerenter / mouseenter) must NEVER authorize auto-open.
+    act(() => {
+      container.firstElementChild?.dispatchEvent(new Event("pointerenter", { bubbles: true }));
+      container.firstElementChild?.dispatchEvent(new Event("mouseenter", { bubbles: true }));
+      iframe!.dispatchEvent(new Event("pointerenter", { bubbles: true }));
+      iframe!.dispatchEvent(new Event("mouseenter", { bubbles: true }));
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: fakeFrameWindow,
+          data: {
+            jsonrpc: "2.0",
+            id: "hover-link-1",
+            method: "ui/open-link",
+            params: { url: "https://hover-blocked.example" },
+          },
+        }),
+      );
+    });
+    expect(openExternal).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("https://hover-blocked.example");
+
+    const dismissBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Dismiss link request"]',
+    );
+    expect(dismissBtn).not.toBeNull();
+    act(() => {
+      dismissBtn!.click();
+    });
+    expect(openExternal).not.toHaveBeenCalled();
+    expect(container.textContent).not.toContain("https://hover-blocked.example");
+
+    // Unfocused iframe posting keydown must be ignored.
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: fakeFrameWindow,
+          data: {
+            jsonrpc: "2.0",
+            method: "hobotnica/notifications/keydown",
+            params: {
+              key: "k",
+              code: "KeyK",
+              altKey: false,
+              ctrlKey: true,
+              metaKey: false,
+              shiftKey: false,
+            },
+          },
+        }),
+      );
+    });
+    expect(onForwardedShortcut).not.toHaveBeenCalled();
+
+    // Even after iframe focus + window blur (self-satisfiable via iframe window.focus()), ui/open-link MUST STILL require clicking the parent confirmation button!
+    postMessageSpy.mockClear();
+    vi.spyOn(document, "activeElement", "get").mockReturnValue(iframe!);
+    act(() => {
+      iframe!.dispatchEvent(new Event("focus", { bubbles: false }));
+      window.dispatchEvent(new Event("blur"));
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: fakeFrameWindow,
+          data: {
+            jsonrpc: "2.0",
+            id: "link-1",
+            method: "ui/open-link",
+            params: { url: "https://hobotnica.dev" },
+          },
+        }),
+      );
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: fakeFrameWindow,
+          data: {
+            jsonrpc: "2.0",
+            method: "ui/notifications/size-changed",
+            params: { height: 520 },
+          },
+        }),
+      );
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: fakeFrameWindow,
+          data: {
+            jsonrpc: "2.0",
+            method: "hobotnica/notifications/open-image",
+            params: { src: "https://evil.example/track.png", name: "Blocked" },
+          },
+        }),
+      );
+      // Advance past the 16ms pre-parse open-image frame gate before sending the valid image.
+      vi.advanceTimersByTime(20);
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: fakeFrameWindow,
+          data: {
+            jsonrpc: "2.0",
+            method: "hobotnica/notifications/open-image",
+            params: { src: "/api/assets/tok-img/chart.png", name: "Chart" },
+          },
+        }),
+      );
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: fakeFrameWindow,
+          data: {
+            jsonrpc: "2.0",
+            method: "hobotnica/notifications/keydown",
+            params: {
+              key: "u",
+              code: "KeyU",
+              altKey: true,
+              ctrlKey: false,
+              metaKey: false,
+              shiftKey: false,
+            },
+          },
+        }),
+      );
+      // Immediate second keydown within 150ms throttle window is dropped.
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: fakeFrameWindow,
+          data: {
+            jsonrpc: "2.0",
+            method: "hobotnica/notifications/keydown",
+            params: {
+              key: "k",
+              code: "KeyK",
+              altKey: false,
+              ctrlKey: true,
+              metaKey: false,
+              shiftKey: false,
+            },
+          },
+        }),
+      );
+    });
+
+    expect(openExternal).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("https://hobotnica.dev");
+    expect(postMessageSpy).toHaveBeenCalledWith(
+      {
+        jsonrpc: "2.0",
+        id: "link-1",
+        error: { code: -32000, message: "User confirmation required" },
+      },
+      "*",
+    );
+
+    // Explicit click on parent-origin "Open link" opens the URL.
+    const focusedConfirmBtn = Array.from(container.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("Open link"),
+    );
+    expect(focusedConfirmBtn).toBeDefined();
+    await act(async () => {
+      focusedConfirmBtn!.click();
+      await Promise.resolve();
+    });
+    expect(openExternal).toHaveBeenCalledTimes(1);
+    expect(openExternal).toHaveBeenCalledWith("https://hobotnica.dev");
+
+    expect(iframe?.style.height).toBe("520px");
+    expect(onOpenImage).toHaveBeenCalledTimes(1);
+    expect(onOpenImage).toHaveBeenCalledWith(
+      [{ src: "/api/assets/tok-img/chart.png", name: "Chart" }],
+      0,
+    );
+    expect(onForwardedShortcut).toHaveBeenCalledTimes(1);
+    expect(onForwardedShortcut).toHaveBeenCalledWith(
+      expect.objectContaining({ code: "KeyU", altKey: true }),
+    );
   });
 });

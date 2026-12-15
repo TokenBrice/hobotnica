@@ -1,6 +1,6 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import type { WireServerConfig, WireServerSettings } from "@hobotnica/contracts/cockpitWireTypes";
+import type { WireServerConfig } from "@hobotnica/contracts/cockpitWireTypes";
 import { act } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
@@ -18,6 +18,15 @@ import {
   useCockpitTestRoot,
 } from "../../testUtils/cockpitFixtures.ts";
 import {
+  makeGridAntigravityProvider,
+  makeGridClaudeProvider,
+  makeGridCodexProvider,
+  makeGridCodexWorkProvider,
+  makeGridDeepseekProvider,
+  makeGridGrokProvider,
+  makeGridSettings as makeSettings,
+} from "../../testUtils/neuralGridFixtures.ts";
+import {
   clearProviderSettingsTarget,
   consumeProviderSettingsTarget,
 } from "../providerSettingsTarget.ts";
@@ -28,17 +37,6 @@ const DIAG_CSS = NodeFS.readFileSync(
   NodePath.join(import.meta.dirname, "../../styles/synaptic-diagnostics.css"),
   "utf8",
 );
-
-function makeSettings(overrides: Partial<WireServerSettings> = {}): WireServerSettings {
-  return {
-    quotaFailoverMode: "cross-provider",
-    defaultModelSelection: { instanceId: "codex", model: "gpt-6.2-astra" },
-    quotaFailoverChain: [{ instanceId: "claudeAgent", model: "claude-opus-4-6" }],
-    teamRosters: [],
-    waylandPresence: true,
-    ...overrides,
-  } as unknown as WireServerSettings;
-}
 
 describe("GridDiagnostics control terminal", () => {
   let root: Root;
@@ -274,32 +272,27 @@ describe("GridDiagnostics control terminal", () => {
 
     const settings = makeSettings();
     const providers = [
-      makeClaudeProvider({
-        usageLimits: {
-          checkedAt: T0,
-          windows: [
-            {
-              id: "session",
-              label: "5h",
-              kind: "session",
-              usedPercent: 12,
-              windowDurationMins: 300,
-              resetsAt: "2026-11-27T14:00:00.000Z",
-            },
-            {
-              id: "weekly",
-              label: "Weekly",
-              kind: "weekly",
-              usedPercent: 100,
-              windowDurationMins: 10080,
-              resetsAt: "2026-11-27T12:45:00.000Z",
-            },
-          ],
-        },
+      makeGridClaudeProvider({
+        windows: [
+          {
+            id: "session",
+            label: "5h",
+            kind: "session",
+            usedPercent: 12,
+            windowDurationMins: 300,
+            resetsAt: "2026-11-27T14:00:00.000Z",
+          },
+          {
+            id: "weekly",
+            label: "Weekly",
+            kind: "weekly",
+            usedPercent: 100,
+            windowDurationMins: 10080,
+            resetsAt: "2026-11-27T12:45:00.000Z",
+          },
+        ],
       }),
-      makeProvider({
-        instanceId: "codex",
-        driver: "codex",
+      makeGridCodexProvider({
         displayName: "Codex Personal",
         usageLimits: {
           checkedAt: T0,
@@ -307,10 +300,7 @@ describe("GridDiagnostics control terminal", () => {
           unavailable: { reason: "probeFailed" },
         },
       }),
-      makeProvider({
-        instanceId: "codex-work",
-        driver: "codex",
-        displayName: "Codex Work",
+      makeGridCodexWorkProvider({
         usageLimits: {
           checkedAt: T0,
           lastProbeFailed: true,
@@ -326,50 +316,26 @@ describe("GridDiagnostics control terminal", () => {
           ],
         },
       }),
-      makeProvider({
-        instanceId: "deepseek",
-        driver: "deepseek",
-        displayName: "DeepSeek",
-        dashboardBalance: {
-          balance: 34.73,
-          currency: "USD",
-          checkedAt: T0,
-        },
+      makeGridDeepseekProvider(),
+      makeGridAntigravityProvider({
+        windows: [
+          {
+            id: "gemini-5h",
+            label: "Gemini 5h",
+            kind: "session",
+            usedPercent: 10,
+            windowDurationMins: 300,
+          },
+          {
+            id: "third-party-weekly",
+            label: "Claude/GPT weekly",
+            kind: "weekly",
+            usedPercent: 40,
+            windowDurationMins: 10080,
+          },
+        ],
       }),
-      makeProvider({
-        instanceId: "antigravity",
-        driver: "antigravity",
-        displayName: "Antigravity",
-        dashboardUsageLimits: {
-          checkedAt: T0,
-          windows: [
-            {
-              id: "gemini-5h",
-              label: "Gemini 5h",
-              kind: "session",
-              usedPercent: 10,
-              windowDurationMins: 300,
-            },
-            {
-              id: "third-party-weekly",
-              label: "Claude/GPT weekly",
-              kind: "weekly",
-              usedPercent: 40,
-              windowDurationMins: 10080,
-            },
-          ],
-        },
-      }),
-      makeProvider({
-        instanceId: "grok",
-        driver: "grok",
-        displayName: "Grok",
-        usageLimits: {
-          checkedAt: T0,
-          windows: [],
-          unavailable: { reason: "unsupported" },
-        },
-      }),
+      makeGridGrokProvider(),
     ];
 
     const onOpenTab = vi.fn(useCockpitStore.getState().openSettingsModal);

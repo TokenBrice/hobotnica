@@ -1889,3 +1889,745 @@ describe("paused delegated tasks", () => {
     expect(stopSubagent).toHaveBeenCalledWith(PARENT_THREAD_ID, { subagentId: "sub-p1" });
   });
 });
+
+function makeBaseProjection(threadId = "thread-1"): WireOrchestrationV2ThreadProjection {
+  return makeProjection(threadId, {}, { title: "Cockpit Test", branch: "main" });
+}
+
+function makeRootProjection(threadId = "thread-1"): WireOrchestrationV2ThreadProjection {
+  return makeProjection(
+    threadId,
+    {},
+    { title: "Root Thread", projectId: "proj-a", runtimeMode: "auto", branch: "main" },
+  );
+}
+
+function makeChildPendingThread(
+  childThreadId: string,
+  title: string,
+  requestId: string,
+  createdAt: string,
+): WireOrchestrationV2ThreadShell {
+  return makeThreadShell(childThreadId, {
+    title: title,
+    createdBy: "agent",
+    creationSource: "provider",
+    projectId: "proj-a",
+    runtimeMode: "approval-required",
+    branch: "main",
+    latestRunId: `run-${childThreadId}`,
+    activeRunId: `run-${childThreadId}`,
+    status: "waiting",
+    pendingRuntimeRequest: { id: requestId, kind: "command", createdAt },
+    itemCount: 1,
+    visibleItemCount: 1,
+    createdAt,
+    updatedAt: createdAt,
+    lineage: {
+      parentThreadId: "thread-1",
+      relationshipToParent: "subagent",
+      rootThreadId: "thread-1",
+    },
+  });
+}
+
+function makeRootShellThread(threadId: string): WireOrchestrationV2ThreadShell {
+  return {
+    ...makeChildPendingThread(threadId, "Root thread", "unused", T0),
+    createdBy: "user",
+    creationSource: "web",
+    lineage: {
+      parentThreadId: null,
+      relationshipToParent: null,
+      rootThreadId: threadId,
+    },
+    pendingRuntimeRequest: null,
+    status: "running",
+  };
+}
+
+// The tray mounts only the selected card until a person opens "Show all".
+function showAllNeedsYouCards(container: HTMLElement): void {
+  const toggle = Array.from(container.querySelectorAll("button")).find(
+    (button) => button.textContent === "Show all",
+  );
+  if (toggle) act(() => toggle.click());
+}
+
+describe("NeedsYouTray operator requests", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  useCockpitTestRoot((view) => ({ container, root } = view));
+
+  it("NeedsYouTray submits ask_question answers and multi-field request_secret with new-password autocomplete and no localStorage writes", async () => {
+    const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 2 });
+    const answerSecretRequest = vi.fn().mockResolvedValue(undefined);
+
+    const projection: WireOrchestrationV2ThreadProjection = {
+      ...makeBaseProjection(),
+      runtimeRequests: [
+        {
+          id: "req-q-1",
+          nodeId: "node-1",
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: { type: "live", providerSessionId: "sess-1" },
+          createdAt: T0,
+          resolvedAt: null,
+        },
+      ],
+      turnItems: [
+        {
+          id: "item-q-1",
+          type: "user_input_request",
+          threadId: "thread-1",
+          runId: "run-1",
+          nodeId: "node-1",
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "waiting",
+          title: "Choose DB",
+          startedAt: T0,
+          completedAt: null,
+          updatedAt: T0,
+          requestId: "req-q-1",
+          questions: [
+            {
+              id: "db",
+              header: "Database",
+              question: "Which engine?",
+              initialAnswer: "sqlite",
+              options: [
+                {
+                  label: "SQLite",
+                  value: "sqlite",
+                  description: "Embedded",
+                  preview: "statev2.sqlite",
+                },
+                { label: "Postgres", value: "pg", description: "Server" },
+              ],
+            },
+          ],
+        },
+        {
+          id: "item-sec-1",
+          type: "secret_request",
+          threadId: "thread-1",
+          runId: "run-1",
+          nodeId: "node-2",
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 2,
+          status: "waiting",
+          title: "Registry Login",
+          startedAt: T0,
+          completedAt: null,
+          updatedAt: T0,
+          label: "Registry Credentials",
+          reason: "Needed to pull private package",
+          secretStatus: "pending",
+          fields: [
+            { name: "email", label: "Email", secret: false },
+            { name: "token", label: "API Token", secret: true },
+          ],
+        },
+      ],
+    };
+
+    useCockpitStore.setState({
+      activeThreadId: "thread-1",
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-1",
+        projection,
+      },
+      dispatchCommand,
+      answerSecretRequest,
+    });
+
+    act(() => {
+      root.render(<NeedsYouTray threadId="thread-1" />);
+    });
+    showAllNeedsYouCards(container);
+
+    expect(container.textContent).toContain("Needs You");
+    expect(container.textContent).toContain("statev2.sqlite");
+
+    const emailInput = container.querySelector<HTMLInputElement>("#secret-item-sec-1-email");
+    const tokenInput = container.querySelector<HTMLInputElement>("#secret-item-sec-1-token");
+    expect(emailInput?.type).toBe("text");
+    expect(emailInput?.getAttribute("autocomplete")).toBe("off");
+    expect(tokenInput?.type).toBe("password");
+    expect(tokenInput?.getAttribute("autocomplete")).toBe("new-password");
+
+    const forms = Array.from(container.querySelectorAll("form"));
+    expect(forms.length).toBe(2);
+
+    await act(async () => {
+      forms[0]!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+
+    expect(dispatchCommand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "runtime-request.respond",
+        threadId: "thread-1",
+        requestId: "req-q-1",
+        answers: { db: "sqlite" },
+      }),
+    );
+
+    await act(async () => {
+      setNativeInputValue(emailInput!, "ops@hobotnica.dev");
+      setNativeInputValue(tokenInput!, "super-secret-value-999");
+      forms[1]!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+
+    expect(answerSecretRequest).toHaveBeenCalledWith({
+      threadId: "thread-1",
+      turnItemId: "item-sec-1",
+      answer: {
+        type: "save",
+        values: {
+          email: "ops@hobotnica.dev",
+          token: "super-secret-value-999",
+        },
+      },
+    });
+    expect(JSON.stringify(localStorage)).not.toContain("super-secret-value-999");
+  });
+
+  it("NeedsYouTray sends approval feedback only on decline, surfaces dispatch errors, emits [] for optional multi-select message mode, handles missing items, and surfaces child subagent requests", async () => {
+    const dispatchCommand = vi
+      .fn()
+      .mockResolvedValueOnce({ sequence: 1 })
+      .mockRejectedValueOnce(new Error("Server rejected approval"))
+      .mockResolvedValueOnce({ sequence: 2 })
+      .mockResolvedValueOnce({ sequence: 3 });
+
+    const childDetails = Promise.withResolvers<void>();
+    const getTurnItem = vi.fn().mockImplementation(async (targetThreadId: string) => {
+      if (targetThreadId === "thread-child-1") {
+        await childDetails.promise;
+        return {
+          item: {
+            id: "turn-item:runtime-request:req-child-1",
+            type: "approval_request",
+            threadId: "thread-child-1",
+            runId: "run-child-1",
+            nodeId: "node-child-1",
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "waiting",
+            title: "Run child deploy check",
+            startedAt: T0,
+            completedAt: null,
+            updatedAt: T0,
+            requestId: "req-child-1",
+            requestKind: "command",
+            prompt: "vp test run",
+          },
+        };
+      }
+      return { item: null };
+    });
+
+    const childThread: WireOrchestrationV2ThreadShell = makeThreadShell("thread-child-1", {
+      title: "Worker A",
+      createdBy: "agent",
+      creationSource: "provider",
+      runtimeMode: "approval-required",
+      branch: "main",
+      latestRunId: "run-child-1",
+      activeRunId: "run-child-1",
+      status: "waiting",
+      pendingRuntimeRequest: {
+        id: "req-child-1",
+        kind: "command",
+        createdAt: T0,
+      },
+      itemCount: 1,
+      visibleItemCount: 1,
+      lineage: {
+        parentThreadId: "thread-1",
+        relationshipToParent: "subagent",
+        rootThreadId: "thread-1",
+      },
+    });
+
+    const projection: WireOrchestrationV2ThreadProjection = {
+      ...makeBaseProjection(),
+      runtimeRequests: [
+        {
+          id: "req-app-1",
+          nodeId: "node-app",
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "command",
+          status: "pending",
+          responseCapability: {
+            type: "live",
+            providerSessionId: "sess-1",
+            supportsFeedback: true,
+          },
+          createdAt: T0,
+          resolvedAt: null,
+        },
+        {
+          id: "req-msg-q",
+          nodeId: "node-q",
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: { type: "message" },
+          createdAt: T0,
+          resolvedAt: null,
+        },
+        {
+          id: "req-missing-q",
+          nodeId: "node-missing",
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: { type: "live", providerSessionId: "sess-1" },
+          createdAt: T0,
+          resolvedAt: null,
+        },
+      ],
+      turnItems: [
+        {
+          id: "item-app-1",
+          type: "approval_request",
+          threadId: "thread-1",
+          runId: "run-1",
+          nodeId: "node-app",
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "waiting",
+          title: "Run rm -rf build",
+          startedAt: T0,
+          completedAt: null,
+          updatedAt: T0,
+          requestId: "req-app-1",
+          requestKind: "command",
+          prompt: "rm -rf build",
+        },
+        {
+          id: "item-msg-q",
+          type: "user_input_request",
+          threadId: "thread-1",
+          runId: "run-1",
+          nodeId: "node-q",
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 2,
+          status: "waiting",
+          title: "Optional extras",
+          startedAt: T0,
+          completedAt: null,
+          updatedAt: T0,
+          requestId: "req-msg-q",
+          responseMode: "message",
+          questions: [
+            {
+              id: "extras",
+              header: "Extras",
+              question: "Select optional plugins",
+              required: false,
+              multiSelect: true,
+              options: [{ label: "Metrics", value: "metrics", description: "Emit metrics" }],
+            },
+          ],
+        },
+      ],
+    };
+
+    const rootThread: WireOrchestrationV2ThreadShell = {
+      ...childThread,
+      createdBy: "user",
+      creationSource: "web",
+      id: "thread-1",
+      title: "Root thread",
+      lineage: {
+        parentThreadId: null,
+        relationshipToParent: null,
+        rootThreadId: "thread-1",
+      },
+      pendingRuntimeRequest: null,
+      status: "running",
+    };
+
+    const shell = {
+      ...createInitialShellState(),
+      threadsById: { "thread-1": rootThread, "thread-child-1": childThread },
+    };
+
+    useCockpitStore.setState({
+      activeThreadId: "thread-1",
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-1",
+        projection,
+      },
+      shell,
+      dispatchCommand,
+      getTurnItem,
+    });
+
+    await act(async () => {
+      root.render(<NeedsYouTray threadId="thread-1" />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    showAllNeedsYouCards(container);
+
+    for (const updatedAt of ["2026-11-27T10:01:00.000Z", "2026-11-27T10:02:00.000Z"]) {
+      await act(async () => {
+        useCockpitStore.setState((state) => ({
+          activeThread: { ...state.activeThread, projection: { ...projection, updatedAt } },
+        }));
+      });
+    }
+    await act(async () => {
+      childDetails.resolve();
+    });
+    expect(
+      getTurnItem.mock.calls.filter(([targetThreadId]) => targetThreadId === "thread-child-1"),
+    ).toHaveLength(1);
+
+    // Missing question details must settle cleanly to unavailable + Retry (never spin forever).
+    expect(container.textContent).toContain("Request details unavailable");
+    // Child subagent pending request renders with Subagent badge and fetched details!
+    expect(container.textContent).toContain("Subagent · Worker A");
+    expect(container.textContent).toContain("Run child deploy check");
+    expect(getTurnItem).toHaveBeenCalledWith(
+      "thread-child-1",
+      "turn-item:runtime-request:req-child-1",
+    );
+
+    // Type feedback on approval card, click Approve -> feedback MUST NOT be included!
+    const feedbackInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Approval feedback"]',
+    )!;
+    expect(feedbackInput.placeholder).toBe("Optional decline reason...");
+    act(() => {
+      setNativeInputValue(feedbackInput, "Too risky");
+    });
+
+    const allButtons = Array.from(container.querySelectorAll("button"));
+    const approveButtons = allButtons.filter((btn) => btn.textContent === "Approve");
+    const denyButtons = allButtons.filter((btn) => btn.textContent === "Deny");
+
+    await act(async () => {
+      approveButtons[0]!.click();
+      await Promise.resolve();
+    });
+    expect(dispatchCommand).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        type: "runtime-request.respond",
+        threadId: "thread-1",
+        requestId: "req-app-1",
+        decision: "accept",
+      }),
+    );
+    expect(dispatchCommand.mock.calls[0]?.[0]).not.toHaveProperty("feedback");
+
+    // Click Deny -> feedback IS included, and rejected dispatch renders visible alert inside card!
+    await act(async () => {
+      denyButtons[0]!.click();
+      await Promise.resolve();
+    });
+    expect(dispatchCommand).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        type: "runtime-request.respond",
+        threadId: "thread-1",
+        requestId: "req-app-1",
+        decision: "decline",
+        feedback: "Too risky",
+      }),
+    );
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      "Server rejected approval",
+    );
+
+    // Optional multi-select in message mode emits [] when nothing is selected!
+    const questionForm = container.querySelector("form")!;
+    await act(async () => {
+      questionForm.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+    expect(dispatchCommand).toHaveBeenNthCalledWith(
+      3,
+      expect.objectContaining({
+        type: "runtime-request.respond",
+        threadId: "thread-1",
+        requestId: "req-msg-q",
+        answers: { extras: [] },
+      }),
+    );
+
+    // Approving child subagent card dispatches to child threadId!
+    await act(async () => {
+      approveButtons[1]!.click();
+      await Promise.resolve();
+    });
+    expect(dispatchCommand).toHaveBeenNthCalledWith(
+      4,
+      expect.objectContaining({
+        type: "runtime-request.respond",
+        threadId: "thread-child-1",
+        requestId: "req-child-1",
+        decision: "accept",
+      }),
+    );
+  });
+
+  it("focuses the exact targeted child request card (request 2, not request 1) and scrolls it into view", async () => {
+    const getTurnItem = vi.fn().mockImplementation(async (targetThreadId: string) => ({
+      item: {
+        id: `turn-item:runtime-request:req-${targetThreadId}`,
+        type: "approval_request" as const,
+        threadId: targetThreadId,
+        runId: `run-${targetThreadId}`,
+        nodeId: `node-${targetThreadId}`,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: "waiting" as const,
+        title: `Approve action for ${targetThreadId}`,
+        startedAt: T0,
+        completedAt: null,
+        updatedAt: T0,
+        requestId:
+          targetThreadId === "child-1" ? "req-1" : targetThreadId === "child-2" ? "req-2" : "req-3",
+        requestKind: "command" as const,
+        prompt: `echo ${targetThreadId}`,
+      },
+    }));
+
+    const shell = {
+      ...createInitialShellState(),
+      threadsById: {
+        "thread-1": makeRootShellThread("thread-1"),
+        "child-1": makeChildPendingThread("child-1", "Worker 1", "req-1", "2026-11-27T10:00:01Z"),
+        "child-2": makeChildPendingThread("child-2", "Worker 2", "req-2", "2026-11-27T10:00:02Z"),
+        "child-3": makeChildPendingThread("child-3", "Worker 3", "req-3", "2026-11-27T10:00:03Z"),
+      },
+    };
+
+    useCockpitStore.setState({
+      activeThreadId: "thread-1",
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-1",
+        projection: makeRootProjection("thread-1"),
+      },
+      shell,
+      getTurnItem,
+    });
+
+    await act(async () => {
+      root.render(<NeedsYouTray threadId="thread-1" />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Only the selected card mounts until a person or a focus request opens another.
+    const cards = Array.from(
+      container.querySelectorAll<HTMLElement>('[data-needs-you-card="true"]'),
+    );
+    expect(cards).toHaveLength(1);
+    expect(container.querySelector('[data-request-id="req-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-request-id="req-2"]')).toBeNull();
+    expect(container.querySelector('[data-request-id="req-3"]')).toBeNull();
+
+    // Collapse the tray first to verify targeted focus auto-expands AND focuses request 2.
+    const collapseBtn = container.querySelector<HTMLButtonElement>(
+      'button[data-tray-collapse="true"]',
+    )!;
+    act(() => {
+      collapseBtn.click();
+    });
+    expect(collapseBtn.getAttribute("aria-expanded")).toBe("false");
+
+    // Re-attach scrollIntoView spy via HTMLElement prototype to observe newly-mounted card 2.
+    const protoScrollSpy = vi.fn();
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = protoScrollSpy;
+    try {
+      act(() => {
+        useCockpitStore.getState().requestFocusNeedsYou({
+          childKey: "child-2",
+          requestId: "req-2",
+        });
+      });
+
+      expect(collapseBtn.getAttribute("aria-expanded")).toBe("true");
+      // The focused card replaces the previous one instead of mounting beside it.
+      const expandedCard2 = container.querySelector<HTMLElement>('[data-request-id="req-2"]')!;
+      expect(container.querySelector('[data-request-id="req-1"]')).toBeNull();
+      expect(container.querySelector('[data-request-id="req-3"]')).toBeNull();
+
+      expect(expandedCard2.contains(document.activeElement)).toBe(true);
+      expect(document.activeElement).toBe(expandedCard2);
+      expect(protoScrollSpy).toHaveBeenCalled();
+
+      // Now target request 3 by childKey only (requestId: null) while already expanded.
+      act(() => {
+        useCockpitStore.getState().requestFocusNeedsYou({
+          childKey: "child-3",
+          requestId: null,
+        });
+      });
+
+      const focusedCard3 = container.querySelector<HTMLElement>('[data-request-id="req-3"]')!;
+      expect(focusedCard3.contains(document.activeElement)).toBe(true);
+      expect(container.querySelector('[data-request-id="req-2"]')).toBeNull();
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
+    }
+  });
+
+  it("supports ArrowRight, ArrowLeft, Home, and End keyboard navigation with roving tabIndex on NeedsYouTray stepper tablist", async () => {
+    const projection: WireOrchestrationV2ThreadProjection = {
+      ...makeRootProjection("thread-1"),
+      runtimeRequests: [
+        {
+          id: "req-root-1",
+          nodeId: "node-1",
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "command",
+          status: "pending",
+          responseCapability: { type: "live", providerSessionId: "sess-1" },
+          createdAt: T0,
+          resolvedAt: null,
+        },
+      ],
+      turnItems: [
+        {
+          id: "item-root-1",
+          type: "approval_request",
+          threadId: "thread-1",
+          runId: "run-1",
+          nodeId: "node-1",
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "waiting",
+          title: "Root build command",
+          startedAt: T0,
+          completedAt: null,
+          updatedAt: T0,
+          requestId: "req-root-1",
+          requestKind: "command",
+          prompt: "vp test run",
+        },
+      ],
+    };
+
+    const shell = {
+      ...createInitialShellState(),
+      threadsById: {
+        "thread-1": makeRootShellThread("thread-1"),
+        "child-a": makeChildPendingThread("child-a", "Worker Alpha", "req-child-a", T0),
+        "child-b": makeChildPendingThread("child-b", "Worker Beta", "req-child-b", T0),
+      },
+    };
+
+    useCockpitStore.setState({
+      shell,
+      activeThreadId: "thread-1",
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-1",
+        projection,
+      },
+      getTurnItem: vi.fn().mockResolvedValue({ item: null }),
+    });
+
+    await act(async () => {
+      root.render(<NeedsYouTray threadId="thread-1" />);
+      await Promise.resolve();
+    });
+
+    const tablist = container.querySelector<HTMLDivElement>(
+      '[role="tablist"][aria-label="Pending actions"]',
+    )!;
+    expect(tablist).not.toBeNull();
+    expect(tablist.className).toContain("overflow-x-auto");
+    expect(tablist.className).toContain("overflow-y-hidden");
+
+    const promptPre = container.querySelector("pre")!;
+    expect(promptPre.className).toContain("overflow-x-hidden");
+    expect(promptPre.className).toContain("overflow-y-auto");
+    expect(promptPre.className).toContain("break-words");
+
+    const tabs = Array.from(tablist.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    expect(tabs).toHaveLength(3);
+    expect(tabs[0]!.getAttribute("aria-selected")).toBe("true");
+    expect(tabs[0]!.tabIndex).toBe(0);
+    expect(tabs[1]!.tabIndex).toBe(-1);
+    expect(tabs[2]!.tabIndex).toBe(-1);
+
+    tabs[0]!.focus();
+    act(() => {
+      tabs[0]!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(tabs[1]!.getAttribute("aria-selected")).toBe("true");
+    expect(tabs[1]!.tabIndex).toBe(0);
+    expect(tabs[0]!.tabIndex).toBe(-1);
+    expect(document.activeElement).toBe(tabs[1]);
+
+    act(() => {
+      tabs[1]!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(tabs[2]!.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(tabs[2]);
+
+    act(() => {
+      tabs[2]!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(tabs[0]!.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(tabs[0]);
+
+    act(() => {
+      tabs[0]!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(tabs[2]!.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(tabs[2]);
+  });
+});

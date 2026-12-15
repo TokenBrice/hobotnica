@@ -29,6 +29,16 @@ import {
   useCockpitTestRoot,
 } from "../../testUtils/cockpitFixtures.ts";
 import {
+  makeGridAntigravityProvider,
+  makeGridAntigravityQuotaWindows,
+  makeGridClaudeProvider,
+  makeGridCodexProvider,
+  makeGridCodexWorkProvider,
+  makeGridDeepseekProvider,
+  makeGridGlmProvider,
+  makeGridSettings as makeSettings,
+} from "../../testUtils/neuralGridFixtures.ts";
+import {
   getActiveProviderSettingsTarget,
   clearProviderSettingsTarget,
 } from "../providerSettingsTarget.ts";
@@ -85,17 +95,6 @@ function litTrackStrokes(dial: Element, track: "primary" | "secondary"): Readonl
   return Array.from(dial.querySelectorAll(`[data-track="${track}"] path`))
     .filter((segment) => segment.getAttribute("stroke-opacity") === "1")
     .map((segment) => segment.getAttribute("stroke") ?? "");
-}
-
-function makeSettings(overrides: Partial<WireServerSettings> = {}): WireServerSettings {
-  return {
-    quotaFailoverMode: "cross-provider",
-    defaultModelSelection: { instanceId: "codex", model: "gpt-6.2-astra" },
-    quotaFailoverChain: [{ instanceId: "claudeAgent", model: "claude-opus-4-6" }],
-    teamRosters: [],
-    waylandPresence: true,
-    ...overrides,
-  } as unknown as WireServerSettings;
 }
 
 function seedStore(settings: WireServerSettings) {
@@ -2227,48 +2226,13 @@ describe("NeuralGridView", () => {
     vi.setSystemTime(T0_MS + 5 * 60_000);
     try {
       const sixProviders = [
-        makeProvider({
-          instanceId: "glm",
-          driver: "glm",
-          displayName: "GLM",
-          usageLimits: {
-            checkedAt: T0,
-            windows: [
-              { id: "5h", kind: "session", label: "5h", usedPercent: 12 },
-              { id: "7d", kind: "weekly", label: "Weekly", usedPercent: 66 },
-            ],
-          },
-        }),
-        makeClaudeProvider({
-          usageLimits: {
-            checkedAt: T0,
-            windows: [
-              {
-                id: "7d",
-                kind: "weekly",
-                label: "Weekly",
-                usedPercent: 100,
-                resetsAt: new Date(T0_MS + 165 * 60_000).toISOString(),
-              },
-            ],
-          },
-        }),
-        makeProvider({
-          instanceId: "codex",
-          driver: "codex",
-          displayName: "Codex",
-          modelRefreshError: "codex models: timed out",
-        }),
-        makeProvider({
-          instanceId: "codex-work",
-          driver: "codex",
-          displayName: "Codex Work",
+        makeGridGlmProvider(),
+        makeGridClaudeProvider(),
+        makeGridCodexProvider({ modelRefreshError: "codex models: timed out" }),
+        makeGridCodexWorkProvider({
           usageLimits: { checkedAt: T0, windows: [], unavailable: { reason: "unsupported" } },
         }),
-        makeProvider({
-          instanceId: "antigravity",
-          driver: "antigravity",
-          displayName: "Antigravity",
+        makeGridAntigravityProvider({
           models: [
             {
               slug: "gemini-4-neon",
@@ -2283,46 +2247,14 @@ describe("NeuralGridView", () => {
               capabilities: null,
             },
           ],
-          dashboardUsageLimits: {
-            checkedAt: T0,
-            windows: [
-              {
-                id: "gemini-5h",
-                kind: "session",
-                label: "Gemini 5h",
-                usedPercent: 5,
-                windowDurationMins: 300,
-              },
-              {
-                id: "gemini-weekly",
-                kind: "weekly",
-                label: "Gemini weekly",
-                usedPercent: 15,
-                windowDurationMins: 10080,
-              },
-              {
-                id: "third-party-5h",
-                kind: "session",
-                label: "Claude/GPT 5h",
-                usedPercent: 10,
-                windowDurationMins: 300,
-              },
-              {
-                id: "third-party-weekly",
-                kind: "weekly",
-                label: "Claude/GPT weekly",
-                usedPercent: 95,
-                windowDurationMins: 10080,
-              },
-            ],
-          },
+          windows: makeGridAntigravityQuotaWindows({
+            geminiSession: 5,
+            geminiWeekly: 15,
+            thirdPartySession: 10,
+            thirdPartyWeekly: 95,
+          }),
         }),
-        makeProvider({
-          instanceId: "deepseek",
-          driver: "deepseek",
-          displayName: "DeepSeek",
-          dashboardBalance: { checkedAt: T0, balance: 34.73, currency: "USD" },
-        }),
+        makeGridDeepseekProvider(),
       ];
 
       seedStore(

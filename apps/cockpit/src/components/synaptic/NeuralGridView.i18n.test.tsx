@@ -25,6 +25,15 @@ import {
   useCockpitTestRoot,
 } from "../../testUtils/cockpitFixtures.ts";
 import {
+  makeGridAntigravityProvider,
+  makeGridClaudeProvider,
+  makeGridCodexProvider,
+  makeGridCodexWorkProvider,
+  makeGridDeepseekProvider,
+  makeGridGlmProvider,
+  makeGridSettings,
+} from "../../testUtils/neuralGridFixtures.ts";
+import {
   formatAge,
   planRoster,
   readQuota,
@@ -63,14 +72,10 @@ const REVIEW_ROSTER: WireTeamRoster = {
 };
 
 function makeSettings(overrides: Partial<WireServerSettings> = {}): WireServerSettings {
-  return {
-    quotaFailoverMode: "cross-provider",
-    defaultModelSelection: { instanceId: "codex", model: "gpt-6.2-astra" },
-    quotaFailoverChain: [{ instanceId: "claudeAgent", model: "claude-opus-4-6" }],
+  return makeGridSettings({
     teamRosters: [REVIEW_ROSTER],
-    waylandPresence: true,
     ...overrides,
-  } as unknown as WireServerSettings;
+  });
 }
 
 describe("Neural Grid localization helpers", () => {
@@ -468,88 +473,28 @@ describe("NeuralGridView live language switching", () => {
     vi.setSystemTime(T0_MS + 60_000);
     try {
       const makeSix = (prefix: string) => [
-        makeProvider({
-          instanceId: `${prefix}glm`,
-          driver: "glm",
-          displayName: `${prefix}GLM`,
-          usageLimits: {
-            checkedAt: T0,
-            windows: [
-              { id: "5h", kind: "session", label: "5h", usedPercent: 12 },
-              { id: "7d", kind: "weekly", label: "Weekly", usedPercent: 66 },
-            ],
-          },
-        }),
-        makeClaudeProvider({
+        makeGridGlmProvider({ instanceId: `${prefix}glm`, displayName: `${prefix}GLM` }),
+        makeGridClaudeProvider({
           instanceId: `${prefix}claude`,
           displayName: `${prefix}Claude`,
-          usageLimits: {
-            checkedAt: T0,
-            windows: [
-              {
-                id: "7d",
-                kind: "weekly",
-                label: "Weekly",
-                usedPercent: 100,
-                resetsAt: new Date(T0_MS + 161 * 60_000).toISOString(),
-              },
-            ],
-          },
+          weeklyResetOffsetMins: 161,
         }),
-        makeProvider({
+        makeGridCodexProvider({
           instanceId: `${prefix}codex`,
-          driver: "codex",
           displayName: `${prefix}Codex`,
           modelRefreshError: "timed out",
         }),
-        makeProvider({
+        makeGridCodexWorkProvider({
           instanceId: `${prefix}codex-work`,
-          driver: "codex",
           displayName: `${prefix}Codex Work`,
         }),
-        makeProvider({
+        makeGridAntigravityProvider({
           instanceId: `${prefix}antigravity`,
-          driver: "antigravity",
           displayName: `${prefix}Antigravity`,
-          dashboardUsageLimits: {
-            checkedAt: T0,
-            windows: [
-              {
-                id: "gemini-5h",
-                kind: "session",
-                label: "Gemini 5h",
-                usedPercent: 10,
-                windowDurationMins: 300,
-              },
-              {
-                id: "gemini-weekly",
-                kind: "weekly",
-                label: "Gemini weekly",
-                usedPercent: 20,
-                windowDurationMins: 10080,
-              },
-              {
-                id: "third-party-5h",
-                kind: "session",
-                label: "Claude/GPT 5h",
-                usedPercent: 5,
-                windowDurationMins: 300,
-              },
-              {
-                id: "third-party-weekly",
-                kind: "weekly",
-                label: "Claude/GPT weekly",
-                usedPercent: 95,
-                windowDurationMins: 10080,
-              },
-            ],
-          },
         }),
-        makeProvider({
+        makeGridDeepseekProvider({
           instanceId: `${prefix}deepseek`,
-          driver: "deepseek",
           displayName: `${prefix}DeepSeek`,
-          dashboardBalance: { checkedAt: T0, balance: 34.73, currency: "USD" },
         }),
       ];
 

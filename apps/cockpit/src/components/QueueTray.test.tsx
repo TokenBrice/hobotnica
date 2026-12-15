@@ -1,0 +1,454 @@
+import type {
+  WireChatAttachment,
+  WireOrchestrationV2Run,
+  WireOrchestrationV2ThreadProjection,
+} from "@hobotnica/contracts/cockpitWireTypes";
+import { act } from "react";
+import type { Root } from "react-dom/client";
+import { describe, expect, it, vi } from "vite-plus/test";
+
+import { useCockpitStore } from "../state/cockpitStore.ts";
+import { createInitialActiveThreadState } from "../state/threadSync.ts";
+import {
+  findButtonByText,
+  makeActiveRun,
+  makeProjection,
+  makeRunningTurn,
+  useCockpitTestRoot,
+} from "../testUtils/cockpitFixtures.ts";
+import { QueueTray } from "./QueueTray.tsx";
+
+const T0 = "2026-11-27T10:00:00.000Z";
+
+function makeBaseProjection(threadId = "thread-1"): WireOrchestrationV2ThreadProjection {
+  return makeProjection(
+    threadId,
+    {},
+    { title: "Root Thread", projectId: "proj-a", runtimeMode: "auto", branch: "main" },
+  );
+}
+
+describe("QueueTray", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  useCockpitTestRoot((view) => ({ container, root } = view));
+
+  it("QueueTray renders held-queue banner and dispatches resume and promote-to-steer", async () => {
+    const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 3 });
+    const active = makeRunningTurn({
+      ...makeActiveRun("thread-1", "run-active"),
+      providerInstanceId: "claudeAgent",
+      modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+    });
+    const projection: WireOrchestrationV2ThreadProjection = {
+      ...makeBaseProjection(),
+      ...active,
+      runs: [
+        ...active.runs,
+        {
+          id: "run-queued-1",
+          threadId: "thread-1",
+          ordinal: 2,
+          providerInstanceId: "claudeAgent",
+          modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+          providerThreadId: null,
+          userMessageId: "msg-2",
+          rootNodeId: null,
+          activeAttemptId: null,
+          status: "queued",
+          queuePosition: 0,
+          queueHeld: true,
+          requestedAt: T0,
+          startedAt: null,
+          completedAt: null,
+          contextHandoffId: null,
+        },
+      ],
+      messages: [
+        {
+          id: "msg-2",
+          threadId: "thread-1",
+          runId: "run-queued-1",
+          nodeId: null,
+          createdBy: "user",
+          creationSource: "web",
+          role: "user",
+          text: "Follow up on tests",
+          attachments: [],
+          streaming: false,
+          createdAt: T0,
+          updatedAt: T0,
+        },
+      ],
+    };
+
+    useCockpitStore.setState({
+      activeThreadId: "thread-1",
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-1",
+        projection,
+      },
+      dispatchCommand,
+    });
+
+    act(() => {
+      root.render(<QueueTray threadId="thread-1" />);
+    });
+
+    expect(container.textContent).toContain("Queue paused");
+    expect(container.textContent).toContain("Follow up on tests");
+
+    const resumeBtn = Array.from(container.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("Resume Queue"),
+    );
+    const steerBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Promote queued message to steer"]',
+    );
+
+    await act(async () => {
+      resumeBtn?.click();
+      steerBtn?.click();
+      await Promise.resolve();
+    });
+
+    expect(dispatchCommand).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "queue.resume", threadId: "thread-1" }),
+    );
+    expect(dispatchCommand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "queued-message.promote-to-steer",
+        threadId: "thread-1",
+        queuedRunId: "run-queued-1",
+        targetRunId: "run-active",
+      }),
+    );
+
+    for (const constraints of [{ freshContext: true }, { outputSchema: { type: "object" } }]) {
+      act(() =>
+        useCockpitStore.setState((state) => ({
+          activeThread: {
+            ...state.activeThread,
+            projection: {
+              ...projection,
+              runs: [...active.runs, { ...projection.runs[1]!, ...constraints }],
+            },
+          },
+        })),
+      );
+      expect(container.querySelector('[aria-label="Promote queued message to steer"]')).toBeNull();
+      expect(container.querySelector('[aria-label="Start queued message now"]')).toBeNull();
+    }
+  });
+
+  it("QueueTray ignores Escape during IME composition and closes inline editor on plain Escape", () => {
+    const projection: WireOrchestrationV2ThreadProjection = {
+      ...makeBaseProjection(),
+      runs: [
+        {
+          id: "run-queued-ime",
+          threadId: "thread-1",
+          ordinal: 1,
+          providerInstanceId: "claudeAgent",
+          modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+          providerThreadId: null,
+          userMessageId: "msg-ime",
+          rootNodeId: null,
+          activeAttemptId: null,
+          status: "queued",
+          queuePosition: 0,
+          queueHeld: false,
+          requestedAt: T0,
+          startedAt: null,
+          completedAt: null,
+          contextHandoffId: null,
+        },
+      ],
+      messages: [
+        {
+          id: "msg-ime",
+          threadId: "thread-1",
+          runId: "run-queued-ime",
+          nodeId: null,
+          createdBy: "user",
+          creationSource: "web",
+          role: "user",
+          text: "Queued prompt",
+          attachments: [],
+          streaming: false,
+          createdAt: T0,
+          updatedAt: T0,
+        },
+      ],
+    };
+
+    useCockpitStore.setState({
+      activeThreadId: "thread-1",
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-1",
+        projection,
+      },
+    });
+
+    act(() => {
+      root.render(<QueueTray threadId="thread-1" />);
+    });
+
+    const editBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Edit queued message"]',
+    );
+    expect(editBtn).not.toBeNull();
+    act(() => {
+      editBtn!.click();
+    });
+
+    const textarea = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Edit queued prompt"]',
+    );
+    expect(textarea).not.toBeNull();
+
+    // IME composing Escape must not close the inline editor.
+    act(() => {
+      textarea!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", isComposing: true, bubbles: true }),
+      );
+    });
+    expect(container.querySelector('textarea[aria-label="Edit queued prompt"]')).not.toBeNull();
+
+    // Legacy WebKitGTK/Chromium IME keyCode 229 must also keep the inline editor open.
+    act(() => {
+      const legacyImeEvent = new KeyboardEvent("keydown", { key: "Escape", bubbles: true });
+      Object.defineProperty(legacyImeEvent, "keyCode", { value: 229 });
+      textarea!.dispatchEvent(legacyImeEvent);
+    });
+    expect(container.querySelector('textarea[aria-label="Edit queued prompt"]')).not.toBeNull();
+
+    // Plain Escape closes the inline editor.
+    act(() => {
+      textarea!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", isComposing: false, bubbles: true }),
+      );
+    });
+    expect(container.querySelector('textarea[aria-label="Edit queued prompt"]')).toBeNull();
+  });
+
+  it("collapses 10 queued items past the first 2 behind 'Show 8 more queued' and expands cleanly", () => {
+    const queuedRuns: WireOrchestrationV2Run[] = Array.from({ length: 10 }, (_, idx) => ({
+      id: `run-q-${idx + 1}`,
+      threadId: "thread-1",
+      ordinal: idx + 2,
+      providerInstanceId: "claudeAgent",
+      modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+      providerThreadId: null,
+      userMessageId: `msg-q-${idx + 1}`,
+      rootNodeId: null,
+      activeAttemptId: null,
+      status: "queued",
+      queuePosition: idx,
+      requestedAt: T0,
+      startedAt: null,
+      completedAt: null,
+      contextHandoffId: null,
+    }));
+
+    const messages = queuedRuns.map((run, idx) => ({
+      id: run.userMessageId!,
+      threadId: "thread-1",
+      runId: run.id,
+      nodeId: null,
+      createdBy: "user" as const,
+      creationSource: "web" as const,
+      role: "user" as const,
+      text: `Queued task #${idx + 1}`,
+      attachments: [],
+      streaming: false,
+      createdAt: T0,
+      updatedAt: T0,
+    }));
+
+    const projection: WireOrchestrationV2ThreadProjection = {
+      ...makeBaseProjection("thread-1"),
+      runs: queuedRuns,
+      messages,
+    };
+
+    useCockpitStore.setState({
+      activeThreadId: "thread-1",
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-1",
+        projection,
+      },
+    });
+
+    act(() => {
+      root.render(<QueueTray threadId="thread-1" />);
+    });
+
+    const queue = container.querySelector("[data-queue-tray]")!;
+    const edit = queue.querySelector<HTMLButtonElement>('[aria-label="Edit queued message"]')!;
+    expect(edit.closest(".hidden,[hidden]")).toBeNull();
+    act(() => edit.focus());
+    expect(document.activeElement).toBe(edit);
+
+    // Initially only the first 2 queued items are rendered.
+    expect(container.querySelectorAll("li")).toHaveLength(2);
+    expect(container.textContent).toContain("Queued task #1");
+    expect(container.textContent).toContain("Queued task #2");
+    expect(container.textContent).not.toContain("Queued task #3");
+
+    const toggleBtn = findButtonByText(container, "Show 8 more queued");
+    expect(toggleBtn).toBeDefined();
+    expect(toggleBtn?.getAttribute("aria-expanded")).toBe("false");
+
+    // Expand -> all 10 items appear inside bounded scrollable list.
+    act(() => {
+      toggleBtn!.click();
+    });
+
+    const list = container.querySelector("ul")!;
+    expect(list.className).toContain("max-h-48");
+    expect(list.className).toContain("overflow-y-auto");
+    expect(container.querySelectorAll("li")).toHaveLength(10);
+    expect(container.textContent).toContain("Queued task #10");
+
+    const collapseBtn = findButtonByText(container, "Hide extra queued");
+    expect(collapseBtn).toBeDefined();
+    expect(collapseBtn?.getAttribute("aria-expanded")).toBe("true");
+
+    // Collapse again -> back to 2 items.
+    act(() => {
+      collapseBtn!.click();
+    });
+    expect(container.querySelectorAll("li")).toHaveLength(2);
+  });
+
+  it("labels blank queued messages accurately for 0 attachments, images, and non-image files and hardens QueueTray scrollbars", () => {
+    const makeQueuedRun = (id: string, ordinal: number, msgId: string): WireOrchestrationV2Run => ({
+      id,
+      threadId: "thread-q-labels",
+      ordinal,
+      providerInstanceId: "claudeAgent",
+      modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+      providerThreadId: null,
+      userMessageId: msgId,
+      rootNodeId: null,
+      activeAttemptId: null,
+      status: "queued",
+      queuePosition: ordinal - 1,
+      requestedAt: T0,
+      startedAt: null,
+      completedAt: null,
+      contextHandoffId: null,
+    });
+
+    const runs = [
+      makeQueuedRun("run-empty", 1, "msg-empty"),
+      makeQueuedRun("run-img1", 2, "msg-img1"),
+      makeQueuedRun("run-img2", 3, "msg-img2"),
+      makeQueuedRun("run-file1", 4, "msg-file1"),
+      makeQueuedRun("run-mixed", 5, "msg-mixed"),
+    ];
+
+    const makeUserMsg = (
+      id: string,
+      runId: string,
+      attachments: ReadonlyArray<WireChatAttachment>,
+    ) => ({
+      id,
+      threadId: "thread-q-labels",
+      runId,
+      nodeId: null,
+      createdBy: "user" as const,
+      creationSource: "web" as const,
+      role: "user" as const,
+      text: "   ",
+      attachments,
+      streaming: false,
+      createdAt: T0,
+      updatedAt: T0,
+    });
+
+    const imgA: WireChatAttachment = {
+      type: "image",
+      id: "img-a",
+      name: "a.png",
+      mimeType: "image/png",
+      sizeBytes: 100,
+    };
+    const imgB: WireChatAttachment = {
+      type: "image",
+      id: "img-b",
+      name: "b.jpg",
+      mimeType: "image/jpeg",
+      sizeBytes: 200,
+    };
+    const pdfFile: WireChatAttachment = {
+      type: "file",
+      id: "file-a",
+      name: "spec.pdf",
+      mimeType: "application/pdf",
+      sizeBytes: 512,
+    };
+
+    const projection: WireOrchestrationV2ThreadProjection = {
+      ...makeBaseProjection("thread-q-labels"),
+      runs,
+      messages: [
+        makeUserMsg("msg-empty", "run-empty", []),
+        makeUserMsg("msg-img1", "run-img1", [imgA]),
+        makeUserMsg("msg-img2", "run-img2", [imgA, imgB]),
+        makeUserMsg("msg-file1", "run-file1", [pdfFile]),
+        makeUserMsg("msg-mixed", "run-mixed", [imgA, pdfFile]),
+      ],
+    };
+
+    useCockpitStore.setState({
+      activeThreadId: "thread-q-labels",
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-q-labels",
+        projection,
+      },
+    });
+
+    act(() => {
+      root.render(<QueueTray threadId="thread-q-labels" />);
+    });
+
+    const showMore = findButtonByText(container, "Show 3 more queued")!;
+    act(() => {
+      showMore.click();
+    });
+
+    const list = container.querySelector("ul")!;
+    expect(list.className).toContain("overflow-x-hidden");
+    expect(list.className).toContain("overflow-y-auto");
+
+    const items = Array.from(container.querySelectorAll("li")).map((li) => li.textContent ?? "");
+    expect(items[0]).toContain("(queued message)");
+    expect(items[0]).not.toContain("Image attachment");
+    expect(items[1]).toContain("Image attachment");
+    expect(items[2]).toContain("2 image attachments");
+    expect(items[3]).toContain("Attachment");
+    expect(items[3]).not.toContain("Image attachment");
+    expect(items[4]).toContain("2 attachments");
+
+    // Inline edit textarea carries overflow-x-hidden overflow-y-auto break-words min-w-0.
+    const editBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Edit queued message"]',
+    )!;
+    act(() => {
+      editBtn.click();
+    });
+    const editTextarea = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Edit queued prompt"]',
+    )!;
+    expect(editTextarea.className).toContain("min-w-0");
+    expect(editTextarea.className).toContain("overflow-x-hidden");
+    expect(editTextarea.className).toContain("overflow-y-auto");
+    expect(editTextarea.className).toContain("break-words");
+  });
+});

@@ -90,6 +90,32 @@ describe("AuthTokenForm Loopback Airlock", () => {
     expect(container.textContent).toContain("Connecting to local orchestration server...");
   });
 
+  it("gives AuthGate and AuthTokenForm vertical scroll containers for zoomed viewports", () => {
+    useCockpitStore.setState({
+      authStatus: "unknown",
+      initialize: vi.fn().mockResolvedValue(null),
+    });
+    act(() => {
+      root.render(
+        <AuthGate>
+          <div>App</div>
+        </AuthGate>,
+      );
+    });
+    const unknownScroller = container.firstElementChild as HTMLElement;
+    expect(unknownScroller.className).toContain("overflow-y-auto");
+    expect(unknownScroller.className).toContain("overflow-x-hidden");
+    expect(unknownScroller.firstElementChild?.className).toContain("min-h-full");
+
+    act(() => {
+      root.render(<AuthTokenForm />);
+    });
+    const formScroller = container.firstElementChild as HTMLElement;
+    expect(formScroller.className).toContain("overflow-y-auto");
+    expect(formScroller.className).toContain("overflow-x-hidden");
+    expect(formScroller.firstElementChild?.className).toContain("min-h-full");
+  });
+
   it.each([
     {
       host: "localhost:5833",

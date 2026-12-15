@@ -136,6 +136,22 @@ function extractOpeningTags(source: string, tagName: string): ReadonlyArray<stri
   return tags;
 }
 
+/** The body of one `@container header <query>` block in a stylesheet. */
+function containerBlock(css: string, query: string): string {
+  const start = css.indexOf(`@container header ${query} {`);
+  if (start === -1) throw new Error(`missing @container header ${query}`);
+  const open = css.indexOf("{", start);
+  let depth = 0;
+  for (let index = open; index < css.length; index += 1) {
+    if (css[index] === "{") depth += 1;
+    if (css[index] === "}") {
+      depth -= 1;
+      if (depth === 0) return css.slice(open + 1, index);
+    }
+  }
+  throw new Error(`unterminated @container header ${query}`);
+}
+
 describe("cockpit CSS and rendering discipline audit", () => {
   it("contains zero backdrop-filter, looping CSS animations, baked origins, or allow-same-origin iframes", () => {
     const files = collectSourceFiles(SRC_ROOT);
@@ -330,5 +346,164 @@ describe("cockpit CSS and rendering discipline audit", () => {
     expect(forcedBlock).toMatch(
       /\.syn-obs-ring-seg\[data-ring-tone="approve"\]\s*\{[^}]*stroke-dasharray:\s*none;/s,
     );
+  });
+
+  it("contains zero data-image URIs or Effect imports in cache and component source", () => {
+    const cacheSrc = NodeFS.readFileSync(
+      NodePath.join(SRC_ROOT, "state/projectFaviconCache.ts"),
+      "utf8",
+    );
+    const componentSrc = NodeFS.readFileSync(
+      NodePath.join(SRC_ROOT, "components/ProjectFavicon.tsx"),
+      "utf8",
+    );
+    expect(cacheSrc).not.toMatch(/data:image\//i);
+    expect(componentSrc).not.toMatch(/data:image\//i);
+    expect(cacheSrc).not.toMatch(/from\s+["']effect(?:\/|["'])/);
+    expect(componentSrc).not.toMatch(/from\s+["']effect(?:\/|["'])/);
+  });
+
+  it("keeps the stream header title shrinkable and folds header controls in narrow container queries", () => {
+    const css = NodeFS.readFileSync(NodePath.join(SRC_ROOT, "styles/hud-header.css"), "utf8");
+    expect(css).toMatch(/\.hud-hdr-title \{\s*min-width: 0;\s*\}/u);
+    for (const selector of [".hud-hdr-fold", ".hud-hdr-stop-label"]) {
+      expect(containerBlock(css, "(width < 480px)")).toContain(selector);
+    }
+    expect(containerBlock(css, "(width < 360px)")).toContain(".hud-hdr-tight");
+  });
+});
+
+describe("tactical composer CTA stylesheet", () => {
+  const STYLES = import.meta.dirname;
+  const workspaceCss = NodeFS.readFileSync(NodePath.join(STYLES, "hud-workspace.css"), "utf8");
+
+  function ruleBody(css: string, selector: string): string {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&").replace(/\s+/gu, "\\s*");
+    // Skip matches on the last line of a grouped selector list ("a,\\nb {").
+    const match = new RegExp(`(?:^|(?<!,)\\n)${escaped}\\s*\\{([^}]*)\\}`, "u").exec(css);
+    expect(match, `missing rule ${selector}`).not.toBeNull();
+    return match![1]!;
+  }
+
+  function tokenHex(css: string, token: string): string {
+    const match = new RegExp(`${token}:\\s*(#[0-9a-f]{6})\\s*;`, "iu").exec(css);
+    expect(match, `missing ${token}`).not.toBeNull();
+    return match![1]!;
+  }
+
+  function contrastOnWhite(hex: string, brightness = 1): number {
+    const channel = (offset: number) => {
+      const value = Math.min(
+        1,
+        (Number.parseInt(hex.slice(offset, offset + 2), 16) / 255) * brightness,
+      );
+      return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+    };
+    const luminance = 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5);
+    return 1.05 / (luminance + 0.05);
+  }
+
+  it("clips only the ::before paint layer so the outset focus ring is never cut at the chamfer", () => {
+    const base = ruleBody(workspaceCss, ".hud-cta, .hud-cta-ghost, .hud-stop");
+    expect(base).not.toMatch(/clip-path/u);
+    expect(base).toMatch(/isolation:\s*isolate;/u);
+    const layer = ruleBody(
+      workspaceCss,
+      ".hud-cta::before, .hud-cta-ghost::before, .hud-stop::before",
+    );
+    expect(layer).toMatch(/clip-path:\s*polygon\(/u);
+    expect(layer).toMatch(/z-index:\s*-1;/u);
+
+    const focus = ruleBody(
+      workspaceCss,
+      ".hud-cta:focus-visible, .hud-cta-ghost:focus-visible, .hud-stop:focus-visible",
+    );
+    expect(focus).toMatch(/outline:\s*2px solid var\(--ring-focus\);/u);
+    expect(focus).toMatch(/outline-offset:\s*2px;/u);
+
+    // No other CTA rule may clip the button box itself.
+    for (const [, selector, body] of workspaceCss.matchAll(/([^{}]+)\{([^}]*)\}/gu)) {
+      if (!/\.hud-(?:cta|cta-ghost|stop)\b/u.test(selector!) || !/clip-path/u.test(body!)) continue;
+      expect(selector!.trim()).toMatch(/::before$/u);
+    }
+  });
+
+  it("keeps white stop ink at AA contrast on every theme's failed-solid fill, hovered or not", () => {
+    const stop = ruleBody(workspaceCss, ".hud-stop");
+    expect(stop).toMatch(/color:\s*#ffffff;/u);
+    expect(ruleBody(workspaceCss, ".hud-stop::before")).toMatch(
+      /background-color:\s*var\(--status-failed-solid\);/u,
+    );
+    const hover = ruleBody(workspaceCss, ".hud-stop:hover:not(:disabled)::before");
+    expect(hover).not.toMatch(/background-color|--status-failed\b/u);
+    const brightness = Number(/filter:\s*brightness\(([\d.]+)\);/u.exec(hover)?.[1]);
+    expect(brightness).toBeGreaterThan(0);
+
+    const caelestiaSource = NodeFS.readFileSync(
+      NodePath.resolve(import.meta.dirname, "../../../server/src/bridge/ThemeSyncService.ts"),
+      "utf8",
+    );
+    const fills = {
+      nightrunner: tokenHex(
+        NodeFS.readFileSync(NodePath.join(STYLES, "tokens.css"), "utf8"),
+        "--status-failed-solid",
+      ),
+      obsidian: tokenHex(
+        NodeFS.readFileSync(NodePath.join(STYLES, "theme-obsidian.css"), "utf8"),
+        "--status-failed-solid",
+      ),
+      caelestia: /const stop = "(#[0-9a-f]{6})";/iu.exec(caelestiaSource)?.[1] ?? "",
+    };
+    for (const [theme, fill] of Object.entries(fills)) {
+      expect(fill, theme).toMatch(/^#[0-9a-f]{6}$/iu);
+      expect(contrastOnWhite(fill), theme).toBeGreaterThanOrEqual(4.5);
+      expect(contrastOnWhite(fill, brightness), `${theme} hover`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it("keeps chamfer clipping off interactive composer controls and supports stealth, focus, reduced-motion, and forced-colors", () => {
+    const composerCss = NodeFS.readFileSync(NodePath.join(STYLES, "hud-composer.css"), "utf8");
+    for (const [, selector, body] of composerCss.matchAll(/([^{}]+)\{([^}]*)\}/gu)) {
+      if (
+        !/\.hud-(?:cmd-deck|attach|perm|cta|cta-ghost|stop)\b/u.test(selector!) ||
+        !/clip-path/u.test(body!)
+      )
+        continue;
+      for (const part of selector!.split(",")) {
+        expect(part.trim()).toMatch(/::(?:before|after)$/u);
+      }
+    }
+    expect(composerCss).toMatch(/\.hud-perm\[data-security="elevated"\][^}]*--status-needs-you/su);
+    expect(composerCss).toContain('.hud-perm[data-security="default-full"]');
+    expect(composerCss).toMatch(
+      /\.hud-cmd-deck\[data-security="elevated"\][^}]*--status-needs-you/su,
+    );
+    expect(workspaceCss).toContain("--hud-ultrathink-c");
+    expect(composerCss).toContain(".hud-cmd-deck .hud-deck-model [data-model-trigger]");
+    expect(composerCss).toContain(".hud-plan-beacon");
+    expect(composerCss).toContain('[data-hud="stealth"]');
+    expect(composerCss).toContain("[data-chat-focus]");
+    expect(composerCss).toContain("@media (prefers-reduced-motion: reduce)");
+    expect(composerCss).toContain("@media (forced-colors: active)");
+    expect(workspaceCss).not.toContain(".hud-quota");
+
+    // Secondary inactive split panes outline only enabled Send and Queue (never Stop/Restart/Full Access).
+    expect(composerCss).toMatch(
+      /\[data-chat-pane\]\[data-split\]:not\(\[data-pane-active="true"\]\)\s*\.hud-cmd-deck\s*\.hud-cta:is\(\[data-hud-cta="transmit"\],\s*\[data-hud-cta="queue"\]\):not\(:disabled\)::before/su,
+    );
+    expect(composerCss).not.toMatch(
+      /\[data-chat-pane\]\[data-split\]:not\(\[data-pane-active="true"\]\)[^}]*\.hud-stop/su,
+    );
+    // Focus preserves the amber Full Access rail (does not strip .hud-perm-rail under [data-chat-focus]).
+    expect(composerCss).not.toMatch(
+      /\[data-chat-focus\]\s*\.hud-perm\[data-security="elevated"\]\s*\.hud-perm-rail[^}]*background-image:\s*none/su,
+    );
+    expect(composerCss).not.toContain(".hud-composer-feedback");
+    expect(composerCss).toContain("--pane-signal");
+    // Short-pane height safety: shrinkable composer shell, bounded attachments, reserved bar, scroll fallback.
+    expect(composerCss).toContain(".hud-composer-shell");
+    expect(composerCss).toContain('.hud-composer-shell[data-composer-scroll="true"]');
+    expect(composerCss).toContain(".hud-composer-attachments");
+    expect(composerCss).toContain("--hud-composer-input-max");
   });
 });

@@ -1,5 +1,3 @@
-import * as NodeFS from "node:fs";
-import * as NodePath from "node:path";
 import type { WireAssetCreateUrlResult } from "@hobotnica/contracts/cockpitWireTypes";
 import { PROJECT_FAVICON_FALLBACK_MARKER } from "@hobotnica/shared/wireConstants";
 import { act, createElement } from "react";
@@ -79,21 +77,6 @@ describe("projectFaviconCache and ProjectFavicon", () => {
     resetProjectFaviconCache();
     sessionStorage.clear();
     vi.useRealTimers();
-  });
-
-  it("contains zero data-image URIs or Effect imports in cache and component source", () => {
-    const cacheSrc = NodeFS.readFileSync(
-      NodePath.join(import.meta.dirname, "projectFaviconCache.ts"),
-      "utf8",
-    );
-    const componentSrc = NodeFS.readFileSync(
-      NodePath.resolve(import.meta.dirname, "../components/ProjectFavicon.tsx"),
-      "utf8",
-    );
-    expect(cacheSrc).not.toMatch(/data:image\//i);
-    expect(componentSrc).not.toMatch(/data:image\//i);
-    expect(cacheSrc).not.toMatch(/from\s+["']effect(?:\/|["'])/);
-    expect(componentSrc).not.toMatch(/from\s+["']effect(?:\/|["'])/);
   });
 
   it("waits until connectionState is connected, deduplicates concurrent requests, and caches ready URLs in sessionStorage", async () => {
