@@ -681,7 +681,12 @@ describe("planChecks test selection", () => {
     {
       label: "a cockpit source file",
       files: ["apps/cockpit/src/App.tsx"],
-      tests: [...broadTests["apps/cockpit"], ...broadTests.scripts, ...SERVER_AUDITS],
+      tests: [
+        "apps/cockpit/src/App.isolated.test.tsx",
+        ...broadTests["apps/cockpit"],
+        ...broadTests.scripts,
+        ...SERVER_AUDITS,
+      ],
     },
     {
       label: "a leaf package test",
