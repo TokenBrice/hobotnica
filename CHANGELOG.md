@@ -6,6 +6,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-15
+
+Hobotnica 0.4.4 introduces local Linux Voice Mode (PipeWire microphone capture, loopback OpenAI-compatible speech-to-text, custom shortcuts and global Hyprland CLI bindings, Unicode dictionaries, optional consent-gated transcript cleanup, and an external Wayland dictation bridge) alongside general file attachments, native run resume, Markdown preview/table copy, user-blocked background wait triage, and hot SQLite query indexes.
+
+> Upgrading from `v0.4.3` applies SQLite migration 17 (additive indexes on the effect outbox, limit-recovery wakes, and subagent context transfers; `hobotnica update activate` takes an automatic pre-migration backup). Voice recording, transcript cleanup, and the external dictation bridge all start off by default.
+
+### Added
+
+- **Built-in PipeWire voice recording & local speech-to-text:** added server-side Linux `pw-record` capture (16 kHz mono PCM WAV, configurable 60–300 s and 10 MiB caps, single global capture slot, live RMS meter and elapsed timer) paired with a strict literal-loopback OpenAI-compatible STT client (default `http://127.0.0.1:8000` for Speaches / `faster-whisper-server`, zero outbound calls), lazy-loaded Cockpit Voice controls and **Settings → Voice** tab (including Serbian Cyrillic localization), and PipeWire ordering/discovery in `packaging/linux`.
+- **Voice shortcuts, global Hyprland CLI & send-while-recording:** added an in-app shortcut recorder (default `Alt+V`, Auto tap/hold, Hold push-to-talk, or Toggle modes, conflict warnings, and `Esc` cancellation), `hobotnica voice start|stop|toggle|cancel` over authenticated loopback control for global Hyprland bindings (such as Razer M6), send/queue-while-recording (`Enter`/`Ctrl+Enter` or send/queue buttons queue intent until transcription completes without auto-sending unrequested drafts), and one-step **Undo** preserving concurrent edits.
+- **Voice dictionary & optional pinned transcript cleanup:** added personal dictionaries in **Settings → Voice** and shared project `voiceDictionary` entries in `hobotnica.json` (up to 100 Unicode/Cyrillic terms with aliases used as local STT hints and whole-word replacements), plus optional consent-gated transcript cleanup pinned strictly to a chosen model or text generator in an isolated `0700` directory outside repositories (no cross-model fallback), with **Correction cue**, **Skip cleanup**, and **Use raw transcript**.
+- **External Wayland dictation bridge:** added an opt-in loopback-only `POST /api/integrations/dictation/draft` endpoint authenticated via a lazy `0600` `dictation-bridge-token` (rejecting cookies, 32 KiB UTF-8 cap, zero MCP surface) for Voxtype, `hyprwhspr`, and `nerd-dictation`, with draft-only delivery and one-step **Undo**.
+- **General file attachments & large-paste folding:** unlocked arbitrary file uploads up to 50 MiB via drag-and-drop, paste, or **Attach files** (including pasting files or screenshots into Needs You question cards) and automatically fold pastes of at least 16,000 characters or 250 lines into `pasted-text-<timestamp>.txt` attachments while keeping the draft intact.
+- **Native run resume & Markdown reading tools:** added one-click **Resume** on stopped runs from an empty composer (or beside quota-limit switch options) for providers supporting native resume, **Preview / Source** toggles on completed Markdown code blocks, and **Copy text** (aligned plain text) / **Copy HTML** actions on rendered tables.
+- **User-blocked background wait triage:** routed background tasks flagged as needing user action (such as sign-in prompts) to thread **Input** state and surfaced **Action needed** across **Triage → Questions**, Fleet, Constellation Inspector, and the Command Palette.
+- **Hot SQLite indexes (Migration 17):** added indexes for outbox claiming, settled-effect pruning, auto-resume limit-recovery wakes, and subagent context-transfer lookups, along with settle-script cleanup protection.
+
+### Fixed
+
+- **Voice settings persistence & hardening:** saved `voice.shortcut` and `voice.cleanup.modelSelection` atomically so recording custom shortcuts no longer fails with `ServerSettingsError`, refused silent model or family fallback for `cleanTranscript` in `CodexTextGeneration`, resolved literal loopback/IPv6 hosts in `hobotnica voice`, switched dictionary matching to locale-independent case-folding, and eliminated a pre-ready retry race in CLI voice control.
+- **Shared-worktree settlement, composer drops & resume flow:** serialized concurrent shared-worktree settle-script claims in outbox order while ignoring archived co-users and protecting active settle scripts during storage cleanup, detected dropped Linux directories cleanly, dropped redundant follow-up `queue.resume` calls during native resume, and forwarded same-provider model selections consistently.
+
 ## [0.4.3] - 2026-12-15
 
 Hobotnica 0.4.3 delivers a comprehensive Late-2026 Nightrunner visual and UX upgrade across Typography, Perimeter & Split Chrome, Synapse Stream clarity, the View-Only V2 Council Observatory, Swiss-Cyberpunk Neural Grid, Swarm-Scale Constellation, Mission Launchpad, Overdrive WAAPI impulses, and native Linux/Wayland Tauri shell polish, alongside eager MCP direct-tool loading for Antigravity.
@@ -628,7 +650,8 @@ Hobotnica now puts approvals, failures and blocking reviews first when you retur
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.4.3...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.4.4...HEAD
+[0.4.4]: https://github.com/TokenBrice/hobotnica/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/TokenBrice/hobotnica/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/TokenBrice/hobotnica/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/TokenBrice/hobotnica/compare/v0.4.0...v0.4.1
