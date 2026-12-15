@@ -138,12 +138,12 @@ export async function setup(project: SqliteTemplateGlobalSetupProject): Promise<
   const templatePath = NodePath.join(directory, "template.sqlite");
   try {
     await NodeFSP.writeFile(templatePath, bytes);
+    project.provide(SQLITE_TEMPLATE_PATH_PROVIDE_KEY, templatePath);
   } catch (cause) {
     await NodeFSP.rm(directory, { recursive: true, force: true });
     throw cause;
   }
   activeDirectories.add(directory);
-  project.provide(SQLITE_TEMPLATE_PATH_PROVIDE_KEY, templatePath);
 }
 
 export async function teardown(): Promise<void> {

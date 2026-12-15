@@ -378,6 +378,7 @@ const makeLayerTest = (
     },
   }),
   providers = layerTestProviderInstanceRegistry,
+  sqliteLayer: typeof SqliteTestkit.layerMemory = SqliteTestkit.layerMemoryFreshMigrations,
 ) =>
   Layer.mergeAll(
     RuntimeLayerTestkit.layer,
@@ -390,7 +391,7 @@ const makeLayerTest = (
   ).pipe(
     Layer.provide(McpSessionRegistryTestkit.layer),
     Layer.provide(McpProviderSessions.layer),
-    Layer.provideMerge(SqliteTestkit.layerMemory),
+    Layer.provideMerge(sqliteLayer),
     Layer.provide(layerVcsDriverRegistryTest),
     Layer.provideMerge(layerServerConfig),
     Layer.provide(settings),
@@ -12235,17 +12236,20 @@ const quotaAdapters = [...testProviderInstances, shadowProviderInstance].map(
   },
 );
 
-const layerQuotaTest = makeLayerTest(
-  quotaSettings,
-  makeTestProviderInstanceRegistry(quotaAdapters),
-).pipe(
-  Layer.provide(
-    Layer.mock(ProviderRegistry.ProviderRegistry)({
-      getProviders: Effect.succeed(quotaProviderSnapshots),
-      runtimeModeLimits: () => Effect.succeed([]),
-    }),
-  ),
-);
+const makeLayerQuotaTest = (
+  sqliteLayer: typeof SqliteTestkit.layerMemory = SqliteTestkit.layerMemory,
+) =>
+  makeLayerTest(quotaSettings, makeTestProviderInstanceRegistry(quotaAdapters), sqliteLayer).pipe(
+    Layer.provide(
+      Layer.mock(ProviderRegistry.ProviderRegistry)({
+        getProviders: Effect.succeed(quotaProviderSnapshots),
+        runtimeModeLimits: () => Effect.succeed([]),
+      }),
+    ),
+  );
+
+const layerQuotaTest = makeLayerQuotaTest();
+const layerQuotaRecoveryTest = makeLayerQuotaTest(SqliteTestkit.layerMemoryFreshMigrations);
 
 describe("mid-thread quota switch", () => {
   const setupLimitedThread = Effect.fnUntraced(function* (
@@ -12509,7 +12513,7 @@ describe("mid-thread quota switch", () => {
         assert.isFalse(yield* worker.runOnce());
         assert.equal(yield* Ref.get(calls), 1);
         yield* Fiber.interrupt(delivering);
-      }).pipe(Effect.provide(layerQuotaTest)),
+      }).pipe(Effect.provide(layerQuotaRecoveryTest)),
   );
 
   it.effect.each(["handoff", "native"] as const)(
@@ -12600,7 +12604,7 @@ describe("mid-thread quota switch", () => {
         assert.isFalse(yield* worker.runOnce());
         assert.equal(yield* Ref.get(calls), 1);
         yield* Fiber.interrupt(providerCall);
-      }).pipe(Effect.provide(layerQuotaTest)),
+      }).pipe(Effect.provide(layerQuotaRecoveryTest)),
   );
 
   it.effect("wakes at the persisted cooldown and skips a previously blocked account", () =>

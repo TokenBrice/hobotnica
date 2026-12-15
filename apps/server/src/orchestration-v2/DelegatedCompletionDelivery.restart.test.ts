@@ -42,7 +42,7 @@ import {
   seedRestartCancelledChild,
 } from "./DelegatedCompletionDelivery.testkit.ts";
 
-const { layerTest } = makeDelegatedCompletionDeliveryTest();
+const { layerTest } = makeDelegatedCompletionDeliveryTest({ freshMigrations: true });
 
 const parentProviderThreadId = (threadId: ThreadId) =>
   ProviderThreadId.make(`provider-thread:${String(threadId).replace("thread:", "")}`);

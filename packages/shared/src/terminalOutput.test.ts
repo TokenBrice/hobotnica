@@ -20,7 +20,6 @@ function feed(chunks: ReadonlyArray<string>, maxChars?: number): TerminalOutputS
 
 const ENDLESS_LINE_PREFIX_ITERATIONS = 64;
 const ENDLESS_LINE_PREFIX_CHUNK = "y\n".repeat(200);
-const ENDLESS_LINE_PREFIX_LINES_PER_CHUNK = 200;
 const MAX_LINE_RUNS = 2_048;
 
 // appendTerminalOutput only reads the previous state, so all four cases can share this prefix.
@@ -120,9 +119,7 @@ describe("appendTerminalOutput", () => {
     "stays bounded across many appends of huge output, including one endless line of %s",
     (character) => {
       const prefixChars = ENDLESS_LINE_PREFIX_ITERATIONS * ENDLESS_LINE_PREFIX_CHUNK.length;
-      const prefixLineRuns = ENDLESS_LINE_PREFIX_ITERATIONS * ENDLESS_LINE_PREFIX_LINES_PER_CHUNK;
       expect(prefixChars).toBeGreaterThan(4_096);
-      expect(prefixLineRuns).toBeGreaterThan(MAX_LINE_RUNS);
       let state = endlessLinePrefix;
       expect(state.text.length).toBeLessThanOrEqual(4_096);
       expect(state.truncated).toBe(true);
@@ -134,6 +131,25 @@ describe("appendTerminalOutput", () => {
       expect(plainText.endsWith(NodeUtil.stripVTControlCharacters(character))).toBe(true);
     },
   );
+
+  it("flattens old style runs when a single line exceeds MAX_LINE_RUNS", () => {
+    const runCount = MAX_LINE_RUNS + 100;
+    const input = Array.from(
+      { length: runCount },
+      (_, index) => `\u001b[${index % 2 === 0 ? 31 : 32}m${index % 10}`,
+    ).join("");
+    const state = feed([input], 10_000);
+    expect(state.truncated).toBe(false);
+    const plainText = NodeUtil.stripVTControlCharacters(state.text);
+    expect(plainText).toBe(
+      Array.from({ length: runCount }, (_, index) => String(index % 10)).join(""),
+    );
+    expect(state.screen.lines).toHaveLength(1);
+    const line = state.screen.lines[0]!;
+    expect(line.length).toBeLessThanOrEqual(MAX_LINE_RUNS);
+    expect(line[0]?.pen).toBe("");
+    expect(line.at(-1)?.pen).not.toBe("");
+  });
 
   it("hides a long string sequence's payload however it is split into chunks", () => {
     const input = `a\u001b]0;${"t".repeat(100)}\u0007b`;

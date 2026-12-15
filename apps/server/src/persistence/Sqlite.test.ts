@@ -210,9 +210,21 @@ const snapshotSqliteState = Effect.gen(function* () {
   const [checkpointFullfsync] = yield* sql<{
     readonly checkpoint_fullfsync: number;
   }>`PRAGMA checkpoint_fullfsync`;
+  const [pageSize] = yield* sql<{ readonly page_size: number }>`PRAGMA page_size`;
+  const [encoding] = yield* sql<{ readonly encoding: string }>`PRAGMA encoding`;
+  const tableRowCounts: Record<string, number> = {};
+  for (const entry of schema) {
+    if (entry.type !== "table") continue;
+    const escaped = entry.name.replaceAll('"', '""');
+    const [row] = yield* sql.unsafe<{ readonly count: number }>(
+      `SELECT COUNT(*) AS count FROM "${escaped}"`,
+    );
+    tableRowCounts[entry.name] = row?.count ?? 0;
+  }
   return {
     schema,
     migrations,
+    tableRowCounts,
     pragmas: {
       user_version: userVersion?.user_version,
       foreign_keys: foreignKeys?.foreign_keys,
@@ -223,6 +235,8 @@ const snapshotSqliteState = Effect.gen(function* () {
       journal_size_limit: journalSizeLimit?.journal_size_limit,
       synchronous: synchronous?.synchronous,
       checkpoint_fullfsync: checkpointFullfsync?.checkpoint_fullfsync,
+      page_size: pageSize?.page_size,
+      encoding: encoding?.encoding,
     },
   };
 });

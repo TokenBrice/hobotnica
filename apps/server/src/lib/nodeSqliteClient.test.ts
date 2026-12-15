@@ -1164,33 +1164,45 @@ it.effect("restores a serialized in-memory database and reuses prepared statemen
       ),
     );
     const workersBefore = startedWorkers.length;
-    yield* Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      assert.deepEqual(yield* sql`SELECT value FROM items`, [{ value: "template" }]);
-      assert.deepEqual(yield* sql`SELECT value FROM items`, [{ value: "template" }]);
-    }).pipe(
-      Effect.provide(SqliteClient.layer({ filename: ":memory:", initialBytes, readonly: true })),
-    );
+    const readonlyExit = yield* Layer.build(
+      SqliteClient.layer({ filename: ":memory:", initialBytes, readonly: true }),
+    ).pipe(Effect.scoped, Effect.exit);
+    assert.isTrue(Exit.isFailure(readonlyExit));
+    if (Exit.isFailure(readonlyExit)) {
+      const error = Cause.squash(readonlyExit.cause);
+      assert.isTrue(SqlError.isSqlError(error));
+      if (SqlError.isSqlError(error)) assert.include(error.message, "readonly");
+      assert.isFalse(Cause.hasDies(readonlyExit.cause));
+    }
     assert.equal(startedWorkers.length, workersBefore);
   }),
 );
 
-it.effect("rejects initialBytes for a file-backed database", () =>
+it.effect("rejects initialBytes for a file-backed database (including worker mode)", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const filename = path.join(yield* fs.makeTempDirectoryScoped(), "state.sqlite");
-    const exit = yield* Layer.build(
-      SqliteClient.layer({ filename, initialBytes: new Uint8Array([1, 2, 3]) }),
-    ).pipe(Effect.exit);
+    const dir = yield* fs.makeTempDirectoryScoped();
+    const cases = [
+      { filename: path.join(dir, "direct.sqlite") },
+      { filename: path.join(dir, "worker.sqlite"), writerWorker: true, readerWorker: true },
+    ] as const;
 
-    assert.isTrue(Exit.isFailure(exit));
-    if (Exit.isFailure(exit)) {
-      const error = Cause.squash(exit.cause);
-      assert.isTrue(SqlError.isSqlError(error));
-      if (SqlError.isSqlError(error)) assert.include(error.message, "initialBytes");
-      assert.isFalse(Cause.hasDies(exit.cause));
+    for (const config of cases) {
+      const workersBefore = startedWorkers.length;
+      const exit = yield* Layer.build(
+        SqliteClient.layer({ ...config, initialBytes: new Uint8Array([1, 2, 3]) }),
+      ).pipe(Effect.exit);
+
+      assert.isTrue(Exit.isFailure(exit));
+      if (Exit.isFailure(exit)) {
+        const error = Cause.squash(exit.cause);
+        assert.isTrue(SqlError.isSqlError(error));
+        if (SqlError.isSqlError(error)) assert.include(error.message, "initialBytes");
+        assert.isFalse(Cause.hasDies(exit.cause));
+      }
+      assert.equal(startedWorkers.length, workersBefore);
+      assert.isFalse(yield* fs.exists(config.filename));
     }
-    assert.isFalse(yield* fs.exists(filename));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

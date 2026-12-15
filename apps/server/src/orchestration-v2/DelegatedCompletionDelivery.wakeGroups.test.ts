@@ -40,7 +40,7 @@ import {
   makeDelegatedCompletionDeliveryTest,
 } from "./DelegatedCompletionDelivery.testkit.ts";
 
-const { layerTest } = makeDelegatedCompletionDeliveryTest();
+const { layerTest, layerTestFreshMigrations } = makeDelegatedCompletionDeliveryTest();
 
 describe("ad hoc wake groups and execution timeouts", () => {
   const setup = setupWithWorkspace();
@@ -1302,7 +1302,7 @@ describe("ad hoc wake groups and execution timeouts", () => {
           CommandId.make(`command:restart-resend:${runId}`),
         );
         assert.lengthOf(resends, claimed ? 0 : 1);
-      }).pipe(Effect.provide(layerTest)),
+      }).pipe(Effect.provide(layerTestFreshMigrations)),
   );
 
   it.effect(

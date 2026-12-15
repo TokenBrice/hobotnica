@@ -18,6 +18,7 @@ export const layerMemoryFreshMigrations = Layer.provideMerge(
 );
 
 // Serialized bytes carry schema, page settings, and user_version; connection state must be reapplied.
+// Keep this pragma list aligned with SqlitePersistence.layerSetup in Sqlite.ts (verified in Sqlite.test.ts).
 const connectionPragmasLayer = Layer.effectDiscard(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -34,11 +35,10 @@ const connectionPragmasLayer = Layer.effectDiscard(
 
 let cachedTemplateBytes: Uint8Array | undefined;
 
-const readInjectedTemplateBytes = (): Uint8Array | undefined => {
+const readInjectedTemplatePath = (): string | undefined => {
   try {
     const templatePath = inject(SQLITE_TEMPLATE_PATH_PROVIDE_KEY);
-    if (typeof templatePath !== "string" || templatePath.length === 0) return undefined;
-    return new Uint8Array(NodeFS.readFileSync(templatePath));
+    return typeof templatePath === "string" && templatePath.length > 0 ? templatePath : undefined;
   } catch {
     return undefined;
   }
@@ -47,10 +47,12 @@ const readInjectedTemplateBytes = (): Uint8Array | undefined => {
 const loadTemplateBytes = Effect.suspend(() => {
   const cached = cachedTemplateBytes;
   if (cached !== undefined) return Effect.succeed(cached);
-  const injected = readInjectedTemplateBytes();
-  if (injected !== undefined) {
-    cachedTemplateBytes = injected;
-    return Effect.succeed(injected);
+  const templatePath = readInjectedTemplatePath();
+  if (templatePath !== undefined) {
+    // Surface read failures on an injected template instead of silently rebuilding.
+    const bytes = new Uint8Array(NodeFS.readFileSync(templatePath));
+    cachedTemplateBytes = bytes;
+    return Effect.succeed(bytes);
   }
   return buildSqliteTemplateBytes.pipe(
     Effect.tap((bytes) =>

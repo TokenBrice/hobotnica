@@ -109,6 +109,7 @@ const layerTestProviderInstanceRegistry = Layer.merge(
 );
 
 export const layerSql = SqliteTestkit.layerMemory;
+export const layerSqlFreshMigrations = SqliteTestkit.layerMemoryFreshMigrations;
 
 export function layerOrchestratorOverSql(
   lifecycleOracle: ReturnType<typeof makeDelegatedTaskLifecycleOracle>,
@@ -169,14 +170,20 @@ export function layerOrchestratorOverSql(
   );
 }
 
-export function makeDelegatedCompletionDeliveryTest() {
+export function makeDelegatedCompletionDeliveryTest(options?: {
+  readonly freshMigrations?: boolean;
+}) {
   const lifecycleOracle = makeDelegatedTaskLifecycleOracle();
   afterAll(() => {
     assert.isAbove(lifecycleOracle.observedEvents, 0);
     lifecycleOracle.assertLegal();
   });
-  const layerTest = layerOrchestratorOverSql(lifecycleOracle).pipe(Layer.provideMerge(layerSql));
-  return { lifecycleOracle, layerTest };
+  const baseLayer = layerOrchestratorOverSql(lifecycleOracle);
+  const layerTest = baseLayer.pipe(
+    Layer.provideMerge(options?.freshMigrations ? layerSqlFreshMigrations : layerSql),
+  );
+  const layerTestFreshMigrations = baseLayer.pipe(Layer.provideMerge(layerSqlFreshMigrations));
+  return { lifecycleOracle, layerTest, layerTestFreshMigrations };
 }
 
 export const seedParentWithTerminalTask = (input: {

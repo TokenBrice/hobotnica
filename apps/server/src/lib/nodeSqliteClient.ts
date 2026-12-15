@@ -793,10 +793,8 @@ const make = Effect.fn("makeWithDatabase")(function* (
   const compiler = Statement.makeCompilerSqlite();
   const isFileDatabase = options.filename !== ":memory:" && options.filename !== "";
 
-  const makeConnection = Effect.gen(function* () {
-    const scope = yield* Effect.scope;
-    const initialBytes = options.initialBytes;
-    if (initialBytes !== undefined && options.filename !== ":memory:") {
+  if (options.initialBytes !== undefined) {
+    if (options.filename !== ":memory:") {
       return yield* new SqlError({
         reason: new UnknownError({
           cause: new Error("initialBytes is only supported for :memory: databases"),
@@ -805,6 +803,20 @@ const make = Effect.fn("makeWithDatabase")(function* (
         }),
       });
     }
+    if (options.readonly === true) {
+      return yield* new SqlError({
+        reason: new UnknownError({
+          cause: new Error("initialBytes is not supported for readonly databases"),
+          operation: "open",
+          message: "initialBytes is not supported for readonly databases",
+        }),
+      });
+    }
+  }
+
+  const makeConnection = Effect.gen(function* () {
+    const scope = yield* Effect.scope;
+    const initialBytes = options.initialBytes;
     const db = yield* Effect.try({
       try: () => {
         const database = new NodeSqlite.DatabaseSync(options.filename, {
