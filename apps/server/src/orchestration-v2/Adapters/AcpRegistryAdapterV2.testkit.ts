@@ -27,6 +27,7 @@ import {
   makeAcpRegistryAdapterV2,
 } from "@hobotnica/provider-acp-registry/testing";
 import * as AcpRegistrySupport from "@hobotnica/provider-acp-registry/server/AcpRegistrySupport";
+import { bundledReplayAgentPath } from "../../testUtils/bundledAcpAgents.ts";
 import { layerNodePlatform } from "../../testUtils/layers.ts";
 
 const REPLAY_SETTINGS = Schema.decodeSync(AcpRegistrySettings)({
@@ -52,9 +53,7 @@ function layerAcpRegistryProviderAdapterRegistryReplay(
         })
         .pipe(Effect.orDie);
       const statusPath = path.join(replayDir, "status.json");
-      const scriptPath = yield* path
-        .fromFileUrl(new URL("../../../scripts/acp-replay-agent.ts", import.meta.url))
-        .pipe(Effect.orDie);
+      const scriptPath = yield* bundledReplayAgentPath;
       const adapter = yield* makeAcpRegistryAdapterV2({
         instanceId: ACP_REGISTRY_DEFAULT_INSTANCE_ID,
         settings: REPLAY_SETTINGS,

@@ -1,10 +1,78 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, describe, it } from "@effect/vitest";
+import { assert, describe, inject, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
-import { toMockAgentEnv, type AcpMockAgentOptions } from "./bundledAcpAgents.ts";
+import {
+  bundledAgentCompileCache,
+  bundledMockAgentPath,
+  bundledReplayAgentPath,
+  toMockAgentEnv,
+  useBundledAcpAgents,
+  type AcpMockAgentOptions,
+} from "./bundledAcpAgents.ts";
+import {
+  ACP_AGENTS_PROVIDED_KEY,
+  setup,
+  teardown,
+  type BundledAcpAgents,
+} from "./globalSetupAcpAgents.ts";
+
+describe("bundled ACP agents", () => {
+  useBundledAcpAgents();
+
+  it("receives the run-scoped bundles from Vitest global setup", () => {
+    const read = inject as unknown as (key: string) => unknown;
+    const bundles = read(ACP_AGENTS_PROVIDED_KEY) as Partial<BundledAcpAgents> | undefined;
+    assert.equal(typeof bundles, "object");
+    assert.equal(typeof bundles?.mock, "string");
+    assert.equal(typeof bundles?.replay, "string");
+  });
+
+  it.effect("resolves both agents to run-scoped JS bundles", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const mock = yield* bundledMockAgentPath;
+      const replay = yield* bundledReplayAgentPath;
+      const compileCache = yield* bundledAgentCompileCache;
+
+      assert.equal(path.basename(mock), "mock.mjs");
+      assert.equal(path.basename(replay), "replay.mjs");
+      assert.equal(path.dirname(mock), path.dirname(replay));
+      assert.equal(compileCache, path.join(path.dirname(mock), "compile-cache"));
+      assert.isTrue(yield* fs.exists(mock));
+      assert.isTrue(yield* fs.exists(replay));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("global setup provides both bundles and teardown removes their directory", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      let provided: BundledAcpAgents | undefined;
+      yield* Effect.promise(() =>
+        setup({
+          provide: (key, value) => {
+            assert.equal(key, ACP_AGENTS_PROVIDED_KEY);
+            provided = value as BundledAcpAgents;
+          },
+        }),
+      );
+      yield* Effect.addFinalizer(() => Effect.promise(() => teardown()));
+      if (provided === undefined) return assert.fail("global setup must provide bundles");
+      const bundles = provided;
+
+      assert.equal(path.basename(bundles.mock), "mock.mjs");
+      assert.equal(path.basename(bundles.replay), "replay.mjs");
+      assert.isTrue(yield* fs.exists(bundles.mock));
+      assert.isTrue(yield* fs.exists(bundles.replay));
+      yield* Effect.promise(() => teardown());
+      assert.isFalse(yield* fs.exists(bundles.directory));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+});
 
 const ALL_MOCK_OPTIONS: Required<AcpMockAgentOptions> = {
   requestLogPath: "/tmp/requests.jsonl",

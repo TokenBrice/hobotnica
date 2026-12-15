@@ -196,10 +196,6 @@ export function makeAcpReplayCompletenessAssertion(
   );
 }
 
-function acpReplayAgentArgs(scriptPath: string): ReadonlyArray<string> {
-  return ["--experimental-strip-types", scriptPath];
-}
-
 function holdGatedReplayLines(
   transcript: AcpReplayTranscript,
   replayGate: ProviderReplayGate,
@@ -260,7 +256,7 @@ export function makeAcpReplayRuntime(input: {
           ...runtimeInput,
           spawn: {
             command: process.execPath,
-            args: acpReplayAgentArgs(input.scriptPath),
+            args: [input.scriptPath],
             cwd: runtimeInput.cwd,
             env: {
               ...process.env,
@@ -805,11 +801,8 @@ export const makeAdvertisedCompactionHarness = Effect.fnUntraced(function* (
   environment: Readonly<Record<string, string>>,
 ) {
   const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const path = yield* Path.Path;
   const selfInvocation = yield* resolveSelfInvocation();
-  const mockAgentPath = yield* path.fromFileUrl(
-    new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
-  );
+  const mockAgentPath = yield* bundledMockAgentPath;
   const protocolEvents = yield* Queue.unbounded<EffectAcpProtocol.AcpProtocolLogEvent>();
   // Resolves after the adapter records what the agent advertised, so the refusal is deterministic.
   const commandsPublished = yield* Deferred.make<void>();

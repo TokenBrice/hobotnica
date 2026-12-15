@@ -42,7 +42,7 @@ import * as ProviderEventIngestor from "../orchestration-v2/ProviderEventIngesto
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
-import { toMockAgentEnv } from "../testUtils/bundledAcpAgents.ts";
+import { bundledMockAgentPath, toMockAgentEnv } from "../testUtils/bundledAcpAgents.ts";
 import { layerNodePlatform } from "../testUtils/layers.ts";
 
 const sqlite = SqliteTestkit.layerMemory;
@@ -127,9 +127,7 @@ it.live(
       const admitted: Array<string> = [];
       const key = {
         command: node,
-        args: [
-          yield* path.fromFileUrl(new URL("../../scripts/acp-mock-agent.ts", import.meta.url)),
-        ],
+        args: [yield* bundledMockAgentPath],
         neutralSpawnCwd: cwd,
         stateHome: home,
         instanceOnlyEnv: toMockAgentEnv({

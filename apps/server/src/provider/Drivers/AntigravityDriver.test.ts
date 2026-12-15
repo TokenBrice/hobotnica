@@ -43,7 +43,7 @@ import * as ModelManifestTestkit from "../ModelManifest.testkit.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import { knownProviderFailureMessage } from "@hobotnica/provider-core/server/failure";
-import { toMockAgentEnv } from "../../testUtils/bundledAcpAgents.ts";
+import { bundledMockAgentPath, toMockAgentEnv } from "../../testUtils/bundledAcpAgents.ts";
 import { resolveProviderCompatibility } from "../providerCompatibility.ts";
 import { AntigravityDriver } from "./AntigravityDriver.ts";
 import * as ProviderHostLive from "../ProviderHostLive.ts";
@@ -88,9 +88,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
   const baseEnv = yield* HostProcess.Environment;
   const root = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-antigravity-driver-" });
   const instanceId = ProviderInstanceId.make(path.basename(root));
-  const mockAgentPath = yield* path.fromFileUrl(
-    new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
-  );
+  const mockAgentPath = yield* bundledMockAgentPath;
   const requestLog = path.join(root, "requests.jsonl");
   const directories = yield* resolveAntigravityInstanceDirectories(config.stateDir, instanceId);
   const profileDirectory = directories.profile;

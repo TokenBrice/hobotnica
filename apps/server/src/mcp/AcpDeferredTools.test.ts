@@ -35,7 +35,7 @@ import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import * as McpToolAccessTestkit from "./McpToolAccess.testkit.ts";
-import { toMockAgentEnv } from "../testUtils/bundledAcpAgents.ts";
+import { bundledMockAgentPath, toMockAgentEnv } from "../testUtils/bundledAcpAgents.ts";
 import { layerNodePlatform } from "../testUtils/layers.ts";
 
 const environmentId = EnvironmentId.make("deferred-acp");
@@ -183,9 +183,7 @@ const openAgent = Effect.fn("AcpDeferredTools.openAgent")(function* (
 ) {
   const random = yield* SecureRandom.SecureRandom;
   const path = yield* Path.Path;
-  const script = yield* path.fromFileUrl(
-    new URL("../../scripts/acp-mock-agent.ts", import.meta.url),
-  );
+  const script = yield* bundledMockAgentPath;
   const stdio = yield* path.fromFileUrl(new URL("../bin.ts", import.meta.url));
   const options: AcpSessionRuntime.AcpSessionRuntimeOptions = {
     ...descriptors(credential, stdio, rawDeferred),

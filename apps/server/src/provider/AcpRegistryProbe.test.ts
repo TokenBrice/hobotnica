@@ -1,5 +1,4 @@
 import * as NodePath from "node:path";
-import * as NodeURL from "node:url";
 
 import { ProviderInstanceId } from "@hobotnica/contracts";
 import { AcpRegistrySettings } from "@hobotnica/provider-acp-registry/settings";
@@ -19,12 +18,10 @@ import {
   probeAcpRegistryConfiguration,
 } from "@hobotnica/provider-acp-registry/testing";
 import * as AcpRegistrySupport from "@hobotnica/provider-acp-registry/server/AcpRegistrySupport";
-import { toMockAgentEnv } from "../testUtils/bundledAcpAgents.ts";
+import { bundledMockAgentPath, toMockAgentEnv } from "../testUtils/bundledAcpAgents.ts";
 import { layerNodePlatform } from "../testUtils/layers.ts";
 
 const instanceId = ProviderInstanceId.make("acpRegistry_codex");
-const __dirname = NodePath.dirname(NodeURL.fileURLToPath(import.meta.url));
-const mockAgentPath = NodePath.join(__dirname, "../../scripts/acp-mock-agent.ts");
 const decodeSettings = Schema.decodeSync(AcpRegistrySettings);
 
 describe("ACP Registry probe", () => {
@@ -363,6 +360,7 @@ describe("ACP Registry probe", () => {
         const fs = yield* FileSystem.FileSystem;
         const directory = yield* fs.makeTempDirectoryScoped({ prefix: "acp-probe-delete-" });
         const requestLogPath = NodePath.join(directory, "requests.ndjson");
+        const mockAgentPath = yield* bundledMockAgentPath;
         const catalog = AcpRegistrySupport.AcpRegistryCatalog.of({
           inspect: () => Effect.die("unused inspect"),
           resolve: () =>
@@ -412,6 +410,7 @@ describe("ACP Registry probe", () => {
         const fs = yield* FileSystem.FileSystem;
         const directory = yield* fs.makeTempDirectoryScoped({ prefix: "acp-title-" });
         const requestLogPath = NodePath.join(directory, "requests.ndjson");
+        const mockAgentPath = yield* bundledMockAgentPath;
         let failResolution = false;
         const catalog = AcpRegistrySupport.AcpRegistryCatalog.of({
           inspect: () => Effect.die("unused inspect"),
@@ -540,6 +539,7 @@ describe("ACP Registry probe", () => {
       const fs = yield* FileSystem.FileSystem;
       const directory = yield* fs.makeTempDirectoryScoped({ prefix: "acp-title-" });
       const requestLogPath = NodePath.join(directory, "requests.ndjson");
+      const mockAgentPath = yield* bundledMockAgentPath;
       const resolvedEnvironments: Array<NodeJS.ProcessEnv> = [];
       const catalog = AcpRegistrySupport.AcpRegistryCatalog.of({
         inspect: () => Effect.die("unused inspect"),
@@ -709,6 +709,7 @@ describe("ACP Registry probe", () => {
       const fs = yield* FileSystem.FileSystem;
       const userSessions = "/home/test/.local/state/glm-acp-agent/sessions";
       const seen: Array<{ readonly directory: string | undefined; readonly existed: boolean }> = [];
+      const mockAgentPath = yield* bundledMockAgentPath;
       const catalog = AcpRegistrySupport.AcpRegistryCatalog.of({
         inspect: () => Effect.die("unused inspect"),
         resolve: (_settings, _cwd, environment = {}) =>

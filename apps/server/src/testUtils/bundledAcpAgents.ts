@@ -1,10 +1,12 @@
-import * as NodeServices from "@effect/platform-node/NodeServices";
-import { beforeAll } from "@effect/vitest";
-import * as Deferred from "effect/Deferred";
+import { beforeAll, inject } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
-import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+
+import {
+  ACP_AGENTS_PROVIDED_KEY,
+  buildAcpAgentBundles,
+  type BundledAcpAgents,
+} from "./globalSetupAcpAgents.ts";
 
 // A value `JSON.stringify` cannot encode (a function, `undefined`, a non-finite number, a bigint)
 // fails here instead of reaching the agent unset. Callers keep passing `unknown` payloads.
@@ -239,55 +241,46 @@ export function toMockAgentEnv(options: AcpMockAgentOptions): Record<string, str
   return env;
 }
 
-// Node spends ~0.5s loading the agent scripts' TypeScript module graph on every spawn;
-// a bundle built once per file starts in ~0.15s. Tests still talk to a real subprocess.
-const bundledAgents = Deferred.makeUnsafe<{
-  readonly mock: string;
-  readonly replay: string;
-  readonly compileCache: string;
-}>();
+// The Vitest global setup builds both agent bundles once per run and provides their paths.
+// Outside that setup, the first caller builds them lazily in its own process.
 
-export const bundledMockAgentPath = Deferred.await(bundledAgents).pipe(
-  Effect.map((agents) => agents.mock),
-);
+const isBundledAcpAgents = (value: unknown): value is BundledAcpAgents =>
+  typeof value === "object" &&
+  value !== null &&
+  typeof Reflect.get(value, "mock") === "string" &&
+  typeof Reflect.get(value, "replay") === "string" &&
+  typeof Reflect.get(value, "compileCache") === "string";
 
-export const bundledReplayAgentPath = Deferred.await(bundledAgents).pipe(
+const readProvidedBundles = (): BundledAcpAgents | undefined => {
+  try {
+    const read = inject as unknown as (key: string) => unknown;
+    const value = read(ACP_AGENTS_PROVIDED_KEY);
+    return isBundledAcpAgents(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+let lazyBundles: Promise<BundledAcpAgents> | undefined;
+
+const loadBundledAcpAgents = Effect.suspend((): Effect.Effect<BundledAcpAgents> => {
+  const provided = readProvidedBundles();
+  if (provided !== undefined) return Effect.succeed(provided);
+  lazyBundles ??= buildAcpAgentBundles();
+  const pending = lazyBundles;
+  return Effect.promise(() => pending);
+});
+
+export const bundledMockAgentPath = loadBundledAcpAgents.pipe(Effect.map((agents) => agents.mock));
+
+export const bundledReplayAgentPath = loadBundledAcpAgents.pipe(
   Effect.map((agents) => agents.replay),
 );
 
-export const bundledAgentCompileCache = Deferred.await(bundledAgents).pipe(
+export const bundledAgentCompileCache = loadBundledAcpAgents.pipe(
   Effect.map((agents) => agents.compileCache),
 );
 
-const bundleAgents = Effect.gen(function* () {
-  const fileSystem = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const outDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-acp-agents-" });
-  const input = {
-    mock: yield* path.fromFileUrl(new URL("../../scripts/acp-mock-agent.ts", import.meta.url)),
-    replay: yield* path.fromFileUrl(new URL("../../scripts/acp-replay-agent.ts", import.meta.url)),
-  };
-  const { build } = yield* Effect.promise(() => import("vite-plus"));
-  yield* Effect.promise(() =>
-    build({
-      configFile: false,
-      logLevel: "silent",
-      root: path.dirname(input.mock),
-      ssr: { noExternal: true },
-      build: {
-        ssr: true,
-        outDir,
-        rollupOptions: { input, output: { format: "es", entryFileNames: "[name].mjs" } },
-      },
-    }),
-  );
-  yield* Deferred.succeed(bundledAgents, {
-    mock: path.join(outDir, "mock.mjs"),
-    replay: path.join(outDir, "replay.mjs"),
-    compileCache: path.join(outDir, "compile-cache"),
-  });
-}).pipe(Effect.provide(NodeServices.layer));
-
 export function useBundledAcpAgents() {
-  beforeAll(() => bundleAgents);
+  beforeAll(() => loadBundledAcpAgents.pipe(Effect.asVoid));
 }

@@ -43,7 +43,12 @@ import * as AcpRegistrySupport from "@hobotnica/provider-acp-registry/server/Acp
 import * as AcpRegistryRuntimeCoordinator from "@hobotnica/provider-acp-registry/server/AcpRegistryRuntimeCoordinator";
 import { ACP_SESSION_MODE_OPTION_ID } from "@hobotnica/provider-acp/server/sessionConfig";
 import * as AcpSessionRuntime from "@hobotnica/provider-acp/server/AcpSessionRuntime";
-import { toMockAgentEnv, type AcpMockAgentOptions } from "../../testUtils/bundledAcpAgents.ts";
+import {
+  bundledMockAgentPath,
+  bundledReplayAgentPath,
+  toMockAgentEnv,
+  type AcpMockAgentOptions,
+} from "../../testUtils/bundledAcpAgents.ts";
 import {
   acpProcessFailure,
   type AcpAdapterV2RuntimeInput,
@@ -143,9 +148,7 @@ const openLocalReplaySession = Effect.fn("openLocalReplaySession")(function* (
   const path = yield* Path.Path;
   const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const replayDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-glm-lifecycle-" });
-  const scriptPath = yield* path.fromFileUrl(
-    new URL("../../../scripts/acp-replay-agent.ts", import.meta.url),
-  );
+  const scriptPath = yield* bundledReplayAgentPath;
   const transcript = yield* decodeAcpReplayTranscript(
     {
       provider: ACP_REGISTRY_PROVIDER,
@@ -491,9 +494,7 @@ describe("AcpRegistryAdapterV2", () => {
       );
       const instanceId = input.instanceId ?? ProviderInstanceId.make("acp-registry-stored-picks");
       let published: AcpRegistryLiveConfiguration | undefined;
-      const scriptPath = yield* path.fromFileUrl(
-        new URL("../../../scripts/acp-replay-agent.ts", import.meta.url),
-      );
+      const scriptPath = yield* bundledReplayAgentPath;
       const environment = input.environment;
       let catalogLayer = layerInjectedRuntimeCatalog;
       if (environment !== undefined) {
@@ -505,7 +506,7 @@ describe("AcpRegistryAdapterV2", () => {
             Effect.succeed({
               spawn: {
                 command: process.execPath,
-                args: ["--experimental-strip-types", scriptPath],
+                args: [scriptPath],
                 cwd,
                 env: {
                   ...process.env,
@@ -1434,9 +1435,7 @@ describe("AcpRegistryAdapterV2", () => {
   it.effect("the agent process env names the thread it serves", () =>
     Effect.gen(function* () {
       const selfInvocation = yield* resolveSelfInvocation();
-      const mockAgentPath = yield* (yield* Path.Path).fromFileUrl(
-        new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
-      );
+      const mockAgentPath = yield* bundledMockAgentPath;
       const endpoint = "http://127.0.0.1:43123/mcp";
       const instanceId = ProviderInstanceId.make("acp-registry-thread-env");
       const threadId = ThreadId.make("thread-acp-registry-thread-env");
@@ -1540,9 +1539,7 @@ describe("AcpRegistryAdapterV2", () => {
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
-        const mockAgentPath = yield* path.fromFileUrl(
-          new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
-        );
+        const mockAgentPath = yield* bundledMockAgentPath;
         const logs = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-glm-http-mcp-" });
         const requestLog = path.join(logs, "requests.ndjson");
         type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
@@ -1646,9 +1643,7 @@ describe("AcpRegistryAdapterV2", () => {
   }) {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const mockAgentPath = yield* path.fromFileUrl(
-      new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
-    );
+    const mockAgentPath = yield* bundledMockAgentPath;
     const logs = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-glm-mcp-fallback-" });
     const requestLog = path.join(logs, "requests.ndjson");
     type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];

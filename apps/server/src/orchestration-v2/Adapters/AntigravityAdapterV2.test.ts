@@ -43,7 +43,7 @@ import * as ProviderHost from "@hobotnica/provider-core/server/ProviderHost";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as TestProviderHost from "@hobotnica/provider-testing/TestProviderHost";
 import type * as AcpSessionRuntime from "@hobotnica/provider-acp/server/AcpSessionRuntime";
-import { toMockAgentEnv } from "../../testUtils/bundledAcpAgents.ts";
+import { bundledMockAgentPath, toMockAgentEnv } from "../../testUtils/bundledAcpAgents.ts";
 import { makeAcpAdapterV2 } from "@hobotnica/provider-acp/server/adapter";
 import {
   makeAntigravityAcpRuntime,
@@ -230,9 +230,7 @@ describe("AntigravityAdapterV2 compaction", () => {
         const fileSystem = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const crypto = yield* SecureRandom.SecureRandom;
-        const mockAgentPath = yield* path.fromFileUrl(
-          new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
-        );
+        const mockAgentPath = yield* bundledMockAgentPath;
         const logs = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-ag-compact-" });
         const requestLog = path.join(logs, "requests.ndjson");
         const instanceId = ProviderInstanceId.make("antigravity-compaction-test");
@@ -420,9 +418,7 @@ describe("AntigravityAdapterV2 client file system", () => {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const host = yield* ProviderHost.ProviderHost;
-      const mockAgentPath = yield* path.fromFileUrl(
-        new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
-      );
+      const mockAgentPath = yield* bundledMockAgentPath;
       type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
       // effect-acp keeps the last handler registered per method; so does this.
       let readTextFile: Parameters<RuntimeService["handleReadTextFile"]>[0] | undefined;
@@ -575,9 +571,7 @@ describe("AntigravityAdapterV2 workspace changes", () => {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const crypto = yield* SecureRandom.SecureRandom;
-      const mockAgentPath = yield* path.fromFileUrl(
-        new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
-      );
+      const mockAgentPath = yield* bundledMockAgentPath;
       type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
       const promptReceived = yield* Deferred.make<Parameters<RuntimeService["prompt"]>[0]>();
       const host = yield* ProviderHost.ProviderHost;
@@ -729,12 +723,9 @@ describe("AntigravityAdapterV2 html_render pages", () => {
   it.effect("shows the page html_render published when the agent reports only a summary", () =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const path = yield* Path.Path;
       const crypto = yield* SecureRandom.SecureRandom;
       const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
-      const mockAgentPath = yield* path.fromFileUrl(
-        new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
-      );
+      const mockAgentPath = yield* bundledMockAgentPath;
       type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
       let sessionUpdate: Parameters<RuntimeService["handleSessionUpdate"]>[0] | undefined;
       const instanceId = ProviderInstanceId.make("antigravity-html-render-test");
@@ -1017,12 +1008,9 @@ describe("AntigravityAdapterV2 html_render pages", () => {
     () =>
       Effect.gen(function* () {
         const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-        const path = yield* Path.Path;
         const crypto = yield* SecureRandom.SecureRandom;
         const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
-        const mockAgentPath = yield* path.fromFileUrl(
-          new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
-        );
+        const mockAgentPath = yield* bundledMockAgentPath;
         type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
         let sessionUpdate: Parameters<RuntimeService["handleSessionUpdate"]>[0] | undefined;
         let promptIndex = 0;
@@ -1350,9 +1338,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
   const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const path = yield* Path.Path;
   const crypto = yield* SecureRandom.SecureRandom;
-  const mockAgentPath = yield* path.fromFileUrl(
-    new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
-  );
+  const mockAgentPath = yield* bundledMockAgentPath;
   type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
   let sessionUpdate: Parameters<RuntimeService["handleSessionUpdate"]>[0] | undefined;
   let requestPermission: Parameters<RuntimeService["handleRequestPermission"]>[0] | undefined;
@@ -3410,9 +3396,7 @@ describe("AntigravityAdapterV2 subagent reads", () => {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const crypto = yield* SecureRandom.SecureRandom;
-      const mockAgentPath = yield* path.fromFileUrl(
-        new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
-      );
+      const mockAgentPath = yield* bundledMockAgentPath;
       const workspace = yield* fileSystem.makeTempDirectoryScoped({
         prefix: "t3-antigravity-reads-",
       });
@@ -3605,11 +3589,8 @@ describe("AntigravityAdapterV2 runtime mode ceiling", () => {
   ) =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const path = yield* Path.Path;
       const crypto = yield* SecureRandom.SecureRandom;
-      const mockAgentPath = yield* path.fromFileUrl(
-        new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
-      );
+      const mockAgentPath = yield* bundledMockAgentPath;
       type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
       const modesSet: Array<string> = [];
       const instanceId = ProviderInstanceId.make("antigravity-ceiling-test");
@@ -3685,11 +3666,8 @@ describe("AntigravityAdapterV2 runtime mode ceiling", () => {
     (runtimeMode) =>
       Effect.gen(function* () {
         const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-        const path = yield* Path.Path;
         const crypto = yield* SecureRandom.SecureRandom;
-        const mockAgentPath = yield* path.fromFileUrl(
-          new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
-        );
+        const mockAgentPath = yield* bundledMockAgentPath;
         const wireModes: Array<string> = [];
         let runtime: AcpSessionRuntime.AcpSessionRuntime["Service"] | undefined;
         const instanceId = ProviderInstanceId.make("antigravity-native-mode-test");
@@ -3741,11 +3719,8 @@ describe("AntigravityAdapterV2 runtime mode ceiling", () => {
   it.effect("leaving Plan keeps the permission mode the thread has now", () =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const path = yield* Path.Path;
       const crypto = yield* SecureRandom.SecureRandom;
-      const mockAgentPath = yield* path.fromFileUrl(
-        new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
-      );
+      const mockAgentPath = yield* bundledMockAgentPath;
       let runtime: AcpSessionRuntime.AcpSessionRuntime["Service"] | undefined;
       const instanceId = ProviderInstanceId.make("antigravity-plan-exit-test");
       const adapter = yield* makeAntigravityAdapterV2({
@@ -3828,9 +3803,7 @@ describe("AntigravityAdapterV2 session system prompt", () => {
         const fileSystem = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const crypto = yield* SecureRandom.SecureRandom;
-        const mockAgentPath = yield* path.fromFileUrl(
-          new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
-        );
+        const mockAgentPath = yield* bundledMockAgentPath;
         const logs = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-antigravity-log-" });
         const requestLog = path.join(logs, "requests.ndjson");
         type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
@@ -3979,11 +3952,8 @@ describe("AntigravityAdapterV2 update_steps checklist", () => {
   it.effect("shows agy's update_steps calls as the thread's task list, not tool rows", () =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const path = yield* Path.Path;
       const crypto = yield* SecureRandom.SecureRandom;
-      const mockAgentPath = yield* path.fromFileUrl(
-        new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
-      );
+      const mockAgentPath = yield* bundledMockAgentPath;
       type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
       let sessionUpdate: Parameters<RuntimeService["handleSessionUpdate"]>[0] | undefined;
       const instanceId = ProviderInstanceId.make("antigravity-update-steps-test");

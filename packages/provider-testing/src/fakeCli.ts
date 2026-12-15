@@ -12,24 +12,23 @@ export interface FakeCliOptions {
   readonly platform?: NodeJS.Platform;
 }
 
+const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+
 /** Returns a POSIX shell launcher or Windows .cmd shim; shebang files are not executable on Windows. */
 export function writeFakeCli(options: FakeCliOptions): string {
   NodeFS.mkdirSync(options.directory, { recursive: true });
-  const stubPath = NodePath.join(options.directory, `${options.name}-stub.mjs`);
   // JSON sidecars avoid shell quoting failures for arbitrary environment values.
   const envPath = NodePath.join(options.directory, `${options.name}-env.json`);
   NodeFS.writeFileSync(envPath, JSON.stringify(options.env ?? {}), "utf8");
-  NodeFS.writeFileSync(
-    stubPath,
-    [
-      'import { readFileSync as readFakeCliEnv } from "node:fs";',
-      `Object.assign(process.env, JSON.parse(readFakeCliEnv(${JSON.stringify(envPath)}, "utf8")));`,
-      options.source,
-    ].join("\n"),
-    "utf8",
-  );
+  const stubSource = [
+    'import { readFileSync as readFakeCliEnv } from "node:fs";',
+    `Object.assign(process.env, JSON.parse(readFakeCliEnv(${JSON.stringify(envPath)}, "utf8")));`,
+    options.source,
+  ].join("\n");
 
   if ((options.platform ?? HostProcess.Platform.defaultValue()) === "win32") {
+    const stubPath = NodePath.join(options.directory, `${options.name}-stub.mjs`);
+    NodeFS.writeFileSync(stubPath, stubSource, "utf8");
     const launcherPath = NodePath.join(options.directory, `${options.name}.cmd`);
     NodeFS.writeFileSync(
       launcherPath,
@@ -42,11 +41,20 @@ export function writeFakeCli(options: FakeCliOptions): string {
   }
 
   const launcherPath = NodePath.join(options.directory, options.name);
-  NodeFS.writeFileSync(
-    launcherPath,
-    ["#!/bin/sh", `exec node "$(dirname "$0")/${options.name}-stub.mjs" "$@"`, ""].join("\n"),
-    "utf8",
-  );
+  const nodePath = process.execPath;
+  // Linux caps shebang lines at 255 bytes and splits the interpreter path on whitespace, so a
+  // long or spaced node path falls back to a shell exec with no extra parent process.
+  if (!/\s/.test(nodePath) && nodePath.length <= 120) {
+    NodeFS.writeFileSync(launcherPath, `#!${nodePath}\n${stubSource}`, "utf8");
+  } else {
+    const stubPath = NodePath.join(options.directory, `${options.name}-stub.mjs`);
+    NodeFS.writeFileSync(stubPath, stubSource, "utf8");
+    NodeFS.writeFileSync(
+      launcherPath,
+      ["#!/bin/sh", `exec ${shellQuote(nodePath)} ${shellQuote(stubPath)} "$@"`, ""].join("\n"),
+      "utf8",
+    );
+  }
   NodeFS.chmodSync(launcherPath, 0o755);
   return launcherPath;
 }

@@ -759,9 +759,7 @@ describe("AcpAdapterV2", () => {
             transcript,
             statusPath,
             fileSystem,
-            scriptPath: yield* path.fromFileUrl(
-              new URL("../../../scripts/acp-replay-agent.ts", import.meta.url),
-            ),
+            scriptPath: yield* bundledReplayAgentPath,
             childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
           }),
         },
@@ -823,11 +821,8 @@ describe("AcpAdapterV2", () => {
   it.live("enables model switching when session/load answers with a model after replay idle", () =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const path = yield* Path.Path;
       const selfInvocation = yield* resolveSelfInvocation();
-      const mockAgentPath = yield* path.fromFileUrl(
-        new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
-      );
+      const mockAgentPath = yield* bundledMockAgentPath;
       const lateConfigOptions = yield* Deferred.make<void>();
       let acpRuntime: AcpSessionRuntime.AcpSessionRuntime["Service"] | undefined;
       const publishedConfigurations: Array<ReadonlyArray<EffectAcpSchema.SessionConfigOption>> = [];
@@ -902,11 +897,8 @@ describe("AcpAdapterV2", () => {
   it.live("applies the thread's model after a late session/load that lands during open", () =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const path = yield* Path.Path;
       const selfInvocation = yield* resolveSelfInvocation();
-      const mockAgentPath = yield* path.fromFileUrl(
-        new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
-      );
+      const mockAgentPath = yield* bundledMockAgentPath;
       const protocolEvents = yield* Queue.unbounded<EffectAcpProtocol.AcpProtocolLogEvent>();
       const adoptionHandled = yield* Deferred.make<void>();
       const adopted = yield* Deferred.make<void>();
@@ -1011,11 +1003,8 @@ describe("AcpAdapterV2", () => {
     (adoptedBeforeConfiguration) =>
       Effect.gen(function* () {
         const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-        const path = yield* Path.Path;
         const selfInvocation = yield* resolveSelfInvocation();
-        const mockAgentPath = yield* path.fromFileUrl(
-          new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
-        );
+        const mockAgentPath = yield* bundledMockAgentPath;
         const protocolEvents = yield* Queue.unbounded<EffectAcpProtocol.AcpProtocolLogEvent>();
         const adopted = yield* Deferred.make<void>();
         const adoptionHandled = yield* Deferred.make<void>();
@@ -1216,11 +1205,8 @@ describe("AcpAdapterV2", () => {
   it.effect("persists context usage the agent reports after its prompt settles", () =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const path = yield* Path.Path;
       const selfInvocation = yield* resolveSelfInvocation();
-      const mockAgentPath = yield* path.fromFileUrl(
-        new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
-      );
+      const mockAgentPath = yield* bundledMockAgentPath;
       type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
       let sessionUpdateHandler: Parameters<RuntimeService["handleSessionUpdate"]>[0] | undefined;
       const promptStarted = yield* Deferred.make<void>();
