@@ -11,6 +11,7 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
@@ -796,10 +797,34 @@ describe("planChecks test selection", () => {
     const serial = "apps/server/src/http.test.ts";
     const browser = "apps/server/src/htmlRender/HtmlRender.browser.test.ts";
     const transfer = "apps/server/integration/transferBudgetV2.integration.test.ts";
-    const plan = await planFor(
-      ["scripts/check-changed.test.ts", parallel, serial, browser, transfer],
-      concurrency,
+    const serialManifestPath = NodePath.join(
+      repoRoot,
+      "apps/server/src/testUtils/serialServerTests.json",
     );
+    const serialManifestFixture = JSON.stringify([
+      { file: "src/http.test.ts", reason: "lane separation test fixture" },
+    ]);
+    const layerWithSerialFixture = Layer.effect(
+      FileSystem.FileSystem,
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        return {
+          ...fs,
+          readFileString: (filePath: string, encoding?: string) =>
+            NodePath.resolve(filePath) === serialManifestPath
+              ? Effect.succeed(serialManifestFixture)
+              : fs.readFileString(filePath, encoding),
+        };
+      }),
+    ).pipe(Layer.provideMerge(NodeServices.layer));
+    const plan = await planChecks(
+      repoRoot,
+      ["scripts/check-changed.test.ts", parallel, serial, browser, transfer],
+      readWorkspace(),
+      concurrency,
+      discover,
+      true,
+    ).pipe(Effect.provide(layerWithSerialFixture), Effect.runPromise);
     const workers = Math.min(concurrency, 4);
     const lanes = [
       { name: "parallel", weight: workers, files: [parallel, ...broadTests.scripts] },
