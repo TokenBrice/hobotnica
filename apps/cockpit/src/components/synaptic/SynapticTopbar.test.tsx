@@ -1,6 +1,6 @@
 import type { Root } from "react-dom/client";
 import { act, Profiler } from "react";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { setLanguage } from "../../i18n/index.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
@@ -407,5 +407,147 @@ describe("SynapticTopbar", () => {
     expect(lens.querySelector(".syn-topbar-lens-detail")?.textContent).toBe(
       "ORCHESTRATORS 1 · ACTIVE AGENTS 2",
     );
+  });
+
+  it("fires finite Overdrive WAAPI impulses on real fleet transitions and flags only genuine faults (never full-access)", () => {
+    seedTopbarState();
+    const fakeAnim = {
+      cancel: vi.fn(),
+      finished: Promise.resolve(),
+    } as unknown as Animation;
+
+    act(() => {
+      root.render(<SynapticTopbar compact={false} />);
+    });
+
+    const topbar = container.querySelector<HTMLElement>('[data-slot="synaptic-topbar"]')!;
+    const rail = topbar.querySelector<HTMLElement>("[data-overdrive-impulse-rail]")!;
+    expect(rail).not.toBeNull();
+    const animate = vi.fn<HTMLElement["animate"]>().mockReturnValue(fakeAnim);
+    rail.animate = animate;
+
+    // Stealth and Tactical never fire WAAPI impulses or set Overdrive fault state.
+    document.documentElement.dataset.hud = "stealth";
+    act(() => {
+      useCockpitStore.setState({
+        hudIntensity: "stealth",
+        subagentTelemetryByKey: {
+          "seat-1": makeTelemetryEntry({
+            key: "seat-1",
+            owningThreadId: "thread-1",
+            subagentId: "seat-1",
+            phase: "failed",
+          }),
+        },
+      });
+    });
+    expect(animate).not.toHaveBeenCalled();
+    expect(topbar.getAttribute("data-overdrive-fault")).toBeNull();
+
+    // Enter Overdrive with full-access thread/settings: zero fault state and no spurious mount impulse.
+    document.documentElement.dataset.hud = "overdrive";
+    try {
+      act(() => {
+        useCockpitStore.setState((state) => ({
+          hudIntensity: "overdrive",
+          settings: { defaultRuntimeMode: "full-access" } as never,
+          shell: {
+            ...state.shell,
+            threadsById: {
+              "thread-1": makeThreadShell("thread-1", {
+                projectId: "proj-1",
+                title: "Full-access thread",
+                runtimeMode: "full-access",
+              }),
+            },
+          },
+          subagentTelemetryByKey: {},
+        }));
+      });
+      expect(topbar.getAttribute("data-overdrive-fault")).toBeNull();
+      expect(animate).not.toHaveBeenCalled();
+
+      // New active subagent wave fan-out -> cyan impulse.
+      act(() => {
+        useCockpitStore.setState({
+          subagentTelemetryByKey: {
+            "seat-1": makeTelemetryEntry({
+              key: "seat-1",
+              owningThreadId: "thread-1",
+              subagentId: "seat-1",
+              phase: "tool_running",
+            }),
+          },
+        });
+      });
+      expect(animate).toHaveBeenCalledTimes(1);
+      expect(rail.dataset.impulseTone).toBe("cyan");
+      expect(topbar.getAttribute("data-overdrive-fault")).toBeNull();
+
+      // Seat settlement -> success impulse.
+      act(() => {
+        useCockpitStore.setState({
+          subagentTelemetryByKey: {
+            "seat-1": makeTelemetryEntry({
+              key: "seat-1",
+              owningThreadId: "thread-1",
+              subagentId: "seat-1",
+              phase: "completed",
+              completedAtMs: 2_000,
+            }),
+          },
+        });
+      });
+      expect(animate).toHaveBeenCalledTimes(2);
+      expect(rail.dataset.impulseTone).toBe("success");
+      expect(topbar.getAttribute("data-overdrive-fault")).toBeNull();
+
+      // Genuine fault: shared-edit collision -> fault impulse + data-overdrive-fault="true".
+      act(() => {
+        useCockpitStore.setState({
+          subagentTelemetryByKey: {
+            "seat-a": makeTelemetryEntry({
+              key: "seat-a",
+              owningThreadId: "thread-1",
+              subagentId: "seat-a",
+              phase: "tool_running",
+              cwd: "/repo",
+              workingSet: [{ path: "src/app.ts", op: "edit", at: 1_000, source: "push" }],
+            }),
+            "seat-b": makeTelemetryEntry({
+              key: "seat-b",
+              owningThreadId: "thread-1",
+              subagentId: "seat-b",
+              phase: "tool_running",
+              cwd: "/repo",
+              workingSet: [{ path: "./src/app.ts", op: "write", at: 1_100, source: "push" }],
+            }),
+          },
+        });
+      });
+      expect(animate).toHaveBeenCalledTimes(3);
+      expect(rail.dataset.impulseTone).toBe("fault");
+      expect(topbar.getAttribute("data-overdrive-fault")).toBe("true");
+
+      // Clearing seats clears fault, then exhausted quota raises genuine fault.
+      act(() => {
+        useCockpitStore.setState({
+          subagentTelemetryByKey: {},
+          providers: [
+            makeClaudeProvider({
+              usageLimits: {
+                checkedAt: T0,
+                windows: [{ kind: "session", id: "session", label: "5h", usedPercent: 100 }],
+              },
+            }),
+          ],
+        });
+      });
+      expect(animate).toHaveBeenCalledTimes(4);
+      expect(rail.dataset.impulseTone).toBe("fault");
+      expect(topbar.getAttribute("data-overdrive-fault")).toBe("true");
+    } finally {
+      delete document.documentElement.dataset.hud;
+    }
   });
 });

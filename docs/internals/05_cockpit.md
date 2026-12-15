@@ -99,13 +99,26 @@ Localize interface copy at render time. Keep identifiers, drafts, agent content,
 ## CSS and markup rules
 
 [`cssAudit.test.ts`](../../apps/cockpit/src/styles/cssAudit.test.ts) scans every non-test cockpit
-`.css`, `.ts`, and `.tsx` file, including lazily loaded stylesheets, and rejects:
+`.css`, `.ts`, and `.tsx` file, including lazily loaded stylesheets, and permanently rejects:
 
-- `backdrop-filter` and `backdrop-blur*`, `@keyframes`, `infinite` animations, and looping
+- `backdrop-filter` and `backdrop-blur*`, CSS `@keyframes`, `infinite` animations, and looping
   `animate-*` classes.
 - `VITE_HTTP_URL` / `VITE_WS_URL` (dev is single-origin) and `allow-same-origin` in iframe sandboxes.
 - `data:image/` URLs in component source, a `<textarea>` without `overflow-x-hidden`, hardcoded brand
   violet or warning amber outside tokens, and any Tailwind entry other than `tokens.css`.
+
+### Motion policy
+
+CSS `@keyframes`, `backdrop-filter`, and infinite or looping animations remain permanently banned.
+Strictly finite, single-shot Web Animations API (`Element.animate`) event impulses are permitted
+exclusively through [`triggerHudImpulse()`](../../apps/cockpit/src/state/hudImpulse.ts):
+
+- Compositor-only (`transform` and `opacity`), `<= 400ms` duration, `iterations: 1`, zero timers,
+  and 0% idle CPU.
+- Active only in `Overdrive` HUD (`data-hud="overdrive"`) and automatically skipped in `Stealth` /
+  `Tactical` HUDs or when `prefers-reduced-motion: reduce` is active.
+- Triggered only on genuine state transitions (such as subagent wave fan-out, seat settlement, or
+  new fault/collision events), never on polling loops or idle ticks.
 
 ## Escape arbitration
 
