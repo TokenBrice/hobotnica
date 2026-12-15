@@ -779,6 +779,96 @@ mod tests {
         launch_target(args.iter().map(|arg| (*arg).to_owned()))
     }
 
+    const TEST_BOOT_PID: u32 = 4242;
+    const TEST_BOOT_STARTED_AT: &str = "2026-12-14T10:00:00Z";
+
+    fn boot_record(pid: u32, started_at: &str) -> (u32, String) {
+        (pid, started_at.to_owned())
+    }
+
+    fn test_boot() -> (u32, String) {
+        boot_record(TEST_BOOT_PID, TEST_BOOT_STARTED_AT)
+    }
+
+    /// Drives `ServerRecovery`'s probe -> observe poll loop and counts loopback
+    /// HTTP probes across simulated ticks.
+    struct ServerRecoveryFixture {
+        recovery: ServerRecovery,
+        boot: (u32, String),
+        http_probes: u32,
+    }
+
+    impl ServerRecoveryFixture {
+        fn new(boot: (u32, String)) -> Self {
+            Self {
+                recovery: ServerRecovery::default(),
+                boot,
+                http_probes: 0,
+            }
+        }
+
+        fn seeded() -> Self {
+            let mut fixture = Self::new(test_boot());
+            let outcome = fixture.poll(true, |_| Some(1000), || true);
+            assert!(outcome.ready);
+            assert!(outcome.probed_http);
+            assert_eq!(outcome.starttime, Some(1000));
+            assert_eq!(fixture.http_probes, 1);
+            fixture
+        }
+
+        fn probe(
+            &mut self,
+            recovering: bool,
+            manual: bool,
+            direct_http_owner: bool,
+            boot: Option<&(u32, String)>,
+            read_starttime: impl FnMut(u32) -> Option<u64>,
+            probe_http: impl FnOnce() -> bool,
+        ) -> ProbeOutcome {
+            let Self {
+                recovery,
+                http_probes,
+                ..
+            } = self;
+            recovery.probe_readiness(
+                recovering,
+                manual,
+                direct_http_owner,
+                boot,
+                read_starttime,
+                || {
+                    *http_probes += 1;
+                    probe_http()
+                },
+            )
+        }
+
+        fn poll(
+            &mut self,
+            direct_http_owner: bool,
+            read_starttime: impl FnMut(u32) -> Option<u64>,
+            probe_http: impl FnOnce() -> bool,
+        ) -> ProbeOutcome {
+            let boot = self.boot.clone();
+            let outcome = self.probe(
+                false,
+                false,
+                direct_http_owner,
+                Some(&boot),
+                read_starttime,
+                probe_http,
+            );
+            self.recovery.observe(
+                outcome.ready,
+                Some(boot),
+                outcome.starttime,
+                outcome.probed_http,
+            );
+            outcome
+        }
+    }
+
     #[test]
     fn desktop_capability_grants_no_js_ipc_permissions() {
         let capability: serde_json::Value =
@@ -999,44 +1089,26 @@ mod tests {
 
     #[test]
     fn idle_probe_short_circuits_for_same_live_runtime_and_falls_back_on_changes() {
-        let mut recovery = ServerRecovery::default();
-        let boot_a = (4242, "2026-12-14T10:00:00Z".to_string());
-        let boot_same_pid_new_start = (4242, "2026-12-14T10:05:00Z".to_string());
-        let boot_new_pid = (9999, "2026-12-14T10:00:00Z".to_string());
+        let boot_a = test_boot();
+        let boot_same_pid_new_start = boot_record(4242, "2026-12-14T10:05:00Z");
+        let boot_new_pid = boot_record(9999, "2026-12-14T10:00:00Z");
 
         // Initial check before readiness is observed must probe HTTP.
-        let mut http_probes = 0;
-        let outcome = recovery.probe_readiness(
-            false,
-            false,
-            true,
-            Some(&boot_a),
-            |pid| (pid == 4242).then_some(1000),
-            || {
-                http_probes += 1;
-                true
-            },
-        );
+        let mut fixture = ServerRecoveryFixture::new(boot_a.clone());
+        let outcome = fixture.poll(true, |pid| (pid == 4242).then_some(1000), || true);
         assert!(outcome.ready);
         assert!(outcome.probed_http);
         assert_eq!(outcome.starttime, Some(1000));
-        assert_eq!(http_probes, 1);
-        recovery.observe(
-            outcome.ready,
-            Some(boot_a.clone()),
-            outcome.starttime,
-            outcome.probed_http,
-        );
+        assert_eq!(fixture.http_probes, 1);
 
         // Idle poll with the same live (pid, started_at, starttime) skips the loopback HTTP probe.
-        let outcome = recovery.probe_readiness(
+        let outcome = fixture.probe(
             false,
             false,
             true,
             Some(&boot_a),
             |pid| (pid == 4242).then_some(1000),
             || {
-                http_probes += 1;
                 panic!(
                     "idle poll should not hit HTTP when same runtime PID and starttime are alive"
                 );
@@ -1044,105 +1116,56 @@ mod tests {
         );
         assert!(outcome.ready);
         assert!(!outcome.probed_http);
-        assert!(!recovery.restarted(Some(&boot_a)));
-        assert_eq!(http_probes, 1);
+        assert!(!fixture.recovery.restarted(Some(&boot_a)));
+        assert_eq!(fixture.http_probes, 1);
 
         // Manual or recovering polls always perform full HTTP readiness checks.
         for (recovering, manual) in [(true, false), (false, true), (true, true)] {
-            let before = http_probes;
-            let outcome = recovery.probe_readiness(
+            let before = fixture.http_probes;
+            let outcome = fixture.probe(
                 recovering,
                 manual,
                 true,
                 Some(&boot_a),
                 |_| Some(1000),
-                || {
-                    http_probes += 1;
-                    true
-                },
+                || true,
             );
             assert!(outcome.ready);
             assert!(outcome.probed_http);
-            assert_eq!(http_probes, before + 1);
+            assert_eq!(fixture.http_probes, before + 1);
         }
 
         // Changed started_at or changed PID falls back to HTTP probe and reports restart.
         for changed in [&boot_same_pid_new_start, &boot_new_pid] {
-            let before = http_probes;
-            let outcome = recovery.probe_readiness(
-                false,
-                false,
-                true,
-                Some(changed),
-                |_| Some(1000),
-                || {
-                    http_probes += 1;
-                    true
-                },
-            );
+            let before = fixture.http_probes;
+            let outcome = fixture.probe(false, false, true, Some(changed), |_| Some(1000), || true);
             assert!(outcome.ready);
             assert!(outcome.probed_http);
-            assert_eq!(http_probes, before + 1);
-            assert!(recovery.restarted(Some(changed)));
+            assert_eq!(fixture.http_probes, before + 1);
+            assert!(fixture.recovery.restarted(Some(changed)));
         }
 
         // Missing runtime record falls back to HTTP probe.
-        let before = http_probes;
-        let outcome = recovery.probe_readiness(
-            false,
-            false,
-            true,
-            None,
-            |_| Some(1000),
-            || {
-                http_probes += 1;
-                true
-            },
-        );
+        let before = fixture.http_probes;
+        let outcome = fixture.probe(false, false, true, None, |_| Some(1000), || true);
         assert!(outcome.ready);
         assert!(outcome.probed_http);
-        assert_eq!(http_probes, before + 1);
+        assert_eq!(fixture.http_probes, before + 1);
 
         // Dead PID with the same runtime record falls back to HTTP probe and loses readiness.
-        let before = http_probes;
-        let outcome = recovery.probe_readiness(
-            false,
-            false,
-            true,
-            Some(&boot_a),
-            |_| None,
-            || {
-                http_probes += 1;
-                false
-            },
-        );
+        let before = fixture.http_probes;
+        let outcome = fixture.poll(true, |_| None, || false);
         assert!(!outcome.ready);
         assert!(outcome.probed_http);
-        assert_eq!(http_probes, before + 1);
-        recovery.observe(
-            outcome.ready,
-            Some(boot_a.clone()),
-            outcome.starttime,
-            outcome.probed_http,
-        );
-        assert!(recovery.lost_readiness);
+        assert_eq!(fixture.http_probes, before + 1);
+        assert!(fixture.recovery.lost_readiness);
 
         // After readiness is lost, the next poll cannot skip HTTP even if PID looks alive.
-        let before = http_probes;
-        let outcome = recovery.probe_readiness(
-            false,
-            false,
-            true,
-            Some(&boot_a),
-            |_| Some(1000),
-            || {
-                http_probes += 1;
-                true
-            },
-        );
+        let before = fixture.http_probes;
+        let outcome = fixture.probe(false, false, true, Some(&boot_a), |_| Some(1000), || true);
         assert!(outcome.ready);
         assert!(outcome.probed_http);
-        assert_eq!(http_probes, before + 1);
+        assert_eq!(fixture.http_probes, before + 1);
     }
 
     #[test]
@@ -1192,152 +1215,44 @@ mod tests {
 
     #[test]
     fn idle_probe_detects_pid_reuse_via_starttime_mismatch() {
-        let mut recovery = ServerRecovery::default();
-        let boot = (4242, "2026-12-14T10:00:00Z".to_string());
-        let mut http_probes = 0;
-
-        let initial = recovery.probe_readiness(
-            false,
-            false,
-            true,
-            Some(&boot),
-            |_| Some(1000),
-            || {
-                http_probes += 1;
-                true
-            },
-        );
-        recovery.observe(
-            initial.ready,
-            Some(boot.clone()),
-            initial.starttime,
-            initial.probed_http,
-        );
-        assert_eq!(http_probes, 1);
+        let mut fixture = ServerRecoveryFixture::seeded();
 
         // Same PID with a different kernel starttime (PID reuse) must force an HTTP probe.
-        let reused = recovery.probe_readiness(
-            false,
-            false,
-            true,
-            Some(&boot),
-            |_| Some(2500),
-            || {
-                http_probes += 1;
-                false
-            },
-        );
+        let reused = fixture.poll(true, |_| Some(2500), || false);
         assert!(!reused.ready);
         assert!(reused.probed_http);
-        assert_eq!(http_probes, 2);
-        recovery.observe(
-            reused.ready,
-            Some(boot),
-            reused.starttime,
-            reused.probed_http,
-        );
-        assert!(recovery.lost_readiness);
+        assert_eq!(fixture.http_probes, 2);
+        assert!(fixture.recovery.lost_readiness);
     }
 
     #[test]
     fn idle_probe_forces_periodic_http_check_after_skip_limit() {
-        let mut recovery = ServerRecovery::default();
-        let boot = (4242, "2026-12-14T10:00:00Z".to_string());
-        let mut http_probes = 0;
-
-        let initial = recovery.probe_readiness(
-            false,
-            false,
-            true,
-            Some(&boot),
-            |_| Some(1000),
-            || {
-                http_probes += 1;
-                true
-            },
-        );
-        recovery.observe(
-            initial.ready,
-            Some(boot.clone()),
-            initial.starttime,
-            initial.probed_http,
-        );
-        assert_eq!(http_probes, 1);
+        let mut fixture = ServerRecoveryFixture::seeded();
 
         for _ in 0..MAX_CONSECUTIVE_IDLE_SKIPS {
-            let skipped = recovery.probe_readiness(
-                false,
-                false,
-                true,
-                Some(&boot),
-                |_| Some(1000),
-                || {
-                    http_probes += 1;
-                    true
-                },
-            );
+            let skipped = fixture.poll(true, |_| Some(1000), || true);
             assert!(skipped.ready);
             assert!(!skipped.probed_http);
-            recovery.observe(
-                skipped.ready,
-                Some(boot.clone()),
-                skipped.starttime,
-                skipped.probed_http,
-            );
         }
-        assert_eq!(http_probes, 1);
+        assert_eq!(fixture.http_probes, 1);
 
         // The next idle tick hits the bound and runs a real HTTP probe to catch wedged listeners.
-        let periodic = recovery.probe_readiness(
-            false,
-            false,
-            true,
-            Some(&boot),
-            |_| Some(1000),
-            || {
-                http_probes += 1;
-                false
-            },
-        );
+        let periodic = fixture.poll(true, |_| Some(1000), || false);
         assert!(!periodic.ready);
         assert!(periodic.probed_http);
-        assert_eq!(http_probes, 2);
-        recovery.observe(
-            periodic.ready,
-            Some(boot),
-            periodic.starttime,
-            periodic.probed_http,
-        );
-        assert!(recovery.lost_readiness);
+        assert_eq!(fixture.http_probes, 2);
+        assert!(fixture.recovery.lost_readiness);
     }
 
     #[test]
     fn idle_probe_never_skips_when_dev_url_differs_from_backend_origin() {
-        let mut recovery = ServerRecovery::default();
-        let boot = (4242, "2026-12-14T10:00:00Z".to_string());
-        let mut http_probes = 0;
+        let mut fixture = ServerRecoveryFixture::new(test_boot());
 
         for tick in 0..3 {
-            let outcome = recovery.probe_readiness(
-                false,
-                false,
-                false,
-                Some(&boot),
-                |_| Some(1000),
-                || {
-                    http_probes += 1;
-                    true
-                },
-            );
+            let outcome = fixture.poll(false, |_| Some(1000), || true);
             assert!(outcome.ready);
             assert!(outcome.probed_http);
-            assert_eq!(http_probes, tick + 1);
-            recovery.observe(
-                outcome.ready,
-                Some(boot.clone()),
-                outcome.starttime,
-                outcome.probed_http,
-            );
+            assert_eq!(fixture.http_probes, tick + 1);
         }
     }
 
