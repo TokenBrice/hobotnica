@@ -20,6 +20,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as GitVcsDriverCore from "../vcs/GitVcsDriverCore.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import type {
   SourceControlProvider,
@@ -602,6 +603,7 @@ export function makeManager(input?: {
   serverSettings?: Parameters<typeof ServerSettings.layerTest>[0];
   setupScriptRunner?: Partial<WorktreeSetupRunner.WorktreeSetupRunner["Service"]>;
   gitConfigReads?: string[];
+  configLockRetryTimes?: number;
   gitCommands?: string[];
   gitSpawnGate?: {
     readonly matches: (args: ReadonlyArray<string>) => boolean;
@@ -657,10 +659,16 @@ export function makeManager(input?: {
         }),
       ).pipe(Layer.provide(layerNodePlatform))
     : Layer.empty;
+  const makeGitVcsDriver =
+    input?.configLockRetryTimes !== undefined
+      ? GitVcsDriverCore.makeGitVcsDriverCore({
+          configLockRetryTimes: input.configLockRetryTimes,
+        }).pipe(Effect.map((driver) => GitVcsDriver.GitVcsDriver.of(driver)))
+      : GitVcsDriver.make;
   const gitVcsDriver = input?.gitConfigReads
     ? Layer.effect(
         GitVcsDriver.GitVcsDriver,
-        GitVcsDriver.make.pipe(
+        makeGitVcsDriver.pipe(
           Effect.map((service) =>
             GitVcsDriver.GitVcsDriver.of({
               ...service,
@@ -672,7 +680,9 @@ export function makeManager(input?: {
           ),
         ),
       )
-    : GitVcsDriver.layer;
+    : input?.configLockRetryTimes !== undefined
+      ? Layer.effect(GitVcsDriver.GitVcsDriver, makeGitVcsDriver)
+      : GitVcsDriver.layer;
   const layerVcsDriver = (watchesGitSpawns ? Layer.fresh(gitVcsDriver) : gitVcsDriver).pipe(
     Layer.provide(layerGitDriverSpawner),
     Layer.provideMerge(VcsProcess.layer),

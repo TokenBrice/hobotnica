@@ -4,7 +4,6 @@ import * as NodePath from "node:path";
 import { describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import * as TestClock from "effect/testing/TestClock";
 import { expect } from "vite-plus/test";
 import { ProjectId } from "@hobotnica/contracts";
 import * as GitManager from "./GitManager.ts";
@@ -249,17 +248,18 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       yield* runGit(repoDir, ["checkout", "-b", "feature/locked"]);
       const lockPath = NodePath.join(repoDir, ".git", "config.lock");
       NodeFS.writeFileSync(lockPath, "");
-      const locked = yield* makeManager({ providerScenario: { prListSequence: [[], []] } });
-      // The upstream write retries on the real clock before giving up.
+      const locked = yield* makeManager({
+        providerScenario: { prListSequence: [[], []] },
+        configLockRetryTimes: 0,
+      });
+      // No retries: the upstream write gives up as soon as it finds the lock.
       const lockedError = yield* Effect.flip(
-        TestClock.withLive(
-          locked.manager.createPullRequest({
-            cwd: repoDir,
-            projectId: ProjectId.make("project-1"),
-            title: "Feature",
-            body: "Body",
-          }),
-        ),
+        locked.manager.createPullRequest({
+          cwd: repoDir,
+          projectId: ProjectId.make("project-1"),
+          title: "Feature",
+          body: "Body",
+        }),
       );
       NodeFS.rmSync(lockPath);
       expect(lockedError.message).toContain("could not record it as the branch's upstream");
