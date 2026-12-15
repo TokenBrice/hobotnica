@@ -137,12 +137,23 @@ jobs:
         env:
           TEST_PACKAGES: ${{ needs.changes.outputs.test_packages }}
         run: |
-          filters=(--filter '!hobotnica' --filter '!@hobotnica/monorepo' --filter '!@hobotnica/cockpit')
+          filters=()
           if [[ -n "$TEST_PACKAGES" ]]; then
-            filters=()
-            for package in $TEST_PACKAGES; do filters+=(--filter "$package"); done
+            read -r -a packages <<< "$TEST_PACKAGES"
+            while IFS= read -r dir; do
+              # The trailing slash keeps packages/provider-acp/ from matching provider-acp-registry/.
+              filters+=("$dir/")
+            done < <(
+              node -e '
+                const { readWorkspace } = require("./.github/scripts/ci-changes.cjs");
+                const wanted = new Set(process.argv.slice(1));
+                for (const pkg of readWorkspace()) {
+                  if (wanted.has(pkg.name)) console.log(pkg.dir);
+                }
+              ' "${packages[@]}"
+            )
           fi
-          vp run --parallel --concurrency-limit 4 "${filters[@]}" test --maxWorkers=2
+          vp test run --project root --project root-isolated --maxWorkers=4 "${filters[@]}"
 
   build:
     name: Build & Smoke Artifact
