@@ -1,14 +1,18 @@
 import "../styles/night-panes.css";
+import "../styles/hud-launchpad.css";
 import { hudSelectOwnsEscape } from "./hudSelectModel.ts";
 import { HudSelect } from "./HudSelect.tsx";
 import type {
   WireModelSelection,
   WireOrchestrationV2ThreadLaunchWorkspaceStrategy,
   WireProviderInteractionMode,
+  WireProviderStatus,
   WireRuntimeMode,
+  WireTeamRoster,
   WireVcsRef,
 } from "@hobotnica/contracts/cockpitWireTypes";
-import { FolderGit2, GitBranch, PanelLeft, PanelLeftOpen } from "lucide-react";
+import { matchRosters, resolveRosters } from "@hobotnica/shared/rosterMatch";
+import { Columns2, FolderGit2, GitBranch, PanelLeft, PanelLeftOpen } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -28,17 +32,22 @@ import { pickDefaultModelSelection } from "../state/modelSelection.ts";
 import {
   DEFAULT_INTERACTION_MODE,
   resolveEffectiveDefaultRuntimeMode,
+  resolveProviderIdentityMeta,
 } from "../state/providerOptions.ts";
 import {
   isListedOrchestratorThread,
+  isLiveShellThread,
+  isThreadSettled,
   resolveThreadCardStatus,
   selectGlobalNeedsYouCount,
   type ThreadCardStatusKind,
 } from "../state/shellReducer.ts";
+import { rosterSeatCount } from "../state/teamRosters.ts";
 import { useViewportClampX } from "../state/useViewportClampX.ts";
 import { Composer, type ComposerSubmitPayload } from "./Composer.tsx";
 import { ProjectSwitcher, shortenHomePath } from "./ProjectSwitcher.tsx";
 import { WorktreeSetupStrip } from "./WorktreeSetupStrip.tsx";
+import { planRoster, type PlanWarningKind } from "./synaptic/gridWorkload.ts";
 
 export interface NewThreadDraftProps {
   readonly preferredProjectId: string | null;
@@ -47,6 +56,7 @@ export interface NewThreadDraftProps {
   readonly showNavToggle?: boolean | undefined;
   readonly isSidebarCollapsed?: boolean | undefined;
   readonly onOpenNav?: (() => void) | undefined;
+  readonly onOpenBeside?: ((threadId: string) => void) | undefined;
   readonly modelPickerOpenNonce?: number | undefined;
 }
 
@@ -87,6 +97,122 @@ const EMPTY_WORKSPACE_OVERRIDES: WorkspaceDraftOverrides = {
 };
 
 const MAX_RECENT_THREADS = 3;
+const MAX_VISIBLE_ROSTER_PIPS = 10;
+const EMPTY_ROSTERS: ReadonlyArray<WireTeamRoster> = [];
+const EMPTY_SUPPRESSED_IDS: ReadonlyArray<string> = [];
+
+type RosterFitLevel = "ready" | "tight" | "blocked";
+
+const BLOCKING_PLAN_WARNINGS = new Set<PlanWarningKind>([
+  "missing",
+  "disabled",
+  "unavailable",
+  "unauthenticated",
+  "quota-exhausted",
+  "model-unknown",
+]);
+
+const TIGHT_PLAN_WARNINGS = new Set<PlanWarningKind>([
+  "low-quota",
+  "ambiguous",
+  "refresh-failed",
+  "shared-checkout",
+]);
+
+const ROSTER_FIT_LABEL: Readonly<Record<RosterFitLevel, "READY" | "TIGHT" | "BLOCKED">> = {
+  ready: "READY",
+  tight: "TIGHT",
+  blocked: "BLOCKED",
+};
+
+interface RosterSeatPip {
+  readonly key: string;
+  readonly colorVar: string;
+}
+
+interface LaunchpadRosterCardModel {
+  readonly roster: WireTeamRoster;
+  readonly keyword: string;
+  readonly totalSeats: number;
+  readonly pips: ReadonlyArray<RosterSeatPip>;
+  readonly overflowCount: number;
+  readonly fit: RosterFitLevel;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
+function resolveSeatPipColor(
+  providerInstanceId: string | undefined,
+  driverKind: string | undefined,
+  providers: ReadonlyArray<WireProviderStatus>,
+  fallbackSelection: WireModelSelection | null,
+): string {
+  if (providerInstanceId !== undefined) {
+    const provider = providers.find((entry) => entry.instanceId === providerInstanceId) ?? null;
+    return resolveProviderIdentityMeta(provider?.driver ?? driverKind ?? null, providerInstanceId)
+      .colorVar;
+  }
+  if (driverKind !== undefined) {
+    return resolveProviderIdentityMeta(driverKind, null).colorVar;
+  }
+  if (fallbackSelection !== null) {
+    const provider =
+      providers.find((entry) => entry.instanceId === fallbackSelection.instanceId) ?? null;
+    return resolveProviderIdentityMeta(provider?.driver ?? null, fallbackSelection.instanceId)
+      .colorVar;
+  }
+  return "var(--ink-muted)";
+}
+
+function buildRosterCardModel(
+  roster: WireTeamRoster,
+  providers: ReadonlyArray<WireProviderStatus>,
+  fallbackSelection: WireModelSelection | null,
+): LaunchpadRosterCardModel {
+  const plan = planRoster(roster, providers);
+  let fit: RosterFitLevel = "ready";
+  for (const warning of plan.warnings) {
+    if (BLOCKING_PLAN_WARNINGS.has(warning.kind)) {
+      fit = "blocked";
+      break;
+    }
+    if (TIGHT_PLAN_WARNINGS.has(warning.kind)) {
+      fit = "tight";
+    }
+  }
+  if (
+    fit !== "blocked" &&
+    fallbackSelection === null &&
+    plan.warnings.some((warning) => warning.kind === "inherited")
+  ) {
+    fit = "blocked";
+  }
+
+  const pips: RosterSeatPip[] = [];
+  for (const slot of plan.slots) {
+    const colorVar = resolveSeatPipColor(
+      slot.seat.target?.providerInstanceId,
+      slot.seat.target?.driverKind,
+      providers,
+      fallbackSelection,
+    );
+    for (let idx = 0; idx < slot.count && pips.length < MAX_VISIBLE_ROSTER_PIPS; idx += 1) {
+      pips.push({ key: `${slot.slotId}:${idx}`, colorVar });
+    }
+    if (pips.length >= MAX_VISIBLE_ROSTER_PIPS) break;
+  }
+
+  return {
+    roster,
+    keyword: roster.keywords[0]?.trim() || roster.id,
+    totalSeats: plan.totalSeats,
+    pips,
+    overflowCount: Math.max(0, plan.totalSeats - pips.length),
+    fit,
+  };
+}
 
 function normalizePathForMatch(value: string): string {
   return value.trim().replace(/[\\/]+$/u, "");
@@ -113,6 +239,7 @@ export function NewThreadDraft({
   showNavToggle = false,
   isSidebarCollapsed = false,
   onOpenNav,
+  onOpenBeside,
   modelPickerOpenNonce,
 }: NewThreadDraftProps) {
   const t = useT("composer");
@@ -126,13 +253,16 @@ export function NewThreadDraft({
   );
   const selectedProjectFilterId = useCockpitStore((state) => state.selectedProjectFilterId);
   const worktreeSetupByThreadId = useCockpitStore((state) => state.worktreeSetupByThreadId);
+  const storedDraft = useCockpitStore((state) => state.draftsByThreadId[NEW_THREAD_DRAFT_KEY]);
   const launchThread = useCockpitStore((state) => state.launchThread);
   const listVcsRefs = useCockpitStore((state) => state.listVcsRefs);
   const ensureScratchProject = useCockpitStore((state) => state.ensureScratchProject);
   const openAddProjectModal = useCockpitStore((state) => state.openAddProjectModal);
   const openSettingsModal = useCockpitStore((state) => state.openSettingsModal);
   const selectThread = useCockpitStore((state) => state.selectThread);
+  const openThreadBeside = useCockpitStore((state) => state.openThreadBeside);
   const setActiveLens = useCockpitStore((state) => state.setActiveLens);
+  const handleOpenBeside = onOpenBeside ?? openThreadBeside;
 
   const globalNeedsYouCount = useMemo(() => selectGlobalNeedsYouCount(shell), [shell]);
 
@@ -371,6 +501,88 @@ export function NewThreadDraft({
       .slice(0, MAX_RECENT_THREADS);
   }, [effectiveProject, threadsById]);
 
+  const localTeamRosters = settings?.teamRosters ?? EMPTY_ROSTERS;
+  const repoTeamRosters = effectiveProject?.repoTeamRosters ?? EMPTY_ROSTERS;
+  const teamRosters = useMemo(
+    () => resolveRosters(localTeamRosters, repoTeamRosters),
+    [localTeamRosters, repoTeamRosters],
+  );
+  const draftText = storedDraft?.text ?? "";
+  const suppressedRosterIds = storedDraft?.suppressedRosterIds ?? EMPTY_SUPPRESSED_IDS;
+  const matchedRosters = useMemo(
+    () =>
+      teamRosters.length === 0
+        ? EMPTY_ROSTERS
+        : matchRosters(draftText, localTeamRosters, repoTeamRosters, suppressedRosterIds),
+    [draftText, localTeamRosters, repoTeamRosters, suppressedRosterIds, teamRosters],
+  );
+  const matchedRosterIds = useMemo(
+    () => new Set(matchedRosters.map((roster) => roster.id)),
+    [matchedRosters],
+  );
+  const armedRosterSeatCount = useMemo(
+    () => matchedRosters.reduce((sum, roster) => sum + rosterSeatCount(roster), 0),
+    [matchedRosters],
+  );
+  const rosterCards = useMemo(
+    () =>
+      teamRosters.map((roster) => buildRosterCardModel(roster, providers, effectiveModelSelection)),
+    [effectiveModelSelection, providers, teamRosters],
+  );
+
+  const handleToggleRosterCard = useCallback(
+    (roster: WireTeamRoster) => {
+      const keyword = roster.keywords[0]?.trim();
+      if (!keyword) return;
+      const isArmed = matchedRosterIds.has(roster.id);
+      const leadingKeywordRe = new RegExp(`^\\s*${escapeRegExp(keyword)}(?:\\s+|$)`, "iu");
+
+      useCockpitStore.getState().updateThreadDraft(NEW_THREAD_DRAFT_KEY, (prev) => {
+        const prevSuppressed = prev.suppressedRosterIds ?? EMPTY_SUPPRESSED_IDS;
+        if (isArmed) {
+          if (leadingKeywordRe.test(prev.text)) {
+            return {
+              ...prev,
+              text: prev.text.replace(leadingKeywordRe, ""),
+            };
+          }
+          return {
+            ...prev,
+            suppressedRosterIds: prevSuppressed.includes(roster.id)
+              ? prevSuppressed
+              : [...prevSuppressed, roster.id],
+          };
+        }
+        const nextSuppressed = prevSuppressed.filter((id) => id !== roster.id);
+        const alreadyInText = matchRosters(
+          prev.text,
+          localTeamRosters,
+          repoTeamRosters,
+          nextSuppressed,
+        ).some((entry) => entry.id === roster.id);
+        const trimmedStart = prev.text.trimStart();
+        const nextText = alreadyInText
+          ? prev.text
+          : trimmedStart.length === 0
+            ? `${keyword} `
+            : `${keyword} ${trimmedStart}`;
+        return {
+          ...prev,
+          text: nextText,
+          suppressedRosterIds: nextSuppressed,
+        };
+      });
+
+      const textarea = composerTextareaRef.current;
+      if (textarea) {
+        textarea.focus();
+        const end = textarea.value.length;
+        textarea.setSelectionRange?.(end, end);
+      }
+    },
+    [composerTextareaRef, localTeamRosters, matchedRosterIds, repoTeamRosters],
+  );
+
   const activeRefsFetchKey =
     (workspaceMenuOpen || workspaceConfig.kind === "worktree") && effectiveProject?.workspaceRoot
       ? `${effectiveProject.workspaceRoot}#${workspaceFetchSeq}`
@@ -426,6 +638,34 @@ export function NewThreadDraft({
   }, [workspaceMenuOpen]);
 
   const existingWorktrees = useMemo(() => refs.filter((ref) => ref.worktreePath !== null), [refs]);
+
+  const liveBranchLabel = useMemo(() => {
+    if (!effectiveProject) return null;
+    const fromRefs =
+      refs.find((ref) => ref.current)?.name ??
+      refs.find((ref) => ref.isDefault && !ref.isRemote)?.name ??
+      null;
+    if (fromRefs) return fromRefs;
+    const recentBranch = recentProjectThreads.find((thread) => thread.branch)?.branch ?? null;
+    return recentBranch || workspaceConfig.baseRef || null;
+  }, [effectiveProject, recentProjectThreads, refs, workspaceConfig.baseRef]);
+
+  const activeWorktreeCount = useMemo(() => {
+    if (!effectiveProject) return 0;
+    if (existingWorktrees.length > 0) return existingWorktrees.length;
+    const paths = new Set<string>();
+    for (const thread of Object.values(threadsById)) {
+      if (
+        thread.projectId === effectiveProject.id &&
+        isLiveShellThread(thread) &&
+        !isThreadSettled(thread) &&
+        thread.worktreePath
+      ) {
+        paths.add(thread.worktreePath);
+      }
+    }
+    return paths.size;
+  }, [effectiveProject, existingWorktrees.length, threadsById]);
 
   const missingExistingWorktree =
     workspaceConfig.kind === "existing_worktree" &&
@@ -584,7 +824,7 @@ export function NewThreadDraft({
   const noConfiguredProvider = !settingsLoading && effectiveModelSelection === null;
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-[var(--surface-canvas)]">
+    <div className="hud-launchpad flex h-full min-h-0 flex-col bg-[var(--surface-canvas)]">
       {showNavToggle ? (
         <header className="flex h-[var(--topbar-height)] shrink-0 items-center gap-1.5 px-3.5">
           <button
@@ -625,46 +865,139 @@ export function NewThreadDraft({
         />
       ) : null}
 
-      <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-x-hidden overflow-y-auto scrollbar-gutter-both py-8">
+      <div className="hud-launchpad-stage flex min-h-0 flex-1 flex-col items-center justify-center overflow-x-hidden overflow-y-auto scrollbar-gutter-both py-8">
         <div className="w-full space-y-5">
-          <div className="mx-auto w-full max-w-[var(--stream-measure)] space-y-3 px-4 text-center">
-            {effectiveProject ? (
-              <div className="flex flex-wrap items-baseline justify-center gap-x-1.5 gap-y-1 text-2xl font-normal tracking-tight text-[var(--ink-primary)]">
-                <h2 className="text-2xl font-normal tracking-tight text-[var(--ink-primary)]">
-                  {t("What should we build in")}
-                </h2>
-                <span className="inline-flex items-baseline">
-                  <ProjectSwitcher
-                    mode="draft"
-                    variant="inline-hero"
-                    projects={projects}
-                    selectedProjectId={effectiveProjectId}
-                    scratchProjectId={scratchProjectId}
-                    onSelectProject={handleSelectProject}
-                    onAddProject={openAddProjectModal}
-                  />
-                  <span aria-hidden="true">?</span>
+          <div className="hud-launchpad-inner space-y-3">
+            <div className="hud-launchpad-hero" data-launchpad-hero="true">
+              <h2 className="hud-launchpad-title">
+                <span className="hud-launchpad-title-prefix">{t("NEW MISSION")}</span>
+                <span className="hud-launchpad-title-sep" aria-hidden="true">
+                  {" // "}
                 </span>
-              </div>
-            ) : (
-              <div className="space-y-2">
-                <h2 className="text-2xl font-normal tracking-tight text-[var(--ink-primary)]">
-                  {t("What should we work on?")}
-                </h2>
-                <div className="flex items-center justify-center gap-2 text-xs text-[var(--ink-muted)]">
+                <span className="hud-launchpad-title-project">
+                  {effectiveProject ? effectiveProject.title : t("SCRATCH WORKSPACE")}
+                </span>
+              </h2>
+              <p className="sr-only">
+                {effectiveProject
+                  ? `${t("What should we build in")} ${effectiveProject.title}`
+                  : t("What should we work on?")}
+              </p>
+
+              <div className="hud-launchpad-telemetry" data-launchpad-telemetry="true">
+                {liveBranchLabel ? (
+                  <span
+                    className="hud-launchpad-chip"
+                    data-chip-tone="success"
+                    data-launchpad-branch={liveBranchLabel}
+                  >
+                    <span className="hud-launchpad-chip-dot" aria-hidden="true" />
+                    <span className="truncate">{liveBranchLabel}</span>
+                  </span>
+                ) : null}
+
+                {effectiveProject ? (
+                  <span
+                    className="hud-launchpad-chip"
+                    data-chip-tone={workspaceConfig.kind === "root" ? undefined : "cyan"}
+                    data-launchpad-mode={workspaceConfig.kind}
+                  >
+                    <span className="truncate">
+                      {workspaceConfig.kind === "worktree"
+                        ? t("worktree")
+                        : workspaceConfig.kind === "existing_worktree"
+                          ? t("Existing worktree")
+                          : (shortenedWorkspaceRoot ?? t("project root"))}
+                    </span>
+                  </span>
+                ) : (
+                  <span className="hud-launchpad-chip" data-launchpad-mode="scratch">
+                    <span>{t("· Scratch workspace")}</span>
+                  </span>
+                )}
+
+                {activeWorktreeCount > 0 ? (
+                  <span
+                    className="hud-launchpad-chip"
+                    data-chip-tone="success"
+                    data-launchpad-worktree-count={activeWorktreeCount}
+                  >
+                    <span>
+                      {activeWorktreeCount === 1
+                        ? t("{count} active worktree", { count: activeWorktreeCount })
+                        : t("{count} active worktrees", { count: activeWorktreeCount })}
+                    </span>
+                  </span>
+                ) : null}
+
+                <div className="hud-launchpad-project-chip">
                   <ProjectSwitcher
                     mode="draft"
-                    variant="inline-hero"
+                    variant="default"
+                    compact={true}
                     projects={projects}
                     selectedProjectId={effectiveProjectId}
                     scratchProjectId={scratchProjectId}
                     onSelectProject={handleSelectProject}
                     onAddProject={openAddProjectModal}
                   />
-                  <span>{t("· Scratch workspace")}</span>
                 </div>
               </div>
-            )}
+            </div>
+
+            {rosterCards.length > 0 ? (
+              <div
+                role="group"
+                aria-label={t("Team roster launch cards")}
+                data-launchpad-rosters="true"
+                className="hud-launchpad-rosters"
+              >
+                {rosterCards.map((card) => {
+                  const armed = matchedRosterIds.has(card.roster.id);
+                  return (
+                    <button
+                      key={card.roster.id}
+                      type="button"
+                      aria-pressed={armed}
+                      data-roster-card={card.roster.id}
+                      data-roster-fit={card.fit}
+                      data-roster-armed={armed ? "true" : "false"}
+                      onClick={() => handleToggleRosterCard(card.roster)}
+                      className="hud-launchpad-roster-card"
+                    >
+                      <div className="hud-launchpad-roster-head">
+                        <span className="hud-launchpad-roster-name">{card.roster.name}</span>
+                        <span className="hud-launchpad-roster-seats">
+                          {t("{count} seats", { count: card.totalSeats })}
+                        </span>
+                      </div>
+                      <span className="hud-launchpad-roster-keyword">{card.keyword}</span>
+                      <div className="hud-launchpad-roster-foot">
+                        <span className="hud-launchpad-roster-pips" aria-hidden="true">
+                          {card.pips.map((pip) => (
+                            <span
+                              key={pip.key}
+                              data-roster-pip="true"
+                              className="hud-launchpad-roster-pip"
+                              style={{ backgroundColor: pip.colorVar }}
+                            />
+                          ))}
+                          {card.overflowCount > 0 ? (
+                            <span className="hud-launchpad-roster-overflow">
+                              +{card.overflowCount}
+                            </span>
+                          ) : null}
+                        </span>
+                        <span
+                          data-roster-fit-badge={card.fit}
+                          className="hud-launchpad-fit"
+                        >{`[${t(ROSTER_FIT_LABEL[card.fit])}]`}</span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
 
             {settingsLoading ? (
               <p role="status" className="text-xs text-[var(--ink-muted)]">
@@ -710,7 +1043,224 @@ export function NewThreadDraft({
             ) : null}
           </div>
 
-          <div>
+          <div className="hud-launchpad-deck" data-launchpad-deck="true">
+            <div data-draft-composer-footer="true" className="hud-launchpad-deck-bar">
+              <div ref={workspaceMenuRef} className="relative shrink-0">
+                <button
+                  ref={workspaceTriggerRef}
+                  type="button"
+                  onClick={() => {
+                    const opening = !workspaceMenuOpen;
+                    setWorkspaceFlipUp(opening ? measureWorkspaceFlipUp() : false);
+                    setWorkspaceMenuOpen(opening);
+                    if (opening) {
+                      setWorkspaceFetchSeq((prev) => prev + 1);
+                    }
+                  }}
+                  aria-expanded={workspaceMenuOpen}
+                  className={`inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-transparent px-2 font-mono text-xs font-medium transition-colors ${
+                    workspaceMenuOpen
+                      ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
+                      : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                  }`}
+                >
+                  {workspaceConfig.kind === "root" ? (
+                    <GitBranch className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <FolderGit2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  )}
+                  <span className="max-w-[220px] truncate">{workspaceChipLabel}</span>
+                </button>
+
+                {workspaceMenuOpen ? (
+                  <div
+                    ref={workspacePopoverRef}
+                    role="dialog"
+                    aria-label={t("Workspace strategy")}
+                    style={
+                      workspaceShiftX !== 0
+                        ? { transform: `translateX(${workspaceShiftX}px)` }
+                        : undefined
+                    }
+                    className={`absolute left-0 z-[var(--z-popover)] w-80 max-w-[calc(100vw-24px)] space-y-3 rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-3 text-xs shadow-[var(--shadow-popover)] ${
+                      workspaceFlipUp ? "bottom-full mb-1.5" : "top-full mt-1.5"
+                    }`}
+                  >
+                    <div className="grid grid-cols-3 gap-1 rounded-[var(--radius-card)] bg-[var(--surface-subtle)] p-0.5">
+                      {(
+                        [
+                          { id: "root", label: "Project root" },
+                          { id: "worktree", label: "New worktree" },
+                          { id: "existing_worktree", label: "Existing" },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            setLaunchError(null);
+                            updateWorkspaceConfig({ kind: opt.id });
+                          }}
+                          className={`cursor-pointer rounded-[var(--radius-control)] py-1 text-2xs font-medium transition-colors ${
+                            workspaceConfig.kind === opt.id
+                              ? "bg-[var(--surface-elevated)] text-[var(--ink-primary)]"
+                              : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                          }`}
+                        >
+                          {t(opt.label)}
+                        </button>
+                      ))}
+                    </div>
+
+                    {workspaceConfig.kind === "worktree" ? (
+                      <div className="space-y-2.5">
+                        <div className="space-y-1">
+                          <label
+                            htmlFor="draft-base-ref"
+                            className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
+                          >
+                            {t("Base branch / ref")}
+                            {loadingRefs ? ` ${t("(loading...)")}` : ""}
+                          </label>
+                          {refs.length > 0 ? (
+                            <HudSelect
+                              mono
+                              id="draft-base-ref"
+                              value={workspaceConfig.baseRef}
+                              onChange={(event) =>
+                                updateWorkspaceConfig({ baseRef: event.target.value })
+                              }
+                              className="w-full"
+                            >
+                              {refs.map((ref) => (
+                                <option
+                                  key={`${ref.remoteName ?? "local"}:${ref.name}`}
+                                  value={ref.name}
+                                >
+                                  {ref.name}
+                                  {ref.isDefault ? ` ${t("(default)")}` : ""}
+                                </option>
+                              ))}
+                            </HudSelect>
+                          ) : (
+                            <input
+                              id="draft-base-ref"
+                              type="text"
+                              value={workspaceConfig.baseRef}
+                              onChange={(event) =>
+                                updateWorkspaceConfig({ baseRef: event.target.value })
+                              }
+                              placeholder="origin/main"
+                              className="w-full rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-2xs text-[var(--ink-primary)] focus:border-[var(--ring-focus)] focus:outline-none"
+                            />
+                          )}
+                        </div>
+
+                        <div className="space-y-1">
+                          <label
+                            htmlFor="draft-custom-branch"
+                            className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
+                          >
+                            {t("Branch name (optional)")}
+                          </label>
+                          <input
+                            id="draft-custom-branch"
+                            type="text"
+                            value={workspaceConfig.customBranch}
+                            onChange={(event) =>
+                              updateWorkspaceConfig({ customBranch: event.target.value })
+                            }
+                            placeholder={t("auto-generated if empty")}
+                            className="w-full rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-2xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
+                          />
+                        </div>
+
+                        <label className="flex cursor-pointer items-center gap-2 text-2xs text-[var(--ink-secondary)]">
+                          <input
+                            type="checkbox"
+                            checked={workspaceConfig.startFromOrigin}
+                            onChange={(event) =>
+                              updateWorkspaceConfig({ startFromOrigin: event.target.checked })
+                            }
+                            className="accent-[var(--accent-primary)]"
+                          />
+                          <span>{t("Fetch latest remote ref before checkout")}</span>
+                        </label>
+                      </div>
+                    ) : workspaceConfig.kind === "existing_worktree" ? (
+                      <div className="space-y-1.5">
+                        <p className="text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase">
+                          {t("Existing worktree")}
+                          {loadingRefs ? ` ${t("(loading...)")}` : ""}
+                        </p>
+                        {existingWorktrees.length > 0 ? (
+                          <div className="max-h-36 space-y-1 overflow-x-hidden overflow-y-auto">
+                            {existingWorktrees.map((ref) => (
+                              <button
+                                key={ref.worktreePath}
+                                type="button"
+                                onClick={() => {
+                                  setLaunchError(null);
+                                  updateWorkspaceConfig({
+                                    existingWorktreePath: ref.worktreePath ?? "",
+                                  });
+                                  setWorkspaceMenuOpen(false);
+                                }}
+                                className={`flex w-full cursor-pointer flex-col rounded-[var(--radius-card)] border px-2.5 py-1.5 text-left transition-colors ${
+                                  workspaceConfig.existingWorktreePath === ref.worktreePath
+                                    ? "border-[var(--hairline-strong)] bg-[var(--surface-hover)] text-[var(--ink-primary)]"
+                                    : "border-transparent bg-[var(--surface-canvas)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
+                                }`}
+                              >
+                                <span className="truncate font-mono text-2xs font-medium">
+                                  {ref.name}
+                                </span>
+                                <span className="truncate font-mono text-2xs text-[var(--ink-muted)]">
+                                  {ref.worktreePath}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        ) : (
+                          <input
+                            type="text"
+                            value={workspaceConfig.existingWorktreePath}
+                            onChange={(event) => {
+                              setLaunchError(null);
+                              updateWorkspaceConfig({ existingWorktreePath: event.target.value });
+                            }}
+                            placeholder="/path/to/existing/worktree"
+                            aria-label={t("Existing worktree path")}
+                            className="w-full rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-2xs text-[var(--ink-primary)] focus:border-[var(--ring-focus)] focus:outline-none"
+                          />
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-2xs text-[var(--ink-secondary)]">
+                        {t("Runs directly in")}{" "}
+                        <code className="font-mono text-[var(--ink-primary)]">
+                          {effectiveProject?.workspaceRoot ?? t("project root")}
+                        </code>
+                        .
+                      </p>
+                    )}
+                  </div>
+                ) : null}
+              </div>
+
+              {armedRosterSeatCount > 0 ? (
+                <span data-launchpad-armed-badge="true" className="hud-launchpad-armed">
+                  {t("ROSTER ×{count} ARMED", { count: armedRosterSeatCount })}
+                </span>
+              ) : null}
+
+              {shortenedWorkspaceRoot ? (
+                <span className="ml-auto min-w-0 truncate font-mono text-2xs text-[var(--ink-faint)]">
+                  {shortenedWorkspaceRoot}
+                </span>
+              ) : null}
+            </div>
+
             <Composer
               draftKey={NEW_THREAD_DRAFT_KEY}
               threadId={null}
@@ -738,249 +1288,56 @@ export function NewThreadDraft({
               onSubmitMessage={handleLaunchSubmit}
               clearDraftOnSubmit={false}
             />
-
-            <div className="mx-auto -mt-1 w-full max-w-[var(--stream-measure)] px-4 pb-3.5">
-              <div
-                data-draft-composer-footer="true"
-                className="mx-3 flex min-w-0 items-center gap-1.5 rounded-b-[var(--radius-card)] border border-t-0 border-[var(--hairline-subtle)] bg-[var(--surface-panel)]/60 px-1.5 py-0.5 text-xs text-[var(--ink-muted)]"
-              >
-                <div ref={workspaceMenuRef} className="relative shrink-0">
-                  <button
-                    ref={workspaceTriggerRef}
-                    type="button"
-                    onClick={() => {
-                      const opening = !workspaceMenuOpen;
-                      setWorkspaceFlipUp(opening ? measureWorkspaceFlipUp() : false);
-                      setWorkspaceMenuOpen(opening);
-                      if (opening) {
-                        setWorkspaceFetchSeq((prev) => prev + 1);
-                      }
-                    }}
-                    aria-expanded={workspaceMenuOpen}
-                    className={`inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-transparent px-2 text-xs font-medium transition-colors ${
-                      workspaceMenuOpen
-                        ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
-                        : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                    }`}
-                  >
-                    {workspaceConfig.kind === "root" ? (
-                      <GitBranch className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    ) : (
-                      <FolderGit2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    )}
-                    <span className="max-w-[220px] truncate">{workspaceChipLabel}</span>
-                  </button>
-
-                  {workspaceMenuOpen ? (
-                    <div
-                      ref={workspacePopoverRef}
-                      role="dialog"
-                      aria-label={t("Workspace strategy")}
-                      style={
-                        workspaceShiftX !== 0
-                          ? { transform: `translateX(${workspaceShiftX}px)` }
-                          : undefined
-                      }
-                      className={`absolute left-0 z-[var(--z-popover)] w-80 max-w-[calc(100vw-24px)] space-y-3 rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-3 text-xs shadow-[var(--shadow-popover)] ${
-                        workspaceFlipUp ? "bottom-full mb-1.5" : "top-full mt-1.5"
-                      }`}
-                    >
-                      <div className="grid grid-cols-3 gap-1 rounded-[var(--radius-card)] bg-[var(--surface-subtle)] p-0.5">
-                        {(
-                          [
-                            { id: "root", label: "Project root" },
-                            { id: "worktree", label: "New worktree" },
-                            { id: "existing_worktree", label: "Existing" },
-                          ] as const
-                        ).map((opt) => (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            onClick={() => {
-                              setLaunchError(null);
-                              updateWorkspaceConfig({ kind: opt.id });
-                            }}
-                            className={`cursor-pointer rounded-[var(--radius-control)] py-1 text-2xs font-medium transition-colors ${
-                              workspaceConfig.kind === opt.id
-                                ? "bg-[var(--surface-elevated)] text-[var(--ink-primary)]"
-                                : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-                            }`}
-                          >
-                            {t(opt.label)}
-                          </button>
-                        ))}
-                      </div>
-
-                      {workspaceConfig.kind === "worktree" ? (
-                        <div className="space-y-2.5">
-                          <div className="space-y-1">
-                            <label
-                              htmlFor="draft-base-ref"
-                              className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
-                            >
-                              {t("Base branch / ref")}
-                              {loadingRefs ? ` ${t("(loading...)")}` : ""}
-                            </label>
-                            {refs.length > 0 ? (
-                              <HudSelect
-                                mono
-                                id="draft-base-ref"
-                                value={workspaceConfig.baseRef}
-                                onChange={(event) =>
-                                  updateWorkspaceConfig({ baseRef: event.target.value })
-                                }
-                                className="w-full"
-                              >
-                                {refs.map((ref) => (
-                                  <option
-                                    key={`${ref.remoteName ?? "local"}:${ref.name}`}
-                                    value={ref.name}
-                                  >
-                                    {ref.name}
-                                    {ref.isDefault ? ` ${t("(default)")}` : ""}
-                                  </option>
-                                ))}
-                              </HudSelect>
-                            ) : (
-                              <input
-                                id="draft-base-ref"
-                                type="text"
-                                value={workspaceConfig.baseRef}
-                                onChange={(event) =>
-                                  updateWorkspaceConfig({ baseRef: event.target.value })
-                                }
-                                placeholder="origin/main"
-                                className="w-full rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-2xs text-[var(--ink-primary)] focus:border-[var(--ring-focus)] focus:outline-none"
-                              />
-                            )}
-                          </div>
-
-                          <div className="space-y-1">
-                            <label
-                              htmlFor="draft-custom-branch"
-                              className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
-                            >
-                              {t("Branch name (optional)")}
-                            </label>
-                            <input
-                              id="draft-custom-branch"
-                              type="text"
-                              value={workspaceConfig.customBranch}
-                              onChange={(event) =>
-                                updateWorkspaceConfig({ customBranch: event.target.value })
-                              }
-                              placeholder={t("auto-generated if empty")}
-                              className="w-full rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-2xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
-                            />
-                          </div>
-
-                          <label className="flex cursor-pointer items-center gap-2 text-2xs text-[var(--ink-secondary)]">
-                            <input
-                              type="checkbox"
-                              checked={workspaceConfig.startFromOrigin}
-                              onChange={(event) =>
-                                updateWorkspaceConfig({ startFromOrigin: event.target.checked })
-                              }
-                              className="accent-[var(--accent-primary)]"
-                            />
-                            <span>{t("Fetch latest remote ref before checkout")}</span>
-                          </label>
-                        </div>
-                      ) : workspaceConfig.kind === "existing_worktree" ? (
-                        <div className="space-y-1.5">
-                          <p className="text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase">
-                            {t("Existing worktree")}
-                            {loadingRefs ? ` ${t("(loading...)")}` : ""}
-                          </p>
-                          {existingWorktrees.length > 0 ? (
-                            <div className="max-h-36 space-y-1 overflow-x-hidden overflow-y-auto">
-                              {existingWorktrees.map((ref) => (
-                                <button
-                                  key={ref.worktreePath}
-                                  type="button"
-                                  onClick={() => {
-                                    setLaunchError(null);
-                                    updateWorkspaceConfig({
-                                      existingWorktreePath: ref.worktreePath ?? "",
-                                    });
-                                    setWorkspaceMenuOpen(false);
-                                  }}
-                                  className={`flex w-full cursor-pointer flex-col rounded-[var(--radius-card)] border px-2.5 py-1.5 text-left transition-colors ${
-                                    workspaceConfig.existingWorktreePath === ref.worktreePath
-                                      ? "border-[var(--hairline-strong)] bg-[var(--surface-hover)] text-[var(--ink-primary)]"
-                                      : "border-transparent bg-[var(--surface-canvas)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
-                                  }`}
-                                >
-                                  <span className="truncate font-mono text-2xs font-medium">
-                                    {ref.name}
-                                  </span>
-                                  <span className="truncate font-mono text-2xs text-[var(--ink-muted)]">
-                                    {ref.worktreePath}
-                                  </span>
-                                </button>
-                              ))}
-                            </div>
-                          ) : (
-                            <input
-                              type="text"
-                              value={workspaceConfig.existingWorktreePath}
-                              onChange={(event) => {
-                                setLaunchError(null);
-                                updateWorkspaceConfig({ existingWorktreePath: event.target.value });
-                              }}
-                              placeholder="/path/to/existing/worktree"
-                              aria-label={t("Existing worktree path")}
-                              className="w-full rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-2.5 py-1.5 font-mono text-2xs text-[var(--ink-primary)] focus:border-[var(--ring-focus)] focus:outline-none"
-                            />
-                          )}
-                        </div>
-                      ) : (
-                        <p className="text-2xs text-[var(--ink-secondary)]">
-                          {t("Runs directly in")}{" "}
-                          <code className="font-mono text-[var(--ink-primary)]">
-                            {effectiveProject?.workspaceRoot ?? t("project root")}
-                          </code>
-                          .
-                        </p>
-                      )}
-                    </div>
-                  ) : null}
-                </div>
-                {shortenedWorkspaceRoot ? (
-                  <span className="min-w-0 truncate font-mono text-2xs">
-                    {shortenedWorkspaceRoot}
-                  </span>
-                ) : null}
-              </div>
-            </div>
           </div>
 
           {recentProjectThreads.length > 0 && effectiveProject ? (
-            <div className="mx-auto w-full max-w-[var(--stream-measure)] space-y-2 px-5 pt-1">
-              <p className="text-2xs font-medium tracking-wider text-[var(--ink-muted)] uppercase">
-                {t("Recent in {project}", { project: effectiveProject.title })}
-              </p>
-              <div className="flex flex-wrap items-center gap-1.5">
+            <div className="hud-launchpad-inner hud-launchpad-recent" data-launchpad-recent="true">
+              <div className="hud-launchpad-recent-head">
+                <span className="hud-launchpad-recent-label">{t("RECENT MISSIONS")}</span>
+                <span className="hud-launchpad-recent-scope">
+                  {t("Recent in {project}", { project: effectiveProject.title })}
+                </span>
+              </div>
+              <div className="hud-launchpad-recent-list">
                 {recentProjectThreads.map((thread) => {
                   const status = resolveThreadCardStatus(thread);
                   return (
-                    <button
+                    <div
                       key={thread.id}
-                      type="button"
-                      onClick={() => selectThread(thread.id)}
-                      className="inline-flex max-w-[260px] cursor-pointer items-center gap-1.5 rounded-full bg-[var(--surface-subtle)] px-2.5 py-1 text-xs text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                      data-recent-mission={thread.id}
+                      className="hud-launchpad-recent-row"
                     >
-                      <span
-                        data-thread-status={status.kind}
-                        aria-hidden="true"
-                        className="h-1.5 w-1.5 shrink-0 rounded-full"
-                        style={{ backgroundColor: RECENT_THREAD_STATUS_DOT_COLOR[status.kind] }}
-                      />
-                      <span className="truncate">{thread.title || t("Untitled thread")}</span>
-                      <span className="tabular-nums shrink-0 font-mono text-2xs">
-                        {formatRelativeAge(thread.updatedAt)}
-                      </span>
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => selectThread(thread.id)}
+                        className="hud-launchpad-recent-open"
+                      >
+                        <span
+                          data-thread-status={status.kind}
+                          aria-hidden="true"
+                          className="hud-launchpad-recent-dot"
+                          style={{ backgroundColor: RECENT_THREAD_STATUS_DOT_COLOR[status.kind] }}
+                        />
+                        <span className="hud-launchpad-recent-title">
+                          {thread.title || t("Untitled thread")}
+                        </span>
+                        <span className="hud-launchpad-recent-age">
+                          {formatRelativeAge(thread.updatedAt)}
+                        </span>
+                      </button>
+                      {handleOpenBeside ? (
+                        <button
+                          type="button"
+                          data-recent-open-beside={thread.id}
+                          onClick={() => handleOpenBeside(thread.id)}
+                          aria-label={t("Open beside")}
+                          title={t("Open beside")}
+                          className="hud-launchpad-recent-beside"
+                        >
+                          <Columns2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      ) : null}
+                    </div>
                   );
                 })}
               </div>

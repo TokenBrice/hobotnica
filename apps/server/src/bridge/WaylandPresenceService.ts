@@ -7,6 +7,7 @@ import * as NodeFS from "node:fs";
 
 import {
   isDelegatedAppThread,
+  isListedThreadLineage,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadShell,
   type ThreadId,
@@ -46,6 +47,7 @@ const encodePresence = Schema.encodeEffect(
       needsYouCount: Schema.Number,
       needsYouThreadId: Schema.optionalKey(Schema.NullOr(Schema.String)),
       pausedCount: Schema.Number,
+      failedCount: Schema.Number,
       draining: Schema.Boolean,
       statusClass: Schema.String,
       text: Schema.String,
@@ -241,20 +243,23 @@ export const openPresenceFile = Effect.fn("WaylandPresence.openStatusFile")(func
       needsYouCount,
       needsYouThreadId,
       pausedCount,
+      failedCount = 0,
       hasNonPausedAction,
       draining,
     } = counts;
     const statusClass = draining
       ? "draining"
-      : hasNonPausedAction
-        ? "needs-you"
-        : pausedCount > 0
-          ? "paused"
-          : activeCount > 0
-            ? "working"
-            : "idle";
+      : failedCount > 0
+        ? "failed"
+        : hasNonPausedAction
+          ? "needs-you"
+          : pausedCount > 0
+            ? "paused"
+            : activeCount > 0
+              ? "working"
+              : "idle";
     const text = `Hobotnica ${activeCount}${needsYouCount > 0 ? ` / ${needsYouCount}!` : ""}`;
-    const tooltip = `${activeCount} active, ${needsYouCount} need you, ${pausedCount} paused${draining ? ", draining" : ""}`;
+    const tooltip = `${activeCount} active, ${needsYouCount} need you, ${pausedCount} paused${failedCount > 0 ? `, ${failedCount} failed` : ""}${draining ? ", draining" : ""}`;
     const serialized = yield* encodePresence({
       version: 1,
       instanceId,
@@ -262,6 +267,7 @@ export const openPresenceFile = Effect.fn("WaylandPresence.openStatusFile")(func
       needsYouCount,
       needsYouThreadId,
       pausedCount,
+      failedCount,
       draining,
       statusClass,
       text: escapePango(text),
@@ -285,8 +291,28 @@ interface PresenceCounts {
   readonly needsYouCount: number;
   readonly needsYouThreadId: ThreadId | null;
   readonly pausedCount: number;
+  readonly failedCount?: number;
   readonly hasNonPausedAction: boolean;
   readonly draining: boolean;
+}
+
+function isThreadSettled(
+  thread: Pick<OrchestrationV2ThreadShell, "settledOverride" | "settledAt">,
+): boolean {
+  if (thread.settledOverride === "settled") return true;
+  if (thread.settledOverride === "active") return false;
+  return thread.settledAt !== null;
+}
+
+function isUnsettledFailedRootThread(thread: OrchestrationV2ThreadShell): boolean {
+  return (
+    thread.archivedAt === null &&
+    thread.deletedAt === null &&
+    !isThreadSettled(thread) &&
+    !isDelegatedAppThread(thread) &&
+    isListedThreadLineage(thread.lineage) &&
+    thread.status === "failed"
+  );
 }
 
 function relevantEvent(event: OrchestrationV2DomainEvent) {
@@ -297,6 +323,8 @@ function relevantEvent(event: OrchestrationV2DomainEvent) {
     case "runtime-request.updated":
     case "delegated_task.paused":
     case "subagent.updated":
+    case "thread.settled":
+    case "thread.unsettled":
     case "thread.metadata-updated":
     case "thread.deleted":
       return true;
@@ -472,7 +500,8 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
         (thread.activityRunStatus != null ||
           thread.activeRunId !== null ||
           (thread.activeSubagentCount ?? 0) > 0 ||
-          (thread.pendingOperatorActionCount ?? 0) > 0)
+          (thread.pendingOperatorActionCount ?? 0) > 0 ||
+          isUnsettledFailedRootThread(thread))
       ) {
         threads.set(threadId, thread);
       } else {
@@ -502,6 +531,7 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
       if (status !== null) {
         const draining = (yield* drain.snapshot).draining;
         let activeCount = 0;
+        let failedCount = 0;
         for (const thread of threads.values()) {
           if (
             thread.activityRunStatus != null ||
@@ -509,6 +539,7 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
             (thread.activeSubagentCount ?? 0) > 0
           )
             activeCount++;
+          if (isUnsettledFailedRootThread(thread)) failedCount++;
         }
         const needsYouCount = needsYou.size;
         const pausedCount = paused.size;
@@ -518,6 +549,7 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
           needsYouCount,
           needsYouThreadId,
           pausedCount,
+          failedCount,
           hasNonPausedAction,
           draining,
         };
@@ -527,6 +559,7 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
           needsYouCount !== lastCounts.needsYouCount ||
           needsYouThreadId !== lastCounts.needsYouThreadId ||
           pausedCount !== lastCounts.pausedCount ||
+          failedCount !== lastCounts.failedCount ||
           hasNonPausedAction !== lastCounts.hasNonPausedAction ||
           draining !== lastCounts.draining
         ) {

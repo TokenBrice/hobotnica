@@ -39,8 +39,15 @@ export function AuthGate({ children }: AuthGateProps) {
     return (
       <div className="h-full w-full overflow-x-hidden overflow-y-auto bg-[var(--surface-canvas)] px-6 text-[var(--ink-primary)]">
         <div className="flex min-h-full w-full items-center justify-center py-6">
-          <div className="flex w-full max-w-sm flex-col items-center gap-3 rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-panel)] px-6 py-8 text-center shadow-[var(--shadow-dialog)]">
-            <img src="/favicon.svg" alt="" className="h-11 w-11 rounded-[10px]" />
+          <div
+            data-auth-gate="connecting"
+            className="flex w-full max-w-sm flex-col items-center gap-3 rounded-[var(--radius-shell)] border border-[var(--syn-cyan-border)] bg-[var(--surface-panel)] px-6 py-7 text-center shadow-[var(--shadow-dialog)]"
+          >
+            <div className="flex w-full items-center justify-between border-b border-[var(--hairline-subtle)] pb-2 font-mono text-2xs tracking-wider uppercase">
+              <span className="text-[var(--syn-cyan)]">{t("LOOPBACK AIRLOCK")}</span>
+              <span className="tabular-nums text-[var(--ink-muted)]">127.0.0.1</span>
+            </div>
+            <img src="/favicon.svg" alt="" className="mt-1 h-11 w-11 rounded-[10px]" />
             <div className="space-y-1">
               <h1 className="cockpit-brand-wordmark text-base font-bold tracking-[-0.02em]">
                 Хоботница

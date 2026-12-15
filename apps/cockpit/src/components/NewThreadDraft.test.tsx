@@ -3,12 +3,14 @@ import type {
   WireOrchestrationV2ThreadShell,
   WireProjectEnsureScratchResult,
   WireServerSettings,
+  WireTeamRoster,
   WireVcsListRefsResult,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { Suspense, act, createRef, lazy } from "react";
 import type { Root } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { setLanguage } from "../i18n/index.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { createInitialShellState } from "../state/shellReducer.ts";
 import type { CockpitStoreState } from "../state/store/types.ts";
@@ -16,6 +18,7 @@ import type { NewThreadDraftProps } from "./NewThreadDraft.tsx";
 import {
   makeClaudeProvider,
   makeProject as makeProjectShell,
+  makeProvider,
   makeThreadShell,
   useCockpitTestRoot,
 } from "../testUtils/cockpitFixtures.ts";
@@ -408,6 +411,166 @@ describe("NewThreadDraft delayed lazy mount focus", () => {
       expect(bubbleSpy).not.toHaveBeenCalled();
     } finally {
       window.removeEventListener("keydown", bubbleSpy);
+    }
+  });
+
+  it("renders Mission Launchpad hero, live git telemetry, 1-click roster cards with fit badges, and recent missions with Open beside", async () => {
+    const { NewThreadDraft } = await import("./NewThreadDraft.tsx");
+    const listVcsRefs = vi.fn();
+    const openThreadBeside = vi.fn();
+    const selectThread = vi.fn();
+
+    const readyRoster: WireTeamRoster = {
+      id: "heavy-council",
+      name: "Heavy Council",
+      keywords: ["heavy council"],
+      seats: [
+        { id: "s1", count: 2, target: { providerInstanceId: "claudeAgent" } },
+        { id: "s2", count: 1, target: { providerInstanceId: "codex" } },
+      ],
+    };
+    const tightRoster: WireTeamRoster = {
+      id: "tight-squad",
+      name: "Tight Squad",
+      keywords: ["tight squad"],
+      seats: [{ id: "s1", count: 2, target: { providerInstanceId: "gemini-tight" } }],
+    };
+    const blockedRoster: WireTeamRoster = {
+      id: "blocked-team",
+      name: "Blocked Team",
+      keywords: ["blocked team"],
+      seats: [{ id: "s1", count: 1, target: { providerInstanceId: "missing-provider" } }],
+    };
+
+    const threadA = makeThreadShell("t-a", {
+      title: "Council V2 Observatory refactor",
+      projectId: "proj-a",
+      branch: "main",
+      worktreePath: "/tmp/wt-a",
+      updatedAt: "2026-11-27T10:05:00.000Z",
+    });
+    const threadB = makeThreadShell("t-b", {
+      title: "Neural Grid capacity blades",
+      projectId: "proj-a",
+      branch: "feat/grid",
+      worktreePath: "/tmp/wt-b",
+      updatedAt: "2026-11-27T10:04:00.000Z",
+    });
+
+    useCockpitStore.setState({
+      shell: {
+        ...createInitialShellState(),
+        projectsById: {
+          "proj-a": makeProject("proj-a", "Hobotnica", "/home/dev/hobotnica"),
+        },
+        threadsById: {
+          "t-a": threadA,
+          "t-b": threadB,
+        },
+      },
+      providers: [
+        makeClaudeProvider(),
+        makeProvider({ instanceId: "codex", driver: "codex", displayName: "Codex" }),
+        makeProvider({
+          instanceId: "gemini-tight",
+          driver: "gemini",
+          displayName: "Gemini",
+          usageLimits: {
+            checkedAt: T0,
+            windows: [{ kind: "session", id: "session", label: "5h", usedPercent: 90 }],
+          },
+        }),
+      ],
+      settings: {
+        defaultRuntimeMode: "auto",
+        teamRosters: [readyRoster, tightRoster, blockedRoster],
+      } as unknown as WireServerSettings,
+      draftsByThreadId: { __draft__: { text: "Audit F2 tokens", attachments: [] } },
+      listVcsRefs,
+      openThreadBeside,
+      selectThread,
+    });
+
+    act(() => {
+      root.render(<NewThreadDraft preferredProjectId="proj-a" composerTextareaRef={createRef()} />);
+    });
+
+    // Zero backend RPCs triggered for roster fit evaluation or git telemetry in root mode.
+    expect(listVcsRefs).not.toHaveBeenCalled();
+
+    // Unbounded hero header + live git telemetry strip.
+    const title = container.querySelector(".hud-launchpad-title")!;
+    expect(title.textContent).toContain("NEW MISSION");
+    expect(title.textContent).toContain("Hobotnica");
+    expect(container.querySelector('[data-launchpad-branch="main"]')).not.toBeNull();
+    expect(container.querySelector('[data-launchpad-worktree-count="2"]')?.textContent).toContain(
+      "2 active worktrees",
+    );
+
+    // 1-click Team Roster Launch Cards with provider pips and live fit badges.
+    const readyCard = container.querySelector<HTMLButtonElement>(
+      '[data-roster-card="heavy-council"]',
+    )!;
+    const tightCard = container.querySelector<HTMLButtonElement>(
+      '[data-roster-card="tight-squad"]',
+    )!;
+    const blockedCard = container.querySelector<HTMLButtonElement>(
+      '[data-roster-card="blocked-team"]',
+    )!;
+    expect(readyCard.dataset.rosterFit).toBe("ready");
+    expect(readyCard.querySelector('[data-roster-fit-badge="ready"]')?.textContent).toBe("[READY]");
+    expect(readyCard.querySelectorAll('[data-roster-pip="true"]')).toHaveLength(3);
+    expect(tightCard.dataset.rosterFit).toBe("tight");
+    expect(tightCard.querySelector('[data-roster-fit-badge="tight"]')?.textContent).toBe("[TIGHT]");
+    expect(blockedCard.dataset.rosterFit).toBe("blocked");
+    expect(blockedCard.querySelector('[data-roster-fit-badge="blocked"]')?.textContent).toBe(
+      "[BLOCKED]",
+    );
+
+    // Clicking a roster card seeds its keyword without losing existing draft text and arms the deck.
+    act(() => readyCard.click());
+    expect(useCockpitStore.getState().draftsByThreadId.__draft__?.text).toBe(
+      "heavy council Audit F2 tokens",
+    );
+    expect(readyCard.getAttribute("aria-pressed")).toBe("true");
+    expect(container.querySelector('[data-launchpad-armed-badge="true"]')?.textContent).toContain(
+      "ROSTER ×3 ARMED",
+    );
+
+    // Clicking the armed card again cleanly removes the seeded keyword while preserving user text.
+    act(() => readyCard.click());
+    expect(useCockpitStore.getState().draftsByThreadId.__draft__?.text).toBe("Audit F2 tokens");
+    expect(readyCard.getAttribute("aria-pressed")).toBe("false");
+    expect(container.querySelector('[data-launchpad-armed-badge="true"]')).toBeNull();
+
+    // Recent missions strip supports click-to-open and Open beside split-open.
+    const recentRow = container.querySelector<HTMLElement>('[data-recent-mission="t-a"]')!;
+    act(() => recentRow.querySelector<HTMLButtonElement>(".hud-launchpad-recent-open")!.click());
+    expect(selectThread).toHaveBeenCalledWith("t-a");
+
+    const openBesideBtn = container.querySelector<HTMLButtonElement>(
+      'button[data-recent-open-beside="t-b"]',
+    )!;
+    expect(openBesideBtn.getAttribute("aria-label")).toBe("Open beside");
+    act(() => openBesideBtn.click());
+    expect(openThreadBeside).toHaveBeenCalledWith("t-b");
+
+    // Serbian Cyrillic localization renders cleanly on hero, roster badges, and recent missions.
+    try {
+      await act(async () => {
+        await setLanguage("sr-Cyrl");
+      });
+      expect(title.textContent).toContain("НОВА МИСИЈА");
+      expect(readyCard.querySelector('[data-roster-fit-badge="ready"]')?.textContent).toBe(
+        "[СПРЕМНО]",
+      );
+      expect(container.querySelector(".hud-launchpad-recent-label")?.textContent).toBe(
+        "НЕДАВНЕ МИСИЈЕ",
+      );
+    } finally {
+      await act(async () => {
+        await setLanguage("en");
+      });
     }
   });
 });

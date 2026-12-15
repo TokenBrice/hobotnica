@@ -6,7 +6,9 @@ use gtk::gdk::WindowState as GdkState;
 use gtk::gio;
 use gtk::glib::variant::ToVariant;
 use gtk::glib::{self, Propagation};
-use gtk::prelude::{GtkWindowExt, ObjectExt, WidgetExt};
+use gtk::prelude::{
+    CssProviderExt, GtkSettingsExt, GtkWindowExt, ObjectExt, StyleContextExt, WidgetExt,
+};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -22,6 +24,70 @@ const WATCHERS: [&str; 2] = [
     "org.kde.StatusNotifierWatcher",
     "org.freedesktop.StatusNotifierWatcher",
 ];
+
+const ATTENTION_BADGE_FILL: [u8; 4] = [255, 191, 77, 255];
+const FAULT_BADGE_FILL: [u8; 4] = [255, 59, 107, 255];
+const BADGE_RING_COLOR: [u8; 4] = [10, 14, 24, 255];
+
+pub(crate) fn format_rgb_hex(color: tauri::window::Color) -> String {
+    format!("#{:02x}{:02x}{:02x}", color.0, color.1, color.2)
+}
+
+fn chrome_surface_color(color: tauri::window::Color) -> tauri::window::Color {
+    // Maps Nightrunner canvas #060a14 to deep void #03060c while keeping custom dark themes deeper.
+    let scale = |channel: u8| ((u16::from(channel) * 3) / 5) as u8;
+    tauri::window::Color(scale(color.0), scale(color.1), scale(color.2), 255)
+}
+
+pub(crate) fn nightrunner_chrome_css(background: tauri::window::Color) -> String {
+    let surface = format_rgb_hex(background);
+    let chrome = format_rgb_hex(chrome_surface_color(background));
+    format!(
+        "window {{\n\
+           background-color: {surface};\n\
+           color: #edf3ff;\n\
+         }}\n\
+         headerbar,\n\
+         headerbar.titlebar {{\n\
+           background-color: {chrome};\n\
+           background-image: none;\n\
+           color: #edf3ff;\n\
+           border-bottom: 1px solid #1a2538;\n\
+           box-shadow: none;\n\
+         }}\n\
+         headerbar:backdrop,\n\
+         headerbar.titlebar:backdrop {{\n\
+           background-color: {chrome};\n\
+           background-image: none;\n\
+           color: #9ab0cf;\n\
+           border-bottom-color: #1a2538;\n\
+           box-shadow: none;\n\
+         }}\n"
+    )
+}
+
+pub fn apply_nightrunner_chrome(native: &gtk::ApplicationWindow, background: tauri::window::Color) {
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_application_prefer_dark_theme(true);
+    }
+    let provider = gtk::CssProvider::new();
+    let css = nightrunner_chrome_css(background);
+    if let Err(err) = provider.load_from_data(css.as_bytes()) {
+        eprintln!("Hobotnica desktop GTK chrome CSS failed to load: {err}");
+        return;
+    }
+    if let Some(screen) = WidgetExt::screen(native) {
+        gtk::StyleContext::add_provider_for_screen(
+            &screen,
+            &provider,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    } else {
+        native
+            .style_context()
+            .add_provider(&provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    }
+}
 
 pub(super) fn name_has_owner(bus: &gio::DBusConnection, name: &str) -> bool {
     bus.call_sync(
@@ -119,7 +185,14 @@ fn indicator_available() -> bool {
         })
 }
 
-fn badged_icon(icon: &Image<'_>) -> Image<'static> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrayBadge {
+    None,
+    Attention,
+    Fault,
+}
+
+fn badged_icon(icon: &Image<'_>, fill_color: [u8; 4]) -> Image<'static> {
     let mut rgba = icon.rgba().to_vec();
     let width = i32::from(u16::try_from(icon.width()).expect("app icon width fits u16"));
     let height = i32::from(u16::try_from(icon.height()).expect("app icon height fits u16"));
@@ -131,9 +204,9 @@ fn badged_icon(icon: &Image<'_>) -> Image<'static> {
         if distance < radius * radius {
             let fill = radius * 3 / 4;
             *pixel = if distance < fill * fill {
-                [255, 191, 77, 255]
+                fill_color
             } else {
-                [28, 24, 22, 255]
+                BADGE_RING_COLOR
             };
         }
     }
@@ -143,10 +216,19 @@ fn badged_icon(icon: &Image<'_>) -> Image<'static> {
 struct Tray {
     handle: TrayIcon,
     normal: Image<'static>,
-    badged: Image<'static>,
+    attention: Image<'static>,
+    fault: Image<'static>,
 }
 
 impl Tray {
+    fn icon_for(&self, badge: TrayBadge) -> &Image<'static> {
+        match badge {
+            TrayBadge::None => &self.normal,
+            TrayBadge::Attention => &self.attention,
+            TrayBadge::Fault => &self.fault,
+        }
+    }
+
     fn build(window: &WebviewWindow) -> tauri::Result<Option<Self>> {
         // libappindicator's loader panics when neither implementation is installed.
         if !indicator_available() {
@@ -157,7 +239,8 @@ impl Tray {
         let Some(normal) = app.default_window_icon().cloned().map(Image::to_owned) else {
             return Ok(None);
         };
-        let badged = badged_icon(&normal);
+        let attention = badged_icon(&normal, ATTENTION_BADGE_FILL);
+        let fault = badged_icon(&normal, FAULT_BADGE_FILL);
         let show = MenuItem::with_id(app, "show", "Show Hobotnica", true, None::<&str>)?;
         let needs_you = MenuItem::with_id(
             app,
@@ -190,7 +273,8 @@ impl Tray {
         Ok(Some(Self {
             handle,
             normal,
-            badged,
+            attention,
+            fault,
         }))
     }
 }
@@ -229,25 +313,52 @@ impl Geometry {
 
 struct Attention {
     title: String,
-    badged: bool,
+    badge: TrayBadge,
     urgent: bool,
 }
 
-fn attention(count: u32, focused: bool, renderer_stopped: bool) -> Attention {
-    let badged = count > 0;
-    let mut title = if badged {
-        format!("{APP_TITLE} ({count} need you)")
+fn attention(
+    needs_you_count: u32,
+    failed_count: u32,
+    status_class: &str,
+    focused: bool,
+    renderer_stopped: bool,
+) -> Attention {
+    let fault_status = failed_count > 0 || status_class == "failed";
+    let badge = if fault_status || renderer_stopped {
+        TrayBadge::Fault
+    } else if needs_you_count > 0 {
+        TrayBadge::Attention
     } else {
-        APP_TITLE.to_string()
+        TrayBadge::None
+    };
+    let mut title = match (failed_count, status_class == "failed", needs_you_count) {
+        (failed, _, needs_you) if failed > 0 && needs_you > 0 => {
+            format!("{APP_TITLE} ({failed} failed, {needs_you} need you)")
+        }
+        (failed, _, 0) if failed > 0 => format!("{APP_TITLE} ({failed} failed)"),
+        (0, true, needs_you) if needs_you > 0 => {
+            format!("{APP_TITLE} (failed, {needs_you} need you)")
+        }
+        (0, true, 0) => format!("{APP_TITLE} (failed)"),
+        (0, false, needs_you) if needs_you > 0 => format!("{APP_TITLE} ({needs_you} need you)"),
+        _ => APP_TITLE.to_string(),
     };
     if renderer_stopped {
         title.push_str(" renderer stopped - press F5 to reload");
     }
     Attention {
         title,
-        badged,
-        urgent: badged && !focused,
+        badge,
+        urgent: badge != TrayBadge::None && !focused,
     }
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+struct PresenceSummary {
+    needs_you_count: u32,
+    failed_count: u32,
+    failed_status: bool,
 }
 
 // gio 0.18 shadows bus_watch_name's WatcherId with dbus_connection::WatcherId; erase it via RAII.
@@ -264,10 +375,10 @@ impl Drop for WatcherGuard {
 pub struct Shell {
     tray: Option<Tray>,
     _watcher_guards: Vec<WatcherGuard>,
-    count: Cell<u32>,
+    presence: Cell<PresenceSummary>,
     polling: Cell<bool>,
     renderer_stopped: Cell<bool>,
-    badged: Cell<bool>,
+    badge: Cell<TrayBadge>,
 }
 
 impl Shell {
@@ -300,10 +411,10 @@ impl Shell {
         let shell = Rc::new(Self {
             tray,
             _watcher_guards: watcher_guards,
-            count: Cell::new(0),
+            presence: Cell::new(PresenceSummary::default()),
             polling: Cell::new(false),
             renderer_stopped: Cell::new(false),
-            badged: Cell::new(false),
+            badge: Cell::new(TrayBadge::None),
         });
         let closing_window = window.clone();
         let close_watchers = Arc::clone(&watcher_presence);
@@ -405,17 +516,22 @@ impl Shell {
         let native = native.downgrade();
         let recovery = Arc::clone(recovery);
         glib::MainContext::default().spawn_local(async move {
-            let count = tauri::async_runtime::spawn_blocking(move || {
+            let summary = tauri::async_runtime::spawn_blocking(move || {
                 recovery
                     .config
                     .presence_status(&recovery.env)
-                    .map_or(0, |status| status.needs_you_count)
+                    .map(|status| PresenceSummary {
+                        needs_you_count: status.needs_you_count,
+                        failed_count: status.failed_count,
+                        failed_status: status.status_class == "failed",
+                    })
+                    .unwrap_or_default()
             })
             .await
-            .unwrap_or(0);
+            .unwrap_or_default();
             shell.polling.set(false);
             if let Some(native) = native.upgrade() {
-                shell.count.set(count);
+                shell.presence.set(summary);
                 shell.refresh_attention(&native);
             }
         });
@@ -427,8 +543,11 @@ impl Shell {
     }
 
     fn refresh_attention(&self, native: &gtk::ApplicationWindow) {
+        let presence = self.presence.get();
         let view = attention(
-            self.count.get(),
+            presence.needs_you_count,
+            presence.failed_count,
+            if presence.failed_status { "failed" } else { "" },
             native.is_active(),
             self.renderer_stopped.get(),
         );
@@ -439,17 +558,13 @@ impl Shell {
             native.set_urgency_hint(view.urgent);
         }
         if let Some(tray) = &self.tray {
-            if self.badged.get() != view.badged
+            if self.badge.get() != view.badge
                 && tray
                     .handle
-                    .set_icon(Some(if view.badged {
-                        tray.badged.clone()
-                    } else {
-                        tray.normal.clone()
-                    }))
+                    .set_icon(Some(tray.icon_for(view.badge).clone()))
                     .is_ok()
             {
-                self.badged.set(view.badged);
+                self.badge.set(view.badge);
             }
         }
     }
@@ -558,19 +673,168 @@ mod tests {
     }
 
     #[test]
-    fn attention_badge_title_and_urgency_follow_count_and_focus() {
-        for (count, focused, title, badge, urgent) in [
-            (0, false, "Hobotnica", false, false),
-            (2, false, "Hobotnica (2 need you)", true, true),
-            (2, true, "Hobotnica (2 need you)", true, false),
-            (1, false, "Hobotnica (1 need you)", true, true),
-            (0, false, "Hobotnica", false, false),
+    fn attention_badge_title_and_urgency_follow_priority_and_focus() {
+        for (needs_you, failed, status_class, focused, renderer_stopped, title, badge, urgent) in [
+            (
+                0,
+                0,
+                "idle",
+                false,
+                false,
+                "Hobotnica",
+                TrayBadge::None,
+                false,
+            ),
+            (
+                2,
+                0,
+                "needs-you",
+                false,
+                false,
+                "Hobotnica (2 need you)",
+                TrayBadge::Attention,
+                true,
+            ),
+            (
+                2,
+                0,
+                "needs-you",
+                true,
+                false,
+                "Hobotnica (2 need you)",
+                TrayBadge::Attention,
+                false,
+            ),
+            (
+                1,
+                0,
+                "",
+                false,
+                false,
+                "Hobotnica (1 need you)",
+                TrayBadge::Attention,
+                true,
+            ),
+            (
+                0,
+                2,
+                "failed",
+                false,
+                false,
+                "Hobotnica (2 failed)",
+                TrayBadge::Fault,
+                true,
+            ),
+            (
+                0,
+                2,
+                "failed",
+                true,
+                false,
+                "Hobotnica (2 failed)",
+                TrayBadge::Fault,
+                false,
+            ),
+            (
+                3,
+                1,
+                "failed",
+                false,
+                false,
+                "Hobotnica (1 failed, 3 need you)",
+                TrayBadge::Fault,
+                true,
+            ),
+            (
+                0,
+                0,
+                "failed",
+                false,
+                false,
+                "Hobotnica (failed)",
+                TrayBadge::Fault,
+                true,
+            ),
+            (
+                2,
+                0,
+                "failed",
+                false,
+                false,
+                "Hobotnica (failed, 2 need you)",
+                TrayBadge::Fault,
+                true,
+            ),
+            (
+                0,
+                0,
+                "idle",
+                false,
+                true,
+                "Hobotnica renderer stopped - press F5 to reload",
+                TrayBadge::Fault,
+                true,
+            ),
+            (
+                2,
+                1,
+                "failed",
+                true,
+                true,
+                "Hobotnica (1 failed, 2 need you) renderer stopped - press F5 to reload",
+                TrayBadge::Fault,
+                false,
+            ),
         ] {
-            let view = attention(count, focused, false);
+            let view = attention(needs_you, failed, status_class, focused, renderer_stopped);
             assert_eq!(
-                (view.title.as_str(), view.badged, view.urgent),
+                (view.title.as_str(), view.badge, view.urgent),
                 (title, badge, urgent)
             );
         }
+    }
+
+    #[test]
+    fn badged_icon_paints_distinct_crimson_fault_and_amber_attention_pixels() {
+        let size = 40u32;
+        let base = Image::new_owned(vec![0u8; (size * size * 4) as usize], size, size);
+        let amber = badged_icon(&base, ATTENTION_BADGE_FILL);
+        let crimson = badged_icon(&base, FAULT_BADGE_FILL);
+
+        let width = size as usize;
+        let radius = (size / 5) as usize;
+        let center = (width - radius, width - radius);
+        let ring = (width - radius, width - 2 * radius + 1);
+        let pixel_at = |image: &Image<'_>, (x, y): (usize, usize)| -> [u8; 4] {
+            let offset = (y * width + x) * 4;
+            image.rgba()[offset..offset + 4].try_into().unwrap()
+        };
+
+        assert_eq!(pixel_at(&amber, center), ATTENTION_BADGE_FILL);
+        assert_eq!(pixel_at(&crimson, center), FAULT_BADGE_FILL);
+        assert_ne!(pixel_at(&amber, center), pixel_at(&crimson, center));
+        assert_eq!(pixel_at(&amber, ring), BADGE_RING_COLOR);
+        assert_eq!(pixel_at(&crimson, ring), BADGE_RING_COLOR);
+        assert_eq!(pixel_at(&amber, (0, 0)), [0, 0, 0, 0]);
+        assert_eq!(pixel_at(&crimson, (0, 0)), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn nightrunner_chrome_css_formats_validated_rgb_and_nightrunner_tokens() {
+        let default_bg = tauri::window::Color(6, 10, 20, 255);
+        assert_eq!(format_rgb_hex(default_bg), "#060a14");
+        let css = nightrunner_chrome_css(default_bg);
+        assert!(css.contains("window {"));
+        assert!(css.contains("background-color: #060a14;"));
+        assert!(css.contains("headerbar,\nheaderbar.titlebar {"));
+        assert!(css.contains("background-color: #03060c;"));
+        assert!(css.contains("border-bottom: 1px solid #1a2538;"));
+        assert!(css.contains("color: #edf3ff;"));
+
+        let custom_bg = tauri::window::Color(18, 58, 188, 255);
+        assert_eq!(format_rgb_hex(custom_bg), "#123abc");
+        let custom_css = nightrunner_chrome_css(custom_bg);
+        assert!(custom_css.contains("background-color: #123abc;"));
+        assert!(custom_css.contains("background-color: #0a2270;"));
     }
 }

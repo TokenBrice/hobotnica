@@ -271,8 +271,48 @@ describe("App-level status banner", () => {
     useCockpitStore.setState({ connectionState: "reconnecting" });
     await renderApp();
     expect(banner()?.getAttribute("data-app-status")).toBe("disconnected");
+    expect(banner()?.getAttribute("data-hazard-rail")).toBe("rose");
+    expect(banner()?.querySelector('[data-status-stamp="offline"]')?.textContent).toBe("OFFLINE");
     expect(banner()?.textContent).toContain("Connection reconnecting");
     expect(container.querySelectorAll("[data-app-status]")).toHaveLength(1);
+  });
+
+  it("offers Reconnect on closed connection and maps all 3 states onto unified rose/amber/cyan hazard rails", async () => {
+    const initialize = vi.fn().mockResolvedValue({ authenticated: true });
+    useCockpitStore.setState({ connectionState: "closed", initialize });
+    await renderApp();
+    expect(banner()?.getAttribute("data-hazard-rail")).toBe("rose");
+    expect(banner()?.querySelector('[data-status-stamp="offline"]')?.textContent).toBe("OFFLINE");
+    const reconnectBtn = findButton(banner()!, "Reconnect");
+    expect(reconnectBtn).toBeDefined();
+    initialize.mockClear();
+    await act(async () => {
+      reconnectBtn!.click();
+      await Promise.resolve();
+    });
+    expect(initialize).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      useCockpitStore.setState({ connectionState: "connected" });
+    });
+    expect(banner()?.getAttribute("data-app-status")).toBe("draining");
+    expect(banner()?.getAttribute("data-hazard-rail")).toBe("amber");
+    expect(banner()?.querySelector('[data-status-stamp="draining"]')?.textContent).toBe("DRAINING");
+
+    act(() => {
+      useCockpitStore.setState({
+        bundleBuildInfo: buildInfo,
+        serverConfig: withConfig({
+          buildInfo: { ...buildInfo, artifactId: "artifact-new" },
+          drainState: { ...drainState, draining: false },
+        }),
+      });
+    });
+    expect(banner()?.getAttribute("data-app-status")).toBe("build-ready");
+    expect(banner()?.getAttribute("data-hazard-rail")).toBe("cyan");
+    expect(banner()?.querySelector('[data-status-stamp="update-ready"]')?.textContent).toBe(
+      "UPDATE READY",
+    );
   });
 
   it("lists every blocker with a readable kind, jumps to the thread, and cancels the drain", async () => {

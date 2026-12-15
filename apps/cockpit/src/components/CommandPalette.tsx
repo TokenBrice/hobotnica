@@ -51,7 +51,7 @@ import {
   type ReactNode,
 } from "react";
 
-import { useT } from "../i18n/index.ts";
+import { useT, type Translator } from "../i18n/index.ts";
 import "../styles/cyber-hud.css";
 import "../styles/hud-palette.css";
 import "../styles/kbd.css";
@@ -327,6 +327,210 @@ function approvalShortcutTargetMatches(
   return (
     event.target === inputEl || event.target === event.currentTarget || event.target === dialogEl
   );
+}
+
+function resolveEntryScope(
+  entry: PaletteEntry | undefined,
+):
+  | "threads"
+  | "projects"
+  | "lenses"
+  | "actions"
+  | "seats"
+  | "approvals"
+  | "waves"
+  | "files"
+  | "context"
+  | null {
+  if (!entry) return null;
+  switch (entry.kind) {
+    case "thread":
+      return "threads";
+    case "seat":
+      return "seats";
+    case "approval":
+      return "approvals";
+    case "wave":
+      return "waves";
+    case "file":
+      return "files";
+    case "context":
+      return "context";
+    case "roster":
+      return "actions";
+    case "action":
+      if (entry.id.startsWith("action:lens-") || entry.id === "action:attention-inbox") {
+        return "lenses";
+      }
+      if (entry.id === "action:add-project") {
+        return "projects";
+      }
+      return "actions";
+  }
+}
+
+function scopeBreadcrumbLabel(
+  scope:
+    | "all"
+    | "threads"
+    | "projects"
+    | "lenses"
+    | "actions"
+    | "seats"
+    | "approvals"
+    | "waves"
+    | "files"
+    | "context",
+  t: Translator,
+): string {
+  switch (scope) {
+    case "all":
+      return t("ALL");
+    case "threads":
+      return t("THREADS");
+    case "projects":
+      return t("PROJECTS");
+    case "lenses":
+      return t("LENSES");
+    case "actions":
+      return t("ACTIONS");
+    case "seats":
+      return t("SEATS");
+    case "approvals":
+      return t("APPROVALS");
+    case "waves":
+      return t("WAVES");
+    case "files":
+      return t("FILES");
+    case "context":
+      return t("CONTEXT");
+  }
+}
+
+interface HighlightedPreviewMeta {
+  readonly stamp: SeatStamp;
+  readonly detail: string;
+  readonly shortcut: string | null;
+}
+
+function buildHighlightedPreview(input: {
+  readonly entry: PaletteEntry | undefined;
+  readonly activeThreadTitle: string | null;
+  readonly activeThreadBranch: string | null;
+  readonly activeThreadCwd: string | null;
+  readonly canBeside: boolean;
+  readonly t: Translator;
+}): HighlightedPreviewMeta | null {
+  const { entry, activeThreadTitle, activeThreadBranch, activeThreadCwd, canBeside, t } = input;
+  if (!entry) return null;
+  switch (entry.kind) {
+    case "thread": {
+      const parts = [
+        entry.projectTitle ?? t("Scratch"),
+        entry.branch,
+        entry.settled ? t("settled") : t("active"),
+        entry.snippet ?? entry.project?.workspaceRoot ?? null,
+      ].filter((part): part is string => typeof part === "string" && part.trim().length > 0);
+      return {
+        stamp: { label: t("THREAD"), tone: "cyan" },
+        detail: parts.join(" · "),
+        shortcut: canBeside ? "Shift+Enter" : "Enter",
+      };
+    }
+    case "action": {
+      if (entry.id.startsWith("action:lens-") || entry.id === "action:attention-inbox") {
+        return {
+          stamp: { label: t("LENS"), tone: "brand" },
+          detail: `${t("Switch active lens")} · ${entry.label}`,
+          shortcut: entry.shortcut ?? "Enter",
+        };
+      }
+      if (entry.id === "action:add-project") {
+        return {
+          stamp: { label: t("PROJECT"), tone: "cyan" },
+          detail: t("Register a local folder or clone a Git repository"),
+          shortcut: entry.shortcut ?? "Enter",
+        };
+      }
+      const contextParts =
+        entry.disabled && entry.disabledReason
+          ? [entry.label, entry.disabledReason]
+          : entry.id === "action:open-in-editor" && activeThreadCwd
+            ? [entry.label, activeThreadCwd]
+            : entry.id.startsWith("action:thread-") && activeThreadTitle
+              ? [entry.label, activeThreadTitle, activeThreadBranch]
+              : [entry.label];
+      return {
+        stamp: { label: t("ACTION"), tone: entry.confirm ? "critical" : "muted" },
+        detail: contextParts
+          .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
+          .join(" · "),
+        shortcut: entry.disabled ? null : (entry.shortcut ?? "Enter"),
+      };
+    }
+    case "seat": {
+      const parts = [entry.threadTitle, entry.seat.model, entry.seat.role, entry.seat.cwd].filter(
+        (part): part is string => typeof part === "string" && part.trim().length > 0,
+      );
+      return {
+        stamp: { label: t("SEAT"), tone: entry.stamp.tone },
+        detail: parts.join(" · ") || entry.title,
+        shortcut: entry.altRun ? "Ctrl+Enter" : "Enter",
+      };
+    }
+    case "approval": {
+      const parts = [entry.projectTitle, entry.threadTitle, entry.kindLabel].filter(
+        (part): part is string => typeof part === "string" && part.trim().length > 0,
+      );
+      return {
+        stamp: { label: t("APPROVAL"), tone: entry.critical ? "critical" : "warn" },
+        detail: parts.join(" · "),
+        shortcut: entry.inline !== null ? `${SHORTCUT.approve} / ${SHORTCUT.deny}` : "Enter",
+      };
+    }
+    case "wave": {
+      const parts = [
+        entry.threadTitle,
+        `${entry.activeCount}/${entry.totalCount} ${t("live")}`,
+        entry.needsYouCount > 0 ? t("GATE {count}", { count: entry.needsYouCount }) : null,
+      ].filter((part): part is string => typeof part === "string" && part.trim().length > 0);
+      return {
+        stamp: { label: t("WAVE"), tone: entry.needsYouCount > 0 ? "warn" : "cyan" },
+        detail: parts.join(" · "),
+        shortcut: "Enter",
+      };
+    }
+    case "file": {
+      const parts = [entry.path, entry.seatTitles.join(", ")].filter(
+        (part) => part.trim().length > 0,
+      );
+      return {
+        stamp: { label: t("FILE"), tone: entry.collision ? "critical" : "cyan" },
+        detail: parts.join(" · "),
+        shortcut: "Enter",
+      };
+    }
+    case "roster": {
+      const seats = rosterSeatCount(entry.roster);
+      const parts = [
+        entry.roster.name,
+        seats === 1 ? t("{count} seat", { count: seats }) : t("{count} seats", { count: seats }),
+        entry.roster.keywords.join(", "),
+      ].filter((part) => part.trim().length > 0);
+      return {
+        stamp: { label: t("ROSTER"), tone: "brand" },
+        detail: parts.join(" · "),
+        shortcut: "Enter",
+      };
+    }
+    case "context": {
+      return {
+        stamp: { label: t("CONTEXT"), tone: "brand" },
+        detail: `${entry.title} · ${formatCompactTokens(entry.usedTokens)}/${formatCompactTokens(entry.maxTokens)} (${Math.round(entry.percent)}%)`,
+        shortcut: "Enter",
+      };
+    }
+  }
 }
 
 export function CommandPalette({
@@ -1686,6 +1890,19 @@ export function CommandPalette({
 
   const modeStamp =
     mode === "default" ? { ...MODE_STAMPS.default, label: t("READY") } : MODE_STAMPS[mode];
+  const activeModeScope = mode === "default" ? "all" : mode === "verbs" ? "actions" : mode;
+  const activeModeLabel = scopeBreadcrumbLabel(activeModeScope, t);
+  const highlightedScope = mode === "default" ? resolveEntryScope(highlighted) : null;
+  const highlightedScopeLabel =
+    highlightedScope === null ? null : scopeBreadcrumbLabel(highlightedScope, t);
+  const highlightedPreview = buildHighlightedPreview({
+    entry: highlighted,
+    activeThreadTitle: activeThread?.title ?? null,
+    activeThreadBranch: activeThread?.branch ?? null,
+    activeThreadCwd,
+    canBeside: canOpenBeside(highlighted),
+    t,
+  });
 
   return (
     <div
@@ -1706,9 +1923,43 @@ export function CommandPalette({
         className="ghost-cmd hud-chamfer hud-rim-dual w-full max-w-xl overflow-hidden rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] shadow-[var(--shadow-dialog)]"
       >
         <div className="ghost-cmd-eyebrow">
-          <span className="ghost-cmd-brand">
-            GHOST<span className="ghost-cmd-brand-sep">{"//"}</span>CMD
-          </span>
+          <div
+            className="ghost-cmd-breadcrumb"
+            data-palette-breadcrumb="true"
+            data-active-scope={highlightedScope ?? activeModeScope}
+          >
+            <span className="ghost-cmd-brand">
+              GHOST<span className="ghost-cmd-brand-sep">{"//"}</span>CMD
+            </span>
+            <span className="ghost-cmd-crumb-sep" aria-hidden="true">
+              ·
+            </span>
+            {mode === "default" ? (
+              <span className="ghost-cmd-crumb-root">{t("COMMAND")}</span>
+            ) : (
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={() => applyVerbHint("")}
+                aria-label={t("Reset filter to all")}
+                className="ghost-cmd-crumb-reset"
+              >
+                {t("COMMAND")}
+              </button>
+            )}
+            <span className="ghost-cmd-crumb-sep" aria-hidden="true">
+              {"//"}
+            </span>
+            <span className="ghost-cmd-crumb-mode">{activeModeLabel}</span>
+            {highlightedScopeLabel !== null ? (
+              <>
+                <span className="ghost-cmd-crumb-sep" aria-hidden="true">
+                  &rsaquo;
+                </span>
+                <span className="ghost-cmd-crumb-scope">{highlightedScopeLabel}</span>
+              </>
+            ) : null}
+          </div>
           {renderStamp(modeStamp)}
         </div>
         <div className="flex items-center gap-2 border-b border-[var(--hairline-subtle)] px-3.5 py-2.5 transition-colors focus-within:border-[var(--ring-focus)]">
@@ -1882,6 +2133,30 @@ export function CommandPalette({
                 </div>
               ))}
             </div>
+          )}
+        </div>
+
+        <div
+          className="ghost-cmd-preview"
+          data-palette-preview="true"
+          data-preview-kind={highlighted?.kind ?? "empty"}
+        >
+          {highlightedPreview !== null ? (
+            <>
+              <span className="ghost-cmd-preview-main">
+                {renderStamp(highlightedPreview.stamp)}
+                <span className="ghost-cmd-preview-copy" title={highlightedPreview.detail}>
+                  {highlightedPreview.detail}
+                </span>
+              </span>
+              {highlightedPreview.shortcut !== null ? (
+                <kbd className="cockpit-kbd shrink-0">{highlightedPreview.shortcut}</kbd>
+              ) : null}
+            </>
+          ) : (
+            <span className="ghost-cmd-preview-empty">
+              {t("Type to filter commands, threads, or use a prefix")}
+            </span>
           )}
         </div>
 

@@ -3,8 +3,9 @@ import { AlertTriangle } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 
 import "../../styles/synaptic.css";
-import { useCockpitStore } from "../../state/cockpitStore.ts";
+import { useCockpitStore, type CockpitStoreState } from "../../state/cockpitStore.ts";
 import { selectConstellationTopbarSummary } from "../../state/constellationTopbarSummary.ts";
+import { triggerHudImpulse } from "../../state/hudImpulse.ts";
 import { SHORTCUT } from "../../state/workspaceShortcuts.ts";
 
 const TOPBAR_LENSES = [
@@ -39,6 +40,94 @@ function splitStatusLine(line: string): readonly [string, string | null] {
   return [line.slice(0, splitIndex), line.slice(splitIndex + 4)];
 }
 
+interface OverdriveFleetCounters {
+  readonly active: number;
+  readonly settled: number;
+  readonly failed: number;
+  readonly collision: number;
+  readonly exhausted: number;
+}
+
+function normalizeCollisionPath(rawPath: string): string {
+  return rawPath.trim().replaceAll("\\", "/").replace(/^\.\//u, "");
+}
+
+function selectOverdriveFleetSignal(state: CockpitStoreState): string {
+  if (state.hudIntensity !== "overdrive") return "";
+  let active = 0;
+  let settled = 0;
+  let failed = 0;
+  const activeSeats: Array<CockpitStoreState["subagentTelemetryByKey"][string]> = [];
+
+  for (const entry of Object.values(state.subagentTelemetryByKey)) {
+    if (entry.origin === "root") continue;
+    if (entry.phase === "failed") {
+      failed += 1;
+      continue;
+    }
+    if (entry.phase === "completed") {
+      settled += 1;
+      continue;
+    }
+    if (
+      entry.completedAtMs === null &&
+      entry.workState !== "paused" &&
+      entry.phase !== "interrupted"
+    ) {
+      active += 1;
+      activeSeats.push(entry);
+    }
+  }
+
+  let collision = 0;
+  if (activeSeats.length > 1) {
+    const writersByPath = new Map<string, string>();
+    const collidedPaths = new Set<string>();
+    for (const seat of activeSeats) {
+      const scope = seat.cwd ?? seat.owningThreadId;
+      for (const item of seat.workingSet) {
+        if (item.op !== "edit" && item.op !== "write") continue;
+        const normalized = normalizeCollisionPath(item.path);
+        if (normalized.length === 0) continue;
+        const key = `${scope}\u0000${normalized}`;
+        const writer = writersByPath.get(key);
+        if (writer === undefined) writersByPath.set(key, seat.key);
+        else if (writer !== seat.key) collidedPaths.add(key);
+      }
+    }
+    collision = collidedPaths.size;
+  }
+
+  let exhausted = 0;
+  for (const provider of state.providers) {
+    if (!provider.enabled || provider.status === "disabled") continue;
+    if (provider.driver === "deepseek") {
+      if (provider.dashboardBalance !== undefined && provider.dashboardBalance.balance <= 0) {
+        exhausted += 1;
+      }
+      continue;
+    }
+    const windows = provider.usageLimits?.windows ?? [];
+    if (windows.some((window) => window.usedPercent >= 100)) {
+      exhausted += 1;
+    }
+  }
+
+  return `${active}:${settled}:${failed}:${collision}:${exhausted}`;
+}
+
+function parseOverdriveSignal(signal: string): OverdriveFleetCounters | null {
+  if (signal.length === 0) return null;
+  const [active, settled, failed, collision, exhausted] = signal.split(":").map(Number);
+  return {
+    active: active || 0,
+    settled: settled || 0,
+    failed: failed || 0,
+    collision: collision || 0,
+    exhausted: exhausted || 0,
+  };
+}
+
 export const SynapticTopbar = memo(function SynapticTopbar({
   fusedStream = false,
   streamSlotRef,
@@ -56,6 +145,38 @@ export const SynapticTopbar = memo(function SynapticTopbar({
   const runtimeContainerRef = useRef<HTMLDivElement | null>(null);
   const runtimeTriggerRef = useRef<HTMLButtonElement | null>(null);
   const runtimeWasOpenRef = useRef(false);
+  const impulseRailRef = useRef<HTMLSpanElement | null>(null);
+  const prevOverdriveRef = useRef<OverdriveFleetCounters | null>(null);
+
+  const overdriveSignal = useCockpitStore(selectOverdriveFleetSignal);
+  const overdriveCounters = useMemo(() => parseOverdriveSignal(overdriveSignal), [overdriveSignal]);
+  const hasOverdriveFault =
+    overdriveCounters !== null &&
+    (overdriveCounters.collision > 0 ||
+      overdriveCounters.failed > 0 ||
+      overdriveCounters.exhausted > 0);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- fires a finite Overdrive WAAPI impulse on real fleet transitions without polling
+  useEffect(() => {
+    if (overdriveCounters === null) {
+      prevOverdriveRef.current = null;
+      return;
+    }
+    const prev = prevOverdriveRef.current;
+    prevOverdriveRef.current = overdriveCounters;
+    if (prev === null) return;
+    if (
+      overdriveCounters.collision > prev.collision ||
+      overdriveCounters.failed > prev.failed ||
+      overdriveCounters.exhausted > prev.exhausted
+    ) {
+      triggerHudImpulse(impulseRailRef.current, "fault");
+    } else if (overdriveCounters.active > prev.active) {
+      triggerHudImpulse(impulseRailRef.current, "cyan");
+    } else if (overdriveCounters.settled > prev.settled) {
+      triggerHudImpulse(impulseRailRef.current, "success");
+    }
+  }, [overdriveCounters]);
 
   useEffect(() => {
     if (!runtimeOpen) return;
@@ -157,6 +278,7 @@ export const SynapticTopbar = memo(function SynapticTopbar({
       data-slot="synaptic-topbar"
       data-fused-stream={fusedStream ? "true" : "false"}
       data-compact={compact ? "true" : "false"}
+      data-overdrive-fault={hasOverdriveFault ? "true" : undefined}
       className="syn-topbar relative flex h-11 shrink-0 items-center justify-between gap-3 px-3 select-none"
     >
       <div className="flex h-full min-w-0 flex-1 items-center gap-2.5">
@@ -303,6 +425,12 @@ export const SynapticTopbar = memo(function SynapticTopbar({
       <span
         aria-hidden="true"
         className="syn-ribbon-line pointer-events-none absolute right-0 bottom-0 left-0 h-px"
+      />
+      <span
+        ref={impulseRailRef}
+        aria-hidden="true"
+        data-overdrive-impulse-rail=""
+        className="pointer-events-none absolute right-0 bottom-0 left-0 h-[2px]"
       />
     </header>
   );

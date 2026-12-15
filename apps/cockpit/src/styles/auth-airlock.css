@@ -1,0 +1,191 @@
+/*
+ * Nightrunner Loopback Airlock vault surface. Imported only by the lazy AuthTokenForm chunk so it
+ * adds zero entry CSS. All tints derive from Nightrunner tokens; zero animations, keyframes, or blur.
+ */
+
+.airlock-backdrop {
+  background-color: var(--surface-canvas);
+  background-image:
+    radial-gradient(
+      circle at 24% 20%,
+      color-mix(in oklab, var(--syn-cyan) 7%, transparent),
+      transparent 44%
+    ),
+    radial-gradient(
+      circle at 78% 76%,
+      color-mix(in oklab, var(--accent-brand) 8%, transparent),
+      transparent 48%
+    ),
+    linear-gradient(
+      color-mix(in oklab, var(--ink-secondary) 3.5%, transparent) 1px,
+      transparent 1px
+    ),
+    linear-gradient(
+      90deg,
+      color-mix(in oklab, var(--ink-secondary) 3.5%, transparent) 1px,
+      transparent 1px
+    );
+  background-size:
+    100% 100%,
+    100% 100%,
+    32px 32px,
+    32px 32px;
+}
+
+[data-hud="stealth"] .airlock-backdrop {
+  background-image: none;
+}
+
+/* Machined chamfered dual-rim vault card with cyan corner reticles. */
+.airlock-vault {
+  --airlock-cut: var(--hud-chamfer, 8px);
+  --airlock-tick: 12px;
+  --airlock-reticle: linear-gradient(
+      color-mix(in oklab, var(--syn-cyan) 78%, transparent),
+      color-mix(in oklab, var(--syn-cyan) 78%, transparent)
+    )
+    no-repeat;
+  position: relative;
+  border: 1px solid transparent;
+  background:
+    repeating-linear-gradient(
+        0deg,
+        color-mix(in oklab, var(--syn-cyan) 2.6%, transparent) 0 1px,
+        transparent 1px 4px
+      )
+      padding-box,
+    linear-gradient(var(--surface-panel), var(--surface-panel)) padding-box,
+    linear-gradient(
+        135deg,
+        color-mix(in oklab, var(--syn-cyan) 64%, transparent),
+        color-mix(in oklab, var(--accent-brand) 64%, transparent)
+      )
+      border-box;
+  clip-path: polygon(
+    var(--airlock-cut) 0,
+    100% 0,
+    100% calc(100% - var(--airlock-cut)),
+    calc(100% - var(--airlock-cut)) 100%,
+    0 100%,
+    0 var(--airlock-cut)
+  );
+  box-shadow: var(--shadow-dialog);
+}
+
+.airlock-vault::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    var(--airlock-reticle) 100% 0 / var(--airlock-tick) 1px,
+    var(--airlock-reticle) 100% 0 / 1px var(--airlock-tick),
+    var(--airlock-reticle) 0 100% / var(--airlock-tick) 1px,
+    var(--airlock-reticle) 0 100% / 1px var(--airlock-tick);
+  pointer-events: none;
+}
+
+[data-hud="stealth"] .airlock-vault {
+  border-color: var(--hairline-strong);
+  background: var(--surface-panel);
+  clip-path: none;
+}
+
+[data-hud="stealth"] .airlock-vault::after {
+  display: none;
+}
+
+.airlock-eyebrow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 10px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--hairline-subtle);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+}
+
+.airlock-eyebrow-label {
+  color: var(--syn-cyan);
+  font-weight: 600;
+  text-shadow: 0 0 calc(6px * var(--hud-glow-scale))
+    color-mix(in oklab, var(--syn-cyan) 36%, transparent);
+}
+
+.airlock-endpoint {
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.1em;
+}
+
+.airlock-crest {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  padding: 4px;
+  border: 1px solid var(--syn-brand-border);
+  border-radius: var(--radius-card);
+  background-color: var(--surface-canvas);
+}
+
+.airlock-wordmark {
+  font-family: var(--font-display);
+  font-size: 1.125rem;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+}
+
+.airlock-seal {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 14px;
+  padding: 6px 10px;
+  border: 1px solid color-mix(in oklab, var(--syn-cyan) 34%, transparent);
+  border-radius: var(--radius-control);
+  background-color: color-mix(in oklab, var(--syn-cyan) 8%, var(--surface-canvas));
+  color: var(--syn-cyan);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.airlock-seal-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.airlock-seal-host {
+  flex-shrink: 0;
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.06em;
+}
+
+.airlock-terminal {
+  margin-top: 18px;
+  padding: 12px;
+  border: 1px solid var(--hairline-subtle);
+  border-radius: var(--radius-card);
+  background-color: var(--surface-canvas);
+}
+
+@media (forced-colors: active) {
+  .airlock-vault {
+    border: 1px solid CanvasText;
+    clip-path: none;
+  }
+
+  .airlock-seal {
+    border-color: CanvasText;
+  }
+}
