@@ -56,7 +56,7 @@ import {
   startRecording,
 } from "./state/voiceSessionCore.ts";
 import { assertCockpitSharedStateCleanForTest } from "./testUtils/cockpitLeakGuard.ts";
-import { resetCockpitSingletonStateForTest } from "./testResetHooks.ts";
+import { resetCockpitSingletonStateForTest } from "./testUtils/testResetHooks.ts";
 
 describe("cockpit shared test setup", () => {
   afterEach(() => {

@@ -32,7 +32,7 @@ const report = Schema.decodeSync(KnipReport)(
       {
         file: "apps/server/src/Scope.ts",
         binaries: [{ name: "systemd-run" }],
-        exports: [{ name: "Zebra" }, { name: "Apple" }],
+        exports: [{ name: "Zebra" }, { name: "Apple" }, { name: "resetScopeForTest" }],
       },
       {
         file: "packages/contracts/src/rpc.ts",

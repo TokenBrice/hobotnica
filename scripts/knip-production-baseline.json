@@ -2,11 +2,9 @@
   "binaries": [],
   "dependencies": [],
   "exports": [
-    "apps/cockpit/src/state/claudevillePortraitCache.ts:resetClaudeVillePortraitCacheForTest",
     "apps/cockpit/src/state/elapsedTimer.ts:getActiveElapsedTimerCount",
     "apps/cockpit/src/state/projectFaviconCache.ts:getProjectFaviconEntry",
     "apps/cockpit/src/state/projectFaviconCache.ts:resetProjectFaviconCache",
-    "apps/cockpit/src/state/themeSync.ts:resetThemeSyncForTest",
     "apps/server/src/mcp/McpHttpServer.ts:SERVER_MCP_TOOLKITS",
     "apps/server/src/mcp/McpHttpServer.ts:layerInProcessMcpServer",
     "packages/effect-acp/src/agent.ts:layer",

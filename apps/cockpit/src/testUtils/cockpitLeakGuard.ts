@@ -1,6 +1,6 @@
 import { expect, vi } from "vite-plus/test";
 
-import { readCockpitSharedListenerCountsForTest } from "../testResetHooks.ts";
+import { readCockpitSharedListenerCountsForTest } from "./testResetHooks.ts";
 
 /** Fails the current cockpit-shared file when a test leaked cross-file state into afterAll. */
 export function assertCockpitSharedStateCleanForTest(): void {

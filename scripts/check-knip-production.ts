@@ -23,6 +23,8 @@ const productionBaselineFile = "scripts/knip-production-baseline.json";
 export const PRUNE_COMMAND = "vp run knip:check:production --prune";
 const testSource =
   /(?:[./](?:testkit|testFixtures|testing)\.ts$|\/(?:testkit|testUtils|testing|testFixtures|fixtures)\/)/;
+// Test-only hooks exported from production modules (still checked for unused exports by knip:check:static).
+const testHookExport = /ForTest$/;
 
 const Named = Schema.Array(Schema.Struct({ name: Schema.String }));
 export const KnipReport = Schema.fromJsonString(
@@ -73,9 +75,9 @@ export function findingsFromReport(report: typeof KnipReport.Type): Findings {
           ) {
             return [];
           }
-          return (row[type] ?? []).map(({ name }) =>
-            type === "files" ? name : `${row.file}:${name}`,
-          );
+          return (row[type] ?? [])
+            .filter(({ name }) => !(type === "exports" && testHookExport.test(name)))
+            .map(({ name }) => (type === "files" ? name : `${row.file}:${name}`));
         }),
       ),
     ].sort();

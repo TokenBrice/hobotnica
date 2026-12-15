@@ -9,14 +9,6 @@ import { useCockpitStore } from "./state/cockpitStore.ts";
 import { applyCachedThemeBeforeMount, loadObsidianStylesheet } from "./state/themeSync.ts";
 import "./styles/tokens.css";
 
-// Knip needs this production-entry edge to the test reset registry; Vite strips the branch from production builds.
-if (import.meta.env.MODE === "test") {
-  void import("./testResetHooks.ts").then((mod) => {
-    mod.resetCockpitSingletonStateForTest();
-    mod.readCockpitSharedListenerCountsForTest();
-  });
-}
-
 // Apply data-theme, data-hud, and cached Caelestia tokens before the first React paint (CSP-safe).
 applyCachedThemeBeforeMount();
 

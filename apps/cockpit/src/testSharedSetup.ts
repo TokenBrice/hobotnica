@@ -2,7 +2,7 @@ import { afterAll, expect, vi } from "vite-plus/test";
 import { setLanguage } from "./i18n/index.ts";
 import { getElapsedTimerListenerCountForTest } from "./state/elapsedTimer.ts";
 import { getSharedClockListenerCountForTest } from "./state/sharedClock.ts";
-import { resetCockpitSingletonStateForTest } from "./testResetHooks.ts";
+import { resetCockpitSingletonStateForTest } from "./testUtils/testResetHooks.ts";
 
 const originalClipboardDescriptor = Object.getOwnPropertyDescriptor(
   globalThis.navigator,

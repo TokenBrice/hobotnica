@@ -5,7 +5,7 @@ import { afterEach, beforeEach, vi } from "vite-plus/test";
 import { loadWordsMarkdown } from "../markdown/wordsBridge.ts";
 import { resetClaudeVillePortraitCacheForTest } from "../state/claudevillePortraitCache.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
-import { resetCockpitSingletonStateForTest } from "../testResetHooks.ts";
+import { resetCockpitSingletonStateForTest } from "./testResetHooks.ts";
 
 export * from "./cockpitDataFixtures.ts";
 
