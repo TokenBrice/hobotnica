@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.6] - 2026-12-15
+
+Hobotnica 0.4.6 unifies the Cockpit composer, split-pane chrome, trays, timeline, and navigation rail around slanted-seam geometry, keeps the model picker open for effort adjustment, stabilizes topbar and dock layout slots across lenses, and enables signed Markdown media URLs for Antigravity conversation brain artifacts.
+
+> Upgrading from `v0.4.5` requires no SQLite migrations or configuration changes.
+
+### Changed
+
+- **Slanted-seam Cockpit chrome & composer transmit bar:** integrated the composer transmit bar with slanted-seam geometry and carried the streamlined slanted-seam styling across split `PaneHeading` chrome, `NeedsYouTray`, `QueueTray`, `DelegationWaveCard`, `SynapticPlanStrip`, `Timeline`, and `NavRail`.
+
+### Fixed
+
+- **Antigravity brain artifact Markdown media (`AssetAccess`):** allowed authenticated `markdown-media` URL minting for Antigravity conversation artifact (`brain/<sessionId>`) directories recorded for the source thread (including detached native subagents listed under `.system_generated/subagents/`) while excluding `.system_generated/` itself and other conversations' brain directories.
+- **Model picker effort workflow:** kept `ModelPickerPopover` open and focused on the chosen row after selecting a model via click or `Enter` so effort options can be adjusted immediately without reopening the picker.
+- **Split topbar & bottom command strip stability:** kept `PaneSwitcher` and bottom command strip slots mounted consistently across lenses with accurate active and pressed states, stabilizing `SynapticTopbar` and `SynapticDock` geometry when switching views or focus mode.
+
 ## [0.4.5] - 2026-12-15
 
 Hobotnica 0.4.5 streamlines Cockpit thread headers, the Mission Launchpad, and the composer reading controls, alongside a comprehensive monorepo test-suite and CI overhaul that cuts full local test runs from ~11–15 minutes to ~2.3 minutes without reducing coverage.
@@ -662,7 +678,8 @@ Hobotnica now puts approvals, failures and blocking reviews first when you retur
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.4.5...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.4.6...HEAD
+[0.4.6]: https://github.com/TokenBrice/hobotnica/compare/v0.4.5...v0.4.6
 [0.4.5]: https://github.com/TokenBrice/hobotnica/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/TokenBrice/hobotnica/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/TokenBrice/hobotnica/compare/v0.4.2...v0.4.3
