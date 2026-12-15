@@ -2,6 +2,10 @@ import type { Messages } from "../index.ts";
 
 export default {
   // Timeline
+  "Switched from {from} to {to}": "Промена са {from} на {to}",
+  Preview: "Преглед",
+  "Copy text": "Копирај текст",
+  "Copy HTML": "Копирај HTML",
   Operator: "Оператор",
   "Show less": "Прикажи мање",
   "Show full message (+{count} line)": "Прикажи целу поруку (+{count} ред)",

@@ -3,7 +3,14 @@ import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { setLanguage } from "../i18n/index.ts";
-import { useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
+import {
+  makeActiveRun,
+  makeCodexProjection,
+  makeProvider,
+  makeRunningTurn,
+  T0,
+  useCockpitTestRoot,
+} from "../testUtils/cockpitFixtures.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { LimitedThreadStrip } from "./LimitedThreadStrip.tsx";
 
@@ -13,6 +20,73 @@ describe("LimitedThreadStrip", () => {
 
   useCockpitTestRoot((view) => ({ container, root } = view));
   afterEach(() => act(() => void setLanguage("en")));
+
+  it("offers same-instance resume only for the latest root quota failure, even after a cancelled queue entry", async () => {
+    const threadId = "thread-limited";
+    const failed = {
+      ...makeActiveRun(threadId, "limited"),
+      status: "failed" as const,
+      completedAt: T0,
+    };
+    const turn = makeRunningTurn(failed, { supportsNativeResume: true });
+    const error = {
+      id: "limit",
+      type: "error" as const,
+      runId: failed.id,
+      threadId,
+      nodeId: failed.rootNodeId,
+      status: "failed" as const,
+      ordinal: 1,
+      startedAt: T0,
+      updatedAt: T0,
+      completedAt: T0,
+      title: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      parentItemId: null,
+      nativeItemRef: null,
+      failure: { class: "usage_limit" as const, message: "Limited", code: null, retryable: null },
+    };
+    const other = {
+      ...error,
+      id: "other",
+      ordinal: 2,
+      failure: { ...error.failure, class: "unknown" as const },
+    };
+    const projection = makeCodexProjection(threadId, {
+      ...turn,
+      runs: [
+        ...turn.runs,
+        { ...failed, id: "cancelled", status: "cancelled", ordinal: 2, startedAt: null },
+      ],
+      turnItems: [error, { ...other, nodeId: "child" }],
+    });
+    const activeThread = { ...useCockpitStore.getState().activeThread, threadId, projection };
+    const resumeStoppedRun = vi.fn();
+    useCockpitStore.setState({
+      activeThread,
+      providers: [makeProvider()],
+      getQuotaSwitchOffer: vi.fn().mockResolvedValue(null),
+      resumeStoppedRun,
+    });
+    await act(async () => {
+      root.render(<LimitedThreadStrip threadId={threadId} resetAt={null} />);
+    });
+    const resume = () =>
+      Array.from(container.querySelectorAll("button")).find(
+        (button) => button.textContent === "Resume",
+      );
+    act(() => resume()!.click());
+    expect(resumeStoppedRun).toHaveBeenCalledWith(
+      expect.objectContaining({ threadId, sourceRunId: failed.id }),
+    );
+    act(() =>
+      useCockpitStore.setState({
+        activeThread: { ...activeThread, projection: { ...projection, turnItems: [other, error] } },
+      }),
+    );
+    expect(resume()).toBeUndefined();
+  });
 
   it("shows the reset and the server's offer, refreshes stale offers, and opens provider settings", async () => {
     const target = { instanceId: "backup", model: "model" };

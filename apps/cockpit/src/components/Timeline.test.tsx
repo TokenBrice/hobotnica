@@ -26,6 +26,7 @@ import { FleetRail } from "./FleetRail.tsx";
 import {
   T0 as FIXTURE_T0,
   makeProjection,
+  makeProvider,
   useCockpitTestRoot,
   makeAutoProjection,
 } from "../testUtils/cockpitFixtures.ts";
@@ -143,6 +144,44 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       expect(cancelIdle).toHaveBeenCalledTimes(1);
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+
+  it("localizes model and thought-level transitions, including effort-only changes", async () => {
+    const threadId = "model-diff";
+    const row = makeUserRow(threadId, "switch", 1, "Hello");
+    const second = makeUserRow(threadId, "second", 2, "World");
+    const from = {
+      instanceId: "codex",
+      model: "gpt-6.2-astra",
+      options: [{ id: "thought_level", value: "medium" }],
+    };
+    const to = { ...from, options: [{ id: "thought_level", value: "high" }] };
+    const rows = [
+      { ...row, item: { ...row.item, modelSwitch: { from, to } } },
+      {
+        ...second,
+        item: {
+          ...second.item,
+          modelSwitch: { from: to, to: { ...to, model: "custom" } },
+        },
+      },
+    ];
+    useCockpitStore.setState((state) => ({
+      providers: [makeProvider()],
+      activeThread: { ...state.activeThread, projection: makeTimelineProjection(threadId, rows) },
+    }));
+    act(() => root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />));
+    expect(container.textContent).toContain("→ GPT 6.2 Astra (Medium → High)");
+    expect(container.textContent).toContain("GPT 6.2 Astra → custom");
+    try {
+      await act(() => setLanguage("sr-Cyrl"));
+      expect(container.textContent).toContain("ГПТ 6.2 Астра (Средње → Високо)");
+      expect(
+        container.querySelector('[data-hud-tag="brand"] [aria-label]')?.getAttribute("aria-label"),
+      ).toContain("Средње");
+    } finally {
+      await act(() => setLanguage("en"));
     }
   });
 

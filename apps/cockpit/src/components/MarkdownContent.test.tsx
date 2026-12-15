@@ -292,6 +292,18 @@ describe("MarkdownContent XSS and link hardening", () => {
       expect(table!.querySelector("tbody > tr > td > span")?.textContent?.trim()).toBe(
         "Screenshot",
       );
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      vi.stubGlobal("navigator", { clipboard: { writeText } });
+      try {
+        const copy = Array.from(container.querySelectorAll("button")).find(
+          (button) => button.textContent === "Copy HTML",
+        );
+        await act(async () => copy!.click());
+        expect(writeText).toHaveBeenCalledWith(expect.stringContaining("<table>"));
+        expect(writeText.mock.calls[0]![0]).not.toContain("/api/assets/");
+      } finally {
+        vi.unstubAllGlobals();
+      }
       expect(mintMarkdownMediaUrls).toHaveBeenCalledExactlyOnceWith({
         threadId: "thread-results",
         messageId: "message-results",
@@ -535,14 +547,76 @@ describe("MarkdownContent XSS and link hardening", () => {
       '<table>&lt;img src=x onerror="window.__pwned=1"&gt;<tr><td>cell</td></tr></table>';
     const sanitizedStandalone = sanitizeMarkdownHtml(standalone);
     const segments = splitSanitizedHtmlSegments(sanitizedStandalone);
-    expect(segments).toHaveLength(1);
-    const first = segments[0]!;
-    expect(first.kind).toBe("html");
-    if (first.kind === "html") {
-      const checkDoc = new DOMParser().parseFromString(first.html, "text/html");
-      expect(checkDoc.querySelector(".md-table-scroll > table")).not.toBeNull();
+    expect(segments.map((segment) => segment.kind)).toContain("table");
+    for (const segment of segments) {
+      if (segment.kind !== "table" && segment.kind !== "html") continue;
+      const checkDoc = new DOMParser().parseFromString(segment.html, "text/html");
+      if (segment.kind === "table")
+        expect(checkDoc.querySelector("table td")?.textContent).toBe("cell");
       expect(checkDoc.querySelector("img")).toBeNull();
       expect(checkDoc.querySelector("[onerror]")).toBeNull();
+    }
+  });
+
+  it("previews only the outer settled Markdown fence and keeps source intact", async () => {
+    const markdown = [
+      "~~~~markdown",
+      "**Title**",
+      "![local](/tmp/view.png)",
+      "```md",
+      "*inner*",
+      "```",
+      "~~~~",
+    ].join("\n");
+    const toggle = (label: string) =>
+      Array.from(container.querySelectorAll("button")).find(
+        (button) => button.textContent === label,
+      );
+    act(() => root.render(<MarkdownContent markdown={markdown} streaming />));
+    await flushAsyncRender();
+    expect(toggle("Preview")).toBeUndefined();
+    act(() => root.render(<MarkdownContent markdown={markdown} />));
+    const code = container.querySelector("[data-code-block]");
+    act(() => toggle("Preview")!.click());
+    expect(container.querySelector("strong")?.textContent).toBe("Title");
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.querySelectorAll("[data-code-block]")).toHaveLength(2);
+    expect(toggle("Preview")).toBeUndefined();
+    expect(getCodeBlockSourceText(code)).toContain("**Title**");
+    act(() => toggle("Source")!.click());
+    expect(container.querySelector("strong")).toBeNull();
+    expect(container.querySelectorAll("[data-code-block]")).toHaveLength(1);
+  });
+
+  it("copies aligned cells, sanitized HTML source and a dual-format rich clipboard item", async () => {
+    const markdown =
+      "| Name | N |\n| --- | --- |\n| **A** | 1 |\n| Longer | [2](javascript:evil) |";
+    act(() => root.render(<MarkdownContent markdown={markdown} />));
+    await flushAsyncRender();
+    const [text, html] = container.querySelectorAll("button");
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const write = vi.fn().mockResolvedValue(undefined);
+    const item = vi.fn();
+    vi.stubGlobal("navigator", { clipboard: { writeText, write } });
+    vi.stubGlobal("ClipboardItem", undefined);
+    try {
+      await act(async () => text!.click());
+      const aligned = "Name    N\nA       1\nLonger  2";
+      expect(writeText).toHaveBeenCalledWith(aligned);
+      await act(async () => html!.click());
+      const markup = writeText.mock.calls[1]![0];
+      expect(markup).toMatch(/^<table>/u);
+      expect(markup).toContain("<strong>A</strong>");
+      expect(markup).not.toContain("javascript:");
+      vi.stubGlobal("ClipboardItem", item);
+      await act(async () => html!.click());
+      expect(write).toHaveBeenCalledOnce();
+      expect(item).toHaveBeenCalledWith({
+        "text/html": expect.objectContaining({ type: "text/html", size: new Blob([markup]).size }),
+        "text/plain": expect.objectContaining({ type: "text/plain", size: aligned.length }),
+      });
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 

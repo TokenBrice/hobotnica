@@ -856,6 +856,54 @@ describe("NeedsYouTray question box", () => {
     expect(updated.answers).toEqual({ details: "Updated explanation" });
   });
 
+  it("uploads pasted question files and leaves accompanying text to the custom answer input", async () => {
+    const projection = makeQuestionProjection([
+      {
+        id: "paste",
+        header: "Details",
+        question: "Evidence?",
+        options: [],
+        attachmentsAllowed: true,
+      },
+    ]);
+    const uploadAttachment = vi.fn(async (_thread: string, file: File) => ({
+      type: "file" as const,
+      id: file.name,
+      name: file.name,
+      mimeType: file.type,
+      sizeBytes: file.size,
+    }));
+    useCockpitStore.setState({
+      activeThreadId: "thread-1",
+      activeThread: { ...createInitialActiveThreadState(), threadId: "thread-1", projection },
+      uploadAttachment,
+    });
+    act(() => root.render(<NeedsYouTray threadId="thread-1" />));
+    const paste = (text: string, file?: File) => {
+      const event = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "clipboardData", {
+        value: {
+          items: file ? [{ kind: "file", getAsFile: () => file }] : [],
+          getData: () => text,
+        },
+      });
+      container.querySelector('input[type="text"]')!.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    const image = new File(["png"], "image.png", { type: "image/png" });
+    const report = new File(["abc"], "report.csv", { type: "text/csv" });
+    await act(async () => {
+      expect(paste("text")).toBe(false);
+      expect(paste("", image)).toBe(true);
+      expect(paste("details", report)).toBe(false);
+    });
+    expect(uploadAttachment.mock.calls).toEqual([
+      ["thread-1", image],
+      ["thread-1", report],
+    ]);
+    expect(container.textContent).toContain("report.csv");
+  });
+
   it("renders resolved question attachments through signed previews and downloads", async () => {
     const projection = makeQuestionProjection([]);
     const item = projection.turnItems[0];

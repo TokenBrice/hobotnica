@@ -530,6 +530,108 @@ describe("tactical composer instruments", () => {
     });
   }
 
+  it("uploads files and large pastes without inserting them over existing draft text", async () => {
+    seedThread(20_000);
+    const uploadAttachment = vi.fn(async (_threadId: string, file: File) => ({
+      type: "file" as const,
+      name: file.name,
+      sizeBytes: file.size,
+      mimeType: file.type,
+      id: file.name + file.size,
+    }));
+    useCockpitStore.setState({ uploadAttachment });
+    renderComposer();
+    const textarea = container.querySelector("textarea")!;
+    expect(container.querySelector('input[type="file"]')?.hasAttribute("accept")).toBe(false);
+    act(() => setNativeValue(textarea, "keep"));
+    const paste = (text: string, file?: File) => {
+      const event = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "clipboardData", {
+        value: {
+          items: file ? [{ kind: "file", getAsFile: () => file }] : [],
+          getData: () => text,
+        },
+      });
+      textarea.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    const pdf = new File(["pdf"], "report.pdf", { type: "application/pdf" });
+    await act(async () => {
+      expect(paste("x".repeat(15_999))).toBe(false);
+      expect(paste("x\r\n".repeat(248))).toBe(false);
+      expect(paste("x".repeat(16_000))).toBe(true);
+      expect(paste("x\r\n".repeat(249))).toBe(true);
+      expect(paste("x".repeat(16_000), pdf)).toBe(true);
+    });
+    expect(uploadAttachment).toHaveBeenCalledTimes(3);
+    const files = uploadAttachment.mock.calls.map(([, file]) => file);
+    expect(files[0]).toMatchObject({
+      name: expect.stringMatching(/^pasted-text-\d+\.txt$/u),
+      type: "text/plain",
+      size: 16_000,
+    });
+    expect(files[1]?.size).toBe(249 * 3);
+    expect(files[2]).toBe(pdf);
+    expect(textarea.value).toBe("keep");
+    const chip = container.querySelector('[data-attachment-status="ready"]:last-child')!;
+    expect(chip.textContent).toContain("report.pdf");
+    expect(chip.textContent).toContain("3 B");
+    expect(chip.querySelector('[data-attachment-thumb="fallback"]')).not.toBeNull();
+    act(() => chip.querySelector("button")!.click());
+    expect(container.textContent).not.toContain("report.pdf");
+
+    const event = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "dataTransfer", {
+      value: { files: [new File([], "folder"), pdf] },
+    });
+    await act(async () => {
+      textarea.dispatchEvent(event);
+    });
+    expect(uploadAttachment).toHaveBeenCalledTimes(4);
+    expect(uploadAttachment).toHaveBeenLastCalledWith("thread-hud", pdf);
+    expect(container.textContent).toContain("Skipped folders");
+  });
+
+  it("offers native resume only for an empty draft and the stopped provider instance", async () => {
+    const threadId = "thread-hud";
+    const run = {
+      ...makeActiveRun(threadId, "stopped"),
+      status: "interrupted" as const,
+      providerInstanceId: provider.instanceId,
+    };
+    const projection = makeProjection(
+      threadId,
+      makeRunningTurn(run, { supportsNativeResume: true }),
+    );
+    const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 1 });
+    const activeThread = { ...createInitialActiveThreadState(), threadId, projection };
+    useCockpitStore.setState({ activeThread, providers: [provider], dispatchCommand });
+    renderComposer();
+    const resume = () => container.querySelector<HTMLButtonElement>('[data-hud-cta="resume"]');
+    const textarea = container.querySelector("textarea")!;
+    expect(resume()).not.toBeNull();
+    act(() => setNativeValue(textarea, "> quote"));
+    expect(resume()).toBeNull();
+    act(() => setNativeValue(textarea, ""));
+    await act(async () => {
+      resume()!.click();
+      resume()!.click();
+    });
+    expect(dispatchCommand).toHaveBeenCalledOnce();
+    expect(dispatchCommand).toHaveBeenCalledWith(
+      expect.objectContaining({ threadId, manualContinuationOfRunId: run.id }),
+    );
+    act(() =>
+      useCockpitStore.setState({
+        activeThread: {
+          ...activeThread,
+          projection: { ...projection, runs: [{ ...run, providerInstanceId: "other" }] },
+        },
+      }),
+    );
+    expect(resume()).toBeNull();
+  });
+
   it("keeps the permissions menu above the scroll clip and tracks its button without moving focus", () => {
     seedThread(20_000);
     renderComposer(vi.fn());
@@ -604,7 +706,7 @@ describe("tactical composer instruments", () => {
     expect(card.textContent).not.toContain("7d");
     expect(card.querySelector("[data-context-alert]")).toBeNull();
 
-    const attach = card.querySelector<HTMLButtonElement>('button[aria-label="Attach image"]')!;
+    const attach = card.querySelector<HTMLButtonElement>('button[aria-label="Attach files"]')!;
     expect(attach.className).toContain("hud-attach");
     expect(attach.getAttribute("data-attach-state")).toBe("idle");
     expect(attach.querySelector('[data-attach-glyph="true"]')).not.toBeNull();
@@ -826,7 +928,7 @@ describe("tactical composer instruments", () => {
     renderComposer();
 
     const attach = () =>
-      container.querySelector<HTMLButtonElement>('button[aria-label="Attach image"]')!;
+      container.querySelector<HTMLButtonElement>('button[aria-label="Attach files"]')!;
     expect(attach().getAttribute("data-attach-state")).toBe("ready");
     expect(attach().getAttribute("data-attach-count")).toBe("1");
     expect(attach().querySelector(".hud-attach-badge")?.textContent).toBe("1");

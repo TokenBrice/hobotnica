@@ -1356,7 +1356,7 @@ export function NewThreadDraft({
               }
               showPermissionsPill={true}
               compactBottomSpacing
-              placeholder={t("Ask anything · / commands · paste or drop image")}
+              placeholder={t("Ask anything · / commands · paste or drop files")}
               textareaRef={composerTextareaRef}
               modelPickerOpenNonce={modelPickerOpenNonce}
               onChangeModelSelection={setModelSelectionOverride}

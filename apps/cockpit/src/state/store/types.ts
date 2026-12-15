@@ -4,6 +4,7 @@ import type {
   WireFilesystemBrowseResult,
   WireLocalAuthSessionState,
   WireModelSelection,
+  WireOrchestrationV2AppThread,
   WireOrchestrationV2DispatchCommandResult,
   WireOrchestrationV2ForceStopThreadResult,
   WireOrchestrationV2GetTurnItemResult,
@@ -366,6 +367,7 @@ export interface CockpitStoreState {
   readonly readingByThreadId: Readonly<Record<string, ThreadReading>>;
   readonly setThreadReading: (id: string, patch: Partial<ThreadReading>) => void;
   readonly scrollByThreadId: Readonly<Record<string, ThreadScrollPosition>>;
+  readonly resumingThreads: ReadonlySet<string>;
   readonly pendingStops: ReadonlyMap<string, "stop" | "force">;
   readonly stopReceipt: {
     readonly threadId: string;
@@ -492,6 +494,15 @@ export interface CockpitStoreState {
   readonly getPullRequestChecks: UnaryRpc<"pullRequests.checks">;
   readonly runPullRequestAction: UnaryRpc<"pullRequests.runAction">;
   readonly stopRun: (threadId: string, runId: string, mode?: "stop" | "force") => Promise<void>;
+  readonly resumeStoppedRun: (
+    input: Pick<
+      WireOrchestrationV2AppThread,
+      "modelSelection" | "runtimeMode" | "interactionMode"
+    > & {
+      readonly threadId: string;
+      readonly sourceRunId: string;
+    },
+  ) => Promise<void>;
   readonly dispatchCommand: (
     command: WirePublicOrchestrationV2Command,
   ) => Promise<WireOrchestrationV2DispatchCommandResult>;
