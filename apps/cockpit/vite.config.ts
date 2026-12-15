@@ -16,6 +16,13 @@ const proxyTarget = `http://127.0.0.1:${backendPort}`;
 // hook drops the media this file collects.
 const ISOLATED_TS_TESTS = ["src/markdown/sanitizeHtml.test.ts"];
 
+// TSX suites migrated to the shared project one phase at a time.
+const SHARED_TSX_TESTS = [
+  "src/state/sharedClock.test.tsx",
+  "src/state/useElementSize.test.tsx",
+  "src/state/useFollowBottom.test.tsx",
+];
+
 export default defineConfig({
   run: {
     tasks: {
@@ -77,7 +84,7 @@ export default defineConfig({
         extends: true,
         test: {
           name: "cockpit-shared",
-          include: ["src/**/*.test.ts"],
+          include: ["src/**/*.test.ts", ...SHARED_TSX_TESTS],
           exclude: ISOLATED_TS_TESTS,
           isolate: false,
           setupFiles: ["./src/testSharedSetup.ts"],
@@ -88,6 +95,7 @@ export default defineConfig({
         test: {
           name: "cockpit-isolated",
           include: ["src/**/*.test.{tsx,mts,mjs,js,cjs}", ...ISOLATED_TS_TESTS],
+          exclude: SHARED_TSX_TESTS,
         },
       },
     ],
