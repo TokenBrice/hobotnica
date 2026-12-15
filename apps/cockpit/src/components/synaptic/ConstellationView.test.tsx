@@ -944,7 +944,7 @@ describe("ConstellationView", () => {
       }),
     );
     seedFleet({ seats });
-    renderView();
+    renderView(vi.fn(), { seatBudgetPerSystem: 10 });
 
     // Both the visible shared-edit chord AND the core overflow collision badge exist as distinct interactive buttons.
     expect(

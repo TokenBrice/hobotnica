@@ -214,6 +214,46 @@
   font: 500 9.5px/1 var(--font-mono);
 }
 
+.syn-star-svg-sat-label[data-dimmed="true"] {
+  opacity: 0.34;
+}
+
+.syn-star-svg-sat-label-pill {
+  fill: var(--surface-panel);
+  stroke: var(--hairline-strong);
+  stroke-width: 1;
+}
+
+.syn-star-svg-sat-label[data-tone="interactive"] .syn-star-svg-sat-label-pill {
+  stroke: var(--syn-cyan);
+  stroke-width: 1.2;
+}
+
+.syn-star-svg-sat-label[data-tone="attention"] .syn-star-svg-sat-label-pill {
+  stroke: var(--status-needs-you);
+}
+
+.syn-star-svg-sat-label[data-tone="failed"] .syn-star-svg-sat-label-pill {
+  stroke: var(--status-failed);
+}
+
+.syn-star-svg-sat-label-text {
+  fill: var(--ink-primary);
+  font: 500 10.5px/1 var(--font-mono);
+}
+
+.syn-star-svg-sat-label-text[data-moon="true"] {
+  font-size: 9.5px;
+}
+
+.syn-star-svg-sat-label[data-tone="attention"] .syn-star-svg-sat-label-text {
+  fill: var(--status-needs-you);
+}
+
+.syn-star-svg-sat-label[data-tone="failed"] .syn-star-svg-sat-label-text {
+  fill: var(--status-failed);
+}
+
 .syn-star-svg-beacon {
   fill: var(--status-needs-you);
   stroke: var(--ink-primary);
@@ -986,6 +1026,7 @@
 
   .syn-star-svg-core,
   .syn-star-svg-overflow-pill,
+  .syn-star-svg-sat-label-pill,
   .syn-star-svg-failed-dot {
     fill: Canvas;
     stroke: CanvasText;
@@ -1003,6 +1044,7 @@
 
   .syn-star-svg-emblem,
   .syn-star-svg-overflow-text,
+  .syn-star-svg-sat-label-text,
   .syn-star-svg-collision-label,
   .syn-star-svg-collision-path,
   .syn-star-svg-overflow-collision-text {

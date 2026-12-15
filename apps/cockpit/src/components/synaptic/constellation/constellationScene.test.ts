@@ -20,14 +20,18 @@ import {
   makeThreadShell,
 } from "../../../testUtils/cockpitFixtures.ts";
 import {
+  DENSE_LABEL_THRESHOLD,
   advanceOrbitalOffsets,
   buildConstellationScene,
   computeFitCamera,
+  defaultSeatBudget,
   evaluateOrbitalFrame,
   hitTestConstellation,
   hoveredEnvelopeThreadId,
   resolveMarkAnchor,
   resolveSelectedMarkId,
+  shellAngularSpeed,
+  shouldShowSatelliteLabel,
 } from "./constellationScene.ts";
 import { screenToWorld, worldToScreen } from "./constellationPainter.ts";
 
@@ -561,7 +565,11 @@ describe("constellationScene", () => {
         ],
       }),
     ];
-    const scene = buildConstellationScene(buildSystems([t1], seats), { width: 1280, height: 720 });
+    const scene = buildConstellationScene(buildSystems([t1], seats), {
+      width: 1280,
+      height: 720,
+      seatBudgetPerSystem: 12,
+    });
     const sys = scene.systems[0]!;
     expect(sys.overflow).not.toBeNull();
     const outerShell = Math.max(...sys.shellRadii);
@@ -772,5 +780,148 @@ describe("constellationScene", () => {
       ],
     });
     expect(hit).toMatchObject({ kind: "path", mark: { id: "path:t1:src/shifted.ts" } });
+  });
+
+  it("renders a 39-agent and 100-agent swarm across dynamic concentric shells with zero overflow and zero same-ring overlap", () => {
+    expect(defaultSeatBudget(1)).toBe(128);
+    expect(defaultSeatBudget(2)).toBe(128);
+    expect(defaultSeatBudget(4)).toBe(96);
+    expect(defaultSeatBudget(8)).toBe(64);
+    expect(defaultSeatBudget(9)).toBe(48);
+
+    // Staggered shell angular speeds slow smoothly on outer concentric shells.
+    expect(shellAngularSpeed(0, false)).toBeGreaterThan(shellAngularSpeed(1, false));
+    expect(shellAngularSpeed(1, false)).toBeGreaterThan(shellAngularSpeed(2, false));
+    expect(shellAngularSpeed(2, false)).toBeGreaterThan(shellAngularSpeed(3, false));
+    expect(shellAngularSpeed(3, false)).toBeGreaterThan(shellAngularSpeed(4, false));
+
+    const t1 = makeThreadShell("swarm-39", {
+      projectId: "proj-a",
+      title: "Dyson Swarm",
+      status: "running",
+    });
+    const seats39 = Array.from({ length: 39 }, (_, i) =>
+      seat("swarm-39", `agent-${String(i).padStart(2, "0")}`, {
+        title: `Agent ${i}`,
+        phase: "tool_running",
+      }),
+    );
+
+    const scene39 = buildConstellationScene(buildSystems([t1], seats39), {
+      width: 1440,
+      height: 820,
+    });
+    const sys39 = scene39.systems[0]!;
+    expect(sys39.overflow).toBeNull();
+    expect(sys39.satellites).toHaveLength(39);
+    expect(sys39.shellRadii.length).toBeGreaterThanOrEqual(3);
+
+    const frame39 = evaluateOrbitalFrame(scene39, new Map());
+    const byShell = new Map<number, Array<{ x: number; y: number }>>();
+    for (const liveSat of frame39.systems[0]!.satellites) {
+      const list = byShell.get(liveSat.mark.shellIndex) ?? [];
+      list.push(liveSat.point);
+      byShell.set(liveSat.mark.shellIndex, list);
+    }
+    expect(byShell.size).toBe(sys39.shellRadii.length);
+    for (const points of byShell.values()) {
+      for (let i = 0; i < points.length; i += 1) {
+        for (let j = i + 1; j < points.length; j += 1) {
+          const dist = Math.hypot(points[i]!.x - points[j]!.x, points[i]!.y - points[j]!.y);
+          expect(dist).toBeGreaterThanOrEqual(20);
+        }
+      }
+    }
+
+    // Envelope radius & fit camera frame the entire 39-agent swarm cleanly on-screen.
+    const outerRadius = sys39.shellRadii.at(-1)!;
+    expect(sys39.envelopeRadius).toBeGreaterThan(outerRadius + 20);
+    const fit39 = computeFitCamera(scene39, 1440, 820);
+    for (const liveSat of frame39.systems[0]!.satellites) {
+      const screen = worldToScreen(liveSat.point, fit39);
+      expect(screen.x).toBeGreaterThanOrEqual(0);
+      expect(screen.x).toBeLessThanOrEqual(1440);
+      expect(screen.y).toBeGreaterThanOrEqual(0);
+      expect(screen.y).toBeLessThanOrEqual(820);
+    }
+
+    // 100-agent swarm also renders every agent across 4+ rings with zero overflow and zero overlap.
+    const seats100 = Array.from({ length: 100 }, (_, i) =>
+      seat("swarm-39", `mega-${String(i).padStart(3, "0")}`, {
+        title: `Mega ${i}`,
+        phase: "tool_running",
+      }),
+    );
+    const scene100 = buildConstellationScene(buildSystems([t1], seats100), {
+      width: 1440,
+      height: 820,
+    });
+    const sys100 = scene100.systems[0]!;
+    expect(sys100.overflow).toBeNull();
+    expect(sys100.satellites).toHaveLength(100);
+    expect(sys100.shellRadii.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it("suppresses routine ambient labels above DENSE_LABEL_THRESHOLD while revealing interactive and bounded urgent labels", () => {
+    expect(DENSE_LABEL_THRESHOLD).toBe(8);
+    expect(
+      shouldShowSatelliteLabel({
+        systemSatelliteCount: 8,
+        systemUrgentCount: 0,
+        isSelected: false,
+        isHovered: false,
+        isFocused: false,
+        isUrgent: false,
+        showAmbientLabels: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldShowSatelliteLabel({
+        systemSatelliteCount: 9,
+        systemUrgentCount: 0,
+        isSelected: false,
+        isHovered: false,
+        isFocused: false,
+        isUrgent: false,
+        showAmbientLabels: true,
+      }),
+    ).toBe(false);
+    // Hovered, focused, or selected always reveals immediately in dense systems.
+    for (const key of ["isSelected", "isHovered", "isFocused"] as const) {
+      expect(
+        shouldShowSatelliteLabel({
+          systemSatelliteCount: 39,
+          systemUrgentCount: 10,
+          isSelected: key === "isSelected",
+          isHovered: key === "isHovered",
+          isFocused: key === "isFocused",
+          isUrgent: false,
+          showAmbientLabels: false,
+        }),
+      ).toBe(true);
+    }
+    // Urgent callouts stay visible when <=4 urgent exist on a dense system, suppressed when >4.
+    expect(
+      shouldShowSatelliteLabel({
+        systemSatelliteCount: 39,
+        systemUrgentCount: 4,
+        isSelected: false,
+        isHovered: false,
+        isFocused: false,
+        isUrgent: true,
+        showAmbientLabels: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldShowSatelliteLabel({
+        systemSatelliteCount: 39,
+        systemUrgentCount: 5,
+        isSelected: false,
+        isHovered: false,
+        isFocused: false,
+        isUrgent: true,
+        showAmbientLabels: false,
+      }),
+    ).toBe(false);
   });
 });

@@ -218,7 +218,7 @@ export interface SatelliteMark {
   readonly providerColorVar: string;
   readonly state: SeatState;
   readonly severity: NodeSeverity;
-  /** Shell index (0..2) on the star; -1 when orbiting a parent satellite as a sub-moon. */
+  /** Concentric shell index (0..N) on the star; -1 when orbiting a parent satellite as a sub-moon. */
   readonly shellIndex: number;
   /** Non-null when this nested delegate orbits a drawn parent satellite. */
   readonly parentSeatId: string | null;
@@ -330,10 +330,46 @@ export interface ConstellationSceneOptions {
 
 const TAU = Math.PI * 2;
 const INNER_SHELL_CAPACITY = 5;
+const DENSE_SHELL_BASE_RADIUS = 60;
+const DENSE_SHELL_STEP_RADIUS = 32;
+const DENSE_SHELL_MIN_SPACING = 26;
 const SAFE_MARGIN_TOP = 64;
 const SAFE_MARGIN_BOTTOM = 58;
 const SAFE_MARGIN_X = 56;
 const MIN_FIT_ZOOM = 0.42;
+
+/** Above this satellite count on a single star system, routine ambient satellite labels suppress. */
+export const DENSE_LABEL_THRESHOLD = 8;
+/** Above this satellite count on a single star system, satellites switch to compact multi-ring geometry. */
+export const DENSE_SWARM_THRESHOLD = 12;
+/** Maximum urgent (failed / needs_you / paused) callouts kept ambient on a dense star system. */
+export const MAX_DENSE_URGENT_LABELS = 4;
+
+export interface SatelliteLabelContext {
+  readonly systemSatelliteCount: number;
+  readonly systemUrgentCount: number;
+  readonly isSelected: boolean;
+  readonly isHovered: boolean;
+  readonly isFocused: boolean;
+  readonly isUrgent: boolean;
+  readonly showAmbientLabels: boolean;
+}
+
+export function isDenseLabelSystem(satelliteCount: number): boolean {
+  return satelliteCount > DENSE_LABEL_THRESHOLD;
+}
+
+export function isDenseSwarmSystem(satelliteCount: number): boolean {
+  return satelliteCount > DENSE_SWARM_THRESHOLD;
+}
+
+export function shouldShowSatelliteLabel(ctx: SatelliteLabelContext): boolean {
+  if (ctx.isSelected || ctx.isHovered || ctx.isFocused) return true;
+  if (isDenseLabelSystem(ctx.systemSatelliteCount)) {
+    return ctx.isUrgent && ctx.systemUrgentCount <= MAX_DENSE_URGENT_LABELS;
+  }
+  return ctx.isUrgent || ctx.showAmbientLabels;
+}
 
 const round2 = (value: number) => Math.round(value * 100) / 100;
 
@@ -350,27 +386,88 @@ function compareText(left: string, right: string): number {
   return left.localeCompare(right) || (left < right ? -1 : left > right ? 1 : 0);
 }
 
-function seatBudgetForViewport(width: number, height: number, systemCount: number): number {
-  const minDim = Math.min(width, height);
-  if (systemCount <= 2) return minDim < 520 ? 8 : 12;
-  if (systemCount <= 4) return minDim < 560 ? 6 : 10;
-  if (systemCount <= 8) return 8;
-  return 6;
+/** Generous swarm-scale default satellite cap per system so large swarms stay fully visible. */
+export function defaultSeatBudget(systemCount: number): number {
+  if (systemCount <= 2) return 128;
+  if (systemCount <= 4) return 96;
+  if (systemCount <= 8) return 64;
+  return 48;
 }
+
+const SHELL_ANGULAR_SPEEDS: ReadonlyArray<number> = [0.24, 0.17, 0.125, 0.095, 0.072];
 
 /**
  * Uniform shell angular speed ensures satellites sharing an orbital ring keep permanent
  * angular clearance and never overtake or collide with each other.
  */
-function shellAngularSpeed(shellIndex: number, isMoon: boolean): number {
+export function shellAngularSpeed(shellIndex: number, isMoon: boolean): number {
   if (isMoon) return 0.52;
-  return shellIndex === 0 ? 0.24 : 0.17;
+  if (shellIndex < SHELL_ANGULAR_SPEEDS.length) {
+    return SHELL_ANGULAR_SPEEDS[shellIndex]!;
+  }
+  const extraRings = shellIndex - (SHELL_ANGULAR_SPEEDS.length - 1);
+  return Math.max(0.045, round2(0.072 * Math.pow(0.82, extraRings)));
 }
 
-function wakeSpanFor(state: SeatState, isMoon: boolean): number {
-  if (state === "working") return isMoon ? 1.1 : 0.95;
-  if (state === "thinking") return isMoon ? 0.62 : 0.5;
-  return 0;
+function wakeSpanFor(
+  state: SeatState,
+  isMoon: boolean,
+  denseSwarm = false,
+  shellSatelliteCount = 1,
+): number {
+  const base =
+    state === "working" ? (isMoon ? 1.1 : 0.95) : state === "thinking" ? (isMoon ? 0.62 : 0.5) : 0;
+  if (base === 0 || isMoon || !denseSwarm) return base;
+  const ringStep = TAU / Math.max(1, shellSatelliteCount);
+  return round2(Math.min(base * 0.62, ringStep * 0.72));
+}
+
+function unscaledDenseShellRadius(shellIndex: number): number {
+  return DENSE_SHELL_BASE_RADIUS + shellIndex * DENSE_SHELL_STEP_RADIUS;
+}
+
+function shellCapacityForRadius(radius: number): number {
+  return Math.max(6, Math.floor((TAU * radius) / DENSE_SHELL_MIN_SPACING));
+}
+
+function distributeAcrossCapacities<T>(
+  items: ReadonlyArray<T>,
+  capacities: ReadonlyArray<number>,
+): ReadonlyArray<ReadonlyArray<T>> {
+  const totalCap = capacities.reduce((sum, cap) => sum + cap, 0);
+  const counts = capacities.map((cap) =>
+    Math.min(cap, Math.max(1, Math.floor((items.length * cap) / totalCap))),
+  );
+  let assigned = counts.reduce((sum, count) => sum + count, 0);
+  while (assigned < items.length) {
+    let progressed = false;
+    for (let i = capacities.length - 1; i >= 0 && assigned < items.length; i -= 1) {
+      if (counts[i]! < capacities[i]!) {
+        counts[i] = counts[i]! + 1;
+        assigned += 1;
+        progressed = true;
+      }
+    }
+    if (!progressed) break;
+  }
+  while (assigned > items.length) {
+    let progressed = false;
+    for (let i = 0; i < capacities.length && assigned > items.length; i += 1) {
+      if (counts[i]! > 1) {
+        counts[i] = counts[i]! - 1;
+        assigned -= 1;
+        progressed = true;
+      }
+    }
+    if (!progressed) break;
+  }
+  const buckets: T[][] = [];
+  let cursor = 0;
+  for (const count of counts) {
+    buckets.push(items.slice(cursor, cursor + count));
+    cursor += count;
+  }
+  return buckets;
 }
 
 interface ShellPlan {
@@ -390,22 +487,46 @@ function planPrimaryShells(primarySeats: ReadonlyArray<ConstellationAgentNode>):
   const buckets: ConstellationAgentNode[][] = [];
   const movingFlags: boolean[] = [];
 
-  const pushSplit = (items: ReadonlyArray<ConstellationAgentNode>, isMoving: boolean) => {
-    if (items.length === 0) return;
-    if (items.length <= INNER_SHELL_CAPACITY) {
-      buckets.push([...items]);
+  if (!isDenseSwarmSystem(primarySeats.length)) {
+    const pushSplit = (items: ReadonlyArray<ConstellationAgentNode>, isMoving: boolean) => {
+      if (items.length === 0) return;
+      if (items.length <= INNER_SHELL_CAPACITY) {
+        buckets.push([...items]);
+        movingFlags.push(isMoving);
+        return;
+      }
+      const split = Math.ceil(items.length / 2);
+      buckets.push(items.slice(0, split));
       movingFlags.push(isMoving);
-      return;
+      buckets.push(items.slice(split));
+      movingFlags.push(isMoving);
+    };
+
+    pushSplit(moving, true);
+    pushSplit(halted, false);
+    return { buckets, movingFlags };
+  }
+
+  const pushDynamic = (items: ReadonlyArray<ConstellationAgentNode>, isMoving: boolean) => {
+    if (items.length === 0) return;
+    const minShells = items.length > DENSE_LABEL_THRESHOLD ? 2 : 1;
+    const capacities: number[] = [];
+    let totalCapacity = 0;
+    while (capacities.length < minShells || totalCapacity < items.length) {
+      const shellIdx = buckets.length + capacities.length;
+      const cap = shellCapacityForRadius(unscaledDenseShellRadius(shellIdx));
+      capacities.push(cap);
+      totalCapacity += cap;
     }
-    const split = Math.ceil(items.length / 2);
-    buckets.push(items.slice(0, split));
-    movingFlags.push(isMoving);
-    buckets.push(items.slice(split));
-    movingFlags.push(isMoving);
+    const distributed = distributeAcrossCapacities(items, capacities);
+    for (const group of distributed) {
+      buckets.push([...group]);
+      movingFlags.push(isMoving);
+    }
   };
 
-  pushSplit(moving, true);
-  pushSplit(halted, false);
+  pushDynamic(moving, true);
+  pushDynamic(halted, false);
   return { buckets, movingFlags };
 }
 
@@ -414,6 +535,7 @@ function measureSystemGeometry(
   hasMoons: boolean,
   hasOverflow: boolean,
   scale: number,
+  denseSwarm: boolean,
 ) {
   const coreRadius = round2(24 * scale);
   const coronaRadius = round2(46 * scale);
@@ -426,8 +548,8 @@ function measureSystemGeometry(
     };
   }
   const shellRadii: number[] = [];
-  const baseR = shellCount === 1 ? 76 : 68;
-  const stepR = 44;
+  const baseR = denseSwarm ? DENSE_SHELL_BASE_RADIUS : shellCount === 1 ? 76 : 68;
+  const stepR = denseSwarm ? DENSE_SHELL_STEP_RADIUS : 44;
   for (let i = 0; i < shellCount; i += 1) {
     shellRadii.push(round2((baseR + i * stepR) * scale));
   }
@@ -869,8 +991,7 @@ export function buildConstellationScene(
   const height = Math.max(240, Math.round(options.height));
   const ordered = orderSystemsForPlacement(systems);
   const count = ordered.length;
-  const seatBudget =
-    options.seatBudgetPerSystem ?? seatBudgetForViewport(width, height, Math.max(1, count));
+  const seatBudget = options.seatBudgetPerSystem ?? defaultSeatBudget(Math.max(1, count));
 
   const minViewport = Math.min(width, height);
   const viewportScale = Math.max(0.68, Math.min(1.16, minViewport / 760));
@@ -918,13 +1039,16 @@ export function buildConstellationScene(
     );
 
     const shellPlan = planPrimaryShells(primarySeats);
+    const denseSwarm = isDenseSwarmSystem(visible.length);
+    const densePrimaryShells = isDenseSwarmSystem(primarySeats.length);
     const geometry = measureSystemGeometry(
       shellPlan.buckets.length,
       subMoons.length > 0,
       hidden.length > 0,
       baseScale,
+      densePrimaryShells,
     );
-    return { system, shellPlan, subMoons, hidden, geometry };
+    return { system, shellPlan, subMoons, hidden, geometry, denseSwarm };
   });
 
   const radii = prepared.map((entry) => entry.geometry.envelopeRadius);
@@ -948,7 +1072,7 @@ export function buildConstellationScene(
   let maxY = Number.NEGATIVE_INFINITY;
 
   const systemMarks: StarSystemMark[] = prepared.map((entry, index) => {
-    const { system, shellPlan, subMoons, hidden, geometry } = entry;
+    const { system, shellPlan, subMoons, hidden, geometry, denseSwarm } = entry;
     const center = centers[index]!;
     const threadId = system.thread.thread.id;
     const severity = threadSeverity(system.thread, system.agents);
@@ -963,6 +1087,7 @@ export function buildConstellationScene(
       parentSeatId: string | null,
       orbitRadius: number,
       baseAngleRad: number,
+      shellSatelliteCount = 1,
     ): SatelliteMark => {
       const state = classifySeat(node.agent);
       const isMoon = parentSeatId !== null;
@@ -997,7 +1122,7 @@ export function buildConstellationScene(
         orbitRadius,
         baseAngleRad,
         angularSpeedRadPerSec: angularSpeed,
-        wakeSpanRad: wakeSpanFor(state, isMoon),
+        wakeSpanRad: wakeSpanFor(state, isMoon, denseSwarm, shellSatelliteCount),
         colliding: node.colliding,
         nested: directOwnerThreadId(node) !== node.owningThreadId,
         activityLabel: activity,
@@ -1012,7 +1137,7 @@ export function buildConstellationScene(
       const ringPhase = seedOffset + s * 0.72;
       for (let i = 0; i < bucket.length; i += 1) {
         const angle = (ringPhase + i * step) % TAU;
-        satellites.push(toSatellite(bucket[i]!, s, null, radius, angle));
+        satellites.push(toSatellite(bucket[i]!, s, null, radius, angle, bucket.length));
       }
     }
 

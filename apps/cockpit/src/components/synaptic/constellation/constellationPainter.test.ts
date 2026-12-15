@@ -822,4 +822,290 @@ describe("constellationPainter", () => {
     expect(pathCall).toBeDefined();
     expect(pathCall![2]).toBeCloseTo(pill.rect.y + 19, 1);
   });
+
+  it("suppresses routine ambient Canvas labels on dense (>8) systems and immediately reveals hovered, focused, or selected satellites", () => {
+    const t1 = makeThreadShell("t-dense", {
+      projectId: "proj-a",
+      title: "Dense swarm",
+      status: "running",
+    });
+    const makeSource = (count: number, urgentCount = 0): ConstellationSourceState => ({
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: { "proj-a": makeProject({ id: "proj-a", title: "hobotnica" }) },
+        threadsById: { "t-dense": t1 },
+      },
+      activeThread: createInitialActiveThreadState(),
+      subagentTelemetryByKey: Object.fromEntries(
+        Array.from({ length: count }, (_, i) => [
+          `s-${i}`,
+          makeTelemetryEntry({
+            key: `s-${i}`,
+            owningThreadId: "t-dense",
+            subagentId: `s-${i}`,
+            childThreadId: null,
+            role: `seat-${String(i).padStart(2, "0")}`,
+            title: `Worker ${i}`,
+            phase: i < urgentCount ? "failed" : "tool_running",
+            ...(i < urgentCount ? { completedAtMs: T0_MS + 100 } : {}),
+          }),
+        ]),
+      ),
+      threadSubagentsByThreadId: {},
+      providers: [makeClaudeProvider()],
+    });
+
+    const labels = {
+      sharedEdit: "shared edit",
+      needsYou: "NEEDS YOU",
+      paused: "PAUSED",
+      failed: "FAILED",
+    };
+    const palette = createStarPalette();
+
+    // <=8 satellites keep normal ambient labels.
+    const smallScene = buildConstellationScene(selectConstellationSystems(makeSource(8)), {
+      width: 1440,
+      height: 820,
+    });
+    const smallFrame = evaluateOrbitalFrame(smallScene, new Map());
+    const smallMock = makeMockCanvasContext();
+    paintConstellationLive(smallMock.ctx, 1440, 820, smallScene, smallFrame, {
+      palette,
+      rich: false,
+      camera: IDENTITY_CAMERA,
+      selectedId: null,
+      selectedThreadId: null,
+      focusedId: null,
+      hoveredId: null,
+      hoveredThreadId: null,
+      inspectorPort: null,
+      labels,
+    });
+    const smallTexts = (smallMock.ctx.fillText as ReturnType<typeof vi.fn>).mock.calls.map((args) =>
+      String(args[0]),
+    );
+    expect(smallTexts.length).toBeGreaterThan(0);
+
+    // 39 routine working satellites suppress ALL ambient labels even when the system itself is selected/hovered.
+    const denseScene = buildConstellationScene(selectConstellationSystems(makeSource(39)), {
+      width: 1440,
+      height: 820,
+    });
+    const denseFrame = evaluateOrbitalFrame(denseScene, new Map());
+    const suppressedMock = makeMockCanvasContext();
+    paintConstellationLive(suppressedMock.ctx, 1440, 820, denseScene, denseFrame, {
+      palette,
+      rich: false,
+      camera: IDENTITY_CAMERA,
+      selectedId: "thread:t-dense",
+      selectedThreadId: "t-dense",
+      focusedId: null,
+      hoveredId: "thread:t-dense",
+      hoveredThreadId: "t-dense",
+      inspectorPort: null,
+      labels,
+    });
+    expect((suppressedMock.ctx.fillText as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(0);
+
+    // Hovering, focusing, or selecting a specific satellite immediately draws ONLY its callout label.
+    const targetSat = denseScene.systems[0]!.satellites[17]!;
+    for (const mode of ["hovered", "focused", "selected"] as const) {
+      const mock = makeMockCanvasContext();
+      paintConstellationLive(mock.ctx, 1440, 820, denseScene, denseFrame, {
+        palette,
+        rich: false,
+        camera: IDENTITY_CAMERA,
+        selectedId: mode === "selected" ? targetSat.id : null,
+        selectedThreadId: mode === "selected" ? "t-dense" : null,
+        focusedId: mode === "focused" ? targetSat.id : null,
+        hoveredId: mode === "hovered" ? targetSat.id : null,
+        hoveredThreadId: mode === "hovered" ? "t-dense" : null,
+        inspectorPort: null,
+        labels,
+      });
+      const texts = (mock.ctx.fillText as ReturnType<typeof vi.fn>).mock.calls.map((args) =>
+        String(args[0]),
+      );
+      expect(texts).toHaveLength(1);
+      expect(texts[0]).toContain(targetSat.shortLabel);
+    }
+
+    // Compact urgent callouts stay visible when <=4 failed/needs_you exist on a dense system.
+    const urgentDenseScene = buildConstellationScene(
+      selectConstellationSystems(makeSource(15, 2)),
+      { width: 1440, height: 820 },
+    );
+    const urgentDenseFrame = evaluateOrbitalFrame(urgentDenseScene, new Map());
+    const urgentMock = makeMockCanvasContext();
+    paintConstellationLive(urgentMock.ctx, 1440, 820, urgentDenseScene, urgentDenseFrame, {
+      palette,
+      rich: false,
+      camera: IDENTITY_CAMERA,
+      selectedId: null,
+      selectedThreadId: null,
+      focusedId: null,
+      hoveredId: null,
+      hoveredThreadId: null,
+      inspectorPort: null,
+      labels,
+    });
+    const urgentTexts = (urgentMock.ctx.fillText as ReturnType<typeof vi.fn>).mock.calls.map(
+      (args) => String(args[0]),
+    );
+    expect(urgentTexts).toHaveLength(2);
+    expect(urgentTexts.every((text) => text.includes("FAILED"))).toBe(true);
+  });
+
+  it("enhances Overdrive comet wakes with longer trails and multi-stop glow heads while scaling dense swarm dots compactly", () => {
+    const t1 = makeThreadShell("t-trail", {
+      projectId: "proj-a",
+      title: "Trail polish",
+      status: "running",
+    });
+    const source: ConstellationSourceState = {
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: { "proj-a": makeProject({ id: "proj-a", title: "hobotnica" }) },
+        threadsById: { "t-trail": t1 },
+      },
+      activeThread: createInitialActiveThreadState(),
+      subagentTelemetryByKey: {
+        s1: makeTelemetryEntry({
+          key: "s1",
+          owningThreadId: "t-trail",
+          subagentId: "s1",
+          childThreadId: null,
+          title: "runner",
+          phase: "tool_running",
+        }),
+      },
+      threadSubagentsByThreadId: {},
+      providers: [makeClaudeProvider()],
+    };
+    const scene = buildConstellationScene(selectConstellationSystems(source), {
+      width: 1280,
+      height: 720,
+    });
+    const frame = evaluateOrbitalFrame(scene, new Map());
+    const labels = {
+      sharedEdit: "shared edit",
+      needsYou: "NEEDS YOU",
+      paused: "PAUSED",
+      failed: "FAILED",
+    };
+
+    const tacticalMock = makeMockCanvasContext();
+    paintConstellationLive(tacticalMock.ctx, 1280, 720, scene, frame, {
+      palette: createStarPalette(),
+      rich: false,
+      camera: IDENTITY_CAMERA,
+      selectedId: null,
+      selectedThreadId: null,
+      focusedId: null,
+      hoveredId: null,
+      hoveredThreadId: null,
+      inspectorPort: null,
+      labels,
+    });
+
+    const overdriveMock = makeMockCanvasContext();
+    paintConstellationLive(overdriveMock.ctx, 1280, 720, scene, frame, {
+      palette: createStarPalette(),
+      rich: true,
+      camera: IDENTITY_CAMERA,
+      selectedId: null,
+      selectedThreadId: null,
+      focusedId: null,
+      hoveredId: null,
+      hoveredThreadId: null,
+      inspectorPort: null,
+      labels,
+    });
+
+    const sat = frame.systems[0]!.satellites[0]!;
+    const wakeMaxEnd = (mock: ReturnType<typeof makeMockCanvasContext>) => {
+      const arcs = (mock.ctx.arc as ReturnType<typeof vi.fn>).mock.calls as Array<
+        [number, number, number, number, number]
+      >;
+      return Math.max(
+        ...arcs
+          .filter(
+            ([, , radius, start, end]) =>
+              Math.abs(radius - sat.mark.orbitRadius) < 0.1 && end - start < 1,
+          )
+          .map(([, , , , end]) => end - sat.angleRad),
+      );
+    };
+    // Overdrive trail spans further along the orbit and adds outer ribbon + head filament arcs.
+    expect(wakeMaxEnd(overdriveMock)).toBeGreaterThan(wakeMaxEnd(tacticalMock) * 1.2);
+    expect((overdriveMock.ctx.arc as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(
+      (tacticalMock.ctx.arc as ReturnType<typeof vi.fn>).mock.calls.length,
+    );
+    // Multi-stop glow head adds extra gradient color stops in Overdrive.
+    const tacticalGradStops = (
+      (tacticalMock.ctx.createRadialGradient as ReturnType<typeof vi.fn>).mock.results[0]!
+        .value as {
+        addColorStop: ReturnType<typeof vi.fn>;
+      }
+    ).addColorStop.mock.calls.length;
+    const overdriveGradStops = (
+      (overdriveMock.ctx.createRadialGradient as ReturnType<typeof vi.fn>).mock.results[0]!
+        .value as {
+        addColorStop: ReturnType<typeof vi.fn>;
+      }
+    ).addColorStop.mock.calls.length;
+    expect(overdriveGradStops).toBeGreaterThan(tacticalGradStops);
+
+    // Dense 39-agent swarm uses compact jewel-like ~4.5px dots instead of 6.4px.
+    const denseSource: ConstellationSourceState = {
+      ...source,
+      subagentTelemetryByKey: Object.fromEntries(
+        Array.from({ length: 39 }, (_, i) => [
+          `d-${i}`,
+          makeTelemetryEntry({
+            key: `d-${i}`,
+            owningThreadId: "t-trail",
+            subagentId: `d-${i}`,
+            childThreadId: null,
+            title: `Swarm ${i}`,
+            phase: "tool_running",
+          }),
+        ]),
+      ),
+    };
+    const denseScene = buildConstellationScene(selectConstellationSystems(denseSource), {
+      width: 1440,
+      height: 820,
+    });
+    const denseFrame = evaluateOrbitalFrame(denseScene, new Map());
+    const denseMock = makeMockCanvasContext();
+    paintConstellationLive(denseMock.ctx, 1440, 820, denseScene, denseFrame, {
+      palette: createStarPalette(),
+      rich: false,
+      camera: IDENTITY_CAMERA,
+      selectedId: null,
+      selectedThreadId: null,
+      focusedId: null,
+      hoveredId: null,
+      hoveredThreadId: null,
+      inspectorPort: null,
+      labels,
+    });
+    const firstDensePt = denseFrame.systems[0]!.satellites[0]!.point;
+    const dotRadii = (
+      (denseMock.ctx.arc as ReturnType<typeof vi.fn>).mock.calls as Array<
+        [number, number, number, number, number]
+      >
+    )
+      .filter(
+        ([x, y, r]) =>
+          Math.abs(x - firstDensePt.x) < 0.1 && Math.abs(y - firstDensePt.y) < 0.1 && r < 10,
+      )
+      .map(([, , r]) => r);
+    // Compact outer casing radius is 4.5 + 1.5 = 6.0 (vs 6.4 + 2 = 8.4 in non-dense mode).
+    expect(Math.max(...dotRadii)).toBeCloseTo(6, 1);
+  });
 });

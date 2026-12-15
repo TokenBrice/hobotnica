@@ -89,6 +89,8 @@ export interface ConstellationViewProps {
   readonly locateWave?: ConstellationLocateWave | null;
   /** Registered with App's single Escape arbiter to dismiss the floating inspector first. */
   readonly dismissInspectorRef?: RefObject<(() => boolean) | null> | undefined;
+  /** Optional explicit per-system satellite budget override (primarily for tests). */
+  readonly seatBudgetPerSystem?: number | undefined;
 }
 
 type SettledScope = "live" | "all" | "settled";
@@ -783,6 +785,7 @@ export function ConstellationView({
   onOpenProvider,
   locateWave = null,
   dismissInspectorRef,
+  seatBudgetPerSystem,
 }: ConstellationViewProps) {
   const t = useT("constellation");
   const tApprovals = useT("approvals");
@@ -1063,6 +1066,7 @@ export function ConstellationView({
       width: stageSize.width > 0 ? stageSize.width : 1200,
       height: stageSize.height > 0 ? stageSize.height : 720,
       selection,
+      ...(seatBudgetPerSystem !== undefined ? { seatBudgetPerSystem } : {}),
       t,
     });
     const hiddenSeatIdsByThread = new Map<string, ReadonlyArray<string>>();
@@ -1076,7 +1080,7 @@ export function ConstellationView({
       }
     }
     return { hiddenSeatIdsByThread, overflowCollisionsByThread };
-  }, [selection, shownSystems, stageSize.height, stageSize.width, t, view]);
+  }, [seatBudgetPerSystem, selection, shownSystems, stageSize.height, stageSize.width, t, view]);
 
   const missingContext = useMemo<MissingSelectionContext | null>(() => {
     if (selection === null || selectionPresentInSystems(shownSystems, selection)) return null;
@@ -1347,6 +1351,7 @@ export function ConstellationView({
         inspectorPortEdge={inspectorPortEdge}
         unownedCount={unownedTasks.length}
         onSelectUnowned={() => setSelectedUnowned("__list__")}
+        seatBudgetPerSystem={seatBudgetPerSystem}
       />
     );
   };

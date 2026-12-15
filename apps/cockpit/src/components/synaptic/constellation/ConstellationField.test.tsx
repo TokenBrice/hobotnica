@@ -205,6 +205,7 @@ describe("ConstellationField", () => {
       systems: selectConstellationSystems(source),
       selection: { kind: "thread", threadId: "t1" },
       onDismiss,
+      seatBudgetPerSystem: 12,
     });
 
     expect(container.querySelector('[data-slot="constellation-svg-overflow"]')).not.toBeNull();
@@ -802,6 +803,7 @@ describe("ConstellationField", () => {
       selection: { kind: "thread", threadId: "t1" },
       onSelect,
       inspectorPort: { x: 1020, y: 240 },
+      seatBudgetPerSystem: 12,
     });
 
     // Blueprint grid + diagonal collision hatch <pattern> defs.
@@ -879,6 +881,7 @@ describe("ConstellationField", () => {
           onInspectSeat={vi.fn()}
           paneSlots={{}}
           inspectorPort={{ x: 380, y: 240 }}
+          seatBudgetPerSystem={12}
         />,
       );
     });
@@ -1233,5 +1236,96 @@ describe("ConstellationField", () => {
     });
     expect(onDismissCanvas).not.toHaveBeenCalled();
     expect(container.querySelector('[data-slot="constellation-reset-view"]')).toBeNull();
+  });
+
+  it("renders all 39 satellites across 3+ SVG rings with dense-mode label suppression and instant hover/focus/select reveal", () => {
+    const t1 = makeThreadShell("t-swarm", {
+      projectId: "proj-a",
+      title: "Swarm 39",
+      status: "running",
+    });
+    const makeSwarmSystems = (count: number) => {
+      const source: ConstellationSourceState = {
+        shell: {
+          ...createInitialShellState(),
+          synchronized: true,
+          projectsById: { "proj-a": makeProject({ id: "proj-a", title: "hobotnica" }) },
+          threadsById: { "t-swarm": t1 },
+        },
+        activeThread: createInitialActiveThreadState(),
+        subagentTelemetryByKey: Object.fromEntries(
+          Array.from({ length: count }, (_, i) => [
+            `a-${i}`,
+            makeTelemetryEntry({
+              key: `a-${i}`,
+              owningThreadId: "t-swarm",
+              subagentId: `a-${i}`,
+              childThreadId: null,
+              role: `worker-${String(i).padStart(2, "0")}`,
+              title: `Task ${i}`,
+              phase: "tool_running",
+            }),
+          ]),
+        ),
+        threadSubagentsByThreadId: {},
+        providers: [makeClaudeProvider()],
+      };
+      return selectConstellationSystems(source);
+    };
+
+    // 1. Small system (<=8 satellites) keeps ambient SVG satellite labels.
+    renderField({ systems: makeSwarmSystems(6) });
+    expect(
+      container.querySelectorAll('[data-slot="constellation-svg-sat-label"]').length,
+    ).toBeGreaterThan(0);
+
+    // 2. 39-agent swarm renders all 39 satellites across >=3 concentric rings with ZERO +N overflow and ZERO ambient labels.
+    const swarm39 = makeSwarmSystems(39);
+    renderField({ systems: swarm39 });
+    expect(container.querySelectorAll(".syn-star-svg-sat")).toHaveLength(39);
+    expect(container.querySelectorAll(".syn-star-svg-orbit").length).toBeGreaterThanOrEqual(3);
+    expect(container.querySelector('[data-slot="constellation-svg-overflow"]')).toBeNull();
+    expect(container.querySelectorAll('[data-slot="constellation-svg-sat-label"]')).toHaveLength(0);
+
+    // Compact jewel-like 4.5px dot radius on dense swarms.
+    const firstCircle = container.querySelector<SVGCircleElement>(".syn-star-svg-sat circle")!;
+    expect(firstCircle.getAttribute("r")).toBe("4.5");
+
+    // 3. Hovering a satellite hit button immediately reveals its SVG callout label; leaving hides it.
+    const satBtn = container.querySelector<HTMLButtonElement>(
+      '[data-star-id="seat:t-swarm/a-12"]',
+    )!;
+    act(() => {
+      satBtn.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+    });
+    const hoveredLabels = container.querySelectorAll('[data-slot="constellation-svg-sat-label"]');
+    expect(hoveredLabels).toHaveLength(1);
+    expect(hoveredLabels[0]?.getAttribute("data-sat-id")).toBe("seat:t-swarm/a-12");
+    expect(hoveredLabels[0]?.textContent).toContain("worker-12");
+
+    act(() => {
+      satBtn.dispatchEvent(new PointerEvent("pointerout", { bubbles: true }));
+    });
+    expect(container.querySelectorAll('[data-slot="constellation-svg-sat-label"]')).toHaveLength(0);
+
+    // 4. Keyboard-focusing a satellite immediately reveals its SVG callout label; blur hides it.
+    act(() => satBtn.focus());
+    expect(container.querySelectorAll('[data-slot="constellation-svg-sat-label"]')).toHaveLength(1);
+    expect(
+      container.querySelector('[data-slot="constellation-svg-sat-label"]')?.textContent,
+    ).toContain("worker-12");
+
+    act(() => satBtn.blur());
+    expect(container.querySelectorAll('[data-slot="constellation-svg-sat-label"]')).toHaveLength(0);
+
+    // 5. Selecting a satellite immediately renders its SVG callout label.
+    renderField({
+      systems: swarm39,
+      selection: { kind: "seat", threadId: "t-swarm", taskId: "t-swarm/a-25" },
+    });
+    const selectedLabels = container.querySelectorAll('[data-slot="constellation-svg-sat-label"]');
+    expect(selectedLabels).toHaveLength(1);
+    expect(selectedLabels[0]?.getAttribute("data-sat-id")).toBe("seat:t-swarm/a-25");
+    expect(selectedLabels[0]?.textContent).toContain("worker-25");
   });
 });

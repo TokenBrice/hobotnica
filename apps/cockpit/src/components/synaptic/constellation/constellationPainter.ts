@@ -1,6 +1,8 @@
 import type { CanonicalProviderKey } from "../../../state/providerOptions.ts";
 import {
+  isDenseSwarmSystem,
   resolveMarkAnchor,
+  shouldShowSatelliteLabel,
   type CollisionMark,
   type ConstellationScene,
   type LiveCollisionChord,
@@ -8,6 +10,7 @@ import {
   type NodeSeverity,
   type OrbitalFrame,
   type RepoConstellationLink,
+  type SatelliteMark,
   type StarPoint,
   type StarScreenRect,
   type StarSystemMark,
@@ -115,6 +118,30 @@ export interface CollisionPillLayout {
   readonly plateObstacles: ReadonlyArray<StarScreenRect>;
   readonly pills: ReadonlyArray<PlacedCollisionPill>;
   readonly pillById: ReadonlyMap<string, PlacedCollisionPill>;
+}
+
+export interface PlacedSatelliteCallout {
+  readonly id: string;
+  readonly threadId: string;
+  readonly mark: SatelliteMark;
+  readonly text: string;
+  readonly rect: StarScreenRect;
+  readonly padX: number;
+  readonly isMoon: boolean;
+  readonly isAttention: boolean;
+  readonly isFailed: boolean;
+  readonly isInteractive: boolean;
+  readonly dimmed: boolean;
+}
+
+export interface SatelliteCalloutLayoutOptions {
+  readonly selectedId: string | null;
+  readonly selectedThreadId: string | null;
+  readonly focusedId: string | null;
+  readonly hoveredId: string | null;
+  readonly hoveredThreadId: string | null;
+  readonly labels: Pick<StarPaintLabels, "needsYou" | "paused" | "failed">;
+  readonly measureTextWidth?: (text: string, font: string) => number;
 }
 
 export interface RepoSightlineArc {
@@ -974,6 +1001,170 @@ export function computeCollisionPillLayout(
   return { obstacles, plateObstacles, pills, pillById };
 }
 
+export function formatSatelliteCalloutText(
+  mark: Pick<SatelliteMark, "state" | "shortLabel" | "providerLabel">,
+  labels: Pick<StarPaintLabels, "needsYou" | "paused" | "failed">,
+): string {
+  const badge =
+    mark.state === "paused"
+      ? labels.paused
+      : mark.state === "needs_you"
+        ? labels.needsYou
+        : mark.state === "failed"
+          ? labels.failed
+          : null;
+  return badge !== null
+    ? `${mark.shortLabel} · ${badge}`
+    : `${mark.providerLabel.toLowerCase()} · ${mark.shortLabel}`;
+}
+
+/**
+ * Shared screen-space satellite callout placement for both Canvas and SVG tiers.
+ * Dense star systems (>8 satellites) suppress routine ambient labels while immediately
+ * revealing hovered, keyboard-focused, selected, and <=4 urgent callouts.
+ */
+export function computeSatelliteCalloutLayout(
+  scene: ConstellationScene,
+  frame: OrbitalFrame,
+  camera: StarCamera,
+  viewportWidth: number,
+  viewportHeight: number,
+  pillLayout: CollisionPillLayout,
+  options: SatelliteCalloutLayoutOptions,
+): ReadonlyArray<PlacedSatelliteCallout> {
+  const {
+    selectedId,
+    selectedThreadId,
+    focusedId,
+    hoveredId,
+    hoveredThreadId,
+    labels,
+    measureTextWidth,
+  } = options;
+  const { obstacles, plateObstacles, pills } = pillLayout;
+  const placedLabels: StarScreenRect[] = [...plateObstacles, ...pills.map((pill) => pill.rect)];
+  const showBaseAmbient = camera.zoom >= 0.72 && scene.systems.length <= 6;
+  const callouts: PlacedSatelliteCallout[] = [];
+
+  for (const liveSys of frame.systems) {
+    const sys = liveSys.mark;
+    const isSystemSelected = selectedThreadId === sys.threadId;
+    const isSystemHovered = hoveredThreadId === sys.threadId;
+    const dimmed = selectedThreadId !== null && !isSystemSelected;
+    const systemSatelliteCount = liveSys.satellites.length;
+    let systemUrgentCount = 0;
+    for (const sat of liveSys.satellites) {
+      const state = sat.mark.state;
+      if (state === "failed" || state === "needs_you" || state === "paused") {
+        systemUrgentCount += 1;
+      }
+    }
+    const showAmbientLabels = showBaseAmbient || isSystemSelected || isSystemHovered;
+
+    // Place interactive and urgent callouts first so they always claim unblocked screen space.
+    const candidatesToPlace: Array<{
+      readonly liveSat: LiveSatellitePosition;
+      readonly isAttention: boolean;
+      readonly isFailed: boolean;
+      readonly isInteractive: boolean;
+      readonly priority: number;
+    }> = [];
+    for (const liveSat of liveSys.satellites) {
+      const { mark } = liveSat;
+      const isAttention = mark.state === "needs_you" || mark.state === "paused";
+      const isFailed = mark.state === "failed";
+      const isUrgent = isAttention || isFailed;
+      const isSelected = selectedId === mark.id;
+      const isHovered = hoveredId === mark.id;
+      const isFocused = focusedId === mark.id;
+      if (
+        !shouldShowSatelliteLabel({
+          systemSatelliteCount,
+          systemUrgentCount,
+          isSelected,
+          isHovered,
+          isFocused,
+          isUrgent,
+          showAmbientLabels,
+        })
+      ) {
+        continue;
+      }
+      const isInteractive = isSelected || isHovered || isFocused;
+      const priority = isInteractive ? 0 : isUrgent ? 1 : 2;
+      candidatesToPlace.push({ liveSat, isAttention, isFailed, isInteractive, priority });
+    }
+    candidatesToPlace.sort((left, right) => left.priority - right.priority);
+
+    for (const entry of candidatesToPlace) {
+      const { liveSat, isAttention, isFailed, isInteractive } = entry;
+      const { mark, angleRad, point } = liveSat;
+      const isMoon = mark.parentSeatId !== null;
+      const text = formatSatelliteCalloutText(mark, labels);
+      const font = `500 ${isMoon ? 9.5 : 10.5}px ${MONO_FONT}`;
+      const textW =
+        measureTextWidth !== undefined
+          ? measureTextWidth(text, font)
+          : text.length * (isMoon ? 5.8 : 6.4);
+      const padX = 6;
+      const pillW = Math.round((textW + padX * 2) * 100) / 100;
+      const pillH = isMoon ? 16 : 18;
+      const screenPt = worldToScreen(point, camera);
+      const offset = (isMoon ? 9 : 13) * Math.max(0.75, Math.min(1.2, camera.zoom));
+      const rightFirst = Math.cos(angleRad) >= -0.12;
+
+      const candidateRects: ReadonlyArray<StarScreenRect> = rightFirst
+        ? [
+            { x: screenPt.x + offset, y: screenPt.y - pillH / 2, w: pillW, h: pillH },
+            { x: screenPt.x - offset - pillW, y: screenPt.y - pillH / 2, w: pillW, h: pillH },
+            { x: screenPt.x - pillW / 2, y: screenPt.y - offset - pillH, w: pillW, h: pillH },
+            { x: screenPt.x - pillW / 2, y: screenPt.y + offset, w: pillW, h: pillH },
+          ]
+        : [
+            { x: screenPt.x - offset - pillW, y: screenPt.y - pillH / 2, w: pillW, h: pillH },
+            { x: screenPt.x + offset, y: screenPt.y - pillH / 2, w: pillW, h: pillH },
+            { x: screenPt.x - pillW / 2, y: screenPt.y - offset - pillH, w: pillW, h: pillH },
+            { x: screenPt.x - pillW / 2, y: screenPt.y + offset, w: pillW, h: pillH },
+          ];
+
+      let bestRect = candidateRects[0]!;
+      let bestPenalty = Number.POSITIVE_INFINITY;
+      for (const candidate of candidateRects) {
+        const score = scoreLabelRect(
+          candidate,
+          obstacles,
+          placedLabels,
+          viewportWidth,
+          viewportHeight,
+        );
+        if (score < bestPenalty) {
+          bestPenalty = score;
+          bestRect = candidate;
+          if (score === 0) break;
+        }
+      }
+      const keepForced = isInteractive || isAttention || isFailed;
+      if (!keepForced && bestPenalty > 400) continue;
+      placedLabels.push(bestRect);
+      callouts.push({
+        id: mark.id,
+        threadId: sys.threadId,
+        mark,
+        text,
+        rect: bestRect,
+        padX,
+        isMoon,
+        isAttention,
+        isFailed,
+        isInteractive,
+        dimmed,
+      });
+    }
+  }
+
+  return callouts;
+}
+
 function drawChamferedRect(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -1225,14 +1416,37 @@ function paintTaperedWake(
   angleRad: number,
   wakeSpanRad: number,
   color: StarRgb,
+  headColor: StarRgb,
   rgba: StarPalette["rgba"],
   isMoon: boolean,
   rich: boolean,
+  denseSwarm: boolean,
 ): void {
   if (wakeSpanRad <= 0.01) return;
-  const segments = 14;
-  const baseWidth = isMoon ? 2.6 : 4.2;
-  const step = wakeSpanRad / segments;
+  const effectiveSpan = rich
+    ? Math.min(wakeSpanRad * 1.32, denseSwarm ? wakeSpanRad * 1.25 : 1.55)
+    : wakeSpanRad;
+  const segments = denseSwarm ? (rich ? 10 : 8) : rich ? 18 : 14;
+  const baseWidth = isMoon ? (denseSwarm ? 2.2 : 2.6) : denseSwarm ? 2.8 : 4.2;
+  const step = effectiveSpan / segments;
+
+  // Overdrive adds a subtle outer atmospheric ribbon behind the primary tapered comet wake.
+  if (rich) {
+    const glowSegments = Math.max(4, Math.round(segments * 0.65));
+    for (let i = 0; i < glowSegments; i += 1) {
+      const a0 = angleRad + i * step;
+      const a1 = angleRad + (i + 1.2) * step;
+      const t = 1 - i / glowSegments;
+      const falloff = t * t;
+      ctx.beginPath();
+      ctx.arc(center.x, center.y, radius, a0, a1);
+      ctx.strokeStyle = rgba(color, 0.24 * falloff * t);
+      ctx.lineWidth = Math.max(1.2, baseWidth * 1.85 * falloff);
+      ctx.lineCap = "round";
+      ctx.stroke();
+    }
+  }
+
   for (let i = 0; i < segments; i += 1) {
     const a0 = angleRad + i * step;
     const a1 = angleRad + (i + 1.15) * step;
@@ -1240,10 +1454,26 @@ function paintTaperedWake(
     const falloff = t * t;
     ctx.beginPath();
     ctx.arc(center.x, center.y, radius, a0, a1);
-    ctx.strokeStyle = rgba(color, (rich ? 0.85 : 0.72) * falloff);
+    ctx.strokeStyle = rgba(color, (rich ? 0.88 : 0.72) * falloff);
     ctx.lineWidth = Math.max(0.7, baseWidth * falloff);
     ctx.lineCap = "round";
     ctx.stroke();
+  }
+
+  // Overdrive hot inner head filament for a sharper luminous comet nose.
+  if (rich) {
+    const headSegments = Math.min(4, segments);
+    for (let i = 0; i < headSegments; i += 1) {
+      const a0 = angleRad + i * step;
+      const a1 = angleRad + (i + 1.1) * step;
+      const t = 1 - i / headSegments;
+      ctx.beginPath();
+      ctx.arc(center.x, center.y, radius, a0, a1);
+      ctx.strokeStyle = rgba(headColor, 0.52 * t * t);
+      ctx.lineWidth = Math.max(0.6, baseWidth * 0.42 * t);
+      ctx.lineCap = "round";
+      ctx.stroke();
+    }
   }
 }
 
@@ -1252,6 +1482,7 @@ function paintSatelliteBody(
   live: LiveSatellitePosition,
   options: LivePaintOptions,
   systemAlpha: number,
+  denseSwarm: boolean,
 ): void {
   const { mark, center, angleRad, point } = live;
   const { palette, rich, selectedId, hoveredId } = options;
@@ -1282,28 +1513,31 @@ function paintSatelliteBody(
       angleRad,
       mark.wakeSpanRad,
       providerColor,
+      tokens.inkPrimary,
       rgba,
       isMoon,
       rich,
+      denseSwarm,
     );
   }
 
-  const orbR = isMoon ? 4.4 : 6.4;
+  const orbR = isMoon ? (denseSwarm ? 3.8 : 4.4) : denseSwarm ? 4.5 : 6.4;
   const isAttention = mark.state === "needs_you" || mark.state === "paused";
   const isFailed = mark.state === "failed";
 
   if (isAttention) {
-    const glow = ctx.createRadialGradient(point.x, point.y, 2, point.x, point.y, 22);
+    const glowR = denseSwarm ? 16 : 22;
+    const glow = ctx.createRadialGradient(point.x, point.y, 2, point.x, point.y, glowR);
     glow.addColorStop(0, rgba(tokens.amber, rich ? 0.55 : 0.42));
     glow.addColorStop(1, rgba(tokens.amber, 0));
     ctx.fillStyle = glow;
     ctx.beginPath();
-    ctx.arc(point.x, point.y, 22, 0, TAU);
+    ctx.arc(point.x, point.y, glowR, 0, TAU);
     ctx.fill();
 
-    drawDiamond(ctx, point.x, point.y, orbR + 4.5);
+    drawDiamond(ctx, point.x, point.y, orbR + (denseSwarm ? 3.5 : 4.5));
     ctx.strokeStyle = rgba(tokens.amber, 0.85);
-    ctx.lineWidth = 1.4;
+    ctx.lineWidth = denseSwarm ? 1.2 : 1.4;
     ctx.stroke();
 
     drawDiamond(ctx, point.x, point.y, orbR);
@@ -1314,18 +1548,19 @@ function paintSatelliteBody(
     ctx.fillStyle = rgba(tokens.inkPrimary, 0.95);
     ctx.fill();
   } else if (isFailed) {
-    const glow = ctx.createRadialGradient(point.x, point.y, 2, point.x, point.y, 20);
+    const glowR = denseSwarm ? 15 : 20;
+    const glow = ctx.createRadialGradient(point.x, point.y, 2, point.x, point.y, glowR);
     glow.addColorStop(0, rgba(tokens.rose, 0.45));
     glow.addColorStop(1, rgba(tokens.rose, 0));
     ctx.fillStyle = glow;
     ctx.beginPath();
-    ctx.arc(point.x, point.y, 20, 0, TAU);
+    ctx.arc(point.x, point.y, glowR, 0, TAU);
     ctx.fill();
 
     ctx.beginPath();
-    ctx.arc(point.x, point.y, orbR + 3, 0, TAU);
+    ctx.arc(point.x, point.y, orbR + (denseSwarm ? 2.4 : 3), 0, TAU);
     ctx.strokeStyle = rgba(tokens.rose, 0.85);
-    ctx.lineWidth = 1.4;
+    ctx.lineWidth = denseSwarm ? 1.2 : 1.4;
     ctx.stroke();
 
     ctx.beginPath();
@@ -1340,25 +1575,37 @@ function paintSatelliteBody(
     ctx.moveTo(point.x + xR, point.y - xR);
     ctx.lineTo(point.x - xR, point.y + xR);
     ctx.strokeStyle = rgba(tokens.canvas, 0.95);
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = denseSwarm ? 1.3 : 1.5;
     ctx.stroke();
   } else {
     const activeOrb = mark.angularSpeedRadPerSec > 0;
-    const haloR = isSelected || isHovered ? orbR + 12 : activeOrb ? orbR + 9 : orbR + 4;
+    const haloR =
+      isSelected || isHovered
+        ? orbR + (denseSwarm ? 9 : 12)
+        : activeOrb
+          ? orbR + (denseSwarm ? (rich ? 8 : 6.5) : rich ? 12 : 9)
+          : orbR + (denseSwarm ? 3 : 4);
     const glow = ctx.createRadialGradient(point.x, point.y, 1, point.x, point.y, haloR);
-    glow.addColorStop(0, rgba(providerColor, activeOrb ? 0.52 : 0.24));
-    glow.addColorStop(1, rgba(providerColor, 0));
+    if (rich && activeOrb) {
+      glow.addColorStop(0, rgba(tokens.inkPrimary, 0.35));
+      glow.addColorStop(0.32, rgba(providerColor, 0.62));
+      glow.addColorStop(0.68, rgba(providerColor, 0.18));
+      glow.addColorStop(1, rgba(providerColor, 0));
+    } else {
+      glow.addColorStop(0, rgba(providerColor, activeOrb ? 0.52 : 0.24));
+      glow.addColorStop(1, rgba(providerColor, 0));
+    }
     ctx.fillStyle = glow;
     ctx.beginPath();
     ctx.arc(point.x, point.y, haloR, 0, TAU);
     ctx.fill();
 
     ctx.beginPath();
-    ctx.arc(point.x, point.y, orbR + 2, 0, TAU);
+    ctx.arc(point.x, point.y, orbR + (denseSwarm ? 1.5 : 2), 0, TAU);
     ctx.fillStyle = rgba(tokens.canvas, 0.9);
     ctx.fill();
     ctx.strokeStyle = rgba(providerColor, activeOrb || isSelected ? 0.9 : 0.45);
-    ctx.lineWidth = isSelected || isHovered ? 1.8 : 1.2;
+    ctx.lineWidth = isSelected || isHovered ? 1.8 : denseSwarm ? 1.05 : 1.2;
     ctx.stroke();
 
     ctx.beginPath();
@@ -1535,13 +1782,13 @@ export function paintConstellationLive(
     } else {
       for (let s = 0; s < sys.shellRadii.length; s += 1) {
         const r = sys.shellRadii[s]!;
+        const ringColor = s % 2 === 0 ? tokens.cyan : tokens.brand;
+        const baseAlpha = isSystemSelected ? 0.38 : isSystemHovered ? 0.32 : 0.22;
+        const depthFade = Math.max(0.65, 1 - s * 0.08);
         ctx.beginPath();
         ctx.arc(sys.center.x, sys.center.y, r, 0, TAU);
-        ctx.strokeStyle = rgba(
-          s === 0 ? tokens.cyan : tokens.brand,
-          isSystemSelected ? 0.38 : isSystemHovered ? 0.32 : 0.22,
-        );
-        ctx.lineWidth = isSystemSelected ? 1.35 : 1.05;
+        ctx.strokeStyle = rgba(ringColor, baseAlpha * depthFade);
+        ctx.lineWidth = s === 0 ? (isSystemSelected ? 1.35 : 1.05) : isSystemSelected ? 1.15 : 0.9;
         ctx.stroke();
       }
 
@@ -1669,8 +1916,9 @@ export function paintConstellationLive(
       ctx.restore();
     }
 
+    const denseSwarm = isDenseSwarmSystem(sys.satellites.length);
     for (const liveSat of liveSystem.satellites) {
-      paintSatelliteBody(ctx, liveSat, options, dim);
+      paintSatelliteBody(ctx, liveSat, options, dim, denseSwarm);
     }
 
     if (sys.overflowCollision !== null) {
@@ -1747,12 +1995,7 @@ export function paintConstellationLive(
       plateRects,
       measureCtxText,
     );
-  const { obstacles, plateObstacles } = pillLayout;
-  const placedLabels: StarScreenRect[] = [
-    ...plateObstacles,
-    ...pillLayout.pills.map((pill) => pill.rect),
-  ];
-  const showSatelliteLabels = camera.zoom >= 0.72 && scene.systems.length <= 6;
+  const { plateObstacles } = pillLayout;
 
   // Paint chamfered/notched shared-edit file-path pills using the shared de-overlapped screen rects.
   for (const pill of pillLayout.pills) {
@@ -1798,93 +2041,50 @@ export function paintConstellationLive(
     ctx.restore();
   }
 
-  // Place satellite callouts (eliding low-priority ones only if they would collide with a mark/plate).
-  for (const liveSys of frame.systems) {
-    const sys = liveSys.mark;
-    const isSystemSelected = selectedThreadId === sys.threadId;
-    const isSystemHovered = hoveredThreadId === sys.threadId;
-    const dim = selectedThreadId !== null && !isSystemSelected ? 0.34 : 1;
-    for (const liveSat of liveSys.satellites) {
-      const { mark, angleRad, point } = liveSat;
-      const isAttention = mark.state === "needs_you" || mark.state === "paused";
-      const isFailed = mark.state === "failed";
-      const isSelected = selectedId === mark.id;
-      const isHovered = hoveredId === mark.id;
-      const urgent = isAttention || isFailed || isSelected || isHovered;
-      if (!urgent && !showSatelliteLabels && !isSystemSelected && !isSystemHovered) continue;
+  // Paint de-overlapped satellite callouts (dense systems >8 suppress routine ambient labels).
+  const satelliteCallouts = computeSatelliteCalloutLayout(
+    scene,
+    frame,
+    camera,
+    width,
+    height,
+    pillLayout,
+    {
+      selectedId,
+      selectedThreadId,
+      focusedId,
+      hoveredId,
+      hoveredThreadId,
+      labels,
+      measureTextWidth: measureCtxText,
+    },
+  );
+  for (const callout of satelliteCallouts) {
+    const { mark, text, rect, padX, isMoon, isAttention, isFailed, isInteractive, dimmed } =
+      callout;
+    const providerColor = palette.providerColor(mark.providerKey);
+    ctx.save();
+    ctx.globalAlpha = dimmed ? 0.34 : 1;
+    drawRoundedRect(ctx, rect.x, rect.y, rect.w, rect.h, 4);
+    ctx.fillStyle = rgba(tokens.panel, isAttention || isFailed || isInteractive ? 0.94 : 0.84);
+    ctx.fill();
+    ctx.strokeStyle = isAttention
+      ? rgba(tokens.amber, 0.72)
+      : isFailed
+        ? rgba(tokens.rose, 0.72)
+        : rgba(providerColor, isInteractive ? 0.72 : 0.28);
+    ctx.lineWidth = isInteractive ? 1.2 : 1;
+    ctx.stroke();
 
-      const isMoon = mark.parentSeatId !== null;
-      const badge = isAttention
-        ? mark.state === "paused"
-          ? labels.paused
-          : labels.needsYou
-        : isFailed
-          ? labels.failed
-          : null;
-      const text =
-        badge !== null
-          ? `${mark.shortLabel} · ${badge}`
-          : `${mark.providerLabel.toLowerCase()} · ${mark.shortLabel}`;
-      ctx.font = `500 ${isMoon ? 9.5 : 10.5}px ${MONO_FONT}`;
-      const textW = ctx.measureText(text).width;
-      const padX = 6;
-      const pillW = textW + padX * 2;
-      const pillH = isMoon ? 16 : 18;
-      const screenPt = worldToScreen(point, camera);
-      const offset = (isMoon ? 9 : 13) * Math.max(0.75, Math.min(1.2, camera.zoom));
-      const rightFirst = Math.cos(angleRad) >= -0.12;
-
-      const candidates: ReadonlyArray<StarScreenRect> = rightFirst
-        ? [
-            { x: screenPt.x + offset, y: screenPt.y - pillH / 2, w: pillW, h: pillH },
-            { x: screenPt.x - offset - pillW, y: screenPt.y - pillH / 2, w: pillW, h: pillH },
-            { x: screenPt.x - pillW / 2, y: screenPt.y - offset - pillH, w: pillW, h: pillH },
-            { x: screenPt.x - pillW / 2, y: screenPt.y + offset, w: pillW, h: pillH },
-          ]
-        : [
-            { x: screenPt.x - offset - pillW, y: screenPt.y - pillH / 2, w: pillW, h: pillH },
-            { x: screenPt.x + offset, y: screenPt.y - pillH / 2, w: pillW, h: pillH },
-            { x: screenPt.x - pillW / 2, y: screenPt.y - offset - pillH, w: pillW, h: pillH },
-            { x: screenPt.x - pillW / 2, y: screenPt.y + offset, w: pillW, h: pillH },
-          ];
-
-      let bestRect = candidates[0]!;
-      let bestPenalty = Number.POSITIVE_INFINITY;
-      for (const candidate of candidates) {
-        const score = scoreLabelRect(candidate, obstacles, placedLabels, width, height);
-        if (score < bestPenalty) {
-          bestPenalty = score;
-          bestRect = candidate;
-          if (score === 0) break;
-        }
-      }
-      // Elide non-urgent satellite labels that would crowd another mark or plate.
-      if (!urgent && bestPenalty > 400) continue;
-      placedLabels.push(bestRect);
-
-      const providerColor = palette.providerColor(mark.providerKey);
-      ctx.save();
-      ctx.globalAlpha = dim;
-      drawRoundedRect(ctx, bestRect.x, bestRect.y, bestRect.w, bestRect.h, 4);
-      ctx.fillStyle = rgba(tokens.panel, isAttention || isFailed ? 0.94 : 0.84);
-      ctx.fill();
-      ctx.strokeStyle = isAttention
-        ? rgba(tokens.amber, 0.72)
-        : isFailed
-          ? rgba(tokens.rose, 0.72)
-          : rgba(providerColor, isSelected || isHovered ? 0.65 : 0.28);
-      ctx.lineWidth = 1;
-      ctx.stroke();
-
-      ctx.fillStyle = isAttention
-        ? rgba(tokens.amber, 0.98)
-        : isFailed
-          ? rgba(tokens.rose, 0.98)
-          : rgba(tokens.inkPrimary, isSelected || isHovered ? 0.98 : 0.88);
-      ctx.textBaseline = "middle";
-      ctx.fillText(text, bestRect.x + padX, bestRect.y + bestRect.h / 2 + 0.5);
-      ctx.restore();
-    }
+    ctx.font = `500 ${isMoon ? 9.5 : 10.5}px ${MONO_FONT}`;
+    ctx.fillStyle = isAttention
+      ? rgba(tokens.amber, 0.98)
+      : isFailed
+        ? rgba(tokens.rose, 0.98)
+        : rgba(tokens.inkPrimary, isInteractive ? 0.98 : 0.88);
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, rect.x + padX, rect.y + rect.h / 2 + 0.5);
+    ctx.restore();
   }
 
   // 3. Screen-space focus brackets (live orbital coordinates, never stale DOM offsets).

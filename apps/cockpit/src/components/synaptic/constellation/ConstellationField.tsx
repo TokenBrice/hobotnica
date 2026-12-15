@@ -41,6 +41,7 @@ import {
   computeCollisionPillLayout,
   computeInspectorTetherRoute,
   computeRepoSightlineArc,
+  computeSatelliteCalloutLayout,
   computeStarPlatePlacement,
   createStarPalette,
   isNarrowConstellationViewport,
@@ -67,6 +68,7 @@ import {
   evaluateOrbitalFrame,
   hitTestConstellation,
   hoveredEnvelopeThreadId,
+  isDenseSwarmSystem,
   resolveMarkAnchor,
   resolveSelectedMarkId,
   seatStateLabel,
@@ -347,6 +349,8 @@ export interface ConstellationFieldProps {
   readonly inspectorPortEdge?: "left" | "top";
   readonly unownedCount?: number;
   readonly onSelectUnowned?: () => void;
+  /** Optional explicit per-system satellite budget override (primarily for tests). */
+  readonly seatBudgetPerSystem?: number | undefined;
 }
 
 export function ConstellationField({
@@ -361,6 +365,7 @@ export function ConstellationField({
   inspectorPortEdge,
   unownedCount = 0,
   onSelectUnowned,
+  seatBudgetPerSystem,
 }: ConstellationFieldProps) {
   const t = useT("constellation");
   const svgClipPrefix = useId().replace(/[^a-zA-Z0-9_-]/gu, "");
@@ -523,9 +528,10 @@ export function ConstellationField({
         width: stageWidth,
         height: stageHeight,
         selection,
+        ...(seatBudgetPerSystem !== undefined ? { seatBudgetPerSystem } : {}),
         t,
       }),
-    [selection, stageHeight, stageWidth, systems, t],
+    [seatBudgetPerSystem, selection, stageHeight, stageWidth, systems, t],
   );
   const fitCamera = useMemo(
     () => computeFitCamera(scene, stageWidth, stageHeight),
@@ -1326,6 +1332,40 @@ export function ConstellationField({
     }));
   }, [selectedId, selectedThread, svgCollisionPillLayout]);
 
+  const svgSatelliteCallouts = useMemo(() => {
+    if (material || svgCollisionPillLayout === null) return [];
+    return computeSatelliteCalloutLayout(
+      scene,
+      frameForSvg,
+      camera,
+      stageWidth,
+      stageHeight,
+      svgCollisionPillLayout,
+      {
+        selectedId,
+        selectedThreadId: selectedThread,
+        focusedId: focusedMarkId,
+        hoveredId,
+        hoveredThreadId,
+        labels: paintLabels,
+      },
+    );
+  }, [
+    camera,
+    focusedMarkId,
+    frameForSvg,
+    hoveredId,
+    hoveredThreadId,
+    material,
+    paintLabels,
+    scene,
+    selectedId,
+    selectedThread,
+    stageHeight,
+    stageWidth,
+    svgCollisionPillLayout,
+  ]);
+
   const svgTetherRoute = useMemo(() => {
     if (
       material ||
@@ -1532,11 +1572,20 @@ export function ConstellationField({
                     </g>
                   ))}
                   {liveSys.satellites.map((liveSat) => {
+                    const denseSwarm = isDenseSwarmSystem(sys.satellites.length);
                     const isAttention =
                       liveSat.mark.state === "needs_you" || liveSat.mark.state === "paused";
                     const isFailed = liveSat.mark.state === "failed";
                     const { x, y } = liveSat.point;
-                    const r = liveSat.mark.parentSeatId !== null ? 4.5 : 6;
+                    const r =
+                      liveSat.mark.parentSeatId !== null
+                        ? denseSwarm
+                          ? 3.5
+                          : 4.5
+                        : denseSwarm
+                          ? 4.5
+                          : 6;
+                    const xR = denseSwarm ? 2.2 : 3;
                     return (
                       <g
                         key={liveSat.mark.id}
@@ -1553,7 +1602,7 @@ export function ConstellationField({
                         ) : null}
                         {isAttention ? (
                           <polygon
-                            points={diamondPolygonPoints(x, y, 7)}
+                            points={diamondPolygonPoints(x, y, denseSwarm ? 5.5 : 7)}
                             className="syn-star-svg-beacon"
                           />
                         ) : isFailed ? (
@@ -1561,12 +1610,12 @@ export function ConstellationField({
                             <circle
                               cx={x}
                               cy={y}
-                              r={r + 2.5}
+                              r={r + (denseSwarm ? 2 : 2.5)}
                               className="syn-star-svg-failed-ring"
                             />
                             <circle cx={x} cy={y} r={r} className="syn-star-svg-failed-dot" />
                             <path
-                              d={`M ${x - 3} ${y - 3} L ${x + 3} ${y + 3} M ${x + 3} ${y - 3} L ${x - 3} ${y + 3}`}
+                              d={`M ${x - xR} ${y - xR} L ${x + xR} ${y + xR} M ${x + xR} ${y - xR} L ${x - xR} ${y + xR}`}
                               className="syn-star-svg-failed-x"
                             />
                           </>
@@ -1687,6 +1736,41 @@ export function ConstellationField({
               </g>
             );
           })}
+          {svgSatelliteCallouts.map((callout) => (
+            <g
+              key={callout.id}
+              className="syn-star-svg-sat-label"
+              data-slot="constellation-svg-sat-label"
+              data-sat-id={callout.id}
+              data-tone={
+                callout.isFailed
+                  ? "failed"
+                  : callout.isAttention
+                    ? "attention"
+                    : callout.isInteractive
+                      ? "interactive"
+                      : "default"
+              }
+              data-dimmed={callout.dimmed ? "true" : undefined}
+            >
+              <rect
+                x={callout.rect.x}
+                y={callout.rect.y}
+                width={callout.rect.w}
+                height={callout.rect.h}
+                rx={4}
+                className="syn-star-svg-sat-label-pill"
+              />
+              <text
+                x={callout.rect.x + callout.padX}
+                y={callout.rect.y + callout.rect.h / 2 + 3.5}
+                className="syn-star-svg-sat-label-text"
+                data-moon={callout.isMoon ? "true" : undefined}
+              >
+                {callout.text}
+              </text>
+            </g>
+          ))}
           {svgSelectedAnchor !== null && svgSelectedScreen !== null ? (
             <g className="syn-star-svg-target" data-slot="constellation-svg-target">
               <path
@@ -1781,6 +1865,22 @@ export function ConstellationField({
                   if (sat !== undefined) onInspectSeat(sat.mark.node);
                 }
               }}
+              onPointerEnter={
+                !material
+                  ? () => {
+                      setHoveredId(item.id);
+                      setHoveredThreadId(item.threadId);
+                    }
+                  : undefined
+              }
+              onPointerLeave={
+                !material
+                  ? () => {
+                      setHoveredId((cur) => (cur === item.id ? null : cur));
+                      setHoveredThreadId((cur) => (cur === item.threadId ? null : cur));
+                    }
+                  : undefined
+              }
               onFocus={() => {
                 setFocusId(item.id);
                 setFocusedMarkId(item.id);
