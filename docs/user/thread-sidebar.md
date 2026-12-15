@@ -16,7 +16,7 @@ Each conversation keeps its own draft, attachments, model, permissions, queue an
 
 ### Catch up on a busy conversation
 
-While you work elsewhere, an open thread can show a count of new requests, failures, replies or other updates. Choose **First change** to jump to the divider where those updates begin. If you can already see the divider, start there. The check mark clears that thread’s divider. It never answers a request or stops work.
+While you work elsewhere, an open thread can show a count of new requests, failures, replies or other updates in the sidebar and pane tabs, plus an inline divider where those updates begin. The check mark clears that thread’s divider. It never answers a request or stops work.
 
 The divider tracks changes in the current window. It does not certify that you read a message. When some activity falls outside the loaded history, load earlier messages for more context.
 

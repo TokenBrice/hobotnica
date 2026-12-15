@@ -18,11 +18,9 @@ The preview limits the length and filters some sensitive text. Check the excerpt
 
 The action depends on the active provider and your draft. Changing providers or attaching a file can require a restart. While the turn is starting or stopping, or if the provider cannot take the draft during a turn, the composer offers **Queue**. A fresh context (`/clear`), a separate structured result, and provider slash commands also need their own turn.
 
-If a run starts, ends or changes while you’re composing, review the new action below the draft. **Continue** keeps your text and attachments and lets you send to the displayed conversation on your next submission. It does not send the message.
+In the **Queue Tray** above the composer you can inspect, edit, reorder, or cancel queued messages. When a message can join the active run, the tray shows **Steer** or **Interrupt & restart**.
 
-After a follow-up, the composer shows how Hobotnica handled it. A steer or restart request can still be pending at the provider. The receipt updates if you interrupt a restart or the queued turn fails to start. If the turn ends before delivery, look for a queued message or a new turn. In the **Queue Tray** above the composer you can inspect, edit, reorder, or cancel messages. When a message can join the active run, the tray shows **Steer** or **Interrupt & restart**.
-
-**Stop** and `/stop` show **Stopping** while the request is pending. A request alone does not confirm that the provider stopped. If the request fails, Cockpit shows the error. **Force stop** can leave a shared provider process running to protect other threads. Cockpit reports this and any shutdown still pending when the server replies.
+**Stop** and `/stop` show **Stopping** while the request is pending. A request alone does not confirm that the provider stopped. If the request fails, Cockpit shows the error. **Force stop** can leave a shared provider process running to protect other threads.
 
 If a steer is restarting a turn, **Stop** cancels the restart and asks the original provider to stop, even if you selected a different model. If the replacement has already started, **Stop** targets that turn. When the original turn ends first, Hobotnica also asks the provider to stop any remaining background work before marking the run stopped. If the provider stops responding, you can use **Force stop**.
 

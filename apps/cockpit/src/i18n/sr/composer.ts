@@ -308,73 +308,6 @@ export default {
   "Stop unconfirmed. Provider has not responded.":
     "Заустављање није потврђено. Провајдер није одговорио.",
   "Stopping... Waiting for provider.": "Заустављање... Чека се провајдер.",
-  "The provider process is shared and was left running.":
-    "Процес провајдера је дељен и остао је покренут.",
-  "Provider shutdown was still pending when Force stop returned.":
-    "Заустављање провајдера је још трајало када се принудно заустављање завршило.",
-  "Queued to steer when ready": "На чекању за усмеравање када буде спремно",
-  "Message queued": "Порука је стављена у ред",
-  "Queued message cancelled": "Порука на чекању је отказана",
-  "Run cancelled": "Покретање је отказано",
-  "Run interrupted": "Покретање је прекинуто",
-  "Run rolled back": "Покретање је враћено уназад",
-  "Run failed before it started": "Покретање није успело пре почетка",
-  "Run failed": "Покретање није успело",
-  "Message accepted. Waiting for delivery details.":
-    "Порука је прихваћена. Чекају се детаљи испоруке.",
-  "Message delivery failed": "Испорука поруке није успела",
-  "Message cancelled. Delivery unconfirmed.": "Порука је отказана. Испорука није потврђена.",
-  "Queued turn started": "Потез из реда је покренут",
-  "Starting as a new turn": "Покреће се као нови потез",
-  "Sent as a new turn": "Послато као нови потез",
-  "Steer pending. Waiting for provider.": "Усмеравање на чекању. Чека се провајдер.",
-  "Run failed after restart request": "Покретање није успело после захтева за поновно покретање",
-  "Run restarted": "Покретање је поново покренуто",
-  "Interrupt & restart requested": "Затражен је прекид и поновно покретање",
-  "Steer requested": "Затражено је усмеравање",
-  Sending: "Слање",
-  Starting: "Покреће се",
-  Stopped: "Заустављено",
-  Accepted: "Прихваћено",
-  Waiting: "Чека се",
-  Requested: "Затражено",
-  Delivered: "Испоручено",
-  Confirmed: "Потврђено",
-  Unconfirmed: "Непотврђено",
-  Notice: "Обавештење",
-  "Sending steer request...": "Слање захтева за усмеравање...",
-  "Sending interrupt & restart request...": "Слање захтева за прекид и поновно покретање...",
-  "Queueing follow-up...": "Стављање наставка у ред...",
-  "Sending message...": "Слање поруке...",
-  "Enter or {shortcut} sends": "Enter или {shortcut} шаље",
-  "Enter or {shortcut} queues for after restart":
-    "Enter или {shortcut} ставља у ред после рестарта",
-  "Enter queues · {shortcut} steers active run":
-    "Enter у ред · {shortcut} усмерава активно покретање",
-  "Enter queues · {shortcut} interrupts & restarts this run":
-    "Enter у ред · {shortcut} прекида и поново покреће",
-  "Enter or {shortcut} queues follow-up after this run":
-    "Enter или {shortcut} ставља у ред после покретања",
-  "Stopping run · Enter or {shortcut} queues next":
-    "Заустављање · Enter или {shortcut} ставља следеће у ред",
-  "Run changed": "Покретање промењено",
-  "Run ended": "Покретање завршено",
-  "Run started": "Покретање започето",
-  "Run ended. Draft kept. Enter now sends a new turn.":
-    "Покретање је завршено. Нацрт је сачуван. Enter сада шаље нови потез.",
-  "Run changed. Draft kept. Enter queues · {shortcut} steers the new run.":
-    "Покретање је промењено. Нацрт је сачуван. Enter у ред · {shortcut} усмерава ново покретање.",
-  "Run changed. Draft kept. Enter queues · {shortcut} interrupts & restarts the new run.":
-    "Покретање је промењено. Нацрт је сачуван. Enter у ред · {shortcut} прекида и поново покреће ново покретање.",
-  "Run changed. Draft kept. Enter or {shortcut} queues for the new run.":
-    "Покретање је промењено. Нацрт је сачуван. Enter или {shortcut} ставља у ред за ново покретање.",
-  "Run started. Draft kept. Enter now queues · {shortcut} steers.":
-    "Покретање је започето. Нацрт је сачуван. Enter сада у ред · {shortcut} усмерава.",
-  "Run started. Draft kept. Enter now queues · {shortcut} interrupts & restarts.":
-    "Покретање је започето. Нацрт је сачуван. Enter сада у ред · {shortcut} прекида и поново покреће.",
-  "Run started. Draft kept. Enter or {shortcut} now queues.":
-    "Покретање је започето. Нацрт је сачуван. Enter или {shortcut} сада ставља у ред.",
-  "Confirm updated action and keep editing": "Потврди измењену радњу и настави уређивање",
   "The run changed. Review your draft before sending.":
     "Покретање је промењено. Прегледајте нацрт пре слања.",
   "Interrupt current run and restart with this message ({shortcut})":
@@ -418,7 +351,6 @@ export default {
     other: "{count} места",
   },
   "{name} seats": "Места у саставу {name}",
-  "Dismiss delivery details": "Склони детаље испоруке",
   "Server is draining for restart. Messages you send now are queued for after restart.":
     "Сервер се припрема за поновно покретање. Поруке које сада пошаљете биће стављене на чекање.",
   "Stopping active run": "Заустављање активног покретања",

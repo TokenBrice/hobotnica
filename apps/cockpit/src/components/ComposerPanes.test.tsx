@@ -305,19 +305,18 @@ describe("Composer in mixed panes", () => {
     });
     renderBoth(false, true);
 
-    expect(
-      container.querySelector('[data-pane="thread-a"] [data-composer-feedback="run-change"]'),
-    ).not.toBeNull();
-    expect(
-      container.querySelector('[data-pane="thread-b"] [data-composer-feedback="run-change"]'),
-    ).toBeNull();
+    expect(container.querySelector('[data-pane="thread-a"] [data-composer-feedback]')).toBeNull();
+    expect(container.querySelector('[data-pane="thread-b"] [data-composer-feedback]')).toBeNull();
 
     await act(async () => {
       a.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
       b.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }));
       await Promise.resolve();
     });
-    expect(submitA).not.toHaveBeenCalled();
+    expect(submitA).toHaveBeenCalledTimes(1);
+    expect(submitA).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "Steer A", intent: "send" }),
+    );
     expect(submitB).toHaveBeenCalledTimes(1);
     expect(submitB).toHaveBeenCalledWith(
       expect.objectContaining({ text: "Steer B", intent: "steer" }),

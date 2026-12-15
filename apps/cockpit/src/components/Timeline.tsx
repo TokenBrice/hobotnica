@@ -1755,14 +1755,6 @@ export const Timeline = memo(function Timeline({
     waveByTurnItemId,
   ]);
 
-  const turnKeys = useMemo(
-    () =>
-      displayEntries
-        .filter((entry) => entry.kind === "row" && entry.row.item.type === "user_message")
-        .map((entry) => entry.key),
-    [displayEntries],
-  );
-
   const marker = useMemo(() => {
     if (!changes) return;
     const index = displayEntries.findIndex(
@@ -2196,8 +2188,6 @@ export const Timeline = memo(function Timeline({
           <ReadingControls
             id={threadId}
             changes={marker ? changes : null}
-            markerMounted={marker !== undefined && marker.index >= hiddenCount}
-            turnKeys={turnKeys}
             follow={follow}
             loading={loadingOlderHistory}
             loadEarlier={hasMoreHistory ? handleLoadOlder : undefined}

@@ -346,51 +346,7 @@ describe("App topmost-layer Escape arbiter", () => {
       expect(command.dispatchMode).toEqual({ type: "restart_active", targetRunId: active.id });
     }
     expect(dispatchCommand).toHaveBeenCalledTimes(3);
-    expect(container.textContent).toContain("Waiting for delivery details");
-    const { messageId } = dispatchCommand.mock.calls[2]![0];
-    const message = {
-      ...imageRow.item,
-      messageId,
-      runId: active.id,
-      inputIntent: "steer" as const,
-    };
-    projectThread({ ...turn, turnItems: [message] });
-    expect(container.textContent).toContain("Interrupt & restart requested");
-    projectThread({
-      ...turn,
-      runs: [{ ...active, status: "interrupted", userMessageId: messageId }],
-      turnItems: [message],
-    });
-    expect(container.textContent).toContain("Run interrupted");
-    expect(container.textContent).not.toContain("Interrupt & restart requested");
-    projectThread({ ...turn, turnItems: [{ ...message, providerTurnId: "live" }] });
-    expect(container.textContent).toContain("Steer requested");
-    projectThread({
-      ...turn,
-      turnItems: [{ ...message, status: "pending", providerTurnId: "live" }],
-    });
-    expect(container.textContent).toContain("Steer pending");
-    projectThread({
-      ...turn,
-      turnItems: [{ ...message, status: "cancelled", providerTurnId: "live" }],
-    });
-    expect(container.textContent).toContain("Delivery unconfirmed");
-    projectThread({
-      ...turn,
-      runs: [...turn.runs, { ...active, id: "queued", status: "queued", userMessageId: messageId }],
-    });
-    expect(container.textContent).toContain("Message queued");
-    projectThread({
-      ...turn,
-      runs: [
-        { ...active, id: "queued", status: "failed", userMessageId: messageId, startedAt: null },
-      ],
-      turnItems: [{ ...message, runId: "queued", inputIntent: "queued_turn" }],
-    });
-    expect(container.textContent).toContain("Run failed before it started");
-    expect(container.textContent).not.toContain("Message queued");
-    projectThread({ ...turn, turnItems: [{ ...message, inputIntent: "turn_start" }] });
-    expect(container.textContent).toContain("Sent as a new turn");
+    expect(container.querySelector("[data-composer-feedback]")).toBeNull();
 
     await runSlashCommand("clear");
     act(() => enterComposerText("fresh turn"));
@@ -458,7 +414,12 @@ describe("App topmost-layer Escape arbiter", () => {
     );
     await act(async () => useCockpitStore.getState().stopRun(threadShell.id, active.id, "force"));
     await act(async () => pending.resolve({ sequence: 9 }));
-    expect(container.textContent).toContain("provider process is shared");
+    expect(useCockpitStore.getState().stopReceipt).toEqual({
+      threadId: threadShell.id,
+      runId: active.id,
+      outcome: "shared",
+    });
+    expect(container.querySelector("[data-composer-feedback]")).toBeNull();
   });
 
   it("reports a rejected Stop command in the existing alert and leaves the run active", async () => {

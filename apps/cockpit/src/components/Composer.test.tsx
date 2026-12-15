@@ -1226,7 +1226,7 @@ describe("tactical composer CTA stylesheet", () => {
     expect(composerCss).not.toMatch(
       /\[data-chat-focus\]\s*\.hud-perm\[data-security="elevated"\]\s*\.hud-perm-rail[^}]*background-image:\s*none/su,
     );
-    expect(composerCss).toContain(".hud-composer-feedback");
+    expect(composerCss).not.toContain(".hud-composer-feedback");
     expect(composerCss).toContain("--pane-signal");
     // Short-pane height safety: shrinkable composer shell, bounded attachments, reserved bar, scroll fallback.
     expect(composerCss).toContain(".hud-composer-shell");

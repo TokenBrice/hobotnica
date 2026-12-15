@@ -3552,13 +3552,12 @@ describe("Conversation catch-up", () => {
     expect(marker()?.textContent).toContain("1 new reply");
     expect(marker()?.nextElementSibling?.getAttribute("data-scroll-anchor")).toBe(id + ":fourth");
   });
-  it("finds the exact first new action inside a folded tool run and preserves both neighboring groups", () => {
+  it("finds the exact first new action inside a folded tool run and preserves both neighboring groups without a First change button", () => {
     const before = [base, tool("A", 1), tool("B", 2)];
     apply([...before, tool("C", 3), tool("D", 4)]);
     useCockpitStore.getState().setThreadReading(id, { away: checkpoint(before, 100) });
     act(() => root.render(timeline));
-    act(() => container.querySelector<HTMLButtonElement>("[data-first-change]")!.click());
-    expect(document.activeElement).toBe(marker());
+    expect(container.querySelector("[data-first-change]")).toBeNull();
     expect(marker()?.previousElementSibling?.getAttribute("data-scroll-anchor")).toBe(
       "tool-group:" + id + ":A",
     );
@@ -3569,7 +3568,7 @@ describe("Conversation catch-up", () => {
     act(() => marker()!.querySelector("button")!.click());
     expect(container.querySelectorAll("[data-work-log-group]")).toHaveLength(1);
   });
-  it("reveals a windowed-out mark and reports a missing boundary in Serbian and English", async () => {
+  it("reveals a windowed-out mark via Show earlier items and reports a missing boundary in Serbian and English", async () => {
     apply(
       [
         makeAssistantRow(id, "new", 10),
@@ -3581,7 +3580,11 @@ describe("Conversation catch-up", () => {
     useCockpitStore.getState().setThreadReading(id, { away: checkpoint([base], 100) });
     act(() => root.render(timeline));
     expect(marker()).toBeNull();
-    act(() => container.querySelector<HTMLButtonElement>("[data-first-change]")!.click());
+    expect(container.querySelector("[data-first-change]")).toBeNull();
+    const showEarlier = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (btn) => btn.textContent?.includes("Show earlier"),
+    )!;
+    act(() => showEarlier.click());
     expect(marker()?.textContent).toContain("Earlier changes outside loaded history");
     try {
       await act(() => setLanguage("sr-Cyrl"));
@@ -4177,8 +4180,8 @@ describe("Timeline hierarchy, work-log summaries, failure expansion, and turn na
     expect(container.querySelector('[data-failed-tool-preview="true"]')).toBeNull();
   });
 
-  it("navigates operator turns with [ / ] hotkeys, Turn n/N controls, and scroll updates while ignoring editable inputs and modifiers", async () => {
-    const threadId = "thread-turn-nav";
+  it("omits Turn n/N and First change floating controls on multi-turn timelines", () => {
+    const threadId = "thread-turn-nav-omitted";
     const rows: WireOrchestrationV2ProjectedTurnItem[] = [
       makeUserRow(threadId, "u-1", 0, "First prompt"),
       makeAssistantRow(threadId, "a-1", 1, { text: "First reply" }),
@@ -4195,200 +4198,18 @@ describe("Timeline hierarchy, work-log summaries, failure expansion, and turn na
         threadId,
         projection: makeTimelineProjection(threadId, rows),
       },
-    });
-
-    const viewportTop = 100;
-    const viewportHeight = 400;
-    let scrollTop = 1000;
-    const offsets: Record<string, number> = {
-      [`${threadId}:u-1`]: 0,
-      [`${threadId}:a-1`]: 160,
-      [`${threadId}:u-2`]: 500,
-      [`${threadId}:a-2`]: 660,
-      [`${threadId}:u-3`]: 1000,
-      [`${threadId}:a-3`]: 1160,
-    };
-    const makeRect = (top: number, height: number) =>
-      ({
-        top,
-        bottom: top + height,
-        left: 0,
-        right: 600,
-        width: 600,
-        height,
-        x: 0,
-        y: top,
-        toJSON: () => ({}),
-      }) as DOMRect;
-
-    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-      this: Element,
-    ) {
-      if (this.classList.contains("scrollbar-gutter-both")) {
-        return makeRect(viewportTop, viewportHeight);
-      }
-      const key = this.getAttribute("data-scroll-anchor");
-      if (key && key in offsets) {
-        return makeRect(viewportTop + offsets[key]! - scrollTop, 140);
-      }
-      return makeRect(0, 0);
-    });
-
-    let rafCallback: FrameRequestCallback | null = null;
-    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
-      rafCallback = cb;
-      return 1;
-    });
-    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {
-      rafCallback = null;
+      readingByThreadId: {
+        [threadId]: { away: checkpoint(rows.slice(0, 2), 100) },
+      },
     });
 
     act(() => {
       root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />);
     });
 
-    const scroller = container.querySelector<HTMLDivElement>(".scrollbar-gutter-both")!;
-    Object.defineProperty(scroller, "scrollTop", {
-      get: () => scrollTop,
-      set: (value: number) => {
-        scrollTop = Math.max(0, Math.min(1000, value));
-      },
-      configurable: true,
-    });
-    Object.defineProperty(scroller, "scrollHeight", { value: 1400, configurable: true });
-    Object.defineProperty(scroller, "clientHeight", { value: viewportHeight, configurable: true });
-
-    const readout = () => container.querySelector<HTMLElement>("[data-turn-readout]")!;
-    const prevBtn = () => container.querySelector<HTMLButtonElement>("[data-turn-prev]")!;
-    const nextBtn = () => container.querySelector<HTMLButtonElement>("[data-turn-next]")!;
-
-    expect(readout().textContent).toBe("Turn 3/3");
-    expect(nextBtn().disabled).toBe(true);
-    expect(prevBtn().disabled).toBe(false);
-
-    // Pressing "[" steps to Turn 2/3, scrolls to u-2 (500 - 16 = 484), and focuses it.
-    act(() => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "[", bubbles: true }));
-    });
-    expect(readout().textContent).toBe("Turn 2/3");
-    expect(scrollTop).toBe(484);
-    expect(document.activeElement?.getAttribute("data-scroll-anchor")).toBe(`${threadId}:u-2`);
-
-    // Clicking Prev steps to Turn 1/3 and disables Prev at start.
-    act(() => prevBtn().click());
-    expect(readout().textContent).toBe("Turn 1/3");
-    expect(scrollTop).toBe(0);
-    expect(prevBtn().disabled).toBe(true);
-    expect(nextBtn().disabled).toBe(false);
-
-    // Pressing "]" advances to Turn 2/3.
-    act(() => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "]", bubbles: true }));
-    });
-    expect(readout().textContent).toBe("Turn 2/3");
-    expect(scrollTop).toBe(484);
-
-    // Modifiers (including Shift) and editable fields ignore "[" / "]".
-    act(() => {
-      window.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "[", ctrlKey: true, bubbles: true }),
-      );
-      window.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "[", metaKey: true, bubbles: true }),
-      );
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "[", altKey: true, bubbles: true }));
-      window.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "[", shiftKey: true, bubbles: true }),
-      );
-      window.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "]", shiftKey: true, bubbles: true }),
-      );
-    });
-    expect(readout().textContent).toBe("Turn 2/3");
-
-    // Clicking Prev keeps keyboard focus on the button (repeat-pressable) and readout is aria-live="polite".
-    expect(readout().getAttribute("aria-live")).toBe("polite");
-    act(() => {
-      prevBtn().focus();
-      prevBtn().click();
-    });
-    expect(readout().textContent).toBe("Turn 1/3");
-    expect(document.activeElement).toBe(prevBtn());
-
-    // Pressing "[" at Turn 1/3 is a no-op (does not preventDefault).
-    const firstTurnPrevEvent = new KeyboardEvent("keydown", {
-      key: "[",
-      bubbles: true,
-      cancelable: true,
-    });
-    act(() => {
-      window.dispatchEvent(firstTurnPrevEvent);
-    });
-    expect(firstTurnPrevEvent.defaultPrevented).toBe(false);
-    expect(readout().textContent).toBe("Turn 1/3");
-
-    // Jump to Turn 3/3 and confirm "]" at the last turn is a no-op.
-    act(() => {
-      nextBtn().click();
-    });
-    act(() => {
-      nextBtn().click();
-    });
-    expect(readout().textContent).toBe("Turn 3/3");
-    const lastTurnNextEvent = new KeyboardEvent("keydown", {
-      key: "]",
-      bubbles: true,
-      cancelable: true,
-    });
-    act(() => {
-      window.dispatchEvent(lastTurnNextEvent);
-    });
-    expect(lastTurnNextEvent.defaultPrevented).toBe(false);
-    expect(readout().textContent).toBe("Turn 3/3");
-
-    // Return to Turn 2/3 for editable-element checks.
-    act(() => {
-      prevBtn().click();
-    });
-    expect(readout().textContent).toBe("Turn 2/3");
-
-    const textarea = document.createElement("textarea");
-    container.appendChild(textarea);
-    textarea.focus();
-    act(() => {
-      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "[", bubbles: true }));
-    });
-    expect(readout().textContent).toBe("Turn 2/3");
-
-    const editable = document.createElement("div");
-    editable.setAttribute("contenteditable", "true");
-    container.appendChild(editable);
-    act(() => {
-      editable.dispatchEvent(new KeyboardEvent("keydown", { key: "]", bubbles: true }));
-    });
-    expect(readout().textContent).toBe("Turn 2/3");
-
-    // Manual scrolling updates the current turn index cleanly via rAF.
-    act(() => {
-      scroller.scrollTop = 10;
-      scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
-      rafCallback?.(16);
-    });
-    expect(readout().textContent).toBe("Turn 1/3");
-
-    // Serbian localization for Turn n/N and buttons.
-    try {
-      await act(async () => {
-        await setLanguage("sr-Cyrl");
-      });
-      expect(readout().textContent).toBe("Потез 1/3");
-      expect(prevBtn().getAttribute("aria-label")).toBe("Претходни потез ([)");
-      expect(nextBtn().getAttribute("aria-label")).toBe("Следећи потез (])");
-    } finally {
-      await act(async () => {
-        await setLanguage("en");
-      });
-    }
+    expect(container.querySelector("[data-turn-nav]")).toBeNull();
+    expect(container.querySelector("[data-turn-readout]")).toBeNull();
+    expect(container.querySelector("[data-first-change]")).toBeNull();
   });
 
   it("subscribes and cleans up live output for failed commands with omitted output", () => {
