@@ -150,6 +150,7 @@ describe("UnifiedDiffView syntax highlighting", () => {
     act(() => {
       root.render(<UnifiedDiffView diffStr={xssDiff} fileName="src/xss.tsx" />);
     });
+    await flushDiffHighlight();
 
     expect(
       container.querySelector(".cockpit-diff-add .cockpit-diff-code-hl span[style]"),

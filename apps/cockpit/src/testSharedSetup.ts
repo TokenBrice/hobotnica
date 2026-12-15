@@ -2,7 +2,10 @@ import { afterAll, expect, vi } from "vite-plus/test";
 import { setLanguage } from "./i18n/index.ts";
 import { getElapsedTimerListenerCountForTest } from "./state/elapsedTimer.ts";
 import { getSharedClockListenerCountForTest } from "./state/sharedClock.ts";
-import { resetCockpitSingletonStateForTest } from "./testUtils/testResetHooks.ts";
+import {
+  resetCockpitSingletonStateForTest,
+  resetDocumentFocusForTest,
+} from "./testUtils/testResetHooks.ts";
 
 const originalClipboardDescriptor = Object.getOwnPropertyDescriptor(
   globalThis.navigator,
@@ -43,6 +46,7 @@ async function resetCockpitSharedTestState(): Promise<void> {
     restoreOwnProperty(globalThis.CSS, "supports", originalCssSupportsDescriptor);
   }
   resetCockpitSingletonStateForTest();
+  resetDocumentFocusForTest();
   await setLanguage("en");
   localStorage.clear();
   sessionStorage.clear();

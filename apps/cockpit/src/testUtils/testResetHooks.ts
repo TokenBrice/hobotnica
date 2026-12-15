@@ -70,6 +70,20 @@ export function resetCockpitSingletonStateForTest(): void {
   for (const reset of singletonResetHooks) reset();
 }
 
+/**
+ * jsdom keeps a detached activeElement as the document's internal focus target after a modal
+ * unmounts, so the next focus fires a stray window blur. Focus and blur a fresh button to clear it.
+ */
+export function resetDocumentFocusForTest(): void {
+  const active = document.activeElement;
+  if (active instanceof HTMLElement && active !== document.body) active.blur();
+  const probe = document.createElement("button");
+  document.body.appendChild(probe);
+  probe.focus();
+  probe.blur();
+  probe.remove();
+}
+
 export function readCockpitSharedListenerCountsForTest(): {
   readonly sharedClock: number;
   readonly elapsedTimer: number;
