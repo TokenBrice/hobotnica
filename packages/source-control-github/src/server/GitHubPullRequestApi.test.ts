@@ -224,6 +224,7 @@ const layer = it.layer(
     Layer.provide(TestSourceControlHost.layer()),
     Layer.provide(NodeServices.layer),
   ),
+  { buildPerTest: true },
 );
 
 function output(

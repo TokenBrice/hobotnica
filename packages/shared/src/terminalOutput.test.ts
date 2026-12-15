@@ -18,6 +18,17 @@ function feed(chunks: ReadonlyArray<string>, maxChars?: number): TerminalOutputS
   );
 }
 
+const ENDLESS_LINE_PREFIX_ITERATIONS = 64;
+const ENDLESS_LINE_PREFIX_CHUNK = "y\n".repeat(200);
+const ENDLESS_LINE_PREFIX_LINES_PER_CHUNK = 200;
+const MAX_LINE_RUNS = 2_048;
+
+// appendTerminalOutput only reads the previous state, so all four cases can share this prefix.
+const endlessLinePrefix = feed(
+  Array.from({ length: ENDLESS_LINE_PREFIX_ITERATIONS }, () => ENDLESS_LINE_PREFIX_CHUNK),
+  4_096,
+);
+
 describe("appendTerminalOutput", () => {
   it("keeps only the latest frame of a carriage-return progress bar", () => {
     expect(feed(["[1/3]", "\r[2/3]", "\r[3/3] done\nnext"]).text).toBe("[3/3] done\nnext");
@@ -108,10 +119,11 @@ describe("appendTerminalOutput", () => {
   it.each([".", "界", "😀", "\u001b[31m界\u001b[0m"])(
     "stays bounded across many appends of huge output, including one endless line of %s",
     (character) => {
-      let state = EMPTY_TERMINAL_OUTPUT;
-      for (let index = 0; index < 5_000; index += 1) {
-        state = appendTerminalOutput(state, "y\n".repeat(200), 4_096);
-      }
+      const prefixChars = ENDLESS_LINE_PREFIX_ITERATIONS * ENDLESS_LINE_PREFIX_CHUNK.length;
+      const prefixLineRuns = ENDLESS_LINE_PREFIX_ITERATIONS * ENDLESS_LINE_PREFIX_LINES_PER_CHUNK;
+      expect(prefixChars).toBeGreaterThan(4_096);
+      expect(prefixLineRuns).toBeGreaterThan(MAX_LINE_RUNS);
+      let state = endlessLinePrefix;
       expect(state.text.length).toBeLessThanOrEqual(4_096);
       expect(state.truncated).toBe(true);
       for (let index = 0; index < 1_000; index += 1) {

@@ -301,6 +301,7 @@ it.effect("refuses the entire rebase before mutation when a later fork denies wr
 
 it.effect("allows a fork that explicitly permits maintainer updates", () =>
   Effect.gen(function* () {
+    gitCalls = [];
     const api = fake([
       stack,
       accessOf(writable, {

@@ -18,6 +18,14 @@ const TEST_EXCLUDE = [
 
 const TEST_CONFIG_PACKAGES = ["apps/cockpit", "apps/server"];
 
+const ROOT_ISOLATED_TESTS = [
+  "packages/shared/src/observability.test.ts",
+  "packages/shared/src/shell.test.ts",
+  "packages/shared/src/testing/gitEnv.test.ts",
+  "packages/shared/src/testing/providerEnv.test.ts",
+  "packages/provider-acp/src/server/acpProcessTree.test.ts",
+];
+
 const isRepoRootTestRun = process.cwd() === import.meta.dirname;
 
 const taskCacheConfig = {
@@ -60,7 +68,21 @@ export default defineConfig({
               extends: true,
               test: {
                 name: "root",
-                exclude: [...TEST_EXCLUDE, ...TEST_CONFIG_PACKAGES.map((dir) => `${dir}/**`)],
+                isolate: false,
+                exclude: [
+                  ...TEST_EXCLUDE,
+                  ...TEST_CONFIG_PACKAGES.map((dir) => `${dir}/**`),
+                  ...ROOT_ISOLATED_TESTS,
+                ],
+              },
+            },
+            {
+              extends: true,
+              test: {
+                name: "root-isolated",
+                isolate: true,
+                include: [...ROOT_ISOLATED_TESTS],
+                exclude: TEST_EXCLUDE,
               },
             },
           ],

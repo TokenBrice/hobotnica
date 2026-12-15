@@ -24,6 +24,36 @@ const withTerminals = <A, E>(use: (terminals: AcpClientTerminals) => Effect.Effe
     return yield* use(terminals).pipe(Effect.ensuring(terminals.disposeAll));
   }).pipe(Effect.provide(NodeServices.layer));
 
+const makeExitedHandle = (stdout: Stream.Stream<Uint8Array>) =>
+  ChildProcessSpawner.makeHandle({
+    pid: ChildProcessSpawner.ProcessId(1),
+    exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+    isRunning: Effect.succeed(false),
+    kill: () => Effect.void,
+    stdin: Sink.drain,
+    stdout,
+    stderr: Stream.empty,
+    all: Stream.empty,
+    getInputFd: () => Sink.drain,
+    getOutputFd: () => Stream.empty,
+    unref: Effect.succeed(Effect.void),
+  });
+
+const withFakeTerminals = <A, E>(
+  makeStdout: (spawnIndex: number) => Stream.Stream<Uint8Array>,
+  use: (terminals: AcpClientTerminals) => Effect.Effect<A, E>,
+) =>
+  Effect.gen(function* () {
+    let nextSpawn = 0;
+    const spawner = ChildProcessSpawner.make(() =>
+      Effect.succeed(makeExitedHandle(makeStdout(nextSpawn++))),
+    );
+    const terminals = yield* makeAcpClientTerminals({
+      defaultCwd: process.cwd(),
+    }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+    return yield* use(terminals).pipe(Effect.ensuring(terminals.disposeAll));
+  });
+
 describe("AcpClientTerminals", () => {
   it.live("runs a command, buffers output, and reports the exit status", () =>
     withTerminals((terminals) =>
@@ -421,64 +451,68 @@ describe("AcpClientTerminals", () => {
   );
 
   it.live("bounds unreleased terminal handles without invalidating existing ids", () =>
-    withTerminals((terminals) =>
-      Effect.gen(function* () {
-        const terminalIds: string[] = [];
-        for (let index = 0; index < 64; index += 1) {
-          const created = yield* terminals.create({
-            sessionId: "session",
-            command: process.execPath,
-            args: ["-e", `process.stdout.write('${index}');`],
-          });
-          yield* terminals.waitForExit({
-            sessionId: "session",
-            terminalId: created.terminalId,
-          });
-          terminalIds.push(created.terminalId);
-        }
+    withFakeTerminals(
+      (spawnIndex) => Stream.make(new TextEncoder().encode(String(spawnIndex))),
+      (terminals) =>
+        Effect.gen(function* () {
+          const terminalIds: string[] = [];
+          for (let index = 0; index < 64; index += 1) {
+            const created = yield* terminals.create({
+              sessionId: "session",
+              command: process.execPath,
+              args: ["-e", `process.stdout.write('${index}');`],
+            });
+            yield* terminals.waitForExit({
+              sessionId: "session",
+              terminalId: created.terminalId,
+            });
+            terminalIds.push(created.terminalId);
+          }
 
-        const rejected = yield* terminals
-          .create({
-            sessionId: "session",
-            command: process.execPath,
-            args: ["-e", ""],
-          })
-          .pipe(Effect.result);
-        expect(Result.isFailure(rejected)).toBe(true);
-        expect(terminals.readOutputSnapshot("session", terminalIds[0]!)).toBeDefined();
-        expect(terminals.readOutputSnapshot("session", terminalIds.at(-1)!)).toBeDefined();
-      }),
+          const rejected = yield* terminals
+            .create({
+              sessionId: "session",
+              command: process.execPath,
+              args: ["-e", ""],
+            })
+            .pipe(Effect.result);
+          expect(Result.isFailure(rejected)).toBe(true);
+          expect(terminals.readOutputSnapshot("session", terminalIds[0]!)).toBeDefined();
+          expect(terminals.readOutputSnapshot("session", terminalIds.at(-1)!)).toBeDefined();
+        }),
     ),
   );
 
   it.live("bounds aggregate output retained across unreleased terminals", () =>
-    withTerminals((terminals) =>
-      Effect.gen(function* () {
-        const terminalIds: string[] = [];
-        for (let index = 0; index < 3; index += 1) {
-          const created = yield* terminals.create({
-            sessionId: "session",
-            command: process.execPath,
-            args: ["-e", "process.stdout.write('x'.repeat(8 * 1024 * 1024));"],
-            outputByteLimit: 8 * 1024 * 1024,
-          });
-          yield* terminals.waitForExit({
-            sessionId: "session",
-            terminalId: created.terminalId,
-          });
-          terminalIds.push(created.terminalId);
-        }
+    withFakeTerminals(
+      () => Stream.make(new TextEncoder().encode("x".repeat(8 * 1024 * 1024))),
+      (terminals) =>
+        Effect.gen(function* () {
+          const terminalIds: string[] = [];
+          for (let index = 0; index < 3; index += 1) {
+            const created = yield* terminals.create({
+              sessionId: "session",
+              command: process.execPath,
+              args: ["-e", "process.stdout.write('x'.repeat(8 * 1024 * 1024));"],
+              outputByteLimit: 8 * 1024 * 1024,
+            });
+            yield* terminals.waitForExit({
+              sessionId: "session",
+              terminalId: created.terminalId,
+            });
+            terminalIds.push(created.terminalId);
+          }
 
-        const snapshots = terminalIds.map((terminalId) =>
-          terminals.readOutputSnapshot("session", terminalId)!,
-        );
-        const retainedBytes = snapshots.reduce(
-          (total, snapshot) => total + Buffer.byteLength(snapshot.output),
-          0,
-        );
-        expect(retainedBytes).toBeLessThanOrEqual(16 * 1024 * 1024);
-        expect(snapshots.some((snapshot) => snapshot.truncated)).toBe(true);
-      }),
+          const snapshots = terminalIds.map((terminalId) =>
+            terminals.readOutputSnapshot("session", terminalId)!,
+          );
+          const retainedBytes = snapshots.reduce(
+            (total, snapshot) => total + Buffer.byteLength(snapshot.output),
+            0,
+          );
+          expect(retainedBytes).toBeLessThanOrEqual(16 * 1024 * 1024);
+          expect(snapshots.some((snapshot) => snapshot.truncated)).toBe(true);
+        }),
     ),
   );
 

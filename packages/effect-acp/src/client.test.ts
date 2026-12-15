@@ -10,6 +10,8 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import * as Sink from "effect/Sink";
+import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
@@ -17,6 +19,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it, assert } from "@effect/vitest";
 
+import * as AcpAgent from "./agent.ts";
 import * as AcpClient from "./client.ts";
 import * as AcpSchema from "./_generated/schema.gen.ts";
 import * as AcpSchemaV1 from "./_generated/schema-v1.gen.ts";
@@ -106,6 +109,193 @@ function concatBytes(chunks: ReadonlyArray<Uint8Array>): Uint8Array {
   }
   return batch;
 }
+
+interface MockAgentOptions {
+  readonly badTypedRequest?: boolean;
+  readonly customAuth?: boolean;
+  readonly envVarAuth?: boolean;
+  readonly mcpOverAcp?: boolean;
+  readonly unknownVariants?: boolean;
+  readonly v2Diff?: boolean;
+}
+
+const withMockAgent = <A, E, R>(
+  options: MockAgentOptions,
+  use: (stdio: AcpProtocol.AcpStdio) => Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> =>
+  Effect.gen(function* () {
+    const { stdio, input, output } = yield* makeInMemoryStdio();
+    const encoder = new TextEncoder();
+    const agentStdio = Stdio.make({
+      args: Effect.succeed([]),
+      stdin: Stream.fromQueue(output).pipe(Stream.map((chunk) => encoder.encode(chunk))),
+      stdout: () =>
+        Sink.forEach((chunk: string | Uint8Array) =>
+          Queue.offer(input, typeof chunk === "string" ? encoder.encode(chunk) : chunk),
+        ),
+      stderr: () => Sink.drain,
+    });
+    const scope = yield* Scope.make();
+    const context = yield* Layer.buildWithScope(AcpAgent.layer(agentStdio), scope);
+    yield* Effect.gen(function* () {
+      const agent = yield* AcpAgent.AcpAgent;
+      const sessionId = "mock-session-1";
+      yield* agent.handleInitialize(() =>
+        Effect.succeed({
+          protocolVersion: 2,
+          capabilities: {
+            session: options.mcpOverAcp ? { mcp: { acp: {} } } : {},
+          },
+          info: { name: "mock-agent", version: "0.0.0" },
+          ...(options.customAuth
+            ? {
+                authMethods: [{ type: "custom_future", methodId: "custom", name: "Future auth" }],
+              }
+            : {}),
+          ...(options.envVarAuth
+            ? {
+                authMethods: [
+                  {
+                    type: "env_var",
+                    methodId: "api_key",
+                    name: "API key",
+                    vars: [{ name: "MOCK_API_KEY", label: "Mock API key" }],
+                    link: "https://example.test/keys",
+                  },
+                ],
+              }
+            : {}),
+        }),
+      );
+      yield* agent.handleAuthenticate(() => Effect.succeed({}));
+      yield* agent.handleLogout(() => Effect.succeed({}));
+      yield* agent.handleCreateSession(() => Effect.succeed({ sessionId }));
+      yield* agent.handleLoadSession(() => Effect.succeed({}));
+      yield* agent.handleListSessions(() =>
+        Effect.succeed({ sessions: [{ sessionId, cwd: process.cwd() }] }),
+      );
+      yield* agent.handleDeleteSession(() => Effect.succeed({}));
+      yield* agent.handlePrompt(() =>
+        Effect.gen(function* () {
+          if (options.mcpOverAcp) {
+            const connected = yield* agent.client.connectMcp({ serverId: "t3-code" });
+            yield* agent.client.messageMcp({
+              connectionId: connected.connectionId,
+              method: "tools/list",
+            });
+            yield* agent.client.notifyMcp({
+              connectionId: connected.connectionId,
+              method: "notifications/initialized",
+            });
+            yield* agent.client.disconnectMcp({ connectionId: connected.connectionId });
+          }
+
+          if (options.unknownVariants) {
+            yield* agent.client.sessionUpdate({
+              sessionId,
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                messageId: "future-content",
+                content: { type: "chart", points: [] },
+              },
+            });
+            yield* agent.client.sessionUpdate({
+              sessionId,
+              update: { sessionUpdate: "timeline_update", entries: [] },
+            });
+          }
+
+          yield* agent.client.requestPermission({
+            sessionId,
+            title: "Read project files",
+            options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+            subject: {
+              type: "tool_call",
+              toolCall: { toolCallId: "tool-1", title: "Read project files" },
+            },
+          });
+
+          yield* agent.client.elicit({
+            sessionId,
+            message: "Need confirmation before continuing.",
+            mode: "form",
+            requestedSchema: {
+              type: "object",
+              title: "Need confirmation",
+              properties: {
+                approved: { type: "boolean", title: "Approved" },
+              },
+              required: ["approved"],
+            },
+          });
+
+          yield* agent.client.sessionUpdate({
+            sessionId,
+            update: {
+              sessionUpdate: "plan_update",
+              plan: {
+                type: "items",
+                planId: "mock-plan",
+                entries: [
+                  {
+                    content: "Inspect the repository",
+                    priority: "high",
+                    status: "in_progress",
+                  },
+                ],
+              },
+            },
+          });
+
+          if (options.v2Diff) {
+            yield* agent.client.sessionUpdate({
+              sessionId,
+              update: {
+                sessionUpdate: "tool_call_update",
+                toolCallId: "tool-diff",
+                content: [
+                  {
+                    type: "diff",
+                    changes: [
+                      {
+                        operation: "move",
+                        oldPath: "/workspace/old.ts",
+                        path: "/workspace/new.ts",
+                        fileType: "text",
+                        mimeType: "text/typescript",
+                      },
+                    ],
+                    patch: {
+                      format: "git_patch",
+                      text: "diff --git a/old.ts b/new.ts\nsimilarity index 100%\nrename from old.ts\nrename to new.ts\n",
+                    },
+                  },
+                ],
+              },
+            });
+          }
+
+          yield* agent.client.elicitationComplete({ elicitationId: "elicitation-1" });
+
+          yield* agent.client.extRequest("x/typed_request", {
+            message: options.badTypedRequest ? 123 : "hello from typed request",
+          });
+
+          yield* agent.client.extNotification("x/typed_notification", { count: 2 });
+
+          yield* agent.client.sessionUpdate({
+            sessionId,
+            update: { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" },
+          });
+          return {};
+        }),
+      );
+      yield* agent.handleUnknownExtRequest((method, params) =>
+        Effect.succeed({ echoedMethod: method, echoedParams: params ?? null }),
+      );
+    }).pipe(Effect.provide(context));
+    return yield* use(stdio).pipe(Effect.ensuring(Scope.close(scope, Exit.void)));
+  });
 
 it.layer(NodeServices.layer)("effect-acp client", (it) => {
   const makeHandle = (env?: Record<string, string>) =>
@@ -323,19 +513,14 @@ it.layer(NodeServices.layer)("effect-acp client", (it) => {
   );
 
   it.effect("initializes, prompts, receives updates, and handles permission requests", () =>
-    Effect.gen(function* () {
-      const updates = yield* Ref.make<Array<unknown>>([]);
-      const elicitationCompletions = yield* Ref.make<Array<unknown>>([]);
-      const typedRequests = yield* Ref.make<Array<unknown>>([]);
-      const typedNotifications = yield* Ref.make<Array<unknown>>([]);
-      const requestContexts = yield* Ref.make<Array<AcpProtocol.AcpRequestContext>>([]);
-      const handle = yield* makeHandle();
-      const scope = yield* Scope.make();
-      const layerAcp = AcpClient.layerChildProcess(handle);
-      const context = yield* Layer.buildWithScope(layerAcp, scope);
-
-      const ext = yield* Effect.gen(function* () {
-        const acp = yield* AcpClient.AcpClient;
+    withMockAgent({}, (stdio) =>
+      Effect.gen(function* () {
+        const updates = yield* Ref.make<Array<unknown>>([]);
+        const elicitationCompletions = yield* Ref.make<Array<unknown>>([]);
+        const typedRequests = yield* Ref.make<Array<unknown>>([]);
+        const typedNotifications = yield* Ref.make<Array<unknown>>([]);
+        const requestContexts = yield* Ref.make<Array<AcpProtocol.AcpRequestContext>>([]);
+        const acp = yield* AcpClient.make(stdio);
 
         yield* acp.handleRequestPermission((_request, requestContext) =>
           Ref.update(requestContexts, (current) => [...current, requestContext]).pipe(
@@ -434,31 +619,26 @@ it.layer(NodeServices.layer)("effect-acp client", (it) => {
           observedRequestContexts.length,
         );
 
-        return yield* acp.raw.request("x/echo", {
+        const ext = yield* acp.raw.request("x/echo", {
           hello: "world",
         });
-      }).pipe(Effect.provide(context), Effect.ensuring(Scope.close(scope, Exit.void)));
 
-      assert.deepEqual(ext, {
-        echoedMethod: "x/echo",
-        echoedParams: {
-          hello: "world",
-        },
-      });
-    }),
+        assert.deepEqual(ext, {
+          echoedMethod: "x/echo",
+          echoedParams: {
+            hello: "world",
+          },
+        });
+      }),
+    ),
   );
 
   it.effect(
     "returns structured invalid params without exposing values from typed extension request payloads",
     () =>
-      Effect.gen(function* () {
-        const handle = yield* makeHandle({ ACP_MOCK_BAD_TYPED_REQUEST: "1" });
-        const scope = yield* Scope.make();
-        const layerAcp = AcpClient.layerChildProcess(handle);
-        const context = yield* Layer.buildWithScope(layerAcp, scope);
-
-        const result = yield* Effect.gen(function* () {
-          const acp = yield* AcpClient.AcpClient;
+      withMockAgent({ badTypedRequest: true }, (stdio) =>
+        Effect.gen(function* () {
+          const acp = yield* AcpClient.make(stdio);
 
           yield* acp.handleRequestPermission(() =>
             Effect.succeed({
@@ -502,32 +682,28 @@ it.layer(NodeServices.layer)("effect-acp client", (it) => {
             mcpServers: [],
           });
 
-          return yield* Effect.exit(
+          const result = yield* Effect.exit(
             acp.agent.prompt({
               sessionId: session.sessionId,
               prompt: [{ type: "text", text: "hello" }],
             }),
           );
-        }).pipe(Effect.provide(context), Effect.ensuring(Scope.close(scope, Exit.void)));
 
-        if (result._tag !== "Failure") {
-          assert.fail("Expected prompt to fail for invalid typed extension payload");
-        }
-        const rendered = Cause.pretty(result.cause);
-        assert.include(rendered, "Invalid payload for ACP extension method 'x/typed_request'.");
-        assert.notInclude(rendered, "Expected string, got 123");
-      }),
+          if (result._tag !== "Failure") {
+            assert.fail("Expected prompt to fail for invalid typed extension payload");
+          }
+          const rendered = Cause.pretty(result.cause);
+          assert.include(rendered, "Invalid payload for ACP extension method 'x/typed_request'.");
+          assert.notInclude(rendered, "Expected string, got 123");
+        }),
+      ),
   );
 
   it.effect("preserves ACP v2 structured diff semantics", () =>
-    Effect.gen(function* () {
-      const updates = yield* Ref.make<Array<AcpCompat.SessionNotification>>([]);
-      const handle = yield* makeHandle({ ACP_MOCK_V2_DIFF: "1" });
-      const scope = yield* Scope.make();
-      const context = yield* Layer.buildWithScope(AcpClient.layerChildProcess(handle), scope);
-
-      yield* Effect.gen(function* () {
-        const acp = yield* AcpClient.AcpClient;
+    withMockAgent({ v2Diff: true }, (stdio) =>
+      Effect.gen(function* () {
+        const updates = yield* Ref.make<Array<AcpCompat.SessionNotification>>([]);
+        const acp = yield* AcpClient.make(stdio);
         yield* acp.handleRequestPermission(() =>
           Effect.succeed({ outcome: { outcome: "selected", optionId: "allow" } }),
         );
@@ -553,83 +729,72 @@ it.layer(NodeServices.layer)("effect-acp client", (it) => {
           sessionId: session.sessionId,
           prompt: [{ type: "text", text: "show the diff" }],
         });
-      }).pipe(Effect.provide(context), Effect.ensuring(Scope.close(scope, Exit.void)));
 
-      const diffUpdate = (yield* Ref.get(updates)).find(
-        (notification) => notification.update.sessionUpdate === "tool_call_update",
-      );
-      assert.deepEqual(diffUpdate?.update, {
-        sessionUpdate: "tool_call_update",
-        toolCallId: "tool-diff",
-        content: [
-          {
-            type: "diff",
-            changes: [
-              {
-                operation: "move",
-                oldPath: "/workspace/old.ts",
-                path: "/workspace/new.ts",
-                fileType: "text",
-                mimeType: "text/typescript",
+        const diffUpdate = (yield* Ref.get(updates)).find(
+          (notification) => notification.update.sessionUpdate === "tool_call_update",
+        );
+        assert.deepEqual(diffUpdate?.update, {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "tool-diff",
+          content: [
+            {
+              type: "diff",
+              changes: [
+                {
+                  operation: "move",
+                  oldPath: "/workspace/old.ts",
+                  path: "/workspace/new.ts",
+                  fileType: "text",
+                  mimeType: "text/typescript",
+                },
+              ],
+              patch: {
+                format: "git_patch",
+                text: "diff --git a/old.ts b/new.ts\nsimilarity index 100%\nrename from old.ts\nrename to new.ts\n",
               },
-            ],
-            patch: {
-              format: "git_patch",
-              text: "diff --git a/old.ts b/new.ts\nsimilarity index 100%\nrename from old.ts\nrename to new.ts\n",
             },
-          },
-        ],
-      });
-    }),
+          ],
+        });
+      }),
+    ),
   );
 
   it.effect("does not turn unsupported ACP v2 auth methods into agent login", () =>
-    Effect.gen(function* () {
-      const handle = yield* makeHandle({ ACP_MOCK_CUSTOM_AUTH: "1" });
-      const response = yield* Effect.gen(function* () {
-        const acp = yield* AcpClient.AcpClient;
-        return yield* acp.agent.initialize({ protocolVersion: 2 });
-      }).pipe(Effect.provide(AcpClient.layerChildProcess(handle)));
-      assert.deepEqual(response.authMethods, []);
-    }),
+    withMockAgent({ customAuth: true }, (stdio) =>
+      Effect.gen(function* () {
+        const acp = yield* AcpClient.make(stdio);
+        const response = yield* acp.agent.initialize({ protocolVersion: 2 });
+        assert.deepEqual(response.authMethods, []);
+      }),
+    ),
   );
 
   it.effect("preserves registry env-var authentication extensions", () =>
-    Effect.gen(function* () {
-      const handle = yield* makeHandle({ ACP_MOCK_ENV_VAR_AUTH: "1" });
-      const scope = yield* Scope.make();
-      const context = yield* Layer.buildWithScope(AcpClient.layerChildProcess(handle), scope);
-
-      const response = yield* Effect.gen(function* () {
-        const acp = yield* AcpClient.AcpClient;
-        return yield* acp.agent.initialize({ protocolVersion: 2 });
-      }).pipe(Effect.provide(context), Effect.ensuring(Scope.close(scope, Exit.void)));
-
-      assert.deepEqual(response.authMethods, [
-        {
-          id: "api_key",
-          name: "API key",
-          type: "env_var",
-          vars: [{ name: "MOCK_API_KEY", label: "Mock API key" }],
-          link: "https://example.test/keys",
-        },
-      ]);
-    }),
+    withMockAgent({ envVarAuth: true }, (stdio) =>
+      Effect.gen(function* () {
+        const acp = yield* AcpClient.make(stdio);
+        const response = yield* acp.agent.initialize({ protocolVersion: 2 });
+        assert.deepEqual(response.authMethods, [
+          {
+            id: "api_key",
+            name: "API key",
+            type: "env_var",
+            vars: [{ name: "MOCK_API_KEY", label: "Mock API key" }],
+            link: "https://example.test/keys",
+          },
+        ]);
+      }),
+    ),
   );
 
   it.effect("replays buffered notifications to handlers registered after they arrive", () =>
-    Effect.gen(function* () {
-      const updates = yield* Ref.make<Array<unknown>>([]);
-      const elicitationCompletions = yield* Ref.make<Array<unknown>>([]);
-      const typedRequests = yield* Ref.make<Array<unknown>>([]);
-      const typedNotifications = yield* Ref.make<Array<unknown>>([]);
-      const handle = yield* makeHandle();
-      const scope = yield* Scope.make();
-      const layerAcp = AcpClient.layerChildProcess(handle);
-      const context = yield* Layer.buildWithScope(layerAcp, scope);
-
-      yield* Effect.gen(function* () {
-        const acp = yield* AcpClient.AcpClient;
+    withMockAgent({}, (stdio) =>
+      Effect.gen(function* () {
+        const updates = yield* Ref.make<Array<unknown>>([]);
+        const elicitationCompletions = yield* Ref.make<Array<unknown>>([]);
+        const typedRequests = yield* Ref.make<Array<unknown>>([]);
+        const typedNotifications = yield* Ref.make<Array<unknown>>([]);
+        const acp = yield* AcpClient.make(stdio);
 
         yield* acp.handleRequestPermission(() =>
           Effect.succeed({
@@ -698,8 +863,8 @@ it.layer(NodeServices.layer)("effect-acp client", (it) => {
         assert.equal((yield* Ref.get(elicitationCompletions)).length, 1);
         assert.deepEqual(yield* Ref.get(typedRequests), [{ message: "hello from typed request" }]);
         assert.deepEqual(yield* Ref.get(typedNotifications), [{ count: 2 }]);
-      }).pipe(Effect.provide(context), Effect.ensuring(Scope.close(scope, Exit.void)));
-    }),
+      }),
+    ),
   );
 
   it.effect("keeps RPC ids within int32 and apart from extension ids", () =>
@@ -1501,14 +1666,10 @@ it.layer(NodeServices.layer)("effect-acp client", (it) => {
   );
 
   it.effect("routes MCP-over-ACP connect, message, notification, and disconnect callbacks", () =>
-    Effect.gen(function* () {
-      const handle = yield* makeHandle({ ACP_MOCK_MCP_OVER_ACP: "1" });
-      const scope = yield* Scope.make();
-      const context = yield* Layer.buildWithScope(AcpClient.layerChildProcess(handle), scope);
-      const methods = yield* Ref.make<Array<string>>([]);
-
-      yield* Effect.gen(function* () {
-        const acp = yield* AcpClient.AcpClient;
+    withMockAgent({ mcpOverAcp: true }, (stdio) =>
+      Effect.gen(function* () {
+        const methods = yield* Ref.make<Array<string>>([]);
+        const acp = yield* AcpClient.make(stdio);
         yield* acp.handleRequestPermission(() =>
           Effect.succeed({ outcome: { outcome: "selected", optionId: "allow" } }),
         );
@@ -1547,26 +1708,22 @@ it.layer(NodeServices.layer)("effect-acp client", (it) => {
           sessionId: session.sessionId,
           prompt: [{ type: "text", text: "exercise MCP" }],
         });
-      }).pipe(Effect.provide(context), Effect.ensuring(Scope.close(scope, Exit.void)));
 
-      assert.deepEqual(yield* Ref.get(methods), [
-        "connect",
-        "message",
-        "notification",
-        "disconnect",
-      ]);
-    }),
+        assert.deepEqual(yield* Ref.get(methods), [
+          "connect",
+          "message",
+          "notification",
+          "disconnect",
+        ]);
+      }),
+    ),
   );
 
   it.effect("preserves future content and session-update variants", () =>
-    Effect.gen(function* () {
-      const handle = yield* makeHandle({ ACP_MOCK_UNKNOWN_VARIANTS: "1" });
-      const scope = yield* Scope.make();
-      const context = yield* Layer.buildWithScope(AcpClient.layerChildProcess(handle), scope);
-      const updates = yield* Ref.make<Array<AcpCompat.SessionNotification>>([]);
-
-      yield* Effect.gen(function* () {
-        const acp = yield* AcpClient.AcpClient;
+    withMockAgent({ unknownVariants: true }, (stdio) =>
+      Effect.gen(function* () {
+        const updates = yield* Ref.make<Array<AcpCompat.SessionNotification>>([]);
+        const acp = yield* AcpClient.make(stdio);
         yield* acp.handleRequestPermission(() =>
           Effect.succeed({ outcome: { outcome: "selected", optionId: "allow" } }),
         );
@@ -1594,24 +1751,24 @@ it.layer(NodeServices.layer)("effect-acp client", (it) => {
           sessionId: session.sessionId,
           prompt: [{ type: "text", text: "exercise future variants" }],
         });
-      }).pipe(Effect.provide(context), Effect.ensuring(Scope.close(scope, Exit.void)));
 
-      const received = yield* Ref.get(updates);
-      assert.deepEqual(received[0]?.update, {
-        sessionUpdate: "agent_message_chunk",
-        messageId: "future-content",
-        content: {
-          type: "_t3_unknown",
-          originalType: "chart",
-          raw: { type: "chart", points: [] },
-        },
-      });
-      assert.deepEqual(received[1]?.update, {
-        sessionUpdate: "_t3_unknown",
-        originalSessionUpdate: "timeline_update",
-        raw: { sessionUpdate: "timeline_update", entries: [] },
-      });
-    }),
+        const received = yield* Ref.get(updates);
+        assert.deepEqual(received[0]?.update, {
+          sessionUpdate: "agent_message_chunk",
+          messageId: "future-content",
+          content: {
+            type: "_t3_unknown",
+            originalType: "chart",
+            raw: { type: "chart", points: [] },
+          },
+        });
+        assert.deepEqual(received[1]?.update, {
+          sessionUpdate: "_t3_unknown",
+          originalSessionUpdate: "timeline_update",
+          raw: { sessionUpdate: "timeline_update", entries: [] },
+        });
+      }),
+    ),
   );
 
   it.effect("normalizes ACP v1 session notices and null tool names to v2 semantics", () =>

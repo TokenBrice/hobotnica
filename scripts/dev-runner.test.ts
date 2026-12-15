@@ -374,8 +374,11 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
             startOffset: 0,
             requireServerPort: true,
             requireWebPort: true,
-          }).pipe(Effect.provide(NetService.layer), Effect.exit);
-          spy.mockRestore();
+          }).pipe(
+            Effect.provide(NetService.layer),
+            Effect.exit,
+            Effect.ensuring(Effect.sync(() => spy.mockRestore())),
+          );
 
           assert.isTrue(exit._tag === "Failure");
           const cause = exit._tag === "Failure" ? Cause.pretty(exit.cause) : "";
