@@ -25,7 +25,13 @@ export function useStoppedRun(threadId: string | null, selection?: WireModelSele
       );
       return sourceRunId === null
         ? null
-        : { threadId, sourceRunId, modelSelection, runtimeMode, interactionMode };
+        : {
+            threadId,
+            sourceRunId,
+            modelSelection: selection ?? modelSelection,
+            runtimeMode,
+            interactionMode,
+          };
     }),
   );
   return { resuming, resume: input && (() => void resumeStoppedRun(input)) };

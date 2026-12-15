@@ -457,4 +457,51 @@ describe("child attention index", () => {
     expect(next.rootsById.get("root")!.attention).toBe(index.rootsById.get("root")!.attention);
     expect(selectFleetScope(selectFleetIndex(source)).counts.childRequestCount).toBe(1);
   });
+
+  it("includes root and child background user-action waits without marking paused tasks", () => {
+    const rootWithOwnWait = makeNavThread("root-own", "proj-a", {
+      status: "waiting",
+      pendingBackgroundTasks: [
+        {
+          taskId: "bg-own",
+          kind: "background_task",
+          description: "Complete browser SSO",
+          needsUserAction: true,
+          needsUserActionAt: T0,
+        },
+      ],
+    });
+    const rootWithChildWait = makeNavThread("root-child", "proj-a");
+    const waitingChild = subagentShell("child-wait", "root-child", "root-child", {
+      status: "waiting",
+      pendingBackgroundTasks: [
+        {
+          taskId: "bg-child",
+          kind: "background_task",
+          description: "Sign in to staging",
+          needsUserAction: true,
+          needsUserActionAt: T0,
+        },
+      ],
+    });
+    const index = selectFleetIndex(
+      buildSource({ threads: [rootWithOwnWait, rootWithChildWait, waitingChild] }),
+    );
+
+    expect(index.rootsById.get("root-own")!.ownRequestCount).toBe(1);
+    expect(index.rootsById.get("root-own")!.status.kind).toBe("input");
+    expect(index.rootsById.get("root-child")!.attention).toEqual({
+      childPendingCount: 1,
+      childRequestCount: 1,
+      childNeedsApproval: false,
+      childNeedsInput: true,
+      childHasPausedTask: false,
+    });
+    expect(index.rootsById.get("root-child")!.status.kind).toBe("input");
+    expect(selectFleetScope(index).counts).toMatchObject({
+      pendingRootCount: 2,
+      rootRequestCount: 1,
+      childRequestCount: 1,
+    });
+  });
 });

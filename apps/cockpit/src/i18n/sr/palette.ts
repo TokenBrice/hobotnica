@@ -119,6 +119,7 @@ export default {
   QUESTION: "ПИТАЊЕ",
   SECRET: "ТАЈНА",
   PAUSED_TASK: "ПАУЗИРАН ЗАДАТАК",
+  "ACTION NEEDED": "ПОТРЕБНА ЈЕ ВАША РАДЊА",
   MORE: "ЈОШ",
   EDIT: "ИЗМЕНА",
   EXEC: "ИЗВРШАВАЊЕ",

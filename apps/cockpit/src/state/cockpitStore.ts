@@ -1628,8 +1628,8 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         const epoch = runtime.epoch;
         const state = get();
         if (state.resumingThreads.has(threadId)) return;
-        const { projection, snapshotGeneration } = rootSession(state, threadId);
-        // The public dispatch command inherits both modes from the thread.
+        const { projection } = rootSession(state, threadId);
+        // The public dispatch command inherits both modes from the thread and releases held runs atomically.
         if (
           !projection ||
           projection.thread.id !== threadId ||
@@ -1638,9 +1638,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           projection.thread.modelSelection.instanceId !== modelSelection.instanceId
         )
           return;
-        const held = projection.runs.filter(
-          (run) => run.status === "queued" && run.queueHeld && !run.drainHeld,
-        );
         set({ resumingThreads: new Set(state.resumingThreads).add(threadId) });
         try {
           await state.dispatchCommand({
@@ -1653,25 +1650,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             }),
             manualContinuationOfRunId: sourceRunId,
           });
-          if (epoch !== runtime.epoch) return;
-          const current = rootSession(get(), threadId);
-          if (
-            held.length &&
-            current.snapshotGeneration === snapshotGeneration &&
-            current.projection?.runs.some(
-              (run) =>
-                run.status === "queued" &&
-                run.queueHeld &&
-                !run.drainHeld &&
-                held.some((previous) => previous.id === run.id),
-            )
-          ) {
-            await get().dispatchCommand({
-              type: "queue.resume",
-              threadId,
-              commandId: newClientId("cmd"),
-            });
-          }
         } catch (error) {
           if (epoch === runtime.epoch) set({ lastError: errorMessageOf(error) });
         } finally {
@@ -1711,7 +1689,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         return result;
       },
 
-      uploadAttachment: async (_threadId, file) => {
+      uploadAttachment: async (_threadId, file, options) => {
         const client = ensureRpcClient();
         const mimeType = file.type || "application/octet-stream";
         const meta = { name: file.name, mimeType, sizeBytes: file.size };
@@ -1732,7 +1710,12 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         }
         return isImage
           ? { type: "image", id: signed.attachmentId, ...meta, mimeType }
-          : { type: "file", id: signed.attachmentId, ...meta };
+          : {
+              type: "file",
+              id: signed.attachmentId,
+              ...meta,
+              ...(options?.source === undefined ? {} : { source: options.source }),
+            };
       },
 
       getTurnItem: async (threadId, itemId, revision) => {

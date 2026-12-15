@@ -663,10 +663,24 @@ export function buildApprovalEntries({
   for (const row of deriveAttentionInbox(shell)) {
     const destination = shell.threadsById[row.destination] ?? row.thread;
     const project = shell.projectsById[row.thread.projectId] ?? null;
-    const sourceKindLabel = row.action === null ? "MORE" : row.action.kind.toUpperCase();
-    const kindLabel = formatAttentionActionKindLabel(row.action?.kind ?? null, t);
+    const isBackgroundTask = row.backgroundTask !== undefined;
+    const sourceKindLabel = isBackgroundTask
+      ? "ACTION NEEDED"
+      : row.action === null
+        ? "MORE"
+        : row.action.kind.toUpperCase();
+    const kindLabel = isBackgroundTask
+      ? t("ACTION NEEDED")
+      : formatAttentionActionKindLabel(row.action?.kind ?? null, t);
     const threadTitle = destination.title || t("Untitled thread");
-    const fields = [row.label, kindLabel, sourceKindLabel, threadTitle, project?.title];
+    const fields = [
+      row.label,
+      kindLabel,
+      sourceKindLabel,
+      ...(isBackgroundTask ? ["question", t("QUESTION")] : []),
+      threadTitle,
+      project?.title,
+    ];
     if (!matchesTerm(parsedTerm, fields)) continue;
     const inline = resolveInlineApproval(row, projections);
     const action = row.action;

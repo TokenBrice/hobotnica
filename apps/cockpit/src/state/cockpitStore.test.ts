@@ -236,7 +236,7 @@ describe("cockpitStore", () => {
   });
 
   it.each([false, true])(
-    "resumes only the bound held queue after acceptance (reset: %s)",
+    "dispatches a single manual continuation without a follow-up queue.resume (reset: %s)",
     async (reset) => {
       const store = makeStoreHarness().createStore();
       const threadId = "background";
@@ -252,10 +252,7 @@ describe("cockpitStore", () => {
         CODEX_SOL_THREAD,
       );
       const accepted = Promise.withResolvers<{ sequence: number }>();
-      const dispatchCommand = vi
-        .fn()
-        .mockReturnValueOnce(accepted.promise)
-        .mockResolvedValue({ sequence: 2 });
+      const dispatchCommand = vi.fn().mockReturnValueOnce(accepted.promise);
       const background = { ...store.getState().activeThread, threadId, projection };
       store.setState({
         activeThreadId: "foreground",
@@ -285,11 +282,7 @@ describe("cockpitStore", () => {
       }
       accepted.resolve({ sequence: 1 });
       await pending;
-      expect(dispatchCommand).toHaveBeenCalledTimes(reset ? 1 : 2);
-      if (!reset)
-        expect(dispatchCommand).toHaveBeenLastCalledWith(
-          expect.objectContaining({ type: "queue.resume", threadId }),
-        );
+      expect(dispatchCommand).toHaveBeenCalledOnce();
       expect(store.getState().resumingThreads.size).toBe(0);
       store.getState().reset();
     },
@@ -1387,6 +1380,33 @@ describe("cockpitStore", () => {
     });
     expect(uploadAttachmentFile).toHaveBeenCalledWith("/api/attachments/upload/tok-99", file, {
       contentType: "image/png",
+    });
+
+    // Folded pasted-text file uploads preserve source: { _tag: "pasted-text" }.
+    const pastedFile = new File(["long paste"], "pasted-text-1.txt", { type: "text/plain" });
+    const pastedPromise = store
+      .getState()
+      .uploadAttachment("thread-1", pastedFile, { source: { _tag: "pasted-text" } });
+    const pastedReq = ws.findRequests("attachments.createUploadUrl")[1]!;
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: pastedReq.id,
+      exit: {
+        _tag: "Success",
+        value: {
+          attachmentId: "att-100",
+          relativeUrl: "/api/attachments/upload/tok-100",
+          expiresAt: 1_900_000_000_000,
+        },
+      },
+    });
+    await expect(pastedPromise).resolves.toEqual({
+      type: "file",
+      id: "att-100",
+      name: "pasted-text-1.txt",
+      mimeType: "text/plain",
+      sizeBytes: 10,
+      source: { _tag: "pasted-text" },
     });
 
     // launchThread with worktree auto-subscribes orchestration.subscribeWorktreeSetup.

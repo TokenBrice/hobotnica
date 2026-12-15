@@ -532,13 +532,20 @@ describe("tactical composer instruments", () => {
 
   it("uploads files and large pastes without inserting them over existing draft text", async () => {
     seedThread(20_000);
-    const uploadAttachment = vi.fn(async (_threadId: string, file: File) => ({
-      type: "file" as const,
-      name: file.name,
-      sizeBytes: file.size,
-      mimeType: file.type,
-      id: file.name + file.size,
-    }));
+    const uploadAttachment = vi.fn(
+      async (
+        _threadId: string,
+        file: File,
+        options?: { readonly source?: { readonly _tag: "pasted-text" } },
+      ) => ({
+        type: "file" as const,
+        name: file.name,
+        sizeBytes: file.size,
+        mimeType: file.type,
+        id: file.name + file.size,
+        ...(options?.source === undefined ? {} : { source: options.source }),
+      }),
+    );
     useCockpitStore.setState({ uploadAttachment });
     renderComposer();
     const textarea = container.querySelector("textarea")!;
@@ -570,8 +577,11 @@ describe("tactical composer instruments", () => {
       type: "text/plain",
       size: 16_000,
     });
+    expect(uploadAttachment.mock.calls[0]?.[2]).toEqual({ source: { _tag: "pasted-text" } });
     expect(files[1]?.size).toBe(249 * 3);
+    expect(uploadAttachment.mock.calls[1]?.[2]).toEqual({ source: { _tag: "pasted-text" } });
     expect(files[2]).toBe(pdf);
+    expect(uploadAttachment.mock.calls[2]).toHaveLength(2);
     expect(textarea.value).toBe("keep");
     const chip = container.querySelector('[data-attachment-status="ready"]:last-child')!;
     expect(chip.textContent).toContain("report.pdf");
@@ -588,6 +598,33 @@ describe("tactical composer instruments", () => {
       textarea.dispatchEvent(event);
     });
     expect(uploadAttachment).toHaveBeenCalledTimes(4);
+    expect(uploadAttachment).toHaveBeenLastCalledWith("thread-hud", pdf);
+    expect(container.textContent).toContain("Skipped folders");
+
+    // Linux browsers report dropped folders with non-zero directory size (e.g. 4096 B).
+    const linuxDirFile = new File([new Uint8Array(4096)], "src");
+    const linuxDrop = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(linuxDrop, "dataTransfer", {
+      value: {
+        files: [linuxDirFile, pdf],
+        items: [
+          {
+            kind: "file",
+            webkitGetAsEntry: () => ({ isDirectory: true }),
+            getAsFile: () => linuxDirFile,
+          },
+          {
+            kind: "file",
+            webkitGetAsEntry: () => ({ isDirectory: false }),
+            getAsFile: () => pdf,
+          },
+        ],
+      },
+    });
+    await act(async () => {
+      textarea.dispatchEvent(linuxDrop);
+    });
+    expect(uploadAttachment).toHaveBeenCalledTimes(5);
     expect(uploadAttachment).toHaveBeenLastCalledWith("thread-hud", pdf);
     expect(container.textContent).toContain("Skipped folders");
   });

@@ -21,6 +21,7 @@ import type {
 } from "../../../state/constellationSelectors.ts";
 import type { FleetTask } from "../../../state/fleetIndex.ts";
 import { resolveProviderIdentityMeta } from "../../../state/providerOptions.ts";
+import { findChildAttentionOwner } from "../../../state/shellReducer.ts";
 import { describeAgentStatus } from "../../../state/subagentFormat.ts";
 import { usePinnedSeatKeys } from "../../../state/usePinnedSeatKeys.ts";
 import { ElapsedTimer } from "../../ElapsedTimer.tsx";
@@ -1342,6 +1343,7 @@ export function ConstellationInspector({
   portRef,
 }: ConstellationInspectorProps) {
   const t = useT("constellation");
+  const threadsById = useCockpitStore((state) => state.shell.threadsById);
   const narrowSheet = useSyncExternalStore(
     subscribeNarrowConstellationViewport,
     isNarrowConstellationViewport,
@@ -1486,7 +1488,9 @@ export function ConstellationInspector({
       const attention = attentionFor(
         attentionRows,
         (row) =>
-          row.thread.id === system.thread.thread.id || row.destination === system.thread.thread.id,
+          row.thread.id === system.thread.thread.id ||
+          row.destination === system.thread.thread.id ||
+          findChildAttentionOwner(threadsById, row.thread) === system.thread.thread.id,
       );
       const hiddenList = hiddenSeatIdsByThread?.get(system.thread.thread.id) ?? null;
       const hiddenSeatIds =

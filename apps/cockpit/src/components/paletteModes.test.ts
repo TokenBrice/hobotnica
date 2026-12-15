@@ -2,8 +2,11 @@ import type { WireSubagentTelemetryEntry } from "@hobotnica/contracts/cockpitWir
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { sourceText } from "../i18n/index.ts";
+import { createInitialShellState } from "../state/shellReducer.ts";
+import { makeProject, makeThreadShell, T0 } from "../testUtils/cockpitFixtures.ts";
 import {
   appendDraftText,
+  buildApprovalEntries,
   buildFileEntries,
   buildIndexedSeats,
   buildPaletteSections,
@@ -294,5 +297,52 @@ describe("paletteModes", () => {
     ).toBe(false);
     expect(appendDraftText("  ", "hello")).toBe("hello");
     expect(appendDraftText("existing  ", "next")).toBe("existing\n\nnext");
+  });
+
+  it("labels user-blocked background tasks as ACTION NEEDED and matches action/question queries", () => {
+    const thread = makeThreadShell("thread-bg", {
+      projectId: "proj-a",
+      title: "Staging deploy",
+      status: "waiting",
+      pendingBackgroundTasks: [
+        {
+          taskId: "bg-sso",
+          kind: "background_task",
+          description: "Complete browser SSO",
+          needsUserAction: true,
+          needsUserActionAt: T0,
+        },
+      ],
+    });
+    const shell = {
+      ...createInitialShellState(),
+      synchronized: true,
+      projectsById: { "proj-a": makeProject({ id: "proj-a", title: "Hobotnica" }) },
+      threadsById: { "thread-bg": thread },
+    };
+    const onRunApproval = vi.fn();
+    const runQuery = (parsedTerm: string) =>
+      buildApprovalEntries({
+        mode: "approvals",
+        parsedTerm,
+        shell,
+        activeProjection: null,
+        inspectedProjection: null,
+        onRunApproval,
+        t: sourceText,
+      });
+
+    const entries = runQuery("action");
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      label: "Complete browser SSO",
+      kindLabel: "ACTION NEEDED",
+      threadTitle: "Staging deploy",
+      critical: false,
+    });
+    expect(runQuery("question")).toHaveLength(1);
+    expect(runQuery("more")).toHaveLength(0);
+    entries[0]!.run();
+    expect(onRunApproval).toHaveBeenCalledWith(entries[0]!.row, false);
   });
 });

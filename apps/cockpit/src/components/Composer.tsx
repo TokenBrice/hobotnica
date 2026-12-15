@@ -6,6 +6,7 @@ import type {
   WireOrchestrationV2Run,
   WireOrchestrationV2ThreadProjection,
   WireOrchestrationV2ThreadShell,
+  WirePastedTextAttachmentSource,
   WireProviderInteractionMode,
   WireProviderStatus,
   WireRuntimeMode,
@@ -1649,14 +1650,18 @@ export const Composer = memo(function Composer({
     updateDraft({ suppressedRosterIds: [...suppressedRosterIds, rosterId] });
   };
 
-  const uploadFiles = (files: ReadonlyArray<File>) => {
+  const uploadFiles = (
+    files: ReadonlyArray<File>,
+    options?: { readonly source?: WirePastedTextAttachmentSource },
+  ) => {
     if (files.length === 0) return;
     for (const file of files) {
       cacheLocalFilePreview(file);
     }
     setComposerError(null);
     setSentMessageId(draftKey, null);
-    startDraftImageUploads(draftKey, threadId ?? draftKey, files);
+    if (options === undefined) startDraftImageUploads(draftKey, threadId ?? draftKey, files);
+    else startDraftImageUploads(draftKey, threadId ?? draftKey, files, options);
     ensureDraftRunAnchor(draftKey, currentRunIdentity);
   };
 
@@ -1697,23 +1702,54 @@ export const Composer = memo(function Composer({
   const handleDrop = (event: DragEvent<HTMLDivElement>) => {
     dragDepthRef.current = 0;
     setIsDragOver(false);
-    const allFiles = Array.from(event.dataTransfer?.files ?? []);
-    if (allFiles.length === 0) return;
+    const dataTransfer = event.dataTransfer;
+    const allFiles = Array.from(dataTransfer?.files ?? []);
+    const fileItems = Array.from(dataTransfer?.items ?? []).filter((item) => item.kind === "file");
+    if (allFiles.length === 0 && fileItems.length === 0) return;
     event.preventDefault();
-    const files = allFiles.filter((file) => file.size !== 0 || file.type !== "");
+    const files: File[] = [];
+    let skipped = false;
+    if (fileItems.length > 0) {
+      for (const item of fileItems) {
+        // Linux Chromium/WebKit report dropped folders with non-zero size, so prefer FileSystemEntry.
+        const entry = typeof item.webkitGetAsEntry === "function" ? item.webkitGetAsEntry() : null;
+        if (entry?.isDirectory) {
+          skipped = true;
+          continue;
+        }
+        const file = item.getAsFile();
+        if (file === null || (entry === null && file.size === 0 && file.type === "")) {
+          skipped = true;
+          continue;
+        }
+        files.push(file);
+      }
+    } else {
+      for (const file of allFiles) {
+        if (file.size === 0 && file.type === "") {
+          skipped = true;
+          continue;
+        }
+        files.push(file);
+      }
+    }
     uploadFiles(files);
-    if (files.length !== allFiles.length) setComposerError({ kind: "skipped_entries" });
+    if (skipped) setComposerError({ kind: "skipped_entries" });
   };
 
   const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const files = clipboardFiles(event.clipboardData);
-    if (files.length === 0) {
-      const text = event.clipboardData.getData("text/plain");
-      if (text.length < 16_000 && text.split(/\r\n?|\n/u, 250).length < 250) return;
-      files.push(new File([text], `pasted-text-${Date.now()}.txt`, { type: "text/plain" }));
+    if (files.length > 0) {
+      event.preventDefault();
+      uploadFiles(files);
+      return;
     }
+    const text = event.clipboardData.getData("text/plain");
+    if (text.length < 16_000 && text.split(/\r\n?|\n/u, 250).length < 250) return;
     event.preventDefault();
-    uploadFiles(files);
+    uploadFiles([new File([text], `pasted-text-${Date.now()}.txt`, { type: "text/plain" })], {
+      source: { _tag: "pasted-text" },
+    });
   };
 
   const triggerSubmit = async (intent: ComposerSendIntent) => {

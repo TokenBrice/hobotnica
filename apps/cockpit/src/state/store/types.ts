@@ -13,6 +13,7 @@ import type {
   WireOrchestrationV2ThreadLaunchInput,
   WireOrchestrationV2ThreadLaunchResult,
   WireOrchestrationV2ThreadShell,
+  WirePastedTextAttachmentSource,
   WireProjectCloneSnapshot,
   WireProjectCloneStartInput,
   WireProjectCloneStartResult,
@@ -186,6 +187,7 @@ export interface PendingDraftUpload {
   readonly status: "uploading" | "failed";
   readonly error?: string | undefined;
   readonly file: File;
+  readonly source?: WirePastedTextAttachmentSource | undefined;
 }
 
 export interface InspectedChildTarget {
@@ -522,7 +524,11 @@ export interface CockpitStoreState {
   readonly unsubscribeCommandOutput: (threadId: string, itemId: string) => void;
   readonly answerSecretRequest: UnaryRpc<"secrets.answerRequest">;
   readonly deletePendingAttachment: (attachmentId: string) => Promise<void>;
-  readonly uploadAttachment: (threadId: string, file: File) => Promise<WireChatAttachment>;
+  readonly uploadAttachment: (
+    threadId: string,
+    file: File,
+    options?: { readonly source?: WirePastedTextAttachmentSource },
+  ) => Promise<WireChatAttachment>;
   readonly mintMarkdownMediaUrls: UnaryRpc<"assets.createMarkdownMediaUrls">;
   readonly mintAssetUrl: UnaryRpc<"assets.createUrl">;
   readonly refreshProviders: (
@@ -595,6 +601,7 @@ export interface CockpitStoreState {
     draftKey: string,
     threadId: string,
     files: ReadonlyArray<File>,
+    options?: { readonly source?: WirePastedTextAttachmentSource },
   ) => void;
   readonly retryDraftImageUpload: (draftKey: string, threadId: string, uploadId: string) => void;
   readonly removeDraftImageUpload: (draftKey: string, uploadId: string) => void;

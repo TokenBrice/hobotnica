@@ -886,24 +886,95 @@ export const layerCleanup = Layer.effect(
         Effect.map((resolved) => (isWindows ? resolved.toLowerCase() : resolved)),
       );
 
-    const hasUnsettledCoUser = Effect.fnUntraced(function* (
+    const inspectSharedWorktreeCoUsers = Effect.fnUntraced(function* (
       threadId: ThreadId,
       worktreePath: string,
     ) {
-      const bindings = yield* projections.getThreadWorktreePaths({ includeArchived: true });
-      const key = yield* worktreeKey(worktreePath);
-      for (const [target, group] of Map.groupBy(bindings, (binding) => binding.worktreePath)) {
-        if (target !== worktreePath && (yield* worktreeKey(target)) !== key) continue;
+      // Archived threads cannot settle, so only live co-users can defer or share cleanup.
+      const bindings = yield* projections.getThreadWorktreePaths({ includeArchived: false });
+      const otherGroups = [...Map.groupBy(bindings, (binding) => binding.worktreePath)].filter(
+        ([, group]) => group.some((binding) => binding.threadId !== threadId),
+      );
+      if (otherGroups.length === 0) {
+        return {
+          blocked: false as const,
+          settledCoUsers: [] as ReadonlyArray<EffectOutbox.SettlementScriptCoUser>,
+        };
+      }
+      // Check exact path matches first so unsettled co-users exit without canonicalizing unrelated paths.
+      otherGroups.sort(([left], [right]) =>
+        left === worktreePath ? -1 : right === worktreePath ? 1 : 0,
+      );
+      const canonicalCache = new Map<string, string>();
+      const resolveKey = (target: string) => {
+        const cached = canonicalCache.get(target);
+        if (cached !== undefined) return Effect.succeed(cached);
+        return worktreeKey(target).pipe(
+          Effect.tap((resolved) =>
+            Effect.sync(() => {
+              canonicalCache.set(target, resolved);
+            }),
+          ),
+        );
+      };
+      const settledCoUsers: Array<EffectOutbox.SettlementScriptCoUser> = [];
+      let selfKey: string | undefined;
+      const getSelfKey = () =>
+        selfKey !== undefined
+          ? Effect.succeed(selfKey)
+          : resolveKey(worktreePath).pipe(
+              Effect.tap((resolved) =>
+                Effect.sync(() => {
+                  selfKey = resolved;
+                }),
+              ),
+            );
+      for (const [target, group] of otherGroups) {
+        if (target !== worktreePath && (yield* resolveKey(target)) !== (yield* getSelfKey())) {
+          continue;
+        }
         for (const binding of group) {
           if (binding.threadId === threadId) continue;
           const other = yield* projections.findThread(binding.threadId);
-          if (other?.deletedAt !== null || other.settledAt !== null || other.worktreePath === null)
+          if (
+            other === null ||
+            other.deletedAt !== null ||
+            other.archivedAt !== null ||
+            other.worktreePath === null
+          ) {
             continue;
-          if (other.worktreePath === target || (yield* worktreeKey(other.worktreePath)) === key)
-            return true;
+          }
+          if (
+            other.worktreePath !== target &&
+            (yield* resolveKey(other.worktreePath)) !== (yield* getSelfKey())
+          ) {
+            continue;
+          }
+          if (other.settledAt === null) {
+            return {
+              blocked: true as const,
+              reason: "unsettled-co-user" as const,
+              coUserThreadId: other.id,
+            };
+          }
+          if (
+            Object.hasOwn(scripts, "isActive") &&
+            scripts.isActive !== undefined &&
+            (yield* scripts.isActive(other.id, "settle"))
+          ) {
+            return {
+              blocked: true as const,
+              reason: "active-settle-script" as const,
+              coUserThreadId: other.id,
+            };
+          }
+          settledCoUsers.push({
+            threadId: other.id,
+            settledAtMs: DateTime.toEpochMillis(other.settledAt),
+          });
         }
       }
-      return false;
+      return { blocked: false as const, settledCoUsers };
     });
 
     const findSettledThread = (threadId: ThreadId, settledAtMs: number) =>
@@ -955,14 +1026,32 @@ export const layerCleanup = Layer.effect(
           }
           return;
         }
-        if (yield* hasUnsettledCoUser(threadId, worktreePath)) return;
+        const coUsers = yield* inspectSharedWorktreeCoUsers(threadId, worktreePath);
+        if (coUsers.blocked) {
+          yield* Effect.logDebug("settle script deferred for shared worktree co-user", {
+            threadId,
+            worktreePath,
+            reason: coUsers.reason,
+            coUserThreadId: coUsers.coUserThreadId,
+          });
+          return;
+        }
         const thread = yield* findSettledThread(threadId, settledAtMs);
         if (thread === null || thread.worktreePath !== worktreePath) return;
 
         // Persist the claim before spawning so recovery cannot start an ambiguous launch twice.
         yield* Effect.uninterruptibleMask((restore) =>
           Effect.gen(function* () {
-            if (!(yield* outbox.setSettlementScriptClaim(effectId, workerId, true))) return;
+            if (
+              !(yield* outbox.setSettlementScriptClaim(
+                effectId,
+                workerId,
+                true,
+                coUsers.settledCoUsers,
+              ))
+            ) {
+              return;
+            }
             const releaseClaim = outbox.setSettlementScriptClaim(effectId, workerId, false);
             const run = yield* restore(
               scripts.runForThread({

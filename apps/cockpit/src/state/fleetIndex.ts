@@ -6,6 +6,7 @@ import type {
 import type { CockpitStoreState } from "./cockpitStore.ts";
 import { selectThreadFleet, type FleetAgentEntry } from "./fleetReducer.ts";
 import {
+  backgroundUserActions,
   findChildAttentionOwner,
   indexChildNeedsYouCounts,
   isListedOrchestratorThread,
@@ -161,37 +162,44 @@ function indexChildAttention(shell: ShellState): ReadonlyMap<string, FleetChildA
   const cached = childAttentionCache.get(shell.threadsById);
   if (cached !== undefined) return cached;
   const counts = indexChildNeedsYouCounts(shell.threadsById);
+  const backgroundCounts = new Map<string, number>();
   const childrenByOwner = new Map<string, Record<string, WireOrchestrationV2ThreadShell>>();
-  if (counts.size > 0) {
-    for (const thread of Object.values(shell.threadsById)) {
-      if (!isLiveShellThread(thread) || thread.lineage.relationshipToParent !== "subagent")
-        continue;
-      const owner = findChildAttentionOwner(shell.threadsById, thread);
-      if (owner === null || !counts.has(owner)) continue;
-      const children = childrenByOwner.get(owner) ?? {};
-      children[thread.id] = thread;
-      childrenByOwner.set(owner, children);
-    }
+  for (const thread of Object.values(shell.threadsById)) {
+    if (!isLiveShellThread(thread) || thread.lineage.relationshipToParent !== "subagent") continue;
+    const owner = findChildAttentionOwner(shell.threadsById, thread);
+    if (owner === null) continue;
+    const bgCount = backgroundUserActions(thread).length;
+    if (bgCount > 0) backgroundCounts.set(owner, (backgroundCounts.get(owner) ?? 0) + bgCount);
+    if (!counts.has(owner)) continue;
+    const children = childrenByOwner.get(owner) ?? {};
+    children[thread.id] = thread;
+    childrenByOwner.set(owner, children);
   }
   const result = new Map<string, FleetChildAttention>();
-  for (const [owner, childPendingCount] of counts) {
+  const owners = new Set<string>([...counts.keys(), ...backgroundCounts.keys()]);
+  for (const owner of owners) {
     const ownerThread = shell.threadsById[owner];
     if (ownerThread === undefined) continue;
+    const opPendingCount = counts.get(owner) ?? 0;
+    const bgCount = backgroundCounts.get(owner) ?? 0;
     // Owner plus its own children resolve every child back to this owner, so the shared
     // selector stays the single source of action kinds without rescanning the shell per root.
-    const actions = selectChildPendingOperatorActionsForRoot(
-      { ...shell, threadsById: { ...childrenByOwner.get(owner), [owner]: ownerThread } },
-      owner,
-    );
+    const actions =
+      opPendingCount > 0
+        ? selectChildPendingOperatorActionsForRoot(
+            { ...shell, threadsById: { ...childrenByOwner.get(owner), [owner]: ownerThread } },
+            owner,
+          )
+        : [];
     result.set(owner, {
-      childPendingCount,
-      childRequestCount: actions.length,
+      childPendingCount: opPendingCount + bgCount,
+      childRequestCount: actions.length + bgCount,
       childNeedsApproval: actions.some(
         (action) => action.kind === "approval" || action.kind === "secret",
       ),
-      childNeedsInput: actions.some((action) => action.kind === "question"),
-      // Paused tasks count toward the index but are not listed as child operator actions.
-      childHasPausedTask: childPendingCount > actions.length,
+      childNeedsInput: bgCount > 0 || actions.some((action) => action.kind === "question"),
+      // Paused tasks count toward the operator-action index but are not listed as child operator actions.
+      childHasPausedTask: opPendingCount > actions.length,
     });
   }
   childAttentionCache.set(shell.threadsById, result);
@@ -241,14 +249,15 @@ function collectFleetOwners(state: FleetIndexSourceState): ReadonlySet<string> {
 }
 
 function ownRequestCount(thread: WireOrchestrationV2ThreadShell): number {
+  const bgCount = backgroundUserActions(thread).length;
   const actions = thread.pendingOperatorActions;
   if (Array.isArray(actions) && actions.length > 0) {
-    return actions.filter((action) => action.kind !== "paused_task").length;
+    return actions.filter((action) => action.kind !== "paused_task").length + bgCount;
   }
   if (typeof thread.pendingOperatorActionCount === "number") {
-    return Math.max(0, thread.pendingOperatorActionCount);
+    return Math.max(0, thread.pendingOperatorActionCount) + bgCount;
   }
-  return thread.pendingRuntimeRequest === null ? 0 : 1;
+  return (thread.pendingRuntimeRequest === null ? 0 : 1) + bgCount;
 }
 
 function directoryRelation(

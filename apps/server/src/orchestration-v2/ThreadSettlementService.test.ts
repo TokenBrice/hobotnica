@@ -546,6 +546,11 @@ interface HarnessOptions {
   readonly unreadablePaths?: ReadonlyArray<string>;
   readonly onDispatch?: (command: AutoSettleCommand) => Effect.Effect<void>;
   readonly onStopOnSettle?: (threadId: string) => Effect.Effect<void>;
+  readonly runForThread?: WorktreeSetupRunner.WorktreeSetupRunner["Service"]["runForThread"];
+  readonly isActiveScript?: (
+    threadId: string,
+    trigger?: "setup" | "settle",
+  ) => Effect.Effect<boolean>;
   readonly currentThreads?: ReadonlyArray<OrchestrationV2AppThread>;
   readonly projections?: ProjectionStore.ProjectionStoreV2Shape;
 }
@@ -708,7 +713,13 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
     }),
     Layer.mock(WorktreeSetupRunner.WorktreeSetupRunner)({
       runForThread: (input) =>
-        Queue.offer(scriptRuns, input).pipe(Effect.as({ status: "no-script" } as const)),
+        Queue.offer(scriptRuns, input).pipe(
+          Effect.andThen(
+            options.runForThread?.(input) ?? Effect.succeed({ status: "no-script" } as const),
+          ),
+        ),
+      isActive: (threadId, trigger) =>
+        options.isActiveScript?.(threadId, trigger) ?? Effect.succeed(false),
       stopOnSettle: (threadId) =>
         Queue.offer(stoppedOnSettle, { threadId }).pipe(
           Effect.andThen(options.onStopOnSettle?.(threadId) ?? Effect.void),
@@ -2663,42 +2674,150 @@ describe("ThreadSettlementServiceV2 terminals", () => {
       }),
   );
 
-  it.effect("runs the settle script only for the last user of a shared canonical worktree", () =>
-    Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse(NOW));
-      const fs = yield* FileSystem.FileSystem;
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "settlement-shared-" });
-      const worktree = `${root}/worktree`;
-      const alias = `${root}/alias`;
-      yield* fs.makeDirectory(worktree);
-      yield* fs.symlink(worktree, alias);
-      const first = appThread("first", "settled", worktree);
-      const other = { ...appThread("archived", null, alias), archivedAt: DateTime.makeUnsafe(NOW) };
-      const deleted = {
-        ...appThread("deleted", null, worktree),
-        deletedAt: DateTime.makeUnsafe(NOW),
-      };
-      const currentThreads = [first, other, deleted];
-      const fixture = yield* makeHarness({
-        snapshot: makeSnapshot([]),
-        currentThreads,
-        existingWorktreePaths: [worktree, alias],
-        realPath: fs.realPath,
-      });
-      yield* Effect.gen(function* () {
-        yield* runSettlementCleanup(first);
-        assert.equal(yield* Queue.size(fixture.scriptRuns), 0);
-        const last = {
-          ...other,
-          settledOverride: "settled" as const,
+  it.effect(
+    "runs the settle script for the last live user of a shared canonical worktree and ignores archived or deleted threads",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "settlement-shared-" });
+        const worktree = `${root}/worktree`;
+        const alias = `${root}/alias`;
+        yield* fs.makeDirectory(worktree);
+        yield* fs.symlink(worktree, alias);
+        const first = appThread("first", "settled", worktree);
+        const liveOther = appThread("live-other", null, alias);
+        const archivedUnsettled = {
+          ...appThread("archived-unsettled", null, alias),
+          archivedAt: DateTime.makeUnsafe(NOW),
+        };
+        const deleted = {
+          ...appThread("deleted", null, worktree),
+          deletedAt: DateTime.makeUnsafe(NOW),
+        };
+        const currentThreads = [first, liveOther, archivedUnsettled, deleted];
+        const fixture = yield* makeHarness({
+          snapshot: makeSnapshot([]),
+          currentThreads,
+          existingWorktreePaths: [worktree, alias],
+          realPath: fs.realPath,
+        });
+        yield* Effect.gen(function* () {
+          yield* runSettlementCleanup(first);
+          assert.equal(yield* Queue.size(fixture.scriptRuns), 0);
+          const last = {
+            ...liveOther,
+            settledOverride: "settled" as const,
+            settledAt: yield* DateTime.now,
+          };
+          currentThreads[1] = last;
+          yield* runSettlementCleanup(last);
+          assert.equal(yield* Queue.size(fixture.scriptRuns), 1);
+          assert.equal((yield* Queue.take(fixture.scriptRuns)).threadId, liveOther.id);
+        }).pipe(Effect.provide(fixture.layerCleanup));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "runs the settle script exactly once when co-users on a shared worktree clean up concurrently or an active settle script is running",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const worktree = "/worktrees/concurrent-shared";
+        const first = appThread("concurrent-a", "settled", worktree);
+        const second = {
+          ...appThread("concurrent-b", "settled", worktree),
+          // Backdated settledAt simulates auto-settlement with an earlier timestamp.
+          settledAt: DateTime.makeUnsafe(Date.parse(NOW) - 60_000),
+        };
+        const activeScripts = new Set<string>();
+        const fixture = yield* makeHarness({
+          snapshot: makeSnapshot([]),
+          currentThreads: [first, second],
+          existingWorktreePaths: [worktree],
+          isActiveScript: (threadId, trigger) =>
+            Effect.succeed(trigger === "settle" && activeScripts.has(threadId)),
+          runForThread: (input) =>
+            Effect.succeed({
+              status: "started" as const,
+              scriptId: "teardown",
+              scriptName: "Teardown",
+              scriptCommand: "echo bye",
+              terminalId: `term:${input.threadId}`,
+              cwd: input.worktreePath,
+              async: false,
+            }),
+        });
+
+        yield* Effect.gen(function* () {
+          const outbox = yield* EffectOutbox.EffectOutboxV2;
+          const cleanup = yield* ThreadSettlementService.ThreadSettlementCleanup;
+          const firstMs = DateTime.toEpochMillis(first.settledAt!);
+          const secondMs = DateTime.toEpochMillis(second.settledAt!);
+          yield* outbox.enqueue([
+            {
+              id: `effect:${first.id}`,
+              threadId: first.id,
+              commandId: CommandId.make(`command:${first.id}`),
+              request: { type: "thread.settle-cleanup", settledAtMs: firstMs },
+            },
+          ]);
+          yield* TestClock.adjust("1 second");
+          yield* outbox.enqueue([
+            {
+              id: `effect:${second.id}`,
+              threadId: second.id,
+              commandId: CommandId.make(`command:${second.id}`),
+              request: { type: "thread.settle-cleanup", settledAtMs: secondMs },
+            },
+          ]);
+          const leaseFirst = Option.getOrThrow(yield* outbox.claimNext({ workerId: "worker-1" }));
+          const leaseSecond = Option.getOrThrow(yield* outbox.claimNext({ workerId: "worker-2" }));
+          assert.equal(leaseFirst.id, `effect:${first.id}`);
+          assert.equal(leaseSecond.id, `effect:${second.id}`);
+
+          yield* Effect.all(
+            [
+              cleanup.cleanUpSettledThread({
+                threadId: first.id,
+                settledAtMs: firstMs,
+                effectId: leaseFirst.id,
+                workerId: "worker-1",
+              }),
+              cleanup.cleanUpSettledThread({
+                threadId: second.id,
+                settledAtMs: secondMs,
+                effectId: leaseSecond.id,
+                workerId: "worker-2",
+              }),
+            ],
+            { concurrency: "unbounded" },
+          );
+          assert.isTrue(yield* outbox.succeed({ effectId: leaseFirst.id, workerId: "worker-1" }));
+          assert.isTrue(yield* outbox.succeed({ effectId: leaseSecond.id, workerId: "worker-2" }));
+          assert.equal(yield* Queue.size(fixture.scriptRuns), 1);
+          assert.equal((yield* Queue.take(fixture.scriptRuns)).threadId, second.id);
+        }).pipe(Effect.provide(fixture.layerCleanup));
+
+        // A third settled co-user skips while another co-user's settle script is still active.
+        activeScripts.add(second.id);
+        yield* TestClock.adjust("1 minute");
+        const thirdSettled = {
+          ...appThread("concurrent-c", "settled", worktree),
           settledAt: yield* DateTime.now,
         };
-        currentThreads[1] = last;
-        yield* runSettlementCleanup(last);
-        assert.equal(yield* Queue.size(fixture.scriptRuns), 1);
-        assert.equal((yield* Queue.take(fixture.scriptRuns)).threadId, other.id);
-      }).pipe(Effect.provide(fixture.layerCleanup));
-    }).pipe(Effect.provide(NodeServices.layer)),
+        const activeFixture = yield* makeHarness({
+          snapshot: makeSnapshot([]),
+          currentThreads: [first, second, thirdSettled],
+          existingWorktreePaths: [worktree],
+          isActiveScript: (threadId, trigger) =>
+            Effect.succeed(trigger === "settle" && activeScripts.has(threadId)),
+        });
+        yield* Effect.gen(function* () {
+          yield* runSettlementCleanup(thirdSettled);
+          assert.equal(yield* Queue.size(activeFixture.scriptRuns), 0);
+        }).pipe(Effect.provide(activeFixture.layerCleanup));
+      }),
   );
 
   it.effect(

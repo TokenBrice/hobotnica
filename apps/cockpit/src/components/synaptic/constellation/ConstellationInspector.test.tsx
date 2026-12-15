@@ -2,6 +2,7 @@ import { act } from "react";
 import type { Root } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { deriveAttentionInbox } from "../../../state/attentionInbox.ts";
 import { useCockpitStore } from "../../../state/cockpitStore.ts";
 import {
   selectConstellationSystems,
@@ -274,5 +275,47 @@ describe("ConstellationInspector", () => {
       threadId: "t1",
       path: "src/hidden-b.ts",
     });
+  });
+
+  it("matches child background user-action waits on the owning root star", () => {
+    const rootThread = makeThreadShell("t1", { projectId: "proj-a", title: "Root" });
+    const childThread = makeThreadShell("child-bg", {
+      projectId: "proj-a",
+      title: "Child worker",
+      status: "waiting",
+      lineage: {
+        parentThreadId: "t1",
+        rootThreadId: "t1",
+        relationshipToParent: "subagent",
+      },
+      pendingBackgroundTasks: [
+        {
+          taskId: "bg-1",
+          kind: "background_task",
+          description: "Approve MFA login",
+          needsUserAction: true,
+          needsUserActionAt: T0,
+        },
+      ],
+    });
+    const shell = {
+      ...createInitialShellState(),
+      synchronized: true,
+      threadsById: { t1: rootThread, "child-bg": childThread },
+    };
+    const jumpToAttention = vi.fn();
+    useCockpitStore.setState({ shell, jumpToAttention });
+    const attentionRows = deriveAttentionInbox(shell);
+
+    renderInspector({
+      selection: { kind: "thread", threadId: "t1" },
+      attentionRows,
+    });
+    const reviewButton = Array.from(container.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes("Review request"),
+    );
+    expect(reviewButton).not.toBeUndefined();
+    act(() => reviewButton!.click());
+    expect(jumpToAttention).toHaveBeenCalledWith("child-bg", undefined);
   });
 });
