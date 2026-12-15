@@ -188,9 +188,30 @@ it.effect(
             version: 1,
             instanceId: target.slice(7, -5),
             ...counts,
+            failedCount: 0,
             statusClass: "needs-you",
             text: "Hobotnica 3 / 2!",
             tooltip: "3 active, 2 need you, 1 paused",
+          });
+
+          yield* managed!.write({ ...counts, failedCount: 2, hasNonPausedAction: true });
+          expect(JSON.parse(yield* fs.readFileString(managedFile))).toMatchObject({
+            failedCount: 2,
+            statusClass: "failed",
+            tooltip: "3 active, 2 need you, 1 paused, 2 failed",
+          });
+
+          yield* managed!.write({
+            ...counts,
+            failedCount: 2,
+            draining: true,
+            hasNonPausedAction: true,
+          });
+          expect(JSON.parse(yield* fs.readFileString(managedFile))).toMatchObject({
+            failedCount: 2,
+            draining: true,
+            statusClass: "draining",
+            tooltip: "3 active, 2 need you, 1 paused, 2 failed, draining",
           });
 
           yield* Effect.scoped(
@@ -369,7 +390,7 @@ const startPresence = Effect.fn("test.startPresence")(function* (
             Effect.sync(() => ({
               schemaVersion: 1,
               snapshotSequence: 0,
-              threads: [getShell()],
+              threads: [...(options?.active?.() ?? [getShell()])],
               archivedThreads: [],
             })),
           listPendingOperatorActions: readActions,
@@ -932,4 +953,127 @@ it.effect("switches desktop notification modes live without recreating the statu
     expect(yield* fs.exists(presence.statusPath)).toBe(false);
     expect(presence.getStatusCounts()).toEqual({ linked: 1, removed: 1 });
   }).pipe(Effect.provide(layerNodePlatform)),
+);
+
+it.effect(
+  "counts only unsettled active failed root threads in failedCount and clears on settlement",
+  () =>
+    Effect.gen(function* () {
+      const failedRoot = {
+        ...shell,
+        id: ThreadId.make("failed-root"),
+        title: "Failed root",
+        status: "failed" as const,
+      };
+      const failedSettled = {
+        ...shell,
+        id: ThreadId.make("failed-settled"),
+        status: "failed" as const,
+        settledAt: now,
+      };
+      const failedOverrideSettled = {
+        ...shell,
+        id: ThreadId.make("failed-override-settled"),
+        status: "failed" as const,
+        settledOverride: "settled" as const,
+      };
+      const failedSubagent = {
+        ...shell,
+        id: ThreadId.make("failed-subagent"),
+        status: "failed" as const,
+        lineage: {
+          ...shell.lineage,
+          parentThreadId: failedRoot.id,
+          relationshipToParent: "subagent" as const,
+        },
+      };
+      const failedSideChat = {
+        ...shell,
+        id: ThreadId.make("failed-sidechat"),
+        status: "failed" as const,
+        lineage: { ...shell.lineage, sideChat: true },
+      };
+      const failedWorkflowStep = {
+        ...shell,
+        id: ThreadId.make("failed-workflow"),
+        status: "failed" as const,
+        lineage: { ...shell.lineage, workflowStep: true },
+      };
+      const failedArchived = {
+        ...shell,
+        id: ThreadId.make("failed-archived"),
+        status: "failed" as const,
+        archivedAt: now,
+      };
+
+      let activeThreads: ReadonlyArray<OrchestrationV2ThreadShell> = [
+        failedRoot,
+        failedSettled,
+        failedOverrideSettled,
+        failedSubagent,
+        failedSideChat,
+        failedWorkflowStep,
+        failedArchived,
+      ];
+
+      const presence = yield* startPresence(
+        () => failedRoot,
+        () => Effect.succeed([]),
+        (_file, _args, _options, complete) => complete?.(null, ""),
+        {
+          active: () => activeThreads,
+          settings: { waylandPresence: true, desktopNotifications: "off" },
+        },
+      );
+
+      yield* Queue.take(presence.statusLinked);
+      expect(JSON.parse(yield* presence.status)).toMatchObject({
+        activeCount: 0,
+        needsYouCount: 0,
+        failedCount: 1,
+        statusClass: "failed",
+        tooltip: "0 active, 0 need you, 0 paused, 1 failed",
+      });
+
+      const writes = yield* Queue.unbounded<void>();
+      yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          NodeFS.watch(presence.directory, (_event, name) => {
+            if (name && /^status-[a-f0-9]{24}\.json$/.test(name))
+              Queue.offerUnsafe(writes, undefined);
+          }),
+        ),
+        (watcher) => Effect.sync(() => watcher.close()),
+      );
+
+      const settledRoot: OrchestrationV2ThreadShell = {
+        ...failedRoot,
+        settledAt: now,
+        settledOverride: "settled",
+      };
+      activeThreads = [settledRoot, ...activeThreads.slice(1)];
+      yield* presence.emit({
+        id: EventId.make("event-settled"),
+        type: "thread.settled",
+        threadId: failedRoot.id,
+        occurredAt: now,
+        payload: {
+          ...settledRoot,
+          settledAt: now,
+          settledOverride: "settled",
+          providerSessionId: null,
+          pendingUserInput: null,
+          lastTurnError: null,
+        } as unknown as Extract<OrchestrationV2DomainEvent, { type: "thread.settled" }>["payload"],
+      });
+      yield* TestClock.adjust("150 millis");
+      yield* Queue.take(writes);
+      expect(JSON.parse(yield* presence.status)).toMatchObject({
+        activeCount: 0,
+        needsYouCount: 0,
+        failedCount: 0,
+        statusClass: "idle",
+        tooltip: "0 active, 0 need you, 0 paused",
+      });
+    }).pipe(Effect.provide(layerNodePlatform)),
 );

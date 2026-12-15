@@ -711,6 +711,7 @@ fn main() {
             });
             app.manage(Arc::clone(&recovery));
 
+            let background = desktop_background(&recovery.config.hobotnica_home);
             let navigation_recovery = Arc::clone(&recovery);
             let window = WebviewWindowBuilder::new(app, "main", initial_url)
                 .title(APP_TITLE)
@@ -722,7 +723,7 @@ fn main() {
                     f64::from(profile::MIN_WINDOW_WIDTH),
                     f64::from(profile::MIN_WINDOW_HEIGHT),
                 )
-                .background_color(desktop_background(&recovery.config.hobotnica_home))
+                .background_color(background)
                 .data_directory(recovery.config.webview_data_dir.clone())
                 .initialization_script(INIT_SCRIPT)
                 .on_navigation(move |url| {
@@ -731,6 +732,9 @@ fn main() {
                 .on_new_window(|_, _| NewWindowResponse::Deny)
                 .visible(false)
                 .build()?;
+            if let Ok(native) = window.gtk_window() {
+                linux_shell::apply_nightrunner_chrome(&native, background);
+            }
             app.manage(linux_shell::Geometry::restore(
                 &window,
                 recovery.config.webview_data_dir.clone(),

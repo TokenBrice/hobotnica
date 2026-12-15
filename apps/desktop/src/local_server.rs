@@ -107,12 +107,16 @@ impl LocalRuntime {
     }
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PresenceStatus {
     version: u8,
     instance_id: String,
     pub needs_you_count: u32,
+    #[serde(default)]
+    pub failed_count: u32,
+    #[serde(default)]
+    pub status_class: String,
 }
 
 fn is_private_directory(path: &Path, uid: u32) -> bool {
@@ -473,9 +477,45 @@ mod tests {
 
         let status = config.presence_status(&env).unwrap();
         assert_eq!(status.needs_you_count, 2);
+        assert_eq!(status.failed_count, 0);
+        assert_eq!(status.status_class, "");
+
+        let failed_json = serde_json::json!({
+            "version": 1,
+            "instanceId": id,
+            "needsYouCount": 1,
+            "failedCount": 3,
+            "statusClass": "failed"
+        })
+        .to_string();
+        fs::write(&path, failed_json).unwrap();
+        let failed_status = config.presence_status(&env).unwrap();
+        assert_eq!(failed_status.needs_you_count, 1);
+        assert_eq!(failed_status.failed_count, 3);
+        assert_eq!(failed_status.status_class, "failed");
+
         fs::write(&path, " ".repeat(64 * 1024 + 1)).unwrap();
         assert!(config.presence_status(&env).is_none());
         fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn presence_status_parses_legacy_and_failed_payloads() {
+        let legacy: PresenceStatus = serde_json::from_str(
+            r#"{"version":1,"instanceId":"abc123","needsYouCount":2,"pausedCount":1}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.needs_you_count, 2);
+        assert_eq!(legacy.failed_count, 0);
+        assert_eq!(legacy.status_class, "");
+
+        let with_fault: PresenceStatus = serde_json::from_str(
+            r#"{"version":1,"instanceId":"abc123","needsYouCount":1,"failedCount":4,"statusClass":"failed"}"#,
+        )
+        .unwrap();
+        assert_eq!(with_fault.needs_you_count, 1);
+        assert_eq!(with_fault.failed_count, 4);
+        assert_eq!(with_fault.status_class, "failed");
     }
 
     #[test]
