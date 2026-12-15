@@ -24,7 +24,7 @@ import * as Tracer from "effect/Tracer";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as Client from "effect/sql/SqlClient";
 import type { Borrower, Connection } from "effect/sql/SqlConnection";
-import { SqlError, classifySqliteError } from "effect/sql/SqlError";
+import { SqlError, UnknownError, classifySqliteError } from "effect/sql/SqlError";
 import * as Statement from "effect/sql/Statement";
 
 const ATTR_DB_SYSTEM_NAME = "db.system.name";
@@ -37,6 +37,8 @@ export interface SqliteClientConfig {
   readonly readerWorker?: boolean | undefined;
   /** Runs the writer and WAL checkpoints off the event loop. Ignored for in-memory databases. */
   readonly writerWorker?: boolean | undefined;
+  /** Initial database image for an in-memory database; rejected for file-backed databases. */
+  readonly initialBytes?: Uint8Array | undefined;
 }
 
 // SqlClient masks transaction acquisition, so readOnly carries the caller's interruption policy.
@@ -793,12 +795,32 @@ const make = Effect.fn("makeWithDatabase")(function* (
 
   const makeConnection = Effect.gen(function* () {
     const scope = yield* Effect.scope;
+    const initialBytes = options.initialBytes;
+    if (initialBytes !== undefined && options.filename !== ":memory:") {
+      return yield* new SqlError({
+        reason: new UnknownError({
+          cause: new Error("initialBytes is only supported for :memory: databases"),
+          operation: "open",
+          message: "initialBytes is only supported for :memory: databases",
+        }),
+      });
+    }
     const db = yield* Effect.try({
-      try: () =>
-        new NodeSqlite.DatabaseSync(options.filename, {
+      try: () => {
+        const database = new NodeSqlite.DatabaseSync(options.filename, {
           readOnly: options.readonly ?? false,
           allowExtension: false,
-        }),
+        });
+        if (initialBytes !== undefined) {
+          try {
+            database.deserialize(initialBytes);
+          } catch (cause) {
+            database.close();
+            throw cause;
+          }
+        }
+        return database;
+      },
       catch: (cause) =>
         new SqlError({
           reason: classifyError(cause, "Failed to open database", "open"),

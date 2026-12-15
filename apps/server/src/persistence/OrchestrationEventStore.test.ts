@@ -39,7 +39,9 @@ import {
 const isPersistenceDecodeError = Schema.is(PersistenceDecodeError);
 const isLiveStreamBufferError = Schema.is(LiveStreamBufferError);
 
-const layerTest = OrchestrationEventStore.layer.pipe(Layer.provideMerge(SqliteTestkit.layerMemory));
+const layerTest = OrchestrationEventStore.layer.pipe(
+  Layer.provideMerge(SqliteTestkit.layerMemoryFreshMigrations),
+);
 const layer = it.layer(layerTest);
 
 layer("OrchestrationEventStore", (it) => {

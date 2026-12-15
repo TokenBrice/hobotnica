@@ -45,7 +45,7 @@ import {
   turnItemFixture,
 } from "./testkit/OrchestrationBuilders.ts";
 
-const database = SqliteTestkit.layerMemory;
+const database = SqliteTestkit.layerMemoryFreshMigrations;
 const eventStoreProvided = EventStoreTestkit.layer.pipe(Layer.provideMerge(database));
 const projectionStoreProvided = ProjectionStore.layer.pipe(Layer.provideMerge(database));
 const stores = Layer.mergeAll(database, eventStoreProvided, projectionStoreProvided);

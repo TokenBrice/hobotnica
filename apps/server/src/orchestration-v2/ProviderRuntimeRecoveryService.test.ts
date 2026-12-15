@@ -28,7 +28,9 @@ import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import { assertDelegatedTaskEventPayloads } from "./testkit/delegatedTaskLifecycleOracle.ts";
 import { subagentFixture } from "./testkit/OrchestrationBuilders.ts";
 
-const recoveryLayer = ProviderRuntimeRecovery.layer.pipe(Layer.provide(SqliteTestkit.layerMemory));
+const recoveryLayer = ProviderRuntimeRecovery.layer.pipe(
+  Layer.provide(SqliteTestkit.layerMemoryFreshMigrations),
+);
 
 it.effect("expires orphaned runtime requests before command readiness", () => {
   const threadId = ThreadId.make("thread_recovery_requests");

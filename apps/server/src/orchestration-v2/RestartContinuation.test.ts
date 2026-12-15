@@ -150,7 +150,10 @@ it("continues a live turn whose session the adapter never marked running", () =>
 });
 
 const makeRecovery = Effect.gen(function* () {
-  const sqlite = yield* Layer.buildWithScope(SqliteTestkit.layerMemory, yield* Effect.scope);
+  const sqlite = yield* Layer.buildWithScope(
+    SqliteTestkit.layerMemoryFreshMigrations,
+    yield* Effect.scope,
+  );
   return yield* ProviderRuntimeRecovery.make.pipe(Effect.provideContext(sqlite));
 });
 

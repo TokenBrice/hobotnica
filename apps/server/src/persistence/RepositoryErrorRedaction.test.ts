@@ -11,7 +11,7 @@ import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts
 import * as SqliteTestkit from "./Sqlite.testkit.ts";
 
 const layerCommandReceipts = CommandReceiptStore.layer.pipe(
-  Layer.provideMerge(SqliteTestkit.layerMemory),
+  Layer.provideMerge(SqliteTestkit.layerMemoryFreshMigrations),
 );
 const isReceiptWriteError = Schema.is(CommandReceiptStore.CommandReceiptStoreWriteError);
 const isPersistenceSqlError = Schema.is(PersistenceErrors.PersistenceSqlError);

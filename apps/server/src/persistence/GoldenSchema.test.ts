@@ -296,7 +296,7 @@ describe("GoldenSchema", () => {
         )
       `;
       assert.deepEqual(retired, []);
-    }).pipe(Effect.provide(SqliteTestkit.layerMemory)),
+    }).pipe(Effect.provide(SqliteTestkit.layerMemoryFreshMigrations)),
   );
 
   it.effect(
@@ -328,7 +328,7 @@ describe("GoldenSchema", () => {
           return stmt;
         });
 
-      const layerDb = SqliteTestkit.layerMemory;
+      const layerDb = SqliteTestkit.layerMemoryFreshMigrations;
       const layerEventStore = OrchestrationEventStore.layer.pipe(Layer.provide(layerDb));
       const layerProjectionStore = ProjectionStore.layer.pipe(Layer.provide(layerDb));
       const layerMaintenance = ProjectionMaintenance.layer.pipe(Layer.provide(layerDb));
@@ -866,7 +866,7 @@ describe("GoldenSchema", () => {
     }).pipe(
       Effect.provide(
         Layer.merge(EffectOutbox.layer, ProjectionStore.layer).pipe(
-          Layer.provideMerge(SqliteTestkit.layerMemory),
+          Layer.provideMerge(SqliteTestkit.layerMemoryFreshMigrations),
         ),
       ),
     ),
@@ -1014,7 +1014,7 @@ describe("GoldenSchema", () => {
         yield* sql`SELECT * FROM orchestration_v2_projection_thread_item_counts WHERE thread_id = ${tid}`,
         [],
       );
-    }).pipe(Effect.provide(SqliteTestkit.layerMemory)),
+    }).pipe(Effect.provide(SqliteTestkit.layerMemoryFreshMigrations)),
   );
 
   it.effect(
@@ -1077,7 +1077,7 @@ describe("GoldenSchema", () => {
       const workspaceDir = NodeFS.mkdtempSync(
         NodePath.join(NodeOS.tmpdir(), "hobotnica-golden-lifecycle-"),
       );
-      const layerDatabase = SqliteTestkit.layerMemory;
+      const layerDatabase = SqliteTestkit.layerMemoryFreshMigrations;
       const layerRegistry = ProviderAdapterRegistryTestkit.layerFromAdapters([
         makeLifecycleAdapter({ instanceId, driver, model, replyText }),
       ]);

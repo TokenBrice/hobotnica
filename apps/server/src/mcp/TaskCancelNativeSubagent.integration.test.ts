@@ -207,13 +207,17 @@ const cancelBackgroundOnlyTask = (
               Layer.provide(layerOrchestrator),
               Layer.provide(ServerSettings.layerTest()),
               Layer.provide(
-                CommandReceiptStore.layer.pipe(Layer.provide(SqliteTestkit.layerMemory)),
+                CommandReceiptStore.layer.pipe(
+                  Layer.provide(SqliteTestkit.layerMemoryFreshMigrations),
+                ),
               ),
             ),
           ),
           Layer.provide(layerOrchestrator),
           Layer.provide(ServerSettings.layerTest()),
-          Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(SqliteTestkit.layerMemory))),
+          Layer.provide(
+            CommandReceiptStore.layer.pipe(Layer.provide(SqliteTestkit.layerMemoryFreshMigrations)),
+          ),
         ),
       );
       const layerTest = layerOrchestratorService.pipe(

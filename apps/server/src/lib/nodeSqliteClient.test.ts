@@ -1122,3 +1122,75 @@ it.effect("keeps writes moving while an outside reader pins the WAL, then trims 
     }).pipe(Effect.provide(SqliteClient.layer({ filename, writerWorker: true })));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
+
+const serializeTemplate = (create: (db: NodeSqlite.DatabaseSync) => void): Uint8Array => {
+  const db = new NodeSqlite.DatabaseSync(":memory:");
+  try {
+    create(db);
+    return db.serialize();
+  } finally {
+    db.close();
+  }
+};
+
+it.effect("restores a serialized in-memory database and reuses prepared statements", () =>
+  Effect.gen(function* () {
+    const initialBytes = serializeTemplate((db) => {
+      db.exec("CREATE TABLE items(value TEXT NOT NULL); INSERT INTO items VALUES ('template')");
+    });
+
+    const program = Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      assert.deepEqual(yield* sql`SELECT value FROM items`, [{ value: "template" }]);
+      assert.deepEqual(yield* sql`SELECT value FROM items`, [{ value: "template" }]);
+      yield* sql`INSERT INTO items VALUES ('written')`;
+      assert.deepEqual(yield* sql`SELECT value FROM items ORDER BY rowid`, [
+        { value: "template" },
+        { value: "written" },
+      ]);
+      yield* sql.withTransaction(sql`INSERT INTO items VALUES ('transaction')`);
+      assert.deepEqual(yield* sql`SELECT COUNT(*) AS count FROM items`, [{ count: 3 }]);
+    });
+
+    yield* program.pipe(Effect.provide(SqliteClient.layer({ filename: ":memory:", initialBytes })));
+    yield* program.pipe(
+      Effect.provide(
+        SqliteClient.layer({
+          filename: ":memory:",
+          initialBytes,
+          readerWorker: true,
+          writerWorker: true,
+        }),
+      ),
+    );
+    const workersBefore = startedWorkers.length;
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      assert.deepEqual(yield* sql`SELECT value FROM items`, [{ value: "template" }]);
+      assert.deepEqual(yield* sql`SELECT value FROM items`, [{ value: "template" }]);
+    }).pipe(
+      Effect.provide(SqliteClient.layer({ filename: ":memory:", initialBytes, readonly: true })),
+    );
+    assert.equal(startedWorkers.length, workersBefore);
+  }),
+);
+
+it.effect("rejects initialBytes for a file-backed database", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const filename = path.join(yield* fs.makeTempDirectoryScoped(), "state.sqlite");
+    const exit = yield* Layer.build(
+      SqliteClient.layer({ filename, initialBytes: new Uint8Array([1, 2, 3]) }),
+    ).pipe(Effect.exit);
+
+    assert.isTrue(Exit.isFailure(exit));
+    if (Exit.isFailure(exit)) {
+      const error = Cause.squash(exit.cause);
+      assert.isTrue(SqlError.isSqlError(error));
+      if (SqlError.isSqlError(error)) assert.include(error.message, "initialBytes");
+      assert.isFalse(Cause.hasDies(exit.cause));
+    }
+    assert.isFalse(yield* fs.exists(filename));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);

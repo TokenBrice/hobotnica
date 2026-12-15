@@ -110,7 +110,7 @@ vi.mock("node:worker_threads", async (importOriginal) => {
 const isLiveStreamBufferError = Schema.is(LiveStreamBufferError);
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
-const layerDatabase = SqliteTestkit.layerMemory;
+const layerDatabase = SqliteTestkit.layerMemoryFreshMigrations;
 const layerEventStoreProvided = EventStoreTestkit.layer.pipe(Layer.provideMerge(layerDatabase));
 const layerProjectionStoreProvided = ProjectionStore.layer.pipe(Layer.provideMerge(layerDatabase));
 const layerStoresProvided = Layer.mergeAll(

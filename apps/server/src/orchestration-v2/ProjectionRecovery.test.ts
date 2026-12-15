@@ -45,7 +45,7 @@ import {
 } from "./testkit/OrchestrationBuilders.ts";
 
 const layerTest = Layer.mergeAll(ProjectionStore.layer, EffectOutbox.layer).pipe(
-  Layer.provideMerge(SqliteTestkit.layerMemory),
+  Layer.provideMerge(SqliteTestkit.layerMemoryFreshMigrations),
 );
 const layerRecoveryTest = ProviderRuntimeRecovery.layer.pipe(
   Layer.provideMerge(
@@ -56,7 +56,7 @@ const layerRecoveryTest = ProviderRuntimeRecovery.layer.pipe(
           ProjectionStore.layer,
           EffectOutbox.layer,
           IdAllocator.layer,
-        ).pipe(Layer.provideMerge(SqliteTestkit.layerMemory)),
+        ).pipe(Layer.provideMerge(SqliteTestkit.layerMemoryFreshMigrations)),
       ),
     ),
   ),

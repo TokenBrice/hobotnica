@@ -29,7 +29,7 @@ const storageLayer = <E>(
 ) =>
   DatabaseStorage.layer.pipe(
     Layer.provide(ProjectionMaintenance.layer),
-    Layer.provideMerge(SqliteTestkit.layerMemory),
+    Layer.provideMerge(SqliteTestkit.layerMemoryFreshMigrations),
     Layer.provideMerge(config),
     Layer.provide(NodeServices.layer),
   );
@@ -81,7 +81,7 @@ const compactionLayer = (
         purgeDeletedThread: () => Effect.succeed(0),
       }),
     ),
-    Layer.provide(SqliteTestkit.layerMemory),
+    Layer.provide(SqliteTestkit.layerMemoryFreshMigrations),
   );
 
 const minute = 60_000;
@@ -209,7 +209,7 @@ it.effect(
         Effect.provide(
           DatabaseStorage.layer.pipe(
             Layer.provide(ProjectionMaintenance.layer),
-            Layer.provideMerge(SqliteTestkit.layerMemory),
+            Layer.provideMerge(SqliteTestkit.layerMemoryFreshMigrations),
           ),
         ),
       );

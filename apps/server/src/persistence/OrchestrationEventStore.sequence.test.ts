@@ -12,7 +12,7 @@ import * as OrchestrationEventStore from "./OrchestrationEventStore.ts";
 import * as SqliteTestkit from "./Sqlite.testkit.ts";
 
 const layerEventStore = OrchestrationEventStore.layer.pipe(
-  Layer.provideMerge(SqliteTestkit.layerMemory),
+  Layer.provideMerge(SqliteTestkit.layerMemoryFreshMigrations),
 );
 const occurredAt = "2026-09-03T00:00:00.000Z";
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));

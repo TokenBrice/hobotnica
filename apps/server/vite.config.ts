@@ -97,6 +97,7 @@ export default mergeConfig(
       setupFiles: ["./src/testUtils/gitConfig.setup.ts"],
       globalSetup: [
         "./src/testUtils/globalSetupAcpAgents.ts",
+        "./src/testUtils/globalSetupSqliteTemplate.ts",
         "../../packages/provider-testing/src/globalSetupTemplateGitRepo.ts",
       ],
       hookTimeout: 120_000,

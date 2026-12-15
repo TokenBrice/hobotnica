@@ -11,10 +11,12 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
-import { vi } from "vite-plus/test";
+import { inject, vi } from "vite-plus/test";
 
 import { migrationManifest, runMigrations } from "./Migrations.ts";
 import * as SqlitePersistence from "./Sqlite.ts";
+import * as SqliteTestkit from "./Sqlite.testkit.ts";
+import * as SqliteTemplateGlobalSetup from "../testUtils/globalSetupSqliteTemplate.ts";
 
 const workerData = vi.hoisted((): Array<unknown> => []);
 
@@ -174,3 +176,98 @@ it.effect("names a database file that is not SQLite", () => {
     Effect.ensuring(Effect.sync(() => NodeFS.rmSync(tempDir, { recursive: true, force: true }))),
   );
 });
+
+it("provides the per-run SQLite template path from global setup", () => {
+  const templatePath = inject(SqliteTemplateGlobalSetup.SQLITE_TEMPLATE_PATH_PROVIDE_KEY);
+  assert.isString(templatePath);
+  assert.isTrue(NodeFS.existsSync(templatePath));
+});
+
+const snapshotSqliteState = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const schema = yield* sql<{
+    readonly type: string;
+    readonly name: string;
+    readonly tbl_name: string;
+    readonly sql: string | null;
+  }>`
+    SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name, tbl_name
+  `;
+  const migrations = yield* sql<{
+    readonly migration_id: number;
+    readonly name: string;
+  }>`SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id`;
+  const [userVersion] = yield* sql<{ readonly user_version: number }>`PRAGMA user_version`;
+  const [foreignKeys] = yield* sql<{ readonly foreign_keys: number }>`PRAGMA foreign_keys`;
+  const [autoVacuum] = yield* sql<{ readonly auto_vacuum: number }>`PRAGMA auto_vacuum`;
+  const [busyTimeout] = yield* sql<{ readonly timeout: number }>`PRAGMA busy_timeout`;
+  const [tempStore] = yield* sql<{ readonly temp_store: number }>`PRAGMA temp_store`;
+  const [journalMode] = yield* sql<{ readonly journal_mode: string }>`PRAGMA journal_mode`;
+  const [journalSizeLimit] = yield* sql<{
+    readonly journal_size_limit: number;
+  }>`PRAGMA journal_size_limit`;
+  const [synchronous] = yield* sql<{ readonly synchronous: number }>`PRAGMA synchronous`;
+  const [checkpointFullfsync] = yield* sql<{
+    readonly checkpoint_fullfsync: number;
+  }>`PRAGMA checkpoint_fullfsync`;
+  return {
+    schema,
+    migrations,
+    pragmas: {
+      user_version: userVersion?.user_version,
+      foreign_keys: foreignKeys?.foreign_keys,
+      auto_vacuum: autoVacuum?.auto_vacuum,
+      busy_timeout: busyTimeout?.timeout,
+      temp_store: tempStore?.temp_store,
+      journal_mode: journalMode?.journal_mode,
+      journal_size_limit: journalSizeLimit?.journal_size_limit,
+      synchronous: synchronous?.synchronous,
+      checkpoint_fullfsync: checkpointFullfsync?.checkpoint_fullfsync,
+    },
+  };
+});
+
+it.effect("pre-migrated memory template matches fresh migrations for schema and pragmas", () =>
+  Effect.gen(function* () {
+    const fromTemplate = yield* snapshotSqliteState.pipe(Effect.provide(SqliteTestkit.layerMemory));
+    const fromMigrations = yield* snapshotSqliteState.pipe(
+      Effect.provide(SqliteTestkit.layerMemoryFreshMigrations),
+    );
+
+    assert.deepStrictEqual(fromTemplate, fromMigrations);
+    assert.deepStrictEqual(
+      fromTemplate.migrations,
+      migrationManifest.map(([id, name]) => ({ migration_id: id, name })),
+    );
+    assert.isAbove(fromTemplate.schema.length, 0);
+  }),
+);
+
+it.effect("global setup writes the template file and removes its directory on teardown", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      let providedPath: string | undefined;
+      yield* Effect.promise(() =>
+        SqliteTemplateGlobalSetup.setup({
+          provide: (key, value) => {
+            assert.equal(key, SqliteTemplateGlobalSetup.SQLITE_TEMPLATE_PATH_PROVIDE_KEY);
+            providedPath = value as string;
+          },
+        }),
+      );
+      yield* Effect.addFinalizer(() => Effect.promise(() => SqliteTemplateGlobalSetup.teardown()));
+
+      assert.isString(providedPath);
+      if (providedPath === undefined)
+        return assert.fail("global setup must provide a template path");
+      const directory = NodePath.dirname(providedPath);
+      assert.equal(NodePath.basename(providedPath), "template.sqlite");
+      assert.isTrue(NodePath.basename(directory).startsWith("hobotnica-sqlite-template-"));
+      assert.isTrue(NodeFS.existsSync(providedPath));
+      assert.isAbove(NodeFS.statSync(providedPath).size, 0);
+
+      yield* Effect.promise(() => SqliteTemplateGlobalSetup.teardown());
+      assert.isFalse(NodeFS.existsSync(directory));
+    }),
+  ),
+);
