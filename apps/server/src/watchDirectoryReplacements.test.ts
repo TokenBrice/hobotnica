@@ -50,7 +50,7 @@ vi.mock("node:fs", async (importOriginal) => {
   return { ...actual, watch, realpath: Object.assign(actual.realpath.bind(undefined), { native }) };
 });
 
-it.live.each(["linked", "plain"] as const)(
+it.effect.each(["linked", "plain"] as const)(
   "backs off stopped watches for an unchanged %s directory",
   (kind) =>
     Effect.gen(function* () {
@@ -84,8 +84,18 @@ it.live.each(["linked", "plain"] as const)(
         ),
         Effect.forkScoped,
       );
+      const initial = yield* Queue.takeN(events, 3);
+      yield* Effect.yieldNow;
+      yield* TestClock.adjust("1 second");
+      const retried = yield* Queue.takeN(events, 3);
+      yield* Effect.yieldNow;
+      yield* TestClock.adjust("1 second");
+      const probing = yield* Queue.takeN(events, 1);
+      yield* Effect.yieldNow;
+      yield* TestClock.adjust("1 second");
+      const backedOff = yield* Queue.takeN(events, 3);
       assert.deepEqual(
-        yield* Queue.takeN(events, 10),
+        [...initial, ...retried, ...probing, ...backedOff],
         // Each acquire stats too: the first, a retry after 1 tick, then after 2 more.
         [
           "probe",
@@ -102,11 +112,13 @@ it.live.each(["linked", "plain"] as const)(
       );
 
       identity = secondIdentity;
+      yield* Effect.yieldNow;
+      yield* TestClock.adjust("1 second");
       assert.deepEqual(yield* Queue.takeN(events, 3), ["probe", "probe", "refresh"]);
     }).pipe(Effect.provide(NodeServices.layer)),
 );
 
-it.live.skipIf(!symlinksSupported)(
+it.effect.skipIf(!symlinksSupported)(
   "rebuilds when a probe sees a tree other than the one the watches were acquired on",
   () =>
     Effect.gen(function* () {
@@ -141,7 +153,13 @@ it.live.skipIf(!symlinksSupported)(
         ),
         Effect.forkScoped,
       );
-      yield* Queue.takeN(refreshes, 3);
+      yield* Queue.take(refreshes);
+      yield* Effect.yieldNow;
+      yield* TestClock.adjust("1 second");
+      yield* Queue.take(refreshes);
+      yield* Effect.yieldNow;
+      yield* TestClock.adjust("1 second");
+      yield* Queue.take(refreshes);
       assert.deepEqual(identities, []);
     }).pipe(Effect.provide(NodeServices.layer)),
 );

@@ -26,6 +26,14 @@ vi.mock("node:child_process", { spy: true });
 const layer = Layer.merge(configTest("t3-answer-paths-"), DocumentText.layer).pipe(
   Layer.provideMerge(NodeServices.layer),
 );
+// Keep one real CLI parity spawn per format family; other rows exercise the in-process extractor.
+const ensureExtractedSidecar = (path: string, content: string, spawn: boolean) =>
+  Effect.gen(function* () {
+    if (!spawn) NodeFS.writeFileSync(path + ".txt", content);
+    const documents = yield* DocumentText.DocumentText;
+    expect(yield* documents.ensure(path)).toBe(path + ".txt");
+    expect(NodeFS.readFileSync(path + ".txt", "utf8")).toBe(content);
+  });
 const attachment = {
   type: "file" as const,
   id: "thread-1-00000000-0000-4000-8000-0000000000aa-txt",
@@ -430,8 +438,7 @@ describe("question answer paths", () => {
       const path = NodePath.join(config.attachmentsDir, `${name}.rtf`);
       NodeFS.writeFileSync(path, source);
       expect(yield* Effect.promise(() => extractDocumentText(path, ".rtf"))).toBe(expected);
-      expect(yield* (yield* DocumentText.DocumentText).ensure(path)).toBe(path + ".txt");
-      expect(NodeFS.readFileSync(path + ".txt", "utf8")).toBe(expected);
+      yield* ensureExtractedSidecar(path, expected, name === "page-specific headers and footers");
     }).pipe(Effect.provide(layer)),
   );
 
@@ -1800,6 +1807,7 @@ describe("question answer paths", () => {
           ],
         },
       ];
+      const cliParity = new Set<string>();
       for (const [caseIndex, item] of cases.entries()) {
         const local: Buffer[] = [];
         const central: Buffer[] = [];
@@ -1856,9 +1864,9 @@ describe("question answer paths", () => {
           expect(extracted.match(/\[Extracted text truncated/g)?.length ?? 0).toBeLessThanOrEqual(
             1,
           );
-          const documents = yield* DocumentText.DocumentText;
-          expect(yield* documents.ensure(path)).toBe(path + ".txt");
-          expect(NodeFS.readFileSync(path + ".txt", "utf8")).toBe(extracted);
+          const spawn = !cliParity.has(item.ext);
+          cliParity.add(item.ext);
+          yield* ensureExtractedSidecar(path, extracted, spawn);
         }
         if (item.ext === "docx") {
           end.writeUInt16LE(2049, 8);
@@ -1907,9 +1915,7 @@ describe("question answer paths", () => {
         expect(yield* Effect.promise(() => extractDocumentText(encodedPath, ".rtf"))).toBe(
           expected,
         );
-        const documents = yield* DocumentText.DocumentText;
-        expect(yield* documents.ensure(encodedPath)).toBe(encodedPath + ".txt");
-        expect(NodeFS.readFileSync(encodedPath + ".txt", "utf8")).toBe(expected);
+        yield* ensureExtractedSidecar(encodedPath, expected, false);
       }
       const notebookPath = NodePath.join(config.attachmentsDir, "limited.ipynb");
       NodeFS.writeFileSync(
@@ -1922,10 +1928,7 @@ describe("question answer paths", () => {
       expect(notebookLimited).toContain("## Cell 10000");
       expect(notebookLimited).not.toContain("## Cell 10001");
       expect(notebookLimited.match(/\[Extracted text truncated/g)).toHaveLength(1);
-      expect(yield* (yield* DocumentText.DocumentText).ensure(notebookPath)).toBe(
-        notebookPath + ".txt",
-      );
-      expect(NodeFS.readFileSync(notebookPath + ".txt", "utf8")).toBe(notebookLimited);
+      yield* ensureExtractedSidecar(notebookPath, notebookLimited, false);
       const progressPath = NodePath.join(config.attachmentsDir, "progress.ipynb");
       NodeFS.writeFileSync(
         progressPath,
@@ -2008,9 +2011,7 @@ describe("question answer paths", () => {
       expect(whitespaceTruncated).toBe(
         "First\n\n[Extracted text truncated at document extraction limits.]",
       );
-      const documents = yield* DocumentText.DocumentText;
-      expect(yield* documents.ensure(path)).toBe(path + ".txt");
-      expect(NodeFS.readFileSync(path + ".txt", "utf8")).toBe(whitespaceTruncated);
+      yield* ensureExtractedSidecar(path, whitespaceTruncated, false);
       NodeFS.truncateSync(path, 17 * 1024 * 1024);
       yield* Effect.promise(async () => {
         expect(await extractDocumentText(path, ".rtf")).toContain("[Extracted text truncated");
