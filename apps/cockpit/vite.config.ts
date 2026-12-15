@@ -31,7 +31,7 @@ export default defineConfig({
     },
   },
   assetsInclude: ["**/*.wasm"],
-  plugins: [react(), tailwindcss()],
+  plugins: process.env.VITEST ? [react()] : [react(), tailwindcss()],
   resolve: {
     tsconfigPaths: true,
     dedupe: ["react", "react-dom"],

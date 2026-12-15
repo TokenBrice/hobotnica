@@ -1310,8 +1310,7 @@ it("checks changed source paths through the Windows launcher", () => {
   expect(
     calls.map(({ args }) => args).filter((args) => args.some((arg) => arg.includes("knip"))),
   ).toEqual([
-    ["run", "knip:check:files"],
-    ["run", "knip:check:exports"],
+    ["run", "knip:check:static"],
     ["run", "knip:check:production"],
   ]);
   expect(calls.some(({ args }) => args[0] === "install")).toBe(false);

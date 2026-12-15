@@ -83,7 +83,7 @@ export const layer = Layer.effect(Foo, make);
   APIs. Tests may pass service instances directly. Configuration, immutable values, and deliberate
   callbacks are fine as parameters; they aren't services.
 - **`make`** exists when the module owns construction and stays private unless another module
-  imports it. CI gates unused exports with `vp run knip:check:exports`. Don't write `make = Effect.succeed(...)` to force
+  imports it. CI gates unused exports with `vp run knip:check:static`. Don't write `make = Effect.succeed(...)` to force
   `Layer.effect`; use the constructor that fits, like `Layer.succeed` or `Layer.sync`.
 - **Names.** A module named for its implementation uses plain `make` and `layer`. A port module
   that also holds implementations names them explicitly.
@@ -158,6 +158,6 @@ runtime.
 - Does any handler you touched do more than decode, call, and map errors?
 - Could an agent (MCP) or the CLI use this capability? If not, is that deliberate?
 - Did you extend the domain's existing service before adding a new one?
-- Did you run knip? CI and `vp run check:changed` gate `vp run knip:check:files`, `vp run knip:check:exports`, and `vp run knip:check:production`.
+- Did you run knip? CI and `vp run check:changed` gate `vp run knip:check:static` and `vp run knip:check:production`.
 - Does every directive you added that disables a lint, type-checker, or LSP diagnostic say why, in
   a `-- reason` suffix or a comment above it?

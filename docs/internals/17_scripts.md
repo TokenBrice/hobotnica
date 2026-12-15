@@ -20,9 +20,9 @@ Repository and package scripts are written in TypeScript with Effect and `effect
 
 - **References:** [`scripts/check-knip-production.ts`](../../scripts/check-knip-production.ts) and [`scripts/dev-runner.ts`](../../scripts/dev-runner.ts).
 
-Pre-commit formats and lints staged files. CI and `vp run check:changed` check for unused files and
-dependencies with `knip:check:files`, and for unused exports with `knip:check:exports`. Those count
-tests as entries, so code only tests reach passes. `knip:check:production`
+Pre-commit formats and lints staged files. CI and `vp run check:changed` check for unused files,
+dependencies, and exports with `knip:check:static`. It counts tests as entries, so code only tests
+reach passes. `knip:check:production`
 ([`scripts/check-knip-production.ts`](../../scripts/check-knip-production.ts)) runs `knip --production`,
 where `ignoreExportsUsedInFile: true` skips symbols referenced within their own file and the
 `!`-suffixed `project` negations in `knip.jsonc` drop tests, testkits, and tooling, ratcheting

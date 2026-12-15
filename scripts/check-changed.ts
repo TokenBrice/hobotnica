@@ -1,6 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - hashes inputs with node:crypto and sizes the budget with node:os.
 // Runs CI's fast checks for this branch's changes: format and lint of the
-// changed files, Knip's files and dependencies check, typecheck of the affected
+// changed files, Knip's workspace check, typecheck of the affected
 // packages and their dependents, nearby tests, and desktop tests for desktop changes.
 // A dependency change also gets the unused-patch install check below. CI still
 // runs the full test suites and the jobs listed in the summary.
@@ -790,8 +790,7 @@ export const planChecks = Effect.fn("checkChanged.planChecks")(function* <E>(
         : []),
     ...(runKnip
       ? [
-          { name: "knip", args: ["run", "knip:check:files"] },
-          { name: "knip exports", args: ["run", "knip:check:exports"] },
+          { name: "knip", args: ["run", "knip:check:static"] },
           { name: "knip production", args: ["run", "knip:check:production"] },
         ]
       : []),
