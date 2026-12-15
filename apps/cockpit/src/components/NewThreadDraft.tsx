@@ -74,6 +74,20 @@ const RECENT_THREAD_STATUS_DOT_COLOR: Readonly<Record<ThreadCardStatusKind, stri
   idle: "var(--ink-faint)",
 };
 
+const RECENT_THREAD_STATUS_LABEL: Readonly<Record<ThreadCardStatusKind, string>> = {
+  approval: "Approval",
+  input: "Input",
+  paused: "Paused",
+  preparing: "Preparing",
+  goal: "Goal",
+  working: "Working",
+  waiting: "Waiting",
+  limited: "Limited",
+  failed: "Failed",
+  done: "Done",
+  idle: "Idle",
+};
+
 type WorkspaceChoiceKind = "root" | "worktree" | "existing_worktree";
 
 type ProjectOverride =
@@ -139,8 +153,36 @@ interface LaunchpadRosterCardModel {
   readonly fit: RosterFitLevel;
 }
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+interface InsertedRosterPrefix {
+  readonly rosterId: string;
+  readonly keyword: string;
+  readonly prefix: string;
+}
+
+interface InsertedRosterPrefixMatch {
+  readonly entry: InsertedRosterPrefix;
+  readonly start: number;
+  readonly end: number;
+}
+
+function matchInsertedRosterPrefixes(
+  text: string,
+  entries: ReadonlyArray<InsertedRosterPrefix>,
+): ReadonlyArray<InsertedRosterPrefixMatch> {
+  if (entries.length === 0) return [];
+  const leadingLength = text.match(/^\s*/u)?.[0].length ?? 0;
+  let cursor = leadingLength;
+  const matches: InsertedRosterPrefixMatch[] = [];
+  for (const entry of entries) {
+    if (text.startsWith(entry.prefix, cursor)) {
+      matches.push({ entry, start: cursor, end: cursor + entry.prefix.length });
+      cursor += entry.prefix.length;
+    } else if (text.slice(cursor) === entry.keyword) {
+      matches.push({ entry, start: cursor, end: cursor + entry.keyword.length });
+      cursor += entry.keyword.length;
+    }
+  }
+  return matches;
 }
 
 function resolveSeatPipColor(
@@ -530,29 +572,58 @@ export function NewThreadDraft({
     [effectiveModelSelection, providers, teamRosters],
   );
 
+  const [insertedRosterPrefixes, setInsertedRosterPrefixes] = useState<
+    ReadonlyArray<InsertedRosterPrefix>
+  >([]);
+  const activeInsertedRosterPrefixes = useMemo(
+    () =>
+      matchInsertedRosterPrefixes(draftText, insertedRosterPrefixes).map((match) => match.entry),
+    [draftText, insertedRosterPrefixes],
+  );
+  if (activeInsertedRosterPrefixes.length !== insertedRosterPrefixes.length) {
+    setInsertedRosterPrefixes(activeInsertedRosterPrefixes);
+  }
+
   const handleToggleRosterCard = useCallback(
     (roster: WireTeamRoster) => {
       const keyword = roster.keywords[0]?.trim();
       if (!keyword) return;
-      const isArmed = matchedRosterIds.has(roster.id);
-      const leadingKeywordRe = new RegExp(`^\\s*${escapeRegExp(keyword)}(?:\\s+|$)`, "iu");
+      let nextPrefixes: ReadonlyArray<InsertedRosterPrefix> = activeInsertedRosterPrefixes;
 
       useCockpitStore.getState().updateThreadDraft(NEW_THREAD_DRAFT_KEY, (prev) => {
         const prevSuppressed = prev.suppressedRosterIds ?? EMPTY_SUPPRESSED_IDS;
+        const matchedEntries = matchInsertedRosterPrefixes(prev.text, activeInsertedRosterPrefixes);
+        const liveEntries = matchedEntries.map((item) => item.entry);
+        const isArmed = matchRosters(
+          prev.text,
+          localTeamRosters,
+          repoTeamRosters,
+          prevSuppressed,
+        ).some((entry) => entry.id === roster.id);
+
         if (isArmed) {
-          if (leadingKeywordRe.test(prev.text)) {
-            return {
-              ...prev,
-              text: prev.text.replace(leadingKeywordRe, ""),
-            };
-          }
+          const prefixMatch = matchedEntries.find((item) => item.entry.rosterId === roster.id);
+          nextPrefixes = liveEntries.filter((entry) => entry.rosterId !== roster.id);
+          const nextText = prefixMatch
+            ? `${prev.text.slice(0, prefixMatch.start)}${prev.text.slice(prefixMatch.end)}`
+            : prev.text;
+          const stillMatches = matchRosters(
+            nextText,
+            localTeamRosters,
+            repoTeamRosters,
+            prevSuppressed,
+          ).some((entry) => entry.id === roster.id);
           return {
             ...prev,
-            suppressedRosterIds: prevSuppressed.includes(roster.id)
-              ? prevSuppressed
-              : [...prevSuppressed, roster.id],
+            text: nextText,
+            suppressedRosterIds: stillMatches
+              ? prevSuppressed.includes(roster.id)
+                ? prevSuppressed
+                : [...prevSuppressed, roster.id]
+              : prevSuppressed,
           };
         }
+
         const nextSuppressed = prevSuppressed.filter((id) => id !== roster.id);
         const alreadyInText = matchRosters(
           prev.text,
@@ -560,18 +631,30 @@ export function NewThreadDraft({
           repoTeamRosters,
           nextSuppressed,
         ).some((entry) => entry.id === roster.id);
-        const trimmedStart = prev.text.trimStart();
-        const nextText = alreadyInText
-          ? prev.text
-          : trimmedStart.length === 0
-            ? `${keyword} `
-            : `${keyword} ${trimmedStart}`;
+        if (alreadyInText) {
+          nextPrefixes = liveEntries;
+          return {
+            ...prev,
+            suppressedRosterIds: nextSuppressed,
+          };
+        }
+
+        const leadingWhitespace = prev.text.match(/^\s*/u)?.[0] ?? "";
+        const rest = prev.text.slice(leadingWhitespace.length);
+        const prefix = `${keyword} `;
+        const nextText = `${leadingWhitespace}${prefix}${rest}`;
+        nextPrefixes = [
+          { rosterId: roster.id, keyword, prefix },
+          ...liveEntries.filter((entry) => entry.rosterId !== roster.id),
+        ];
         return {
           ...prev,
           text: nextText,
           suppressedRosterIds: nextSuppressed,
         };
       });
+
+      setInsertedRosterPrefixes(nextPrefixes);
 
       const textarea = composerTextareaRef.current;
       if (textarea) {
@@ -580,7 +663,7 @@ export function NewThreadDraft({
         textarea.setSelectionRange?.(end, end);
       }
     },
-    [composerTextareaRef, localTeamRosters, matchedRosterIds, repoTeamRosters],
+    [activeInsertedRosterPrefixes, composerTextareaRef, localTeamRosters, repoTeamRosters],
   );
 
   const activeRefsFetchKey =
@@ -641,14 +724,8 @@ export function NewThreadDraft({
 
   const liveBranchLabel = useMemo(() => {
     if (!effectiveProject) return null;
-    const fromRefs =
-      refs.find((ref) => ref.current)?.name ??
-      refs.find((ref) => ref.isDefault && !ref.isRemote)?.name ??
-      null;
-    if (fromRefs) return fromRefs;
-    const recentBranch = recentProjectThreads.find((thread) => thread.branch)?.branch ?? null;
-    return recentBranch || workspaceConfig.baseRef || null;
-  }, [effectiveProject, recentProjectThreads, refs, workspaceConfig.baseRef]);
+    return refs.find((ref) => ref.current)?.name ?? null;
+  }, [effectiveProject, refs]);
 
   const activeWorktreeCount = useMemo(() => {
     if (!effectiveProject) return 0;
@@ -1301,6 +1378,9 @@ export function NewThreadDraft({
               <div className="hud-launchpad-recent-list">
                 {recentProjectThreads.map((thread) => {
                   const status = resolveThreadCardStatus(thread);
+                  const statusLabel = t(RECENT_THREAD_STATUS_LABEL[status.kind]);
+                  const threadTitle = thread.title || t("Untitled thread");
+                  const openBesideLabel = t("Open {title} beside", { title: threadTitle });
                   return (
                     <div
                       key={thread.id}
@@ -1315,12 +1395,11 @@ export function NewThreadDraft({
                         <span
                           data-thread-status={status.kind}
                           aria-hidden="true"
-                          className="hud-launchpad-recent-dot"
+                          className="hud-launchpad-recent-dot forced-colors:forced-color-adjust-none forced-colors:border forced-colors:border-[CanvasText]"
                           style={{ backgroundColor: RECENT_THREAD_STATUS_DOT_COLOR[status.kind] }}
                         />
-                        <span className="hud-launchpad-recent-title">
-                          {thread.title || t("Untitled thread")}
-                        </span>
+                        <span className="sr-only">{`${statusLabel}: `}</span>
+                        <span className="hud-launchpad-recent-title">{threadTitle}</span>
                         <span className="hud-launchpad-recent-age">
                           {formatRelativeAge(thread.updatedAt)}
                         </span>
@@ -1330,8 +1409,8 @@ export function NewThreadDraft({
                           type="button"
                           data-recent-open-beside={thread.id}
                           onClick={() => handleOpenBeside(thread.id)}
-                          aria-label={t("Open beside")}
-                          title={t("Open beside")}
+                          aria-label={openBesideLabel}
+                          title={openBesideLabel}
                           className="hud-launchpad-recent-beside"
                         >
                           <Columns2 className="h-3.5 w-3.5" aria-hidden="true" />

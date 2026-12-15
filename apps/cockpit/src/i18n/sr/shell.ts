@@ -66,7 +66,7 @@ export default {
     "Веза: {state}. Измене ће се аутоматски наставити након поновног повезивања.",
   "Connection status": "Стање везе",
   OFFLINE: "ВАН МРЕЖЕ",
-  DRAINING: "ПРИПРЕМА",
+  DRAINING: "ПРАЖЊЕЊЕ",
   "UPDATE READY": "АЖУРИРАЊЕ СПРЕМНО",
   Reconnect: "Повежи поново",
   "Server drain status": "Стање припреме сервера за поновно покретање",

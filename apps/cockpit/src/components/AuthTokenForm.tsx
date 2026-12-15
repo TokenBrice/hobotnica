@@ -50,8 +50,14 @@ export function AuthTokenForm() {
   };
 
   const hasError = Boolean(submitError || lastError);
-  const loopbackHost =
-    typeof window !== "undefined" && window.location?.host ? window.location.host : "127.0.0.1";
+  const loopbackHostname =
+    typeof window !== "undefined" && window.location?.hostname
+      ? window.location.hostname
+      : "localhost";
+  const loopbackEndpoint =
+    typeof window !== "undefined" && window.location?.host
+      ? window.location.host
+      : loopbackHostname;
 
   return (
     <div className="airlock-backdrop h-full w-full overflow-x-hidden overflow-y-auto px-6 text-[var(--ink-primary)]">
@@ -62,7 +68,7 @@ export function AuthTokenForm() {
         >
           <div className="airlock-eyebrow">
             <span className="airlock-eyebrow-label">{t("LOOPBACK AIRLOCK")}</span>
-            <span className="airlock-endpoint">{loopbackHost}</span>
+            <span className="airlock-endpoint">{loopbackEndpoint}</span>
           </div>
 
           <div className="flex items-center gap-3.5">
@@ -85,7 +91,7 @@ export function AuthTokenForm() {
               <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span className="truncate">{t("ZERO PHONE-HOME · LOCAL LOOPBACK ONLY")}</span>
             </span>
-            <span className="airlock-seal-host">127.0.0.1</span>
+            <span className="airlock-seal-host">{loopbackHostname}</span>
           </div>
 
           <form onSubmit={(event) => void handleSubmit(event)} className="mt-5 space-y-4">
