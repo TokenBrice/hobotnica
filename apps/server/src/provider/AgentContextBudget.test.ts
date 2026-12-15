@@ -296,15 +296,20 @@ const RETIRED_TOOLS = [
   "hobotnica_verify_gate_list",
 ] as const;
 
-// Claude Code loads these tools up front instead of behind ToolSearch.
-it.effect("asks Claude Code to load exactly the direct tools up front", () =>
+// Claude Code and Antigravity load these tools up front instead of behind ToolSearch or lazy wrappers.
+it.effect("asks Claude Code and Antigravity to load exactly the direct tools up front", () =>
   Effect.gen(function* () {
     const mcp = yield* McpServer.McpServer;
     const alwaysLoad = mcp.tools.filter(
-      ({ tool }) => tool._meta?.["anthropic/alwaysLoad"] !== undefined,
+      ({ tool }) =>
+        tool._meta?.["anthropic/alwaysLoad"] !== undefined ||
+        tool._meta?.["antigravity/alwaysLoad"] !== undefined,
     );
     for (const { tool } of alwaysLoad) {
-      expect(tool._meta, tool.name).toEqual({ "anthropic/alwaysLoad": true });
+      expect(tool._meta, tool.name).toEqual({
+        "anthropic/alwaysLoad": true,
+        "antigravity/alwaysLoad": true,
+      });
     }
     expect(new Set(alwaysLoad.map(({ tool }) => tool.name))).toEqual(
       new Set(
@@ -331,9 +336,8 @@ it.effect("agent context stays within the committed budget", () =>
     };
     const wave = advertisedTools.find((tool) => tool.name === "delegate_wave");
     expect(wave).toBeDefined();
-    expect(
-      JSON.stringify(wave?.inputSchema.properties?.tasks).match(/WaveTaskTarget/g),
-    ).toHaveLength(1);
+    expect(wave?.inputSchema).not.toHaveProperty("$defs");
+    expect(JSON.stringify(wave?.inputSchema)).not.toContain("$ref");
     expectBudgets([
       ...(Object.keys(measured) as ReadonlyArray<keyof typeof measured>).map(
         (key) => [key, measured[key], budget[key]] as const,

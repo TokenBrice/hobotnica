@@ -1078,7 +1078,8 @@ const withClientInput = Effect.fn("McpHttpServer.withClientInput")(function* <A,
 
 /**
  * `McpServer.registerToolkit` advertises the full codec schema; agents get the compact one.
- * `DIRECT_TOOLS` also carry `anthropic/alwaysLoad`, so Claude Code lists them before searching.
+ * `DIRECT_TOOLS` also carry `anthropic/alwaysLoad` and `antigravity/alwaysLoad`, so Claude Code
+ * and Antigravity load them up front instead of behind ToolSearch or lazy `call_mcp_tool`.
  */
 const withAdvertisedSchemas = Effect.fn("McpHttpServer.withAdvertisedSchemas")(function* <
   Tools extends Record<string, Tool.Any>,
@@ -1101,7 +1102,13 @@ const withAdvertisedSchemas = Effect.fn("McpHttpServer.withAdvertisedSchemas")(f
                 ...options.tool,
                 inputSchema: advertisedJsonSchema(tool),
                 ...(McpToolExposure.DIRECT_TOOLS.has(tool.name)
-                  ? { _meta: { ...options.tool._meta, "anthropic/alwaysLoad": true } }
+                  ? {
+                      _meta: {
+                        ...options.tool._meta,
+                        "anthropic/alwaysLoad": true,
+                        "antigravity/alwaysLoad": true,
+                      },
+                    }
                   : {}),
               }),
             },

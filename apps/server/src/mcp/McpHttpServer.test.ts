@@ -2554,6 +2554,21 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
                 ),
               );
           return {
+            listedTools: rpc("tools/list", {}).pipe(
+              Effect.map(
+                (body) =>
+                  (
+                    body as {
+                      result: {
+                        tools: ReadonlyArray<{
+                          name: string;
+                          _meta?: Readonly<Record<string, unknown>>;
+                        }>;
+                      };
+                    }
+                  ).result.tools,
+              ),
+            ),
             listed: rpc("tools/list", {}).pipe(
               Effect.map((body) =>
                 (body as { result: { tools: ReadonlyArray<{ name: string }> } }).result.tools
@@ -2585,7 +2600,18 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       const other = yield* session(otherAuthorization);
       expect(yield* deferring.listed).toEqual(["delegate_task", "tool_search"]);
       expect(yield* retired.listed).toEqual(["delegate_task", "preview_open", "schedule_task"]);
-      expect(yield* other.listed).toEqual(["delegate_task", "preview_open", "schedule_task"]);
+      const eagerTools = yield* other.listedTools;
+      expect(eagerTools.map((listed) => listed.name).sort()).toEqual([
+        "delegate_task",
+        "preview_open",
+        "schedule_task",
+      ]);
+      expect(eagerTools.find((listed) => listed.name === "delegate_task")?._meta).toEqual({
+        "anthropic/alwaysLoad": true,
+        "antigravity/alwaysLoad": true,
+      });
+      expect(eagerTools.find((listed) => listed.name === "preview_open")?._meta).toBeUndefined();
+      expect(eagerTools.find((listed) => listed.name === "schedule_task")?._meta).toBeUndefined();
       // Unlisted tools stay callable.
       expect((yield* deferring.call("schedule_task", {})).structuredContent).toEqual({});
 

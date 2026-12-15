@@ -82,9 +82,11 @@ is the reference use.
 `tool_search`). A successful `tool_search` stages up to 10 matches, which are listed from then on
 for that credential. Activation is cleared when the credential is revoked.
 
-- **`anthropic/alwaysLoad` derives from `DIRECT_TOOLS`.** [`McpHttpServer.ts`](../../apps/server/src/mcp/McpHttpServer.ts)
-  sets `_meta: { "anthropic/alwaysLoad": true }` on every tool in `DIRECT_TOOLS` and nowhere else,
-  so Claude Code loads that exact set up front instead of hiding it behind its own ToolSearch
+- **`anthropic/alwaysLoad` and `antigravity/alwaysLoad` derive from `DIRECT_TOOLS`.**
+  [`McpHttpServer.ts`](../../apps/server/src/mcp/McpHttpServer.ts) sets
+  `_meta: { "anthropic/alwaysLoad": true, "antigravity/alwaysLoad": true }` on every tool in
+  `DIRECT_TOOLS` and nowhere else, so Claude Code and Antigravity load that exact set up front
+  instead of hiding it behind ToolSearch or lazy `call_mcp_tool`
   ([`AgentContextBudget.test.ts`](../../apps/server/src/provider/AgentContextBudget.test.ts)).
 - Keep a tool out of `DIRECT_TOOLS` unless almost every session needs it before searching; each
   direct tool costs every deferring session context.

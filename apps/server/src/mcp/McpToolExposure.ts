@@ -8,8 +8,8 @@ import * as McpInvocationContext from "./McpInvocationContext.ts";
 export const TOOL_SEARCH = "tool_search";
 
 /**
- * What a deferring client lists before its first search, and what Claude Code is asked to load
- * up front instead of behind its own ToolSearch.
+ * What a deferring client lists before its first search, and what Claude Code and Antigravity
+ * are asked to load up front instead of behind ToolSearch or lazy `call_mcp_tool`.
  */
 export const DIRECT_TOOLS: ReadonlySet<string> = new Set([
   "orchestrator_capabilities",

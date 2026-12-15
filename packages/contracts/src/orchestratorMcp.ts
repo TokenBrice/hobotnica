@@ -280,7 +280,7 @@ const WaveTaskTarget = Schema.Struct({
   driverKind: Schema.optional(ProviderDriverKind),
   model: Schema.optional(TrimmedNonEmptyString),
   options: Schema.optional(OrchestratorMcpTargetOptions),
-}).annotate({ identifier: "WaveTaskTarget" });
+});
 
 // delegate_task's seat fields. Every session already lists delegate_task, so the seat copies of
 // its longest descriptions are dropped.
