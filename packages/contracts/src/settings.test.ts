@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
+import { VoiceCaptureError, VoiceTranscriptionError, isValidLoopbackSttBaseUrl } from "./voice.ts";
 import { ProjectId } from "./baseSchemas.ts";
 import {
   ProviderDriverKind,
@@ -21,6 +22,10 @@ import {
   withIdleCompaction,
 } from "./settings.ts";
 
+const encodeVoiceCaptureError = Schema.encodeSync(Schema.toCodecJson(VoiceCaptureError));
+const encodeVoiceTranscriptionError = Schema.encodeSync(
+  Schema.toCodecJson(VoiceTranscriptionError),
+);
 const decodeServerSettings = Schema.decodeUnknownSync(ServerSettings);
 const encodeProviderInstanceEnvironment = Schema.encodeSync(ProviderInstanceEnvironment);
 const decodeProviderInstanceEnvironment = Schema.decodeSync(ProviderInstanceEnvironment);
@@ -414,5 +419,99 @@ describe("delegation guidance", () => {
     expect(decodePersistedGuidance(`  ${"r".repeat(1_001)}  `)).toBe("r".repeat(1_000));
     expect(decodePersistedGuidance(`${"r".repeat(999)}\u{1F600}`)).toBe("r".repeat(999));
     expect(decodePersistedGuidance("   ")).toBe("");
+  });
+});
+
+describe("voice settings", () => {
+  it("preserves bridge opt-in independently when upgrading old settings", () => {
+    expect(decodeServerSettings({ voice: { externalDictationBridgeEnabled: true } }).voice).toEqual(
+      {
+        enabled: false,
+        externalDictationBridgeEnabled: true,
+        shortcut: {
+          code: "KeyV",
+          key: "v",
+          altKey: true,
+          ctrlKey: false,
+          shiftKey: false,
+          metaKey: false,
+        },
+        shortcutMode: "auto",
+        customWords: [],
+        cleanup: { enabled: false, consentedAt: null, modelSelection: null, correctionCue: "" },
+        deviceId: null,
+        language: "auto",
+        maxDurationMs: 300000,
+        local: { baseUrl: "http://127.0.0.1:8000", model: "Systran/faster-whisper-small" },
+      },
+    );
+    for (const maxDurationMs of [4999, 5000.5, 300001]) {
+      expect(() => decodeServerSettingsPatch({ voice: { maxDurationMs } })).toThrow();
+    }
+  });
+  it("validates dictionary and shortcut bounds and decodes partial cleanup settings", () => {
+    expect(
+      decodeServerSettings({ voice: { cleanup: { correctionCue: "  исправка  " } } }).voice.cleanup,
+    ).toEqual({
+      enabled: false,
+      consentedAt: null,
+      modelSelection: null,
+      correctionCue: "исправка",
+    });
+    for (const voice of [
+      { customWords: Array.from({ length: 101 }, () => ({ term: "word" })) },
+      { customWords: [{ term: "word", aliases: Array(9).fill("word") }] },
+      { customWords: [{ term: "x".repeat(129) }] },
+      { customWords: [{ term: "word", aliases: [" "] }] },
+      { shortcutMode: "invalid" },
+      { cleanup: { correctionCue: "x".repeat(65) } },
+    ])
+      expect(() => decodeServerSettingsPatch({ voice })).toThrow();
+  });
+  it("accepts literal loopback hosts with optional ports and paths", () => {
+    for (const url of ["http://127.255.0.1:8080", "https://localhost/stt/", "http://[::1]:8000"]) {
+      expect(isValidLoopbackSttBaseUrl(url)).toBe(true);
+    }
+  });
+  it.each([
+    "http://user:pass@localhost",
+    "http://localhost?query",
+    "http://localhost#fragment",
+    "http://localhost?",
+    "file://localhost",
+    "http://127.1",
+    "http://127.000.0.1",
+    "http://127.0.0.256",
+    "http://0.0.0.0",
+    "http://[::]",
+    "http://192.168.1.1",
+    "http://169.254.169.254",
+    "https://example.org",
+    "http://127.0.0.1.example.org",
+    "not a URL",
+  ])("rejects %s", (baseUrl) => {
+    expect(isValidLoopbackSttBaseUrl(baseUrl)).toBe(false);
+    expect(() => decodeServerSettingsPatch({ voice: { local: { baseUrl } } })).toThrow();
+  });
+  it("omits internal causes from both RPC errors", () => {
+    const cause = new Error("private");
+    const capture = new VoiceCaptureError({ code: "busy", detail: "Busy", cause });
+    const transcription = new VoiceTranscriptionError({
+      code: "timeout",
+      detail: "Timeout",
+      cause,
+    });
+    expect(capture.cause).toBe(cause);
+    expect(transcription.cause).toBe(cause);
+    expect(encodeVoiceCaptureError(capture)).toEqual({
+      _tag: "VoiceCaptureError",
+      code: "busy",
+      detail: "Busy",
+    });
+    expect(encodeVoiceTranscriptionError(transcription)).toEqual({
+      _tag: "VoiceTranscriptionError",
+      code: "timeout",
+      detail: "Timeout",
+    });
   });
 });

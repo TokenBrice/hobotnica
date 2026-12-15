@@ -1,3 +1,4 @@
+import { VoiceDictionary } from "./voice.ts";
 import * as Schema from "effect/Schema";
 
 import { IsoDateTime, ProjectId, TrimmedNonEmptyString } from "./baseSchemas.ts";
@@ -23,6 +24,7 @@ export const OrchestrationProjectShell = Schema.Struct({
   projectIcon: Schema.optional(Schema.NullOr(ReceivedProjectIcon)),
   scripts: Schema.Array(ProjectScript),
   fileDefaultInteractionMode: Schema.optional(Schema.NullOr(ProviderInteractionMode)),
+  voiceDictionary: Schema.optional(VoiceDictionary),
   repoTeamRosters: Schema.optional(Schema.Array(TeamRoster)),
   // Absent from older servers; that means a single-folder project.
   trackedFolders: Schema.optional(ProjectTrackedFolders),

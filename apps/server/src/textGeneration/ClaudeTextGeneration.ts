@@ -182,12 +182,17 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
     S["DecodingServices"] | Scope.Scope
   > {
     const workingDirectory =
-      operation === "generateThreadTitle"
+      operation === "generateThreadTitle" || operation === "cleanTranscript"
         ? yield* fileSystem
             .makeTempDirectoryScoped({ prefix: "hobotnica-claude-title-" })
             .pipe(
               Effect.mapError((cause) =>
-                normalizeCliError("claude", operation, cause, "Failed to create title directory"),
+                normalizeCliError(
+                  "claude",
+                  operation,
+                  cause,
+                  "Failed to create an isolated working directory",
+                ),
               ),
             )
         : cwd;
@@ -230,7 +235,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       fastModeDescriptor?.type === "boolean" ? fastModeDescriptor.currentValue : undefined;
     const launchArgSettings = yield* readClaudeLaunchArgSettings({
       settings: claudeSettings,
-      cwd,
+      cwd: operation === "cleanTranscript" ? workingDirectory : cwd,
       fileSystem,
       path,
     }).pipe(

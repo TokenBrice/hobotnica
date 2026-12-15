@@ -1,5 +1,5 @@
 import { SHORTCUT } from "../../state/workspaceShortcuts.ts";
-import { Keyboard, Server, SlidersHorizontal, Users } from "lucide-react";
+import { Keyboard, Mic, Server, SlidersHorizontal, Users } from "lucide-react";
 import type { ReactNode } from "react";
 import { useT } from "../../i18n/index.ts";
 import type { SettingsModalTab } from "../../state/cockpitStore.ts";
@@ -18,6 +18,7 @@ export const NAV_TABS: ReadonlyArray<NavTabItem> = [
     icon: <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />,
   },
   { id: "teams", label: "Teams & Rosters", icon: <Users className="h-3.5 w-3.5 shrink-0" /> },
+  { id: "voice", label: "Voice", icon: <Mic className="h-3.5 w-3.5 shrink-0" /> },
   { id: "keybindings", label: "Keybindings", icon: <Keyboard className="h-3.5 w-3.5 shrink-0" /> },
 ];
 

@@ -1,6 +1,13 @@
 import * as Schema from "effect/Schema";
 
-import { IsoDateTime, PositiveInt, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { VoiceRemoteStatePhase } from "./voice.ts";
+import {
+  NonNegativeInt,
+  IsoDateTime,
+  PositiveInt,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
 
 export const ClaudeVilleFocusInput = Schema.Struct({
   mode: Schema.optionalKey(Schema.Literal("follow")),
@@ -68,7 +75,41 @@ export const CockpitUiInsertDraftCommand = Schema.Struct({
   receivedAt: IsoDateTime,
 });
 
-export const CockpitUiCommand = Schema.Union([CockpitUiFocusCommand, CockpitUiInsertDraftCommand]);
+export const DictationDraftMode = Schema.Literals(["append", "replace"]);
+export const DictationDraftInput = Schema.Struct({
+  text: Schema.String,
+  threadId: Schema.optionalKey(Schema.String),
+  mode: Schema.optionalKey(DictationDraftMode),
+});
+
+export const CockpitUiInsertDictationCommand = Schema.Struct({
+  type: Schema.Literal("insertDictation"),
+  source: Schema.Literals(["external_dictation", "voice_control"]),
+  rawText: Schema.optionalKey(Schema.String),
+  cleaned: Schema.optionalKey(Schema.Boolean),
+  targetThreadId: Schema.NullOr(ThreadId),
+  text: Schema.String,
+  mode: DictationDraftMode,
+  receivedAt: IsoDateTime,
+});
+
+export const CockpitUiVoiceStateCommand = Schema.Struct({
+  type: Schema.Literal("voiceStateChanged"),
+  source: Schema.Literal("voice_control"),
+  captureId: Schema.NullOr(Schema.String),
+  phase: VoiceRemoteStatePhase,
+  targetThreadId: Schema.NullOr(ThreadId),
+  startedAtMs: Schema.optionalKey(NonNegativeInt),
+  truncatedByCap: Schema.optionalKey(Schema.Boolean),
+  errorMessage: Schema.optionalKey(Schema.String),
+});
+export type CockpitUiVoiceStateCommand = typeof CockpitUiVoiceStateCommand.Type;
+export const CockpitUiCommand = Schema.Union([
+  CockpitUiVoiceStateCommand,
+  CockpitUiFocusCommand,
+  CockpitUiInsertDraftCommand,
+  CockpitUiInsertDictationCommand,
+]);
 export type CockpitUiCommand = typeof CockpitUiCommand.Type;
 
 export const CockpitSubscribeUiCommandsInput = Schema.Struct({

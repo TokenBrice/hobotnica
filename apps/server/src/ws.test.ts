@@ -86,6 +86,7 @@ import * as ServerConfigModule from "./config.ts";
 import { USAGE_LIMITS_COMMAND } from "./lib/usageLimits.ts";
 import * as FeatureFlags from "@hobotnica/shared/FeatureFlags";
 import * as ServerSettings from "./serverSettings.ts";
+import * as VoiceSessionService from "./voice/VoiceSessionService.ts";
 
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
@@ -1037,6 +1038,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(WorkspaceEntries.WorkspaceEntries)({}),
   Layer.mock(TaskFolders.TaskFolders)({}),
   Layer.mock(WorktreeSetupTracker.WorktreeSetupTracker)({}),
+  Layer.mock(VoiceSessionService.VoiceSessionService)({}),
   FeatureFlags.layerTest(),
 );
 

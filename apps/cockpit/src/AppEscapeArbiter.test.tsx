@@ -8,6 +8,7 @@ import { act } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { registerVoiceBridge, setVoiceShortcutRecorderActive } from "./state/voiceBridge.ts";
 import { App } from "./App.tsx";
 import { buildMessageDispatch } from "./state/cockpitHelpers.ts";
 import { beginDraftSubmission, endDraftSubmission } from "./state/boardFeedbackRouting.ts";
@@ -666,6 +667,58 @@ describe("App topmost-layer Escape arbiter", () => {
 
     pressEscape();
     expect(lightbox()).toBeNull();
+  });
+
+  it("leaves Settings open for the voice recorder to consume Escape", async () => {
+    await act(async () => {
+      root.render(<App />);
+      useCockpitStore.getState().openSettingsModal("voice");
+      await vi.dynamicImportSettled();
+    });
+    setVoiceShortcutRecorderActive(true);
+    try {
+      pressEscape();
+      expect(useCockpitStore.getState().settingsModalOpen).toBe(true);
+    } finally {
+      setVoiceShortcutRecorderActive(false);
+    }
+    pressEscape();
+    expect(useCockpitStore.getState().settingsModalOpen).toBe(false);
+  });
+
+  it("closes overlays before cancelling voice even with the composer focused", async () => {
+    await act(async () => {
+      root.render(<App />);
+      await vi.dynamicImportSettled();
+    });
+    const cancelActive = vi.fn(() => true);
+    const unregister = registerVoiceBridge({ cancelActive, onRuntimeReset: vi.fn() });
+    try {
+      await act(async () => {
+        useCockpitStore.getState().setCommandPaletteOpen(true);
+        await vi.dynamicImportSettled();
+      });
+      pressEscape();
+      expect(useCockpitStore.getState().commandPaletteOpen).toBe(false);
+      act(() => useCockpitStore.getState().setNavOverlayOpen(true));
+      pressEscape();
+      expect(useCockpitStore.getState().navOverlayOpen).toBe(false);
+      expect(cancelActive).not.toHaveBeenCalled();
+      const field = composerTextarea();
+      const event = new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        field.focus();
+        field.dispatchEvent(event);
+      });
+      expect(event.defaultPrevented).toBe(true);
+      expect(cancelActive).toHaveBeenCalledOnce();
+    } finally {
+      unregister();
+    }
   });
 
   it("closes the runtime popover from the single arbiter, beneath modals and one layer per Escape", async () => {

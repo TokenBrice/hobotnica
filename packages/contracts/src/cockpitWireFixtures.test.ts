@@ -9,6 +9,8 @@ import * as Rpc from "effect/rpc/Rpc";
 import * as RpcMessage from "effect/rpc/RpcMessage";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as Schema from "effect/Schema";
+import { CockpitUiVoiceStateCommand } from "./cockpitUi.ts";
+import { VoiceStatusResult, VoiceCaptureSessionEvent } from "./voice.ts";
 import { format } from "vite-plus/fmt";
 
 import goldenFixture from "./__fixtures__/orchestrationV2.golden.json" with { type: "json" };
@@ -188,6 +190,11 @@ const serverConfigStreamCodec = Schema.toCodecJson(ServerConfigStreamEvent);
 const encodeServerConfigStreamEvent = Schema.encodeSync(serverConfigStreamCodec);
 const decodeServerConfigStreamEvent = Schema.decodeUnknownSync(serverConfigStreamCodec);
 
+const encodeVoiceState = Schema.encodeSync(Schema.toCodecJson(CockpitUiVoiceStateCommand));
+const encodeVoiceStatusResult = Schema.encodeSync(Schema.toCodecJson(VoiceStatusResult));
+const encodeVoiceCaptureSessionEvent = Schema.encodeSync(
+  Schema.toCodecJson(VoiceCaptureSessionEvent),
+);
 const encodeCockpitUiCommand = Schema.encodeSync(Schema.toCodecJson(CockpitUiCommand));
 
 const commandOutputCodec = Schema.toCodecJson(OrchestrationV2CommandOutputFrame);
@@ -478,6 +485,7 @@ function buildCockpitWireGoldenFixtures() {
     autoPull: false,
     faviconPath: null,
     projectIcon: null,
+    voiceDictionary: [{ term: "Хоботница", aliases: ["octopus"] }],
     repoTeamRosters: [
       {
         id: "repo-council",
@@ -2882,6 +2890,46 @@ function buildCockpitWireGoldenFixtures() {
 
   const auxiliary = {
     ...buildSubagentWireFixtures(),
+    voiceState: toPlainJson(
+      encodeVoiceState({
+        type: "voiceStateChanged",
+        source: "voice_control",
+        phase: "cleaning",
+        captureId: "voice-1",
+        targetThreadId: null,
+      }),
+    ),
+    voiceStatus: toPlainJson(
+      encodeVoiceStatusResult({
+        platformSupported: true,
+        pwRecordAvailable: true,
+        pipewireSocketPresent: true,
+        activeCaptureId: null,
+        devices: [{ id: "mic", label: "Microphone" }],
+        issues: [],
+      }),
+    ),
+    voiceCaptureEvent: toPlainJson(
+      encodeVoiceCaptureSessionEvent({
+        type: "completed",
+        captureId: "capture-1",
+        text: "Hello",
+        rawText: "Hello",
+        cleaned: false,
+        durationMs: 1300,
+        truncatedByCap: false,
+      }),
+    ),
+    insertDictation: toPlainJson(
+      encodeCockpitUiCommand({
+        type: "insertDictation",
+        source: "external_dictation",
+        targetThreadId: THREAD_ID,
+        text: "Здраво",
+        mode: "append",
+        receivedAt: T0_ISO,
+      }),
+    ),
     insertDraft: toPlainJson(
       encodeCockpitUiCommand({
         type: "insertDraft",

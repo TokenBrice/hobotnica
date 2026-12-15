@@ -953,3 +953,50 @@ describe("synchronized model preferences", () => {
     ).toEqual([{ provider: otherProvider, model: "sol" }]);
   });
 });
+
+it("merges nested voice changes and explicitly clears a selected device", () => {
+  const initial = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+    voice: { deviceId: "mic", enabled: true, local: { model: "whisper" } },
+  });
+  const updated = applyServerSettingsPatch(initial, {
+    voice: { deviceId: null, local: { baseUrl: "http://localhost:8888" } },
+  });
+  expect(updated.voice).toEqual({
+    ...initial.voice,
+    deviceId: null,
+    local: { baseUrl: "http://localhost:8888", model: "whisper" },
+  });
+  expect(initial.voice.deviceId).toBe("mic");
+});
+
+it("replaces voice shortcuts, words and pinned models without retaining previous options", () => {
+  const initial = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+    voice: {
+      customWords: [{ term: "old", aliases: ["prior"] }, { term: "extra" }],
+      cleanup: {
+        enabled: true,
+        correctionCue: "actually",
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "first",
+          options: [{ id: "thinking", value: true }],
+        },
+      },
+    },
+  });
+  const replacement = { instanceId: ProviderInstanceId.make("claudeAgent"), model: "second" };
+  const updated = applyServerSettingsPatch(initial, {
+    voice: {
+      shortcut: null,
+      customWords: [{ term: "new" }],
+      cleanup: { modelSelection: replacement },
+    },
+  });
+  expect(updated.voice.shortcut).toBeNull();
+  expect(updated.voice.customWords).toEqual([{ term: "new" }]);
+  expect(updated.voice.cleanup).toEqual({ ...initial.voice.cleanup, modelSelection: replacement });
+  expect(
+    applyServerSettingsPatch(updated, { voice: { cleanup: { modelSelection: null } } }).voice
+      .cleanup.modelSelection,
+  ).toBeNull();
+});

@@ -272,6 +272,20 @@ user messages, plans, and tool output in the ordinary sanitizer path.
   the client. The desktop startup color is persisted via atomic rename in a
   `0600` `$HOBOTNICA_HOME/theme-bg` file. The desktop accepts a regular,
   non-symlink file containing exactly one lowercase RGB hex color.
+- **Dictation** accepts loopback POSTs without cookies. The server creates the
+  shared `0600` `dictation-bridge-token` when either Voice Mode or external
+  dictation is enabled and validates the file on every request. A token holder
+  can control microphone capture through `/api/integrations/dictation/control`
+  (8 KiB limit) only while Voice Mode is enabled. The separate external
+  dictation opt-in gates `/api/integrations/dictation/draft` (32 KiB limit).
+  Drafts go to one visible, authenticated local-owner cockpit window and
+  cannot request submission. Only a user action in Cockpit can queue a send.
+  A local owner WebSocket may stop, cancel or skip cleanup for a CLI recording
+  by its exact capture ID. WebSocket recordings stay scoped to the initiating
+  connection. Neither endpoint is exposed through MCP.
+  Speech recognition is loopback-only. Optional transcript cleanup requires
+  recorded consent and a selected model. Only that selection receives the
+  transcript, draft context and spelling hints, with no fallback provider.
 - **GitHobotnica drafts** enter through loopback-only
   `POST /api/integrations/githobotnica/draft`. It rejects cookies even alongside
   a bearer and checks the dedicated `0600` `githobotnica-bridge-token` with the same
@@ -317,7 +331,7 @@ Until the rewrite succeeds, a restart can reload the revoked session from the la
 - **Signed assets, Markdown media & workspace paths:** [`apps/server/src/assets/AssetAccess.ts`](apps/server/src/assets/AssetAccess.ts), [`apps/server/src/assets/AssetSigner.ts`](apps/server/src/assets/AssetSigner.ts), [`apps/server/src/assets/MarkdownMedia.ts`](apps/server/src/assets/MarkdownMedia.ts), [`apps/server/src/workspace/WorkspacePaths.ts`](apps/server/src/workspace/WorkspacePaths.ts)
 - **HTML preview browser:** [`apps/server/src/preview/PreviewBrowser.ts`](apps/server/src/preview/PreviewBrowser.ts), [`apps/server/src/mcp/PreviewAutomationBroker.ts`](apps/server/src/mcp/PreviewAutomationBroker.ts)
 - **Provider isolation:** DeepSeek pools in [`packages/provider-deepseek/src/server/admission.ts`](packages/provider-deepseek/src/server/admission.ts), [`packages/provider-deepseek/src/server/overlays.ts`](packages/provider-deepseek/src/server/overlays.ts)
-- **ClaudeVille bridge, portrait proxy, Hyprland focus & workstation integrations:** [`apps/server/src/bridge/ClaudeVilleBridge.ts`](apps/server/src/bridge/ClaudeVilleBridge.ts), [`apps/server/src/bridge/claudeVilleProtocol.ts`](apps/server/src/bridge/claudeVilleProtocol.ts), [`apps/server/src/bridge/loopbackPeerUid.ts`](apps/server/src/bridge/loopbackPeerUid.ts), [`apps/server/src/bridge/HyprlandFocus.ts`](apps/server/src/bridge/HyprlandFocus.ts), [`apps/server/src/bridge/WaylandPresenceService.ts`](apps/server/src/bridge/WaylandPresenceService.ts), [`apps/server/src/bridge/ThemeSyncService.ts`](apps/server/src/bridge/ThemeSyncService.ts), [`apps/server/src/bridge/GitHobotnicaDraft.ts`](apps/server/src/bridge/GitHobotnicaDraft.ts), [`apps/server/src/http.ts`](apps/server/src/http.ts)
+- **ClaudeVille bridge, portrait proxy, Hyprland focus & workstation integrations:** [`apps/server/src/bridge/ClaudeVilleBridge.ts`](apps/server/src/bridge/ClaudeVilleBridge.ts), [`apps/server/src/bridge/claudeVilleProtocol.ts`](apps/server/src/bridge/claudeVilleProtocol.ts), [`apps/server/src/bridge/loopbackPeerUid.ts`](apps/server/src/bridge/loopbackPeerUid.ts), [`apps/server/src/bridge/HyprlandFocus.ts`](apps/server/src/bridge/HyprlandFocus.ts), [`apps/server/src/bridge/WaylandPresenceService.ts`](apps/server/src/bridge/WaylandPresenceService.ts), [`apps/server/src/bridge/ThemeSyncService.ts`](apps/server/src/bridge/ThemeSyncService.ts), [`apps/server/src/bridge/GitHobotnicaDraft.ts`](apps/server/src/bridge/GitHobotnicaDraft.ts), [`apps/server/src/bridge/DictationDraft.ts`](apps/server/src/bridge/DictationDraft.ts), [`apps/server/src/bridge/draftBridge.ts`](apps/server/src/bridge/draftBridge.ts), [`apps/server/src/http.ts`](apps/server/src/http.ts)
 - **Cockpit sanitization, CSP & iframe discipline:** [`apps/cockpit/src/markdown/sanitizeHtml.ts`](apps/cockpit/src/markdown/sanitizeHtml.ts), [`apps/cockpit/src/components/HtmlRenderFrame.tsx`](apps/cockpit/src/components/HtmlRenderFrame.tsx), [`apps/cockpit/src/styles/cssAudit.test.ts`](apps/cockpit/src/styles/cssAudit.test.ts), [`apps/server/src/http.ts`](apps/server/src/http.ts) (SPA and asset CSP headers)
 - **Desktop shell (`apps/desktop`):** [`apps/desktop/src/main.rs`](apps/desktop/src/main.rs), [`apps/desktop/src/config.rs`](apps/desktop/src/config.rs), [`apps/desktop/src/navigation.rs`](apps/desktop/src/navigation.rs), [`apps/desktop/src/webview.rs`](apps/desktop/src/webview.rs), [`apps/desktop/tauri.conf.json`](apps/desktop/tauri.conf.json), [`apps/desktop/capabilities/default.json`](apps/desktop/capabilities/default.json)
 - **Stock `~/.t3` isolation:** [`packages/shared/src/devHome.ts`](packages/shared/src/devHome.ts), [`apps/server/src/config.ts`](apps/server/src/config.ts), [`apps/desktop/src/config.rs`](apps/desktop/src/config.rs), [`packaging/linux/install-user-service.sh`](packaging/linux/install-user-service.sh), [`packaging/linux/hobotnica-open.sh`](packaging/linux/hobotnica-open.sh)

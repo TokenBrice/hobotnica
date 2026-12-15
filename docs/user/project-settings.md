@@ -16,6 +16,7 @@ Open **Settings** anytime with `Ctrl+S` (`Cmd+,` on macOS) or from the gear on t
   - **Integrations** contains desktop notifications, Wayland and Hyprland presence, ClaudeVille portraits, the bridge status and **Test Connection**.
   - **System** shows the running build and lets you open the server's `settings.json` in your editor.
 - **Teams & Rosters**: Create, edit, and delete [team rosters](./subagents.md#team-rosters), override rosters a repository shares in `hobotnica.json`, and set **Delegation guidance**, up to 1,000 characters of rules the orchestrating agent reads as `operatorGuidance`.
+- **Voice**: Set up [microphone dictation](./voice.md), choose a local speech-to-text service, record a shortcut, set the trigger mode, manage spellings, opt into model cleanup or enable the external dictation bridge.
 - **Keybindings**: Read-only shortcut reference (letter shortcuts follow your active Latin keyboard layout and are AZERTY-safe; number-row shortcuts use physical number-row keys).
 
 ## Change the interface language

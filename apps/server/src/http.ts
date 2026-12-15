@@ -1,5 +1,10 @@
 import * as Mime from "effect/http/Mime";
-import { CockpitFocusRequest, EnvironmentHttpApi } from "@hobotnica/contracts";
+import { VoiceSessionService } from "./voice/VoiceSessionService.ts";
+import {
+  CockpitFocusRequest,
+  DictationControlInput,
+  EnvironmentHttpApi,
+} from "@hobotnica/contracts";
 import {
   injectMcpAppCookieBootstrap,
   injectMcpAppDocumentBootstrap,
@@ -29,6 +34,7 @@ import { ProjectionStoreV2 } from "./orchestration-v2/ProjectionStore.ts";
 import * as ClaudeVilleBridge from "./bridge/ClaudeVilleBridge.ts";
 import { isClaudeVilleMood, type ClaudeVillePortraitQuery } from "./bridge/claudeVilleProtocol.ts";
 import * as CockpitUiCommandHub from "./bridge/CockpitUiCommandHub.ts";
+import * as DictationDraft from "./bridge/DictationDraft.ts";
 import * as GitHobotnicaDraft from "./bridge/GitHobotnicaDraft.ts";
 import * as HyprlandFocus from "./bridge/HyprlandFocus.ts";
 import { ASSET_ROUTE_PREFIX, readMcpAppHtml, resolveAsset } from "./assets/AssetAccess.ts";
@@ -839,48 +845,102 @@ const readBoundedUtf8Body = Effect.fnUntraced(function* (
   });
 });
 
+const draftRoute = Effect.fnUntraced(function* (
+  path: `/${string}`,
+  maxBytes: number,
+  bridge: {
+    readonly verifyToken: (bearer: string) => Effect.Effect<boolean>;
+    readonly isEnabled?: Effect.Effect<boolean>;
+    readonly receive: (
+      body: string,
+    ) => Effect.Effect<{ readonly ok: true } | { readonly ok: false; readonly status: number }>;
+  },
+  disabledError = "bridge_disabled",
+) {
+  const policy = yield* LoopbackGuard.resolveActivePolicy;
+
+  return HttpRouter.add(
+    "POST",
+    path,
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const json = (body: object, status: number) =>
+        HttpServerResponse.jsonUnsafe(body, { status, headers: { "cache-control": "no-store" } });
+      const peer = Option.getOrUndefined(
+        Option.orElse(request.peerAddress, () => request.remoteAddress),
+      );
+      if (peer === undefined || !LoopbackGuard.isLoopbackPeerAddress(peer)) {
+        return json({ error: "non_loopback_peer" }, 403);
+      }
+      const guard = LoopbackGuard.checkHttpServerRequest(request, {
+        ...policy,
+        allowNonLoopback: false,
+      });
+      if (!guard.ok) return LoopbackGuard.rejectionResponse(guard);
+      if (request.headers.cookie !== undefined) return json({ error: "cookies_forbidden" }, 403);
+
+      const bearer = parseBearerToken(request);
+      if (bearer === undefined || !(yield* bridge.verifyToken(bearer))) {
+        return json({ error: "unauthorized" }, 401);
+      }
+
+      if (bridge.isEnabled && !(yield* bridge.isEnabled)) {
+        return json({ error: disabledError }, 403);
+      }
+
+      const body = yield* readBoundedUtf8Body(request, maxBytes).pipe(Effect.result);
+      if (body._tag === "Failure") {
+        return body.failure._tag === "BoundedUtf8BodyError" && body.failure.reason === "too_large"
+          ? json({ error: "body_too_large" }, 413)
+          : json({ error: "invalid_request" }, 400);
+      }
+      const result = yield* bridge.receive(body.success);
+      return json(result, result.ok ? 200 : result.status);
+    }),
+  );
+});
+
 export const layerGitHobotnicaDraftRoute = Layer.unwrap(
-  Effect.gen(function* () {
-    const bridge = yield* GitHobotnicaDraft.GitHobotnicaDraft;
-    const policy = yield* LoopbackGuard.resolveActivePolicy;
-
-    return HttpRouter.add(
-      "POST",
+  Effect.flatMap(GitHobotnicaDraft.GitHobotnicaDraft, (bridge) =>
+    draftRoute(
       GitHobotnicaDraft.GITHOBOTNICA_DRAFT_PATH,
-      Effect.gen(function* () {
-        const request = yield* HttpServerRequest.HttpServerRequest;
-        const json = (body: object, status: number) =>
-          HttpServerResponse.jsonUnsafe(body, { status, headers: { "cache-control": "no-store" } });
-        const peer = Option.getOrUndefined(
-          Option.orElse(request.peerAddress, () => request.remoteAddress),
-        );
-        if (peer === undefined || !LoopbackGuard.isLoopbackPeerAddress(peer)) {
-          return json({ error: "non_loopback_peer" }, 403);
-        }
-        const guard = LoopbackGuard.checkHttpServerRequest(request, {
-          ...policy,
-          allowNonLoopback: false,
-        });
-        if (!guard.ok) return LoopbackGuard.rejectionResponse(guard);
-        if (request.headers.cookie !== undefined) return json({ error: "cookies_forbidden" }, 403);
+      GitHobotnicaDraft.GITHOBOTNICA_DRAFT_MAX_BYTES,
+      bridge,
+    ),
+  ),
+);
 
-        const bearer = parseBearerToken(request);
-        if (bearer === undefined || !(yield* bridge.verifyToken(bearer))) {
-          return json({ error: "unauthorized" }, 401);
-        }
+export const layerDictationDraftRoute = Layer.unwrap(
+  Effect.flatMap(DictationDraft.DictationDraft, (bridge) =>
+    draftRoute(
+      DictationDraft.DICTATION_DRAFT_PATH,
+      DictationDraft.DICTATION_DRAFT_MAX_BYTES,
+      bridge,
+    ),
+  ),
+);
 
-        const body = yield* readBoundedUtf8Body(
-          request,
-          GitHobotnicaDraft.GITHOBOTNICA_DRAFT_MAX_BYTES,
-        ).pipe(Effect.result);
-        if (body._tag === "Failure") {
-          return body.failure._tag === "BoundedUtf8BodyError" && body.failure.reason === "too_large"
-            ? json({ error: "body_too_large" }, 413)
-            : json({ error: "invalid_request" }, 400);
-        }
-        const result = yield* bridge.receive(body.success);
-        return json(result, result.ok ? 200 : result.status);
-      }),
+export const DICTATION_CONTROL_PATH = "/api/integrations/dictation/control";
+const decodeControl = Schema.decodeUnknownEffect(Schema.fromJsonString(DictationControlInput));
+export const layerDictationControlRoute = Layer.unwrap(
+  Effect.gen(function* () {
+    const bridge = yield* DictationDraft.DictationDraft;
+    const sessions = yield* VoiceSessionService;
+    return yield* draftRoute(
+      DICTATION_CONTROL_PATH,
+      8 * 1024,
+      {
+        verifyToken: bridge.verifyToken,
+        isEnabled: bridge.isVoiceControlEnabled,
+        receive: (body) =>
+          decodeControl(body).pipe(
+            Effect.flatMap(sessions.control),
+            Effect.orElseSucceed(
+              () => ({ ok: false, status: 400, error: "invalid_request" }) as const,
+            ),
+          ),
+      },
+      "voice_disabled",
     );
   }),
 );

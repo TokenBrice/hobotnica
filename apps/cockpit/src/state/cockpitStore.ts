@@ -22,6 +22,12 @@ import {
   signInWithToken as defaultSignInWithToken,
   uploadAttachmentFile as defaultUploadAttachmentFile,
 } from "../wire/httpClient.ts";
+import {
+  notifyVoiceRuntimeReset,
+  notifyRemoteVoiceState,
+  notifyRemoteDictation,
+  remoteVoiceDraftKey,
+} from "./voiceBridge.ts";
 import { checkpoint } from "./threadReading.ts";
 import { CockpitRpcClient } from "../wire/rpcClient.ts";
 import { deriveAttentionInbox } from "./attentionInbox.ts";
@@ -77,6 +83,7 @@ import {
 import type { StoreContext, StoreRuntime } from "./store/context.ts";
 import { createDraftsSlice } from "./store/draftsSlice.ts";
 import { createLaunchSlice } from "./store/launchSlice.ts";
+import { NEW_THREAD_DRAFT_KEY } from "./store/pendingLaunch.ts";
 import { createProjectsSlice } from "./store/projectsSlice.ts";
 import { createRpcActions } from "./store/rpcActions.ts";
 import { createServerSettingsSlice } from "./store/serverSettingsSlice.ts";
@@ -182,6 +189,8 @@ function createSessionResetState() {
     consumedModelPickerOpenNonce: 0,
     inspectorSteerDraftsByChildKey: {},
     prRefreshGeneration: 0,
+    voiceBusyDraftKey: null,
+    lastDictationUndo: null,
     pendingGitHobotnicaDrafts: [],
     freshContextByThreadId: new Map(),
     draftsByThreadId: {},
@@ -471,6 +480,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
     };
 
     const markUnauthenticated = () => {
+      notifyVoiceRuntimeReset();
       syncServerTheme(null, { storage });
       set({
         ...INITIAL_ATTENTION_STATE,
@@ -1169,6 +1179,27 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
     const applyCockpitUiCommand = (rawCommand: unknown) => {
       const command = validateCockpitUiCommand(rawCommand);
       if (command === null) return;
+      if (command.type === "voiceStateChanged") {
+        notifyRemoteVoiceState(command);
+        return;
+      }
+      if (command.type === "insertDictation") {
+        const remote = command.source === "voice_control";
+        const draftKey =
+          command.targetThreadId ??
+          (remote ? remoteVoiceDraftKey() : null) ??
+          get().activeThreadId ??
+          NEW_THREAD_DRAFT_KEY;
+        get().applyExternalDictation({
+          draftKey,
+          text: command.text,
+          mode: command.mode,
+          rawText: command.rawText,
+          cleaned: command.cleaned,
+        });
+        if (remote) notifyRemoteDictation(draftKey);
+        return;
+      }
       if (command.type === "insertDraft") {
         const entry: PendingGitHobotnicaDraft = { ...command, id: newClientId("ghdraft") };
         set((state) => ({
@@ -1325,6 +1356,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       ...subagents.actions,
       ...launches.actions,
       ...createRpcActions(ctx),
+      getVoiceRuntime: () => ({ epoch: runtime.epoch, client: ctx.connectedClient() }),
 
       flushUnsavedWork: () => {
         drafts.flushPersistedDrafts();
@@ -1788,6 +1820,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
 
       reset: () => {
         runtime.epoch += 1;
+        notifyVoiceRuntimeReset();
         drafts.cancelPersistTimer();
         drafts.forgetUploads();
         shellReadyForLaunch = false;

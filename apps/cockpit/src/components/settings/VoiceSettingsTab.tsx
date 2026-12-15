@@ -1,0 +1,836 @@
+import type {
+  WireVoiceStatusResult,
+  WireVoiceSettings,
+  WireVoiceShortcutBinding,
+  WireModelSelection,
+  WireVoiceTestEndpointResult,
+} from "@hobotnica/contracts/cockpitWireTypes";
+import { Cable, Mic, AudioLines, Keyboard, BookOpen, Sparkles } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useT } from "../../i18n/index.ts";
+import { useCockpitStore } from "../../state/cockpitStore.ts";
+import { errorMessageOf } from "../../state/valueHelpers.ts";
+import { isImeKeyEvent } from "../../state/cockpitHelpers.ts";
+import { setVoiceShortcutRecorderActive } from "../../state/voiceBridge.ts";
+import { SHORTCUT, workspaceCommand } from "../../state/workspaceShortcuts.ts";
+import { KEYBINDING_REFERENCE_ROWS } from "./KeybindingsTab.tsx";
+import { HudSelect } from "../HudSelect.tsx";
+import {
+  encodeModelSelectionKey,
+  decodeModelSelectionKey,
+  SettingsGroup,
+  SettingsRow,
+  SettingsSwitchRow,
+  useSettingsPatch,
+} from "./shared.tsx";
+
+// Match the wire validator, including its rejection of normalized shorthand or octal IPv4.
+function isLoopback(value: string) {
+  const host = /^https?:\/\/(\[::1\]|localhost|127(?:\.\d{1,3}){3})(?::\d+)?(?:\/|$)/i.exec(
+    value,
+  )?.[1];
+  if (!host || /[?#\\\p{Cc}]/u.test(value)) return false;
+  try {
+    return new URL(value).hostname === host.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+function useVoiceStatus() {
+  const [status, setStatus] = useState<WireVoiceStatusResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const disposeRef = useRef<(() => void) | null>(null);
+  const load = useCallback(() => {
+    disposeRef.current?.();
+    let disposed = false;
+    const { getVoiceRuntime, getVoiceStatus } = useCockpitStore.getState();
+    const { epoch } = getVoiceRuntime();
+    const current = () => !disposed && epoch === getVoiceRuntime().epoch;
+    void getVoiceStatus({}).then(
+      (response) => {
+        if (current()) setStatus(response);
+      },
+      (reason: unknown) => {
+        if (current()) setError(errorMessageOf(reason));
+      },
+    );
+    const cleanup = () => {
+      disposed = true;
+    };
+    disposeRef.current = cleanup;
+    return cleanup;
+  }, []);
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- Probe the server's PipeWire devices when opening Voice.
+  useEffect(() => {
+    load();
+    return () => {
+      disposeRef.current?.();
+      disposeRef.current = null;
+    };
+  }, [load]);
+  const refresh = () => {
+    setStatus(null);
+    setError(null);
+    load();
+  };
+  return { status, error, refresh };
+}
+
+export function VoiceSettingsTab({
+  onActionError,
+}: {
+  readonly onActionError: (message: string | null) => void;
+}) {
+  const t = useT("preferences");
+  const voice = useCockpitStore((state) => state.settings?.voice);
+  const { savingField, runPatch } = useSettingsPatch(onActionError);
+  const saving = savingField === "voice";
+  const dictationEnabled = voice?.externalDictationBridgeEnabled === true;
+  const { status, error, refresh } = useVoiceStatus();
+  const probing = !status && error === null;
+  const ready =
+    status?.platformSupported && status.pwRecordAvailable && status.pipewireSocketPresent;
+  const deviceId = voice?.deviceId ?? "";
+  const [urlInput, setUrlInput] = useState<string | null>(null);
+  const [modelInput, setModelInput] = useState<string | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [result, setResult] = useState<WireVoiceTestEndpointResult | null>(null);
+  if (!voice) return <span role="status">{t("Loading...")}</span>;
+  const { local } = voice;
+  const baseUrl = (urlInput ?? local.baseUrl).trim();
+  const model = (modelInput ?? local.model).trim();
+  const validUrl = isLoopback(baseUrl);
+  const valid = validUrl && model.length > 0;
+  const changed = baseUrl !== local.baseUrl || model !== local.model;
+  const test = async () => {
+    const { getVoiceRuntime, testVoiceEndpoint } = useCockpitStore.getState();
+    const { epoch } = getVoiceRuntime();
+    setTesting(true);
+    setResult(null);
+    try {
+      const response = await testVoiceEndpoint({ baseUrl, model });
+      if (epoch === getVoiceRuntime().epoch) setResult(response);
+    } catch (reason) {
+      if (epoch === getVoiceRuntime().epoch)
+        setResult({ ok: false, latencyMs: 0, detail: errorMessageOf(reason) });
+    } finally {
+      setTesting(false);
+    }
+  };
+  return (
+    <div className="stg-stack">
+      <SettingsGroup
+        id="settings-group-voice"
+        title={t("Voice capture")}
+        icon={<Mic size={16} />}
+        meta={
+          <span
+            role="status"
+            className="stg-stamp"
+            data-tone={probing ? "muted" : ready ? "ready" : "warn"}
+          >
+            {probing ? t("Checking...") : ready ? t("Ready") : t("Unavailable")}
+          </span>
+        }
+      >
+        <SettingsSwitchRow
+          id="settings-voice-enabled"
+          title={t("Enable voice recording")}
+          description={t("Record into the composer and review the transcript before sending.")}
+          checked={voice.enabled}
+          disabled={saving}
+          onToggle={(enabled) => void runPatch("voice", { voice: { enabled } })}
+        />
+        <SettingsRow
+          label={t("PipeWire and pw-record")}
+          description={
+            status &&
+            t("PipeWire: {socket} · pw-record: {recorder}", {
+              socket: status.pipewireSocketPresent ? t("Ready") : t("Unavailable"),
+              recorder: status.pwRecordAvailable ? t("Ready") : t("Unavailable"),
+            })
+          }
+          control={
+            <button type="button" className="stg-btn" disabled={probing} onClick={refresh}>
+              {t("Refresh")}
+            </button>
+          }
+          footer={
+            <>
+              {error && (
+                <p role="alert" className="stg-note" data-tone="fail">
+                  {error}
+                </p>
+              )}
+              {status?.issues.map((issue) => (
+                <p key={issue.code} role="alert" className="stg-note" data-tone="warn">
+                  {issue.message}
+                </p>
+              ))}
+            </>
+          }
+        />
+        <SettingsRow
+          labelFor="settings-voice-device"
+          label={t("Microphone input")}
+          control={
+            <HudSelect
+              id="settings-voice-device"
+              className="w-full"
+              value={deviceId}
+              disabled={saving}
+              onChange={(event) =>
+                void runPatch("voice", { voice: { deviceId: event.target.value || null } })
+              }
+            >
+              <option value="">{t("System default")}</option>
+              {deviceId && !status?.devices.some((device) => device.id === deviceId) ? (
+                <option value={deviceId}>{deviceId}</option>
+              ) : null}
+              {status?.devices.map((device) => (
+                <option key={device.id} value={device.id}>
+                  {device.label}
+                </option>
+              ))}
+            </HudSelect>
+          }
+        />
+        <SettingsRow
+          labelFor="settings-voice-duration"
+          label={t("Maximum duration")}
+          control={
+            <HudSelect
+              id="settings-voice-duration"
+              className="w-full"
+              value={voice.maxDurationMs}
+              disabled={saving}
+              onChange={(event) =>
+                void runPatch("voice", { voice: { maxDurationMs: Number(event.target.value) } })
+              }
+            >
+              {![60_000, 120_000, 180_000, 300_000].includes(voice.maxDurationMs) ? (
+                <option value={voice.maxDurationMs}>
+                  {t("{seconds} s", { seconds: Math.round(voice.maxDurationMs / 1000) })}
+                </option>
+              ) : null}
+              {[60, 120, 180, 300].map((seconds) => (
+                <option key={seconds} value={seconds * 1000}>
+                  {t("{seconds} s", { seconds })}
+                </option>
+              ))}
+            </HudSelect>
+          }
+        />
+      </SettingsGroup>
+      <ShortcutSettings voice={voice} saving={saving} runPatch={runPatch} />
+      <SettingsGroup
+        id="settings-group-speech"
+        title={t("Local speech-to-text")}
+        icon={<AudioLines size={16} />}
+      >
+        <SettingsRow
+          labelFor="settings-voice-url"
+          label={t("Loopback base URL")}
+          control={
+            <input
+              id="settings-voice-url"
+              type="url"
+              className="stg-input"
+              data-mono="true"
+              maxLength={2048}
+              disabled={saving || testing}
+              value={urlInput ?? local.baseUrl}
+              aria-invalid={!validUrl}
+              onChange={(event) => {
+                setUrlInput(event.target.value);
+                setResult(null);
+              }}
+            />
+          }
+          footer={
+            !validUrl && (
+              <p className="stg-note" role="alert" data-tone="fail">
+                {t(
+                  "Use HTTP or HTTPS on localhost, 127.x.x.x or [::1] without credentials, query or fragment.",
+                )}
+              </p>
+            )
+          }
+        />
+        <SettingsRow
+          labelFor="settings-voice-model"
+          label={t("Model")}
+          control={
+            <input
+              id="settings-voice-model"
+              className="stg-input"
+              data-mono="true"
+              maxLength={256}
+              disabled={saving || testing}
+              value={modelInput ?? local.model}
+              aria-invalid={!model}
+              onChange={(event) => {
+                setModelInput(event.target.value);
+                setResult(null);
+              }}
+            />
+          }
+        />
+        <SettingsRow
+          label={t("Speech endpoint")}
+          description={t("Test reachability without recording audio.")}
+          control={
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                className="stg-btn"
+                disabled={!valid || testing || saving}
+                onClick={() => void test()}
+              >
+                {testing ? t("Testing...") : t("Test connection")}
+              </button>
+              <button
+                type="button"
+                className="stg-btn"
+                data-variant="primary"
+                disabled={!changed || !valid || testing || saving}
+                onClick={() =>
+                  void runPatch(
+                    "voice",
+                    { voice: { local: { baseUrl, model } } },
+                    {
+                      onSuccess: () => {
+                        setUrlInput(null);
+                        setModelInput(null);
+                      },
+                    },
+                  )
+                }
+              >
+                {t("Save")}
+              </button>
+            </div>
+          }
+          footer={
+            result && (
+              <p
+                className="stg-note"
+                role={result.ok ? "status" : "alert"}
+                data-tone={result.ok ? "ready" : "fail"}
+              >
+                {result.ok
+                  ? t("OK · {latency} ms", { latency: result.latencyMs })
+                  : (result.detail ?? t("Connection failed"))}
+              </p>
+            )
+          }
+        />
+        <SettingsRow
+          labelFor="settings-voice-language"
+          label={t("Language")}
+          control={
+            <HudSelect
+              id="settings-voice-language"
+              className="w-full"
+              value={voice.language}
+              disabled={saving}
+              onChange={(event) =>
+                void runPatch("voice", { voice: { language: event.target.value } })
+              }
+            >
+              {!["auto", "en", "sr", "de", "fr", "es", "ru"].includes(voice.language) ? (
+                <option value={voice.language}>{voice.language}</option>
+              ) : null}
+              <option value="auto">{t("Auto (multilingual)")}</option>
+              <option value="en">{t("English")}</option>
+              <option value="sr">{t("Serbian")}</option>
+              <option value="de">{t("German")}</option>
+              <option value="fr">{t("French")}</option>
+              <option value="es">{t("Spanish")}</option>
+              <option value="ru">{t("Russian")}</option>
+            </HudSelect>
+          }
+        />
+      </SettingsGroup>
+      <DictionarySettings voice={voice} saving={saving} runPatch={runPatch} />
+      <CleanupSettings voice={voice} saving={saving} runPatch={runPatch} />
+      <SettingsGroup
+        id="settings-group-dictation"
+        title={t("External dictation bridge")}
+        icon={<Cable size={16} />}
+      >
+        <SettingsSwitchRow
+          id="settings-external-dictation"
+          title={t("External dictation bridge")}
+          description={t(
+            "Let a local dictation tool add or replace draft text without sending it.",
+          )}
+          checked={dictationEnabled}
+          disabled={saving}
+          onToggle={(nextChecked) => {
+            void runPatch("voice", { voice: { externalDictationBridgeEnabled: nextChecked } });
+          }}
+        />
+        {dictationEnabled ? (
+          <div className="stg-row">
+            <dl className="stg-facts">
+              <dt>{t("Loopback URL")}</dt>
+              <dd>POST /api/integrations/dictation/draft</dd>
+              <dt>{t("Token path")}</dt>
+              <dd>$HOBOTNICA_HOME/userdata/secrets/dictation-bridge-token</dd>
+            </dl>
+          </div>
+        ) : null}
+      </SettingsGroup>
+    </div>
+  );
+}
+
+interface VoiceGroupProps {
+  readonly voice: WireVoiceSettings;
+  readonly saving: boolean;
+  readonly runPatch: ReturnType<typeof useSettingsPatch>["runPatch"];
+}
+
+const defaultShortcut: WireVoiceShortcutBinding = {
+  code: "KeyV",
+  key: "v",
+  altKey: true,
+  ctrlKey: false,
+  shiftKey: false,
+  metaKey: false,
+};
+
+function formatShortcut(binding: WireVoiceShortcutBinding) {
+  const { ctrlKey, altKey, shiftKey, metaKey, key, code } = binding;
+  const label = key.length === 1 && key.trim() ? key.toUpperCase() : code;
+  return [ctrlKey && "Ctrl", altKey && "Alt", shiftKey && "Shift", metaKey && "Meta", label]
+    .filter(Boolean)
+    .join("+");
+}
+
+function ShortcutSettings({ voice, saving, runPatch }: VoiceGroupProps) {
+  const t = useT("preferences");
+  const [recording, setRecording] = useState(false);
+  const conflict = voice.shortcut && workspaceCommand(voice.shortcut);
+  const action =
+    conflict && KEYBINDING_REFERENCE_ROWS.find((row) => row.shortcut === SHORTCUT[conflict]);
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- Own the window keyboard while the recorder is armed, including Escape outside the button.
+  useEffect(() => {
+    if (!recording) return;
+    setVoiceShortcutRecorderActive(true);
+    const cancel = () => setRecording(false);
+    const capture = (event: KeyboardEvent) => {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (event.repeat || isImeKeyEvent(event)) return;
+      const { code, key, altKey, ctrlKey, shiftKey, metaKey } = event;
+      if (key === "Escape") return cancel();
+      if (
+        ["Shift", "Control", "Alt", "Meta", "AltGraph"].includes(key) ||
+        !code ||
+        code === "Unidentified"
+      )
+        return;
+      cancel();
+      void runPatch("voice", {
+        voice: { shortcut: { code, key, altKey, ctrlKey, shiftKey, metaKey } },
+      });
+    };
+    window.addEventListener("keydown", capture, true);
+    window.addEventListener("blur", cancel);
+    return () => {
+      setVoiceShortcutRecorderActive(false);
+      window.removeEventListener("keydown", capture, true);
+      window.removeEventListener("blur", cancel);
+    };
+  }, [recording, runPatch]);
+
+  return (
+    <SettingsGroup
+      id="settings-group-voice-shortcut"
+      icon={<Keyboard size={16} />}
+      title={t("Shortcut & trigger")}
+    >
+      <SettingsRow
+        label={t("Shortcut")}
+        description={
+          <kbd className="cockpit-kbd">
+            {voice.shortcut ? formatShortcut(voice.shortcut) : t("None")}
+          </kbd>
+        }
+        control={
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              className="stg-btn"
+              aria-pressed={recording}
+              disabled={saving}
+              onClick={() => setRecording(!recording)}
+            >
+              {recording ? t("Press a key...") : t("Record shortcut")}
+            </button>
+            <button
+              type="button"
+              className="stg-btn"
+              disabled={saving || recording || !voice.shortcut}
+              onClick={() => void runPatch("voice", { voice: { shortcut: null } })}
+            >
+              {t("Clear")}
+            </button>
+            <button
+              type="button"
+              className="stg-btn"
+              disabled={saving || recording}
+              onClick={() => void runPatch("voice", { voice: { shortcut: defaultShortcut } })}
+            >
+              {t("Reset")}
+            </button>
+          </div>
+        }
+        footer={
+          action && (
+            <p className="stg-note" data-tone="warn">
+              {t("Voice takes priority over {action} ({shortcut}).", {
+                action: t(action.description),
+                shortcut: action.shortcut,
+              })}
+            </p>
+          )
+        }
+      />
+      <SettingsRow
+        labelFor="settings-voice-trigger"
+        label={t("Trigger mode")}
+        description={t("In Auto, tap to toggle or hold for at least 300 ms and release to stop.")}
+        control={
+          <HudSelect
+            id="settings-voice-trigger"
+            className="w-full"
+            value={voice.shortcutMode}
+            disabled={saving || recording}
+            onChange={(event) => {
+              const shortcutMode = event.target.value;
+              if (shortcutMode === "auto" || shortcutMode === "hold" || shortcutMode === "toggle")
+                void runPatch("voice", { voice: { shortcutMode } });
+            }}
+          >
+            <option value="auto">{t("Auto (tap or hold)")}</option>
+            <option value="hold">{t("Hold (push-to-talk)")}</option>
+            <option value="toggle">{t("Toggle")}</option>
+          </HudSelect>
+        }
+        footer={
+          <p className="stg-note">
+            {t("Global Hyprland bindings can run {start}, {stop} or {toggle}.", {
+              start: "hobotnica voice start",
+              stop: "hobotnica voice stop",
+              toggle: "hobotnica voice toggle",
+            })}
+          </p>
+        }
+      />
+    </SettingsGroup>
+  );
+}
+
+function DictionarySettings({ voice: { customWords }, saving, runPatch }: VoiceGroupProps) {
+  const t = useT("preferences");
+  const projects = useCockpitStore((state) => state.shell.projectsById);
+  const [word, setWord] = useState("");
+  const [alternatives, setAlternatives] = useState("");
+  const term = word.trim().normalize("NFC");
+  const aliases = alternatives
+    .split(",")
+    .map((alias) => alias.trim().normalize("NFC"))
+    .filter(Boolean);
+  const full = customWords.length >= 100;
+  const invalid = aliases.length > 8 || aliases.some((alias) => alias.length > 128);
+  const duplicate = customWords.some(
+    (entry) => entry.term.normalize("NFC").toLowerCase() === term.toLowerCase(),
+  );
+  const canAdd =
+    !saving && !full && !invalid && !duplicate && term.length > 0 && term.length <= 128;
+  return (
+    <SettingsGroup
+      id="settings-group-voice-dictionary"
+      icon={<BookOpen size={16} />}
+      title={t("Dictionary")}
+      meta={<span className="stg-stamp">{customWords.length}/100</span>}
+    >
+      <SettingsRow
+        stacked
+        label={t("Personal words")}
+        description={t(
+          "Add preferred spellings and up to 8 spoken aliases per term. Each can have up to 128 characters.",
+        )}
+        control={
+          <form
+            className="flex flex-wrap gap-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!canAdd) return;
+              const entry = aliases.length ? { term, aliases } : { term };
+              void runPatch(
+                "voice",
+                { voice: { customWords: [...customWords, entry] } },
+                {
+                  onSuccess: () => {
+                    setWord("");
+                    setAlternatives("");
+                  },
+                },
+              );
+            }}
+          >
+            <input
+              className="stg-input"
+              disabled={saving || full}
+              aria-label={t("Term")}
+              placeholder={t("Term")}
+              maxLength={128}
+              value={word}
+              onChange={(event) => setWord(event.target.value)}
+            />
+            <input
+              className="stg-input"
+              disabled={saving || full}
+              aria-label={t("Aliases (comma-separated)")}
+              placeholder={t("Aliases (comma-separated)")}
+              value={alternatives}
+              aria-invalid={invalid}
+              onChange={(event) => setAlternatives(event.target.value)}
+            />
+            <button type="submit" className="stg-btn" disabled={!canAdd}>
+              {t("Add")}
+            </button>
+          </form>
+        }
+        footer={
+          duplicate && (
+            <p className="stg-note" data-tone="warn">
+              {t("This term is already in your dictionary.")}
+            </p>
+          )
+        }
+      />
+      {customWords.map(({ term, aliases }, index) => (
+        <SettingsRow
+          key={term}
+          nested
+          label={term}
+          description={aliases?.join(", ")}
+          control={
+            <button
+              type="button"
+              className="stg-btn"
+              disabled={saving}
+              aria-label={t("Remove {term}", { term })}
+              onClick={() =>
+                void runPatch("voice", {
+                  voice: { customWords: customWords.filter((_, i) => i !== index) },
+                })
+              }
+            >
+              {t("Remove")}
+            </button>
+          }
+        />
+      ))}
+      {Object.values(projects).map((project) =>
+        project.voiceDictionary?.length ? (
+          <SettingsRow
+            key={project.id}
+            label={t("{project} · hobotnica.json", { project: project.title })}
+            description={project.voiceDictionary.map((entry) => entry.term).join(", ")}
+          />
+        ) : null,
+      )}
+    </SettingsGroup>
+  );
+}
+
+function CleanupSettings({ voice: { cleanup }, saving, runPatch }: VoiceGroupProps) {
+  const t = useT("preferences");
+  const providers = useCockpitStore((state) => state.providers);
+  const settings = useCockpitStore((state) => state.settings)!;
+  const [cue, setCue] = useState<string | null>(null);
+  const [generator, setGenerator] = useState<string | null>(null);
+  const [model, setModel] = useState("");
+  const selected = encodeModelSelectionKey(cleanup.modelSelection);
+  const choices = new Map<string, string>();
+  const addModel = (selection: WireModelSelection, label: string) => {
+    choices.set(encodeModelSelectionKey(selection), label + " / " + selection.model);
+  };
+  const generators = Object.entries(settings.textGenerators).filter(([, config]) => config.enabled);
+  for (const [instanceId, config] of generators) {
+    const selection = settings.textGenerationModelSelection;
+    if (selection.instanceId === instanceId) addModel(selection, config.label || instanceId);
+  }
+  for (const provider of providers) {
+    const { instanceId } = provider;
+    if (
+      !provider.enabled ||
+      provider.supportsTextGeneration === false ||
+      Object.hasOwn(settings.textGenerators, instanceId)
+    )
+      continue;
+    for (const model of provider.models) {
+      if (model.supportsTextGeneration !== false)
+        addModel({ instanceId, model: model.slug }, provider.displayName || instanceId);
+    }
+  }
+  if (cleanup.modelSelection && !choices.has(selected))
+    addModel(cleanup.modelSelection, cleanup.modelSelection.instanceId);
+  const select = (modelSelection: WireModelSelection | null) =>
+    runPatch(
+      "voice",
+      { voice: { cleanup: { modelSelection, enabled: false, consentedAt: null } } },
+      {
+        onSuccess: () => {
+          setGenerator(null);
+          setModel("");
+        },
+      },
+    );
+  const correctionCue = (cue ?? cleanup.correctionCue).trim();
+  return (
+    <SettingsGroup
+      id="settings-group-voice-cleanup"
+      icon={<Sparkles size={16} />}
+      title={t("Transcript cleanup (optional)")}
+    >
+      <SettingsRow
+        labelFor="settings-voice-cleanup-model"
+        label={t("Cleanup model")}
+        control={
+          <HudSelect
+            id="settings-voice-cleanup-model"
+            className="w-full"
+            value={generator === null ? selected : generator}
+            disabled={saving}
+            onChange={(event) => {
+              const value = event.target.value;
+              if (generators.some(([id]) => id === value)) {
+                setGenerator(value);
+                setModel("");
+              } else void select(decodeModelSelectionKey(value));
+            }}
+          >
+            <option value="">{t("Select a model...")}</option>
+            {Array.from(choices, ([key, label]) => (
+              <option key={key} value={key}>
+                {label}
+              </option>
+            ))}
+            {generators.map(([id, config]) => (
+              <option key={id} value={id}>
+                {t("{generator} / Enter model ID...", { generator: config.label || id })}
+              </option>
+            ))}
+          </HudSelect>
+        }
+        footer={
+          generator !== null && (
+            <div className="flex flex-wrap gap-2">
+              <input
+                className="stg-input"
+                aria-label={t("Model ID")}
+                placeholder={t("Model ID")}
+                disabled={saving}
+                value={model}
+                onChange={(event) => setModel(event.target.value)}
+              />
+              <button
+                type="button"
+                className="stg-btn"
+                disabled={saving || !model.trim()}
+                onClick={() => void select({ instanceId: generator, model: model.trim() })}
+              >
+                {t("Save")}
+              </button>
+              <button
+                type="button"
+                className="stg-btn"
+                disabled={saving}
+                onClick={() => setGenerator(null)}
+              >
+                {t("Cancel")}
+              </button>
+            </div>
+          )
+        }
+      />
+      <SettingsSwitchRow
+        id="settings-voice-cleanup-enabled"
+        title={t("Enable transcript cleanup")}
+        description={t(
+          "By enabling cleanup, you agree to send raw transcripts, spelling hints and optional draft context only to the selected model. Cleanup runs in an empty directory outside your repository. It never switches models or providers.",
+        )}
+        checked={cleanup.enabled}
+        disabled={saving || !cleanup.modelSelection || generator !== null}
+        onToggle={(enabled) =>
+          void runPatch("voice", {
+            voice: {
+              cleanup: enabled
+                ? { enabled, consentedAt: cleanup.consentedAt ?? new Date().toISOString() }
+                : { enabled },
+            },
+          })
+        }
+      />
+      {cleanup.consentedAt !== null && (
+        <SettingsRow
+          nested
+          label={t("Cleanup consent")}
+          control={
+            <button
+              type="button"
+              className="stg-btn"
+              disabled={saving}
+              onClick={() =>
+                void runPatch("voice", {
+                  voice: { cleanup: { enabled: false, consentedAt: null } },
+                })
+              }
+            >
+              {t("Revoke consent")}
+            </button>
+          }
+        />
+      )}
+      <SettingsRow
+        label={t("Correction cue")}
+        labelFor="settings-voice-cue"
+        description={t("A phrase that signals a correction, such as “actually”.")}
+        control={
+          <div className="flex items-center gap-2">
+            <input
+              className="stg-input"
+              id="settings-voice-cue"
+              maxLength={64}
+              disabled={saving}
+              value={cue ?? cleanup.correctionCue}
+              onChange={(event) => setCue(event.target.value)}
+            />
+            <button
+              type="button"
+              className="stg-btn"
+              disabled={saving || correctionCue === cleanup.correctionCue}
+              onClick={() =>
+                void runPatch(
+                  "voice",
+                  { voice: { cleanup: { correctionCue } } },
+                  { onSuccess: () => setCue(null) },
+                )
+              }
+            >
+              {t("Save")}
+            </button>
+          </div>
+        }
+      />
+    </SettingsGroup>
+  );
+}

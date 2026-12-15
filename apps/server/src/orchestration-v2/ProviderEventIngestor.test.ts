@@ -246,6 +246,7 @@ it.effect("takes a hub's reset for an unreset usage_limit, then refreshes the sn
         generateBranchName: () => Effect.die("unused"),
         generateCommitMessage: () => Effect.die("unused"),
         generatePrContent: () => Effect.die("unused"),
+        cleanTranscript: () => Effect.die("unused"),
         generateThreadTitle: () => Effect.die("unused"),
       },
       snapshot: {

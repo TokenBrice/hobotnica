@@ -8,6 +8,27 @@ import type * as Duration from "effect/Duration";
 import type * as RpcGroup from "effect/rpc/RpcGroup";
 import type * as Schema from "effect/Schema";
 
+import type {
+  VoiceShortcutBinding,
+  VoiceShortcutMode,
+  VoiceDictionaryEntry,
+  VoiceCleanupSettings,
+  VoiceSkipCleanupInput,
+  VoiceSkipCleanupResult,
+  VoiceLocalSttSettings,
+  VoiceSettings,
+  VoiceAudioDevice,
+  VoiceStatusIssue,
+  VoiceStatusResult,
+  VoiceCaptureSessionInput,
+  VoiceCaptureSessionEvent,
+  VoiceStopCaptureInput,
+  VoiceStopCaptureResult,
+  VoiceCancelCaptureInput,
+  VoiceCancelCaptureResult,
+  VoiceTestEndpointInput,
+  VoiceTestEndpointResult,
+} from "../src/voice.ts";
 import type { AcpRegistryUrlAuthAction } from "../src/acpRegistry.ts";
 import type {
   AssetCreateMarkdownMediaUrlsInput,
@@ -45,7 +66,9 @@ import type {
   ClaudeVilleFocusStatus,
   CockpitFocusRequest,
   CockpitSubscribeUiCommandsInput,
+  CockpitUiVoiceStateCommand,
   CockpitUiCommand,
+  CockpitUiInsertDictationCommand,
   CockpitUiInsertDraftCommand,
 } from "../src/cockpitUi.ts";
 import type {
@@ -1209,6 +1232,26 @@ export type WireProjectSettingsOverrides = JsonEmitted<typeof ProjectSettingsOve
 export type WireTextGeneratorConfig = JsonEmitted<typeof TextGeneratorConfig>;
 export type WireTeamRosterSeat = JsonEmitted<typeof TeamRosterSeat>;
 export type WireTeamRoster = JsonEmitted<typeof TeamRoster>;
+export type WireVoiceShortcutBinding = JsonEmitted<typeof VoiceShortcutBinding>;
+export type WireVoiceShortcutMode = JsonEmitted<typeof VoiceShortcutMode>;
+export type WireVoiceDictionaryEntry = JsonEmitted<typeof VoiceDictionaryEntry>;
+export type WireVoiceCleanupSettings = JsonEmitted<typeof VoiceCleanupSettings>;
+export type WireVoiceSkipCleanupInput = JsonEncoded<typeof VoiceSkipCleanupInput>;
+export type WireVoiceSkipCleanupResult = JsonEmitted<typeof VoiceSkipCleanupResult>;
+export type WireCockpitUiVoiceStateCommand = JsonEmitted<typeof CockpitUiVoiceStateCommand>;
+export type WireVoiceLocalSttSettings = JsonEmitted<typeof VoiceLocalSttSettings>;
+export type WireVoiceSettings = JsonEmitted<typeof VoiceSettings>;
+export type WireVoiceAudioDevice = JsonEmitted<typeof VoiceAudioDevice>;
+export type WireVoiceStatusIssue = JsonEmitted<typeof VoiceStatusIssue>;
+export type WireVoiceStatusResult = JsonEmitted<typeof VoiceStatusResult>;
+export type WireVoiceCaptureSessionInput = JsonEncoded<typeof VoiceCaptureSessionInput>;
+export type WireVoiceCaptureSessionEvent = JsonEmitted<typeof VoiceCaptureSessionEvent>;
+export type WireVoiceStopCaptureInput = JsonEncoded<typeof VoiceStopCaptureInput>;
+export type WireVoiceStopCaptureResult = JsonEmitted<typeof VoiceStopCaptureResult>;
+export type WireVoiceCancelCaptureInput = JsonEncoded<typeof VoiceCancelCaptureInput>;
+export type WireVoiceCancelCaptureResult = JsonEmitted<typeof VoiceCancelCaptureResult>;
+export type WireVoiceTestEndpointInput = JsonEncoded<typeof VoiceTestEndpointInput>;
+export type WireVoiceTestEndpointResult = JsonEmitted<typeof VoiceTestEndpointResult>;
 /** Keys older servers may not send yet. */
 export type WireServerSettings = PartialKeys<
   JsonEmitted<typeof ServerSettings>,
@@ -1216,6 +1259,7 @@ export type WireServerSettings = PartialKeys<
   | "delegationGuidance"
   | "quotaFailoverChain"
   | "defaultInteractionMode"
+  | "voice"
   | "waylandPresence"
   | "desktopNotifications"
   | "themePreference"
@@ -1354,6 +1398,9 @@ export type WireCockpitFocusRequest = JsonEncoded<typeof CockpitFocusRequest>;
 export type WireCockpitUiCommand = Extract<
   JsonEmitted<typeof CockpitUiCommand>,
   { readonly type: "focus" }
+>;
+export type WireCockpitUiInsertDictationCommand = JsonEmitted<
+  typeof CockpitUiInsertDictationCommand
 >;
 export type WireCockpitUiInsertDraftCommand = JsonEncoded<typeof CockpitUiInsertDraftCommand>;
 export type WireCockpitUiCommandEvent = EncodedWsRpcMap["cockpit.subscribeUiCommands"]["response"];

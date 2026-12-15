@@ -312,7 +312,7 @@ collect_extra_path() {
   }
 
   add_dir "$(dirname "$NODE_BIN")"
-  for cmd in codex claude agy glm-acp-agent hyprctl; do
+  for cmd in codex claude agy glm-acp-agent hyprctl pw-record wpctl pactl; do
     resolved_cmd="$(command -v "$cmd" 2>/dev/null || true)"
     if [[ -n "$resolved_cmd" ]]; then
       add_dir "$(dirname "$resolved_cmd")"
@@ -340,6 +340,11 @@ warn_missing_systemd_env() {
   fi
   if ! printf '%s\n' "$sd_env" | grep -Eq '^(Z_AI_API_KEY|ZAI_API_KEY)=.+'; then
     printf 'Warning: neither Z_AI_API_KEY nor ZAI_API_KEY is set in `systemctl --user show-environment`; GLM ACP sessions may fail to authenticate until imported.\n' >&2
+  fi
+  local runtime="${PIPEWIRE_RUNTIME_DIR:-${XDG_RUNTIME_DIR:-}}"
+  if { command -v pw-record >/dev/null 2>&1 || [[ -n "$runtime" && -S "$runtime/${PIPEWIRE_REMOTE:-pipewire-0}" ]]; } &&
+     { ! grep -q '^PIPEWIRE_RUNTIME_DIR=.' <<<"$sd_env" || ! grep -q '^PIPEWIRE_REMOTE=.' <<<"$sd_env"; }; then
+    printf 'Warning: PIPEWIRE_RUNTIME_DIR or PIPEWIRE_REMOTE is missing from the systemd user environment. Voice uses PipeWire defaults. For a custom socket, run systemctl --user import-environment PIPEWIRE_RUNTIME_DIR PIPEWIRE_REMOTE.\n' >&2
   fi
   if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" || "${current_desktop,,}" == *hyprland* ]] &&
      ! printf '%s\n' "$sd_env" | grep -Eq '^HYPRLAND_INSTANCE_SIGNATURE=.+'; then

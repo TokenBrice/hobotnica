@@ -262,14 +262,22 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       const models = yield* getModels;
       const requestedModel = modelSelection.model;
       const listed = models.filter((candidate) => !candidate.isCustom);
+      const exactMatch =
+        models.find((candidate) => candidate.slug === requestedModel)?.slug ??
+        // Managed snapshots omit configured custom models; send those as requested.
+        readCustomModelEntries(effectiveConfig.customModels).find(
+          (entry) => entry.slug === requestedModel,
+        )?.slug;
+      if (operation === "cleanTranscript" && models.length > 0 && exactMatch === undefined) {
+        return yield* new TextGenerationError({
+          operation,
+          detail: `Pinned Codex model '${requestedModel}' is not available for transcript cleanup.`,
+        });
+      }
       // An unlisted slug is one this account can't run, e.g. gpt-6-luna on a ChatGPT login.
       const requestedFamily = codexModelFamily(requestedModel);
       const matchedModel =
-        models.find((candidate) => candidate.slug === requestedModel)?.slug ??
-        // Managed snapshots omit configured custom models; send those as requested.
-        readCustomModelEntries(codexConfig.customModels).find(
-          (entry) => entry.slug === requestedModel,
-        )?.slug ??
+        exactMatch ??
         listed.find((candidate) => codexModelFamily(candidate.slug) === requestedFamily)?.slug;
       const model =
         matchedModel ??

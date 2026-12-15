@@ -4,6 +4,8 @@ import type * as RpcGroup from "effect/rpc/RpcGroup";
 import type * as DateTime from "effect/DateTime";
 import type * as Duration from "effect/Duration";
 import * as Schema from "effect/Schema";
+import { CockpitUiVoiceStateCommand } from "./cockpitUi.ts";
+import { VoiceStatusResult, VoiceCaptureSessionEvent } from "./voice.ts";
 import { describe, expect, it } from "vite-plus/test";
 
 import goldenFixture from "./__fixtures__/orchestrationV2.golden.json" with { type: "json" };
@@ -31,6 +33,9 @@ import type {
   WireClientServerSettingsPatch,
   WireCockpitFocusRequest,
   WireCockpitUiCommand,
+  WireVoiceCaptureSessionEvent,
+  WireCockpitUiVoiceStateCommand,
+  WireVoiceStatusResult,
   WireCockpitUiCommandEvent,
   WireCommandOutputFrame,
   WireEnvironmentHttpError,
@@ -569,6 +574,11 @@ const decodeThreadSubagentsResult = Schema.decodeSync(
 const decodeCommandOutputFrame = Schema.decodeSync(
   Schema.toCodecJson(OrchestrationV2CommandOutputFrame),
 );
+const decodeVoiceState = Schema.decodeSync(CockpitUiVoiceStateCommand);
+const decodeVoiceStatusResult = Schema.decodeSync(Schema.toCodecJson(VoiceStatusResult));
+const decodeVoiceCaptureSessionEvent = Schema.decodeSync(
+  Schema.toCodecJson(VoiceCaptureSessionEvent),
+);
 const decodeCockpitUiCommand = Schema.decodeSync(Schema.toCodecJson(CockpitUiCommand));
 const decodeClaudeVilleFocusResult = Schema.decodeSync(Schema.toCodecJson(ClaudeVilleFocusResult));
 const decodeSecretRequestAnswerInput = Schema.decodeSync(
@@ -875,6 +885,28 @@ describe("cockpitWireTypes zero-Effect and golden fixture parity", () => {
     );
   });
 
+  it("decodes the voice status and capture fixtures", () => {
+    const status = {
+      ...goldenFixture.auxiliary.voiceStatus,
+      issues: [],
+    } satisfies WireVoiceStatusResult;
+    const completed = {
+      ...goldenFixture.auxiliary.voiceCaptureEvent,
+      type: "completed",
+    } satisfies WireVoiceCaptureSessionEvent;
+    const state = {
+      ...goldenFixture.auxiliary.voiceState,
+      type: "voiceStateChanged",
+      source: "voice_control",
+      phase: "cleaning",
+    } satisfies WireCockpitUiVoiceStateCommand;
+    expect(decodeVoiceState(state)).toEqual(goldenFixture.auxiliary.voiceState);
+    expect(decodeVoiceStatusResult(status)).toEqual(goldenFixture.auxiliary.voiceStatus);
+    expect(decodeVoiceCaptureSessionEvent(completed)).toEqual(
+      goldenFixture.auxiliary.voiceCaptureEvent,
+    );
+  });
+
   it("matches the mounted WS RPC tags and all 27 public orchestration commands", () => {
     const mountedTags = [...WsRpcGroup.requests.keys()].toSorted();
     const constantTags = [
@@ -1130,6 +1162,15 @@ describe("cockpitWireTypes zero-Effect and golden fixture parity", () => {
       kind: "pr_comment",
     } satisfies WireCockpitUiCommandEvent;
     expect(decodeCockpitUiCommand(insertDraft)).toEqual(insertDraft);
+    const insertDictation = {
+      ...goldenFixture.auxiliary.insertDictation,
+      type: "insertDictation",
+      source: "external_dictation",
+      mode: "append",
+    } satisfies WireCockpitUiCommandEvent;
+    expect(decodeCockpitUiCommand(insertDictation)).toEqual(
+      goldenFixture.auxiliary.insertDictation,
+    );
 
     const focusResult = { ok: true, status: "focused" } satisfies WireClaudeVilleFocusResult;
     expect(decodeClaudeVilleFocusResult(focusResult)).toEqual(focusResult);

@@ -7,6 +7,7 @@ import { useCockpitStore } from "../state/cockpitStore.ts";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
 import { Composer, type ComposerSubmitPayload } from "./Composer.tsx";
 import {
+  findButton,
   makeActiveRun,
   makeProjection,
   makeRunningTurn,
@@ -90,6 +91,31 @@ describe("Composer in mixed panes", () => {
       container.querySelector<HTMLTextAreaElement>(`[data-pane="${id}"] textarea`)!;
     return { submitA, submitB, textarea };
   }
+
+  it("shows Undo only on the dictated pane and returns focus to its composer", () => {
+    const { submitA, submitB, textarea } = renderTwo();
+    const a = textarea("thread-a");
+    const b = textarea("thread-b");
+    act(() => setNativeValue(b, "Keep this"));
+    act(() => {
+      a.focus();
+      useCockpitStore.getState().applyExternalDictation({
+        draftKey: "thread-b",
+        text: "Здраво",
+        mode: "replace",
+      });
+    });
+    expect(b.value).toBe("Здраво");
+    expect(document.activeElement).toBe(a);
+    expect(findButton(container.querySelector('[data-pane="thread-a"]')!, "Undo")).toBeUndefined();
+    const undo = findButton(container.querySelector('[data-pane="thread-b"]')!, "Undo")!;
+    act(() => undo.click());
+    expect(b.value).toBe("Keep this");
+    expect(document.activeElement).toBe(b);
+    expect(findButton(container, "Undo")).toBeUndefined();
+    expect(submitA).not.toHaveBeenCalled();
+    expect(submitB).not.toHaveBeenCalled();
+  });
 
   it("names each pane's destination with a unique id the draft input is described by", () => {
     const { textarea } = renderTwo();

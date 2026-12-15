@@ -11,6 +11,7 @@ import { extractJsonObject } from "@hobotnica/shared/schemaJson";
 
 import type { ProviderTextGeneration } from "./textGeneration.ts";
 import {
+  buildTranscriptCleanupPrompt,
   buildBranchNamePrompt,
   buildCommitMessagePrompt,
   buildPrContentPrompt,
@@ -157,6 +158,14 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
   });
 
   return {
+    cleanTranscript: Effect.fn(`${name}.cleanTranscript`)(function (input) {
+      return run({
+        operation: "cleanTranscript",
+        cwd: input.cwd,
+        modelSelection: input.modelSelection,
+        ...buildTranscriptCleanupPrompt(input),
+      });
+    }),
     generateCommitMessage,
     generatePrContent,
     generateBranchName,

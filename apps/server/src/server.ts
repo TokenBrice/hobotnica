@@ -79,6 +79,9 @@ import * as GitManager from "./git/GitManager.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as ServerOwnership from "./serverOwnership.ts";
 import * as ServerSettings from "./serverSettings.ts";
+import * as VoiceCapture from "./voice/VoiceCapture.ts";
+import * as VoiceTranscription from "./voice/VoiceTranscription.ts";
+import * as VoiceSessionService from "./voice/VoiceSessionService.ts";
 import * as ProjectEnrichmentService from "./project/ProjectEnrichmentService.ts";
 import * as NativeAppIconResolver from "./assets/NativeAppIconResolver.ts";
 import * as AntigravityInstallation from "./provider/AntigravityInstallation.ts";
@@ -119,6 +122,7 @@ import * as ServerSecretStore from "./security/ServerSecretStore.ts";
 import * as ThemeSyncService from "./bridge/ThemeSyncService.ts";
 import * as DashboardUsageCache from "./provider/DashboardUsageCache.ts";
 import * as WaylandPresenceService from "./bridge/WaylandPresenceService.ts";
+import * as DictationDraft from "./bridge/DictationDraft.ts";
 import * as GitHobotnicaDraft from "./bridge/GitHobotnicaDraft.ts";
 import * as ClaudeVilleBridge from "./bridge/ClaudeVilleBridge.ts";
 import * as CockpitUiCommandHub from "./bridge/CockpitUiCommandHub.ts";
@@ -501,6 +505,17 @@ const layerRuntimeDependencies = Layer.mergeAll(
   WaylandPresenceService.layer.pipe(
     Layer.provide(Layer.merge(ProjectionStoreV2.layer, RuntimeLayer.layerEventSink)),
   ),
+  VoiceSessionService.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        VoiceCapture.layer,
+        VoiceTranscription.layer,
+        ProjectionStoreV2.layer,
+        RuntimeLayer.layerProjectService,
+      ),
+    ),
+  ),
+  DictationDraft.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
   GitHobotnicaDraft.layer.pipe(
     Layer.provide(RuntimeLayer.layerProjectService),
     Layer.provide(ProjectionStoreV2.layer),
@@ -539,6 +554,8 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerHttp.layerAssetRoute,
     ServerHttp.layerAttachmentUploadRoute,
     ServerHttp.layerCockpitFocusRoute,
+    ServerHttp.layerDictationDraftRoute,
+    ServerHttp.layerDictationControlRoute,
     ServerHttp.layerGitHobotnicaDraftRoute,
     ServerHttp.layerClaudeVillePortraitRoutes,
     ServerHttp.layerStaticAndDevRoute,

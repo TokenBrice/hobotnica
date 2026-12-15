@@ -1,12 +1,5 @@
-import {
-  GitHobotnicaDraftInput,
-  linkOriginIsFenced,
-  ThreadId,
-  type OrchestrationV2AppThread,
-} from "@hobotnica/contracts";
-import * as HostProcess from "@hobotnica/shared/HostProcess";
+import { GitHobotnicaDraftInput, type ThreadId } from "@hobotnica/contracts";
 import * as Context from "effect/Context";
-import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -14,15 +7,10 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
-import * as ServerConfig from "../config.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectService from "../project/ProjectService.ts";
-import {
-  inspectPrivateTokenFile,
-  readValidatedPrivateTokenFile,
-} from "../security/privateTokenFile.ts";
-import { timingSafeEqualStrings } from "../security/utils.ts";
 import * as CockpitUiCommandHub from "./CockpitUiCommandHub.ts";
+import { makeDraftToken, resolveDraftThread, threadIsEligible } from "./draftBridge.ts";
 import { sanitizeExternalText } from "./externalText.ts";
 
 export const GITHOBOTNICA_DRAFT_PATH = "/api/integrations/githobotnica/draft";
@@ -47,54 +35,17 @@ export class GitHobotnicaDraft extends Context.Service<
   }
 >()("hobotnica/bridge/GitHobotnicaDraft") {}
 
-function threadIsEligible(
-  thread: OrchestrationV2AppThread | null,
-): thread is OrchestrationV2AppThread {
-  return (
-    thread !== null &&
-    thread.deletedAt === null &&
-    thread.archivedAt === null &&
-    (thread.linkOrigin === undefined || !linkOriginIsFenced(thread.linkOrigin))
-  );
-}
-
 const make = Effect.gen(function* () {
-  const config = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const uid = yield* HostProcess.UserId;
-  const platform = yield* HostProcess.Platform;
-  const random = yield* SecureRandom.SecureRandom;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const projects = yield* ProjectService.ProjectService;
   const commands = yield* CockpitUiCommandHub.CockpitUiCommandHub;
-  const tokenPath = path.join(config.secretsDir, TOKEN_NAME);
-  const identity = { platform, uid };
-
-  if (inspectPrivateTokenFile(tokenPath, identity).status === "missing") {
-    yield* Effect.gen(function* () {
-      const token = Buffer.from(yield* random.randomBytes(32)).toString("hex");
-      const tempPath = `${tokenPath}.${yield* random.uuidV4()}.tmp`;
-      yield* fs.makeDirectory(config.secretsDir, { recursive: true, mode: 0o700 });
-      yield* fs.writeFileString(tempPath, `${token}\n`, { flag: "wx", mode: 0o600 });
-      yield* fs
-        .chmod(tempPath, 0o600)
-        .pipe(
-          Effect.andThen(fs.link(tempPath, tokenPath)),
-          Effect.ensuring(fs.remove(tempPath, { force: true }).pipe(Effect.ignore)),
-        );
-    }).pipe(Effect.ignore);
-  }
-  if (readValidatedPrivateTokenFile(tokenPath, identity) === null) {
+  const { ensureToken, readToken, verifyToken } = yield* makeDraftToken(TOKEN_NAME);
+  yield* ensureToken;
+  if (readToken() === null) {
     yield* Effect.logWarning("GitHobotnica draft token is unavailable or unsafe.");
   }
-
-  const verifyToken = Effect.fn("GitHobotnicaDraft.verifyToken")((bearer: string) =>
-    Effect.sync(() => {
-      const token = readValidatedPrivateTokenFile(tokenPath, identity);
-      return token !== null && timingSafeEqualStrings(bearer, token);
-    }),
-  );
 
   const canonicalDirectory = Effect.fn("GitHobotnicaDraft.canonicalDirectory")(
     function* (value: string) {
@@ -179,20 +130,9 @@ const make = Effect.gen(function* () {
     };
     let candidates: ReadonlyArray<ThreadId>;
     if (decoded.threadId !== undefined) {
-      const threadId = sanitizeExternalText(decoded.threadId, 256).trim();
-      if (threadId === "" || threadId !== decoded.threadId) {
-        return { ok: false, status: 404, error: "thread_not_found" };
-      }
-      const thread = yield* projections.findThread(ThreadId.make(threadId)).pipe(Effect.result);
-      if (thread._tag === "Failure")
-        return { ok: false, status: 503, error: "thread_lookup_failed" };
-      if (thread.success === null || thread.success.deletedAt !== null) {
-        return { ok: false, status: 404, error: "thread_not_found" };
-      }
-      if (!threadIsEligible(thread.success)) {
-        return { ok: false, status: 409, error: "thread_unavailable" };
-      }
-      candidates = [thread.success.id];
+      const thread = yield* resolveDraftThread(projections, decoded.threadId);
+      if (!thread.ok) return thread;
+      candidates = [thread.id];
     } else {
       const worktree = yield* canonicalDirectory(worktreePath);
       if (worktree === null) return { ok: false, status: 404, error: "worktree_not_found" };

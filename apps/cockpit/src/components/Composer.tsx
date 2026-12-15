@@ -1,4 +1,5 @@
 import { useStoppedRun } from "../state/useStoppedRun.ts";
+import { registerVoicePaneTarget, queueSubmitAfterVoice } from "../state/voiceBridge.ts";
 import { rootSession } from "../state/chatWorkspace.ts";
 import type {
   WireChatAttachment,
@@ -27,6 +28,7 @@ import {
 } from "lucide-react";
 import {
   memo,
+  Suspense,
   useDeferredValue,
   useEffect,
   useId,
@@ -43,6 +45,7 @@ import {
 } from "react";
 import { useShallow } from "zustand/react/shallow";
 
+import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 import { localizedActivityTitle } from "./activityTitle.ts";
 import { useT, type Translator } from "../i18n/index.ts";
 import {
@@ -1122,6 +1125,10 @@ function PermissionsPill({
   );
 }
 
+const VoiceControls = retryableLazy(() =>
+  import("./VoiceControls.tsx").then((mod) => ({ default: mod.VoiceControls })),
+);
+
 export const Composer = memo(function Composer({
   recipient,
   draftKey,
@@ -1150,6 +1157,9 @@ export const Composer = memo(function Composer({
 }: ComposerProps) {
   const t = useT("composer");
   const settings = useCockpitStore((state) => state.settings);
+  const voiceEnabled = settings?.voice?.enabled === true;
+  const voiceBusy = useCockpitStore((state) => state.voiceBusyDraftKey === draftKey);
+  const [voiceTriggerHost, setVoiceTriggerHost] = useState<HTMLDivElement | null>(null);
   const serverDraining = useCockpitStore(
     (state) => state.serverConfig.config?.drainState?.draining === true,
   );
@@ -1162,6 +1172,12 @@ export const Composer = memo(function Composer({
     return thread && thread.id === threadId ? thread.projectId : null;
   });
   const fleetAgents = useCockpitStore((state) => selectThreadFleet(state, threadId));
+  const dictation = useCockpitStore((state) =>
+    state.lastDictationUndo?.draftKey === draftKey ? state.lastDictationUndo : null,
+  );
+  const canUndoDictation = dictation !== null;
+  const restoreRawTranscript = useCockpitStore((state) => state.useRawDictationTranscript);
+  const submitAfterVoice = useRef<((key: string, intent: ComposerSendIntent) => void) | null>(null);
   const storedDraft = useCockpitStore((state) => state.draftsByThreadId[draftKey] ?? EMPTY_DRAFT);
   const pendingUploads = useCockpitStore(
     (state) => state.pendingUploadsByDraftKey[draftKey] ?? EMPTY_PENDING_UPLOADS,
@@ -1301,7 +1317,7 @@ export const Composer = memo(function Composer({
   }, [activeRun?.requestedAt, activeRun?.startedAt]);
 
   const hasContent = storedDraft.text.trim().length > 0 || storedDraft.attachments.length > 0;
-  const hasDraftContent = hasContent || pendingUploads.length > 0;
+  const hasDraftContent = voiceBusy || hasContent || pendingUploads.length > 0;
   const { resume, resuming } = useStoppedRun(threadId, modelSelection);
   const approvalsT = useT("approvals");
   const currentRunIdentity = resolveRunIdentity(
@@ -1333,6 +1349,14 @@ export const Composer = memo(function Composer({
 
   const activeThreadProjectId = projectedThreadProjectId ?? shellThread?.projectId ?? null;
   const effectiveProjectId = projectId ?? activeThreadProjectId;
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- Register the mounted textarea with the global voice shortcut listener.
+  useLayoutEffect(() => {
+    if (voiceEnabled)
+      return registerVoicePaneTarget(draftKey, {
+        projectId: effectiveProjectId,
+        getTextarea: () => textareaRef.current,
+      });
+  }, [voiceEnabled, draftKey, effectiveProjectId, textareaRef]);
   const defaultRuntimeMode = useMemo(
     () =>
       resolveEffectiveDefaultRuntimeMode({
@@ -1763,6 +1787,10 @@ export const Composer = memo(function Composer({
     ) {
       return;
     }
+    if (voiceBusy) {
+      queueSubmitAfterVoice(draftKey, intent, (next) => submitAfterVoice.current?.(draftKey, next));
+      return;
+    }
     const submittedText = storedDraft.text;
     const submittedAttachments = storedDraft.attachments.filter(isSendableChatAttachment);
     const submittedAttachmentIds = submittedAttachments.map((entry) => entry.id);
@@ -1919,8 +1947,24 @@ export const Composer = memo(function Composer({
     }
   };
 
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- Voice completion must use the mounted pane's latest run, draft and attachment guards.
+  useLayoutEffect(() => {
+    submitAfterVoice.current = (key, intent) => {
+      if (
+        key === draftKey &&
+        !voiceBusy &&
+        storedDraft.text.trim() &&
+        useCockpitStore.getState().draftsByThreadId[key] === storedDraft
+      )
+        void triggerSubmit(intent);
+    };
+    return () => {
+      submitAfterVoice.current = null;
+    };
+  });
+
   const submitDisabled =
-    !hasContent ||
+    (!hasContent && !voiceBusy) ||
     resuming ||
     submitting ||
     !canSubmit ||
@@ -1928,6 +1972,7 @@ export const Composer = memo(function Composer({
     runChangeReview !== null;
   const textareaStyle = { fieldSizing: "content" } as CSSProperties;
   const showAttachmentStrip =
+    canUndoDictation ||
     pendingFreshContext !== undefined ||
     storedDraft.attachments.length > 0 ||
     pendingUploads.length > 0 ||
@@ -1944,7 +1989,11 @@ export const Composer = memo(function Composer({
     !shouldRenderFullPermissionsPill;
 
   const showCircularStopCta =
-    hasActiveRun && !hasContent && !hasBlockingAttachments && onStopActiveRun !== undefined;
+    hasActiveRun &&
+    !hasContent &&
+    !voiceBusy &&
+    !hasBlockingAttachments &&
+    onStopActiveRun !== undefined;
   const showPermissions = shouldRenderFullPermissionsPill || shouldRenderCompactPermissionsIcon;
   const deckSecurity =
     showPermissions && runtimeMode !== undefined
@@ -2273,6 +2322,33 @@ export const Composer = memo(function Composer({
               data-composer-attachments="true"
               className="hud-composer-attachments flex flex-wrap items-center gap-1.5 px-3.5 pt-2.5 pb-0.5"
             >
+              {canUndoDictation ? (
+                <span className="inline-flex items-center gap-1.5 rounded-[var(--radius-card)] bg-[var(--surface-chip)] px-2 py-0.5 text-xs text-[var(--ink-muted)]">
+                  <span role="status">{t("Dictated text inserted")}</span>
+                  {dictation.cleaned && dictation.rawDraftText !== undefined ? (
+                    <button
+                      type="button"
+                      className="cursor-pointer font-medium text-[var(--ink-primary)] hover:underline"
+                      onClick={() => {
+                        restoreRawTranscript(draftKey);
+                        textareaRef.current?.focus();
+                      }}
+                    >
+                      {t("Use raw transcript")}
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="cursor-pointer font-medium text-[var(--ink-primary)] hover:underline"
+                    onClick={() => {
+                      useCockpitStore.getState().undoLastDictation(draftKey);
+                      textareaRef.current?.focus();
+                    }}
+                  >
+                    {t("Undo")}
+                  </button>
+                </span>
+              ) : null}
               {pendingFreshContext !== undefined ? (
                 <span className="inline-flex items-center gap-1 rounded-[var(--radius-card)] bg-[var(--surface-chip)] px-2 py-0.5 font-mono text-2xs text-[var(--ink-primary)]">
                   <span>{t("/clear · fresh context")}</span>
@@ -2478,6 +2554,7 @@ export const Composer = memo(function Composer({
             ) : null}
             <textarea
               ref={textareaRef}
+              data-draft-key={voiceEnabled ? draftKey : undefined}
               value={storedDraft.text}
               data-syntax-active={syntaxHighlightActive ? "true" : undefined}
               onChange={(event) => {
@@ -2529,6 +2606,18 @@ export const Composer = memo(function Composer({
           </div>
 
           <div ref={barRef} className="hud-composer-bar">
+            {voiceEnabled ? (
+              <PanelErrorBoundary inline panelName={t("Voice recording")}>
+                <Suspense fallback={null}>
+                  <VoiceControls
+                    draftKey={draftKey}
+                    projectId={effectiveProjectId}
+                    triggerHost={voiceTriggerHost}
+                    getTextarea={() => textareaRef.current}
+                  />
+                </Suspense>
+              </PanelErrorBoundary>
+            ) : null}
             {hasTelemetry ? (
               <div className="hud-composer-telemetry" data-composer-telemetry="true">
                 {shellThread?.worktreePath ? (
@@ -2613,7 +2702,11 @@ export const Composer = memo(function Composer({
               data-interaction-mode={interactionMode}
               data-has-split-cta={hasSplitCta ? "true" : undefined}
             >
-              <div className="hud-deck-seg hud-deck-attach" data-deck-seg="attach">
+              <div
+                ref={voiceEnabled ? setVoiceTriggerHost : null}
+                className="hud-deck-seg hud-deck-attach"
+                data-deck-seg="attach"
+              >
                 <input
                   ref={fileInputRef}
                   type="file"

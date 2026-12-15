@@ -1,0 +1,377 @@
+import type { WireServerSettings } from "@hobotnica/contracts/cockpitWireTypes";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { CockpitRpcClient, CockpitRpcError } from "../wire/rpcClient.ts";
+import { useCockpitStore } from "./cockpitStore.ts";
+import {
+  cancelActiveVoiceCapture,
+  handleVoiceHotkeyKeyDown,
+  handleVoiceHotkeyKeyUp,
+  handleVoiceWindowBlur,
+  notifyRemoteVoiceState,
+  notifyRemoteDictation,
+  registerVoicePaneTarget,
+  setVoiceShortcutRecorderActive,
+} from "./voiceBridge.ts";
+import {
+  cancelRecording,
+  clearQueuedSubmit,
+  queueSubmitAfterVoice,
+  skipCleanup,
+  dismissError,
+  getVoiceLevelSnapshot,
+  getVoiceSnapshot,
+  startRecording,
+  stopRecording,
+  subscribeVoiceLevels,
+} from "./voiceSession.ts";
+
+const ready = { type: "ready", captureId: "a", startedAtMs: 100, maxDurationMs: 60000 } as const;
+const completed = {
+  type: "completed",
+  captureId: "a",
+  text: "Џ",
+  rawText: "Џ",
+  cleaned: false,
+  durationMs: 1200,
+  truncatedByCap: false,
+} as const;
+const original = useCockpitStore.getState();
+
+function setup() {
+  const client = new CockpitRpcClient();
+  const unsubscribe = vi.fn();
+  const subscribe = vi.spyOn(client, "subscribe").mockReturnValue({ requestId: "1", unsubscribe });
+  const runtime = { epoch: 1, client };
+  const stopVoiceCapture = vi.fn().mockResolvedValue({ stopping: true });
+  const cancelVoiceCapture = vi.fn().mockResolvedValue({ cancelled: true });
+  useCockpitStore.setState({
+    getVoiceRuntime: () => runtime,
+    stopVoiceCapture,
+    cancelVoiceCapture,
+    activeThreadId: "thread-a",
+  });
+  original.updateThreadDraft("thread-a", (draft) => ({ ...draft, text: "Ћ old!" }));
+  const restoreCursor = vi.fn();
+  const input = {
+    draftKey: "thread-a",
+    projectId: "project",
+    baselineText: "Ћ old!",
+    selectionStart: 2,
+    selectionEnd: 5,
+    restoreCursor,
+  };
+  startRecording(input);
+  const handlers = subscribe.mock.calls[0]![2];
+  return {
+    runtime,
+    input,
+    subscribe,
+    handlers,
+    unsubscribe,
+    stopVoiceCapture,
+    cancelVoiceCapture,
+    restoreCursor,
+  };
+}
+
+describe("voice session", () => {
+  afterEach(() => {
+    original.reset();
+    useCockpitStore.setState(original, true);
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it("isolates level frames and inserts into the original pane with undo after stopping", async () => {
+    const { input, subscribe, handlers, unsubscribe, stopVoiceCapture, restoreCursor } = setup();
+    expect(getVoiceSnapshot().phase).toBe("starting");
+    startRecording({ ...input, draftKey: "thread-b" });
+    expect(subscribe).toHaveBeenCalledExactlyOnceWith(
+      "voice.captureSession",
+      { projectId: "project" },
+      expect.anything(),
+    );
+    handlers.onValue(ready);
+    expect(getVoiceSnapshot()).toMatchObject({
+      phase: "recording",
+      startedAtMs: 100,
+      maxDurationMs: 60000,
+    });
+    const initial = getVoiceSnapshot();
+    const version = getVoiceLevelSnapshot().levelVersion;
+    const notify = vi.fn();
+    const off = subscribeVoiceLevels(notify);
+    const store = useCockpitStore.getState();
+    for (let i = 0; i < 65; i++) {
+      handlers.onValue({ type: "level", captureId: "a", rms: i / 64, peak: 1, elapsedMs: i * 50 });
+    }
+    off();
+    expect(notify).toHaveBeenCalledTimes(65);
+    const { levels, levelVersion, next } = getVoiceLevelSnapshot();
+    expect(levels).toBeInstanceOf(Float32Array);
+    expect(levels).toHaveLength(64);
+    expect(levels[0]).toBe(1);
+    expect(next).toBe(1);
+    expect(levelVersion).toBe(version + 65);
+    expect(getVoiceSnapshot()).toBe(initial);
+    expect(useCockpitStore.getState()).toBe(store);
+
+    useCockpitStore.setState({ activeThreadId: "thread-b" });
+    await stopRecording();
+    expect(stopVoiceCapture).toHaveBeenCalledWith({ captureId: "a" });
+    handlers.onValue({
+      type: "transcribing",
+      captureId: "a",
+      durationMs: 60000,
+      truncatedByCap: true,
+    });
+    expect(getVoiceSnapshot()).toMatchObject({ phase: "transcribing", truncatedByCap: true });
+    handlers.onValue({ type: "cleaning", captureId: "a", rawText: "raw" });
+    expect(getVoiceSnapshot().phase).toBe("cleaning");
+    handlers.onValue(completed);
+    handlers.onEnd?.();
+    expect(getVoiceSnapshot().phase).toBe("idle");
+    expect(unsubscribe).toHaveBeenCalledOnce();
+    expect(restoreCursor).toHaveBeenCalledWith(3, "Ћ Џ!");
+    const state = useCockpitStore.getState();
+    expect(state.activeThreadId).toBe("thread-b");
+    expect(state.draftsByThreadId["thread-b"]).toBeUndefined();
+    expect(state.draftsByThreadId["thread-a"]?.text).toBe("Ћ Џ!");
+    expect(state.lastDictationUndo).toEqual({
+      draftKey: "thread-a",
+      previousText: "Ћ old!",
+      insertedText: "Џ",
+    });
+    expect(state.undoLastDictation("thread-a")).toBe(true);
+    expect(useCockpitStore.getState().draftsByThreadId["thread-a"]?.text).toBe("Ћ old!");
+  });
+
+  it("appends to a concurrent edit and preserves it on undo", () => {
+    const { handlers } = setup();
+    handlers.onValue(ready);
+    original.updateThreadDraft("thread-a", (draft) => ({ ...draft, text: "edited" }));
+    handlers.onValue(completed);
+    expect(useCockpitStore.getState().draftsByThreadId["thread-a"]?.text).toBe("edited Џ");
+    original.undoLastDictation("thread-a");
+    expect(useCockpitStore.getState().draftsByThreadId["thread-a"]?.text).toBe("edited");
+  });
+
+  it("interrupts a pending start and ignores late events from an earlier capture", () => {
+    const { handlers, unsubscribe, cancelVoiceCapture, input, subscribe } = setup();
+    expect(cancelActiveVoiceCapture()).toBe(true);
+    expect(cancelActiveVoiceCapture()).toBe(false);
+    expect(cancelVoiceCapture).not.toHaveBeenCalled();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+    startRecording(input);
+    handlers.onValue(completed);
+    expect(getVoiceSnapshot().phase).toBe("starting");
+    const latest = subscribe.mock.calls[1]![2];
+    latest.onValue(ready);
+    cancelRecording();
+    expect(cancelVoiceCapture).toHaveBeenCalledWith({ captureId: "a" });
+    latest.onValue(completed);
+    expect(getVoiceSnapshot().phase).toBe("idle");
+    expect(useCockpitStore.getState().lastDictationUndo).toBeNull();
+  });
+
+  it("does not let a rejected stop from a cancelled session abort its replacement", async () => {
+    const { handlers, stopVoiceCapture, input, subscribe } = setup();
+    handlers.onValue(ready);
+    const pending = Promise.withResolvers<{ stopping: boolean }>();
+    stopVoiceCapture.mockReturnValueOnce(pending.promise);
+    const stopped = stopRecording();
+    cancelRecording();
+    startRecording(input);
+    subscribe.mock.calls[1]![2].onValue({ ...ready, captureId: "next" });
+    pending.reject(new Error("old connection"));
+    await stopped;
+    expect(getVoiceSnapshot()).toMatchObject({ phase: "recording", captureId: "next" });
+  });
+
+  it.each(["epoch", "reset", "cancelled"])("discards a stale completion after %s", (reason) => {
+    const { handlers, runtime, unsubscribe, restoreCursor } = setup();
+    handlers.onValue(ready);
+    if (reason === "epoch") runtime.epoch++;
+    if (reason === "reset") {
+      original.reset();
+      expect(unsubscribe).toHaveBeenCalledOnce();
+    }
+    if (reason === "cancelled") handlers.onValue({ type: "cancelled", captureId: "a" });
+    handlers.onValue(completed);
+    expect(unsubscribe).toHaveBeenCalledOnce();
+    expect(restoreCursor).not.toHaveBeenCalled();
+    expect(getVoiceSnapshot().phase).toBe("idle");
+    expect(useCockpitStore.getState().lastDictationUndo).toBeNull();
+  });
+
+  it.each(["stream_error", "stream_ended", "invalid_device", "stop_failed"])(
+    "cleans up after %s",
+    async (code) => {
+      const { handlers, unsubscribe, stopVoiceCapture } = setup();
+      handlers.onValue(ready);
+      if (code === "stream_error")
+        handlers.onError?.(new CockpitRpcError({ kind: "disconnected", message: "gone" }));
+      if (code === "stream_ended") handlers.onEnd?.();
+      if (code === "invalid_device")
+        handlers.onValue({ type: "error", captureId: "a", code, message: "missing" });
+      if (code === "stop_failed") {
+        stopVoiceCapture.mockRejectedValueOnce(new Error("failed"));
+        await stopRecording();
+      }
+      expect(getVoiceSnapshot()).toMatchObject({ phase: "error", errorCode: code });
+      expect(unsubscribe).toHaveBeenCalledOnce();
+      expect(useCockpitStore.getState().voiceBusyDraftKey).toBeNull();
+      dismissError();
+      expect(getVoiceSnapshot().phase).toBe("idle");
+    },
+  );
+
+  it.each([
+    ["auto", 299, false],
+    ["auto", 300, true],
+    ["hold", 1, true],
+    ["toggle", 500, false],
+    ["auto", "blur", true],
+    ["hold", "blur", true],
+    ["toggle", "blur", false],
+  ] as const)("handles %s release at %s before ready", (shortcutMode, delay, stops) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(1000);
+    const { input, subscribe, stopVoiceCapture } = setup();
+    cancelRecording();
+    const shortcut = {
+      code: "F13",
+      key: "F13",
+      altKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+    };
+    useCockpitStore.setState({
+      settings: {
+        voice: {
+          enabled: true,
+          shortcut,
+          shortcutMode,
+          cleanup: { enabled: true, consentedAt: "2026-09-01T00:00:00Z" },
+        },
+      } as WireServerSettings,
+    });
+    const field = document.createElement("textarea");
+    field.dataset.draftKey = input.draftKey;
+    field.value = "а".repeat(5000);
+    field.setSelectionRange(1, 1);
+    const unregister = registerVoicePaneTarget(input.draftKey, {
+      projectId: input.projectId,
+      getTextarea: () => field,
+    });
+    const event = new KeyboardEvent("keydown", shortcut);
+    try {
+      setVoiceShortcutRecorderActive(true);
+      expect(handleVoiceHotkeyKeyDown(event)).toBe(false);
+      setVoiceShortcutRecorderActive(false);
+      for (const patch of [
+        { altKey: true },
+        { code: "F14" },
+        { repeat: true },
+        { isComposing: true },
+      ]) {
+        expect(
+          handleVoiceHotkeyKeyDown(new KeyboardEvent("keydown", { ...shortcut, ...patch })),
+        ).toBe(false);
+      }
+      expect(handleVoiceHotkeyKeyDown(event)).toBe(true);
+      expect(subscribe.mock.calls[1]![1]).toEqual({
+        projectId: "project",
+        draftContext: "а".repeat(4096),
+      });
+      if (delay === "blur") handleVoiceWindowBlur();
+      else {
+        vi.setSystemTime(1000 + delay);
+        handleVoiceHotkeyKeyUp(event);
+      }
+      expect(stopVoiceCapture).not.toHaveBeenCalled();
+      subscribe.mock.calls[1]![2].onValue(ready);
+      if (!stops) {
+        expect(stopVoiceCapture).not.toHaveBeenCalled();
+        handleVoiceHotkeyKeyDown(event);
+      }
+      expect(stopVoiceCapture).toHaveBeenCalledExactlyOnceWith({ captureId: "a" });
+    } finally {
+      setVoiceShortcutRecorderActive(false);
+      unregister();
+    }
+  });
+
+  it("keeps remote state out of the WS stream and pins a global recording to its original draft", async () => {
+    const { handlers, stopVoiceCapture, cancelVoiceCapture } = setup();
+    const state = {
+      type: "voiceStateChanged",
+      source: "voice_control",
+      phase: "recording",
+      targetThreadId: null,
+      captureId: "a",
+      startedAtMs: 100,
+    } as const;
+    handlers.onValue(ready);
+    notifyRemoteVoiceState(state);
+    notifyRemoteVoiceState({ ...state, phase: "idle", captureId: null });
+    expect(getVoiceSnapshot()).toMatchObject({ remote: false, phase: "recording" });
+    handlers.onValue({ type: "cancelled", captureId: "a" });
+    notifyRemoteVoiceState(state);
+    expect(getVoiceSnapshot()).toMatchObject({
+      remote: true,
+      ownerDraftKey: "thread-a",
+      localStartedAtMs: 100,
+    });
+    useCockpitStore.setState({ activeThreadId: "thread-b" });
+    const submit = vi.fn();
+    queueSubmitAfterVoice("thread-a", "queue", submit);
+    expect(stopVoiceCapture).toHaveBeenCalledExactlyOnceWith({ captureId: "a" });
+    notifyRemoteVoiceState({ ...state, phase: "transcribing", truncatedByCap: true });
+    notifyRemoteVoiceState({ ...state, phase: "cleaning" });
+    expect(getVoiceSnapshot()).toMatchObject({ ownerDraftKey: "thread-a", truncatedByCap: true });
+    const skipVoiceCleanup = vi.fn().mockResolvedValue({ skipped: true });
+    useCockpitStore.setState({ skipVoiceCleanup });
+    await skipCleanup();
+    expect(skipVoiceCleanup).toHaveBeenCalledWith({ captureId: "a" });
+    original.applyExternalDictation({ draftKey: "thread-a", text: "text", mode: "append" });
+    notifyRemoteDictation("thread-a");
+    notifyRemoteVoiceState({ ...state, phase: "idle", captureId: null });
+    await Promise.resolve();
+    expect(submit).toHaveBeenCalledExactlyOnceWith("queue");
+    notifyRemoteVoiceState({ ...state, captureId: "b" });
+    expect(cancelActiveVoiceCapture()).toBe(true);
+    expect(cancelVoiceCapture).toHaveBeenCalledExactlyOnceWith({ captureId: "b" });
+    expect(getVoiceSnapshot().phase).toBe("idle");
+  });
+
+  it.each(["cancel", "error", "reset", "clear"])("drops queued intent on %s", async (reason) => {
+    const { handlers } = setup();
+    const submit = vi.fn();
+    queueSubmitAfterVoice("thread-b", "send", submit);
+    expect(getVoiceSnapshot().queuedSubmitIntent).toBeNull();
+    queueSubmitAfterVoice("thread-a", "send", submit);
+    expect(getVoiceSnapshot().queuedSubmitIntent).toBe("send");
+    if (reason === "cancel") cancelRecording();
+    if (reason === "error")
+      handlers.onError?.(new CockpitRpcError({ kind: "disconnected", message: "ended" }));
+    if (reason === "reset") original.reset();
+    if (reason === "clear") clearQueuedSubmit();
+    handlers.onValue(completed);
+    await Promise.resolve();
+    expect(submit).not.toHaveBeenCalled();
+    expect(getVoiceSnapshot().queuedSubmitIntent).toBeNull();
+  });
+
+  it("reports a disconnected socket without starting a capture", () => {
+    startRecording({
+      draftKey: "a",
+      projectId: null,
+      baselineText: "",
+      selectionStart: 0,
+      selectionEnd: 0,
+    });
+    expect(getVoiceSnapshot()).toMatchObject({ phase: "error", errorCode: "disconnected" });
+  });
+});

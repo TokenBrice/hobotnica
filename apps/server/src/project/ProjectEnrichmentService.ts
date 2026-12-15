@@ -1,4 +1,9 @@
-import type { ProviderInteractionMode, RepositoryIdentity, TeamRoster } from "@hobotnica/contracts";
+import type {
+  ProviderInteractionMode,
+  RepositoryIdentity,
+  VoiceDictionary,
+  TeamRoster,
+} from "@hobotnica/contracts";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -27,6 +32,7 @@ const DEFAULT_FAILURE_TTL = Duration.seconds(5);
 export interface ProjectEnrichment {
   readonly repositoryIdentity: RepositoryIdentity | null;
   readonly fileDefaultInteractionMode?: ProviderInteractionMode | null;
+  readonly voiceDictionary?: VoiceDictionary;
   readonly repoTeamRosters?: ReadonlyArray<TeamRoster>;
   readonly faviconPath: string | null;
   readonly repositoryIdentityResolved: boolean;
@@ -321,6 +327,7 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
       return {
         ...available,
         fileDefaultInteractionMode: file?.defaultInteractionMode ?? null,
+        ...(file?.voiceDictionary?.length ? { voiceDictionary: file.voiceDictionary } : {}),
         ...(file?.teamRosters?.length ? { repoTeamRosters: file.teamRosters } : {}),
       };
     },

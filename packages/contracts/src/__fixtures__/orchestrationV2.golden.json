@@ -694,6 +694,12 @@
               }
             ],
             "fileDefaultInteractionMode": "plan",
+            "voiceDictionary": [
+              {
+                "term": "Хоботница",
+                "aliases": ["octopus"]
+              }
+            ],
             "repoTeamRosters": [
               {
                 "id": "repo-council",
@@ -780,6 +786,12 @@
           }
         ],
         "fileDefaultInteractionMode": "plan",
+        "voiceDictionary": [
+          {
+            "term": "Хоботница",
+            "aliases": ["octopus"]
+          }
+        ],
         "repoTeamRosters": [
           {
             "id": "repo-council",
@@ -1324,6 +1336,12 @@
             }
           ],
           "fileDefaultInteractionMode": "plan",
+          "voiceDictionary": [
+            {
+              "term": "Хоботница",
+              "aliases": ["octopus"]
+            }
+          ],
           "repoTeamRosters": [
             {
               "id": "repo-council",
@@ -6463,6 +6481,33 @@
           "otlpLogsEnabled": false
         },
         "settings": {
+          "voice": {
+            "shortcut": {
+              "code": "KeyV",
+              "key": "v",
+              "altKey": true,
+              "ctrlKey": false,
+              "shiftKey": false,
+              "metaKey": false
+            },
+            "shortcutMode": "auto",
+            "customWords": [],
+            "cleanup": {
+              "enabled": false,
+              "consentedAt": null,
+              "modelSelection": null,
+              "correctionCue": ""
+            },
+            "enabled": false,
+            "externalDictationBridgeEnabled": false,
+            "deviceId": null,
+            "maxDurationMs": 300000,
+            "language": "auto",
+            "local": {
+              "baseUrl": "http://127.0.0.1:8000",
+              "model": "Systran/faster-whisper-small"
+            }
+          },
           "waylandPresence": false,
           "desktopNotifications": "off",
           "themePreference": "nightrunner",
@@ -6685,6 +6730,33 @@
       "type": "settingsUpdated",
       "payload": {
         "settings": {
+          "voice": {
+            "shortcut": {
+              "code": "KeyV",
+              "key": "v",
+              "altKey": true,
+              "ctrlKey": false,
+              "shiftKey": false,
+              "metaKey": false
+            },
+            "shortcutMode": "auto",
+            "customWords": [],
+            "cleanup": {
+              "enabled": false,
+              "consentedAt": null,
+              "modelSelection": null,
+              "correctionCue": ""
+            },
+            "enabled": false,
+            "externalDictationBridgeEnabled": false,
+            "deviceId": null,
+            "maxDurationMs": 300000,
+            "language": "auto",
+            "local": {
+              "baseUrl": "http://127.0.0.1:8000",
+              "model": "Systran/faster-whisper-small"
+            }
+          },
           "waylandPresence": false,
           "desktopNotifications": "off",
           "themePreference": "nightrunner",
@@ -6937,6 +7009,43 @@
         }
       ],
       "nextCursor": null
+    },
+    "voiceState": {
+      "type": "voiceStateChanged",
+      "source": "voice_control",
+      "captureId": "voice-1",
+      "phase": "cleaning",
+      "targetThreadId": null
+    },
+    "voiceStatus": {
+      "platformSupported": true,
+      "pwRecordAvailable": true,
+      "pipewireSocketPresent": true,
+      "activeCaptureId": null,
+      "devices": [
+        {
+          "id": "mic",
+          "label": "Microphone"
+        }
+      ],
+      "issues": []
+    },
+    "voiceCaptureEvent": {
+      "type": "completed",
+      "captureId": "capture-1",
+      "text": "Hello",
+      "rawText": "Hello",
+      "cleaned": false,
+      "durationMs": 1300,
+      "truncatedByCap": false
+    },
+    "insertDictation": {
+      "type": "insertDictation",
+      "source": "external_dictation",
+      "targetThreadId": "thread-main-1",
+      "text": "Здраво",
+      "mode": "append",
+      "receivedAt": "2026-06-20T12:00:00.000Z"
     },
     "insertDraft": {
       "kind": "pr_comment",

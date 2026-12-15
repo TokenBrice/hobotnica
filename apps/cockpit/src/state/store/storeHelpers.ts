@@ -12,7 +12,11 @@ import { SUPPORTED_IMAGE_MIME_TYPES } from "@hobotnica/shared/wireConstants";
 
 import type { CockpitRpcClient, CockpitRpcError } from "../../wire/rpcClient.ts";
 import { readSessionStorage, recordChunkReloadAttempt } from "../chunkReloadGuard.ts";
-import { validateGitHobotnicaInsertDraftCommand } from "../gitHobotnicaDraft.ts";
+import {
+  preBoundRawInput,
+  sanitizeDraftText,
+  validateGitHobotnicaInsertDraftCommand,
+} from "../gitHobotnicaDraft.ts";
 import type { ComposerDraft } from "../localPersistence.ts";
 import type { ServerConfigState } from "../serverConfigReducer.ts";
 import { createInitialActiveThreadState } from "../threadSync.ts";
@@ -79,6 +83,7 @@ export function applyAutoOpenFleet(
   return next ?? fleetOpenByThreadId;
 }
 
+const MAX_DICTATION_BYTES = 32 * 1024;
 const FORBIDDEN_RECORD_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 function sanitizeOptionalFocusId(value: unknown): string | null {
@@ -88,11 +93,81 @@ function sanitizeOptionalFocusId(value: unknown): string | null {
   return trimmed;
 }
 
+function sanitizeDictation(value: string, limit = MAX_DICTATION_BYTES) {
+  return sanitizeDraftText(preBoundRawInput(value, limit * 2), limit);
+}
+
 export function validateCockpitUiCommand(raw: unknown): WireCockpitUiCommandEvent | null {
   if (typeof raw !== "object" || raw === null) return null;
   const record = raw as Readonly<Record<string, unknown>>;
   if (record.type === "insertDraft") {
     return validateGitHobotnicaInsertDraftCommand(record);
+  }
+  if (record.type === "insertDictation" || record.type === "voiceStateChanged") {
+    const { source, targetThreadId } = record;
+    if (
+      targetThreadId !== null &&
+      (typeof targetThreadId !== "string" ||
+        targetThreadId.length > 256 ||
+        sanitizeOptionalFocusId(targetThreadId) !== targetThreadId ||
+        /[\p{Cc}\p{Cf}]/u.test(targetThreadId))
+    )
+      return null;
+    if (record.type === "voiceStateChanged") {
+      const { phase, captureId, startedAtMs, truncatedByCap, errorMessage } = record;
+      if (
+        source !== "voice_control" ||
+        (phase !== "idle" &&
+          phase !== "recording" &&
+          phase !== "transcribing" &&
+          phase !== "cleaning" &&
+          phase !== "error") ||
+        (captureId !== null &&
+          (typeof captureId !== "string" ||
+            !captureId ||
+            captureId.length > 256 ||
+            captureId.trim() !== captureId)) ||
+        (startedAtMs !== undefined &&
+          (typeof startedAtMs !== "number" || !Number.isFinite(startedAtMs) || startedAtMs < 0)) ||
+        (truncatedByCap !== undefined && typeof truncatedByCap !== "boolean") ||
+        (errorMessage !== undefined && typeof errorMessage !== "string")
+      )
+        return null;
+      return {
+        type: record.type,
+        source,
+        phase,
+        captureId,
+        targetThreadId,
+        ...(startedAtMs !== undefined && { startedAtMs }),
+        ...(truncatedByCap !== undefined && { truncatedByCap }),
+        ...(errorMessage !== undefined && { errorMessage: sanitizeDictation(errorMessage, 1024) }),
+      };
+    }
+    const { mode, receivedAt, rawText, cleaned } = record;
+    if (
+      (source !== "external_dictation" && source !== "voice_control") ||
+      (mode !== "append" && mode !== "replace") ||
+      typeof record.text !== "string" ||
+      (rawText !== undefined && typeof rawText !== "string") ||
+      (cleaned !== undefined && typeof cleaned !== "boolean")
+    )
+      return null;
+    const text = sanitizeDictation(record.text);
+    if (!text.trim()) return null;
+    return {
+      type: "insertDictation",
+      source,
+      mode,
+      text,
+      ...(rawText !== undefined && { rawText: sanitizeDictation(rawText) }),
+      ...(cleaned !== undefined && { cleaned }),
+      targetThreadId,
+      receivedAt:
+        typeof receivedAt === "string" && Number.isFinite(Date.parse(receivedAt))
+          ? receivedAt
+          : new Date().toISOString(),
+    };
   }
   if (record.type !== "focus") return null;
   if (typeof record.threadId !== "string") return null;

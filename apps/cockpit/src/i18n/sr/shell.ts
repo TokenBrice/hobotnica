@@ -1,5 +1,8 @@
 import type { Messages } from "../index.ts";
 export default {
+  "Voice capture failed.": "Снимање гласа није успело.",
+  "Connect to the server to record audio.": "Повежите се са сервером да бисте снимали звук.",
+  "Voice capture ended unexpectedly.": "Снимање гласа је неочекивано прекинуто.",
   "Could not load this language. Try again.": "Језик није учитан. Покушајте поново.",
   "Command strip": "Командна трака",
   "Command, {count} pending": "Команде, на чекању: {count}",

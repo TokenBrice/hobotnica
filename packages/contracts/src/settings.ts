@@ -36,6 +36,7 @@ import {
   ProviderDriverKind,
 } from "./providerInstance.ts";
 import { PullRequestMergeMethod } from "./pullRequest.ts";
+import { VoiceSettings, VoiceSettingsPatch } from "./voice.ts";
 
 const MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS = 1;
 const MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS = 90;
@@ -664,6 +665,7 @@ const QuotaFailoverChainEntry = Schema.Struct({
 const QuotaFailoverChain = Schema.Array(QuotaFailoverChainEntry).check(Schema.isMaxLength(3));
 
 export const ServerSettings = Schema.Struct({
+  voice: VoiceSettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   waylandPresence: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   desktopNotifications: DesktopNotificationMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("off" as const)),
@@ -981,6 +983,7 @@ const ModelSelectionPatch = Schema.Struct({
 });
 
 export const ServerSettingsPatch = Schema.Struct({
+  voice: Schema.optionalKey(VoiceSettingsPatch),
   waylandPresence: Schema.optionalKey(Schema.Boolean),
   desktopNotifications: Schema.optionalKey(DesktopNotificationMode),
   themePreference: Schema.optionalKey(ThemePreference),

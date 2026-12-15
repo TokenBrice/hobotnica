@@ -19,6 +19,12 @@ export interface CockpitUiCommandHubShape {
   readonly dispatchDraft: (
     command: Extract<CockpitUiCommand, { type: "insertDraft" }>,
   ) => Effect.Effect<boolean>;
+  readonly dispatchVoiceState: (
+    command: Extract<CockpitUiCommand, { type: "voiceStateChanged" }>,
+  ) => Effect.Effect<boolean>;
+  readonly dispatchDictation: (
+    command: Extract<CockpitUiCommand, { type: "insertDictation" }>,
+  ) => Effect.Effect<boolean>;
   readonly dispatchFocus: (
     command: Extract<CockpitUiCommand, { type: "focus" }>,
     ownerOnly?: boolean,
@@ -54,6 +60,7 @@ function isMoreRecentlyFocused(
 export const make = Effect.sync(() => {
   let nextId = 1;
   let nextFocusSeq = 1;
+  let voiceWindowId: number | undefined;
   const subscribers = new Map<number, UiCommandSubscriber>();
 
   const dispatch = (command: CockpitUiCommand, ownerOnly = false) =>
@@ -65,6 +72,21 @@ export const make = Effect.sync(() => {
         if (target === undefined || isMoreRecentlyFocused(subscriber, target)) {
           target = subscriber;
         }
+      }
+      if (command.type === "voiceStateChanged") {
+        // Focus can move between recording and delivery. Release the old window's controls and pending send.
+        const previous = voiceWindowId === undefined ? undefined : subscribers.get(voiceWindowId);
+        if (previous && previous !== target) {
+          Queue.offerUnsafe(previous.queue, {
+            type: "voiceStateChanged",
+            source: "voice_control",
+            phase: "idle",
+            captureId: null,
+            targetThreadId: null,
+          });
+        }
+        voiceWindowId =
+          command.phase === "idle" || command.phase === "error" ? undefined : target?.id;
       }
       if (target === undefined) {
         return Effect.succeed(false);
@@ -120,6 +142,12 @@ export const make = Effect.sync(() => {
   return CockpitUiCommandHub.of({
     dispatchFocus: dispatch,
     dispatchDraft: dispatch,
+    dispatchVoiceState: Effect.fn("CockpitUiCommandHub.dispatchVoiceState")((command) =>
+      dispatch(command, true),
+    ),
+    dispatchDictation: Effect.fn("CockpitUiCommandHub.dispatchDictation")(
+      (command: Extract<CockpitUiCommand, { type: "insertDictation" }>) => dispatch(command, true),
+    ),
     markWindowPresence,
     subscribe,
     subscriberCount,

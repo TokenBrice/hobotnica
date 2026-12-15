@@ -63,7 +63,7 @@ function truncateText(value: string, maxBytes: number, maxCodeUnits?: number): s
   return index === value.length ? value : value.slice(0, index);
 }
 
-function preBoundRawInput(value: string, maxCodeUnits: number): string {
+export function preBoundRawInput(value: string, maxCodeUnits: number): string {
   if (value.length <= maxCodeUnits) return value;
   const end = maxCodeUnits;
   // Avoid cutting between a UTF-16 high/low surrogate pair before regex sanitization.
@@ -81,10 +81,16 @@ function sanitizeExternalInlineText(value: string): string {
     .trim();
 }
 
-function sanitizeExternalMultilineText(value: string): string {
-  return value
-    .replace(/\r\n?/gu, "\n")
-    .replace(CONTROL_AND_BIDI_RE, (ch) => (ch === "\n" || ch === "\t" ? ch : ""));
+export function sanitizeDraftText(value: string, maxBytes: number): string {
+  return truncateText(
+    value.replace(CONTROL_AND_BIDI_RE, (ch) => (ch === "\n" || ch === "\t" ? ch : "")),
+    maxBytes,
+  );
+}
+
+function sanitizeGitHobotnicaContent(value: string, maxBytes: number): string {
+  const bounded = preBoundRawInput(value, MAX_GITHOBOTNICA_DRAFT_BYTES * 2);
+  return sanitizeDraftText(bounded.replace(/\r\n?/gu, "\n"), maxBytes);
 }
 
 function sanitizeOptionalThreadId(value: unknown): string | null {
@@ -129,12 +135,7 @@ export function validateGitHobotnicaInsertDraftCommand(
     MAX_GITHOBOTNICA_DRAFT_TITLE_CHARS,
   );
   const remainingContentBytes = Math.max(0, MAX_GITHOBOTNICA_DRAFT_BYTES - measureUtf8Bytes(title));
-  const content = truncateText(
-    sanitizeExternalMultilineText(
-      preBoundRawInput(record.content, MAX_GITHOBOTNICA_DRAFT_BYTES * 2),
-    ),
-    remainingContentBytes,
-  );
+  const content = sanitizeGitHobotnicaContent(record.content, remainingContentBytes);
   if (title.length === 0 || content.trim().length === 0) return null;
 
   const targetThreadId =
@@ -220,12 +221,7 @@ export function formatGitHobotnicaDraftMarkdown(draft: WireCockpitUiInsertDraftC
     0,
     MAX_GITHOBOTNICA_DRAFT_BYTES - measureUtf8Bytes(safeTitle),
   );
-  const safeContent = truncateText(
-    sanitizeExternalMultilineText(
-      preBoundRawInput(draft.content, MAX_GITHOBOTNICA_DRAFT_BYTES * 2),
-    ),
-    remainingContentBytes,
-  );
+  const safeContent = sanitizeGitHobotnicaContent(draft.content, remainingContentBytes);
   const fence = chooseSafeBacktickFence(safeContent);
   const info = draft.kind === "diff_hunk" ? "diff" : "";
 

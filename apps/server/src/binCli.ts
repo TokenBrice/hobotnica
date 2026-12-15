@@ -14,6 +14,7 @@ import { browserCommand } from "./cli/browser.ts";
 import { extendConnectionAttemptTimeout, keepOutboundFetchOnHttp1 } from "./outboundHttp.ts";
 import { sharedServerCommandFlags } from "./cli/config.ts";
 import { focusCommand } from "./cli/focus.ts";
+import { voiceCommand } from "./cli/voice.ts";
 import { openCommand } from "./cli/open.ts";
 import { runDefaultServerCommand, serveCommand, startCommand } from "./cli/server.ts";
 import { updateCommand } from "./cli/update.ts";
@@ -37,6 +38,7 @@ export const makeCli = () =>
       serveCommand,
       openCommand,
       focusCommand,
+      voiceCommand,
       browserCommand,
       doctorCommand,
       updateCommand,
