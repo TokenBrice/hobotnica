@@ -58,6 +58,7 @@ export interface AnsiRenderer {
 let pendingEngine: Promise<HighlightsEngine> | null = null;
 let cachedEngine: HighlightsEngine | null = null;
 let cachedAnsiRenderer: AnsiRenderer | null = null;
+let resetGeneration = 0;
 
 /**
  * Clones `pierre-dark-soft` and lifts dimmed syntax and ANSI tokens above WCAG AA
@@ -106,6 +107,7 @@ export function getCachedHighlightsEngine(): HighlightsEngine | null {
 }
 
 export function resetHighlightsBridgeForTest(): void {
+  resetGeneration += 1;
   pendingEngine = null;
   cachedEngine = null;
   cachedAnsiRenderer = null;
@@ -144,6 +146,7 @@ export function loadHighlightsEngine(): Promise<HighlightsEngine> {
   if (pendingEngine !== null) {
     return pendingEngine;
   }
+  const generation = resetGeneration;
   const loading = Promise.all([
     import("@pierre/highlights"),
     import("@pierre/highlights/themes/pierre-dark-soft"),
@@ -163,8 +166,10 @@ export function loadHighlightsEngine(): Promise<HighlightsEngine> {
           return decoder.decode(bytes);
         },
       };
-      cachedEngine = engine;
-      cachedAnsiRenderer = createAnsiRenderer(engine, sanitizeHtml);
+      if (generation === resetGeneration) {
+        cachedEngine = engine;
+        cachedAnsiRenderer = createAnsiRenderer(engine, sanitizeHtml);
+      }
       return engine;
     })
     .catch((error: unknown) => {
@@ -185,10 +190,15 @@ export function loadAnsiRenderer(): Promise<AnsiRenderer> {
   if (cachedAnsiRenderer !== null) {
     return Promise.resolve(cachedAnsiRenderer);
   }
+  const generation = resetGeneration;
   return Promise.all([loadHighlightsEngine(), loadMarkdownSanitizer()]).then(
     ([engine, sanitizeHtml]) => {
-      cachedAnsiRenderer ??= createAnsiRenderer(engine, sanitizeHtml);
-      return cachedAnsiRenderer;
+      const renderer = createAnsiRenderer(engine, sanitizeHtml);
+      if (generation === resetGeneration) {
+        cachedAnsiRenderer ??= renderer;
+        return cachedAnsiRenderer;
+      }
+      return renderer;
     },
   );
 }

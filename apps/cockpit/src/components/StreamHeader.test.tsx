@@ -1166,6 +1166,9 @@ describe("StreamHeader lastError and overlay drawers", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
+    await act(async () => {
+      await vi.dynamicImportSettled();
+    });
 
     // 1. Error banner renders BELOW the fused topbar header with role="alert", status-failed-surface, and click-to-expand.
     const main = container.querySelector("main")!;

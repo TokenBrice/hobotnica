@@ -13,12 +13,14 @@ export interface WordsMarkdownEngine {
 
 let pendingEngine: Promise<WordsMarkdownEngine> | null = null;
 let cachedEngine: WordsMarkdownEngine | null = null;
+let resetGeneration = 0;
 
 export function getCachedWordsMarkdown(): WordsMarkdownEngine | null {
   return cachedEngine;
 }
 
 export function resetWordsMarkdownForTest(): void {
+  resetGeneration += 1;
   pendingEngine = null;
   cachedEngine = null;
 }
@@ -27,6 +29,7 @@ export function loadWordsMarkdown(): Promise<WordsMarkdownEngine> {
   if (pendingEngine !== null) {
     return pendingEngine;
   }
+  const generation = resetGeneration;
   const loading = Promise.all([import("@pierre/words"), loadMarkdownSanitizer()])
     .then(([words]): WordsMarkdownEngine => {
       const engine: WordsMarkdownEngine = {
@@ -39,7 +42,7 @@ export function loadWordsMarkdown(): Promise<WordsMarkdownEngine> {
           return decoder.decode(bytes);
         },
       };
-      cachedEngine = engine;
+      if (generation === resetGeneration) cachedEngine = engine;
       return engine;
     })
     .catch((error: unknown) => {

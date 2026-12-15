@@ -11,6 +11,7 @@ export type MarkdownSanitizer = {
 
 let pendingSanitizer: Promise<MarkdownSanitizer> | null = null;
 let cachedSanitizer: MarkdownSanitizer | null = null;
+let resetGeneration = 0;
 
 /** Escape plain text for safe inclusion in HTML markup. */
 export function escapeHtmlText(text: string): string {
@@ -27,6 +28,7 @@ export function getCachedMarkdownSanitizer(): MarkdownSanitizer | null {
 }
 
 export function resetMarkdownSanitizerForTest(): void {
+  resetGeneration += 1;
   pendingSanitizer = null;
   cachedSanitizer = null;
 }
@@ -41,6 +43,7 @@ export function loadMarkdownSanitizer(): Promise<MarkdownSanitizer> {
   if (pendingSanitizer !== null) {
     return pendingSanitizer;
   }
+  const generation = resetGeneration;
   const loading = import("./sanitizeHtml.ts")
     .then((mod): MarkdownSanitizer => {
       function fn(html: string): string;
@@ -51,7 +54,7 @@ export function loadMarkdownSanitizer(): Promise<MarkdownSanitizer> {
       function fn(html: string, media?: WeakMap<Element, LocalMarkdownMedia>) {
         return media ? mod.sanitizeMarkdownMediaHtml(html, media) : mod.sanitizeMarkdownHtml(html);
       }
-      cachedSanitizer = fn;
+      if (generation === resetGeneration) cachedSanitizer = fn;
       return fn;
     })
     .catch((error: unknown) => {

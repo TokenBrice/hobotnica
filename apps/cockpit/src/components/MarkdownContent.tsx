@@ -64,6 +64,21 @@ let wordsPrefetchStarted = false;
 let cancelWordsPrefetch: (() => void) | undefined;
 let wordsPrefetchUsers = 0;
 
+export function resetMarkdownContentStateForTest(): void {
+  expandedCodeBlocks.clear();
+  const cancel = cancelWordsPrefetch;
+  cancelWordsPrefetch = undefined;
+  wordsPrefetchUsers = 0;
+  wordsPrefetchStarted = false;
+  if (cancel !== undefined) {
+    try {
+      cancel();
+    } catch {
+      // The test may have restored the idle-callback globals before the reset hook runs.
+    }
+  }
+}
+
 export function scheduleWordsMarkdownPrefetch() {
   if (wordsPrefetchStarted || getCachedWordsMarkdown() !== null) return;
   wordsPrefetchUsers += 1;

@@ -3129,6 +3129,9 @@ describe("CouncilCompare cache, continuity, 40-seat blockers, and draft handoff 
       await act(async () =>
         root.render(<CouncilCompare threadId={THREAD_ID} defaultViewMode="matrix" />),
       );
+      await act(async () => {
+        await vi.dynamicImportSettled();
+      });
       await flushMarkdownRender();
 
       // Initially focused on Auth token + seat-a.

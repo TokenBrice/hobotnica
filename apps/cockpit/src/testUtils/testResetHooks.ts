@@ -1,4 +1,6 @@
 import { resetProviderSettingsTargetForTest } from "../components/providerSettingsTarget.ts";
+import { resetMarkdownContentStateForTest } from "../components/MarkdownContent.tsx";
+import { resetLocalMediaEmbedCacheForTest } from "../components/LocalMediaEmbed.tsx";
 import { resetConstellationPainterCachesForTest } from "../components/synaptic/constellation/constellationPainter.ts";
 import { resetConstellationSceneCacheForTest } from "../components/synaptic/constellation/constellationScene.ts";
 import { resetI18nForTest } from "../i18n/index.ts";
@@ -48,6 +50,8 @@ const singletonResetHooks: ReadonlyArray<() => void> = [
   resetProjectFaviconCache,
   resetI18nForTest,
   resetWordsMarkdownForTest,
+  resetMarkdownContentStateForTest,
+  resetLocalMediaEmbedCacheForTest,
   resetMarkdownSanitizerForTest,
   resetHighlightsBridgeForTest,
   resetCockpitStoreStateForTest,

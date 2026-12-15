@@ -16,6 +16,13 @@ interface CacheEntry {
 
 const cache = new Map<string, CacheEntry>();
 const pending = new Map<string, Map<string, (url?: MediaUrl) => void>>();
+let resetGeneration = 0;
+
+export function resetLocalMediaEmbedCacheForTest(): void {
+  resetGeneration += 1;
+  cache.clear();
+  pending.clear();
+}
 
 function mint(threadId: string, messageId: string, path: string, failed?: CacheEntry): CacheEntry {
   const messageKey = JSON.stringify([threadId, messageId]);
@@ -27,9 +34,11 @@ function mint(threadId: string, messageId: string, path: string, failed?: CacheE
   if (batch === undefined) {
     batch = new Map();
     const requests = batch;
+    const generation = resetGeneration;
     pending.set(messageKey, requests);
     queueMicrotask(async () => {
-      pending.delete(messageKey);
+      if (pending.get(messageKey) === requests) pending.delete(messageKey);
+      if (generation !== resetGeneration) return;
       const paths = [...requests.keys()];
       for (let offset = 0; offset < paths.length; offset += 32) {
         const chunk = paths.slice(offset, offset + 32);
@@ -39,9 +48,11 @@ function mint(threadId: string, messageId: string, path: string, failed?: CacheE
             messageId,
             paths: chunk,
           });
+          if (generation !== resetGeneration) return;
           const byPath = new Map(urls.map((url) => [url.path, url]));
           for (const path of chunk) requests.get(path)?.(byPath.get(path));
         } catch {
+          if (generation !== resetGeneration) return;
           for (const path of chunk) requests.get(path)?.();
         }
       }
