@@ -927,7 +927,8 @@ export function ModelPickerPopover({
     }
     if (event.key === "Enter" && effectiveHighlightedRow) {
       event.preventDefault();
-      commitModelSelection(effectiveHighlightedRow, { close: true });
+      setHighlightedKey(effectiveHighlightedRow.key);
+      commitModelSelection(effectiveHighlightedRow, { close: false });
       return;
     }
     if (
@@ -1024,7 +1025,10 @@ export function ModelPickerPopover({
           type="button"
           tabIndex={-1}
           title={`${row.model.name} (${row.model.slug})${row.model.isDefault ? " · " + t("Provider default") : ""}`}
-          onClick={() => commitModelSelection(row, { close: true })}
+          onClick={() => {
+            setHighlightedKey(row.key);
+            commitModelSelection(row, { close: false });
+          }}
           className="mp-row-main"
         >
           <span aria-hidden="true" className="mp-slot" data-empty={slot ? undefined : "true"}>

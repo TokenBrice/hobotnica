@@ -471,7 +471,8 @@ describe("ModelPicker", () => {
       ],
     });
 
-    // Switch to Claude Haiku 4.5 (narrower descriptors: only low|medium|high, no fastMode) -> drops stale xhigh and fastMode!
+    // Switch to Claude Haiku 4.5 (narrower descriptors: only low|medium|high, no fastMode) -> drops stale xhigh and fastMode
+    // and stays open so the user can adjust effort without reopening the picker!
     const haikuRowBtn = Array.from(
       container.querySelectorAll<HTMLButtonElement>('[role="option"] button'),
     ).find((btn) => btn.textContent?.includes("Claude Haiku 4.5"));
@@ -479,13 +480,30 @@ describe("ModelPicker", () => {
     act(() => {
       haikuRowBtn!.click();
     });
+    expect(container.querySelector('[role="dialog"]')).not.toBeNull();
     expect(onChangeModelSelection).toHaveBeenLastCalledWith({
       instanceId: "claudeAgent",
       model: "claude-haiku-4-5",
     });
+    expect(optionsHeader()).toBe("Configuring: Haiku 4.5");
+    expect(container.textContent).not.toContain("Fast Mode");
 
-    // Reopen and switch rail tab to Codex -> Pane 3 immediately updates to Codex GPT-5.4's descriptors (Service Tier), NOT Claude's!
-    await openPopoverAndFlush(trigger);
+    // Adjust Haiku 4.5 effort immediately in the same open popover without reopening.
+    const haikuMediumBtn = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[aria-label="Model options"] button'),
+    ).find((btn) => btn.textContent?.trim() === "Medium");
+    expect(haikuMediumBtn).toBeDefined();
+    act(() => {
+      haikuMediumBtn!.click();
+    });
+    expect(container.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(onChangeModelSelection).toHaveBeenLastCalledWith({
+      instanceId: "claudeAgent",
+      model: "claude-haiku-4-5",
+      options: [{ id: "effort", value: "medium" }],
+    });
+
+    // Switch rail tab to Codex while still open -> Pane 3 immediately updates to Codex GPT-5.4's descriptors (Service Tier), NOT Claude's!
     const codexTab = container.querySelector<HTMLButtonElement>(
       'button[role="tab"][aria-label="Codex"]',
     )!;
@@ -656,7 +674,7 @@ describe("ModelPicker", () => {
       expect(container.querySelector('[role="dialog"]')).toBeNull();
       expect(document.activeElement).toBe(outsideButton);
 
-      // Reopen and press Enter to pick highlighted model and restore focus to trigger.
+      // Reopen and press Enter to pick highlighted model while keeping popover open for effort tweaks; Escape closes and restores focus.
       await openPopoverAndFlush(trigger);
       const reopenedSearch = container.querySelector<HTMLInputElement>(
         'input[aria-label="Search models"]',
@@ -669,6 +687,12 @@ describe("ModelPicker", () => {
       expect(onSelectModel).toHaveBeenCalledWith({
         instanceId: "codex",
         model: "gpt-4.1-legacy",
+      });
+      expect(container.querySelector('[role="dialog"]')).not.toBeNull();
+      act(() => {
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        );
       });
       expect(container.querySelector('[role="dialog"]')).toBeNull();
       expect(document.activeElement).toBe(trigger);
