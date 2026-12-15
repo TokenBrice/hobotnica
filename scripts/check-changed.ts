@@ -443,7 +443,7 @@ export const RELATED_TESTS: ReadonlyArray<readonly [RegExp, ReadonlyArray<string
     ["scripts/check-changed.test.ts"],
   ],
   [
-    /^apps\/server\/src\/testUtils\/(?:serverCiExcludes\.ts|shardWeights\.json|parallelServerTests\.(?:json|ts)|weightedShardSequencer\.ts)$/,
+    /^apps\/server\/src\/testUtils\/(?:serverCiExcludes\.ts|shardWeights\.json|parallelServerTests\.(?:json|ts)|serialServerTests\.json|weightedShardSequencer\.ts)$/,
     ["apps/server/src/testUtils/serverCiJobs.test.ts"],
   ],
   [
@@ -576,7 +576,11 @@ const posixPath = (file: string) => file.replaceAll("\\", "/");
 const decodeShardWeights = Schema.decodeEffect(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Finite)),
 );
-const decodeParallelTests = Schema.decodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
+const decodeSerialTests = Schema.decodeEffect(
+  Schema.fromJsonString(
+    Schema.Array(Schema.Struct({ file: Schema.String, reason: Schema.String })),
+  ),
+);
 const decodeListedTests = Schema.decodeEffect(
   Schema.fromJsonString(Schema.Array(Schema.Struct({ file: Schema.String }))),
 );
@@ -672,10 +676,10 @@ export const planChecks = Effect.fn("checkChanged.planChecks")(function* <E>(
       yield* readManifest("shardWeights.json", "{}").pipe(Effect.flatMap(decodeShardWeights)),
     ).map(([file, seconds]) => [posixPath(file), seconds] as const),
   );
-  const parallelServerTests = new Set(
-    (yield* readManifest("parallelServerTests.json", "[]").pipe(
-      Effect.flatMap(decodeParallelTests),
-    )).map(posixPath),
+  const serialServerTests = new Set(
+    (yield* readManifest("serialServerTests.json", "[]").pipe(
+      Effect.flatMap(decodeSerialTests),
+    )).map(({ file }) => posixPath(file)),
   );
   const lanes: Record<
     "parallel" | "serial" | "browser" | "transfer",
@@ -695,7 +699,7 @@ export const planChecks = Effect.fn("checkChanged.planChecks")(function* <E>(
       ? "browser"
       : server && serverFile === TRANSFER_TEST
         ? "transfer"
-        : server && !parallelServerTests.has(serverFile)
+        : server && serialServerTests.has(serverFile)
           ? "serial"
           : "parallel";
     lanes[lane].push({ file, seconds: server ? 2 + (shardWeights.get(serverFile) ?? 0.6) : 1 });

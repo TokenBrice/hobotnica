@@ -5,7 +5,11 @@ import * as NodeURL from "node:url";
 
 import { describe, expect, it } from "vite-plus/test";
 
-import { ISOLATED_SERVER_TESTS, PARALLEL_SERVER_TESTS } from "./parallelServerTests.ts";
+import {
+  PARALLEL_SERVER_TESTS,
+  SERIAL_SERVER_TEST_ENTRIES,
+  SERIAL_SERVER_TESTS,
+} from "./parallelServerTests.ts";
 import {
   SERVER_BROWSER_TEST_FILTER,
   SERVER_CI_EXCLUDES,
@@ -61,6 +65,7 @@ const outsideShards = (file: string) =>
   SERVER_CI_EXCLUDES.some((pattern) => NodePath.matchesGlob(file, pattern));
 const ordinaryFiles = files.filter((file) => !outsideShards(file));
 const vitest = NodeURL.fileURLToPath(import.meta.resolve("vite-plus/bin"));
+let tempConfigSequence = 0;
 
 function listedFiles(...args: string[]) {
   const json = NodeChildProcess.execFileSync(
@@ -80,18 +85,83 @@ describe("server CI test jobs", () => {
     expect(runCommand("Check orchestration transfer budgets")).toBe("--project transfer");
   });
 
-  it("keeps the parallel allowlist sorted, unique, current and outside dedicated projects", () => {
+  it("keeps the parallel allowlist sorted, unique, current and disjoint from serial and dedicated jobs", () => {
     expect(PARALLEL_SERVER_TESTS).toEqual([...new Set(PARALLEL_SERVER_TESTS)].toSorted());
     expect(PARALLEL_SERVER_TESTS.filter(outsideShards)).toEqual([]);
     expect(PARALLEL_SERVER_TESTS.filter((file) => !files.includes(file))).toEqual([]);
-    expect(ISOLATED_SERVER_TESTS).toEqual([...new Set(ISOLATED_SERVER_TESTS)].toSorted());
-    expect(ISOLATED_SERVER_TESTS.filter((file) => !PARALLEL_SERVER_TESTS.includes(file))).toEqual(
-      [],
+    expect(PARALLEL_SERVER_TESTS.filter((file) => SERIAL_SERVER_TESTS.includes(file))).toEqual([]);
+  });
+
+  it("keeps the serial allowlist sorted, unique, current, reasoned and disjoint from parallel and dedicated jobs", () => {
+    expect(SERIAL_SERVER_TESTS).toEqual([...new Set(SERIAL_SERVER_TESTS)].toSorted());
+    expect(SERIAL_SERVER_TEST_ENTRIES.map(({ file }) => file)).toEqual(SERIAL_SERVER_TESTS);
+    expect(SERIAL_SERVER_TESTS.filter(outsideShards)).toEqual([]);
+    expect(SERIAL_SERVER_TESTS.filter((file) => !files.includes(file))).toEqual([]);
+    expect(SERIAL_SERVER_TESTS.filter((file) => PARALLEL_SERVER_TESTS.includes(file))).toEqual([]);
+    for (const { file, reason } of SERIAL_SERVER_TEST_ENTRIES) {
+      expect(reason.trim(), file).toBe(reason);
+      expect(reason.length, file).toBeGreaterThan(0);
+    }
+  });
+
+  it("lists the parallel, isolated and serial projects as exact disjoint partitions", () => {
+    const parallel = listedFiles("--project", "parallel").sort();
+    const isolated = listedFiles("--project", "isolated").sort();
+    const serial = listedFiles("--project", "serial").sort();
+    expect(parallel).toEqual([...PARALLEL_SERVER_TESTS].toSorted());
+    expect(serial).toEqual([...SERIAL_SERVER_TESTS].toSorted());
+    expect(isolated).toEqual(
+      ordinaryFiles.filter(
+        (file) => !PARALLEL_SERVER_TESTS.includes(file) && !SERIAL_SERVER_TESTS.includes(file),
+      ),
     );
-    expect(listedFiles("--project", "parallel").sort()).toEqual(
-      PARALLEL_SERVER_TESTS.filter((file) => !ISOLATED_SERVER_TESTS.includes(file)),
+    const listed = [...parallel, ...isolated, ...serial];
+    expect(listed).toHaveLength(ordinaryFiles.length);
+    expect(listed.toSorted()).toEqual(ordinaryFiles);
+  });
+
+  it("lists the serial project as empty when the serial allowlist is empty", () => {
+    const config = NodePath.join(
+      serverDir,
+      `.serial-empty-${process.pid}-${tempConfigSequence++}.config.ts`,
     );
-    expect(listedFiles("--project", "isolated").sort()).toEqual(ISOLATED_SERVER_TESTS);
+    NodeFS.writeFileSync(
+      config,
+      `import config from "./vite.config.ts";
+
+export default {
+  ...config,
+  test: {
+    ...config.test,
+    projects: config.test.projects.map((project) =>
+      project.test?.name === "serial"
+        ? { test: { ...project.test, include: ["__no_serial_server_tests__"] } }
+        : project,
+    ),
+  },
+};
+`,
+    );
+    try {
+      const json = NodeChildProcess.execFileSync(
+        process.execPath,
+        [
+          vitest,
+          "test",
+          "list",
+          "--filesOnly",
+          "--config",
+          config,
+          "--project",
+          "serial",
+          "--json",
+        ],
+        { cwd: serverDir, encoding: "utf8" },
+      );
+      expect(JSON.parse(json)).toEqual([]);
+    } finally {
+      NodeFS.rmSync(config, { force: true });
+    }
   });
 
   it("covers every ordinary file exactly once across the four actual CI shards", () => {

@@ -765,6 +765,7 @@ describe("planChecks test selection", () => {
     "apps/server/src/testUtils/shardWeights.json",
     "apps/server/src/testUtils/parallelServerTests.json",
     "apps/server/src/testUtils/parallelServerTests.ts",
+    "apps/server/src/testUtils/serialServerTests.json",
     "apps/server/vite.config.ts",
     "vite.config.ts",
     "apps/server/src/testUtils/weightedShardSequencer.ts",
@@ -792,7 +793,7 @@ describe("planChecks test selection", () => {
 
   it.each([1, 2, 8])("separates all four lanes with a %i-slot budget", async (concurrency) => {
     const parallel = "apps/server/scripts/syncClientDistAdditive.test.ts";
-    const serial = "apps/server/src/security/noPhoneHome.test.ts";
+    const serial = "apps/server/src/http.test.ts";
     const browser = "apps/server/src/htmlRender/HtmlRender.browser.test.ts";
     const transfer = "apps/server/integration/transferBudgetV2.integration.test.ts";
     const plan = await planFor(
@@ -1315,7 +1316,7 @@ it("auto-includes cssAudit and noPhoneHome audit tests when present", () => {
 it("runs desktop fmt, test, clippy, and zero-phone-home audit for a Rust-only change", () => {
   using project = launcherFixture([
     ["apps/server/src/security/noPhoneHome.test.ts", "export {};\n"],
-    ["apps/server/src/testUtils/parallelServerTests.json", "[]"],
+    ["apps/server/src/testUtils/serialServerTests.json", "[]"],
   ]);
   const source = "apps/desktop/src/main.rs";
   project.write(source, "fn main() {}\n");
@@ -1335,7 +1336,7 @@ it("runs desktop fmt, test, clippy, and zero-phone-home audit for a Rust-only ch
       "test",
       "run",
       "--passWithNoTests",
-      "--maxWorkers=1",
+      "--maxWorkers=4",
       absoluteTest(project.root, "apps/server/src/security/noPhoneHome.test.ts"),
     ],
   ]);
@@ -1353,6 +1354,15 @@ it("batches by predicted time, isolates an overweight file and leaves a failed m
         "src\\heavy.test.ts": 450,
         "src/z.test.ts": 320,
       }),
+    ],
+    [
+      "apps/server/src/testUtils/serialServerTests.json",
+      JSON.stringify(
+        serialFiles.map((file) => ({
+          file: file.slice("apps/server/".length),
+          reason: "fixture",
+        })),
+      ),
     ],
     [
       "packages/example/package.json",

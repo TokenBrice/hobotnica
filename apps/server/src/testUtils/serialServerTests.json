@@ -1,0 +1,638 @@
+[
+  {
+    "file": "scripts/dev-replay-agent.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "scripts/migrate-dev-db.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/assets/AssetAccess.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/binCli.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/bridge/ClaudeVilleBridge.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/bridge/GitHobotnicaDraft.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/bridge/LinuxPackaging.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/bridge/LinuxPackagingUpgrade.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/cli/config.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/cli/consoleStdin.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/cli/deferredImports.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/cli/doctor.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/cli/update.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/cliCompileCache.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/coexistenceIsolation.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/git/GitManager.create-pr.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/git/GitManager.forks.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/git/GitManager.pr-lookup.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/git/GitManager.status.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/git/GitWorkflowService.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/htmlRender/HtmlRender.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/http.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/lib/nodeSqliteClient.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/mcp/AcpDeferredTools.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/mcp/McpHttpServer.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/mcp/McpToolAccess.race.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/mcp/OrchestratorMcpService.lostCompletion.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/mcp/OrchestratorMcpService.targets.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/mcp/OrchestratorMcpService.threads.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/mcp/OrchestratorMcpToolkit.integration.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/mcp/TaskCancelNativeSubagent.integration.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/mcp/TaskCancelUsageLimit.integration.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/mcp/WorktreeMcpService.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/mcp/linkOrigin.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/mcp/toolkits/core.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/mcp/toolkits/project/handlers.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/mcp/toolkits/worktree/handlers.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/Adapters/AcpAdapterV2.app-context.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/Adapters/AcpAdapterV2.background-continuation.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/Adapters/AcpAdapterV2.lifecycle.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/Adapters/AcpAdapterV2.permissions.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/Adapters/AcpAdapterV2.projection.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/Adapters/AcpAdapterV2.usage-config.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/Adapters/AcpRegistryAdapterV2.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/Adapters/AntigravityAdapterV2.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/Adapters/ClaudeAdapterV2.attachments.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/Adapters/ClaudeAdapterV2.background-wake.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/Adapters/ClaudeAdapterV2.failures-context.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/Adapters/ClaudeAdapterV2.launch.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/Adapters/ClaudeAdapterV2.permissions-mcp.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/Adapters/ClaudeAdapterV2.resume.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/Adapters/ClaudeAdapterV2.settings-models.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/Adapters/ClaudeAdapterV2.streaming.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/Adapters/ClaudeAdapterV2.subagents.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/Adapters/ClaudeAdapterV2.workflows-goals.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/Adapters/ClaudeAgentSdkQueryRunner.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/Adapters/CodexAdapterV2.interrupt.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/Adapters/CodexAdapterV2.items-background.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/Adapters/CodexAdapterV2.resume-fork.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/Adapters/CodexAdapterV2.session.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/BackgroundWorkStop.integration.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/ClaudeAutomaticDelivery.integration.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/DelegatedChildTerminalRetry.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/DelegatedCompletionDelivery.followups.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/DelegatedCompletionDelivery.restart.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/DelegatedCompletionDelivery.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/DelegatedCompletionDelivery.wakeGroups.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/DelegatedTaskLifecycle.interleavings.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/DrainService.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/FoundationPersistence.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/GuestAttribution.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/Orchestrator.control-reads.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/Orchestrator.receipt-race.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/ProjectionStore.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/ProviderEventIngestor.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/ProviderSessionManager.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/ProviderTurnStartService.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/PullRequestSyncReactor.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/RemoteDelegatedTask.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/RunFinalizationService.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/SecretRequestRecord.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/SelectionRestart.integration.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/SteeringCompletion.integration.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/StructuredOutputParity.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/ThreadFork.execution.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/ThreadLaunchService.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/ThreadSearch.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/ThreadSettlementService.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/ThreadStop.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/ThreadTitleRegenerationService.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/WaveCoordinator.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/http.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/runtimeLayer.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/testkit/AcpRegistryReplayFixtures.integration.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/testkit/ClaudeReplayFixtures.integration.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/testkit/CodexReplayFixtures.integration.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/testkit/DeepSeekWave.integration.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/testkit/OrchestratorReplayRecovery.integration.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/testkit/OrchestratorReplayRestartBackgroundNote.integration.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/testkit/ProviderSwitch.integration.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/orchestration-v2/testkit/ThreadFork.integration.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/os-jank.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/outboundHttp.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/persistence/AntiBloatStress.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/persistence/DatabaseMaintenance.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/persistence/DatabaseStorage.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/persistence/GoldenSchema.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/persistence/Sqlite.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/preview/ServerBrowser.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/preview/ServerBrowserContexts.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/process/NonBlockingSpawner.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/process/SpawnWorker.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/process/agentScope.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/process/externalLauncher.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/process/providerProcesses.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/processRunner.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/project/ManagedProjectFolders.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/project/ProjectService.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/project/RepositoryIdentityResolver.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/project/WorktreeSetupRunner.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/project/worktreeContainer.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/provider/AcpRegistryProbe.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/provider/AcpSharedProcessPool.integration.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/provider/AntigravityAuth.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/provider/AntigravityInstallation.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/provider/ClaudeCapabilitiesProbe.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/provider/CodexChatGptAuth.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/provider/CodexChatGptSessionLock.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/provider/CodexInstallation.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/provider/CodexManagedRuntime.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/provider/DashboardUsageCache.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/provider/Drivers/AntigravityDriver.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/provider/Drivers/ClaudeMaintenance.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/provider/Drivers/CodexDriver.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/provider/ProviderInstanceRegistry.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/provider/ProviderInstanceRegistryHydration.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/provider/ProviderRegistry.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/provider/acp/AntigravityChildWork.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/provider/antigravityAuthSupport.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/provider/claudeResetCredits.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/provider/providerCompatibility.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/provider/providerInstallation.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/security/Stage1c2Integration.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/serverRuntimeState.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/serverSettings.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/sourceControl/SourceControlRepositoryService.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/startupAccess.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/testUtils/gitConfig.setup.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/textGeneration/AntigravityTextGeneration.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/textGeneration/ClaudeTextGeneration.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/textGeneration/CodexTextGeneration.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/textGeneration/TextGeneration.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/vcs/VcsProcess.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/vcs/VcsStatusBroadcaster.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/watchDirectoryReplacements.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/workspace/TaskFolders.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/workspace/WorkspaceFolders.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/ws.mountedRpcs.test.ts",
+    "reason": "pending batch migration to isolated"
+  },
+  {
+    "file": "src/ws.test.ts",
+    "reason": "pending batch migration to isolated"
+  }
+]

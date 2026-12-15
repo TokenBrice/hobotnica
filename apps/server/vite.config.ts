@@ -6,10 +6,7 @@ import { defineConfig, mergeConfig } from "vite-plus";
 import baseConfig from "../../vite.config.ts";
 import { resolveTaggedSourceVersion } from "../../scripts/lib/tagged-source-version.ts";
 import packageJson from "./package.json" with { type: "json" };
-import {
-  ISOLATED_SERVER_TESTS,
-  PARALLEL_SERVER_TESTS,
-} from "./src/testUtils/parallelServerTests.ts";
+import { PARALLEL_SERVER_TESTS, SERIAL_SERVER_TESTS } from "./src/testUtils/parallelServerTests.ts";
 import {
   SERVER_BROWSER_TEST_GLOB,
   SERVER_CI_EXCLUDES,
@@ -105,7 +102,7 @@ export default mergeConfig(
           test: {
             name: "parallel",
             include: [...PARALLEL_SERVER_TESTS],
-            exclude: [...SERVER_CI_EXCLUDES, ...ISOLATED_SERVER_TESTS],
+            exclude: [...SERVER_CI_EXCLUDES],
             pool: "forks",
             isolate: false,
             fileParallelism: true,
@@ -116,8 +113,7 @@ export default mergeConfig(
         {
           test: {
             name: "isolated",
-            include: [...ISOLATED_SERVER_TESTS],
-            exclude: [...SERVER_CI_EXCLUDES],
+            exclude: [...PARALLEL_SERVER_TESTS, ...SERIAL_SERVER_TESTS, ...SERVER_CI_EXCLUDES],
             pool: "forks",
             isolate: true,
             fileParallelism: true,
@@ -128,7 +124,11 @@ export default mergeConfig(
         {
           test: {
             name: "serial",
-            exclude: [...PARALLEL_SERVER_TESTS, ...SERVER_CI_EXCLUDES],
+            include:
+              SERIAL_SERVER_TESTS.length > 0
+                ? [...SERIAL_SERVER_TESTS]
+                : ["__no_serial_server_tests__"],
+            exclude: [...SERVER_CI_EXCLUDES],
             pool: "forks",
             isolate: true,
             fileParallelism: false,
