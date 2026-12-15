@@ -231,6 +231,11 @@ export default {
   "project root": "корену пројекта",
   "Recent in {project}": "Недавно у {project}",
   "Untitled thread": "Нит без наслова",
+  "Open {title} beside": "Отвори {title} поред",
+  Approval: "Одобрење",
+  Preparing: "Припрема",
+  Goal: "Циљ",
+  Limited: "Ограничено",
 
   // Composer
   "{provider} default": "Подразумевано за {provider}",

@@ -5,7 +5,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import "../../styles/synaptic.css";
 import { useCockpitStore, type CockpitStoreState } from "../../state/cockpitStore.ts";
 import { selectConstellationTopbarSummary } from "../../state/constellationTopbarSummary.ts";
-import { triggerHudImpulse } from "../../state/hudImpulse.ts";
+import { cancelHudImpulse, triggerHudImpulse } from "../../state/hudImpulse.ts";
 import { SHORTCUT } from "../../state/workspaceShortcuts.ts";
 
 const TOPBAR_LENSES = [
@@ -43,7 +43,8 @@ function splitStatusLine(line: string): readonly [string, string | null] {
 interface OverdriveFleetCounters {
   readonly active: number;
   readonly settled: number;
-  readonly failed: number;
+  readonly totalFailed: number;
+  readonly liveFailed: number;
   readonly collision: number;
   readonly exhausted: number;
 }
@@ -52,17 +53,26 @@ function normalizeCollisionPath(rawPath: string): string {
   return rawPath.trim().replaceAll("\\", "/").replace(/^\.\//u, "");
 }
 
-function selectOverdriveFleetSignal(state: CockpitStoreState): string {
-  if (state.hudIntensity !== "overdrive") return "";
+function computeOverdriveFleetSignal(
+  telemetry: CockpitStoreState["subagentTelemetryByKey"],
+  providers: CockpitStoreState["providers"],
+): string {
   let active = 0;
   let settled = 0;
-  let failed = 0;
+  let totalFailed = 0;
   const activeSeats: Array<CockpitStoreState["subagentTelemetryByKey"][string]> = [];
+  const failedSeats: Array<CockpitStoreState["subagentTelemetryByKey"][string]> = [];
+  const activeWaveKeys = new Set<string>();
+  const supersededSubagentIds = new Set<string>();
 
-  for (const entry of Object.values(state.subagentTelemetryByKey)) {
+  for (const entry of Object.values(telemetry)) {
     if (entry.origin === "root") continue;
+    if (entry.supersedes) {
+      supersededSubagentIds.add(`${entry.owningThreadId}\u0000${entry.supersedes}`);
+    }
     if (entry.phase === "failed") {
-      failed += 1;
+      totalFailed += 1;
+      failedSeats.push(entry);
       continue;
     }
     if (entry.phase === "completed") {
@@ -76,6 +86,20 @@ function selectOverdriveFleetSignal(state: CockpitStoreState): string {
     ) {
       active += 1;
       activeSeats.push(entry);
+      if (entry.waveId !== null) {
+        activeWaveKeys.add(`${entry.owningThreadId}\u0000${entry.waveId}`);
+      }
+    }
+  }
+
+  let liveFailed = 0;
+  for (const seat of failedSeats) {
+    if (supersededSubagentIds.has(`${seat.owningThreadId}\u0000${seat.subagentId}`)) continue;
+    if (
+      seat.completedAtMs === null ||
+      (seat.waveId !== null && activeWaveKeys.has(`${seat.owningThreadId}\u0000${seat.waveId}`))
+    ) {
+      liveFailed += 1;
     }
   }
 
@@ -99,30 +123,74 @@ function selectOverdriveFleetSignal(state: CockpitStoreState): string {
   }
 
   let exhausted = 0;
-  for (const provider of state.providers) {
-    if (!provider.enabled || provider.status === "disabled") continue;
-    if (provider.driver === "deepseek") {
-      if (provider.dashboardBalance !== undefined && provider.dashboardBalance.balance <= 0) {
+  if (activeSeats.length > 0) {
+    const activeProviderInstanceIds = new Set<string>();
+    const activeProviderDrivers = new Set<string>();
+    for (const seat of activeSeats) {
+      if (seat.providerInstanceId !== null) {
+        activeProviderInstanceIds.add(seat.providerInstanceId);
+      } else if (seat.providerDriver !== null) {
+        activeProviderDrivers.add(seat.providerDriver);
+      }
+    }
+    for (const provider of providers) {
+      if (!provider.enabled || provider.status === "disabled") continue;
+      if (
+        !activeProviderInstanceIds.has(provider.instanceId) &&
+        !activeProviderDrivers.has(provider.driver)
+      ) {
+        continue;
+      }
+      if (provider.driver === "deepseek") {
+        if (provider.dashboardBalance !== undefined && provider.dashboardBalance.balance <= 0) {
+          exhausted += 1;
+        }
+        continue;
+      }
+      const windows = provider.usageLimits?.windows ?? [];
+      if (windows.some((window) => window.usedPercent >= 100)) {
         exhausted += 1;
       }
-      continue;
-    }
-    const windows = provider.usageLimits?.windows ?? [];
-    if (windows.some((window) => window.usedPercent >= 100)) {
-      exhausted += 1;
     }
   }
 
-  return `${active}:${settled}:${failed}:${collision}:${exhausted}`;
+  return `${active}:${settled}:${totalFailed}:${liveFailed}:${collision}:${exhausted}`;
+}
+
+let cachedOverdriveSignal: {
+  readonly telemetry: CockpitStoreState["subagentTelemetryByKey"];
+  readonly providers: CockpitStoreState["providers"];
+  readonly signal: string;
+} | null = null;
+
+function selectOverdriveFleetSignal(state: CockpitStoreState): string {
+  if (state.hudIntensity !== "overdrive") return "";
+  if (
+    cachedOverdriveSignal !== null &&
+    cachedOverdriveSignal.telemetry === state.subagentTelemetryByKey &&
+    cachedOverdriveSignal.providers === state.providers
+  ) {
+    return cachedOverdriveSignal.signal;
+  }
+  const signal = computeOverdriveFleetSignal(state.subagentTelemetryByKey, state.providers);
+  cachedOverdriveSignal = {
+    telemetry: state.subagentTelemetryByKey,
+    providers: state.providers,
+    signal,
+  };
+  return signal;
 }
 
 function parseOverdriveSignal(signal: string): OverdriveFleetCounters | null {
   if (signal.length === 0) return null;
-  const [active, settled, failed, collision, exhausted] = signal.split(":").map(Number);
+  const [active, settled, totalFailed, liveFailed, collision, exhausted] = signal
+    .split(":")
+    .map(Number);
   return {
     active: active || 0,
     settled: settled || 0,
-    failed: failed || 0,
+    totalFailed: totalFailed || 0,
+    liveFailed: liveFailed || 0,
     collision: collision || 0,
     exhausted: exhausted || 0,
   };
@@ -153,13 +221,42 @@ export const SynapticTopbar = memo(function SynapticTopbar({
   const hasOverdriveFault =
     overdriveCounters !== null &&
     (overdriveCounters.collision > 0 ||
-      overdriveCounters.failed > 0 ||
+      overdriveCounters.liveFailed > 0 ||
       overdriveCounters.exhausted > 0);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- fires a finite Overdrive WAAPI impulse on real fleet transitions without polling
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- subscribes to prefers-reduced-motion media query and cancels any in-flight WAAPI impulse on motion reduction or unmount
+  useEffect(() => {
+    const rail = impulseRailRef.current;
+    const matchMedia = globalThis.window?.matchMedia;
+    const reducedMotionQuery =
+      typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : null;
+    const handleReducedMotionChange = (event: MediaQueryListEvent) => {
+      if (event.matches) cancelHudImpulse(impulseRailRef.current ?? rail);
+    };
+    if (reducedMotionQuery !== null) {
+      if (typeof reducedMotionQuery.addEventListener === "function") {
+        reducedMotionQuery.addEventListener("change", handleReducedMotionChange);
+      } else if (typeof reducedMotionQuery.addListener === "function") {
+        reducedMotionQuery.addListener(handleReducedMotionChange);
+      }
+    }
+    return () => {
+      if (reducedMotionQuery !== null) {
+        if (typeof reducedMotionQuery.removeEventListener === "function") {
+          reducedMotionQuery.removeEventListener("change", handleReducedMotionChange);
+        } else if (typeof reducedMotionQuery.removeListener === "function") {
+          reducedMotionQuery.removeListener(handleReducedMotionChange);
+        }
+      }
+      cancelHudImpulse(rail);
+    };
+  }, []);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- fires or cancels a finite Overdrive WAAPI impulse on real fleet transitions without polling
   useEffect(() => {
     if (overdriveCounters === null) {
       prevOverdriveRef.current = null;
+      cancelHudImpulse(impulseRailRef.current);
       return;
     }
     const prev = prevOverdriveRef.current;
@@ -167,7 +264,8 @@ export const SynapticTopbar = memo(function SynapticTopbar({
     if (prev === null) return;
     if (
       overdriveCounters.collision > prev.collision ||
-      overdriveCounters.failed > prev.failed ||
+      overdriveCounters.liveFailed > prev.liveFailed ||
+      overdriveCounters.totalFailed > prev.totalFailed ||
       overdriveCounters.exhausted > prev.exhausted
     ) {
       triggerHudImpulse(impulseRailRef.current, "fault");

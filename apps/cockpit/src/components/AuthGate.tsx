@@ -36,6 +36,10 @@ export function AuthGate({ children }: AuthGateProps) {
   }
 
   if (authStatus === "unknown") {
+    const loopbackHostname =
+      typeof window !== "undefined" && window.location?.hostname
+        ? window.location.hostname
+        : "localhost";
     return (
       <div className="h-full w-full overflow-x-hidden overflow-y-auto bg-[var(--surface-canvas)] px-6 text-[var(--ink-primary)]">
         <div className="flex min-h-full w-full items-center justify-center py-6">
@@ -45,7 +49,7 @@ export function AuthGate({ children }: AuthGateProps) {
           >
             <div className="flex w-full items-center justify-between border-b border-[var(--hairline-subtle)] pb-2 font-mono text-2xs tracking-wider uppercase">
               <span className="text-[var(--syn-cyan)]">{t("LOOPBACK AIRLOCK")}</span>
-              <span className="tabular-nums text-[var(--ink-muted)]">127.0.0.1</span>
+              <span className="tabular-nums text-[var(--ink-muted)]">{loopbackHostname}</span>
             </div>
             <img src="/favicon.svg" alt="" className="mt-1 h-11 w-11 rounded-[10px]" />
             <div className="space-y-1">

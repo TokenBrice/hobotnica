@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { prefersReducedMotion, triggerHudImpulse, type HudImpulseTone } from "./hudImpulse.ts";
+import {
+  cancelHudImpulse,
+  prefersReducedMotion,
+  triggerHudImpulse,
+  type HudImpulseTone,
+} from "./hudImpulse.ts";
 
 function stubMatchMedia(reduced: boolean) {
   const original = window.matchMedia;
@@ -159,4 +164,29 @@ describe("hudImpulse", () => {
       }
     },
   );
+
+  it("cancels an in-flight impulse immediately via cancelHudImpulse and clears tone state", () => {
+    const restore = stubMatchMedia(false);
+    try {
+      document.documentElement.dataset.hud = "overdrive";
+      const el = document.createElement("span");
+      const fake = makeFakeAnimation();
+      el.animate = vi.fn<HTMLElement["animate"]>().mockReturnValue(fake.anim);
+
+      expect(triggerHudImpulse(el, "fault")).toBe(fake.anim);
+      expect(el.dataset.impulseTone).toBe("fault");
+
+      cancelHudImpulse(el);
+      expect(fake.anim.cancel).toHaveBeenCalledTimes(1);
+      expect(el.dataset.impulseTone).toBeUndefined();
+
+      // Repeated cancellation or null/undefined inputs are safe no-ops.
+      cancelHudImpulse(el);
+      cancelHudImpulse(null);
+      cancelHudImpulse(undefined);
+      expect(fake.anim.cancel).toHaveBeenCalledTimes(1);
+    } finally {
+      restore();
+    }
+  });
 });

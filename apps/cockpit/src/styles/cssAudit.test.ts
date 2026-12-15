@@ -20,6 +20,20 @@ function collectSourceFiles(dir: string): ReadonlyArray<string> {
   return results;
 }
 
+const ALLOWED_WAAPI_ANIMATE_FILES = new Set(["state/hudImpulse.ts"]);
+
+function findDisallowedWaapiAnimateCalls(root: string): ReadonlyArray<string> {
+  return collectSourceFiles(root)
+    .filter((filePath) => /\.(?:ts|tsx)$/u.test(filePath))
+    .filter((filePath) => {
+      const relative = NodePath.relative(root, filePath).replaceAll("\\", "/");
+      return !ALLOWED_WAAPI_ANIMATE_FILES.has(relative);
+    })
+    .filter((filePath) => /\.\s*animate\s*\(/u.test(NodeFS.readFileSync(filePath, "utf8")))
+    .map((filePath) => NodePath.relative(root, filePath).replaceAll("\\", "/"))
+    .toSorted();
+}
+
 function findImageDataUrls(root: string): ReadonlyArray<string> {
   return collectSourceFiles(root)
     .filter((filePath) => filePath.endsWith(".tsx"))
@@ -269,6 +283,33 @@ describe("cockpit CSS and rendering discipline audit", () => {
     }
 
     expect(unused).toEqual([]);
+  });
+
+  it("restricts WAAPI .animate() calls to state/hudImpulse.ts across non-test cockpit source", () => {
+    const hudImpulse = NodeFS.readFileSync(NodePath.join(SRC_ROOT, "state/hudImpulse.ts"), "utf8");
+    expect(/\.\s*animate\s*\(/u.test(hudImpulse)).toBe(true);
+    expect(findDisallowedWaapiAnimateCalls(SRC_ROOT)).toEqual([]);
+  });
+
+  it("flags .animate() calls outside state/hudImpulse.ts while ignoring test files", () => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-waapi-audit-"));
+    try {
+      const write = (relative: string, content: string) => {
+        NodeFS.mkdirSync(NodePath.dirname(NodePath.join(root, relative)), { recursive: true });
+        NodeFS.writeFileSync(NodePath.join(root, relative), content);
+      };
+      write("state/hudImpulse.ts", "export const pulse = (el: HTMLElement) => el.animate([]);");
+      write("components/Rogue.tsx", "export const run = (el: HTMLElement) => el.animate([]);");
+      write("components/Optional.ts", "export const run = (el?: HTMLElement) => el?.animate([]);");
+      write("components/Rogue.test.tsx", "el.animate([]);");
+      write("components/Clean.tsx", "export const Clean = () => <div />;");
+      expect(findDisallowedWaapiAnimateCalls(root)).toEqual([
+        "components/Optional.ts",
+        "components/Rogue.tsx",
+      ]);
+    } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("preserves non-color visual differentiation under forced-colors for observatory fault lines, lone-blocker pods, and ring tones", () => {

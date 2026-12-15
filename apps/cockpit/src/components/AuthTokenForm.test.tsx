@@ -22,7 +22,7 @@ describe("AuthTokenForm Loopback Airlock", () => {
     expect(form).toContain(">hobotnica open</code>");
     expect(form).toContain("LOOPBACK AIRLOCK");
     expect(form).toContain("ZERO PHONE-HOME · LOCAL LOOPBACK ONLY");
-    expect(form).toContain("127.0.0.1");
+    expect(form).toContain(window.location.hostname || "localhost");
     expect(form).toContain('data-auth-airlock="vault"');
     expect(form).toContain('data-airlock-seal="true"');
   });
@@ -86,7 +86,69 @@ describe("AuthTokenForm Loopback Airlock", () => {
     });
     expect(container.querySelector('[data-auth-gate="connecting"]')).not.toBeNull();
     expect(container.textContent).toContain("LOOPBACK AIRLOCK");
-    expect(container.textContent).toContain("127.0.0.1");
+    expect(container.textContent).toContain(window.location.hostname || "localhost");
     expect(container.textContent).toContain("Connecting to local orchestration server...");
   });
+
+  it.each([
+    {
+      host: "localhost:5833",
+      hostname: "localhost",
+      expectedHost: "localhost",
+      expectedEndpoint: "localhost:5833",
+    },
+    {
+      host: "[::1]:3873",
+      hostname: "[::1]",
+      expectedHost: "[::1]",
+      expectedEndpoint: "[::1]:3873",
+    },
+    {
+      host: "127.0.0.1:3873",
+      hostname: "127.0.0.1",
+      expectedHost: "127.0.0.1",
+      expectedEndpoint: "127.0.0.1:3873",
+    },
+    { host: "", hostname: "", expectedHost: "localhost", expectedEndpoint: "localhost" },
+  ])(
+    "displays the true runtime loopback host ($hostname) in both AuthGate and AuthTokenForm",
+    ({ host, hostname, expectedHost, expectedEndpoint }) => {
+      const originalLocation = window.location;
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: { ...originalLocation, host, hostname },
+      });
+      try {
+        useCockpitStore.setState({
+          authStatus: "unknown",
+          initialize: vi.fn().mockResolvedValue({ authenticated: false, mode: "local" }),
+        });
+        act(() => {
+          root.render(
+            <AuthGate>
+              <div>App</div>
+            </AuthGate>,
+          );
+        });
+        expect(container.textContent).toContain(expectedHost);
+        if (expectedHost !== "127.0.0.1") {
+          expect(container.textContent).not.toContain("127.0.0.1");
+        }
+
+        act(() => {
+          root.render(<AuthTokenForm />);
+        });
+        expect(container.querySelector(".airlock-endpoint")?.textContent).toBe(expectedEndpoint);
+        expect(container.querySelector(".airlock-seal-host")?.textContent).toBe(expectedHost);
+        if (expectedHost !== "127.0.0.1") {
+          expect(container.textContent).not.toContain("127.0.0.1");
+        }
+      } finally {
+        Object.defineProperty(window, "location", {
+          configurable: true,
+          value: originalLocation,
+        });
+      }
+    },
+  );
 });

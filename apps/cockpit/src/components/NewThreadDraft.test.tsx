@@ -498,11 +498,11 @@ describe("NewThreadDraft delayed lazy mount focus", () => {
     // Zero backend RPCs triggered for roster fit evaluation or git telemetry in root mode.
     expect(listVcsRefs).not.toHaveBeenCalled();
 
-    // Unbounded hero header + live git telemetry strip.
+    // Unbounded hero header + live git telemetry strip (no unverified worktree branch fallback).
     const title = container.querySelector(".hud-launchpad-title")!;
     expect(title.textContent).toContain("NEW MISSION");
     expect(title.textContent).toContain("Hobotnica");
-    expect(container.querySelector('[data-launchpad-branch="main"]')).not.toBeNull();
+    expect(container.querySelector("[data-launchpad-branch]")).toBeNull();
     expect(container.querySelector('[data-launchpad-worktree-count="2"]')?.textContent).toContain(
       "2 active worktrees",
     );
@@ -551,7 +551,10 @@ describe("NewThreadDraft delayed lazy mount focus", () => {
     const openBesideBtn = container.querySelector<HTMLButtonElement>(
       'button[data-recent-open-beside="t-b"]',
     )!;
-    expect(openBesideBtn.getAttribute("aria-label")).toBe("Open beside");
+    expect(openBesideBtn.getAttribute("aria-label")).toBe(
+      "Open Neural Grid capacity blades beside",
+    );
+    expect(openBesideBtn.getAttribute("title")).toBe("Open Neural Grid capacity blades beside");
     act(() => openBesideBtn.click());
     expect(openThreadBeside).toHaveBeenCalledWith("t-b");
 
@@ -567,6 +570,269 @@ describe("NewThreadDraft delayed lazy mount focus", () => {
       expect(container.querySelector(".hud-launchpad-recent-label")?.textContent).toBe(
         "НЕДАВНЕ МИСИЈЕ",
       );
+      expect(openBesideBtn.getAttribute("aria-label")).toBe(
+        "Отвори Neural Grid capacity blades поред",
+      );
+    } finally {
+      await act(async () => {
+        await setLanguage("en");
+      });
+    }
+  });
+
+  it("tracks exact card-inserted roster prefixes, preserves leading whitespace, suppresses user-authored keywords without deleting text, and clears repeated matches on disarm", async () => {
+    const { NewThreadDraft } = await import("./NewThreadDraft.tsx");
+    const reviewRoster: WireTeamRoster = {
+      id: "review",
+      name: "Code Review",
+      keywords: ["review"],
+      seats: [{ id: "s1", count: 2, target: { providerInstanceId: "claudeAgent" } }],
+    };
+    const heavyRoster: WireTeamRoster = {
+      id: "heavy-council",
+      name: "Heavy Council",
+      keywords: ["heavy council"],
+      seats: [{ id: "s1", count: 3, target: { providerInstanceId: "claudeAgent" } }],
+    };
+
+    useCockpitStore.setState({
+      shell: {
+        ...createInitialShellState(),
+        projectsById: { "proj-a": makeProject("proj-a", "Hobotnica", "/home/dev/hobotnica") },
+      },
+      providers: [makeClaudeProvider()],
+      settings: {
+        defaultRuntimeMode: "auto",
+        teamRosters: [reviewRoster, heavyRoster],
+      } as unknown as WireServerSettings,
+      draftsByThreadId: { __draft__: { text: "Review my code", attachments: [] } },
+    });
+
+    act(() => {
+      root.render(<NewThreadDraft preferredProjectId="proj-a" composerTextareaRef={createRef()} />);
+    });
+
+    const reviewCard = container.querySelector<HTMLButtonElement>('[data-roster-card="review"]')!;
+    const heavyCard = container.querySelector<HTMLButtonElement>(
+      '[data-roster-card="heavy-council"]',
+    )!;
+    expect(reviewCard.getAttribute("aria-pressed")).toBe("true");
+
+    // Disarming a user-authored leading keyword NEVER deletes the user's own first word.
+    act(() => reviewCard.click());
+    expect(useCockpitStore.getState().draftsByThreadId.__draft__?.text).toBe("Review my code");
+    expect(useCockpitStore.getState().draftsByThreadId.__draft__?.suppressedRosterIds).toEqual([
+      "review",
+    ]);
+    expect(reviewCard.getAttribute("aria-pressed")).toBe("false");
+
+    // Re-arming unsuppresses without prepending a duplicate keyword.
+    act(() => reviewCard.click());
+    expect(useCockpitStore.getState().draftsByThreadId.__draft__?.text).toBe("Review my code");
+    expect(reviewCard.getAttribute("aria-pressed")).toBe("true");
+
+    // Arming and disarming preserves authored leading whitespace/indentation verbatim.
+    act(() => {
+      useCockpitStore.getState().updateThreadDraft("__draft__", () => ({
+        text: "  \tAudit F2 tokens",
+        attachments: [],
+        suppressedRosterIds: [],
+      }));
+    });
+    act(() => heavyCard.click());
+    expect(useCockpitStore.getState().draftsByThreadId.__draft__?.text).toBe(
+      "  \theavy council Audit F2 tokens",
+    );
+    expect(heavyCard.getAttribute("aria-pressed")).toBe("true");
+
+    act(() => heavyCard.click());
+    expect(useCockpitStore.getState().draftsByThreadId.__draft__?.text).toBe("  \tAudit F2 tokens");
+    expect(heavyCard.getAttribute("aria-pressed")).toBe("false");
+
+    // Repeated keyword matches: disarm strips only the card-inserted prefix and suppresses the repeat.
+    act(() => heavyCard.click());
+    expect(useCockpitStore.getState().draftsByThreadId.__draft__?.text).toBe(
+      "  \theavy council Audit F2 tokens",
+    );
+    act(() => {
+      useCockpitStore.getState().updateThreadDraft("__draft__", (prev) => ({
+        ...prev,
+        text: `${prev.text} with heavy council`,
+      }));
+    });
+    act(() => heavyCard.click());
+    expect(useCockpitStore.getState().draftsByThreadId.__draft__?.text).toBe(
+      "  \tAudit F2 tokens with heavy council",
+    );
+    expect(useCockpitStore.getState().draftsByThreadId.__draft__?.suppressedRosterIds).toContain(
+      "heavy-council",
+    );
+    expect(heavyCard.getAttribute("aria-pressed")).toBe("false");
+
+    // Clearing the draft drops stale tracked prefixes so subsequent user typing is never stripped.
+    act(() => {
+      useCockpitStore.getState().updateThreadDraft("__draft__", () => ({
+        text: "",
+        attachments: [],
+        suppressedRosterIds: [],
+      }));
+    });
+    act(() => reviewCard.click());
+    expect(useCockpitStore.getState().draftsByThreadId.__draft__?.text).toBe("review ");
+    act(() => {
+      useCockpitStore.getState().updateThreadDraft("__draft__", () => ({
+        text: "",
+        attachments: [],
+        suppressedRosterIds: [],
+      }));
+    });
+    act(() => {
+      useCockpitStore.getState().updateThreadDraft("__draft__", () => ({
+        text: "review my code",
+        attachments: [],
+        suppressedRosterIds: [],
+      }));
+    });
+    expect(reviewCard.getAttribute("aria-pressed")).toBe("true");
+    act(() => reviewCard.click());
+    expect(useCockpitStore.getState().draftsByThreadId.__draft__?.text).toBe("review my code");
+    expect(reviewCard.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("shows the current branch chip only from verified live VCS refs and provides accessible Recent Missions status text and forced-colors styling", async () => {
+    const { NewThreadDraft } = await import("./NewThreadDraft.tsx");
+    const listVcsRefs = vi
+      .fn<CockpitStoreState["listVcsRefs"]>()
+      .mockResolvedValueOnce({
+        refs: [
+          {
+            name: "main",
+            isDefault: true,
+            current: false,
+            isRemote: false,
+            worktreePath: null,
+          },
+        ],
+        isRepo: true,
+        hasPrimaryRemote: false,
+        nextCursor: null,
+        totalCount: 1,
+      } as unknown as WireVcsListRefsResult)
+      .mockResolvedValueOnce({
+        refs: [
+          {
+            name: "main",
+            isDefault: true,
+            current: false,
+            isRemote: false,
+            worktreePath: null,
+          },
+          {
+            name: "release/v2",
+            isDefault: false,
+            current: true,
+            isRemote: false,
+            worktreePath: "/home/dev/hobotnica",
+          },
+        ],
+        isRepo: true,
+        hasPrimaryRemote: false,
+        nextCursor: null,
+        totalCount: 2,
+      } as unknown as WireVcsListRefsResult);
+
+    useCockpitStore.setState({
+      shell: {
+        ...createInitialShellState(),
+        projectsById: { "proj-a": makeProject("proj-a", "Hobotnica", "/home/dev/hobotnica") },
+        threadsById: {
+          "t-approval": makeThreadShell("t-approval", {
+            title: "Approve deploy",
+            projectId: "proj-a",
+            branch: "feat/other-worktree",
+            worktreePath: "/tmp/wt-other",
+            status: "running",
+            pendingRuntimeRequest: { id: "req-1", kind: "command", createdAt: T0 },
+            updatedAt: "2026-11-27T10:05:00.000Z",
+          }),
+          "t-untitled": makeThreadShell("t-untitled", {
+            title: "",
+            projectId: "proj-a",
+            branch: "feat/another-wt",
+            worktreePath: "/tmp/wt-another",
+            updatedAt: "2026-11-27T10:04:00.000Z",
+          }),
+        },
+      },
+      providers: [makeClaudeProvider()],
+      settings: { defaultRuntimeMode: "auto" } as unknown as WireServerSettings,
+      listVcsRefs,
+    });
+
+    act(() => {
+      root.render(<NewThreadDraft preferredProjectId="proj-a" composerTextareaRef={createRef()} />);
+    });
+
+    // Before refs load, another worktree's recent branch must NEVER appear as the current root branch.
+    expect(container.querySelector("[data-launchpad-branch]")).toBeNull();
+
+    // Open workspace menu -> refs load without a verified `current: true` ref -> still no current branch chip.
+    const workspaceTrigger = Array.from(
+      container.querySelectorAll<HTMLButtonElement>("button"),
+    ).find((btn) => btn.textContent?.includes("Project root"))!;
+    await act(async () => {
+      workspaceTrigger.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(listVcsRefs).toHaveBeenCalledTimes(1);
+    expect(container.querySelector("[data-launchpad-branch]")).toBeNull();
+
+    // Reopen workspace menu -> refs load WITH `current: true` -> verified current branch chip renders.
+    act(() => workspaceTrigger.click());
+    await act(async () => {
+      workspaceTrigger.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(listVcsRefs).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('[data-launchpad-branch="release/v2"]')?.textContent).toContain(
+      "release/v2",
+    );
+
+    // Recent Missions rows expose unique Open beside labels, sr-only status text, and forced-colors dot classes.
+    const approvalRow = container.querySelector<HTMLElement>('[data-recent-mission="t-approval"]')!;
+    const untitledRow = container.querySelector<HTMLElement>('[data-recent-mission="t-untitled"]')!;
+    expect(
+      approvalRow
+        .querySelector<HTMLButtonElement>('[data-recent-open-beside="t-approval"]')
+        ?.getAttribute("aria-label"),
+    ).toBe("Open Approve deploy beside");
+    expect(
+      untitledRow
+        .querySelector<HTMLButtonElement>('[data-recent-open-beside="t-untitled"]')
+        ?.getAttribute("aria-label"),
+    ).toBe("Open Untitled thread beside");
+
+    expect(approvalRow.querySelector(".sr-only")?.textContent?.trim()).toBe("Approval:");
+    expect(untitledRow.querySelector(".sr-only")?.textContent?.trim()).toBe("Idle:");
+
+    const statusDot = approvalRow.querySelector<HTMLElement>(".hud-launchpad-recent-dot")!;
+    expect(statusDot.className).toContain("forced-colors:forced-color-adjust-none");
+    expect(statusDot.className).toContain("forced-colors:border");
+    expect(statusDot.className).toContain("forced-colors:border-[CanvasText]");
+
+    try {
+      await act(async () => {
+        await setLanguage("sr-Cyrl");
+      });
+      expect(approvalRow.querySelector(".sr-only")?.textContent?.trim()).toBe("Одобрење:");
+      expect(untitledRow.querySelector(".sr-only")?.textContent?.trim()).toBe("Мирује:");
+      expect(
+        untitledRow
+          .querySelector<HTMLButtonElement>('[data-recent-open-beside="t-untitled"]')
+          ?.getAttribute("aria-label"),
+      ).toBe("Отвори Нит без наслова поред");
     } finally {
       await act(async () => {
         await setLanguage("en");

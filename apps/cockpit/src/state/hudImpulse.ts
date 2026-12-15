@@ -44,6 +44,19 @@ export function prefersReducedMotion(): boolean {
 }
 
 /**
+ * Immediately cancels any in-flight WAAPI HUD impulse on `el` and clears its tone marker.
+ */
+export function cancelHudImpulse(el: HTMLElement | null | undefined): void {
+  if (!el) return;
+  const prior = inFlightByElement.get(el);
+  inFlightByElement.delete(el);
+  delete el.dataset.impulseTone;
+  if (prior !== undefined && typeof prior.cancel === "function") {
+    prior.cancel();
+  }
+}
+
+/**
  * Fires a single finite compositor-only WAAPI impulse (`<= 400ms`, `iterations: 1`,
  * `transform`/`opacity` only) in Overdrive HUD when reduced motion is off.
  */
