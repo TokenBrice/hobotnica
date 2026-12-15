@@ -8,7 +8,7 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act } from "react";
 import type { Root } from "react-dom/client";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { beforeAll, describe, expect, it, vi } from "vite-plus/test";
 
 import { setLanguage } from "../i18n/index.ts";
 import { loadWordsMarkdown } from "../markdown/wordsBridge.ts";
@@ -43,6 +43,10 @@ const T0 = "2026-11-27T10:00:00.000Z";
 const T0_MS = Date.parse(T0);
 const THREAD_ID = "thread-round";
 const SEAT_IDS = ["seat-1", "seat-2", "seat-3", "seat-4", "seat-5", "seat-6"] as const;
+
+beforeAll(async () => {
+  await import("./synaptic/CouncilVerdictMatrix.tsx");
+});
 
 function seatTitle(id: string): string {
   return `Round ${id}`;
@@ -2266,6 +2270,8 @@ describe("CouncilCompare cache, continuity, 40-seat blockers, and draft handoff 
     try {
       await act(async () => {
         root.render(<CouncilCompare threadId={THREAD_ID} />);
+      });
+      await act(async () => {
         await vi.dynamicImportSettled();
       });
 
@@ -2369,6 +2375,8 @@ describe("CouncilCompare cache, continuity, 40-seat blockers, and draft handoff 
 
     await act(async () => {
       root.render(<CouncilCompare threadId={THREAD_ID} />);
+    });
+    await act(async () => {
       await vi.dynamicImportSettled();
     });
 

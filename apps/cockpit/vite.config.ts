@@ -12,80 +12,21 @@ const backendPort =
     : 13873;
 const proxyTarget = `http://127.0.0.1:${backendPort}`;
 
-// Re-evaluating sanitizeHtml.ts adds another DOMPurify hook to the shared singleton, and the stale
-// hook drops the media this file collects.
-const ISOLATED_TS_TESTS = ["src/markdown/sanitizeHtml.test.ts"];
-
-// TSX suites migrated to the shared project one phase at a time.
-const SHARED_TSX_TESTS = [
-  "src/state/sharedClock.test.tsx",
-  "src/state/useElementSize.test.tsx",
-  "src/state/useFollowBottom.test.tsx",
-  "src/components/AddProjectModal.test.tsx",
-  "src/components/AgentPortrait.test.tsx",
-  "src/components/AuthGate.test.tsx",
-  "src/components/AuthTokenForm.test.tsx",
-  "src/components/ChatPane.test.tsx",
-  "src/components/CommandPalette.test.tsx",
-  "src/components/Composer.test.tsx",
-  "src/components/ComposerI18n.test.tsx",
-  "src/components/ComposerPanes.test.tsx",
-  "src/components/ComposerRoster.test.tsx",
-  "src/components/ComposerSteering.test.tsx",
-  "src/components/ContextMenu.test.tsx",
-  "src/components/CouncilIdentity.test.tsx",
-  "src/components/CouncilCompare.test.tsx",
-  "src/components/DelegationWaveCard.test.tsx",
-  "src/components/DelegationWaveCardRoster.test.tsx",
-  "src/components/ElapsedTimer.test.tsx",
-  "src/components/FleetRail.test.tsx",
-  "src/components/GitHobotnicaHandoff.test.tsx",
-  "src/components/HtmlRenderFrame.test.tsx",
-  "src/components/HudSelect.test.tsx",
-  "src/components/LimitedThreadStrip.test.tsx",
-  "src/components/LiveChildInspector.test.tsx",
-  "src/components/LocalMediaEmbed.test.tsx",
-  "src/components/MarkdownContent.test.tsx",
-  "src/components/ModelPicker.test.tsx",
-  "src/components/ModelPickerPopover.test.tsx",
-  "src/components/NavRail.test.tsx",
-  "src/components/NavRailPlanReadout.test.tsx",
-  "src/components/NavigationI18n.test.tsx",
-  "src/components/NeedsYouTray.test.tsx",
-  "src/components/NewThreadDraft.test.tsx",
-  "src/components/PanelErrorBoundary.test.tsx",
-  "src/components/ProjectsLocalization.test.tsx",
-  "src/components/ProviderIcons.test.tsx",
-  "src/components/PullRequestPill.test.tsx",
-  "src/components/QueueTray.test.tsx",
-  "src/components/QuotaMicroBars.test.tsx",
-  "src/components/QuoteIntoDraft.test.tsx",
-  "src/components/SettingsI18n.test.tsx",
-  "src/components/SettingsModal.test.tsx",
-  "src/components/SettingsModelVocabulary.test.tsx",
-  "src/components/StreamHeader.test.tsx",
-  "src/components/Timeline.test.tsx",
-  "src/components/TimelineLocalization.test.tsx",
-  "src/components/TimelineReadingDepth.test.tsx",
-  "src/components/UnifiedDiffView.test.tsx",
-  "src/components/VoiceControls.test.tsx",
-  "src/components/WorktreeSetupStrip.test.tsx",
-  "src/components/synaptic/CouncilVerdictMatrix.test.tsx",
-  "src/components/synaptic/NeuralGridDiagnostics.test.tsx",
-  "src/components/synaptic/NeuralGridView.i18n.test.tsx",
-  "src/components/synaptic/NeuralGridView.test.tsx",
-  "src/components/synaptic/RosterAlternatives.test.tsx",
-  "src/components/synaptic/SynapseExecutionStage.test.tsx",
-  "src/components/synaptic/SynapticDock.test.tsx",
-  "src/components/synaptic/SynapticMeters.test.tsx",
-  "src/components/synaptic/SynapticPlanStrip.test.tsx",
-  "src/components/synaptic/SynapticShell.test.tsx",
-  "src/components/synaptic/SynapticTopbar.test.tsx",
-  "src/components/synaptic/ConstellationView.test.tsx",
-  "src/components/synaptic/constellation/ConstellationField.test.tsx",
-  "src/components/synaptic/constellation/ConstellationInspector.test.tsx",
-  "src/components/useTimedFeedback.test.tsx",
+// Permanent cockpit-isolated suites need their own module graph: sanitizeHtml re-evaluation adds a
+// stale DOMPurify hook to the shared singleton, and full App mounts plus tests with module mocks
+// cannot share a worker. Every `*.isolated.test.*` file is isolated through the include pattern.
+const ISOLATED_COCKPIT_TESTS = [
+  // Re-evaluating sanitizeHtml.ts adds another DOMPurify hook to the shared singleton, and the stale
+  // hook drops the media this file collects.
+  "src/markdown/sanitizeHtml.test.ts",
+  "src/App.test.tsx",
+  "src/components/StreamColumn.test.tsx",
+  "src/components/crashContainment.test.tsx",
+  "src/components/streamingRenderPerformance.test.tsx",
+  "src/components/synaptic/AttentionTriageView.test.tsx",
 ];
+
+const baseSetupFiles = [...sharedTestDefaults.setupFiles, "./src/testSetup.ts"];
 
 export default defineConfig({
   run: {
@@ -141,29 +82,28 @@ export default defineConfig({
   test: {
     ...sharedTestDefaults,
     environment: "jsdom",
-    setupFiles: [...sharedTestDefaults.setupFiles, "./src/testSetup.ts"],
-    // Non-JSX tests share one jsdom and module graph per worker; component tests keep their own.
+    // `extends: true` concatenates setupFiles, so the root owns none and each project lists its chain.
+    setupFiles: [],
+    // Default to one shared jsdom and module graph per worker with per-file resets and leak guards;
+    // only the isolated list and `*.isolated.test.*` suites keep their own module graph.
     projects: [
       {
         extends: true,
         test: {
           name: "cockpit-shared",
-          include: ["src/**/*.test.ts", ...SHARED_TSX_TESTS],
-          exclude: [...ISOLATED_TS_TESTS, "src/**/*.isolated.test.{ts,tsx}"],
+          include: ["src/**/*.test.{ts,tsx,mts,mjs,js,cjs}"],
+          exclude: [...ISOLATED_COCKPIT_TESTS, "src/**/*.isolated.test.{ts,tsx}"],
           isolate: false,
-          setupFiles: ["./src/testSharedSetup.ts"],
+          setupFiles: [...baseSetupFiles, "./src/testSharedSetup.ts"],
         },
       },
       {
         extends: true,
         test: {
           name: "cockpit-isolated",
-          include: [
-            "src/**/*.test.{tsx,mts,mjs,js,cjs}",
-            "src/**/*.isolated.test.{ts,tsx}",
-            ...ISOLATED_TS_TESTS,
-          ],
-          exclude: SHARED_TSX_TESTS,
+          include: ["src/**/*.isolated.test.{ts,tsx}", ...ISOLATED_COCKPIT_TESTS],
+          isolate: true,
+          setupFiles: baseSetupFiles,
         },
       },
     ],

@@ -6,7 +6,16 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vite-plus/test";
 
 import { App } from "../App.tsx";
 import { makeProjection, useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
@@ -176,6 +185,14 @@ describe("cockpit crash containment", () => {
     currentRoot: () => root,
   });
 
+  beforeAll(async () => {
+    await Promise.all([
+      import("./ChatPane.tsx"),
+      import("./NavRail.tsx"),
+      import("./NewThreadDraft.tsx"),
+    ]);
+  });
+
   beforeEach(() => {
     vi.stubGlobal("innerWidth", 1440);
     vi.spyOn(console, "error").mockImplementation(() => undefined);
@@ -293,6 +310,7 @@ describe("cockpit crash containment", () => {
   });
 
   it("loads an omitted settled thread until its projection arrives", async () => {
+    await import("./ChatPane.tsx");
     showThread("history", null);
     expect(useCockpitStore.getState().shell.threadsById.history).toBeUndefined();
     await act(async () => root.render(<App />));
