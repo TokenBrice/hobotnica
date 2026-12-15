@@ -9,7 +9,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
-import type * as Scope from "effect/Scope";
+import * as Scope from "effect/Scope";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type { MigrationError } from "effect/sql/Migrator";
 import type { SqlError } from "effect/sql/SqlError";
@@ -279,6 +279,123 @@ export const replayHarnessLayer = (
   );
 };
 
+/**
+ * The scenario's runtime policy: a lazy default checkpoint workspace, optional test overrides, and
+ * the guard that refuses any resolved cwd inside the checkout running the tests.
+ */
+export function layerReplayRuntimePolicy(
+  scenario: Pick<OrchestratorV2ProviderReplayScenario, "name" | "runtimePolicyOverride">,
+): Layer.Layer<RuntimePolicy.RuntimePolicyV2> {
+  const safeScenarioName = scenario.name.replace(/[^a-z0-9_-]+/gi, "-");
+  // A thread without a worktree would otherwise fall back to process.cwd(), so turns
+  // would run against the checkout running the tests and race its other users.
+  const layerScenarioWorkspacePolicy = Layer.effect(
+    RuntimePolicy.RuntimePolicyV2,
+    Effect.gen(function* () {
+      const scope = yield* Effect.scope;
+      // Acquire lazily: tests that never resolve a default cwd, or that supply an override cwd,
+      // must not pay for a throwaway Git repository.
+      const defaultWorkspace = yield* Effect.cached(
+        checkpointWorkspace(safeScenarioName).pipe(Scope.provide(scope), Effect.orDie),
+      );
+      return {
+        resolve: (input) =>
+          Effect.gen(function* () {
+            const cwd = input.thread.worktreePath ?? (yield* defaultWorkspace);
+            return {
+              runtimeMode: input.thread.runtimeMode,
+              interactionMode: input.thread.interactionMode,
+              cwd,
+              ...(input.thread.workspaceAccess === undefined
+                ? {}
+                : { workspaceAccess: input.thread.workspaceAccess }),
+            };
+          }),
+      };
+    }),
+  );
+  const layerRuntimeBase =
+    scenario.runtimePolicyOverride === undefined
+      ? layerScenarioWorkspacePolicy
+      : Layer.effect(
+          RuntimePolicy.RuntimePolicyV2,
+          Effect.gen(function* () {
+            const base = yield* RuntimePolicy.RuntimePolicyV2;
+            const override = scenario.runtimePolicyOverride!;
+            return {
+              resolve: (input) =>
+                override.cwd === undefined
+                  ? base.resolve(input).pipe(
+                      Effect.map((policy) =>
+                        ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+                          ...policy,
+                          ...(override.approvalPolicy === undefined
+                            ? {}
+                            : { approvalPolicy: override.approvalPolicy }),
+                          ...(override.sandboxPolicy === undefined
+                            ? {}
+                            : { sandboxPolicy: override.sandboxPolicy }),
+                          ...(override.reasoningEffort === undefined
+                            ? {}
+                            : { reasoningEffort: override.reasoningEffort }),
+                        }),
+                      ),
+                    )
+                  : Effect.succeed(
+                      ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+                        runtimeMode: input.thread.runtimeMode,
+                        interactionMode: input.thread.interactionMode,
+                        cwd: override.cwd,
+                        ...(input.thread.workspaceAccess === undefined
+                          ? {}
+                          : { workspaceAccess: input.thread.workspaceAccess }),
+                        ...(override.approvalPolicy === undefined
+                          ? {}
+                          : { approvalPolicy: override.approvalPolicy }),
+                        ...(override.sandboxPolicy === undefined
+                          ? {}
+                          : { sandboxPolicy: override.sandboxPolicy }),
+                        ...(override.reasoningEffort === undefined
+                          ? {}
+                          : { reasoningEffort: override.reasoningEffort }),
+                      }),
+                    ),
+            } satisfies RuntimePolicy.RuntimePolicyV2Shape;
+          }),
+        ).pipe(Layer.provide(layerScenarioWorkspacePolicy));
+  // Hard guard: a replay turn must never resolve its cwd inside the checkout running the tests.
+  return Layer.effect(
+    RuntimePolicy.RuntimePolicyV2,
+    Effect.gen(function* () {
+      const base = yield* RuntimePolicy.RuntimePolicyV2;
+      const path = yield* Path.Path;
+      const repoRoot = path.resolve(import.meta.dirname, "../../../../..");
+      return {
+        resolve: (input) =>
+          base.resolve(input).pipe(
+            Effect.tap((policy) => {
+              if (policy.cwd === null) return Effect.void;
+              const cwd = path.resolve(policy.cwd);
+              const relative = path.relative(repoRoot, cwd);
+              const insideCheckout =
+                relative === "" ||
+                (relative !== ".." &&
+                  !relative.startsWith(`..${path.sep}`) &&
+                  !path.isAbsolute(relative));
+              return insideCheckout
+                ? Effect.die(
+                    new Error(
+                      `ProviderReplayHarness refused replay cwd ${cwd}: it is inside the live repository checkout ${repoRoot}.`,
+                    ),
+                  )
+                : Effect.void;
+            }),
+          ),
+      } satisfies RuntimePolicy.RuntimePolicyV2Shape;
+    }),
+  ).pipe(Layer.provide(layerRuntimeBase), Layer.provide(NodeServices.layer));
+}
+
 export function layerWithRegistry<Error>(
   scenario: Pick<OrchestratorV2ProviderReplayScenario, "name" | "runtimePolicyOverride">,
   registryLayer: Layer.Layer<
@@ -328,57 +445,7 @@ export function layerWithRegistry<Error>(
     ServerConfig.ServerConfig,
     makeReplayServerConfig(scenario.name).pipe(Effect.orDie),
   ).pipe(Layer.provide(NodeServices.layer));
-  // A thread without a worktree would otherwise fall back to process.cwd(), so turns
-  // would run against the checkout running the tests and race its other users.
-  const layerScenarioWorkspacePolicy = Layer.effect(
-    RuntimePolicy.RuntimePolicyV2,
-    Effect.gen(function* () {
-      const workspace = yield* checkpointWorkspace(
-        scenario.name.replace(/[^a-z0-9_-]+/gi, "-"),
-      ).pipe(Effect.orDie);
-      return {
-        resolve: (input) =>
-          Effect.succeed({
-            runtimeMode: input.thread.runtimeMode,
-            interactionMode: input.thread.interactionMode,
-            cwd: input.thread.worktreePath ?? workspace,
-            ...(input.thread.workspaceAccess === undefined
-              ? {}
-              : { workspaceAccess: input.thread.workspaceAccess }),
-          }),
-      };
-    }),
-  );
-  const layerRuntimeBase =
-    scenario.runtimePolicyOverride === undefined
-      ? layerScenarioWorkspacePolicy
-      : Layer.effect(
-          RuntimePolicy.RuntimePolicyV2,
-          Effect.gen(function* () {
-            const base = yield* RuntimePolicy.RuntimePolicyV2;
-            const override = scenario.runtimePolicyOverride!;
-            return {
-              resolve: (input) =>
-                base.resolve(input).pipe(
-                  Effect.map((policy) =>
-                    ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-                      ...policy,
-                      ...(override.cwd === undefined ? {} : { cwd: override.cwd }),
-                      ...(override.approvalPolicy === undefined
-                        ? {}
-                        : { approvalPolicy: override.approvalPolicy }),
-                      ...(override.sandboxPolicy === undefined
-                        ? {}
-                        : { sandboxPolicy: override.sandboxPolicy }),
-                      ...(override.reasoningEffort === undefined
-                        ? {}
-                        : { reasoningEffort: override.reasoningEffort }),
-                    }),
-                  ),
-                ),
-            } satisfies RuntimePolicy.RuntimePolicyV2Shape;
-          }),
-        ).pipe(Layer.provide(layerScenarioWorkspacePolicy));
+  const layerRuntime = layerReplayRuntimePolicy(scenario);
   const layerDatabase = options.databaseLayer ?? SqliteTestkit.layerMemory;
   // Share one continuation queue across adapters, orchestrator, and worker through layer memoization.
   const layerContinuationRequests =
@@ -416,7 +483,6 @@ export function layerWithRegistry<Error>(
   const layerEventSinkProvided = EventSink.layerFromStores.pipe(
     Layer.provide(Layer.mergeAll(layerStores, layerDatabase, ThreadViewers.layer)),
   );
-  const layerRuntime = layerRuntimeBase;
   const layerCommandReceiptStoreProvided = CommandReceiptStore.layer.pipe(
     Layer.provide(layerDatabase),
   );

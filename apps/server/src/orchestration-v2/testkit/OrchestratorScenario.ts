@@ -306,47 +306,72 @@ export function runOrchestratorV2Scenario(
         storedEventGroups.push(events);
       });
 
+      const waitForCondition = <Value, Matched>(
+        read: Effect.Effect<Value, Orchestrator.OrchestratorV2Error, never>,
+        match: (value: Value) => Matched | undefined,
+        step: (value: Value) => string,
+        options: {
+          readonly attemptsOnly?: boolean;
+          readonly beforeExhausted?: (value: Value) => Effect.Effect<void>;
+        } = {},
+      ): Effect.Effect<
+        Matched,
+        Orchestrator.OrchestratorV2Error | OrchestratorV2ScenarioStepError,
+        never
+      > =>
+        Effect.gen(function* () {
+          const deadlineAt = scenarioWaitDeadline();
+          let attemptsRemaining = SCENARIO_WAIT_ATTEMPTS;
+          while (true) {
+            const value = yield* read;
+            const matched = match(value);
+            if (matched !== undefined) {
+              return matched;
+            }
+            const exhausted =
+              options.attemptsOnly === true
+                ? attemptsRemaining <= 0
+                : scenarioWaitExhausted(attemptsRemaining, deadlineAt);
+            if (exhausted) {
+              if (options.beforeExhausted !== undefined) {
+                yield* options.beforeExhausted(value);
+              }
+              return yield* new OrchestratorV2ScenarioStepError({
+                scenario: scenario.name,
+                step: step(value),
+              });
+            }
+            attemptsRemaining -= 1;
+            yield* yieldToRuntime;
+          }
+        });
+
       const waitForPendingRuntimeRequest = (
         threadId: ThreadId,
-        attemptsRemaining = SCENARIO_WAIT_ATTEMPTS,
-        deadlineAt = scenarioWaitDeadline(),
       ): Effect.Effect<
         OrchestrationV2RuntimeRequest,
         Orchestrator.OrchestratorV2Error | OrchestratorV2ScenarioStepError,
         never
       > =>
-        Effect.gen(function* () {
-          const projection = yield* orchestrator.getThreadProjection(threadId);
-          const request = findPendingRuntimeRequest(projection);
-          if (request !== undefined) {
-            return request;
-          }
-          if (scenarioWaitExhausted(attemptsRemaining, deadlineAt)) {
+        waitForCondition(
+          orchestrator.getThreadProjection(threadId).pipe(
+            Effect.map((projection) => ({
+              projection,
+              request: findPendingRuntimeRequest(projection),
+            })),
+          ),
+          ({ request }) => request,
+          ({ projection }) => {
             const runState = projection.runs.map((run) => `${run.id}:${run.status}`).join(",");
-            return yield* new OrchestratorV2ScenarioStepError({
-              scenario: scenario.name,
-              step: `respond_to_next_runtime_request:${threadId}:runs=${runState}:providerTurns=${projection.providerTurns.length}`,
-            });
-          }
-          yield* yieldToRuntime;
-          return yield* waitForPendingRuntimeRequest(threadId, attemptsRemaining - 1, deadlineAt);
-        });
+            return `respond_to_next_runtime_request:${threadId}:runs=${runState}:providerTurns=${projection.providerTurns.length}`;
+          },
+        );
 
-      const waitForThreadIdle = (
-        threadId: ThreadId,
-        attemptsRemaining = SCENARIO_WAIT_ATTEMPTS,
-        deadlineAt = scenarioWaitDeadline(),
-      ): Effect.Effect<
-        void,
-        Orchestrator.OrchestratorV2Error | OrchestratorV2ScenarioStepError,
-        never
-      > =>
-        Effect.gen(function* () {
-          const projection = yield* orchestrator.getThreadProjection(threadId);
-          if (!hasActiveRun(projection)) {
-            return;
-          }
-          if (scenarioWaitExhausted(attemptsRemaining, deadlineAt)) {
+      const waitForThreadIdle = (threadId: ThreadId) =>
+        waitForCondition(
+          orchestrator.getThreadProjection(threadId),
+          (projection) => (hasActiveRun(projection) ? undefined : true),
+          (projection) => {
             const activeRuns = projection.runs
               .filter((run) =>
                 ["preparing", "queued", "starting", "running", "waiting"].includes(run.status),
@@ -357,103 +382,52 @@ export function runOrchestratorV2Scenario(
               .filter((request) => request.status === "pending")
               .map((request) => `${request.id}:${request.kind}`)
               .join(",");
-            return yield* new OrchestratorV2ScenarioStepError({
-              scenario: scenario.name,
-              step: `await_thread_idle:${threadId}:runs=${activeRuns}:requests=${pendingRequests}`,
-            });
-          }
-          yield* yieldToRuntime;
-          return yield* waitForThreadIdle(threadId, attemptsRemaining - 1, deadlineAt);
-        });
+            return `await_thread_idle:${threadId}:runs=${activeRuns}:requests=${pendingRequests}`;
+          },
+        );
 
-      const waitForNoBackgroundWork = (
-        threadId: ThreadId,
-        attemptsRemaining = SCENARIO_WAIT_ATTEMPTS,
-        deadlineAt = scenarioWaitDeadline(),
-      ): Effect.Effect<
-        void,
-        Orchestrator.OrchestratorV2Error | OrchestratorV2ScenarioStepError,
-        never
-      > =>
-        Effect.gen(function* () {
-          const pending = (yield* orchestrator.getThreadShell(threadId))?.pendingBackgroundTasks;
-          if ((pending?.length ?? 0) === 0) {
-            return;
-          }
-          if (scenarioWaitExhausted(attemptsRemaining, deadlineAt)) {
-            return yield* new OrchestratorV2ScenarioStepError({
-              scenario: scenario.name,
-              step: `await_no_background_work:${threadId}:pending=${pending?.map((task) => task.taskId).join(",")}`,
-            });
-          }
-          yield* yieldToRuntime;
-          return yield* waitForNoBackgroundWork(threadId, attemptsRemaining - 1, deadlineAt);
-        });
+      const waitForNoBackgroundWork = (threadId: ThreadId) =>
+        waitForCondition(
+          orchestrator
+            .getThreadShell(threadId)
+            .pipe(Effect.map((shell) => shell?.pendingBackgroundTasks)),
+          (pending) => ((pending?.length ?? 0) === 0 ? true : undefined),
+          (pending) =>
+            `await_no_background_work:${threadId}:pending=${pending?.map((task) => task.taskId).join(",")}`,
+        );
 
-      const waitForRunSteerable = (
-        threadId: ThreadId,
-        runId: OrchestrationV2Run["id"],
-        attemptsRemaining = SCENARIO_WAIT_ATTEMPTS,
-        deadlineAt = scenarioWaitDeadline(),
-      ): Effect.Effect<
-        void,
-        Orchestrator.OrchestratorV2Error | OrchestratorV2ScenarioStepError,
-        never
-      > =>
-        Effect.gen(function* () {
-          const projection = yield* orchestrator.getThreadProjection(threadId);
-          const run = projection.runs.find((candidate) => candidate.id === runId);
-          const providerTurn = projection.providerTurns.find(
-            (candidate) =>
-              run?.activeAttemptId !== null &&
-              candidate.runAttemptId === run?.activeAttemptId &&
-              candidate.status === "running",
-          );
-          if (run?.status === "running" && providerTurn !== undefined) {
-            return;
-          }
-          if (scenarioWaitExhausted(attemptsRemaining, deadlineAt)) {
-            return yield* new OrchestratorV2ScenarioStepError({
-              scenario: scenario.name,
-              step: `await_run_steerable:${runId}`,
-            });
-          }
-          yield* yieldToRuntime;
-          return yield* waitForRunSteerable(threadId, runId, attemptsRemaining - 1, deadlineAt);
-        });
+      const waitForRunSteerable = (threadId: ThreadId, runId: OrchestrationV2Run["id"]) =>
+        waitForCondition(
+          orchestrator.getThreadProjection(threadId),
+          (projection) => {
+            const run = projection.runs.find((candidate) => candidate.id === runId);
+            const providerTurn = projection.providerTurns.find(
+              (candidate) =>
+                run?.activeAttemptId !== null &&
+                candidate.runAttemptId === run?.activeAttemptId &&
+                candidate.status === "running",
+            );
+            return run?.status === "running" && providerTurn !== undefined ? true : undefined;
+          },
+          () => `await_run_steerable:${runId}`,
+        );
 
       const waitForRunStatus = (
         threadId: ThreadId,
         runId: OrchestrationV2Run["id"],
         status: OrchestrationV2Run["status"],
-        attemptsRemaining = SCENARIO_WAIT_ATTEMPTS,
-        deadlineAt = scenarioWaitDeadline(),
-      ): Effect.Effect<
-        void,
-        Orchestrator.OrchestratorV2Error | OrchestratorV2ScenarioStepError,
-        never
-      > =>
-        Effect.gen(function* () {
-          const projection = yield* orchestrator.getThreadProjection(threadId);
-          const run = projection.runs.find((candidate) => candidate.id === runId);
-          if (run?.status === status) {
-            return;
-          }
-          if (scenarioWaitExhausted(attemptsRemaining, deadlineAt)) {
-            return yield* new OrchestratorV2ScenarioStepError({
-              scenario: scenario.name,
-              step: `await_run_status:${runId}:${status}:actual=${run?.status ?? "missing"}`,
-            });
-          }
-          yield* yieldToRuntime;
-          return yield* waitForRunStatus(
-            threadId,
-            runId,
-            status,
-            attemptsRemaining - 1,
-            deadlineAt,
-          );
-        });
+      ) =>
+        waitForCondition(
+          orchestrator.getThreadProjection(threadId),
+          (projection) =>
+            projection.runs.find((candidate) => candidate.id === runId)?.status === status
+              ? true
+              : undefined,
+          (projection) => {
+            const run = projection.runs.find((candidate) => candidate.id === runId);
+            return `await_run_status:${runId}:${status}:actual=${run?.status ?? "missing"}`;
+          },
+        );
 
       const waitForRunTurnItem = (
         threadId: ThreadId,
@@ -462,131 +436,102 @@ export function runOrchestratorV2Scenario(
         itemStatus: OrchestrationV2TurnItem["status"] | undefined,
         inSubagentThreads: boolean,
         textIncludes?: string,
-        attemptsRemaining = SCENARIO_WAIT_ATTEMPTS,
-        deadlineAt = scenarioWaitDeadline(),
-      ): Effect.Effect<
-        void,
-        Orchestrator.OrchestratorV2Error | OrchestratorV2ScenarioStepError,
-        never
-      > =>
-        Effect.gen(function* () {
-          const projection = yield* orchestrator.getThreadProjection(threadId);
-          const matches = (item: OrchestrationV2TurnItem) =>
-            item.type === itemType &&
-            (itemStatus === undefined || item.status === itemStatus) &&
-            (textIncludes === undefined ||
-              ("text" in item &&
-                typeof item.text === "string" &&
-                item.text.includes(textIncludes)));
-          if (!inSubagentThreads) {
-            if (projection.turnItems.some((item) => item.runId === runId && matches(item))) return;
-          } else {
+      ) =>
+        waitForCondition(
+          Effect.gen(function* () {
+            const projection = yield* orchestrator.getThreadProjection(threadId);
+            const matches = (item: OrchestrationV2TurnItem) =>
+              item.type === itemType &&
+              (itemStatus === undefined || item.status === itemStatus) &&
+              (textIncludes === undefined ||
+                ("text" in item &&
+                  typeof item.text === "string" &&
+                  item.text.includes(textIncludes)));
+            if (!inSubagentThreads) {
+              return projection.turnItems.some((item) => item.runId === runId && matches(item));
+            }
             for (const subagent of projection.subagents) {
               if (subagent.runId !== runId || subagent.childThreadId === null) continue;
               const child = yield* orchestrator.getThreadProjection(subagent.childThreadId);
-              if (child.turnItems.some(matches)) return;
+              if (child.turnItems.some(matches)) return true;
             }
-          }
-          if (scenarioWaitExhausted(attemptsRemaining, deadlineAt)) {
-            return yield* new OrchestratorV2ScenarioStepError({
-              scenario: scenario.name,
-              step: `await_run_turn_item:${runId}:${itemType}${itemStatus === undefined ? "" : `:${itemStatus}`}`,
-            });
-          }
-          yield* yieldToRuntime;
-          return yield* waitForRunTurnItem(
-            threadId,
-            runId,
-            itemType,
-            itemStatus,
-            inSubagentThreads,
-            textIncludes,
-            attemptsRemaining - 1,
-            deadlineAt,
-          );
-        });
-
-      const releaseReplayGateAfterWaiting = (
-        label: string,
-        threadId: ThreadId,
-        runId: OrchestrationV2Run["id"],
-        attemptsRemaining = SCENARIO_WAIT_ATTEMPTS,
-      ): Effect.Effect<
-        void,
-        Orchestrator.OrchestratorV2Error | OrchestratorV2ScenarioStepError,
-        never
-      > =>
-        Effect.gen(function* () {
-          const projection = yield* orchestrator.getThreadProjection(threadId);
-          const run = projection.runs.find((candidate) => candidate.id === runId);
-          const providerThread = projection.providerThreads.find(
-            (candidate) => candidate.id === run?.providerThreadId,
-          );
-          const pendingTaskCount = providerThread?.pendingBackgroundTasks?.length ?? 0;
-          const gateReached = options.replayGate?.hasReached(label) ?? false;
-          if (
-            gateReached &&
-            run?.status === "completed" &&
-            providerThread !== undefined &&
-            pendingTaskCount > 0
-          ) {
-            options.replayGate?.release(label);
-            yield* waitForProviderBackgroundTasksCleared(threadId, providerThread.id);
-            return;
-          }
-          if (attemptsRemaining <= 0) {
-            options.replayGate?.release(label);
-            return yield* new OrchestratorV2ScenarioStepError({
-              scenario: scenario.name,
-              step: `release_replay_gate_after_waiting:${label}:reached=${gateReached}:run=${run?.status ?? "missing"}:providerThread=${run?.providerThreadId ?? "missing"}:pending=${pendingTaskCount}`,
-            });
-          }
-          yield* yieldToRuntime;
-          return yield* releaseReplayGateAfterWaiting(
-            label,
-            threadId,
-            runId,
-            attemptsRemaining - 1,
-          );
-        });
+            return false;
+          }),
+          (found) => (found ? true : undefined),
+          () =>
+            `await_run_turn_item:${runId}:${itemType}${itemStatus === undefined ? "" : `:${itemStatus}`}`,
+        );
 
       const waitForProviderBackgroundTasksCleared = (
         threadId: ThreadId,
         providerThreadId: NonNullable<OrchestrationV2Run["providerThreadId"]>,
-        attemptsRemaining = SCENARIO_WAIT_ATTEMPTS,
-      ): Effect.Effect<
-        void,
-        Orchestrator.OrchestratorV2Error | OrchestratorV2ScenarioStepError,
-        never
-      > =>
-        Effect.gen(function* () {
-          const projection = yield* orchestrator.getThreadProjection(threadId);
-          const providerThread = projection.providerThreads.find(
-            (candidate) => candidate.id === providerThreadId,
-          );
-          const hasPendingTasks = (providerThread?.pendingBackgroundTasks?.length ?? 0) > 0;
-          if (!hasPendingTasks && providerThread?.status === "idle") {
-            return;
-          }
-          if (attemptsRemaining <= 0) {
+      ) =>
+        waitForCondition(
+          orchestrator.getThreadProjection(threadId),
+          (projection) => {
+            const providerThread = projection.providerThreads.find(
+              (candidate) => candidate.id === providerThreadId,
+            );
+            const hasPendingTasks = (providerThread?.pendingBackgroundTasks?.length ?? 0) > 0;
+            return !hasPendingTasks && providerThread?.status === "idle" ? true : undefined;
+          },
+          (projection) => {
             const providerState = projection.providerThreads
               .map(
                 (candidate) =>
                   `${candidate.id}:${candidate.status}:pending=${candidate.pendingBackgroundTasks?.length ?? 0}`,
               )
               .join(",");
-            return yield* new OrchestratorV2ScenarioStepError({
-              scenario: scenario.name,
-              step: `await_provider_background_tasks_cleared:${threadId}:target=${providerThreadId}:providers=${providerState}`,
-            });
-          }
-          yield* yieldToRuntime;
-          return yield* waitForProviderBackgroundTasksCleared(
-            threadId,
-            providerThreadId,
-            attemptsRemaining - 1,
-          );
-        });
+            return `await_provider_background_tasks_cleared:${threadId}:target=${providerThreadId}:providers=${providerState}`;
+          },
+          { attemptsOnly: true },
+        );
+
+      const releaseReplayGateAfterWaiting = (
+        label: string,
+        threadId: ThreadId,
+        runId: OrchestrationV2Run["id"],
+      ) =>
+        waitForCondition(
+          orchestrator.getThreadProjection(threadId).pipe(
+            Effect.map((projection) => {
+              const run = projection.runs.find((candidate) => candidate.id === runId);
+              const providerThread = projection.providerThreads.find(
+                (candidate) => candidate.id === run?.providerThreadId,
+              );
+              return {
+                gateReached: options.replayGate?.hasReached(label) ?? false,
+                run,
+                providerThread,
+                pendingTaskCount: providerThread?.pendingBackgroundTasks?.length ?? 0,
+              };
+            }),
+          ),
+          (snapshot) =>
+            snapshot.gateReached &&
+            snapshot.run?.status === "completed" &&
+            snapshot.providerThread !== undefined &&
+            snapshot.pendingTaskCount > 0
+              ? snapshot.providerThread.id
+              : undefined,
+          (snapshot) =>
+            `release_replay_gate_after_waiting:${label}:reached=${snapshot.gateReached}:run=${snapshot.run?.status ?? "missing"}:providerThread=${snapshot.run?.providerThreadId ?? "missing"}:pending=${snapshot.pendingTaskCount}`,
+          {
+            attemptsOnly: true,
+            beforeExhausted: () =>
+              Effect.sync(() => {
+                options.replayGate?.release(label);
+              }),
+          },
+        ).pipe(
+          Effect.flatMap((providerThreadId) =>
+            Effect.sync(() => {
+              options.replayGate?.release(label);
+            }).pipe(
+              Effect.andThen(waitForProviderBackgroundTasksCleared(threadId, providerThreadId)),
+            ),
+          ),
+        );
 
       let consumedFinishReceipts = 0;
       const finishHeldRun = Effect.fn("scenario.finishHeldRun")(function* (
