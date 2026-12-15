@@ -228,8 +228,12 @@ main-frame navigations. The browser, proxy, and profile are retired after the ca
 
 The authenticated Cockpit mints `markdown-media` URLs only for a persisted, finalized
 assistant message. Inherited messages use the source thread's workspace, active task-folder
-worktrees, and screenshot directory. The screenshot directory name hashes the exact authenticated
-thread ID. Legacy flat screenshots and other threads' screenshot directories are excluded.
+worktrees, screenshot directory, and any Antigravity conversation artifact (`brain/<sessionId>`)
+directories recorded for that source thread (including detached native subagents listed under
+`<brain>/<sessionId>/.system_generated/subagents/`, while excluding `.system_generated/` itself).
+The screenshot directory name hashes the exact authenticated thread ID. Legacy flat screenshots,
+other threads' screenshot directories, and other conversations' Antigravity brain directories are
+excluded.
 
 The server checks canonical containment, a single hard link, and matching file extension and
 magic bytes for raster images, audio, and video. Signed URLs pin the exact file, device, inode,

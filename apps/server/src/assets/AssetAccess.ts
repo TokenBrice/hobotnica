@@ -72,6 +72,11 @@ import {
   type OpenMediaFile,
 } from "./MediaFile.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import {
+  antigravityManagedPath,
+  antigravityProfileRoot,
+} from "../provider/acp/AntigravityProfilePaths.ts";
+import { resolveAntigravityInstanceDirectories } from "../provider/antigravityAuthSupport.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import { browserArtifactThreadDirectoryName } from "./browserArtifactPaths.ts";
 import { markdownMediaMimeType } from "./MarkdownMedia.ts";
@@ -93,6 +98,8 @@ export const ASSET_ROUTE_PREFIX = "/api/assets";
 
 const ASSET_TOKEN_TTL_MS = 60 * 60 * 1000;
 const MARKDOWN_MEDIA_TTL_MS = 45 * 60 * 1000;
+const ANTIGRAVITY_NATIVE_SESSION_ID = /^[A-Za-z0-9-]{1,64}$/;
+const MAX_ANTIGRAVITY_SUBAGENT_BRAIN_ROOTS = 64;
 const PROJECT_FAVICON_TOKEN_BUCKET_MS = 30 * 60 * 1000;
 const HTML_ATTACHMENT_TOKEN_BUCKET_MS = 30 * 60 * 1000;
 const PROJECT_FAVICON_VERSION_PREFIX = "v";
@@ -1087,9 +1094,10 @@ export const issueMarkdownMediaUrls = Effect.fn("AssetAccess.issueMarkdownMediaU
           }),
         )
       : undefined;
-  const owner = (yield* orchestrator
-    .getThreadRecords(item.threadId, [])
-    .pipe(Effect.mapError(resolutionError))).thread;
+  const ownerRecords = yield* orchestrator
+    .getThreadRecords(item.threadId, ["providerThreads", "attempts"])
+    .pipe(Effect.mapError(resolutionError));
+  const owner = ownerRecords.thread;
   const projects = yield* ProjectService.ProjectService;
   const workspaceRoot =
     owner.worktreePath ??
@@ -1110,6 +1118,106 @@ export const issueMarkdownMediaUrls = Effect.fn("AssetAccess.issueMarkdownMediaU
   const path = yield* Path.Path;
   const fs = yield* FileSystem.FileSystem;
   const config = yield* ServerConfig.ServerConfig;
+  const antigravityProviderThreadIds = new Set<string>();
+  const antigravitySessions = new Map<
+    string,
+    {
+      readonly providerInstanceId: (typeof ownerRecords.providerThreads)[number]["providerInstanceId"];
+      readonly sessionId: string;
+    }
+  >();
+  for (const providerThread of ownerRecords.providerThreads) {
+    if (providerThread.driver !== "antigravity") continue;
+    antigravityProviderThreadIds.add(providerThread.id);
+    const nativeId = providerThread.nativeThreadRef?.nativeId;
+    if (nativeId != null && ANTIGRAVITY_NATIVE_SESSION_ID.test(nativeId)) {
+      antigravitySessions.set(`${providerThread.providerInstanceId}\0${nativeId}`, {
+        providerInstanceId: providerThread.providerInstanceId,
+        sessionId: nativeId,
+      });
+    }
+  }
+  for (const attempt of ownerRecords.attempts) {
+    if (!antigravityProviderThreadIds.has(attempt.providerThreadId)) continue;
+    const nativeId = attempt.nativeThreadId;
+    if (nativeId !== undefined && ANTIGRAVITY_NATIVE_SESSION_ID.test(nativeId)) {
+      antigravitySessions.set(`${attempt.providerInstanceId}\0${nativeId}`, {
+        providerInstanceId: attempt.providerInstanceId,
+        sessionId: nativeId,
+      });
+    }
+  }
+  const antigravityBrainRoots: Array<{ readonly named: string; readonly canonical: string }> = [];
+  if (antigravitySessions.size > 0) {
+    const profileByInstance = new Map<
+      string,
+      { readonly named: string; readonly canonical: string } | null
+    >();
+    const seenBrainRoots = new Set<string>();
+    const addManagedBrainRoot = Effect.fnUntraced(function* (
+      profileNamed: string,
+      profileCanonical: string,
+      sessionId: string,
+    ) {
+      const managed = yield* Effect.promise(() =>
+        antigravityManagedPath(
+          profileCanonical,
+          ["antigravity-acp", "brain", sessionId],
+          "directory",
+        ),
+      );
+      if (managed === undefined || seenBrainRoots.has(managed.path)) return undefined;
+      seenBrainRoots.add(managed.path);
+      const entry = {
+        named: path.join(profileNamed, "antigravity-acp", "brain", sessionId),
+        canonical: managed.path,
+      };
+      antigravityBrainRoots.push(entry);
+      return entry;
+    });
+    for (const { providerInstanceId, sessionId } of antigravitySessions.values()) {
+      let profile = profileByInstance.get(providerInstanceId);
+      if (profile === undefined) {
+        const directories = yield* resolveAntigravityInstanceDirectories(
+          config.stateDir,
+          providerInstanceId,
+        );
+        const profileCanonical = yield* Effect.promise(() =>
+          antigravityProfileRoot(directories.profile),
+        );
+        profile =
+          profileCanonical === undefined
+            ? null
+            : { named: path.resolve(directories.profile), canonical: profileCanonical };
+        profileByInstance.set(providerInstanceId, profile);
+      }
+      if (profile === null) continue;
+      const rootEntry = yield* addManagedBrainRoot(profile.named, profile.canonical, sessionId);
+      if (rootEntry === undefined) continue;
+      const subagentsDir = yield* Effect.promise(() =>
+        antigravityManagedPath(
+          profile.canonical,
+          ["antigravity-acp", "brain", sessionId, ".system_generated", "subagents"],
+          "directory",
+        ),
+      );
+      if (subagentsDir === undefined) continue;
+      const entries = yield* fs
+        .readDirectory(subagentsDir.path)
+        .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
+      let childCount = 0;
+      for (const name of entries) {
+        if (childCount >= MAX_ANTIGRAVITY_SUBAGENT_BRAIN_ROOTS) break;
+        if (!name.endsWith(".json")) continue;
+        const childId = name.slice(0, -5);
+        if (!ANTIGRAVITY_NATIVE_SESSION_ID.test(childId)) continue;
+        childCount += 1;
+        yield* addManagedBrainRoot(profile.named, profile.canonical, childId);
+      }
+    }
+  }
+  const isSystemGeneratedPath = (target: string, root: string) =>
+    isWithinRoot(path, target, path.join(root, ".system_generated"));
   const artifactParent = path.resolve(config.browserArtifactsDir);
   const directoryName = browserArtifactThreadDirectoryName(owner.id);
   const ownedDirectory = path.join(artifactParent, directoryName);
@@ -1142,8 +1250,15 @@ export const issueMarkdownMediaUrls = Effect.fn("AssetAccess.issueMarkdownMediaU
       const owned = isWithinRoot(path, named, ownedDirectory);
       if (isWithinRoot(path, named, artifactParent) && (!owned || canonicalOwned === null))
         return null;
+      const namedBrainRoot = antigravityBrainRoots.find(
+        (root) =>
+          (isWithinRoot(path, named, root.named) && !isSystemGeneratedPath(named, root.named)) ||
+          (isWithinRoot(path, named, root.canonical) &&
+            !isSystemGeneratedPath(named, root.canonical)),
+      );
       if (
         !owned &&
+        namedBrainRoot === undefined &&
         !roots.some(
           (root) =>
             root.canonical !== null &&
@@ -1155,6 +1270,13 @@ export const issueMarkdownMediaUrls = Effect.fn("AssetAccess.issueMarkdownMediaU
       if (canonical === null || path.extname(canonical).toLowerCase() !== extension) return null;
       if (owned || (canonicalParent !== null && isWithinRoot(path, canonical, canonicalParent))) {
         if (canonicalOwned === null || !isWithinRoot(path, canonical, canonicalOwned)) return null;
+      } else if (namedBrainRoot !== undefined) {
+        if (
+          !isWithinRoot(path, canonical, namedBrainRoot.canonical) ||
+          isSystemGeneratedPath(canonical, namedBrainRoot.canonical)
+        ) {
+          return null;
+        }
       } else if (
         !roots.some(
           (root) => root.canonical !== null && isWithinRoot(path, canonical, root.canonical),

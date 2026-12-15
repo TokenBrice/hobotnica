@@ -9,8 +9,13 @@ import {
   EnvironmentId,
   EventId,
   MessageId,
+  NodeId,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
+  ProviderThreadId,
+  RunAttemptId,
+  RunId,
   SOURCE_CONTROL_MEDIA_ASSET,
   ThreadId,
   TurnItemId,
@@ -50,6 +55,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as ProjectFileLoader from "../project/ProjectFileLoader.ts";
+import { resolveAntigravityInstanceDirectories } from "../provider/antigravityAuthSupport.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import { assetFileResponse } from "../http.ts";
 import {
@@ -603,6 +609,179 @@ describe("AssetAccess", () => {
         if (!freshAudio) throw new Error("Expected a fresh audio URL");
         yield* TestClock.adjust("45 minutes");
         expect(yield* resolve(freshAudio)).toBeNull();
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "mints Antigravity conversation and subagent brain media while isolating other sessions and .system_generated",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const config = yield* ServerConfig.ServerConfig;
+        const ownerId = ThreadId.make("thread:antigravity-media-owner");
+        const messageId = MessageId.make("msg:antigravity-media");
+        const projectId = ProjectId.make("antigravity-media-project");
+        const providerInstanceId = ProviderInstanceId.make("antigravity");
+        const providerThreadId = ProviderThreadId.make("pt:antigravity-media");
+        const now = screenshotItem.startedAt;
+        const rootSessionId = "9d9b53f5-e61e-4a02-91a0-1d3951c5aac8";
+        const previousAttemptSessionId = "11111111-2222-4333-8444-555555555555";
+        const childSessionId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+        const foreignSessionId = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+        const directories = yield* resolveAntigravityInstanceDirectories(
+          config.stateDir,
+          providerInstanceId,
+        );
+        const brainParent = path.join(directories.profile, "antigravity-acp", "brain");
+        const rootBrain = path.join(brainParent, rootSessionId);
+        const scratchDir = path.join(rootBrain, "scratch");
+        const subagentsDir = path.join(rootBrain, ".system_generated", "subagents");
+        const previousBrain = path.join(brainParent, previousAttemptSessionId);
+        const childBrain = path.join(brainParent, childSessionId);
+        const foreignBrain = path.join(brainParent, foreignSessionId);
+        for (const dir of [scratchDir, subagentsDir, previousBrain, childBrain, foreignBrain]) {
+          yield* fs.makeDirectory(dir, { recursive: true });
+        }
+        yield* fs.writeFileString(path.join(subagentsDir, `${childSessionId}.json`), "{}");
+
+        const jpegBytes = new Uint8Array([
+          0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46,
+        ]);
+        const scratchPreview = path.join(scratchDir, "audit-01.jpg");
+        const rootArtifact = path.join(rootBrain, "artifact.png");
+        const previousArtifact = path.join(previousBrain, "earlier.png");
+        const childGenerated = path.join(childBrain, "generated.png");
+        const systemGeneratedLeak = path.join(rootBrain, ".system_generated", "internal.png");
+        const foreignImage = path.join(foreignBrain, "secret.png");
+        const escapeLink = path.join(rootBrain, "escape.png");
+        yield* fs.writeFile(scratchPreview, jpegBytes);
+        for (const image of [
+          rootArtifact,
+          previousArtifact,
+          childGenerated,
+          systemGeneratedLeak,
+          foreignImage,
+        ]) {
+          yield* fs.writeFile(image, screenshotPng);
+        }
+        if (symlinksSupported) {
+          yield* fs.symlink(foreignImage, escapeLink);
+        }
+
+        const baseOwner = emptyProjection({
+          id: EventId.make("event:antigravity-media:owner"),
+          type: "thread.created",
+          threadId: ownerId,
+          occurredAt: now,
+          payload: threadFixture({
+            id: ownerId,
+            projectId,
+            title: "Antigravity Owner",
+            providerInstanceId,
+            modelSelection: { instanceId: providerInstanceId, model: "gemini-4-neon" },
+            lineage: { rootThreadId: ownerId, parentThreadId: null, relationshipToParent: null },
+            createdAt: now,
+          }),
+        });
+        const owner = {
+          ...baseOwner,
+          providerThreads: [
+            {
+              id: providerThreadId,
+              driver: ProviderDriverKind.make("antigravity"),
+              providerInstanceId,
+              providerSessionId: null,
+              appThreadId: ownerId,
+              ownerNodeId: null,
+              nativeThreadRef: {
+                driver: ProviderDriverKind.make("antigravity"),
+                nativeId: rootSessionId,
+                strength: "strong" as const,
+              },
+              nativeConversationHeadRef: null,
+              status: "idle" as const,
+              firstRunOrdinal: 1,
+              lastRunOrdinal: 1,
+              handoffIds: [],
+              forkedFrom: null,
+              createdAt: now,
+              updatedAt: now,
+            },
+          ],
+          attempts: [
+            {
+              id: RunAttemptId.make("attempt:antigravity-media"),
+              nativeThreadId: previousAttemptSessionId,
+              runId: RunId.make("run:antigravity-media"),
+              attemptOrdinal: 1,
+              rootNodeId: NodeId.make("node:antigravity-media"),
+              providerInstanceId,
+              providerThreadId,
+              providerTurnId: null,
+              reason: "initial" as const,
+              status: "completed" as const,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+            },
+          ],
+        };
+
+        const urls = yield* issueMarkdownMediaUrls({
+          threadId: ownerId,
+          messageId,
+          paths: [
+            scratchPreview,
+            rootArtifact,
+            previousArtifact,
+            childGenerated,
+            systemGeneratedLeak,
+            foreignImage,
+            ...(symlinksSupported ? [escapeLink] : []),
+          ],
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Layer.mock(Orchestrator.OrchestratorV2)({
+                getAssistantMessageItem: (requestedThread, requestedMessage) =>
+                  Effect.succeed(
+                    requestedThread === ownerId && requestedMessage === messageId
+                      ? {
+                          ...screenshotItem,
+                          threadId: ownerId,
+                          type: "assistant_message",
+                          messageId,
+                          text: "",
+                          streaming: false,
+                        }
+                      : null,
+                  ),
+                getThreadRecords: (threadId) =>
+                  threadId === ownerId
+                    ? Effect.succeed(owner)
+                    : Effect.die("Expected the message owner's thread"),
+              }),
+              Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+              Layer.mock(TaskFolders.TaskFolders)({ find: () => Effect.succeed(null) }),
+            ),
+          ),
+        );
+
+        expect(urls.map((url) => url.path)).toEqual([
+          scratchPreview,
+          rootArtifact,
+          previousArtifact,
+          childGenerated,
+        ]);
+        const [first] = urls;
+        if (!first) throw new Error("Expected minted scratch preview URL");
+        const [token, name] = first.relativeUrl.slice(ASSET_ROUTE_PREFIX.length + 1).split("/");
+        const resolved = yield* resolveAsset(token!, name!);
+        expect(resolved?.kind).toBe("file");
+        if (resolved?.kind === "file") {
+          expect(resolved.mimeType).toBe("image/jpeg");
+        }
       }).pipe(Effect.provide(layerTest)),
   );
 
