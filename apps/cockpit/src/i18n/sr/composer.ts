@@ -1,6 +1,8 @@
 import type { Messages } from "../index.ts";
 
 export default {
+  "Dictated text inserted": "Диктирани текст је уметнут",
+  Undo: "Опозови",
   // ModelPicker
   "Select model": "Изабери модел",
   "Select provider and model": "Изабери провајдера и модел",

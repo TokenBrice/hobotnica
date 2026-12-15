@@ -1130,6 +1130,15 @@ describe("cockpitWireTypes zero-Effect and golden fixture parity", () => {
       kind: "pr_comment",
     } satisfies WireCockpitUiCommandEvent;
     expect(decodeCockpitUiCommand(insertDraft)).toEqual(insertDraft);
+    const insertDictation = {
+      ...goldenFixture.auxiliary.insertDictation,
+      type: "insertDictation",
+      source: "external_dictation",
+      mode: "append",
+    } satisfies WireCockpitUiCommandEvent;
+    expect(decodeCockpitUiCommand(insertDictation)).toEqual(
+      goldenFixture.auxiliary.insertDictation,
+    );
 
     const focusResult = { ok: true, status: "focused" } satisfies WireClaudeVilleFocusResult;
     expect(decodeClaudeVilleFocusResult(focusResult)).toEqual(focusResult);

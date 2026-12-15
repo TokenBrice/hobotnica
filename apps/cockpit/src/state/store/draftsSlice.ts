@@ -13,9 +13,11 @@ import {
 import type { StoreContext } from "./context.ts";
 import { DRAFT_PERSIST_DEBOUNCE_MS, EMPTY_COMPOSER_DRAFT, omitKey } from "./storeHelpers.ts";
 import { errorMessageOf } from "../valueHelpers.ts";
-import type { CockpitStoreState, PendingDraftUpload } from "./types.ts";
+import type { CockpitStoreState, LastDictationUndo, PendingDraftUpload } from "./types.ts";
 
 type DraftActionKeys =
+  | "applyExternalDictation"
+  | "undoLastDictation"
   | "updateThreadDraft"
   | "setFreshContext"
   | "clearSubmittedDraft"
@@ -90,8 +92,17 @@ export function createDraftsSlice(ctx: StoreContext) {
     dirtyDraftKeys.clear();
   };
 
-  const writeDraft = (threadId: string, draft: ComposerDraft) => {
-    set((state) => ({ draftsByThreadId: { ...state.draftsByThreadId, [threadId]: draft } }));
+  const undoAfterEdit = (state: CockpitStoreState, threadId: string) =>
+    state.lastDictationUndo?.draftKey === threadId ? null : state.lastDictationUndo;
+
+  const writeDraft = (threadId: string, draft: ComposerDraft, undo?: LastDictationUndo) => {
+    set((state) => ({
+      draftsByThreadId: {
+        ...state.draftsByThreadId,
+        [threadId]: { ...draft, updatedAtMs: Date.now() },
+      },
+      lastDictationUndo: undo ?? undoAfterEdit(state, threadId),
+    }));
     schedulePersistedDraftsWrite(threadId);
   };
 
@@ -156,7 +167,30 @@ export function createDraftsSlice(ctx: StoreContext) {
   const actions: Pick<CockpitStoreState, DraftActionKeys> = {
     updateThreadDraft: (threadId, updater) => {
       const current = get().draftsByThreadId[threadId] ?? EMPTY_COMPOSER_DRAFT;
-      writeDraft(threadId, { ...updater(current), updatedAtMs: Date.now() });
+      writeDraft(threadId, updater(current));
+    },
+
+    applyExternalDictation: ({ draftKey, text, mode }) => {
+      const current = get().draftsByThreadId[draftKey] ?? EMPTY_COMPOSER_DRAFT;
+      const previousText = current.text;
+      const prefix = mode === "append" && previousText ? previousText : "";
+      const separator = prefix && !/\s$/u.test(prefix) && !/^\s/u.test(text) ? " " : "";
+      writeDraft(
+        draftKey,
+        { ...current, text: prefix + separator + text },
+        {
+          draftKey,
+          previousText,
+          insertedText: text,
+        },
+      );
+    },
+
+    undoLastDictation: (draftKey) => {
+      const undo = get().lastDictationUndo;
+      if (undo?.draftKey !== draftKey) return false;
+      get().updateThreadDraft(draftKey, (draft) => ({ ...draft, text: undo.previousText }));
+      return true;
     },
 
     setFreshContext: (threadId, pending, expected) => {
@@ -177,6 +211,7 @@ export function createDraftsSlice(ctx: StoreContext) {
         const latest = state.draftsByThreadId[threadId];
         if (latest === undefined) return state;
         dirtyDraftKeys.add(threadId);
+        const lastDictationUndo = undoAfterEdit(state, threadId);
         const { suppressedRosterIds, ...base } = latest;
         const attachments = base.attachments.filter(
           (attachment) => !submittedAttachmentIds.has(attachment.id),
@@ -185,7 +220,7 @@ export function createDraftsSlice(ctx: StoreContext) {
         const text = sentText ? "" : base.text;
         const remainingRosterIds = sentText ? undefined : suppressedRosterIds;
         if (text === "" && attachments.length === 0 && !remainingRosterIds?.length) {
-          return { draftsByThreadId: omitKey(state.draftsByThreadId, threadId) };
+          return { lastDictationUndo, draftsByThreadId: omitKey(state.draftsByThreadId, threadId) };
         }
         const nextDraft: ComposerDraft = {
           ...base,
@@ -198,7 +233,10 @@ export function createDraftsSlice(ctx: StoreContext) {
             : {}),
           updatedAtMs: Date.now(),
         };
-        return { draftsByThreadId: { ...state.draftsByThreadId, [threadId]: nextDraft } };
+        return {
+          lastDictationUndo,
+          draftsByThreadId: { ...state.draftsByThreadId, [threadId]: nextDraft },
+        };
       });
       flushPersistedDrafts();
     },
@@ -207,7 +245,10 @@ export function createDraftsSlice(ctx: StoreContext) {
       get().setFreshContext(threadId, null);
       set((state) =>
         Object.hasOwn(state.draftsByThreadId, threadId)
-          ? { draftsByThreadId: omitKey(state.draftsByThreadId, threadId) }
+          ? {
+              lastDictationUndo: undoAfterEdit(state, threadId),
+              draftsByThreadId: omitKey(state.draftsByThreadId, threadId),
+            }
           : state,
       );
       dirtyDraftKeys.add(threadId);

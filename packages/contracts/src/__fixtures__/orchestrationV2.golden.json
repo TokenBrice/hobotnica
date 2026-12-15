@@ -6449,6 +6449,9 @@
           "otlpLogsEnabled": false
         },
         "settings": {
+          "voice": {
+            "externalDictationBridgeEnabled": false
+          },
           "waylandPresence": false,
           "desktopNotifications": "off",
           "themePreference": "nightrunner",
@@ -6671,6 +6674,9 @@
       "type": "settingsUpdated",
       "payload": {
         "settings": {
+          "voice": {
+            "externalDictationBridgeEnabled": false
+          },
           "waylandPresence": false,
           "desktopNotifications": "off",
           "themePreference": "nightrunner",
@@ -6923,6 +6929,14 @@
         }
       ],
       "nextCursor": null
+    },
+    "insertDictation": {
+      "type": "insertDictation",
+      "source": "external_dictation",
+      "targetThreadId": "thread-main-1",
+      "text": "Здраво",
+      "mode": "append",
+      "receivedAt": "2026-06-20T12:00:00.000Z"
     },
     "insertDraft": {
       "kind": "pr_comment",

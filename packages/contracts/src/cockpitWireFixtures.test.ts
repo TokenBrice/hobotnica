@@ -2878,6 +2878,16 @@ function buildCockpitWireGoldenFixtures() {
 
   const auxiliary = {
     ...buildSubagentWireFixtures(),
+    insertDictation: toPlainJson(
+      encodeCockpitUiCommand({
+        type: "insertDictation",
+        source: "external_dictation",
+        targetThreadId: THREAD_ID,
+        text: "Здраво",
+        mode: "append",
+        receivedAt: T0_ISO,
+      }),
+    ),
     insertDraft: toPlainJson(
       encodeCockpitUiCommand({
         type: "insertDraft",

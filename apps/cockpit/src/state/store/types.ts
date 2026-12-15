@@ -178,6 +178,12 @@ export interface ClearSubmittedDraftExpected {
   readonly nextModelSelection?: WireModelSelection | null;
 }
 
+export interface LastDictationUndo {
+  readonly draftKey: string;
+  readonly previousText: string;
+  readonly insertedText: string;
+}
+
 export interface PendingDraftUpload {
   readonly id: string;
   readonly name: string;
@@ -357,6 +363,7 @@ export interface CockpitStoreState {
   readonly consumedModelPickerOpenNonce: number;
   readonly inspectorSteerDraftsByChildKey: Readonly<Record<string, string>>;
   readonly prRefreshGeneration: number;
+  readonly lastDictationUndo: LastDictationUndo | null;
   readonly pendingGitHobotnicaDrafts: ReadonlyArray<PendingGitHobotnicaDraft>;
   readonly freshContextByThreadId: ReadonlyMap<string, symbol>;
   readonly draftsByThreadId: Readonly<Record<string, ComposerDraft>>;
@@ -569,6 +576,12 @@ export interface CockpitStoreState {
     threadId: string,
     runId?: string,
   ) => Promise<WireOrchestrationV2ForceStopThreadResult>;
+  readonly applyExternalDictation: (input: {
+    readonly draftKey: string;
+    readonly text: string;
+    readonly mode: "append" | "replace";
+  }) => void;
+  readonly undoLastDictation: (draftKey: string) => boolean;
   readonly updateThreadDraft: (
     threadId: string,
     updater: (current: ComposerDraft) => ComposerDraft,

@@ -12,7 +12,11 @@ import { SUPPORTED_IMAGE_MIME_TYPES } from "@hobotnica/shared/wireConstants";
 
 import type { CockpitRpcClient, CockpitRpcError } from "../../wire/rpcClient.ts";
 import { readSessionStorage, recordChunkReloadAttempt } from "../chunkReloadGuard.ts";
-import { validateGitHobotnicaInsertDraftCommand } from "../gitHobotnicaDraft.ts";
+import {
+  preBoundRawInput,
+  sanitizeDraftText,
+  validateGitHobotnicaInsertDraftCommand,
+} from "../gitHobotnicaDraft.ts";
 import type { ComposerDraft } from "../localPersistence.ts";
 import type { ServerConfigState } from "../serverConfigReducer.ts";
 import { createInitialActiveThreadState } from "../threadSync.ts";
@@ -79,6 +83,7 @@ export function applyAutoOpenFleet(
   return next ?? fleetOpenByThreadId;
 }
 
+const MAX_DICTATION_BYTES = 32 * 1024;
 const FORBIDDEN_RECORD_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 function sanitizeOptionalFocusId(value: unknown): string | null {
@@ -93,6 +98,39 @@ export function validateCockpitUiCommand(raw: unknown): WireCockpitUiCommandEven
   const record = raw as Readonly<Record<string, unknown>>;
   if (record.type === "insertDraft") {
     return validateGitHobotnicaInsertDraftCommand(record);
+  }
+  if (record.type === "insertDictation") {
+    const { source, mode, targetThreadId, receivedAt } = record;
+    if (
+      source !== "external_dictation" ||
+      (mode !== "append" && mode !== "replace") ||
+      typeof record.text !== "string"
+    )
+      return null;
+    if (
+      targetThreadId !== null &&
+      (typeof targetThreadId !== "string" ||
+        targetThreadId.length > 256 ||
+        sanitizeOptionalFocusId(targetThreadId) !== targetThreadId ||
+        /[\p{Cc}\p{Cf}]/u.test(targetThreadId))
+    )
+      return null;
+    const text = sanitizeDraftText(
+      preBoundRawInput(record.text, MAX_DICTATION_BYTES * 2),
+      MAX_DICTATION_BYTES,
+    );
+    if (!text.trim()) return null;
+    return {
+      type: "insertDictation",
+      source,
+      mode,
+      text,
+      targetThreadId,
+      receivedAt:
+        typeof receivedAt === "string" && Number.isFinite(Date.parse(receivedAt))
+          ? receivedAt
+          : new Date().toISOString(),
+    };
   }
   if (record.type !== "focus") return null;
   if (typeof record.threadId !== "string") return null;

@@ -3701,6 +3701,21 @@ describe("SettingsModal", () => {
     });
     expect(updateSettings).toHaveBeenLastCalledWith({ patch: { waylandPresence: true } });
 
+    const dictation = container.querySelector<HTMLButtonElement>("#settings-external-dictation")!;
+    expect(dictation.getAttribute("aria-checked")).toBe("false");
+    expect(container.textContent).not.toContain("dictation-bridge-token");
+    await act(async () => dictation.click());
+    const voice = { externalDictationBridgeEnabled: true };
+    expect(updateSettings).toHaveBeenLastCalledWith({ patch: { voice } });
+    act(() => {
+      useCockpitStore.setState({ settings: { ...settings, voice } });
+    });
+    expect(dictation.getAttribute("aria-checked")).toBe("true");
+    expect(container.textContent).toContain("POST /api/integrations/dictation/draft");
+    expect(container.textContent).toContain(
+      "$HOBOTNICA_HOME/userdata/secrets/dictation-bridge-token",
+    );
+
     const notificationsGroup = container.querySelector<HTMLElement>(
       '[role="group"][aria-label="Desktop notifications"]',
     )!;

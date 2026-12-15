@@ -663,7 +663,15 @@ const QuotaFailoverChainEntry = Schema.Struct({
 });
 const QuotaFailoverChain = Schema.Array(QuotaFailoverChainEntry).check(Schema.isMaxLength(3));
 
+export const VoiceSettings = Schema.Struct({
+  externalDictationBridgeEnabled: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(false)),
+  ),
+});
+export type VoiceSettings = typeof VoiceSettings.Type;
+
 export const ServerSettings = Schema.Struct({
+  voice: VoiceSettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   waylandPresence: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   desktopNotifications: DesktopNotificationMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("off" as const)),
@@ -981,6 +989,11 @@ const ModelSelectionPatch = Schema.Struct({
 });
 
 export const ServerSettingsPatch = Schema.Struct({
+  voice: Schema.optionalKey(
+    Schema.Struct({
+      externalDictationBridgeEnabled: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
   waylandPresence: Schema.optionalKey(Schema.Boolean),
   desktopNotifications: Schema.optionalKey(DesktopNotificationMode),
   themePreference: Schema.optionalKey(ThemePreference),

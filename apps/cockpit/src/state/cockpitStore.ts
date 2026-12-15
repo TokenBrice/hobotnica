@@ -77,6 +77,7 @@ import {
 import type { StoreContext, StoreRuntime } from "./store/context.ts";
 import { createDraftsSlice } from "./store/draftsSlice.ts";
 import { createLaunchSlice } from "./store/launchSlice.ts";
+import { NEW_THREAD_DRAFT_KEY } from "./store/pendingLaunch.ts";
 import { createProjectsSlice } from "./store/projectsSlice.ts";
 import { createRpcActions } from "./store/rpcActions.ts";
 import { createServerSettingsSlice } from "./store/serverSettingsSlice.ts";
@@ -182,6 +183,7 @@ function createSessionResetState() {
     consumedModelPickerOpenNonce: 0,
     inspectorSteerDraftsByChildKey: {},
     prRefreshGeneration: 0,
+    lastDictationUndo: null,
     pendingGitHobotnicaDrafts: [],
     freshContextByThreadId: new Map(),
     draftsByThreadId: {},
@@ -1168,6 +1170,11 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
     const applyCockpitUiCommand = (rawCommand: unknown) => {
       const command = validateCockpitUiCommand(rawCommand);
       if (command === null) return;
+      if (command.type === "insertDictation") {
+        const draftKey = command.targetThreadId ?? get().activeThreadId ?? NEW_THREAD_DRAFT_KEY;
+        get().applyExternalDictation({ draftKey, text: command.text, mode: command.mode });
+        return;
+      }
       if (command.type === "insertDraft") {
         const entry: PendingGitHobotnicaDraft = { ...command, id: newClientId("ghdraft") };
         set((state) => ({

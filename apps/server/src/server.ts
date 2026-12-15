@@ -119,6 +119,7 @@ import * as ServerSecretStore from "./security/ServerSecretStore.ts";
 import * as ThemeSyncService from "./bridge/ThemeSyncService.ts";
 import * as DashboardUsageCache from "./provider/DashboardUsageCache.ts";
 import * as WaylandPresenceService from "./bridge/WaylandPresenceService.ts";
+import * as DictationDraft from "./bridge/DictationDraft.ts";
 import * as GitHobotnicaDraft from "./bridge/GitHobotnicaDraft.ts";
 import * as ClaudeVilleBridge from "./bridge/ClaudeVilleBridge.ts";
 import * as CockpitUiCommandHub from "./bridge/CockpitUiCommandHub.ts";
@@ -501,6 +502,7 @@ const layerRuntimeDependencies = Layer.mergeAll(
   WaylandPresenceService.layer.pipe(
     Layer.provide(Layer.merge(ProjectionStoreV2.layer, RuntimeLayer.layerEventSink)),
   ),
+  DictationDraft.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
   GitHobotnicaDraft.layer.pipe(
     Layer.provide(RuntimeLayer.layerProjectService),
     Layer.provide(ProjectionStoreV2.layer),
@@ -539,6 +541,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerHttp.layerAssetRoute,
     ServerHttp.layerAttachmentUploadRoute,
     ServerHttp.layerCockpitFocusRoute,
+    ServerHttp.layerDictationDraftRoute,
     ServerHttp.layerGitHobotnicaDraftRoute,
     ServerHttp.layerClaudeVillePortraitRoutes,
     ServerHttp.layerStaticAndDevRoute,

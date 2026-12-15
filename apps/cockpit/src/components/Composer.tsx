@@ -1159,6 +1159,9 @@ export const Composer = memo(function Composer({
     return thread && thread.id === threadId ? thread.projectId : null;
   });
   const fleetAgents = useCockpitStore((state) => selectThreadFleet(state, threadId));
+  const canUndoDictation = useCockpitStore(
+    (state) => state.lastDictationUndo?.draftKey === draftKey,
+  );
   const storedDraft = useCockpitStore((state) => state.draftsByThreadId[draftKey] ?? EMPTY_DRAFT);
   const pendingUploads = useCockpitStore(
     (state) => state.pendingUploadsByDraftKey[draftKey] ?? EMPTY_PENDING_UPLOADS,
@@ -1891,6 +1894,7 @@ export const Composer = memo(function Composer({
     !hasContent || submitting || !canSubmit || hasBlockingAttachments || runChangeReview !== null;
   const textareaStyle = { fieldSizing: "content" } as CSSProperties;
   const showAttachmentStrip =
+    canUndoDictation ||
     pendingFreshContext !== undefined ||
     storedDraft.attachments.length > 0 ||
     pendingUploads.length > 0 ||
@@ -2236,6 +2240,21 @@ export const Composer = memo(function Composer({
               data-composer-attachments="true"
               className="hud-composer-attachments flex flex-wrap items-center gap-1.5 px-3.5 pt-2.5 pb-0.5"
             >
+              {canUndoDictation ? (
+                <span className="inline-flex items-center gap-1.5 rounded-[var(--radius-card)] bg-[var(--surface-chip)] px-2 py-0.5 text-xs text-[var(--ink-muted)]">
+                  <span role="status">{t("Dictated text inserted")}</span>
+                  <button
+                    type="button"
+                    className="cursor-pointer font-medium text-[var(--ink-primary)] hover:underline"
+                    onClick={() => {
+                      useCockpitStore.getState().undoLastDictation(draftKey);
+                      textareaRef.current?.focus();
+                    }}
+                  >
+                    {t("Undo")}
+                  </button>
+                </span>
+              ) : null}
               {pendingFreshContext !== undefined ? (
                 <span className="inline-flex items-center gap-1 rounded-[var(--radius-card)] bg-[var(--surface-chip)] px-2 py-0.5 font-mono text-2xs text-[var(--ink-primary)]">
                   <span>{t("/clear · fresh context")}</span>

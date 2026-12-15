@@ -220,6 +220,9 @@ export default {
   "Desktop notifications": "Обавештења на радној површини",
   "Send local notify-send alerts when Hobotnica is unfocused. Needs you notifies only on approvals, questions, secrets, and paused tasks; All also notifies when runs or waves finish.":
     "Шаље локална notify-send упозорења када Hobotnica није у фокусу. „Чека на вас“ обавештава само о одобрењима, питањима, тајнама и паузираним задацима; „Све“ обавештава и када се покретања или таласи заврше.",
+  "External dictation bridge": "Мост за спољно диктирање",
+  "Let a local dictation tool add or replace draft text without sending it.":
+    "Дозволи локалном алату за диктирање да допуни или замени текст нацрта без слања.",
   "Wayland / Hyprland presence": "Wayland / Hyprland присуство",
   "Publish local workspace status for Waybar, tray badges, and Hyprland desktop integrations.":
     "Објављује локални статус радног простора за Waybar, ознаке у системској палети и Hyprland интеграције радне површине.",

@@ -5363,6 +5363,10 @@ export interface WireTeamRoster {
   readonly wakePolicy?: "all_settled" | "each" | "first_failure_or_all";
 }
 
+export interface WireVoiceSettings {
+  readonly externalDictationBridgeEnabled: boolean;
+}
+
 /** Keys older servers may not send yet. */
 export interface WireServerSettings {
   readonly defaultThreadEnvMode?: WireThreadEnvMode | null;
@@ -5447,6 +5451,7 @@ export interface WireServerSettings {
   };
   readonly previousWorktreesDirectories: ReadonlyArray<string>;
   readonly projectSettingsFolded: boolean;
+  readonly voice?: WireVoiceSettings;
   readonly waylandPresence?: boolean;
   readonly desktopNotifications?: "all" | "needs-you" | "off";
   readonly themePreference?: "caelestia" | "nightrunner" | "obsidian";
@@ -5458,6 +5463,9 @@ export interface WireServerSettings {
 
 export interface WireClientServerSettingsPatch {
   readonly defaultThreadEnvMode?: WireThreadEnvMode | null;
+  readonly voice?: {
+    readonly externalDictationBridgeEnabled?: boolean;
+  };
   readonly waylandPresence?: boolean;
   readonly desktopNotifications?: "all" | "needs-you" | "off";
   readonly themePreference?: "caelestia" | "nightrunner" | "obsidian";
@@ -6381,6 +6389,15 @@ export interface WireCockpitUiCommand {
   readonly subagentId?: string | null;
 }
 
+export interface WireCockpitUiInsertDictationCommand {
+  readonly type: "insertDictation";
+  readonly source: "external_dictation";
+  readonly targetThreadId: string | null;
+  readonly text: string;
+  readonly mode: "append" | "replace";
+  readonly receivedAt: string;
+}
+
 export interface WireCockpitUiInsertDraftCommand {
   readonly type: "insertDraft";
   readonly kind: "commit" | "diff_hunk" | "pr_comment";
@@ -6399,7 +6416,10 @@ export interface WireCockpitUiInsertDraftCommand {
   readonly lineRange?: string;
 }
 
-export type WireCockpitUiCommandEvent = WireCockpitUiCommand | WireCockpitUiInsertDraftCommand;
+export type WireCockpitUiCommandEvent =
+  | WireCockpitUiCommand
+  | WireCockpitUiInsertDictationCommand
+  | WireCockpitUiInsertDraftCommand;
 
 export interface WireCockpitSubscribeUiCommandsInput {
   readonly focused?: boolean;

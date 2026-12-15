@@ -68,7 +68,27 @@ export const CockpitUiInsertDraftCommand = Schema.Struct({
   receivedAt: IsoDateTime,
 });
 
-export const CockpitUiCommand = Schema.Union([CockpitUiFocusCommand, CockpitUiInsertDraftCommand]);
+export const DictationDraftMode = Schema.Literals(["append", "replace"]);
+export const DictationDraftInput = Schema.Struct({
+  text: Schema.String,
+  threadId: Schema.optionalKey(Schema.String),
+  mode: Schema.optionalKey(DictationDraftMode),
+});
+
+export const CockpitUiInsertDictationCommand = Schema.Struct({
+  type: Schema.Literal("insertDictation"),
+  source: Schema.Literal("external_dictation"),
+  targetThreadId: Schema.NullOr(ThreadId),
+  text: Schema.String,
+  mode: DictationDraftMode,
+  receivedAt: IsoDateTime,
+});
+
+export const CockpitUiCommand = Schema.Union([
+  CockpitUiFocusCommand,
+  CockpitUiInsertDraftCommand,
+  CockpitUiInsertDictationCommand,
+]);
 export type CockpitUiCommand = typeof CockpitUiCommand.Type;
 
 export const CockpitSubscribeUiCommandsInput = Schema.Struct({

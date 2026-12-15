@@ -29,6 +29,7 @@ import { ProjectionStoreV2 } from "./orchestration-v2/ProjectionStore.ts";
 import * as ClaudeVilleBridge from "./bridge/ClaudeVilleBridge.ts";
 import { isClaudeVilleMood, type ClaudeVillePortraitQuery } from "./bridge/claudeVilleProtocol.ts";
 import * as CockpitUiCommandHub from "./bridge/CockpitUiCommandHub.ts";
+import * as DictationDraft from "./bridge/DictationDraft.ts";
 import * as GitHobotnicaDraft from "./bridge/GitHobotnicaDraft.ts";
 import * as HyprlandFocus from "./bridge/HyprlandFocus.ts";
 import { ASSET_ROUTE_PREFIX, readMcpAppHtml, resolveAsset } from "./assets/AssetAccess.ts";
@@ -839,50 +840,72 @@ const readBoundedUtf8Body = Effect.fnUntraced(function* (
   });
 });
 
+const draftRoute = Effect.fnUntraced(function* (
+  path: `/${string}`,
+  maxBytes: number,
+  bridge: GitHobotnicaDraft.GitHobotnicaDraft["Service"] | DictationDraft.DictationDraft["Service"],
+) {
+  const policy = yield* LoopbackGuard.resolveActivePolicy;
+
+  return HttpRouter.add(
+    "POST",
+    path,
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const json = (body: object, status: number) =>
+        HttpServerResponse.jsonUnsafe(body, { status, headers: { "cache-control": "no-store" } });
+      const peer = Option.getOrUndefined(
+        Option.orElse(request.peerAddress, () => request.remoteAddress),
+      );
+      if (peer === undefined || !LoopbackGuard.isLoopbackPeerAddress(peer)) {
+        return json({ error: "non_loopback_peer" }, 403);
+      }
+      const guard = LoopbackGuard.checkHttpServerRequest(request, {
+        ...policy,
+        allowNonLoopback: false,
+      });
+      if (!guard.ok) return LoopbackGuard.rejectionResponse(guard);
+      if (request.headers.cookie !== undefined) return json({ error: "cookies_forbidden" }, 403);
+
+      const bearer = parseBearerToken(request);
+      if (bearer === undefined || !(yield* bridge.verifyToken(bearer))) {
+        return json({ error: "unauthorized" }, 401);
+      }
+
+      if ("isEnabled" in bridge && !(yield* bridge.isEnabled)) {
+        return json({ error: "bridge_disabled" }, 403);
+      }
+
+      const body = yield* readBoundedUtf8Body(request, maxBytes).pipe(Effect.result);
+      if (body._tag === "Failure") {
+        return body.failure._tag === "BoundedUtf8BodyError" && body.failure.reason === "too_large"
+          ? json({ error: "body_too_large" }, 413)
+          : json({ error: "invalid_request" }, 400);
+      }
+      const result = yield* bridge.receive(body.success);
+      return json(result, result.ok ? 200 : result.status);
+    }),
+  );
+});
+
 export const layerGitHobotnicaDraftRoute = Layer.unwrap(
-  Effect.gen(function* () {
-    const bridge = yield* GitHobotnicaDraft.GitHobotnicaDraft;
-    const policy = yield* LoopbackGuard.resolveActivePolicy;
-
-    return HttpRouter.add(
-      "POST",
+  Effect.flatMap(GitHobotnicaDraft.GitHobotnicaDraft, (bridge) =>
+    draftRoute(
       GitHobotnicaDraft.GITHOBOTNICA_DRAFT_PATH,
-      Effect.gen(function* () {
-        const request = yield* HttpServerRequest.HttpServerRequest;
-        const json = (body: object, status: number) =>
-          HttpServerResponse.jsonUnsafe(body, { status, headers: { "cache-control": "no-store" } });
-        const peer = Option.getOrUndefined(
-          Option.orElse(request.peerAddress, () => request.remoteAddress),
-        );
-        if (peer === undefined || !LoopbackGuard.isLoopbackPeerAddress(peer)) {
-          return json({ error: "non_loopback_peer" }, 403);
-        }
-        const guard = LoopbackGuard.checkHttpServerRequest(request, {
-          ...policy,
-          allowNonLoopback: false,
-        });
-        if (!guard.ok) return LoopbackGuard.rejectionResponse(guard);
-        if (request.headers.cookie !== undefined) return json({ error: "cookies_forbidden" }, 403);
+      GitHobotnicaDraft.GITHOBOTNICA_DRAFT_MAX_BYTES,
+      bridge,
+    ),
+  ),
+);
 
-        const bearer = parseBearerToken(request);
-        if (bearer === undefined || !(yield* bridge.verifyToken(bearer))) {
-          return json({ error: "unauthorized" }, 401);
-        }
-
-        const body = yield* readBoundedUtf8Body(
-          request,
-          GitHobotnicaDraft.GITHOBOTNICA_DRAFT_MAX_BYTES,
-        ).pipe(Effect.result);
-        if (body._tag === "Failure") {
-          return body.failure._tag === "BoundedUtf8BodyError" && body.failure.reason === "too_large"
-            ? json({ error: "body_too_large" }, 413)
-            : json({ error: "invalid_request" }, 400);
-        }
-        const result = yield* bridge.receive(body.success);
-        return json(result, result.ok ? 200 : result.status);
-      }),
-    );
-  }),
+export const layerDictationDraftRoute = Layer.unwrap(
+  Effect.flatMap(DictationDraft.DictationDraft, (bridge) =>
+    draftRoute(
+      DictationDraft.DICTATION_DRAFT_PATH,
+      DictationDraft.DICTATION_DRAFT_MAX_BYTES,
+      bridge,
+    ),
+  ),
 );
 
 function matchesIfNoneMatch(ifNoneMatch: string | undefined, etag: string | null): boolean {

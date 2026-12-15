@@ -26,6 +26,7 @@ import {
   type StorageLike,
 } from "./localPersistence.ts";
 import { commandOutputKey } from "./store/commandOutput.ts";
+import { NEW_THREAD_DRAFT_KEY } from "./store/pendingLaunch.ts";
 import { defaultSetDocumentTitle } from "./store/storeHelpers.ts";
 import type { CockpitStoreDependencies } from "./store/types.ts";
 import { resolveCouncilSeatKeys } from "./store/uiSlice.ts";
@@ -6110,6 +6111,102 @@ describe("cockpitStore drain, build and verification RPCs", () => {
     });
     store.getState().reloadUi();
     expect(reloadPage).toHaveBeenCalledTimes(1);
+  });
+
+  it("inserts dictation into the selected draft or an explicit target without sending", async () => {
+    const { store, ws, storage } = await connectedStore();
+    const requestId = ws.findRequests("cockpit.subscribeUiCommands")[0]!.id;
+    const dictate = (text: string, targetThreadId: string | null = null, mode = "append") =>
+      ws.receiveJson({
+        _tag: "Chunk",
+        requestId,
+        values: [
+          {
+            type: "insertDictation",
+            source: "external_dictation",
+            targetThreadId,
+            text,
+            mode,
+            receivedAt: T0,
+          },
+        ],
+      });
+    const draft = (key: string) => store.getState().draftsByThreadId[key]?.text;
+    dictate("New");
+    expect(draft(NEW_THREAD_DRAFT_KEY)).toBe("New");
+    store.getState().selectThread("one");
+    dictate("Прва\u0000\u202e");
+    dictate("друга\n");
+    dictate("трећа\t");
+    dictate("четврта");
+    expect(draft("one")).toBe("Прва друга\nтрећа\tчетврта");
+    dictate("original", "two");
+    dictate("new text", "two", "replace");
+    expect(draft("two")).toBe("new text");
+    expect(store.getState().activeThreadId).toBe("one");
+    expect(store.getState().lastDictationUndo).toEqual({
+      draftKey: "two",
+      previousText: "original",
+      insertedText: "new text",
+    });
+    store.getState().flushUnsavedWork();
+    expect(readPersistedDrafts(storage).two?.text).toBe("new text");
+    expect(store.getState().undoLastDictation("one")).toBe(false);
+    expect(store.getState().undoLastDictation("two")).toBe(true);
+    expect(draft("two")).toBe("original");
+    expect(store.getState().undoLastDictation("two")).toBe(false);
+    store.getState().flushUnsavedWork();
+    expect(readPersistedDrafts(storage).two?.text).toBe("original");
+    expect(ws.findRequests("orchestration.dispatchCommand")).toHaveLength(0);
+    expect(ws.findRequests("orchestration.launchThread")).toHaveLength(0);
+    store.getState().reset();
+  });
+
+  it("bounds untrusted dictation and clears undo on edit, submission, discard and reset", async () => {
+    const { store, ws } = await connectedStore();
+    const requestId = ws.findRequests("cockpit.subscribeUiCommands")[0]!.id;
+    const command = {
+      type: "insertDictation",
+      source: "external_dictation",
+      mode: "append",
+      targetThreadId: "one",
+      text: "hello",
+      receivedAt: T0,
+    };
+    const dictate = (patch: Record<string, unknown> = {}) =>
+      ws.receiveJson({ _tag: "Chunk", requestId, values: [{ ...command, ...patch }] });
+    for (const targetThreadId of [
+      "",
+      " one",
+      "__proto__",
+      "constructor",
+      "prototype",
+      "x".repeat(257),
+      "bad\u202e",
+      undefined,
+    ]) {
+      dictate({ targetThreadId });
+    }
+    dictate({ mode: "send" });
+    dictate({ source: "githobotnica" });
+    dictate({ text: " \t\u202e\u0001" });
+    dictate({ text: 1 });
+    expect(store.getState().draftsByThreadId).toEqual({});
+    dictate({ text: "ћ".repeat(20000) });
+    expect(store.getState().draftsByThreadId.one?.text).toBe("ћ".repeat(16384));
+    store.getState().updateThreadDraft("two", (draft) => ({ ...draft, text: "manual" }));
+    expect(store.getState().lastDictationUndo?.draftKey).toBe("one");
+    store.getState().updateThreadDraft("one", (draft) => ({ ...draft, text: "edited" }));
+    expect(store.getState().undoLastDictation("one")).toBe(false);
+    dictate();
+    store.getState().clearSubmittedDraft("one", { text: "edited hello", attachmentIds: [] });
+    expect(store.getState().lastDictationUndo).toBeNull();
+    dictate();
+    store.getState().clearThreadDraft("one");
+    expect(store.getState().lastDictationUndo).toBeNull();
+    dictate();
+    store.getState().reset();
+    expect(store.getState().lastDictationUndo).toBeNull();
   });
 
   it("handles incoming focus and insertDraft UI commands without clobbering existing drafts", async () => {

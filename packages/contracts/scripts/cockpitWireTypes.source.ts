@@ -46,6 +46,7 @@ import type {
   CockpitFocusRequest,
   CockpitSubscribeUiCommandsInput,
   CockpitUiCommand,
+  CockpitUiInsertDictationCommand,
   CockpitUiInsertDraftCommand,
 } from "../src/cockpitUi.ts";
 import type {
@@ -326,6 +327,7 @@ import type {
   ProviderModelPreferences,
   ServerSettings,
   ServerSettingsPatch,
+  VoiceSettings,
   SourceControlWritingStyleSettings,
   StorageCleanupSettings,
   TeamRoster,
@@ -1209,6 +1211,7 @@ export type WireProjectSettingsOverrides = JsonEmitted<typeof ProjectSettingsOve
 export type WireTextGeneratorConfig = JsonEmitted<typeof TextGeneratorConfig>;
 export type WireTeamRosterSeat = JsonEmitted<typeof TeamRosterSeat>;
 export type WireTeamRoster = JsonEmitted<typeof TeamRoster>;
+export type WireVoiceSettings = JsonEmitted<typeof VoiceSettings>;
 /** Keys older servers may not send yet. */
 export type WireServerSettings = PartialKeys<
   JsonEmitted<typeof ServerSettings>,
@@ -1216,6 +1219,7 @@ export type WireServerSettings = PartialKeys<
   | "delegationGuidance"
   | "quotaFailoverChain"
   | "defaultInteractionMode"
+  | "voice"
   | "waylandPresence"
   | "desktopNotifications"
   | "themePreference"
@@ -1354,6 +1358,9 @@ export type WireCockpitFocusRequest = JsonEncoded<typeof CockpitFocusRequest>;
 export type WireCockpitUiCommand = Extract<
   JsonEmitted<typeof CockpitUiCommand>,
   { readonly type: "focus" }
+>;
+export type WireCockpitUiInsertDictationCommand = JsonEmitted<
+  typeof CockpitUiInsertDictationCommand
 >;
 export type WireCockpitUiInsertDraftCommand = JsonEncoded<typeof CockpitUiInsertDraftCommand>;
 export type WireCockpitUiCommandEvent = EncodedWsRpcMap["cockpit.subscribeUiCommands"]["response"];

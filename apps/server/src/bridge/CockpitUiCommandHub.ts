@@ -19,6 +19,9 @@ export interface CockpitUiCommandHubShape {
   readonly dispatchDraft: (
     command: Extract<CockpitUiCommand, { type: "insertDraft" }>,
   ) => Effect.Effect<boolean>;
+  readonly dispatchDictation: (
+    command: Extract<CockpitUiCommand, { type: "insertDictation" }>,
+  ) => Effect.Effect<boolean>;
   readonly dispatchFocus: (
     command: Extract<CockpitUiCommand, { type: "focus" }>,
     ownerOnly?: boolean,
@@ -120,6 +123,9 @@ export const make = Effect.sync(() => {
   return CockpitUiCommandHub.of({
     dispatchFocus: dispatch,
     dispatchDraft: dispatch,
+    dispatchDictation: Effect.fn("CockpitUiCommandHub.dispatchDictation")(
+      (command: Extract<CockpitUiCommand, { type: "insertDictation" }>) => dispatch(command, true),
+    ),
     markWindowPresence,
     subscribe,
     subscriberCount,

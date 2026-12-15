@@ -127,6 +127,7 @@ export function IntegrationsSection({
   const [testing, setTesting] = useState(false);
   const [probeState, setProbeState] = useState<BridgeProbeState>({ kind: "idle" });
 
+  const dictationEnabled = settings?.voice?.externalDictationBridgeEnabled === true;
   const waylandPresence = settings?.waylandPresence === true;
   const desktopNotifications = settings?.desktopNotifications ?? "off";
 
@@ -232,6 +233,28 @@ export function IntegrationsSection({
             void runPatch("waylandPresence", { waylandPresence: nextChecked });
           }}
         />
+        <SettingsSwitchRow
+          id="settings-external-dictation"
+          title={t("External dictation bridge")}
+          description={t(
+            "Let a local dictation tool add or replace draft text without sending it.",
+          )}
+          checked={dictationEnabled}
+          disabled={savingField === "voice"}
+          onToggle={(nextChecked) => {
+            void runPatch("voice", { voice: { externalDictationBridgeEnabled: nextChecked } });
+          }}
+        />
+        {dictationEnabled ? (
+          <div className="stg-row">
+            <dl className="stg-facts">
+              <dt>{t("Loopback URL")}</dt>
+              <dd>POST /api/integrations/dictation/draft</dd>
+              <dt>{t("Token path")}</dt>
+              <dd>$HOBOTNICA_HOME/userdata/secrets/dictation-bridge-token</dd>
+            </dl>
+          </div>
+        ) : null}
       </SettingsGroup>
 
       <SettingsGroup
