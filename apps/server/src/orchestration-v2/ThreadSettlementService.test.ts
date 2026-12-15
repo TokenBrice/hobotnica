@@ -39,6 +39,7 @@ import * as PlatformError from "effect/PlatformError";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 
@@ -540,6 +541,7 @@ interface HarnessOptions {
   readonly settings?: ContractServerSettings;
   readonly branchPullRequest?: GitManager.GitManager["Service"]["branchPullRequest"];
   readonly pullRequestSummary?: PullRequestService.PullRequestService["Service"]["summary"];
+  readonly realPath?: FileSystem.FileSystem["realPath"];
   readonly existingWorktreePaths?: ReadonlyArray<string>;
   readonly unreadablePaths?: ReadonlyArray<string>;
   readonly onDispatch?: (command: AutoSettleCommand) => Effect.Effect<void>;
@@ -661,6 +663,18 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
               .map((thread) => ({ ...thread, pullRequests: thread.pullRequests ?? [] })),
           ),
         ),
+      getThreadWorktreePaths: (input) =>
+        Effect.succeed(
+          (options.currentThreads ?? []).flatMap((thread) =>
+            thread.deletedAt === null &&
+            (input?.includeArchived || thread.archivedAt === null) &&
+            thread.worktreePath !== null
+              ? [{ threadId: thread.id, worktreePath: thread.worktreePath }]
+              : [],
+          ),
+        ),
+      findThread: (id) =>
+        Effect.succeed(options.currentThreads?.find((thread) => thread.id === id) ?? null),
       ...options.projections,
       getSettlementCandidates: (threadId) =>
         Ref.update(candidateReads, (reads) => [...reads, threadId]).pipe(
@@ -715,6 +729,7 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
     Layer.succeed(ServerActivation.ServerActivation, Deferred.await(activation)),
     Layer.succeed(SecureRandom.SecureRandom, testCrypto),
     FileSystem.layerNoop({
+      realPath: options.realPath ?? ((path) => Effect.succeed(path)),
       exists: (path) =>
         options.unreadablePaths?.includes(path)
           ? Effect.fail(
@@ -2648,9 +2663,84 @@ describe("ThreadSettlementServiceV2 terminals", () => {
       }),
   );
 
-  it.effect("skips the settle script for a subagent in its parent's worktree", () =>
+  it.effect("runs the settle script only for the last user of a shared canonical worktree", () =>
     Effect.gen(function* () {
-      const parent = appThread("subagent-parent", "settled", "/worktrees/parent");
+      yield* TestClock.setTime(Date.parse(NOW));
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "settlement-shared-" });
+      const worktree = `${root}/worktree`;
+      const alias = `${root}/alias`;
+      yield* fs.makeDirectory(worktree);
+      yield* fs.symlink(worktree, alias);
+      const first = appThread("first", "settled", worktree);
+      const other = { ...appThread("archived", null, alias), archivedAt: DateTime.makeUnsafe(NOW) };
+      const deleted = {
+        ...appThread("deleted", null, worktree),
+        deletedAt: DateTime.makeUnsafe(NOW),
+      };
+      const currentThreads = [first, other, deleted];
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([]),
+        currentThreads,
+        existingWorktreePaths: [worktree, alias],
+        realPath: fs.realPath,
+      });
+      yield* Effect.gen(function* () {
+        yield* runSettlementCleanup(first);
+        assert.equal(yield* Queue.size(fixture.scriptRuns), 0);
+        const last = {
+          ...other,
+          settledOverride: "settled" as const,
+          settledAt: yield* DateTime.now,
+        };
+        currentThreads[1] = last;
+        yield* runSettlementCleanup(last);
+        assert.equal(yield* Queue.size(fixture.scriptRuns), 1);
+        assert.equal((yield* Queue.take(fixture.scriptRuns)).threadId, other.id);
+      }).pipe(Effect.provide(fixture.layerCleanup));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "leaves the settle script unclaimed for retry when a shared thread cannot be read",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const sql = yield* SqlClient.SqlClient;
+        const worktree = "/worktrees/shared";
+        const thread = appThread("settled", "settled", worktree);
+        yield* store.apply({
+          type: "thread.created",
+          id: EventId.make("created:settled"),
+          threadId: thread.id,
+          occurredAt: thread.createdAt,
+          payload: thread,
+        });
+        // The binding is readable, but its thread payload cannot be decoded.
+        yield* sql`
+        INSERT INTO orchestration_v2_projection_threads
+          (thread_id, project_id, title, created_at, updated_at, payload_json)
+        VALUES ('broken', ${thread.projectId}, 'Broken', ${NOW}, ${NOW}, json_object('worktreePath', ${worktree}))
+      `;
+        const fixture = yield* makeHarness({
+          snapshot: makeSnapshot([]),
+          projections: store,
+          existingWorktreePaths: [worktree],
+        });
+        yield* Effect.gen(function* () {
+          const error = yield* Effect.flip(runSettlementCleanup(thread));
+          assert.equal(error._tag, "ProjectionStoreReadError");
+          assert.equal(yield* Queue.size(fixture.scriptRuns), 0);
+          const outbox = yield* EffectOutbox.EffectOutboxV2;
+          const effect = Option.getOrThrow(yield* outbox.get(`effect:${thread.id}`));
+          assert.notProperty(effect.request, "scriptClaimed");
+        }).pipe(Effect.provide(fixture.layerCleanup));
+      }).pipe(Effect.provide(projectionStoreSql)),
+  );
+
+  it.effect("skips the settle script for a subagent in its unsettled parent's worktree", () =>
+    Effect.gen(function* () {
+      const parent = appThread("subagent-parent", null, "/worktrees/parent");
       const subagent = (id: string, worktreePath: string) => ({
         ...appThread(id, "settled", worktreePath),
         lineage: {

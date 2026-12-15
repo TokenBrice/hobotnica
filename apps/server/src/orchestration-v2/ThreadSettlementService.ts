@@ -3,6 +3,7 @@ import {
   isPullRequestWatchTask,
   turnItemUpdateCanEndBackgroundWork,
 } from "@hobotnica/shared/orchestrationV2PendingBackgroundWork";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { resolveProjectScripts, settleProjectScript } from "@hobotnica/shared/projectScripts";
 import { resolveProjectSettings } from "@hobotnica/shared/projectSettings";
 import { visibleThreadPullRequests } from "@hobotnica/shared/threadPullRequests";
@@ -40,6 +41,7 @@ import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { canonicalWorkspacePath } from "../workspace/workspaceLease.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import {
@@ -877,6 +879,33 @@ export const layerCleanup = Layer.effect(
     const outbox = yield* EffectOutbox.EffectOutboxV2;
     const secrets = yield* SecretRequests.SecretRequests;
 
+    const path = yield* Path.Path;
+    const isWindows = yield* HostProcess.isWindows;
+    const worktreeKey = (target: string) =>
+      canonicalWorkspacePath(fileSystem, path, path.resolve(target)).pipe(
+        Effect.map((resolved) => (isWindows ? resolved.toLowerCase() : resolved)),
+      );
+
+    const hasUnsettledCoUser = Effect.fnUntraced(function* (
+      threadId: ThreadId,
+      worktreePath: string,
+    ) {
+      const bindings = yield* projections.getThreadWorktreePaths({ includeArchived: true });
+      const key = yield* worktreeKey(worktreePath);
+      for (const [target, group] of Map.groupBy(bindings, (binding) => binding.worktreePath)) {
+        if (target !== worktreePath && (yield* worktreeKey(target)) !== key) continue;
+        for (const binding of group) {
+          if (binding.threadId === threadId) continue;
+          const other = yield* projections.findThread(binding.threadId);
+          if (other?.deletedAt !== null || other.settledAt !== null || other.worktreePath === null)
+            continue;
+          if (other.worktreePath === target || (yield* worktreeKey(other.worktreePath)) === key)
+            return true;
+        }
+      }
+      return false;
+    });
+
     const findSettledThread = (threadId: ThreadId, settledAtMs: number) =>
       projections.getThread(threadId).pipe(
         Effect.map((thread) =>
@@ -926,20 +955,9 @@ export const layerCleanup = Layer.effect(
           }
           return;
         }
+        if (yield* hasUnsettledCoUser(threadId, worktreePath)) return;
         const thread = yield* findSettledThread(threadId, settledAtMs);
         if (thread === null || thread.worktreePath !== worktreePath) return;
-        // The parent's worktree belongs to the parent; shared-worktree children skip its script.
-        if (
-          thread.lineage.relationshipToParent === "subagent" &&
-          thread.lineage.parentThreadId !== null
-        ) {
-          const parent = yield* projections
-            .getThread(thread.lineage.parentThreadId)
-            .pipe(
-              Effect.catchTags({ ProjectionStoreThreadNotFoundError: () => Effect.succeed(null) }),
-            );
-          if (parent?.worktreePath === worktreePath) return;
-        }
 
         // Persist the claim before spawning so recovery cannot start an ambiguous launch twice.
         yield* Effect.uninterruptibleMask((restore) =>

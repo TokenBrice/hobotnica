@@ -43,6 +43,7 @@ import * as ServerConfig from "./config.ts";
 import * as GitManager from "./git/GitManager.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
+import * as WorktreeSetupRunner from "./project/WorktreeSetupRunner.ts";
 import { scratchFolderRoot } from "./project/ManagedProjectFolders.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
@@ -328,6 +329,9 @@ export const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
   const sql = yield* SqlClient.SqlClient;
+  const scripts = Option.getOrUndefined(
+    yield* Effect.serviceOption(WorktreeSetupRunner.WorktreeSetupRunner),
+  );
   const git = yield* GitVcsDriver.GitVcsDriver;
   const legacyVerificationRefs = yield* LegacyVerificationRefs.make(git);
   const gitManager = yield* GitManager.GitManager;
@@ -1050,6 +1054,25 @@ export const make = Effect.gen(function* () {
       );
   });
 
+  const hasPendingOrActiveSettleScript = Effect.fnUntraced(function* (
+    threadIds: ReadonlyArray<ThreadId>,
+  ) {
+    if (threadIds.length === 0) return false;
+    // The outbox protects the launch until the runner takes over the detached process.
+    const pending = yield* sql`
+      SELECT 1 FROM orchestration_v2_effect_outbox
+      WHERE thread_id IN ${sql.in(threadIds)}
+        AND effect_type = 'thread.settle-cleanup' AND status IN ('pending', 'running')
+      LIMIT 1
+    `.pipe(NodeSqliteClient.readOnly);
+    if (pending.length > 0) return true;
+    if (scripts?.isActive === undefined) return false;
+    for (const id of threadIds) {
+      if (yield* scripts.isActive(id, "settle")) return true;
+    }
+    return false;
+  });
+
   const cleanWorktrees = Effect.fn("StorageCleanup.cleanWorktrees")(function* (
     serverSettings: ServerSettings,
     now: number,
@@ -1314,8 +1337,15 @@ export const make = Effect.gen(function* () {
         if (thread.branch === null && !scratch) return keep("thread has no branch");
         if (group.some((member) => member.branch !== thread.branch))
           return keep("a subagent thread's branch differs from this worktree's branch");
+        const ancestors = settlementChain.slice(1);
         if (
-          [...group, ...settlementChain.slice(1)].some(
+          yield* hasPendingOrActiveSettleScript(
+            [...members, ...ancestors].map((member) => member.id),
+          )
+        )
+          return keep(waitForStop("settle script is queued or running"));
+        if (
+          [...group, ...ancestors].some(
             (member) =>
               member.settledAt !== null &&
               now - Math.max(DateTime.toEpochMillis(member.updatedAt), activityAt) <
@@ -1398,7 +1428,7 @@ export const make = Effect.gen(function* () {
           const requestedIds = [
             ...new Set([
               ...latest.map((entry) => entry.threadId),
-              ...settlementChain.slice(1).map((ancestor) => ancestor.id),
+              ...ancestors.map((ancestor) => ancestor.id),
             ]),
           ];
           const latestShellsById =
@@ -1471,6 +1501,12 @@ export const make = Effect.gen(function* () {
             )
               return waitForStop("provider session is still open");
           }
+          if (
+            yield* hasPendingOrActiveSettleScript(
+              deleted ? [thread.id, ...requestedIds] : requestedIds,
+            )
+          )
+            return waitForStop("settle script is queued or running");
           return null;
         });
         const settingsChangedSinceCheck = Effect.gen(function* () {
