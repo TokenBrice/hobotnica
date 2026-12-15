@@ -1,6 +1,9 @@
 import type { Messages } from "../index.ts";
 
 export default {
+  "Sending after transcription...": "Слање после транскрипције...",
+  "Skip cleanup": "Прескочи сређивање",
+  "Use raw transcript": "Користи изворни транскрипт",
   "Voice recording": "Снимање гласа",
   "Start recording": "Покрени снимање",
   "Stop recording": "Заустави снимање",

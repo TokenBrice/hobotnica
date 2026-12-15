@@ -45,6 +45,7 @@ export const RPC_AGGREGATES = {
   [WS_METHODS.serverRefreshProviders]: "server",
   [WS_METHODS.serverUpdateSettings]: "server",
   [WS_METHODS.subscribeServerConfig]: "server",
+  [WS_METHODS.voiceSkipCleanup]: "voice",
   [WS_METHODS.voiceGetStatus]: "voice",
   [WS_METHODS.voiceCaptureSession]: "voice",
   [WS_METHODS.voiceStopCapture]: "voice",

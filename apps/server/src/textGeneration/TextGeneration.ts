@@ -1,3 +1,8 @@
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import * as Option from "effect/Option";
+import { assertNotStockT3Home } from "@hobotnica/shared/devHome";
+import * as ServerConfig from "../config.ts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -27,6 +32,7 @@ export class TextGeneration extends Context.Service<TextGeneration, ProviderText
 ) {}
 
 type TextGenerationOp =
+  | "cleanTranscript"
   | "generateCommitMessage"
   | "generatePrContent"
   | "generateBranchName"
@@ -52,6 +58,41 @@ const resolveInstance = (
 
 /** @public */
 export const make = Effect.gen(function* () {
+  const config = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const cleanupDirectory = Effect.gen(function* () {
+    const directory = Option.isSome(config)
+      ? path.join(config.value.stateDir, "voice-cleanup")
+      : undefined;
+    if (directory) {
+      yield* assertNotStockT3Home(directory);
+      yield* fs.makeDirectory(directory, { recursive: true, mode: 0o700 });
+      if (
+        (yield* fs.realPath(directory)) !==
+        path.join(yield* fs.realPath(path.dirname(directory)), "voice-cleanup")
+      ) {
+        return yield* new TextGenerationError({
+          operation: "cleanTranscript",
+          detail: "Unsafe cleanup directory.",
+        });
+      }
+      yield* fs.chmod(directory, 0o700);
+    }
+    // Isolate concurrent requests and discard any files a runner leaves behind.
+    const cwd = yield* fs.makeTempDirectoryScoped({ directory, prefix: "voice-" });
+    yield* fs.chmod(cwd, 0o700);
+    return cwd;
+  }).pipe(
+    Effect.mapError(
+      (cause) =>
+        new TextGenerationError({
+          operation: "cleanTranscript",
+          detail: "Could not prepare the transcript cleanup directory.",
+          cause,
+        }),
+    ),
+  );
   const registry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
   const sourceControl = yield* SourceControlProviderRegistry.SourceControlProviderRegistry;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
@@ -71,6 +112,55 @@ export const make = Effect.gen(function* () {
       return yield* invoke(
         TextGenerationOperations.fromRunner("TextGenerator", textGenerator),
         selection,
+      );
+    }
+    if (operation === "cleanTranscript") {
+      // Consent covers only this exact instance and model. Never consult fallback routing.
+      return yield* installationGate.execute(
+        selection.instanceId,
+        Effect.gen(function* () {
+          const instance = yield* registry.getInstance(selection.instanceId);
+          const selected = instance ? yield* instance.snapshot.getSnapshot : undefined;
+          const settings = yield* serverSettings.getSettings.pipe(
+            Effect.mapError(
+              (cause) =>
+                new TextGenerationError({
+                  operation,
+                  detail: "Could not read provider settings.",
+                  cause,
+                }),
+            ),
+          );
+          if (
+            !instance?.enabled ||
+            !selected?.enabled ||
+            selected.instanceId !== selection.instanceId ||
+            !selected.installed ||
+            selected.status === "error" ||
+            selected.status === "disabled" ||
+            selected.auth.status === "unauthenticated" ||
+            !isProviderAvailable(selected) ||
+            !resolveProjectProviderInstanceEnabled(
+              settings,
+              projectId ?? null,
+              selection.instanceId,
+            ) ||
+            !isProviderTextGenerationCapable(selected) ||
+            selected.models.find((model) => model.slug === selection.model)
+              ?.supportsTextGeneration === false ||
+            exhaustedUsageWindow(
+              selected,
+              DateTime.toEpochMillis(yield* DateTime.now),
+              selection.model,
+            )
+          ) {
+            return yield* new TextGenerationError({
+              operation,
+              detail: "The selected transcript cleanup provider is unavailable.",
+            });
+          }
+          return yield* invoke(instance.textGeneration, selection);
+        }),
       );
     }
     const snapshots = yield* registry.listInstances.pipe(
@@ -141,6 +231,14 @@ export const make = Effect.gen(function* () {
     );
   });
   return TextGeneration.of({
+    cleanTranscript: Effect.fn("TextGeneration.cleanTranscript")(function (input) {
+      return generate("cleanTranscript", input.modelSelection, input.projectId, (service) =>
+        cleanupDirectory.pipe(
+          Effect.flatMap((cwd) => service.cleanTranscript({ ...input, cwd })),
+          Effect.scoped,
+        ),
+      );
+    }),
     generateCommitMessage: Effect.fn("TextGeneration.generateCommitMessage")(function (input) {
       return generate(
         "generateCommitMessage",

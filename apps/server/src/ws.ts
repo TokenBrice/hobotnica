@@ -619,6 +619,9 @@ const enrichProjectShells = Effect.fn("ws.orchestrationV2.enrichProjectShells")(
                 ...(enrichment.fileDefaultInteractionMode === undefined
                   ? {}
                   : { fileDefaultInteractionMode: enrichment.fileDefaultInteractionMode }),
+                ...(enrichment.voiceDictionary === undefined
+                  ? {}
+                  : { voiceDictionary: enrichment.voiceDictionary }),
                 ...(enrichment.repoTeamRosters === undefined
                   ? {}
                   : { repoTeamRosters: enrichment.repoTeamRosters }),
@@ -1525,6 +1528,8 @@ export const layerWsRpc = (
           ownerOnly((connection) => voice.stopCapture(connection, input.captureId)),
         [WS_METHODS.voiceCancelCapture]: (input) =>
           ownerOnly((connection) => voice.cancelCapture(connection, input.captureId)),
+        [WS_METHODS.voiceSkipCleanup]: (input) =>
+          ownerOnly((connection) => voice.skipCleanup(connection, input.captureId)),
         [WS_METHODS.voiceTestEndpoint]: (input) => ownerOnly(() => voice.testEndpoint(input)),
         [WS_METHODS.systemRequestDrainAndRestart]: (input) =>
           ownerDrain((service) => service.request(input)),

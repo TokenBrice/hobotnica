@@ -1,3 +1,4 @@
+import { registerVoicePaneTarget, queueSubmitAfterVoice } from "../state/voiceBridge.ts";
 import { rootSession } from "../state/chatWorkspace.ts";
 import type {
   WireChatAttachment,
@@ -1168,9 +1169,12 @@ export const Composer = memo(function Composer({
     return thread && thread.id === threadId ? thread.projectId : null;
   });
   const fleetAgents = useCockpitStore((state) => selectThreadFleet(state, threadId));
-  const canUndoDictation = useCockpitStore(
-    (state) => state.lastDictationUndo?.draftKey === draftKey,
+  const dictation = useCockpitStore((state) =>
+    state.lastDictationUndo?.draftKey === draftKey ? state.lastDictationUndo : null,
   );
+  const canUndoDictation = dictation !== null;
+  const restoreRawTranscript = useCockpitStore((state) => state.useRawDictationTranscript);
+  const submitAfterVoice = useRef<((key: string, intent: ComposerSendIntent) => void) | null>(null);
   const storedDraft = useCockpitStore((state) => state.draftsByThreadId[draftKey] ?? EMPTY_DRAFT);
   const pendingUploads = useCockpitStore(
     (state) => state.pendingUploadsByDraftKey[draftKey] ?? EMPTY_PENDING_UPLOADS,
@@ -1310,7 +1314,7 @@ export const Composer = memo(function Composer({
   }, [activeRun?.requestedAt, activeRun?.startedAt]);
 
   const hasContent = storedDraft.text.trim().length > 0 || storedDraft.attachments.length > 0;
-  const hasDraftContent = hasContent || pendingUploads.length > 0;
+  const hasDraftContent = voiceBusy || hasContent || pendingUploads.length > 0;
   const currentRunIdentity = resolveRunIdentity(
     hasActiveRun,
     activeRun?.id ?? null,
@@ -1340,6 +1344,14 @@ export const Composer = memo(function Composer({
 
   const activeThreadProjectId = projectedThreadProjectId ?? shellThread?.projectId ?? null;
   const effectiveProjectId = projectId ?? activeThreadProjectId;
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- Register the mounted textarea with the global voice shortcut listener.
+  useLayoutEffect(() => {
+    if (voiceEnabled)
+      return registerVoicePaneTarget(draftKey, {
+        projectId: effectiveProjectId,
+        getTextarea: () => textareaRef.current,
+      });
+  }, [voiceEnabled, draftKey, effectiveProjectId, textareaRef]);
   const defaultRuntimeMode = useMemo(
     () =>
       resolveEffectiveDefaultRuntimeMode({
@@ -1736,12 +1748,15 @@ export const Composer = memo(function Composer({
   const triggerSubmit = async (intent: ComposerSendIntent) => {
     if (
       submitting ||
-      voiceBusy ||
       !canSubmit ||
       hasBlockingAttachments ||
       hasBlockingDraftUploads(draftKey) ||
       runChangeReview !== null
     ) {
+      return;
+    }
+    if (voiceBusy) {
+      queueSubmitAfterVoice(draftKey, intent, (next) => submitAfterVoice.current?.(draftKey, next));
       return;
     }
     const submittedText = storedDraft.text;
@@ -1900,10 +1915,25 @@ export const Composer = memo(function Composer({
     }
   };
 
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- Voice completion must use the mounted pane's latest run, draft and attachment guards.
+  useLayoutEffect(() => {
+    submitAfterVoice.current = (key, intent) => {
+      if (
+        key === draftKey &&
+        !voiceBusy &&
+        storedDraft.text.trim() &&
+        useCockpitStore.getState().draftsByThreadId[key] === storedDraft
+      )
+        void triggerSubmit(intent);
+    };
+    return () => {
+      submitAfterVoice.current = null;
+    };
+  });
+
   const submitDisabled =
-    !hasContent ||
+    (!hasContent && !voiceBusy) ||
     submitting ||
-    voiceBusy ||
     !canSubmit ||
     hasBlockingAttachments ||
     runChangeReview !== null;
@@ -1926,7 +1956,11 @@ export const Composer = memo(function Composer({
     !shouldRenderFullPermissionsPill;
 
   const showCircularStopCta =
-    hasActiveRun && !hasContent && !hasBlockingAttachments && onStopActiveRun !== undefined;
+    hasActiveRun &&
+    !hasContent &&
+    !voiceBusy &&
+    !hasBlockingAttachments &&
+    onStopActiveRun !== undefined;
   const showPermissions = shouldRenderFullPermissionsPill || shouldRenderCompactPermissionsIcon;
   const deckSecurity =
     showPermissions && runtimeMode !== undefined
@@ -2258,6 +2292,18 @@ export const Composer = memo(function Composer({
               {canUndoDictation ? (
                 <span className="inline-flex items-center gap-1.5 rounded-[var(--radius-card)] bg-[var(--surface-chip)] px-2 py-0.5 text-xs text-[var(--ink-muted)]">
                   <span role="status">{t("Dictated text inserted")}</span>
+                  {dictation.cleaned && dictation.rawDraftText !== undefined ? (
+                    <button
+                      type="button"
+                      className="cursor-pointer font-medium text-[var(--ink-primary)] hover:underline"
+                      onClick={() => {
+                        restoreRawTranscript(draftKey);
+                        textareaRef.current?.focus();
+                      }}
+                    >
+                      {t("Use raw transcript")}
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     className="cursor-pointer font-medium text-[var(--ink-primary)] hover:underline"

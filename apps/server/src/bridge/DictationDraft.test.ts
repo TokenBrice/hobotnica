@@ -22,6 +22,8 @@ import {
   HttpClient,
   HttpClientRequest,
   HttpRouter,
+  HttpServerRequest,
+  HttpServerResponse,
   HttpServer,
 } from "effect/http";
 import * as Layer from "effect/Layer";
@@ -31,7 +33,13 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
-import { layerDictationDraftRoute } from "../http.ts";
+import * as Option from "effect/Option";
+import { VoiceSessionService } from "../voice/VoiceSessionService.ts";
+import {
+  DICTATION_CONTROL_PATH,
+  layerDictationControlRoute,
+  layerDictationDraftRoute,
+} from "../http.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
@@ -255,4 +263,92 @@ it.live(
       yield* fs.chmod(tokenPath, 0o644);
       yield* reject(payload, 401, "unauthorized");
     }).pipe(Effect.scoped, Effect.provide(platform)),
+);
+
+it.effect(
+  "voice control has a separate opt-in, private bearer, loopback checks and 8 KiB cap",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const base = yield* fs.makeTempDirectoryScoped();
+      const actions: string[] = [];
+      const context = yield* Layer.build(
+        DictationDraft.layer.pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(
+              Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
+              CockpitUiCommandHub.layer,
+              ServerConfig.layerTest(base, base),
+              ServerSettingsService.layerTest({ voice: { enabled: true } }),
+              Layer.mock(VoiceSessionService)({
+                control: ({ action }) =>
+                  Effect.sync(() => {
+                    actions.push(action);
+                    return { ok: true, status: "recording", captureId: "1" } as const;
+                  }),
+              }),
+            ),
+          ),
+        ),
+      );
+      const bridge = Context.get(context, DictationDraft.DictationDraft);
+      const config = Context.get(context, ServerConfig.ServerConfig);
+      const settings = Context.get(context, ServerSettingsService);
+      expect(yield* bridge.isEnabled).toBe(false);
+      const file = path.join(config.secretsDir, "dictation-bridge-token");
+      expect((yield* fs.stat(file)).mode & 0o777).toBe(0o600);
+      const authorization = "Bearer " + (yield* fs.readFileString(file)).trim();
+      const http = yield* HttpRouter.toHttpEffect(layerDictationControlRoute).pipe(
+        Effect.provide(
+          context.pipe(Context.add(ServerConfig.ServerConfig, { ...config, port: 15222 })),
+        ),
+      );
+      const host = "127.0.0.1:15222";
+      const check = Effect.fnUntraced(function* (
+        status: number,
+        expected: object,
+        body: object = { action: "start" },
+        headers: Record<string, string> = { authorization },
+        peer = "127.0.0.1",
+      ) {
+        const request = HttpServerRequest.fromWeb(
+          new Request("http://" + host + DICTATION_CONTROL_PATH, {
+            method: "POST",
+            headers: { host, ...headers },
+            body: JSON.stringify(body),
+          }),
+        ).modify({ remoteAddress: Option.some(peer) });
+        const response = yield* http.pipe(
+          Effect.provideService(HttpServerRequest.HttpServerRequest, request),
+        );
+        expect(response.status).toBe(status);
+        expect(response.headers["cache-control"]).toBe("no-store");
+        expect(
+          yield* Effect.promise(() => HttpServerResponse.toWeb(response).json()),
+        ).toMatchObject(expected);
+      });
+      yield* check(403, { error: "non_loopback_peer" }, {}, { authorization }, "192.0.2.1");
+      yield* check(401, { error: "unauthorized" }, {}, {});
+      yield* check(401, { error: "unauthorized" }, {}, { authorization: "Bearer invalid" });
+      yield* check(403, { error: "cookies_forbidden" }, {}, { authorization, cookie: "id=x" });
+      yield* settings.updateSettings({
+        voice: { enabled: false, externalDictationBridgeEnabled: true },
+      });
+      yield* check(403, { error: "voice_disabled" });
+      yield* settings.updateSettings({
+        voice: { enabled: true, externalDictationBridgeEnabled: false },
+      });
+      yield* check(
+        413,
+        { error: "body_too_large" },
+        { action: "start", threadId: "x".repeat(8192) },
+      );
+      yield* check(400, { error: "invalid_request" }, { action: "send" });
+      for (const action of ["start", "stop", "toggle", "cancel"])
+        yield* check(200, { ok: true }, { action });
+      expect(actions).toEqual(["start", "stop", "toggle", "cancel"]);
+      yield* fs.chmod(file, 0o644);
+      yield* check(401, { error: "unauthorized" });
+    }).pipe(Effect.provide(platform)),
 );

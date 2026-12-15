@@ -286,6 +286,7 @@ function createTextGeneration(
       Effect.succeed({
         branch: "update-workflow",
       }),
+    cleanTranscript: () => Effect.die("unused"),
     generateThreadTitle: () =>
       Effect.succeed({
         title: "Update workflow",
@@ -327,6 +328,7 @@ function createTextGeneration(
             }),
         ),
       ),
+    cleanTranscript: implementation.cleanTranscript,
     generateThreadTitle: (input) =>
       implementation.generateThreadTitle(input).pipe(
         Effect.mapError(

@@ -9,6 +9,10 @@
   },
   "type": "module",
   "exports": {
+    "./voiceDictionary": {
+      "types": "./src/voiceDictionary.ts",
+      "import": "./src/voiceDictionary.ts"
+    },
     "./delegatedTaskLifecycle": {
       "types": "./src/delegatedTaskLifecycle.ts",
       "import": "./src/delegatedTaskLifecycle.ts"

@@ -101,7 +101,7 @@ describe("VoiceControls in the composer", () => {
     };
   }
 
-  it("renders levels and elapsed time, blocks sending and restores the original selection after insertion", async () => {
+  it("renders levels and elapsed time, restores the cursor and offers raw text before undo", async () => {
     vi.useFakeTimers({
       toFake: [
         "Date",
@@ -123,9 +123,8 @@ describe("VoiceControls in the composer", () => {
     expect(a.querySelectorAll('svg[width="72"] rect')).toHaveLength(24);
     expect(a.querySelector('svg[width="72"] rect:last-child')?.getAttribute("height")).toBe("18");
     expect(b.textContent).toContain("Recording in another pane");
-    expect(button("Send message (Enter)").disabled).toBe(true);
+    expect(button("Send message (Enter)").disabled).toBe(false);
     act(() => {
-      field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
       button("Stop recording", "b").click();
     });
     expect(stopVoiceCapture).toHaveBeenCalledWith({ captureId: "a" });
@@ -139,7 +138,7 @@ describe("VoiceControls in the composer", () => {
     });
     expect(a.textContent).toContain("Transcribing...");
     act(() => {
-      handlers.onValue(completed);
+      handlers.onValue({ ...completed, cleaned: true, rawText: "здраво" });
     });
     act(() => vi.advanceTimersToNextFrame());
     expect(field.value).toBe("Say Ћао!");
@@ -147,8 +146,71 @@ describe("VoiceControls in the composer", () => {
     expect(document.activeElement).toBe(field);
     expect(b.querySelector("textarea")!.value).toBe("");
     expect(onSubmitMessage).not.toHaveBeenCalled();
+    act(() => findButtonByText(a, "Use raw transcript")!.click());
+    expect(field.value).toBe("Say здраво!");
+    expect(a.textContent).not.toContain("Use raw transcript");
     act(() => findButtonByText(a, "Undo")!.click());
     expect(field.value).toBe("Say hello!");
+  });
+
+  it.each(["Enter", "Ctrl+Enter", "click"])(
+    "sends the merged text once after %s during capture",
+    async (action) => {
+      const { a, b, handlers, button, field, stopVoiceCapture, onSubmitMessage } = await render();
+      act(() => {
+        handlers.onValue(ready);
+        if (action === "click") button("Send message (Enter)").click();
+        else
+          field.dispatchEvent(
+            new KeyboardEvent("keydown", {
+              key: "Enter",
+              ctrlKey: action === "Ctrl+Enter",
+              bubbles: true,
+            }),
+          );
+      });
+      expect(stopVoiceCapture).toHaveBeenCalledExactlyOnceWith({ captureId: "a" });
+      expect(a.textContent).toContain("Sending after transcription...");
+      expect(b.textContent).not.toContain("Sending after transcription...");
+      expect(onSubmitMessage).not.toHaveBeenCalled();
+      await act(async () => handlers.onValue(completed));
+      expect(onSubmitMessage).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ text: "Say Ћао!", intent: "send" }),
+      );
+    },
+  );
+
+  it("skips cleanup and rechecks uploads before releasing a queued submission", async () => {
+    const { a, handlers, button, field, onSubmitMessage } = await render();
+    const skipVoiceCleanup = vi.fn().mockResolvedValue({ skipped: true });
+    act(() => {
+      useCockpitStore.setState({ skipVoiceCleanup });
+      handlers.onValue(ready);
+      handlers.onValue({ type: "cleaning", captureId: "a", rawText: "Ћао" });
+    });
+    act(() => {
+      button("Send message (Enter)").click();
+      findButtonByText(a, "Skip cleanup")!.click();
+    });
+    expect(skipVoiceCleanup).toHaveBeenCalledExactlyOnceWith({ captureId: "a" });
+    act(() =>
+      useCockpitStore.setState({
+        pendingUploadsByDraftKey: {
+          a: [
+            {
+              status: "uploading",
+              name: "image",
+              mimeType: "image/png",
+              id: "upload",
+              file: new File([], "image"),
+            },
+          ],
+        },
+      }),
+    );
+    await act(async () => handlers.onValue(completed));
+    expect(onSubmitMessage).not.toHaveBeenCalled();
+    expect(field.value).toBe("Say Ћао!");
   });
 
   it("keeps pending dictation in the original draft without stealing focus after switching panes", async () => {

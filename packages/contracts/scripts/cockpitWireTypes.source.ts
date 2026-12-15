@@ -9,6 +9,12 @@ import type * as RpcGroup from "effect/rpc/RpcGroup";
 import type * as Schema from "effect/Schema";
 
 import type {
+  VoiceShortcutBinding,
+  VoiceShortcutMode,
+  VoiceDictionaryEntry,
+  VoiceCleanupSettings,
+  VoiceSkipCleanupInput,
+  VoiceSkipCleanupResult,
   VoiceLocalSttSettings,
   VoiceSettings,
   VoiceAudioDevice,
@@ -60,6 +66,7 @@ import type {
   ClaudeVilleFocusStatus,
   CockpitFocusRequest,
   CockpitSubscribeUiCommandsInput,
+  CockpitUiVoiceStateCommand,
   CockpitUiCommand,
   CockpitUiInsertDictationCommand,
   CockpitUiInsertDraftCommand,
@@ -1225,6 +1232,13 @@ export type WireProjectSettingsOverrides = JsonEmitted<typeof ProjectSettingsOve
 export type WireTextGeneratorConfig = JsonEmitted<typeof TextGeneratorConfig>;
 export type WireTeamRosterSeat = JsonEmitted<typeof TeamRosterSeat>;
 export type WireTeamRoster = JsonEmitted<typeof TeamRoster>;
+export type WireVoiceShortcutBinding = JsonEmitted<typeof VoiceShortcutBinding>;
+export type WireVoiceShortcutMode = JsonEmitted<typeof VoiceShortcutMode>;
+export type WireVoiceDictionaryEntry = JsonEmitted<typeof VoiceDictionaryEntry>;
+export type WireVoiceCleanupSettings = JsonEmitted<typeof VoiceCleanupSettings>;
+export type WireVoiceSkipCleanupInput = JsonEncoded<typeof VoiceSkipCleanupInput>;
+export type WireVoiceSkipCleanupResult = JsonEmitted<typeof VoiceSkipCleanupResult>;
+export type WireCockpitUiVoiceStateCommand = JsonEmitted<typeof CockpitUiVoiceStateCommand>;
 export type WireVoiceLocalSttSettings = JsonEmitted<typeof VoiceLocalSttSettings>;
 export type WireVoiceSettings = JsonEmitted<typeof VoiceSettings>;
 export type WireVoiceAudioDevice = JsonEmitted<typeof VoiceAudioDevice>;

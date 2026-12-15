@@ -289,18 +289,167 @@ describe("SettingsModal", () => {
     resetClaudeVillePortraitCacheForTest();
   });
 
-  it("probes local capture, validates speech settings and controls the independent dictation bridge in Voice", async () => {
+  function voiceSettings() {
     const local = { baseUrl: "http://127.0.0.1:8000", model: "Systran/faster-whisper-small" };
-    const settings = makeSettings({
+    return makeSettings({
       voice: {
         enabled: false,
         deviceId: null,
         externalDictationBridgeEnabled: false,
+        shortcut: {
+          code: "KeyV",
+          key: "v",
+          altKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          shiftKey: false,
+        },
+        shortcutMode: "auto",
+        customWords: [],
+        cleanup: { enabled: false, consentedAt: null, modelSelection: null, correctionCue: "" },
         language: "auto",
         maxDurationMs: 300_000,
         local,
       },
     });
+  }
+
+  it("records a physical shortcut, warns on collisions and keeps Escape inside Voice", async () => {
+    const settings = voiceSettings();
+    const updateSettings = vi.fn().mockResolvedValue(settings);
+    const onClose = vi.fn();
+    useCockpitStore.setState({
+      settings,
+      updateSettings,
+      getVoiceStatus: vi.fn().mockResolvedValue(null),
+    });
+    act(() =>
+      root.render(<SettingsModal open tab="voice" onTabChange={vi.fn()} onClose={onClose} />),
+    );
+    await act(() => vi.dynamicImportSettled());
+    const group = container.querySelector("#settings-group-voice-shortcut")!;
+    const record = () => act(() => findButtonByText(group, "Record shortcut")!.click());
+    const press = (key: string, code: string, ctrlKey = false) => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key, code, ctrlKey, cancelable: true }));
+    };
+    record();
+    act(() => press("Control", "ControlLeft", true));
+    expect(group.textContent).toContain("Press a key...");
+    act(() => press("Escape", "Escape"));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(updateSettings).not.toHaveBeenCalled();
+    record();
+    await act(async () => press("F24", "F24"));
+    expect(updateSettings).toHaveBeenLastCalledWith({
+      patch: {
+        voice: {
+          shortcut: {
+            code: "F24",
+            key: "F24",
+            altKey: false,
+            shiftKey: false,
+            metaKey: false,
+            ctrlKey: false,
+          },
+        },
+      },
+    });
+    const shortcut = {
+      code: "KeyS",
+      key: "s",
+      ctrlKey: true,
+      altKey: false,
+      metaKey: false,
+      shiftKey: false,
+    };
+    act(() =>
+      useCockpitStore.setState({
+        settings: { ...settings, voice: { ...settings.voice!, shortcut } },
+      }),
+    );
+    expect(group.querySelector('[data-tone="warn"]')?.textContent).toContain("Open Settings");
+    await act(async () => setSelectValue(group.querySelector("select")!, "hold"));
+    expect(updateSettings).toHaveBeenLastCalledWith({ patch: { voice: { shortcutMode: "hold" } } });
+    await act(async () => findButtonByText(group, "Clear")!.click());
+    expect(updateSettings).toHaveBeenLastCalledWith({ patch: { voice: { shortcut: null } } });
+    await act(async () => findButtonByText(group, "Reset")!.click());
+    expect(updateSettings).toHaveBeenLastCalledWith({
+      patch: { voice: { shortcut: settings.voice!.shortcut } },
+    });
+  });
+
+  it("bounds dictionary aliases, normalizes Cyrillic and requires a pinned model before consent", async () => {
+    const settings = voiceSettings();
+    const updateSettings = vi.fn().mockResolvedValue(settings);
+    const providers = [
+      makeSettingsProvider({ instanceId: "codex", enabled: true }),
+      makeSettingsProvider({
+        instanceId: "excluded",
+        enabled: true,
+        supportsTextGeneration: false,
+      }),
+    ];
+    useCockpitStore.setState({
+      settings,
+      providers,
+      updateSettings,
+      getVoiceStatus: vi.fn().mockResolvedValue(null),
+    });
+    act(() =>
+      root.render(<SettingsModal open tab="voice" onTabChange={vi.fn()} onClose={vi.fn()} />),
+    );
+    await act(() => vi.dynamicImportSettled());
+    const dictionary = container.querySelector("#settings-group-voice-dictionary")!;
+    const [word, aliases] = dictionary.querySelectorAll("input");
+    act(() => {
+      setInputValue(word!, "  И\u0306 ");
+      setInputValue(aliases!, "1,2,3,4,5,6,7,8,9");
+    });
+    const add = findButtonByText(dictionary, "Add")!;
+    expect(add.disabled).toBe(true);
+    act(() => setInputValue(aliases!, "и краткое, и, "));
+    await act(async () => add.click());
+    const customWords = [{ term: "Й", aliases: ["и краткое", "и"] }];
+    expect(updateSettings).toHaveBeenLastCalledWith({ patch: { voice: { customWords } } });
+    const group = container.querySelector("#settings-group-voice-cleanup")!;
+    const toggle = group.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    expect(toggle.disabled).toBe(true);
+    const models = group.querySelector("select")!;
+    expect(models.options).toHaveLength(2);
+    await act(async () => setSelectValue(models, models.options[1]!.value));
+    const modelSelection = { instanceId: "codex", model: "gpt-5.4" };
+    expect(updateSettings).toHaveBeenLastCalledWith({
+      patch: { voice: { cleanup: { modelSelection, enabled: false, consentedAt: null } } },
+    });
+    const voice = {
+      ...settings.voice!,
+      customWords,
+      cleanup: { ...settings.voice!.cleanup, modelSelection },
+    };
+    act(() => useCockpitStore.setState({ settings: { ...settings, voice } }));
+    await act(async () => findButtonByText(dictionary, "Remove")!.click());
+    expect(updateSettings).toHaveBeenLastCalledWith({ patch: { voice: { customWords: [] } } });
+    await act(async () => toggle.click());
+    expect(updateSettings).toHaveBeenLastCalledWith({
+      patch: { voice: { cleanup: { enabled: true, consentedAt: expect.any(String) } } },
+    });
+    act(() =>
+      useCockpitStore.setState({
+        settings: {
+          ...settings,
+          voice: { ...voice, cleanup: { ...voice.cleanup, enabled: true, consentedAt: T0 } },
+        },
+      }),
+    );
+    await act(async () => findButtonByText(group, "Revoke consent")!.click());
+    expect(updateSettings).toHaveBeenLastCalledWith({
+      patch: { voice: { cleanup: { enabled: false, consentedAt: null } } },
+    });
+  });
+
+  it("probes local capture, validates speech settings and controls the independent dictation bridge in Voice", async () => {
+    const settings = voiceSettings();
+    const local = settings.voice!.local;
     const updateSettings = vi.fn().mockResolvedValue(settings);
     const status = {
       platformSupported: true,

@@ -78,7 +78,26 @@ export interface ThreadTitleGenerationResult {
   needsRefinement?: boolean | undefined;
 }
 
+export interface TranscriptCleanupInput {
+  cwd: string;
+  transcript: string;
+  draftContext?: string | undefined;
+  language?: string | undefined;
+  dictionaryTerms?: ReadonlyArray<string> | undefined;
+  correctionCue?: string | undefined;
+  modelSelection: ModelSelection;
+  projectId?: ProjectId | null | undefined;
+}
+
+export interface TranscriptCleanupResult {
+  text: string;
+}
+
 export interface ProviderTextGeneration {
+  readonly cleanTranscript: (
+    input: TranscriptCleanupInput,
+  ) => Effect.Effect<TranscriptCleanupResult, TextGenerationError>;
+
   readonly generateCommitMessage: (
     input: CommitMessageGenerationInput,
   ) => Effect.Effect<CommitMessageGenerationResult, TextGenerationError>;
@@ -100,6 +119,7 @@ export function unsupportedTextGeneration(detail: string): ProviderTextGeneratio
   const unsupported = (operation: keyof ProviderTextGeneration) => () =>
     Effect.fail(new TextGenerationError({ operation, detail }));
   return {
+    cleanTranscript: unsupported("cleanTranscript"),
     generateCommitMessage: unsupported("generateCommitMessage"),
     generatePrContent: unsupported("generatePrContent"),
     generateBranchName: unsupported("generateBranchName"),

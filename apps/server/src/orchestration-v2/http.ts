@@ -85,6 +85,9 @@ export const layer = HttpApiBuilder.group(
                 ...(enrichment.fileDefaultInteractionMode === undefined
                   ? {}
                   : { fileDefaultInteractionMode: enrichment.fileDefaultInteractionMode }),
+                ...(enrichment.voiceDictionary === undefined
+                  ? {}
+                  : { voiceDictionary: enrichment.voiceDictionary }),
                 ...(enrichment.repoTeamRosters === undefined
                   ? {}
                   : { repoTeamRosters: enrichment.repoTeamRosters }),

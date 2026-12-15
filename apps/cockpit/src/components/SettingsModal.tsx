@@ -1,3 +1,4 @@
+import { isVoiceShortcutRecorderActive } from "../state/voiceBridge.ts";
 import { AlertTriangle, CircleAlert, RefreshCw, X } from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
@@ -176,6 +177,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (isVoiceShortcutRecorderActive()) return;
       if (
         event.key === "Escape" &&
         !hudSelectOwnsEscape(event.target) &&

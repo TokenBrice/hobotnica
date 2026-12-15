@@ -692,6 +692,12 @@
               }
             ],
             "fileDefaultInteractionMode": "plan",
+            "voiceDictionary": [
+              {
+                "term": "Хоботница",
+                "aliases": ["octopus"]
+              }
+            ],
             "repoTeamRosters": [
               {
                 "id": "repo-council",
@@ -778,6 +784,12 @@
           }
         ],
         "fileDefaultInteractionMode": "plan",
+        "voiceDictionary": [
+          {
+            "term": "Хоботница",
+            "aliases": ["octopus"]
+          }
+        ],
         "repoTeamRosters": [
           {
             "id": "repo-council",
@@ -1318,6 +1330,12 @@
             }
           ],
           "fileDefaultInteractionMode": "plan",
+          "voiceDictionary": [
+            {
+              "term": "Хоботница",
+              "aliases": ["octopus"]
+            }
+          ],
           "repoTeamRosters": [
             {
               "id": "repo-council",
@@ -6450,6 +6468,22 @@
         },
         "settings": {
           "voice": {
+            "shortcut": {
+              "code": "KeyV",
+              "key": "v",
+              "altKey": true,
+              "ctrlKey": false,
+              "shiftKey": false,
+              "metaKey": false
+            },
+            "shortcutMode": "auto",
+            "customWords": [],
+            "cleanup": {
+              "enabled": false,
+              "consentedAt": null,
+              "modelSelection": null,
+              "correctionCue": ""
+            },
             "enabled": false,
             "externalDictationBridgeEnabled": false,
             "deviceId": null,
@@ -6683,6 +6717,22 @@
       "payload": {
         "settings": {
           "voice": {
+            "shortcut": {
+              "code": "KeyV",
+              "key": "v",
+              "altKey": true,
+              "ctrlKey": false,
+              "shiftKey": false,
+              "metaKey": false
+            },
+            "shortcutMode": "auto",
+            "customWords": [],
+            "cleanup": {
+              "enabled": false,
+              "consentedAt": null,
+              "modelSelection": null,
+              "correctionCue": ""
+            },
             "enabled": false,
             "externalDictationBridgeEnabled": false,
             "deviceId": null,
@@ -6945,6 +6995,13 @@
         }
       ],
       "nextCursor": null
+    },
+    "voiceState": {
+      "type": "voiceStateChanged",
+      "source": "voice_control",
+      "captureId": "voice-1",
+      "phase": "cleaning",
+      "targetThreadId": null
     },
     "voiceStatus": {
       "platformSupported": true,

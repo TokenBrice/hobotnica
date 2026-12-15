@@ -1,13 +1,20 @@
-import type { WireVoiceCaptureSessionEvent } from "@hobotnica/contracts/cockpitWireTypes";
+import type {
+  WireVoiceCaptureSessionEvent,
+  WireCockpitUiVoiceStateCommand,
+  WireVoiceShortcutMode,
+} from "@hobotnica/contracts/cockpitWireTypes";
 import { useSyncExternalStore } from "react";
 import { getT } from "../i18n/index.ts";
 import type { RpcSubscriptionHandle } from "../wire/rpcClient.ts";
 import { useCockpitStore } from "./cockpitStore.ts";
 import { errorMessageOf } from "./valueHelpers.ts";
-import { registerVoiceBridge } from "./voiceBridge.ts";
+import type { ComposerSendIntent } from "./cockpitHelpers.ts";
+import { registerVoiceBridge, type VoicePaneTarget } from "./voiceBridge.ts";
 import { mergeVoiceTranscript } from "./voiceInsertion.ts";
 
 interface VoiceSnapshot {
+  readonly remote: boolean;
+  readonly queuedSubmitIntent: ComposerSendIntent | null;
   readonly phase: "idle" | "starting" | "recording" | "transcribing" | "cleaning" | "error";
   readonly captureId: string | null;
   readonly ownerDraftKey: string | null;
@@ -32,9 +39,14 @@ interface ActiveSession {
   readonly epoch: number;
   stream?: RpcSubscriptionHandle;
   stopping: boolean;
+  stopOnReady?: boolean;
+  submit?: ((intent: ComposerSendIntent) => void) | undefined;
+  hotkey?: { mode: "auto" | "hold"; pressedAtMs: number } | undefined;
 }
 
 const idle: VoiceSnapshot = {
+  remote: false,
+  queuedSubmitIntent: null,
   phase: "idle",
   captureId: null,
   ownerDraftKey: null,
@@ -107,6 +119,32 @@ function current(session: ActiveSession) {
   return false;
 }
 
+export function startFromPane(draftKey: string, { projectId, getTextarea }: VoicePaneTarget) {
+  const field = getTextarea();
+  if (!field || field.dataset.draftKey !== draftKey) return;
+  return startRecording({
+    draftKey,
+    projectId,
+    baselineText: field.value,
+    selectionStart: field.selectionStart,
+    selectionEnd: field.selectionEnd,
+    restoreCursor: (offset, text) => {
+      // Wait for the controlled value to commit without stealing focus from another pane or dialog.
+      requestAnimationFrame(() => {
+        const target = getTextarea();
+        if (!target?.isConnected || target.dataset.draftKey !== draftKey || target.value !== text)
+          return;
+        const canFocus =
+          document.activeElement === document.body && !target.closest('[data-pane-active="false"]');
+        if (document.activeElement === target || canFocus) {
+          target.setSelectionRange(offset, offset);
+          if (canFocus) target.focus();
+        }
+      });
+    },
+  });
+}
+
 export function startRecording(input: Recording) {
   if (active) return;
   const { client, epoch } = useCockpitStore.getState().getVoiceRuntime();
@@ -134,6 +172,7 @@ export function startRecording(input: Recording) {
           localStartedAtMs: Date.now(),
           maxDurationMs: event.maxDurationMs,
         });
+        if (session.stopOnReady) void stopRecording();
         break;
       case "level":
         levels[levelSnapshot.next] = event.rms;
@@ -153,8 +192,20 @@ export function startRecording(input: Recording) {
           currentText,
           transcript: event.text,
         });
-        state.applyExternalDictation({ draftKey, text, mode: "replace", insertedText: event.text });
-        finish();
+        const rawDraftText =
+          event.cleaned && event.rawText && event.rawText !== event.text
+            ? mergeVoiceTranscript({ ...input, currentText, transcript: event.rawText }).text
+            : undefined;
+        state.applyExternalDictation({
+          draftKey,
+          text,
+          mode: "replace",
+          insertedText: event.text,
+          rawText: event.rawText,
+          cleaned: event.cleaned,
+          rawDraftText,
+        });
+        complete(draftKey);
         input.restoreCursor?.(cursorOffset, text);
         break;
       }
@@ -170,9 +221,16 @@ export function startRecording(input: Recording) {
     if (current(session)) fail("stream_error", errorMessageOf(error));
   };
   try {
+    const cleanup = useCockpitStore.getState().settings?.voice?.cleanup;
     const stream = client.subscribe(
       "voice.captureSession",
-      { projectId },
+      {
+        projectId,
+        ...(cleanup?.enabled &&
+          cleanup.consentedAt !== null && {
+            draftContext: input.baselineText.slice(-4096),
+          }),
+      },
       {
         onValue,
         onError,
@@ -187,13 +245,18 @@ export function startRecording(input: Recording) {
   } catch (error) {
     onError(error);
   }
+  return session;
 }
 
 export async function stopRecording() {
   const session = active;
   const { captureId, phase } = snapshot;
-  if (!session || !current(session) || session.stopping || phase !== "recording" || !captureId)
+  if (!session || !current(session) || session.stopping) return;
+  if (phase === "starting") {
+    session.stopOnReady = true;
     return;
+  }
+  if (phase !== "recording" || !captureId) return;
   session.stopping = true;
   try {
     await useCockpitStore.getState().stopVoiceCapture({ captureId });
@@ -220,7 +283,139 @@ export function dismissError() {
   if (snapshot.phase === "error") publish(idle);
 }
 
-registerVoiceBridge({ cancelActive: cancelRecording, onRuntimeReset: () => finish() });
+export function queueSubmitAfterVoice(
+  draftKey: string,
+  intent: ComposerSendIntent,
+  onReadyToSubmit: (intent: ComposerSendIntent) => void,
+) {
+  if (!active || !current(active) || snapshot.ownerDraftKey !== draftKey) return;
+  active.submit = onReadyToSubmit;
+  publish({ ...snapshot, queuedSubmitIntent: intent });
+  void stopRecording();
+}
+
+export function clearQueuedSubmit() {
+  if (!active || !active.submit) return;
+  active.submit = undefined;
+  publish({ ...snapshot, queuedSubmitIntent: null });
+}
+
+function complete(draftKey: string) {
+  const { queuedSubmitIntent: intent } = snapshot;
+  const session = active;
+  const undo = useCockpitStore.getState().lastDictationUndo;
+  finish();
+  if (!session?.submit || !intent || undo?.draftKey !== draftKey) return;
+  queueMicrotask(() => {
+    const state = useCockpitStore.getState();
+    if (
+      !active &&
+      state.getVoiceRuntime().epoch === session.epoch &&
+      state.lastDictationUndo === undo &&
+      state.draftsByThreadId[draftKey]?.text.trim()
+    ) {
+      session.submit?.(intent);
+    }
+  });
+}
+
+export function completeRemoteDictation(draftKey: string) {
+  if (snapshot.remote && snapshot.ownerDraftKey === draftKey) complete(draftKey);
+}
+
+export async function skipCleanup() {
+  const { phase, captureId } = snapshot;
+  const session = active;
+  if (!session || !current(session) || phase !== "cleaning" || !captureId) return;
+  try {
+    await useCockpitStore.getState().skipVoiceCleanup({ captureId });
+  } catch (error) {
+    if (current(session)) publish({ ...snapshot, errorMessage: errorMessageOf(error) });
+  }
+}
+
+export function remoteState(command: WireCockpitUiVoiceStateCommand, draftKey: string) {
+  if (active && !snapshot.remote) return;
+  const { phase, captureId, startedAtMs, errorMessage, truncatedByCap } = command;
+  if (phase === "idle") {
+    if (snapshot.remote && (!captureId || snapshot.captureId === captureId)) finish();
+    return;
+  }
+  const same = active && snapshot.captureId === captureId;
+  if (!same && active && phase !== "recording") return;
+  const previous = same ? snapshot : idle;
+  const ownerDraftKey = previous.ownerDraftKey ?? draftKey;
+  if (phase === "error") {
+    finish({
+      ...idle,
+      remote: true,
+      phase,
+      captureId,
+      ownerDraftKey,
+      errorMessage: errorMessage || getT("shell")("Voice capture failed."),
+    });
+    return;
+  }
+  if (!same) {
+    active = { epoch: useCockpitStore.getState().getVoiceRuntime().epoch, stopping: false };
+    levels.fill(0);
+    publishLevel(0);
+  }
+  publish({
+    ...previous,
+    remote: true,
+    phase,
+    captureId,
+    ownerDraftKey,
+    startedAtMs: startedAtMs ?? previous.startedAtMs,
+    localStartedAtMs: previous.localStartedAtMs ?? startedAtMs ?? Date.now(),
+    truncatedByCap: truncatedByCap ?? previous.truncatedByCap,
+    errorMessage: errorMessage ?? null,
+  });
+}
+
+const AUTO_HOLD_THRESHOLD_MS = 300;
+
+export function pressHotkey(
+  mode: WireVoiceShortcutMode,
+  pressedAtMs: number,
+  key: string,
+  target?: VoicePaneTarget,
+) {
+  if (active) {
+    if (mode !== "hold") void stopRecording();
+    return;
+  }
+  if (!target || !useCockpitStore.getState().settings?.voice?.enabled) return;
+  const session = startFromPane(key, target);
+  if (session && mode !== "toggle") session.hotkey = { mode, pressedAtMs };
+}
+
+export function releaseHotkey(releasedAtMs: number | null) {
+  if (!active?.hotkey) return;
+  const { mode, pressedAtMs } = active.hotkey;
+  active.hotkey = undefined;
+  if (
+    mode === "hold" ||
+    releasedAtMs === null ||
+    releasedAtMs - pressedAtMs >= AUTO_HOLD_THRESHOLD_MS
+  ) {
+    void stopRecording();
+  }
+}
+
+registerVoiceBridge({
+  cancelActive: cancelRecording,
+  onRuntimeReset: () => finish(),
+  actions: {
+    getVoiceSnapshot,
+    pressHotkey,
+    releaseHotkey,
+    remoteState,
+    queueSubmitAfterVoice,
+    completeRemoteDictation,
+  },
+});
 useCockpitStore.subscribe((state, previous) => {
   if (previous.settings?.voice?.enabled && !state.settings?.voice?.enabled) cancelRecording();
 });

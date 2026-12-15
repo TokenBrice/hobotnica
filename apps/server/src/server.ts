@@ -417,9 +417,6 @@ const layerProviderInstallationRefresh = Layer.effectDiscard(
 );
 
 const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
-  VoiceSessionService.layer.pipe(
-    Layer.provide(Layer.merge(VoiceCapture.layer, VoiceTranscription.layer)),
-  ),
   layerThreadSettlementWorker,
   layerIdleCompactionWorker,
   StorageCleanup.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
@@ -508,6 +505,16 @@ const layerRuntimeDependencies = Layer.mergeAll(
   WaylandPresenceService.layer.pipe(
     Layer.provide(Layer.merge(ProjectionStoreV2.layer, RuntimeLayer.layerEventSink)),
   ),
+  VoiceSessionService.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        VoiceCapture.layer,
+        VoiceTranscription.layer,
+        ProjectionStoreV2.layer,
+        RuntimeLayer.layerProjectService,
+      ),
+    ),
+  ),
   DictationDraft.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
   GitHobotnicaDraft.layer.pipe(
     Layer.provide(RuntimeLayer.layerProjectService),
@@ -548,6 +555,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerHttp.layerAttachmentUploadRoute,
     ServerHttp.layerCockpitFocusRoute,
     ServerHttp.layerDictationDraftRoute,
+    ServerHttp.layerDictationControlRoute,
     ServerHttp.layerGitHobotnicaDraftRoute,
     ServerHttp.layerClaudeVillePortraitRoutes,
     ServerHttp.layerStaticAndDevRoute,

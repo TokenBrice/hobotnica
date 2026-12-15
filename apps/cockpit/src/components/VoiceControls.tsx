@@ -8,7 +8,8 @@ import {
   cancelRecording,
   dismissError,
   getVoiceLevelSnapshot,
-  startRecording,
+  startFromPane,
+  skipCleanup,
   stopRecording,
   subscribeVoiceLevels,
   useVoiceSession,
@@ -61,8 +62,15 @@ export function VoiceControls({
   getTextarea,
 }: VoiceControlsProps) {
   const t = useT("composer");
-  const { phase, ownerDraftKey, errorMessage, localStartedAtMs, truncatedByCap } =
-    useVoiceSession();
+  const {
+    phase,
+    ownerDraftKey,
+    errorMessage,
+    localStartedAtMs,
+    truncatedByCap,
+    queuedSubmitIntent,
+    remote,
+  } = useVoiceSession();
   const owner = ownerDraftKey === draftKey;
   if (phase === "idle" || (phase === "error" && !owner)) {
     if (!triggerHost) return null;
@@ -72,36 +80,7 @@ export function VoiceControls({
         className="hud-attach"
         title={t("Start recording")}
         aria-label={t("Start recording")}
-        onClick={() => {
-          const field = getTextarea();
-          if (!field) return;
-          startRecording({
-            draftKey,
-            projectId,
-            baselineText: field.value,
-            selectionStart: field.selectionStart,
-            selectionEnd: field.selectionEnd,
-            restoreCursor: (offset, text) => {
-              // Wait for the controlled value to commit, without taking focus from a different pane or dialog.
-              requestAnimationFrame(() => {
-                const target = getTextarea();
-                if (
-                  !target?.isConnected ||
-                  target.dataset.draftKey !== draftKey ||
-                  target.value !== text
-                )
-                  return;
-                const canFocus =
-                  document.activeElement === document.body &&
-                  !target.closest('[data-pane-active="false"]');
-                if (document.activeElement === target || canFocus) {
-                  target.setSelectionRange(offset, offset);
-                  if (canFocus) target.focus();
-                }
-              });
-            },
-          });
-        }}
+        onClick={() => startFromPane(draftKey, { projectId, getTextarea })}
       >
         <Mic size={16} aria-hidden="true" />
       </button>,
@@ -143,7 +122,7 @@ export function VoiceControls({
           <span role="status" className="sr-only">
             {phase === "starting" ? t("Starting microphone...") : t("Recording")}
           </span>
-          <VoiceLevelMeter />
+          {remote ? <Mic size={14} aria-hidden="true" /> : <VoiceLevelMeter />}
           <ElapsedTimer startedAtMs={localStartedAtMs} />
         </>
       ) : (
@@ -157,6 +136,21 @@ export function VoiceControls({
               : t("Transcribing...")}
         </span>
       )}
+      {owner && queuedSubmitIntent !== null ? (
+        <span role="status">{t("Sending after transcription...")}</span>
+      ) : null}
+      {phase === "cleaning" ? (
+        <>
+          <button
+            type="button"
+            className="cursor-pointer font-medium text-[var(--ink-primary)] hover:underline"
+            onClick={() => void skipCleanup()}
+          >
+            {t("Skip cleanup")}
+          </button>
+          {errorMessage && <span role="alert">{errorMessage}</span>}
+        </>
+      ) : null}
       {truncatedByCap ? <span>{t("Recording limit reached")}</span> : null}
       {recording ? (
         <button

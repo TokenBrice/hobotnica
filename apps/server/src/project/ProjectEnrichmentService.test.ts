@@ -62,6 +62,7 @@ it.effect("reads repo rosters and ignores the removed verifyGates key on the pro
     const root = yield* fileSystem.makeTempDirectoryScoped({
       prefix: "hobotnica-project-rosters-",
     });
+    const voiceDictionary = [{ term: "Хоботница", aliases: ["octopus"] }];
     const repoTeamRosters = [
       {
         id: "repo-review",
@@ -73,12 +74,14 @@ it.effect("reads repo rosters and ignores the removed verifyGates key on the pro
     yield* fileSystem.writeFileString(
       path.join(root, "hobotnica.json"),
       JSON.stringify({
+        voiceDictionary,
         teamRosters: repoTeamRosters,
         defaultInteractionMode: "plan",
         verifyGates: [{ name: "check", command: "vp test run" }],
       }),
     );
     const enrichment = yield* service.getAvailable(root);
+    assert.deepEqual(enrichment.voiceDictionary, voiceDictionary);
     assert.deepEqual(enrichment.repoTeamRosters, repoTeamRosters);
     assert.equal(enrichment.fileDefaultInteractionMode, "plan");
     assert.notProperty(enrichment, "proposedVerifyGates");

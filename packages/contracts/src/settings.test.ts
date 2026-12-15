@@ -428,6 +428,17 @@ describe("voice settings", () => {
       {
         enabled: false,
         externalDictationBridgeEnabled: true,
+        shortcut: {
+          code: "KeyV",
+          key: "v",
+          altKey: true,
+          ctrlKey: false,
+          shiftKey: false,
+          metaKey: false,
+        },
+        shortcutMode: "auto",
+        customWords: [],
+        cleanup: { enabled: false, consentedAt: null, modelSelection: null, correctionCue: "" },
         deviceId: null,
         language: "auto",
         maxDurationMs: 300000,
@@ -437,6 +448,25 @@ describe("voice settings", () => {
     for (const maxDurationMs of [4999, 5000.5, 300001]) {
       expect(() => decodeServerSettingsPatch({ voice: { maxDurationMs } })).toThrow();
     }
+  });
+  it("validates dictionary and shortcut bounds and decodes partial cleanup settings", () => {
+    expect(
+      decodeServerSettings({ voice: { cleanup: { correctionCue: "  исправка  " } } }).voice.cleanup,
+    ).toEqual({
+      enabled: false,
+      consentedAt: null,
+      modelSelection: null,
+      correctionCue: "исправка",
+    });
+    for (const voice of [
+      { customWords: Array.from({ length: 101 }, () => ({ term: "word" })) },
+      { customWords: [{ term: "word", aliases: Array(9).fill("word") }] },
+      { customWords: [{ term: "x".repeat(129) }] },
+      { customWords: [{ term: "word", aliases: [" "] }] },
+      { shortcutMode: "invalid" },
+      { cleanup: { correctionCue: "x".repeat(65) } },
+    ])
+      expect(() => decodeServerSettingsPatch({ voice })).toThrow();
   });
   it("accepts literal loopback hosts with optional ports and paths", () => {
     for (const url of ["http://127.255.0.1:8080", "https://localhost/stt/", "http://[::1]:8000"]) {

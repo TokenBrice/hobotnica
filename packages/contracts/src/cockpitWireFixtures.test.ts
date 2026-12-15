@@ -9,6 +9,7 @@ import * as Rpc from "effect/rpc/Rpc";
 import * as RpcMessage from "effect/rpc/RpcMessage";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as Schema from "effect/Schema";
+import { CockpitUiVoiceStateCommand } from "./cockpitUi.ts";
 import { VoiceStatusResult, VoiceCaptureSessionEvent } from "./voice.ts";
 import { format } from "vite-plus/fmt";
 
@@ -189,6 +190,7 @@ const serverConfigStreamCodec = Schema.toCodecJson(ServerConfigStreamEvent);
 const encodeServerConfigStreamEvent = Schema.encodeSync(serverConfigStreamCodec);
 const decodeServerConfigStreamEvent = Schema.decodeUnknownSync(serverConfigStreamCodec);
 
+const encodeVoiceState = Schema.encodeSync(Schema.toCodecJson(CockpitUiVoiceStateCommand));
 const encodeVoiceStatusResult = Schema.encodeSync(Schema.toCodecJson(VoiceStatusResult));
 const encodeVoiceCaptureSessionEvent = Schema.encodeSync(
   Schema.toCodecJson(VoiceCaptureSessionEvent),
@@ -483,6 +485,7 @@ function buildCockpitWireGoldenFixtures() {
     autoPull: false,
     faviconPath: null,
     projectIcon: null,
+    voiceDictionary: [{ term: "Хоботница", aliases: ["octopus"] }],
     repoTeamRosters: [
       {
         id: "repo-council",
@@ -2883,6 +2886,15 @@ function buildCockpitWireGoldenFixtures() {
 
   const auxiliary = {
     ...buildSubagentWireFixtures(),
+    voiceState: toPlainJson(
+      encodeVoiceState({
+        type: "voiceStateChanged",
+        source: "voice_control",
+        phase: "cleaning",
+        captureId: "voice-1",
+        targetThreadId: null,
+      }),
+    ),
     voiceStatus: toPlainJson(
       encodeVoiceStatusResult({
         platformSupported: true,

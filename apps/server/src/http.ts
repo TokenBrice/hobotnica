@@ -1,5 +1,10 @@
 import * as Mime from "effect/http/Mime";
-import { CockpitFocusRequest, EnvironmentHttpApi } from "@hobotnica/contracts";
+import { VoiceSessionService } from "./voice/VoiceSessionService.ts";
+import {
+  CockpitFocusRequest,
+  DictationControlInput,
+  EnvironmentHttpApi,
+} from "@hobotnica/contracts";
 import {
   injectMcpAppCookieBootstrap,
   injectMcpAppDocumentBootstrap,
@@ -843,7 +848,14 @@ const readBoundedUtf8Body = Effect.fnUntraced(function* (
 const draftRoute = Effect.fnUntraced(function* (
   path: `/${string}`,
   maxBytes: number,
-  bridge: GitHobotnicaDraft.GitHobotnicaDraft["Service"] | DictationDraft.DictationDraft["Service"],
+  bridge: {
+    readonly verifyToken: (bearer: string) => Effect.Effect<boolean>;
+    readonly isEnabled?: Effect.Effect<boolean>;
+    readonly receive: (
+      body: string,
+    ) => Effect.Effect<{ readonly ok: true } | { readonly ok: false; readonly status: number }>;
+  },
+  disabledError = "bridge_disabled",
 ) {
   const policy = yield* LoopbackGuard.resolveActivePolicy;
 
@@ -872,8 +884,8 @@ const draftRoute = Effect.fnUntraced(function* (
         return json({ error: "unauthorized" }, 401);
       }
 
-      if ("isEnabled" in bridge && !(yield* bridge.isEnabled)) {
-        return json({ error: "bridge_disabled" }, 403);
+      if (bridge.isEnabled && !(yield* bridge.isEnabled)) {
+        return json({ error: disabledError }, 403);
       }
 
       const body = yield* readBoundedUtf8Body(request, maxBytes).pipe(Effect.result);
@@ -906,6 +918,31 @@ export const layerDictationDraftRoute = Layer.unwrap(
       bridge,
     ),
   ),
+);
+
+export const DICTATION_CONTROL_PATH = "/api/integrations/dictation/control";
+const decodeControl = Schema.decodeUnknownEffect(Schema.fromJsonString(DictationControlInput));
+export const layerDictationControlRoute = Layer.unwrap(
+  Effect.gen(function* () {
+    const bridge = yield* DictationDraft.DictationDraft;
+    const sessions = yield* VoiceSessionService;
+    return yield* draftRoute(
+      DICTATION_CONTROL_PATH,
+      8 * 1024,
+      {
+        verifyToken: bridge.verifyToken,
+        isEnabled: bridge.isVoiceControlEnabled,
+        receive: (body) =>
+          decodeControl(body).pipe(
+            Effect.flatMap(sessions.control),
+            Effect.orElseSucceed(
+              () => ({ ok: false, status: 400, error: "invalid_request" }) as const,
+            ),
+          ),
+      },
+      "voice_disabled",
+    );
+  }),
 );
 
 function matchesIfNoneMatch(ifNoneMatch: string | undefined, etag: string | null): boolean {

@@ -143,6 +143,7 @@ const EXPECTED_MOUNTED_WS_RPC_TAGS = [
   "voice.cancelCapture",
   "voice.captureSession",
   "voice.getStatus",
+  "voice.skipCleanup",
   "voice.stopCapture",
   "voice.testEndpoint",
 ] as const;
@@ -194,12 +195,12 @@ function makeMockHandle() {
 }
 
 describe("mounted WS RPC surface", () => {
-  it("mounts the exact set of 55 WS RPC tags", () => {
+  it("mounts the exact set of 56 WS RPC tags", () => {
     const serverTags = [...ServerWsRpcGroup.requests.keys()].toSorted();
     const contractTags = [...WsRpcGroup.requests.keys()].toSorted();
     const aggregateTags = Object.keys(RPC_AGGREGATES).toSorted();
 
-    expect(serverTags).toHaveLength(55);
+    expect(serverTags).toHaveLength(56);
     expect(serverTags).toEqual([...EXPECTED_MOUNTED_WS_RPC_TAGS]);
     expect(contractTags).toEqual([...EXPECTED_MOUNTED_WS_RPC_TAGS]);
     expect(aggregateTags).toEqual([...EXPECTED_MOUNTED_WS_RPC_TAGS]);
@@ -592,6 +593,7 @@ describe("server.refreshProviders", () => {
             WsRpcGroup.requests.get(WS_METHODS.voiceCaptureSession)!,
             WsRpcGroup.requests.get(WS_METHODS.voiceStopCapture)!,
             WsRpcGroup.requests.get(WS_METHODS.voiceCancelCapture)!,
+            WsRpcGroup.requests.get(WS_METHODS.voiceSkipCleanup)!,
             WsRpcGroup.requests.get(WS_METHODS.voiceTestEndpoint)!,
           ),
         ).pipe(
@@ -613,11 +615,13 @@ describe("server.refreshProviders", () => {
         );
         const stop = yield* Effect.flip(client[WS_METHODS.voiceStopCapture]({}));
         const cancel = yield* Effect.flip(client[WS_METHODS.voiceCancelCapture]({}));
+        const skipCleanup = yield* Effect.flip(client[WS_METHODS.voiceSkipCleanup]({}));
         const testEndpoint = yield* Effect.flip(client[WS_METHODS.voiceTestEndpoint]({}));
         expect(status._tag).toBe("EnvironmentAuthorizationError");
         expect(stream._tag).toBe("EnvironmentAuthorizationError");
         expect(stop._tag).toBe("EnvironmentAuthorizationError");
         expect(cancel._tag).toBe("EnvironmentAuthorizationError");
+        expect(skipCleanup._tag).toBe("EnvironmentAuthorizationError");
         expect(testEndpoint._tag).toBe("EnvironmentAuthorizationError");
       }),
   );

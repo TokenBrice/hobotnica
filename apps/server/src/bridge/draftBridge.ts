@@ -75,5 +75,5 @@ export const resolveDraftThread = Effect.fn("DraftBridge.resolveDraftThread")(fu
   if (!threadIsEligible(thread.success)) {
     return { ok: false, status: 409, error: "thread_unavailable" } as const;
   }
-  return { ok: true, id: thread.success.id } as const;
+  return { ok: true, id: thread.success.id, projectId: thread.success.projectId } as const;
 });

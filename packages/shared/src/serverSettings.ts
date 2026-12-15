@@ -478,6 +478,7 @@ export function applyServerSettingsPatch(
             ...current.voice,
             ...voicePatch,
             local: { ...current.voice.local, ...voicePatch.local },
+            cleanup: { ...current.voice.cleanup, ...voicePatch.cleanup },
           },
     favorites,
     providerModelPreferences: nextModelPreferences,

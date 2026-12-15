@@ -1,3 +1,4 @@
+import { VoiceDictionary } from "./voice.ts";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
@@ -85,6 +86,12 @@ export const ProjectFile = Schema.Struct({
       },
       MAX_DELEGATION_GUIDANCE_LENGTH,
     ),
+  ),
+  voiceDictionary: Schema.optionalKey(
+    VoiceDictionary.annotate({
+      description:
+        "Project-specific voice transcription keyterms and spoken aliases (up to 100 entries, 8 aliases each). Takes precedence over personal voice customWords.",
+    }),
   ),
   teamRosters: Schema.optionalKey(Schema.Array(TeamRoster)),
   $schema: Schema.optionalKey(

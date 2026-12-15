@@ -4,6 +4,7 @@ import type * as RpcGroup from "effect/rpc/RpcGroup";
 import type * as DateTime from "effect/DateTime";
 import type * as Duration from "effect/Duration";
 import * as Schema from "effect/Schema";
+import { CockpitUiVoiceStateCommand } from "./cockpitUi.ts";
 import { VoiceStatusResult, VoiceCaptureSessionEvent } from "./voice.ts";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -33,6 +34,7 @@ import type {
   WireCockpitFocusRequest,
   WireCockpitUiCommand,
   WireVoiceCaptureSessionEvent,
+  WireCockpitUiVoiceStateCommand,
   WireVoiceStatusResult,
   WireCockpitUiCommandEvent,
   WireCommandOutputFrame,
@@ -572,6 +574,7 @@ const decodeThreadSubagentsResult = Schema.decodeSync(
 const decodeCommandOutputFrame = Schema.decodeSync(
   Schema.toCodecJson(OrchestrationV2CommandOutputFrame),
 );
+const decodeVoiceState = Schema.decodeSync(CockpitUiVoiceStateCommand);
 const decodeVoiceStatusResult = Schema.decodeSync(Schema.toCodecJson(VoiceStatusResult));
 const decodeVoiceCaptureSessionEvent = Schema.decodeSync(
   Schema.toCodecJson(VoiceCaptureSessionEvent),
@@ -891,6 +894,13 @@ describe("cockpitWireTypes zero-Effect and golden fixture parity", () => {
       ...goldenFixture.auxiliary.voiceCaptureEvent,
       type: "completed",
     } satisfies WireVoiceCaptureSessionEvent;
+    const state = {
+      ...goldenFixture.auxiliary.voiceState,
+      type: "voiceStateChanged",
+      source: "voice_control",
+      phase: "cleaning",
+    } satisfies WireCockpitUiVoiceStateCommand;
+    expect(decodeVoiceState(state)).toEqual(goldenFixture.auxiliary.voiceState);
     expect(decodeVoiceStatusResult(status)).toEqual(goldenFixture.auxiliary.voiceStatus);
     expect(decodeVoiceCaptureSessionEvent(completed)).toEqual(
       goldenFixture.auxiliary.voiceCaptureEvent,

@@ -1,4 +1,10 @@
-import { cancelActiveVoiceCapture } from "./state/voiceBridge.ts";
+import {
+  cancelActiveVoiceCapture,
+  handleVoiceHotkeyKeyDown,
+  handleVoiceHotkeyKeyUp,
+  handleVoiceWindowBlur,
+  isVoiceShortcutRecorderActive,
+} from "./state/voiceBridge.ts";
 import { isCouncilInspection } from "./state/store/attentionSlice.ts";
 import { useInterruptedFocus } from "./state/useInterruptedFocus.ts";
 import { ReadingSuspended } from "./components/ReadingVisibility.ts";
@@ -826,6 +832,7 @@ function CockpitWorkspace() {
   const arbitrateEscape = useCallback(
     (tier: "overlays" | "panels" | "all", target: EventTarget | null): boolean => {
       const currentState = useCockpitStore.getState();
+      if (isVoiceShortcutRecorderActive()) return false;
       if (tier !== "panels") {
         if (getContextMenuState() !== null) {
           closeContextMenu({ restoreFocus: true });
@@ -965,8 +972,19 @@ function CockpitWorkspace() {
   }, [arbitrateEscape]);
 
   useEffect(() => {
+    const handleVoice = (event: KeyboardEvent) => {
+      if (!handleVoiceHotkeyKeyDown(event)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    };
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || isImeKeyEvent(event) || event.repeat) return;
+      if (
+        isVoiceShortcutRecorderActive() ||
+        event.defaultPrevented ||
+        isImeKeyEvent(event) ||
+        event.repeat
+      )
+        return;
       if (
         triggerShortcut({
           key: event.key,
@@ -1006,8 +1024,14 @@ function CockpitWorkspace() {
         event.stopImmediatePropagation();
       }
     };
+    globalThis.window?.addEventListener("keydown", handleVoice, true);
+    globalThis.window?.addEventListener("keyup", handleVoiceHotkeyKeyUp, true);
+    globalThis.window?.addEventListener("blur", handleVoiceWindowBlur);
     globalThis.window?.addEventListener("keydown", handleKeyDown);
     return () => {
+      globalThis.window?.removeEventListener("keydown", handleVoice, true);
+      globalThis.window?.removeEventListener("keyup", handleVoiceHotkeyKeyUp, true);
+      globalThis.window?.removeEventListener("blur", handleVoiceWindowBlur);
       globalThis.window?.removeEventListener("keydown", handleKeyDown);
     };
   }, [arbitrateEscape, triggerShortcut]);

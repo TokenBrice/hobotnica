@@ -188,6 +188,8 @@ export interface LastDictationUndo {
   readonly draftKey: string;
   readonly previousText: string;
   readonly insertedText: string;
+  readonly rawDraftText?: string | undefined;
+  readonly cleaned?: boolean;
 }
 
 export interface PendingDraftUpload {
@@ -506,6 +508,7 @@ export interface CockpitStoreState {
   };
   readonly getVoiceStatus: UnaryRpc<"voice.getStatus">;
   readonly testVoiceEndpoint: UnaryRpc<"voice.testEndpoint">;
+  readonly skipVoiceCleanup: UnaryRpc<"voice.skipCleanup">;
   readonly stopVoiceCapture: UnaryRpc<"voice.stopCapture">;
   readonly cancelVoiceCapture: UnaryRpc<"voice.cancelCapture">;
   readonly focusInClaudeVille: UnaryRpc<"claudeville.focus">;
@@ -596,7 +599,11 @@ export interface CockpitStoreState {
     readonly text: string;
     readonly mode: "append" | "replace";
     readonly insertedText?: string;
+    readonly rawText?: string | undefined;
+    readonly rawDraftText?: string | undefined;
+    readonly cleaned?: boolean | undefined;
   }) => void;
+  readonly useRawDictationTranscript: (draftKey: string) => boolean;
   readonly undoLastDictation: (draftKey: string) => boolean;
   readonly updateThreadDraft: (
     threadId: string,

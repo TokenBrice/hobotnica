@@ -17,6 +17,7 @@ import type { CockpitStoreState, LastDictationUndo, PendingDraftUpload } from ".
 
 type DraftActionKeys =
   | "applyExternalDictation"
+  | "useRawDictationTranscript"
   | "undoLastDictation"
   | "updateThreadDraft"
   | "setFreshContext"
@@ -170,20 +171,48 @@ export function createDraftsSlice(ctx: StoreContext) {
       writeDraft(threadId, updater(current));
     },
 
-    applyExternalDictation: ({ draftKey, text, mode, insertedText = text }) => {
+    applyExternalDictation: ({
+      draftKey,
+      text,
+      mode,
+      insertedText = text,
+      rawText,
+      cleaned,
+      rawDraftText,
+    }) => {
       const current = get().draftsByThreadId[draftKey] ?? EMPTY_COMPOSER_DRAFT;
       const previousText = current.text;
       const prefix = mode === "append" && previousText ? previousText : "";
-      const separator = prefix && !/\s$/u.test(prefix) && !/^\s/u.test(text) ? " " : "";
+      const merge = (value: string) => {
+        const separator = prefix && !/\s$/u.test(prefix) && !/^\s/u.test(value) ? " " : "";
+        return prefix + separator + value;
+      };
       writeDraft(
         draftKey,
-        { ...current, text: prefix + separator + text },
+        { ...current, text: merge(text) },
         {
           draftKey,
           previousText,
           insertedText,
+          ...(cleaned &&
+            rawText?.trim() &&
+            rawText !== insertedText && {
+              cleaned: true,
+              rawDraftText: rawDraftText ?? merge(rawText),
+            }),
         },
       );
+    },
+
+    useRawDictationTranscript: (draftKey) => {
+      const { lastDictationUndo: undo, draftsByThreadId } = get();
+      if (undo?.draftKey !== draftKey || undo.rawDraftText === undefined) return false;
+      writeDraft(
+        draftKey,
+        { ...draftsByThreadId[draftKey]!, text: undo.rawDraftText },
+        { ...undo, cleaned: false, rawDraftText: undefined },
+      );
+      return true;
     },
 
     undoLastDictation: (draftKey) => {

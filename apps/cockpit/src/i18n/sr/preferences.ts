@@ -10,6 +10,43 @@ const ROSTER_SEATS = {
 
 export default {
   Voice: "Глас",
+  "Shortcut & trigger": "Пречица и начин активирања",
+  "Press a key...": "Притисните тастер...",
+  "Record shortcut": "Забележи пречицу",
+  Clear: "Обриши",
+  Reset: "Врати подразумевано",
+  "Voice takes priority over {action} ({shortcut}).":
+    "Снимање гласа има предност над радњом „{action}“ ({shortcut}).",
+  "Trigger mode": "Начин активирања",
+  "In Auto, tap to toggle or hold for at least 300 ms and release to stop.":
+    "У аутоматском режиму кратко притисните за укључивање или искључивање, или држите најмање 300 мс и отпустите за крај.",
+  "Auto (tap or hold)": "Аутоматски (притисак или држање)",
+  "Hold (push-to-talk)": "Држање (држите док говорите)",
+  Toggle: "Укључивање и искључивање",
+  "Global Hyprland bindings can run {start}, {stop} or {toggle}.":
+    "Глобалне пречице у Hyprland-у могу да покрену {start}, {stop} или {toggle}.",
+  Dictionary: "Речник",
+  "Personal words": "Личне речи",
+  "Add preferred spellings and up to 8 spoken aliases per term. Each can have up to 128 characters.":
+    "Унесите жељени запис и до 8 изговорених варијанти по појму. Сваки унос може имати до 128 знакова.",
+  Term: "Појам",
+  "Aliases (comma-separated)": "Варијанте (одвојене зарезима)",
+  "This term is already in your dictionary.": "Овај појам је већ у вашем речнику.",
+  "Remove {term}": "Уклони појам „{term}“",
+  "{project} · hobotnica.json": "{project} · hobotnica.json",
+  "Transcript cleanup (optional)": "Сређивање транскрипта (опционо)",
+  "Cleanup model": "Модел за сређивање",
+  "Select a model...": "Изаберите модел...",
+  "{generator} / Enter model ID...": "{generator} / Унесите ИД модела...",
+  "Model ID": "ИД модела",
+  "Enable transcript cleanup": "Укључи сређивање транскрипта",
+  "By enabling cleanup, you agree to send raw transcripts, spelling hints and optional draft context only to the selected model. Cleanup runs in an empty directory outside your repository. It never switches models or providers.":
+    "Укључивањем сређивања пристајете да се изворни транскрипти, смернице за писање и опциони контекст нацрта шаљу само изабраном моделу. Сређивање се покреће у празној фасцикли ван вашег репозиторијума. Модел и провајдер се никада не мењају аутоматски.",
+  "Cleanup consent": "Сагласност за сређивање",
+  "Revoke consent": "Повуци сагласност",
+  "Correction cue": "Знак за исправку",
+  "A phrase that signals a correction, such as “actually”.":
+    "Израз којим најављујете исправку, на пример „исправка“.",
   "PipeWire capture, local STT": "Снимање преко PipeWire-а и локално препознавање говора",
   "Local microphone capture, speech-to-text endpoint, and external dictation bridge.":
     "Локално снимање микрофоном, адреса сервиса за препознавање говора и мост за спољно диктирање.",

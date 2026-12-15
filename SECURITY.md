@@ -272,13 +272,20 @@ user messages, plans, and tool output in the ordinary sanitizer path.
   the client. The desktop startup color is persisted via atomic rename in a
   `0600` `$HOBOTNICA_HOME/theme-bg` file. The desktop accepts a regular,
   non-symlink file containing exactly one lowercase RGB hex color.
-- **External dictation bridge** requires explicit opt-in and accepts only loopback
-  `POST /api/integrations/dictation/draft` requests without cookies. The server
-  creates the dedicated `0600` `dictation-bridge-token` only when enabled and
-  checks the bearer against the validated file on each request. The 32 KiB
-  UTF-8 JSON body can append to or replace draft text in one visible,
-  authenticated local-owner cockpit window. Delivery never submits a turn.
-  There is no MCP exposure.
+- **Dictation** accepts loopback POSTs without cookies. The server creates the
+  shared `0600` `dictation-bridge-token` when either Voice Mode or external
+  dictation is enabled and validates the file on every request. A token holder
+  can control microphone capture through `/api/integrations/dictation/control`
+  (8 KiB limit) only while Voice Mode is enabled. The separate external
+  dictation opt-in gates `/api/integrations/dictation/draft` (32 KiB limit).
+  Drafts go to one visible, authenticated local-owner cockpit window and
+  cannot request submission. Only a user action in Cockpit can queue a send.
+  A local owner WebSocket may stop, cancel or skip cleanup for a CLI recording
+  by its exact capture ID. WebSocket recordings stay scoped to the initiating
+  connection. Neither endpoint is exposed through MCP.
+  Speech recognition is loopback-only. Optional transcript cleanup requires
+  recorded consent and a selected model. Only that selection receives the
+  transcript, draft context and spelling hints, with no fallback provider.
 - **GitHobotnica drafts** enter through loopback-only
   `POST /api/integrations/githobotnica/draft`. It rejects cookies even alongside
   a bearer and checks the dedicated `0600` `githobotnica-bridge-token` with the same

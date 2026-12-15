@@ -22,7 +22,12 @@ import {
   signInWithToken as defaultSignInWithToken,
   uploadAttachmentFile as defaultUploadAttachmentFile,
 } from "../wire/httpClient.ts";
-import { notifyVoiceRuntimeReset } from "./voiceBridge.ts";
+import {
+  notifyVoiceRuntimeReset,
+  notifyRemoteVoiceState,
+  notifyRemoteDictation,
+  remoteVoiceDraftKey,
+} from "./voiceBridge.ts";
 import { checkpoint } from "./threadReading.ts";
 import { CockpitRpcClient } from "../wire/rpcClient.ts";
 import { deriveAttentionInbox } from "./attentionInbox.ts";
@@ -1173,9 +1178,25 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
     const applyCockpitUiCommand = (rawCommand: unknown) => {
       const command = validateCockpitUiCommand(rawCommand);
       if (command === null) return;
+      if (command.type === "voiceStateChanged") {
+        notifyRemoteVoiceState(command);
+        return;
+      }
       if (command.type === "insertDictation") {
-        const draftKey = command.targetThreadId ?? get().activeThreadId ?? NEW_THREAD_DRAFT_KEY;
-        get().applyExternalDictation({ draftKey, text: command.text, mode: command.mode });
+        const remote = command.source === "voice_control";
+        const draftKey =
+          command.targetThreadId ??
+          (remote ? remoteVoiceDraftKey() : null) ??
+          get().activeThreadId ??
+          NEW_THREAD_DRAFT_KEY;
+        get().applyExternalDictation({
+          draftKey,
+          text: command.text,
+          mode: command.mode,
+          rawText: command.rawText,
+          cleaned: command.cleaned,
+        });
+        if (remote) notifyRemoteDictation(draftKey);
         return;
       }
       if (command.type === "insertDraft") {

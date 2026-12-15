@@ -29,6 +29,7 @@ type DictationDraftResult =
 export class DictationDraft extends Context.Service<
   DictationDraft,
   {
+    readonly isVoiceControlEnabled: Effect.Effect<boolean>;
     readonly isEnabled: Effect.Effect<boolean>;
     readonly verifyToken: (bearer: string) => Effect.Effect<boolean>;
     readonly receive: (body: string) => Effect.Effect<DictationDraftResult>;
@@ -45,18 +46,22 @@ const make = Effect.gen(function* () {
     Effect.orElseSucceed(() => false),
   );
 
+  const isVoiceControlEnabled = settings.getSettings.pipe(
+    Effect.map((value) => value.voice.enabled === true),
+    Effect.orElseSucceed(() => false),
+  );
   const ensureWhenEnabled = Effect.gen(function* () {
-    if (!(yield* isEnabled)) return;
+    if (!(yield* isEnabled) && !(yield* isVoiceControlEnabled)) return;
     yield* token.ensureToken;
     if (token.readToken() === null) {
-      yield* Effect.logWarning("External dictation bridge token is unavailable or unsafe.");
+      yield* Effect.logWarning("Dictation bridge token is unavailable or unsafe.");
     }
   });
   const changes = yield* settings.subscribeChanges;
   yield* ensureWhenEnabled;
   yield* forkParked(
     changes.pipe(
-      Stream.map((value) => value.voice.externalDictationBridgeEnabled),
+      Stream.map((value) => value.voice.externalDictationBridgeEnabled || value.voice.enabled),
       Stream.changes,
       Stream.runForEach((enabled) => (enabled ? ensureWhenEnabled : Effect.void)),
     ),
@@ -97,7 +102,7 @@ const make = Effect.gen(function* () {
     return { ok: true, status: "delivered", threadId, mode };
   });
 
-  return DictationDraft.of({ isEnabled, verifyToken, receive });
+  return DictationDraft.of({ isEnabled, isVoiceControlEnabled, verifyToken, receive });
 });
 
 export const layer = Layer.effect(DictationDraft, make);

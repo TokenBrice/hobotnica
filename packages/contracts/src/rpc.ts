@@ -101,6 +101,8 @@ import {
   WorktreeSetupSubscribeInput,
 } from "./worktreeSetup.ts";
 import {
+  VoiceSkipCleanupInput,
+  VoiceSkipCleanupResult,
   VoiceStatusResult,
   VoiceCaptureSessionInput,
   VoiceCaptureSessionEvent,
@@ -158,6 +160,7 @@ export const WS_METHODS = {
   systemRequestDrainAndRestart: "system.requestDrainAndRestart",
   systemCancelDrain: "system.cancelDrain",
 
+  voiceSkipCleanup: "voice.skipCleanup",
   voiceGetStatus: "voice.getStatus",
   voiceCaptureSession: "voice.captureSession",
   voiceStopCapture: "voice.stopCapture",
@@ -559,6 +562,11 @@ const WsSecretsAnswerRequestRpc = Rpc.make(WS_METHODS.secretsAnswerRequest, {
   error: Schema.Union([SecretRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsVoiceSkipCleanupRpc = Rpc.make(WS_METHODS.voiceSkipCleanup, {
+  payload: VoiceSkipCleanupInput,
+  success: VoiceSkipCleanupResult,
+  error: EnvironmentAuthorizationError,
+});
 const WsVoiceGetStatusRpc = Rpc.make(WS_METHODS.voiceGetStatus, {
   payload: Schema.Struct({}),
   success: VoiceStatusResult,
@@ -587,6 +595,7 @@ const WsVoiceTestEndpointRpc = Rpc.make(WS_METHODS.voiceTestEndpoint, {
 });
 
 export const WsRpcGroup = RpcGroup.make(
+  WsVoiceSkipCleanupRpc,
   WsVoiceGetStatusRpc,
   WsVoiceCaptureSessionRpc,
   WsVoiceStopCaptureRpc,

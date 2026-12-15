@@ -12,6 +12,7 @@ type RpcActionKeys =
   | "getQuotaPools"
   | "getVoiceStatus"
   | "testVoiceEndpoint"
+  | "skipVoiceCleanup"
   | "stopVoiceCapture"
   | "cancelVoiceCapture"
   | "focusInClaudeVille"
@@ -53,6 +54,7 @@ export function createRpcActions(ctx: StoreContext): Pick<CockpitStoreState, Rpc
     getQuotaPools: () => call("orchestration.getQuotaPools", {}),
     getVoiceStatus: forward(ctx, "voice.getStatus"),
     testVoiceEndpoint: forward(ctx, "voice.testEndpoint"),
+    skipVoiceCleanup: forward(ctx, "voice.skipCleanup"),
     stopVoiceCapture: forward(ctx, "voice.stopCapture"),
     cancelVoiceCapture: forward(ctx, "voice.cancelCapture"),
     focusInClaudeVille: forward(ctx, "claudeville.focus"),

@@ -2,7 +2,14 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
-import { NonNegativeInt, ProjectId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { ModelSelection } from "./modelSelection.ts";
+import {
+  IsoDateTime,
+  TrimmedString,
+  NonNegativeInt,
+  ProjectId,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
 
 export const VOICE_DEFAULT_BASE_URL = "http://127.0.0.1:8000";
 export const VOICE_DEFAULT_MODEL = "Systran/faster-whisper-small";
@@ -52,7 +59,72 @@ export const VoiceLocalSttSettings = Schema.Struct({
   ),
   model: Model.pipe(Schema.withDecodingDefault(Effect.succeed(VOICE_DEFAULT_MODEL))),
 });
+export const VoiceShortcutBinding = Schema.Struct({
+  code: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
+  key: Schema.String.check(Schema.isMaxLength(64)),
+  altKey: Schema.Boolean,
+  ctrlKey: Schema.Boolean,
+  shiftKey: Schema.Boolean,
+  metaKey: Schema.Boolean,
+});
+export const DEFAULT_VOICE_SHORTCUT: VoiceShortcutBinding = {
+  code: "KeyV",
+  key: "v",
+  altKey: true,
+  ctrlKey: false,
+  shiftKey: false,
+  metaKey: false,
+};
+export const VoiceShortcutMode = Schema.Literals(["auto", "hold", "toggle"]);
+export const VOICE_DICTIONARY_MAX_ENTRIES = 100;
+export const VOICE_DICTIONARY_MAX_ALIASES = 8;
+export const VOICE_DICTIONARY_MAX_TERM_LENGTH = 128;
+const DictionaryTerm = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(VOICE_DICTIONARY_MAX_TERM_LENGTH),
+);
+export const VoiceDictionaryEntry = Schema.Struct({
+  term: DictionaryTerm,
+  aliases: Schema.optionalKey(
+    Schema.Array(DictionaryTerm).check(Schema.isMaxLength(VOICE_DICTIONARY_MAX_ALIASES)),
+  ),
+});
+export const VoiceDictionary = Schema.Array(VoiceDictionaryEntry).check(
+  Schema.isMaxLength(VOICE_DICTIONARY_MAX_ENTRIES),
+);
+const CorrectionCue = TrimmedString.check(Schema.isMaxLength(64));
+export const VoiceCleanupSettings = Schema.Struct({
+  enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  consentedAt: Schema.NullOr(IsoDateTime).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  modelSelection: Schema.NullOr(ModelSelection).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  correctionCue: CorrectionCue.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+});
+export const VoiceSkipCleanupInput = Schema.Struct({
+  captureId: Schema.optionalKey(Schema.String),
+});
+export const VoiceSkipCleanupResult = Schema.Struct({ skipped: Schema.Boolean });
+export const DictationControlAction = Schema.Literals(["start", "stop", "toggle", "cancel"]);
+export const DictationControlInput = Schema.Struct({
+  action: DictationControlAction,
+  threadId: Schema.optionalKey(Schema.String),
+  deviceId: Schema.optionalKey(DeviceId),
+});
+export const VoiceRemoteStatePhase = Schema.Literals([
+  "idle",
+  "recording",
+  "transcribing",
+  "cleaning",
+  "error",
+]);
+
 export const VoiceSettings = Schema.Struct({
+  shortcut: Schema.NullOr(VoiceShortcutBinding).pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_VOICE_SHORTCUT)),
+  ),
+  shortcutMode: VoiceShortcutMode.pipe(Schema.withDecodingDefault(Effect.succeed("auto" as const))),
+  customWords: VoiceDictionary.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  cleanup: VoiceCleanupSettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   externalDictationBridgeEnabled: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
@@ -65,6 +137,17 @@ export const VoiceSettings = Schema.Struct({
   local: VoiceLocalSttSettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
 });
 export const VoiceSettingsPatch = Schema.Struct({
+  shortcut: Schema.optionalKey(Schema.NullOr(VoiceShortcutBinding)),
+  shortcutMode: Schema.optionalKey(VoiceShortcutMode),
+  customWords: Schema.optionalKey(VoiceDictionary),
+  cleanup: Schema.optionalKey(
+    Schema.Struct({
+      enabled: Schema.optionalKey(Schema.Boolean),
+      consentedAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+      modelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+      correctionCue: Schema.optionalKey(CorrectionCue),
+    }),
+  ),
   enabled: Schema.optionalKey(Schema.Boolean),
   externalDictationBridgeEnabled: Schema.optionalKey(Schema.Boolean),
   deviceId: Schema.optionalKey(DeviceId),
@@ -208,3 +291,13 @@ export type VoiceCancelCaptureInput = typeof VoiceCancelCaptureInput.Type;
 export type VoiceCancelCaptureResult = typeof VoiceCancelCaptureResult.Type;
 export type VoiceTestEndpointInput = typeof VoiceTestEndpointInput.Type;
 export type VoiceTestEndpointResult = typeof VoiceTestEndpointResult.Type;
+export type VoiceShortcutBinding = typeof VoiceShortcutBinding.Type;
+export type VoiceShortcutMode = typeof VoiceShortcutMode.Type;
+export type VoiceDictionaryEntry = typeof VoiceDictionaryEntry.Type;
+export type VoiceCleanupSettings = typeof VoiceCleanupSettings.Type;
+export type VoiceSkipCleanupInput = typeof VoiceSkipCleanupInput.Type;
+export type VoiceSkipCleanupResult = typeof VoiceSkipCleanupResult.Type;
+export type VoiceDictionary = typeof VoiceDictionary.Type;
+export type DictationControlAction = typeof DictationControlAction.Type;
+export type DictationControlInput = typeof DictationControlInput.Type;
+export type VoiceRemoteStatePhase = typeof VoiceRemoteStatePhase.Type;

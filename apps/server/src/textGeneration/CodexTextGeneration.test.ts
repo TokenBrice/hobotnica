@@ -605,6 +605,34 @@ it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
     ),
   );
 
+  it.effect(
+    "refuses family or default model fallback for cleanTranscript when the pinned model is unlisted",
+    () =>
+      withFakeCodexEnv(
+        {
+          output: JSON.stringify({ text: "Should not run" }),
+          models: ["gpt-5.6-luna", "gpt-6-astra"],
+          defaultModel: "gpt-6-astra",
+        },
+        (textGeneration) =>
+          Effect.gen(function* () {
+            const error = yield* textGeneration
+              .cleanTranscript({
+                cwd: process.cwd(),
+                transcript: "raw transcript",
+                modelSelection: {
+                  instanceId: ProviderInstanceId.make("codex"),
+                  model: "gpt-6-luna",
+                },
+              })
+              .pipe(Effect.flip);
+            expect(error._tag).toBe("TextGenerationError");
+            expect(error.operation).toBe("cleanTranscript");
+            expect(error.detail).toContain("gpt-6-luna");
+          }),
+      ),
+  );
+
   it.effect("resolves persisted attachment ids to files for codex image inputs", () =>
     withFakeCodexEnv(
       {
@@ -768,6 +796,7 @@ it.effect.each(PREFLIGHT_PRIMARY_STATES)("text generation preflight: %s", (prima
           generateCommitMessage: () => Effect.die("unused"),
           generatePrContent: () => Effect.die("unused"),
           generateBranchName: () => Effect.die("unused"),
+          cleanTranscript: () => Effect.die("unused"),
           generateThreadTitle: (input) =>
             Effect.sync(() => {
               calls.push(input.modelSelection);
@@ -779,6 +808,7 @@ it.effect.each(PREFLIGHT_PRIMARY_STATES)("text generation preflight: %s", (prima
     const service = yield* TextGeneration.make.pipe(
       Effect.provide(
         Layer.mergeAll(
+          NodeServices.layer,
           Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
             listInstances: Effect.succeed(instances),
             getInstance: (id) =>

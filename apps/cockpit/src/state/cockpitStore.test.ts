@@ -27,7 +27,7 @@ import {
 } from "./localPersistence.ts";
 import { commandOutputKey } from "./store/commandOutput.ts";
 import { NEW_THREAD_DRAFT_KEY } from "./store/pendingLaunch.ts";
-import { defaultSetDocumentTitle } from "./store/storeHelpers.ts";
+import { defaultSetDocumentTitle, validateCockpitUiCommand } from "./store/storeHelpers.ts";
 import type { CockpitStoreDependencies } from "./store/types.ts";
 import { resolveCouncilSeatKeys } from "./store/uiSlice.ts";
 import { resetThemeSyncForTest } from "./themeSync.ts";
@@ -6162,6 +6162,35 @@ describe("cockpitStore drain, build and verification RPCs", () => {
     store.getState().reset();
   });
 
+  it("validates CLI voice state before forwarding it", () => {
+    const command = {
+      type: "voiceStateChanged",
+      source: "voice_control",
+      phase: "recording",
+      captureId: "abc",
+      targetThreadId: "one",
+      startedAtMs: 0,
+      truncatedByCap: false,
+    };
+    expect(validateCockpitUiCommand({ ...command, errorMessage: "a\u0000b" })).toEqual({
+      ...command,
+      errorMessage: "ab",
+    });
+    for (const invalid of [
+      { phase: "unknown" },
+      { captureId: " " },
+      { captureId: "x".repeat(257) },
+      { source: "external_dictation" },
+      { targetThreadId: "constructor" },
+      { startedAtMs: -1 },
+      { startedAtMs: Infinity },
+      { errorMessage: true },
+      { truncatedByCap: 1 },
+    ]) {
+      expect(validateCockpitUiCommand({ ...command, ...invalid })).toBeNull();
+    }
+  });
+
   it("bounds untrusted dictation and clears undo on edit, submission, discard and reset", async () => {
     const { store, ws } = await connectedStore();
     const requestId = ws.findRequests("cockpit.subscribeUiCommands")[0]!.id;
@@ -6191,8 +6220,19 @@ describe("cockpitStore drain, build and verification RPCs", () => {
     dictate({ source: "githobotnica" });
     dictate({ text: " \t\u202e\u0001" });
     dictate({ text: 1 });
+    dictate({ cleaned: 1 });
+    dictate({ rawText: false });
     expect(store.getState().draftsByThreadId).toEqual({});
-    dictate({ text: "ћ".repeat(20000) });
+    store.getState().updateThreadDraft("one", (draft) => ({ ...draft, text: "First" }));
+    dictate({ source: "voice_control", rawText: "\u0000" + "ћ".repeat(20000), cleaned: true });
+    expect(store.getState().draftsByThreadId.one?.text).toBe("First hello");
+    expect(store.getState().useRawDictationTranscript("two")).toBe(false);
+    expect(store.getState().useRawDictationTranscript("one")).toBe(true);
+    expect(store.getState().draftsByThreadId.one?.text).toBe("First " + "ћ".repeat(16384));
+    expect(store.getState().useRawDictationTranscript("one")).toBe(false);
+    expect(store.getState().undoLastDictation("one")).toBe(true);
+    expect(store.getState().draftsByThreadId.one?.text).toBe("First");
+    dictate({ text: "ћ".repeat(20000), mode: "replace" });
     expect(store.getState().draftsByThreadId.one?.text).toBe("ћ".repeat(16384));
     store.getState().updateThreadDraft("two", (draft) => ({ ...draft, text: "manual" }));
     expect(store.getState().lastDictationUndo?.draftKey).toBe("one");

@@ -8,7 +8,7 @@ import { act } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { registerVoiceBridge } from "./state/voiceBridge.ts";
+import { registerVoiceBridge, setVoiceShortcutRecorderActive } from "./state/voiceBridge.ts";
 import { App } from "./App.tsx";
 import { buildMessageDispatch } from "./state/cockpitHelpers.ts";
 import { beginDraftSubmission, endDraftSubmission } from "./state/boardFeedbackRouting.ts";
@@ -667,6 +667,23 @@ describe("App topmost-layer Escape arbiter", () => {
 
     pressEscape();
     expect(lightbox()).toBeNull();
+  });
+
+  it("leaves Settings open for the voice recorder to consume Escape", async () => {
+    await act(async () => {
+      root.render(<App />);
+      useCockpitStore.getState().openSettingsModal("voice");
+      await vi.dynamicImportSettled();
+    });
+    setVoiceShortcutRecorderActive(true);
+    try {
+      pressEscape();
+      expect(useCockpitStore.getState().settingsModalOpen).toBe(true);
+    } finally {
+      setVoiceShortcutRecorderActive(false);
+    }
+    pressEscape();
+    expect(useCockpitStore.getState().settingsModalOpen).toBe(false);
   });
 
   it("closes overlays before cancelling voice even with the composer focused", async () => {

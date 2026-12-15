@@ -11,4 +11,4 @@ Open `userdata/settings.json` from **Settings → General → System** (**Open s
 - **OpenAI-compatible (`openaiCompatible`)**: Works with OpenAI, OpenRouter, or local OpenAI-compatible endpoints (such as Ollama at `http://localhost:11434/v1` or LM Studio on the host).
 - **Anthropic (`anthropic`)**: Calls the Anthropic Messages API directly with an API key.
 
-Disabling or removing a configured generator falls back automatically to an enabled coding provider on the server.
+For background tasks, disabling or removing a configured generator falls back automatically to an enabled coding provider on the server. [Voice transcript cleanup](./voice.md#transcript-cleanup-optional) uses only the model you explicitly select and returns the raw transcript if it fails.
