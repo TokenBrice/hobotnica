@@ -1,5 +1,6 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
@@ -121,13 +122,12 @@ describe("server CI test jobs", () => {
   });
 
   it("lists the serial project as empty when the serial allowlist is empty", () => {
-    const config = NodePath.join(
-      serverDir,
-      `.serial-empty-${process.pid}-${tempConfigSequence++}.config.ts`,
-    );
+    const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-serial-empty-"));
+    const config = NodePath.join(tempDir, `serial-empty-${tempConfigSequence++}.config.ts`);
+    const serverConfigUrl = NodeURL.pathToFileURL(NodePath.join(serverDir, "vite.config.ts")).href;
     NodeFS.writeFileSync(
       config,
-      `import config from "./vite.config.ts";
+      `import config from ${JSON.stringify(serverConfigUrl)};
 
 export default {
   ...config,
@@ -160,7 +160,7 @@ export default {
       );
       expect(JSON.parse(json)).toEqual([]);
     } finally {
-      NodeFS.rmSync(config, { force: true });
+      NodeFS.rmSync(tempDir, { recursive: true, force: true });
     }
   });
 

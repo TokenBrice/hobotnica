@@ -26,10 +26,9 @@ vi.mock("node:child_process", { spy: true });
 const layer = Layer.merge(configTest("t3-answer-paths-"), DocumentText.layer).pipe(
   Layer.provideMerge(NodeServices.layer),
 );
-// Keep one real CLI parity spawn per format family; other rows exercise the in-process extractor.
-const ensureExtractedSidecar = (path: string, content: string, spawn: boolean) =>
+// Assert real CLI sidecar parity on representative and limit-sized documents per format family.
+const assertCliSidecarParity = (path: string, content: string) =>
   Effect.gen(function* () {
-    if (!spawn) NodeFS.writeFileSync(path + ".txt", content);
     const documents = yield* DocumentText.DocumentText;
     expect(yield* documents.ensure(path)).toBe(path + ".txt");
     expect(NodeFS.readFileSync(path + ".txt", "utf8")).toBe(content);
@@ -438,7 +437,9 @@ describe("question answer paths", () => {
       const path = NodePath.join(config.attachmentsDir, `${name}.rtf`);
       NodeFS.writeFileSync(path, source);
       expect(yield* Effect.promise(() => extractDocumentText(path, ".rtf"))).toBe(expected);
-      yield* ensureExtractedSidecar(path, expected, name === "page-specific headers and footers");
+      if (name === "page-specific headers and footers") {
+        yield* assertCliSidecarParity(path, expected);
+      }
     }).pipe(Effect.provide(layer)),
   );
 
@@ -1864,9 +1865,10 @@ describe("question answer paths", () => {
           expect(extracted.match(/\[Extracted text truncated/g)?.length ?? 0).toBeLessThanOrEqual(
             1,
           );
-          const spawn = !cliParity.has(item.ext);
-          cliParity.add(item.ext);
-          yield* ensureExtractedSidecar(path, extracted, spawn);
+          if (!cliParity.has(item.ext)) {
+            cliParity.add(item.ext);
+            yield* assertCliSidecarParity(path, extracted);
+          }
         }
         if (item.ext === "docx") {
           end.writeUInt16LE(2049, 8);
@@ -1915,7 +1917,6 @@ describe("question answer paths", () => {
         expect(yield* Effect.promise(() => extractDocumentText(encodedPath, ".rtf"))).toBe(
           expected,
         );
-        yield* ensureExtractedSidecar(encodedPath, expected, false);
       }
       const notebookPath = NodePath.join(config.attachmentsDir, "limited.ipynb");
       NodeFS.writeFileSync(
@@ -1928,7 +1929,7 @@ describe("question answer paths", () => {
       expect(notebookLimited).toContain("## Cell 10000");
       expect(notebookLimited).not.toContain("## Cell 10001");
       expect(notebookLimited.match(/\[Extracted text truncated/g)).toHaveLength(1);
-      yield* ensureExtractedSidecar(notebookPath, notebookLimited, false);
+      yield* assertCliSidecarParity(notebookPath, notebookLimited);
       const progressPath = NodePath.join(config.attachmentsDir, "progress.ipynb");
       NodeFS.writeFileSync(
         progressPath,
@@ -2011,7 +2012,7 @@ describe("question answer paths", () => {
       expect(whitespaceTruncated).toBe(
         "First\n\n[Extracted text truncated at document extraction limits.]",
       );
-      yield* ensureExtractedSidecar(path, whitespaceTruncated, false);
+      yield* assertCliSidecarParity(path, whitespaceTruncated);
       NodeFS.truncateSync(path, 17 * 1024 * 1024);
       yield* Effect.promise(async () => {
         expect(await extractDocumentText(path, ".rtf")).toContain("[Extracted text truncated");
