@@ -95,12 +95,19 @@ export function PaneHeading({
           ))}
         </span>
       </span>
-      <ProjectFavicon project={project ?? null} title={project?.title ?? t("Scratch")} size="sm" />
-      <span className="night-project truncate" title={project?.title}>
-        {project?.title ?? t("Scratch")}
+      <span
+        data-header-project-detail="favicon"
+        className="inline-flex shrink-0 items-center"
+        title={project?.title ?? t("Scratch")}
+      >
+        <ProjectFavicon
+          project={project ?? null}
+          title={project?.title ?? t("Scratch")}
+          size="sm"
+        />
       </span>
       {titleSlot ? <div className="night-title">{titleSlot}</div> : null}
-      <div className="night-checkout">{children}</div>
+      {children ? <div className="night-checkout">{children}</div> : null}
       <span data-state={status} className="night-state">
         {statusLabel}
       </span>

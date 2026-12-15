@@ -245,6 +245,7 @@ describe("localPersistence", () => {
     expect(readPersistedUiPrefs(storage)).toEqual(DEFAULT_PERSISTED_UI_PREFS);
     expect(readPersistedUiPrefs(storage)).toEqual({
       showRawDelegationTools: false,
+      summarizeRoutineTools: false,
       streamWidth: "comfortable",
       sidebarCollapsed: false,
       settledShelfExpanded: false,
@@ -265,6 +266,7 @@ describe("localPersistence", () => {
     ).toBe(true);
     expect(readPersistedUiPrefs(storage)).toEqual({
       showRawDelegationTools: true,
+      summarizeRoutineTools: false,
       streamWidth: "wide",
       sidebarCollapsed: true,
       settledShelfExpanded: true,
@@ -304,6 +306,7 @@ describe("localPersistence", () => {
     ).toBe(true);
     expect(readPersistedUiPrefs(storage)).toEqual({
       showRawDelegationTools: false,
+      summarizeRoutineTools: false,
       streamWidth: "comfortable",
       sidebarCollapsed: false,
       settledShelfExpanded: false,
@@ -317,6 +320,7 @@ describe("localPersistence", () => {
       PERSISTENCE_KEYS.prefs,
       JSON.stringify({
         showRawDelegationTools: true,
+        summarizeRoutineTools: "yes",
         streamWidth: "ultra-mega",
         sidebarCollapsed: "yes",
         settledShelfExpanded: 1,
@@ -325,6 +329,7 @@ describe("localPersistence", () => {
     );
     expect(readPersistedUiPrefs(storage)).toEqual({
       showRawDelegationTools: true,
+      summarizeRoutineTools: false,
       streamWidth: "comfortable",
       sidebarCollapsed: false,
       settledShelfExpanded: false,
@@ -334,8 +339,13 @@ describe("localPersistence", () => {
     expect(resolveCockpitUiPrefs(null)).toEqual(DEFAULT_PERSISTED_UI_PREFS);
 
     expect(
-      writeCockpitUiPrefs({ showRawDelegationTools: false, hudIntensity: "overdrive" }, storage),
+      writeCockpitUiPrefs(
+        { showRawDelegationTools: false, summarizeRoutineTools: true, hudIntensity: "overdrive" },
+        storage,
+      ),
     ).toBe(true);
+    expect(readCockpitUiPrefs(storage).summarizeRoutineTools).toBe(true);
+    expect(readPersistedUiPrefs(storage).summarizeRoutineTools).toBe(true);
     expect(readCockpitUiPrefs(storage).hudIntensity).toBe("overdrive");
     expect(readPersistedUiPrefs(storage).hudIntensity).toBe("overdrive");
     storage.data.set(PERSISTENCE_KEYS.prefs, JSON.stringify({ hudIntensity: "max" }));

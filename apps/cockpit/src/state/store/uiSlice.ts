@@ -306,7 +306,8 @@ export function createUiSlice(ctx: StoreContext) {
           : {}),
       })),
 
-    setSynapseNarrativeFocus: (synapseNarrativeFocus) => set({ synapseNarrativeFocus }),
+    setSynapseNarrativeFocus: (synapseNarrativeFocus) =>
+      updateUiPrefs({ summarizeRoutineTools: synapseNarrativeFocus }, { synapseNarrativeFocus }),
 
     setSelectedWaveIdForThread: (threadId, waveId) =>
       set((state) => {

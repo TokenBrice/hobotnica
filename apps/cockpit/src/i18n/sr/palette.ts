@@ -203,6 +203,7 @@ export default {
   "Auto-settle enabled": "Аутоматско завршавање укључено",
   "Keep active": "Задржи активно",
   "Open workspace in editor": "Отвори радни простор у уређивачу",
+  "Open in GitHobotnica": "Отвори у GitHobotnica",
   "Stopping...": "Заустављање...",
   "Force stop": "Принудно заустави",
   "Actions for {title}": "Радње за {title}",

@@ -138,16 +138,6 @@
   border-color: var(--pane-signal);
   font-weight: 700;
 }
-.night-project {
-  min-width: 0;
-  flex: 0 1 auto;
-  max-width: min(18cqi, 150px);
-  color: var(--ink-prose);
-  font-weight: 600;
-}
-[data-pane-active="true"] .night-project {
-  color: var(--ink-primary);
-}
 .night-title {
   display: flex;
   align-items: center;
@@ -176,22 +166,9 @@
   text-transform: none;
   letter-spacing: normal;
 }
-.night-checkout [data-thread-checkout] {
-  min-width: 0;
-  max-width: min(24cqi, 180px);
-  padding-block: 2px;
-}
-.night-checkout [data-thread-checkout][data-checkout-drift="true"] {
-  flex: 0 1 auto;
-  max-width: min(26cqi, 150px);
-}
 @container header (width < 720px) {
   [data-split] .hud-hdr-label {
     display: none;
-  }
-  .night-checkout [data-thread-checkout] {
-    max-width: 24cqi;
-    font-size: var(--t-label);
   }
   .night-checkout [data-blocked-stage] > button {
     padding-inline: 2px;
@@ -203,11 +180,9 @@
   }
 }
 @container header (width < 520px) {
-  /* Collapse branch/drift labels and PR circuit to accessible icons and fold secondary actions into overflow. */
-  [data-split] .night-project,
+  /* Collapse PR circuit to accessible icons and fold secondary actions into overflow. */
   [data-split] .hud-hdr-fold,
   [data-split] .hud-hdr-tight,
-  [data-split] .night-checkout [data-thread-checkout] > span,
   [data-split] .night-checkout [data-pr-circuit="true"],
   [data-split] .night-checkout [data-blocked-stage] .tabular-nums {
     display: none;
@@ -216,11 +191,9 @@
     flex: none;
     overflow: visible;
   }
-  [data-split] .night-checkout [data-thread-checkout],
   [data-split] .night-checkout [data-blocked-stage] {
     flex-shrink: 0;
   }
-  [data-split] .night-checkout [data-thread-checkout],
   [data-split] .night-checkout [data-blocked-stage] > button {
     padding-inline: 4px;
     gap: 0;
@@ -545,12 +518,7 @@
   }
 }
 [data-chat-focus]
-  :is(
-    .hud-operator-head,
-    .hud-operator-caret,
-    [data-narrative-focus-toggle],
-    [data-context-instrument-tone="default"]
-  ) {
+  :is(.hud-operator-head, .hud-operator-caret, [data-context-instrument-tone="default"]) {
   display: none;
 }
 [data-chat-focus] .hud-operator-frame {
@@ -603,10 +571,6 @@
 }
 [data-chat-pane][data-split] [data-quote-trigger] {
   color: var(--pane-signal);
-}
-[data-chat-pane][data-split] [data-thread-checkout]:not([data-checkout-drift]) {
-  color: var(--ink-secondary);
-  background: color-mix(in oklab, var(--surface-rail) 82%, transparent);
 }
 @media (prefers-reduced-motion: reduce) {
   [data-chat-pane],

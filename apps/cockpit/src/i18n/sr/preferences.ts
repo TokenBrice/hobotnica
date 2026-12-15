@@ -199,6 +199,9 @@ export default {
   "Stream width": "Ширина тока",
   "Maximum reading measure for the thread stream and composer.":
     "Највећа ширина за читање тока нити и поља за поруку.",
+  "Summarize routine tools": "Сажми рутинске алате",
+  "Group consecutive routine tool calls into compact summaries in the timeline.":
+    "Групише узастопне рутинске позиве алата у сажете прегледе у разговору.",
   "Show raw delegation tool calls in timeline":
     "Прикажи изворне позиве алата за делегирање у разговору",
   "Display low-level subagent dispatch and status tool rows alongside wave cards.":

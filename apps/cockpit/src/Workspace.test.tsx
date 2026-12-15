@@ -85,9 +85,8 @@ describe("independent conversation workspace", () => {
     expect(count()).toBe("3");
     for (const id of ["alpha", "beta", "gamma"]) {
       const pane = container.querySelector(`[data-chat-pane="${id}"]`)!;
-      expect(pane.querySelector(".night-identity [data-thread-checkout]")?.textContent).toContain(
-        "fix/" + id,
-      );
+      expect(pane.querySelector(".night-identity [data-thread-checkout]")).toBeNull();
+      expect(pane.querySelector(".night-recipient")?.textContent).toContain("fix/" + id);
       expect(pane.querySelector(".hud-hdr-title")?.textContent).toContain("Review");
       act(() => input(id).focus());
       act(() => setNativeValue(input(id), "message to " + id));

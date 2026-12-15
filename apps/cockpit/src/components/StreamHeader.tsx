@@ -6,9 +6,6 @@ import {
   Archive,
   ArchiveRestore,
   Columns2,
-  FolderGit2,
-  GitBranch,
-  ListCollapse,
   MoreHorizontal,
   OctagonX,
   PanelLeft,
@@ -30,12 +27,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
-import {
-  formatCompactTokens,
-  isGitHobotnicaAvailable,
-  newClientId,
-  resolvePreferredEditor,
-} from "../state/cockpitHelpers.ts";
+import { formatCompactTokens, newClientId } from "../state/cockpitHelpers.ts";
 import { useShallow } from "zustand/react/shallow";
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
@@ -153,7 +145,6 @@ export const StreamHeader = memo(function StreamHeader({
   const t = useT("navigation");
   const overflowMenuLabel = t("Thread actions");
   const connectionState = useCockpitStore((state) => state.connectionState);
-  const availableEditors = useCockpitStore((state) => state.serverConfig.config?.availableEditors);
   const threadsById = useCockpitStore((state) => state.shell.threadsById);
   const activeThreadId = useCockpitStore((state) => threadId ?? state.activeThreadId);
   const shellThread = useCockpitStore((state) =>
@@ -189,13 +180,9 @@ export const StreamHeader = memo(function StreamHeader({
   const stopping = useCockpitStore(
     (state) => activeRun && state.pendingStops.get(activeRun.id) === "force",
   );
-  const openInEditor = useCockpitStore((state) => state.openInEditor);
   const setFleetRailOpen = useCockpitStore((state) => state.setFleetRailOpen);
   const inspectSubagent = useCockpitStore((state) => state.inspectSubagent);
   const setCompareOpen = useCockpitStore((state) => state.setCompareOpen);
-  const synapseNarrativeFocus = useCockpitStore((state) => state.synapseNarrativeFocus);
-  const setSynapseNarrativeFocus = useCockpitStore((state) => state.setSynapseNarrativeFocus);
-  const showRawDelegationTools = useCockpitStore((state) => state.uiPrefs.showRawDelegationTools);
   const setActiveLens = useCockpitStore((state) => state.setActiveLens);
   const returnToInterruptedWork = useCockpitStore((state) => state.returnToInterruptedWork);
   const returnLabel = useCockpitStore((state) => {
@@ -220,7 +207,6 @@ export const StreamHeader = memo(function StreamHeader({
   const menuWasOpenOnPressRef = useRef(false);
   const fleetToggleRef = useRef<HTMLButtonElement | null>(null);
   const compareToggleRef = useRef<HTMLButtonElement | null>(null);
-  const narrativeToggleRef = useRef<HTMLButtonElement | null>(null);
   const contextContainerRef = useRef<HTMLDivElement | null>(null);
   const contextTriggerRef = useRef<HTMLButtonElement | null>(null);
   const titleButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -252,10 +238,15 @@ export const StreamHeader = memo(function StreamHeader({
 
   const cwd = thread ? (thread.worktreePath ?? project?.workspaceRoot ?? null) : null;
   const activeRunId = activeRun?.id ?? null;
+  const showPullRequest =
+    thread !== null &&
+    ((thread.pullRequests?.length ?? 0) > 0 ||
+      thread.linkedPullRequest != null ||
+      thread.branchPullRequest != null);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- reads the live Git checkout for drift against the recorded branch; re-reads after each run and reconnect
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- reads the live Git checkout for PR drift against the recorded branch; re-reads after each run and reconnect
   useEffect(() => {
-    if (cwd === null || connectionState !== "connected") return;
+    if (!showPullRequest || cwd === null || connectionState !== "connected") return;
     let cancelled = false;
     void listVcsRefs(cwd, { refKind: "local", limit: 1 })
       .then((result) => {
@@ -276,7 +267,7 @@ export const StreamHeader = memo(function StreamHeader({
     return () => {
       cancelled = true;
     };
-  }, [cwd, activeRunId, connectionState, listVcsRefs]);
+  }, [showPullRequest, cwd, activeRunId, connectionState, listVcsRefs]);
 
   const fleetSummary = useMemo(
     () => summarizeFleet(fleetAgents, threadsById),
@@ -360,69 +351,6 @@ export const StreamHeader = memo(function StreamHeader({
     ).catch(() => undefined);
   };
 
-  const handleOpenWorkspace = () => {
-    if (!cwd) return;
-    const editor = resolvePreferredEditor(availableEditors);
-    void openInEditor({ editor, cwd }).catch(() => undefined);
-  };
-
-  const effectiveBranch =
-    observedCheckout?.cwd === cwd && observedCheckout.isRepo && observedCheckout.branch
-      ? observedCheckout.branch
-      : thread.branch || undefined;
-  const primaryPrNumber =
-    thread.pullRequests?.[0]?.number ??
-    thread.linkedPullRequest?.number ??
-    thread.branchPullRequest?.number;
-  const canOpenGitHobotnica = cwd !== null && isGitHobotnicaAvailable(availableEditors);
-
-  const handleOpenInGitHobotnica = () => {
-    if (!cwd || !canOpenGitHobotnica) return;
-    void openInEditor({
-      editor: "githobotnica",
-      cwd,
-      ...(effectiveBranch ? { branch: effectiveBranch } : {}),
-      ...(primaryPrNumber !== undefined ? { prNumber: primaryPrNumber } : {}),
-      threadId: thread.id,
-    }).catch(() => undefined);
-  };
-
-  const handleBranchContextMenu = (event: ReactMouseEvent<HTMLButtonElement>) => {
-    if (prefersNativeContextMenu(event)) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const { x, y } = resolveContextMenuCoords(event, event.currentTarget);
-    const items = [
-      {
-        kind: "action" as const,
-        id: "open-workspace-editor",
-        label: t("Open in editor"),
-        disabled: cwd === null,
-        onSelect: handleOpenWorkspace,
-      },
-      ...(canOpenGitHobotnica
-        ? [
-            {
-              kind: "action" as const,
-              id: "open-in-githobotnica",
-              label: t("Open in GitHobotnica"),
-              onSelect: handleOpenInGitHobotnica,
-            },
-          ]
-        : []),
-    ];
-    openContextMenu(
-      x,
-      y,
-      {
-        kind: "custom",
-        label: t("Branch actions"),
-        items,
-      },
-      { returnFocusTo: event.currentTarget },
-    );
-  };
-
   const openThreadMenu = (x: number, y: number, options?: OpenContextMenuOptions) => {
     openContextMenu(
       x,
@@ -454,16 +382,6 @@ export const StreamHeader = memo(function StreamHeader({
         label: compareOpen ? t("Close Council Compare") : t("Council Compare"),
         shortcut: SHORTCUT.council,
         onSelect: handleToggleCompare,
-      });
-    }
-    if (hidden(narrativeToggleRef.current)) {
-      items.push({
-        kind: "action",
-        id: "header-narrative-focus",
-        label: synapseNarrativeFocus
-          ? t("Show individual routine tools")
-          : t("Summarize routine tools"),
-        onSelect: () => setSynapseNarrativeFocus(!synapseNarrativeFocus),
       });
     }
     return items;
@@ -531,20 +449,8 @@ export const StreamHeader = memo(function StreamHeader({
 
   const observed =
     observedCheckout?.cwd === cwd && observedCheckout.isRepo ? observedCheckout : null;
-  const showPullRequest =
-    (thread.pullRequests?.length ?? 0) > 0 ||
-    thread.linkedPullRequest != null ||
-    thread.branchPullRequest != null;
   const checkoutDrift =
-    thread.branch !== null && observed !== null && observed.branch !== thread.branch
-      ? t("Launched on {branch}", { branch: thread.branch })
-      : null;
-  const checkoutLabel =
-    checkoutDrift !== null
-      ? (observed?.branch ?? t("detached HEAD"))
-      : thread.branch ||
-        observed?.branch ||
-        (observed ? t("detached HEAD") : thread.worktreePath ? t("worktree") : null);
+    thread.branch !== null && observed !== null && observed.branch !== thread.branch;
 
   const displayTitle = thread.title || t("Untitled thread");
 
@@ -552,43 +458,13 @@ export const StreamHeader = memo(function StreamHeader({
     totalAgentCount > 0 && fleetSummary.worstTone === "needs_you" && !effectiveFleetVisible;
   const showFleetToggle = totalAgentCount > 0 || effectiveFleetVisible;
 
-  const checkout = (
-    <>
-      {checkoutLabel !== null ? (
-        <button
-          type="button"
-          onClick={handleOpenWorkspace}
-          onContextMenu={handleBranchContextMenu}
-          aria-label={t("Open thread workspace in editor")}
-          title={checkoutDrift ?? checkoutLabel}
-          data-thread-checkout=""
-          data-checkout-drift={checkoutDrift !== null ? "true" : undefined}
-          className={`inline-flex min-w-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-1 font-mono text-xs ${
-            checkoutDrift !== null
-              ? "max-w-[180px] shrink-0 border border-[var(--status-needs-you)]/45 bg-[var(--status-needs-you-surface)] text-[var(--status-needs-you)] hover:bg-[var(--status-needs-you)]/20"
-              : "max-w-[150px] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-          }`}
-        >
-          {checkoutDrift !== null ? (
-            <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
-          ) : thread.worktreePath ? (
-            <FolderGit2 className="h-3 w-3 shrink-0" />
-          ) : (
-            <GitBranch className="h-3 w-3 shrink-0" />
-          )}
-          <span className="truncate">{checkoutLabel}</span>
-        </button>
-      ) : null}
-
-      {showPullRequest ? (
-        <PanelErrorBoundary panelName={t("Pull Requests")} inline={true}>
-          <Suspense fallback={null}>
-            <PullRequestPill thread={thread} checkoutDrift={checkoutDrift !== null} />
-          </Suspense>
-        </PanelErrorBoundary>
-      ) : null}
-    </>
-  );
+  const checkout = showPullRequest ? (
+    <PanelErrorBoundary panelName={t("Pull Requests")} inline={true}>
+      <Suspense fallback={null}>
+        <PullRequestPill thread={thread} checkoutDrift={checkoutDrift} />
+      </Suspense>
+    </PanelErrorBoundary>
+  ) : null;
 
   const titleCluster = (
     <>
@@ -767,32 +643,6 @@ export const StreamHeader = memo(function StreamHeader({
         </div>
       ) : null}
 
-      {!showRawDelegationTools ? (
-        <button
-          ref={narrativeToggleRef}
-          type="button"
-          data-narrative-focus-toggle=""
-          onClick={() => setSynapseNarrativeFocus(!synapseNarrativeFocus)}
-          aria-pressed={synapseNarrativeFocus}
-          aria-label={t("Summarize routine tools")}
-          title={
-            synapseNarrativeFocus
-              ? t("Show individual routine tools")
-              : t("Summarize routine tools")
-          }
-          className={`hud-hdr-bracket hud-hdr-fold inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-2 font-mono text-2xs transition-colors ${
-            synapseNarrativeFocus
-              ? "bg-[var(--syn-cyan-surface)] text-[var(--syn-cyan)]"
-              : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-          }`}
-        >
-          <ListCollapse className="h-3 w-3 shrink-0" aria-hidden="true" />
-          <span className="hud-hdr-label hidden @[560px]/header:inline">
-            {synapseNarrativeFocus ? t("Grouped") : t("Tools")}
-          </span>
-        </button>
-      ) : null}
-
       {showFleetToggle ? (
         <button
           ref={fleetToggleRef}
@@ -967,27 +817,10 @@ export const StreamHeader = memo(function StreamHeader({
         <span
           data-header-project-detail="favicon"
           className="hud-hdr-tight inline-flex shrink-0 items-center"
-          title={project?.workspaceRoot}
+          title={project ? `${project.title} · ${project.workspaceRoot}` : t("Scratch")}
         >
           <ProjectFavicon project={project} title={project?.title ?? t("Scratch")} size="sm" />
         </span>
-
-        {project ? (
-          <>
-            <span
-              data-header-project-detail="title"
-              className="hud-hdr-project min-w-0 max-w-[140px] truncate text-xs text-[var(--ink-muted)]"
-            >
-              {project.title}
-            </span>
-            <span
-              aria-hidden="true"
-              className="hud-hdr-project shrink-0 text-xs text-[var(--ink-faint)]"
-            >
-              /
-            </span>
-          </>
-        ) : null}
 
         {titleCluster}
         {checkout}

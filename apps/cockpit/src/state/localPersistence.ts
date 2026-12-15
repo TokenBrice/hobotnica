@@ -49,6 +49,7 @@ const DEFAULT_HUD_INTENSITY: HudIntensity = "tactical";
 
 export interface CockpitUiPrefs {
   readonly showRawDelegationTools: boolean;
+  readonly summarizeRoutineTools?: boolean;
   readonly streamWidth?: CockpitStreamWidth;
   readonly sidebarCollapsed?: boolean;
   readonly settledShelfExpanded?: boolean;
@@ -58,6 +59,7 @@ export interface CockpitUiPrefs {
 
 export interface PersistedUiPrefs {
   readonly showRawDelegationTools: boolean;
+  readonly summarizeRoutineTools: boolean;
   readonly streamWidth: CockpitStreamWidth;
   readonly sidebarCollapsed: boolean;
   readonly settledShelfExpanded: boolean;
@@ -71,6 +73,7 @@ export const DEFAULT_COCKPIT_UI_PREFS: CockpitUiPrefs = {
 
 export const DEFAULT_PERSISTED_UI_PREFS: PersistedUiPrefs = {
   showRawDelegationTools: false,
+  summarizeRoutineTools: false,
   streamWidth: "comfortable",
   sidebarCollapsed: false,
   settledShelfExpanded: false,
@@ -501,6 +504,7 @@ export function resolveCockpitUiPrefs(
 ): PersistedUiPrefs {
   return {
     showRawDelegationTools: prefs?.showRawDelegationTools === true,
+    summarizeRoutineTools: prefs?.summarizeRoutineTools === true,
     streamWidth: isValidStreamWidth(prefs?.streamWidth) ? prefs.streamWidth : "comfortable",
     sidebarCollapsed: prefs?.sidebarCollapsed === true,
     settledShelfExpanded: prefs?.settledShelfExpanded === true,
@@ -517,6 +521,9 @@ export function readCockpitUiPrefs(storage?: StorageLike | null): CockpitUiPrefs
   const record = parsed as Readonly<Record<string, unknown>>;
   return {
     showRawDelegationTools: record.showRawDelegationTools === true,
+    ...(typeof record.summarizeRoutineTools === "boolean"
+      ? { summarizeRoutineTools: record.summarizeRoutineTools }
+      : {}),
     ...(isValidStreamWidth(record.streamWidth) ? { streamWidth: record.streamWidth } : {}),
     ...(typeof record.sidebarCollapsed === "boolean"
       ? { sidebarCollapsed: record.sidebarCollapsed }
@@ -534,6 +541,9 @@ export function readCockpitUiPrefs(storage?: StorageLike | null): CockpitUiPrefs
 export function writeCockpitUiPrefs(prefs: CockpitUiPrefs, storage?: StorageLike | null): boolean {
   return safeWriteJson(resolveStorage(storage), PERSISTENCE_KEYS.prefs, {
     showRawDelegationTools: prefs.showRawDelegationTools === true,
+    ...(typeof prefs.summarizeRoutineTools === "boolean"
+      ? { summarizeRoutineTools: prefs.summarizeRoutineTools }
+      : {}),
     ...(isValidStreamWidth(prefs.streamWidth) ? { streamWidth: prefs.streamWidth } : {}),
     ...(typeof prefs.sidebarCollapsed === "boolean"
       ? { sidebarCollapsed: prefs.sidebarCollapsed }

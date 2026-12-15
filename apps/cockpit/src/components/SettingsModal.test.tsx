@@ -1297,14 +1297,22 @@ describe("SettingsModal", () => {
         uiPrefs: { ...state.uiPrefs, showRawDelegationTools: show },
       }));
     });
+    const setSynapseNarrativeFocus = vi.fn((enabled: boolean) => {
+      useCockpitStore.setState((state) => ({
+        synapseNarrativeFocus: enabled,
+        uiPrefs: { ...state.uiPrefs, summarizeRoutineTools: enabled },
+      }));
+    });
 
     useCockpitStore.setState({
       providers: [codex],
       settings,
       serverConfig: makeServerConfigState(settings, [codex]),
-      uiPrefs: { showRawDelegationTools: false },
+      uiPrefs: { showRawDelegationTools: false, summarizeRoutineTools: false },
+      synapseNarrativeFocus: false,
       updateSettings,
       setShowRawDelegationTools,
+      setSynapseNarrativeFocus,
     });
 
     act(() => {
@@ -1323,6 +1331,16 @@ describe("SettingsModal", () => {
     expect(updateSettings).toHaveBeenCalledWith({
       patch: { defaultRuntimeMode: "full-access" },
     });
+
+    const summarizeSwitch = container.querySelector<HTMLButtonElement>(
+      'button[role="switch"]#settings-summarize-routine-tools',
+    )!;
+    expect(summarizeSwitch).not.toBeNull();
+    expect(summarizeSwitch.getAttribute("aria-checked")).toBe("false");
+    act(() => {
+      summarizeSwitch.click();
+    });
+    expect(setSynapseNarrativeFocus).toHaveBeenCalledWith(true);
 
     const rawSwitch = container.querySelector<HTMLButtonElement>(
       'button[role="switch"]#settings-raw-delegation-tools',

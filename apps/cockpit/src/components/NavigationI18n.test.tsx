@@ -255,10 +255,13 @@ describe("Navigation Serbian Cyrillic localization", () => {
     ).toContain("Контекст:");
     expect(container.textContent).toContain("Флота");
 
-    // Thread title, project title, and git branch stay untouched.
-    expect(container.textContent).toContain("Hobotnica");
+    // Thread title and project favicon tooltip stay untouched; project name text and branch chip are omitted.
+    expect(
+      container.querySelector('[data-header-project-detail="favicon"]')?.getAttribute("title"),
+    ).toContain("Hobotnica");
+    expect(container.querySelector('[data-header-project-detail="title"]')).toBeNull();
+    expect(container.querySelector("[data-thread-checkout]")).toBeNull();
     expect(container.textContent).toContain("Refactor router");
-    expect(container.textContent).toContain("feat/router-v2");
   });
 
   it("localizes PaneSwitcher, ReplacePaneDialog, and PaneHeading while keeping canonical data-state", async () => {

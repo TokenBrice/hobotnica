@@ -9,7 +9,7 @@ import type {
   WireVcsListRefsResult,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { App } from "../App.tsx";
@@ -248,12 +248,16 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
     expect(header?.innerHTML).not.toContain("max-w-[var(--stream-measure)]");
     expect(header?.querySelector(".flex-nowrap")).not.toBeNull();
 
-    // ProjectFavicon renders ProjectMonogram inside workspaceRoot tooltip wrapper and breadcrumb shows project / title.
+    // ProjectFavicon renders ProjectMonogram inside project tooltip wrapper; project name text and branch chip are omitted.
     const monogram = header?.querySelector('[data-slot="project-monogram"]');
     expect(monogram).not.toBeNull();
-    expect(monogram?.closest("[title]")?.getAttribute("title")).toBe("/workspace/hobotnica");
-    expect(header?.textContent).toContain("Hobotnica");
-    expect(header?.textContent).toContain("/");
+    expect(monogram?.closest("[title]")?.getAttribute("title")).toBe(
+      "Hobotnica · /workspace/hobotnica",
+    );
+    expect(header?.querySelector('[data-header-project-detail="title"]')).toBeNull();
+    expect(header?.querySelector("[data-thread-checkout]")).toBeNull();
+    expect(header?.querySelector("[data-narrative-focus-toggle]")).toBeNull();
+    expect(header?.textContent).not.toContain("Hobotnica");
     expect(header?.textContent).toContain("Implement single-row stream header");
 
     // Nav opener works when showNavToggle && onOpenNav are passed.
@@ -1226,7 +1230,7 @@ describe("StreamHeader lastError and overlay drawers", () => {
   });
 });
 
-describe("StreamHeader destination and checkout drift", () => {
+describe("StreamHeader destination and PR checkout drift", () => {
   let container: HTMLDivElement;
   let root: Root;
   useCockpitTestRoot((view) => ({ container, root } = view), {
@@ -1253,65 +1257,25 @@ describe("StreamHeader destination and checkout drift", () => {
       root.render(<StreamHeader fleetVisible={false} />);
       await Promise.resolve();
     });
-    return container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Open thread workspace in editor"]',
-    );
   }
 
-  it("keeps the branch chip visible at every header width, folds the project name only in narrow slots, and stays calm when the checkout matches", async () => {
+  it("omits project name text, branch chip, and routine tools toggle from the header and skips VCS ref checks when no PR is linked", async () => {
     const listVcsRefs = vi.fn().mockResolvedValue(
       refsResult({
         refs: [{ name: "feat/launch", current: true, isDefault: false, worktreePath: "/repo" }],
       }),
     );
-    const chip = await renderHeader(listVcsRefs);
-    expect(listVcsRefs).toHaveBeenCalledWith("/repo", { refKind: "local", limit: 1 });
-    expect(chip?.className).toContain("inline-flex");
-    expect(chip?.className).not.toContain("hidden");
-    expect(chip?.className).not.toContain("@[640px]/header");
-    expect(chip?.textContent).toBe("feat/launch");
-    expect(chip?.hasAttribute("data-checkout-drift")).toBe(false);
-    const projectName = Array.from(container.querySelectorAll("header span")).find(
-      (span) => span.textContent === "Hobotnica",
-    );
-    expect(projectName?.className).not.toContain("hidden");
-    expect(projectName?.className).toContain("hud-hdr-project");
+    await renderHeader(listVcsRefs);
+    expect(listVcsRefs).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-header-project-detail="favicon"]')).not.toBeNull();
+    expect(container.querySelector('[data-header-project-detail="title"]')).toBeNull();
+    expect(container.querySelector("[data-thread-checkout]")).toBeNull();
+    expect(container.querySelector("[data-narrative-focus-toggle]")).toBeNull();
+    expect(container.querySelector("header")?.textContent).not.toContain("feat/launch");
+    expect(container.querySelector("header")?.textContent).not.toContain("Hobotnica");
   });
 
-  it("shows an amber drift indicator when the live checkout moved to another branch", async () => {
-    const chip = await renderHeader(
-      vi.fn().mockResolvedValue(
-        refsResult({
-          refs: [{ name: "main", current: true, isDefault: true, worktreePath: "/repo" }],
-        }),
-      ),
-    );
-    expect(chip?.getAttribute("data-checkout-drift")).toBe("true");
-    expect(chip?.getAttribute("title")).toBe("Launched on feat/launch");
-    expect(chip?.className).toContain("text-[var(--status-needs-you)]");
-    expect(chip?.textContent).toBe("main");
-  });
-
-  it("reports detached HEAD as drift and labels an unrecorded detached checkout", async () => {
-    const detached = vi.fn().mockResolvedValue(
-      refsResult({
-        refs: [{ name: "main", current: false, isDefault: true, worktreePath: null }],
-      }),
-    );
-    const chip = await renderHeader(detached);
-    expect(chip?.getAttribute("title")).toBe("Launched on feat/launch");
-    expect(chip?.textContent).toBe("detached HEAD");
-
-    act(() => {
-      root.unmount();
-    });
-    root = createRoot(container);
-    const unrecorded = await renderHeader(detached, { branch: null });
-    expect(unrecorded?.textContent).toBe("detached HEAD");
-    expect(unrecorded?.hasAttribute("data-checkout-drift")).toBe(false);
-  });
-
-  it("drops a stale observed branch when a later read lists no refs", async () => {
+  it("still checks live VCS refs for PR drift when a pull request is linked and re-reads after reconnect", async () => {
     const listVcsRefs = vi
       .fn()
       .mockResolvedValueOnce(
@@ -1320,8 +1284,22 @@ describe("StreamHeader destination and checkout drift", () => {
         }),
       )
       .mockResolvedValue(refsResult({ refs: [] }));
-    const drifted = await renderHeader(listVcsRefs);
-    expect(drifted?.getAttribute("data-checkout-drift")).toBe("true");
+    await renderHeader(listVcsRefs, {
+      pullRequests: [
+        {
+          host: "github.com",
+          repository: "owner/hobotnica",
+          number: 42,
+          url: "https://github.com/owner/hobotnica/pull/42",
+          source: "manual",
+          linkedAt: "2026-11-27T10:00:00.000Z",
+          snapshot: null,
+          stack: null,
+        },
+      ],
+    });
+    expect(listVcsRefs).toHaveBeenCalledWith("/repo", { refKind: "local", limit: 1 });
+    expect(container.querySelector("[data-thread-checkout]")).toBeNull();
 
     await act(async () => {
       useCockpitStore.setState({ connectionState: "reconnecting" });
@@ -1331,26 +1309,6 @@ describe("StreamHeader destination and checkout drift", () => {
       await Promise.resolve();
     });
     expect(listVcsRefs).toHaveBeenCalledTimes(2);
-    const chip = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Open thread workspace in editor"]',
-    );
-    expect(chip?.hasAttribute("data-checkout-drift")).toBe(false);
-    expect(chip?.textContent).toBe("feat/launch");
-  });
-
-  it("never flags drift for non-Git projects and hides the chip when nothing was recorded", async () => {
-    const nonGit = vi
-      .fn()
-      .mockResolvedValue(refsResult({ isRepo: false, hasPrimaryRemote: false }));
-    const chip = await renderHeader(nonGit);
-    expect(chip?.textContent).toBe("feat/launch");
-    expect(chip?.hasAttribute("data-checkout-drift")).toBe(false);
-
-    act(() => {
-      root.unmount();
-    });
-    root = createRoot(container);
-    expect(await renderHeader(nonGit, { branch: null })).toBeNull();
   });
 });
 
@@ -1473,14 +1431,12 @@ describe("StreamHeader fused instrument header and context instrument", () => {
     const titleButton = header.querySelector('button[aria-label^="Thread title:"]')!;
     expect(titleButton.parentElement?.className).toContain("hud-hdr-title");
     expect(header.innerHTML).not.toContain("min-w-[140px]");
-    expect(header.querySelector('[data-header-project-detail="title"]')?.className).toContain(
-      "hud-hdr-project",
-    );
+    expect(header.querySelector('[data-header-project-detail="title"]')).toBeNull();
     expect(header.querySelector('[data-header-project-detail="favicon"]')?.className).toContain(
       "hud-hdr-tight",
     );
     expect(button("Toggle Council Compare (Ctrl+3)").className).toContain("hud-hdr-fold");
-    expect(button("Summarize routine tools").className).toContain("hud-hdr-fold");
+    expect(header.querySelector("[data-narrative-focus-toggle]")).toBeNull();
     expect(button("Toggle Fleet Rail (Ctrl+D)").className).toContain("hud-hdr-tight");
     const forceStop = button("Force stop thread");
     expect(forceStop.querySelector(".hud-hdr-stop-label")?.textContent).toBe("Force stop");
@@ -1503,7 +1459,7 @@ describe("StreamHeader fused instrument header and context instrument", () => {
       containerBlock(css, "(width < 480px)"),
       containerBlock(css, "(width < 360px)"),
     ].join("\n");
-    for (const selector of [".hud-hdr-project", ".hud-hdr-fold", ".hud-hdr-stop-label"]) {
+    for (const selector of [".hud-hdr-fold", ".hud-hdr-stop-label"]) {
       expect(containerBlock(css, "(width < 480px)")).toContain(selector);
     }
     expect(containerBlock(css, "(width < 360px)")).toContain(".hud-hdr-tight");
@@ -1519,7 +1475,6 @@ describe("StreamHeader fused instrument header and context instrument", () => {
       expect(shown(forceStop)).toBe(true);
       expect(shown(forceStop.querySelector(".hud-hdr-stop-label")!)).toBe(false);
       expect(shown(button("Thread actions"))).toBe(true);
-      expect(shown(header.querySelector('[data-header-project-detail="title"]')!)).toBe(false);
 
       act(() => button("Thread actions").click());
       expect(button("Thread actions").getAttribute("aria-expanded")).toBe("true");
@@ -1528,11 +1483,7 @@ describe("StreamHeader fused instrument header and context instrument", () => {
       )
         .filter((span) => span.className.includes("truncate"))
         .map((span) => span.textContent);
-      expect(labels.slice(0, 3)).toEqual([
-        "Hide Fleet",
-        "Council Compare",
-        "Show individual routine tools",
-      ]);
+      expect(labels.slice(0, 2)).toEqual(["Hide Fleet", "Council Compare"]);
       expect(labels).toContain("Rename thread");
       expect(labels).toContain("Force stop");
 
@@ -1704,9 +1655,10 @@ describe("StreamHeader fused instrument header and context instrument", () => {
         cut.hasAttribute("data-lit"),
       ),
     ).toEqual([true, true, false]);
-    const splitDrift = identity.querySelector<HTMLElement>('[data-checkout-drift="true"]');
-    expect(splitDrift?.textContent).toContain("hotfix/drift");
-    expect(splitDrift?.getAttribute("title")).toBe("Launched on main");
+    expect(identity.querySelector('[data-header-project-detail="favicon"]')).not.toBeNull();
+    expect(identity.querySelector(".night-project")).toBeNull();
+    expect(identity.querySelector("[data-thread-checkout]")).toBeNull();
+    expect(identity.querySelector("[data-narrative-focus-toggle]")).toBeNull();
     expect(identity.querySelector(".hud-hdr-title")?.textContent).toContain("Release check");
     expect(identity.querySelector('button[aria-label^="Context window"]')).not.toBeNull();
     expect(
@@ -1732,7 +1684,7 @@ describe("StreamHeader fused instrument header and context instrument", () => {
     });
     expect(identity.querySelector('input[aria-label="Thread title"]')).toBeNull();
 
-    // Focus fused header: soft slot 02 + 2 cuts and reserved amber drift warning.
+    // Focus fused header: soft slot 02 + 2 cuts, favicon without project name text or branch chip.
     const slot = document.createElement("div");
     container.appendChild(slot);
     await act(async () => {
@@ -1748,9 +1700,9 @@ describe("StreamHeader fused instrument header and context instrument", () => {
         cut.hasAttribute("data-lit"),
       ),
     ).toEqual([true, true, false]);
-    const focusDrift = fused.querySelector<HTMLElement>('[data-checkout-drift="true"]');
-    expect(focusDrift?.textContent).toContain("hotfix/drift");
-    expect(focusDrift?.className).toContain("shrink-0");
+    expect(fused.querySelector('[data-header-project-detail="title"]')).toBeNull();
+    expect(fused.querySelector("[data-thread-checkout]")).toBeNull();
+    expect(fused.querySelector("[data-narrative-focus-toggle]")).toBeNull();
   });
 
   it("omits failure status and away failure or update counts from split PaneHeading headers", async () => {

@@ -1,7 +1,11 @@
 import { SHORTCUT } from "../state/workspaceShortcuts.ts";
 import { getT, type Translator } from "../i18n/index.ts";
 import { rootSession } from "../state/chatWorkspace.ts";
-import { newClientId, resolvePreferredEditor } from "../state/cockpitHelpers.ts";
+import {
+  isGitHobotnicaAvailable,
+  newClientId,
+  resolvePreferredEditor,
+} from "../state/cockpitHelpers.ts";
 import { stopStatus } from "../state/composerDispatch.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import type {
@@ -295,6 +299,28 @@ function buildThreadMenu(
         void state.openInEditor({ editor, cwd }).catch(() => undefined);
       },
     });
+    if (isGitHobotnicaAvailable(state.serverConfig.config?.availableEditors)) {
+      const primaryPrNumber =
+        thread.pullRequests?.[0]?.number ??
+        thread.linkedPullRequest?.number ??
+        thread.branchPullRequest?.number;
+      items.push({
+        kind: "action",
+        id: "open-in-githobotnica",
+        label: t("Open in GitHobotnica"),
+        onSelect: () => {
+          void state
+            .openInEditor({
+              editor: "githobotnica",
+              cwd,
+              ...(thread.branch ? { branch: thread.branch } : {}),
+              ...(primaryPrNumber !== undefined ? { prNumber: primaryPrNumber } : {}),
+              threadId,
+            })
+            .catch(() => undefined);
+        },
+      });
+    }
   }
   items.push(
     buildCopySubmenu(t, { id: threadId, title: thread.title, branch: thread.branch, cwd }),

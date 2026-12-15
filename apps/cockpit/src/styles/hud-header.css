@@ -85,7 +85,6 @@
 }
 
 @container header (width < 480px) {
-  .hud-hdr-project,
   .hud-hdr-fold,
   .hud-hdr-stop-label {
     display: none;

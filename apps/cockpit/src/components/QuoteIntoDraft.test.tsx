@@ -423,9 +423,13 @@ describe("Timeline narrative focus", () => {
   useCockpitTestRoot((view) => ({ container, root } = view));
   installMockResizeObserver();
 
-  it("folds lone finished tool rows without the fleet rail and shows them raw when raw tools are on", () => {
+  it("shows lone finished tool rows individually by default, folds them when summarizeRoutineTools is on, and keeps them raw when raw tools are on", () => {
     seedStore([USER_ROW, COMMAND_ROW]);
     act(() => root.render(<Timeline threadId={SOURCE_ID} onOpenImage={vi.fn()} />));
+    expect(container.querySelectorAll('[data-work-log-group="true"]')).toHaveLength(0);
+    expect(container.textContent).toContain("git status");
+
+    act(() => useCockpitStore.getState().setSynapseNarrativeFocus(true));
     expect(container.querySelectorAll('[data-work-log-group="true"]')).toHaveLength(1);
 
     act(() =>

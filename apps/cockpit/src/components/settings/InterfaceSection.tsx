@@ -79,6 +79,8 @@ export function InterfaceSection({
   const setStreamWidth = useCockpitStore((state) => state.setStreamWidth);
   const hudIntensity = useCockpitStore((state) => state.hudIntensity);
   const setHudIntensity = useCockpitStore((state) => state.setHudIntensity);
+  const synapseNarrativeFocus = useCockpitStore((state) => state.synapseNarrativeFocus);
+  const setSynapseNarrativeFocus = useCockpitStore((state) => state.setSynapseNarrativeFocus);
   const setShowRawDelegationTools = useCockpitStore((state) => state.setShowRawDelegationTools);
   const { savingField, runPatch } = useSettingsPatch(onActionError);
 
@@ -161,6 +163,15 @@ export function InterfaceSection({
               onSelect={setStreamWidth}
             />
           }
+        />
+        <SettingsSwitchRow
+          id="settings-summarize-routine-tools"
+          title={t("Summarize routine tools")}
+          description={t(
+            "Group consecutive routine tool calls into compact summaries in the timeline.",
+          )}
+          checked={synapseNarrativeFocus}
+          onToggle={(nextChecked) => setSynapseNarrativeFocus(nextChecked)}
         />
         <SettingsSwitchRow
           id="settings-raw-delegation-tools"

@@ -157,7 +157,7 @@ describe("GitHobotnica bidirectional handoff UI (Phase 5C)", () => {
     closeContextMenu();
   });
 
-  it("preserves StreamHeader branch left-click editor action and opens GitHobotnica via branch context menu", async () => {
+  it("opens generic editor and GitHobotnica from the StreamHeader thread actions menu without rendering a branch button", async () => {
     const project = makeProject();
     const prLink: WireThreadPullRequestLink = {
       host: "github.com",
@@ -202,14 +202,25 @@ describe("GitHobotnica bidirectional handoff UI (Phase 5C)", () => {
       await Promise.resolve();
     });
 
-    const branchButton = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Open thread workspace in editor"]',
-    )!;
-    expect(branchButton).not.toBeNull();
+    expect(
+      container.querySelector('button[aria-label="Open thread workspace in editor"]'),
+    ).toBeNull();
 
-    // Left-click keeps generic editor action and never selects repo-only githobotnica.
+    const overflowTrigger = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Thread actions"]',
+    )!;
+    expect(overflowTrigger).not.toBeNull();
+
+    // Generic editor action never selects repo-only githobotnica.
     act(() => {
-      branchButton.click();
+      overflowTrigger.click();
+    });
+    const editorItem = Array.from(
+      document.body.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]'),
+    ).find((btn) => btn.textContent?.includes("Open workspace in editor"));
+    expect(editorItem).toBeDefined();
+    act(() => {
+      editorItem!.click();
     });
     expect(openInEditor).toHaveBeenCalledWith({
       editor: "vscode",
@@ -218,16 +229,9 @@ describe("GitHobotnica bidirectional handoff UI (Phase 5C)", () => {
 
     openInEditor.mockClear();
 
-    // Right-click opens branch context menu with "Open in GitHobotnica".
+    // Thread actions menu exposes "Open in GitHobotnica" when available.
     act(() => {
-      branchButton.dispatchEvent(
-        new MouseEvent("contextmenu", {
-          bubbles: true,
-          cancelable: true,
-          clientX: 80,
-          clientY: 20,
-        }),
-      );
+      overflowTrigger.click();
     });
     const gitHobotnicaItem = Array.from(
       document.body.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]'),

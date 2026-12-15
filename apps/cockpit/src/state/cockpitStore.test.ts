@@ -4994,18 +4994,23 @@ describe("cockpitStore", () => {
     const store = createTestStore();
     expect(store.getState().uiPrefs).toEqual({
       showRawDelegationTools: false,
+      summarizeRoutineTools: false,
       streamWidth: "comfortable",
       sidebarCollapsed: false,
       settledShelfExpanded: false,
       showClaudeVillePortraits: true,
       hudIntensity: "tactical",
     });
+    expect(store.getState().synapseNarrativeFocus).toBe(false);
 
     store.getState().setStreamWidth("wide");
     store.getState().setSidebarCollapsed(true);
     store.getState().setSettledShelfExpanded(true);
+    store.getState().setSynapseNarrativeFocus(true);
+    expect(store.getState().synapseNarrativeFocus).toBe(true);
     expect(store.getState().uiPrefs).toEqual({
       showRawDelegationTools: false,
+      summarizeRoutineTools: true,
       streamWidth: "wide",
       sidebarCollapsed: true,
       settledShelfExpanded: true,
@@ -5020,8 +5025,10 @@ describe("cockpitStore", () => {
 
     // Fresh store hydrates persisted v1.2 uiPrefs from storage.
     const hydrated = createTestStore();
+    expect(hydrated.getState().synapseNarrativeFocus).toBe(true);
     expect(hydrated.getState().uiPrefs).toEqual({
       showRawDelegationTools: false,
+      summarizeRoutineTools: true,
       streamWidth: "wide",
       sidebarCollapsed: true,
       settledShelfExpanded: true,
@@ -5057,8 +5064,10 @@ describe("cockpitStore", () => {
 
     store.getState().reset();
     hydrated.getState().reset();
+    expect(store.getState().synapseNarrativeFocus).toBe(false);
     expect(store.getState().uiPrefs).toEqual({
       showRawDelegationTools: false,
+      summarizeRoutineTools: false,
       streamWidth: "comfortable",
       sidebarCollapsed: false,
       settledShelfExpanded: false,
