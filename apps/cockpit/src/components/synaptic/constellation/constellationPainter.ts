@@ -1,10 +1,15 @@
 import type { CanonicalProviderKey } from "../../../state/providerOptions.ts";
 import {
+  STAR_PLATE_CORONA_GAP,
+  STAR_PLATE_ESTIMATED_HEIGHT,
+  STAR_PLATE_ORBIT_GAP,
+  STAR_PLATE_WIDTH,
   isDenseLabelSystem,
   isDenseSwarmSystem,
   rankUrgentSatellites,
   resolveMarkAnchor,
   shouldShowSatelliteLabel,
+  starPlateScale,
   type CollisionMark,
   type ConstellationScene,
   type LiveCollisionChord,
@@ -18,6 +23,7 @@ import {
   type StarSystemMark,
 } from "./constellationScene.ts";
 
+export { STAR_PLATE_WIDTH };
 export type { StarScreenRect };
 
 /* Pure Canvas 2D renderer for the full-screen 2D Astronomical Star-Chart Constellation.
@@ -185,7 +191,6 @@ export interface InspectorTetherRoute {
 const TAU = Math.PI * 2;
 const MAX_BACKING_PIXELS = 4_500_000;
 const MONO_FONT = '"Hobotnica Mono", "JetBrains Mono", ui-monospace, monospace';
-export const STAR_PLATE_WIDTH = 240;
 export const STAR_LOGO_CLIP_INSET = 1.5;
 export const STAR_LOGO_BOX_RATIO = 1.58;
 export const NARROW_VIEWPORT_MAX_WIDTH = 720;
@@ -193,9 +198,6 @@ export const NARROW_VIEWPORT_MEDIA_QUERY = `(max-width: ${NARROW_VIEWPORT_MAX_WI
 export const COLLISION_PILL_HEIGHT = 26;
 const COLLISION_KICKER_FONT = `600 8.5px ${MONO_FONT}`;
 const COLLISION_PATH_FONT = `500 9.5px ${MONO_FONT}`;
-const STAR_PLATE_ESTIMATED_HEIGHT = 88;
-const STAR_PLATE_MIN_SCALE = 0.72;
-const STAR_PLATE_SCALE_THRESHOLD_ZOOM = 0.85;
 const TETHER_PLATE_PAD = 10;
 const TETHER_CORNER_RADIUS = 10;
 const TETHER_CACHE_MAX_ENTRIES = 32;
@@ -484,16 +486,13 @@ export function computeStarPlatePlacement(
   viewportHeight: number,
 ): StarPlatePlacement {
   const centerScreen = worldToScreen(sys.center, camera);
-  const scale =
-    camera.zoom < STAR_PLATE_SCALE_THRESHOLD_ZOOM
-      ? Math.max(STAR_PLATE_MIN_SCALE, camera.zoom / STAR_PLATE_SCALE_THRESHOLD_ZOOM)
-      : 1;
+  const scale = starPlateScale(camera.zoom);
   const width = STAR_PLATE_WIDTH * scale;
   const height = STAR_PLATE_ESTIMATED_HEIGHT * scale;
   const orbitClearance =
     sys.shellRadii.length > 0
-      ? Math.round(sys.envelopeRadius * camera.zoom) + 8
-      : Math.round(sys.coronaRadius * camera.zoom) + 12;
+      ? Math.round(sys.envelopeRadius * camera.zoom + STAR_PLATE_ORBIT_GAP * scale)
+      : Math.round(sys.coronaRadius * camera.zoom + STAR_PLATE_CORONA_GAP * scale);
 
   const centeredX = centerScreen.x - width / 2;
   const inHorizontalView =

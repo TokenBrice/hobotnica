@@ -343,6 +343,24 @@ const SAFE_MARGIN_BOTTOM = 58;
 const SAFE_MARGIN_X = 56;
 const MIN_FIT_ZOOM = 0.42;
 
+export const STAR_PLATE_WIDTH = 240;
+/** Typical multi-row sidebar card height (header + wrapped title + changes + meta) for flip/fallback rects. */
+export const STAR_PLATE_ESTIMATED_HEIGHT = 112;
+/** Conservative layout height reserve so status/failure badges and 2-line titles never cause stars to jump or overlap. */
+const STAR_PLATE_LAYOUT_HEIGHT = 132;
+export const STAR_PLATE_ORBIT_GAP = 8;
+export const STAR_PLATE_CORONA_GAP = 12;
+const STAR_PLATE_SCALE_THRESHOLD_ZOOM = 0.85;
+const STAR_PLATE_MIN_SCALE = 0.45;
+/** Worst-case screen-plate-to-world ratio (starPlateScale(z) / z) across all z >= MIN_FIT_ZOOM. */
+const STAR_PLATE_WORLD_SCALE_FACTOR = 1 / STAR_PLATE_SCALE_THRESHOLD_ZOOM;
+
+export function starPlateScale(zoom: number): number {
+  return zoom < STAR_PLATE_SCALE_THRESHOLD_ZOOM
+    ? Math.max(STAR_PLATE_MIN_SCALE, zoom / STAR_PLATE_SCALE_THRESHOLD_ZOOM)
+    : 1;
+}
+
 /** Above this satellite count on a single star system, routine ambient satellite labels suppress. */
 export const DENSE_LABEL_THRESHOLD = 8;
 /** Above this satellite count on a single star system, satellites switch to compact multi-ring geometry. */
@@ -641,16 +659,165 @@ function orderSystemsForPlacement(
   );
 }
 
+interface SystemFootprint {
+  readonly orbitRadius: number;
+  readonly plateHalfW: number;
+  readonly plateTop: number;
+  readonly plateBottom: number;
+}
+
 interface PlacedAnchor {
   x: number;
   y: number;
-  radius: number;
-  projectId: string;
+  readonly orbitRadius: number;
+  readonly plateHalfW: number;
+  readonly plateTop: number;
+  readonly plateBottom: number;
+  readonly projectId: string;
+}
+
+function measureSystemFootprint(geometry: {
+  readonly coronaRadius: number;
+  readonly shellRadii: ReadonlyArray<number>;
+  readonly envelopeRadius: number;
+}): SystemFootprint {
+  const hasShells = geometry.shellRadii.length > 0;
+  const baseAnchor = hasShells ? geometry.envelopeRadius : geometry.coronaRadius;
+  const plateGap = hasShells ? STAR_PLATE_ORBIT_GAP : STAR_PLATE_CORONA_GAP;
+  return {
+    orbitRadius: geometry.envelopeRadius,
+    plateHalfW: round2((STAR_PLATE_WIDTH / 2) * STAR_PLATE_WORLD_SCALE_FACTOR),
+    plateTop: round2(baseAnchor + Math.floor(plateGap * 0.5)),
+    plateBottom: round2(
+      baseAnchor + (plateGap + STAR_PLATE_LAYOUT_HEIGHT) * STAR_PLATE_WORLD_SCALE_FACTOR,
+    ),
+  };
+}
+
+function preferredPairDistance(
+  left: PlacedAnchor,
+  right: PlacedAnchor,
+  dx: number,
+  dy: number,
+  dist: number,
+  orbitGap: number,
+  plateGap: number,
+): number {
+  const orbitDist = left.orbitRadius + right.orbitRadius + orbitGap;
+  const reqX = Math.max(orbitDist, left.plateHalfW + right.plateHalfW + plateGap);
+  const reqY = Math.max(
+    orbitDist,
+    (dy >= 0 ? left.plateBottom + right.orbitRadius : right.plateBottom + left.orbitRadius) +
+      plateGap,
+  );
+  const ux = dx / dist;
+  const uy = dy / dist;
+  return Math.max(orbitDist, Math.hypot(ux * reqX, uy * reqY)) + 36;
+}
+
+function resolveCircleCircle(
+  left: PlacedAnchor,
+  right: PlacedAnchor,
+  orbitGap: number,
+  fallbackDeg: number,
+): boolean {
+  let dx = right.x - left.x;
+  let dy = right.y - left.y;
+  let dist = Math.hypot(dx, dy);
+  if (dist < 0.001) {
+    const fallbackAngle = (fallbackDeg % 360) * (Math.PI / 180);
+    dx = Math.cos(fallbackAngle);
+    dy = Math.sin(fallbackAngle);
+    dist = 1;
+  }
+  const desired = left.orbitRadius + right.orbitRadius + orbitGap;
+  if (dist >= desired) return false;
+  const push = (desired - dist) * 0.54;
+  const nx = dx / dist;
+  const ny = dy / dist;
+  left.x -= nx * push;
+  left.y -= ny * push;
+  right.x += nx * push;
+  right.y += ny * push;
+  return true;
+}
+
+function resolvePlateOrbit(
+  plateOwner: PlacedAnchor,
+  orbitOwner: PlacedAnchor,
+  plateGap: number,
+  tieSign: number,
+): boolean {
+  const minX = plateOwner.x - plateOwner.plateHalfW;
+  const maxX = plateOwner.x + plateOwner.plateHalfW;
+  const minY = plateOwner.y + plateOwner.plateTop;
+  const maxY = plateOwner.y + plateOwner.plateBottom;
+  const qx = Math.max(minX, Math.min(maxX, orbitOwner.x));
+  const qy = Math.max(minY, Math.min(maxY, orbitOwner.y));
+  const vx = orbitOwner.x - qx;
+  const vy = orbitOwner.y - qy;
+  const dist = Math.hypot(vx, vy);
+  const required = orbitOwner.orbitRadius + plateGap;
+  if (dist >= required) return false;
+
+  let pushX = 0;
+  let pushY = 0;
+  if (dist > 0.001) {
+    const mag = (required - dist) * 0.54;
+    pushX = (vx / dist) * mag;
+    pushY = (vy / dist) * mag;
+  } else {
+    // Circle center lies inside the plate rect: escape left, right, or south (never north into plateOwner's star core).
+    const escLeft = orbitOwner.x - minX + required;
+    const escRight = maxX - orbitOwner.x + required;
+    const escDown = maxY - orbitOwner.y + required;
+    if (escDown <= escLeft && escDown <= escRight) {
+      pushY = escDown * 0.54;
+    } else if (escLeft < escRight || (escLeft === escRight && tieSign < 0)) {
+      pushX = -escLeft * 0.54;
+    } else {
+      pushX = escRight * 0.54;
+    }
+  }
+  plateOwner.x -= pushX;
+  plateOwner.y -= pushY;
+  orbitOwner.x += pushX;
+  orbitOwner.y += pushY;
+  return true;
+}
+
+function resolvePlatePlate(
+  left: PlacedAnchor,
+  right: PlacedAnchor,
+  plateGap: number,
+  tieSign: number,
+): boolean {
+  const overlapX = left.plateHalfW + right.plateHalfW + plateGap - Math.abs(right.x - left.x);
+  if (overlapX <= 0) return false;
+  const leftCy = left.y + (left.plateTop + left.plateBottom) * 0.5;
+  const rightCy = right.y + (right.plateTop + right.plateBottom) * 0.5;
+  const leftHalfH = (left.plateBottom - left.plateTop) * 0.5;
+  const rightHalfH = (right.plateBottom - right.plateTop) * 0.5;
+  const overlapY = leftHalfH + rightHalfH + plateGap - Math.abs(rightCy - leftCy);
+  if (overlapY <= 0) return false;
+
+  if (overlapX <= overlapY * 1.1) {
+    const sign = right.x > left.x ? 1 : right.x < left.x ? -1 : tieSign;
+    const push = overlapX * 0.54;
+    left.x -= sign * push;
+    right.x += sign * push;
+  } else {
+    const sign = rightCy > leftCy ? 1 : rightCy < leftCy ? -1 : tieSign;
+    const push = overlapY * 0.54;
+    left.y -= sign * push;
+    right.y += sign * push;
+  }
+  return true;
 }
 
 function placeStarCenters(
   ordered: ReadonlyArray<ConstellationSystem>,
-  radii: ReadonlyArray<number>,
+  footprints: ReadonlyArray<SystemFootprint>,
   width: number,
   height: number,
 ): ReadonlyArray<StarPoint> {
@@ -663,8 +830,13 @@ function placeStarCenters(
   const portrait = height > width * 1.05;
 
   if (count === 1) {
-    return [{ x: round2(cx), y: round2(cy) }];
+    const fp = footprints[0]!;
+    const centeredY = cy - (fp.plateBottom - fp.orbitRadius) * 0.5;
+    return [{ x: round2(cx), y: round2(centeredY) }];
   }
+
+  const orbitGap = count <= 4 ? 46 : 40;
+  const plateGap = count <= 4 ? 28 : 24;
 
   let anchors: PlacedAnchor[];
   if (count === 2) {
@@ -680,7 +852,7 @@ function placeStarCenters(
     anchors = ordered.map((system, index) => ({
       x: SAFE_MARGIN_X + innerW * presets[index]![0],
       y: SAFE_MARGIN_TOP + innerH * presets[index]![1],
-      radius: radii[index]!,
+      ...footprints[index]!,
       projectId: system.projectId,
     }));
   } else if (count === 3) {
@@ -698,7 +870,7 @@ function placeStarCenters(
     anchors = ordered.map((system, index) => ({
       x: SAFE_MARGIN_X + innerW * presets[index]![0],
       y: SAFE_MARGIN_TOP + innerH * presets[index]![1],
-      radius: radii[index]!,
+      ...footprints[index]!,
       projectId: system.projectId,
     }));
   } else if (count === 4) {
@@ -718,29 +890,33 @@ function placeStarCenters(
     anchors = ordered.map((system, index) => ({
       x: SAFE_MARGIN_X + innerW * presets[index]![0],
       y: SAFE_MARGIN_TOP + innerH * presets[index]![1],
-      radius: radii[index]!,
+      ...footprints[index]!,
       projectId: system.projectId,
     }));
   } else {
-    // Seed spiral generously by average system diameter so dense fleets start well-separated.
+    // Seed spiral by composite star+plate cell area matched to viewport aspect ratio.
     const goldenAngle = Math.PI * (3 - Math.sqrt(5));
-    const avgRadius = radii.reduce((sum, r) => sum + r, 0) / count;
-    const minSpread = Math.sqrt(count) * (avgRadius + 24);
-    const spreadX = Math.max(innerW * 0.44, minSpread * 1.15);
-    const spreadY = Math.max(innerH * 0.44, minSpread * 0.85);
+    let totalCellArea = 0;
+    for (const fp of footprints) {
+      const cellW = Math.max(fp.orbitRadius, fp.plateHalfW) * 2 + plateGap;
+      const cellH = fp.orbitRadius + fp.plateBottom + plateGap;
+      totalCellArea += cellW * cellH;
+    }
+    const viewportAspect = Math.max(0.65, Math.min(2.15, innerW / Math.max(1, innerH)));
+    const packedArea = totalCellArea * 1.15;
+    const spreadX = Math.max(innerW * 0.44, Math.sqrt((packedArea * viewportAspect) / Math.PI));
+    const spreadY = Math.max(innerH * 0.44, Math.sqrt(packedArea / (Math.PI * viewportAspect)));
     anchors = ordered.map((system, index) => {
       const frac = Math.sqrt((index + 0.5) / count);
       const angle = index * goldenAngle - Math.PI * 0.35;
       return {
         x: cx + Math.cos(angle) * spreadX * frac,
         y: cy + Math.sin(angle) * spreadY * frac,
-        radius: radii[index]!,
+        ...footprints[index]!,
         projectId: system.projectId,
       };
     });
   }
-
-  const minGap = count <= 4 ? 46 : 40;
 
   // Phase 1 (only for 5+ systems): mild neighbor-only cohesion for adjacent same-repo indices.
   if (count >= 5) {
@@ -752,7 +928,7 @@ function placeStarCenters(
         const dx = right.x - left.x;
         const dy = right.y - left.y;
         const dist = Math.hypot(dx, dy) || 1;
-        const preferred = left.radius + right.radius + minGap + 36;
+        const preferred = preferredPairDistance(left, right, dx, dy, dist, orbitGap, plateGap);
         if (dist > preferred) {
           const pull = Math.min(10, (dist - preferred) * 0.08);
           left.x += (dx / dist) * pull;
@@ -764,49 +940,35 @@ function placeStarCenters(
     }
   }
 
-  // Phase 2: pure deterministic overlap resolution (no attraction or clamping that re-introduces overlap).
-  const maxResolvePasses = count <= 4 ? 20 : 60;
+  // Phase 2: pure deterministic overlap resolution across orbit circles and thread card plates.
+  const maxResolvePasses = count <= 4 ? 80 : 200;
   for (let pass = 0; pass < maxResolvePasses; pass += 1) {
     let anyOverlap = false;
     for (let i = 0; i < anchors.length; i += 1) {
       const left = anchors[i]!;
       for (let j = i + 1; j < anchors.length; j += 1) {
         const right = anchors[j]!;
-        let dx = right.x - left.x;
-        let dy = right.y - left.y;
-        let dist = Math.hypot(dx, dy);
-        if (dist < 0.001) {
-          const fallbackAngle = ((i * 7 + j * 13) % 360) * (Math.PI / 180);
-          dx = Math.cos(fallbackAngle);
-          dy = Math.sin(fallbackAngle);
-          dist = 1;
-        }
-        const desired = left.radius + right.radius + minGap;
-        if (dist < desired) {
-          anyOverlap = true;
-          const push = (desired - dist) * 0.54;
-          const nx = dx / dist;
-          const ny = dy / dist;
-          left.x -= nx * push;
-          left.y -= ny * push;
-          right.x += nx * push;
-          right.y += ny * push;
-        }
+        const tieSign = (i + j) % 2 === 0 ? 1 : -1;
+        if (resolveCircleCircle(left, right, orbitGap, i * 7 + j * 13)) anyOverlap = true;
+        if (resolvePlateOrbit(left, right, plateGap, tieSign)) anyOverlap = true;
+        if (resolvePlateOrbit(right, left, plateGap, -tieSign)) anyOverlap = true;
+        if (resolvePlatePlate(left, right, plateGap, tieSign)) anyOverlap = true;
       }
     }
     if (!anyOverlap) break;
   }
 
-  // Re-center the constellation bbox on the canvas center.
+  // Re-center the full composite constellation bbox (including bottom plates) on the canvas center.
   let minX = Number.POSITIVE_INFINITY;
   let maxX = Number.NEGATIVE_INFINITY;
   let minY = Number.POSITIVE_INFINITY;
   let maxY = Number.NEGATIVE_INFINITY;
   for (const anchor of anchors) {
-    minX = Math.min(minX, anchor.x - anchor.radius);
-    maxX = Math.max(maxX, anchor.x + anchor.radius);
-    minY = Math.min(minY, anchor.y - anchor.radius);
-    maxY = Math.max(maxY, anchor.y + anchor.radius);
+    const halfW = Math.max(anchor.orbitRadius, anchor.plateHalfW);
+    minX = Math.min(minX, anchor.x - halfW);
+    maxX = Math.max(maxX, anchor.x + halfW);
+    minY = Math.min(minY, anchor.y - anchor.orbitRadius);
+    maxY = Math.max(maxY, anchor.y + anchor.plateBottom);
   }
   const shiftX = cx - (minX + maxX) / 2;
   const shiftY = cy - (minY + maxY) / 2;
@@ -825,14 +987,15 @@ let cachedPlacement: {
 
 function placementKey(
   ordered: ReadonlyArray<ConstellationSystem>,
-  radii: ReadonlyArray<number>,
+  footprints: ReadonlyArray<SystemFootprint>,
   width: number,
   height: number,
 ): string {
   let key = `${width}x${height}`;
   for (let i = 0; i < ordered.length; i += 1) {
     const sys = ordered[i]!;
-    key += `|${sys.thread.thread.id}:${sys.projectId}:${sys.projectTitle}:${radii[i]!}`;
+    const fp = footprints[i]!;
+    key += `|${sys.thread.thread.id}:${sys.projectId}:${sys.projectTitle}:${fp.orbitRadius}:${fp.plateHalfW}:${fp.plateTop}:${fp.plateBottom}`;
   }
   return key;
 }
@@ -1158,18 +1321,19 @@ export function buildConstellationScene(
       baseScale,
       densePrimaryShells,
     );
-    return { system, shellPlan, subMoons, hidden, geometry, denseSwarm };
+    const footprint = measureSystemFootprint(geometry);
+    return { system, shellPlan, subMoons, hidden, geometry, footprint, denseSwarm };
   });
 
-  const radii = prepared.map((entry) => entry.geometry.envelopeRadius);
-  const pKey = placementKey(ordered, radii, width, height);
+  const footprints = prepared.map((entry) => entry.footprint);
+  const pKey = placementKey(ordered, footprints, width, height);
   let centers: ReadonlyArray<StarPoint>;
   let repoLinks: ReadonlyArray<RepoConstellationLink>;
   if (cachedPlacement !== null && cachedPlacement.key === pKey) {
     centers = cachedPlacement.centers;
     repoLinks = cachedPlacement.repoLinks;
   } else {
-    centers = placeStarCenters(ordered, radii, width, height);
+    centers = placeStarCenters(ordered, footprints, width, height);
     repoLinks = buildRepoConstellationLinks(ordered, centers);
     cachedPlacement = { key: pKey, centers, repoLinks };
   }
@@ -1182,7 +1346,7 @@ export function buildConstellationScene(
   let maxY = Number.NEGATIVE_INFINITY;
 
   const systemMarks: StarSystemMark[] = prepared.map((entry, index) => {
-    const { system, shellPlan, subMoons, hidden, geometry, denseSwarm } = entry;
+    const { system, shellPlan, subMoons, hidden, geometry, footprint, denseSwarm } = entry;
     const center = centers[index]!;
     const threadId = system.thread.thread.id;
     const severity = threadSeverity(system.thread, system.agents);
@@ -1351,17 +1515,11 @@ export function buildConstellationScene(
       };
     }
 
-    const plateHalfW = 124;
-    const plateReserveBottom = 100;
-    minX = Math.min(minX, center.x - Math.max(geometry.envelopeRadius, plateHalfW));
-    minY = Math.min(minY, center.y - geometry.envelopeRadius);
-    maxX = Math.max(maxX, center.x + Math.max(geometry.envelopeRadius, plateHalfW));
-    maxY = Math.max(
-      maxY,
-      center.y +
-        (geometry.shellRadii.length > 0 ? geometry.envelopeRadius : geometry.coronaRadius) +
-        plateReserveBottom,
-    );
+    const halfW = Math.max(footprint.orbitRadius, footprint.plateHalfW);
+    minX = Math.min(minX, center.x - halfW);
+    minY = Math.min(minY, center.y - footprint.orbitRadius);
+    maxX = Math.max(maxX, center.x + halfW);
+    maxY = Math.max(maxY, center.y + footprint.plateBottom);
 
     return {
       id: `thread:${threadId}`,

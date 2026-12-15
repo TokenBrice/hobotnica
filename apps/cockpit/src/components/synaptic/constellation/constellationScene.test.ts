@@ -37,7 +37,12 @@ import {
   shellAngularSpeed,
   shouldShowSatelliteLabel,
 } from "./constellationScene.ts";
-import { screenToWorld, worldToScreen } from "./constellationPainter.ts";
+import {
+  computeStarPlatePlacement,
+  screenToWorld,
+  worldToScreen,
+  type StarCamera,
+} from "./constellationPainter.ts";
 
 function buildSystems(
   threads: ReadonlyArray<WireOrchestrationV2ThreadShell>,
@@ -1193,6 +1198,161 @@ describe("constellationScene", () => {
         const satHit = hitTestConstellation(scene, frame, liveSat.point, fit.zoom);
         expect(satHit?.kind).toBe("seat");
         expect(satHit?.mark.id).toBe(liveSat.mark.id);
+      }
+    }
+  });
+
+  it("keeps thread nameplates clear of neighboring orbital visualizations and plates across mixed fleets, viewports, and zooms", () => {
+    const TALL_CARD_UNSCALED_HEIGHT = 132;
+    const rectCircleClearance = (
+      rect: { x: number; y: number; w: number; h: number },
+      cx: number,
+      cy: number,
+      r: number,
+    ): number => {
+      const qx = Math.max(rect.x, Math.min(rect.x + rect.w, cx));
+      const qy = Math.max(rect.y, Math.min(rect.y + rect.h, cy));
+      return Math.hypot(cx - qx, cy - qy) - r;
+    };
+    const rectsDisjoint = (
+      a: { x: number; y: number; w: number; h: number },
+      b: { x: number; y: number; w: number; h: number },
+    ): boolean => a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
+
+    const assertNoPlateOverlaps = (
+      scene: ReturnType<typeof buildConstellationScene>,
+      camera: StarCamera,
+      width: number,
+      height: number,
+      minOrbitClearancePx = 0,
+    ) => {
+      const plates = scene.systems.map((sys) => {
+        const placement = computeStarPlatePlacement(sys, camera, width, height);
+        const tallH = TALL_CARD_UNSCALED_HEIGHT * placement.scale;
+        const rect = {
+          x: placement.x,
+          y: placement.above ? placement.anchorY - tallH : placement.anchorY,
+          w: placement.width,
+          h: tallH,
+        };
+        return { sys, placement, rect };
+      });
+
+      for (let i = 0; i < plates.length; i += 1) {
+        const plateA = plates[i]!;
+        for (let j = 0; j < plates.length; j += 1) {
+          if (i === j) continue;
+          const other = plates[j]!;
+          const otherCenter = worldToScreen(other.sys.center, camera);
+          const otherOrbitR = other.sys.envelopeRadius * camera.zoom;
+          expect(
+            rectCircleClearance(plateA.rect, otherCenter.x, otherCenter.y, otherOrbitR),
+          ).toBeGreaterThanOrEqual(minOrbitClearancePx);
+          if (j > i) {
+            expect(rectsDisjoint(plateA.rect, other.rect)).toBe(true);
+          }
+        }
+      }
+    };
+
+    // 1. Reproduce the 5-system mixed constellation (3 same-repo threads with solo above orbiting, plus 6-agent and solo neighbors).
+    const fiveThreads = [
+      makeThreadShell("hbt-voice", {
+        projectId: "proj-b",
+        title: "HOBOTNICA-VOICE",
+        status: "running",
+        createdAt: "2026-11-27T10:00:00.000Z",
+      }),
+      makeThreadShell("hbt-v043", {
+        projectId: "proj-b",
+        title: "HOBOTNICA.V.0.4.3",
+        status: "running",
+        createdAt: "2026-11-27T10:01:00.000Z",
+      }),
+      makeThreadShell("hbt-quick", {
+        projectId: "proj-b",
+        title: "HOBOTNICA-QUICK-WINS",
+        status: "waiting",
+        createdAt: "2026-11-27T10:02:00.000Z",
+      }),
+      makeThreadShell("pharos-perf", {
+        projectId: "proj-c",
+        title: "PHAROS-PERF",
+        status: "waiting",
+        createdAt: "2026-11-27T10:03:00.000Z",
+      }),
+      makeThreadShell("claude-perf", {
+        projectId: "proj-a",
+        title: "CLAUDEVILLE-PERF",
+        status: "running",
+        createdAt: "2026-11-27T10:04:00.000Z",
+      }),
+    ];
+    const fiveSeats = [
+      seat("hbt-quick", "t12", { title: "Implement T1.2", phase: "tool_running" }),
+      seat("hbt-quick", "t17", { title: "Implement T1.7", phase: "tool_running" }),
+      seat("hbt-quick", "t11", { title: "Implement T1.1", phase: "tool_running" }),
+      ...Array.from({ length: 6 }, (_, idx) =>
+        seat("pharos-perf", `rev-${idx}`, {
+          title: `REV-0${idx + 1}`,
+          phase: idx === 0 ? "awaiting_approval" : "tool_running",
+        }),
+      ),
+    ];
+    const fiveSystems = buildSystems(fiveThreads, fiveSeats);
+    for (const [width, height] of [
+      [2038, 1000],
+      [1440, 820],
+      [1280, 720],
+      [720, 900],
+    ] as const) {
+      const scene = buildConstellationScene(fiveSystems, { width, height });
+      const fit = computeFitCamera(scene, width, height);
+      assertNoPlateOverlaps(scene, fit, width, height, 6);
+      // On the fit camera, no card is forced to flip above its star and collide upward.
+      for (const sys of scene.systems) {
+        expect(computeStarPlatePlacement(sys, fit, width, height).above).toBe(false);
+      }
+      // Unclamped world-centered zoom sweep from MIN_ZOOM (0.42) to MAX_ZOOM (2.2) keeps strict clearance.
+      for (const zoom of [0.42, 0.55, 0.85, 1, 2.2]) {
+        const bigViewport = 10_000;
+        const zoomCam: StarCamera = { panX: 5000, panY: 5000, zoom };
+        assertNoPlateOverlaps(scene, zoomCam, bigViewport, bigViewport, 6);
+      }
+    }
+
+    // 2. Sweep fleet sizes 2..16 + 30 across landscape & portrait viewports with mixed solo and orbiting systems.
+    for (const count of [2, 3, 4, 6, 8, 9, 12, 16, 30]) {
+      const threads = Array.from({ length: count }, (_, idx) =>
+        makeThreadShell(`fleet-${count}-${String(idx).padStart(2, "0")}`, {
+          projectId: idx % 3 === 0 ? "proj-a" : idx % 3 === 1 ? "proj-b" : "proj-c",
+          title: `Thread ${idx}`,
+          status: "running",
+          createdAt: `2026-11-27T10:${String(idx).padStart(2, "0")}:00.000Z`,
+        }),
+      );
+      const seats =
+        count <= 16
+          ? threads.flatMap((thread, idx) =>
+              idx % 2 === 1
+                ? Array.from({ length: idx % 4 === 3 ? 6 : 3 }, (_, s) =>
+                    seat(thread.id, `w-${s}`, { title: `Worker ${s}`, phase: "tool_running" }),
+                  )
+                : [],
+            )
+          : [];
+      const systems = buildSystems(threads, seats);
+      const viewports: ReadonlyArray<readonly [number, number]> =
+        count <= 9
+          ? [
+              [1280, 720],
+              [640, 880],
+            ]
+          : [[1280, 720]];
+      for (const [width, height] of viewports) {
+        const scene = buildConstellationScene(systems, { width, height });
+        const fit = computeFitCamera(scene, width, height);
+        assertNoPlateOverlaps(scene, fit, width, height, 4);
       }
     }
   });

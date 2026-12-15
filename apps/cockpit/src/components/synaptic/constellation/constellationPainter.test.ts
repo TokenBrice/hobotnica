@@ -19,6 +19,7 @@ import {
   computeCollisionPillLayout,
   computeInspectorTetherRoute,
   computeRepoSightlineArc,
+  computeSatelliteCalloutLayout,
   computeStarPlatePlacement,
   createStarPalette,
   paintConstellationLive,
@@ -34,7 +35,11 @@ import {
 } from "./constellationPainter.ts";
 
 const IDENTITY_CAMERA: StarCamera = { panX: 0, panY: 0, zoom: 1 };
-import { buildConstellationScene, evaluateOrbitalFrame } from "./constellationScene.ts";
+import {
+  buildConstellationScene,
+  computeFitCamera,
+  evaluateOrbitalFrame,
+} from "./constellationScene.ts";
 
 function makeMockCanvasContext() {
   const calls: string[] = [];
@@ -1311,5 +1316,144 @@ describe("constellationPainter", () => {
       );
       expect(textsB.some((text) => text.includes(targetB.label))).toBe(true);
     }
+  });
+
+  it("scales star plates proportionally across zoomed-out views and keeps northern plates clear of southern orbiting callouts", () => {
+    const tNorth = makeThreadShell("hbt-v043", {
+      projectId: "proj-b",
+      title: "HOBOTNICA.V.0.4.3",
+      status: "running",
+      createdAt: T0,
+    });
+    const tSouth = makeThreadShell("hbt-quick", {
+      projectId: "proj-b",
+      title: "HOBOTNICA-QUICK-WINS",
+      status: "waiting",
+      createdAt: "2026-11-27T10:01:00.000Z",
+    });
+    const tVoice = makeThreadShell("hbt-voice", {
+      projectId: "proj-b",
+      title: "HOBOTNICA-VOICE",
+      status: "running",
+      createdAt: "2026-11-27T10:02:00.000Z",
+    });
+    const tPharos = makeThreadShell("pharos-perf", {
+      projectId: "proj-c",
+      title: "PHAROS-PERF",
+      status: "waiting",
+      createdAt: "2026-11-27T10:03:00.000Z",
+    });
+    const tClaude = makeThreadShell("claude-perf", {
+      projectId: "proj-a",
+      title: "CLAUDEVILLE-PERF",
+      status: "running",
+      createdAt: "2026-11-27T10:04:00.000Z",
+    });
+    const source: ConstellationSourceState = {
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: {
+          "proj-a": makeProject({ id: "proj-a", title: "claudeville" }),
+          "proj-b": makeProject({ id: "proj-b", title: "hobotnica" }),
+          "proj-c": makeProject({ id: "proj-c", title: "pharos" }),
+        },
+        threadsById: {
+          "hbt-v043": tNorth,
+          "hbt-quick": tSouth,
+          "hbt-voice": tVoice,
+          "pharos-perf": tPharos,
+          "claude-perf": tClaude,
+        },
+      },
+      activeThread: createInitialActiveThreadState(),
+      subagentTelemetryByKey: {
+        q1: makeTelemetryEntry({
+          key: "q1",
+          owningThreadId: "hbt-quick",
+          subagentId: "t12",
+          childThreadId: null,
+          title: "Implement T1.2, T1.3, T1.4",
+          phase: "tool_running",
+        }),
+        q2: makeTelemetryEntry({
+          key: "q2",
+          owningThreadId: "hbt-quick",
+          subagentId: "t17",
+          childThreadId: null,
+          title: "Implement T1.7 background",
+          phase: "tool_running",
+        }),
+        q3: makeTelemetryEntry({
+          key: "q3",
+          owningThreadId: "hbt-quick",
+          subagentId: "t11",
+          childThreadId: null,
+          title: "Implement T1.1 SQLite",
+          phase: "tool_running",
+        }),
+      },
+      threadSubagentsByThreadId: {},
+      providers: [makeClaudeProvider(), makeProvider()],
+    };
+
+    const scene = buildConstellationScene(selectConstellationSystems(source), {
+      width: 1440,
+      height: 820,
+    });
+    const fit = computeFitCamera(scene, 1440, 820);
+
+    // Rotate hbt-quick's ring so its first satellite sits straight north (12 o'clock, -PI/2).
+    const quickSys = scene.systems.find((s) => s.threadId === "hbt-quick")!;
+    const topSat = quickSys.satellites[0]!;
+    const offsets = new Map([
+      [`shell:hbt-quick:${topSat.shellIndex}`, -Math.PI / 2 - topSat.baseAngleRad],
+    ]);
+    const frame = evaluateOrbitalFrame(scene, offsets);
+
+    const plateRects: StarScreenRect[] = scene.systems.map((sys) => {
+      const p = computeStarPlatePlacement(sys, fit, 1440, 820);
+      return { x: p.x, y: p.y, w: p.width, h: 120 * p.scale };
+    });
+    const pillLayout = computeCollisionPillLayout(frame, fit, 1440, 820, "shared edit", plateRects);
+    const callouts = computeSatelliteCalloutLayout(scene, frame, fit, 1440, 820, pillLayout, {
+      selectedId: null,
+      selectedThreadId: null,
+      focusedId: null,
+      hoveredId: null,
+      hoveredThreadId: null,
+      labels: { needsYou: "NEEDS YOU", paused: "PAUSED", failed: "FAILED" },
+    });
+
+    // Every satellite callout stays strictly disjoint from every orchestrator plate rect.
+    expect(callouts.callouts.length).toBeGreaterThan(0);
+    for (const callout of callouts.callouts) {
+      for (const plate of plateRects) {
+        const overlaps =
+          callout.rect.x < plate.x + plate.w &&
+          callout.rect.x + callout.rect.w > plate.x &&
+          callout.rect.y < plate.y + plate.h &&
+          callout.rect.y + callout.rect.h > plate.y;
+        expect(overlaps).toBe(false);
+      }
+    }
+
+    // Zoomed-out plate scaling remains proportional down to MIN_ZOOM (0.42) so world-footprint ratio stays bounded.
+    const atOne = computeStarPlatePlacement(quickSys, { panX: 0, panY: 0, zoom: 1 }, 1440, 820);
+    const atThreshold = computeStarPlatePlacement(
+      quickSys,
+      { panX: 0, panY: 0, zoom: 0.85 },
+      1440,
+      820,
+    );
+    const atMinZoom = computeStarPlatePlacement(
+      quickSys,
+      { panX: 0, panY: 0, zoom: 0.42 },
+      1440,
+      820,
+    );
+    expect(atOne.scale).toBe(1);
+    expect(atThreshold.scale).toBe(1);
+    expect(atMinZoom.scale / 0.42).toBeCloseTo(1 / 0.85, 4);
   });
 });
