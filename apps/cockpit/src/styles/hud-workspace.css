@@ -217,13 +217,14 @@ button.hud-stamp.hud-tag:hover {
   opacity: 0.7;
 }
 
-/* Composer shell: dual rim, square top-right corner, and a chamfer drawn as an overlay so the
- * card never clips its popovers or focus rings. */
+/* Composer shell: dual rim, crisp technical corners, and diagonal chamfers drawn as overlays
+ * (top-right ::after, bottom-left ::before) so the card never clips its popovers or focus rings. */
 .hud-composer {
   --hud-composer-cut: calc(var(--hud-chamfer) * 0.75 + 1px);
   --hud-composer-diag: color-mix(in oklab, var(--accent-brand) 60%, transparent);
+  --hud-composer-diag-bl: color-mix(in oklab, var(--syn-cyan) 62%, transparent);
   position: relative;
-  border-top-right-radius: 0;
+  border-radius: 2px 0 2px 0;
 }
 
 .hud-composer.hud-rim-dual {
@@ -232,6 +233,7 @@ button.hud-stamp.hud-tag:hover {
 
 .hud-composer.hud-rim-dual:focus-within {
   --hud-composer-diag: color-mix(in oklab, var(--accent-brand) 88%, transparent);
+  --hud-composer-diag-bl: color-mix(in oklab, var(--syn-cyan) 92%, transparent);
   background:
     linear-gradient(var(--hud-rim-fill), var(--hud-rim-fill)) padding-box,
     linear-gradient(
@@ -252,6 +254,11 @@ button.hud-stamp.hud-tag:hover {
     var(--hud-ultrathink-c, var(--provider-claude)) 60%,
     transparent
   );
+  --hud-composer-diag-bl: color-mix(
+    in oklab,
+    var(--hud-ultrathink-c, var(--provider-claude)) 70%,
+    transparent
+  );
   background:
     linear-gradient(var(--hud-rim-fill), var(--hud-rim-fill)) padding-box,
     linear-gradient(
@@ -266,6 +273,11 @@ button.hud-stamp.hud-tag:hover {
   --hud-composer-diag: color-mix(
     in oklab,
     var(--hud-ultrathink-c, var(--provider-claude)) 90%,
+    transparent
+  );
+  --hud-composer-diag-bl: color-mix(
+    in oklab,
+    var(--hud-ultrathink-c, var(--provider-claude)) 95%,
     transparent
   );
   background:
@@ -283,32 +295,51 @@ button.hud-stamp.hud-tag:hover {
 }
 
 .hud-composer.hud-rim-dual[data-drag-over="true"] {
+  --hud-composer-diag: var(--accent-brand);
+  --hud-composer-diag-bl: var(--accent-brand);
   --hud-rim-fill: color-mix(in oklab, var(--accent-brand) 7%, var(--surface-panel));
   background:
     linear-gradient(var(--hud-rim-fill), var(--hud-rim-fill)) padding-box,
     linear-gradient(var(--accent-brand), var(--accent-brand)) border-box;
 }
 
+.hud-composer::before,
 .hud-composer::after {
   content: "";
   position: absolute;
-  top: -1px;
-  right: -1px;
+  z-index: 3;
   width: var(--hud-composer-cut);
   height: var(--hud-composer-cut);
+  pointer-events: none;
+}
+
+.hud-composer::before {
+  bottom: -1px;
+  left: -1px;
+  background-image: linear-gradient(
+    to top right,
+    var(--surface-canvas) calc(50% - 0.5px),
+    var(--hud-composer-diag-bl, var(--hud-composer-diag)) calc(50% - 0.5px) calc(50% + 0.5px),
+    transparent calc(50% + 0.5px)
+  );
+}
+
+.hud-composer::after {
+  top: -1px;
+  right: -1px;
   background-image: linear-gradient(
     to bottom left,
     var(--surface-canvas) calc(50% - 0.5px),
     var(--hud-composer-diag) calc(50% - 0.5px) calc(50% + 0.5px),
     transparent calc(50% + 0.5px)
   );
-  pointer-events: none;
 }
 
 [data-hud="stealth"] .hud-composer {
-  border-top-right-radius: var(--radius-shell);
+  border-radius: var(--radius-shell);
 }
 
+[data-hud="stealth"] .hud-composer::before,
 [data-hud="stealth"] .hud-composer::after {
   display: none;
 }

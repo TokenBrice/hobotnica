@@ -253,6 +253,7 @@
 [data-chat-pane][data-split][data-pane-active="false"]
   .hud-composer:not([data-drag-over="true"], [data-ultrathink="true"]) {
   --hud-composer-diag: var(--hairline-strong);
+  --hud-composer-diag-bl: var(--hairline-strong);
   border-color: var(--hairline-strong);
   background: var(--surface-panel);
   box-shadow: none;
@@ -265,6 +266,7 @@
 [data-chat-pane][data-split][data-pane-active="true"]
   .hud-composer:not([data-drag-over="true"], [data-ultrathink="true"]) {
   --hud-composer-diag: color-mix(in oklab, var(--pane-signal) 85%, transparent);
+  --hud-composer-diag-bl: color-mix(in oklab, var(--pane-signal) 85%, transparent);
   border-color: transparent;
   background:
     linear-gradient(
@@ -303,14 +305,6 @@
 }
 [data-split][data-pane-active="true"] .hud-composer-input {
   caret-color: var(--pane-signal);
-}
-[data-split][data-pane-active="true"] .hud-cmd-deck:not([data-security="elevated"]) {
-  --hud-deck-rim: linear-gradient(
-    90deg,
-    color-mix(in oklab, var(--pane-signal) 64%, var(--hairline-strong)) 0%,
-    color-mix(in oklab, var(--hairline-strong) 92%, transparent) 48%,
-    color-mix(in oklab, var(--pane-signal) 52%, var(--hairline-strong)) 100%
-  );
 }
 [data-split][data-pane-active="true"] .hud-cmd-deck .hud-cta:not(:disabled)::before {
   background-color: var(--pane-signal);
@@ -480,6 +474,7 @@
   box-shadow: none;
 }
 [data-chat-focus] .syn-ribbon-line,
+[data-chat-focus] .hud-composer::before,
 [data-chat-focus] .hud-composer::after {
   display: none;
 }

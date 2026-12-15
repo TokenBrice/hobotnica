@@ -505,5 +505,15 @@ describe("tactical composer CTA stylesheet", () => {
     expect(composerCss).toContain('.hud-composer-shell[data-composer-scroll="true"]');
     expect(composerCss).toContain(".hud-composer-attachments");
     expect(composerCss).toContain("--hud-composer-input-max");
+
+    // Frame-integrated slanted deck: flush inside .hud-composer (no inner boxed frame) with `/` seams.
+    expect(ruleBody(composerCss, ".hud-composer-bar")).toMatch(/padding:\s*1px 0 0;/u);
+    expect(composerCss).not.toMatch(/\.hud-cmd-deck::(?:before|after)\b/u);
+    expect(ruleBody(composerCss, ".hud-deck-seg + .hud-deck-seg::before")).toMatch(
+      /transform:\s*skewX\(var\(--hud-deck-angle\)\);/u,
+    );
+    expect(ruleBody(composerCss, '.hud-perm[data-security="default-full"]')).toMatch(
+      /--hud-perm-top:\s*transparent;/u,
+    );
   });
 });
