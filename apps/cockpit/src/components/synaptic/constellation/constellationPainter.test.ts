@@ -1456,4 +1456,79 @@ describe("constellationPainter", () => {
     expect(atThreshold.scale).toBe(1);
     expect(atMinZoom.scale / 0.42).toBeCloseTo(1 / 0.85, 4);
   });
+
+  it("paints Overdrive polar radar rings, degree labels, sweeping wedge, and attention shockwaves", () => {
+    const palette = createStarPalette();
+    const tacticalBg = makeMockCanvasContext();
+    const overdriveBg = makeMockCanvasContext();
+    paintStarfieldBackdrop(tacticalBg.ctx, 1280, 720, IDENTITY_CAMERA, { palette, rich: false });
+    paintStarfieldBackdrop(overdriveBg.ctx, 1280, 720, IDENTITY_CAMERA, { palette, rich: true });
+
+    const drawnTexts = (overdriveBg.ctx.fillText as ReturnType<typeof vi.fn>).mock.calls.map(
+      (call) => call[0],
+    );
+    expect(drawnTexts).toEqual(expect.arrayContaining(["000°", "090°", "180°", "270°"]));
+    expect((tacticalBg.ctx.fillText as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(0);
+
+    const source: ConstellationSourceState = {
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: { "p-od": makeProject({ id: "p-od", title: "Hobotnica" }) },
+        threadsById: {
+          "t-od": makeThreadShell("t-od", {
+            projectId: "p-od",
+            title: "War room sweep",
+            activeRunId: "run-od",
+            status: "running",
+          }),
+        },
+      },
+      activeThread: createInitialActiveThreadState(),
+      subagentTelemetryByKey: {
+        "seat-attn": makeTelemetryEntry({
+          key: "seat-attn",
+          owningThreadId: "t-od",
+          subagentId: "seat-attn",
+          phase: "awaiting_approval",
+        }),
+      },
+      threadSubagentsByThreadId: {},
+      providers: [makeClaudeProvider()],
+    };
+    const scene = buildConstellationScene(selectConstellationSystems(source), {
+      width: 1280,
+      height: 720,
+    });
+    const frame = evaluateOrbitalFrame(scene, new Map());
+
+    const tacLive = makeMockCanvasContext();
+    const odLive = makeMockCanvasContext();
+    const common = {
+      palette,
+      camera: IDENTITY_CAMERA,
+      selectedId: null,
+      selectedThreadId: null,
+      focusedId: null,
+      hoveredId: null,
+      hoveredThreadId: null,
+      inspectorPort: null,
+      labels: {
+        sharedEdit: "shared edit",
+        needsYou: "NEEDS YOU",
+        paused: "PAUSED",
+        failed: "FAILED",
+      },
+    };
+    paintConstellationLive(tacLive.ctx, 1280, 720, scene, frame, { ...common, rich: false });
+    paintConstellationLive(odLive.ctx, 1280, 720, scene, frame, {
+      ...common,
+      rich: true,
+      timeSec: 1.25,
+    });
+    // Overdrive adds radar sweep slices + expanding attention shockwave rings + double orbital strokes.
+    expect((odLive.ctx.arc as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(
+      (tacLive.ctx.arc as ReturnType<typeof vi.fn>).mock.calls.length + 10,
+    );
+  });
 });

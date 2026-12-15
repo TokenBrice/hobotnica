@@ -80,6 +80,7 @@ import {
   RUNTIME_MODE_OPTIONS,
   type CockpitSlashCommandDefinition,
 } from "../state/providerOptions.ts";
+import { triggerHudImpulse } from "../state/hudImpulse.ts";
 import { summarizeFleet, type FleetSummaryCounts } from "../state/subagentFormat.ts";
 import { rosterSeatCount } from "../state/teamRosters.ts";
 import { selectActiveRun, selectContextWindowUsage } from "../state/threadSync.ts";
@@ -1161,6 +1162,7 @@ export const Composer = memo(function Composer({
   const shellRef = useRef<HTMLDivElement | null>(null);
   const innerRef = useRef<HTMLDivElement | null>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
+  const overdriveRailRef = useRef<HTMLSpanElement | null>(null);
   const barRef = useRef<HTMLDivElement | null>(null);
   const dragDepthRef = useRef(0);
   const composerId = useId();
@@ -1692,6 +1694,8 @@ export const Composer = memo(function Composer({
     if (!beginDraftSubmission(draftKey)) return;
     setSubmitting(true);
     setComposerError(null);
+    triggerHudImpulse(overdriveRailRef.current, "cyan", "rail");
+    triggerHudImpulse(cardRef.current, "cyan", "lock");
     try {
       const effectiveSelection =
         modelSelection && ultrathinkEnabled
@@ -2110,6 +2114,7 @@ export const Composer = memo(function Composer({
         <div
           ref={cardRef}
           data-composer-card="true"
+          data-streaming={activeRun !== null ? "true" : undefined}
           data-drag-over={isDragOver ? "true" : undefined}
           data-ultrathink={ultrathinkEnabled ? "true" : undefined}
           data-interaction-mode={interactionMode === "plan" ? "plan" : undefined}
@@ -2120,6 +2125,7 @@ export const Composer = memo(function Composer({
           onDrop={handleDrop}
           className="hud-composer hud-rim-dual @container/composer rounded-[var(--radius-shell)] shadow-[var(--shadow-composer)]"
         >
+          <span ref={overdriveRailRef} aria-hidden="true" className="hud-composer-overdrive-rail" />
           {recipient ? (
             <div className="night-recipient" id={recipientId}>
               <span className="truncate" title={recipient}>

@@ -555,6 +555,7 @@ export function ConstellationField({
   // Mutable animation refs keep orbital motion at 60fps with zero React re-renders per frame.
   const angleOffsetsRef = useRef<Map<string, number>>(new Map());
   const brakeByThreadRef = useRef<Map<string, number>>(new Map());
+  const overdriveTimeSecRef = useRef(0);
   const hoveredEnvelopeRef = useRef<string | null>(null);
   const focusedThreadRef = useRef<string | null>(null);
   const liveFrameRef = useRef<OrbitalFrame>(evaluateOrbitalFrame(scene, EMPTY_OFFSETS));
@@ -754,16 +755,19 @@ export function ConstellationField({
         projectLogos: props.projectLogosById,
         plateRects: props.plateRects,
         collisionPillLayout: pillLayout,
+        timeSec: overdriveTimeSecRef.current,
       });
       return true;
     },
     [resolvePalette],
   );
 
-  /** Determines whether any moving system is unbraked or still easing its brake factor. */
+  /** Determines whether any moving system is unbraked, easing, or Overdrive War Room sweep is live. */
   const hasActiveKinematics = useCallback((): boolean => {
     const current = latestPropsRef.current;
-    if (!current.allowMotion || !current.scene.hasMovingSatellites) return false;
+    if (!current.allowMotion) return false;
+    if (current.rich && current.scene.systems.length > 0) return true;
+    if (!current.scene.hasMovingSatellites) return false;
     const brakes = brakeByThreadRef.current;
     const selectedBrakeThread =
       current.selectionKind === "seat" || current.selectionKind === "path"
@@ -787,13 +791,17 @@ export function ConstellationField({
     const tick = (nowMs: number) => {
       rafRef.current = null;
       const current = latestPropsRef.current;
-      if (!current.allowMotion || !current.scene.hasMovingSatellites) {
+      const hasOverdriveSweep = current.rich && current.scene.systems.length > 0;
+      if (!current.allowMotion || (!hasOverdriveSweep && !current.scene.hasMovingSatellites)) {
         lastTickMsRef.current = null;
         return;
       }
       const prevMs = lastTickMsRef.current ?? nowMs;
       lastTickMsRef.current = nowMs;
       const dt = Math.max(0, Math.min(0.05, (nowMs - prevMs) / 1000));
+      if (hasOverdriveSweep) {
+        overdriveTimeSecRef.current += dt;
+      }
 
       const brakes = brakeByThreadRef.current;
       const selectedBrakeThread =
@@ -837,7 +845,7 @@ export function ConstellationField({
         setContextLost(true);
         return;
       }
-      if (anyMoving || anyEasing) {
+      if (anyMoving || anyEasing || hasOverdriveSweep) {
         rafRef.current = requestAnimationFrame(tick);
       } else {
         // Every moving system has settled at brake=1: stop RAF for 0% idle CPU.

@@ -189,4 +189,32 @@ describe("hudImpulse", () => {
       restore();
     }
   });
+
+  it.each(["flash", "lock"] as const)(
+    "supports finite compositor-only %s impulse kind in Overdrive",
+    (kind) => {
+      const restore = stubMatchMedia(false);
+      try {
+        document.documentElement.dataset.hud = "overdrive";
+        const el = document.createElement("div");
+        const fake = makeFakeAnimation();
+        const animate = vi.fn<HTMLElement["animate"]>().mockReturnValue(fake.anim);
+        el.animate = animate;
+
+        expect(triggerHudImpulse(el, "cyan", kind)).toBe(fake.anim);
+        expect(animate).toHaveBeenCalledTimes(1);
+        const [frames, opts] = animate.mock.calls[0]!;
+        const options = opts as KeyframeAnimationOptions;
+        expect(options.iterations).toBe(1);
+        expect(Number(options.duration)).toBeLessThanOrEqual(400);
+        for (const frame of frames as ReadonlyArray<Keyframe>) {
+          for (const prop of Object.keys(frame)) {
+            expect(["opacity", "transform", "offset"]).toContain(prop);
+          }
+        }
+      } finally {
+        restore();
+      }
+    },
+  );
 });

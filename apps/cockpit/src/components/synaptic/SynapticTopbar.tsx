@@ -1,5 +1,5 @@
 import { useT } from "../../i18n/index.ts";
-import { AlertTriangle } from "lucide-react";
+import { AlertTriangle, Zap } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 
 import "../../styles/synaptic.css";
@@ -188,6 +188,15 @@ function parseOverdriveSignal(signal: string): OverdriveFleetCounters | null {
   };
 }
 
+function selectHasOverdriveRootActivity(state: CockpitStoreState): boolean {
+  if (state.hudIntensity !== "overdrive") return false;
+  for (const thread of Object.values(state.shell.threadsById)) {
+    if (thread.archivedAt !== null || thread.deletedAt !== null) continue;
+    if (thread.activeRunId != null || thread.status === "running") return true;
+  }
+  return false;
+}
+
 function isSplitSynapse(state: CockpitStoreState): boolean {
   return (
     state.activeLens === "synapse" && !state.workspace.focus && state.workspace.order.length > 1
@@ -215,7 +224,10 @@ export const SynapticTopbar = memo(function SynapticTopbar({
   const prevOverdriveRef = useRef<OverdriveFleetCounters | null>(null);
 
   const overdriveSignal = useCockpitStore(selectOverdriveFleetSignal);
+  const overdriveRootActive = useCockpitStore(selectHasOverdriveRootActivity);
   const overdriveCounters = useMemo(() => parseOverdriveSignal(overdriveSignal), [overdriveSignal]);
+  const isOverdrive = overdriveCounters !== null;
+  const hasOverdriveActivity = isOverdrive && (overdriveCounters.active > 0 || overdriveRootActive);
   const hasOverdriveFault =
     overdriveCounters !== null &&
     (overdriveCounters.collision > 0 ||
@@ -394,6 +406,7 @@ export const SynapticTopbar = memo(function SynapticTopbar({
       data-slot="synaptic-topbar"
       data-fused-stream={fusedStream ? "true" : "false"}
       data-compact={compact ? "true" : "false"}
+      data-overdrive-active={hasOverdriveActivity ? "true" : undefined}
       data-overdrive-fault={hasOverdriveFault ? "true" : undefined}
       className="syn-topbar relative flex h-11 shrink-0 items-center justify-between gap-3 px-3 select-none"
     >
@@ -437,6 +450,23 @@ export const SynapticTopbar = memo(function SynapticTopbar({
       </div>
 
       <div className="flex shrink-0 items-center gap-2">
+        {isOverdrive && !compact ? (
+          <span aria-hidden="true" data-slot="overdrive-badge" className="syn-topbar-overdrive">
+            <Zap className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>{t("OVERDRIVE")}</span>
+            <svg className="syn-topbar-osc" viewBox="0 0 34 12" fill="none" aria-hidden="true">
+              <g className="syn-topbar-osc-wave">
+                <path
+                  d="M0 6 L5 6 L8 2 L11 10 L14 4 L17 7 L22 6 L27 6 L30 2 L33 10 L36 4 L39 7 L44 6 L49 6 L52 2 L55 10 L58 4 L61 7 L68 6"
+                  stroke="currentColor"
+                  strokeWidth="1.25"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </g>
+            </svg>
+          </span>
+        ) : null}
         {globalNeedsYouCount <= 0 ? null : (
           <button
             type="button"

@@ -136,6 +136,10 @@
   max-height: var(--hud-composer-input-max, clamp(48px, calc(100dvh - 460px), 220px));
 }
 
+.hud-composer-overdrive-rail {
+  display: none;
+}
+
 .hud-composer-bar {
   position: relative;
   display: flex;

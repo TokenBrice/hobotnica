@@ -1,7 +1,7 @@
 import { SHORTCUT } from "../../state/workspaceShortcuts.ts";
 import type { WireOrchestrationV2PlanStep } from "@hobotnica/contracts/cockpitWireTypes";
 import { ChevronDown, ChevronRight, X } from "lucide-react";
-import { memo, useId, useMemo, useRef, type KeyboardEvent } from "react";
+import { memo, useEffect, useId, useMemo, useRef, type KeyboardEvent } from "react";
 
 import "../../styles/cyber-hud.css";
 import "../../styles/kbd.css";
@@ -11,6 +11,7 @@ import { reviewFleetAgent } from "../../state/attentionInbox.ts";
 import { rootSession } from "../../state/chatWorkspace.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { formatCompactDuration } from "../../state/elapsedTimer.ts";
+import { triggerHudImpulse } from "../../state/hudImpulse.ts";
 import {
   groupFleetAgentsByWave,
   selectFleetAgentsForThread,
@@ -470,6 +471,27 @@ export const SynapticPlanStrip = memo(function SynapticPlanStrip({
     return byStep;
   }, [computedFleetWaves, expanded, plan]);
 
+  const planSectionRef = useRef<HTMLElement | null>(null);
+  const prevPlanPulseRef = useRef<string | null>(null);
+  const planPulseKey =
+    plan === null
+      ? null
+      : `${plan.completed}:${plan.overallState}:${plan.activeSteps[0]?.id ?? ""}`;
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- fires finite Overdrive WAAPI impulse when plan steps advance
+  useEffect(() => {
+    const prev = prevPlanPulseRef.current;
+    prevPlanPulseRef.current = planPulseKey;
+    if (prev === null || planPulseKey === null || prev === planPulseKey) return;
+    const tone =
+      plan?.overallState === "failed"
+        ? "fault"
+        : plan?.overallState === "completed"
+          ? "success"
+          : "cyan";
+    triggerHudImpulse(planSectionRef.current, tone, "flash");
+  }, [plan?.overallState, planPulseKey]);
+
   if (plan === null) return null;
 
   const handleInspectAgent = (agent: FleetAgentEntry) => {
@@ -522,6 +544,7 @@ export const SynapticPlanStrip = memo(function SynapticPlanStrip({
 
   return (
     <section
+      ref={planSectionRef}
       aria-label={t("Mission plan")}
       data-synaptic-plan-strip=""
       data-state={plan.overallState}

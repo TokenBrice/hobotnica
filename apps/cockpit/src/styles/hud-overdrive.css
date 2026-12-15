@@ -1,0 +1,1538 @@
+/*
+ * MAXIMUM OVERDRIVE HUD stylesheet (lazy-loaded exclusively when data-hud="overdrive").
+ * Zero bytes in entry CSS for Stealth/Tactical. Every rule is scoped under [data-hud="overdrive"],
+ * every @keyframes animates only GPU-composited transform/opacity, zero blur filters,
+ * and both prefers-reduced-motion: reduce and forced-colors: active disarm all motion/ornament.
+ */
+
+/* ============================================================================
+ * GPU-COMPOSITED KEYFRAMES (transform & opacity ONLY)
+ * ============================================================================ */
+
+@keyframes od-photon-sweep {
+  0% {
+    opacity: 0;
+    transform: translate3d(-115%, 0, 0);
+  }
+  14% {
+    opacity: 1;
+  }
+  84% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(115%, 0, 0);
+  }
+}
+
+@keyframes od-photon-drop {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -110%, 0);
+  }
+  20% {
+    opacity: 1;
+  }
+  82% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, 125%, 0);
+  }
+}
+
+@keyframes od-hazard-scroll {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-16px, 0, 0);
+  }
+}
+
+@keyframes od-hazard-vertical {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(0, -16px, 0);
+  }
+}
+
+@keyframes od-pulse-beacon {
+  0%,
+  100% {
+    opacity: 0.52;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+}
+
+@keyframes od-breathe {
+  0%,
+  100% {
+    opacity: 0.42;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes od-caret-beam {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+  50% {
+    opacity: 0.3;
+    transform: scaleY(0.86);
+  }
+}
+
+@keyframes od-specular-glint {
+  0% {
+    opacity: 0;
+    transform: translate3d(-145%, 0, 0) skewX(-24deg);
+  }
+  16% {
+    opacity: 0.92;
+  }
+  44% {
+    opacity: 0;
+    transform: translate3d(245%, 0, 0) skewX(-24deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(245%, 0, 0) skewX(-24deg);
+  }
+}
+
+@keyframes od-orbit-spin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes od-osc-scroll {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+/* ============================================================================
+ * ROOT OVERDRIVE TOKENS & HIGH-VOLTAGE CHROME AMPLIFICATION
+ * ============================================================================ */
+
+[data-hud="overdrive"] {
+  --hud-glow-scale: 2.35;
+  --hud-chamfer: 10px;
+  --syn-cyan-border: color-mix(in oklab, var(--syn-cyan) 72%, transparent);
+  --syn-brand-border: color-mix(in oklab, var(--accent-brand) 76%, transparent);
+  --hairline-composer: color-mix(in oklab, var(--syn-cyan) 62%, transparent);
+  --edge-light:
+    inset 0 1px 0 color-mix(in oklab, var(--syn-cyan) 38%, transparent),
+    0 0 18px -10px color-mix(in oklab, var(--syn-cyan) 36%, transparent);
+}
+
+[data-hud="overdrive"] .syn-topo-canvas {
+  background-image:
+    radial-gradient(
+      circle at 18% 14%,
+      color-mix(in oklab, var(--syn-cyan) 11%, transparent),
+      transparent 44%
+    ),
+    radial-gradient(
+      circle at 82% 76%,
+      color-mix(in oklab, var(--accent-brand) 12%, transparent),
+      transparent 48%
+    ),
+    linear-gradient(color-mix(in oklab, var(--syn-cyan) 6.5%, transparent) 1px, transparent 1px),
+    linear-gradient(
+      90deg,
+      color-mix(in oklab, var(--syn-cyan) 6.5%, transparent) 1px,
+      transparent 1px
+    );
+  background-size:
+    100% 100%,
+    100% 100%,
+    32px 32px,
+    32px 32px;
+}
+
+[data-hud="overdrive"] .syn-surface-rim {
+  border-color: color-mix(in oklab, var(--syn-cyan) 66%, transparent);
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--syn-cyan) 44%, transparent),
+    0 0 24px -10px color-mix(in oklab, var(--syn-cyan) 62%, transparent),
+    0 14px 36px -18px rgba(0, 0, 0, 0.92);
+}
+
+[data-hud="overdrive"] .hud-rim-dual {
+  background:
+    linear-gradient(
+        var(--hud-rim-fill, var(--surface-panel)),
+        var(--hud-rim-fill, var(--surface-panel))
+      )
+      padding-box,
+    linear-gradient(
+        135deg,
+        color-mix(in oklab, var(--syn-cyan) 96%, var(--ink-primary) 4%),
+        color-mix(in oklab, var(--accent-brand) 94%, var(--ink-primary) 6%)
+      )
+      border-box;
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--syn-cyan) 36%, transparent),
+    0 0 22px -10px color-mix(in oklab, var(--syn-cyan) 54%, transparent),
+    0 0 28px -14px color-mix(in oklab, var(--accent-brand) 48%, transparent);
+}
+
+[data-hud="overdrive"] .hud-readout {
+  text-shadow:
+    0 0 10px color-mix(in oklab, var(--posture-accent) 72%, transparent),
+    0 0 2px color-mix(in oklab, var(--ink-primary) 35%, transparent);
+}
+
+[data-hud="overdrive"] .hud-stamp.hud-tag {
+  box-shadow: 0 0 10px -4px color-mix(in oklab, var(--hud-tag-c) 68%, transparent);
+  text-shadow: 0 0 8px color-mix(in oklab, var(--hud-tag-c) 65%, transparent);
+}
+
+/* ============================================================================
+ * PILLAR 1: SHELL TOPBAR, SPLIT PANE FRAMES & MONOLITHIC COMMAND STRIP
+ * ============================================================================ */
+
+[data-hud="overdrive"] .syn-topbar {
+  border-bottom-color: color-mix(in oklab, var(--syn-cyan) 44%, var(--hairline-strong));
+  background:
+    repeating-linear-gradient(
+        90deg,
+        color-mix(in oklab, var(--syn-cyan) 28%, transparent) 0 1px,
+        transparent 1px 24px
+      )
+      0 0 / 100% 3px no-repeat,
+    linear-gradient(
+      90deg,
+      color-mix(in oklab, var(--syn-cyan) 13%, var(--surface-rail)) 0%,
+      color-mix(in oklab, var(--surface-rail) 94%, var(--surface-panel)) 34%,
+      var(--surface-rail) 66%,
+      color-mix(in oklab, var(--accent-brand) 14%, var(--surface-rail)) 100%
+    );
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--syn-cyan) 32%, transparent),
+    0 4px 24px -12px color-mix(in oklab, var(--syn-cyan) 48%, transparent);
+}
+
+[data-hud="overdrive"] .syn-topbar-brand {
+  filter: drop-shadow(0 0 7px color-mix(in oklab, var(--syn-cyan) 58%, transparent))
+    drop-shadow(1px 0 0 color-mix(in oklab, var(--accent-brand) 52%, transparent))
+    drop-shadow(-1px 0 0 color-mix(in oklab, var(--syn-cyan) 45%, transparent));
+}
+
+[data-hud="overdrive"] .syn-topbar-brand:hover {
+  filter: drop-shadow(0 0 12px color-mix(in oklab, var(--syn-cyan) 85%, transparent))
+    drop-shadow(0 0 18px color-mix(in oklab, var(--accent-brand) 65%, transparent));
+}
+
+[data-hud="overdrive"] .syn-topbar-sep {
+  width: 2px;
+  transform: skewX(-18deg);
+  background: linear-gradient(
+    180deg,
+    transparent,
+    var(--syn-cyan) 25%,
+    var(--accent-brand) 75%,
+    transparent
+  );
+  box-shadow: 0 0 8px color-mix(in oklab, var(--syn-cyan) 70%, transparent);
+}
+
+[data-hud="overdrive"] .syn-topbar-lens-name {
+  color: var(--syn-cyan);
+  text-shadow: 0 0 10px color-mix(in oklab, var(--syn-cyan) 65%, transparent);
+}
+
+[data-hud="overdrive"] .syn-ribbon-line {
+  height: 2px;
+  overflow: hidden;
+  background-image: linear-gradient(
+    90deg,
+    color-mix(in oklab, var(--syn-cyan) 15%, transparent) 0%,
+    var(--syn-cyan) 24%,
+    color-mix(in oklab, var(--ink-primary) 55%, var(--syn-cyan)) 50%,
+    var(--accent-brand) 76%,
+    color-mix(in oklab, var(--accent-brand) 18%, transparent) 100%
+  );
+  box-shadow:
+    0 0 12px color-mix(in oklab, var(--syn-cyan) 72%, transparent),
+    0 0 22px color-mix(in oklab, var(--accent-brand) 48%, transparent);
+}
+
+[data-hud="overdrive"]
+  [data-slot="synaptic-topbar"][data-overdrive-active="true"]
+  .syn-ribbon-line::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  width: 34%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in oklab, var(--ink-primary) 92%, var(--syn-cyan)) 50%,
+    transparent
+  );
+  will-change: transform, opacity;
+  animation: od-photon-sweep 2.1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+[data-hud="overdrive"] .syn-topbar-overdrive {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid color-mix(in oklab, var(--syn-cyan) 74%, var(--accent-brand));
+  border-radius: 2px;
+  background: linear-gradient(
+    110deg,
+    color-mix(in oklab, var(--syn-cyan) 18%, var(--surface-panel)),
+    color-mix(in oklab, var(--accent-brand) 18%, var(--surface-panel))
+  );
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--syn-cyan) 44%, transparent),
+    0 0 12px -3px color-mix(in oklab, var(--syn-cyan) 74%, transparent);
+  color: color-mix(in oklab, var(--syn-cyan) 88%, var(--ink-primary));
+  font: 700 9.5px / 1 var(--font-mono);
+  font-variation-settings: "wdth" var(--hud-mono-wdth);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  text-shadow: 0 0 8px color-mix(in oklab, var(--syn-cyan) 75%, transparent);
+  white-space: nowrap;
+}
+
+[data-hud="overdrive"] .syn-topbar-osc {
+  width: 34px;
+  height: 12px;
+  overflow: hidden;
+  flex-shrink: 0;
+  color: var(--syn-cyan);
+  filter: drop-shadow(0 0 4px color-mix(in oklab, var(--syn-cyan) 80%, transparent));
+}
+
+[data-hud="overdrive"] [data-overdrive-active="true"] .syn-topbar-osc-wave {
+  will-change: transform;
+  animation: od-osc-scroll 1.6s linear infinite;
+}
+
+[data-hud="overdrive"] .syn-topbar-alert {
+  position: relative;
+  border-color: color-mix(in oklab, var(--status-needs-you) 88%, var(--ink-primary) 12%);
+  border-left-width: 3px;
+  background: linear-gradient(
+    100deg,
+    color-mix(in oklab, var(--status-needs-you) 26%, var(--surface-panel)),
+    color-mix(in oklab, var(--status-failed) 14%, var(--surface-panel))
+  );
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--status-needs-you) 52%, transparent),
+    0 0 16px -3px color-mix(in oklab, var(--status-needs-you) 78%, transparent);
+  text-shadow: 0 0 8px color-mix(in oklab, var(--status-needs-you) 70%, transparent);
+}
+
+[data-hud="overdrive"] .syn-topbar-alert::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border: 1px solid color-mix(in oklab, var(--status-needs-you) 75%, transparent);
+  border-radius: inherit;
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: od-pulse-beacon 1.9s ease-in-out infinite;
+}
+
+[data-hud="overdrive"] .syn-topbar-led {
+  position: relative;
+  box-shadow:
+    0 0 10px var(--syn-runtime-tone),
+    0 0 18px color-mix(in oklab, var(--syn-runtime-tone) 68%, transparent);
+}
+
+[data-hud="overdrive"]
+  .syn-topbar-runtime-wrap[data-connection="connected"]
+  .syn-topbar-led::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border: 1px solid color-mix(in oklab, var(--syn-runtime-tone) 75%, transparent);
+  border-radius: 999px;
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: od-pulse-beacon 2.4s ease-in-out infinite;
+}
+
+/* Split Pane High-Voltage Perimeter + Glowing Corner Calibration L-Brackets + Tactical Void Grid */
+[data-hud="overdrive"] [data-chat-pane][data-split] {
+  position: relative;
+  border-color: color-mix(in oklab, var(--pane-signal) 48%, var(--hairline-strong));
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--pane-signal) 34%, transparent),
+    0 0 22px -12px color-mix(in oklab, var(--pane-signal) 48%, transparent);
+}
+
+[data-hud="overdrive"] [data-chat-pane][data-split]::after {
+  --od-br: 14px;
+  --od-bc: color-mix(in oklab, var(--pane-signal) 62%, transparent);
+  --od-bg: linear-gradient(var(--od-bc), var(--od-bc)) no-repeat;
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+  background:
+    var(--od-bg) 0 0 / var(--od-br) 2px,
+    var(--od-bg) 0 0 / 2px var(--od-br),
+    var(--od-bg) 100% 0 / var(--od-br) 2px,
+    var(--od-bg) 100% 0 / 2px var(--od-br),
+    var(--od-bg) 0 100% / var(--od-br) 2px,
+    var(--od-bg) 0 100% / 2px var(--od-br),
+    var(--od-bg) 100% 100% / var(--od-br) 2px,
+    var(--od-bg) 100% 100% / 2px var(--od-br);
+}
+
+[data-hud="overdrive"] [data-chat-pane][data-split][data-pane-active="true"] {
+  border-color: color-mix(in oklab, var(--pane-signal) 92%, var(--ink-primary) 8%);
+  box-shadow:
+    inset 0 2px 0 var(--pane-signal),
+    inset 2px 0 0 color-mix(in oklab, var(--pane-signal) 64%, transparent),
+    inset 0 0 36px -8px color-mix(in oklab, var(--pane-signal) 26%, transparent),
+    0 0 28px -8px color-mix(in oklab, var(--pane-signal) 78%, transparent);
+}
+
+[data-hud="overdrive"] [data-chat-pane][data-split][data-pane-active="true"]::after {
+  --od-br: 18px;
+  --od-bc: var(--pane-signal);
+  filter: drop-shadow(0 0 6px color-mix(in oklab, var(--pane-signal) 90%, transparent));
+}
+
+[data-hud="overdrive"]
+  [data-chat-pane][data-split]:has(.hud-composer[data-streaming="true"])::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border: 1px solid var(--pane-signal);
+  box-shadow: inset 0 0 26px -4px color-mix(in oklab, var(--pane-signal) 42%, transparent);
+  pointer-events: none;
+  will-change: opacity;
+  animation: od-breathe 2.2s ease-in-out infinite;
+}
+
+/* Crisp subtle tactical crosshair coordinate grid etched in empty timeline voids (zero blur over text). */
+[data-hud="overdrive"] [data-chat-pane] [data-thread-timeline] {
+  background-image:
+    radial-gradient(
+      circle,
+      color-mix(in oklab, var(--pane-signal, var(--syn-cyan)) 16%, transparent) 1px,
+      transparent 1px
+    ),
+    linear-gradient(
+      color-mix(in oklab, var(--pane-signal, var(--syn-cyan)) 4.5%, transparent) 1px,
+      transparent 1px
+    ),
+    linear-gradient(
+      90deg,
+      color-mix(in oklab, var(--pane-signal, var(--syn-cyan)) 4.5%, transparent) 1px,
+      transparent 1px
+    );
+  background-size:
+    32px 32px,
+    32px 32px,
+    32px 32px;
+  background-position:
+    -0.5px -0.5px,
+    0 0,
+    0 0;
+}
+
+[data-hud="overdrive"] .night-identity {
+  background: linear-gradient(
+    90deg,
+    color-mix(in oklab, var(--pane-signal) 14%, var(--surface-panel)),
+    var(--surface-panel) 48%,
+    color-mix(in oklab, var(--accent-brand) 8%, var(--surface-panel))
+  );
+  border-bottom-color: color-mix(in oklab, var(--pane-signal) 56%, var(--hairline-strong));
+}
+
+[data-hud="overdrive"] [data-pane-active="true"] .night-slot b {
+  box-shadow: 0 0 12px color-mix(in oklab, var(--pane-signal) 85%, transparent);
+}
+
+[data-hud="overdrive"] .pane-cuts > span[data-lit] {
+  box-shadow: 0 0 7px color-mix(in oklab, var(--pane-signal) 88%, transparent);
+}
+
+[data-hud="overdrive"] .hud-hdr-bracket {
+  --hud-hdr-tick: 6px;
+  --hud-hdr-tick-c: color-mix(in oklab, var(--posture-accent) 88%, transparent);
+  filter: drop-shadow(0 0 4px color-mix(in oklab, var(--posture-accent) 42%, transparent));
+}
+
+/* Bottom Monolithic Command Strip */
+[data-hud="overdrive"] .syn-strip {
+  border-top-color: color-mix(in oklab, var(--syn-cyan) 48%, var(--hairline-strong));
+  background: linear-gradient(
+    90deg,
+    color-mix(in oklab, var(--syn-cyan) 12%, var(--surface-rail)) 0%,
+    var(--surface-rail) 30%,
+    var(--surface-rail) 70%,
+    color-mix(in oklab, var(--accent-brand) 12%, var(--surface-rail)) 100%
+  );
+  box-shadow: 0 -6px 26px -14px color-mix(in oklab, var(--syn-cyan) 52%, transparent);
+}
+
+[data-hud="overdrive"] .syn-strip::before {
+  height: 2px;
+  background: linear-gradient(
+    90deg,
+    var(--syn-cyan) 0%,
+    color-mix(in oklab, var(--syn-cyan) 65%, var(--accent-brand)) 35%,
+    color-mix(in oklab, var(--accent-brand) 82%, var(--syn-cyan)) 70%,
+    var(--accent-brand) 100%
+  );
+  box-shadow:
+    0 0 12px color-mix(in oklab, var(--syn-cyan) 68%, transparent),
+    0 0 18px color-mix(in oklab, var(--accent-brand) 52%, transparent);
+}
+
+[data-hud="overdrive"] .syn-crest-mark {
+  position: relative;
+  filter: drop-shadow(0 0 8px color-mix(in oklab, var(--syn-cyan) 90%, transparent))
+    drop-shadow(0 0 16px color-mix(in oklab, var(--accent-brand) 65%, transparent));
+}
+
+[data-hud="overdrive"] .syn-crest-trigger::after {
+  content: "";
+  position: absolute;
+  inset: 5px 8px;
+  border: 1px dashed color-mix(in oklab, var(--syn-cyan) 58%, transparent);
+  border-radius: 999px;
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: od-pulse-beacon 2.6s ease-in-out infinite;
+}
+
+[data-hud="overdrive"] .syn-strip-btn::before {
+  border-inline-start-color: color-mix(in oklab, var(--syn-cyan) 34%, var(--hairline-strong));
+}
+
+[data-hud="overdrive"] .syn-strip-btn[aria-pressed="true"] {
+  text-shadow: 0 0 10px color-mix(in oklab, var(--syn-bay-accent) 82%, transparent);
+}
+
+[data-hud="overdrive"] .syn-strip-btn[aria-pressed="true"]::before {
+  background-color: color-mix(in oklab, var(--syn-bay-accent) 18%, var(--surface-rail));
+  border-inline-start-color: var(--syn-bay-accent);
+}
+
+[data-hud="overdrive"] .syn-strip-btn[aria-pressed="true"]::after {
+  height: 3px;
+  box-shadow:
+    0 0 10px var(--syn-bay-accent),
+    0 -2px 14px color-mix(in oklab, var(--syn-bay-accent) 72%, transparent);
+}
+
+/* ============================================================================
+ * PILLAR 2: TRANSMIT BAR, LIVE STREAMING WAVE & DOCKED CARTRIDGES
+ * ============================================================================ */
+
+[data-hud="overdrive"] .hud-composer.hud-rim-dual {
+  --hud-composer-diag: color-mix(in oklab, var(--accent-brand) 96%, var(--ink-primary) 4%);
+  --hud-composer-diag-bl: color-mix(in oklab, var(--syn-cyan) 96%, var(--ink-primary) 4%);
+  background:
+    linear-gradient(
+        var(--hud-rim-fill, var(--surface-panel)),
+        var(--hud-rim-fill, var(--surface-panel))
+      )
+      padding-box,
+    linear-gradient(
+        130deg,
+        var(--syn-cyan) 0%,
+        color-mix(in oklab, var(--syn-cyan) 55%, var(--accent-brand)) 48%,
+        var(--accent-brand) 100%
+      )
+      border-box;
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--syn-cyan) 45%, transparent),
+    0 0 26px -10px color-mix(in oklab, var(--syn-cyan) 68%, transparent),
+    0 0 34px -14px color-mix(in oklab, var(--accent-brand) 58%, transparent),
+    0 16px 38px -18px rgba(0, 0, 0, 0.94);
+}
+
+[data-hud="overdrive"] .hud-composer.hud-rim-dual:focus-within {
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--syn-cyan) 68%, transparent),
+    0 0 34px -8px color-mix(in oklab, var(--syn-cyan) 88%, transparent),
+    0 0 42px -12px color-mix(in oklab, var(--accent-brand) 72%, transparent),
+    0 18px 42px -18px rgba(0, 0, 0, 0.95);
+}
+
+[data-hud="overdrive"]
+  [data-chat-pane][data-split][data-pane-active="true"]
+  .hud-composer:not([data-drag-over="true"], [data-ultrathink="true"]) {
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--pane-signal) 64%, transparent),
+    0 0 30px -8px color-mix(in oklab, var(--pane-signal) 86%, transparent),
+    0 16px 38px -18px rgba(0, 0, 0, 0.94);
+}
+
+/* Composer top plasma conduit: handles both WAAPI transmit shockwave & continuous streaming photon wave */
+[data-hud="overdrive"] .hud-composer-overdrive-rail {
+  display: block;
+  position: absolute;
+  top: -1px;
+  right: var(--hud-composer-cut, 8px);
+  left: 0;
+  z-index: 4;
+  height: 2px;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0;
+  transform-origin: center;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--pane-signal, var(--syn-cyan)) 25%,
+    var(--ink-primary) 50%,
+    var(--accent-brand) 75%,
+    transparent
+  );
+  box-shadow: 0 0 10px var(--pane-signal, var(--syn-cyan));
+}
+
+[data-hud="overdrive"] .hud-composer[data-streaming="true"] .hud-composer-overdrive-rail {
+  opacity: 1;
+  background: linear-gradient(
+    90deg,
+    color-mix(in oklab, var(--pane-signal, var(--syn-cyan)) 22%, transparent),
+    color-mix(in oklab, var(--pane-signal, var(--syn-cyan)) 82%, transparent),
+    color-mix(in oklab, var(--accent-brand) 48%, transparent)
+  );
+}
+
+[data-hud="overdrive"] .hud-composer[data-streaming="true"] .hud-composer-overdrive-rail::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  width: 38%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--ink-primary) 48%,
+    var(--pane-signal, var(--syn-cyan)) 72%,
+    transparent
+  );
+  will-change: transform, opacity;
+  animation: od-photon-sweep 1.35s cubic-bezier(0.35, 0, 0.25, 1) infinite;
+}
+
+[data-hud="overdrive"] .hud-composer-bar {
+  background:
+    linear-gradient(
+        90deg,
+        var(--pane-signal, var(--syn-cyan)) 0%,
+        color-mix(in oklab, var(--syn-cyan) 44%, var(--accent-brand)) 50%,
+        var(--accent-brand) 100%
+      )
+      0 0 / 100% 1px no-repeat,
+    color-mix(in oklab, var(--surface-canvas) 42%, var(--surface-panel));
+}
+
+[data-hud="overdrive"] .hud-cmd-deck {
+  --hud-deck-seam: color-mix(
+    in oklab,
+    var(--pane-signal, var(--syn-cyan)) 54%,
+    var(--hairline-strong)
+  );
+  --hud-deck-seam-edge: color-mix(in oklab, var(--pane-signal, var(--syn-cyan)) 86%, transparent);
+}
+
+[data-hud="overdrive"] .hud-plan-beacon {
+  box-shadow: inset 0 0 14px -6px color-mix(in oklab, var(--status-working) 75%, transparent);
+  text-shadow: 0 0 8px color-mix(in oklab, var(--status-working) 75%, transparent);
+}
+
+[data-hud="overdrive"] .hud-plan-beacon-dot {
+  box-shadow: 0 0 10px var(--status-working);
+  will-change: transform, opacity;
+  animation: od-pulse-beacon 1.8s ease-in-out infinite;
+}
+
+/* Radiant TRANSMIT plasma blade with GPU specular glare sweep */
+[data-hud="overdrive"] .hud-cmd-deck .hud-cta:not(:disabled) {
+  overflow: hidden;
+  text-shadow: 0 0 8px color-mix(in oklab, var(--surface-canvas) 35%, transparent);
+}
+
+[data-hud="overdrive"] .hud-cmd-deck .hud-cta:not(:disabled)::before {
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--ink-primary) 55%, transparent),
+    0 0 18px color-mix(in oklab, var(--pane-signal, var(--syn-cyan)) 78%, transparent);
+}
+
+[data-hud="overdrive"] .hud-cmd-deck .hud-cta:not(:disabled)::after {
+  content: "";
+  position: absolute;
+  inset-block: -4px;
+  left: 0;
+  width: 34%;
+  z-index: 0;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in oklab, var(--ink-primary) 65%, transparent) 50%,
+    transparent
+  );
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: od-specular-glint 3.2s ease-in-out infinite;
+}
+
+/* High-voltage animated crimson hazard STOP blade (scrolling stripes via GPU translate3d) */
+[data-hud="overdrive"] .hud-cmd-deck .hud-stop {
+  overflow: hidden;
+  text-shadow: 0 0 10px color-mix(in oklab, var(--status-failed) 90%, transparent);
+}
+
+[data-hud="overdrive"] .hud-cmd-deck .hud-stop::before {
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--ink-primary) 34%, transparent),
+    0 0 20px color-mix(in oklab, var(--status-failed) 82%, transparent);
+}
+
+[data-hud="overdrive"] .hud-cmd-deck .hud-stop:not(:disabled)::after {
+  content: "";
+  position: absolute;
+  inset: 0 -24px 0 0;
+  z-index: -1;
+  background-image: repeating-linear-gradient(
+    -45deg,
+    color-mix(in oklab, var(--ink-primary) 18%, transparent) 0 4px,
+    transparent 4px 11.31px
+  );
+  pointer-events: none;
+  will-change: transform;
+  animation: od-hazard-scroll 0.65s linear infinite;
+}
+
+/* Escalated Approval Strike Cartridges & Queued Uplink Cartridge */
+[data-hud="overdrive"] .hud-strike-card {
+  border-color: color-mix(in oklab, var(--strike-c) 82%, var(--ink-primary) 18%);
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--strike-c) 48%, transparent),
+    0 0 28px -8px color-mix(in oklab, var(--strike-c) 76%, transparent);
+}
+
+[data-hud="overdrive"] .hud-strike-card > .hud-strike-rail {
+  width: 4px;
+  box-shadow: 0 0 14px var(--strike-c);
+}
+
+[data-hud="overdrive"] .hud-strike-card[data-critical="true"] > .hud-strike-rail {
+  width: 6px;
+  overflow: hidden;
+  background: var(--surface-panel);
+  box-shadow: 0 0 18px var(--strike-c);
+}
+
+[data-hud="overdrive"] .hud-strike-card[data-critical="true"] > .hud-strike-rail::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 -24px 0;
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--strike-c) 0 4px,
+    color-mix(in oklab, var(--strike-c) 16%, var(--surface-canvas)) 4px 11.31px
+  );
+  will-change: transform;
+  animation: od-hazard-vertical 0.7s linear infinite;
+}
+
+[data-hud="overdrive"] .hud-strike-head {
+  background: linear-gradient(
+    90deg,
+    color-mix(in oklab, var(--strike-c) 22%, var(--surface-panel)),
+    color-mix(in oklab, var(--strike-c) 7%, var(--surface-panel)) 72%
+  );
+  border-bottom-color: color-mix(in oklab, var(--strike-c) 54%, transparent);
+}
+
+[data-hud="overdrive"] .hud-strike-label {
+  text-shadow: 0 0 10px color-mix(in oklab, var(--strike-c) 85%, transparent);
+}
+
+[data-hud="overdrive"]
+  .hud-strike-card
+  .hud-strike-actions
+  > .hud-strike-btn[data-variant="approve"] {
+  overflow: hidden;
+}
+
+[data-hud="overdrive"]
+  .hud-strike-card
+  .hud-strike-actions
+  > .hud-strike-btn[data-variant="approve"]::before {
+  background: linear-gradient(105deg, var(--status-success), var(--syn-cyan));
+  box-shadow: 0 0 18px color-mix(in oklab, var(--status-success) 75%, transparent);
+}
+
+[data-hud="overdrive"]
+  .hud-strike-card
+  .hud-strike-actions
+  > .hud-strike-btn[data-variant="approve"]:not(:disabled)::after {
+  content: "";
+  position: absolute;
+  inset-block: -4px;
+  left: 0;
+  width: 30%;
+  z-index: 0;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in oklab, var(--ink-primary) 58%, transparent) 50%,
+    transparent
+  );
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: od-specular-glint 2.8s ease-in-out infinite;
+}
+
+[data-hud="overdrive"] .hud-queue-cartridge {
+  border-color: color-mix(in oklab, var(--syn-cyan) 64%, var(--hairline-strong));
+  border-left-width: 3px;
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--syn-cyan) 32%, transparent),
+    0 0 22px -10px color-mix(in oklab, var(--syn-cyan) 64%, transparent);
+}
+
+[data-hud="overdrive"] .hud-queue-eyebrow {
+  color: var(--syn-cyan);
+  text-shadow: 0 0 9px color-mix(in oklab, var(--syn-cyan) 72%, transparent);
+}
+
+[data-hud="overdrive"] .hud-queue-blade-steer {
+  color: var(--syn-cyan);
+  text-shadow: 0 0 8px color-mix(in oklab, var(--syn-cyan) 65%, transparent);
+}
+
+/* ============================================================================
+ * PILLAR 3: TIMELINE STREAM, WORK-LOGS, MISSION PLAN CIRCUIT & DELEGATION WAVES
+ * ============================================================================ */
+
+[data-hud="overdrive"] .hud-operator-frame {
+  border-color: color-mix(
+    in oklab,
+    var(--pane-signal, var(--syn-cyan)) 48%,
+    var(--hairline-subtle)
+  );
+  border-left-width: 3px;
+  background: linear-gradient(
+    118deg,
+    color-mix(in oklab, var(--pane-signal, var(--syn-cyan)) 16%, var(--surface-panel)) 0%,
+    var(--surface-panel) 44%,
+    color-mix(in oklab, var(--accent-brand) 6%, var(--surface-panel)) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--pane-signal, var(--syn-cyan)) 34%, transparent),
+    0 0 18px -10px color-mix(in oklab, var(--pane-signal, var(--syn-cyan)) 62%, transparent);
+}
+
+[data-hud="overdrive"] .hud-operator-frame > .hud-operator-caret {
+  color: var(--pane-signal, var(--syn-cyan));
+  text-shadow: 0 0 10px color-mix(in oklab, var(--pane-signal, var(--syn-cyan)) 92%, transparent);
+}
+
+[data-hud="overdrive"] .hud-signal::before {
+  width: 2.5px;
+  box-shadow: 0 0 10px color-mix(in oklab, var(--hud-signal-c) 72%, transparent);
+}
+
+[data-hud="overdrive"] .hud-signal[data-running="true"]::before {
+  width: 3px;
+  box-shadow:
+    0 0 12px var(--hud-signal-c),
+    0 0 22px color-mix(in oklab, var(--hud-signal-c) 68%, transparent);
+  will-change: opacity;
+  animation: od-breathe 1.2s ease-in-out infinite;
+}
+
+[data-hud="overdrive"] .hud-diff-ratio {
+  filter: drop-shadow(0 0 4px color-mix(in oklab, var(--status-success) 52%, transparent));
+}
+
+[data-hud="overdrive"] .hud-turn-assistant::before {
+  width: 2.5px;
+  background-image: linear-gradient(
+    180deg,
+    var(--hud-turn-tint, var(--pane-signal, var(--syn-cyan))),
+    color-mix(in oklab, var(--accent-brand) 82%, var(--hud-turn-tint, var(--syn-cyan))) 55%,
+    color-mix(in oklab, var(--hud-turn-tint, var(--syn-cyan)) 28%, transparent)
+  );
+  box-shadow: 0 0 12px color-mix(in oklab, var(--hud-turn-tint, var(--syn-cyan)) 66%, transparent);
+}
+
+[data-hud="overdrive"] .hud-turn-assistant[data-streaming="true"]::before {
+  width: 3px;
+  box-shadow:
+    0 0 14px var(--hud-turn-tint, var(--syn-cyan)),
+    0 0 26px color-mix(in oklab, var(--accent-brand) 68%, transparent);
+  will-change: opacity;
+  animation: od-breathe 1.4s ease-in-out infinite;
+}
+
+/* Radiant streaming beam caret on live markdown output */
+[data-hud="overdrive"]
+  .cockpit-prose[data-streaming="true"]
+  > :is(p, div, h1, h2, h3, h4, h5, h6):last-child::after,
+[data-hud="overdrive"]
+  .cockpit-prose[data-streaming="true"]
+  > :is(ul, ol):last-child
+  > li:last-child::after,
+[data-hud="overdrive"]
+  .cockpit-prose[data-streaming="true"]
+  > blockquote:last-child
+  > :is(p, div):last-child::after {
+  box-shadow:
+    0 0 10px var(--stream-caret, var(--syn-cyan)),
+    0 0 20px color-mix(in oklab, var(--stream-caret, var(--syn-cyan)) 78%, transparent);
+  will-change: transform, opacity;
+  animation: od-caret-beam 0.85s ease-in-out infinite;
+}
+
+/* Kinetic PCB Mission Plan Strip */
+[data-hud="overdrive"] .syn-plan {
+  border-color: color-mix(in oklab, var(--syn-cyan) 64%, var(--hairline-strong));
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--syn-cyan) 38%, transparent),
+    0 0 24px -10px color-mix(in oklab, var(--syn-cyan) 62%, transparent);
+}
+
+[data-hud="overdrive"] .syn-plan-eyebrow {
+  color: var(--syn-cyan);
+  text-shadow: 0 0 8px color-mix(in oklab, var(--syn-cyan) 74%, transparent);
+}
+
+[data-hud="overdrive"] .syn-plan-led[data-status="completed"] > polygon {
+  filter: drop-shadow(0 0 5px color-mix(in oklab, var(--status-success) 88%, transparent));
+}
+
+[data-hud="overdrive"] .syn-plan-led[data-status="running"] > polygon {
+  filter: drop-shadow(0 0 7px var(--syn-cyan));
+  will-change: opacity;
+  animation: od-breathe 1.15s ease-in-out infinite;
+}
+
+[data-hud="overdrive"] .syn-plan-step[data-trace-in="completed"] .syn-plan-rail::before,
+[data-hud="overdrive"] .syn-plan-step[data-trace-out="completed"] .syn-plan-rail::after {
+  box-shadow: 0 0 8px color-mix(in oklab, var(--status-success) 82%, transparent);
+}
+
+[data-hud="overdrive"] .syn-plan-step[data-trace-in="running"] .syn-plan-rail::before,
+[data-hud="overdrive"] .syn-plan-step[data-trace-out="running"] .syn-plan-rail::after {
+  background-color: var(--syn-cyan);
+  box-shadow: 0 0 10px var(--syn-cyan);
+}
+
+[data-hud="overdrive"] .syn-plan-step[data-status="running"] {
+  border-color: color-mix(in oklab, var(--syn-cyan) 78%, transparent);
+  background: linear-gradient(
+    94deg,
+    color-mix(in oklab, var(--syn-cyan) 20%, var(--surface-panel)),
+    color-mix(in oklab, var(--accent-brand) 8%, var(--surface-panel)) 72%
+  );
+  box-shadow:
+    inset 0 0 18px -8px color-mix(in oklab, var(--syn-cyan) 75%, transparent),
+    0 0 16px -8px color-mix(in oklab, var(--syn-cyan) 72%, transparent);
+}
+
+[data-hud="overdrive"] .syn-plan-step[data-status="running"] .syn-plan-node {
+  box-shadow:
+    0 0 12px var(--syn-cyan),
+    0 0 22px color-mix(in oklab, var(--syn-cyan) 72%, transparent);
+  will-change: transform, opacity;
+  animation: od-pulse-beacon 1.6s ease-in-out infinite;
+}
+
+[data-hud="overdrive"] .syn-plan-step[data-status="running"] .syn-plan-rail {
+  overflow: visible;
+}
+
+[data-hud="overdrive"] .syn-plan-step[data-status="running"] .syn-plan-rail::before {
+  will-change: transform, opacity;
+  animation: od-photon-drop 1.4s ease-in-out infinite;
+}
+
+[data-hud="overdrive"] .syn-plan-badge[data-plan-step-badge="running"] {
+  border-color: var(--syn-cyan);
+  background-color: color-mix(in oklab, var(--syn-cyan) 22%, transparent);
+  box-shadow: 0 0 12px -2px color-mix(in oklab, var(--syn-cyan) 82%, transparent);
+  text-shadow: 0 0 8px var(--syn-cyan);
+}
+
+/* Electrified Delegation Waves & Running Plasma Laser Bars */
+[data-hud="overdrive"] .hud-wave-frame {
+  border-color: color-mix(in oklab, var(--syn-cyan) 62%, var(--accent-brand));
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--syn-cyan) 42%, transparent),
+    0 0 28px -10px color-mix(in oklab, var(--syn-cyan) 66%, transparent),
+    0 0 36px -16px color-mix(in oklab, var(--accent-brand) 54%, transparent);
+}
+
+[data-hud="overdrive"] .hud-wave-head-title {
+  color: var(--syn-cyan);
+  text-shadow: 0 0 10px color-mix(in oklab, var(--syn-cyan) 84%, transparent);
+}
+
+[data-hud="overdrive"] .hud-wave-counts::before,
+[data-hud="overdrive"] .hud-wave-head .hud-readout::before,
+[data-hud="overdrive"] .hud-wave-elapsed::before {
+  background: color-mix(in oklab, var(--syn-cyan) 46%, var(--hairline-strong));
+}
+
+[data-hud="overdrive"] .wave-compare-blade {
+  overflow: hidden;
+  color: var(--syn-cyan);
+  text-shadow: 0 0 8px color-mix(in oklab, var(--syn-cyan) 76%, transparent);
+}
+
+[data-hud="overdrive"] .wave-compare-blade::before {
+  background: linear-gradient(
+    110deg,
+    color-mix(in oklab, var(--syn-cyan) 22%, var(--surface-code)),
+    color-mix(in oklab, var(--accent-brand) 18%, var(--surface-code))
+  );
+}
+
+[data-hud="overdrive"] .wave-compare-blade::after {
+  background: var(--syn-cyan);
+  box-shadow: 0 0 8px var(--syn-cyan);
+}
+
+[data-hud="overdrive"] .hud-provider-rail {
+  width: 3px;
+  box-shadow:
+    0 0 10px var(--hud-rail-c, var(--syn-cyan)),
+    0 0 18px color-mix(in oklab, var(--hud-rail-c, var(--syn-cyan)) 60%, transparent);
+}
+
+[data-hud="overdrive"] .hud-laser-track {
+  height: 3px;
+  background-color: color-mix(in oklab, var(--syn-cyan) 14%, var(--surface-code));
+}
+
+[data-hud="overdrive"] .hud-laser-seg {
+  overflow: hidden;
+  background-image: linear-gradient(90deg, var(--syn-cyan), var(--accent-brand));
+  box-shadow:
+    0 0 10px var(--syn-cyan),
+    0 0 18px color-mix(in oklab, var(--accent-brand) 65%, transparent);
+}
+
+[data-hud="overdrive"] .hud-laser-track:not([data-tone="done"]) .hud-laser-seg::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  width: 44%;
+  background: linear-gradient(90deg, transparent, var(--ink-primary) 50%, transparent);
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: od-photon-sweep 1.25s linear infinite;
+}
+
+[data-hud="overdrive"] .hud-agent-laser[data-tone="done"] .hud-laser-seg {
+  box-shadow: 0 0 8px color-mix(in oklab, var(--status-success) 80%, transparent);
+}
+
+/* ============================================================================
+ * PILLAR 4: CONSTELLATION ORBITAL WAR ROOM INSPECTOR & PLATES
+ * ============================================================================ */
+
+[data-hud="overdrive"] .syn-star-plate-card {
+  border-color: color-mix(in oklab, var(--syn-cyan) 56%, var(--hairline-strong));
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--syn-cyan) 36%, transparent),
+    0 0 18px -8px color-mix(in oklab, var(--syn-cyan) 65%, transparent);
+}
+
+[data-hud="overdrive"] .syn-star-plate-card[data-selected="true"] {
+  border-color: var(--syn-cyan);
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--syn-cyan) 62%, transparent),
+    0 0 26px -6px color-mix(in oklab, var(--syn-cyan) 88%, transparent);
+}
+
+[data-hud="overdrive"] .syn-star-inspector-card {
+  border-color: transparent;
+  background:
+    linear-gradient(var(--surface-panel), var(--surface-panel)) padding-box,
+    linear-gradient(145deg, var(--syn-cyan), var(--accent-brand)) border-box;
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--syn-cyan) 48%, transparent),
+    0 0 34px -10px color-mix(in oklab, var(--syn-cyan) 74%, transparent),
+    0 18px 44px -16px rgba(0, 0, 0, 0.94);
+}
+
+[data-hud="overdrive"] .syn-star-inspector-port {
+  box-shadow:
+    0 0 10px var(--syn-cyan),
+    0 0 18px color-mix(in oklab, var(--syn-cyan) 80%, transparent);
+  will-change: transform, opacity;
+  animation: od-pulse-beacon 1.8s ease-in-out infinite;
+}
+
+/* ============================================================================
+ * PILLAR 5: HOLOGRAPHIC OCTOPUS COMMAND FAN, NAVRAIL & CYBERNETIC SPINE
+ * ============================================================================ */
+
+[data-hud="overdrive"] .syn-fan {
+  --fan-glow: color-mix(in oklab, var(--syn-cyan) 92%, transparent);
+  background: radial-gradient(
+    ellipse 104% 104% at 7% 100%,
+    color-mix(in oklab, var(--syn-cyan) 28%, var(--surface-panel)) 8%,
+    color-mix(in oklab, var(--accent-brand) 14%, var(--surface-canvas)) 58%,
+    transparent 100%
+  );
+}
+
+[data-hud="overdrive"] .syn-fan-ring {
+  opacity: 0.56;
+  filter: drop-shadow(0 0 3px color-mix(in oklab, var(--accent-brand) 70%, transparent));
+}
+
+[data-hud="overdrive"] .syn-fan-ring-major {
+  stroke-width: 1.4;
+  opacity: 0.9;
+  filter: drop-shadow(0 0 5px color-mix(in oklab, var(--syn-cyan) 88%, transparent));
+  transform-origin: 24px 340px;
+  will-change: transform;
+  animation: od-orbit-spin 42s linear infinite;
+}
+
+[data-hud="overdrive"] .syn-fan-ticks {
+  opacity: 0.92;
+  filter: drop-shadow(0 0 4px color-mix(in oklab, var(--syn-cyan) 80%, transparent));
+}
+
+[data-hud="overdrive"] .syn-fan-wedge {
+  display: block;
+  fill: color-mix(in oklab, var(--syn-cyan) 18%, transparent);
+  stroke: color-mix(in oklab, var(--syn-cyan) 54%, transparent);
+  stroke-width: 1;
+}
+
+[data-hud="overdrive"] .syn-fan-az {
+  display: block;
+  fill: var(--syn-cyan);
+  font: 700 9.5px / 1 var(--font-mono);
+  letter-spacing: 0.14em;
+  filter: drop-shadow(0 0 6px var(--syn-cyan));
+}
+
+[data-hud="overdrive"] .syn-fan-arm[data-lit="true"] .syn-fan-arm-glow {
+  stroke-width: 16;
+  opacity: 0.56;
+  filter: drop-shadow(0 0 10px var(--syn-cyan));
+}
+
+[data-hud="overdrive"] .syn-fan-arm[data-lit="true"] .syn-fan-arm-core {
+  stroke: var(--ink-primary);
+  stroke-width: 3;
+  filter: drop-shadow(0 0 8px var(--syn-cyan)) drop-shadow(0 0 18px var(--syn-cyan));
+}
+
+[data-hud="overdrive"] .syn-fan-arm[data-lit="true"] .syn-fan-tendon-trail {
+  stroke-width: 2.2;
+  opacity: 1;
+  filter: drop-shadow(0 0 10px var(--syn-cyan));
+}
+
+[data-hud="overdrive"] .syn-fan-arm[data-lit="true"] .syn-fan-snap-tick {
+  stroke: var(--ink-primary);
+  stroke-width: 2.8;
+  filter: drop-shadow(0 0 8px var(--syn-cyan));
+}
+
+[data-hud="overdrive"] .syn-fan-item {
+  border-color: color-mix(in oklab, var(--syn-cyan) 54%, var(--hairline-strong));
+  box-shadow:
+    var(--shadow-popover),
+    inset 0 1px 0 color-mix(in oklab, var(--syn-cyan) 28%, transparent);
+}
+
+[data-hud="overdrive"] .syn-fan-item:hover,
+[data-hud="overdrive"] .syn-fan-item:focus-visible,
+[data-hud="overdrive"] .syn-fan-item[data-highlighted="true"] {
+  border-color: var(--ink-primary);
+  background: linear-gradient(
+    110deg,
+    color-mix(in oklab, var(--syn-cyan) 28%, var(--surface-panel)),
+    color-mix(in oklab, var(--accent-brand) 18%, var(--surface-panel))
+  );
+  box-shadow:
+    var(--shadow-popover),
+    0 0 22px var(--syn-cyan),
+    0 0 36px -8px var(--accent-brand);
+  text-shadow: 0 0 8px color-mix(in oklab, var(--syn-cyan) 80%, transparent);
+}
+
+/* Electrified NavRail & FleetRail */
+[data-hud="overdrive"] .nav-library-traces,
+[data-hud="overdrive"] .fleet-rail-traces {
+  filter: drop-shadow(0 0 7px color-mix(in oklab, var(--syn-cyan) 90%, transparent))
+    drop-shadow(0 0 14px color-mix(in oklab, var(--accent-brand) 52%, transparent));
+}
+
+[data-hud="overdrive"] .nav-library-tools-bar {
+  border-color: color-mix(in oklab, var(--syn-cyan) 44%, var(--hairline-strong));
+  box-shadow: inset 3px 0 var(--syn-cyan);
+}
+
+[data-hud="overdrive"] .nav-library-tools-bar:focus-within {
+  box-shadow:
+    inset 3px 0 var(--syn-cyan),
+    0 0 18px -4px color-mix(in oklab, var(--syn-cyan) 78%, transparent);
+}
+
+[data-hud="overdrive"] .nav-sector-head::before {
+  background-color: var(--syn-cyan);
+  box-shadow: 0 0 8px var(--syn-cyan);
+}
+
+[data-hud="overdrive"] .nav-sector-count {
+  text-shadow: 0 0 8px color-mix(in oklab, var(--syn-cyan) 76%, transparent);
+}
+
+[data-hud="overdrive"] .nav-thread[data-nav-pane],
+[data-hud="overdrive"] .nav-thread[data-selected] {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklab, var(--pane-signal, var(--syn-cyan)) 56%, transparent),
+    0 0 18px -10px color-mix(in oklab, var(--pane-signal, var(--syn-cyan)) 78%, transparent);
+}
+
+[data-hud="overdrive"] .nav-thread[data-selected]::before,
+[data-hud="overdrive"] .nav-thread[data-nav-pane]::before {
+  width: 3px;
+  box-shadow:
+    0 0 10px var(--pane-signal, var(--syn-cyan)),
+    0 0 18px color-mix(in oklab, var(--pane-signal, var(--syn-cyan)) 68%, transparent);
+}
+
+[data-hud="overdrive"] .nav-thread[data-tone="needs"]::before,
+[data-hud="overdrive"] .nav-thread[data-tone="failed"]::before {
+  width: 3px;
+  box-shadow: 0 0 12px var(--nav-edge);
+  will-change: opacity;
+  animation: od-breathe 1.6s ease-in-out infinite;
+}
+
+[data-hud="overdrive"] .nav-plan-trace {
+  overflow: hidden;
+  box-shadow: 0 0 8px color-mix(in oklab, var(--nav-plan-c) 76%, transparent);
+}
+
+[data-hud="overdrive"] .nav-plan-trace[data-plan-trace="running"]::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  width: 38%;
+  background: linear-gradient(90deg, transparent, var(--ink-primary) 50%, transparent);
+  will-change: transform, opacity;
+  animation: od-photon-sweep 1.5s linear infinite;
+}
+
+/* 44px Collapsed Cybernetic Spine Annunciator Tiles */
+[data-hud="overdrive"] .nav-spine-item[data-nav-pane],
+[data-hud="overdrive"] .nav-spine-item[data-selected] {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklab, var(--pane-signal, var(--syn-cyan)) 72%, transparent),
+    0 0 14px -4px color-mix(in oklab, var(--pane-signal, var(--syn-cyan)) 82%, transparent);
+}
+
+[data-hud="overdrive"] .nav-spine-item[data-tone="needs"],
+[data-hud="overdrive"] .nav-spine-item[data-tone="failed"] {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklab, var(--nav-edge) 72%, transparent),
+    0 0 14px -4px var(--nav-edge);
+}
+
+/* ============================================================================
+ * PILLAR 6: ATTENTION TRIAGE, COUNCIL OBSERVATORY & NEURAL GRID DIAGNOSTICS
+ * ============================================================================ */
+
+/* Attention Triage */
+[data-hud="overdrive"] .syn-triage-count > strong {
+  text-shadow:
+    0 0 14px var(--triage-gold),
+    0 0 28px color-mix(in oklab, var(--triage-gold) 68%, transparent);
+}
+
+[data-hud="overdrive"] .syn-triage-card[aria-current="true"] {
+  border-color: color-mix(in oklab, var(--tone) 88%, var(--ink-primary) 12%);
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--tone) 46%, transparent),
+    0 0 28px -8px color-mix(in oklab, var(--tone) 88%, transparent);
+}
+
+[data-hud="overdrive"] .syn-triage-card[aria-current="true"]::before,
+[data-hud="overdrive"] .syn-triage-card[aria-current="true"]::after {
+  width: 13px;
+  height: 13px;
+  filter: drop-shadow(0 0 6px var(--tone));
+}
+
+[data-hud="overdrive"] .syn-triage-kbd {
+  border-color: color-mix(in oklab, var(--syn-cyan) 54%, var(--hairline-strong));
+  color: var(--ink-primary);
+  box-shadow: 0 0 8px -2px color-mix(in oklab, var(--syn-cyan) 56%, transparent);
+}
+
+/* Council Observatory & Verdict Matrix */
+[data-hud="overdrive"] .syn-council-hero {
+  border-bottom-color: color-mix(in oklab, var(--syn-cyan) 48%, var(--hairline-strong));
+  background: linear-gradient(
+    96deg,
+    color-mix(in oklab, var(--syn-cyan) 12%, var(--surface-panel)),
+    var(--surface-panel) 54%,
+    color-mix(in oklab, var(--accent-brand) 12%, var(--surface-panel))
+  );
+}
+
+[data-hud="overdrive"] .syn-council-hero-verdict {
+  text-shadow:
+    0 0 14px color-mix(in oklab, currentColor 82%, transparent),
+    0 0 26px color-mix(in oklab, currentColor 48%, transparent);
+}
+
+[data-hud="overdrive"] .syn-council-consensus-badge {
+  box-shadow: 0 0 14px -4px color-mix(in oklab, currentColor 72%, transparent);
+}
+
+[data-hud="overdrive"] .syn-council-seat-card::before {
+  height: 3.5px;
+  box-shadow:
+    0 0 14px var(--syn-seat-color, var(--syn-cyan)),
+    0 0 24px color-mix(in oklab, var(--syn-seat-color, var(--syn-cyan)) 68%, transparent);
+}
+
+[data-hud="overdrive"] .syn-council-seat-card[data-focused-seat="true"] {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklab, var(--accent-brand) 86%, transparent),
+    0 0 24px -8px color-mix(in oklab, var(--accent-brand) 76%, transparent);
+}
+
+[data-hud="overdrive"] .syn-council-cell-btn[aria-pressed="true"],
+[data-hud="overdrive"] .syn-council-cell-btn:hover {
+  box-shadow:
+    inset 0 0 0 1px var(--syn-cyan),
+    0 0 14px -4px color-mix(in oklab, var(--syn-cyan) 78%, transparent);
+}
+
+[data-hud="overdrive"] .syn-obs-orbit {
+  filter: drop-shadow(0 0 4px color-mix(in oklab, var(--syn-cyan) 54%, transparent));
+}
+
+[data-hud="overdrive"] .syn-obs-chord[data-active="true"],
+[data-hud="overdrive"] .syn-obs-chord-fault {
+  filter: drop-shadow(0 0 6px currentColor);
+}
+
+[data-hud="overdrive"] .syn-obs-ring-seg {
+  filter: drop-shadow(0 0 6px color-mix(in oklab, currentColor 84%, transparent));
+}
+
+[data-hud="overdrive"] .syn-obs-center-verdict {
+  filter: drop-shadow(0 0 10px color-mix(in oklab, currentColor 80%, transparent));
+}
+
+[data-hud="overdrive"] .syn-obs-pod[data-selected="true"] .syn-obs-pod-box,
+[data-hud="overdrive"] .syn-obs-pod[data-lone-blocker="true"] .syn-obs-pod-box {
+  filter: drop-shadow(0 0 8px color-mix(in oklab, var(--syn-cyan) 80%, transparent));
+}
+
+/* Neural Grid & Diagnostics Plasma Gauges */
+[data-hud="overdrive"] .syn-grid-frame {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklab, var(--syn-cyan) 54%, var(--grid-line)),
+    0 0 30px -14px color-mix(in oklab, var(--syn-cyan) 52%, transparent);
+}
+
+[data-hud="overdrive"] .syn-grid-frame::after {
+  --grid-tick: var(--syn-cyan);
+  filter: drop-shadow(0 0 6px color-mix(in oklab, var(--syn-cyan) 90%, transparent));
+}
+
+[data-hud="overdrive"] .syn-grid-hero-title {
+  text-shadow: 0 0 12px color-mix(in oklab, var(--syn-cyan) 58%, transparent);
+}
+
+[data-hud="overdrive"] .syn-grid-kpi-val {
+  text-shadow: 0 0 12px color-mix(in oklab, currentColor 68%, transparent);
+}
+
+[data-hud="overdrive"] .syn-grid-card {
+  border-color: color-mix(in oklab, var(--grid-port-color) 42%, var(--grid-line));
+}
+
+[data-hud="overdrive"] .syn-grid-card::before {
+  width: 3.5px;
+  opacity: 0.95;
+  box-shadow: 0 0 12px var(--grid-port-color);
+}
+
+[data-hud="overdrive"] .syn-grid-card[aria-pressed="true"],
+[data-hud="overdrive"] .syn-grid-card[data-lit] {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklab, var(--grid-port-color) 66%, transparent),
+    0 0 28px -8px color-mix(in oklab, var(--grid-port-color) 76%, transparent);
+}
+
+/* Segmented cybernetic LED plasma capacity bars */
+[data-hud="overdrive"] .syn-grid-bar-fill {
+  position: relative;
+  overflow: hidden;
+  box-shadow: 0 0 12px -1px
+    color-mix(in oklab, var(--grid-bar-fill, var(--syn-cyan)) 84%, transparent);
+  mask-image: repeating-linear-gradient(90deg, #000 0 5px, transparent 5px 7px);
+}
+
+[data-hud="overdrive"] .syn-grid-card[data-lit] .syn-grid-bar-fill::after,
+[data-hud="overdrive"] .syn-grid-bar-row[data-tightest] .syn-grid-bar-fill::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  width: 36%;
+  background: linear-gradient(90deg, transparent, var(--ink-primary) 50%, transparent);
+  will-change: transform, opacity;
+  animation: od-photon-sweep 2.2s linear infinite;
+}
+
+[data-hud="overdrive"] .syn-grid-diagnostics {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklab, var(--diag-accent) 56%, var(--diag-line)),
+    0 0 26px -10px color-mix(in oklab, var(--diag-accent) 56%, transparent);
+}
+
+[data-hud="overdrive"] .syn-grid-diagnostics::after {
+  --diag-tick: var(--diag-accent);
+  filter: drop-shadow(0 0 6px var(--diag-accent));
+}
+
+[data-hud="overdrive"] .syn-diag-posture-pill {
+  box-shadow: 0 0 14px -4px color-mix(in oklab, currentColor 76%, transparent);
+}
+
+[data-hud="overdrive"] .syn-guard-row::before {
+  width: 3px;
+  opacity: 1;
+  box-shadow: 0 0 10px currentColor;
+}
+
+/* ============================================================================
+ * FOCUS MODE CALM OVERRIDE (keep Focus distraction-free even when Overdrive is selected)
+ * ============================================================================ */
+
+[data-hud="overdrive"]
+  [data-chat-focus]
+  :is(
+    .syn-topbar,
+    .syn-strip,
+    .syn-ribbon-line,
+    .hud-composer,
+    .hud-operator-frame,
+    .hud-turn-assistant,
+    [data-chat-pane][data-split]
+  ),
+[data-hud="overdrive"]
+  [data-chat-focus]
+  :is(
+    .syn-topbar,
+    .syn-strip,
+    .syn-ribbon-line,
+    .hud-composer,
+    .hud-operator-frame,
+    .hud-turn-assistant,
+    [data-chat-pane][data-split]
+  )::before,
+[data-hud="overdrive"]
+  [data-chat-focus]
+  :is(
+    .syn-topbar,
+    .syn-strip,
+    .syn-ribbon-line,
+    .hud-composer,
+    .hud-operator-frame,
+    .hud-turn-assistant,
+    [data-chat-pane][data-split]
+  )::after {
+  animation: none;
+  box-shadow: none;
+  filter: none;
+}
+
+[data-hud="overdrive"] [data-chat-focus] :is(.syn-topbar-overdrive, .hud-composer-overdrive-rail) {
+  display: none;
+}
+
+[data-hud="overdrive"] [data-chat-focus] [data-chat-pane] [data-thread-timeline] {
+  background-image: none;
+}
+
+/* ============================================================================
+ * ACCESSIBILITY GATES: prefers-reduced-motion & forced-colors
+ * ============================================================================ */
+
+@media (prefers-reduced-motion: reduce) {
+  [data-hud="overdrive"] *,
+  [data-hud="overdrive"] *::before,
+  [data-hud="overdrive"] *::after {
+    animation: none !important;
+  }
+}
+
+@media (forced-colors: active) {
+  [data-hud="overdrive"] *,
+  [data-hud="overdrive"] *::before,
+  [data-hud="overdrive"] *::after {
+    animation: none !important;
+    box-shadow: none !important;
+    text-shadow: none !important;
+    filter: none !important;
+  }
+
+  [data-hud="overdrive"] [data-chat-pane] [data-thread-timeline],
+  [data-hud="overdrive"] [data-chat-pane][data-split]::after,
+  [data-hud="overdrive"]
+    [data-chat-pane][data-split]:has(.hud-composer[data-streaming="true"])::before {
+    background-image: none;
+  }
+
+  [data-hud="overdrive"] .syn-grid-bar-fill {
+    mask-image: none;
+  }
+}

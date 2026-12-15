@@ -56,6 +56,7 @@ import {
 import { clipboardFiles, isImeKeyEvent, newClientId } from "../state/cockpitHelpers.ts";
 import { useCockpitStore, type InspectedChildTarget } from "../state/cockpitStore.ts";
 import { selectThreadFleet, type FleetAgentEntry } from "../state/fleetReducer.ts";
+import { triggerHudImpulse } from "../state/hudImpulse.ts";
 import { resolveProviderIdentityKey } from "../state/providerOptions.ts";
 import {
   buildSecretRequestAnswerPayload,
@@ -1924,6 +1925,16 @@ export function NeedsYouTray({
   };
 
   const totalActions = trayCards.length;
+  const prevActionCountRef = useRef(0);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- fires finite Overdrive WAAPI lock impulse when new approval/input requests arrive
+  useEffect(() => {
+    const prev = prevActionCountRef.current;
+    prevActionCountRef.current = totalActions;
+    if (totalActions > prev) {
+      triggerHudImpulse(trayRef.current, "warn", "lock");
+    }
+  }, [totalActions]);
   const ownsFocus = useCockpitStore(
     (state) => state.activeThreadId === threadId || state.workspace.order.length === 1,
   );

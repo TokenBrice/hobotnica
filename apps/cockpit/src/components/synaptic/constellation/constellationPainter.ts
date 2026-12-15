@@ -97,6 +97,8 @@ export interface LivePaintOptions {
   readonly plateRects?: ReadonlyArray<StarScreenRect>;
   /** Precomputed shared collision-pill layout so Canvas drawing & hit-testing share exact rects. */
   readonly collisionPillLayout?: CollisionPillLayout;
+  /** Elapsed motion clock in seconds used by Overdrive radar sweeps, photon pulses, and shockwaves. */
+  readonly timeSec?: number | undefined;
 }
 
 export interface StarPlatePlacement {
@@ -1377,7 +1379,7 @@ export function paintStarfieldBackdrop(
 
   const px = camera.panX * 0.22;
   const py = camera.panY * 0.22;
-  const bloomScale = rich ? 1.35 : 1;
+  const bloomScale = rich ? 2.15 : 1;
   const nebulae: ReadonlyArray<{
     readonly x: number;
     readonly y: number;
@@ -1445,9 +1447,73 @@ export function paintStarfieldBackdrop(
       ctx.lineTo(x + 0.5, y + 5);
     }
   }
-  ctx.strokeStyle = rgba(tokens.cyan, 0.16);
+  ctx.strokeStyle = rgba(tokens.cyan, rich ? 0.28 : 0.16);
   ctx.lineWidth = 1;
   ctx.stroke();
+
+  // Overdrive Orbital War Room: concentric polar coordinate rings, spokes, and cardinal degree ticks.
+  if (rich) {
+    const cx = width * 0.5;
+    const cy = height * 0.5;
+    const maxR = Math.min(width, height) * 0.43;
+    const ringRatios = [0.28, 0.52, 0.76, 1] as const;
+
+    ctx.save();
+    for (let i = 0; i < ringRatios.length; i += 1) {
+      const r = maxR * ringRatios[i]!;
+      ctx.beginPath();
+      ctx.setLineDash(i % 2 === 0 ? [4, 8] : []);
+      ctx.arc(cx, cy, r, 0, TAU);
+      ctx.strokeStyle = rgba(i % 2 === 0 ? tokens.cyan : tokens.brand, i === 3 ? 0.22 : 0.13);
+      ctx.lineWidth = i === 3 ? 1.2 : 0.9;
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+
+    // Radial spokes every 45deg plus crisp cardinal tick marks.
+    ctx.beginPath();
+    for (let deg = 0; deg < 360; deg += 45) {
+      const rad = (deg * Math.PI) / 180;
+      const innerR = maxR * 0.22;
+      ctx.moveTo(cx + Math.cos(rad) * innerR, cy + Math.sin(rad) * innerR);
+      ctx.lineTo(cx + Math.cos(rad) * maxR, cy + Math.sin(rad) * maxR);
+    }
+    ctx.strokeStyle = rgba(tokens.cyan, 0.085);
+    ctx.lineWidth = 0.85;
+    ctx.stroke();
+
+    ctx.beginPath();
+    for (let deg = 0; deg < 360; deg += 10) {
+      const rad = (deg * Math.PI) / 180;
+      const major = deg % 30 === 0;
+      const tick = major ? 7 : 3;
+      ctx.moveTo(cx + Math.cos(rad) * maxR, cy + Math.sin(rad) * maxR);
+      ctx.lineTo(cx + Math.cos(rad) * (maxR + tick), cy + Math.sin(rad) * (maxR + tick));
+    }
+    ctx.strokeStyle = rgba(tokens.cyan, 0.26);
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Cardinal azimuth markings around the outer polar ring.
+    ctx.font = `600 9.5px ${MONO_FONT}`;
+    ctx.fillStyle = rgba(tokens.cyan, 0.42);
+    ctx.textBaseline = "middle";
+    const cardinals: ReadonlyArray<readonly [string, number]> = [
+      ["000°", -Math.PI / 2],
+      ["090°", 0],
+      ["180°", Math.PI / 2],
+      ["270°", Math.PI],
+    ];
+    for (const [label, rad] of cardinals) {
+      const tw = ctx.measureText(label).width;
+      const lx = cx + Math.cos(rad) * (maxR + 18) - tw / 2;
+      const ly = cy + Math.sin(rad) * (maxR + 18);
+      if (lx > 8 && lx + tw < width - 8 && ly > 12 && ly < height - 12) {
+        ctx.fillText(label, lx, ly);
+      }
+    }
+    ctx.restore();
+  }
 
   // Layer 1a: deep star-dust parallax field (0.15x camera pan).
   let seed = 918273645;
@@ -1476,7 +1542,7 @@ export function paintStarfieldBackdrop(
     return midSeed / 4294967296;
   };
   const midStarCount = Math.min(64, Math.max(24, Math.round((width * height) / 26_000)));
-  const midBoost = rich ? 1.15 : 1;
+  const midBoost = rich ? 1.4 : 1;
   for (let i = 0; i < midStarCount; i += 1) {
     const mx = (((midRand() * width + camera.panX * 0.35) % width) + width) % width;
     const my = (((midRand() * height + camera.panY * 0.35) % height) + height) % height;
@@ -1519,15 +1585,15 @@ function paintTaperedWake(
 ): void {
   if (wakeSpanRad <= 0.01) return;
   const effectiveSpan = rich
-    ? Math.min(wakeSpanRad * 1.32, denseSwarm ? wakeSpanRad * 1.25 : 1.55)
+    ? Math.min(wakeSpanRad * 1.48, denseSwarm ? wakeSpanRad * 1.32 : 1.78)
     : wakeSpanRad;
-  const segments = denseSwarm ? (rich ? 10 : 8) : rich ? 18 : 14;
-  const baseWidth = isMoon ? (denseSwarm ? 2.2 : 2.6) : denseSwarm ? 2.8 : 4.2;
+  const segments = denseSwarm ? (rich ? 12 : 8) : rich ? 20 : 14;
+  const baseWidth = isMoon ? (denseSwarm ? 2.2 : 2.8) : denseSwarm ? 3.0 : rich ? 5.2 : 4.2;
   const step = effectiveSpan / segments;
 
-  // Overdrive adds a subtle outer atmospheric ribbon behind the primary tapered comet wake.
+  // Overdrive adds a luminous outer plasma ribbon behind the primary tapered comet wake.
   if (rich) {
-    const glowSegments = Math.max(4, Math.round(segments * 0.65));
+    const glowSegments = Math.max(5, Math.round(segments * 0.72));
     for (let i = 0; i < glowSegments; i += 1) {
       const a0 = angleRad + i * step;
       const a1 = angleRad + (i + 1.2) * step;
@@ -1535,8 +1601,8 @@ function paintTaperedWake(
       const falloff = t * t;
       ctx.beginPath();
       ctx.arc(center.x, center.y, radius, a0, a1);
-      ctx.strokeStyle = rgba(color, 0.24 * falloff * t);
-      ctx.lineWidth = Math.max(1.2, baseWidth * 1.85 * falloff);
+      ctx.strokeStyle = rgba(color, 0.36 * falloff * t);
+      ctx.lineWidth = Math.max(1.4, baseWidth * 2.15 * falloff);
       ctx.lineCap = "round";
       ctx.stroke();
     }
@@ -1621,14 +1687,34 @@ function paintSatelliteBody(
   const isFailed = mark.state === "failed";
 
   if (isAttention) {
-    const glowR = denseSwarm ? 16 : 22;
+    const glowR = denseSwarm ? (rich ? 22 : 16) : rich ? 30 : 22;
     const glow = ctx.createRadialGradient(point.x, point.y, 2, point.x, point.y, glowR);
-    glow.addColorStop(0, rgba(tokens.amber, rich ? 0.55 : 0.42));
+    glow.addColorStop(0, rgba(tokens.amber, rich ? 0.72 : 0.42));
+    if (rich) {
+      glow.addColorStop(0.45, rgba(tokens.amber, 0.26));
+    }
     glow.addColorStop(1, rgba(tokens.amber, 0));
     ctx.fillStyle = glow;
     ctx.beginPath();
     ctx.arc(point.x, point.y, glowR, 0, TAU);
     ctx.fill();
+
+    // Overdrive expanding concentric amber warning shockwave rings.
+    if (rich) {
+      const tSec = options.timeSec ?? 0;
+      for (let wave = 0; wave < 2; wave += 1) {
+        const phase = (tSec * 0.8 + wave * 0.5) % 1;
+        const ringR = orbR + 5 + phase * (denseSwarm ? 16 : 26);
+        const alpha = (1 - phase) * (1 - phase) * 0.78;
+        if (alpha > 0.03) {
+          ctx.beginPath();
+          ctx.arc(point.x, point.y, ringR, 0, TAU);
+          ctx.strokeStyle = rgba(tokens.amber, alpha);
+          ctx.lineWidth = Math.max(0.75, 1.8 * (1 - phase));
+          ctx.stroke();
+        }
+      }
+    }
 
     drawDiamond(ctx, point.x, point.y, orbR + (denseSwarm ? 3.5 : 4.5));
     ctx.strokeStyle = rgba(tokens.amber, 0.85);
@@ -1643,14 +1729,28 @@ function paintSatelliteBody(
     ctx.fillStyle = rgba(tokens.inkPrimary, 0.95);
     ctx.fill();
   } else if (isFailed) {
-    const glowR = denseSwarm ? 15 : 20;
+    const glowR = denseSwarm ? (rich ? 22 : 15) : rich ? 28 : 20;
     const glow = ctx.createRadialGradient(point.x, point.y, 2, point.x, point.y, glowR);
-    glow.addColorStop(0, rgba(tokens.rose, 0.45));
+    glow.addColorStop(0, rgba(tokens.rose, rich ? 0.68 : 0.45));
+    if (rich) {
+      glow.addColorStop(0.5, rgba(tokens.rose, 0.22));
+    }
     glow.addColorStop(1, rgba(tokens.rose, 0));
     ctx.fillStyle = glow;
     ctx.beginPath();
     ctx.arc(point.x, point.y, glowR, 0, TAU);
     ctx.fill();
+
+    if (rich) {
+      const tSec = options.timeSec ?? 0;
+      const phase = (tSec * 0.95) % 1;
+      const ringR = orbR + 4 + phase * (denseSwarm ? 14 : 22);
+      ctx.beginPath();
+      ctx.arc(point.x, point.y, ringR, 0, TAU);
+      ctx.strokeStyle = rgba(tokens.rose, (1 - phase) * (1 - phase) * 0.78);
+      ctx.lineWidth = Math.max(0.8, 1.7 * (1 - phase));
+      ctx.stroke();
+    }
 
     ctx.beginPath();
     ctx.arc(point.x, point.y, orbR + (denseSwarm ? 2.4 : 3), 0, TAU);
@@ -1795,6 +1895,7 @@ export function paintConstellationLive(
     projectLogos,
     plateRects,
     collisionPillLayout,
+    timeSec = 0,
   } = options;
   const { tokens, rgba } = palette;
 
@@ -1839,6 +1940,22 @@ export function paintConstellationLive(
     ctx.lineWidth = emphasized ? 1.45 : 1.15;
     ctx.lineCap = "round";
     ctx.stroke();
+
+    // Overdrive traveling photon pulse along cross-repo sightlines.
+    if (rich) {
+      const pt = (timeSec * 0.48) % 1;
+      const inv = 1 - pt;
+      const px = inv * inv * arc.start.x + 2 * inv * pt * arc.control.x + pt * pt * arc.end.x;
+      const py = inv * inv * arc.start.y + 2 * inv * pt * arc.control.y + pt * pt * arc.end.y;
+      ctx.beginPath();
+      ctx.arc(px, py, emphasized ? 4.4 : 3.4, 0, TAU);
+      ctx.fillStyle = rgba(tokens.cyan, 0.34);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(px, py, emphasized ? 2.1 : 1.6, 0, TAU);
+      ctx.fillStyle = rgba(tokens.inkPrimary, 0.96);
+      ctx.fill();
+    }
     ctx.restore();
   }
 
@@ -1878,13 +1995,43 @@ export function paintConstellationLive(
       for (let s = 0; s < sys.shellRadii.length; s += 1) {
         const r = sys.shellRadii[s]!;
         const ringColor = s % 2 === 0 ? tokens.cyan : tokens.brand;
-        const baseAlpha = isSystemSelected ? 0.38 : isSystemHovered ? 0.32 : 0.22;
+        const baseAlpha = isSystemSelected
+          ? rich
+            ? 0.62
+            : 0.38
+          : isSystemHovered
+            ? rich
+              ? 0.48
+              : 0.32
+            : rich
+              ? 0.36
+              : 0.22;
         const depthFade = Math.max(0.65, 1 - s * 0.08);
+        if (rich) {
+          ctx.beginPath();
+          ctx.arc(sys.center.x, sys.center.y, r, 0, TAU);
+          ctx.strokeStyle = rgba(ringColor, baseAlpha * depthFade * 0.34);
+          ctx.lineWidth = s === 0 ? 4.2 : 3.2;
+          ctx.stroke();
+        }
         ctx.beginPath();
         ctx.arc(sys.center.x, sys.center.y, r, 0, TAU);
         ctx.strokeStyle = rgba(ringColor, baseAlpha * depthFade);
-        ctx.lineWidth = s === 0 ? (isSystemSelected ? 1.35 : 1.05) : isSystemSelected ? 1.15 : 0.9;
+        ctx.lineWidth = s === 0 ? (isSystemSelected ? 1.55 : 1.15) : isSystemSelected ? 1.25 : 0.95;
         ctx.stroke();
+      }
+
+      if (rich && sys.activeOrbitCount > 0) {
+        const compassR = sys.shellRadii.at(-1)! + 8;
+        const rot = timeSec * 0.28;
+        ctx.save();
+        ctx.beginPath();
+        ctx.setLineDash([12, 10, 3, 10]);
+        ctx.arc(sys.center.x, sys.center.y, compassR, rot, rot + TAU * 0.82);
+        ctx.strokeStyle = rgba(tokens.cyan, isSystemSelected ? 0.54 : 0.28);
+        ctx.lineWidth = 1.15;
+        ctx.stroke();
+        ctx.restore();
       }
 
       if (isSystemSelected) {
@@ -1906,7 +2053,7 @@ export function paintConstellationLive(
       }
     }
 
-    const auraR = sys.coreRadius * (rich ? 2.4 : 2);
+    const auraR = sys.coreRadius * (rich ? 3.1 : 2);
     const aura = ctx.createRadialGradient(
       sys.center.x,
       sys.center.y,
@@ -1915,9 +2062,16 @@ export function paintConstellationLive(
       sys.center.y,
       auraR,
     );
-    aura.addColorStop(0, rgba(sevColor, sys.severity === "quiet" ? 0.2 : 0.36));
-    aura.addColorStop(0.5, rgba(tokens.brand, 0.14));
-    aura.addColorStop(1, rgba(tokens.brand, 0));
+    if (rich) {
+      aura.addColorStop(0, rgba(tokens.inkPrimary, sys.severity === "quiet" ? 0.22 : 0.42));
+      aura.addColorStop(0.28, rgba(sevColor, sys.severity === "quiet" ? 0.3 : 0.56));
+      aura.addColorStop(0.62, rgba(tokens.brand, 0.22));
+      aura.addColorStop(1, rgba(tokens.brand, 0));
+    } else {
+      aura.addColorStop(0, rgba(sevColor, sys.severity === "quiet" ? 0.2 : 0.36));
+      aura.addColorStop(0.5, rgba(tokens.brand, 0.14));
+      aura.addColorStop(1, rgba(tokens.brand, 0));
+    }
     ctx.fillStyle = aura;
     ctx.beginPath();
     ctx.arc(sys.center.x, sys.center.y, auraR, 0, TAU);
@@ -2012,6 +2166,29 @@ export function paintConstellationLive(
     }
 
     const denseSwarm = isDenseSwarmSystem(sys.satellites.length);
+    // Overdrive neon filaments & photon packets linking active parent satellites to child moons.
+    if (rich && !denseSwarm) {
+      for (const liveSat of liveSystem.satellites) {
+        if (liveSat.mark.parentSeatId === null) continue;
+        const pColor = palette.providerColor(liveSat.mark.providerKey);
+        ctx.beginPath();
+        ctx.moveTo(liveSat.center.x, liveSat.center.y);
+        ctx.lineTo(liveSat.point.x, liveSat.point.y);
+        ctx.strokeStyle = rgba(pColor, 0.38);
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+
+        if (liveSat.mark.angularSpeedRadPerSec > 0) {
+          const pkt = (timeSec * 1.15 + liveSat.angleRad * 0.2) % 1;
+          const fx = liveSat.center.x + (liveSat.point.x - liveSat.center.x) * pkt;
+          const fy = liveSat.center.y + (liveSat.point.y - liveSat.center.y) * pkt;
+          ctx.beginPath();
+          ctx.arc(fx, fy, 1.8, 0, TAU);
+          ctx.fillStyle = rgba(tokens.inkPrimary, 0.92);
+          ctx.fill();
+        }
+      }
+    }
     for (const liveSat of liveSystem.satellites) {
       paintSatelliteBody(ctx, liveSat, options, dim, denseSwarm);
     }
@@ -2073,6 +2250,37 @@ export function paintConstellationLive(
   }
 
   ctx.restore(); // end world transform
+
+  // Overdrive Orbital War Room sweeping polar radar wedge (screen-space, crisp vector sweep).
+  if (rich) {
+    const cx = width * 0.5;
+    const cy = height * 0.5;
+    const sweepR = Math.min(width, height) * 0.43;
+    const leadAngle = (timeSec * 0.46 - Math.PI / 2) % TAU;
+    const wedgeSpan = 0.62;
+    const slices = 10;
+    const step = wedgeSpan / slices;
+
+    ctx.save();
+    for (let i = 0; i < slices; i += 1) {
+      const a0 = leadAngle - (i + 1) * step;
+      const a1 = leadAngle - i * step;
+      const strength = 1 - i / slices;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, sweepR, a0, a1);
+      ctx.closePath();
+      ctx.fillStyle = rgba(tokens.cyan, 0.085 * strength * strength);
+      ctx.fill();
+    }
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(leadAngle) * sweepR, cy + Math.sin(leadAngle) * sweepR);
+    ctx.strokeStyle = rgba(tokens.cyan, 0.52);
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+    ctx.restore();
+  }
 
   // 2. Screen-space label placement pass (avoids covering star cores, satellites, beacons, or edges).
   const measureCtxText = (text: string, font: string): number => {
@@ -2247,6 +2455,42 @@ export function paintConstellationLive(
         ctx.arc(route.port.x, route.port.y, 3.2, 0, TAU);
         ctx.fillStyle = rgba(tokens.cyan, 1);
         ctx.fill();
+
+        if (rich && route.points.length >= 2) {
+          let totalLen = 0;
+          const segLens: number[] = [];
+          for (let i = 1; i < route.points.length; i += 1) {
+            const len = Math.hypot(
+              route.points[i]!.x - route.points[i - 1]!.x,
+              route.points[i]!.y - route.points[i - 1]!.y,
+            );
+            segLens.push(len);
+            totalLen += len;
+          }
+          if (totalLen > 12) {
+            let dist = ((timeSec * 0.95) % 1) * totalLen;
+            for (let i = 0; i < segLens.length; i += 1) {
+              const len = segLens[i]!;
+              if (dist <= len || i === segLens.length - 1) {
+                const ratio = len > 0 ? Math.min(1, dist / len) : 0;
+                const a = route.points[i]!;
+                const b = route.points[i + 1]!;
+                const px = a.x + (b.x - a.x) * ratio;
+                const py = a.y + (b.y - a.y) * ratio;
+                ctx.beginPath();
+                ctx.arc(px, py, 5, 0, TAU);
+                ctx.fillStyle = rgba(tokens.cyan, 0.42);
+                ctx.fill();
+                ctx.beginPath();
+                ctx.arc(px, py, 2.2, 0, TAU);
+                ctx.fillStyle = rgba(tokens.inkPrimary, 0.98);
+                ctx.fill();
+                break;
+              }
+              dist -= len;
+            }
+          }
+        }
         ctx.restore();
       }
     }

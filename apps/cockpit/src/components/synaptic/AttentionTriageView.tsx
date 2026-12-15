@@ -32,6 +32,7 @@ import {
   reviewApproval,
 } from "../../state/approvalResolution.ts";
 import { deriveAttentionInbox, type AttentionInboxRow } from "../../state/attentionInbox.ts";
+import { triggerHudImpulse } from "../../state/hudImpulse.ts";
 import {
   buildMessageDispatch,
   hasBlockingModal,
@@ -1044,8 +1045,16 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
         state.activeThread.unavailable),
   );
 
+  const stageRef = useRef<HTMLElement | null>(null);
+  const prevSelectedKeyRef = useRef<string | null>(null);
+
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- hydrates the selected item's destination thread in the shared store and points NeedsYouTray at its exact card
   useEffect(() => {
+    const prev = prevSelectedKeyRef.current;
+    prevSelectedKeyRef.current = selectedKey;
+    if (prev !== null && selectedKey !== null && prev !== selectedKey) {
+      triggerHudImpulse(stageRef.current, "warn", "flash");
+    }
     if (selectedKey === null) return;
     const state = useCockpitStore.getState();
     const row = deriveAttentionInbox(state.shell).find(
@@ -1420,7 +1429,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
           </p>
         </aside>
 
-        <section className="syn-triage-stage" aria-label={t("Deep context stage")}>
+        <section ref={stageRef} className="syn-triage-stage" aria-label={t("Deep context stage")}>
           {notice ? (
             <p role="status" className="syn-triage-notice">
               {"error" in notice ? notice.error : t(notice.copy, notice.values)}

@@ -61,6 +61,7 @@ import {
   selectThreadFleet,
   type FleetAgentEntry,
 } from "./state/fleetReducer.ts";
+import { triggerHudImpulse } from "./state/hudImpulse.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "./state/modalFocusTrap.ts";
 import { deriveShellPosture } from "./state/neuralTape.ts";
 import { indexChildNeedsYouCounts } from "./state/shellReducer.ts";
@@ -1441,15 +1442,22 @@ function CockpitWorkspace() {
                   >
                     {workspace.order.map((id, index) => {
                       const active = activeThreadId === id;
-                      const activate = (event?: { target: EventTarget | null }) => {
+                      const activate = (event?: {
+                        target: EventTarget | null;
+                        currentTarget?: EventTarget | null;
+                      }) => {
                         if (
                           event?.target instanceof Element &&
                           event.target.closest("[data-pane-close]")
                         )
                           return;
                         const state = useCockpitStore.getState();
-                        if (state.activeThreadId !== id && state.workspace.order.includes(id))
+                        if (state.activeThreadId !== id && state.workspace.order.includes(id)) {
                           state.selectThread(id);
+                          if (split && !focusing && event?.currentTarget instanceof HTMLElement) {
+                            triggerHudImpulse(event.currentTarget, "cyan", "flash");
+                          }
+                        }
                       };
                       return (
                         <Activity

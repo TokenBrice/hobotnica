@@ -1,7 +1,15 @@
 import { useT } from "../../i18n/index.ts";
-import { useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type RefObject,
+} from "react";
 
 import "../../styles/synaptic-fan.css";
+import { triggerHudImpulse } from "../../state/hudImpulse.ts";
 import { FAN_ANGLES, type FanItemId } from "./synapticFan.ts";
 
 export interface SynapticCommandFanItem {
@@ -53,10 +61,17 @@ const TICKS = Array.from({ length: 91 }, (_, deg) => {
 
 const ARMS = FAN_ANGLES.map((angle, index) => {
   const length = ARM_LENGTHS[index] ?? 200;
+  const wedgeStart = Math.max(0, angle - 7.5);
+  const wedgeEnd = Math.min(90, angle + 7.5);
+  const wedgeRadius = 212;
+  const wA = polar(wedgeRadius, wedgeStart);
+  const wB = polar(wedgeRadius, wedgeEnd);
   return {
+    angle,
     d: `M${fmt(polar(22, angle))}Q${fmt(polar(length * 0.5, angle - 5))} ${fmt(polar(length, angle))}`,
     tendon: `M${fmt(polar(28, angle))}Q${fmt(polar(length * 0.52, angle - 7.5))} ${fmt(polar(length - 2, angle))}`,
     snapTick: `M${fmt(polar(112, angle))}L${fmt(polar(136, angle))}`,
+    wedge: `M${ORIGIN_X} ${ORIGIN_Y}L${fmt(wA)}A${wedgeRadius} ${wedgeRadius} 0 0 1 ${fmt(wB)}Z`,
     node: polar(162, angle),
     tip: polar(length, angle),
   };
@@ -75,6 +90,16 @@ export function SynapticCommandFan({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [hoveredItem, setHoveredItem] = useState<FanItemId | null>(null);
   const activeArmId = highlighted ?? hoveredItem;
+  const activeArmIndex =
+    activeArmId === null ? -1 : items.findIndex((item) => item.id === activeArmId);
+  const activeArm = activeArmIndex >= 0 ? ARMS[activeArmIndex] : undefined;
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- fires finite Overdrive WAAPI target-lock impulse when the highlighted fan arm changes
+  useEffect(() => {
+    if (activeArmId !== null) {
+      triggerHudImpulse(rootRef.current, "cyan", "lock");
+    }
+  }, [activeArmId]);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- focus handoff into the fan and back to the trigger on unmount
   useLayoutEffect(() => {
@@ -120,6 +145,12 @@ export function SynapticCommandFan({
             />
           ))}
           <path d={TICKS} className="syn-fan-ticks" />
+          {activeArm ? <path d={activeArm.wedge} className="syn-fan-wedge" /> : null}
+          {activeArm ? (
+            <text x={32} y={24} className="syn-fan-az">
+              {`AZ ${String(Math.round(activeArm.angle)).padStart(3, "0")}° // LOCK`}
+            </text>
+          ) : null}
           {ARMS.map((arm, index) => {
             const itemId = items[index]?.id;
             const lit = itemId !== undefined && itemId === activeArmId;

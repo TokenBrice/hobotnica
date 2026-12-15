@@ -567,6 +567,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
     <div
       data-message-role="assistant"
       data-message-item-id={item.id}
+      data-streaming={item.streaming ? "true" : undefined}
       data-assistant-narration={isNarration ? "true" : undefined}
       className="group hud-turn-assistant"
       style={{ "--hud-turn-tint": providerColorVar } as CSSProperties}

@@ -16,9 +16,10 @@ import {
   Save,
   Wrench,
 } from "lucide-react";
-import { memo, useCallback, useMemo, useState, type KeyboardEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { registerWaveScale } from "../state/elapsedTimer.ts";
+import { triggerHudImpulse } from "../state/hudImpulse.ts";
 import "../styles/cyber-hud.css";
 import "../styles/hud-workspace.css";
 import "../styles/wave.css";
@@ -622,8 +623,29 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
   const waveTokens = useMemo(() => sumWaveTokens(wave.agents), [wave.agents]);
   const hasSecondaryBar = fleetVisible || foldedTools.length > 0 || ledgerText !== null;
 
+  const waveCardRef = useRef<HTMLDivElement | null>(null);
+  const prevWavePulseRef = useRef<string | null>(null);
+  const wavePulseKey = `${waveSummary.running}:${waveSummary.done}:${waveSummary.failed}:${waveSummary.needsYou}`;
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- fires finite Overdrive WAAPI impulse on delegation wave seat state transitions
+  useEffect(() => {
+    const prev = prevWavePulseRef.current;
+    prevWavePulseRef.current = wavePulseKey;
+    if (prev === null || prev === wavePulseKey) return;
+    const tone =
+      waveSummary.failed > 0
+        ? "fault"
+        : waveSummary.needsYou > 0
+          ? "warn"
+          : waveSummary.running > 0
+            ? "cyan"
+            : "success";
+    triggerHudImpulse(waveCardRef.current, tone, "flash");
+  }, [wavePulseKey, waveSummary.failed, waveSummary.needsYou, waveSummary.running]);
+
   return (
     <div
+      ref={waveCardRef}
       data-wave-card-mode={fleetVisible ? "anchor" : "grid"}
       data-wave-expanded={isExpanded ? "true" : "false"}
       data-delegation-wave-id={wave.waveId}

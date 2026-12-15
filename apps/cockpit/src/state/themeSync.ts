@@ -106,6 +106,7 @@ function applyRootThemeTokens(
 }
 
 let obsidianStylesheet: Promise<void> | null = null;
+let overdriveStylesheet: Promise<void> | null = null;
 
 /** Obsidian is a lazy stylesheet so the entry CSS only carries the Nightrunner default. */
 export function loadObsidianStylesheet(): Promise<void> {
@@ -116,6 +117,17 @@ export function loadObsidianStylesheet(): Promise<void> {
     },
   );
   return obsidianStylesheet;
+}
+
+/** Overdrive HUD effects and GPU animations load lazily so Stealth/Tactical pay zero entry CSS. */
+export function loadOverdriveStylesheet(): Promise<void> {
+  overdriveStylesheet ??= import("../styles/hud-overdrive.css").then(
+    () => undefined,
+    () => {
+      overdriveStylesheet = null;
+    },
+  );
+  return overdriveStylesheet;
 }
 
 function applyRootThemeName(name: CockpitThemeName, rootOverride?: HTMLElement | null): void {
@@ -130,7 +142,10 @@ export function applyHudIntensity(
   rootOverride?: HTMLElement | null,
 ): void {
   const root = resolveDocumentRoot(rootOverride);
-  if (root !== null) root.dataset.hud = intensity;
+  if (root !== null) {
+    if (intensity === "overdrive") void loadOverdriveStylesheet();
+    root.dataset.hud = intensity;
+  }
 }
 
 export function clearRootThemeTokens(rootOverride?: HTMLElement | null): void {
@@ -268,6 +283,7 @@ export function resetThemeSyncForTest(options?: {
   readonly root?: HTMLElement | null | undefined;
 }): void {
   obsidianStylesheet = null;
+  overdriveStylesheet = null;
   clearRootThemeTokens(options?.root);
   clearCachedTheme(options?.storage);
   const root = resolveDocumentRoot(options?.root);

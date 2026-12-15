@@ -51,6 +51,11 @@
   opacity: 0.6;
 }
 
+.syn-fan-wedge,
+.syn-fan-az {
+  display: none;
+}
+
 .syn-fan-arm-glow {
   stroke: var(--syn-cyan);
   stroke-width: 6;

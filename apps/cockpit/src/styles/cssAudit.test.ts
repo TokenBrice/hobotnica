@@ -41,21 +41,143 @@ function findImageDataUrls(root: string): ReadonlyArray<string> {
     .map((filePath) => NodePath.relative(root, filePath).replaceAll("\\", "/"));
 }
 
-const FORBIDDEN_PATTERNS: ReadonlyArray<{ readonly label: string; readonly regex: RegExp }> = [
+const OVERDRIVE_STYLESHEET = "styles/hud-overdrive.css";
+
+const FORBIDDEN_PATTERNS: ReadonlyArray<{
+  readonly label: string;
+  readonly regex: RegExp;
+  readonly allowInOverdriveCss?: boolean;
+}> = [
   { label: "backdrop-filter CSS", regex: /\bbackdrop-filter\b/i },
   { label: "Tailwind backdrop-blur", regex: /\bbackdrop-blur(?:-[a-z0-9[\]]+)?\b/i },
   {
     label: "Looping Tailwind animations",
     regex: /\banimate-(?:spin|pulse|bounce|ping)\b/i,
   },
-  { label: "CSS @keyframes", regex: /@keyframes\b/i },
+  { label: "CSS @keyframes", regex: /@keyframes\b/i, allowInOverdriveCss: true },
   {
     label: "Infinite CSS animation",
     regex: /animation(?:-iteration-count)?\s*:[^;\n]*\binfinite\b/i,
+    allowInOverdriveCss: true,
   },
   { label: "Baked-in origin env vars", regex: /\bVITE_(?:HTTP|WS)_URL\b/ },
   { label: "Unsafe allow-same-origin iframe sandbox", regex: /\ballow-same-origin\b/ },
 ];
+
+const OVERDRIVE_ALLOWED_KEYFRAME_PROPS = new Set(["transform", "opacity"]);
+
+function extractKeyframeBlocks(css: string): ReadonlyArray<{ name: string; body: string }> {
+  const noComments = css.replace(/\/\*[\s\S]*?\*\//gu, "");
+  const blocks: Array<{ name: string; body: string }> = [];
+  const pattern = /@keyframes\s+([a-zA-Z0-9_-]+)\s*\{/gu;
+  for (const match of noComments.matchAll(pattern)) {
+    const start = match.index + match[0].length;
+    let depth = 1;
+    let idx = start;
+    while (idx < noComments.length && depth > 0) {
+      if (noComments[idx] === "{") depth += 1;
+      else if (noComments[idx] === "}") depth -= 1;
+      idx += 1;
+    }
+    blocks.push({ name: match[1]!, body: noComments.slice(start, idx - 1) });
+  }
+  return blocks;
+}
+
+function findNonCompositorKeyframeProps(css: string): ReadonlyArray<string> {
+  const bad: string[] = [];
+  for (const block of extractKeyframeBlocks(css)) {
+    for (const stopMatch of block.body.matchAll(/\{([^{}]*)\}/gu)) {
+      for (const decl of stopMatch[1]!.split(";")) {
+        const trimmed = decl.trim();
+        if (trimmed.length === 0) continue;
+        const colon = trimmed.indexOf(":");
+        if (colon === -1) continue;
+        const prop = trimmed.slice(0, colon).trim().toLowerCase();
+        if (!OVERDRIVE_ALLOWED_KEYFRAME_PROPS.has(prop)) {
+          bad.push(`@keyframes ${block.name}: ${prop}`);
+        }
+      }
+    }
+  }
+  return bad;
+}
+
+function splitTopLevelCommas(selectorList: string): ReadonlyArray<string> {
+  const parts: string[] = [];
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let start = 0;
+  for (let i = 0; i < selectorList.length; i += 1) {
+    const ch = selectorList[i]!;
+    if (ch === "(") parenDepth += 1;
+    else if (ch === ")") parenDepth = Math.max(0, parenDepth - 1);
+    else if (ch === "[") bracketDepth += 1;
+    else if (ch === "]") bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (ch === "," && parenDepth === 0 && bracketDepth === 0) {
+      parts.push(selectorList.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(selectorList.slice(start));
+  return parts;
+}
+
+function findUnscopedOverdriveSelectors(css: string): ReadonlyArray<string> {
+  const noComments = css.replace(/\/\*[\s\S]*?\*\//gu, "");
+  const unscoped: string[] = [];
+  let buf = "";
+  let depth = 0;
+  let inSkippedAtRule = false;
+  let skippedDepth = 0;
+
+  for (let i = 0; i < noComments.length; i += 1) {
+    const ch = noComments[i]!;
+    if (ch === "{") {
+      const header = buf.trim();
+      buf = "";
+      if (inSkippedAtRule) {
+        depth += 1;
+        continue;
+      }
+      if (header.startsWith("@")) {
+        if (
+          /^@keyframes\b/iu.test(header) ||
+          /^@media\s*\(\s*(?:prefers-reduced-motion|forced-colors)\b/iu.test(header)
+        ) {
+          inSkippedAtRule = true;
+          skippedDepth = depth;
+        }
+        depth += 1;
+        continue;
+      }
+      if (depth === 0 || !inSkippedAtRule) {
+        for (const rawPart of splitTopLevelCommas(header)) {
+          const part = rawPart.trim();
+          if (part.length > 0 && !part.includes('[data-hud="overdrive"]')) {
+            unscoped.push(part);
+          }
+        }
+      }
+      depth += 1;
+      continue;
+    }
+    if (ch === "}") {
+      buf = "";
+      depth = Math.max(0, depth - 1);
+      if (inSkippedAtRule && depth === skippedDepth) {
+        inSkippedAtRule = false;
+      }
+      continue;
+    }
+    if (ch === ";") {
+      buf = "";
+      continue;
+    }
+    buf += ch;
+  }
+  return unscoped;
+}
 
 function extractCssClassSelectors(css: string): ReadonlySet<string> {
   const noComments = css.replace(/\/\*[\s\S]*?\*\//gu, "");
@@ -160,8 +282,9 @@ describe("cockpit CSS and rendering discipline audit", () => {
     const violations: string[] = [];
     for (const filePath of files) {
       const content = NodeFS.readFileSync(filePath, "utf8");
-      const relative = NodePath.relative(SRC_ROOT, filePath);
+      const relative = NodePath.relative(SRC_ROOT, filePath).replaceAll("\\", "/");
       for (const rule of FORBIDDEN_PATTERNS) {
+        if (rule.allowInOverdriveCss && relative === OVERDRIVE_STYLESHEET) continue;
         if (rule.regex.test(content)) {
           violations.push(`${relative}: forbidden ${rule.label}`);
         }
@@ -169,6 +292,22 @@ describe("cockpit CSS and rendering discipline audit", () => {
     }
 
     expect(violations).toEqual([]);
+  });
+
+  it("keeps Overdrive GPU animations strictly compositor-only, scoped to data-hud=overdrive, and gated on reduced-motion and forced-colors", () => {
+    const overdriveCss = NodeFS.readFileSync(NodePath.join(SRC_ROOT, OVERDRIVE_STYLESHEET), "utf8");
+    expect(extractKeyframeBlocks(overdriveCss).length).toBeGreaterThan(0);
+    expect(findNonCompositorKeyframeProps(overdriveCss)).toEqual([]);
+    expect(findUnscopedOverdriveSelectors(overdriveCss)).toEqual([]);
+    expect(overdriveCss).toMatch(
+      /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*animation\s*:\s*none\s*!important/u,
+    );
+    expect(overdriveCss).toContain("@media (forced-colors: active)");
+    // Must stay lazily loaded via themeSync.ts so Stealth/Tactical pay zero entry CSS.
+    const mainSrc = NodeFS.readFileSync(NodePath.join(SRC_ROOT, "main.tsx"), "utf8");
+    const tokensCss = NodeFS.readFileSync(NodePath.join(SRC_ROOT, "styles/tokens.css"), "utf8");
+    expect(mainSrc).not.toContain("hud-overdrive.css");
+    expect(tokensCss).not.toContain("hud-overdrive.css");
   });
 
   it("keeps baked image data URLs out of every cockpit component", () => {

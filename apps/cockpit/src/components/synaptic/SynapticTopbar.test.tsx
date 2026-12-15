@@ -992,4 +992,38 @@ describe("SynapticTopbar", () => {
     });
     expect(lens.textContent).toBe("SYNAPSE // Polaris / VE-Audit");
   });
+
+  it("renders the Overdrive telemetry badge and marks live activity only in Overdrive", () => {
+    seedTopbarState();
+    act(() => {
+      root.render(<SynapticTopbar compact={false} />);
+    });
+
+    const topbar = container.querySelector<HTMLElement>('[data-slot="synaptic-topbar"]')!;
+    expect(topbar.querySelector('[data-slot="overdrive-badge"]')).toBeNull();
+    expect(topbar.getAttribute("data-overdrive-active")).toBeNull();
+
+    act(() => {
+      useCockpitStore.setState({ hudIntensity: "overdrive" });
+    });
+    expect(topbar.querySelector('[data-slot="overdrive-badge"]')).not.toBeNull();
+    expect(topbar.getAttribute("data-overdrive-active")).toBeNull();
+
+    act(() => {
+      useCockpitStore.setState((state) => ({
+        shell: {
+          ...state.shell,
+          threadsById: {
+            "thread-1": makeThreadShell("thread-1", {
+              projectId: "proj-1",
+              title: "Active Overdrive run",
+              activeRunId: "run-live",
+              status: "running",
+            }),
+          },
+        },
+      }));
+    });
+    expect(topbar.getAttribute("data-overdrive-active")).toBe("true");
+  });
 });

@@ -260,10 +260,22 @@ function verifyBuiltCssCompliance(assetsDir: string): number {
   for (const cssFile of cssFiles) {
     const cssPath = NodePath.join(assetsDir, cssFile);
     const css = NodeFS.readFileSync(cssPath, "utf8");
+    const isLazyOverdriveCss = /^hud-overdrive-[^/]+\.css$/i.test(cssFile);
     assertCondition(
       !/backdrop-filter/i.test(css),
       `Built CSS ${cssFile} contains forbidden backdrop-filter rule`,
     );
+    if (isLazyOverdriveCss) {
+      assertCondition(
+        /\[data-hud=["']?overdrive["']?\]/i.test(css),
+        `Built Overdrive CSS ${cssFile} is missing [data-hud=overdrive] scoping`,
+      );
+      assertCondition(
+        /prefers-reduced-motion\s*:\s*reduce/i.test(css),
+        `Built Overdrive CSS ${cssFile} is missing prefers-reduced-motion: reduce gate`,
+      );
+      continue;
+    }
     assertCondition(
       !/@keyframes\b/i.test(css),
       `Built CSS ${cssFile} contains forbidden @keyframes rule`,

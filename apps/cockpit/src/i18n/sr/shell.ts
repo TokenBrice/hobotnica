@@ -15,6 +15,7 @@ export default {
   "Settings ({keys}), provider needs attention": "Подешавања ({keys}), проверите провајдера",
   "Settings ({keys}) · provider needs attention": "Подешавања ({keys}) · проверите провајдера",
   "Open Attention Triage ({count} pending)": "Отвори тријажу (на чекању: {count})",
+  OVERDRIVE: "ПОЈАЧАНО",
   "{count} NEEDS YOU": "ЧЕКА НА ВАС · {count}",
   "Local runtime {host} ({state})": "Локално окружење {host} ({state})",
   "Local runtime: {host} ({state})": "Локално окружење: {host} ({state})",
