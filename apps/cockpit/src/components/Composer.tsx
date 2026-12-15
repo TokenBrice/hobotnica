@@ -1,3 +1,4 @@
+import { useStoppedRun } from "../state/useStoppedRun.ts";
 import { rootSession } from "../state/chatWorkspace.ts";
 import type {
   WireChatAttachment,
@@ -49,6 +50,7 @@ import {
   hasBlockingDraftUploads,
 } from "../state/boardFeedbackRouting.ts";
 import {
+  clipboardFiles,
   IS_MAC,
   isImeKeyEvent,
   parseBuiltinSlashCommand,
@@ -428,7 +430,7 @@ const EMPTY_ROSTERS: ReadonlyArray<WireTeamRoster> = [];
 const EMPTY_IDS: ReadonlyArray<string> = [];
 
 type ComposerErrorState =
-  | { readonly kind: "only_images" }
+  | { readonly kind: "skipped_entries" }
   | { readonly kind: "raw"; readonly message: string };
 
 const KNOWN_STOP_STATUSES: ReadonlySet<string> = new Set([
@@ -1299,6 +1301,8 @@ export const Composer = memo(function Composer({
 
   const hasContent = storedDraft.text.trim().length > 0 || storedDraft.attachments.length > 0;
   const hasDraftContent = hasContent || pendingUploads.length > 0;
+  const { resume, resuming } = useStoppedRun(threadId, modelSelection);
+  const approvalsT = useT("approvals");
   const currentRunIdentity = resolveRunIdentity(
     hasActiveRun,
     activeRun?.id ?? null,
@@ -1696,33 +1700,25 @@ export const Composer = memo(function Composer({
     const allFiles = Array.from(event.dataTransfer?.files ?? []);
     if (allFiles.length === 0) return;
     event.preventDefault();
-    const imageFiles = allFiles.filter((file) => file.type.startsWith("image/"));
-    if (imageFiles.length === 0) {
-      setComposerError({ kind: "only_images" });
-      return;
-    }
-    setComposerError(null);
-    uploadFiles(imageFiles);
+    const files = allFiles.filter((file) => file.size !== 0 || file.type !== "");
+    uploadFiles(files);
+    if (files.length !== allFiles.length) setComposerError({ kind: "skipped_entries" });
   };
 
   const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-    const items = event.clipboardData?.items;
-    if (!items) return;
-    const files: File[] = [];
-    for (const item of Array.from(items)) {
-      if (item.kind === "file" && item.type.startsWith("image/")) {
-        const file = item.getAsFile();
-        if (file) files.push(file);
-      }
+    const files = clipboardFiles(event.clipboardData);
+    if (files.length === 0) {
+      const text = event.clipboardData.getData("text/plain");
+      if (text.length < 16_000 && text.split(/\r\n?|\n/u, 250).length < 250) return;
+      files.push(new File([text], `pasted-text-${Date.now()}.txt`, { type: "text/plain" }));
     }
-    if (files.length > 0) {
-      event.preventDefault();
-      uploadFiles(files);
-    }
+    event.preventDefault();
+    uploadFiles(files);
   };
 
   const triggerSubmit = async (intent: ComposerSendIntent) => {
     if (
+      resuming ||
       submitting ||
       !canSubmit ||
       hasBlockingAttachments ||
@@ -1888,7 +1884,12 @@ export const Composer = memo(function Composer({
   };
 
   const submitDisabled =
-    !hasContent || submitting || !canSubmit || hasBlockingAttachments || runChangeReview !== null;
+    !hasContent ||
+    resuming ||
+    submitting ||
+    !canSubmit ||
+    hasBlockingAttachments ||
+    runChangeReview !== null;
   const textareaStyle = { fieldSizing: "content" } as CSSProperties;
   const showAttachmentStrip =
     pendingFreshContext !== undefined ||
@@ -1947,18 +1948,18 @@ export const Composer = memo(function Composer({
           ? "ready"
           : "idle";
   const attachTitle = isDragOver
-    ? t("Drop images to attach")
+    ? t("Drop files to attach")
     : hasFailedAttachments
-      ? t("Attach image · upload failed")
+      ? t("Attach files · upload failed")
       : hasUnsupportedAttachments
-        ? t("Attach image · unsupported attachment")
+        ? t("Attach files · unsupported attachment")
         : hasUploadingAttachments
           ? uploadingItems.length === 1
-            ? t("Uploading image...")
-            : t("Uploading {count} images...", { count: uploadingItems.length })
+            ? t("Uploading file...")
+            : t("Uploading {count} files...", { count: uploadingItems.length })
           : attachedCount > 0
-            ? t("Attach image · {count} attached", { count: attachedCount })
-            : t("Attach image");
+            ? t("Attach files · {count} attached", { count: attachedCount })
+            : t("Attach files");
   const attachBadgeText = hasUploadingAttachments
     ? `+${uploadingItems.length}`
     : attachedCount > 0
@@ -1967,8 +1968,8 @@ export const Composer = memo(function Composer({
   const displayComposerError =
     composerError === null
       ? null
-      : composerError.kind === "only_images"
-        ? t("Only image files can be attached.")
+      : composerError.kind === "skipped_entries"
+        ? t("Skipped folders or empty files with no file type.")
         : KNOWN_COMPOSER_ERRORS.has(composerError.message)
           ? t(composerError.message)
           : composerError.message;
@@ -2227,7 +2228,7 @@ export const Composer = memo(function Composer({
           {isDragOver ? (
             <div className="flex items-center gap-1.5 border-b border-[var(--accent-brand)]/30 px-3.5 py-1.5 text-xs font-medium text-[var(--ink-primary)]">
               <AttachMediaGlyph className="h-3.5 w-3.5 shrink-0 text-[var(--accent-brand)]" />
-              <span>{t("Drop images to attach")}</span>
+              <span>{t("Drop files to attach")}</span>
             </div>
           ) : null}
 
@@ -2478,7 +2479,7 @@ export const Composer = memo(function Composer({
                         shortcut: steerShortcutHint,
                       })
                     : t("Write a follow-up…")
-                  : t("Ask anything · / commands · paste or drop image"))
+                  : t("Ask anything · / commands · paste or drop files"))
               }
               aria-label={t("Prompt composer")}
               aria-describedby={recipient ? recipientId : undefined}
@@ -2537,8 +2538,8 @@ export const Composer = memo(function Composer({
                     className="shrink-0 font-mono text-2xs text-[var(--ink-muted)]"
                   >
                     {uploadingItems.length === 1
-                      ? t("Uploading image...")
-                      : t("Uploading {count} images...", { count: uploadingItems.length })}
+                      ? t("Uploading file...")
+                      : t("Uploading {count} files...", { count: uploadingItems.length })}
                   </span>
                 ) : null}
 
@@ -2580,7 +2581,6 @@ export const Composer = memo(function Composer({
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept="image/*"
                   multiple
                   className="hidden"
                   onChange={(event) => {
@@ -2592,7 +2592,7 @@ export const Composer = memo(function Composer({
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  aria-label={t("Attach image")}
+                  aria-label={t("Attach files")}
                   title={attachTitle}
                   data-attach-state={attachState}
                   data-attach-count={attachedCount > 0 ? String(attachedCount) : undefined}
@@ -2732,6 +2732,17 @@ export const Composer = memo(function Composer({
                       </button>
                     </>
                   )
+                ) : resume && !hasDraftContent && !storedDraft.text && !pendingFreshContext ? (
+                  <button
+                    type="button"
+                    disabled={!canSubmit || submitting || resuming}
+                    onClick={resume}
+                    title={approvalsT("Continue the stopped run without adding a message")}
+                    data-hud-cta="resume"
+                    className="hud-cta"
+                  >
+                    {approvalsT("Resume")}
+                  </button>
                 ) : (
                   <button
                     type="button"

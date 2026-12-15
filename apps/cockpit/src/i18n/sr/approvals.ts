@@ -247,6 +247,8 @@ export default {
   "Acts on": "Делује на",
   "Operator recovery": "Оператерски опоравак",
   'Steer "{text}"': "Усмери „{text}”",
+  "Continue the stopped run without adding a message":
+    "Настави заустављени рад без додавања поруке",
   Resume: "Настави рад",
   "SELECTION REQUIRED": "ПОТРЕБАН ИЗБОР",
   "The selected request is no longer available in this conversation. Check the queue for updates.":

@@ -11,7 +11,7 @@ import {
   type ReactNode,
   type TdHTMLAttributes,
 } from "react";
-import { useCopyFeedback } from "./useTimedFeedback.ts";
+import { copyWithFeedback, useCopyFeedback, useTimedFeedback } from "./useTimedFeedback.ts";
 import { useT, type Translator } from "../i18n/index.ts";
 
 import type { HighlightsEngine } from "../markdown/highlightBridge.ts";
@@ -104,6 +104,7 @@ export function getCodeBlockSourceText(element: Element | null): string | null {
 
 export interface MarkdownContentProps {
   readonly markdown: string;
+  readonly nestDepth?: number;
   readonly threadId?: string | undefined;
   readonly messageId?: string | undefined;
   readonly allowLocalMedia?: boolean | undefined;
@@ -146,6 +147,12 @@ type MarkdownContainerTag =
 
 export type MarkdownSegment =
   | { readonly key: string; readonly kind: "html"; readonly html: string }
+  | {
+      readonly key: string;
+      readonly kind: "table";
+      readonly html: string;
+      readonly children?: ReadonlyArray<MarkdownSegment>;
+    }
   | ({ readonly key: string; readonly kind: "local-media" } & LocalMarkdownMedia)
   | {
       readonly key: string;
@@ -303,8 +310,8 @@ function extractLinkPillLabel(anchor: Element): string | null {
   return null;
 }
 
-function enhanceSanitizedHtml(safeHtml: string): string {
-  const hasTable = /<table\b/i.test(safeHtml);
+function enhanceSanitizedHtml(safeHtml: string, wrapTables = true): string {
+  const hasTable = wrapTables && /<table\b/i.test(safeHtml);
   const hasLink = /<a\b/i.test(safeHtml);
   if (typeof globalThis.DOMParser === "undefined" || (!hasTable && !hasLink)) {
     return safeHtml;
@@ -449,6 +456,20 @@ function extractSegmentsFromParent(
       }
       const containsMedia = media?.ancestors.has(el) ?? false;
 
+      if (tag === "table" && parentTag === "div" && !parent.closest("table")) {
+        flushHtml();
+        const key = `${keyPrefix}-table-${segmentIndex++}`;
+        segments.push({
+          key,
+          kind: "table",
+          html: sanitizeHtmlFailClosed(el.outerHTML),
+          ...(containsMedia || el.querySelector("pre")
+            ? { children: extractSegmentsFromParent(el, "table", key, media) }
+            : {}),
+        });
+        continue;
+      }
+
       if (tag === "pre") {
         flushHtml();
         const codeSeg = extractPreSegment(el, `${keyPrefix}-code-${segmentIndex++}`);
@@ -584,7 +605,7 @@ export function splitSanitizedHtmlSegments(sanitizedHtml: string): ReadonlyArray
   if (typeof globalThis.DOMParser === "undefined") {
     return [{ key: "html-0", kind: "html", html: sanitizedHtml }];
   }
-  if (!sanitizedHtml.includes("<pre")) {
+  if (!/<(?:pre|table)\b/iu.test(sanitizedHtml)) {
     return [{ key: "html-0", kind: "html", html: enhanceSanitizedHtml(sanitizedHtml) }];
   }
   const parser = new globalThis.DOMParser();
@@ -597,7 +618,7 @@ export function splitSanitizedHtmlSegments(sanitizedHtml: string): ReadonlyArray
   const hasNestedPre = Array.from(wrapper.querySelectorAll("pre")).some(
     (preEl) => preEl.parentElement !== wrapper,
   );
-  if (hasNestedPre) {
+  if (hasNestedPre || wrapper.querySelector(":scope > table")) {
     const nestedSegments = extractSegmentsFromParent(wrapper, "div", "seg");
     return nestedSegments.length > 0
       ? nestedSegments
@@ -748,15 +769,103 @@ function loadLazyHighlightsEngine(): Promise<HighlightsEngine> {
   return loading;
 }
 
+function alignedTableText(table: HTMLTableElement): string {
+  const widths: number[] = [];
+  const rows = Array.from(table.rows, (row) =>
+    Array.from(row.cells, (cell, index) => {
+      const text = cell.textContent.trim().replace(/\s+/gu, " ");
+      // A single long cell should not multiply into megabytes of padding.
+      widths[index] = Math.max(widths[index] ?? 0, Math.min(120, text.length));
+      return text;
+    }),
+  );
+  return rows
+    .map((row) =>
+      row
+        .map((cell, index) => cell.padEnd(widths[index] ?? 0))
+        .join("  ")
+        .trimEnd(),
+    )
+    .join("\n");
+}
+
+function MarkdownTableBlock({
+  html,
+  children,
+}: {
+  readonly html: string;
+  readonly children?: ReactNode;
+}) {
+  const t = useT("timeline");
+  const displayHtml = useMemo(() => enhanceSanitizedHtml(html, false), [html]);
+  const { feedback, showFeedback } = useTimedFeedback<string>(1_500);
+  const copy = async (format: "text" | "html") => {
+    // Copy the sanitized source before the UI adds controls or mints signed media URLs.
+    const template = document.createElement("template");
+    template.innerHTML = html;
+    const table = template.content.querySelector("table");
+    if (!table) return;
+    for (const image of table.querySelectorAll("img")) image.replaceWith(image.alt);
+    const text = alignedTableText(table);
+    const copied = () => showFeedback(format);
+    if (format === "text") return copyWithFeedback(text, copied);
+    const markup = sanitizeHtmlFailClosed(table.outerHTML);
+    if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+      try {
+        await navigator.clipboard.write([
+          new ClipboardItem({
+            "text/html": new Blob([markup], { type: "text/html" }),
+            "text/plain": new Blob([text], { type: "text/plain" }),
+          }),
+        ]);
+        copied();
+        return;
+      } catch {
+        // Some WebKit versions expose write() but reject rich clipboard items.
+      }
+    }
+    return copyWithFeedback(markup, copied);
+  };
+  return (
+    <div className="group/table relative">
+      <div className="flex justify-end gap-2 text-2xs text-[var(--ink-muted)] opacity-0 group-hover/table:opacity-100 group-focus-within/table:opacity-100 [@media(hover:none)]:opacity-100">
+        {(["text", "html"] as const).map((format) => (
+          <button
+            key={format}
+            type="button"
+            className="cursor-pointer hover:text-[var(--ink-primary)]"
+            onClick={() => void copy(format)}
+          >
+            {feedback === format
+              ? t("Copied")
+              : format === "html"
+                ? t("Copy HTML")
+                : t("Copy text")}
+          </button>
+        ))}
+      </div>
+      {children ? (
+        <div className="md-table-scroll">
+          <table>{children}</table>
+        </div>
+      ) : (
+        <div className="md-table-scroll" dangerouslySetInnerHTML={{ __html: displayHtml }} />
+      )}
+    </div>
+  );
+}
+
 const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
   code,
   language,
   streaming = false,
+  nestDepth = 0,
   persistenceKey,
 }: {
   readonly code: string;
   readonly language: string;
   readonly streaming?: boolean | undefined;
+  readonly nestDepth?: number;
   readonly persistenceKey?: string | undefined;
 }) {
   const t = useT("timeline");
@@ -765,6 +874,11 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
     getLoadedHighlightsEngine(),
   );
   const { copied, copy } = useCopyFeedback(1_600);
+  const normalizedLang = language.trim().toLowerCase();
+  const canPreview =
+    !streaming && nestDepth === 0 && (normalizedLang === "markdown" || normalizedLang === "md");
+  const [preview, setPreview] = useState(false);
+  const previewing = canPreview && preview;
   const [wrapped, setWrapped] = useState(false);
   const [showLineNumbers, setShowLineNumbers] = useState(false);
   const [expanded, setExpanded] = useState(
@@ -788,7 +902,7 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
   const displayCode = useMemo(() => code.replace(/\n$/u, ""), [code]);
   const allLines = useMemo(() => displayCode.split("\n"), [displayCode]);
   const lineCount = allLines.length;
-  const isFoldable = !streaming && lineCount >= CODE_FOLD_THRESHOLD;
+  const isFoldable = !previewing && !streaming && lineCount >= CODE_FOLD_THRESHOLD;
   const isFolded = isFoldable && !expanded;
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- registers full code text for right-click "Copy code block" even when folded or line-numbered
@@ -831,11 +945,10 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
     return visibleLines.map((text, offset) => ({ lineNumber: offset + 1, text }));
   }, [highlightedLineEntries, showLineNumbers, visibleLines]);
 
-  const normalizedLang = language.trim().toLowerCase();
   const showLangLabel =
     normalizedLang.length > 0 && normalizedLang !== "plain" && normalizedLang !== "text";
   const showLineCount = lineCount >= CODE_LINE_COUNT_THRESHOLD;
-  const actionsPinned = copied || wrapped || showLineNumbers;
+  const actionsPinned = previewing || copied || wrapped || showLineNumbers;
   const gutterWidthClass = lineCount >= 1000 ? "w-11" : lineCount >= 100 ? "w-9" : "w-7";
 
   return (
@@ -859,32 +972,45 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
               : "opacity-0 group-hover/code:opacity-100 group-focus-within/code:opacity-100 [@media(hover:none)]:opacity-100"
           }`}
         >
-          <button
-            type="button"
-            onClick={() => setShowLineNumbers((prev) => !prev)}
-            aria-label={t("Toggle line numbers")}
-            aria-pressed={showLineNumbers}
-            className={`inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] ${
-              showLineNumbers
-                ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
-                : "text-[var(--ink-muted)]"
-            }`}
-          >
-            <Hash className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setWrapped((prev) => !prev)}
-            aria-label={t("Toggle line wrap")}
-            aria-pressed={wrapped}
-            className={`inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] ${
-              wrapped
-                ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
-                : "text-[var(--ink-muted)]"
-            }`}
-          >
-            <WrapText className="h-3.5 w-3.5" />
-          </button>
+          {canPreview ? (
+            <button
+              type="button"
+              className="cursor-pointer px-1.5 hover:text-[var(--ink-primary)]"
+              onClick={() => setPreview((value) => !value)}
+            >
+              {previewing ? t("Source") : t("Preview")}
+            </button>
+          ) : null}
+          {!previewing ? (
+            <>
+              <button
+                type="button"
+                onClick={() => setShowLineNumbers((prev) => !prev)}
+                aria-label={t("Toggle line numbers")}
+                aria-pressed={showLineNumbers}
+                className={`inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] ${
+                  showLineNumbers
+                    ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
+                    : "text-[var(--ink-muted)]"
+                }`}
+              >
+                <Hash className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setWrapped((prev) => !prev)}
+                aria-label={t("Toggle line wrap")}
+                aria-pressed={wrapped}
+                className={`inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] ${
+                  wrapped
+                    ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
+                    : "text-[var(--ink-muted)]"
+                }`}
+              >
+                <WrapText className="h-3.5 w-3.5" />
+              </button>
+            </>
+          ) : null}
           <button
             type="button"
             onClick={() => copy(displayCode)}
@@ -906,7 +1032,14 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
       </div>
 
       <div className="relative">
-        {showLineNumbers ? (
+        {previewing ? (
+          <MarkdownContent
+            markdown={displayCode}
+            nestDepth={1}
+            allowLocalMedia={false}
+            className="border-t border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3 py-2"
+          />
+        ) : showLineNumbers ? (
           <div
             className={`overflow-x-auto px-3.5 pt-0.5 pb-2.5 font-mono text-[13px] leading-[20px] text-[var(--ink-prose)] ${
               wrapped ? "whitespace-pre-wrap break-words" : "whitespace-pre"
@@ -989,11 +1122,21 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
 function renderSegment(
   segment: MarkdownSegment,
   streaming: boolean,
+  nestDepth: number,
   t: Translator,
   identity?: { readonly threadId: string; readonly messageId: string },
   codeBlockScope?: string,
   inline = false,
 ): ReactNode {
+  if (segment.kind === "table") {
+    return (
+      <MarkdownTableBlock key={segment.key} html={segment.html}>
+        {segment.children?.map((child) =>
+          renderSegment(child, streaming, nestDepth, t, identity, codeBlockScope),
+        )}
+      </MarkdownTableBlock>
+    );
+  }
   if (segment.kind === "code") {
     return segment.language.toLowerCase() === "mermaid" ? (
       <PanelErrorBoundary key={segment.key} panelName={t("Mermaid diagram")} inline={true}>
@@ -1006,6 +1149,7 @@ function renderSegment(
         key={segment.key}
         code={segment.code}
         language={segment.language}
+        nestDepth={nestDepth}
         streaming={streaming}
         persistenceKey={
           codeBlockScope !== undefined ? `${codeBlockScope}\0${segment.key}` : undefined
@@ -1059,6 +1203,7 @@ function renderSegment(
           renderSegment(
             child,
             streaming,
+            nestDepth,
             t,
             identity,
             codeBlockScope,
@@ -1078,6 +1223,7 @@ function renderSegment(
 
 export const MarkdownContent = memo(function MarkdownContent({
   markdown,
+  nestDepth = 0,
   threadId,
   messageId,
   allowLocalMedia = false,
@@ -1145,7 +1291,7 @@ export const MarkdownContent = memo(function MarkdownContent({
 
   const handleClick = (event: MouseEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement | null;
-    if (!target) return;
+    if (!target || target.closest(".cockpit-prose") !== event.currentTarget) return;
 
     const imageEl = target.closest("img");
     if (imageEl && onOpenImage && !imageEl.closest("a[href]")) {
@@ -1226,7 +1372,7 @@ export const MarkdownContent = memo(function MarkdownContent({
       onClick={handleClick}
     >
       {segments.map((segment) =>
-        renderSegment(segment, Boolean(streaming), t, identity, codeBlockScope),
+        renderSegment(segment, Boolean(streaming), nestDepth, t, identity, codeBlockScope),
       )}
     </div>
   );

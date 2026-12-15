@@ -199,7 +199,7 @@ describe("Wave 4A: Composer, QueueTray, NewThreadDraft, NeedsYouTray", () => {
         fileInput.dispatchEvent(new Event("change", { bubbles: true }));
       });
 
-      expect(container.textContent).toContain("Uploading image...");
+      expect(container.textContent).toContain("Uploading file...");
       expect(container.querySelector('[data-attachment-status="uploading"]')).not.toBeNull();
 
       const queueBtn = container.querySelector<HTMLButtonElement>(
@@ -243,7 +243,7 @@ describe("Wave 4A: Composer, QueueTray, NewThreadDraft, NeedsYouTray", () => {
         await Promise.resolve();
       });
 
-      expect(container.textContent).not.toContain("Uploading image...");
+      expect(container.textContent).not.toContain("Uploading file...");
       expect(container.querySelector('[data-attachment-status="ready"]')).not.toBeNull();
       expect(queueBtn.disabled).toBe(false);
 
@@ -395,7 +395,7 @@ describe("Wave 4A: Composer, QueueTray, NewThreadDraft, NeedsYouTray", () => {
         fileInput.dispatchEvent(new Event("change", { bubbles: true }));
       });
 
-      expect(container.textContent).toContain("Uploading image...");
+      expect(container.textContent).toContain("Uploading file...");
 
       // Unmount Composer (e.g. switch to Compare or quarter-tile Inspector) while upload is in flight.
       act(() => {
@@ -408,7 +408,7 @@ describe("Wave 4A: Composer, QueueTray, NewThreadDraft, NeedsYouTray", () => {
         root.render(renderComposer());
       });
 
-      expect(container.textContent).toContain("Uploading image...");
+      expect(container.textContent).toContain("Uploading file...");
       expect(container.querySelector('[data-attachment-status="uploading"]')).not.toBeNull();
       const sendBtn = container.querySelector<HTMLButtonElement>(
         'button[aria-label="Send message (Enter)"]',
@@ -437,7 +437,7 @@ describe("Wave 4A: Composer, QueueTray, NewThreadDraft, NeedsYouTray", () => {
         await Promise.resolve();
       });
 
-      expect(container.textContent).not.toContain("Uploading image...");
+      expect(container.textContent).not.toContain("Uploading file...");
       expect(container.querySelector('[data-attachment-status="ready"]')).not.toBeNull();
       expect(sendBtn.disabled).toBe(false);
 
@@ -1684,7 +1684,7 @@ describe("Wave 4A: Composer, QueueTray, NewThreadDraft, NeedsYouTray", () => {
         card.dispatchEvent(enterEvent);
       });
       expect(card.getAttribute("data-drag-over")).toBe("true");
-      expect(container.textContent).toContain("Drop images to attach");
+      expect(container.textContent).toContain("Drop files to attach");
 
       await act(async () => {
         const dropEvent = new Event("drop", { bubbles: true, cancelable: true });

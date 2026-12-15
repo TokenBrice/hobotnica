@@ -7,6 +7,16 @@ import type {
   WireServerProviderModel,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
+export function clipboardFiles(data: DataTransfer): File[] {
+  const files: File[] = [];
+  for (const item of Array.from(data.items ?? [])) {
+    if (item.kind !== "file") continue;
+    const file = item.getAsFile();
+    if (file) files.push(file);
+  }
+  return files;
+}
+
 let fallbackIdCounter = 0;
 
 export function newClientId(prefix: string): string {

@@ -26,6 +26,8 @@ After a follow-up, the composer shows how Hobotnica handled it. A steer or resta
 
 If a steer is restarting a turn, **Stop** cancels the restart and asks the original provider to stop, even if you selected a different model. If the replacement has already started, **Stop** targets that turn. When the original turn ends first, Hobotnica also asks the provider to stop any remaining background work before marking the run stopped. If the provider stops responding, you can use **Force stop**.
 
+With an empty composer, choose **Resume** to continue a stopped run without sending another message. This appears when the original provider instance supports native resume and no request is waiting for an answer. After a usage limit resets, you can also choose **Resume** beside the provider switch options. Typing or attaching a file brings back the usual send action.
+
 If you stop an active run or the server restarts, queued messages pause in order until you resume or send a new message.
 If the server stopped before it tried to deliver a steer, the steer joins the paused queue in its original place.
 If delivery was in progress and the agent may have received it, the thread shows a notice. Check the conversation before resending.
@@ -43,10 +45,16 @@ Open the Model Picker with `Ctrl+G` or click the model name between permissions 
 
 ## Attach images and files
 
-Paste screenshots or pick files from the composer toolbar to upload them to the server before sending:
+Paste files, drop them onto the composer, or use **Attach files**. Pasting at least 16,000 characters or 250 lines of plain text creates a `pasted-text-<timestamp>.txt` attachment and leaves your draft in place. You can remove it before sending.
+
+Uploads finish before the message can be sent.
 
 - **Images**: Up to 10 MiB each, 80 MiB total per message. Click any image thumbnail in the timeline to open it in the lightbox viewer.
-- **Other files**: Uploaded to the server's attachment store (`userdata/attachments`) rather than copied into your repository tree. Wait for uploads to finish before sending; provider and model size/type limits still apply.
+- **Other files** are stored in `userdata/attachments` and can be up to 50 MiB each. Provider and model limits still apply.
+
+## Read and copy Markdown
+
+Hover over a completed Markdown code block or focus its controls. **Preview** renders the Markdown, and **Source** returns to the original text. On a table, **Copy text** aligns the columns with spaces. **Copy HTML** copies a formatted table with a plain-text alternative. Browsers without rich clipboard support copy the HTML source.
 
 ## Built-in and provider slash commands
 
@@ -79,7 +87,7 @@ With Claude, Codex, and supported Antigravity runtimes, send `/goal <criteria>` 
 When an agent or any of its delegated subagents requires input, the **Needs You** tray appears above the composer (press `Ctrl+Shift+G` from anywhere to jump to the next pending item):
 
 - **Approvals**: Approve once, approve for the session, or deny (with optional decline feedback when supported by the provider).
-- **Questions**: Select single-choice or multi-select options, type a custom answer, or dismiss non-blocking questions.
+- **Questions**: Select single-choice or multi-select options, type a custom answer, or dismiss non-blocking questions. If attachments are enabled, you can paste files or screenshots into the question card.
 - **Secret requests**: Enter sensitive values in a masked private card without exposing them to chat history or `localStorage` (see [Secrets](./secrets.md)).
 
 In **Triage** (`Ctrl+4`), check the project, thread and request above the controls. If a request is removed or replaced while you are deciding, the next one waits for you to select it. Click its card, navigate with the arrow keys or choose **Select next request**. Press `Ctrl+Shift+S` to return to the conversation or Council review you left.

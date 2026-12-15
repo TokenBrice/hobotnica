@@ -26,7 +26,7 @@ import { checkpoint } from "./threadReading.ts";
 import { CockpitRpcClient } from "../wire/rpcClient.ts";
 import { deriveAttentionInbox } from "./attentionInbox.ts";
 import { triggerClaudeVillePortraitRefresh } from "./claudevillePortraitRefresh.ts";
-import { newClientId } from "./cockpitHelpers.ts";
+import { buildMessageDispatch, newClientId } from "./cockpitHelpers.ts";
 import {
   MAX_PENDING_GITHOBOTNICA_DRAFTS,
   type PendingGitHobotnicaDraft,
@@ -186,6 +186,7 @@ function createSessionResetState() {
     freshContextByThreadId: new Map(),
     draftsByThreadId: {},
     pendingUploadsByDraftKey: {},
+    resumingThreads: new Set<string>(),
     pendingStops: new Map(),
     stopReceipt: null,
     lastError: null,
@@ -1615,6 +1616,71 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         const pendingStops = new Map(get().pendingStops);
         pendingStops.delete(runId);
         set({ pendingStops, ...result });
+      },
+
+      resumeStoppedRun: async ({
+        threadId,
+        sourceRunId,
+        modelSelection,
+        runtimeMode,
+        interactionMode,
+      }) => {
+        const epoch = runtime.epoch;
+        const state = get();
+        if (state.resumingThreads.has(threadId)) return;
+        const { projection, snapshotGeneration } = rootSession(state, threadId);
+        // The public dispatch command inherits both modes from the thread.
+        if (
+          !projection ||
+          projection.thread.id !== threadId ||
+          projection.thread.runtimeMode !== runtimeMode ||
+          projection.thread.interactionMode !== interactionMode ||
+          projection.thread.modelSelection.instanceId !== modelSelection.instanceId
+        )
+          return;
+        const held = projection.runs.filter(
+          (run) => run.status === "queued" && run.queueHeld && !run.drainHeld,
+        );
+        set({ resumingThreads: new Set(state.resumingThreads).add(threadId) });
+        try {
+          await state.dispatchCommand({
+            ...buildMessageDispatch(threadId, null, {
+              text: "",
+              attachments: [],
+              intent: "send",
+              modelSelection,
+              freshContext: false,
+            }),
+            manualContinuationOfRunId: sourceRunId,
+          });
+          if (epoch !== runtime.epoch) return;
+          const current = rootSession(get(), threadId);
+          if (
+            held.length &&
+            current.snapshotGeneration === snapshotGeneration &&
+            current.projection?.runs.some(
+              (run) =>
+                run.status === "queued" &&
+                run.queueHeld &&
+                !run.drainHeld &&
+                held.some((previous) => previous.id === run.id),
+            )
+          ) {
+            await get().dispatchCommand({
+              type: "queue.resume",
+              threadId,
+              commandId: newClientId("cmd"),
+            });
+          }
+        } catch (error) {
+          if (epoch === runtime.epoch) set({ lastError: errorMessageOf(error) });
+        } finally {
+          if (epoch === runtime.epoch) {
+            const resumingThreads = new Set(get().resumingThreads);
+            resumingThreads.delete(threadId);
+            set({ resumingThreads });
+          }
+        }
       },
 
       dispatchCommand: async (command) => {

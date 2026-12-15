@@ -32,6 +32,7 @@ import { resolveCouncilSeatKeys } from "./store/uiSlice.ts";
 import { resetThemeSyncForTest } from "./themeSync.ts";
 import {
   CODEX_SOL_THREAD,
+  makeActiveRun,
   makeLocalTurnItems,
   makeMemoryStorage,
   makeProjection,
@@ -233,6 +234,66 @@ describe("cockpitStore", () => {
   afterEach(() => {
     vi.useRealTimers();
   });
+
+  it.each([false, true])(
+    "resumes only the bound held queue after acceptance (reset: %s)",
+    async (reset) => {
+      const store = makeStoreHarness().createStore();
+      const threadId = "background";
+      const source = makeActiveRun(threadId, "stopped");
+      const projection = makeProjection(
+        threadId,
+        {
+          runs: [
+            { ...source, status: "interrupted" },
+            { ...source, id: "held", ordinal: 2, status: "queued", queueHeld: true },
+          ],
+        },
+        CODEX_SOL_THREAD,
+      );
+      const accepted = Promise.withResolvers<{ sequence: number }>();
+      const dispatchCommand = vi
+        .fn()
+        .mockReturnValueOnce(accepted.promise)
+        .mockResolvedValue({ sequence: 2 });
+      const background = { ...store.getState().activeThread, threadId, projection };
+      store.setState({
+        activeThreadId: "foreground",
+        rootThreadsById: { [threadId]: background },
+        dispatchCommand,
+      });
+      const input = { ...projection.thread, threadId, sourceRunId: source.id };
+      const pending = store.getState().resumeStoppedRun(input);
+      await store.getState().resumeStoppedRun(input);
+      expect(dispatchCommand).toHaveBeenCalledOnce();
+      expect(dispatchCommand).toHaveBeenCalledWith(
+        expect.objectContaining({
+          threadId,
+          type: "message.dispatch",
+          manualContinuationOfRunId: source.id,
+          text: "",
+          attachments: [],
+          createdBy: "user",
+          modelSelection: projection.thread.modelSelection,
+          messageId: expect.stringMatching(/^msg-/u),
+          dispatchMode: { type: "start_immediately" },
+        }),
+      );
+      if (reset) {
+        store.getState().reset();
+        store.setState({ rootThreadsById: { [threadId]: background }, dispatchCommand });
+      }
+      accepted.resolve({ sequence: 1 });
+      await pending;
+      expect(dispatchCommand).toHaveBeenCalledTimes(reset ? 1 : 2);
+      if (!reset)
+        expect(dispatchCommand).toHaveBeenLastCalledWith(
+          expect.objectContaining({ type: "queue.resume", threadId }),
+        );
+      expect(store.getState().resumingThreads.size).toBe(0);
+      store.getState().reset();
+    },
+  );
 
   it("keeps three root streams independent through activation, reconnect, and closing a pane", async () => {
     const { createStore, initialize, sockets } = makeStoreHarness();

@@ -1,9 +1,12 @@
 import type {
   WireModelSelection,
+  WireOrchestrationV2ErrorTurnItem,
   WireOrchestrationV2Run,
   WireOrchestrationV2ThreadProjection,
+  WireProviderStatus,
   WirePublicMessageDispatchCommand,
 } from "@hobotnica/contracts/cockpitWireTypes";
+import { selectActiveRun } from "./threadSync.ts";
 import type { CockpitStoreState } from "./store/types.ts";
 import { isSlashCommand } from "@hobotnica/shared/composerTrigger";
 import type { ActiveMessageAction } from "./cockpitHelpers.ts";
@@ -50,6 +53,80 @@ export function stopStatus(
     return "Stopping... Waiting for provider.";
   }
   return null;
+}
+
+// Match the server's latestExecutedRun and latestRootProviderFailure. Held runs can
+// finish out of ordinal order, and child errors cannot make the root resumable.
+export function resolveResumableRunId(
+  projection: WireOrchestrationV2ThreadProjection | null,
+  activeProvider: WireProviderStatus | null | undefined,
+  selectedModelSelection: WireModelSelection | null,
+): string | null {
+  if (
+    !projection ||
+    !activeProvider?.enabled ||
+    activeProvider.instanceId !== selectedModelSelection?.instanceId ||
+    activeProvider.instanceId !== projection.thread.providerInstanceId ||
+    projection.thread.archivedAt !== null ||
+    projection.thread.deletedAt !== null ||
+    selectActiveRun(projection) ||
+    projection.runtimeRequests.some((request) => request.status === "pending")
+  )
+    return null;
+
+  let latest: WireOrchestrationV2Run | undefined;
+  let lastEnd = -Infinity;
+  for (const run of projection.runs) {
+    if (
+      run.status === "queued" ||
+      run.status === "rolled_back" ||
+      (run.status === "cancelled" && run.startedAt === null)
+    )
+      continue;
+    const end = run.completedAt === null ? Infinity : Date.parse(run.completedAt);
+    if (!latest || end > lastEnd || (end === lastEnd && run.ordinal > latest.ordinal)) {
+      latest = run;
+      lastEnd = end;
+    }
+  }
+  if (
+    !latest ||
+    latest.providerInstanceId !== activeProvider.instanceId ||
+    (latest.status !== "interrupted" && latest.status !== "failed")
+  )
+    return null;
+
+  const providerThreadId = latest.providerThreadId ?? projection.thread.activeProviderThreadId;
+  const sessionId = projection.providerThreads.find(
+    (thread) => thread.id === providerThreadId,
+  )?.providerSessionId;
+  const session = projection.providerSessions.findLast(
+    (entry) =>
+      entry.providerInstanceId === activeProvider.instanceId &&
+      (!sessionId || entry.id === sessionId),
+  );
+  if (session?.capabilities.turns.supportsNativeResume !== true) return null;
+  if (latest.status === "interrupted") return latest.id;
+
+  let error: WireOrchestrationV2ErrorTurnItem | undefined;
+  for (const item of projection.turnItems) {
+    if (
+      item.type !== "error" ||
+      item.status !== "failed" ||
+      item.runId !== latest.id ||
+      item.nodeId !== latest.rootNodeId
+    )
+      continue;
+    const delta = error ? Date.parse(item.updatedAt) - Date.parse(error.updatedAt) : 0;
+    if (
+      !error ||
+      delta > 0 ||
+      (delta === 0 &&
+        (item.ordinal > error.ordinal || (item.ordinal === error.ordinal && item.id > error.id)))
+    )
+      error = item;
+  }
+  return error?.failure.class === "usage_limit" ? latest.id : null;
 }
 
 export function activeMessageAction(
