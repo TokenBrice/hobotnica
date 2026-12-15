@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { ProviderInstanceId, ProviderThreadId } from "@hobotnica/contracts";
 import {
   backgroundWorkHoldsCompletion,
+  backgroundWorkNeedsUserAction,
   derivePendingBackgroundWork,
 } from "./orchestrationV2PendingBackgroundWork.ts";
 
@@ -13,6 +14,7 @@ describe("backgroundWorkHoldsCompletion", () => {
     ["a subagent", true, [{ taskId: "review", kind: "subagent" }]],
   ] as const)("with %s pending, holds completion: %s", (_case, holds, tasks) => {
     expect(backgroundWorkHoldsCompletion(tasks)).toBe(holds);
+    expect(backgroundWorkNeedsUserAction(tasks)).toBe(false);
   });
 });
 
@@ -176,14 +178,19 @@ describe("derivePendingBackgroundWork", () => {
     expect(tasks).toEqual([{ taskId: "cmd-1", description: "npm test", kind: "command" }]);
   });
 
-  it("dedupes roster entries against turn items by native task id", () => {
+  it("keeps the roster wait and its timestamp when deduping a turn item by native id", () => {
+    const mark = {
+      awaited: true,
+      needsUserAction: true,
+      needsUserActionAt: "2026-06-20T12:01:00.000Z",
+    } as const;
     const tasks = derivePendingBackgroundWork({
       latestRun: { id: "run-1" as never, ordinal: 1, status: "completed" },
       providerThreads: [
         {
           id: "pt-1" as never,
           pendingBackgroundTasks: [
-            { taskId: "task-9", description: "Agent review", kind: "background_task" },
+            { taskId: "task-9", description: "Agent review", kind: "background_task", ...mark },
           ],
         },
       ],
@@ -199,8 +206,9 @@ describe("derivePendingBackgroundWork", () => {
       ],
     });
     expect(tasks).toEqual([
-      { taskId: "task-9", description: "Agent review", kind: "background_task" },
+      { taskId: "task-9", description: "Agent review", kind: "background_task", ...mark },
     ]);
+    expect(backgroundWorkNeedsUserAction(tasks)).toBe(true);
   });
 
   it("excludes Grok persistent monitors", () => {

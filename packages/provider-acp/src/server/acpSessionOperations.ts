@@ -401,6 +401,7 @@ export function makeAcpSessionOperations(
     ...(flavor.toolOutlivesPrompt === undefined
       ? {}
       : {
+          holdsTurnForBackgroundWait: true,
           awaitBackgroundTasks: Effect.fn("AcpAdapterV2.awaitBackgroundTasks")(function* ({
             providerThread,
             taskIds,

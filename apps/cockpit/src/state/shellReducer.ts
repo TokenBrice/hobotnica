@@ -485,6 +485,18 @@ export function isThreadSettled(
   return thread.settledAt !== null;
 }
 
+export function backgroundUserActions(thread: WireOrchestrationV2ThreadShell) {
+  if (
+    thread.activeRunId != null ||
+    thread.status === "preparing" ||
+    thread.status === "starting" ||
+    thread.status === "running" ||
+    (thread.activityRunStatus != null && thread.activityRunStatus !== "waiting")
+  )
+    return [];
+  return thread.pendingBackgroundTasks?.filter((task) => task.needsUserAction === true) ?? [];
+}
+
 function ownPendingOperatorActionCount(thread: WireOrchestrationV2ThreadShell): number {
   if (Array.isArray(thread.pendingOperatorActions)) {
     return Math.max(
@@ -622,7 +634,7 @@ export function selectGlobalNeedsYouCount(state: Pick<ShellState, "threadsById">
   let total = 0;
   for (const thread of Object.values(state.threadsById)) {
     if (thread.deletedAt !== null || thread.archivedAt !== null) continue;
-    total += ownPendingOperatorActionCount(thread);
+    total += ownPendingOperatorActionCount(thread) + backgroundUserActions(thread).length;
   }
   return total;
 }
@@ -702,7 +714,8 @@ export function resolveThreadCardStatus(
       : options?.childNeedsApproval === true || options?.childNeedsInput === true
         ? 1
         : 0;
-  const totalAttentionCount = ownPending + childPending;
+  const backgroundActions = backgroundUserActions(thread);
+  const totalAttentionCount = ownPending + childPending + backgroundActions.length;
   const runStartedAtMs = parseIsoMs(
     thread.activityRunStartedAt ?? thread.latestRunStartedAt ?? thread.latestRunRequestedAt,
   );
@@ -728,11 +741,21 @@ export function resolveThreadCardStatus(
     };
   }
 
-  if (pendingKind === "user_input" || hasOpQuestion || options?.childNeedsInput === true) {
+  if (
+    pendingKind === "user_input" ||
+    hasOpQuestion ||
+    options?.childNeedsInput === true ||
+    backgroundActions.length > 0
+  ) {
+    let earliestMark: number | null = null;
+    for (const task of backgroundActions) {
+      const at = parseIsoMs(task.needsUserActionAt);
+      if (at !== null && (earliestMark === null || at < earliestMark)) earliestMark = at;
+    }
     return {
       kind: "input",
       label: "Input",
-      startedAtMs: runStartedAtMs,
+      startedAtMs: earliestMark ?? runStartedAtMs,
       attentionCount: Math.max(1, totalAttentionCount),
     };
   }
@@ -956,9 +979,16 @@ export function selectFlatNavThreads(
     if (thread.deletedAt !== null || thread.archivedAt !== null) continue;
     if (thread.lineage.relationshipToParent !== "subagent") continue;
     const pending = ownPendingOperatorActionCount(thread);
-    if (pending <= 0) continue;
-    const rootId = thread.lineage.rootThreadId;
-    childPendingByRootId.set(rootId, (childPendingByRootId.get(rootId) ?? 0) + pending);
+    const backgroundCount = backgroundUserActions(thread).length;
+    if (pending + backgroundCount === 0) continue;
+    const rootId = findChildAttentionOwner(state.threadsById, thread);
+    if (rootId === null) continue;
+    childPendingByRootId.set(
+      rootId,
+      (childPendingByRootId.get(rootId) ?? 0) + pending + backgroundCount,
+    );
+    if (backgroundCount > 0) childNeedsInputByRootId.add(rootId);
+    if (pending === 0) continue;
     if (Array.isArray(thread.pendingOperatorActions) && thread.pendingOperatorActions.length > 0) {
       if (
         thread.pendingOperatorActions.some(

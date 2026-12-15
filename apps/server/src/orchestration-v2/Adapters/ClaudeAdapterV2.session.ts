@@ -191,8 +191,7 @@ export interface ClaudeOps {
   readonly publishedPendingBackgroundTasks: (
     nativeThreadId: string | null,
     roster: ReadonlyMap<string, OrchestrationV2PendingBackgroundTask>,
-    awaitedTaskIds: ReadonlySet<string>,
-  ) => ReadonlyArray<OrchestrationV2PendingBackgroundTask>;
+  ) => Effect.Effect<ReadonlyArray<OrchestrationV2PendingBackgroundTask>>;
   readonly isClaudeMonitorTask: (input: {
     readonly nativeThreadId: string;
     readonly taskId: string;
@@ -871,6 +870,7 @@ export function* makeClaudeSessionState(
   );
   // Survives roster REPLACE levels, which rebuild every entry without the agent's mark.
   const awaitedBackgroundTasksByNativeThread = yield* Ref.make(new Map<string, Set<string>>());
+  const userActionBackgroundTasksByNativeThread = yield* Ref.make(new Map<string, Set<string>>());
   // Wake eligibility is separate from the Waiting roster. It survives empty
   // background_tasks_changed levels (SDK: empty level can precede task_notification) and
   // is consumed when the first idle notification is buffered/offered so duplicates cannot
@@ -1014,6 +1014,7 @@ export function* makeClaudeSessionState(
     lastTurnRouteByNativeThread,
     pendingBackgroundTasksByNativeThread,
     awaitedBackgroundTasksByNativeThread,
+    userActionBackgroundTasksByNativeThread,
     wakeEligibleBackgroundTasksByNativeThread,
     opaqueBackgroundTaskReplayTombstonesByNativeThread,
     lastProviderThreadByNativeThread,

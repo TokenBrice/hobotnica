@@ -4,7 +4,12 @@ import { getT, type Translator } from "../i18n/index.ts";
 import { hasBlockingModal } from "./cockpitHelpers.ts";
 import type { CockpitStoreState, FocusNeedsYouInput } from "./cockpitStore.ts";
 import { hasPausedDelegatedTask, type FleetAgentEntry } from "./fleetReducer.ts";
-import { findChildAttentionOwner, isLiveShellThread, type ShellState } from "./shellReducer.ts";
+import {
+  backgroundUserActions,
+  findChildAttentionOwner,
+  isLiveShellThread,
+  type ShellState,
+} from "./shellReducer.ts";
 import { hasPendingOperatorActions } from "./threadSync.ts";
 
 type Action = NonNullable<WireOrchestrationV2ThreadShell["pendingOperatorActions"]>[number];
@@ -13,6 +18,11 @@ export interface AttentionInboxRow {
   readonly key: string;
   readonly thread: WireOrchestrationV2ThreadShell;
   readonly action: Action | null;
+  readonly backgroundTask?: {
+    readonly taskId: string;
+    readonly description: string;
+    readonly createdAt: string;
+  };
   readonly label: string;
   readonly destination: string;
   readonly focus?: FocusNeedsYouInput;
@@ -23,7 +33,16 @@ export function deriveAttentionInbox(
   shell: ShellState,
   t: Translator = getT("approvals"),
 ): readonly AttentionInboxRow[] {
-  const actions = new Map<string, AttentionInboxRow & { readonly action: Action }>();
+  const actions: Array<
+    AttentionInboxRow &
+      (
+        | { readonly action: Action }
+        | {
+            readonly action: null;
+            readonly backgroundTask: NonNullable<AttentionInboxRow["backgroundTask"]>;
+          }
+      )
+  > = [];
   const overflow: Array<AttentionInboxRow> = [];
   for (const thread of Object.values(shell.threadsById)) {
     if (!isLiveShellThread(thread)) continue;
@@ -55,7 +74,7 @@ export function deriveAttentionInbox(
       if (isChild && action.kind === "question") continue;
       const sourceAction = { threadId: thread.id, kind: action.kind };
       const paused = action.kind === "paused_task";
-      actions.set(key, {
+      actions.push({
         key,
         thread,
         action,
@@ -67,6 +86,24 @@ export function deriveAttentionInbox(
         focus: paused
           ? { pausedSubagentId: action.id, sourceAction }
           : { requestId: action.id, childKey: owner === null ? null : thread.id, sourceAction },
+      });
+    }
+
+    for (const task of backgroundUserActions(thread)) {
+      const description = task.description ?? task.taskId;
+      const createdAt =
+        task.needsUserActionAt ??
+        thread.activityRunStartedAt ??
+        thread.latestRunStartedAt ??
+        thread.latestRunRequestedAt ??
+        thread.createdAt;
+      actions.push({
+        key: JSON.stringify([thread.id, "background", task.taskId, createdAt]),
+        thread,
+        action: null,
+        backgroundTask: { taskId: task.taskId, description, createdAt },
+        label: description,
+        destination: thread.id,
       });
     }
 
@@ -83,13 +120,16 @@ export function deriveAttentionInbox(
   }
 
   return [
-    ...[...actions.values()].sort(
-      (left, right) =>
-        Date.parse(left.action.createdAt) - Date.parse(right.action.createdAt) ||
+    ...actions.sort((left, right) => {
+      const a = left.action === null ? left.backgroundTask : left.action;
+      const b = right.action === null ? right.backgroundTask : right.action;
+      return (
+        Date.parse(a.createdAt) - Date.parse(b.createdAt) ||
         left.thread.id.localeCompare(right.thread.id) ||
-        left.action.kind.localeCompare(right.action.kind) ||
-        left.action.id.localeCompare(right.action.id),
-    ),
+        (left.action?.kind ?? "background").localeCompare(right.action?.kind ?? "background") ||
+        ("taskId" in a ? a.taskId : a.id).localeCompare("taskId" in b ? b.taskId : b.id)
+      );
+    }),
     ...overflow.sort((left, right) => left.thread.id.localeCompare(right.thread.id)),
   ];
 }
@@ -105,7 +145,8 @@ export function resolveThreadAttention(
       findChildAttentionOwner(shell.threadsById, row.thread) === threadId,
   );
   return (
-    rows.find(({ action }) => {
+    rows.find(({ action, backgroundTask }) => {
+      if (backgroundTask) return badge === "input";
       if (badge === "approval") return action?.kind === "approval" || action?.kind === "secret";
       return action?.kind === (badge === "paused" ? "paused_task" : "question");
     }) ?? rows[0]

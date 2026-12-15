@@ -1315,6 +1315,8 @@ export type WireOrchestrationV2PendingBackgroundTask =
       readonly nativeItemId?: string;
       readonly runId?: string;
       readonly awaited?: true;
+      readonly needsUserAction?: true;
+      readonly needsUserActionAt?: string;
     }
   | {
       readonly kind: "command";
@@ -1327,6 +1329,8 @@ export type WireOrchestrationV2PendingBackgroundTask =
       readonly nativeItemId?: string;
       readonly runId?: string;
       readonly awaited?: true;
+      readonly needsUserAction?: true;
+      readonly needsUserActionAt?: string;
     }
   | {
       readonly kind: "monitor";
@@ -1339,6 +1343,8 @@ export type WireOrchestrationV2PendingBackgroundTask =
       readonly nativeItemId?: string;
       readonly runId?: string;
       readonly awaited?: true;
+      readonly needsUserAction?: true;
+      readonly needsUserActionAt?: string;
     }
   | {
       readonly kind: "subagent";
@@ -1353,6 +1359,8 @@ export type WireOrchestrationV2PendingBackgroundTask =
       readonly nativeItemId?: string;
       readonly runId?: string;
       readonly awaited?: true;
+      readonly needsUserAction?: true;
+      readonly needsUserActionAt?: string;
     };
 
 export type WireOrchestrationV2ProviderGoalStatus =

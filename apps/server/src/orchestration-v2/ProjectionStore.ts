@@ -295,6 +295,7 @@ export function applyToProjection(
             event.payload,
             base.providerThreads.find((thread) => thread.id === event.payload.id),
             event.runId,
+            event.occurredAt,
           ),
         ),
       };

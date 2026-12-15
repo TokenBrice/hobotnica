@@ -51,10 +51,13 @@ const handlers = {
           threadId: caller.thread.threadId,
           taskIds: input.taskIds ?? (input.taskId === undefined ? [] : [input.taskId]),
           awaited: input.waiting ?? true,
+          needsUserAction: input.needsUserAction === true,
         })
         .pipe(
           Effect.mapError((cause) =>
-            cause.reason === "unsupported" || cause.reason === "unmatched"
+            cause.reason === "unsupported" ||
+            cause.reason === "user_action_unsupported" ||
+            cause.reason === "unmatched"
               ? new OrchestratorMcpFailure({ code: "invalid_request", message: cause.message })
               : new OrchestratorMcpFailure({
                   code: "orchestration_error",

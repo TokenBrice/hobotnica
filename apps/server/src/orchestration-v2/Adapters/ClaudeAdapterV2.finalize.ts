@@ -400,7 +400,6 @@ export function makeClaudeTurnFinalization(ctx: ClaudeSessionContext) {
     wakeEligibleBackgroundTasksByNativeThread,
     opaqueBackgroundTaskReplayTombstonesByNativeThread,
     pendingBackgroundTasksByNativeThread,
-    awaitedBackgroundTasksByNativeThread,
     goalsByNativeThread,
     goalCheckedTurns,
     session,
@@ -827,13 +826,6 @@ export function makeClaudeTurnFinalization(ctx: ClaudeSessionContext) {
                   yield* Ref.get(pendingBackgroundTasksByNativeThread),
                   nativeThreadId,
                 );
-          const awaitedTaskIds =
-            nativeThreadId === null
-              ? new Set<string>()
-              : ctx.ops.taskIdSetForNativeThread(
-                  yield* Ref.get(awaitedBackgroundTasksByNativeThread),
-                  nativeThreadId,
-                );
           const owedWakeTasks =
             nativeThreadId === null
               ? []
@@ -875,7 +867,7 @@ export function makeClaudeTurnFinalization(ctx: ClaudeSessionContext) {
               input.context.input.providerThread.firstRunOrdinal ?? input.context.input.runOrdinal,
             lastRunOrdinal: input.context.input.runOrdinal,
             pendingBackgroundTasks: [
-              ...ctx.ops.publishedPendingBackgroundTasks(nativeThreadId, roster, awaitedTaskIds),
+              ...(yield* ctx.ops.publishedPendingBackgroundTasks(nativeThreadId, roster)),
               ...owedWakeTasks,
             ],
             status: input.status === "completed" ? "active" : "idle",

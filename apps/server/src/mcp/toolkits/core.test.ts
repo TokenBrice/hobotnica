@@ -1093,23 +1093,34 @@ it.effect(
 );
 
 it.effect(
-  "hobotnica_background_wait marks work from a turn Claude started before Hobotnica started its run",
+  "hobotnica_background_wait accepts a wait before the run starts and explains a held turn rejection",
   () =>
     Effect.gen(function* () {
       const server = yield* McpServer.McpServer;
-      const result = yield* server
-        .callTool({ name: "hobotnica_background_wait", arguments: { taskIds: ["checks"] } })
-        .pipe(
-          Effect.provideService(McpInvocationContext.McpInvocationContext, {
-            ...scope,
-            capabilities: new Set<McpInvocationContext.McpCapability>([
-              "orchestration",
-              "background-wait",
-            ]),
-          }),
-          Effect.provideService(McpSchema.McpServerClient, client),
-        );
-      expect(result.structuredContent).toEqual({ matched: ["checks"], unmatched: [] });
+      const wait = (needsUserAction: boolean) =>
+        server
+          .callTool({
+            name: "hobotnica_background_wait",
+            arguments: { taskIds: ["checks"], needsUserAction },
+          })
+          .pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, {
+              ...scope,
+              capabilities: new Set<McpInvocationContext.McpCapability>([
+                "orchestration",
+                "background-wait",
+              ]),
+            }),
+            Effect.provideService(McpSchema.McpServerClient, client),
+          );
+      expect((yield* wait(false)).structuredContent).toEqual({
+        matched: ["checks"],
+        unmatched: [],
+      });
+      expect(declaredFailure(yield* wait(true))).toMatchObject({
+        code: "invalid_request",
+        message: expect.stringContaining("Omit needsUserAction"),
+      });
     }).pipe(
       Effect.provide(
         layerOrchestratorToolkit.pipe(
@@ -1119,8 +1130,15 @@ it.effect(
             Layer.mock(ThreadManagement.ThreadManagementService)({
               getThreadShell: (id) =>
                 Effect.succeed(McpToolAccessTestkit.liveThreadShell(id, { activeRunId: null })),
-              awaitBackgroundTasks: ({ taskIds }) =>
-                Effect.succeed({ matched: taskIds, unmatched: [] }),
+              awaitBackgroundTasks: ({ threadId, taskIds, needsUserAction }) =>
+                needsUserAction
+                  ? Effect.fail(
+                      new ThreadManagement.ThreadManagementBackgroundWaitError({
+                        threadId,
+                        reason: "user_action_unsupported",
+                      }),
+                    )
+                  : Effect.succeed({ matched: taskIds, unmatched: [] }),
             }),
           ),
           Layer.provide(ServerSettings.layerTest()),
