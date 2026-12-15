@@ -53,6 +53,10 @@ Reuse these before writing a new fake:
   provider credentials and ambient Hobotnica or T3 state from the test environment. Tests that need
   a variable set it themselves; `HOBOTNICA_TEST_KEEP_PROVIDER_ENV=1` keeps them for live runs. New
   providers add their env prefixes here.
+- [`Sqlite.testkit.ts`](../../apps/server/src/persistence/Sqlite.testkit.ts): `layerMemory` clones a
+  per-run serialized SQLite template built once via `globalSetup` through the real migration chain,
+  while persistence, migration, and recovery suites use `layerMemoryFreshMigrations` directly. When
+  editing migrations under `--watch`, restart Vitest so template-backed tests pick up the new schema.
 - [`testBrowser.ts`](../../apps/server/src/testUtils/testBrowser.ts): resolves Chromium for browser
   tests (`HOBOTNICA_BROWSER_EXECUTABLE`, system browsers, then Playwright's download). Locally a
   missing browser skips with `MISSING_TEST_BROWSER`; in CI it fails.
@@ -73,10 +77,12 @@ they match the dedicated `browser` or `transfer` project, or are listed in one o
 under `apps/server/src/testUtils/`. `parallel` runs only files in `parallelServerTests.json` with
 `isolate: false`, so each worker reuses one module graph across files; files with module-level
 `vi.mock` or `vi.stubEnv`, or that import a testkit which registers hooks at import, must stay out of
-it. Only files in `serialServerTests.json` (each with a reason) run in the sequential `serial`
-project; every other ordinary file runs in `isolated`. The cockpit splits the same way: non-JSX
-`*.test.ts` files run in its `cockpit-shared` project, and `*.test.tsx` files plus listed exceptions
-stay isolated.
+it (enforced statically by `serverCiJobs.test.ts`). Only files in `serialServerTests.json` (each
+with a reason) run in the sequential `serial` project; every other ordinary file runs in `isolated`.
+The cockpit defaults to `cockpit-shared` (`isolate: false`, with singleton resets and a timer/listener
+leak guard in `testSharedSetup.ts`), keeping only listed module-mocking/singleton-hook files and
+`*.isolated.test.{ts,tsx}` suites in `cockpit-isolated`. Root packages split the same way between
+`root` (`isolate: false`) and `root-isolated` (`isolate: true`).
 Pass `--maxWorkers=1` to roll CI back to sequential execution. Shard costs use each project's
 resolved worker count, so the rollback restores full per-file costs.
 
