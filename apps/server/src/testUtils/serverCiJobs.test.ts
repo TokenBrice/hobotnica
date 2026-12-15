@@ -68,15 +68,125 @@ const ordinaryFiles = files.filter((file) => !outsideShards(file));
 const vitest = NodeURL.fileURLToPath(import.meta.resolve("vite-plus/bin"));
 let tempConfigSequence = 0;
 
-function listedFiles(...args: string[]) {
-  const json = NodeChildProcess.execFileSync(
-    process.execPath,
-    [vitest, "test", "list", "--filesOnly", ...args, "--json"],
-    { cwd: serverDir, encoding: "utf8" },
-  );
-  const listing = JSON.parse(json) as ReadonlyArray<{ file: string }>;
-  return listing.map(({ file }) => NodePath.relative(serverDir, file).replaceAll("\\", "/"));
+interface ListedEntry {
+  readonly file: string;
+  readonly projectName?: string;
 }
+
+const parseListing = (json: string): ReadonlyArray<ListedEntry> =>
+  (JSON.parse(json) as ReadonlyArray<{ file: string; projectName?: string }>).map(
+    ({ file, projectName }) => ({
+      file: NodePath.relative(serverDir, file).replaceAll("\\", "/"),
+      ...(projectName === undefined ? {} : { projectName }),
+    }),
+  );
+
+let cachedListing: ReadonlyArray<ListedEntry> | undefined;
+
+// One unfiltered listing names every project, so the partition check needs one spawn.
+const allListedEntries = () => {
+  cachedListing ??= parseListing(
+    NodeChildProcess.execFileSync(
+      process.execPath,
+      [vitest, "test", "list", "--filesOnly", "--json"],
+      { cwd: serverDir, encoding: "utf8" },
+    ),
+  );
+  return cachedListing;
+};
+
+const listedByProject = (projectName: string) =>
+  allListedEntries()
+    .filter((entry) => entry.projectName === projectName)
+    .map(({ file }) => file)
+    .toSorted();
+
+const runListing = (args: ReadonlyArray<string>) =>
+  new Promise<string>((resolve, reject) => {
+    NodeChildProcess.execFile(
+      process.execPath,
+      [vitest, "test", "list", "--filesOnly", ...args, "--json"],
+      { cwd: serverDir, encoding: "utf8" },
+      (error, stdout) => (error === null ? resolve(stdout) : reject(error)),
+    );
+  });
+
+const listedFiles = async (...args: string[]) =>
+  parseListing(await runListing(args)).map(({ file }) => file);
+
+const stripCommentsAndStrings = (source: string): string => {
+  let masked = "";
+  let index = 0;
+  while (index < source.length) {
+    const char = source[index]!;
+    const next = source[index + 1];
+    if (char === "/" && next === "/") {
+      masked += "  ";
+      index += 2;
+      while (index < source.length && source[index] !== "\n") {
+        masked += " ";
+        index += 1;
+      }
+      continue;
+    }
+    if (char === "/" && next === "*") {
+      masked += "  ";
+      index += 2;
+      while (index < source.length && !(source[index] === "*" && source[index + 1] === "/")) {
+        masked += source[index] === "\n" ? "\n" : " ";
+        index += 1;
+      }
+      if (index < source.length) {
+        masked += "  ";
+        index += 2;
+      }
+      continue;
+    }
+    if (char === "'" || char === '"' || char === "`") {
+      const quote = char;
+      masked += quote;
+      index += 1;
+      while (index < source.length && source[index] !== quote) {
+        if (source[index] === "\\" && index + 1 < source.length) {
+          masked += source[index + 1] === "\n" ? " \n" : "  ";
+          index += 2;
+          continue;
+        }
+        masked += source[index] === "\n" ? "\n" : " ";
+        index += 1;
+      }
+      if (index < source.length) {
+        masked += quote;
+        index += 1;
+      }
+      continue;
+    }
+    masked += char;
+    index += 1;
+  }
+  return masked;
+};
+
+const FORBIDDEN_PARALLEL_PATTERNS: ReadonlyArray<{
+  readonly name: string;
+  readonly pattern: RegExp;
+}> = [
+  {
+    name: "module mocks or stubs",
+    pattern: /\bvi\s*\.\s*(?:mock|doMock|resetModules|stubGlobal|stubEnv)\s*\(/,
+  },
+  { name: "working directory change", pattern: /\bprocess\s*\.\s*chdir\s*\(/ },
+  { name: "bundled ACP agents", pattern: /\buseBundledAcpAgents\s*\(/ },
+  {
+    name: "process.env write",
+    pattern:
+      /\bprocess\s*\.\s*env(?:\s*\.\s*[A-Za-z_$][\w$]*|\s*\[[^\]]*\])?\s*(?:=(?!=)|\+=|-=|\?\?=|\|\|=|&&=)/,
+  },
+  {
+    name: "process.env delete",
+    pattern: /\bdelete\s+process\s*\.\s*env(?:\s*\.\s*[A-Za-z_$][\w$]*|\s*\[[^\]]*\])?/,
+  },
+];
 
 describe("server CI test jobs", () => {
   it("selects disjoint projects for the shards and dedicated jobs", () => {
@@ -106,9 +216,9 @@ describe("server CI test jobs", () => {
   });
 
   it("lists the parallel, isolated and serial projects as exact disjoint partitions", () => {
-    const parallel = listedFiles("--project", "parallel").sort();
-    const isolated = listedFiles("--project", "isolated").sort();
-    const serial = listedFiles("--project", "serial").sort();
+    const parallel = listedByProject("parallel");
+    const isolated = listedByProject("isolated");
+    const serial = listedByProject("serial");
     expect(parallel).toEqual([...PARALLEL_SERVER_TESTS].toSorted());
     expect(serial).toEqual([...SERIAL_SERVER_TESTS].toSorted());
     expect(isolated).toEqual(
@@ -164,20 +274,24 @@ export default {
     }
   });
 
-  it("covers every ordinary file exactly once across the four actual CI shards", () => {
-    const listed = [1, 2, 3, 4].flatMap((index) =>
-      listedFiles(
-        "--project",
-        "parallel",
-        "--project",
-        "isolated",
-        "--project",
-        "serial",
-        `--maxWorkers=${shardWorkers}`,
-        "--shard",
-        `${index}/4`,
-      ),
-    );
+  it("covers every ordinary file exactly once across the four actual CI shards", async () => {
+    const listed = (
+      await Promise.all(
+        [1, 2, 3, 4].map((index) =>
+          listedFiles(
+            "--project",
+            "parallel",
+            "--project",
+            "isolated",
+            "--project",
+            "serial",
+            `--maxWorkers=${shardWorkers}`,
+            "--shard",
+            `${index}/4`,
+          ),
+        ),
+      )
+    ).flat();
     expect(listed.sort()).toEqual(ordinaryFiles);
   });
 
@@ -196,8 +310,24 @@ export default {
     expect([...browserFiles, SERVER_TRANSFER_BUDGET_TEST].sort()).toEqual(
       files.filter(outsideShards),
     );
-    expect(listedFiles("--project", "browser").sort()).toEqual(browserFiles);
-    expect(listedFiles("--project", "transfer")).toEqual([SERVER_TRANSFER_BUDGET_TEST]);
+    expect(listedByProject("browser")).toEqual(browserFiles.toSorted());
+    expect(listedByProject("transfer")).toEqual([SERVER_TRANSFER_BUDGET_TEST]);
+  });
+
+  it("keeps parallel-listed tests free of process-global test hooks", () => {
+    const findings: Array<string> = [];
+    for (const file of PARALLEL_SERVER_TESTS) {
+      const source = stripCommentsAndStrings(
+        NodeFS.readFileSync(NodePath.join(serverDir, file), "utf8"),
+      );
+      for (const { name, pattern } of FORBIDDEN_PARALLEL_PATTERNS) {
+        const match = pattern.exec(source);
+        if (match === null) continue;
+        const line = source.slice(0, match.index).split("\n").length;
+        findings.push(`${file}:${line} uses ${name}`);
+      }
+    }
+    expect(findings).toEqual([]);
   });
 
   it("weights only files the shards run, and measures nearly all of them", () => {

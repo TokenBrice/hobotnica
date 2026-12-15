@@ -54,13 +54,14 @@ it.live("loads the CLI with its cache settings only when the command needs it", 
         { concurrency: "unbounded" },
       );
     }, Effect.scoped);
-    const normal = yield* run({});
+    const [normal, fastPath] = yield* Effect.all([run({}), run({}, ["acp-mcp-call"])], {
+      concurrency: 2,
+    });
     expect(normal.exitCode).toBe(0);
     expect(normal.stderr).toContain("LOADED_CLI_MAIN");
     expect(normal.stderr.replaceAll("\\", "/")).toContain(
       `CACHE=${root}/cache/hobotnica/compile-cache`.replaceAll("\\", "/"),
     );
-    const fastPath = yield* run({}, ["acp-mcp-call"]);
     expect(fastPath.exitCode).toBe(2);
     expect(fastPath.stderr).toContain("LOADED_CLI_MAIN");
     expect(fastPath.stderr).not.toContain("CACHE=");
@@ -68,20 +69,25 @@ it.live("loads the CLI with its cache settings only when the command needs it", 
     yield* fs.makeDirectory(`${cacheDir}/v24.0.0-x64-legacy-1000`, { recursive: true });
     yield* fs.writeFileString(`${cacheDir}/v24.0.0-x64-legacy-1000/0123abcd`, "stale");
     yield* fs.makeDirectory(`${cacheDir}/server`, { recursive: true });
-    const appImage = yield* run({ APPIMAGE: `${root}/T3Code.AppImage` });
+    yield* fs.writeFileString(`${root}/blocked`, "not a directory");
+    const [appImage, existing, disabled, unavailable] = yield* Effect.all(
+      [
+        run({ APPIMAGE: `${root}/T3Code.AppImage` }),
+        run({ NODE_COMPILE_CACHE: `${root}/explicit` }),
+        run({ NODE_DISABLE_COMPILE_CACHE: "1" }),
+        run({ XDG_CACHE_HOME: `${root}/blocked` }),
+      ],
+      { concurrency: 4 },
+    );
     expect(appImage.exitCode).toBe(0);
     expect(appImage.stderr).toContain("CACHE=disabled");
     expect((yield* fs.readDirectory(cacheDir)).toSorted()).toEqual(["server"]);
-    const existing = yield* run({ NODE_COMPILE_CACHE: `${root}/explicit` });
     expect(existing.exitCode).toBe(0);
     expect(existing.stderr.replaceAll("\\", "/")).toContain(
       `${root}/explicit`.replaceAll("\\", "/"),
     );
-    const disabled = yield* run({ NODE_DISABLE_COMPILE_CACHE: "1" });
     expect(disabled.exitCode).toBe(0);
     expect(disabled.stderr).toContain("CACHE=disabled");
-    yield* fs.writeFileString(`${root}/blocked`, "not a directory");
-    const unavailable = yield* run({ XDG_CACHE_HOME: `${root}/blocked` });
     expect(unavailable.exitCode).toBe(0);
     expect(unavailable.stderr).toContain("CACHE=disabled");
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),

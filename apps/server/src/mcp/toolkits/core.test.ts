@@ -45,7 +45,6 @@ import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapter
 import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
-import type * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadSearch from "../../orchestration-v2/ThreadSearch.ts";
 import * as PreviewBrowser from "../../preview/PreviewBrowser.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
@@ -63,6 +62,127 @@ const layerOrchestratorToolkit = McpHttpServer.layerOrchestratorToolkit.pipe(
   Layer.provide(McpToolAccessTestkit.layerTestSubagentActivity),
   Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
   Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
+);
+
+const fullAccessThreadId = ThreadId.make("mcp-core-full-access-thread");
+const fullAccessCallerThreadId = ThreadId.make("full-access-thread");
+const workflowParentThreadId = ThreadId.make("workflow-parent");
+const workflowParentShell = McpToolAccessTestkit.liveThreadShell(workflowParentThreadId);
+const workflowActivityRow: OrchestrationV2ProjectedTurnItem = {
+  position: 0,
+  visibility: "local",
+  sourceThreadId: workflowParentThreadId,
+  sourceItemId: TurnItemId.make("workflow-coordinator-activity"),
+  item: turnItemFixture({
+    id: TurnItemId.make("workflow-coordinator-activity"),
+    threadId: workflowParentThreadId,
+    runId: workflowParentShell.activeRunId,
+    nodeId: NodeId.make("workflow-coordinator"),
+    ordinal: 0,
+    status: "running",
+    title: "Workflow: checkout review",
+    startedAt: workflowParentShell.createdAt,
+    completedAt: null,
+    updatedAt: workflowParentShell.updatedAt,
+    type: "subagent",
+    subagentId: NodeId.make("workflow-coordinator"),
+    origin: "provider_native",
+    driver: ProviderDriverKind.make("claudeAgent"),
+    providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+    childThreadId: ThreadId.make("workflow-child"),
+    prompt: "Review checkout",
+    result: null,
+  }),
+};
+const unsettledThreadShell = McpToolAccessTestkit.liveThreadShell(
+  ThreadId.make("unsettled-thread"),
+);
+const settledThreadShell = {
+  ...McpToolAccessTestkit.liveThreadShell(ThreadId.make("settled-thread")),
+  settledOverride: "settled",
+} as const;
+
+const layerOrchestratorToolkitTest = layerOrchestratorToolkit.pipe(
+  Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+  Layer.provide(NodeCrypto.layer),
+  Layer.provide(
+    Layer.mock(ThreadManagement.ThreadManagementService)({
+      getThreadShell: (id) =>
+        Effect.succeed(
+          id === fullAccessCallerThreadId
+            ? ({
+                projectId: "project-a",
+                deletedAt: null,
+                runtimeMode: "full-access",
+                interactionMode: "default",
+              } as never)
+            : id === workflowParentThreadId
+              ? workflowParentShell
+              : McpToolAccessTestkit.liveThreadShell(id, { activeRunId: null }),
+        ),
+      getProjectThreadRecords: (input) =>
+        Effect.succeed(
+          input.threadId === fullAccessCallerThreadId
+            ? ({
+                thread: {
+                  id: fullAccessCallerThreadId,
+                  projectId: "project-a",
+                  runtimeMode: "full-access",
+                  interactionMode: "default",
+                  deletedAt: null,
+                },
+                runs: [],
+              } as never)
+            : input.threadId === workflowParentThreadId
+              ? McpToolAccessTestkit.idleThreadProjection(workflowParentShell)
+              : McpToolAccessTestkit.idleThreadProjection(
+                  McpToolAccessTestkit.liveThreadShell(input.threadId, { activeRunId: null }),
+                ),
+        ),
+      interruptThread: () => Effect.die("interrupt must not dispatch above the ceiling"),
+      awaitBackgroundTasks: ({ threadId, taskIds, needsUserAction }) =>
+        needsUserAction
+          ? Effect.fail(
+              new ThreadManagement.ThreadManagementBackgroundWaitError({
+                threadId,
+                reason: "user_action_unsupported",
+              }),
+            )
+          : Effect.succeed({ matched: taskIds, unmatched: [] }),
+      getRunCount: () => Effect.succeed(1),
+      getTimelinePage: () =>
+        Effect.succeed({
+          items: [workflowActivityRow],
+          totalItems: 1,
+          hasMore: false,
+          hasEarlier: false,
+        }),
+      listProjectThreads: () => Effect.succeed([unsettledThreadShell, settledThreadShell]),
+      getShellSnapshot: () =>
+        Effect.succeed({
+          threads: [unsettledThreadShell, settledThreadShell],
+        } as never),
+    }),
+  ),
+  Layer.provide(ServerSettings.layerTest()),
+  Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
+  Layer.provide(Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({})),
+  Layer.provide(
+    Layer.mock(ProjectService.ProjectService)({
+      getById: (projectId) =>
+        Effect.succeedSome({
+          id: projectId,
+          title: "MCP test",
+          workspaceRoot: "/repo",
+          defaultModelSelection: null,
+          scripts: [],
+          createdAt: "2026-10-18T00:00:00.000Z",
+          updatedAt: "2026-10-18T00:00:00.000Z",
+          deletedAt: null,
+        }),
+    }),
+  ),
+  Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
 );
 
 const declaredFailure = (result: McpSchema.CallToolResult) => {
@@ -88,6 +208,157 @@ const layerThreadToolkit = McpHttpServer.layerThreadToolkit.pipe(
 );
 
 const threadId = ThreadId.make("mcp-core-thread");
+
+const threadToolkitReads: Array<string> = [];
+const threadToolkitDispatched: Array<unknown> = [];
+const queuedHistoryAttachments = [{ type: "image", id: "shot", name: "shot.png" }];
+const answeredQuestionRequestId = RuntimeRequestId.make("answered-question");
+const previewedQuestionRequestId = RuntimeRequestId.make("previewed-question");
+const previewedQuestions = [
+  {
+    id: "post",
+    header: "Review",
+    question: "Post it?",
+    options: [{ label: "Post", description: "Publish the draft", preview: "Full proposed text" }],
+  },
+];
+const threadToolkitShell = McpToolAccessTestkit.liveThreadShell(threadId);
+const threadToolkitProjection = {
+  ...McpToolAccessTestkit.idleThreadProjection(threadToolkitShell),
+  runtimeRequests: [
+    {
+      id: answeredQuestionRequestId,
+      nodeId: NodeId.make("root"),
+      providerTurnId: null,
+      nativeRequestRef: null,
+      kind: "user_input" as const,
+      status: "resolved" as const,
+      responseCapability: { type: "message" as const },
+      createdAt: threadToolkitShell.createdAt,
+      resolvedAt: threadToolkitShell.updatedAt,
+      answers: { size: "large" },
+    },
+    {
+      id: previewedQuestionRequestId,
+      nodeId: NodeId.make("root"),
+      providerTurnId: null,
+      nativeRequestRef: null,
+      kind: "user_input" as const,
+      status: "pending" as const,
+      responseCapability: { type: "message" as const },
+      createdAt: threadToolkitShell.createdAt,
+      resolvedAt: null,
+    },
+  ],
+  turnItems: [
+    turnItemFixture({
+      id: TurnItemId.make("answered-question-item"),
+      threadId,
+      runId: null,
+      nodeId: null,
+      ordinal: 0,
+      status: "completed",
+      startedAt: threadToolkitShell.createdAt,
+      completedAt: threadToolkitShell.updatedAt,
+      updatedAt: threadToolkitShell.updatedAt,
+      type: "user_input_request",
+      requestId: answeredQuestionRequestId,
+      questions: [],
+    }),
+    turnItemFixture({
+      id: TurnItemId.make("previewed-question-item"),
+      threadId,
+      runId: null,
+      nodeId: null,
+      ordinal: 0,
+      status: "running",
+      startedAt: threadToolkitShell.createdAt,
+      completedAt: null,
+      updatedAt: threadToolkitShell.updatedAt,
+      type: "user_input_request",
+      requestId: previewedQuestionRequestId,
+      questions: previewedQuestions,
+    }),
+  ],
+};
+const otherProjectThreadId = ThreadId.make("other-project-thread");
+const queuedThreadToolkitProjection = {
+  ...threadToolkitProjection,
+  runs: [{ id: "run:queued", status: "queued", userMessageId: "message:queued" }],
+};
+
+const recordThreadToolkitRead = (
+  fields: ReadonlyArray<PropertyKey>,
+  filter:
+    | {
+        readonly runIds?: unknown;
+        readonly runStatuses?: unknown;
+        readonly messageIds?: unknown;
+        readonly messageRunIds?: unknown;
+      }
+    | undefined,
+) => {
+  if (fields.includes("runs") && filter?.runIds === undefined && filter?.runStatuses === undefined)
+    threadToolkitReads.push("every run");
+  if (
+    fields.includes("messages") &&
+    filter?.messageIds === undefined &&
+    filter?.messageRunIds === undefined
+  )
+    threadToolkitReads.push("every message");
+};
+
+const layerThreadToolkitTest = layerThreadToolkit.pipe(
+  Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+  Layer.provide(NodeCrypto.layer),
+  Layer.provide(
+    Layer.mock(ThreadManagement.ThreadManagementService)({
+      getThreadShell: (id) =>
+        Effect.succeed(
+          id === otherProjectThreadId
+            ? McpToolAccessTestkit.liveThreadShell(id, { runtimeMode: "auto" })
+            : McpToolAccessTestkit.liveThreadShell(id),
+        ),
+      getProjectThreadRecords: (input, fields, filter) => {
+        recordThreadToolkitRead(fields, filter);
+        return Effect.succeed(
+          input.threadId === otherProjectThreadId
+            ? ({
+                thread: {
+                  id: otherProjectThreadId,
+                  projectId: "other-project",
+                  modelSelection: { instanceId: "codex", model: "gpt-5" },
+                  runtimeMode: "auto",
+                  interactionMode: "default",
+                  deletedAt: null,
+                },
+              } as never)
+            : (threadToolkitProjection as never),
+        );
+      },
+      getThreadRecords: (_id, fields, filter) => {
+        recordThreadToolkitRead(fields, filter);
+        return Effect.succeed(queuedThreadToolkitProjection as never);
+      },
+      getMessagesById: () =>
+        Effect.succeed(
+          new Map([
+            [
+              "message:queued",
+              { attachments: queuedHistoryAttachments, dispatched: threadToolkitDispatched },
+            ],
+          ]) as never,
+        ),
+      hasReceipt: () => Effect.succeed(false),
+      listActiveShellIndex: () => Effect.succeed([]),
+      dispatch: (command) =>
+        Effect.sync(() => threadToolkitDispatched.push(command)).pipe(
+          Effect.as({ sequence: 7, storedEvents: [] } as never),
+        ),
+    }),
+  ),
+);
+
 const scope: McpInvocationContext.McpInvocationScope = {
   environmentId: EnvironmentId.make("mcp-core-environment"),
   requestNamespace: "mcp-core-session",
@@ -113,174 +384,65 @@ const client = McpSchema.McpServerClient.of({
   getClient: Effect.die("unused"),
 });
 
-it.effect("checks capability through the production registration", () =>
-  Effect.gen(function* () {
-    const server = yield* McpServer.McpServer;
-    expect(server.tools.some(({ tool }) => tool.name === "hobotnica_thread_organize")).toBe(true);
-    const result = yield* server
-      .callTool({ name: "hobotnica_thread_organize", arguments: { action: "mark_unread" } })
-      .pipe(
-        Effect.provideService(McpInvocationContext.McpInvocationContext, {
-          ...scope,
-          capabilities: new Set<never>(),
-        }),
-        Effect.provideService(McpSchema.McpServerClient, client),
-      );
-    expect(declaredFailure(result)).toMatchObject({ code: "capability_denied" });
-    expect(result.isError).toBe(true);
-    expect(result.structuredContent).toBeUndefined();
-  }).pipe(
-    Effect.provide(
-      layerThreadToolkit.pipe(
-        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-        Layer.provide(NodeCrypto.layer),
-        Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
-      ),
-    ),
-  ),
-);
+it.layer(layerThreadToolkitTest)("thread toolkit", (it) => {
+  it.effect("checks capability through the production registration", () =>
+    Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      expect(server.tools.some(({ tool }) => tool.name === "hobotnica_thread_organize")).toBe(true);
+      const result = yield* server
+        .callTool({ name: "hobotnica_thread_organize", arguments: { action: "mark_unread" } })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, {
+            ...scope,
+            capabilities: new Set<never>(),
+          }),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+      expect(declaredFailure(result)).toMatchObject({ code: "capability_denied" });
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toBeUndefined();
+    }),
+  );
 
-it.effect("an answered question reports already answered instead of not found", () => {
-  const shell = McpToolAccessTestkit.liveThreadShell(threadId);
-  const requestId = RuntimeRequestId.make("answered-question");
-  const projection = McpToolAccessTestkit.idleThreadProjection(shell);
-  return Effect.gen(function* () {
-    const server = yield* McpServer.McpServer;
-    const respond = (id: string) =>
-      server
-        .callTool({
-          name: "hobotnica_pending_request",
-          arguments: { action: "respond", requestId: id, answers: { size: "large" } },
-        })
+  it.effect("an answered question reports already answered instead of not found", () => {
+    const requestId = answeredQuestionRequestId;
+    return Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const respond = (id: string) =>
+        server
+          .callTool({
+            name: "hobotnica_pending_request",
+            arguments: { action: "respond", requestId: id, answers: { size: "large" } },
+          })
+          .pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+            Effect.provideService(McpSchema.McpServerClient, client),
+          );
+      expect(declaredFailure(yield* respond(requestId))).toMatchObject({
+        code: "invalid_request",
+        message: "The user-input request was already answered.",
+      });
+      expect(declaredFailure(yield* respond("missing-question"))).toMatchObject({
+        code: "invalid_request",
+        message: "The pending user-input request was not found.",
+      });
+    });
+  });
+
+  it.effect("a pending question read keeps option previews", () => {
+    const requestId = previewedQuestionRequestId;
+    const questions = previewedQuestions;
+    return Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const result = yield* server
+        .callTool({ name: "hobotnica_pending_request", arguments: { action: "read", requestId } })
         .pipe(
           Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
           Effect.provideService(McpSchema.McpServerClient, client),
         );
-    expect(declaredFailure(yield* respond(requestId))).toMatchObject({
-      code: "invalid_request",
-      message: "The user-input request was already answered.",
+      expect(result.structuredContent).toEqual({ requestId, questions });
     });
-    expect(declaredFailure(yield* respond("missing-question"))).toMatchObject({
-      code: "invalid_request",
-      message: "The pending user-input request was not found.",
-    });
-  }).pipe(
-    Effect.provide(
-      layerThreadToolkit.pipe(
-        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-        Layer.provide(NodeCrypto.layer),
-        Layer.provide(
-          Layer.mock(ThreadManagement.ThreadManagementService)({
-            getThreadShell: () => Effect.succeed(shell),
-            getProjectThreadRecords: () =>
-              Effect.succeed({
-                ...projection,
-                runtimeRequests: [
-                  {
-                    id: requestId,
-                    nodeId: NodeId.make("root"),
-                    providerTurnId: null,
-                    nativeRequestRef: null,
-                    kind: "user_input",
-                    status: "resolved",
-                    responseCapability: { type: "message" },
-                    createdAt: shell.createdAt,
-                    resolvedAt: shell.updatedAt,
-                    answers: { size: "large" },
-                  },
-                ],
-                turnItems: [
-                  turnItemFixture({
-                    id: TurnItemId.make("answered-question-item"),
-                    threadId,
-                    runId: null,
-                    nodeId: null,
-                    ordinal: 0,
-                    status: "completed",
-                    startedAt: shell.createdAt,
-                    completedAt: shell.updatedAt,
-                    updatedAt: shell.updatedAt,
-                    type: "user_input_request",
-                    requestId,
-                    questions: [],
-                  }),
-                ],
-              }),
-            dispatch: () => Effect.die("an answered question must not dispatch again"),
-          }),
-        ),
-      ),
-    ),
-  );
-});
-
-it.effect("a pending question read keeps option previews", () => {
-  const shell = McpToolAccessTestkit.liveThreadShell(threadId);
-  const requestId = RuntimeRequestId.make("previewed-question");
-  const projection = McpToolAccessTestkit.idleThreadProjection(shell);
-  const questions = [
-    {
-      id: "post",
-      header: "Review",
-      question: "Post it?",
-      options: [{ label: "Post", description: "Publish the draft", preview: "Full proposed text" }],
-    },
-  ];
-  return Effect.gen(function* () {
-    const server = yield* McpServer.McpServer;
-    const result = yield* server
-      .callTool({ name: "hobotnica_pending_request", arguments: { action: "read", requestId } })
-      .pipe(
-        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
-        Effect.provideService(McpSchema.McpServerClient, client),
-      );
-    expect(result.structuredContent).toEqual({ requestId, questions });
-  }).pipe(
-    Effect.provide(
-      layerThreadToolkit.pipe(
-        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-        Layer.provide(NodeCrypto.layer),
-        Layer.provide(
-          Layer.mock(ThreadManagement.ThreadManagementService)({
-            getThreadShell: () => Effect.succeed(shell),
-            getProjectThreadRecords: () =>
-              Effect.succeed({
-                ...projection,
-                runtimeRequests: [
-                  {
-                    id: requestId,
-                    nodeId: NodeId.make("root"),
-                    providerTurnId: null,
-                    nativeRequestRef: null,
-                    kind: "user_input",
-                    status: "pending",
-                    responseCapability: { type: "message" },
-                    createdAt: shell.createdAt,
-                    resolvedAt: null,
-                  },
-                ],
-                turnItems: [
-                  turnItemFixture({
-                    id: TurnItemId.make("previewed-question-item"),
-                    threadId,
-                    runId: null,
-                    nodeId: null,
-                    ordinal: 0,
-                    status: "running",
-                    startedAt: shell.createdAt,
-                    completedAt: null,
-                    updatedAt: shell.updatedAt,
-                    type: "user_input_request",
-                    requestId,
-                    questions,
-                  }),
-                ],
-              }),
-          }),
-        ),
-      ),
-    ),
-  );
+  });
 });
 
 it("bounds public command rejections and redacts internal dispatch causes", () => {
@@ -323,8 +485,6 @@ it("bounds public command rejections and redacts internal dispatch causes", () =
     message: "The operation could not be completed.",
   });
 });
-
-const fullAccessThreadId = ThreadId.make("mcp-core-full-access-thread");
 
 it.effect("returns an HTML render reference that Codex and Claude tool rows both carry", () =>
   Effect.gen(function* () {
@@ -444,158 +604,81 @@ it.effect("captures send_to_user results for providers that drop MCP outputs", (
   ),
 );
 
-// A thread read whose runs or messages are bounded by nothing but the thread.
-const historyReads = (
-  reads: Array<string>,
-  queued?: { readonly attachments: ReadonlyArray<unknown>; readonly dispatched: Array<unknown> },
-) => {
-  const record = (
-    fields: ReadonlyArray<string>,
-    filter: ProjectionStore.ProjectionRecordFilter | undefined,
-  ) => {
-    if (
-      fields.includes("runs") &&
-      filter?.runIds === undefined &&
-      filter?.runStatuses === undefined
-    )
-      reads.push("every run");
-    if (
-      fields.includes("messages") &&
-      filter?.messageIds === undefined &&
-      filter?.messageRunIds === undefined
-    )
-      reads.push("every message");
-  };
-  const projection = McpToolAccessTestkit.idleThreadProjection(
-    McpToolAccessTestkit.liveThreadShell(threadId),
-  );
-  return Layer.mock(ThreadManagement.ThreadManagementService)({
-    getThreadShell: (id) => Effect.succeed(McpToolAccessTestkit.liveThreadShell(id)),
-    getProjectThreadRecords: (_target, fields, filter) =>
-      Effect.sync(() => record(fields, filter)).pipe(Effect.as(projection as never)),
-    getThreadRecords: (_id, fields, filter) =>
-      Effect.sync(() => record(fields, filter)).pipe(
-        Effect.as({
-          ...projection,
-          runs:
-            queued === undefined
-              ? projection.runs
-              : [{ id: "run:queued", status: "queued", userMessageId: "message:queued" }],
-        } as never),
-      ),
-    getMessagesById: () =>
-      Effect.succeed(new Map(queued === undefined ? [] : [["message:queued", queued]]) as never),
-    hasReceipt: () => Effect.succeed(false),
-    dispatch: (command) =>
-      Effect.sync(() => queued?.dispatched.push(command)).pipe(Effect.as({ sequence: 1 } as never)),
+it.layer(layerThreadToolkitTest)("thread toolkit queue", (it) => {
+  it.effect("t3_queue list and read load only the queued runs and their messages", () => {
+    threadToolkitReads.length = 0;
+    threadToolkitDispatched.length = 0;
+    return Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const call = (args: Record<string, unknown>) =>
+        server
+          .callTool({ name: "hobotnica_queue", arguments: args })
+          .pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+            Effect.provideService(McpSchema.McpServerClient, client),
+          );
+      yield* call({ action: "list" });
+      yield* call({ action: "read", queuedRunId: "run:queued" });
+      expect(threadToolkitReads).toEqual([]);
+    });
   });
-};
 
-it.effect("t3_queue list and read load only the queued runs and their messages", () => {
-  const reads: Array<string> = [];
-  return Effect.gen(function* () {
-    const server = yield* McpServer.McpServer;
-    const call = (args: Record<string, unknown>) =>
-      server
-        .callTool({ name: "hobotnica_queue", arguments: args })
+  it.effect("t3_queue edit reads only the queued run and preserves attachments", () => {
+    threadToolkitReads.length = 0;
+    threadToolkitDispatched.length = 0;
+    const attachments = queuedHistoryAttachments;
+    return Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      yield* server
+        .callTool({
+          name: "hobotnica_queue",
+          arguments: { action: "edit", queuedRunId: "run:queued", text: "Edited" },
+        })
         .pipe(
           Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
           Effect.provideService(McpSchema.McpServerClient, client),
         );
-    yield* call({ action: "list" });
-    yield* call({ action: "read", queuedRunId: "run:queued" });
-    expect(reads).toEqual([]);
-  }).pipe(
-    Effect.provide(
-      layerThreadToolkit.pipe(
-        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-        Layer.provide(NodeCrypto.layer),
-        Layer.provide(historyReads(reads)),
-      ),
-    ),
-  );
-});
-
-it.effect("t3_queue edit reads only the queued run and preserves attachments", () => {
-  const reads: Array<string> = [];
-  const attachments = [{ type: "image", id: "shot", name: "shot.png" }];
-  const dispatched: Array<unknown> = [];
-  return Effect.gen(function* () {
-    const server = yield* McpServer.McpServer;
-    yield* server
-      .callTool({
-        name: "hobotnica_queue",
-        arguments: { action: "edit", queuedRunId: "run:queued", text: "Edited" },
-      })
-      .pipe(
-        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
-        Effect.provideService(McpSchema.McpServerClient, client),
-      );
-    expect(reads).toEqual([]);
-    // The edit keeps the queued image, so `/logout` stays an ordinary prompt and is not refused.
-    const attached = yield* server
-      .callTool({
-        name: "hobotnica_queue",
-        arguments: { action: "edit", queuedRunId: "run:queued", text: " /LOGOUT " },
-      })
-      .pipe(
-        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
-        Effect.provideService(McpSchema.McpServerClient, client),
-      );
-    expect(attached.isError).not.toBe(true);
-    expect(dispatched).toMatchObject([{ text: "Edited" }, { text: " /LOGOUT ", attachments }]);
-    expect(dispatched[0]).not.toHaveProperty("attachments");
-  }).pipe(
-    Effect.provide(
-      layerThreadToolkit.pipe(
-        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-        Layer.provide(NodeCrypto.layer),
-        Layer.provide(historyReads(reads, { attachments, dispatched })),
-      ),
-    ),
-  );
-});
-
-it.effect("rejects an unknown organize target instead of settling the calling thread", () => {
-  const dispatched: Array<unknown> = [];
-  return Effect.gen(function* () {
-    const server = yield* McpServer.McpServer;
-    const outcome = yield* server
-      .callTool({
-        name: "hobotnica_thread_organize",
-        arguments: { action: "settle", threadIds: ["other-thread"] },
-      })
-      .pipe(
-        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
-        Effect.provideService(McpSchema.McpServerClient, client),
-        Effect.result,
-      );
-    expect(dispatched).toEqual([]);
-    expect(outcome).toMatchObject({
-      _tag: "Failure",
-      failure: { message: expect.stringContaining('Unknown argument "threadIds"') },
+      expect(threadToolkitReads).toEqual([]);
+      // The edit keeps the queued image, so `/logout` stays an ordinary prompt and is not refused.
+      const attached = yield* server
+        .callTool({
+          name: "hobotnica_queue",
+          arguments: { action: "edit", queuedRunId: "run:queued", text: " /LOGOUT " },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+      expect(attached.isError).not.toBe(true);
+      expect(threadToolkitDispatched).toMatchObject([
+        { text: "Edited" },
+        { text: " /LOGOUT ", attachments },
+      ]);
+      expect(threadToolkitDispatched[0]).not.toHaveProperty("attachments");
     });
-  }).pipe(
-    Effect.provide(
-      layerThreadToolkit.pipe(
-        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-        Layer.provide(NodeCrypto.layer),
-        Layer.provide(
-          Layer.mock(ThreadManagement.ThreadManagementService)({
-            getThreadShell: (id) => Effect.succeed(McpToolAccessTestkit.liveThreadShell(id)),
-            getProjectThreadRecords: ({ threadId: id }) =>
-              Effect.succeed(
-                McpToolAccessTestkit.idleThreadProjection(McpToolAccessTestkit.liveThreadShell(id)),
-              ),
-            dispatch: (command) => {
-              dispatched.push(command);
-              return Effect.succeed({ sequence: 1 } as never);
-            },
-          }),
-        ),
-      ),
-    ),
-  );
+  });
+
+  it.effect("rejects an unknown organize target instead of settling the calling thread", () => {
+    threadToolkitDispatched.length = 0;
+    return Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const outcome = yield* server
+        .callTool({
+          name: "hobotnica_thread_organize",
+          arguments: { action: "settle", threadIds: ["other-thread"] },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.provideService(McpSchema.McpServerClient, client),
+          Effect.result,
+        );
+      expect(threadToolkitDispatched).toEqual([]);
+      expect(outcome).toMatchObject({
+        _tag: "Failure",
+        failure: { message: expect.stringContaining('Unknown argument "threadIds"') },
+      });
+    });
+  });
 });
 
 it.effect("keeps unexpected handler defects private through the production registration", () =>
@@ -671,78 +754,57 @@ const clientScope = (
   capabilities: new Set(["orchestration", "worktree", "pull-requests", "issues"]),
 });
 
-it.effect("a client caller targets any thread within its ceiling and cannot act as a thread", () =>
-  Effect.gen(function* () {
-    const server = yield* McpServer.McpServer;
-    const call = (
-      name: string,
-      args: Record<string, unknown>,
-      invocation: McpInvocationContext.McpInvocationScope,
-    ) =>
-      server
-        .callTool({ name, arguments: args })
-        .pipe(
-          Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
-          Effect.provideService(McpSchema.McpServerClient, client),
+it.layer(layerThreadToolkitTest)("thread toolkit client caller", (it) => {
+  it.effect(
+    "a client caller targets any thread within its ceiling and cannot act as a thread",
+    () =>
+      Effect.gen(function* () {
+        const server = yield* McpServer.McpServer;
+        const call = (
+          name: string,
+          args: Record<string, unknown>,
+          invocation: McpInvocationContext.McpInvocationScope,
+        ) =>
+          server
+            .callTool({ name, arguments: args })
+            .pipe(
+              Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+              Effect.provideService(McpSchema.McpServerClient, client),
+            );
+
+        const untargeted = yield* call(
+          "hobotnica_thread_organize",
+          { action: "mark_unread" },
+          clientScope("auto"),
         );
+        expect(declaredFailure(untargeted)).toMatchObject({ code: "target_required" });
 
-    const untargeted = yield* call(
-      "hobotnica_thread_organize",
-      { action: "mark_unread" },
-      clientScope("auto"),
-    );
-    expect(declaredFailure(untargeted)).toMatchObject({ code: "target_required" });
+        const marked = yield* call(
+          "hobotnica_thread_organize",
+          { action: "mark_unread", threadId: "other-project-thread" },
+          clientScope("auto"),
+        );
+        expect(marked.isError).toBe(false);
+        expect(marked.structuredContent).toMatchObject({ sequence: 7 });
 
-    const marked = yield* call(
-      "hobotnica_thread_organize",
-      { action: "mark_unread", threadId: "other-project-thread" },
-      clientScope("auto"),
-    );
-    expect(marked.isError).toBe(false);
-    expect(marked.structuredContent).toMatchObject({ sequence: 7 });
+        const aboveCeiling = yield* call(
+          "hobotnica_thread_organize",
+          { action: "mark_unread", threadId: "other-project-thread" },
+          clientScope("approval-required"),
+        );
+        expect(declaredFailure(aboveCeiling)).toMatchObject({
+          code: "runtime_mode_escalation_denied",
+        });
 
-    const aboveCeiling = yield* call(
-      "hobotnica_thread_organize",
-      { action: "mark_unread", threadId: "other-project-thread" },
-      clientScope("approval-required"),
-    );
-    expect(declaredFailure(aboveCeiling)).toMatchObject({
-      code: "runtime_mode_escalation_denied",
-    });
-
-    const forked = yield* call(
-      "hobotnica_thread_transfer",
-      { action: "fork", sourcePoint: { type: "latest_stable" } },
-      clientScope("auto"),
-    );
-    expect(declaredFailure(forked)).toMatchObject({ code: "target_required" });
-  }).pipe(
-    Effect.provide(
-      layerThreadToolkit.pipe(
-        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-        Layer.provide(NodeCrypto.layer),
-        Layer.provide(
-          Layer.mock(ThreadManagement.ThreadManagementService)({
-            getThreadShell: (id) =>
-              Effect.succeed(McpToolAccessTestkit.liveThreadShell(id, { runtimeMode: "auto" })),
-            getProjectThreadRecords: () =>
-              Effect.succeed({
-                thread: {
-                  id: ThreadId.make("other-project-thread"),
-                  projectId: "other-project",
-                  runtimeMode: "auto",
-                  interactionMode: "default",
-                  deletedAt: null,
-                },
-              } as never),
-            listActiveShellIndex: () => Effect.succeed([]),
-            dispatch: () => Effect.succeed({ sequence: 7, storedEvents: [] }),
-          }),
-        ),
-      ),
-    ),
-  ),
-);
+        const forked = yield* call(
+          "hobotnica_thread_transfer",
+          { action: "fork", sourcePoint: { type: "latest_stable" } },
+          clientScope("auto"),
+        );
+        expect(declaredFailure(forked)).toMatchObject({ code: "target_required" });
+      }),
+  );
+});
 
 it.effect("search names the calling thread, so an agent can tell its own match apart", () =>
   Effect.gen(function* () {
@@ -1004,317 +1066,154 @@ it.effect("only a full-access client may change a thread's own agent mode", () =
   ),
 );
 
-it.effect("hides act-as-caller tools from a client caller", () =>
-  Effect.gen(function* () {
-    const server = yield* McpServer.McpServer;
-    const error = yield* server
-      .callTool({
-        name: "delegate_task",
-        arguments: { task: "Review", mode: "async" },
-      })
-      .pipe(
-        Effect.flip,
-        Effect.provideService(
-          McpInvocationContext.McpInvocationContext,
-          clientScope("full-access"),
-        ),
-        Effect.provideService(McpSchema.McpServerClient, client),
-      );
-    expect(error.message).toContain("Tool 'delegate_task' not found");
-  }).pipe(
-    Effect.provide(
-      layerOrchestratorToolkit.pipe(
-        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-        Layer.provide(NodeCrypto.layer),
-        Layer.provide(Layer.mock(ThreadManagement.ThreadManagementService)({})),
-        Layer.provide(ServerSettings.layerTest()),
-        Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
-        Layer.provide(Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({})),
-        Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
-        Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
-      ),
-    ),
-  ),
-);
+it.layer(layerOrchestratorToolkitTest)("orchestrator toolkit", (it) => {
+  it.effect("hides act-as-caller tools from a client caller", () =>
+    Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const error = yield* server
+        .callTool({
+          name: "delegate_task",
+          arguments: { task: "Review", mode: "async" },
+        })
+        .pipe(
+          Effect.flip,
+          Effect.provideService(
+            McpInvocationContext.McpInvocationContext,
+            clientScope("full-access"),
+          ),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+      expect(error.message).toContain("Tool 'delegate_task' not found");
+    }),
+  );
 
-it.effect(
-  "a caller cannot use hobotnica_thread_interrupt on a thread that runs above its own modes",
-  () =>
+  it.effect(
+    "a caller cannot use hobotnica_thread_interrupt on a thread that runs above its own modes",
+    () =>
+      Effect.gen(function* () {
+        const server = yield* McpServer.McpServer;
+        const result = yield* server
+          .callTool({
+            name: "hobotnica_thread_interrupt",
+            arguments: {
+              threadId: "full-access-thread",
+            },
+          })
+          .pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, clientScope("auto")),
+            Effect.provideService(McpSchema.McpServerClient, client),
+          );
+        expect(declaredFailure(result)).toMatchObject({ code: "runtime_mode_escalation_denied" });
+      }),
+  );
+
+  it.effect(
+    "hobotnica_background_wait accepts a wait before the run starts and explains a held turn rejection",
+    () =>
+      Effect.gen(function* () {
+        const server = yield* McpServer.McpServer;
+        const wait = (needsUserAction: boolean) =>
+          server
+            .callTool({
+              name: "hobotnica_background_wait",
+              arguments: { taskIds: ["checks"], needsUserAction },
+            })
+            .pipe(
+              Effect.provideService(McpInvocationContext.McpInvocationContext, {
+                ...scope,
+                capabilities: new Set<McpInvocationContext.McpCapability>([
+                  "orchestration",
+                  "background-wait",
+                ]),
+              }),
+              Effect.provideService(McpSchema.McpServerClient, client),
+            );
+        expect((yield* wait(false)).structuredContent).toEqual({
+          matched: ["checks"],
+          unmatched: [],
+        });
+        expect(declaredFailure(yield* wait(true))).toMatchObject({
+          code: "invalid_request",
+          message: expect.stringContaining("Omit needsUserAction"),
+        });
+      }),
+  );
+
+  it.effect("hobotnica_background_wait accepts a singular taskId", () =>
     Effect.gen(function* () {
       const server = yield* McpServer.McpServer;
       const result = yield* server
-        .callTool({
-          name: "hobotnica_thread_interrupt",
-          arguments: {
-            threadId: "full-access-thread",
-          },
-        })
+        .callTool({ name: "hobotnica_background_wait", arguments: { taskId: "checks" } })
         .pipe(
-          Effect.provideService(McpInvocationContext.McpInvocationContext, clientScope("auto")),
+          Effect.provideService(McpInvocationContext.McpInvocationContext, {
+            ...scope,
+            capabilities: new Set<McpInvocationContext.McpCapability>([
+              "orchestration",
+              "background-wait",
+            ]),
+          }),
           Effect.provideService(McpSchema.McpServerClient, client),
         );
-      expect(declaredFailure(result)).toMatchObject({ code: "runtime_mode_escalation_denied" });
-    }).pipe(
-      Effect.provide(
-        layerOrchestratorToolkit.pipe(
-          Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-          Layer.provide(NodeCrypto.layer),
-          Layer.provide(
-            Layer.mock(ThreadManagement.ThreadManagementService)({
-              getThreadShell: () =>
-                Effect.succeed({
-                  projectId: "project-a",
-                  deletedAt: null,
-                  runtimeMode: "full-access",
-                  interactionMode: "default",
-                } as never),
-              getProjectThreadRecords: () =>
-                Effect.succeed({
-                  thread: {
-                    id: ThreadId.make("full-access-thread"),
-                    projectId: "project-a",
-                    runtimeMode: "full-access",
-                    interactionMode: "default",
-                    deletedAt: null,
-                  },
-                  runs: [],
-                } as never),
-              interruptThread: () => Effect.die("interrupt must not dispatch above the ceiling"),
-            }),
-          ),
-          Layer.provide(ServerSettings.layerTest()),
-          Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
-          Layer.provide(Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({})),
-          Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
-          Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
-        ),
-      ),
-    ),
-);
+      expect(result.structuredContent).toEqual({ matched: ["checks"], unmatched: [] });
+    }),
+  );
 
-it.effect(
-  "hobotnica_background_wait accepts a wait before the run starts and explains a held turn rejection",
-  () =>
+  it.effect("hobotnica_background_wait refuses both or neither selector", () =>
     Effect.gen(function* () {
       const server = yield* McpServer.McpServer;
-      const wait = (needsUserAction: boolean) =>
-        server
-          .callTool({
-            name: "hobotnica_background_wait",
-            arguments: { taskIds: ["checks"], needsUserAction },
-          })
-          .pipe(
-            Effect.provideService(McpInvocationContext.McpInvocationContext, {
-              ...scope,
-              capabilities: new Set<McpInvocationContext.McpCapability>([
-                "orchestration",
-                "background-wait",
-              ]),
-            }),
-            Effect.provideService(McpSchema.McpServerClient, client),
-          );
-      expect((yield* wait(false)).structuredContent).toEqual({
-        matched: ["checks"],
-        unmatched: [],
-      });
-      expect(declaredFailure(yield* wait(true))).toMatchObject({
-        code: "invalid_request",
-        message: expect.stringContaining("Omit needsUserAction"),
-      });
-    }).pipe(
-      Effect.provide(
-        layerOrchestratorToolkit.pipe(
-          Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-          Layer.provide(NodeCrypto.layer),
-          Layer.provide(
-            Layer.mock(ThreadManagement.ThreadManagementService)({
-              getThreadShell: (id) =>
-                Effect.succeed(McpToolAccessTestkit.liveThreadShell(id, { activeRunId: null })),
-              awaitBackgroundTasks: ({ threadId, taskIds, needsUserAction }) =>
-                needsUserAction
-                  ? Effect.fail(
-                      new ThreadManagement.ThreadManagementBackgroundWaitError({
-                        threadId,
-                        reason: "user_action_unsupported",
-                      }),
-                    )
-                  : Effect.succeed({ matched: taskIds, unmatched: [] }),
-            }),
-          ),
-          Layer.provide(ServerSettings.layerTest()),
-          Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
-          Layer.provide(Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({})),
-          Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
-          Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
-        ),
-      ),
-    ),
-);
-
-it.effect("hobotnica_background_wait accepts a singular taskId", () =>
-  Effect.gen(function* () {
-    const server = yield* McpServer.McpServer;
-    const result = yield* server
-      .callTool({ name: "hobotnica_background_wait", arguments: { taskId: "checks" } })
-      .pipe(
-        Effect.provideService(McpInvocationContext.McpInvocationContext, {
-          ...scope,
-          capabilities: new Set<McpInvocationContext.McpCapability>([
-            "orchestration",
-            "background-wait",
-          ]),
-        }),
-        Effect.provideService(McpSchema.McpServerClient, client),
-      );
-    expect(result.structuredContent).toEqual({ matched: ["checks"], unmatched: [] });
-  }).pipe(
-    Effect.provide(
-      layerOrchestratorToolkit.pipe(
-        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-        Layer.provide(NodeCrypto.layer),
-        Layer.provide(
-          Layer.mock(ThreadManagement.ThreadManagementService)({
-            getThreadShell: (id) =>
-              Effect.succeed(McpToolAccessTestkit.liveThreadShell(id, { activeRunId: null })),
-            awaitBackgroundTasks: ({ taskIds }) =>
-              Effect.succeed({ matched: taskIds, unmatched: [] }),
+      const capabilities = new Set<McpInvocationContext.McpCapability>([
+        "orchestration",
+        "background-wait",
+      ]);
+      const neither = yield* server
+        .callTool({ name: "hobotnica_background_wait", arguments: {} })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, {
+            ...scope,
+            capabilities,
           }),
-        ),
-        Layer.provide(ServerSettings.layerTest()),
-        Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
-        Layer.provide(Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({})),
-        Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
-        Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
-      ),
-    ),
-  ),
-);
-
-it.effect("hobotnica_background_wait refuses both or neither selector", () =>
-  Effect.gen(function* () {
-    const server = yield* McpServer.McpServer;
-    const capabilities = new Set<McpInvocationContext.McpCapability>([
-      "orchestration",
-      "background-wait",
-    ]);
-    const neither = yield* server
-      .callTool({ name: "hobotnica_background_wait", arguments: {} })
-      .pipe(
-        Effect.provideService(McpInvocationContext.McpInvocationContext, {
-          ...scope,
-          capabilities,
-        }),
-        Effect.provideService(McpSchema.McpServerClient, client),
-        Effect.flip,
-      );
-    expect(neither).toMatchObject({ _tag: "InvalidParams" });
-    expect(neither.message).toContain("Pass exactly one of taskId or taskIds.");
-    const both = yield* server
-      .callTool({
-        name: "hobotnica_background_wait",
-        arguments: { taskId: "a", taskIds: ["b"] },
-      })
-      .pipe(
-        Effect.provideService(McpInvocationContext.McpInvocationContext, {
-          ...scope,
-          capabilities,
-        }),
-        Effect.provideService(McpSchema.McpServerClient, client),
-        Effect.flip,
-      );
-    expect(both).toMatchObject({ _tag: "InvalidParams" });
-    expect(both.message).toContain("Pass exactly one of taskId or taskIds.");
-  }).pipe(
-    Effect.provide(
-      layerOrchestratorToolkit.pipe(
-        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-        Layer.provide(NodeCrypto.layer),
-        Layer.provide(
-          Layer.mock(ThreadManagement.ThreadManagementService)({
-            getThreadShell: (id) =>
-              Effect.succeed(McpToolAccessTestkit.liveThreadShell(id, { activeRunId: null })),
-            awaitBackgroundTasks: ({ taskIds }) =>
-              Effect.succeed({ matched: taskIds, unmatched: [] }),
+          Effect.provideService(McpSchema.McpServerClient, client),
+          Effect.flip,
+        );
+      expect(neither).toMatchObject({ _tag: "InvalidParams" });
+      expect(neither.message).toContain("Pass exactly one of taskId or taskIds.");
+      const both = yield* server
+        .callTool({
+          name: "hobotnica_background_wait",
+          arguments: { taskId: "a", taskIds: ["b"] },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, {
+            ...scope,
+            capabilities,
           }),
-        ),
-        Layer.provide(ServerSettings.layerTest()),
-        Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
-        Layer.provide(Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({})),
-        Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
-        Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
-      ),
-    ),
-  ),
-);
-
-it.effect("reads subagent activity items via hobotnica_thread_read", () => {
-  const threadId = ThreadId.make("workflow-parent");
-  const shell = McpToolAccessTestkit.liveThreadShell(threadId);
-  const subagentId = NodeId.make("workflow-coordinator");
-  const itemId = TurnItemId.make("workflow-coordinator-activity");
-  const row: OrchestrationV2ProjectedTurnItem = {
-    position: 0,
-    visibility: "local",
-    sourceThreadId: threadId,
-    sourceItemId: itemId,
-    item: turnItemFixture({
-      id: itemId,
-      threadId,
-      runId: shell.activeRunId,
-      nodeId: subagentId,
-      ordinal: 0,
-      status: "running",
-      title: "Workflow: checkout review",
-      startedAt: shell.createdAt,
-      completedAt: null,
-      updatedAt: shell.updatedAt,
-      type: "subagent",
-      subagentId,
-      origin: "provider_native",
-      driver: ProviderDriverKind.make("claudeAgent"),
-      providerInstanceId: ProviderInstanceId.make("claudeAgent"),
-      childThreadId: ThreadId.make("workflow-child"),
-      prompt: "Review checkout",
-      result: null,
+          Effect.provideService(McpSchema.McpServerClient, client),
+          Effect.flip,
+        );
+      expect(both).toMatchObject({ _tag: "InvalidParams" });
+      expect(both.message).toContain("Pass exactly one of taskId or taskIds.");
     }),
-  };
-  return Effect.gen(function* () {
-    const server = yield* McpServer.McpServer;
-    const read = yield* server
-      .callTool({ name: "hobotnica_thread_read", arguments: { threadId, view: "activity" } })
-      .pipe(
-        Effect.provideService(
-          McpInvocationContext.McpInvocationContext,
-          clientScope("full-access"),
-        ),
-        Effect.provideService(McpSchema.McpServerClient, client),
-      );
-    expect(read.isError).toBe(false);
-    const result = yield* decodeThreadReadResult(read.structuredContent);
-    expect(result.items[0]?.subagentId).toBe(subagentId);
-  }).pipe(
-    Effect.provide(
-      layerOrchestratorToolkit.pipe(
-        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-        Layer.provide(NodeCrypto.layer),
-        Layer.provide(
-          Layer.mock(ThreadManagement.ThreadManagementService)({
-            getThreadShell: (id) => Effect.succeed(McpToolAccessTestkit.liveThreadShell(id)),
-            getProjectThreadRecords: () =>
-              Effect.succeed(McpToolAccessTestkit.idleThreadProjection(shell)),
-            getRunCount: () => Effect.succeed(1),
-            getTimelinePage: () =>
-              Effect.succeed({ items: [row], totalItems: 1, hasMore: false, hasEarlier: false }),
-          }),
-        ),
-        Layer.provide(ServerSettings.layerTest()),
-        Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
-        Layer.provide(Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({})),
-        Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
-        Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
-      ),
-    ),
   );
+
+  it.effect("reads subagent activity items via hobotnica_thread_read", () => {
+    const threadId = workflowParentThreadId;
+    const subagentId = NodeId.make("workflow-coordinator");
+    return Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const read = yield* server
+        .callTool({ name: "hobotnica_thread_read", arguments: { threadId, view: "activity" } })
+        .pipe(
+          Effect.provideService(
+            McpInvocationContext.McpInvocationContext,
+            clientScope("full-access"),
+          ),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+      expect(read.isError).toBe(false);
+      const result = yield* decodeThreadReadResult(read.structuredContent);
+      expect(result.items[0]?.subagentId).toBe(subagentId);
+    });
+  });
 });
 
 it.effect("only the caller that prepared a pending upload can discard it", () =>
@@ -1548,65 +1447,34 @@ it.effect.each([
   );
 });
 
-it.effect(
-  "t3_thread_list settled:false with an empty statuses list lists the unsettled threads",
-  () => {
-    const unsettled = McpToolAccessTestkit.liveThreadShell(ThreadId.make("unsettled-thread"));
-    const settled = {
-      ...McpToolAccessTestkit.liveThreadShell(ThreadId.make("settled-thread")),
-      settledOverride: "settled",
-    } as const;
-    return Effect.gen(function* () {
-      const server = yield* McpServer.McpServer;
-      const result = yield* server
-        .callTool({
-          name: "hobotnica_thread_list",
-          arguments: { projectId: unsettled.projectId, settled: false, statuses: [] },
-        })
-        .pipe(
-          Effect.provideService(
-            McpInvocationContext.McpInvocationContext,
-            clientScope("full-access"),
-          ),
-          Effect.provideService(McpSchema.McpServerClient, client),
-        );
-      expect(result.isError).toBe(false);
-      expect(result.structuredContent).toMatchObject({
-        threads: [{ threadId: unsettled.id, settled: false }],
-        total: 1,
+it.layer(layerOrchestratorToolkitTest)("orchestrator toolkit list", (it) => {
+  it.effect(
+    "t3_thread_list settled:false with an empty statuses list lists the unsettled threads",
+    () => {
+      return Effect.gen(function* () {
+        const server = yield* McpServer.McpServer;
+        const result = yield* server
+          .callTool({
+            name: "hobotnica_thread_list",
+            arguments: {
+              projectId: unsettledThreadShell.projectId,
+              settled: false,
+              statuses: [],
+            },
+          })
+          .pipe(
+            Effect.provideService(
+              McpInvocationContext.McpInvocationContext,
+              clientScope("full-access"),
+            ),
+            Effect.provideService(McpSchema.McpServerClient, client),
+          );
+        expect(result.isError).toBe(false);
+        expect(result.structuredContent).toMatchObject({
+          threads: [{ threadId: unsettledThreadShell.id, settled: false }],
+          total: 1,
+        });
       });
-    }).pipe(
-      Effect.provide(
-        layerOrchestratorToolkit.pipe(
-          Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-          Layer.provide(NodeCrypto.layer),
-          Layer.provide(
-            Layer.mock(ThreadManagement.ThreadManagementService)({
-              listProjectThreads: () => Effect.succeed([unsettled, settled]),
-              getShellSnapshot: () => Effect.succeed({ threads: [unsettled, settled] } as never),
-            }),
-          ),
-          Layer.provide(ServerSettings.layerTest()),
-          Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
-          Layer.provide(Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({})),
-          Layer.provide(
-            Layer.mock(ProjectService.ProjectService)({
-              getById: (projectId) =>
-                Effect.succeedSome({
-                  id: projectId,
-                  title: "MCP test",
-                  workspaceRoot: "/repo",
-                  defaultModelSelection: null,
-                  scripts: [],
-                  createdAt: "2026-10-18T00:00:00.000Z",
-                  updatedAt: "2026-10-18T00:00:00.000Z",
-                  deletedAt: null,
-                }),
-            }),
-          ),
-          Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
-        ),
-      ),
-    );
-  },
-);
+    },
+  );
+});

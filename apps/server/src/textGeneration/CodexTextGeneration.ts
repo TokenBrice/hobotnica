@@ -10,6 +10,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import {
   type CodexSettings,
   DEFAULT_TEXT_GENERATION_REASONING_EFFORT,
+  type ModelSelection,
   type ServerProviderModel,
   TextGenerationError,
 } from "@hobotnica/contracts";
@@ -55,15 +56,131 @@ const CodexMcpServers = Schema.fromJsonString(
 const decodeCodexMcpServers = Schema.decodeEffect(CodexMcpServers);
 
 // mcp_servers={} merges instead of replacing; disable named entries and quote dotted names.
-const codexMcpServersOff = (names: ReadonlyArray<string>): string | null =>
+export const codexMcpServersOff = (names: ReadonlyArray<string>): string | null =>
   names.length === 0
     ? null
     : `mcp_servers={${names.map((name) => `${JSON.stringify(name)}={enabled=false}`).join(",")}}`;
 // Codex splits -c keys at the first "=" and on every dot, so only those names take a dotted flag.
-const codexMcpServerOffFlags = (names: ReadonlyArray<string>) =>
-  names
-    .filter((name) => !name.includes(".") && !name.includes("="))
-    .flatMap((name) => ["--config", `mcp_servers.${name}.enabled=false`]);
+export const codexMcpServerOffFlags = (names: ReadonlyArray<string>) =>
+  names.flatMap((name) =>
+    name.includes(".") || name.includes("=")
+      ? []
+      : ["--config", `mcp_servers.${name}.enabled=false`],
+  );
+
+export const codexTextGenerationEnvironment = (
+  environment: NodeJS.ProcessEnv,
+  codexHome?: string,
+): NodeJS.ProcessEnv => ({
+  ...codexAppServerEnvironment(environment),
+  ...(codexHome ? { CODEX_HOME: codexHome } : {}),
+});
+
+export const resolveCodexTextGenerationModel = Effect.fn("resolveCodexTextGenerationModel")(
+  function* (input: {
+    readonly operation: TextGenerationOperations.Operation;
+    readonly modelSelection: ModelSelection;
+    readonly models: ReadonlyArray<ServerProviderModel>;
+    readonly customModels: CodexSettings["customModels"] | undefined;
+  }) {
+    const requestedModel = input.modelSelection.model;
+    const listed = input.models.filter((candidate) => !candidate.isCustom);
+    const exactMatch =
+      input.models.find((candidate) => candidate.slug === requestedModel)?.slug ??
+      // Managed snapshots omit configured custom models; send those as requested.
+      readCustomModelEntries(input.customModels).find((entry) => entry.slug === requestedModel)
+        ?.slug;
+    if (
+      input.operation === "cleanTranscript" &&
+      input.models.length > 0 &&
+      exactMatch === undefined
+    ) {
+      return yield* new TextGenerationError({
+        operation: input.operation,
+        detail: `Pinned Codex model '${requestedModel}' is not available for transcript cleanup.`,
+      });
+    }
+    // An unlisted slug is one this account can't run, e.g. gpt-6-luna on a ChatGPT login.
+    const requestedFamily = codexModelFamily(requestedModel);
+    const matchedModel =
+      exactMatch ??
+      listed.find((candidate) => codexModelFamily(candidate.slug) === requestedFamily)?.slug;
+    const model =
+      matchedModel ??
+      listed.find((candidate) => candidate.isDefault)?.slug ??
+      listed.find((candidate) => !candidate.isLegacy)?.slug ??
+      listed[0]?.slug ??
+      requestedModel;
+    // The selection's options were chosen for the requested model and may not fit a fallback.
+    const fellBack = matchedModel === undefined && model !== requestedModel;
+    return { model, fellBack };
+  },
+);
+
+export const codexTextGenerationReasoningEffort = (input: {
+  readonly modelSelection: ModelSelection;
+  readonly fellBack: boolean;
+}) =>
+  (input.fellBack
+    ? undefined
+    : getModelSelectionStringOptionValue(input.modelSelection, "reasoningEffort")) ??
+  DEFAULT_TEXT_GENERATION_REASONING_EFFORT;
+
+export const codexTextGenerationServiceTier = (input: {
+  readonly modelSelection: ModelSelection;
+  readonly fellBack: boolean;
+  readonly managedRuntime: boolean;
+}) =>
+  input.managedRuntime || input.fellBack
+    ? undefined
+    : getCodexServiceTierOptionValue(input.modelSelection);
+
+export const codexTextGenerationExecArgs = (input: {
+  readonly launchArgs: string | undefined;
+  readonly enabledMcpServers: ReadonlyArray<string>;
+  readonly model: string;
+  readonly reasoningEffort: string;
+  readonly serviceTier?: string | undefined;
+  readonly schemaPath: string;
+  readonly outputPath: string;
+  readonly imagePaths: ReadonlyArray<string>;
+}): ReadonlyArray<string> => {
+  const mcpServersOff = codexMcpServersOff(input.enabledMcpServers);
+  const execLaunchArgs = codexExecLaunchArgs(input.launchArgs);
+  // A launch-arg mcp_servers={...} table replaces ours and can re-enable dotted names.
+  const launchArgsSetMcpTable = execLaunchArgs.some((arg) => /\bmcp_servers\s*=/.test(arg));
+  return [
+    "exec",
+    // Before launch args: a later table would replace servers their -c flags define.
+    ...(mcpServersOff ? ["--config", mcpServersOff] : []),
+    ...execLaunchArgs,
+    // A user's MCP server could act on the text-generation prompt.
+    ...CODEX_NO_PLUGIN_ARGS,
+    ...(mcpServersOff && launchArgsSetMcpTable ? ["--config", mcpServersOff] : []),
+    // After launch args, so a launch arg's enabled=true cannot turn a server back on.
+    ...codexMcpServerOffFlags(input.enabledMcpServers),
+    "--ephemeral",
+    "--skip-git-repo-check",
+    "-s",
+    "read-only",
+    "--model",
+    input.model,
+    "--config",
+    `model_reasoning_effort="${input.reasoningEffort}"`,
+    // Current Codex gives hooks precedence over the historical codex_hooks alias.
+    "--config",
+    "features.codex_hooks=false",
+    "--config",
+    "features.hooks=false",
+    ...(input.serviceTier ? ["--config", `service_tier="${input.serviceTier}"`] : []),
+    "--output-schema",
+    input.schemaPath,
+    "--output-last-message",
+    input.outputPath,
+    ...input.imagePaths.flatMap((imagePath) => ["--image", imagePath]),
+    "-",
+  ];
+};
 const encodeJsonString = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(function* (
   codexConfig: CodexSettings,
@@ -260,96 +377,45 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       const effectiveConfig = resolved?.config ?? codexConfig;
       const effectiveEnvironment = resolved?.environment ?? resolvedEnvironment;
       const models = yield* getModels;
-      const requestedModel = modelSelection.model;
-      const listed = models.filter((candidate) => !candidate.isCustom);
-      const exactMatch =
-        models.find((candidate) => candidate.slug === requestedModel)?.slug ??
-        // Managed snapshots omit configured custom models; send those as requested.
-        readCustomModelEntries(effectiveConfig.customModels).find(
-          (entry) => entry.slug === requestedModel,
-        )?.slug;
-      if (operation === "cleanTranscript" && models.length > 0 && exactMatch === undefined) {
-        return yield* new TextGenerationError({
-          operation,
-          detail: `Pinned Codex model '${requestedModel}' is not available for transcript cleanup.`,
-        });
-      }
-      // An unlisted slug is one this account can't run, e.g. gpt-6-luna on a ChatGPT login.
-      const requestedFamily = codexModelFamily(requestedModel);
-      const matchedModel =
-        exactMatch ??
-        listed.find((candidate) => codexModelFamily(candidate.slug) === requestedFamily)?.slug;
-      const model =
-        matchedModel ??
-        listed.find((candidate) => candidate.isDefault)?.slug ??
-        listed.find((candidate) => !candidate.isLegacy)?.slug ??
-        listed[0]?.slug ??
-        requestedModel;
-      // The selection's options were chosen for the requested model and may not fit a fallback.
-      const fellBack = matchedModel === undefined && model !== requestedModel;
+      const { model, fellBack } = yield* resolveCodexTextGenerationModel({
+        operation,
+        modelSelection,
+        models,
+        customModels: effectiveConfig.customModels,
+      });
+      // The environment override is resolved once so exec and mcp list see the same flags.
       const launchArgs = resolveCodexLaunchArgs(effectiveConfig.launchArgs, effectiveEnvironment);
-      const reasoningEffort =
-        (fellBack
-          ? undefined
-          : getModelSelectionStringOptionValue(modelSelection, "reasoningEffort")) ??
-        DEFAULT_TEXT_GENERATION_REASONING_EFFORT;
-      const serviceTier =
-        resolved || fellBack ? undefined : getCodexServiceTierOptionValue(modelSelection);
+      const reasoningEffort = codexTextGenerationReasoningEffort({ modelSelection, fellBack });
+      const serviceTier = codexTextGenerationServiceTier({
+        modelSelection,
+        fellBack,
+        managedRuntime: resolved !== undefined,
+      });
       const binary = effectiveConfig.binaryPath || "codex";
-      const env = {
-        ...codexAppServerEnvironment(effectiveEnvironment),
-        ...(effectiveConfig.homePath
-          ? {
-              CODEX_HOME: expandHomePath(
-                effectiveConfig.homePath,
-                yield* HostProcess.HomeDirectory,
-              ),
-            }
-          : {}),
-      };
+      const env = codexTextGenerationEnvironment(
+        effectiveEnvironment,
+        effectiveConfig.homePath
+          ? expandHomePath(effectiveConfig.homePath, yield* HostProcess.HomeDirectory)
+          : undefined,
+      );
       const enabledMcpServers = yield* listEnabledMcpServers({
         binary,
         cwd,
         env,
         launchArgs: codexMcpListLaunchArgs(launchArgs),
       });
-      const mcpServersOff = codexMcpServersOff(enabledMcpServers);
-      const execLaunchArgs = codexExecLaunchArgs(launchArgs);
-      // A launch-arg mcp_servers={...} table replaces ours and can re-enable dotted names.
-      const launchArgsSetMcpTable = execLaunchArgs.some((arg) => /\bmcp_servers\s*=/.test(arg));
       const spawnCommand = yield* resolveSpawnCommand(
         binary,
-        [
-          "exec",
-          // Before launch args: a later table would replace servers their -c flags define.
-          ...(mcpServersOff ? ["--config", mcpServersOff] : []),
-          ...execLaunchArgs,
-          // A user's MCP server could act on the text-generation prompt.
-          ...CODEX_NO_PLUGIN_ARGS,
-          ...(mcpServersOff && launchArgsSetMcpTable ? ["--config", mcpServersOff] : []),
-          // After launch args, so a launch arg's enabled=true cannot turn a server back on.
-          ...codexMcpServerOffFlags(enabledMcpServers),
-          "--ephemeral",
-          "--skip-git-repo-check",
-          "-s",
-          "read-only",
-          "--model",
+        codexTextGenerationExecArgs({
+          launchArgs,
+          enabledMcpServers,
           model,
-          "--config",
-          `model_reasoning_effort="${reasoningEffort}"`,
-          // Current Codex gives hooks precedence over the historical codex_hooks alias.
-          "--config",
-          "features.codex_hooks=false",
-          "--config",
-          "features.hooks=false",
-          ...(serviceTier ? ["--config", `service_tier="${serviceTier}"`] : []),
-          "--output-schema",
+          reasoningEffort,
+          serviceTier,
           schemaPath,
-          "--output-last-message",
           outputPath,
-          ...imagePaths.flatMap((imagePath) => ["--image", imagePath]),
-          "-",
-        ],
+          imagePaths,
+        }),
         { env: effectiveEnvironment },
       );
       const command = ChildProcess.make(spawnCommand.command, spawnCommand.args, {

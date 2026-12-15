@@ -4952,11 +4952,13 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         }),
       });
 
-      for (let ordinal = 1; ordinal <= 1_000; ordinal += 1) {
-        const id = `turn-item:bounded-sql-history:${ordinal}`;
-        const runId = `run:bounded-sql-history:${ordinal}`;
-        const message = ordinal === 1 || ordinal === 1_000;
-        yield* sql`
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          for (let ordinal = 1; ordinal <= 1_000; ordinal += 1) {
+            const id = `turn-item:bounded-sql-history:${ordinal}`;
+            const runId = `run:bounded-sql-history:${ordinal}`;
+            const message = ordinal === 1 || ordinal === 1_000;
+            yield* sql`
           INSERT INTO orchestration_v2_projection_runs (
             run_id, thread_id, ordinal, provider, provider_thread_id, status,
             requested_at, completed_at, payload_json
@@ -4980,7 +4982,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             })}
           )
         `;
-        yield* sql`
+            yield* sql`
           INSERT INTO orchestration_v2_projection_turn_items (
             turn_item_id, thread_id, run_id, node_id, provider_thread_id, provider_turn_id,
             parent_item_id, ordinal, type, status, updated_at, payload_json
@@ -5019,7 +5021,9 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             })}
           )
         `;
-      }
+          }
+        }),
+      );
 
       for (const ordinal of [1, 1_000]) {
         yield* projectionStore.apply({
@@ -6214,9 +6218,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           })}
         )
       `;
-      for (let ordinal = 1_001; ordinal <= 1_100; ordinal += 1) {
-        const id = `turn-item:bounded-sql-history:hidden:${ordinal}`;
-        yield* sql`
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          for (let ordinal = 1_001; ordinal <= 1_100; ordinal += 1) {
+            const id = `turn-item:bounded-sql-history:hidden:${ordinal}`;
+            yield* sql`
           INSERT INTO orchestration_v2_projection_turn_items (
             turn_item_id, thread_id, run_id, node_id, provider_thread_id, provider_turn_id,
             parent_item_id, ordinal, type, status, updated_at, payload_json
@@ -6245,7 +6251,9 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             })}
           )
         `;
-      }
+          }
+        }),
+      );
 
       const hiddenSuffixSnapshot = yield* projectionStore.getThreadSnapshotWindow(threadId, {
         rowLimit: sqlPageLimit,
@@ -6304,9 +6312,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           })}
         )
       `;
-      for (let ordinal = 1_101; ordinal <= 1_200; ordinal += 1) {
-        const id = `turn-item:bounded-sql-history:cancelled:${ordinal}`;
-        yield* sql`
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          for (let ordinal = 1_101; ordinal <= 1_200; ordinal += 1) {
+            const id = `turn-item:bounded-sql-history:cancelled:${ordinal}`;
+            yield* sql`
           INSERT INTO orchestration_v2_projection_turn_items (
             turn_item_id, thread_id, run_id, node_id, provider_thread_id, provider_turn_id,
             parent_item_id, ordinal, type, status, updated_at, payload_json
@@ -6338,7 +6348,9 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             })}
           )
         `;
-      }
+          }
+        }),
+      );
       const runlessQueuedId = "turn-item:bounded-sql-history:runless-queued";
       yield* sql`
         INSERT INTO orchestration_v2_projection_turn_items (
@@ -6589,9 +6601,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         ordinal: 1_201,
         type: "run_interrupt_request",
       });
-      for (let ordinal = 1_202; ordinal <= 1_281; ordinal += 1) {
-        const id = `turn-item:bounded-sql-history:interrupt-filler:${ordinal}`;
-        yield* sql`
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          for (let ordinal = 1_202; ordinal <= 1_281; ordinal += 1) {
+            const id = `turn-item:bounded-sql-history:interrupt-filler:${ordinal}`;
+            yield* sql`
           INSERT INTO orchestration_v2_projection_turn_items (
             turn_item_id, thread_id, run_id, node_id, provider_thread_id, provider_turn_id,
             parent_item_id, ordinal, type, status, updated_at, payload_json
@@ -6620,7 +6634,9 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             })}
           )
         `;
-      }
+          }
+        }),
+      );
       yield* insertInterruptItem({
         id: interruptResultId,
         ordinal: 1_282,
@@ -6692,9 +6708,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           createdAt: now,
         }),
       });
-      for (let ordinal = 10; ordinal <= 300; ordinal += 1) {
-        const id = `turn-item:open-question-window:${ordinal}`;
-        yield* sql`
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          for (let ordinal = 10; ordinal <= 300; ordinal += 1) {
+            const id = `turn-item:open-question-window:${ordinal}`;
+            yield* sql`
           INSERT INTO orchestration_v2_projection_turn_items (
             turn_item_id, thread_id, run_id, node_id, provider_thread_id, provider_turn_id,
             parent_item_id, ordinal, type, status, updated_at, payload_json
@@ -6723,7 +6741,9 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             })}
           )
         `;
-      }
+          }
+        }),
+      );
       const requestId = RuntimeRequestId.make("request:open-question-window");
       const nodeId = NodeId.make("node:open-question-window");
       const itemId = TurnItemId.make("turn-item:open-question-window:question");
@@ -6868,10 +6888,12 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           })}
         )
       `;
-      for (let ordinal = 0; ordinal < itemCount; ordinal += 1) {
-        const id = `turn-item:paged-scrollback:${ordinal}`;
-        const message = ordinal % 9 === 0;
-        yield* sql`
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          for (let ordinal = 0; ordinal < itemCount; ordinal += 1) {
+            const id = `turn-item:paged-scrollback:${ordinal}`;
+            const message = ordinal % 9 === 0;
+            yield* sql`
           INSERT INTO orchestration_v2_projection_turn_items (
             turn_item_id, thread_id, run_id, node_id, provider_thread_id, provider_turn_id,
             parent_item_id, ordinal, type, status, updated_at, payload_json
@@ -6907,7 +6929,9 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             })}
           )
         `;
-      }
+          }
+        }),
+      );
       // An unbounded read of every turn item in the thread costs O(thread) per page, so a full
       // scrollback that repeats it on each page is quadratic in thread length.
       const wholeThreadReads = (statements: ReadonlyArray<string>) =>
@@ -11344,10 +11368,12 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         }),
       });
       const nowIso = DateTime.formatIso(now);
-      for (let index = 0; index < 300; index += 1) {
-        const id = `turn-item:projection-fork-source-rollback:post-fork:${index}`;
-        const ordinal = index < 10 ? 190 + index : 300 + index;
-        yield* sql`
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          for (let index = 0; index < 300; index += 1) {
+            const id = `turn-item:projection-fork-source-rollback:post-fork:${index}`;
+            const ordinal = index < 10 ? 190 + index : 300 + index;
+            yield* sql`
           INSERT INTO orchestration_v2_projection_turn_items (
             turn_item_id, thread_id, run_id, node_id, provider_thread_id, provider_turn_id,
             parent_item_id, ordinal, type, status, updated_at, payload_json
@@ -11376,7 +11402,9 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             })}
           )
         `;
-      }
+          }
+        }),
+      );
 
       const { statements, tracer } = traceSqlStatements();
       const boundedFork = yield* projectionStore
@@ -11496,9 +11524,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           completedAt: now,
         }),
       });
-      for (let ordinal = 1; ordinal <= 102; ordinal += 1) {
-        const id = `turn-item:projection-fork-source-rollback:target:${ordinal}`;
-        yield* sql`
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          for (let ordinal = 1; ordinal <= 102; ordinal += 1) {
+            const id = `turn-item:projection-fork-source-rollback:target:${ordinal}`;
+            yield* sql`
           INSERT INTO orchestration_v2_projection_turn_items (
             turn_item_id, thread_id, run_id, node_id, provider_thread_id, provider_turn_id,
             parent_item_id, ordinal, type, status, updated_at, payload_json
@@ -11527,15 +11557,19 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             })}
           )
         `;
-      }
+          }
+        }),
+      );
       const nestedThreadId = ThreadId.make("thread:projection-fork-source-rollback:nested");
-      for (const ordinal of [
-        ...Array.from({ length: 99 }, (_, index) => index + 1),
-        ...Array.from({ length: 99 }, (_, index) => index + 101),
-      ]) {
-        const runId = ordinal < 100 ? sourceRun1Id : sourceRun2Id;
-        const id = `turn-item:projection-fork-source-rollback:lineage:${ordinal}`;
-        yield* sql`
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          for (const ordinal of [
+            ...Array.from({ length: 99 }, (_, index) => index + 1),
+            ...Array.from({ length: 99 }, (_, index) => index + 101),
+          ]) {
+            const runId = ordinal < 100 ? sourceRun1Id : sourceRun2Id;
+            const id = `turn-item:projection-fork-source-rollback:lineage:${ordinal}`;
+            yield* sql`
           INSERT INTO orchestration_v2_projection_turn_items (
             turn_item_id, thread_id, run_id, node_id, provider_thread_id, provider_turn_id,
             parent_item_id, ordinal, type, status, updated_at, payload_json
@@ -11564,7 +11598,9 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             })}
           )
         `;
-      }
+          }
+        }),
+      );
       const inheritedSupersededNodeId = NodeId.make(
         "node:projection-fork-source-rollback:inherited-superseded",
       );
@@ -11591,9 +11627,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           })}
         )
       `;
-      for (let ordinal = 201; ordinal <= 300; ordinal += 1) {
-        const id = `turn-item:projection-fork-source-rollback:hidden-interrupt:${ordinal}`;
-        yield* sql`
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          for (let ordinal = 201; ordinal <= 300; ordinal += 1) {
+            const id = `turn-item:projection-fork-source-rollback:hidden-interrupt:${ordinal}`;
+            yield* sql`
           INSERT INTO orchestration_v2_projection_turn_items (
             turn_item_id, thread_id, run_id, node_id, provider_thread_id, provider_turn_id,
             parent_item_id, ordinal, type, status, updated_at, payload_json
@@ -11621,7 +11659,9 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             })}
           )
         `;
-      }
+          }
+        }),
+      );
       yield* projectionStore.apply({
         id: EventId.make("event:projection-fork-source-rollback:nested-thread"),
         type: "thread.created",
