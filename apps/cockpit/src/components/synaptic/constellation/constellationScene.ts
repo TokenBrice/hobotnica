@@ -289,6 +289,8 @@ export interface StarSystemMark {
   readonly overflowCollision: OverflowCollisionMark | null;
   readonly collisions: ReadonlyArray<CollisionMark>;
   readonly activeOrbitCount: number;
+  readonly urgentCount: number;
+  readonly hiddenUrgentLabelCount: number;
 }
 
 export interface RepoConstellationLink {
@@ -333,6 +335,9 @@ const INNER_SHELL_CAPACITY = 5;
 const DENSE_SHELL_BASE_RADIUS = 60;
 const DENSE_SHELL_STEP_RADIUS = 32;
 const DENSE_SHELL_MIN_SPACING = 26;
+const MOON_RADIUS_DEPTH_1 = 22;
+const MOON_RADIUS_DEEP = 16;
+const MOON_MIN_SPACING = 16;
 const SAFE_MARGIN_TOP = 64;
 const SAFE_MARGIN_BOTTOM = 58;
 const SAFE_MARGIN_X = 56;
@@ -348,11 +353,56 @@ export const MAX_DENSE_URGENT_LABELS = 4;
 export interface SatelliteLabelContext {
   readonly systemSatelliteCount: number;
   readonly systemUrgentCount: number;
+  /** 0-based rank among urgent seats in this system (failed > needs_you > paused, then recency/order). */
+  readonly urgentRank?: number;
   readonly isSelected: boolean;
   readonly isHovered: boolean;
   readonly isFocused: boolean;
   readonly isUrgent: boolean;
   readonly showAmbientLabels: boolean;
+}
+
+export function isUrgentSeatState(state: SeatState): boolean {
+  return state === "failed" || state === "needs_you" || state === "paused";
+}
+
+function urgentStatePriority(state: SeatState): number {
+  if (state === "failed") return 0;
+  if (state === "needs_you") return 1;
+  if (state === "paused") return 2;
+  return 3;
+}
+
+export interface UrgentSatelliteRanking {
+  readonly rankById: ReadonlyMap<string, number>;
+  readonly totalUrgent: number;
+  readonly hiddenUrgentCount: number;
+}
+
+/** Ranks urgent satellites strictly by failed > needs_you > paused, then recency, then stable task order. */
+export function rankUrgentSatellites(
+  satellites: ReadonlyArray<SatelliteMark>,
+): UrgentSatelliteRanking {
+  const urgent = satellites.filter((sat) => isUrgentSeatState(sat.state));
+  urgent.sort(
+    (left, right) =>
+      urgentStatePriority(left.state) - urgentStatePriority(right.state) ||
+      Math.max(right.node.agent.updatedAtMs, right.node.agent.completedAtMs ?? 0) -
+        Math.max(left.node.agent.updatedAtMs, left.node.agent.completedAtMs ?? 0) ||
+      compareText(left.taskId, right.taskId),
+  );
+  const rankById = new Map<string, number>();
+  for (let i = 0; i < urgent.length; i += 1) {
+    rankById.set(urgent[i]!.id, i);
+  }
+  const hiddenUrgentCount = isDenseLabelSystem(satellites.length)
+    ? Math.max(0, urgent.length - MAX_DENSE_URGENT_LABELS)
+    : 0;
+  return {
+    rankById,
+    totalUrgent: urgent.length,
+    hiddenUrgentCount,
+  };
 }
 
 export function isDenseLabelSystem(satelliteCount: number): boolean {
@@ -366,7 +416,8 @@ export function isDenseSwarmSystem(satelliteCount: number): boolean {
 export function shouldShowSatelliteLabel(ctx: SatelliteLabelContext): boolean {
   if (ctx.isSelected || ctx.isHovered || ctx.isFocused) return true;
   if (isDenseLabelSystem(ctx.systemSatelliteCount)) {
-    return ctx.isUrgent && ctx.systemUrgentCount <= MAX_DENSE_URGENT_LABELS;
+    if (!ctx.isUrgent) return false;
+    return (ctx.urgentRank ?? 0) < MAX_DENSE_URGENT_LABELS;
   }
   return ctx.isUrgent || ctx.showAmbientLabels;
 }
@@ -428,6 +479,16 @@ function unscaledDenseShellRadius(shellIndex: number): number {
 
 function shellCapacityForRadius(radius: number): number {
   return Math.max(6, Math.floor((TAU * radius) / DENSE_SHELL_MIN_SPACING));
+}
+
+function moonOrbitRadius(depth: number, scale: number): number {
+  return round2((depth > 1 ? MOON_RADIUS_DEEP : MOON_RADIUS_DEPTH_1) * scale);
+}
+
+/** Max moons on a ring of `radius` keeping chord spacing >= MOON_MIN_SPACING. */
+function moonRingCapacity(radius: number): number {
+  if (radius <= MOON_MIN_SPACING * 0.5) return 2;
+  return Math.max(2, Math.floor(Math.PI / Math.asin(MOON_MIN_SPACING / (2 * radius))));
 }
 
 function distributeAcrossCapacities<T>(
@@ -1016,19 +1077,68 @@ export function buildConstellationScene(
     }
 
     const primarySeats: ConstellationAgentNode[] = [];
-    const subMoons: Array<{
-      readonly seat: ConstellationAgentNode;
-      readonly parentSeatId: string;
-    }> = [];
+    const candidateMoonsByParent = new Map<string, ConstellationAgentNode[]>();
     for (const seat of visible) {
       const directOwner = directOwnerThreadId(seat);
       const selfId = `seat:${seat.taskId}`;
       const candidateParent =
         seat.depth > 0 ? (drawnChildThreadToSeatId.get(directOwner) ?? null) : null;
       if (candidateParent !== null && candidateParent !== selfId) {
-        subMoons.push({ seat, parentSeatId: candidateParent });
+        const list = candidateMoonsByParent.get(candidateParent);
+        if (list === undefined) candidateMoonsByParent.set(candidateParent, [seat]);
+        else list.push(seat);
       } else {
         primarySeats.push(seat);
+      }
+    }
+
+    // Enforce moon-ring circumference capacity; promote excess (or whole overflowing group when primary shells go dense).
+    const systemSelectedTaskId =
+      options.selection?.threadId === system.thread.thread.id ? selectedTaskId : null;
+    const overflowingGroups: Array<{
+      readonly parentSeatId: string;
+      readonly group: ReadonlyArray<ConstellationAgentNode>;
+      readonly cap: number;
+    }> = [];
+    const subMoons: Array<{
+      readonly seat: ConstellationAgentNode;
+      readonly parentSeatId: string;
+    }> = [];
+    let projectedExcess = 0;
+    for (const [parentSeatId, group] of candidateMoonsByParent) {
+      const maxDepth = group.reduce((max, item) => Math.max(max, item.depth), 1);
+      const cap = moonRingCapacity(moonOrbitRadius(maxDepth, baseScale));
+      if (group.length <= cap) {
+        for (const seat of group) {
+          subMoons.push({ seat, parentSeatId });
+        }
+      } else {
+        overflowingGroups.push({ parentSeatId, group, cap });
+        projectedExcess += group.length - cap;
+      }
+    }
+    const promotesIntoDensePrimary = isDenseSwarmSystem(primarySeats.length + projectedExcess);
+    for (const { parentSeatId, group, cap } of overflowingGroups) {
+      if (promotesIntoDensePrimary) {
+        // Dense primary shells have ~26-32px inter-shell spacing, so promote the whole overflowing group cleanly.
+        primarySeats.push(...group);
+      } else {
+        const orderedGroup = group.toSorted(
+          (left, right) =>
+            Number(right.taskId === systemSelectedTaskId) -
+              Number(left.taskId === systemSelectedTaskId) ||
+            urgentStatePriority(classifySeat(left.agent)) -
+              urgentStatePriority(classifySeat(right.agent)) ||
+            compareText(left.taskId, right.taskId),
+        );
+        for (let i = 0; i < orderedGroup.length; i += 1) {
+          const seat = orderedGroup[i]!;
+          if (i < cap) {
+            subMoons.push({ seat, parentSeatId });
+          } else {
+            primarySeats.push(seat);
+          }
+        }
       }
     }
 
@@ -1154,7 +1264,7 @@ export function buildConstellationScene(
       const basePhase = ((hashString(parentSeatId) % 360) * Math.PI) / 180;
       for (let i = 0; i < group.length; i += 1) {
         const seat = group[i]!;
-        const moonRadius = round2((seat.depth > 1 ? 16 : 22) * baseScale);
+        const moonRadius = moonOrbitRadius(seat.depth, baseScale);
         orderedMoonMarks.push(
           toSatellite(seat, -1, parentSeatId, moonRadius, (basePhase + i * step) % TAU),
         );
@@ -1164,6 +1274,8 @@ export function buildConstellationScene(
       (left, right) => left.depth - right.depth || compareText(left.taskId, right.taskId),
     );
     satellites.push(...orderedMoonMarks);
+
+    const urgentRanking = rankUrgentSatellites(satellites);
 
     // Off-track +N badge sits clearly outside the outermost orbital ring so workers never overlap it.
     let overflow: OverflowMark | null = null;
@@ -1269,6 +1381,8 @@ export function buildConstellationScene(
       overflowCollision,
       collisions,
       activeOrbitCount,
+      urgentCount: urgentRanking.totalUrgent,
+      hiddenUrgentLabelCount: urgentRanking.hiddenUrgentCount,
     };
   });
 
@@ -1392,7 +1506,36 @@ export interface OrbitalFrame {
   readonly collisionById: ReadonlyMap<string, LiveCollisionChord>;
 }
 
-/** Advances accumulated orbital offsets continuously without snapback when hover-braking changes. */
+/** Shared orbital ring key so every satellite on a ring rotates together without regrouping collisions. */
+export function orbitalRingKey(
+  sat: Pick<SatelliteMark, "threadId" | "shellIndex" | "parentSeatId">,
+): string {
+  return sat.parentSeatId !== null
+    ? `moon:${sat.threadId}:${sat.parentSeatId}`
+    : `shell:${sat.threadId}:${sat.shellIndex}`;
+}
+
+/** Rebases live orbital angles onto current active rings when shell membership regroups. */
+export function rebaseOrbitalOffsets(
+  scene: ConstellationScene,
+  previousOffsets: ReadonlyMap<string, number>,
+): Map<string, number> {
+  const next = new Map<string, number>();
+  for (const system of scene.systems) {
+    for (const sat of system.satellites) {
+      if (sat.angularSpeedRadPerSec <= 0) continue;
+      const key = orbitalRingKey(sat);
+      if (next.has(key)) continue;
+      const existing = previousOffsets.get(key);
+      if (existing !== undefined) {
+        next.set(key, existing);
+      }
+    }
+  }
+  return next;
+}
+
+/** Advances accumulated per-ring orbital offsets continuously without snapback when hover-braking changes. */
 export function advanceOrbitalOffsets(
   scene: ConstellationScene,
   previousOffsets: ReadonlyMap<string, number>,
@@ -1405,9 +1548,12 @@ export function advanceOrbitalOffsets(
     const brake = Math.max(0, Math.min(1, brakeByThreadId.get(system.threadId) ?? 0));
     const speedFactor = 1 - brake;
     for (const sat of system.satellites) {
-      const current = previousOffsets.get(sat.id) ?? 0;
+      if (sat.angularSpeedRadPerSec <= 0) continue;
+      const key = orbitalRingKey(sat);
+      if (next.has(key)) continue;
+      const current = previousOffsets.get(key) ?? 0;
       const delta = -sat.angularSpeedRadPerSec * clampedDt * speedFactor;
-      next.set(sat.id, (current + delta) % TAU);
+      next.set(key, (current + delta) % TAU);
     }
   }
   return next;
@@ -1478,7 +1624,12 @@ export function evaluateOrbitalFrame(
         sat.parentSeatId !== null
           ? (satelliteById.get(sat.parentSeatId)?.point ?? system.center)
           : system.center;
-      const angle = sat.baseAngleRad + (angleOffsets.get(sat.id) ?? 0);
+      const ringKey = orbitalRingKey(sat);
+      const offset =
+        sat.angularSpeedRadPerSec > 0
+          ? (angleOffsets.get(ringKey) ?? angleOffsets.get(sat.id) ?? 0)
+          : (angleOffsets.get(sat.id) ?? 0);
+      const angle = sat.baseAngleRad + offset;
       const point: StarPoint = {
         x: round2(orbitCenter.x + Math.cos(angle) * sat.orbitRadius),
         y: round2(orbitCenter.y + Math.sin(angle) * sat.orbitRadius),
@@ -1594,8 +1745,8 @@ export function hitTestConstellation(
   const curveHitR = 9 / scale;
   const pillHalfW = 40 / scale;
   const pillHalfH = 12 / scale;
-  const overflowHalfW = 20 / scale;
-  const overflowHalfH = 13 / scale;
+  const overflowHalfW = Math.min(20 / scale, 22);
+  const overflowHalfH = Math.min(13 / scale, 14);
 
   // 1. Off-track +N overflow chip (painted above orbits, checked first).
   for (const system of scene.systems) {
@@ -1610,20 +1761,67 @@ export function hitTestConstellation(
     }
   }
 
-  // 2. Orbiting satellites & sub-moons (nearest wins).
+  // 2. Visible star cores (inside painted coreRadius ALWAYS wins over nearby dense inner-orbit seats).
+  for (const system of scene.systems) {
+    const dist = Math.hypot(worldPoint.x - system.center.x, worldPoint.y - system.center.y);
+    if (dist <= system.coreRadius) {
+      return { kind: "thread", mark: system, point: system.center };
+    }
+  }
+
+  // 3. Orbiting satellites & sub-moons (nearest wins, bounded by inter-satellite and core-to-orbit spacing).
   let bestSeat: { hit: ConstellationHit; dist: number } | null = null;
-  for (const live of frame.satelliteById.values()) {
-    const dist = Math.hypot(worldPoint.x - live.point.x, worldPoint.y - live.point.y);
-    if (dist <= satHitR && (bestSeat === null || dist < bestSeat.dist)) {
-      bestSeat = {
-        hit: { kind: "seat", mark: live.mark, point: live.point },
-        dist,
-      };
+  for (const liveSys of frame.systems) {
+    const sys = liveSys.mark;
+    const shellCounts = new Map<number, number>();
+    const moonCounts = new Map<string, number>();
+    for (const live of liveSys.satellites) {
+      if (live.mark.parentSeatId !== null) {
+        moonCounts.set(live.mark.parentSeatId, (moonCounts.get(live.mark.parentSeatId) ?? 0) + 1);
+      } else {
+        shellCounts.set(live.mark.shellIndex, (shellCounts.get(live.mark.shellIndex) ?? 0) + 1);
+      }
+    }
+    for (const live of liveSys.satellites) {
+      const dist = Math.hypot(worldPoint.x - live.point.x, worldPoint.y - live.point.y);
+      if (dist > satHitR) continue;
+      const { mark } = live;
+      const distFromCore = Math.hypot(live.point.x - sys.center.x, live.point.y - sys.center.y);
+      const maxByCore = Math.max(4, (distFromCore - sys.coreRadius) * 0.65);
+      let maxBySpacing = satHitR;
+      if (mark.parentSeatId !== null) {
+        const sibCount = moonCounts.get(mark.parentSeatId) ?? 1;
+        const chord =
+          sibCount > 1 ? 2 * mark.orbitRadius * Math.sin(Math.PI / sibCount) : mark.orbitRadius * 2;
+        maxBySpacing = Math.min(chord * 0.62, mark.orbitRadius * 0.65);
+      } else {
+        const countOnShell = shellCounts.get(mark.shellIndex) ?? 1;
+        const chord =
+          countOnShell > 1
+            ? 2 * mark.orbitRadius * Math.sin(Math.PI / countOnShell)
+            : Number.POSITIVE_INFINITY;
+        let radialGap = Number.POSITIVE_INFINITY;
+        const s = mark.shellIndex;
+        if (s > 0 && sys.shellRadii[s - 1] !== undefined) {
+          radialGap = Math.min(radialGap, Math.abs(mark.orbitRadius - sys.shellRadii[s - 1]!));
+        }
+        if (sys.shellRadii[s + 1] !== undefined) {
+          radialGap = Math.min(radialGap, Math.abs(sys.shellRadii[s + 1]! - mark.orbitRadius));
+        }
+        maxBySpacing = Math.min(chord, radialGap) * 0.62;
+      }
+      const effectiveSatHitR = Math.max(4, Math.min(satHitR, maxByCore, maxBySpacing));
+      if (dist <= effectiveSatHitR && (bestSeat === null || dist < bestSeat.dist)) {
+        bestSeat = {
+          hit: { kind: "seat", mark, point: live.point },
+          dist,
+        };
+      }
     }
   }
   if (bestSeat !== null) return bestSeat.hit;
 
-  // 2b. Core-level overflow collision badge (wins when closer to badge than star core center).
+  // 3b. Core-level overflow collision badge (wins when closer to badge than star core center).
   for (const system of scene.systems) {
     const ovCol = system.overflowCollision;
     if (ovCol === null) continue;
@@ -1638,9 +1836,14 @@ export function hitTestConstellation(
     }
   }
 
-  // 3. Orchestrator star cores (always win inside their own core radius without swallowing nearby chords).
+  // 4. Orchestrator star core halo (bounded halfway to inner orbit without swallowing nearby chords or seats).
   for (const system of scene.systems) {
-    const coreHitR = Math.max(system.coreRadius + 5, 18 / scale);
+    const rawCoreHitR = Math.max(system.coreRadius + 5, 18 / scale);
+    const innerOrbitBound =
+      system.shellRadii.length > 0
+        ? (system.coreRadius + system.shellRadii[0]!) * 0.5
+        : Number.POSITIVE_INFINITY;
+    const coreHitR = Math.max(system.coreRadius, Math.min(rawCoreHitR, innerOrbitBound));
     const dist = Math.hypot(worldPoint.x - system.center.x, worldPoint.y - system.center.y);
     if (dist <= coreHitR) {
       return { kind: "thread", mark: system, point: system.center };

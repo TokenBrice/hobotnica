@@ -21,6 +21,7 @@ import {
 } from "../../../testUtils/cockpitFixtures.ts";
 import {
   DENSE_LABEL_THRESHOLD,
+  MAX_DENSE_URGENT_LABELS,
   advanceOrbitalOffsets,
   buildConstellationScene,
   computeFitCamera,
@@ -28,6 +29,9 @@ import {
   evaluateOrbitalFrame,
   hitTestConstellation,
   hoveredEnvelopeThreadId,
+  orbitalRingKey,
+  rankUrgentSatellites,
+  rebaseOrbitalOffsets,
   resolveMarkAnchor,
   resolveSelectedMarkId,
   shellAngularSpeed,
@@ -280,15 +284,17 @@ describe("constellationScene", () => {
     const satA = scene.systems.find((s) => s.threadId === "t1")!.satellites[0]!;
     const satB = scene.systems.find((s) => s.threadId === "t2")!.satellites[0]!;
 
-    // Step 1: neither braked → both advance counterclockwise (negative delta).
+    // Step 1: neither braked → both shells advance counterclockwise (negative delta).
+    const keyA = orbitalRingKey(satA);
+    const keyB = orbitalRingKey(satB);
     const offsets1 = advanceOrbitalOffsets(scene, new Map(), new Map(), 0.1);
-    expect(offsets1.get(satA.id)!).toBeLessThan(0);
-    expect(offsets1.get(satB.id)!).toBeLessThan(0);
+    expect(offsets1.get(keyA)!).toBeLessThan(0);
+    expect(offsets1.get(keyB)!).toBeLessThan(0);
 
-    // Step 2: fully brake t1 → satA holds its exact angle without snapping back, satB keeps moving.
+    // Step 2: fully brake t1 → satA's shell holds its exact angle without snapping back, satB keeps moving.
     const offsets2 = advanceOrbitalOffsets(scene, offsets1, new Map([["t1", 1]]), 0.1);
-    expect(offsets2.get(satA.id)).toBe(offsets1.get(satA.id));
-    expect(offsets2.get(satB.id)!).toBeLessThan(offsets1.get(satB.id)!);
+    expect(offsets2.get(keyA)).toBe(offsets1.get(keyA));
+    expect(offsets2.get(keyB)!).toBeLessThan(offsets1.get(keyB)!);
 
     // Hit-test live satellite, star core, and hover envelope.
     const frame = evaluateOrbitalFrame(scene, offsets2);
@@ -900,22 +906,26 @@ describe("constellationScene", () => {
         }),
       ).toBe(true);
     }
-    // Urgent callouts stay visible when <=4 urgent exist on a dense system, suppressed when >4.
+    // Urgent callouts keep the top MAX_DENSE_URGENT_LABELS (4) even during a failure storm (>4 urgent), never cliffing to zero.
+    for (let rank = 0; rank < MAX_DENSE_URGENT_LABELS; rank += 1) {
+      expect(
+        shouldShowSatelliteLabel({
+          systemSatelliteCount: 39,
+          systemUrgentCount: 6,
+          urgentRank: rank,
+          isSelected: false,
+          isHovered: false,
+          isFocused: false,
+          isUrgent: true,
+          showAmbientLabels: false,
+        }),
+      ).toBe(true);
+    }
     expect(
       shouldShowSatelliteLabel({
         systemSatelliteCount: 39,
-        systemUrgentCount: 4,
-        isSelected: false,
-        isHovered: false,
-        isFocused: false,
-        isUrgent: true,
-        showAmbientLabels: false,
-      }),
-    ).toBe(true);
-    expect(
-      shouldShowSatelliteLabel({
-        systemSatelliteCount: 39,
-        systemUrgentCount: 5,
+        systemUrgentCount: 6,
+        urgentRank: MAX_DENSE_URGENT_LABELS,
         isSelected: false,
         isHovered: false,
         isFocused: false,
@@ -923,5 +933,267 @@ describe("constellationScene", () => {
         showAmbientLabels: false,
       }),
     ).toBe(false);
+  });
+
+  it("ranks urgent seats failed > needs_you > paused (then recency) and exposes remaining urgent count during a 6-urgent 39-agent storm", () => {
+    const t1 = makeThreadShell("storm-39", {
+      projectId: "proj-a",
+      title: "Failure storm",
+      status: "running",
+    });
+    const seats = [
+      // 2 paused (older & newer)
+      seat("storm-39", "p-old", {
+        title: "Paused old",
+        phase: "interrupted",
+        workState: "paused",
+        pause: {
+          reason: "turn_limit",
+          sourceRunId: "run-1",
+          requiredNativeSessionId: null,
+          canContinueInSession: true,
+          partialSummary: null,
+          remainingContinuations: 1,
+        },
+        updatedAtMs: T0_MS + 100,
+      }),
+      seat("storm-39", "p-new", {
+        title: "Paused new",
+        phase: "interrupted",
+        workState: "paused",
+        pause: {
+          reason: "turn_limit",
+          sourceRunId: "run-1",
+          requiredNativeSessionId: null,
+          canContinueInSession: true,
+          partialSummary: null,
+          remainingContinuations: 1,
+        },
+        updatedAtMs: T0_MS + 500,
+      }),
+      // 2 needs_you (older & newer)
+      seat("storm-39", "n-old", {
+        title: "Needs old",
+        phase: "awaiting_approval",
+        updatedAtMs: T0_MS + 200,
+      }),
+      seat("storm-39", "n-new", {
+        title: "Needs new",
+        phase: "awaiting_approval",
+        updatedAtMs: T0_MS + 600,
+      }),
+      // 2 failed (older & newer)
+      seat("storm-39", "f-old", {
+        title: "Failed old",
+        phase: "failed",
+        updatedAtMs: T0_MS + 300,
+        completedAtMs: T0_MS + 300,
+      }),
+      seat("storm-39", "f-new", {
+        title: "Failed new",
+        phase: "failed",
+        updatedAtMs: T0_MS + 700,
+        completedAtMs: T0_MS + 700,
+      }),
+      // 33 routine workers
+      ...Array.from({ length: 33 }, (_, i) =>
+        seat("storm-39", `w-${String(i).padStart(2, "0")}`, {
+          title: `Worker ${i}`,
+          phase: "tool_running",
+        }),
+      ),
+    ];
+
+    const scene = buildConstellationScene(buildSystems([t1], seats), {
+      width: 1440,
+      height: 820,
+    });
+    const sys = scene.systems[0]!;
+    expect(sys.satellites).toHaveLength(39);
+    expect(sys.urgentCount).toBe(6);
+    expect(sys.hiddenUrgentLabelCount).toBe(2);
+
+    const ranking = rankUrgentSatellites(sys.satellites);
+    expect(ranking.totalUrgent).toBe(6);
+    expect(ranking.hiddenUrgentCount).toBe(2);
+    expect(ranking.rankById.get("seat:storm-39/f-new")).toBe(0);
+    expect(ranking.rankById.get("seat:storm-39/f-old")).toBe(1);
+    expect(ranking.rankById.get("seat:storm-39/n-new")).toBe(2);
+    expect(ranking.rankById.get("seat:storm-39/n-old")).toBe(3);
+    expect(ranking.rankById.get("seat:storm-39/p-new")).toBe(4);
+    expect(ranking.rankById.get("seat:storm-39/p-old")).toBe(5);
+  });
+
+  it("maintains uniform per-shell angular separation when adding seat 39 after advancing 38 seats by 2.8s", () => {
+    const t1 = makeThreadShell("regroup-39", {
+      projectId: "proj-a",
+      title: "Regroup swarm",
+      status: "running",
+    });
+    const makeSeats = (count: number) =>
+      Array.from({ length: count }, (_, i) =>
+        seat("regroup-39", `agent-${String(i).padStart(2, "0")}`, {
+          title: `Agent ${i}`,
+          phase: "tool_running",
+        }),
+      );
+
+    const scene38 = buildConstellationScene(buildSystems([t1], makeSeats(38)), {
+      width: 1440,
+      height: 820,
+    });
+    // Advance 2.8s (28 steps of 0.1s) on the 38-seat swarm.
+    let offsets: ReadonlyMap<string, number> = new Map();
+    for (let step = 0; step < 28; step += 1) {
+      offsets = advanceOrbitalOffsets(scene38, offsets, new Map(), 0.1);
+    }
+
+    // Add seat 39, triggering shell regrouping across concentric rings.
+    const scene39 = buildConstellationScene(buildSystems([t1], makeSeats(39)), {
+      width: 1440,
+      height: 820,
+    });
+    const rebased = rebaseOrbitalOffsets(scene39, offsets);
+    const frame39 = evaluateOrbitalFrame(scene39, rebased);
+    const liveSats = frame39.systems[0]!.satellites;
+    expect(liveSats).toHaveLength(39);
+
+    // Every pair of satellites across all 39 seats must maintain wide separation (no 0.15px collisions).
+    let minPairDist = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < liveSats.length; i += 1) {
+      for (let j = i + 1; j < liveSats.length; j += 1) {
+        const d = Math.hypot(
+          liveSats[i]!.point.x - liveSats[j]!.point.x,
+          liveSats[i]!.point.y - liveSats[j]!.point.y,
+        );
+        if (d < minPairDist) minPairDist = d;
+      }
+    }
+    expect(minPairDist).toBeGreaterThanOrEqual(20);
+
+    // Within every shell, angular gaps between consecutive sorted angles must be strictly uniform (TAU / N).
+    const byShell = new Map<number, number[]>();
+    for (const sat of liveSats) {
+      const normalized = ((sat.angleRad % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+      const list = byShell.get(sat.mark.shellIndex) ?? [];
+      list.push(normalized);
+      byShell.set(sat.mark.shellIndex, list);
+    }
+    for (const angles of byShell.values()) {
+      angles.sort((a, b) => a - b);
+      const expectedStep = (Math.PI * 2) / angles.length;
+      for (let i = 0; i < angles.length; i += 1) {
+        const next = i + 1 < angles.length ? angles[i + 1]! : angles[0]! + Math.PI * 2;
+        expect(next - angles[i]!).toBeCloseTo(expectedStep, 5);
+      }
+    }
+  });
+
+  it("promotes overflowing 38 nested delegates onto primary concentric rings so dots never pile up at 4px spacing", () => {
+    const root = makeThreadShell("nest-root", {
+      projectId: "proj-a",
+      title: "Nested orchestrator",
+      status: "running",
+    });
+    const childThread = makeThreadShell("nest-lead-thread", {
+      projectId: "proj-a",
+      title: "Lead thread",
+      status: "running",
+      lineage: {
+        parentThreadId: "nest-root",
+        relationshipToParent: "subagent",
+        rootThreadId: "nest-root",
+      },
+    });
+    const lead = seat("nest-root", "lead", {
+      childThreadId: "nest-lead-thread",
+      title: "Lead coordinator",
+      phase: "tool_running",
+    });
+    const delegates38 = Array.from({ length: 38 }, (_, i) =>
+      seat("nest-lead-thread", `del-${String(i).padStart(2, "0")}`, {
+        title: `Delegate ${i}`,
+        phase: "tool_running",
+      }),
+    );
+
+    const scene = buildConstellationScene(
+      buildSystems([root, childThread], [lead, ...delegates38]),
+      { width: 1440, height: 820 },
+    );
+    const sys = scene.systems.find((entry) => entry.threadId === "nest-root")!;
+    expect(sys.overflow).toBeNull();
+    expect(sys.satellites).toHaveLength(39);
+    expect(sys.shellRadii.length).toBeGreaterThanOrEqual(3);
+
+    // Every nested delegate keeps nested=true metadata even when promoted to primary concentric rings.
+    const nestedMarks = sys.satellites.filter((sat) =>
+      sat.node.agent.subagentId.startsWith("del-"),
+    );
+    expect(nestedMarks).toHaveLength(38);
+    expect(nestedMarks.every((sat) => sat.nested)).toBe(true);
+
+    const frame = evaluateOrbitalFrame(scene, new Map());
+    const liveSats = frame.systems.find((entry) => entry.mark.threadId === "nest-root")!.satellites;
+    let minPairDist = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < liveSats.length; i += 1) {
+      for (let j = i + 1; j < liveSats.length; j += 1) {
+        const d = Math.hypot(
+          liveSats[i]!.point.x - liveSats[j]!.point.x,
+          liveSats[i]!.point.y - liveSats[j]!.point.y,
+        );
+        if (d < minPairDist) minPairDist = d;
+      }
+    }
+    expect(minPairDist).toBeGreaterThanOrEqual(20);
+  });
+
+  it("prioritizes visible star cores and bounds satellite hit radii across 9 systems x 48 seats at 740x440", () => {
+    const threads = Array.from({ length: 9 }, (_, sysIdx) =>
+      makeThreadShell(`sys-${sysIdx}`, {
+        projectId: `proj-${sysIdx % 3}`,
+        title: `Orchestrator ${sysIdx}`,
+        status: "running",
+        createdAt: `2026-11-27T10:0${sysIdx}:00.000Z`,
+      }),
+    );
+    const seats = threads.flatMap((thread, sysIdx) =>
+      Array.from({ length: 48 }, (_, seatIdx) =>
+        seat(thread.id, `s-${sysIdx}-${String(seatIdx).padStart(2, "0")}`, {
+          title: `Seat ${seatIdx}`,
+          phase: "tool_running",
+        }),
+      ),
+    );
+
+    const scene = buildConstellationScene(buildSystems(threads, seats), {
+      width: 740,
+      height: 440,
+    });
+    const fit = computeFitCamera(scene, 740, 440);
+    const frame = evaluateOrbitalFrame(scene, new Map());
+
+    expect(scene.systems).toHaveLength(9);
+    for (const liveSys of frame.systems) {
+      const sys = liveSys.mark;
+      expect(sys.satellites).toHaveLength(48);
+
+      // Clicking the star core center and points inside coreRadius must ALWAYS hit the star core, never a seat.
+      const centerHit = hitTestConstellation(scene, frame, sys.center, fit.zoom);
+      expect(centerHit?.kind).toBe("thread");
+      expect(centerHit?.mark.id).toBe(sys.id);
+
+      const insideCorePt = { x: sys.center.x + sys.coreRadius * 0.75, y: sys.center.y };
+      const insideCoreHit = hitTestConstellation(scene, frame, insideCorePt, fit.zoom);
+      expect(insideCoreHit?.kind).toBe("thread");
+      expect(insideCoreHit?.mark.id).toBe(sys.id);
+
+      // Every satellite center still resolves accurately to its own seat.
+      for (const liveSat of liveSys.satellites) {
+        const satHit = hitTestConstellation(scene, frame, liveSat.point, fit.zoom);
+        expect(satHit?.kind).toBe("seat");
+        expect(satHit?.mark.id).toBe(liveSat.mark.id);
+      }
+    }
   });
 });

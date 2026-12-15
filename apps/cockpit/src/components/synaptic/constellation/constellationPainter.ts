@@ -1,6 +1,8 @@
 import type { CanonicalProviderKey } from "../../../state/providerOptions.ts";
 import {
+  isDenseLabelSystem,
   isDenseSwarmSystem,
+  rankUrgentSatellites,
   resolveMarkAnchor,
   shouldShowSatelliteLabel,
   type CollisionMark,
@@ -132,6 +134,22 @@ export interface PlacedSatelliteCallout {
   readonly isFailed: boolean;
   readonly isInteractive: boolean;
   readonly dimmed: boolean;
+}
+
+export interface PlacedUrgentOverflowBadge {
+  readonly id: string;
+  readonly threadId: string;
+  readonly count: number;
+  readonly text: string;
+  readonly rect: StarScreenRect;
+  readonly padX: number;
+  readonly hasFailed: boolean;
+  readonly dimmed: boolean;
+}
+
+export interface SatelliteCalloutLayout {
+  readonly callouts: ReadonlyArray<PlacedSatelliteCallout>;
+  readonly urgentBadges: ReadonlyArray<PlacedUrgentOverflowBadge>;
 }
 
 export interface SatelliteCalloutLayoutOptions {
@@ -1002,9 +1020,11 @@ export function computeCollisionPillLayout(
 }
 
 export function formatSatelliteCalloutText(
-  mark: Pick<SatelliteMark, "state" | "shortLabel" | "providerLabel">,
+  mark: Pick<SatelliteMark, "state" | "label" | "shortLabel" | "providerLabel">,
   labels: Pick<StarPaintLabels, "needsYou" | "paused" | "failed">,
+  interactive = false,
 ): string {
+  const displayLabel = interactive ? mark.label : mark.shortLabel;
   const badge =
     mark.state === "paused"
       ? labels.paused
@@ -1014,14 +1034,15 @@ export function formatSatelliteCalloutText(
           ? labels.failed
           : null;
   return badge !== null
-    ? `${mark.shortLabel} · ${badge}`
-    : `${mark.providerLabel.toLowerCase()} · ${mark.shortLabel}`;
+    ? `${displayLabel} · ${badge}`
+    : `${mark.providerLabel.toLowerCase()} · ${displayLabel}`;
 }
 
 /**
  * Shared screen-space satellite callout placement for both Canvas and SVG tiers.
- * Dense star systems (>8 satellites) suppress routine ambient labels while immediately
- * revealing hovered, keyboard-focused, selected, and <=4 urgent callouts.
+ * Dense star systems (>8 satellites) suppress routine ambient labels while always keeping
+ * top MAX_DENSE_URGENT_LABELS (4) urgent callouts (failed > needs_you > paused), exposing a
+ * compact +N urgent badge for any remaining urgent seats, and revealing full mark.label on interaction.
  */
 export function computeSatelliteCalloutLayout(
   scene: ConstellationScene,
@@ -1031,7 +1052,7 @@ export function computeSatelliteCalloutLayout(
   viewportHeight: number,
   pillLayout: CollisionPillLayout,
   options: SatelliteCalloutLayoutOptions,
-): ReadonlyArray<PlacedSatelliteCallout> {
+): SatelliteCalloutLayout {
   const {
     selectedId,
     selectedThreadId,
@@ -1045,6 +1066,7 @@ export function computeSatelliteCalloutLayout(
   const placedLabels: StarScreenRect[] = [...plateObstacles, ...pills.map((pill) => pill.rect)];
   const showBaseAmbient = camera.zoom >= 0.72 && scene.systems.length <= 6;
   const callouts: PlacedSatelliteCallout[] = [];
+  const urgentBadges: PlacedUrgentOverflowBadge[] = [];
 
   for (const liveSys of frame.systems) {
     const sys = liveSys.mark;
@@ -1052,22 +1074,19 @@ export function computeSatelliteCalloutLayout(
     const isSystemHovered = hoveredThreadId === sys.threadId;
     const dimmed = selectedThreadId !== null && !isSystemSelected;
     const systemSatelliteCount = liveSys.satellites.length;
-    let systemUrgentCount = 0;
-    for (const sat of liveSys.satellites) {
-      const state = sat.mark.state;
-      if (state === "failed" || state === "needs_you" || state === "paused") {
-        systemUrgentCount += 1;
-      }
-    }
+    const urgentRanking = rankUrgentSatellites(liveSys.satellites.map((sat) => sat.mark));
+    const systemUrgentCount = urgentRanking.totalUrgent;
     const showAmbientLabels = showBaseAmbient || isSystemSelected || isSystemHovered;
 
-    // Place interactive and urgent callouts first so they always claim unblocked screen space.
+    // Place interactive and highest-priority urgent callouts first so they always claim unblocked space.
     const candidatesToPlace: Array<{
       readonly liveSat: LiveSatellitePosition;
       readonly isAttention: boolean;
       readonly isFailed: boolean;
+      readonly isUrgent: boolean;
       readonly isInteractive: boolean;
       readonly priority: number;
+      readonly urgentRank: number;
     }> = [];
     for (const liveSat of liveSys.satellites) {
       const { mark } = liveSat;
@@ -1077,10 +1096,12 @@ export function computeSatelliteCalloutLayout(
       const isSelected = selectedId === mark.id;
       const isHovered = hoveredId === mark.id;
       const isFocused = focusedId === mark.id;
+      const urgentRank = urgentRanking.rankById.get(mark.id);
       if (
         !shouldShowSatelliteLabel({
           systemSatelliteCount,
           systemUrgentCount,
+          ...(urgentRank !== undefined ? { urgentRank } : {}),
           isSelected,
           isHovered,
           isFocused,
@@ -1092,15 +1113,26 @@ export function computeSatelliteCalloutLayout(
       }
       const isInteractive = isSelected || isHovered || isFocused;
       const priority = isInteractive ? 0 : isUrgent ? 1 : 2;
-      candidatesToPlace.push({ liveSat, isAttention, isFailed, isInteractive, priority });
+      candidatesToPlace.push({
+        liveSat,
+        isAttention,
+        isFailed,
+        isUrgent,
+        isInteractive,
+        priority,
+        urgentRank: urgentRank ?? Number.MAX_SAFE_INTEGER,
+      });
     }
-    candidatesToPlace.sort((left, right) => left.priority - right.priority);
+    candidatesToPlace.sort(
+      (left, right) => left.priority - right.priority || left.urgentRank - right.urgentRank,
+    );
 
+    const shownUrgentIds = new Set<string>();
     for (const entry of candidatesToPlace) {
-      const { liveSat, isAttention, isFailed, isInteractive } = entry;
+      const { liveSat, isAttention, isFailed, isUrgent, isInteractive } = entry;
       const { mark, angleRad, point } = liveSat;
       const isMoon = mark.parentSeatId !== null;
-      const text = formatSatelliteCalloutText(mark, labels);
+      const text = formatSatelliteCalloutText(mark, labels, isInteractive);
       const font = `500 ${isMoon ? 9.5 : 10.5}px ${MONO_FONT}`;
       const textW =
         measureTextWidth !== undefined
@@ -1145,7 +1177,14 @@ export function computeSatelliteCalloutLayout(
       }
       const keepForced = isInteractive || isAttention || isFailed;
       if (!keepForced && bestPenalty > 400) continue;
+      if (isInteractive && bestRect.w <= viewportWidth - 16) {
+        bestRect = {
+          ...bestRect,
+          x: Math.max(8, Math.min(viewportWidth - bestRect.w - 8, bestRect.x)),
+        };
+      }
       placedLabels.push(bestRect);
+      if (isUrgent) shownUrgentIds.add(mark.id);
       callouts.push({
         id: mark.id,
         threadId: sys.threadId,
@@ -1160,9 +1199,62 @@ export function computeSatelliteCalloutLayout(
         dimmed,
       });
     }
+
+    if (isDenseLabelSystem(systemSatelliteCount) && systemUrgentCount > shownUrgentIds.size) {
+      const remaining = systemUrgentCount - shownUrgentIds.size;
+      let hasFailed = false;
+      for (const liveSat of liveSys.satellites) {
+        if (liveSat.mark.state === "failed" && !shownUrgentIds.has(liveSat.mark.id)) {
+          hasFailed = true;
+          break;
+        }
+      }
+      const text = `+${remaining} urgent`;
+      const font = `600 9.5px ${MONO_FONT}`;
+      const textW =
+        measureTextWidth !== undefined ? measureTextWidth(text, font) : text.length * 5.9;
+      const padX = 6;
+      const pillW = Math.round((textW + padX * 2) * 100) / 100;
+      const pillH = 16;
+      const coreScreen = worldToScreen(sys.center, camera);
+      const coreOffset = Math.max(18, (sys.coreRadius + 10) * camera.zoom);
+      const badgeCandidates: ReadonlyArray<StarScreenRect> = [
+        { x: coreScreen.x - pillW / 2, y: coreScreen.y - coreOffset - pillH, w: pillW, h: pillH },
+        { x: coreScreen.x + coreOffset, y: coreScreen.y - pillH / 2, w: pillW, h: pillH },
+        { x: coreScreen.x - coreOffset - pillW, y: coreScreen.y - pillH / 2, w: pillW, h: pillH },
+        { x: coreScreen.x - pillW / 2, y: coreScreen.y + coreOffset, w: pillW, h: pillH },
+      ];
+      let bestRect = badgeCandidates[0]!;
+      let bestPenalty = Number.POSITIVE_INFINITY;
+      for (const candidate of badgeCandidates) {
+        const score = scoreLabelRect(
+          candidate,
+          obstacles,
+          placedLabels,
+          viewportWidth,
+          viewportHeight,
+        );
+        if (score < bestPenalty) {
+          bestPenalty = score;
+          bestRect = candidate;
+          if (score === 0) break;
+        }
+      }
+      placedLabels.push(bestRect);
+      urgentBadges.push({
+        id: `urgent-overflow:${sys.threadId}`,
+        threadId: sys.threadId,
+        count: remaining,
+        text,
+        rect: bestRect,
+        padX,
+        hasFailed,
+        dimmed,
+      });
+    }
   }
 
-  return callouts;
+  return { callouts, urgentBadges };
 }
 
 function drawChamferedRect(
@@ -2041,8 +2133,8 @@ export function paintConstellationLive(
     ctx.restore();
   }
 
-  // Paint de-overlapped satellite callouts (dense systems >8 suppress routine ambient labels).
-  const satelliteCallouts = computeSatelliteCalloutLayout(
+  // Paint de-overlapped satellite callouts & compact +N urgent overflow badges.
+  const { callouts: satelliteCallouts, urgentBadges } = computeSatelliteCalloutLayout(
     scene,
     frame,
     camera,
@@ -2084,6 +2176,23 @@ export function paintConstellationLive(
         : rgba(tokens.inkPrimary, isInteractive ? 0.98 : 0.88);
     ctx.textBaseline = "middle";
     ctx.fillText(text, rect.x + padX, rect.y + rect.h / 2 + 0.5);
+    ctx.restore();
+  }
+  for (const badge of urgentBadges) {
+    const toneColor = badge.hasFailed ? tokens.rose : tokens.amber;
+    ctx.save();
+    ctx.globalAlpha = badge.dimmed ? 0.34 : 1;
+    drawRoundedRect(ctx, badge.rect.x, badge.rect.y, badge.rect.w, badge.rect.h, 4);
+    ctx.fillStyle = rgba(tokens.panel, 0.96);
+    ctx.fill();
+    ctx.strokeStyle = rgba(toneColor, 0.78);
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+
+    ctx.font = `600 9.5px ${MONO_FONT}`;
+    ctx.fillStyle = rgba(toneColor, 0.98);
+    ctx.textBaseline = "middle";
+    ctx.fillText(badge.text, badge.rect.x + badge.padX, badge.rect.y + badge.rect.h / 2 + 0.5);
     ctx.restore();
   }
 

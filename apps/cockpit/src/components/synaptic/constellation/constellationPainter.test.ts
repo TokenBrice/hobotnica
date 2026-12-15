@@ -1108,4 +1108,208 @@ describe("constellationPainter", () => {
     // Compact outer casing radius is 4.5 + 1.5 = 6.0 (vs 6.4 + 2 = 8.4 in non-dense mode).
     expect(Math.max(...dotRadii)).toBeCloseTo(6, 1);
   });
+
+  it("paints top 4 urgent callouts (failed > needs_you > paused) plus +2 urgent badge during a 6-urgent 39-agent storm, and renders full mark.label on interaction", () => {
+    const t1 = makeThreadShell("t-storm", {
+      projectId: "proj-a",
+      title: "Failure storm",
+      status: "running",
+    });
+    const entries: Record<string, ReturnType<typeof makeTelemetryEntry>> = {
+      "f-1": makeTelemetryEntry({
+        key: "f-1",
+        owningThreadId: "t-storm",
+        subagentId: "f-1",
+        childThreadId: null,
+        role: "fail-alpha",
+        title: "Alpha crash",
+        phase: "failed",
+        updatedAtMs: T0_MS + 400,
+        completedAtMs: T0_MS + 400,
+      }),
+      "f-2": makeTelemetryEntry({
+        key: "f-2",
+        owningThreadId: "t-storm",
+        subagentId: "f-2",
+        childThreadId: null,
+        role: "fail-beta",
+        title: "Beta crash",
+        phase: "failed",
+        updatedAtMs: T0_MS + 300,
+        completedAtMs: T0_MS + 300,
+      }),
+      "n-1": makeTelemetryEntry({
+        key: "n-1",
+        owningThreadId: "t-storm",
+        subagentId: "n-1",
+        childThreadId: null,
+        role: "need-alpha",
+        title: "Approve migration",
+        phase: "awaiting_approval",
+        updatedAtMs: T0_MS + 250,
+      }),
+      "n-2": makeTelemetryEntry({
+        key: "n-2",
+        owningThreadId: "t-storm",
+        subagentId: "n-2",
+        childThreadId: null,
+        role: "need-beta",
+        title: "Approve deploy",
+        phase: "awaiting_approval",
+        updatedAtMs: T0_MS + 200,
+      }),
+      "p-1": makeTelemetryEntry({
+        key: "p-1",
+        owningThreadId: "t-storm",
+        subagentId: "p-1",
+        childThreadId: null,
+        role: "pause-alpha",
+        title: "Paused one",
+        phase: "interrupted",
+        workState: "paused",
+        pause: {
+          reason: "turn_limit",
+          sourceRunId: "run-1",
+          requiredNativeSessionId: null,
+          canContinueInSession: true,
+          partialSummary: null,
+          remainingContinuations: 1,
+        },
+        updatedAtMs: T0_MS + 150,
+      }),
+      "p-2": makeTelemetryEntry({
+        key: "p-2",
+        owningThreadId: "t-storm",
+        subagentId: "p-2",
+        childThreadId: null,
+        role: "pause-beta",
+        title: "Paused two",
+        phase: "interrupted",
+        workState: "paused",
+        pause: {
+          reason: "turn_limit",
+          sourceRunId: "run-1",
+          requiredNativeSessionId: null,
+          canContinueInSession: true,
+          partialSummary: null,
+          remainingContinuations: 1,
+        },
+        updatedAtMs: T0_MS + 100,
+      }),
+    };
+    // 33 routine workers sharing identical "reviewer" role with distinct titles to test full mark.label on interaction.
+    for (let i = 0; i < 33; i += 1) {
+      entries[`w-${i}`] = makeTelemetryEntry({
+        key: `w-${i}`,
+        owningThreadId: "t-storm",
+        subagentId: `w-${i}`,
+        childThreadId: null,
+        role: "reviewer",
+        title: `Shard audit #${i}`,
+        phase: "tool_running",
+      });
+    }
+    const source: ConstellationSourceState = {
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: { "proj-a": makeProject({ id: "proj-a", title: "hobotnica" }) },
+        threadsById: { "t-storm": t1 },
+      },
+      activeThread: createInitialActiveThreadState(),
+      subagentTelemetryByKey: entries,
+      threadSubagentsByThreadId: {},
+      providers: [makeClaudeProvider()],
+    };
+    const scene = buildConstellationScene(selectConstellationSystems(source), {
+      width: 1440,
+      height: 820,
+    });
+    const frame = evaluateOrbitalFrame(scene, new Map());
+    const labels = {
+      sharedEdit: "shared edit",
+      needsYou: "NEEDS YOU",
+      paused: "PAUSED",
+      failed: "FAILED",
+    };
+
+    // 1. Ambient failure storm: top 4 urgent (2 failed + 2 needs_you) ALWAYS paint plus "+2 urgent" badge.
+    const stormMock = makeMockCanvasContext();
+    paintConstellationLive(stormMock.ctx, 1440, 820, scene, frame, {
+      palette: createStarPalette(),
+      rich: false,
+      camera: IDENTITY_CAMERA,
+      selectedId: null,
+      selectedThreadId: null,
+      focusedId: null,
+      hoveredId: null,
+      hoveredThreadId: null,
+      inspectorPort: null,
+      labels,
+    });
+    const stormTexts = (stormMock.ctx.fillText as ReturnType<typeof vi.fn>).mock.calls.map((args) =>
+      String(args[0]),
+    );
+    expect(stormTexts).toHaveLength(5);
+    expect(stormTexts.some((text) => text.includes("fail-alpha") && text.includes("FAILED"))).toBe(
+      true,
+    );
+    expect(stormTexts.some((text) => text.includes("fail-beta") && text.includes("FAILED"))).toBe(
+      true,
+    );
+    expect(
+      stormTexts.some((text) => text.includes("need-alpha") && text.includes("NEEDS YOU")),
+    ).toBe(true);
+    expect(
+      stormTexts.some((text) => text.includes("need-beta") && text.includes("NEEDS YOU")),
+    ).toBe(true);
+    expect(stormTexts.some((text) => text.includes("pause-"))).toBe(false);
+    expect(stormTexts).toContain("+2 urgent");
+
+    // 2. Hovering, keyboard-focusing, or selecting identical-role satellites renders FULL mark.label.
+    const targetA = scene.systems[0]!.satellites.find((s) => s.node.agent.subagentId === "w-7")!;
+    const targetB = scene.systems[0]!.satellites.find((s) => s.node.agent.subagentId === "w-19")!;
+    expect(targetA.shortLabel).toBe("reviewer");
+    expect(targetB.shortLabel).toBe("reviewer");
+    expect(targetA.label).toBe("reviewer · Shard audit #7");
+    expect(targetB.label).toBe("reviewer · Shard audit #19");
+
+    for (const mode of ["hovered", "focused", "selected"] as const) {
+      const mockA = makeMockCanvasContext();
+      paintConstellationLive(mockA.ctx, 1440, 820, scene, frame, {
+        palette: createStarPalette(),
+        rich: false,
+        camera: IDENTITY_CAMERA,
+        selectedId: mode === "selected" ? targetA.id : null,
+        selectedThreadId: mode === "selected" ? "t-storm" : null,
+        focusedId: mode === "focused" ? targetA.id : null,
+        hoveredId: mode === "hovered" ? targetA.id : null,
+        hoveredThreadId: mode === "hovered" ? "t-storm" : null,
+        inspectorPort: null,
+        labels,
+      });
+      const textsA = (mockA.ctx.fillText as ReturnType<typeof vi.fn>).mock.calls.map((args) =>
+        String(args[0]),
+      );
+      expect(textsA.some((text) => text.includes(targetA.label))).toBe(true);
+
+      const mockB = makeMockCanvasContext();
+      paintConstellationLive(mockB.ctx, 1440, 820, scene, frame, {
+        palette: createStarPalette(),
+        rich: false,
+        camera: IDENTITY_CAMERA,
+        selectedId: mode === "selected" ? targetB.id : null,
+        selectedThreadId: mode === "selected" ? "t-storm" : null,
+        focusedId: mode === "focused" ? targetB.id : null,
+        hoveredId: mode === "hovered" ? targetB.id : null,
+        hoveredThreadId: mode === "hovered" ? "t-storm" : null,
+        inspectorPort: null,
+        labels,
+      });
+      const textsB = (mockB.ctx.fillText as ReturnType<typeof vi.fn>).mock.calls.map((args) =>
+        String(args[0]),
+      );
+      expect(textsB.some((text) => text.includes(targetB.label))).toBe(true);
+    }
+  });
 });

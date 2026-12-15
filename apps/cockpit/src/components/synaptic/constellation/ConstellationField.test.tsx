@@ -25,7 +25,11 @@ import {
 } from "../../../testUtils/cockpitFixtures.ts";
 import { ConstellationField, type ConstellationFieldProps } from "./ConstellationField.tsx";
 import { computeCollisionPillLayout, worldToScreen } from "./constellationPainter.ts";
-import { buildConstellationScene, evaluateOrbitalFrame } from "./constellationScene.ts";
+import {
+  buildConstellationScene,
+  computeFitCamera,
+  evaluateOrbitalFrame,
+} from "./constellationScene.ts";
 
 function makeSystems(withActiveOrbit = true) {
   const t1 = makeThreadShell("t1", {
@@ -1291,34 +1295,50 @@ describe("ConstellationField", () => {
     const firstCircle = container.querySelector<SVGCircleElement>(".syn-star-svg-sat circle")!;
     expect(firstCircle.getAttribute("r")).toBe("4.5");
 
-    // 3. Hovering a satellite hit button immediately reveals its SVG callout label; leaving hides it.
+    // 3. Hovering a satellite via SVG nearest-mark pointer routing reveals its full SVG callout label; leaving hides it.
+    const stageEl = container.querySelector<HTMLElement>('[data-slot="constellation-field"]')!;
+    vi.spyOn(stageEl, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 1200,
+      height: 720,
+      right: 1200,
+      bottom: 720,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
     const satBtn = container.querySelector<HTMLButtonElement>(
       '[data-star-id="seat:t-swarm/a-12"]',
     )!;
+    const satX = Number.parseFloat(satBtn.style.left);
+    const satY = Number.parseFloat(satBtn.style.top);
     act(() => {
-      satBtn.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+      stageEl.dispatchEvent(
+        new PointerEvent("pointermove", { bubbles: true, clientX: satX, clientY: satY }),
+      );
     });
     const hoveredLabels = container.querySelectorAll('[data-slot="constellation-svg-sat-label"]');
     expect(hoveredLabels).toHaveLength(1);
     expect(hoveredLabels[0]?.getAttribute("data-sat-id")).toBe("seat:t-swarm/a-12");
-    expect(hoveredLabels[0]?.textContent).toContain("worker-12");
+    expect(hoveredLabels[0]?.textContent).toContain("worker-12 · Task 12");
 
     act(() => {
-      satBtn.dispatchEvent(new PointerEvent("pointerout", { bubbles: true }));
+      stageEl.dispatchEvent(new PointerEvent("pointerout", { bubbles: true }));
     });
     expect(container.querySelectorAll('[data-slot="constellation-svg-sat-label"]')).toHaveLength(0);
 
-    // 4. Keyboard-focusing a satellite immediately reveals its SVG callout label; blur hides it.
+    // 4. Keyboard-focusing a satellite immediately reveals its full SVG callout label; blur hides it.
     act(() => satBtn.focus());
     expect(container.querySelectorAll('[data-slot="constellation-svg-sat-label"]')).toHaveLength(1);
     expect(
       container.querySelector('[data-slot="constellation-svg-sat-label"]')?.textContent,
-    ).toContain("worker-12");
+    ).toContain("worker-12 · Task 12");
 
     act(() => satBtn.blur());
     expect(container.querySelectorAll('[data-slot="constellation-svg-sat-label"]')).toHaveLength(0);
 
-    // 5. Selecting a satellite immediately renders its SVG callout label.
+    // 5. Selecting a satellite immediately renders its full SVG callout label.
     renderField({
       systems: swarm39,
       selection: { kind: "seat", threadId: "t-swarm", taskId: "t-swarm/a-25" },
@@ -1326,6 +1346,344 @@ describe("ConstellationField", () => {
     const selectedLabels = container.querySelectorAll('[data-slot="constellation-svg-sat-label"]');
     expect(selectedLabels).toHaveLength(1);
     expect(selectedLabels[0]?.getAttribute("data-sat-id")).toBe("seat:t-swarm/a-25");
-    expect(selectedLabels[0]?.textContent).toContain("worker-25");
+    expect(selectedLabels[0]?.textContent).toContain("worker-25 · Task 25");
+  });
+
+  it("routes 4x96 SVG pointer hover and clicks through nearest-mark hit testing with full mark.label while keeping keyboard buttons intact", () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1200);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(720);
+    const threads = Array.from({ length: 4 }, (_, sysIdx) =>
+      makeThreadShell(`svg-sys-${sysIdx}`, {
+        projectId: `proj-${sysIdx % 2}`,
+        title: `Cluster ${sysIdx}`,
+        status: "running",
+        createdAt: `2026-11-27T10:0${sysIdx}:00.000Z`,
+      }),
+    );
+    const entries: Record<string, ReturnType<typeof makeTelemetryEntry>> = {};
+    for (let sysIdx = 0; sysIdx < threads.length; sysIdx += 1) {
+      const tid = threads[sysIdx]!.id;
+      for (let i = 0; i < 96; i += 1) {
+        const sid = `s-${sysIdx}-${String(i).padStart(2, "0")}`;
+        entries[sid] = makeTelemetryEntry({
+          key: sid,
+          owningThreadId: tid,
+          subagentId: sid,
+          childThreadId: null,
+          role: "reviewer",
+          title: `Cluster ${sysIdx} Task ${i}`,
+          phase: "tool_running",
+        });
+      }
+    }
+    const source: ConstellationSourceState = {
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: {
+          "proj-0": makeProject({ id: "proj-0", title: "alpha" }),
+          "proj-1": makeProject({ id: "proj-1", title: "beta" }),
+        },
+        threadsById: Object.fromEntries(threads.map((th) => [th.id, th])),
+      },
+      activeThread: createInitialActiveThreadState(),
+      subagentTelemetryByKey: entries,
+      threadSubagentsByThreadId: {},
+      providers: [makeClaudeProvider()],
+    };
+    const systems = selectConstellationSystems(source);
+    const onSelect = vi.fn();
+    renderField({ systems, onSelect });
+
+    const stage = container.querySelector<HTMLElement>('[data-slot="constellation-field"]')!;
+    expect(stage.dataset.renderTier).toBe("svg");
+    vi.spyOn(stage, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 1200,
+      height: 720,
+      right: 1200,
+      bottom: 720,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    // A11y layer stays in DOM with all 4 cores + 384 seat buttons for keyboard accessibility, while pointer routing uses stage hit-testing.
+    const a11yLayer = container.querySelector<HTMLElement>(".syn-star-a11y-layer")!;
+    expect(a11yLayer.dataset.pointerMode).toBe("svg");
+    const seatButtons = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('.syn-star-hit[data-star-kind="seat"]'),
+    );
+    expect(seatButtons).toHaveLength(384);
+
+    // Find an earlier satellite button whose center lies inside a later button's 34x34px bounding box (<=17px away).
+    const scene = buildConstellationScene(systems, { width: 1200, height: 720 });
+    const fit = computeFitCamera(scene, 1200, 720);
+    const frame = evaluateOrbitalFrame(scene, new Map());
+    let earlierPair: {
+      readonly earlierId: string;
+      readonly earlierThreadId: string;
+      readonly earlierTaskId: string;
+      readonly earlierLabel: string;
+      readonly screenPt: { x: number; y: number };
+    } | null = null;
+    for (const liveSys of frame.systems) {
+      const sats = liveSys.satellites;
+      for (let i = 0; i < sats.length && earlierPair === null; i += 1) {
+        const ptA = worldToScreen(sats[i]!.point, fit);
+        for (let j = i + 1; j < sats.length; j += 1) {
+          const ptB = worldToScreen(sats[j]!.point, fit);
+          if (Math.abs(ptA.x - ptB.x) <= 16 && Math.abs(ptA.y - ptB.y) <= 16) {
+            earlierPair = {
+              earlierId: sats[i]!.mark.id,
+              earlierThreadId: sats[i]!.mark.threadId,
+              earlierTaskId: sats[i]!.mark.taskId,
+              earlierLabel: sats[i]!.mark.label,
+              screenPt: ptA,
+            };
+            break;
+          }
+        }
+      }
+    }
+    expect(earlierPair).not.toBeNull();
+
+    // Pointer hover at the earlier dot's center hits the earlier dot (NOT the later overlapping button) and renders full mark.label.
+    act(() => {
+      stage.dispatchEvent(
+        new PointerEvent("pointermove", {
+          bubbles: true,
+          clientX: earlierPair!.screenPt.x,
+          clientY: earlierPair!.screenPt.y,
+        }),
+      );
+    });
+    const hoveredLabel = container.querySelector('[data-slot="constellation-svg-sat-label"]');
+    expect(hoveredLabel?.getAttribute("data-sat-id")).toBe(earlierPair!.earlierId);
+    expect(hoveredLabel?.textContent).toContain(earlierPair!.earlierLabel);
+
+    // Pointer click at the earlier dot's center selects the exact earlier dot.
+    act(() => {
+      stage.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          button: 0,
+          pointerId: 11,
+          clientX: earlierPair!.screenPt.x,
+          clientY: earlierPair!.screenPt.y,
+        }),
+      );
+    });
+    expect(onSelect).toHaveBeenCalledWith({
+      kind: "seat",
+      threadId: earlierPair!.earlierThreadId,
+      taskId: earlierPair!.earlierTaskId,
+    });
+
+    // Keyboard focus on a seat button still works and reveals full mark.label.
+    const focusedBtn = container.querySelector<HTMLButtonElement>(
+      `[data-star-id="${earlierPair!.earlierId}"]`,
+    )!;
+    act(() => {
+      stage.dispatchEvent(new PointerEvent("pointerout", { bubbles: true }));
+      focusedBtn.focus();
+    });
+    expect(
+      container.querySelector('[data-slot="constellation-svg-sat-label"]')?.textContent,
+    ).toContain(earlierPair!.earlierLabel);
+  });
+
+  it("renders top 4 urgent SVG callouts and +2 urgent badge in a 6-urgent 39-agent failure storm, and rebases Canvas shells smoothly when adding seat 39 after 2.8s", () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1440);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(820);
+
+    // 1. SVG failure storm: 6 urgent seats in a 39-agent system keep top 4 labeled + "+2 urgent" badge.
+    const tStorm = makeThreadShell("svg-storm", {
+      projectId: "proj-a",
+      title: "SVG Storm",
+      status: "running",
+    });
+    const stormEntries: Record<string, ReturnType<typeof makeTelemetryEntry>> = {};
+    for (let i = 0; i < 39; i += 1) {
+      stormEntries[`st-${i}`] = makeTelemetryEntry({
+        key: `st-${i}`,
+        owningThreadId: "svg-storm",
+        subagentId: `st-${i}`,
+        childThreadId: null,
+        role: `seat-${String(i).padStart(2, "0")}`,
+        title: `Task ${i}`,
+        phase:
+          i < 2 ? "failed" : i < 4 ? "awaiting_approval" : i < 6 ? "interrupted" : "tool_running",
+        ...(i < 2
+          ? { completedAtMs: T0_MS + 300 - i * 10, updatedAtMs: T0_MS + 300 - i * 10 }
+          : {}),
+        ...(i >= 4 && i < 6
+          ? {
+              workState: "paused" as const,
+              pause: {
+                reason: "turn_limit" as const,
+                sourceRunId: "run-1",
+                requiredNativeSessionId: null,
+                canContinueInSession: true,
+                partialSummary: null,
+                remainingContinuations: 1,
+              },
+              updatedAtMs: T0_MS + 100,
+            }
+          : {}),
+      });
+    }
+    const stormSource: ConstellationSourceState = {
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: { "proj-a": makeProject({ id: "proj-a", title: "hobotnica" }) },
+        threadsById: { "svg-storm": tStorm },
+      },
+      activeThread: createInitialActiveThreadState(),
+      subagentTelemetryByKey: stormEntries,
+      threadSubagentsByThreadId: {},
+      providers: [makeClaudeProvider()],
+    };
+    renderField({ systems: selectConstellationSystems(stormSource) });
+    expect(container.querySelectorAll('[data-slot="constellation-svg-sat-label"]')).toHaveLength(4);
+    const urgentOverflow = container.querySelector<SVGGElement>(
+      '[data-slot="constellation-svg-urgent-overflow"]',
+    );
+    expect(urgentOverflow).not.toBeNull();
+    expect(urgentOverflow?.dataset.hiddenUrgentCount).toBe("2");
+    expect(urgentOverflow?.textContent).toBe("+2 urgent");
+
+    // 2. Canvas live orbit sharing: advance 38 moving seats by 2.8s via RAF, add seat 39, verify zero collisions.
+    const queue = new Map<number, FrameRequestCallback>();
+    let nextRafId = 1;
+    vi.stubGlobal(
+      "requestAnimationFrame",
+      vi.fn((cb: FrameRequestCallback) => {
+        const id = nextRafId++;
+        queue.set(id, cb);
+        return id;
+      }),
+    );
+    vi.stubGlobal(
+      "cancelAnimationFrame",
+      vi.fn((id: number) => {
+        queue.delete(id);
+      }),
+    );
+    const arcCalls: Array<[number, number, number, number, number]> = [];
+    const mockCtx = {
+      fillStyle: "",
+      strokeStyle: "",
+      lineWidth: 1,
+      lineCap: "butt",
+      globalAlpha: 1,
+      font: "",
+      textBaseline: "alphabetic",
+      save: vi.fn(),
+      restore: vi.fn(),
+      clearRect: vi.fn(),
+      fillRect: vi.fn(),
+      beginPath: vi.fn(),
+      closePath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      quadraticCurveTo: vi.fn(),
+      arc: vi.fn((x: number, y: number, r: number, start: number, end: number) => {
+        arcCalls.push([x, y, r, start, end]);
+      }),
+      fill: vi.fn(),
+      stroke: vi.fn(),
+      clip: vi.fn(),
+      drawImage: vi.fn(),
+      translate: vi.fn(),
+      scale: vi.fn(),
+      setTransform: vi.fn(),
+      setLineDash: vi.fn(),
+      fillText: vi.fn(),
+      measureText: vi.fn((text: string) => ({ width: text.length * 6 })),
+      createRadialGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
+    };
+    vi.stubGlobal("CanvasRenderingContext2D", function () {});
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
+      mockCtx as unknown as CanvasRenderingContext2D,
+    );
+
+    const makeCanvasSwarm = (count: number) => {
+      const tSwarm = makeThreadShell("canvas-39", {
+        projectId: "proj-a",
+        title: "Live Swarm",
+        status: "running",
+      });
+      const source: ConstellationSourceState = {
+        shell: {
+          ...createInitialShellState(),
+          synchronized: true,
+          projectsById: { "proj-a": makeProject({ id: "proj-a", title: "hobotnica" }) },
+          threadsById: { "canvas-39": tSwarm },
+        },
+        activeThread: createInitialActiveThreadState(),
+        subagentTelemetryByKey: Object.fromEntries(
+          Array.from({ length: count }, (_, i) => [
+            `c-${String(i).padStart(2, "0")}`,
+            makeTelemetryEntry({
+              key: `c-${String(i).padStart(2, "0")}`,
+              owningThreadId: "canvas-39",
+              subagentId: `c-${String(i).padStart(2, "0")}`,
+              childThreadId: null,
+              role: `worker-${i}`,
+              title: `Live ${i}`,
+              phase: "tool_running",
+            }),
+          ]),
+        ),
+        threadSubagentsByThreadId: {},
+        providers: [makeClaudeProvider()],
+      };
+      return selectConstellationSystems(source);
+    };
+
+    renderField({ systems: makeCanvasSwarm(38) });
+    // Advance 2.8s in 50ms steps (56 frames).
+    for (let step = 1; step <= 56; step += 1) {
+      const callbacks = [...queue.values()];
+      queue.clear();
+      act(() => {
+        for (const cb of callbacks) cb(step * 50);
+      });
+    }
+
+    // Clear recorded arcs, then add seat 39 so ConstellationField rebases shells and paints immediately.
+    arcCalls.length = 0;
+    act(() => {
+      root.render(
+        <ConstellationField
+          systems={makeCanvasSwarm(39)}
+          selection={null}
+          onSelect={vi.fn()}
+          onDismiss={vi.fn()}
+          onOpenThread={vi.fn()}
+          onInspectSeat={vi.fn()}
+          paneSlots={{}}
+          inspectorPort={null}
+        />,
+      );
+    });
+
+    // Dense active jewel dots paint outer casing radius 4.5 + 1.5 = 6.0 (one per satellite).
+    const paintedDots = arcCalls.filter(([, , r]) => Math.abs(r - 6) < 0.05);
+    expect(paintedDots).toHaveLength(39);
+    let minDotGap = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < paintedDots.length; i += 1) {
+      for (let j = i + 1; j < paintedDots.length; j += 1) {
+        const d = Math.hypot(
+          paintedDots[i]![0] - paintedDots[j]![0],
+          paintedDots[i]![1] - paintedDots[j]![1],
+        );
+        if (d < minDotGap) minDotGap = d;
+      }
+    }
+    expect(minDotGap).toBeGreaterThanOrEqual(20);
   });
 });

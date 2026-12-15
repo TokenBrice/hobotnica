@@ -69,6 +69,7 @@ import {
   hitTestConstellation,
   hoveredEnvelopeThreadId,
   isDenseSwarmSystem,
+  rebaseOrbitalOffsets,
   resolveMarkAnchor,
   resolveSelectedMarkId,
   seatStateLabel,
@@ -883,6 +884,7 @@ export function ConstellationField({
       selectionKind: selection?.kind ?? null,
     };
 
+    angleOffsetsRef.current = rebaseOrbitalOffsets(scene, angleOffsetsRef.current);
     const frameNow = evaluateOrbitalFrame(scene, angleOffsetsRef.current);
     liveFrameRef.current = frameNow;
 
@@ -1118,25 +1120,62 @@ export function ConstellationField({
     }));
   };
 
+  const svgCollisionPillLayout = useMemo<CollisionPillLayout | null>(() => {
+    if (material) return null;
+    return computeCollisionPillLayout(
+      staticFrame,
+      camera,
+      stageWidth,
+      stageHeight,
+      paintLabels.sharedEdit,
+      resolvedPlateRects,
+    );
+  }, [
+    camera,
+    material,
+    paintLabels.sharedEdit,
+    resolvedPlateRects,
+    stageHeight,
+    stageWidth,
+    staticFrame,
+  ]);
+
+  const svgCollisionPillHits = useMemo<ReadonlyArray<CollisionPillHitTarget>>(() => {
+    if (svgCollisionPillLayout === null) return [];
+    return svgCollisionPillLayout.pills.map((pill) => ({
+      mark: pill.mark,
+      rect: pill.rect,
+      centerWorld: screenToWorld(
+        { x: pill.rect.x + pill.rect.w / 2, y: pill.rect.y + pill.rect.h / 2 },
+        camera,
+      ),
+    }));
+  }, [camera, svgCollisionPillLayout]);
+
+  const hitTestStagePoint = (pt: StarPoint): ConstellationHit | null => {
+    const activeFrame = material ? liveFrameRef.current : staticFrame;
+    const world = screenToWorld(pt, camera);
+    const collisionPillRects = material
+      ? resolveLiveCollisionPillHits(activeFrame, camera)
+      : svgCollisionPillHits;
+    return hitTestConstellation(scene, activeFrame, world, camera.zoom, {
+      screenPoint: pt,
+      collisionPillRects,
+    });
+  };
+
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     const targetEl = event.target as HTMLElement;
     if (targetEl.closest("[data-constellation-chrome]")) return;
     if (targetEl.closest("[data-constellation-plate]")) return;
-    if (!material && targetEl.closest("[data-star-id]")) return;
 
     const pt = toStagePoint(event.clientX, event.clientY);
     if (pt === null) return;
-    if (material) {
-      const world = screenToWorld(pt, camera);
-      const hit = hitTestConstellation(scene, liveFrameRef.current, world, camera.zoom, {
-        screenPoint: pt,
-        collisionPillRects: resolveLiveCollisionPillHits(liveFrameRef.current, camera),
-      });
-      if (hit !== null) {
-        activateHit(hit);
-        return;
-      }
+    const hit = hitTestStagePoint(pt);
+    if (hit !== null) {
+      activateHit(hit);
+      return;
     }
     dragRef.current = {
       pointerId: event.pointerId,
@@ -1168,21 +1207,21 @@ export function ConstellationField({
       }
       return;
     }
-    if (!material) return;
-    if ((event.target as HTMLElement).closest("[data-constellation-plate]")) return;
+    const targetEl = event.target as HTMLElement;
+    if (targetEl.closest("[data-constellation-chrome]")) return;
+    if (targetEl.closest("[data-constellation-plate]")) return;
     const pt = toStagePoint(event.clientX, event.clientY);
     if (pt === null) return;
     const world = screenToWorld(pt, camera);
-    const prevEnvelope = hoveredEnvelopeRef.current;
     const envelope = hoveredEnvelopeThreadId(scene, world);
-    hoveredEnvelopeRef.current = envelope;
-    if (prevEnvelope !== envelope) {
-      startMotionLoopIfNeeded();
+    if (material) {
+      const prevEnvelope = hoveredEnvelopeRef.current;
+      hoveredEnvelopeRef.current = envelope;
+      if (prevEnvelope !== envelope) {
+        startMotionLoopIfNeeded();
+      }
     }
-    const hit = hitTestConstellation(scene, liveFrameRef.current, world, camera.zoom, {
-      screenPoint: pt,
-      collisionPillRects: resolveLiveCollisionPillHits(liveFrameRef.current, camera),
-    });
+    const hit = hitTestStagePoint(pt);
     const nextHoverId = hit?.mark.id ?? null;
     const nextHoverThread = hit?.mark.threadId ?? envelope;
 
@@ -1300,26 +1339,6 @@ export function ConstellationField({
   const svgSelectedScreen =
     svgSelectedAnchor !== null ? worldToScreen(svgSelectedAnchor.point, camera) : null;
 
-  const svgCollisionPillLayout = useMemo<CollisionPillLayout | null>(() => {
-    if (material) return null;
-    return computeCollisionPillLayout(
-      frameForSvg,
-      camera,
-      stageWidth,
-      stageHeight,
-      paintLabels.sharedEdit,
-      resolvedPlateRects,
-    );
-  }, [
-    camera,
-    frameForSvg,
-    material,
-    paintLabels.sharedEdit,
-    resolvedPlateRects,
-    stageHeight,
-    stageWidth,
-  ]);
-
   const svgCollisionPills = useMemo(() => {
     if (svgCollisionPillLayout === null) return [];
     return svgCollisionPillLayout.pills.map((pill) => ({
@@ -1332,8 +1351,10 @@ export function ConstellationField({
     }));
   }, [selectedId, selectedThread, svgCollisionPillLayout]);
 
-  const svgSatelliteCallouts = useMemo(() => {
-    if (material || svgCollisionPillLayout === null) return [];
+  const { callouts: svgSatelliteCallouts, urgentBadges: svgUrgentBadges } = useMemo(() => {
+    if (material || svgCollisionPillLayout === null) {
+      return { callouts: [], urgentBadges: [] };
+    }
     return computeSatelliteCalloutLayout(
       scene,
       frameForSvg,
@@ -1771,6 +1792,34 @@ export function ConstellationField({
               </text>
             </g>
           ))}
+          {svgUrgentBadges.map((badge) => (
+            <g
+              key={badge.id}
+              className="syn-star-svg-sat-label"
+              data-slot="constellation-svg-urgent-overflow"
+              data-thread-id={badge.threadId}
+              data-hidden-urgent-count={badge.count}
+              data-tone={badge.hasFailed ? "failed" : "attention"}
+              data-dimmed={badge.dimmed ? "true" : undefined}
+            >
+              <rect
+                x={badge.rect.x}
+                y={badge.rect.y}
+                width={badge.rect.w}
+                height={badge.rect.h}
+                rx={4}
+                className="syn-star-svg-sat-label-pill"
+              />
+              <text
+                x={badge.rect.x + badge.padX}
+                y={badge.rect.y + badge.rect.h / 2 + 3.5}
+                className="syn-star-svg-sat-label-text"
+                data-moon="true"
+              >
+                {badge.text}
+              </text>
+            </g>
+          ))}
           {svgSelectedAnchor !== null && svgSelectedScreen !== null ? (
             <g className="syn-star-svg-target" data-slot="constellation-svg-target">
               <path
@@ -1804,14 +1853,14 @@ export function ConstellationField({
         </svg>
       )}
 
-      {/* Semantic keyboard & assistive layer (handles roving focus, screen readers, and SVG clicks). */}
+      {/* Semantic keyboard & assistive layer (pointer clicks/hovers route through nearest-mark hit testing). */}
       <div
         className="syn-star-a11y-layer"
         role="region"
         aria-label={t(
           "Constellation star map. Arrow keys move between orchestrators and orbiting subagents.",
         )}
-        data-pointer-mode={material ? "canvas" : "dom"}
+        data-pointer-mode={material ? "canvas" : "svg"}
       >
         {order.map((item) => {
           const isSelected = selectedId === item.id;
@@ -1856,7 +1905,17 @@ export function ConstellationField({
               aria-pressed={isSelected}
               aria-label={item.label}
               style={hitStyle}
-              onClick={() => onSelect(item.selection)}
+              onClick={(event) => {
+                if (event.clientX !== 0 || event.clientY !== 0) {
+                  const pt = toStagePoint(event.clientX, event.clientY);
+                  const hit = pt !== null ? hitTestStagePoint(pt) : null;
+                  if (hit !== null) {
+                    activateHit(hit);
+                    return;
+                  }
+                }
+                onSelect(item.selection);
+              }}
               onDoubleClick={() => {
                 if (item.kind === "thread") {
                   onOpenThread(item.threadId);
@@ -1865,22 +1924,6 @@ export function ConstellationField({
                   if (sat !== undefined) onInspectSeat(sat.mark.node);
                 }
               }}
-              onPointerEnter={
-                !material
-                  ? () => {
-                      setHoveredId(item.id);
-                      setHoveredThreadId(item.threadId);
-                    }
-                  : undefined
-              }
-              onPointerLeave={
-                !material
-                  ? () => {
-                      setHoveredId((cur) => (cur === item.id ? null : cur));
-                      setHoveredThreadId((cur) => (cur === item.threadId ? null : cur));
-                    }
-                  : undefined
-              }
               onFocus={() => {
                 setFocusId(item.id);
                 setFocusedMarkId(item.id);
