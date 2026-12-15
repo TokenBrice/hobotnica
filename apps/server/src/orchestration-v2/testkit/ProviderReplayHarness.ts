@@ -1,3 +1,4 @@
+import * as NodeFS from "node:fs";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import * as OtelEnvironment from "../../lib/otelEnvironment.ts";
 import { DEFAULT_SIGNAL_EXPORT } from "@hobotnica/shared/observability";
@@ -369,23 +370,45 @@ export function layerReplayRuntimePolicy(
     Effect.gen(function* () {
       const base = yield* RuntimePolicy.RuntimePolicyV2;
       const path = yield* Path.Path;
+      const canonicalize = (target: string): string => {
+        const resolved = path.resolve(target);
+        const suffix: Array<string> = [];
+        let cursor = resolved;
+        while (true) {
+          try {
+            const real = NodeFS.realpathSync(cursor);
+            return suffix.length === 0 ? real : path.join(real, ...suffix.toReversed());
+          } catch {
+            const parent = path.dirname(cursor);
+            if (parent === cursor) return resolved;
+            suffix.push(path.basename(cursor));
+            cursor = parent;
+          }
+        }
+      };
+      const isContainedIn = (root: string, candidate: string): boolean => {
+        const relative = path.relative(root, candidate);
+        return (
+          relative === "" ||
+          (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
+        );
+      };
       const repoRoot = path.resolve(import.meta.dirname, "../../../../..");
+      const canonicalRepoRoot = canonicalize(repoRoot);
       return {
         resolve: (input) =>
           base.resolve(input).pipe(
             Effect.tap((policy) => {
               if (policy.cwd === null) return Effect.void;
-              const cwd = path.resolve(policy.cwd);
-              const relative = path.relative(repoRoot, cwd);
+              const lexicalCwd = path.resolve(policy.cwd);
+              const canonicalCwd = canonicalize(lexicalCwd);
               const insideCheckout =
-                relative === "" ||
-                (relative !== ".." &&
-                  !relative.startsWith(`..${path.sep}`) &&
-                  !path.isAbsolute(relative));
+                isContainedIn(repoRoot, lexicalCwd) ||
+                isContainedIn(canonicalRepoRoot, canonicalCwd);
               return insideCheckout
                 ? Effect.die(
                     new Error(
-                      `ProviderReplayHarness refused replay cwd ${cwd}: it is inside the live repository checkout ${repoRoot}.`,
+                      `ProviderReplayHarness refused replay cwd ${lexicalCwd} (resolved ${canonicalCwd}): it is inside the live repository checkout ${canonicalRepoRoot}.`,
                     ),
                   )
                 : Effect.void;

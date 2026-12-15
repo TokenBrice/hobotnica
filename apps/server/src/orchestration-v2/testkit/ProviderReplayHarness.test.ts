@@ -163,5 +163,44 @@ it.effect("rejects resolving a cwd inside the live repository checkout", () =>
       return yield* Effect.exit(policy.resolve(makeResolveInput(now, insideCwd)));
     }).pipe(Effect.provide(policyLayerFor(uniqueScenarioName("guard-worktree"))));
     assertRejected(worktreeExit);
+
+    // Symlinked parent pointing into the live checkout must also be rejected.
+    const fs = yield* FileSystem.FileSystem;
+    const symlinkBase = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-symlink-guard-" });
+    const symlinkToCheckout = NodePath.join(symlinkBase, "alias");
+    yield* fs.symlink(REPO_ROOT, symlinkToCheckout);
+    const symlinkExit = yield* Effect.gen(function* () {
+      const policy = yield* RuntimePolicy.RuntimePolicyV2;
+      return yield* Effect.exit(policy.resolve(makeResolveInput(now, null)));
+    }).pipe(
+      Effect.provide(
+        policyLayerFor(uniqueScenarioName("guard-symlink"), {
+          cwd: NodePath.join(symlinkToCheckout, "apps", "server", "nonexistent-child"),
+        }),
+      ),
+    );
+    assertRejected(symlinkExit);
+
+    // Relative path resolving into the checkout must be rejected.
+    const relativeToCheckout = NodePath.relative(process.cwd(), insideCwd) || ".";
+    const relativeExit = yield* Effect.gen(function* () {
+      const policy = yield* RuntimePolicy.RuntimePolicyV2;
+      return yield* Effect.exit(policy.resolve(makeResolveInput(now, null)));
+    }).pipe(
+      Effect.provide(
+        policyLayerFor(uniqueScenarioName("guard-relative"), { cwd: relativeToCheckout }),
+      ),
+    );
+    assertRejected(relativeExit);
+
+    // A sibling directory whose name merely shares the checkout prefix must remain allowed.
+    const siblingDir = `${REPO_ROOT}-sibling-allowed-test`;
+    const siblingResolved = yield* Effect.gen(function* () {
+      const policy = yield* RuntimePolicy.RuntimePolicyV2;
+      return yield* policy.resolve(makeResolveInput(now, null));
+    }).pipe(
+      Effect.provide(policyLayerFor(uniqueScenarioName("guard-sibling"), { cwd: siblingDir })),
+    );
+    assert.strictEqual(siblingResolved.cwd, siblingDir);
   }).pipe(Effect.provide(NodeServices.layer)),
 );

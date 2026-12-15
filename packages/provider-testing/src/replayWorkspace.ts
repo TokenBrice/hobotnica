@@ -14,14 +14,16 @@ const makeCheckpointWorkspaceEffect = Effect.fn("makeCheckpointWorkspace")(funct
   const cwd = yield* fs.makeTempDirectory({
     prefix: `hobotnica-orchestrator-v2-${fixtureName}-`,
   });
-  yield* copyTemplateGitRepo(cwd, {
+  return yield* copyTemplateGitRepo(cwd, {
     branch: "main",
     userName: "Hobotnica Test",
     userEmail: "hobotnica-test@example.com",
     commitMessage: "initial",
     files: { "README.md": `# ${fixtureName}\n`, ...files },
-  });
-  return cwd;
+  }).pipe(
+    Effect.as(cwd),
+    Effect.onError(() => fs.remove(cwd, { recursive: true }).pipe(Effect.ignore)),
+  );
 });
 
 const removeCheckpointWorkspaceEffect = Effect.fn("removeCheckpointWorkspace")(function* (

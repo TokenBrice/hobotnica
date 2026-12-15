@@ -147,6 +147,7 @@ interface FixtureCase {
 interface CaseRun {
   readonly output: string;
   readonly hasErrors: boolean;
+  readonly diagnosticCodes: ReadonlyArray<string | undefined>;
 }
 
 interface BatchFailure {
@@ -364,6 +365,7 @@ const executeOxlintBatch = async (
       results.set(fixture.id, {
         output: renderDiagnostics(fixture, diagnostics),
         hasErrors: diagnostics.some((diagnostic) => diagnostic.severity === "error"),
+        diagnosticCodes: diagnostics.map((diagnostic) => diagnostic.code),
       });
     }
 
@@ -392,8 +394,10 @@ export const createOxlintRuleHarness = (
   options: RuleHarnessOptions = {},
 ): RuleHarness => {
   const [pluginName, shortRuleName] = ruleName.split("/");
-  const diagnosticRuleName =
-    pluginName && shortRuleName ? `${pluginName}\\(${shortRuleName}\\)` : ruleName;
+  const expectedFormattedCode =
+    pluginName && shortRuleName ? `${pluginName}(${shortRuleName})` : ruleName;
+  const countMatchingDiagnostics = (codes: ReadonlyArray<string | undefined>) =>
+    codes.filter((code) => code === expectedFormattedCode || code === ruleName).length;
   const test = it.layer(NodeServices.layer);
   const relativePath = options.filename ?? "fixture.ts";
 
@@ -555,10 +559,23 @@ export const createOxlintRuleHarness = (
       const fixture = addFixture(name, source);
       test(name, (it) => {
         it.effect("reports the rule diagnostic", () =>
-          expectFailureForFixture(fixture).pipe(
-            Effect.tap((output) =>
+          runFixtureOutcome(fixture).pipe(
+            Effect.flatMap((result) =>
+              result.hasErrors
+                ? Effect.succeed({
+                    output: `oxlint fixture failed with exit code 1\n${result.output}\n`,
+                    reported: countMatchingDiagnostics(result.diagnosticCodes),
+                  })
+                : Effect.fail(
+                    new OxlintFixtureExpectedFailure({
+                      ruleName,
+                      caseName: fixture.name,
+                      casePath: fixture.relativePath,
+                    }),
+                  ),
+            ),
+            Effect.tap(({ output, reported }) =>
               Effect.sync(() => {
-                const reported = output.match(new RegExp(diagnosticRuleName, "g"))?.length ?? 0;
                 if (diagnostics === "any") assert.isAbove(reported, 0, output);
                 else assert.strictEqual(reported, diagnostics, output);
                 assertion?.(output);

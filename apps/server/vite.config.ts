@@ -95,7 +95,10 @@ export default mergeConfig(
     test: {
       sequence: { sequencer: WeightedShardSequencer },
       setupFiles: ["./src/testUtils/gitConfig.setup.ts"],
-      globalSetup: ["./src/testUtils/globalSetupAcpAgents.ts"],
+      globalSetup: [
+        "./src/testUtils/globalSetupAcpAgents.ts",
+        "../../packages/provider-testing/src/globalSetupTemplateGitRepo.ts",
+      ],
       hookTimeout: 120_000,
       testTimeout: 120_000,
       projects: [

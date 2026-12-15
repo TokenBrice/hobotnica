@@ -17,6 +17,10 @@
       "types": "./src/fakeCli.ts",
       "import": "./src/fakeCli.ts"
     },
+    "./globalSetupTemplateGitRepo": {
+      "types": "./src/globalSetupTemplateGitRepo.ts",
+      "import": "./src/globalSetupTemplateGitRepo.ts"
+    },
     "./replayGate": {
       "types": "./src/replayGate.ts",
       "import": "./src/replayGate.ts"

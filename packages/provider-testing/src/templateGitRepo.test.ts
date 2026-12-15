@@ -1,3 +1,4 @@
+import * as NodeFS from "node:fs";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -6,6 +7,10 @@ import * as Path from "effect/Path";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import setupTemplateGitRepoRoot, {
+  GIT_TEMPLATE_ROOT_ENV,
+  GIT_TEMPLATE_ROOT_PROVIDE_KEY,
+} from "./globalSetupTemplateGitRepo.ts";
 import { copyTemplateGitRepo } from "./templateGitRepo.ts";
 
 const git = (cwd: string, args: ReadonlyArray<string>) =>
@@ -108,4 +113,30 @@ it.layer(NodeServices.layer)("templateGitRepo", (it) => {
       assert.strictEqual(yield* git(sibling, ["show", "HEAD:README.md"]), "# fixture\n");
     }),
   );
+
+  it("globalSetup creates a per-run template root and removes it on teardown", () => {
+    const prevEnv = process.env[GIT_TEMPLATE_ROOT_ENV];
+    delete process.env[GIT_TEMPLATE_ROOT_ENV];
+    const provided = new Map<string, unknown>();
+    try {
+      const teardown = setupTemplateGitRepoRoot({
+        provide: (key: string, value: unknown) => {
+          provided.set(key, value);
+        },
+      } as Parameters<typeof setupTemplateGitRepoRoot>[0]);
+      const root = provided.get(GIT_TEMPLATE_ROOT_PROVIDE_KEY);
+      assert.isString(root);
+      assert.isTrue(NodeFS.existsSync(root as string));
+      assert.strictEqual(process.env[GIT_TEMPLATE_ROOT_ENV], root);
+      teardown();
+      assert.isFalse(NodeFS.existsSync(root as string));
+      assert.isUndefined(process.env[GIT_TEMPLATE_ROOT_ENV]);
+    } finally {
+      if (prevEnv === undefined) {
+        delete process.env[GIT_TEMPLATE_ROOT_ENV];
+      } else {
+        process.env[GIT_TEMPLATE_ROOT_ENV] = prevEnv;
+      }
+    }
+  });
 });

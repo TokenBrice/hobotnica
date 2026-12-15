@@ -44,7 +44,7 @@ export function writeFakeCli(options: FakeCliOptions): string {
   const nodePath = process.execPath;
   // Linux caps shebang lines at 255 bytes and splits the interpreter path on whitespace, so a
   // long or spaced node path falls back to a shell exec with no extra parent process.
-  if (!/\s/.test(nodePath) && nodePath.length <= 120) {
+  if (!/\s/.test(nodePath) && Buffer.byteLength(nodePath, "utf8") <= 120) {
     NodeFS.writeFileSync(launcherPath, `#!${nodePath}\n${stubSource}`, "utf8");
   } else {
     const stubPath = NodePath.join(options.directory, `${options.name}-stub.mjs`);

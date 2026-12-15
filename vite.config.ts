@@ -42,6 +42,11 @@ export default defineConfig({
   },
   test: {
     environment: "node",
+    globalSetup: [
+      NodeURL.fileURLToPath(
+        new URL("./packages/provider-testing/src/globalSetupTemplateGitRepo.ts", import.meta.url),
+      ),
+    ],
     env: { VP_REMOTE_CACHE: "off", VP_REMOTE_CACHE_URL: "" },
     exclude: TEST_EXCLUDE,
     ...sharedTestDefaults,

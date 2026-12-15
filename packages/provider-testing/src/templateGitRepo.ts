@@ -6,6 +6,11 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { unsetInheritedGitRepositoryEnv } from "@hobotnica/shared/testing/gitRepositoryEnv";
+import { inject } from "vite-plus/test";
+import {
+  GIT_TEMPLATE_ROOT_ENV,
+  GIT_TEMPLATE_ROOT_PROVIDE_KEY,
+} from "./globalSetupTemplateGitRepo.ts";
 
 const NO_BACKGROUND_MAINTENANCE = ["-c", "maintenance.auto=false", "-c", "gc.auto=0"];
 const DEFAULT_BRANCH = "main";
@@ -38,6 +43,23 @@ export class TemplateGitRepoError extends Schema.TaggedError<TemplateGitRepoErro
 const templates = new Map<string, string>();
 let exitHookInstalled = false;
 const isTemplateGitRepoError = Schema.is(TemplateGitRepoError);
+
+const injectedTemplateRoot = (): string | undefined => {
+  try {
+    const value = inject(GIT_TEMPLATE_ROOT_PROVIDE_KEY);
+    return typeof value === "string" && value.length > 0 ? value : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+const templateBaseDir = (): { readonly dir: string; readonly ownedByGlobalSetup: boolean } => {
+  const fromGlobalSetup = injectedTemplateRoot() ?? process.env[GIT_TEMPLATE_ROOT_ENV];
+  if (fromGlobalSetup && NodeFS.existsSync(fromGlobalSetup)) {
+    return { dir: fromGlobalSetup, ownedByGlobalSetup: true };
+  }
+  return { dir: NodeOS.tmpdir(), ownedByGlobalSetup: false };
+};
 
 const installExitHook = () => {
   if (exitHookInstalled) return;
@@ -90,7 +112,9 @@ const templateKey = (spec: TemplateGitRepoSpec): string =>
   });
 
 const buildTemplate = (spec: TemplateGitRepoSpec): string => {
-  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-git-template-"));
+  const { dir, ownedByGlobalSetup } = templateBaseDir();
+  if (!ownedByGlobalSetup) installExitHook();
+  const root = NodeFS.mkdtempSync(NodePath.join(dir, "hobotnica-git-template-"));
   try {
     runGit(root, ["init", "-q", "-b", spec.branch ?? DEFAULT_BRANCH]);
     runGit(root, ["config", "user.name", spec.userName ?? DEFAULT_USER_NAME]);
@@ -114,10 +138,9 @@ const buildTemplate = (spec: TemplateGitRepoSpec): string => {
 };
 
 const templatePathFor = (spec: TemplateGitRepoSpec): string => {
-  installExitHook();
   const key = templateKey(spec);
   const existing = templates.get(key);
-  if (existing !== undefined) return existing;
+  if (existing !== undefined && NodeFS.existsSync(existing)) return existing;
   const templatePath = buildTemplate(spec);
   templates.set(key, templatePath);
   return templatePath;
