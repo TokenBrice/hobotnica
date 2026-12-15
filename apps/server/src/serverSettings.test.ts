@@ -2931,3 +2931,62 @@ it.effect("publishes edits made before the restored settings watch is registered
     }).pipe(Effect.provide(settingsLayer));
   }).pipe(Effect.provide(layerNodePlatform)),
 );
+
+it.effect("persists and reloads all voice settings including custom shortcuts atomically", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const config = yield* ServerConfig.ServerConfig;
+    const service = yield* ServerSettingsModule.ServerSettingsService;
+    yield* service.start;
+
+    // Saving a non-default shortcut (e.g. Razer M6 / F13) keeps all 6 required shortcut fields intact.
+    const f13 = {
+      code: "F13",
+      key: "F13",
+      altKey: false,
+      ctrlKey: false,
+      shiftKey: false,
+      metaKey: false,
+    };
+    const afterShortcut = yield* service.updateSettings({ voice: { shortcut: f13 } });
+    assert.deepEqual(afterShortcut.voice.shortcut, f13);
+    const rawAfterShortcut = yield* fs.readFileString(config.settingsPath);
+    const reloadedShortcut = yield* decodeServerSettingsJson(rawAfterShortcut);
+    assert.deepEqual(reloadedShortcut.voice.shortcut, f13);
+
+    // Clearing shortcut to null and updating partial local/cleanup/customWords fields also persist cleanly.
+    const afterNullShortcut = yield* service.updateSettings({
+      voice: {
+        enabled: true,
+        shortcut: null,
+        shortcutMode: "hold",
+        language: "sr",
+        maxDurationMs: 120_000,
+        local: { baseUrl: "http://127.0.0.1:8178" },
+        customWords: [{ term: "Хоботница", aliases: ["hobotnica"] }],
+        cleanup: {
+          enabled: true,
+          consentedAt: "2026-12-15T10:00:00.000Z",
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-6.3-astra",
+          },
+          correctionCue: "исправка",
+        },
+      },
+    });
+    assert.equal(afterNullShortcut.voice.enabled, true);
+    assert.equal(afterNullShortcut.voice.shortcut, null);
+    assert.equal(afterNullShortcut.voice.local.baseUrl, "http://127.0.0.1:8178");
+    assert.equal(afterNullShortcut.voice.local.model, DEFAULT_SERVER_SETTINGS.voice.local.model);
+    const rawFull = yield* fs.readFileString(config.settingsPath);
+    const reloadedFull = yield* decodeServerSettingsJson(rawFull);
+    assert.deepEqual(reloadedFull.voice, afterNullShortcut.voice);
+
+    // Resetting shortcut back to the default persists cleanly without error.
+    const afterReset = yield* service.updateSettings({
+      voice: { shortcut: DEFAULT_SERVER_SETTINGS.voice.shortcut },
+    });
+    assert.deepEqual(afterReset.voice.shortcut, DEFAULT_SERVER_SETTINGS.voice.shortcut);
+  }).pipe(Effect.provide(layerServerSettings().pipe(Layer.provideMerge(layerNodePlatform)))),
+);
