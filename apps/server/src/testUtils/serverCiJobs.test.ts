@@ -117,6 +117,34 @@ const listedFiles = async (...args: string[]) =>
 const stripCommentsAndStrings = (source: string): string => {
   let masked = "";
   let index = 0;
+  const templateBraceDepths: Array<number> = [];
+  let braceDepth = 0;
+
+  const consumeTemplateChunk = () => {
+    while (index < source.length) {
+      const ch = source[index]!;
+      if (ch === "\\" && index + 1 < source.length) {
+        masked += source[index + 1] === "\n" ? " \n" : "  ";
+        index += 2;
+        continue;
+      }
+      if (ch === "`") {
+        masked += "`";
+        index += 1;
+        return;
+      }
+      if (ch === "$" && source[index + 1] === "{") {
+        masked += "${";
+        index += 2;
+        braceDepth += 1;
+        templateBraceDepths.push(braceDepth);
+        return;
+      }
+      masked += ch === "\n" ? "\n" : " ";
+      index += 1;
+    }
+  };
+
   while (index < source.length) {
     const char = source[index]!;
     const next = source[index + 1];
@@ -142,7 +170,7 @@ const stripCommentsAndStrings = (source: string): string => {
       }
       continue;
     }
-    if (char === "'" || char === '"' || char === "`") {
+    if (char === "'" || char === '"') {
       const quote = char;
       masked += quote;
       index += 1;
@@ -161,6 +189,30 @@ const stripCommentsAndStrings = (source: string): string => {
       }
       continue;
     }
+    if (char === "`") {
+      masked += "`";
+      index += 1;
+      consumeTemplateChunk();
+      continue;
+    }
+    if (char === "{") {
+      braceDepth += 1;
+      masked += char;
+      index += 1;
+      continue;
+    }
+    if (char === "}") {
+      const resumesTemplate =
+        templateBraceDepths.length > 0 && templateBraceDepths.at(-1) === braceDepth;
+      braceDepth = Math.max(0, braceDepth - 1);
+      masked += char;
+      index += 1;
+      if (resumesTemplate) {
+        templateBraceDepths.pop();
+        consumeTemplateChunk();
+      }
+      continue;
+    }
     masked += char;
     index += 1;
   }
@@ -176,17 +228,118 @@ const FORBIDDEN_PARALLEL_PATTERNS: ReadonlyArray<{
     pattern: /\bvi\s*\.\s*(?:mock|doMock|resetModules|stubGlobal|stubEnv)\s*\(/,
   },
   { name: "working directory change", pattern: /\bprocess\s*\.\s*chdir\s*\(/ },
-  { name: "bundled ACP agents", pattern: /\buseBundledAcpAgents\s*\(/ },
+  { name: "bundled ACP agents", pattern: /(?<!\bfunction\s+)\buseBundledAcpAgents\s*\(/ },
   {
     name: "process.env write",
     pattern:
       /\bprocess\s*\.\s*env(?:\s*\.\s*[A-Za-z_$][\w$]*|\s*\[[^\]]*\])?\s*(?:=(?!=)|\+=|-=|\?\?=|\|\|=|&&=)/,
   },
   {
+    name: "process.env Object.assign",
+    pattern: /\bObject\s*\.\s*assign\s*\(\s*process\s*\.\s*env\b/,
+  },
+  {
     name: "process.env delete",
     pattern: /\bdelete\s+process\s*\.\s*env(?:\s*\.\s*[A-Za-z_$][\w$]*|\s*\[[^\]]*\])?/,
   },
 ];
+
+const VITEST_VI_ALIAS_IMPORT =
+  /import\s*\{[^}]*\bvi\s+as\s+([A-Za-z_$][\w$]*)[^}]*\}\s*from\s*["'](?:vite-plus\/test|vitest)["']/g;
+const RELATIVE_IMPORT_SPECIFIER =
+  /(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?["'](\.[^"']+)["']/g;
+const IMPORTED_TOP_LEVEL_HOOK = /^(?:beforeAll|afterAll|beforeEach|afterEach)\s*\(/m;
+
+function scanParallelSource(
+  rawSource: string,
+  label: string,
+  options: { readonly isImportedHelper: boolean },
+): Array<string> {
+  const masked = stripCommentsAndStrings(rawSource);
+  const findings: Array<string> = [];
+  for (const { name, pattern } of FORBIDDEN_PARALLEL_PATTERNS) {
+    const match = pattern.exec(masked);
+    if (match === null) continue;
+    const line = masked.slice(0, match.index).split("\n").length;
+    findings.push(`${label}:${line} uses ${name}`);
+  }
+  for (const aliasMatch of rawSource.matchAll(VITEST_VI_ALIAS_IMPORT)) {
+    const alias = aliasMatch[1]!;
+    const aliasPattern = new RegExp(
+      `\\b${alias}\\s*\\.\\s*(?:mock|doMock|resetModules|stubGlobal|stubEnv)\\s*\\(`,
+    );
+    const match = aliasPattern.exec(masked);
+    if (match !== null) {
+      const line = masked.slice(0, match.index).split("\n").length;
+      findings.push(`${label}:${line} uses aliased module mocks or stubs (${alias})`);
+    }
+  }
+  if (options.isImportedHelper) {
+    const hookMatch = IMPORTED_TOP_LEVEL_HOOK.exec(masked);
+    if (hookMatch !== null) {
+      const line = masked.slice(0, hookMatch.index).split("\n").length;
+      findings.push(`${label}:${line} registers top-level Vitest lifecycle hooks on import`);
+    }
+  }
+  return findings;
+}
+
+function resolveLocalImport(fromFile: string, specifier: string): string | undefined {
+  const base = NodePath.resolve(NodePath.dirname(fromFile), specifier);
+  for (const candidate of [base, `${base}.ts`, `${base}.mts`, NodePath.join(base, "index.ts")]) {
+    if (
+      candidate.startsWith(NodePath.join(serverDir, "src") + NodePath.sep) &&
+      NodeFS.existsSync(candidate) &&
+      NodeFS.statSync(candidate).isFile()
+    ) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+const directLocalImportCache = new Map<string, ReadonlyArray<string>>();
+const helperFindingsCache = new Map<string, ReadonlyArray<string>>();
+
+function getDirectLocalImports(file: string): ReadonlyArray<string> {
+  const cached = directLocalImportCache.get(file);
+  if (cached !== undefined) return cached;
+  const raw = NodeFS.readFileSync(file, "utf8");
+  const resolved: Array<string> = [];
+  for (const match of raw.matchAll(RELATIVE_IMPORT_SPECIFIER)) {
+    const target = resolveLocalImport(file, match[1]!);
+    if (target !== undefined) resolved.push(target);
+  }
+  directLocalImportCache.set(file, resolved);
+  return resolved;
+}
+
+function getHelperFindings(helper: string): ReadonlyArray<string> {
+  const cached = helperFindingsCache.get(helper);
+  if (cached !== undefined) return cached;
+  const relHelper = NodePath.relative(serverDir, helper).replaceAll("\\", "/");
+  const findings = scanParallelSource(NodeFS.readFileSync(helper, "utf8"), relHelper, {
+    isImportedHelper: true,
+  });
+  helperFindingsCache.set(helper, findings);
+  return findings;
+}
+
+function collectLocalImports(entryFile: string): ReadonlyArray<string> {
+  const visited = new Set<string>([entryFile]);
+  const queue = [entryFile];
+  const helpers: Array<string> = [];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    for (const resolved of getDirectLocalImports(current)) {
+      if (visited.has(resolved)) continue;
+      visited.add(resolved);
+      helpers.push(resolved);
+      queue.push(resolved);
+    }
+  }
+  return helpers;
+}
 
 describe("server CI test jobs", () => {
   it("selects disjoint projects for the shards and dedicated jobs", () => {
@@ -314,20 +467,49 @@ export default {
     expect(listedByProject("transfer")).toEqual([SERVER_TRANSFER_BUDGET_TEST]);
   });
 
-  it("keeps parallel-listed tests free of process-global test hooks", () => {
+  it("keeps parallel-listed tests and their local helpers free of process-global test hooks", () => {
     const findings: Array<string> = [];
     for (const file of PARALLEL_SERVER_TESTS) {
-      const source = stripCommentsAndStrings(
-        NodeFS.readFileSync(NodePath.join(serverDir, file), "utf8"),
+      const absolute = NodePath.join(serverDir, file);
+      findings.push(
+        ...scanParallelSource(NodeFS.readFileSync(absolute, "utf8"), file, {
+          isImportedHelper: false,
+        }),
       );
-      for (const { name, pattern } of FORBIDDEN_PARALLEL_PATTERNS) {
-        const match = pattern.exec(source);
-        if (match === null) continue;
-        const line = source.slice(0, match.index).split("\n").length;
-        findings.push(`${file}:${line} uses ${name}`);
+      for (const helper of collectLocalImports(absolute)) {
+        for (const finding of getHelperFindings(helper)) {
+          findings.push(`${file} -> ${finding}`);
+        }
       }
     }
     expect(findings).toEqual([]);
+  });
+
+  it("parallel-safety scanner catches template interpolation, Object.assign, aliased vi, and imported hooks", () => {
+    expect(
+      scanParallelSource("Object.assign(process.env, { FOO: '1' });", "a.test.ts", {
+        isImportedHelper: false,
+      }),
+    ).toEqual(["a.test.ts:1 uses process.env Object.assign"]);
+    expect(
+      scanParallelSource("const x = `${(process.env.FOO = '1')}`;", "b.test.ts", {
+        isImportedHelper: false,
+      }),
+    ).toEqual(["b.test.ts:1 uses process.env write"]);
+    expect(
+      scanParallelSource(
+        'import { vi as vitestApi } from "vite-plus/test";\nvitestApi.mock("./foo.ts");',
+        "c.test.ts",
+        { isImportedHelper: false },
+      ),
+    ).toEqual(["c.test.ts:2 uses aliased module mocks or stubs (vitestApi)"]);
+    expect(
+      scanParallelSource("beforeAll(() => {});", "d.test.ts -> helper.testkit.ts", {
+        isImportedHelper: true,
+      }),
+    ).toEqual([
+      "d.test.ts -> helper.testkit.ts:1 registers top-level Vitest lifecycle hooks on import",
+    ]);
   });
 
   it("weights only files the shards run, and measures nearly all of them", () => {

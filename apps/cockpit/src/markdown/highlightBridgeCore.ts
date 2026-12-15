@@ -193,12 +193,11 @@ export function loadAnsiRenderer(): Promise<AnsiRenderer> {
   const generation = resetGeneration;
   return Promise.all([loadHighlightsEngine(), loadMarkdownSanitizer()]).then(
     ([engine, sanitizeHtml]) => {
-      const renderer = createAnsiRenderer(engine, sanitizeHtml);
       if (generation === resetGeneration) {
-        cachedAnsiRenderer ??= renderer;
+        cachedAnsiRenderer ??= createAnsiRenderer(engine, sanitizeHtml);
         return cachedAnsiRenderer;
       }
-      return renderer;
+      return createAnsiRenderer(engine, sanitizeHtml);
     },
   );
 }

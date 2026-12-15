@@ -38,11 +38,7 @@ import {
   makeCodexTextGeneration,
   resolveCodexTextGenerationModel,
 } from "./CodexTextGeneration.ts";
-import {
-  codexExecLaunchArgs,
-  codexMcpListLaunchArgs,
-  resolveCodexLaunchArgs,
-} from "../provider/codexLaunchArgs.ts";
+import { codexExecLaunchArgs, resolveCodexLaunchArgs } from "../provider/codexLaunchArgs.ts";
 import { writeFakeCli } from "@hobotnica/provider-testing/fakeCli";
 const decodeCodexSettings = Schema.decodeSync(CodexSettings);
 
@@ -380,32 +376,33 @@ it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
   );
 
   it.effect("sends a configured custom model the managed snapshot leaves out", () =>
-    Effect.gen(function* () {
-      const modelSelection = createModelSelection(
-        ProviderInstanceId.make("codex"),
-        "gpt-5.6-luna-preview",
-        [{ id: "reasoningEffort", value: "high" }],
-      );
-      const resolved = yield* resolveCodexTextGenerationModel({
-        operation: "generateThreadTitle",
-        modelSelection,
-        models: codexModelsForTest(["gpt-6-astra", "gpt-5.6-luna"], "gpt-6-astra"),
-        customModels: ["gpt-5.6-luna-preview"],
-      });
-      expect(resolved).toEqual({ model: "gpt-5.6-luna-preview", fellBack: false });
-      const reasoningEffort = codexTextGenerationReasoningEffort({
-        modelSelection,
-        fellBack: resolved.fellBack,
-      });
-      const serviceTier = codexTextGenerationServiceTier({
-        modelSelection,
-        fellBack: resolved.fellBack,
+    withFakeCodexEnv(
+      {
+        output: JSON.stringify({ title: "Custom managed model" }),
         managedRuntime: true,
-      });
-      expect(serviceTier).toBeUndefined();
-      const args = execArgsText({ model: resolved.model, reasoningEffort, serviceTier });
-      expect(args).toContain('--model gpt-5.6-luna-preview --config model_reasoning_effort="high"');
-    }),
+        models: ["gpt-6-astra", "gpt-5.6-luna"],
+        defaultModel: "gpt-6-astra",
+        customModels: ["gpt-5.6-luna-preview"],
+        requireArg: '--model gpt-5.6-luna-preview --config model_reasoning_effort="high"',
+        forbidArg: 'service_tier="priority"',
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const result = yield* textGeneration.generateThreadTitle({
+            cwd: process.cwd(),
+            message: "Use custom managed model",
+            modelSelection: createModelSelection(
+              ProviderInstanceId.make("codex"),
+              "gpt-5.6-luna-preview",
+              [
+                { id: "reasoningEffort", value: "high" },
+                { id: "serviceTier", value: "priority" },
+              ],
+            ),
+          });
+          expect(result.title).toBe("Custom managed model");
+        }),
+    ),
   );
 
   it.effect("omits a persisted service tier for managed ChatGPT text generation", () =>
@@ -466,24 +463,25 @@ it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
   );
 
   it.effect("turns off an MCP server that launch args define without dropping its transport", () =>
-    Effect.sync(() => {
-      const launchArgs = `-c 'mcp_servers.t3-code.url="http://127.0.0.1:1/mcp"' -c 'mcp_servers.t3-code.enabled=true'`;
-      const resolvedLaunchArgs = resolveCodexLaunchArgs(launchArgs, {});
-      expect(codexMcpListLaunchArgs(resolvedLaunchArgs).join(" ")).toContain(
-        `mcp_servers.t3-code.url="http://127.0.0.1:1/mcp"`,
-      );
-      expect(codexMcpListLaunchArgs(resolvedLaunchArgs).join(" ")).toContain(
-        "mcp_servers.t3-code.enabled=true",
-      );
-      const args = execArgsText({
-        launchArgs: resolvedLaunchArgs,
-        enabledMcpServers: ["t3-code"],
-      });
-      expect(args).toContain('--config mcp_servers={"t3-code"={enabled=false}}');
-      expect(args).toContain(
-        "--config features.apps=false --config mcp_servers.t3-code.enabled=false --ephemeral",
-      );
-    }),
+    withFakeCodexEnv(
+      {
+        output: JSON.stringify({ title: "Remove default shapes" }),
+        launchArgs: `-c 'mcp_servers.t3-code.url="http://127.0.0.1:1/mcp"' -c 'mcp_servers.t3-code.enabled=true'`,
+        mcpServers: [{ name: "t3-code", enabled: true }],
+        requireMcpServersOff: ["t3-code"],
+        requireArg:
+          "--config features.apps=false --config mcp_servers.t3-code.enabled=false --ephemeral",
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const result = yield* textGeneration.generateThreadTitle({
+            cwd: process.cwd(),
+            message: "Remove default shapes from characters",
+            modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+          });
+          expect(result.title).toBe("Remove default shapes");
+        }),
+    ),
   );
 
   it.effect("keeps MCP servers off when launch args set their own mcp_servers table", () =>

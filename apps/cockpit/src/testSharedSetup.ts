@@ -1,7 +1,6 @@
-import { afterAll, expect, vi } from "vite-plus/test";
+import { afterAll, vi } from "vite-plus/test";
 import { setLanguage } from "./i18n/index.ts";
-import { getElapsedTimerListenerCountForTest } from "./state/elapsedTimer.ts";
-import { getSharedClockListenerCountForTest } from "./state/sharedClock.ts";
+import { assertCockpitSharedStateCleanForTest } from "./testUtils/cockpitLeakGuard.ts";
 import {
   resetCockpitSingletonStateForTest,
   resetDocumentFocusForTest,
@@ -19,6 +18,9 @@ const originalResizeObserverDescriptor = Object.getOwnPropertyDescriptor(
   globalThis,
   "ResizeObserver",
 );
+const originalInnerWidthDescriptor = Object.getOwnPropertyDescriptor(window, "innerWidth");
+const originalInnerHeightDescriptor = Object.getOwnPropertyDescriptor(window, "innerHeight");
+const originalMatchMediaDescriptor = Object.getOwnPropertyDescriptor(window, "matchMedia");
 const cssObject = typeof globalThis.CSS === "undefined" ? undefined : globalThis.CSS;
 const originalCssSupportsDescriptor =
   cssObject === undefined ? undefined : Object.getOwnPropertyDescriptor(cssObject, "supports");
@@ -42,6 +44,9 @@ async function resetCockpitSharedTestState(): Promise<void> {
   restoreOwnProperty(globalThis.navigator, "clipboard", originalClipboardDescriptor);
   restoreOwnProperty(Element.prototype, "scrollIntoView", originalScrollIntoViewDescriptor);
   restoreOwnProperty(globalThis, "ResizeObserver", originalResizeObserverDescriptor);
+  restoreOwnProperty(window, "innerWidth", originalInnerWidthDescriptor);
+  restoreOwnProperty(window, "innerHeight", originalInnerHeightDescriptor);
+  restoreOwnProperty(window, "matchMedia", originalMatchMediaDescriptor);
   if (typeof globalThis.CSS !== "undefined") {
     restoreOwnProperty(globalThis.CSS, "supports", originalCssSupportsDescriptor);
   }
@@ -50,12 +55,14 @@ async function resetCockpitSharedTestState(): Promise<void> {
   await setLanguage("en");
   localStorage.clear();
   sessionStorage.clear();
-  Object.defineProperty(window, "innerWidth", {
-    value: 1024,
-    configurable: true,
-    writable: true,
-  });
-  delete (document as unknown as Record<string, unknown>).visibilityState;
+  if (window.innerWidth !== 1024) {
+    Object.defineProperty(window, "innerWidth", {
+      value: 1024,
+      configurable: true,
+      writable: true,
+    });
+  }
+  Reflect.deleteProperty(document, "visibilityState");
   document.documentElement.removeAttribute("style");
   document.documentElement.removeAttribute("lang");
   for (const key of Object.keys(document.documentElement.dataset)) {
@@ -68,15 +75,7 @@ async function resetCockpitSharedTestState(): Promise<void> {
 afterAll(async () => {
   let cleanupError: unknown;
   try {
-    expect(vi.isFakeTimers(), "cockpit-shared test leaked fake timers into afterAll").toBe(false);
-    expect(
-      getSharedClockListenerCountForTest(),
-      "cockpit-shared test leaked sharedClock listeners into afterAll",
-    ).toBe(0);
-    expect(
-      getElapsedTimerListenerCountForTest(),
-      "cockpit-shared test leaked elapsedTimer listeners into afterAll",
-    ).toBe(0);
+    assertCockpitSharedStateCleanForTest();
   } finally {
     try {
       await resetCockpitSharedTestState();

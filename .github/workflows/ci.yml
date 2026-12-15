@@ -133,21 +133,28 @@ jobs:
         env:
           TEST_PACKAGES: ${{ needs.changes.outputs.test_packages }}
         run: |
+          set -euo pipefail
           filters=()
           if [[ -n "$TEST_PACKAGES" ]]; then
             read -r -a packages <<< "$TEST_PACKAGES"
-            while IFS= read -r dir; do
-              # The trailing slash keeps packages/provider-acp/ from matching provider-acp-registry/.
-              filters+=("$dir/")
-            done < <(
+            dirs_out="$(
               node -e '
                 const { readWorkspace } = require("./.github/scripts/ci-changes.cjs");
-                const wanted = new Set(process.argv.slice(1));
-                for (const pkg of readWorkspace()) {
-                  if (wanted.has(pkg.name)) console.log(pkg.dir);
+                const byName = new Map(readWorkspace().map((pkg) => [pkg.name, pkg.dir]));
+                for (const name of process.argv.slice(1)) {
+                  const dir = byName.get(name);
+                  if (!dir) {
+                    console.error(`Unknown TEST_PACKAGES entry: ${name}`);
+                    process.exit(1);
+                  }
+                  console.log(dir);
                 }
               ' "${packages[@]}"
-            )
+            )"
+            while IFS= read -r dir; do
+              # The trailing slash keeps packages/provider-acp/ from matching provider-acp-registry/.
+              [[ -n "$dir" ]] && filters+=("$dir/")
+            done <<< "$dirs_out"
           fi
           vp test run --project root --project root-isolated --maxWorkers=4 "${filters[@]}"
 

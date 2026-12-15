@@ -407,6 +407,7 @@ it.layer(layerThreadToolkitTest)("thread toolkit", (it) => {
   it.effect("an answered question reports already answered instead of not found", () => {
     const requestId = answeredQuestionRequestId;
     return Effect.gen(function* () {
+      threadToolkitDispatched.length = 0;
       const server = yield* McpServer.McpServer;
       const respond = (id: string) =>
         server
@@ -426,6 +427,7 @@ it.layer(layerThreadToolkitTest)("thread toolkit", (it) => {
         code: "invalid_request",
         message: "The pending user-input request was not found.",
       });
+      expect(threadToolkitDispatched).toEqual([]);
     });
   });
 

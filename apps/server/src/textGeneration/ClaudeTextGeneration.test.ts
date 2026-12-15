@@ -28,7 +28,6 @@ import {
   makeClaudeTextGeneration,
   planClaudeTextGeneration,
 } from "./ClaudeTextGeneration.ts";
-import { readClaudeLaunchArgSettings } from "../orchestration-v2/Adapters/claudeRuntimePolicy.ts";
 import { writeFakeCli } from "@hobotnica/provider-testing/fakeCli";
 const decodeClaudeSettings = Schema.decodeSync(ClaudeSettings);
 
@@ -358,41 +357,28 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
   );
 
   it.effect("passes --settings from the instance launch args to Claude text generation", () =>
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const claudeSettings = decodeClaudeSettings({
-        launchArgs: `--settings '{"env":{"ANTHROPIC_VERTEX_PROJECT_ID":"vertex-project-a"}}'`,
-      });
-      const launchArgSettings = yield* readClaudeLaunchArgSettings({
-        settings: claudeSettings,
-        cwd: process.cwd(),
-        fileSystem,
-        path,
-      });
-      const planned = planClaudeTextGeneration({
-        catalog: SYNTHETIC_CLAUDE_MODEL_CATALOG,
-        modelSelection: {
-          instanceId: ProviderInstanceId.make("claudeAgent"),
-          model: SYNTHETIC_CLAUDE_STANDARD_MODEL,
+    withFakeClaudeEnv(
+      {
+        output: JSON.stringify({ structured_output: { title: "Use instance settings" } }),
+        claudeConfig: {
+          launchArgs: `--settings '{"env":{"ANTHROPIC_VERTEX_PROJECT_ID":"vertex-project-a"}}'`,
         },
-        launchArgSettings,
-      });
-      const args = claudeArgsText({
-        apiModelId: planned.apiModelId,
-        cliEffort: planned.cliEffort,
-        settingsJson: JSON.stringify(planned.settings),
-      });
-      expect(args).toContain(`"env":{"ANTHROPIC_VERTEX_PROJECT_ID":"vertex-project-a"}`);
-      const generated = yield* decodeClaudeTextGenerationOutput({
-        operation: "generateThreadTitle",
-        outputSchema: Schema.Struct({ title: Schema.String }),
-        rawStdout: JSON.stringify({
-          structured_output: { title: "Use instance settings" },
+        argsMustContain: `"env":{"ANTHROPIC_VERTEX_PROJECT_ID":"vertex-project-a"}`,
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const generated = yield* textGeneration.generateThreadTitle({
+            cwd: process.cwd(),
+            message: "Use instance settings",
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("claudeAgent"),
+              model: SYNTHETIC_CLAUDE_STANDARD_MODEL,
+            },
+          });
+
+          expect(generated.title).toBe(sanitizeThreadTitle("Use instance settings"));
         }),
-      });
-      expect(generated.title).toBe("Use instance settings");
-    }),
+    ),
   );
 
   it.effect("retries without --no-session-persistence when the Claude CLI rejects it", () =>
@@ -425,25 +411,31 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
       type: "result",
       structured_output: { title: '{"title": "Refresh ev-stg APP ASG instances"}' },
     };
-    return Effect.gen(function* () {
-      const generated = yield* decodeClaudeTextGenerationOutput({
-        operation: "generateThreadTitle",
-        outputSchema: Schema.Struct({ title: Schema.String }),
-        rawStdout: JSON.stringify(verbose ? [result] : result),
-      });
-      expect(sanitizeThreadTitle(generated.title)).toBe("Refresh ev-stg APP ASG instances");
-    });
+    return withFakeClaudeEnv(
+      { output: JSON.stringify(verbose ? [result] : result) },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const generated = yield* textGeneration.generateThreadTitle({
+            cwd: process.cwd(),
+            message: "Refresh ev-stg APP ASG instances",
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("claudeAgent"),
+              model: SYNTHETIC_CLAUDE_STANDARD_MODEL,
+            },
+          });
+
+          expect(generated.title).toBe("Refresh ev-stg APP ASG instances");
+        }),
+    );
   });
 
   it.effect.each([
     { previousTitle: undefined, label: "generating" },
     { previousTitle: "Old thread title", label: "regenerating" },
-  ])("reads the result from verbose Claude output when $label a title", ({ label: _label }) =>
-    Effect.gen(function* () {
-      const generated = yield* decodeClaudeTextGenerationOutput({
-        operation: "generateThreadTitle",
-        outputSchema: Schema.Struct({ title: Schema.String }),
-        rawStdout: JSON.stringify([
+  ])("reads the result from verbose Claude output when $label a title", ({ previousTitle }) =>
+    withFakeClaudeEnv(
+      {
+        output: JSON.stringify([
           { type: "system", subtype: "init" },
           { type: "assistant", message: { content: [] } },
           { type: "user", message: { content: [] } },
@@ -455,9 +447,23 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
             structured_output: { title: "Refresh ev-stg APP ASG Instances" },
           },
         ]),
-      });
-      expect(generated.title).toBe("Refresh ev-stg APP ASG Instances");
-    }),
+        ...(previousTitle !== undefined ? { stdinMustContain: previousTitle } : {}),
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const generated = yield* textGeneration.generateThreadTitle({
+            cwd: process.cwd(),
+            message: "Refresh ev-stg APP ASG instances",
+            previousTitle,
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("claudeAgent"),
+              model: SYNTHETIC_CLAUDE_STANDARD_MODEL,
+            },
+          });
+
+          expect(generated.title).toBe("Refresh ev-stg APP ASG Instances");
+        }),
+    ),
   );
 
   it.effect.each([

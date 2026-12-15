@@ -5,6 +5,7 @@ import { afterEach, beforeEach, vi } from "vite-plus/test";
 import { loadWordsMarkdown } from "../markdown/wordsBridge.ts";
 import { resetClaudeVillePortraitCacheForTest } from "../state/claudevillePortraitCache.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import { assertCockpitListenersCleanForTest } from "./cockpitLeakGuard.ts";
 import { resetCockpitSingletonStateForTest, resetDocumentFocusForTest } from "./testResetHooks.ts";
 
 export * from "./cockpitDataFixtures.ts";
@@ -85,34 +86,38 @@ export function useCockpitTestRoot(
     localStorage.clear();
   });
   afterEach(() => {
-    if (view !== undefined) {
-      const root = options.currentRoot?.() ?? view.root;
-      act(() => root.unmount());
-      view.container.remove();
-    }
-    if (options.restoreWindowWidth === true) {
-      Object.defineProperty(window, "innerWidth", {
-        value: 1024,
-        configurable: true,
-        writable: true,
-      });
-    }
-    if (options.hidePortraits === true) resetClaudeVillePortraitCacheForTest();
-    resetCockpitSingletonStateForTest();
-    resetDocumentFocusForTest();
-    useCockpitStore.setState(originalStoreState, true);
-    useCockpitStore.getState().reset();
-    useCockpitStore.setState(originalStoreState, true);
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-    localStorage.clear();
-    sessionStorage.clear();
-    restoreOwnProperty(globalThis.navigator, "clipboard", originalClipboardDescriptor);
-    restoreOwnProperty(Element.prototype, "scrollIntoView", originalScrollIntoViewDescriptor);
-    document.documentElement.removeAttribute("style");
-    document.documentElement.removeAttribute("lang");
-    for (const key of Object.keys(document.documentElement.dataset)) {
-      delete document.documentElement.dataset[key];
+    try {
+      if (view !== undefined) {
+        const root = options.currentRoot?.() ?? view.root;
+        act(() => root.unmount());
+        view.container.remove();
+      }
+      assertCockpitListenersCleanForTest("after unmount");
+    } finally {
+      if (options.restoreWindowWidth === true) {
+        Object.defineProperty(window, "innerWidth", {
+          value: 1024,
+          configurable: true,
+          writable: true,
+        });
+      }
+      if (options.hidePortraits === true) resetClaudeVillePortraitCacheForTest();
+      resetCockpitSingletonStateForTest();
+      resetDocumentFocusForTest();
+      useCockpitStore.setState(originalStoreState, true);
+      useCockpitStore.getState().reset();
+      useCockpitStore.setState(originalStoreState, true);
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+      localStorage.clear();
+      sessionStorage.clear();
+      restoreOwnProperty(globalThis.navigator, "clipboard", originalClipboardDescriptor);
+      restoreOwnProperty(Element.prototype, "scrollIntoView", originalScrollIntoViewDescriptor);
+      document.documentElement.removeAttribute("style");
+      document.documentElement.removeAttribute("lang");
+      for (const key of Object.keys(document.documentElement.dataset)) {
+        delete document.documentElement.dataset[key];
+      }
     }
   });
 }
