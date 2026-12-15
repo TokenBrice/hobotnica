@@ -2,6 +2,8 @@ import type { Messages } from "../index.ts";
 
 export default {
   // AuthGate & AuthTokenForm
+  "LOOPBACK AIRLOCK": "ЛОКАЛНА КОМОРА",
+  "ZERO PHONE-HOME · LOCAL LOOPBACK ONLY": "БЕЗ СПОЉНИХ ПОЗИВА · САМО ЛОКАЛНИ ПРИСТУП",
   "Connecting to local orchestration server...": "Повезивање са локалним сервером оркестрације...",
   Authentication: "Пријава",
   "Authenticate with your local server session": "Пријавите се у локалну сесију сервера",

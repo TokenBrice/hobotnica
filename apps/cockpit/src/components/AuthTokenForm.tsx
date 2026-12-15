@@ -1,9 +1,11 @@
-import { Check, Copy, Eye, EyeOff, KeyRound, RefreshCw, Terminal } from "lucide-react";
+import { Check, Copy, Eye, EyeOff, KeyRound, RefreshCw, ShieldCheck, Terminal } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { useCopyFeedback } from "./useTimedFeedback.ts";
 
 import { useT } from "../i18n/index.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import "../styles/auth-airlock.css";
+import { SynapticOctopusMark } from "./synaptic/SynapticOctopusMark.tsx";
 
 export function AuthTokenForm() {
   const t = useT("projects");
@@ -47,20 +49,43 @@ export function AuthTokenForm() {
     }
   };
 
+  const hasError = Boolean(submitError || lastError);
+  const loopbackHost =
+    typeof window !== "undefined" && window.location?.host ? window.location.host : "127.0.0.1";
+
   return (
-    <div className="h-full w-full overflow-x-hidden overflow-y-auto bg-[var(--surface-canvas)] px-6 text-[var(--ink-primary)]">
+    <div className="airlock-backdrop h-full w-full overflow-x-hidden overflow-y-auto px-6 text-[var(--ink-primary)]">
       <div className="flex min-h-full w-full items-center justify-center py-6">
-        <div className="w-full max-w-md rounded-[var(--radius-shell)] border border-[var(--hairline-strong)] bg-[var(--surface-panel)] p-6 shadow-[var(--shadow-dialog)]">
-          <div className="flex items-center gap-3 border-b border-[var(--hairline-subtle)] pb-4">
-            <img src="/favicon.svg" alt="" className="h-10 w-10 shrink-0 rounded-[9px]" />
-            <div>
-              <h1 className="cockpit-brand-wordmark text-base font-bold tracking-[-0.02em]">
-                Хоботница
-              </h1>
-              <p className="text-xs text-[var(--ink-secondary)]">
+        <div
+          data-auth-airlock="vault"
+          className="airlock-vault w-full max-w-md rounded-[var(--radius-shell)] p-6"
+        >
+          <div className="airlock-eyebrow">
+            <span className="airlock-eyebrow-label">{t("LOOPBACK AIRLOCK")}</span>
+            <span className="airlock-endpoint">{loopbackHost}</span>
+          </div>
+
+          <div className="flex items-center gap-3.5">
+            <span className="airlock-crest">
+              <SynapticOctopusMark
+                className="h-10 w-10"
+                posture={hasError ? "collision" : "nominal"}
+              />
+            </span>
+            <div className="min-w-0">
+              <h1 className="cockpit-brand-wordmark airlock-wordmark">Хоботница</h1>
+              <p className="mt-0.5 text-xs text-[var(--ink-secondary)]">
                 {t("Authenticate with your local server session")}
               </p>
             </div>
+          </div>
+
+          <div className="airlock-seal" data-airlock-seal="true">
+            <span className="airlock-seal-copy">
+              <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">{t("ZERO PHONE-HOME · LOCAL LOOPBACK ONLY")}</span>
+            </span>
+            <span className="airlock-seal-host">127.0.0.1</span>
           </div>
 
           <form onSubmit={(event) => void handleSubmit(event)} className="mt-5 space-y-4">
@@ -131,7 +156,7 @@ export function AuthTokenForm() {
             </button>
           </form>
 
-          <div className="mt-5 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] p-3">
+          <div className="airlock-terminal">
             <p className="flex items-center gap-1.5 text-xs font-medium text-[var(--ink-secondary)]">
               <Terminal className="h-3.5 w-3.5" />
               {t("Close and reopen Hobotnica Desktop or sign in from your terminal.")}

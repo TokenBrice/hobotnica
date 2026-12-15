@@ -4,7 +4,7 @@ import type {
   WireServerDrainState,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { Hourglass, RotateCw, WifiOff } from "lucide-react";
-import { useState } from "react";
+import { useState, type CSSProperties, type ReactNode } from "react";
 
 import type { CockpitRpcConnectionState } from "../wire/rpcClient.ts";
 import { useCockpitStore, type ChunkReloadState } from "../state/cockpitStore.ts";
@@ -114,7 +114,107 @@ function DrainDeadline({ drain }: { readonly drain: WireServerDrainState }) {
 }
 
 const ACTION_BUTTON_CLASS =
-  "shrink-0 cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] px-2 py-0.5 text-2xs font-medium hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50";
+  "shrink-0 cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-panel)] px-2 py-0.5 text-2xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50";
+
+type HazardTone = "rose" | "amber" | "cyan";
+
+const HAZARD_TONE_TOKENS: Readonly<
+  Record<HazardTone, { readonly accent: string; readonly surface: string }>
+> = {
+  rose: { accent: "var(--status-failed)", surface: "var(--status-failed-surface)" },
+  amber: { accent: "var(--status-needs-you)", surface: "var(--status-needs-you-surface)" },
+  cyan: { accent: "var(--syn-cyan)", surface: "var(--syn-cyan-surface)" },
+};
+
+function hazardRailStyle(tone: HazardTone): CSSProperties {
+  const { accent, surface } = HAZARD_TONE_TOKENS[tone];
+  return {
+    backgroundColor: surface,
+    backgroundImage: `repeating-linear-gradient(-45deg, color-mix(in oklab, ${accent} 78%, transparent) 0 4px, transparent 4px 8px)`,
+    backgroundRepeat: "no-repeat",
+    backgroundPosition: "0 0",
+    backgroundSize: "100% 3px",
+    borderBottom: `1px solid color-mix(in oklab, ${accent} 34%, transparent)`,
+    color: accent,
+    paddingTop: "6px",
+    paddingBottom: "5px",
+  };
+}
+
+function hazardStampStyle(tone: HazardTone): CSSProperties {
+  const { accent } = HAZARD_TONE_TOKENS[tone];
+  return {
+    border: `1px solid color-mix(in oklab, ${accent} 55%, transparent)`,
+    backgroundColor: `color-mix(in oklab, ${accent} 12%, var(--surface-canvas))`,
+    color: accent,
+    fontFamily: "var(--font-mono)",
+    fontSize: "10px",
+    lineHeight: "16px",
+    letterSpacing: "0.14em",
+  };
+}
+
+function HazardRailBanner({
+  tone,
+  statusAttr,
+  connectionBanner,
+  ariaLabel,
+  stamp,
+  stampKey,
+  icon,
+  statusContent,
+  actions,
+  children,
+  actionError,
+}: {
+  readonly tone: HazardTone;
+  readonly statusAttr: "disconnected" | "draining" | "build-ready";
+  readonly connectionBanner?: boolean | undefined;
+  readonly ariaLabel: string;
+  readonly stamp: string;
+  readonly stampKey: "offline" | "draining" | "update-ready";
+  readonly icon: ReactNode;
+  readonly statusContent: ReactNode;
+  readonly actions?: ReactNode | undefined;
+  readonly children?: ReactNode | undefined;
+  readonly actionError: string | null;
+}) {
+  return (
+    <div
+      role="region"
+      aria-label={ariaLabel}
+      data-app-status={statusAttr}
+      data-connection-banner={connectionBanner ? "true" : undefined}
+      data-hazard-rail={tone}
+      style={hazardRailStyle(tone)}
+      className="shrink-0 space-y-1 px-4 text-xs"
+    >
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        {icon}
+        <span
+          data-status-stamp={stampKey}
+          style={hazardStampStyle(tone)}
+          className="inline-flex shrink-0 items-center rounded-[var(--radius-chip)] px-1.5 font-semibold uppercase"
+        >
+          {stamp}
+        </span>
+        <span
+          role="status"
+          className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-[var(--ink-primary)]"
+        >
+          {statusContent}
+        </span>
+        {actions ? <div className="ml-auto flex shrink-0 items-center gap-2">{actions}</div> : null}
+      </div>
+      {children}
+      {actionError ? (
+        <p role="alert" className="text-2xs text-[var(--status-failed)]">
+          {actionError}
+        </p>
+      ) : null}
+    </div>
+  );
+}
 
 export function AppStatusBanner() {
   const t = useT("shell");
@@ -148,53 +248,73 @@ export function AppStatusBanner() {
 
   if (status.kind === "disconnected") {
     return (
-      <div
-        role="status"
-        data-app-status="disconnected"
-        data-connection-banner="true"
-        className="flex shrink-0 items-center justify-center gap-2 border-b border-[var(--status-needs-you)]/30 bg-[var(--status-needs-you-surface)] px-4 py-1 text-xs text-[var(--status-needs-you)]"
-      >
-        <WifiOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-        <span className="truncate">
-          {t("Connection {state}. Changes will resume automatically when reconnected.", {
-            state: t(status.connectionState),
-          })}
-        </span>
-      </div>
+      <HazardRailBanner
+        tone="rose"
+        statusAttr="disconnected"
+        connectionBanner
+        ariaLabel={t("Connection status")}
+        stamp={t("OFFLINE")}
+        stampKey="offline"
+        icon={<WifiOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
+        statusContent={
+          <span className="truncate">
+            {t("Connection {state}. Changes will resume automatically when reconnected.", {
+              state: t(status.connectionState),
+            })}
+          </span>
+        }
+        actions={
+          status.connectionState === "closed" ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => runAction(() => useCockpitStore.getState().initialize())}
+              className={ACTION_BUTTON_CLASS}
+            >
+              {t("Reconnect")}
+            </button>
+          ) : null
+        }
+        actionError={actionError}
+      />
     );
   }
 
   if (status.kind === "draining") {
     const { drain } = status;
     return (
-      <div
-        role="region"
-        aria-label={t("Server drain status")}
-        data-app-status="draining"
-        className="shrink-0 space-y-1 border-b border-[var(--status-working)]/30 bg-[var(--status-working-surface)] px-4 py-1.5 text-xs text-[var(--status-working)]"
-      >
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <Hourglass className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span role="status" className="flex flex-wrap items-center gap-x-2 gap-y-1">
+      <HazardRailBanner
+        tone="amber"
+        statusAttr="draining"
+        ariaLabel={t("Server drain status")}
+        stamp={t("DRAINING")}
+        stampKey="draining"
+        icon={<Hourglass className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
+        statusContent={
+          <>
             <span className="font-medium">{t("Draining for restart")}</span>
-            <span className="tabular-nums">
+            <span className="font-mono tabular-nums text-[var(--ink-secondary)]">
               · {t("{count} active", { count: drain.activeCount })}
             </span>
-            <span>·</span>
+            <span className="text-[var(--ink-muted)]">·</span>
             <DrainDeadline drain={drain} />
             <span className="text-[var(--ink-muted)]">
               {t("New messages queue until after restart.")}
             </span>
-          </span>
+          </>
+        }
+        actions={
           <button
             type="button"
             disabled={busy}
             onClick={() => runAction(() => useCockpitStore.getState().cancelDrain())}
-            className={`ml-auto ${ACTION_BUTTON_CLASS}`}
+            className={ACTION_BUTTON_CLASS}
           >
             {t("Cancel drain")}
           </button>
-        </div>
+        }
+        actionError={actionError}
+      >
         {drain.blockers.length > 0 ? (
           <ul aria-label={t("Drain blockers")} className="flex flex-wrap gap-1.5">
             {drain.blockers.map((blocker) => (
@@ -216,12 +336,7 @@ export function AppStatusBanner() {
             ))}
           </ul>
         ) : null}
-        {actionError ? (
-          <p role="alert" className="text-2xs text-[var(--status-failed)]">
-            {actionError}
-          </p>
-        ) : null}
-      </div>
+      </HazardRailBanner>
     );
   }
 
@@ -236,57 +351,55 @@ export function AppStatusBanner() {
           build: shortSha(staged?.stagedCommitSha ?? staged?.stagedArtifactId ?? ""),
         });
   return (
-    <div
-      role="region"
-      aria-label={t("Build update status")}
-      data-app-status="build-ready"
-      className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-[var(--status-success)]/30 bg-[var(--status-success-surface)] px-4 py-1 text-xs text-[var(--status-success)]"
-    >
-      <RotateCw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-      <span role="status" className="min-w-0 flex-1 truncate">
-        {message}
-      </span>
-      {staged !== null ? (
-        staged.serviceManaged ? (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() =>
-              runAction(() =>
-                useCockpitStore
-                  .getState()
-                  .requestDrainAndRestart(
-                    staged.stagedCommitSha === undefined
-                      ? {}
-                      : { stagedRelease: staged.stagedCommitSha },
-                  ),
-              )
-            }
-            className={ACTION_BUTTON_CLASS}
-          >
-            {t("Drain & Restart when idle")}
-          </button>
-        ) : (
-          <span className="text-2xs text-[var(--ink-muted)]">
-            {t("Not service-managed: run")} <code>hobotnica update activate</code>{" "}
-            {t("and restart the server.")}
-          </span>
-        )
-      ) : null}
-      {chunk !== null || bundleStale ? (
-        <button
-          type="button"
-          onClick={() => useCockpitStore.getState().reloadUi()}
-          className={ACTION_BUTTON_CLASS}
-        >
-          {t("Reload UI")}
-        </button>
-      ) : null}
-      {actionError ? (
-        <span role="alert" className="w-full text-2xs text-[var(--status-failed)]">
-          {actionError}
-        </span>
-      ) : null}
-    </div>
+    <HazardRailBanner
+      tone="cyan"
+      statusAttr="build-ready"
+      ariaLabel={t("Build update status")}
+      stamp={t("UPDATE READY")}
+      stampKey="update-ready"
+      icon={<RotateCw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
+      statusContent={<span className="truncate">{message}</span>}
+      actions={
+        <>
+          {staged !== null ? (
+            staged.serviceManaged ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  runAction(() =>
+                    useCockpitStore
+                      .getState()
+                      .requestDrainAndRestart(
+                        staged.stagedCommitSha === undefined
+                          ? {}
+                          : { stagedRelease: staged.stagedCommitSha },
+                      ),
+                  )
+                }
+                className={ACTION_BUTTON_CLASS}
+              >
+                {t("Drain & Restart when idle")}
+              </button>
+            ) : (
+              <span className="text-2xs text-[var(--ink-muted)]">
+                {t("Not service-managed: run")} <code>hobotnica update activate</code>{" "}
+                {t("and restart the server.")}
+              </span>
+            )
+          ) : null}
+          {chunk !== null || bundleStale ? (
+            <button
+              type="button"
+              onClick={() => useCockpitStore.getState().reloadUi()}
+              className={ACTION_BUTTON_CLASS}
+            >
+              {t("Reload UI")}
+            </button>
+          ) : null}
+        </>
+      }
+      actionError={actionError}
+    />
   );
 }

@@ -12,6 +12,7 @@ import { resolveProviderVisualMeta } from "../state/providerOptions.ts";
 import "../styles/cyber-hud.css";
 import "../styles/hud-workspace.css";
 import { ProviderIcon } from "./ProviderIcons.tsx";
+import { ProviderSpeciesAura } from "./ProviderSpeciesAura.tsx";
 
 export const PORTRAIT_MOOD_DWELL_MS = 1_500;
 
@@ -188,7 +189,15 @@ export function AgentPortrait({
           }}
         />
       ) : (
-        <ProviderIcon provider={provider} size={resolvedFallbackIconSize} colored />
+        <>
+          <ProviderSpeciesAura provider={provider} effort={effort} size={size} framed={framed} />
+          <ProviderIcon
+            provider={provider}
+            size={resolvedFallbackIconSize}
+            colored
+            className="relative"
+          />
+        </>
       )}
       {needsPreload && candidateUrl !== null ? (
         <img

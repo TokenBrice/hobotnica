@@ -64,6 +64,11 @@ export default {
   "Deadline in {time}": "Преостало време: {time}",
   "Connection {state}. Changes will resume automatically when reconnected.":
     "Веза: {state}. Измене ће се аутоматски наставити након поновног повезивања.",
+  "Connection status": "Стање везе",
+  OFFLINE: "ВАН МРЕЖЕ",
+  DRAINING: "ПРИПРЕМА",
+  "UPDATE READY": "АЖУРИРАЊЕ СПРЕМНО",
+  Reconnect: "Повежи поново",
   "Server drain status": "Стање припреме сервера за поновно покретање",
   "Draining for restart": "Припрема за поновно покретање",
   "{count} active": "активно: {count}",

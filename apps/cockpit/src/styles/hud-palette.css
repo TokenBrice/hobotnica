@@ -44,6 +44,53 @@
   color: color-mix(in oklab, var(--accent-brand) 80%, transparent);
 }
 
+.ghost-cmd-breadcrumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.ghost-cmd-crumb-root {
+  color: var(--ink-muted);
+}
+
+.ghost-cmd-crumb-reset {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+}
+
+.ghost-cmd-crumb-reset:hover {
+  color: var(--syn-cyan);
+}
+
+.ghost-cmd-crumb-sep {
+  color: color-mix(in oklab, var(--ink-muted) 60%, transparent);
+}
+
+.ghost-cmd-crumb-mode {
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+.ghost-cmd-crumb-scope {
+  overflow: hidden;
+  color: var(--syn-cyan);
+  text-overflow: ellipsis;
+}
+
 /* Verb prefix hint bar. */
 .ghost-cmd-hints {
   display: flex;
@@ -297,4 +344,42 @@
   font-variant-numeric: tabular-nums;
   text-shadow: 0 0 calc(5px * var(--hud-glow-scale))
     color-mix(in oklab, var(--posture-accent) 40%, transparent);
+}
+
+/* Fixed-height contextual preview strip beneath the listbox; never shifts list scroll. */
+.ghost-cmd-preview {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 30px;
+  padding: 5px 14px;
+  border-top: 1px solid var(--hairline-subtle);
+  background-color: color-mix(in oklab, var(--surface-canvas) 62%, var(--surface-panel));
+  font-size: 11px;
+}
+
+.ghost-cmd-preview-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 0;
+}
+
+.ghost-cmd-preview-copy {
+  overflow: hidden;
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ghost-cmd-preview-empty {
+  overflow: hidden;
+  color: var(--ink-muted);
+  font-size: 11px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }

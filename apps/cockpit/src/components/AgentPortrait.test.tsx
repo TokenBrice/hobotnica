@@ -452,15 +452,87 @@ describe("AgentPortrait and claudevillePortraitCache", () => {
       NodePath.join(import.meta.dirname, "AgentPortrait.tsx"),
       "utf8",
     );
+    const auraSrc = NodeFS.readFileSync(
+      NodePath.join(import.meta.dirname, "ProviderSpeciesAura.tsx"),
+      "utf8",
+    );
     const cacheSrc = NodeFS.readFileSync(
       NodePath.resolve(import.meta.dirname, "../state/claudevillePortraitCache.ts"),
       "utf8",
     );
-    for (const src of [componentSrc, cacheSrc]) {
+    for (const src of [componentSrc, auraSrc, cacheSrc]) {
       expect(src).not.toMatch(/data:image\//i);
       expect(src).not.toMatch(/@keyframes\b/i);
       expect(src).not.toMatch(/from\s+["']effect(?:\/|["'])/);
     }
+  });
+
+  it("layers distinct deterministic ProviderSpeciesAura SVGs behind fallback icons and hides them once ClaudeVille portraits load", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response(null, { status: 404 }));
+    useCockpitStore.getState().setShowClaudeVillePortraits(false);
+
+    const cases: ReadonlyArray<readonly [string, string, string]> = [
+      ["claudeAgent", "claude", "woven-loom"],
+      ["antigravity", "gemini", "twin-prism"],
+      ["codex", "codex", "monolith-grid"],
+      ["deepseek", "deepseek", "sonar-arcs"],
+      ["glm", "glm", "orthogonal-lattice"],
+      ["grok", "grok", "harmonic-waveform"],
+      ["mystery-driver", "custom", "reticle-crosshair"],
+    ];
+
+    act(() => {
+      root.render(
+        <div>
+          {cases.map(([provider, key]) => (
+            <div key={key} data-species-case={key}>
+              <AgentPortrait
+                provider={provider}
+                effort={key === "claude" ? "max" : "medium"}
+                size={28}
+              />
+            </div>
+          ))}
+        </div>,
+      );
+    });
+    await flushMicrotasks();
+
+    for (const [, key, motif] of cases) {
+      const scope = container.querySelector(`[data-species-case="${key}"]`)!;
+      const aura = scope.querySelector<SVGSVGElement>(`svg[data-species-aura="${key}"]`);
+      expect(aura).not.toBeNull();
+      expect(aura?.getAttribute("data-species-motif")).toBe(motif);
+      expect(aura?.getAttribute("data-aura-tier")).toBe(key === "claude" ? "high" : "standard");
+      expect(scope.querySelector(`svg[data-provider-icon="${key}"]`)).not.toBeNull();
+    }
+
+    // When ClaudeVille comes online and a portrait loads, the ready state hides both aura and fallback icon.
+    fetchSpy.mockResolvedValue(
+      new Response(JSON.stringify({ available: true, assetVersion: "v12" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    resetClaudeVillePortraitCacheForTest();
+    act(() => {
+      useCockpitStore.getState().setShowClaudeVillePortraits(true);
+      root.render(<AgentPortrait provider="claudeAgent" size={32} />);
+    });
+    await flushMicrotasks();
+
+    expect(container.querySelector('svg[data-species-aura="claude"]')).not.toBeNull();
+    const preloadImg = container.querySelector<HTMLImageElement>("img.hidden")!;
+    act(() => {
+      preloadImg.dispatchEvent(new Event("load"));
+    });
+    expect(
+      container.querySelector("[data-agent-portrait]")?.getAttribute("data-agent-portrait"),
+    ).toBe("ready");
+    expect(container.querySelector("svg[data-species-aura]")).toBeNull();
+    expect(container.querySelector("svg[data-provider-icon]")).toBeNull();
   });
 
   it("forwards allowlisted mood params, applies 1500 ms dwell on mood changes, and holds the last loaded portrait visible with zero fallback flash", async () => {

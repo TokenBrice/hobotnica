@@ -2547,4 +2547,64 @@ describe("CommandPalette Serbian Cyrillic interface", () => {
     expect(group("Quick Actions")).toContain("New thread");
     expect(container.textContent).not.toContain("Нова нит");
   });
+
+  it("renders intent breadcrumbs and contextual preview metadata without shifting keyboard selection", () => {
+    useCockpitStore.setState({
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: {
+          "proj-1": makeProject({ title: "Nightrunner", workspaceRoot: "/work/nr" }),
+        },
+        threadsById: {
+          "thread-1": makeThreadShell("thread-1", {
+            title: "Ship Phase 5",
+            branch: "feat/nightrunner",
+          }),
+        },
+      },
+      activeThreadId: "thread-1",
+      commandPaletteOpen: true,
+      setCommandPaletteOpen: vi.fn(),
+      searchThreads: vi.fn().mockResolvedValue({ matches: [], threads: [] }),
+    });
+    act(() => {
+      root.render(<CommandPalette onStartDraft={vi.fn()} />);
+    });
+
+    const input = () => container.querySelector<HTMLInputElement>('input[role="combobox"]')!;
+    const breadcrumb = () =>
+      container.querySelector<HTMLElement>('[data-palette-breadcrumb="true"]')!;
+    const preview = () => container.querySelector<HTMLElement>('[data-palette-preview="true"]')!;
+
+    expect(breadcrumb().textContent).toContain("COMMAND");
+    expect(breadcrumb().textContent).toContain("ALL");
+    expect(preview().getAttribute("data-preview-kind")).toBe("action");
+
+    // Typing a lens query highlights a lens action and shows target lens + shortcut in preview.
+    act(() => setNativeValue(input(), "constellation"));
+    expect(breadcrumb().getAttribute("data-active-scope")).toBe("lenses");
+    expect(breadcrumb().textContent).toContain("LENSES");
+    expect(preview().textContent).toContain("LENS");
+    expect(preview().textContent).toContain("Switch active lens");
+    expect(preview().querySelector("kbd")).not.toBeNull();
+
+    // Typing a thread title highlights the thread and previews project + branch.
+    act(() => setNativeValue(input(), "Ship Phase 5"));
+    expect(breadcrumb().getAttribute("data-active-scope")).toBe("threads");
+    expect(preview().getAttribute("data-preview-kind")).toBe("thread");
+    expect(preview().textContent).toContain("Nightrunner");
+    expect(preview().textContent).toContain("feat/nightrunner");
+
+    // Prefix mode updates the breadcrumb mode and clicking the root crumb resets back to ALL.
+    act(() => setNativeValue(input(), "@"));
+    expect(breadcrumb().textContent).toContain("SEATS");
+    const resetBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Reset filter to all"]',
+    );
+    expect(resetBtn).not.toBeNull();
+    act(() => resetBtn!.click());
+    expect(input().value).toBe("");
+    expect(breadcrumb().textContent).toContain("ALL");
+  });
 });
