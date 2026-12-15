@@ -25,6 +25,18 @@ export function subscribeSharedTick(listener: (nowMs: number) => void): () => vo
   };
 }
 
+export function getSharedClockListenerCountForTest(): number {
+  return listeners.size;
+}
+
+export function resetSharedClockForTest(): void {
+  if (intervalId !== null) {
+    clearInterval(intervalId);
+    intervalId = null;
+  }
+  listeners.clear();
+}
+
 function normalizeGranularityMs(granularityMs: number): number {
   if (!Number.isFinite(granularityMs)) return TICK_MS;
   return Math.max(1, Math.floor(granularityMs));

@@ -40,7 +40,7 @@ import { handleModalFocusTrap } from "./modalFocusTrap.ts";
 import { pickDefaultModelSelection } from "./modelSelection.ts";
 import { resolveEffectiveDefaultRuntimeMode } from "./providerOptions.ts";
 import { createInitialShellState, type ShellState } from "./shellReducer.ts";
-import { CODEX_SOL_THREAD, makeThreadShell } from "../testUtils/cockpitFixtures.ts";
+import { CODEX_SOL_THREAD, makeThreadShell } from "../testUtils/cockpitDataFixtures.ts";
 
 const T0 = "2026-11-27T10:00:00.000Z";
 

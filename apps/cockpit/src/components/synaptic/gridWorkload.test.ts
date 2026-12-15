@@ -21,7 +21,7 @@ import {
   makeThreadShell,
   T0,
   T0_MS,
-} from "../../testUtils/cockpitFixtures.ts";
+} from "../../testUtils/cockpitDataFixtures.ts";
 import {
   dedupeWarnings,
   diffPlans,

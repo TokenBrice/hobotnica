@@ -14,7 +14,7 @@ import {
   makeProject,
   makeTelemetryEntry,
   makeThreadShell,
-} from "../testUtils/cockpitFixtures.ts";
+} from "../testUtils/cockpitDataFixtures.ts";
 import { deriveAttentionInbox } from "./attentionInbox.ts";
 import { createInitialShellState, type ShellState } from "./shellReducer.ts";
 import {

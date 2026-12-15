@@ -5,7 +5,7 @@ import type {
 import { describe, expect, it, vi } from "vite-plus/test";
 import { createStore } from "zustand/vanilla";
 
-import { makeCodexProjection } from "../../testUtils/cockpitFixtures.ts";
+import { makeCodexProjection } from "../../testUtils/cockpitDataFixtures.ts";
 import { CockpitHttpError } from "../../wire/httpClient.ts";
 import { CockpitRpcClient, type RpcStreamHandlers } from "../../wire/rpcClient.ts";
 import { createInitialActiveThreadState, type ActiveThreadState } from "../threadSync.ts";

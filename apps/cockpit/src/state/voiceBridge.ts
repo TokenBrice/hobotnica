@@ -42,6 +42,13 @@ export function setVoiceShortcutRecorderActive(active: boolean) {
   recordingShortcut = active;
 }
 
+export function resetVoiceBridgeForTest(): void {
+  recordingShortcut = false;
+  pressed = undefined;
+  loading = undefined;
+  targets.clear();
+}
+
 export function registerVoicePaneTarget(draftKey: string, target: VoicePaneTarget) {
   targets.set(draftKey, target);
   return () => {

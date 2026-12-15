@@ -19,6 +19,10 @@ export function clipboardFiles(data: DataTransfer): File[] {
 
 let fallbackIdCounter = 0;
 
+export function resetCockpitHelpersForTest(): void {
+  fallbackIdCounter = 0;
+}
+
 export function newClientId(prefix: string): string {
   if (
     typeof globalThis.crypto !== "undefined" &&

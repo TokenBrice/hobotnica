@@ -26,6 +26,11 @@ export function getCachedMarkdownSanitizer(): MarkdownSanitizer | null {
   return cachedSanitizer;
 }
 
+export function resetMarkdownSanitizerForTest(): void {
+  pendingSanitizer = null;
+  cachedSanitizer = null;
+}
+
 /**
  * Lazily loads DOMPurify + cockpit sanitization hooks off the initial entry bundle.
  */

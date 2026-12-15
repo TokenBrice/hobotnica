@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { installChunkReloadGuard, recordChunkReloadAttempt } from "./chunkReloadGuard.ts";
 import { createCockpitStore } from "./cockpitStore.ts";
 import { PERSISTENCE_KEYS, readPersistedDrafts } from "./localPersistence.ts";
-import { makeMemoryStorage } from "../testUtils/cockpitFixtures.ts";
+import { makeMemoryStorage } from "../testUtils/cockpitDataFixtures.ts";
 
 function dispatchPreloadError(target: EventTarget): Event {
   const event = new Event("vite:preloadError", { cancelable: true });

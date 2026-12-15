@@ -28,6 +28,7 @@ describe("elapsedTimer", () => {
   afterEach(() => {
     // These spies wrap the fake clock and must be restored before the real clock.
     vi.restoreAllMocks();
+    vi.useRealTimers();
   });
 
   function makeConnectedSpan(): HTMLSpanElement {

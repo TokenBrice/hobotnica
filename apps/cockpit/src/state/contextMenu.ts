@@ -120,6 +120,15 @@ export function getContextMenuState(): ContextMenuState | null {
   return currentMenu;
 }
 
+export function resetContextMenuForTest(): void {
+  const wasOpen = currentMenu !== null;
+  currentMenu = null;
+  returnFocusTarget = null;
+  nextMenuId = 1;
+  lastPointerPress = null;
+  if (wasOpen) notify();
+}
+
 export function useContextMenuState(): ContextMenuState | null {
   return useSyncExternalStore(subscribe, getContextMenuState, getContextMenuState);
 }

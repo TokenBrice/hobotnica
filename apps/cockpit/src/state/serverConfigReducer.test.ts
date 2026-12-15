@@ -13,7 +13,7 @@ import {
   clearRecoveredModelRefreshErrors,
   createInitialServerConfigState,
 } from "./serverConfigReducer.ts";
-import { makeProvider } from "../testUtils/cockpitFixtures.ts";
+import { makeProvider } from "../testUtils/cockpitDataFixtures.ts";
 
 function makeConfigProvider(overrides: Partial<WireProviderStatus> = {}): WireProviderStatus {
   return makeProvider({

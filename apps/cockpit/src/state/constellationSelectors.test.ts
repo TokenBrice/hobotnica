@@ -13,7 +13,7 @@ import {
   makeProject,
   makeTelemetryEntry,
   makeThreadShell,
-} from "../testUtils/cockpitFixtures.ts";
+} from "../testUtils/cockpitDataFixtures.ts";
 import {
   cubicBezierPoint,
   diamondPoints,

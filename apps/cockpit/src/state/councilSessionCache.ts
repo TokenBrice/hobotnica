@@ -284,6 +284,14 @@ function resetCouncilSessionCache(): void {
   emitScopeChange();
 }
 
+export function resetCouncilSessionCacheForTest(): void {
+  reportCache.clear();
+  scopeCache.clear();
+  totalReportChars = 0;
+  cacheGeneration += 1;
+  scopeListeners.clear();
+}
+
 function attachStoreLifecycle(): void {
   if (lifecycleSubscribed) return;
   lifecycleSubscribed = true;

@@ -21,7 +21,7 @@ import {
   selectStickyTodoPlan,
   selectVisibleStickyTodoPlan,
 } from "./threadSync.ts";
-import { makeProjection } from "../testUtils/cockpitFixtures.ts";
+import { makeProjection } from "../testUtils/cockpitDataFixtures.ts";
 
 const T0 = "2026-11-27T10:00:00.000Z";
 const T1 = "2026-11-27T10:01:00.000Z";

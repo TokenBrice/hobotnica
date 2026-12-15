@@ -18,7 +18,7 @@ import {
   makeProvider,
   makeTelemetryEntry,
   makeThreadShell,
-} from "../../../testUtils/cockpitFixtures.ts";
+} from "../../../testUtils/cockpitDataFixtures.ts";
 import {
   DENSE_LABEL_THRESHOLD,
   MAX_DENSE_URGENT_LABELS,

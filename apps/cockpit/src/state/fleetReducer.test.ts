@@ -46,7 +46,7 @@ import {
   makeProjection,
   makeSubagentRecord,
   makeThreadShell,
-} from "../testUtils/cockpitFixtures.ts";
+} from "../testUtils/cockpitDataFixtures.ts";
 import { mergeSubagentSummaryPages } from "./store/storeHelpers.ts";
 
 const T0 = "2026-11-27T10:00:00.000Z";

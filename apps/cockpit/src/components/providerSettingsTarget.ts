@@ -81,3 +81,11 @@ export function subscribeProviderSettingsTarget(listener: TargetListener): () =>
     listeners.delete(listener);
   };
 }
+
+export function resetProviderSettingsTargetForTest(): void {
+  pendingTarget = null;
+  activeTarget = null;
+  nextRequestId = 0;
+  settingsOpener = undefined;
+  listeners.clear();
+}

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { sourceText } from "../i18n/index.ts";
 import { createInitialShellState } from "../state/shellReducer.ts";
-import { makeProject, makeThreadShell, T0 } from "../testUtils/cockpitFixtures.ts";
+import { makeProject, makeThreadShell, T0 } from "../testUtils/cockpitDataFixtures.ts";
 import {
   appendDraftText,
   buildApprovalEntries,

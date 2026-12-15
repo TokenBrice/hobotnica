@@ -373,9 +373,16 @@ export function resetClaudeVillePortraitCacheForTest(
   inFlightPromise = null;
   lastCheckedAtMs = 0;
   lastErrorRefreshAtMs = 0;
+  enabledSubscriberCount = 0;
   if (errorRefreshTimer !== null) {
     clearTimeout(errorRefreshTimer);
     errorRefreshTimer = null;
+  }
+  if (visibilityListenerAttached) {
+    if (typeof globalThis.document?.removeEventListener === "function") {
+      globalThis.document.removeEventListener("visibilitychange", handleVisibilityChange);
+    }
+    visibilityListenerAttached = false;
   }
   if (options?.keepPersisted === true) {
     currentStatus = createInitialStatus();

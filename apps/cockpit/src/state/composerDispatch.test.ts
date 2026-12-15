@@ -7,7 +7,7 @@ import {
   makeRunningTurn,
   makeProvider,
   T0,
-} from "../testUtils/cockpitFixtures.ts";
+} from "../testUtils/cockpitDataFixtures.ts";
 import { activeMessageAction, deliveryReceipt, resolveResumableRunId } from "./composerDispatch.ts";
 import { buildMessageDispatch } from "./cockpitHelpers.ts";
 

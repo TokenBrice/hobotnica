@@ -41,6 +41,14 @@ export function subscribeWindowResize(listener: () => void): () => void {
   };
 }
 
+export function resetElementSizeListenersForTest(): void {
+  windowResizeListeners.clear();
+  if (windowResizeAttached) {
+    globalThis.window?.removeEventListener("resize", handleWindowResize);
+    windowResizeAttached = false;
+  }
+}
+
 export function useViewportWidth(): number {
   return useSyncExternalStore(subscribeWindowResize, readViewportWidth, readViewportWidth);
 }

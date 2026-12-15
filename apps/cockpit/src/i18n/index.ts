@@ -81,6 +81,21 @@ export async function setLanguage(next: Language) {
   for (const listener of listeners) listener();
 }
 
+export function resetI18nForTest(): void {
+  revision += 1;
+  language = "en";
+  translations = {};
+  functions.clear();
+  plurals = undefined;
+  listeners.clear();
+  if (typeof document !== "undefined") document.documentElement.removeAttribute("lang");
+  try {
+    resolveStorage()?.removeItem(LANGUAGE_KEY);
+  } catch {
+    // Storage may be unavailable in private or restricted test contexts.
+  }
+}
+
 export function restoreLanguage(): Promise<void> | undefined {
   try {
     if (resolveStorage()?.getItem(LANGUAGE_KEY) === "sr-Cyrl") return setLanguage("sr-Cyrl");

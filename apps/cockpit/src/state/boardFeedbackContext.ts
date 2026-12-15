@@ -34,3 +34,7 @@ export function beginDraftSubmission(draftKey: string): boolean {
 export function endDraftSubmission(draftKey: string): void {
   submittingDraftKeys.delete(draftKey);
 }
+
+export function resetBoardFeedbackContextForTest(): void {
+  submittingDraftKeys.clear();
+}

@@ -19,3 +19,7 @@ export function registerAttentionScroll(key: string, read: ReadScroll): () => vo
 export function readAttentionScroll(key: string): AttentionScrollPosition | null {
   return snapshots.get(key)?.() ?? null;
 }
+
+export function resetAttentionScrollForTest(): void {
+  snapshots.clear();
+}

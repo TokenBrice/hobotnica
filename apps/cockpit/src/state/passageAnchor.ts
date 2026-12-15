@@ -65,6 +65,11 @@ interface SubtreeCacheEntry {
 
 const subtreeCaches = new Map<Element, SubtreeCacheEntry>();
 
+export function resetPassageAnchorCachesForTest(): void {
+  for (const entry of subtreeCaches.values()) entry.observer.disconnect();
+  subtreeCaches.clear();
+}
+
 function clearSubtreeCacheEntry(entry: SubtreeCacheEntry): void {
   entry.dirty = false;
   entry.blocks = null;

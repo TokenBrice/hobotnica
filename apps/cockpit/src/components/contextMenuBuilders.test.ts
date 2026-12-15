@@ -10,7 +10,7 @@ import type { ContextMenuItem, ContextMenuPayload } from "../state/contextMenu.t
 import { createInitialShellState } from "../state/shellReducer.ts";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
 import { resolveContextMenuContent } from "./contextMenuBuilders.ts";
-import { makeNamedProject, makeNavThread } from "../testUtils/cockpitFixtures.ts";
+import { makeNamedProject, makeNavThread } from "../testUtils/cockpitDataFixtures.ts";
 
 const T0 = "2026-11-28T00:00:00.000Z";
 

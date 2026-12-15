@@ -137,6 +137,10 @@ function computeConstellationTopbarSummary(state: ConstellationTopbarSummarySour
 let lastSummary: { readonly inputs: ReadonlyArray<unknown>; readonly summary: string } | null =
   null;
 
+export function resetConstellationTopbarSummaryCacheForTest(): void {
+  lastSummary = null;
+}
+
 /**
  * Packed topbar readout (`orchestrators:activeAgents`) in one pass without importing
  * the lazy Constellation or FleetIndex selector graph into the entry bundle.

@@ -397,6 +397,10 @@ const fleetByVersion = new WeakMap<
   }
 >();
 
+export function resetFleetReducerCachesForTest(): void {
+  fleetByThread.clear();
+}
+
 function fleetCacheFor(
   telemetryByKey: TelemetryByKey,
   projection: WireOrchestrationV2ThreadProjection | null,

@@ -405,6 +405,10 @@ function buildFleetIndex(state: FleetIndexSourceState): FleetIndex {
 let lastIndex: { readonly inputs: ReadonlyArray<unknown>; readonly index: FleetIndex } | null =
   null;
 
+export function resetFleetIndexCacheForTest(): void {
+  lastIndex = null;
+}
+
 /** Reconciles every root once per source change; repeated calls with the same inputs share it. */
 export function selectFleetIndex(state: FleetIndexSourceState): FleetIndex {
   const inputs = [

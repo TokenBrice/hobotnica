@@ -18,6 +18,11 @@ export function getCachedWordsMarkdown(): WordsMarkdownEngine | null {
   return cachedEngine;
 }
 
+export function resetWordsMarkdownForTest(): void {
+  pendingEngine = null;
+  cachedEngine = null;
+}
+
 export function loadWordsMarkdown(): Promise<WordsMarkdownEngine> {
   if (pendingEngine !== null) {
     return pendingEngine;

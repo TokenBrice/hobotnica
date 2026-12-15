@@ -3,7 +3,12 @@ import * as NodePath from "node:path";
 import type { WireServerSettings, WireTeamRoster } from "@hobotnica/contracts/cockpitWireTypes";
 import { describe, expect, it } from "vite-plus/test";
 
-import { makeClaudeProvider, makeProvider, T0, T0_MS } from "../../testUtils/cockpitFixtures.ts";
+import {
+  makeClaudeProvider,
+  makeProvider,
+  T0,
+  T0_MS,
+} from "../../testUtils/cockpitDataFixtures.ts";
 import { buildMeshEntries } from "./NeuralGridParts.tsx";
 import {
   buildDestRows,

@@ -35,6 +35,11 @@ export function useQuestionDraft(key: string) {
   return questionDrafts((state) => state[key] ?? emptyDraft);
 }
 
+export function resetQuestionDraftsForTest(): void {
+  questionDrafts.setState({}, true);
+  reconcilingDrafts.clear();
+}
+
 export function updateQuestionDraft(
   key: string,
   update: (draft: QuestionDraft) => QuestionDraft,

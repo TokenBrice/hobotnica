@@ -14,7 +14,7 @@ import {
   makeProvider,
   makeTelemetryEntry,
   makeThreadShell,
-} from "../../../testUtils/cockpitFixtures.ts";
+} from "../../../testUtils/cockpitDataFixtures.ts";
 import {
   computeCollisionPillLayout,
   computeInspectorTetherRoute,

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { setLanguage } from "../i18n/index.ts";
 import timelineSr from "../i18n/sr/timeline.ts";
-import { T0 } from "../testUtils/cockpitFixtures.ts";
+import { T0 } from "../testUtils/cockpitDataFixtures.ts";
 import { resolveDynamicToolDisplayLabel } from "./dynamicToolDisplay.ts";
 
 function makeDynamicToolItem(

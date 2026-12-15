@@ -14,7 +14,7 @@ import {
   planThreadReorder,
   type ThreadDropPlacement,
 } from "./threadOrder.ts";
-import { makeNamedProject, makeNavThread } from "../testUtils/cockpitFixtures.ts";
+import { makeNamedProject, makeNavThread } from "../testUtils/cockpitDataFixtures.ts";
 
 function makeShell(
   threads: ReadonlyArray<WireOrchestrationV2ThreadShell>,

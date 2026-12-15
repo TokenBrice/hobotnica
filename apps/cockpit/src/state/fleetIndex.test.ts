@@ -18,7 +18,7 @@ import {
   makeSubagentSummary,
   makeTelemetryEntry,
   makeThreadShell,
-} from "../testUtils/cockpitFixtures.ts";
+} from "../testUtils/cockpitDataFixtures.ts";
 import { selectConstellationSystems } from "./constellationSelectors.ts";
 import {
   attributeProvider,

@@ -41,7 +41,7 @@ import {
   makeSubagentSummary,
   makeTelemetryEntry,
   makeThreadShell as baseMakeThreadShell,
-} from "../testUtils/cockpitFixtures.ts";
+} from "../testUtils/cockpitDataFixtures.ts";
 
 const T0 = "2026-11-27T10:00:00.000Z";
 

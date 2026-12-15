@@ -224,6 +224,10 @@ export function subscribeNarrowConstellationViewport(onChange: () => void): () =
 const tetherRouteCache = new Map<string, InspectorTetherRoute>();
 const plateRectsKeyCache = new WeakMap<ReadonlyArray<StarScreenRect>, string>();
 
+export function resetConstellationPainterCachesForTest(): void {
+  tetherRouteCache.clear();
+}
+
 function serializePlateRects(rects: ReadonlyArray<StarScreenRect>): string {
   if (rects.length === 0) return "";
   const cached = plateRectsKeyCache.get(rects);

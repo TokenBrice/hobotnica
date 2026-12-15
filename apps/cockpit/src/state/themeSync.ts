@@ -267,6 +267,7 @@ export function resetThemeSyncForTest(options?: {
   readonly storage?: StorageLike | null | undefined;
   readonly root?: HTMLElement | null | undefined;
 }): void {
+  obsidianStylesheet = null;
   clearRootThemeTokens(options?.root);
   clearCachedTheme(options?.storage);
   const root = resolveDocumentRoot(options?.root);

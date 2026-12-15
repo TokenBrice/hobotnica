@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { makeTelemetryEntry } from "../../testUtils/cockpitFixtures.ts";
+import { makeTelemetryEntry } from "../../testUtils/cockpitDataFixtures.ts";
 import { useCockpitStore } from "../cockpitStore.ts";
 import { createInitialActiveThreadState } from "../threadSync.ts";
 import { resolveCouncilSeatKeys } from "./uiSlice.ts";

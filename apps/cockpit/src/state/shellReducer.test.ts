@@ -23,7 +23,7 @@ import {
   CODEX_SOL_THREAD,
   makeNamedProject,
   makeThreadShell,
-} from "../testUtils/cockpitFixtures.ts";
+} from "../testUtils/cockpitDataFixtures.ts";
 
 const makeProject = (
   id: string,

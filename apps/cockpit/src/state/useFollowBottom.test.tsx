@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { readAttentionScroll } from "./attentionScroll.ts";
 import { useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
+import { mockResizeObserver } from "../testUtils/mockResizeObserver.ts";
 import {
   useFollowBottom,
   type PassageAnchor,
@@ -39,30 +40,6 @@ function makeRect(top: number, height: number, width: number): DOMRect {
     y: top,
     toJSON: () => ({}),
   } as DOMRect;
-}
-
-function mockResizeObserver() {
-  const original = globalThis.ResizeObserver;
-  let callback: ((target?: Element) => void) | null = null;
-  globalThis.ResizeObserver = class MockResizeObserver {
-    constructor(cb: ResizeObserverCallback) {
-      callback = (target) =>
-        cb(target ? [{ target } as ResizeObserverEntry] : [], this as unknown as ResizeObserver);
-    }
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  } as unknown as typeof ResizeObserver;
-  return {
-    trigger: (target?: Element) => {
-      act(() => {
-        callback?.(target);
-      });
-    },
-    restore: () => {
-      globalThis.ResizeObserver = original;
-    },
-  };
 }
 
 function installGeometryMock(

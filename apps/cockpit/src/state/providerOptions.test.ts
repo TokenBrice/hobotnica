@@ -4,7 +4,7 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { describe, expect, it } from "vite-plus/test";
 
-import { makeProvider } from "../testUtils/cockpitFixtures.ts";
+import { makeProvider } from "../testUtils/cockpitDataFixtures.ts";
 import {
   BUILTIN_SLASH_COMMANDS,
   CANONICAL_PROVIDER_META,

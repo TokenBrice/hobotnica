@@ -78,6 +78,7 @@ describe("projectFaviconCache and ProjectFavicon", () => {
   afterEach(() => {
     resetProjectFaviconCache();
     sessionStorage.clear();
+    vi.useRealTimers();
   });
 
   it("contains zero data-image URIs or Effect imports in cache and component source", () => {

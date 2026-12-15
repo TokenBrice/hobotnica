@@ -1873,3 +1873,9 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
 }
 
 export const useCockpitStore = createCockpitStore();
+
+export function resetCockpitStoreForTest(initialState: CockpitStoreState): void {
+  useCockpitStore.setState(initialState, true);
+  useCockpitStore.getState().reset();
+  useCockpitStore.setState(initialState, true);
+}

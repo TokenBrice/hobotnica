@@ -1,6 +1,6 @@
 import { expect, it } from "vite-plus/test";
 
-import { makeChildShell, makeThreadShell, T0 } from "../testUtils/cockpitFixtures.ts";
+import { makeChildShell, makeThreadShell, T0 } from "../testUtils/cockpitDataFixtures.ts";
 import { deriveAttentionInbox, resolveThreadAttention } from "./attentionInbox.ts";
 import {
   createInitialShellState,
