@@ -1,4 +1,3 @@
-import { useChangeBadge } from "../threadChanges.ts";
 import { Maximize2, X } from "lucide-react";
 import { memo, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { useT } from "../../i18n/index.ts";
@@ -69,31 +68,18 @@ export function PaneHeading({
   const project = useCockpitStore((s) => s.shell.projectsById[projectId]);
   const close = useCockpitStore((s) => s.closePane);
   const toggleFocus = useCockpitStore((s) => s.toggleFocus);
-  const failed = useCockpitStore((s) => s.shell.threadsById[threadId]?.status === "failed");
   const syncing = useCockpitStore((state) => {
     const pane = rootSession(state, threadId);
     return !pane.synchronized && pane.error === null;
   });
-  const badge = useChangeBadge(threadId);
-  const change = !syncing && !failed && !attention ? badge : null;
-  const status = syncing
-    ? "Syncing"
-    : attention
-      ? "Needs you"
-      : failed
-        ? "Failed"
-        : working
-          ? "Working"
-          : "Idle";
+  const status = syncing ? "Syncing" : attention ? "Needs you" : working ? "Working" : "Idle";
   const statusLabel = syncing
     ? t("Syncing")
     : attention
       ? t("Needs you")
-      : failed
-        ? t("Failed")
-        : working
-          ? t("Working")
-          : t("Idle");
+      : working
+        ? t("Working")
+        : t("Idle");
   return (
     <header
       className="night-identity @container/header"
@@ -115,13 +101,8 @@ export function PaneHeading({
       </span>
       {titleSlot ? <div className="night-title">{titleSlot}</div> : null}
       <div className="night-checkout">{children}</div>
-      <span
-        data-state={status}
-        data-thread-changes={change?.tone}
-        title={change ? statusLabel + " · " + change.description : undefined}
-        className="night-state"
-      >
-        {change?.label ?? statusLabel}
+      <span data-state={status} className="night-state">
+        {statusLabel}
       </span>
       {actionsSlot ? <div className="night-actions">{actionsSlot}</div> : null}
       <button

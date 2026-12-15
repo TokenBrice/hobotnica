@@ -1,6 +1,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import type {
+  WireOrchestrationV2ProjectedTurnItem,
   WireOrchestrationV2Run,
   WireOrchestrationV2ThreadProjection,
   WireOrchestrationV2ThreadShell,
@@ -15,6 +16,7 @@ import { App } from "../App.tsx";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { createInitialShellState } from "../state/shellReducer.ts";
 import { closeContextMenu, useContextMenuState } from "../state/contextMenu.ts";
+import { checkpoint } from "../state/threadReading.ts";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
 import type { ThreadContextWindowUsage } from "../state/threadSync.ts";
 import { ContextBreakdownPopover } from "./ContextBreakdownPopover.tsx";
@@ -1749,6 +1751,130 @@ describe("StreamHeader fused instrument header and context instrument", () => {
     const focusDrift = fused.querySelector<HTMLElement>('[data-checkout-drift="true"]');
     expect(focusDrift?.textContent).toContain("hotfix/drift");
     expect(focusDrift?.className).toContain("shrink-0");
+  });
+
+  it("omits failure status and away failure or update counts from split PaneHeading headers", async () => {
+    const project = makeProject({
+      id: "proj-hdr",
+      title: "Hobotnica",
+      workspaceRoot: "/workspace/hobotnica",
+    });
+    const threadId = "thread-hdr-clean";
+    const baseRow = {
+      position: 0,
+      sourceThreadId: threadId,
+      sourceItemId: "item-base",
+      visibility: "local" as const,
+      item: {
+        id: "item-base",
+        type: "assistant_message" as const,
+        ordinal: 1,
+        status: "completed" as const,
+        streaming: false,
+        text: "Ready",
+        createdAt: "2026-11-27T10:00:00.000Z",
+        updatedAt: "2026-11-27T10:00:00.000Z",
+      },
+    } as unknown as WireOrchestrationV2ProjectedTurnItem;
+    const failedCmdRow = {
+      position: 1,
+      sourceThreadId: threadId,
+      sourceItemId: "item-fail",
+      visibility: "local" as const,
+      item: {
+        id: "item-fail",
+        type: "command_execution" as const,
+        ordinal: 2,
+        status: "failed" as const,
+        command: "false",
+        exitCode: 1,
+        outputIndicatesFailure: true,
+        createdAt: "2026-11-27T10:01:00.000Z",
+        updatedAt: "2026-11-27T10:01:00.000Z",
+      },
+    } as unknown as WireOrchestrationV2ProjectedTurnItem;
+    const updateRow = {
+      position: 1,
+      sourceThreadId: threadId,
+      sourceItemId: "item-update",
+      visibility: "local" as const,
+      item: {
+        id: "item-update",
+        type: "command_execution" as const,
+        ordinal: 2,
+        status: "completed" as const,
+        command: "ls",
+        exitCode: 0,
+        createdAt: "2026-11-27T10:01:00.000Z",
+        updatedAt: "2026-11-27T10:01:00.000Z",
+      },
+    } as unknown as WireOrchestrationV2ProjectedTurnItem;
+
+    const seedHeader = (
+      status: WireOrchestrationV2ThreadShell["status"],
+      rows: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>,
+    ) => {
+      const shellThread = makeThreadShell(threadId, {
+        projectId: project.id,
+        title: "Test Opti",
+        status,
+      });
+      const projection = makeProjection(threadId, {
+        visibleTurnItems: rows,
+      });
+      useCockpitStore.setState({
+        shell: {
+          ...createInitialShellState(),
+          synchronized: true,
+          projectsById: { [project.id]: project },
+          threadsById: { [threadId]: shellThread },
+        },
+        activeThreadId: threadId,
+        rootThreadsById: {
+          [threadId]: {
+            ...createInitialActiveThreadState(),
+            threadId,
+            synchronized: true,
+            projection,
+          },
+        },
+        readingByThreadId: {
+          [threadId]: {
+            away: checkpoint([baseRow], Date.parse("2026-11-27T10:00:00.000Z")),
+          },
+        },
+      });
+    };
+
+    // Away failure counts never appear in the split thread header.
+    await act(async () => {
+      seedHeader("idle", [baseRow, failedCmdRow]);
+      root.render(<StreamHeader threadId={threadId} paneSlot={2} paneWorking={false} />);
+      await Promise.resolve();
+    });
+    const badge = container.querySelector<HTMLElement>("header.night-identity .night-state")!;
+    expect(badge.textContent).toBe("Idle");
+    expect(badge.dataset.state).toBe("Idle");
+    expect(badge.hasAttribute("data-thread-changes")).toBe(false);
+
+    // Away update counts never appear in the split thread header.
+    await act(async () => {
+      seedHeader("running", [baseRow, updateRow]);
+      root.render(<StreamHeader threadId={threadId} paneSlot={2} paneWorking={true} />);
+      await Promise.resolve();
+    });
+    expect(badge.textContent).toBe("Working");
+    expect(badge.dataset.state).toBe("Working");
+    expect(badge.hasAttribute("data-thread-changes")).toBe(false);
+
+    // Thread failed status does not display "Failed" in the split thread header.
+    await act(async () => {
+      seedHeader("failed", [baseRow]);
+      root.render(<StreamHeader threadId={threadId} paneSlot={2} paneWorking={false} />);
+      await Promise.resolve();
+    });
+    expect(badge.textContent).toBe("Idle");
+    expect(badge.dataset.state).toBe("Idle");
   });
 });
 

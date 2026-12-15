@@ -249,11 +249,6 @@
   background: var(--status-needs-you-surface);
   border-color: color-mix(in oklab, var(--status-needs-you) 48%, transparent);
 }
-.night-state[data-state="Failed"] {
-  color: var(--status-failed);
-  background: var(--status-failed-surface);
-  border-color: color-mix(in oklab, var(--status-failed) 48%, transparent);
-}
 .night-identity > button {
   display: grid;
   place-items: center;
@@ -661,8 +656,7 @@
   }
 }
 
-/* The same priority and tone on the slot, hidden pane tab and its library row. */
-.night-state[data-thread-changes],
+/* The same priority and tone on the hidden pane tab and its library row. */
 .syn-pane-tab [data-thread-changes],
 .nav-changes {
   color: var(--pane-signal, var(--syn-cyan));

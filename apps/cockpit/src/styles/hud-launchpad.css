@@ -136,158 +136,6 @@
   font-size: var(--t-label);
 }
 
-/* 1-Click Team Roster Launch Cards */
-.hud-launchpad-rosters {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(196px, 1fr));
-  gap: 0.625rem;
-}
-
-.hud-launchpad-roster-card {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  min-width: 0;
-  padding: 0.6875rem 0.75rem;
-  border: 1px solid var(--hairline-subtle);
-  border-radius: var(--radius-card);
-  background: linear-gradient(
-    160deg,
-    color-mix(in oklab, var(--surface-panel) 94%, transparent),
-    color-mix(in oklab, var(--surface-code) 92%, transparent)
-  );
-  box-shadow: var(--edge-light);
-  text-align: left;
-  cursor: pointer;
-  transition:
-    border-color 120ms ease,
-    background-color 120ms ease,
-    box-shadow 120ms ease;
-}
-
-.hud-launchpad-roster-card:hover {
-  border-color: var(--hairline-strong);
-  background-color: var(--surface-hover);
-}
-
-.hud-launchpad-roster-card[data-roster-armed="true"] {
-  border-color: var(--syn-cyan-border);
-  background: linear-gradient(
-    155deg,
-    color-mix(in oklab, var(--syn-cyan) 11%, var(--surface-panel)),
-    color-mix(in oklab, var(--surface-panel) 94%, var(--surface-code))
-  );
-  box-shadow:
-    inset 0 1px 0 color-mix(in oklab, var(--syn-cyan) 32%, transparent),
-    0 0 calc(12px * var(--hud-glow-scale)) -6px
-      color-mix(in oklab, var(--syn-cyan) 54%, transparent);
-}
-
-.hud-launchpad-roster-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0.5rem;
-  min-width: 0;
-}
-
-.hud-launchpad-roster-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--font-mono);
-  font-size: var(--t-label);
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--ink-primary);
-}
-
-.hud-launchpad-roster-seats {
-  flex-shrink: 0;
-  font-family: var(--font-mono);
-  font-size: var(--t-micro);
-  font-variation-settings: "wdth" var(--hud-mono-wdth);
-  font-variant-numeric: tabular-nums;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--ink-muted);
-}
-
-.hud-launchpad-roster-keyword {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--font-mono);
-  font-size: var(--t-micro);
-  color: var(--ink-secondary);
-}
-
-.hud-launchpad-roster-card[data-roster-armed="true"] .hud-launchpad-roster-keyword {
-  color: var(--syn-cyan);
-}
-
-.hud-launchpad-roster-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  margin-top: auto;
-  padding-top: 0.125rem;
-}
-
-.hud-launchpad-roster-pips {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-}
-
-.hud-launchpad-roster-pip {
-  width: 7px;
-  height: 7px;
-  flex-shrink: 0;
-  border-radius: 999px;
-}
-
-.hud-launchpad-roster-overflow {
-  font-family: var(--font-mono);
-  font-size: var(--t-micro);
-  font-variant-numeric: tabular-nums;
-  color: var(--ink-muted);
-}
-
-.hud-launchpad-fit {
-  flex-shrink: 0;
-  padding: 1px 5px;
-  border: 1px solid color-mix(in oklab, var(--status-success) 42%, transparent);
-  border-radius: var(--radius-chip);
-  background-color: color-mix(in oklab, var(--status-success) 10%, transparent);
-  color: var(--status-success);
-  font-family: var(--font-mono);
-  font-size: var(--t-micro);
-  font-weight: 600;
-  font-variation-settings: "wdth" var(--hud-mono-wdth);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  line-height: 1.4;
-}
-
-.hud-launchpad-fit[data-roster-fit-badge="tight"] {
-  border-color: color-mix(in oklab, var(--status-needs-you) 48%, transparent);
-  background-color: color-mix(in oklab, var(--status-needs-you) 12%, transparent);
-  color: var(--status-needs-you);
-}
-
-.hud-launchpad-fit[data-roster-fit-badge="blocked"] {
-  border-color: color-mix(in oklab, var(--status-failed) 52%, transparent);
-  background-color: color-mix(in oklab, var(--status-failed) 12%, transparent);
-  color: var(--status-failed);
-}
-
 /* Integrated Launch Deck (Worktree Strategy Header + Composer) */
 .hud-launchpad-deck {
   width: 100%;
@@ -321,24 +169,6 @@
   );
   color: var(--ink-muted);
   font-size: var(--t-label);
-}
-
-.hud-launchpad-armed {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 0.4375rem;
-  border: 1px solid var(--syn-brand-border);
-  border-radius: var(--radius-chip);
-  background-color: var(--syn-brand-surface);
-  color: color-mix(in oklab, var(--accent-brand) 78%, var(--ink-primary));
-  font-family: var(--font-mono);
-  font-size: var(--t-micro);
-  font-weight: 600;
-  font-variation-settings: "wdth" var(--hud-mono-wdth);
-  letter-spacing: var(--hud-tracking);
-  text-transform: uppercase;
-  white-space: nowrap;
 }
 
 /* Compact Recent Missions Strip */
@@ -469,31 +299,16 @@
   box-shadow: none;
 }
 
-[data-hud="stealth"] .hud-launchpad-roster-card,
-[data-hud="stealth"] .hud-launchpad-roster-card[data-roster-armed="true"],
 [data-hud="stealth"] .hud-launchpad-deck-bar {
   background: var(--surface-panel);
   box-shadow: none;
-}
-
-[data-hud="stealth"] .hud-launchpad-roster-card[data-roster-armed="true"] {
-  border-color: var(--syn-cyan);
 }
 
 [data-hud="overdrive"] .hud-launchpad-deck-bar {
   border-color: var(--syn-cyan-border);
 }
 
-[data-hud="overdrive"] .hud-launchpad-roster-card[data-roster-armed="true"] {
-  border-color: color-mix(in oklab, var(--syn-cyan) 72%, transparent);
-  box-shadow:
-    inset 0 1px 0 color-mix(in oklab, var(--syn-cyan) 44%, transparent),
-    0 0 calc(14px * var(--hud-glow-scale)) -6px
-      color-mix(in oklab, var(--syn-cyan) 62%, transparent);
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .hud-launchpad-roster-card,
   .hud-launchpad-recent-row,
   .hud-launchpad-recent-beside {
     transition: none;
@@ -506,15 +321,10 @@
   }
 
   .hud-launchpad-chip,
-  .hud-launchpad-roster-card,
   .hud-launchpad-deck-bar,
   .hud-launchpad-recent-row {
     border-color: ButtonBorder;
     background: Canvas;
     box-shadow: none;
-  }
-
-  .hud-launchpad-roster-card[data-roster-armed="true"] {
-    border: 2px solid Highlight;
   }
 }

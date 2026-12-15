@@ -6,12 +6,9 @@ import type {
   WireModelSelection,
   WireOrchestrationV2ThreadLaunchWorkspaceStrategy,
   WireProviderInteractionMode,
-  WireProviderStatus,
   WireRuntimeMode,
-  WireTeamRoster,
   WireVcsRef,
 } from "@hobotnica/contracts/cockpitWireTypes";
-import { matchRosters, resolveRosters } from "@hobotnica/shared/rosterMatch";
 import { Columns2, FolderGit2, GitBranch, PanelLeft, PanelLeftOpen } from "lucide-react";
 import {
   useCallback,
@@ -32,7 +29,6 @@ import { pickDefaultModelSelection } from "../state/modelSelection.ts";
 import {
   DEFAULT_INTERACTION_MODE,
   resolveEffectiveDefaultRuntimeMode,
-  resolveProviderIdentityMeta,
 } from "../state/providerOptions.ts";
 import {
   isListedOrchestratorThread,
@@ -42,12 +38,10 @@ import {
   selectGlobalNeedsYouCount,
   type ThreadCardStatusKind,
 } from "../state/shellReducer.ts";
-import { rosterSeatCount } from "../state/teamRosters.ts";
 import { useViewportClampX } from "../state/useViewportClampX.ts";
 import { Composer, type ComposerSubmitPayload } from "./Composer.tsx";
 import { ProjectSwitcher, shortenHomePath } from "./ProjectSwitcher.tsx";
 import { WorktreeSetupStrip } from "./WorktreeSetupStrip.tsx";
-import { planRoster, type PlanWarningKind } from "./synaptic/gridWorkload.ts";
 
 export interface NewThreadDraftProps {
   readonly preferredProjectId: string | null;
@@ -111,150 +105,6 @@ const EMPTY_WORKSPACE_OVERRIDES: WorkspaceDraftOverrides = {
 };
 
 const MAX_RECENT_THREADS = 3;
-const MAX_VISIBLE_ROSTER_PIPS = 10;
-const EMPTY_ROSTERS: ReadonlyArray<WireTeamRoster> = [];
-const EMPTY_SUPPRESSED_IDS: ReadonlyArray<string> = [];
-
-type RosterFitLevel = "ready" | "tight" | "blocked";
-
-const BLOCKING_PLAN_WARNINGS = new Set<PlanWarningKind>([
-  "missing",
-  "disabled",
-  "unavailable",
-  "unauthenticated",
-  "quota-exhausted",
-  "model-unknown",
-]);
-
-const TIGHT_PLAN_WARNINGS = new Set<PlanWarningKind>([
-  "low-quota",
-  "ambiguous",
-  "refresh-failed",
-  "shared-checkout",
-]);
-
-const ROSTER_FIT_LABEL: Readonly<Record<RosterFitLevel, "READY" | "TIGHT" | "BLOCKED">> = {
-  ready: "READY",
-  tight: "TIGHT",
-  blocked: "BLOCKED",
-};
-
-interface RosterSeatPip {
-  readonly key: string;
-  readonly colorVar: string;
-}
-
-interface LaunchpadRosterCardModel {
-  readonly roster: WireTeamRoster;
-  readonly keyword: string;
-  readonly totalSeats: number;
-  readonly pips: ReadonlyArray<RosterSeatPip>;
-  readonly overflowCount: number;
-  readonly fit: RosterFitLevel;
-}
-
-interface InsertedRosterPrefix {
-  readonly rosterId: string;
-  readonly keyword: string;
-  readonly prefix: string;
-}
-
-interface InsertedRosterPrefixMatch {
-  readonly entry: InsertedRosterPrefix;
-  readonly start: number;
-  readonly end: number;
-}
-
-function matchInsertedRosterPrefixes(
-  text: string,
-  entries: ReadonlyArray<InsertedRosterPrefix>,
-): ReadonlyArray<InsertedRosterPrefixMatch> {
-  if (entries.length === 0) return [];
-  const leadingLength = text.match(/^\s*/u)?.[0].length ?? 0;
-  let cursor = leadingLength;
-  const matches: InsertedRosterPrefixMatch[] = [];
-  for (const entry of entries) {
-    if (text.startsWith(entry.prefix, cursor)) {
-      matches.push({ entry, start: cursor, end: cursor + entry.prefix.length });
-      cursor += entry.prefix.length;
-    } else if (text.slice(cursor) === entry.keyword) {
-      matches.push({ entry, start: cursor, end: cursor + entry.keyword.length });
-      cursor += entry.keyword.length;
-    }
-  }
-  return matches;
-}
-
-function resolveSeatPipColor(
-  providerInstanceId: string | undefined,
-  driverKind: string | undefined,
-  providers: ReadonlyArray<WireProviderStatus>,
-  fallbackSelection: WireModelSelection | null,
-): string {
-  if (providerInstanceId !== undefined) {
-    const provider = providers.find((entry) => entry.instanceId === providerInstanceId) ?? null;
-    return resolveProviderIdentityMeta(provider?.driver ?? driverKind ?? null, providerInstanceId)
-      .colorVar;
-  }
-  if (driverKind !== undefined) {
-    return resolveProviderIdentityMeta(driverKind, null).colorVar;
-  }
-  if (fallbackSelection !== null) {
-    const provider =
-      providers.find((entry) => entry.instanceId === fallbackSelection.instanceId) ?? null;
-    return resolveProviderIdentityMeta(provider?.driver ?? null, fallbackSelection.instanceId)
-      .colorVar;
-  }
-  return "var(--ink-muted)";
-}
-
-function buildRosterCardModel(
-  roster: WireTeamRoster,
-  providers: ReadonlyArray<WireProviderStatus>,
-  fallbackSelection: WireModelSelection | null,
-): LaunchpadRosterCardModel {
-  const plan = planRoster(roster, providers);
-  let fit: RosterFitLevel = "ready";
-  for (const warning of plan.warnings) {
-    if (BLOCKING_PLAN_WARNINGS.has(warning.kind)) {
-      fit = "blocked";
-      break;
-    }
-    if (TIGHT_PLAN_WARNINGS.has(warning.kind)) {
-      fit = "tight";
-    }
-  }
-  if (
-    fit !== "blocked" &&
-    fallbackSelection === null &&
-    plan.warnings.some((warning) => warning.kind === "inherited")
-  ) {
-    fit = "blocked";
-  }
-
-  const pips: RosterSeatPip[] = [];
-  for (const slot of plan.slots) {
-    const colorVar = resolveSeatPipColor(
-      slot.seat.target?.providerInstanceId,
-      slot.seat.target?.driverKind,
-      providers,
-      fallbackSelection,
-    );
-    for (let idx = 0; idx < slot.count && pips.length < MAX_VISIBLE_ROSTER_PIPS; idx += 1) {
-      pips.push({ key: `${slot.slotId}:${idx}`, colorVar });
-    }
-    if (pips.length >= MAX_VISIBLE_ROSTER_PIPS) break;
-  }
-
-  return {
-    roster,
-    keyword: roster.keywords[0]?.trim() || roster.id,
-    totalSeats: plan.totalSeats,
-    pips,
-    overflowCount: Math.max(0, plan.totalSeats - pips.length),
-    fit,
-  };
-}
 
 function normalizePathForMatch(value: string): string {
   return value.trim().replace(/[\\/]+$/u, "");
@@ -295,7 +145,6 @@ export function NewThreadDraft({
   );
   const selectedProjectFilterId = useCockpitStore((state) => state.selectedProjectFilterId);
   const worktreeSetupByThreadId = useCockpitStore((state) => state.worktreeSetupByThreadId);
-  const storedDraft = useCockpitStore((state) => state.draftsByThreadId[NEW_THREAD_DRAFT_KEY]);
   const launchThread = useCockpitStore((state) => state.launchThread);
   const listVcsRefs = useCockpitStore((state) => state.listVcsRefs);
   const ensureScratchProject = useCockpitStore((state) => state.ensureScratchProject);
@@ -542,129 +391,6 @@ export function NewThreadDraft({
       .toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt))
       .slice(0, MAX_RECENT_THREADS);
   }, [effectiveProject, threadsById]);
-
-  const localTeamRosters = settings?.teamRosters ?? EMPTY_ROSTERS;
-  const repoTeamRosters = effectiveProject?.repoTeamRosters ?? EMPTY_ROSTERS;
-  const teamRosters = useMemo(
-    () => resolveRosters(localTeamRosters, repoTeamRosters),
-    [localTeamRosters, repoTeamRosters],
-  );
-  const draftText = storedDraft?.text ?? "";
-  const suppressedRosterIds = storedDraft?.suppressedRosterIds ?? EMPTY_SUPPRESSED_IDS;
-  const matchedRosters = useMemo(
-    () =>
-      teamRosters.length === 0
-        ? EMPTY_ROSTERS
-        : matchRosters(draftText, localTeamRosters, repoTeamRosters, suppressedRosterIds),
-    [draftText, localTeamRosters, repoTeamRosters, suppressedRosterIds, teamRosters],
-  );
-  const matchedRosterIds = useMemo(
-    () => new Set(matchedRosters.map((roster) => roster.id)),
-    [matchedRosters],
-  );
-  const armedRosterSeatCount = useMemo(
-    () => matchedRosters.reduce((sum, roster) => sum + rosterSeatCount(roster), 0),
-    [matchedRosters],
-  );
-  const rosterCards = useMemo(
-    () =>
-      teamRosters.map((roster) => buildRosterCardModel(roster, providers, effectiveModelSelection)),
-    [effectiveModelSelection, providers, teamRosters],
-  );
-
-  const [insertedRosterPrefixes, setInsertedRosterPrefixes] = useState<
-    ReadonlyArray<InsertedRosterPrefix>
-  >([]);
-  const activeInsertedRosterPrefixes = useMemo(
-    () =>
-      matchInsertedRosterPrefixes(draftText, insertedRosterPrefixes).map((match) => match.entry),
-    [draftText, insertedRosterPrefixes],
-  );
-  if (activeInsertedRosterPrefixes.length !== insertedRosterPrefixes.length) {
-    setInsertedRosterPrefixes(activeInsertedRosterPrefixes);
-  }
-
-  const handleToggleRosterCard = useCallback(
-    (roster: WireTeamRoster) => {
-      const keyword = roster.keywords[0]?.trim();
-      if (!keyword) return;
-      let nextPrefixes: ReadonlyArray<InsertedRosterPrefix> = activeInsertedRosterPrefixes;
-
-      useCockpitStore.getState().updateThreadDraft(NEW_THREAD_DRAFT_KEY, (prev) => {
-        const prevSuppressed = prev.suppressedRosterIds ?? EMPTY_SUPPRESSED_IDS;
-        const matchedEntries = matchInsertedRosterPrefixes(prev.text, activeInsertedRosterPrefixes);
-        const liveEntries = matchedEntries.map((item) => item.entry);
-        const isArmed = matchRosters(
-          prev.text,
-          localTeamRosters,
-          repoTeamRosters,
-          prevSuppressed,
-        ).some((entry) => entry.id === roster.id);
-
-        if (isArmed) {
-          const prefixMatch = matchedEntries.find((item) => item.entry.rosterId === roster.id);
-          nextPrefixes = liveEntries.filter((entry) => entry.rosterId !== roster.id);
-          const nextText = prefixMatch
-            ? `${prev.text.slice(0, prefixMatch.start)}${prev.text.slice(prefixMatch.end)}`
-            : prev.text;
-          const stillMatches = matchRosters(
-            nextText,
-            localTeamRosters,
-            repoTeamRosters,
-            prevSuppressed,
-          ).some((entry) => entry.id === roster.id);
-          return {
-            ...prev,
-            text: nextText,
-            suppressedRosterIds: stillMatches
-              ? prevSuppressed.includes(roster.id)
-                ? prevSuppressed
-                : [...prevSuppressed, roster.id]
-              : prevSuppressed,
-          };
-        }
-
-        const nextSuppressed = prevSuppressed.filter((id) => id !== roster.id);
-        const alreadyInText = matchRosters(
-          prev.text,
-          localTeamRosters,
-          repoTeamRosters,
-          nextSuppressed,
-        ).some((entry) => entry.id === roster.id);
-        if (alreadyInText) {
-          nextPrefixes = liveEntries;
-          return {
-            ...prev,
-            suppressedRosterIds: nextSuppressed,
-          };
-        }
-
-        const leadingWhitespace = prev.text.match(/^\s*/u)?.[0] ?? "";
-        const rest = prev.text.slice(leadingWhitespace.length);
-        const prefix = `${keyword} `;
-        const nextText = `${leadingWhitespace}${prefix}${rest}`;
-        nextPrefixes = [
-          { rosterId: roster.id, keyword, prefix },
-          ...liveEntries.filter((entry) => entry.rosterId !== roster.id),
-        ];
-        return {
-          ...prev,
-          text: nextText,
-          suppressedRosterIds: nextSuppressed,
-        };
-      });
-
-      setInsertedRosterPrefixes(nextPrefixes);
-
-      const textarea = composerTextareaRef.current;
-      if (textarea) {
-        textarea.focus();
-        const end = textarea.value.length;
-        textarea.setSelectionRange?.(end, end);
-      }
-    },
-    [activeInsertedRosterPrefixes, composerTextareaRef, localTeamRosters, repoTeamRosters],
-  );
 
   const activeRefsFetchKey =
     (workspaceMenuOpen || workspaceConfig.kind === "worktree") && effectiveProject?.workspaceRoot
@@ -1022,60 +748,6 @@ export function NewThreadDraft({
               </div>
             </div>
 
-            {rosterCards.length > 0 ? (
-              <div
-                role="group"
-                aria-label={t("Team roster launch cards")}
-                data-launchpad-rosters="true"
-                className="hud-launchpad-rosters"
-              >
-                {rosterCards.map((card) => {
-                  const armed = matchedRosterIds.has(card.roster.id);
-                  return (
-                    <button
-                      key={card.roster.id}
-                      type="button"
-                      aria-pressed={armed}
-                      data-roster-card={card.roster.id}
-                      data-roster-fit={card.fit}
-                      data-roster-armed={armed ? "true" : "false"}
-                      onClick={() => handleToggleRosterCard(card.roster)}
-                      className="hud-launchpad-roster-card"
-                    >
-                      <div className="hud-launchpad-roster-head">
-                        <span className="hud-launchpad-roster-name">{card.roster.name}</span>
-                        <span className="hud-launchpad-roster-seats">
-                          {t("{count} seats", { count: card.totalSeats })}
-                        </span>
-                      </div>
-                      <span className="hud-launchpad-roster-keyword">{card.keyword}</span>
-                      <div className="hud-launchpad-roster-foot">
-                        <span className="hud-launchpad-roster-pips" aria-hidden="true">
-                          {card.pips.map((pip) => (
-                            <span
-                              key={pip.key}
-                              data-roster-pip="true"
-                              className="hud-launchpad-roster-pip"
-                              style={{ backgroundColor: pip.colorVar }}
-                            />
-                          ))}
-                          {card.overflowCount > 0 ? (
-                            <span className="hud-launchpad-roster-overflow">
-                              +{card.overflowCount}
-                            </span>
-                          ) : null}
-                        </span>
-                        <span
-                          data-roster-fit-badge={card.fit}
-                          className="hud-launchpad-fit"
-                        >{`[${t(ROSTER_FIT_LABEL[card.fit])}]`}</span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            ) : null}
-
             {settingsLoading ? (
               <p role="status" className="text-xs text-[var(--ink-muted)]">
                 {t("Loading workspace settings...")}
@@ -1324,12 +996,6 @@ export function NewThreadDraft({
                   </div>
                 ) : null}
               </div>
-
-              {armedRosterSeatCount > 0 ? (
-                <span data-launchpad-armed-badge="true" className="hud-launchpad-armed">
-                  {t("ROSTER ×{count} ARMED", { count: armedRosterSeatCount })}
-                </span>
-              ) : null}
 
               {shortenedWorkspaceRoot ? (
                 <span className="ml-auto min-w-0 truncate font-mono text-2xs text-[var(--ink-faint)]">
