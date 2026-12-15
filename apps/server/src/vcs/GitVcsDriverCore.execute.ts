@@ -40,7 +40,27 @@ import { gitConfigEnv, serverGitConfigEnv, unsetInheritedRepositoryEnv } from ".
 
 const PUSH_HOOKS_START_TIMEOUT = Duration.seconds(10);
 
-export function makeExecute({ ctx, ops }: GitVcsDriverCoreSession) {
+const CONFIG_LOCK_RETRY_TIMES = 10;
+
+export interface MakeExecuteOptions {
+  readonly configLockRetryTimes?: number;
+}
+
+export const makeRetryWhileConfigLocked =
+  (times: number = CONFIG_LOCK_RETRY_TIMES) =>
+  <A>(effect: Effect.Effect<A, GitCommandError>) =>
+    effect.pipe(
+      Effect.retry({
+        while: (error) => error.reason === "config_locked",
+        times,
+        schedule: Schedule.spaced("50 millis"),
+      }),
+    );
+
+export function makeExecute(
+  { ctx, ops }: GitVcsDriverCoreSession,
+  options: MakeExecuteOptions = {},
+) {
   const { path, fileSystem, hostPlatform, digest, sha256Hex, stateDir, commandSpawner } = ctx;
 
   // Git runs these around a push: `pre-push`, and `reference-transaction` as it records the
@@ -609,14 +629,7 @@ export function makeExecute({ ctx, ops }: GitVcsDriverCoreSession) {
 
   // Git never waits for .git/config.lock, and git run outside T3, such as an agent's, can hold it.
   // Only writes that are safe to repeat retry.
-  const retryWhileConfigLocked = <A>(effect: Effect.Effect<A, GitCommandError>) =>
-    effect.pipe(
-      Effect.retry({
-        while: (error) => error.reason === "config_locked",
-        times: 10,
-        schedule: Schedule.spaced("50 millis"),
-      }),
-    );
+  const retryWhileConfigLocked = makeRetryWhileConfigLocked(options.configLockRetryTimes);
 
   const writeConfigValue: GitVcsDriver.GitVcsDriver["Service"]["writeConfigValue"] = Effect.fn(
     "writeConfigValue",

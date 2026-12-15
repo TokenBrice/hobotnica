@@ -2,16 +2,21 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { assert, it, describe } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Fiber from "effect/Fiber";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as TestClock from "effect/testing/TestClock";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { GitCommandError } from "@hobotnica/contracts";
 import * as ServerConfig from "../config.ts";
 import { makeGitVcsDriverCore } from "./GitVcsDriverCore.ts";
+import { makeRetryWhileConfigLocked } from "./GitVcsDriverCore.execute.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
 import {
   layerServerConfig,
@@ -27,6 +32,68 @@ import {
 } from "./GitVcsDriverCore.testkit.ts";
 
 const layerTest = makeLayerTest();
+
+it.effect("exhausts the default config lock retry budget after 11 attempts spaced by 50 ms", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(1_000);
+    const attempts = yield* Queue.unbounded<number>();
+    const attemptTimes: Array<number> = [];
+    const failing = Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      attemptTimes.push(now);
+      yield* Queue.offer(attempts, now);
+      return yield* new GitCommandError({
+        operation: "test.config-write",
+        command: "git",
+        cwd: "/repo",
+        reason: "config_locked",
+        detail: "config locked",
+      });
+    });
+    const fiber = yield* makeRetryWhileConfigLocked()(failing).pipe(
+      Effect.flip,
+      Effect.forkChild({ startImmediately: true }),
+    );
+
+    for (let retry = 0; retry < 10; retry += 1) {
+      yield* Queue.take(attempts);
+      yield* Effect.yieldNow;
+      yield* TestClock.adjust("50 millis");
+    }
+    assert.equal(yield* Queue.take(attempts), 1_500);
+    const error = yield* Fiber.join(fiber);
+
+    assert.equal(error.reason, "config_locked");
+    assert.deepEqual(
+      attemptTimes,
+      [1_000, 1_050, 1_100, 1_150, 1_200, 1_250, 1_300, 1_350, 1_400, 1_450, 1_500],
+    );
+  }),
+);
+
+it.effect.each([
+  { label: "another reason", reason: "not_a_repository" as const },
+  { label: "no classified reason", reason: undefined },
+])("does not retry a config failure with $label", ({ reason }) =>
+  Effect.gen(function* () {
+    const attempts = yield* Ref.make(0);
+    const error = yield* makeRetryWhileConfigLocked()(
+      Effect.gen(function* () {
+        yield* Ref.update(attempts, (count) => count + 1);
+        return yield* new GitCommandError({
+          operation: "test.config-write",
+          command: "git",
+          cwd: "/repo",
+          ...(reason === undefined ? {} : { reason }),
+          detail: "write failed",
+        });
+      }),
+    ).pipe(Effect.flip);
+
+    assert.equal(yield* Ref.get(attempts), 1);
+    assert.equal(error.reason, reason);
+  }),
+);
 
 it.layer(layerTest)("GitVcsDriver core integration", (it) => {
   describe("remote operations", () => {
@@ -476,10 +543,11 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         yield* git(cwd, ["remote", "add", "origin", remote]);
         yield* git(cwd, ["checkout", "-q", "-b", "feature/locked"]);
         yield* writeTextFile(cwd, ".git/config.lock", "");
-        const driver = yield* GitVcsDriver.GitVcsDriver;
-
-        // Recording the upstream retries on the real clock before giving up.
-        const pushed = yield* TestClock.withLive(driver.pushCurrentBranch(cwd, null));
+        // One real Git attempt classifies the lock; the fallback runs without burning retries.
+        const driver = yield* makeGitVcsDriverCore({ configLockRetryTimes: 0 }).pipe(
+          Effect.provide(layerServerConfig),
+        );
+        const pushed = yield* driver.pushCurrentBranch(cwd, null);
 
         assert.deepInclude(pushed, { status: "pushed", setUpstream: false });
         assert.include(

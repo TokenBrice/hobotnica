@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
 import { makeBaseBranch } from "./GitVcsDriverCore.baseBranch.ts";
 import { makeBranches } from "./GitVcsDriverCore.branches.ts";
-import { makeExecute } from "./GitVcsDriverCore.execute.ts";
+import { type MakeExecuteOptions, makeExecute } from "./GitVcsDriverCore.execute.ts";
 import { makeFetch } from "./GitVcsDriverCore.fetch.ts";
 import { makePushPull } from "./GitVcsDriverCore.pushPull.ts";
 import { makeRefs } from "./GitVcsDriverCore.refs.ts";
@@ -18,11 +18,13 @@ import { makeWorktrees } from "./GitVcsDriverCore.worktrees.ts";
 
 export { worktreeOperationMarkers, isNonRepositoryGitStderr } from "./GitVcsDriverCore.failures.ts";
 
-export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* () {
+export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* (
+  options: MakeExecuteOptions = {},
+) {
   // Domain operations refer to one another only when the assembled service handles a call.
   const ops = {} as GitVcsDriverCoreOps;
   const session = { ...(yield* makeGitVcsDriverCoreSession), ops };
-  Object.assign(ops, makeExecute(session));
+  Object.assign(ops, makeExecute(session, options));
   Object.assign(ops, yield* makeRepository(session));
   Object.assign(ops, makeRemotes(session));
   Object.assign(ops, makeBranches(session));

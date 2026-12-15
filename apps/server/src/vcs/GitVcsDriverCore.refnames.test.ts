@@ -6,7 +6,6 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import * as TestClock from "effect/testing/TestClock";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { VcsRef, VcsListRefsResult } from "@hobotnica/contracts";
 import { makeGitVcsDriverCore } from "./GitVcsDriverCore.ts";
@@ -522,12 +521,13 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           const fileSystem = yield* FileSystem.FileSystem;
           const lockPath = (yield* Path.Path).join(cwd, ".git", "config.lock");
           yield* fileSystem.writeFileString(lockPath, "");
-          const driver = yield* GitVcsDriver.GitVcsDriver;
-
-          // The upstream retry waits on the real clock before giving up.
-          yield* TestClock.withLive(driver.switchRef({ cwd, refName: "upstream/feature" })).pipe(
-            Effect.flip,
+          // One real Git attempt classifies the lock; the fallback runs without burning retries.
+          const driver = yield* makeGitVcsDriverCore({ configLockRetryTimes: 0 }).pipe(
+            Effect.provide(layerServerConfig),
           );
+
+          const error = yield* Effect.flip(driver.switchRef({ cwd, refName: "upstream/feature" }));
+          assert.equal(error.reason, "config_locked");
           assert.equal(yield* git(cwd, ["branch", "--show-current"]), initialBranch);
           assert.equal(yield* git(cwd, ["branch", "--list", "feature"]), "");
 

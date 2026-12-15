@@ -1421,18 +1421,17 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const fileSystem = yield* FileSystem.FileSystem;
         const worktreePath = pathService.join(yield* makeTmpDir("git-worktrees-"), "locked-config");
         yield* writeTextFile(cwd, ".git/config.lock", "");
-        const driver = yield* GitVcsDriver.GitVcsDriver;
-
-        // The base-ref write retries on the real clock before giving up.
-        const created = yield* TestClock.withLive(
-          driver.createWorktree({
-            cwd,
-            path: worktreePath,
-            refName: initialBranch,
-            newRefName: "feature/locked-config",
-            baseRefName: initialBranch,
-          }),
+        // One real Git attempt classifies the lock; the fallback runs without burning retries.
+        const driver = yield* makeGitVcsDriverCore({ configLockRetryTimes: 0 }).pipe(
+          Effect.provide(layerServerConfig),
         );
+        const created = yield* driver.createWorktree({
+          cwd,
+          path: worktreePath,
+          refName: initialBranch,
+          newRefName: "feature/locked-config",
+          baseRefName: initialBranch,
+        });
 
         assert.deepEqual(created.worktree, {
           path: worktreePath,
