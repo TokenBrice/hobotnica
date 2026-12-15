@@ -6,6 +6,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-15
+
+Hobotnica 0.4.3 delivers a comprehensive Late-2026 Nightrunner visual and UX upgrade across Typography, Perimeter & Split Chrome, Synapse Stream clarity, the View-Only V2 Council Observatory, Swiss-Cyberpunk Neural Grid, Swarm-Scale Constellation, Mission Launchpad, Overdrive WAAPI impulses, and native Linux/Wayland Tauri shell polish, alongside eager MCP direct-tool loading for Antigravity.
+
+> Upgrading from `v0.4.2` requires no SQLite migrations or configuration changes.
+
+### Added
+
+- **Typography F2 & Perimeter Cohesion:** bundled variable `Unbounded`, `Martian Mono` (full weight & width axes, eliminating synthetic bold), and true `Inter Italic` with kerning and Latin Extended-A, alongside a 7-step size scale, Serbian Cyrillic tracking (`:lang(sr)`), a 44px unified perimeter datum, a 4-lens topbar switcher, a 44px collapsed `NavRail` cybernetic spine with optional sticky Project Sector headers, and inline `/slash` & `@roster` composer syntax highlighting.
+- **View-Only V2 Council Observatory & `R1 -> R2` Progression:** introduced the Spatial Argument Observatory (provider pods, severity-scaled issue clusters, central verdict/coverage ring, crimson lone-blocker fault lines, and expanded Multi-Seat Reading Desk explicitly separating raised findings, explicit clearances, and `SILENT != PASS` / unreported seats), paired with a read-only compact per-cell findings matrix, Raw Columns heading jumps sharing one `{ seatKey, topicKey }` coordinate, and multi-round `R1 -> R2` delta tracking (`resolved / persistent / new`).
+- **Neural Grid Option B Capacity & Routing Board:** replaced the crossing Bezier cable rack with a 3×2 Provider Capacity Matrix (5H/7D bars with live elapsed pace ticks, Antigravity dual-pool split, DeepSeek prepaid USD ledger, hatched `UNKNOWN`, and `EXHAUSTED` HTTP 429 spillover targets), a draft-independent orthogonal failover cascade, a live Mission × Provider routing table, and an always-live Roster Workbench with zero new backend RPCs.
+- **Swarm-Scale Constellation & Polish:** scaled Constellation dynamically across circumference-spaced concentric rings (48–128 visible satellites per system instead of collapsing behind `+27`), added automatic dense-mode label suppression past 8 satellites with instant full-label reveal on hover/focus/selection and ranked urgent callouts, plus a cached `0.35×` midground parallax star-dust layer, curved quadratic repo sightlines with chevrons, double-stroked rose-amber collision bands with core overflow badges, cached O(n) plate-avoiding Inspector tethers, and flat blueprint Stealth SVG styling.
+- **Mission Launchpad, Overdrive WAAPI Impulses & Secondary Chrome:** upgraded `NewThreadDraft` into a Mission Launchpad (`Unbounded` hero, verified git branch chip, 1-click Team Roster launch cards, integrated worktree controls, and split-open recent missions), added strictly finite single-shot WAAPI event impulses (`<=400ms`, off in Stealth/reduced-motion) for real `Stealth / Tactical / Overdrive` differentiation, deterministic inline SVG Provider Species Auras in `AgentPortrait` fallbacks, `CommandPalette` intent breadcrumbs and preview footer, a Nightrunner Loopback Airlock `AuthTokenForm`, and a unified hazard-rail `AppStatusBanner`.
+- **Linux/Wayland Tauri Desktop Shell Chrome & Fault Tray Urgency:** styled the native GTK window and HeaderBar with Nightrunner dark chrome and added distinct crimson fault vs. amber attention tray badges driven by `WaylandPresenceService`'s `failedCount` (strictly zero JS→Rust IPC).
+
+### Changed
+
+- **Synapse stream & split-pane ergonomics:** demoted mid-turn narration to quiet `13px` marginalia that bridges tool runs without breaking grouping, upgraded mixed work-log summaries with concrete category and note counts, auto-expanded and hydrated failed tool output previews, kept `workedDuration` visible without hover, added `[` / `]` turn navigation with live `Turn n/N` controls, styled cyan-tinted inline code, `file:line` path pills, and lightweight lazy diff syntax highlighting, collapsed split headers into single-row `PaneHeading`, dimmed inactive split timelines, bound split operator frames to `--pane-signal`, and retired `RunControlBar.tsx` plus Council draft/remediation/picks chrome.
+- **Topbar, dock, and composer polish:** hid nominal connected loopback host text behind a clean status LED (showing non-loopback and degraded hosts inline), added `Council` and luminous tendon/snap-tick accents to `SynapticCommandFan`, quieted default `full-access` posture, and ported wave-to-step correlation into `SynapticPlanStrip`.
+
+### Fixed
+
+- **Antigravity MCP eager direct-tool loading (`7cdb7eb4`):** tagged `DIRECT_TOOLS` with `antigravity/alwaysLoad: true` alongside `anthropic/alwaysLoad: true` so Antigravity loads direct tools up front instead of behind lazy `call_mcp_tool`, and inlined `WaveTaskTarget` inside `delegate_wave`'s schema.
+- **Council verdict and consensus accuracy:** guarded lexical negation and clearance prose (`"does not block"`, `"I don't approve"`, `"Tests have not yet passed"`, `"No blockers found"`), extracted prose paragraphs under severity headings, restricted consensus and split detection to ready seats, excluded unresolved seats from claiming `FULL CONSENSUS`, and deferred `R1 -> R2` resolution while rounds are incomplete.
+
 ## [0.4.2] - 2026-12-14
 
 Hobotnica 0.4.2 focuses on runtime hardening, agent orchestration ergonomics, server and Cockpit efficiency, and documentation parity across the codebase.
@@ -603,7 +628,8 @@ Hobotnica now puts approvals, failures and blocking reviews first when you retur
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.4.3...HEAD
+[0.4.3]: https://github.com/TokenBrice/hobotnica/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/TokenBrice/hobotnica/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/TokenBrice/hobotnica/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/TokenBrice/hobotnica/compare/v0.3.9...v0.4.0
