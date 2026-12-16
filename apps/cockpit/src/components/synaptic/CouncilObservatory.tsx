@@ -1,80 +1,63 @@
-import { useMemo, type KeyboardEvent, type MutableRefObject } from "react";
+import { ArrowUpRight, ChevronDown, ChevronRight, Columns2, Eye } from "lucide-react";
+import { useEffect, useMemo, useState, type MutableRefObject } from "react";
 
 import { useT, type Translator } from "../../i18n/index.ts";
 import {
   councilSeverityRank,
+  formatCouncilCellLabel,
   formatCouncilSeverityLabel,
   formatCouncilTopicLabel,
-  selectCappedCouncilSeatKeys,
+  isHighCriticalitySeverity,
   type CouncilCellSeverity,
   type CouncilMatrixData,
   type CouncilMatrixInput,
   type CouncilMatrixSeat,
   type CouncilMatrixTopicRow,
   type CouncilRoundDelta,
-  type CouncilRoundOutcome,
 } from "../../state/councilMatrix.ts";
+import type { CouncilSignalFilter } from "../../state/councilSessionCache.ts";
 import type { FleetAgentEntry } from "../../state/fleetReducer.ts";
+import { seatColorStyle } from "../../state/subagentFormat.ts";
 import { truncatePreview } from "../../state/valueHelpers.ts";
-import { CouncilReadingDesk } from "./CouncilReadingDesk.tsx";
+import {
+  CouncilReadingDesk,
+  SeverityPill,
+  formatCouncilSeatShortBadge,
+  resolveDistinctEvidenceExcerpt,
+} from "./CouncilReadingDesk.tsx";
 
 export interface CouncilObservatoryProps {
   readonly matrix: CouncilMatrixData;
+  readonly visibleSeats: ReadonlyArray<CouncilMatrixSeat>;
   readonly inputsByKey: ReadonlyMap<string, CouncilMatrixInput>;
   readonly activeTopicKey: string | null;
   readonly activeSeatKey: string | null;
+  readonly signalFilter: CouncilSignalFilter;
+  readonly deskOpen: boolean;
+  readonly waveRoundByWaveId?: ReadonlyMap<string, number> | undefined;
+  readonly isMixedWave?: boolean | undefined;
   readonly roundDelta?: CouncilRoundDelta | null | undefined;
   readonly currentRoundNumber?: number | null | undefined;
   readonly previousRoundNumber?: number | null | undefined;
   readonly deskScrollRef?: ((el: HTMLDivElement | null) => void) | undefined;
   readonly cardRefs?: MutableRefObject<Map<string, HTMLElement>> | undefined;
   readonly onDeskScroll?: ((scrollTop: number) => void) | undefined;
+  readonly onDeskOpenChange: (open: boolean) => void;
+  readonly onShowAllSignals: () => void;
   readonly onSelectCoordinate: (coord: {
     readonly seatKey: string | null;
     readonly topicKey: string | null;
   }) => void;
   readonly onInspectSeat: (agent: FleetAgentEntry) => void;
   readonly onOpenRawReport?: ((seat: CouncilMatrixSeat, topicKey: string) => void) | undefined;
+  readonly onCompareTopicInRaw?:
+    | ((topicKey: string, seatKeys: ReadonlyArray<string>) => void)
+    | undefined;
 }
 
-const VIEW_W = 820;
-const VIEW_H = 500;
-const CX = VIEW_W / 2;
-const CY = VIEW_H / 2;
-const POD_RX = 318;
-const POD_RY = 194;
-const CLUSTER_RX = 184;
-const CLUSTER_RY = 112;
-const RING_R = 56;
-const OBSERVATORY_POD_CAP = 16;
-const OBSERVATORY_CLUSTER_CAP = 8;
+const COMPACT_TRACK_SEAT_CAP = 8;
 
-function round2(value: number): number {
-  return Math.round(value * 100) / 100;
-}
-
-function outcomeLabel(outcome: CouncilRoundOutcome, t: Translator): string {
-  switch (outcome) {
-    case "hold":
-      return t("HOLD");
-    case "changes":
-      return t("CHANGES");
-    case "caution":
-      return t("CAUTION");
-    case "approve":
-      return t("APPROVE");
-    case "pending":
-      return t("PENDING");
-    case "mixed":
-      return t("MIXED");
-  }
-}
-
-function podShortBadge(seat: CouncilMatrixSeat, index: number): string {
-  return seat.seatIndex !== null ? `S${seat.seatIndex}` : `S${index + 1}`;
-}
-
-function podVerdictTone(
+function seatVerdictTone(
   seat: CouncilMatrixSeat,
 ): "approve" | "changes" | "block" | "failed" | "pending" | "neutral" {
   if (seat.reportState === "pending" || seat.exceptionKind === "approval") return "pending";
@@ -93,80 +76,31 @@ function podVerdictTone(
   }
 }
 
-function clusterTone(severity: CouncilCellSeverity): string {
-  switch (severity) {
-    case "blocker":
-      return "blocker";
-    case "major":
-    case "risk":
-      return "major";
-    case "minor":
-    case "note":
-      return "minor";
-    case "pass":
-      return "pass";
-    case "na":
-      return "na";
+function seatVerdictGlyph(tone: ReturnType<typeof seatVerdictTone>): string {
+  switch (tone) {
+    case "approve":
+      return "\u2713";
+    case "block":
+      return "\u2715";
+    case "failed":
+      return "!";
+    case "changes":
+      return "\u25B3";
+    case "pending":
+      return "\u25CB";
+    case "neutral":
+      return "\u2022";
   }
 }
 
-function buildRingSegmentPath(
-  cx: number,
-  cy: number,
-  radius: number,
-  startAngle: number,
-  endAngle: number,
-): string {
-  const sweep = endAngle - startAngle;
-  if (sweep >= Math.PI * 1.999) {
-    const mid = startAngle + Math.PI;
-    const x1 = round2(cx + radius * Math.cos(startAngle));
-    const y1 = round2(cy + radius * Math.sin(startAngle));
-    const x2 = round2(cx + radius * Math.cos(mid));
-    const y2 = round2(cy + radius * Math.sin(mid));
-    return `M ${x1} ${y1} A ${radius} ${radius} 0 1 1 ${x2} ${y2} A ${radius} ${radius} 0 1 1 ${x1} ${y1}`;
-  }
-  const x1 = round2(cx + radius * Math.cos(startAngle));
-  const y1 = round2(cy + radius * Math.sin(startAngle));
-  const x2 = round2(cx + radius * Math.cos(endAngle));
-  const y2 = round2(cy + radius * Math.sin(endAngle));
-  const largeArc = sweep > Math.PI ? 1 : 0;
-  return `M ${x1} ${y1} A ${radius} ${radius} 0 ${largeArc} 1 ${x2} ${y2}`;
-}
-
-function handleSvgButtonKeyDown(event: KeyboardEvent<SVGGElement>, onActivate: () => void): void {
-  if (event.key === "Enter" || event.key === " ") {
-    event.preventDefault();
-    onActivate();
-  }
-}
-
-function pickBestTopicForSeat(
-  matrix: CouncilMatrixData,
-  seatKey: string,
-  fallbackTopicKey: string | null,
-): string | null {
-  let bestKey: string | null = null;
-  let bestRank = Number.POSITIVE_INFINITY;
-  for (const row of matrix.rows) {
-    const cell = row.cellsBySeatKey[seatKey];
-    if (!cell || cell.stance === "silent") continue;
-    const rank = councilSeverityRank(cell.severity);
-    if (rank < bestRank) {
-      bestRank = rank;
-      bestKey = row.topicKey;
-    }
-  }
-  return bestKey ?? fallbackTopicKey ?? matrix.rows[0]?.topicKey ?? null;
-}
-
-function pickBestSeatForTopic(
-  matrix: CouncilMatrixData,
+function pickBestSeatForRow(
+  seats: ReadonlyArray<CouncilMatrixSeat>,
   row: CouncilMatrixTopicRow,
   loneBlockerSet: ReadonlySet<string>,
 ): string | null {
+  if (row.uniqueEscalationSeatKey !== null) return row.uniqueEscalationSeatKey;
   if (row.highestSeverity === "blocker") {
-    const lone = matrix.seats.find((seat) => {
+    const lone = seats.find((seat) => {
       if (!loneBlockerSet.has(seat.key)) return false;
       const cell = row.cellsBySeatKey[seat.key];
       return cell?.severity === "blocker" && cell.stance === "raised";
@@ -175,7 +109,7 @@ function pickBestSeatForTopic(
   }
   let bestSeat: string | null = null;
   let bestRank = Number.POSITIVE_INFINITY;
-  for (const seat of matrix.seats) {
+  for (const seat of seats) {
     const cell = row.cellsBySeatKey[seat.key];
     if (!cell || cell.stance === "silent") continue;
     const rank = councilSeverityRank(cell.severity);
@@ -184,505 +118,802 @@ function pickBestSeatForTopic(
       bestSeat = seat.key;
     }
   }
-  return bestSeat ?? matrix.seats[0]?.key ?? null;
+  return bestSeat ?? seats[0]?.key ?? null;
+}
+
+function formatShortSeatName(seat: CouncilMatrixSeat, badge: string): string {
+  const cleaned = seat.title
+    .replace(/^Seat\s+\d+\s*[-:·]?\s*/iu, "")
+    .replace(/\s+[-·—–]\s+.+$/u, "")
+    .trim();
+  const short = truncatePreview(cleaned || seat.title, 18) ?? seat.title;
+  return `${badge} ${short}`;
+}
+
+function severityBadgeGlyph(severity: CouncilCellSeverity): string {
+  switch (severity) {
+    case "blocker":
+      return "\u25B2";
+    case "major":
+    case "risk":
+      return "\u25C6";
+    case "minor":
+    case "note":
+      return "\u2022";
+    case "pass":
+      return "\u2713";
+    case "na":
+      return "\u25CB";
+  }
+}
+
+function loneSpotlightBadgeLabel(
+  row: CouncilMatrixTopicRow,
+  escalatorBadge: string | null,
+  t: Translator,
+): string {
+  if (row.uniqueEscalationSeatKey !== null && escalatorBadge !== null) {
+    return row.highestSeverity === "blocker"
+      ? t("ONLY {seat} BLOCKS", { seat: escalatorBadge })
+      : t("ONLY {seat} MAJOR", { seat: escalatorBadge });
+  }
+  switch (row.highestSeverity) {
+    case "blocker":
+      return t("LONE BLOCKER");
+    case "major":
+      return t("LONE MAJOR");
+    case "risk":
+      return t("LONE RISK");
+    default:
+      return formatCouncilSeverityLabel(row.highestSeverity, t);
+  }
+}
+
+function SeatCoverageTrack({
+  row,
+  seats,
+  t,
+}: {
+  readonly row: CouncilMatrixTopicRow;
+  readonly seats: ReadonlyArray<CouncilMatrixSeat>;
+  readonly t: Translator;
+}) {
+  const denominator = Math.max(1, row.activeSeatCount || seats.length);
+  const ratio = `${row.raisedCount}/${denominator}`;
+
+  if (seats.length > COMPACT_TRACK_SEAT_CAP) {
+    const pct = Math.min(100, Math.round((row.raisedCount / denominator) * 100));
+    return (
+      <span
+        className="syn-obs-coverage"
+        title={t("{raised} of {total} seats raised · {silent} silent (SILENT ≠ PASS)", {
+          raised: row.raisedCount,
+          total: denominator,
+          silent: row.silentCount,
+        })}
+      >
+        <span className="syn-obs-coverage-ratio">{ratio}</span>
+        <span className="syn-obs-coverage-bar" aria-hidden="true">
+          <span
+            className="syn-obs-coverage-fill"
+            data-severity={row.highestSeverity}
+            style={{ width: `${pct}%` }}
+          />
+        </span>
+      </span>
+    );
+  }
+
+  return (
+    <span
+      className="syn-obs-coverage"
+      title={t("{raised} of {total} seats raised · {silent} silent (SILENT ≠ PASS)", {
+        raised: row.raisedCount,
+        total: denominator,
+        silent: row.silentCount,
+      })}
+    >
+      <span className="syn-obs-coverage-ratio">{ratio}</span>
+      <span className="syn-obs-pips" aria-hidden="true">
+        {seats.map((seat) => {
+          const cell = row.cellsBySeatKey[seat.key];
+          const stance = cell?.stance ?? "silent";
+          const severity = cell?.severity ?? "na";
+          return (
+            <span
+              key={seat.key}
+              className="syn-obs-pip"
+              data-stance={stance}
+              data-severity={severity}
+            />
+          );
+        })}
+      </span>
+    </span>
+  );
 }
 
 export function CouncilObservatory({
   matrix,
+  visibleSeats,
   inputsByKey,
   activeTopicKey,
   activeSeatKey,
+  signalFilter,
+  deskOpen,
+  waveRoundByWaveId,
+  isMixedWave = false,
   roundDelta,
   currentRoundNumber,
   previousRoundNumber,
   deskScrollRef,
   cardRefs,
   onDeskScroll,
+  onDeskOpenChange,
+  onShowAllSignals,
   onSelectCoordinate,
   onInspectSeat,
   onOpenRawReport,
+  onCompareTopicInRaw,
 }: CouncilObservatoryProps) {
   const t = useT("council");
+  const [filterSeatKey, setFilterSeatKey] = useState<string | null>(null);
+  const [tailExpanded, setTailExpanded] = useState(false);
+
   const loneBlockerSet = useMemo(
     () => new Set(matrix.roundSummary.loneBlockerSeatKeys),
     [matrix.roundSummary.loneBlockerSeatKeys],
   );
+
+  // Close the on-demand Reading Desk drawer on Escape before CouncilCompare closes.
+  useEffect(() => {
+    if (!deskOpen) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      onDeskOpenChange(false);
+    };
+    globalThis.window?.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      globalThis.window?.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [deskOpen, onDeskOpenChange]);
+
+  const effectiveFilterSeatKey =
+    filterSeatKey !== null && visibleSeats.some((seat) => seat.key === filterSeatKey)
+      ? filterSeatKey
+      : null;
+
+  const badgeBySeatKey = useMemo(() => {
+    const map = new Map<string, string>();
+    matrix.seats.forEach((seat, index) => {
+      map.set(seat.key, formatCouncilSeatShortBadge(seat, index, waveRoundByWaveId, isMixedWave));
+    });
+    return map;
+  }, [isMixedWave, matrix.seats, waveRoundByWaveId]);
+
+  const substantiveRows = useMemo(
+    () => matrix.rows.filter((row) => row.topicKey !== "bucket:summary"),
+    [matrix.rows],
+  );
+
+  const { convergingRows, loneHighRows, lowSignalRows } = useMemo(() => {
+    const converging: CouncilMatrixTopicRow[] = [];
+    const loneHigh: CouncilMatrixTopicRow[] = [];
+    const lowSignal: CouncilMatrixTopicRow[] = [];
+
+    for (const row of substantiveRows) {
+      if (effectiveFilterSeatKey !== null) {
+        const cell = row.cellsBySeatKey[effectiveFilterSeatKey];
+        if (!cell || cell.stance === "silent") continue;
+      }
+
+      if (row.signalKind === "converging") {
+        converging.push(row);
+        // Dual placement: a converging finding with a single high-severity escalator also appears in Lone High-Criticality.
+        if (row.uniqueEscalationSeatKey !== null) {
+          loneHigh.push(row);
+        }
+      } else if (row.signalKind === "lone_high") {
+        loneHigh.push(row);
+      } else {
+        lowSignal.push(row);
+      }
+    }
+
+    converging.sort(
+      (left, right) =>
+        councilSeverityRank(left.highestSeverity) - councilSeverityRank(right.highestSeverity) ||
+        right.raisedCount - left.raisedCount,
+    );
+    loneHigh.sort(
+      (left, right) =>
+        councilSeverityRank(left.highestSeverity) - councilSeverityRank(right.highestSeverity) ||
+        Number(right.uniqueEscalationSeatKey === null) -
+          Number(left.uniqueEscalationSeatKey === null),
+    );
+    lowSignal.sort(
+      (left, right) =>
+        councilSeverityRank(left.highestSeverity) - councilSeverityRank(right.highestSeverity) ||
+        right.raisedCount - left.raisedCount,
+    );
+
+    return {
+      convergingRows: converging,
+      loneHighRows: loneHigh,
+      lowSignalRows: lowSignal,
+    };
+  }, [effectiveFilterSeatKey, substantiveRows]);
 
   const selectedRow = useMemo(
     () =>
       (activeTopicKey === null
         ? undefined
         : matrix.rows.find((row) => row.topicKey === activeTopicKey)) ??
+      convergingRows[0] ??
+      loneHighRows[0] ??
       matrix.rows[0] ??
       null,
-    [activeTopicKey, matrix.rows],
+    [activeTopicKey, convergingRows, loneHighRows, matrix.rows],
   );
 
-  const plottedSeats = useMemo(() => {
-    const cappedKeys = new Set(
-      selectCappedCouncilSeatKeys(matrix.seats, OBSERVATORY_POD_CAP, activeSeatKey, []),
-    );
-    return matrix.seats.filter((seat) => cappedKeys.has(seat.key));
-  }, [activeSeatKey, matrix.seats]);
+  const openCard = (row: CouncilMatrixTopicRow, preferredSeatKey?: string | null) => {
+    const seatKey = preferredSeatKey ?? pickBestSeatForRow(matrix.seats, row, loneBlockerSet);
+    onSelectCoordinate({ topicKey: row.topicKey, seatKey });
+    onDeskOpenChange(true);
+  };
 
-  const hiddenSeatsCount = Math.max(0, matrix.seats.length - plottedSeats.length);
+  const renderLeadTakeaway = (row: CouncilMatrixTopicRow, preferredSeatKey?: string | null) => {
+    const bestSeatKey = preferredSeatKey ?? pickBestSeatForRow(matrix.seats, row, loneBlockerSet);
+    if (bestSeatKey === null) return null;
+    const cell = row.cellsBySeatKey[bestSeatKey];
+    if (!cell || cell.stance === "silent") return null;
+    const cellLabel = formatCouncilCellLabel(cell, row.topicKey, t);
+    const { showLabel, bodyText } = resolveDistinctEvidenceExcerpt(cellLabel, cell.excerpt);
+    const raw = bodyText ?? (showLabel ? cellLabel : "");
+    if (raw.length === 0 || raw.toLowerCase() === row.topicLabel.toLowerCase()) return null;
+    return raw;
+  };
 
-  const plottedRows = useMemo(() => {
-    const nonSummary = matrix.rows.filter((row) => row.topicKey !== "bucket:summary");
-    const source = nonSummary.length > 0 ? nonSummary : matrix.rows;
-    const base = source.slice(0, OBSERVATORY_CLUSTER_CAP);
-    if (
-      selectedRow !== null &&
-      !base.some((row) => row.topicKey === selectedRow.topicKey) &&
-      base.length > 0
-    ) {
-      return [...base.slice(0, OBSERVATORY_CLUSTER_CAP - 1), selectedRow];
+  const renderProvenance = (row: CouncilMatrixTopicRow): string | null => {
+    const parts: string[] = [];
+    if (row.sectionLabel && row.sectionLabel.toLowerCase() !== row.topicLabel.toLowerCase()) {
+      parts.push(t("from {section}", { section: row.sectionLabel }));
     }
-    return base;
-  }, [matrix.rows, selectedRow]);
-
-  const podLayout = useMemo(() => {
-    const count = plottedSeats.length;
-    const podW = count > 10 ? 102 : 118;
-    const podH = count > 10 ? 30 : 34;
-    const startAngle = -Math.PI * 0.72;
-    return plottedSeats.map((seat, index) => {
-      const angle = count === 0 ? 0 : startAngle + (index * Math.PI * 2) / count;
-      const x = round2(CX + POD_RX * Math.cos(angle));
-      const y = round2(CY + POD_RY * Math.sin(angle));
-      return {
-        seat,
-        index,
-        x,
-        y,
-        w: podW,
-        h: podH,
-        tone: podVerdictTone(seat),
-        badge: podShortBadge(seat, index),
-      };
-    });
-  }, [plottedSeats]);
-
-  const podBySeatKey = useMemo(
-    () => new Map(podLayout.map((pod) => [pod.seat.key, pod])),
-    [podLayout],
-  );
-
-  const readySeatKeys = useMemo(
-    () => new Set(matrix.seats.filter((seat) => seat.reportState === "ready").map((s) => s.key)),
-    [matrix.seats],
-  );
-
-  const clusterLayout = useMemo(() => {
-    const count = plottedRows.length;
-    const startAngle = count === 4 ? -Math.PI * 0.75 : -Math.PI * 0.72;
-    return plottedRows.map((row, index) => {
-      const angle = count === 0 ? 0 : startAngle + (index * Math.PI * 2) / count;
-      const x = round2(CX + CLUSTER_RX * Math.cos(angle));
-      const y = round2(CY + CLUSTER_RY * Math.sin(angle));
-      const isBlocker = row.highestSeverity === "blocker";
-      const raisedBlockers = matrix.seats.filter((seat) => {
-        if (!readySeatKeys.has(seat.key)) return false;
-        const cell = row.cellsBySeatKey[seat.key];
-        return cell?.severity === "blocker" && cell.stance === "raised";
-      });
-      const loneSeat =
-        row.topicKey !== "bucket:summary" && readySeatKeys.size >= 2 && raisedBlockers.length === 1
-          ? raisedBlockers[0]!
-          : null;
-      const w = loneSeat !== null ? 148 : count >= 6 ? 120 : isBlocker ? 148 : 134;
-      const h = loneSeat !== null ? 52 : count >= 6 ? 38 : isBlocker ? 44 : 42;
-      return {
-        row,
-        x,
-        y,
-        w,
-        h,
-        tone: clusterTone(row.highestSeverity),
-        loneSeat,
-      };
-    });
-  }, [matrix.seats, plottedRows, readySeatKeys]);
-
-  const chords = useMemo(() => {
-    const items: Array<{
-      readonly id: string;
-      readonly topicKey: string;
-      readonly seatKey: string;
-      readonly path: string;
-      readonly stance: "raised" | "explicit_pass";
-      readonly severity: CouncilCellSeverity;
-      readonly isFaultLine: boolean;
-      readonly isActive: boolean;
-    }> = [];
-    for (const cluster of clusterLayout) {
-      for (const pod of podLayout) {
-        const cell = cluster.row.cellsBySeatKey[pod.seat.key];
-        if (!cell || cell.stance === "silent") continue;
-        const isFaultLine =
-          cell.stance === "raised" &&
-          cell.severity === "blocker" &&
-          (cluster.loneSeat?.key === pod.seat.key || loneBlockerSet.has(pod.seat.key));
-        const qx = round2(((pod.x + cluster.x) / 2) * 0.7 + CX * 0.3);
-        const qy = round2(((pod.y + cluster.y) / 2) * 0.7 + CY * 0.3);
-        const isActive =
-          cluster.row.topicKey === (selectedRow?.topicKey ?? null) ||
-          pod.seat.key === activeSeatKey;
-        items.push({
-          id: `${cluster.row.topicKey}::${pod.seat.key}`,
-          topicKey: cluster.row.topicKey,
-          seatKey: pod.seat.key,
-          path: `M ${pod.x} ${pod.y} Q ${qx} ${qy} ${cluster.x} ${cluster.y}`,
-          stance: cell.stance,
-          severity: cell.severity,
-          isFaultLine,
-          isActive,
-        });
-      }
+    if (row.fileAnchor) {
+      parts.push(row.fileAnchor);
     }
-    // Render active and fault-line chords last so they paint cleanly on top.
-    return items.toSorted(
-      (left, right) =>
-        Number(left.isActive) - Number(right.isActive) ||
-        Number(left.isFaultLine) - Number(right.isFaultLine),
-    );
-  }, [activeSeatKey, clusterLayout, loneBlockerSet, podLayout, selectedRow?.topicKey]);
+    return parts.length > 0 ? parts.join(" · ") : null;
+  };
 
-  const ringSegments = useMemo(() => {
-    const { counts } = matrix.roundSummary;
-    const total = Math.max(1, counts.total);
-    const unresolved = Math.max(
-      0,
-      counts.total -
-        counts.approve -
-        counts.caution -
-        counts.changes -
-        counts.block -
-        counts.failed,
-    );
-    const buckets: ReadonlyArray<{
-      readonly key: string;
-      readonly count: number;
-      readonly tone: string;
-    }> = [
-      { key: "approve", count: counts.approve, tone: "approve" },
-      { key: "changes", count: counts.caution + counts.changes, tone: "changes" },
-      { key: "block", count: counts.block, tone: "block" },
-      { key: "failed", count: counts.failed, tone: "failed" },
-      { key: "pending", count: unresolved, tone: "pending" },
-    ].filter((bucket) => bucket.count > 0);
-    const gap = buckets.length > 1 ? 0.06 : 0;
-    let cursor = -Math.PI / 2;
-    return buckets.map((bucket) => {
-      const span = (bucket.count / total) * Math.PI * 2;
-      const start = cursor + gap / 2;
-      const end = Math.max(start + 0.02, cursor + span - gap / 2);
-      cursor += span;
-      return {
-        key: bucket.key,
-        tone: bucket.tone,
-        d: buildRingSegmentPath(CX, CY, RING_R, start, end),
-      };
-    });
-  }, [matrix.roundSummary]);
-
-  const { counts, outcome } = matrix.roundSummary;
-  const cautionAndChanges = counts.caution + counts.changes;
-  const ratioText = `${counts.approve}/${cautionAndChanges}/${counts.block}`;
-  const centerVerdict = outcomeLabel(outcome, t);
+  const showTailCards = signalFilter === "all" || tailExpanded;
+  const hasAnySignalCards = convergingRows.length > 0 || loneHighRows.length > 0;
 
   return (
-    <div className="syn-council-obs-layout" data-council-observatory="true">
+    <div
+      className={`syn-council-obs-layout${deskOpen ? " syn-council-obs-with-desk" : ""}`}
+      data-council-observatory="true"
+      data-observatory-board="true"
+      data-desk-open={deskOpen ? "true" : "false"}
+    >
       <section
-        aria-label={t("Spatial argument observatory")}
-        className="syn-council-panel syn-council-obs-stage syn-surface"
+        aria-label={t("Signal observatory")}
+        className="syn-council-panel syn-obs-board-stage syn-surface"
       >
-        <div className="syn-council-panel-head syn-council-mono">
-          <span>
-            {currentRoundNumber != null
-              ? t("Round {round} verdict topology", { round: currentRoundNumber })
-              : t("Verdict topology")}
-          </span>
-          <span className="syn-council-obs-counts">
-            {t("{ready}/{total} reported", { ready: counts.ready, total: counts.total })}
-          </span>
-          {hiddenSeatsCount > 0 ? (
-            <span className="syn-council-obs-cap">
-              {t("+{count} more seats", { count: hiddenSeatsCount })}
-            </span>
-          ) : null}
-        </div>
-
-        <div className="syn-council-obs-canvas">
-          <svg
-            className="syn-council-obs-svg"
-            viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
-            preserveAspectRatio="xMidYMid meet"
+        {visibleSeats.length > 0 ? (
+          <div
+            className="syn-obs-seat-bar"
             role="group"
-            aria-label={t("Spatial argument observatory diagram")}
-            data-observatory-svg="true"
+            aria-label={t("Filter signals by seat")}
+            data-observatory-seat-filter="true"
           >
-            {/* Subtle orbital axes & perimeter track */}
-            <g className="syn-obs-grid" aria-hidden="true">
-              <line x1={CX} y1={24} x2={CX} y2={VIEW_H - 24} />
-              <line x1={32} y1={CY} x2={VIEW_W - 32} y2={CY} />
-              <ellipse cx={CX} cy={CY} rx={POD_RX} ry={POD_RY} className="syn-obs-orbit" />
-              <ellipse
-                cx={CX}
-                cy={CY}
-                rx={CLUSTER_RX}
-                ry={CLUSTER_RY}
-                className="syn-obs-orbit-inner"
-              />
-            </g>
+            <button
+              type="button"
+              className="syn-obs-seat-chip"
+              aria-pressed={effectiveFilterSeatKey === null}
+              onClick={() => setFilterSeatKey(null)}
+            >
+              {t("All seats")}
+            </button>
+            {visibleSeats.map((seat) => {
+              const badge = badgeBySeatKey.get(seat.key) ?? "S";
+              const tone = seatVerdictTone(seat);
+              const isActive = effectiveFilterSeatKey === seat.key;
+              const isLone = loneBlockerSet.has(seat.key);
+              return (
+                <button
+                  key={seat.key}
+                  type="button"
+                  className="syn-obs-seat-chip"
+                  style={seatColorStyle(seat.providerColorVar)}
+                  aria-pressed={isActive}
+                  data-observatory-seat-chip={seat.key}
+                  data-pod-tone={tone}
+                  data-lone-blocker={isLone ? "true" : undefined}
+                  title={seat.title}
+                  onClick={() => setFilterSeatKey(isActive ? null : seat.key)}
+                >
+                  <span className="syn-council-dot" aria-hidden="true" />
+                  <span className="syn-obs-seat-chip-label">
+                    {formatShortSeatName(seat, badge)}
+                  </span>
+                  <span className="syn-obs-seat-chip-glyph" data-pod-tone={tone} aria-hidden="true">
+                    {seatVerdictGlyph(tone)}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
 
-            {/* Argument chords connecting seats to topics (no chords for silent seats) */}
-            <g data-observatory-chords="true">
-              {chords.map((chord) => (
-                <path
-                  key={chord.id}
-                  d={chord.path}
-                  className={`syn-obs-chord${chord.isFaultLine ? " syn-obs-chord-fault" : ""}`}
-                  data-observatory-chord={chord.id}
-                  data-chord-stance={chord.stance}
-                  data-chord-severity={chord.severity}
-                  data-fault-line={chord.isFaultLine ? "true" : undefined}
-                  data-active={chord.isActive ? "true" : "false"}
-                />
-              ))}
-            </g>
-
-            {/* Central verdict & coverage ring */}
-            <g data-observatory-center="true" data-outcome={outcome}>
-              <circle cx={CX} cy={CY} r={RING_R} className="syn-obs-ring-track" />
-              {ringSegments.map((segment) => (
-                <path
-                  key={segment.key}
-                  d={segment.d}
-                  className="syn-obs-ring-seg"
-                  data-ring-tone={segment.tone}
-                />
-              ))}
-              <circle cx={CX} cy={CY} r={RING_R - 8} className="syn-obs-ring-core" />
-              <text
-                x={CX}
-                y={CY - 5}
-                textAnchor="middle"
-                className="syn-obs-center-verdict"
-                data-outcome={outcome}
-              >
-                {centerVerdict}
-              </text>
-              <text
-                x={CX}
-                y={CY + 11}
-                textAnchor="middle"
-                className="syn-obs-center-ratio"
-                aria-label={t("{approve} approve, {changes} changes, {block} block", {
-                  approve: counts.approve,
-                  changes: cautionAndChanges,
-                  block: counts.block,
-                })}
-              >
-                {ratioText}
-              </text>
-              <text
-                x={CX}
-                y={CY + 25}
-                textAnchor="middle"
-                className="syn-obs-center-sub"
-                data-observatory-ratio-legend="true"
-                aria-hidden="true"
-              >
-                {"\u2713 / \u25B3 / \u2715"}
-              </text>
-            </g>
-
-            {/* Severity-scaled issue cluster nodes */}
-            <g data-observatory-clusters="true">
-              {clusterLayout.map((cluster) => {
-                const isSelected = cluster.row.topicKey === (selectedRow?.topicKey ?? null);
-                const topicLabel = formatCouncilTopicLabel(
-                  cluster.row.topicKey,
-                  cluster.row.topicLabel,
-                  t,
-                );
-                const sevLabel = formatCouncilSeverityLabel(cluster.row.highestSeverity, t);
-                const delta = roundDelta?.statusByTopicKey[cluster.row.topicKey] ?? null;
-                const lonePod = cluster.loneSeat ? podBySeatKey.get(cluster.loneSeat.key) : null;
-                const activate = () =>
-                  onSelectCoordinate({
-                    topicKey: cluster.row.topicKey,
-                    seatKey: pickBestSeatForTopic(matrix, cluster.row, loneBlockerSet),
-                  });
-                const x0 = round2(cluster.x - cluster.w / 2);
-                const y0 = round2(cluster.y - cluster.h / 2);
-                return (
-                  <g
-                    key={cluster.row.topicKey}
-                    role="button"
-                    tabIndex={0}
-                    aria-pressed={isSelected}
-                    aria-label={`${topicLabel} (${sevLabel})`}
-                    className="syn-obs-cluster"
-                    data-observatory-cluster={cluster.row.topicKey}
-                    data-topic-key={cluster.row.topicKey}
-                    data-severity={cluster.row.highestSeverity}
-                    data-cluster-tone={cluster.tone}
-                    data-selected={isSelected ? "true" : "false"}
-                    data-lone-blocker={cluster.loneSeat !== null ? "true" : undefined}
-                    onClick={activate}
-                    onKeyDown={(event) => handleSvgButtonKeyDown(event, activate)}
-                  >
-                    <rect
-                      x={x0}
-                      y={y0}
-                      width={cluster.w}
-                      height={cluster.h}
-                      rx={6}
-                      className="syn-obs-cluster-box"
-                    />
-                    <text
-                      x={cluster.x}
-                      y={round2(y0 + 16)}
-                      textAnchor="middle"
-                      className="syn-obs-cluster-title"
-                    >
-                      {truncatePreview(topicLabel, cluster.w >= 140 ? 20 : 16)}
-                    </text>
-                    <text
-                      x={cluster.x}
-                      y={round2(y0 + 30)}
-                      textAnchor="middle"
-                      className="syn-obs-cluster-sev"
-                      data-cluster-tone={cluster.tone}
-                    >
-                      {delta === "new" ? `[${sevLabel}] · ${t("NEW")}` : `[${sevLabel}]`}
-                    </text>
-                    {cluster.loneSeat !== null ? (
-                      <text
-                        x={cluster.x}
-                        y={round2(y0 + 43)}
-                        textAnchor="middle"
-                        className="syn-obs-cluster-lone"
+        <div className="syn-obs-board-scroll">
+          {substantiveRows.length === 0 ? (
+            <div className="syn-council-desk-section">
+              <p className="syn-council-empty">{t("No findings to align yet.")}</p>
+              {visibleSeats.length > 0 ? (
+                <ul className="syn-council-silent-list">
+                  {visibleSeats.map((seat) => {
+                    const input = inputsByKey.get(seat.key);
+                    const badge = badgeBySeatKey.get(seat.key) ?? "S";
+                    return (
+                      <li
+                        key={seat.key}
+                        className="syn-council-silent-row"
+                        style={seatColorStyle(seat.providerColorVar)}
                       >
-                        {t("LONE BLOCKER · {seat}", {
-                          seat: lonePod?.badge ?? cluster.loneSeat.title,
-                        })}
-                      </text>
-                    ) : null}
-                  </g>
-                );
-              })}
-            </g>
+                        <span className="syn-council-dot" aria-hidden="true" />
+                        <span className="syn-council-seat-num">{badge}</span>
+                        <span className="syn-council-silent-title">{seat.title}</span>
+                        {input ? (
+                          <button
+                            type="button"
+                            className="syn-council-link-btn"
+                            data-report-seat={seat.subagentId}
+                            aria-label={t("Inspect {title}", { title: seat.title })}
+                            onClick={() => {
+                              onSelectCoordinate({ seatKey: seat.key, topicKey: null });
+                              onInspectSeat(input.agent);
+                            }}
+                          >
+                            <Eye size={13} aria-hidden="true" />
+                            {t("Inspect seat")}
+                          </button>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : null}
+            </div>
+          ) : !hasAnySignalCards && lowSignalRows.length === 0 ? (
+            <p className="syn-council-empty">{t("No findings raised by the selected seat.")}</p>
+          ) : (
+            <>
+              <div
+                className={`syn-obs-zones${loneHighRows.length === 0 ? " syn-obs-zones-no-lone" : ""}`}
+              >
+                {/* Left Zone: Converging Findings (2+ seats) */}
+                <section
+                  aria-label={t("Converging findings")}
+                  className="syn-obs-lane"
+                  data-observatory-lane="converging"
+                >
+                  <div className="syn-obs-lane-head syn-council-mono">
+                    <span>{t("Converging findings · 2+ seats")}</span>
+                    <span className="syn-council-desk-count">{convergingRows.length}</span>
+                  </div>
 
-            {/* Provider-colored reviewer pods around the perimeter */}
-            <g data-observatory-pods="true">
-              {podLayout.map((pod) => {
-                const isSelected = pod.seat.key === activeSeatKey;
-                const isLoneBlocker = loneBlockerSet.has(pod.seat.key);
-                const x0 = round2(pod.x - pod.w / 2);
-                const y0 = round2(pod.y - pod.h / 2);
-                const activate = () =>
-                  onSelectCoordinate({
-                    seatKey: pod.seat.key,
-                    topicKey: pickBestTopicForSeat(
-                      matrix,
-                      pod.seat.key,
-                      selectedRow?.topicKey ?? null,
-                    ),
-                  });
-                const glyph =
-                  pod.tone === "approve"
-                    ? "\u2713"
-                    : pod.tone === "block"
-                      ? "\u2715"
-                      : pod.tone === "failed"
-                        ? "!"
-                        : pod.tone === "changes"
-                          ? "\u25B3"
-                          : pod.tone === "pending"
-                            ? "\u25CB"
-                            : "\u2022";
-                return (
-                  <g
-                    key={pod.seat.key}
-                    role="button"
-                    tabIndex={0}
-                    aria-pressed={isSelected}
-                    aria-label={`${pod.badge} ${pod.seat.title}`}
-                    className="syn-obs-pod"
-                    data-observatory-pod={pod.seat.key}
-                    data-seat-key={pod.seat.key}
-                    data-seat-index={
-                      pod.seat.seatIndex === null ? undefined : String(pod.seat.seatIndex)
-                    }
-                    data-pod-tone={pod.tone}
-                    data-selected={isSelected ? "true" : "false"}
-                    data-lone-blocker={isLoneBlocker ? "true" : undefined}
-                    onClick={activate}
-                    onKeyDown={(event) => handleSvgButtonKeyDown(event, activate)}
-                  >
-                    <rect
-                      x={x0}
-                      y={y0}
-                      width={pod.w}
-                      height={pod.h}
-                      rx={6}
-                      className={`syn-obs-pod-box${pod.tone === "failed" ? " syn-obs-pod-box-failed" : ""}`}
-                    />
-                    <rect
-                      x={round2(x0 + 1)}
-                      y={y0}
-                      width={round2(pod.w - 2)}
-                      height={3}
-                      rx={1.5}
-                      fill={pod.seat.providerColorVar}
-                    />
-                    <text x={round2(x0 + 8)} y={round2(y0 + 21)} className="syn-obs-pod-badge">
-                      {pod.badge}
-                    </text>
-                    <text x={round2(x0 + 30)} y={round2(y0 + 21)} className="syn-obs-pod-title">
-                      {truncatePreview(pod.seat.title, pod.w >= 110 ? 11 : 8)}
-                    </text>
-                    <text
-                      x={round2(x0 + pod.w - 11)}
-                      y={round2(y0 + 21)}
-                      textAnchor="middle"
-                      className="syn-obs-pod-glyph"
-                      data-pod-tone={pod.tone}
+                  {convergingRows.length === 0 ? (
+                    <p className="syn-obs-lane-empty">
+                      {t("No multi-seat converging findings yet.")}
+                    </p>
+                  ) : (
+                    <div className="syn-obs-card-list">
+                      {convergingRows.map((row) => {
+                        const isSelected =
+                          row.topicKey === (selectedRow?.topicKey ?? null) && deskOpen;
+                        const displayTopic = formatCouncilTopicLabel(
+                          row.topicKey,
+                          row.topicLabel,
+                          t,
+                        );
+                        const provenance = renderProvenance(row);
+                        const takeaway = renderLeadTakeaway(row);
+                        const delta = roundDelta?.statusByTopicKey[row.topicKey] ?? null;
+                        const escalatorBadge =
+                          row.uniqueEscalationSeatKey !== null
+                            ? (badgeBySeatKey.get(row.uniqueEscalationSeatKey) ?? null)
+                            : null;
+                        const raisingSeats = matrix.seats
+                          .filter((seat) => row.cellsBySeatKey[seat.key]?.stance === "raised")
+                          .toSorted(
+                            (left, right) =>
+                              councilSeverityRank(row.cellsBySeatKey[left.key]!.severity) -
+                              councilSeverityRank(row.cellsBySeatKey[right.key]!.severity),
+                          );
+
+                        return (
+                          <article
+                            key={row.topicKey}
+                            className="syn-obs-card"
+                            data-observatory-card={row.topicKey}
+                            data-topic-key={row.topicKey}
+                            data-severity={row.highestSeverity}
+                            data-selected={isSelected ? "true" : "false"}
+                            data-lone-blocker={
+                              row.highestSeverity === "blocker" &&
+                              row.uniqueEscalationSeatKey !== null
+                                ? "true"
+                                : undefined
+                            }
+                          >
+                            <button
+                              type="button"
+                              className="syn-obs-card-btn"
+                              aria-pressed={isSelected}
+                              onClick={() => openCard(row)}
+                            >
+                              <div className="syn-obs-card-top">
+                                <div className="syn-obs-card-badges">
+                                  <SeverityPill severity={row.highestSeverity} />
+                                  {row.hasSeveritySplit ? (
+                                    <span className="syn-obs-meta-tag" data-tag-tone="split">
+                                      {t("SPLIT")}
+                                    </span>
+                                  ) : null}
+                                  {escalatorBadge !== null ? (
+                                    <span className="syn-obs-meta-tag" data-tag-tone="escalation">
+                                      {row.highestSeverity === "blocker"
+                                        ? t("ONLY {seat} BLOCKS", { seat: escalatorBadge })
+                                        : t("ONLY {seat} MAJOR", { seat: escalatorBadge })}
+                                    </span>
+                                  ) : null}
+                                  {delta !== null ? (
+                                    <span
+                                      className="syn-council-delta-badge"
+                                      data-topic-delta={delta}
+                                    >
+                                      {delta === "new" ? t("NEW") : t("PERSISTENT")}
+                                    </span>
+                                  ) : null}
+                                </div>
+                                <SeatCoverageTrack row={row} seats={visibleSeats} t={t} />
+                              </div>
+
+                              <h3 className="syn-obs-card-title">{displayTopic}</h3>
+                              {takeaway !== null ? (
+                                <p className="syn-obs-card-summary">{takeaway}</p>
+                              ) : null}
+                              {provenance !== null ? (
+                                <p className="syn-obs-card-provenance">{provenance}</p>
+                              ) : null}
+
+                              <div className="syn-obs-card-foot">
+                                <span className="syn-obs-raiser-chips">
+                                  {raisingSeats.slice(0, 5).map((seat) => {
+                                    const badge = badgeBySeatKey.get(seat.key) ?? "S";
+                                    const cell = row.cellsBySeatKey[seat.key]!;
+                                    return (
+                                      <span
+                                        key={seat.key}
+                                        className="syn-obs-raiser-chip"
+                                        style={seatColorStyle(seat.providerColorVar)}
+                                        data-severity={cell.severity}
+                                      >
+                                        <span className="syn-council-dot" aria-hidden="true" />
+                                        <span>{formatShortSeatName(seat, badge)}</span>
+                                        <span aria-hidden="true">
+                                          {severityBadgeGlyph(cell.severity)}
+                                        </span>
+                                      </span>
+                                    );
+                                  })}
+                                  {raisingSeats.length > 5 ? (
+                                    <span className="syn-obs-raiser-more">
+                                      +{raisingSeats.length - 5}
+                                    </span>
+                                  ) : null}
+                                </span>
+                                <span className="syn-obs-card-cue">
+                                  {t("Inspect {count} seats", { count: raisingSeats.length })}
+                                </span>
+                              </div>
+                            </button>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+
+                {/* Right Zone: Lone High-Criticality & Single-Voice Escalations */}
+                <section
+                  aria-label={t("Lone high-criticality findings")}
+                  className="syn-obs-lane syn-obs-lane-lone"
+                  data-observatory-lane="lone"
+                >
+                  <div className="syn-obs-lane-head syn-council-mono">
+                    <span>{t("Lone high-criticality · 1 seat ≥ major/risk")}</span>
+                    <span className="syn-council-desk-count">{loneHighRows.length}</span>
+                  </div>
+
+                  {loneHighRows.length === 0 ? (
+                    <p className="syn-obs-lane-empty">
+                      {t("No lone blockers, majors, or risks raised.")}
+                    </p>
+                  ) : (
+                    <div className="syn-obs-card-list">
+                      {loneHighRows.map((row) => {
+                        const targetSeatKey =
+                          row.uniqueEscalationSeatKey ??
+                          pickBestSeatForRow(matrix.seats, row, loneBlockerSet);
+                        const targetSeat =
+                          targetSeatKey === null
+                            ? null
+                            : (matrix.seats.find((seat) => seat.key === targetSeatKey) ?? null);
+                        const targetBadge =
+                          targetSeat !== null ? (badgeBySeatKey.get(targetSeat.key) ?? "S") : null;
+                        const isSelected =
+                          row.topicKey === (selectedRow?.topicKey ?? null) && deskOpen;
+                        const displayTopic = formatCouncilTopicLabel(
+                          row.topicKey,
+                          row.topicLabel,
+                          t,
+                        );
+                        const takeaway = renderLeadTakeaway(row, targetSeatKey);
+                        const provenance = renderProvenance(row);
+                        const delta = roundDelta?.statusByTopicKey[row.topicKey] ?? null;
+                        const targetInput =
+                          targetSeat !== null ? inputsByKey.get(targetSeat.key) : undefined;
+                        const isBlocker = row.highestSeverity === "blocker";
+                        const isEscalation = row.uniqueEscalationSeatKey !== null;
+
+                        return (
+                          <article
+                            key={`lone:${row.topicKey}`}
+                            className="syn-obs-card syn-obs-card-lone"
+                            data-observatory-lone-card={row.topicKey}
+                            data-topic-key={row.topicKey}
+                            data-severity={row.highestSeverity}
+                            data-selected={isSelected ? "true" : "false"}
+                            data-lone-blocker={isBlocker ? "true" : undefined}
+                            data-escalation-dissent={isEscalation ? "true" : undefined}
+                          >
+                            <div
+                              role="button"
+                              tabIndex={0}
+                              className="syn-obs-card-btn"
+                              aria-pressed={isSelected}
+                              onClick={() => openCard(row, targetSeatKey)}
+                              onKeyDown={(event) => {
+                                if (event.key === "Enter" || event.key === " ") {
+                                  event.preventDefault();
+                                  openCard(row, targetSeatKey);
+                                }
+                              }}
+                            >
+                              <div className="syn-obs-card-top">
+                                <div className="syn-obs-card-badges">
+                                  <span
+                                    className="syn-obs-lone-pill"
+                                    data-severity={row.highestSeverity}
+                                  >
+                                    <span aria-hidden="true">
+                                      {severityBadgeGlyph(row.highestSeverity)}
+                                    </span>
+                                    {loneSpotlightBadgeLabel(row, targetBadge, t)}
+                                  </span>
+                                  {delta !== null ? (
+                                    <span
+                                      className="syn-council-delta-badge"
+                                      data-topic-delta={delta}
+                                    >
+                                      {delta === "new" ? t("NEW") : t("PERSISTENT")}
+                                    </span>
+                                  ) : null}
+                                </div>
+                                <SeatCoverageTrack row={row} seats={visibleSeats} t={t} />
+                              </div>
+
+                              <h3 className="syn-obs-card-title">{displayTopic}</h3>
+
+                              {targetSeat !== null ? (
+                                <div
+                                  className="syn-obs-lone-meta"
+                                  style={seatColorStyle(targetSeat.providerColorVar)}
+                                >
+                                  <span className="syn-council-dot" aria-hidden="true" />
+                                  <span className="syn-obs-lone-seat">
+                                    {formatShortSeatName(targetSeat, targetBadge ?? "S")}
+                                  </span>
+                                  <span className="syn-obs-lone-honesty">
+                                    {isEscalation
+                                      ? t("{raised} raised · {silent} silent (SILENT ≠ PASS)", {
+                                          raised: row.raisedCount,
+                                          silent: row.silentCount,
+                                        })
+                                      : row.explicitPassCount > 0
+                                        ? t("1 raised · {pass} explicit pass · {silent} silent", {
+                                            pass: row.explicitPassCount,
+                                            silent: row.silentCount,
+                                          })
+                                        : t("1 raised · {silent} silent (SILENT ≠ PASS)", {
+                                            silent: row.silentCount,
+                                          })}
+                                  </span>
+                                </div>
+                              ) : null}
+
+                              {takeaway !== null ? (
+                                <blockquote className="syn-obs-lone-quote">{takeaway}</blockquote>
+                              ) : null}
+                              {provenance !== null ? (
+                                <p className="syn-obs-card-provenance">{provenance}</p>
+                              ) : null}
+                            </div>
+
+                            <div className="syn-obs-lone-actions">
+                              {targetSeat && targetInput ? (
+                                <button
+                                  type="button"
+                                  className="syn-council-link-btn"
+                                  title={t("Inspect {title}", { title: targetSeat.title })}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    onSelectCoordinate({
+                                      seatKey: targetSeat.key,
+                                      topicKey: row.topicKey,
+                                    });
+                                    onInspectSeat(targetInput.agent);
+                                  }}
+                                >
+                                  <Eye size={13} aria-hidden="true" />
+                                  {t("Inspect seat")}
+                                </button>
+                              ) : null}
+                              {targetSeat && onOpenRawReport ? (
+                                <button
+                                  type="button"
+                                  className="syn-council-link-btn"
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    onSelectCoordinate({
+                                      seatKey: targetSeat.key,
+                                      topicKey: row.topicKey,
+                                    });
+                                    onOpenRawReport(targetSeat, row.topicKey);
+                                  }}
+                                >
+                                  <Columns2 size={13} aria-hidden="true" />
+                                  {t("Open in Raw Columns")}
+                                  <ArrowUpRight size={12} aria-hidden="true" />
+                                </button>
+                              ) : null}
+                            </div>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+              </div>
+
+              {lowSignalRows.length > 0 ? (
+                <section
+                  className="syn-obs-tail"
+                  aria-label={t("Low-signal findings")}
+                  data-observatory-tail="true"
+                >
+                  <div className="syn-obs-tail-bar">
+                    <button
+                      type="button"
+                      className="syn-obs-tail-toggle"
+                      aria-expanded={showTailCards}
+                      onClick={() => {
+                        if (signalFilter === "all") {
+                          setTailExpanded((prev) => !prev);
+                        } else {
+                          setTailExpanded((prev) => !prev);
+                        }
+                      }}
                     >
-                      {glyph}
-                    </text>
-                  </g>
-                );
-              })}
-            </g>
-          </svg>
+                      {showTailCards ? (
+                        <ChevronDown size={13} aria-hidden="true" />
+                      ) : (
+                        <ChevronRight size={13} aria-hidden="true" />
+                      )}
+                      <span>
+                        {lowSignalRows.length === 1
+                          ? t("1 low-signal single-seat note collapsed")
+                          : t("{count} low-signal single-seat notes collapsed", {
+                              count: lowSignalRows.length,
+                            })}
+                      </span>
+                    </button>
+                    {signalFilter === "signal" ? (
+                      <button
+                        type="button"
+                        className="syn-council-link-btn"
+                        onClick={onShowAllSignals}
+                      >
+                        {t("Show all")}
+                      </button>
+                    ) : null}
+                  </div>
+                  {showTailCards ? (
+                    <ul className="syn-obs-tail-list">
+                      {lowSignalRows.map((row) => {
+                        const displayTopic = formatCouncilTopicLabel(
+                          row.topicKey,
+                          row.topicLabel,
+                          t,
+                        );
+                        const isSelected =
+                          row.topicKey === (selectedRow?.topicKey ?? null) && deskOpen;
+                        const bestSeatKey = pickBestSeatForRow(matrix.seats, row, loneBlockerSet);
+                        const bestBadge =
+                          bestSeatKey !== null ? (badgeBySeatKey.get(bestSeatKey) ?? null) : null;
+                        return (
+                          <li key={row.topicKey}>
+                            <button
+                              type="button"
+                              className="syn-obs-tail-row"
+                              aria-pressed={isSelected}
+                              data-observatory-card={row.topicKey}
+                              data-topic-key={row.topicKey}
+                              data-severity={row.highestSeverity}
+                              onClick={() => openCard(row, bestSeatKey)}
+                            >
+                              <SeverityPill severity={row.highestSeverity} />
+                              <span className="syn-obs-tail-title">{displayTopic}</span>
+                              {bestBadge !== null ? (
+                                <span className="syn-council-seat-num">{bestBadge}</span>
+                              ) : null}
+                              {isHighCriticalitySeverity(row.highestSeverity) ? null : (
+                                <span className="syn-obs-tail-ratio">
+                                  {row.raisedCount}/{Math.max(1, row.activeSeatCount)}
+                                </span>
+                              )}
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : null}
+                </section>
+              ) : null}
+            </>
+          )}
         </div>
       </section>
 
-      <CouncilReadingDesk
-        row={selectedRow}
-        seats={matrix.seats}
-        inputsByKey={inputsByKey}
-        focusedSeatKey={activeSeatKey}
-        loneBlockerSeatKeys={loneBlockerSet}
-        roundDelta={roundDelta}
-        currentRoundNumber={currentRoundNumber}
-        previousRoundNumber={previousRoundNumber}
-        scrollRef={deskScrollRef}
-        cardRefs={cardRefs}
-        onScroll={onDeskScroll}
-        onSelectSeat={(seat) =>
-          onSelectCoordinate({
-            seatKey: seat.key,
-            topicKey: selectedRow?.topicKey ?? activeTopicKey,
-          })
-        }
-        onInspectSeat={onInspectSeat}
-        onOpenRawReport={onOpenRawReport}
-      />
+      {deskOpen ? (
+        <CouncilReadingDesk
+          row={selectedRow}
+          seats={matrix.seats}
+          inputsByKey={inputsByKey}
+          focusedSeatKey={activeSeatKey}
+          loneBlockerSeatKeys={loneBlockerSet}
+          waveRoundByWaveId={waveRoundByWaveId}
+          isMixedWave={isMixedWave}
+          roundDelta={roundDelta}
+          currentRoundNumber={currentRoundNumber}
+          previousRoundNumber={previousRoundNumber}
+          scrollRef={deskScrollRef}
+          cardRefs={cardRefs}
+          onScroll={onDeskScroll}
+          onSelectSeat={(seat) =>
+            onSelectCoordinate({
+              seatKey: seat.key,
+              topicKey: selectedRow?.topicKey ?? activeTopicKey,
+            })
+          }
+          onInspectSeat={onInspectSeat}
+          onOpenRawReport={onOpenRawReport}
+          onCompareTopicInRaw={onCompareTopicInRaw}
+          onClose={() => onDeskOpenChange(false)}
+        />
+      ) : null}
     </div>
   );
 }

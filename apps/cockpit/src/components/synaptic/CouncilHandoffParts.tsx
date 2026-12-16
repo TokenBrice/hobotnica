@@ -158,6 +158,7 @@ export function CouncilOverviewBar({
   onSelectBlocker,
   compact = false,
   showNextBlocker = true,
+  hideMarks = false,
 }: {
   readonly marks: ReadonlyArray<CouncilOverviewMarkSeat>;
   readonly blockers: ReadonlyArray<CouncilBlockerJumpItem>;
@@ -168,9 +169,13 @@ export function CouncilOverviewBar({
   readonly onSelectBlocker: (seatKey: string) => void;
   readonly compact?: boolean | undefined;
   readonly showNextBlocker?: boolean | undefined;
+  readonly hideMarks?: boolean | undefined;
 }) {
   const t = useT("council");
   if (marks.length === 0) return null;
+  if (hideMarks && blockers.length === 0 && failedCount === 0 && approvalCount === 0) {
+    return null;
+  }
 
   const aggregated = marks.length > MAX_INDIVIDUAL_OVERVIEW_MARKS;
   const visibleMarks = aggregated
@@ -190,32 +195,34 @@ export function CouncilOverviewBar({
       data-council-overview="true"
     >
       <div className="syn-council-overview-top">
-        <div
-          className="syn-council-marks"
-          aria-hidden="true"
-          data-council-seat-marks="true"
-          data-aggregated={aggregated ? "true" : "false"}
-        >
-          {visibleMarks.map((mark) => (
-            <span
-              key={mark.key}
-              className="syn-council-mark"
-              data-mark-kind={mark.kind}
-              data-mark-seat-key={mark.key}
-              data-seat-index={mark.seatIndex === null ? undefined : String(mark.seatIndex)}
-              data-mark-selected={mark.selected ? "true" : undefined}
-              title={formatSeatDisplayLabel(mark.seatIndex, mark.title, t)}
-            >
-              <CouncilStateGlyph kind={mark.kind} className="syn-council-mark-glyph" />
-              {mark.seatIndex !== null && (mark.kind === "blocking" || mark.selected) ? (
-                <span className="syn-council-mark-num">{mark.seatIndex}</span>
-              ) : null}
-            </span>
-          ))}
-          {aggregated && remainingCount > 0 ? (
-            <span className="syn-council-mark-rest">+{remainingCount}</span>
-          ) : null}
-        </div>
+        {hideMarks ? null : (
+          <div
+            className="syn-council-marks"
+            aria-hidden="true"
+            data-council-seat-marks="true"
+            data-aggregated={aggregated ? "true" : "false"}
+          >
+            {visibleMarks.map((mark) => (
+              <span
+                key={mark.key}
+                className="syn-council-mark"
+                data-mark-kind={mark.kind}
+                data-mark-seat-key={mark.key}
+                data-seat-index={mark.seatIndex === null ? undefined : String(mark.seatIndex)}
+                data-mark-selected={mark.selected ? "true" : undefined}
+                title={formatSeatDisplayLabel(mark.seatIndex, mark.title, t)}
+              >
+                <CouncilStateGlyph kind={mark.kind} className="syn-council-mark-glyph" />
+                {mark.seatIndex !== null && (mark.kind === "blocking" || mark.selected) ? (
+                  <span className="syn-council-mark-num">{mark.seatIndex}</span>
+                ) : null}
+              </span>
+            ))}
+            {aggregated && remainingCount > 0 ? (
+              <span className="syn-council-mark-rest">+{remainingCount}</span>
+            ) : null}
+          </div>
+        )}
 
         <div className="syn-council-overview-controls">
           {blockers.length > 0 ? (
@@ -389,17 +396,18 @@ function formatConsensusLabel(state: CouncilConsensusState, t: Translator): stri
 
 /** Hero round verdict bar using display typography, honest consensus status, and blocker jump. */
 export function CouncilHeroHeader({
-  threadTitle,
   roundSummary,
   activeBlockerIndex,
   totalBlockerTargets,
   onNextBlocker,
+  inline = false,
 }: {
   readonly threadTitle?: string | null | undefined;
   readonly roundSummary: CouncilRoundSummary;
   readonly activeBlockerIndex: number;
   readonly totalBlockerTargets: number;
   readonly onNextBlocker?: (() => void) | undefined;
+  readonly inline?: boolean | undefined;
 }) {
   const t = useT("council");
   const { counts, outcome, consensusState } = roundSummary;
@@ -407,7 +415,7 @@ export function CouncilHeroHeader({
 
   return (
     <div
-      className="syn-council-hero"
+      className={inline ? "syn-council-hero syn-council-hero-inline" : "syn-council-hero"}
       data-council-hero="true"
       data-hero-outcome={outcome}
       data-consensus-state={consensusState}
@@ -416,11 +424,6 @@ export function CouncilHeroHeader({
         <span className="syn-council-hero-verdict" data-council-hero-verdict={outcome}>
           {formatOutcomeLabel(outcome, t)}
         </span>
-        {threadTitle ? (
-          <span className="syn-council-hero-thread" title={threadTitle}>
-            {threadTitle}
-          </span>
-        ) : null}
         <span
           className="syn-council-consensus-badge syn-council-mono"
           data-council-consensus-badge={consensusState}

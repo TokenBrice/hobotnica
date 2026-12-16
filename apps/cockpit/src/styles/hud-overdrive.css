@@ -1325,17 +1325,11 @@
   box-shadow: 0 0 14px -4px color-mix(in oklab, currentColor 72%, transparent);
 }
 
-[data-hud="overdrive"] .syn-council-seat-card::before {
+[data-hud="overdrive"] .syn-council-head-seat::before {
   height: 3.5px;
   box-shadow:
-    0 0 14px var(--syn-seat-color, var(--syn-cyan)),
-    0 0 24px color-mix(in oklab, var(--syn-seat-color, var(--syn-cyan)) 68%, transparent);
-}
-
-[data-hud="overdrive"] .syn-council-seat-card[data-focused-seat="true"] {
-  box-shadow:
-    inset 0 0 0 1px color-mix(in oklab, var(--accent-brand) 86%, transparent),
-    0 0 24px -8px color-mix(in oklab, var(--accent-brand) 76%, transparent);
+    0 0 12px var(--syn-seat-color, var(--syn-cyan)),
+    0 0 20px color-mix(in oklab, var(--syn-seat-color, var(--syn-cyan)) 60%, transparent);
 }
 
 [data-hud="overdrive"] .syn-council-cell-btn[aria-pressed="true"],
@@ -1345,26 +1339,18 @@
     0 0 14px -4px color-mix(in oklab, var(--syn-cyan) 78%, transparent);
 }
 
-[data-hud="overdrive"] .syn-obs-orbit {
-  filter: drop-shadow(0 0 4px color-mix(in oklab, var(--syn-cyan) 54%, transparent));
+[data-hud="overdrive"] .syn-obs-card[data-selected="true"] {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklab, var(--syn-cyan) 72%, transparent),
+    0 0 22px -10px color-mix(in oklab, var(--syn-cyan) 70%, transparent);
 }
 
-[data-hud="overdrive"] .syn-obs-chord[data-active="true"],
-[data-hud="overdrive"] .syn-obs-chord-fault {
-  filter: drop-shadow(0 0 6px currentColor);
+[data-hud="overdrive"] .syn-obs-card-lone[data-lone-blocker="true"] {
+  box-shadow: 0 0 20px -10px color-mix(in oklab, var(--status-failed) 76%, transparent);
 }
 
-[data-hud="overdrive"] .syn-obs-ring-seg {
-  filter: drop-shadow(0 0 6px color-mix(in oklab, currentColor 84%, transparent));
-}
-
-[data-hud="overdrive"] .syn-obs-center-verdict {
-  filter: drop-shadow(0 0 10px color-mix(in oklab, currentColor 80%, transparent));
-}
-
-[data-hud="overdrive"] .syn-obs-pod[data-selected="true"] .syn-obs-pod-box,
-[data-hud="overdrive"] .syn-obs-pod[data-lone-blocker="true"] .syn-obs-pod-box {
-  filter: drop-shadow(0 0 8px color-mix(in oklab, var(--syn-cyan) 80%, transparent));
+[data-hud="overdrive"] .syn-obs-lone-pill {
+  box-shadow: 0 0 12px -4px color-mix(in oklab, currentColor 70%, transparent);
 }
 
 /* Neural Grid & Diagnostics Plasma Gauges */

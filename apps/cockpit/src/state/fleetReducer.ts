@@ -1509,6 +1509,17 @@ export function resolveCompareCandidateKeys(
     return latestWaveAgents.map((agent) => agent.key);
   }
 
+  // When the latest wave is a single follow-up seat, default to the latest multi-seat wave
+  // (preferring review/verdict-bearing waves) instead of sweeping in unrelated helper waves.
+  const multiSeatWaves = waves.filter((wave) => wave.agents.length >= 2);
+  if (multiSeatWaves.length > 0) {
+    const preferredReviewWave = multiSeatWaves.find((wave) =>
+      wave.agents.some((agent) => agent.role === "review" || agent.structuredVerdict !== undefined),
+    );
+    const selectedWave = preferredReviewWave ?? multiSeatWaves[0]!;
+    return selectedWave.agents.map((agent) => agent.key);
+  }
+
   const ordered: string[] = [];
   const included = new Set<string>();
   for (const wave of waves) {

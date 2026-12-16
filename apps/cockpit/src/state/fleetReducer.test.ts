@@ -31,6 +31,7 @@ import {
   selectPausedTaskParentThreadIds,
   selectThreadFleet,
   resolveCompareCandidateKeys,
+  type FleetAgentEntry,
 } from "./fleetReducer.ts";
 import { deriveWaveDisplayLabel } from "./fleetWaveLabel.ts";
 import { applyThreadStreamItem, createInitialActiveThreadState } from "./threadSync.ts";
@@ -2477,4 +2478,98 @@ it("treats finished provider_native idle subagents as done across projection, st
   expect(waves[0]?.completedCount).toBe(4);
   expect(waves[0]?.activeCount).toBe(1);
   expect(summarizeFleet(agents)).toMatchObject({ done: 4, running: 1, total: 5 });
+});
+
+it("resolveCompareCandidateKeys defaults to the latest review wave instead of mixing unrelated helper waves when the newest wave has 1 seat", () => {
+  const base: Omit<
+    FleetAgentEntry,
+    | "key"
+    | "subagentId"
+    | "waveId"
+    | "waveOrder"
+    | "seatIndex"
+    | "title"
+    | "role"
+    | "startedAtMs"
+    | "updatedAtMs"
+    | "completedAtMs"
+  > = {
+    owningThreadId: "thread-mixed",
+    childThreadId: null,
+    origin: "app_owned",
+    providerDriver: "antigravity",
+    providerInstanceId: "antigravity",
+    model: "gemini-4-neon",
+    effort: "high",
+    status: "completed",
+    phase: "completed",
+    isActive: false,
+    isFailed: false,
+    isStopped: false,
+    isPaused: false,
+    pause: null,
+    activeToolName: null,
+    currentActivityLabel: null,
+    latestSnippet: null,
+    planProgress: null,
+    workingSet: [],
+    tokenUsage: null,
+    toolCount: 0,
+    pendingActions: [],
+    pendingActionCount: 0,
+    operatorPendingActions: [],
+    operatorPendingActionCount: 0,
+    failureSummary: null,
+    failureClass: null,
+    promptPreview: "",
+    resultPreview: null,
+    fullResult: null,
+    turnItemId: null,
+    turnItemSettled: true,
+    runId: "run-1",
+    nativeSessionId: null,
+  };
+  const helperAgents: FleetAgentEntry[] = [1, 2, 3, 4].map((index) => ({
+    ...base,
+    key: `helper-${index}`,
+    subagentId: `helper-${index}`,
+    waveId: "wave-r1-helpers",
+    waveOrder: 1,
+    seatIndex: index,
+    title: `UI Preview Generator ${index}`,
+    role: "general",
+    startedAtMs: 1_000 + index,
+    updatedAtMs: 1_500 + index,
+    completedAtMs: 1_500 + index,
+  }));
+  const reviewAgents: FleetAgentEntry[] = [0, 1, 2].map((index) => ({
+    ...base,
+    key: `review-${index}`,
+    subagentId: `review-${index}`,
+    waveId: "wave-r2-review",
+    waveOrder: 2,
+    seatIndex: index,
+    title: `UX Review Seat ${index}`,
+    role: "review",
+    startedAtMs: 2_000 + index,
+    updatedAtMs: 2_500 + index,
+    completedAtMs: 2_500 + index,
+  }));
+  const singleFollowUp: FleetAgentEntry = {
+    ...base,
+    key: "followup-0",
+    subagentId: "followup-0",
+    waveId: "wave-r3-single",
+    waveOrder: 3,
+    seatIndex: 0,
+    title: "Single Follow-up",
+    role: "review",
+    startedAtMs: 3_000,
+    updatedAtMs: 3_500,
+    completedAtMs: 3_500,
+  };
+
+  expect(
+    resolveCompareCandidateKeys([...helperAgents, ...reviewAgents, singleFollowUp], []),
+  ).toEqual(["review-0", "review-1", "review-2"]);
 });

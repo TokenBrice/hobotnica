@@ -542,8 +542,8 @@ describe("Synaptic Ghost 2.0 5-lens OS shell integration", () => {
     await renderApp();
 
     const councilSeats = () =>
-      Array.from(container.querySelectorAll<HTMLElement>("[data-observatory-pod]")).map((node) =>
-        node.getAttribute("data-observatory-pod"),
+      Array.from(container.querySelectorAll<HTMLElement>("[data-observatory-seat-chip]")).map(
+        (node) => node.getAttribute("data-observatory-seat-chip"),
       );
     const altC = () => settle(() => pressKey({ code: "KeyC", key: "c", altKey: true }));
 

@@ -2283,26 +2283,34 @@ describe("CouncilCompare cache, continuity, 40-seat blockers, and draft handoff 
       expect(container.textContent).not.toContain("Draft remediation wave");
       expect(container.querySelector("[data-draft-handoff-preview]")).toBeNull();
 
-      // Default focus is the lone blocker topic (Auth token leak).
-      expect(container.querySelector("[data-desk-topic-key]")?.textContent).toBe("Auth token leak");
+      // Default focus is the lone blocker topic (Auth token leak), highlighted in Lone High-Criticality with Desk closed by default.
+      expect(container.querySelector('[data-observatory-board="true"]')).not.toBeNull();
+      expect(
+        container.querySelector('[data-observatory-lone-card="auth token leak"]'),
+      ).not.toBeNull();
+      expect(container.querySelector('[data-council-reading-desk="true"]')).toBeNull();
       expect(container.querySelector("[data-council-hero-verdict]")?.textContent).toBe("HOLD");
       expect(container.querySelector("[data-council-consensus-badge]")?.textContent).toBe(
         "LONE BLOCKER",
       );
 
-      // Select Retry backoff cluster in Observatory -> updates shared coordinate.
-      const retryCluster = container.querySelector<SVGGElement>(
-        '[data-observatory-cluster="retry backoff"]',
+      // Click Retry backoff card in Observatory -> opens Reading Desk drawer and updates shared coordinate.
+      const retryCardBtn = container.querySelector<HTMLButtonElement>(
+        '[data-observatory-card="retry backoff"] .syn-obs-card-btn',
       )!;
       act(() => {
-        retryCluster.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+        retryCardBtn.click();
       });
       expect(container.querySelector("[data-desk-topic-key]")?.textContent).toBe("Retry backoff");
 
       // Switch to Matrix -> same topicKey ("retry backoff") remains selected!
       await act(async () => findButtonByText(container, "Matrix")!.click());
       expect(container.querySelector('[data-council-compact-matrix="true"]')).not.toBeNull();
-      expect(container.querySelector("[data-desk-topic-key]")?.textContent).toBe("Retry backoff");
+      expect(
+        container
+          .querySelector('[data-matrix-row="retry backoff"]')
+          ?.getAttribute("data-selected-row"),
+      ).toBe("true");
 
       // Select Codex cell on Retry backoff in Matrix, then switch to Raw Columns -> jumps straight to Retry backoff heading!
       act(() => {
@@ -2390,12 +2398,14 @@ describe("CouncilCompare cache, continuity, 40-seat blockers, and draft handoff 
 
     // Clicking the resolved topic chip switches to R1 and focuses "SQL injection".
     await act(async () => {
-      bar.querySelector<HTMLButtonElement>('[data-resolved-topic-key="sql injection"]')!.click();
+      container
+        .querySelector<HTMLButtonElement>('[data-resolved-topic-key="sql injection"]')!
+        .click();
     });
     expect(container.querySelector('[data-round-number="1"]')?.getAttribute("aria-pressed")).toBe(
       "true",
     );
-    expect(container.querySelector("[data-desk-topic-key]")?.textContent).toBe("SQL injection");
+    expect(container.querySelector('[data-observatory-lone-card="sql injection"]')).not.toBeNull();
   });
 
   function spyColumnRects(offsets: {
@@ -3143,7 +3153,11 @@ describe("CouncilCompare cache, continuity, 40-seat blockers, and draft handoff 
       await flushMarkdownRender();
 
       // Initially focused on Auth token + seat-a.
-      expect(container.querySelector("[data-desk-topic-key]")?.textContent).toBe("Auth token");
+      expect(
+        container
+          .querySelector('[data-matrix-row="auth token"]')
+          ?.getAttribute("data-selected-row"),
+      ).toBe("true");
       expect(
         container
           .querySelector('[data-matrix-cell="auth token::seat-a"]')
@@ -3163,7 +3177,11 @@ describe("CouncilCompare cache, continuity, 40-seat blockers, and draft handoff 
 
       // Switch back to Matrix -> BOTH seatKey (seat-b) and topicKey (error paths) are synced!
       await act(async () => fixtureFindButtonByText(container, "Matrix")!.click());
-      expect(container.querySelector("[data-desk-topic-key]")?.textContent).toBe("Error paths");
+      expect(
+        container
+          .querySelector('[data-matrix-row="error paths"]')
+          ?.getAttribute("data-selected-row"),
+      ).toBe("true");
       expect(
         container
           .querySelector('[data-matrix-cell="error paths::seat-b"]')
@@ -3177,7 +3195,11 @@ describe("CouncilCompare cache, continuity, 40-seat blockers, and draft handoff 
         container.querySelector<HTMLButtonElement>('[data-council-blocker-jump="seat-a"]')!.click(),
       );
       await act(async () => fixtureFindButtonByText(container, "Matrix")!.click());
-      expect(container.querySelector("[data-desk-topic-key]")?.textContent).toBe("Auth token");
+      expect(
+        container
+          .querySelector('[data-matrix-row="auth token"]')
+          ?.getAttribute("data-selected-row"),
+      ).toBe("true");
       expect(
         container
           .querySelector('[data-matrix-cell="auth token::seat-a"]')

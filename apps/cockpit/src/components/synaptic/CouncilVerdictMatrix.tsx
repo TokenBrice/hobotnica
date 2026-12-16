@@ -1,4 +1,11 @@
-import { AlertTriangle, Columns2 } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  ChevronDown,
+  ChevronRight,
+  Columns2,
+  Eye,
+} from "lucide-react";
 import {
   useCallback,
   useLayoutEffect,
@@ -12,7 +19,6 @@ import {
 import "../../styles/cyber-hud.css";
 import "../../styles/synaptic-council.css";
 import { useT, type Translator } from "../../i18n/index.ts";
-import { formatCompactTokens } from "../../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import {
   buildCouncilMatrix,
@@ -42,31 +48,39 @@ import {
   resolveCouncilScopeKey,
   subscribeCouncilScopeMemory,
   type CouncilReportChangeNotice,
+  type CouncilSignalFilter,
   type SavedCouncilPassage,
   type SeatResultVersion,
 } from "../../state/councilSessionCache.ts";
 import type { FleetAgentEntry } from "../../state/fleetReducer.ts";
-import { parseWorkspaceDiffStat } from "../../state/neuralTape.ts";
 import { seatColorStyle } from "../../state/subagentFormat.ts";
+import { truncatePreview } from "../../state/valueHelpers.ts";
 import {
   CouncilChangeNotices,
   CouncilHeroHeader,
   CouncilOverviewBar,
-  CouncilRoundProgressionBar,
-  CouncilStateGlyph,
   type CouncilOverviewMarkSeat,
   type CouncilRoundTabItem,
   type CouncilVisualStateKind,
 } from "./CouncilHandoffParts.tsx";
 import { CouncilObservatory } from "./CouncilObservatory.tsx";
-import { CouncilReadingDesk } from "./CouncilReadingDesk.tsx";
-import { DiffTapeBar } from "./SynapticMeters.tsx";
+import {
+  SeverityPill,
+  formatCouncilSeatShortBadge,
+  resolveDistinctEvidenceExcerpt,
+} from "./CouncilReadingDesk.tsx";
 
 export type CouncilVerdictMatrixSeatInput = CouncilMatrixInput;
 
 export interface CouncilWorkingSetCollision {
   readonly path: string;
   readonly seatTitles: ReadonlyArray<string>;
+}
+
+export interface CouncilFollowUpWaveOption {
+  readonly waveId: string;
+  readonly roundNumber: number;
+  readonly seatCount: number;
 }
 
 export interface CouncilVerdictMatrixProps {
@@ -76,34 +90,31 @@ export interface CouncilVerdictMatrixProps {
   readonly viewMode?: "observatory" | "matrix" | undefined;
   readonly precomputedMatrix?: CouncilMatrixData | undefined;
   readonly scopeKey?: string | null | undefined;
+  readonly hideHeroHeader?: boolean | undefined;
   readonly seatVersionsByKey?: ReadonlyMap<string, SeatResultVersion> | undefined;
   readonly externalChangeNotices?: ReadonlyArray<CouncilReportChangeNotice> | undefined;
   readonly onDismissExternalNotices?: (() => void) | undefined;
   readonly rounds?: ReadonlyArray<CouncilRoundTabItem> | undefined;
+  readonly waveRoundByWaveId?: ReadonlyMap<string, number> | undefined;
+  readonly isMixedWave?: boolean | undefined;
+  readonly allWavesSeatCount?: number | undefined;
+  readonly followUpWave?: CouncilFollowUpWaveOption | null | undefined;
   readonly roundDelta?: CouncilRoundDelta | null | undefined;
   readonly currentRoundNumber?: number | null | undefined;
   readonly previousRoundNumber?: number | null | undefined;
   readonly workingSetCollisions?: ReadonlyArray<CouncilWorkingSetCollision> | undefined;
   readonly onSelectRound?: ((waveId: string) => void) | undefined;
+  readonly onSelectAllWaves?: (() => void) | undefined;
+  readonly onMergeFollowUpWave?: ((waveId: string) => void) | undefined;
   readonly onSelectResolvedTopic?: ((topicKey: string) => void) | undefined;
   readonly onInspectSeat: (agent: FleetAgentEntry) => void;
   readonly onOpenRawReport?: ((seat: CouncilMatrixSeat, topicKey: string) => void) | undefined;
-  readonly onSwitchToRawColumns?: (() => void) | undefined;
+  readonly onCompareTopicInRaw?:
+    | ((topicKey: string, seatKeys: ReadonlyArray<string>) => void)
+    | undefined;
 }
-
-type SeatPillTone = "approve" | "block" | "failed" | "approval" | "changes" | "working" | "neutral";
-type SeatReportState = "working" | "missing" | "ready";
 
 const SEAT_STRIP_CAP = 16;
-const ICON_SIZE = 14;
-
-function seatReportState(input: CouncilVerdictMatrixSeatInput | undefined): SeatReportState {
-  if (input === undefined) return "missing";
-  if (input.agent.isActive || input.isLoading) return "working";
-  return input.reportMarkdown.trim().length === 0 && input.structuredResult === null
-    ? "missing"
-    : "ready";
-}
 
 function visualStateOfSeat(seat: CouncilMatrixSeat): CouncilVisualStateKind {
   if (seat.exceptionKind === "approval") return "approval";
@@ -113,122 +124,12 @@ function visualStateOfSeat(seat: CouncilMatrixSeat): CouncilVisualStateKind {
   return "completed";
 }
 
-function resolveSeatPill(
-  seat: CouncilMatrixSeat,
-  input: CouncilVerdictMatrixSeatInput | undefined,
-  t: Translator,
-): {
-  readonly label: string;
-  readonly tone: SeatPillTone;
-  readonly glyph: CouncilVisualStateKind | null;
-} {
-  if (seat.exceptionKind === "approval") {
-    return { label: t("NEEDS APPROVAL"), tone: "approval", glyph: "approval" };
-  }
-  if (seat.attentionLabel)
-    return { label: t(seat.attentionLabel), tone: "approval", glyph: "pending" };
-  if (input?.agent.isFailed) {
-    return { label: t("FAILED RUN"), tone: "failed", glyph: "failed" };
-  }
-  if (input?.agent.isActive || input?.isLoading) {
-    return { label: t("WORKING"), tone: "working", glyph: "pending" };
-  }
-  const { verdict } = seat;
-  switch (verdict.kind) {
-    case "block":
-      return {
-        label:
-          verdict.blockersCount > 0
-            ? t("BLOCK ({count})", { count: verdict.blockersCount })
-            : t("BLOCK"),
-        tone: "block",
-        glyph: "blocking",
-      };
-    case "changes":
-      return { label: t("CHANGES"), tone: "changes", glyph: null };
-    case "warning":
-      return { label: t("WARNING"), tone: "changes", glyph: null };
-    case "approve":
-      return { label: t("APPROVE"), tone: "approve", glyph: "completed" };
-    case "neutral":
-      return {
-        label: input?.agent.isStopped ? t("STOPPED") : t("DONE"),
-        tone: "neutral",
-        glyph: null,
-      };
-  }
-}
-
-function SeatVerdictCard({
-  seat,
-  input,
-  focused,
-  onInspectSeat,
-}: {
-  readonly seat: CouncilMatrixSeat;
-  readonly input: CouncilVerdictMatrixSeatInput | undefined;
-  readonly focused: boolean;
-  readonly onInspectSeat: (agent: FleetAgentEntry) => void;
-}) {
-  const t = useT("council");
-  const pill = resolveSeatPill(seat, input, t);
-  const report = seatReportState(input);
-  const seatBadge = formatSeatIdentityBadge(seat.seatIndex, t);
-  const workspace = input?.agent.workspace?.status === "ready" ? input.agent.workspace : null;
-  const diffStat = workspace === null ? null : parseWorkspaceDiffStat(workspace.diffStat);
-  const meta = [
-    seat.modelLabel,
-    seat.tokenCount === null
-      ? null
-      : t("{tokens} tok", { tokens: formatCompactTokens(seat.tokenCount) }),
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  return (
-    <button
-      type="button"
-      className="syn-council-seat-card"
-      style={seatColorStyle(seat.providerColorVar)}
-      data-provider={seat.providerKey}
-      data-seat-key={seat.key}
-      data-council-focus={JSON.stringify(["card", seat.subagentId])}
-      data-seat-index={seat.seatIndex === null ? undefined : String(seat.seatIndex)}
-      data-seat-state={visualStateOfSeat(seat)}
-      data-focused-seat={focused ? "true" : undefined}
-      data-report={report}
-      title={t("Inspect {title}", { title: seat.title })}
-      onClick={() => {
-        if (input) onInspectSeat(input.agent);
-      }}
-    >
-      <span className="syn-council-seat-head">
-        {seatBadge !== null ? (
-          <span className="syn-council-seat-num" data-seat-index-badge={String(seat.seatIndex)}>
-            {seatBadge}
-          </span>
-        ) : null}
-        <span className="syn-council-seat-title">{seat.title}</span>
-      </span>
-      <span className="syn-council-seat-meta">{meta || seat.providerKey}</span>
-      <span className="syn-council-seat-foot">
-        <span className="syn-council-verdict" data-tone={pill.tone} data-seat-state={pill.glyph}>
-          {pill.glyph !== null ? <CouncilStateGlyph kind={pill.glyph} /> : null}
-          {pill.label}
-        </span>
-        {report === "missing" ? (
-          <span className="syn-council-report-missing">{t("No report yet")}</span>
-        ) : null}
-        {workspace !== null && (diffStat !== null || workspace.commitCount > 0) ? (
-          <DiffTapeBar
-            stat={diffStat}
-            commitCount={workspace.commitCount}
-            dirtyFileCount={workspace.dirtyFileCount}
-            className="syn-council-seat-diff"
-          />
-        ) : null}
-      </span>
-    </button>
-  );
+function formatCompactSeatHeaderLabel(seat: CouncilMatrixSeat): string {
+  const cleaned = seat.title
+    .replace(/^Seat\s+\d+\s*[-:·]?\s*/iu, "")
+    .replace(/\s+[-·—–]\s+.+$/u, "")
+    .trim();
+  return truncatePreview(cleaned || seat.title, 14) ?? seat.title;
 }
 
 /** Distinct geometric glyph per cell stance & severity so silent is never confused with pass. */
@@ -249,7 +150,7 @@ function MatrixCellGlyph({
         focusable="false"
         data-cell-glyph="silent"
       >
-        <circle cx={7} cy={7} r={4.2} fill="none" stroke="currentColor" strokeWidth={1.3} />
+        <circle cx={7} cy={7} r={4.2} fill="none" stroke="currentColor" strokeWidth={1.25} />
       </svg>
     );
   }
@@ -324,12 +225,13 @@ function MatrixCellGlyph({
       focusable="false"
       data-cell-glyph={severity}
     >
-      <circle cx={7} cy={7} r={3.2} fill="currentColor" />
+      <circle cx={7} cy={7} r={2.8} fill="currentColor" />
     </svg>
   );
 }
 
 function bestSeatForTopicRow(matrix: CouncilMatrixData, row: CouncilMatrixTopicRow): string | null {
+  if (row.uniqueEscalationSeatKey !== null) return row.uniqueEscalationSeatKey;
   let bestKey: string | null = null;
   let bestRank = Number.POSITIVE_INFINITY;
   for (const seat of matrix.seats) {
@@ -344,32 +246,573 @@ function bestSeatForTopicRow(matrix: CouncilMatrixData, row: CouncilMatrixTopicR
   return bestKey ?? matrix.seats[0]?.key ?? null;
 }
 
+function compactCellCode(
+  severity: CouncilCellSeverity,
+  stance: CouncilCellStance,
+  compact: boolean,
+  t: Translator,
+): string | null {
+  if (stance === "silent") return null;
+  if (stance === "explicit_pass") return compact ? null : t("PASS");
+  if (!compact) return formatCouncilSeverityLabel(severity, t);
+  switch (severity) {
+    case "blocker":
+      return "B";
+    case "major":
+      return "M";
+    case "risk":
+      return "R";
+    case "minor":
+    case "note":
+      return null;
+    default:
+      return null;
+  }
+}
+
+function InlineEvidenceTray({
+  row,
+  seats,
+  inputsByKey,
+  focusedSeatKey,
+  loneBlockerSeatKeys,
+  badgeBySeatKey,
+  roundDelta,
+  currentRoundNumber,
+  previousRoundNumber,
+  cardRefs,
+  onSelectSeat,
+  onInspectSeat,
+  onOpenRawReport,
+  onCompareTopicInRaw,
+}: {
+  readonly row: CouncilMatrixTopicRow;
+  readonly seats: ReadonlyArray<CouncilMatrixSeat>;
+  readonly inputsByKey: ReadonlyMap<string, CouncilMatrixInput>;
+  readonly focusedSeatKey: string | null;
+  readonly loneBlockerSeatKeys: ReadonlySet<string>;
+  readonly badgeBySeatKey: ReadonlyMap<string, string>;
+  readonly roundDelta?: CouncilRoundDelta | null | undefined;
+  readonly currentRoundNumber?: number | null | undefined;
+  readonly previousRoundNumber?: number | null | undefined;
+  readonly cardRefs?: React.MutableRefObject<Map<string, HTMLElement>> | undefined;
+  readonly onSelectSeat: (seat: CouncilMatrixSeat) => void;
+  readonly onInspectSeat: (agent: FleetAgentEntry) => void;
+  readonly onOpenRawReport?: ((seat: CouncilMatrixSeat, topicKey: string) => void) | undefined;
+  readonly onCompareTopicInRaw?:
+    | ((topicKey: string, seatKeys: ReadonlyArray<string>) => void)
+    | undefined;
+}) {
+  const t = useT("council");
+  const [silentOpen, setSilentOpen] = useState(false);
+
+  const { raisedEntries, explicitPassEntries, silentEntries, unavailableEntries } = useMemo(() => {
+    const raised: Array<{
+      readonly seat: CouncilMatrixSeat;
+      readonly cell: NonNullable<CouncilMatrixTopicRow["cellsBySeatKey"][string]>;
+      readonly order: number;
+    }> = [];
+    const passed: typeof raised = [];
+    const silent: typeof raised = [];
+    const unavailable: typeof raised = [];
+
+    seats.forEach((seat, order) => {
+      const cell = row.cellsBySeatKey[seat.key];
+      if (!cell) return;
+      if (seat.reportState !== "ready") {
+        unavailable.push({ seat, cell, order });
+      } else if (cell.stance === "raised") {
+        raised.push({ seat, cell, order });
+      } else if (cell.stance === "explicit_pass") {
+        passed.push({ seat, cell, order });
+      } else {
+        silent.push({ seat, cell, order });
+      }
+    });
+
+    raised.sort(
+      (left, right) =>
+        councilSeverityRank(left.cell.severity) - councilSeverityRank(right.cell.severity) ||
+        Number(loneBlockerSeatKeys.has(right.seat.key)) -
+          Number(loneBlockerSeatKeys.has(left.seat.key)) ||
+        left.order - right.order,
+    );
+
+    return {
+      raisedEntries: raised,
+      explicitPassEntries: passed,
+      silentEntries: silent,
+      unavailableEntries: unavailable,
+    };
+  }, [loneBlockerSeatKeys, row.cellsBySeatKey, seats]);
+
+  const deltaStatus = roundDelta?.statusByTopicKey[row.topicKey] ?? null;
+  const primarySeat =
+    seats.find((seat) => seat.key === focusedSeatKey) ??
+    raisedEntries[0]?.seat ??
+    explicitPassEntries[0]?.seat ??
+    seats[0] ??
+    null;
+
+  const renderInlineEntry = (
+    entry: (typeof raisedEntries)[number],
+    sectionKind: "raised" | "explicit_pass",
+  ) => {
+    const { seat, cell } = entry;
+    const isFocused = focusedSeatKey === seat.key;
+    const badge = badgeBySeatKey.get(seat.key) ?? formatSeatIdentityBadge(seat.seatIndex, t);
+    const input = inputsByKey.get(seat.key);
+    const cellLabel = formatCouncilCellLabel(cell, row.topicKey, t);
+    const { showLabel, bodyText } = resolveDistinctEvidenceExcerpt(cellLabel, cell.excerpt);
+    const isLoneBlocker =
+      sectionKind === "raised" && cell.severity === "blocker" && loneBlockerSeatKeys.has(seat.key);
+
+    return (
+      <article
+        key={seat.key}
+        ref={(node) => {
+          if (!cardRefs) return;
+          if (node) cardRefs.current.set(seat.key, node);
+          else cardRefs.current.delete(seat.key);
+        }}
+        className="syn-matrix-inline-item"
+        style={seatColorStyle(seat.providerColorVar)}
+        data-evidence-seat-key={seat.key}
+        data-evidence-stance={cell.stance}
+        data-focused-passage={isFocused ? "true" : undefined}
+        data-lone-blocker={isLoneBlocker ? "true" : undefined}
+        onClick={() => onSelectSeat(seat)}
+      >
+        <div className="syn-matrix-inline-head">
+          <span className="syn-council-dot" aria-hidden="true" />
+          {badge !== null ? <span className="syn-council-seat-num">{badge}</span> : null}
+          <span className="syn-matrix-inline-seat">{seat.title}</span>
+          {isLoneBlocker ? (
+            <span className="syn-council-lone-chip" data-lone-blocker-chip="true">
+              {t("LONE BLOCKER")}
+            </span>
+          ) : null}
+          <SeverityPill severity={cell.severity} />
+          <span className="syn-matrix-inline-actions">
+            {input ? (
+              <button
+                type="button"
+                className="syn-council-link-btn"
+                data-report-seat={seat.subagentId}
+                aria-label={t("Inspect {title}", { title: seat.title })}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onSelectSeat(seat);
+                  onInspectSeat(input.agent);
+                }}
+              >
+                <Eye size={12} aria-hidden="true" />
+                {t("Inspect seat")}
+              </button>
+            ) : null}
+            {onOpenRawReport ? (
+              <button
+                type="button"
+                className="syn-council-link-btn"
+                data-raw-report-seat={seat.subagentId}
+                aria-label={t("Open {seat} report", { seat: seat.title })}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onSelectSeat(seat);
+                  onOpenRawReport(seat, row.topicKey);
+                }}
+              >
+                <Columns2 size={12} aria-hidden="true" />
+                {t("Raw report")}
+              </button>
+            ) : null}
+          </span>
+        </div>
+        {showLabel ? <p className="syn-council-evidence-label">{cellLabel}</p> : null}
+        {bodyText !== null ? <p className="syn-council-evidence-text">{bodyText}</p> : null}
+        {cell.codeSnippet ? (
+          <pre className="syn-council-code">
+            <code>{cell.codeSnippet}</code>
+          </pre>
+        ) : null}
+      </article>
+    );
+  };
+
+  return (
+    <div
+      className="syn-matrix-inline-tray"
+      data-matrix-inline-evidence={row.topicKey}
+      role="region"
+      aria-label={t("Evidence for {topic}", {
+        topic: formatCouncilTopicLabel(row.topicKey, row.topicLabel, t),
+      })}
+    >
+      {raisedEntries.length > 0 ? (
+        <div className="syn-matrix-inline-list" data-reading-desk-section="raised">
+          {raisedEntries.map((entry) => renderInlineEntry(entry, "raised"))}
+        </div>
+      ) : null}
+
+      {explicitPassEntries.length > 0 ? (
+        <div className="syn-matrix-inline-list" data-reading-desk-section="explicit_pass">
+          <div className="syn-council-desk-section-head syn-council-mono">
+            <span>{t("Explicit clearances")}</span>
+            <span className="syn-council-desk-count">{explicitPassEntries.length}</span>
+          </div>
+          {explicitPassEntries.map((entry) => renderInlineEntry(entry, "explicit_pass"))}
+        </div>
+      ) : null}
+
+      {unavailableEntries.length > 0 ? (
+        <div className="syn-matrix-inline-meta" data-reading-desk-section="unavailable">
+          <span className="syn-council-mono">{t("Not reported")}:</span>{" "}
+          {unavailableEntries
+            .map(
+              ({ seat, cell }) =>
+                `${seat.title} (${formatCouncilCellLabel(cell, row.topicKey, t)})`,
+            )
+            .join(" · ")}
+        </div>
+      ) : null}
+
+      <div className="syn-matrix-inline-foot">
+        {silentEntries.length > 0 ? (
+          <div className="syn-matrix-inline-silent" data-reading-desk-section="silent">
+            <button
+              type="button"
+              className="syn-council-silent-toggle"
+              aria-expanded={silentOpen}
+              data-silent-disclosure="true"
+              onClick={() => setSilentOpen((prev) => !prev)}
+            >
+              {silentOpen ? (
+                <ChevronDown size={13} aria-hidden="true" />
+              ) : (
+                <ChevronRight size={13} aria-hidden="true" />
+              )}
+              <span>
+                {silentEntries.length === 1
+                  ? t("{count} seat did not raise this topic (SILENT ≠ PASS)", { count: 1 })
+                  : t("{count} seats did not raise this topic (SILENT ≠ PASS)", {
+                      count: silentEntries.length,
+                    })}
+              </span>
+            </button>
+            {silentOpen ? (
+              <span className="syn-matrix-inline-silent-names" data-silent-seats-list="true">
+                {silentEntries.map(({ seat }) => seat.title).join(" · ")}
+              </span>
+            ) : null}
+          </div>
+        ) : (
+          <span />
+        )}
+
+        <div className="syn-matrix-inline-foot-right">
+          {deltaStatus !== null && currentRoundNumber != null && previousRoundNumber != null ? (
+            <span className="syn-council-mono syn-matrix-inline-delta">
+              {deltaStatus === "new"
+                ? t("New in R{current} · Not raised in R{previous}", {
+                    current: currentRoundNumber,
+                    previous: previousRoundNumber,
+                  })
+                : t("Persistent from R{previous} to R{current}", {
+                    previous: previousRoundNumber,
+                    current: currentRoundNumber,
+                  })}
+            </span>
+          ) : null}
+
+          {onCompareTopicInRaw && raisedEntries.length >= 2 ? (
+            <button
+              type="button"
+              className="syn-council-link-btn syn-matrix-raw-cta"
+              data-open-raw-columns="true"
+              onClick={() =>
+                onCompareTopicInRaw(
+                  row.topicKey,
+                  raisedEntries.map((entry) => entry.seat.key),
+                )
+              }
+            >
+              <Columns2 size={13} aria-hidden="true" />
+              {t("Compare {count} seats in Raw Columns", { count: raisedEntries.length })}
+              <ArrowUpRight size={12} aria-hidden="true" />
+            </button>
+          ) : onOpenRawReport && primarySeat ? (
+            <button
+              type="button"
+              className="syn-council-link-btn syn-matrix-raw-cta"
+              data-open-raw-columns="true"
+              onClick={() => onOpenRawReport(primarySeat, row.topicKey)}
+            >
+              <Columns2 size={13} aria-hidden="true" />
+              {t("Open in Raw Columns")}
+              <ArrowUpRight size={12} aria-hidden="true" />
+            </button>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function CompactFindingsMatrix({
   matrix,
   visibleSeats,
+  inputsByKey,
   selectedTopicKey,
   selectedSeatKey,
+  expandedTopicKey,
+  signalFilter,
+  loneBlockerSet,
+  badgeBySeatKey,
   roundDelta,
+  currentRoundNumber,
+  previousRoundNumber,
   scrollRef,
+  cardRefs,
   onScroll,
+  onToggleExpandTopic,
+  onShowAllSignals,
   onSelectCoordinate,
+  onInspectSeat,
+  onOpenRawReport,
+  onCompareTopicInRaw,
 }: {
   readonly matrix: CouncilMatrixData;
   readonly visibleSeats: ReadonlyArray<CouncilMatrixSeat>;
+  readonly inputsByKey: ReadonlyMap<string, CouncilMatrixInput>;
   readonly selectedTopicKey: string | null;
   readonly selectedSeatKey: string | null;
+  readonly expandedTopicKey: string | null;
+  readonly signalFilter: CouncilSignalFilter;
+  readonly loneBlockerSet: ReadonlySet<string>;
+  readonly badgeBySeatKey: ReadonlyMap<string, string>;
   readonly roundDelta?: CouncilRoundDelta | null | undefined;
+  readonly currentRoundNumber?: number | null | undefined;
+  readonly previousRoundNumber?: number | null | undefined;
   readonly scrollRef: (el: HTMLDivElement | null) => void;
+  readonly cardRefs: React.MutableRefObject<Map<string, HTMLElement>>;
   readonly onScroll: (scrollTop: number) => void;
+  readonly onToggleExpandTopic: (topicKey: string | null) => void;
+  readonly onShowAllSignals: () => void;
   readonly onSelectCoordinate: (coord: {
     readonly topicKey: string;
     readonly seatKey: string | null;
   }) => void;
+  readonly onInspectSeat: (agent: FleetAgentEntry) => void;
+  readonly onOpenRawReport?: ((seat: CouncilMatrixSeat, topicKey: string) => void) | undefined;
+  readonly onCompareTopicInRaw?:
+    | ((topicKey: string, seatKeys: ReadonlyArray<string>) => void)
+    | undefined;
 }) {
   const t = useT("council");
+  const isDenseSeats = visibleSeats.length > 6;
   const gridStyle = {
     "--syn-council-seats": String(Math.max(1, visibleSeats.length)),
   } as CSSProperties;
+
+  const { convergingRows, loneHighRows, otherRows } = useMemo(() => {
+    const converging: CouncilMatrixTopicRow[] = [];
+    const loneHigh: CouncilMatrixTopicRow[] = [];
+    const other: CouncilMatrixTopicRow[] = [];
+
+    for (const row of matrix.rows) {
+      if (row.topicKey === "bucket:summary") {
+        other.push(row);
+      } else if (row.signalKind === "converging") {
+        converging.push(row);
+      } else if (row.signalKind === "lone_high") {
+        loneHigh.push(row);
+      } else {
+        other.push(row);
+      }
+    }
+
+    return { convergingRows: converging, loneHighRows: loneHigh, otherRows: other };
+  }, [matrix.rows]);
+
+  const hasPrioritySignal = convergingRows.length > 0 || loneHighRows.length > 0;
+  const showOtherLane = signalFilter === "all" || !hasPrioritySignal;
+  const hiddenOtherCount = showOtherLane ? 0 : otherRows.length;
+
+  const renderRow = (row: CouncilMatrixTopicRow) => {
+    const isSelectedRow = row.topicKey === selectedTopicKey;
+    const isExpanded = row.topicKey === expandedTopicKey;
+    const displayTopic = formatCouncilTopicLabel(row.topicKey, row.topicLabel, t);
+    const deltaStatus = roundDelta?.statusByTopicKey[row.topicKey] ?? null;
+    const provenanceParts: string[] = [];
+    if (row.sectionLabel && row.sectionLabel.toLowerCase() !== row.topicLabel.toLowerCase()) {
+      provenanceParts.push(t("from {section}", { section: row.sectionLabel }));
+    }
+    if (row.fileAnchor) provenanceParts.push(row.fileAnchor);
+    const provenanceText = provenanceParts.length > 0 ? provenanceParts.join(" · ") : null;
+
+    const escalatorBadge =
+      row.uniqueEscalationSeatKey !== null
+        ? (badgeBySeatKey.get(row.uniqueEscalationSeatKey) ?? null)
+        : null;
+    const denominator = Math.max(1, row.activeSeatCount || visibleSeats.length);
+    const ratioPct = Math.min(100, Math.round((row.raisedCount / denominator) * 100));
+
+    return (
+      <div key={row.topicKey} className="syn-council-matrix-group" data-matrix-group={row.topicKey}>
+        <div
+          className={`syn-council-matrix-row${isDenseSeats ? " syn-council-matrix-row-dense" : ""}`}
+          data-matrix-row={row.topicKey}
+          data-selected-row={isSelectedRow ? "true" : "false"}
+          data-expanded-row={isExpanded ? "true" : "false"}
+          data-divergent={row.hasDivergence ? "true" : "false"}
+          data-severity={row.highestSeverity}
+          data-signal-kind={row.signalKind}
+        >
+          <button
+            type="button"
+            className="syn-council-topic syn-council-matrix-sticky"
+            aria-pressed={isSelectedRow}
+            aria-expanded={isExpanded}
+            data-topic-key={row.topicKey}
+            data-severity={row.highestSeverity}
+            onClick={() => {
+              onSelectCoordinate({
+                topicKey: row.topicKey,
+                seatKey: bestSeatForTopicRow(matrix, row),
+              });
+              onToggleExpandTopic(isExpanded ? null : row.topicKey);
+            }}
+          >
+            <span className="syn-council-topic-main">
+              <span className="syn-council-topic-title-line">
+                <span className="syn-council-topic-label">{displayTopic}</span>
+                {deltaStatus !== null ? (
+                  <span className="syn-council-delta-badge" data-topic-delta={deltaStatus}>
+                    {deltaStatus === "new" ? t("NEW") : t("PERSISTENT")}
+                  </span>
+                ) : null}
+              </span>
+              {provenanceText !== null ? (
+                <span className="syn-council-topic-provenance">{provenanceText}</span>
+              ) : null}
+            </span>
+          </button>
+
+          <div
+            className="syn-council-signal-cell syn-council-matrix-sticky-signal"
+            data-signal-kind={row.signalKind}
+          >
+            {row.isLoneHighCrit ? (
+              <span className="syn-obs-lone-pill" data-severity={row.highestSeverity}>
+                {row.highestSeverity === "blocker"
+                  ? t("LONE BLOCKER")
+                  : row.highestSeverity === "major"
+                    ? t("LONE MAJOR")
+                    : t("LONE RISK")}
+              </span>
+            ) : (
+              <div className="syn-council-signal-stack">
+                <span className="syn-council-signal-top">
+                  <span className="syn-council-signal-ratio">
+                    {row.raisedCount}/{denominator}
+                  </span>
+                  <span className="syn-obs-coverage-bar" aria-hidden="true">
+                    <span
+                      className="syn-obs-coverage-fill"
+                      data-severity={row.highestSeverity}
+                      style={{ width: `${ratioPct}%` }}
+                    />
+                  </span>
+                </span>
+                <span className="syn-council-signal-tags">
+                  <span className="syn-council-signal-sev" data-severity={row.highestSeverity}>
+                    {formatCouncilSeverityLabel(row.highestSeverity, t)}
+                  </span>
+                  {row.hasSeveritySplit ? (
+                    <span className="syn-obs-meta-tag" data-tag-tone="split">
+                      {t("SPLIT")}
+                    </span>
+                  ) : null}
+                  {escalatorBadge !== null ? (
+                    <span className="syn-obs-meta-tag" data-tag-tone="escalation">
+                      {t("ONLY {seat}", { seat: escalatorBadge })}
+                    </span>
+                  ) : null}
+                </span>
+              </div>
+            )}
+          </div>
+
+          {visibleSeats.map((seat) => {
+            const cell = row.cellsBySeatKey[seat.key];
+            const severity: CouncilCellSeverity = cell?.severity ?? "na";
+            const stance: CouncilCellStance = cell?.stance ?? "silent";
+            const isSelectedCell = isSelectedRow && seat.key === selectedSeatKey;
+            const cellText = cell ? formatCouncilCellLabel(cell, row.topicKey, t) : t("Not raised");
+            const cellTitle =
+              stance === "silent"
+                ? `${seat.title}: ${cellText} (${t("SILENT ≠ PASS")})`
+                : `${seat.title}: ${formatCouncilSeverityLabel(severity, t)} · ${cellText}`;
+            const codeText = compactCellCode(severity, stance, isDenseSeats, t);
+            return (
+              <button
+                key={seat.key}
+                type="button"
+                className="syn-council-cell-btn"
+                aria-pressed={isSelectedCell}
+                aria-label={`${seat.title} · ${displayTopic} · ${
+                  stance === "silent" ? t("SILENT ≠ PASS") : formatCouncilSeverityLabel(severity, t)
+                }`}
+                title={cellTitle}
+                data-matrix-cell={`${row.topicKey}::${seat.key}`}
+                data-cell-topic-key={row.topicKey}
+                data-cell-seat-key={seat.key}
+                data-council-focus={JSON.stringify(["cell", seat.subagentId, row.topicKey])}
+                data-stance={stance}
+                data-severity={severity}
+                onClick={() => {
+                  onSelectCoordinate({
+                    topicKey: row.topicKey,
+                    seatKey: seat.key,
+                  });
+                  onToggleExpandTopic(row.topicKey);
+                }}
+              >
+                <MatrixCellGlyph severity={severity} stance={stance} />
+                {codeText !== null ? (
+                  <span className="syn-council-cell-code">{codeText}</span>
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+
+        {isExpanded ? (
+          <InlineEvidenceTray
+            row={row}
+            seats={matrix.seats}
+            inputsByKey={inputsByKey}
+            focusedSeatKey={selectedSeatKey}
+            loneBlockerSeatKeys={loneBlockerSet}
+            badgeBySeatKey={badgeBySeatKey}
+            roundDelta={roundDelta}
+            currentRoundNumber={currentRoundNumber}
+            previousRoundNumber={previousRoundNumber}
+            cardRefs={cardRefs}
+            onSelectSeat={(seat) =>
+              onSelectCoordinate({
+                seatKey: seat.key,
+                topicKey: row.topicKey,
+              })
+            }
+            onInspectSeat={onInspectSeat}
+            onOpenRawReport={onOpenRawReport}
+            onCompareTopicInRaw={onCompareTopicInRaw}
+          />
+        ) : null}
+      </div>
+    );
+  };
 
   return (
     <section
@@ -377,136 +820,122 @@ function CompactFindingsMatrix({
       className="syn-council-panel syn-council-matrix syn-surface"
       data-council-compact-matrix="true"
     >
-      <div className="syn-council-panel-head syn-council-mono">
-        <span>{t("Findings matrix")}</span>
-        <span>
-          {matrix.rows.length === 1
-            ? t("· {count} topic", { count: matrix.rows.length })
-            : t("· {count} topics", { count: matrix.rows.length })}
-        </span>
-      </div>
       <div
         ref={scrollRef}
         className="syn-council-matrix-scroll"
         style={gridStyle}
         onScroll={(event) => onScroll(event.currentTarget.scrollTop)}
       >
-        <div className="syn-council-matrix-row syn-council-matrix-head syn-council-mono">
-          <span className="syn-council-matrix-sticky">{t("Topic")}</span>
+        <div
+          className={`syn-council-matrix-row syn-council-matrix-head syn-council-mono${
+            isDenseSeats ? " syn-council-matrix-row-dense" : ""
+          }`}
+        >
+          <span className="syn-council-matrix-sticky">{t("Finding")}</span>
+          <span className="syn-council-matrix-sticky-signal">{t("Signal")}</span>
           {visibleSeats.map((seat) => {
-            const seatBadge = formatSeatIdentityBadge(seat.seatIndex, t);
+            const badge = badgeBySeatKey.get(seat.key) ?? "S";
+            const input = inputsByKey.get(seat.key);
             return (
-              <span
+              <button
                 key={seat.key}
+                type="button"
                 className="syn-council-head-seat"
-                title={seat.title}
+                title={seat.modelLabel ? `${seat.title} (${seat.modelLabel})` : seat.title}
                 style={seatColorStyle(seat.providerColorVar)}
                 data-seat-index={seat.seatIndex === null ? undefined : String(seat.seatIndex)}
+                data-seat-key={seat.key}
+                data-focused-seat={seat.key === selectedSeatKey ? "true" : undefined}
+                onClick={() => {
+                  if (input) onInspectSeat(input.agent);
+                }}
               >
                 <span className="syn-council-dot" aria-hidden="true" />
-                {seatBadge !== null ? (
-                  <span className="syn-council-seat-num">{seatBadge}</span>
-                ) : null}
-                <span>{seat.title}</span>
-              </span>
+                <span className="syn-council-head-seat-badge">{badge}</span>
+                {isDenseSeats ? null : (
+                  <span className="syn-council-head-seat-name">
+                    {formatCompactSeatHeaderLabel(seat)}
+                  </span>
+                )}
+              </button>
             );
           })}
         </div>
+
         {matrix.rows.length === 0 ? (
           <p className="syn-council-empty">{t("No findings to align yet.")}</p>
         ) : (
-          matrix.rows.map((row) => {
-            const isSelectedRow = row.topicKey === selectedTopicKey;
-            const displayTopic = formatCouncilTopicLabel(row.topicKey, row.topicLabel, t);
-            const deltaStatus = roundDelta?.statusByTopicKey[row.topicKey] ?? null;
-            return (
-              <div
-                key={row.topicKey}
-                className="syn-council-matrix-row"
-                data-matrix-row={row.topicKey}
-                data-selected-row={isSelectedRow ? "true" : "false"}
-                data-divergent={row.hasDivergence ? "true" : "false"}
-                data-severity={row.highestSeverity}
-              >
-                <button
-                  type="button"
-                  className="syn-council-topic syn-council-matrix-sticky"
-                  aria-pressed={isSelectedRow}
-                  data-topic-key={row.topicKey}
-                  data-severity={row.highestSeverity}
-                  onClick={() =>
-                    onSelectCoordinate({
-                      topicKey: row.topicKey,
-                      seatKey: bestSeatForTopicRow(matrix, row),
-                    })
-                  }
+          <>
+            {convergingRows.length > 0 ? (
+              <>
+                <div
+                  className="syn-council-lane-divider syn-council-mono"
+                  data-matrix-lane="converging"
                 >
-                  {row.hasDivergence ? (
-                    <span
-                      className="syn-council-divergence"
-                      title={t("Seats diverge on this topic")}
-                    />
-                  ) : null}
-                  <span className="syn-council-topic-label">{displayTopic}</span>
-                  {deltaStatus !== null ? (
-                    <span className="syn-council-delta-badge" data-topic-delta={deltaStatus}>
-                      {deltaStatus === "new" ? t("NEW") : t("PERSISTENT")}
-                    </span>
-                  ) : null}
+                  <span>
+                    {t("Converging · 2+ seats ({count})", { count: convergingRows.length })}
+                  </span>
+                </div>
+                {convergingRows.map(renderRow)}
+              </>
+            ) : null}
+
+            {loneHighRows.length > 0 ? (
+              <>
+                <div
+                  className="syn-council-lane-divider syn-council-lane-divider-lone syn-council-mono"
+                  data-matrix-lane="lone"
+                >
+                  <span>
+                    {t("Lone high-criticality · 1 seat ≥ major/risk ({count})", {
+                      count: loneHighRows.length,
+                    })}
+                  </span>
+                </div>
+                {loneHighRows.map(renderRow)}
+              </>
+            ) : null}
+
+            {showOtherLane && otherRows.length > 0 ? (
+              <>
+                {hasPrioritySignal ? (
+                  <div
+                    className="syn-council-lane-divider syn-council-mono"
+                    data-matrix-lane="other"
+                  >
+                    <span>{t("Other findings ({count})", { count: otherRows.length })}</span>
+                  </div>
+                ) : null}
+                {otherRows.map(renderRow)}
+              </>
+            ) : null}
+
+            {hiddenOtherCount > 0 ? (
+              <div className="syn-council-matrix-tail" data-matrix-hidden-tail="true">
+                <span className="syn-council-matrix-tail-text">
+                  {hiddenOtherCount === 1
+                    ? t("1 low-signal single-seat finding hidden")
+                    : t("{count} low-signal single-seat findings hidden", {
+                        count: hiddenOtherCount,
+                      })}
+                </span>
+                <button type="button" className="syn-council-link-btn" onClick={onShowAllSignals}>
+                  {t("Show all")}
                 </button>
-                {visibleSeats.map((seat) => {
-                  const cell = row.cellsBySeatKey[seat.key];
-                  const severity: CouncilCellSeverity = cell?.severity ?? "na";
-                  const stance: CouncilCellStance = cell?.stance ?? "silent";
-                  const isSelectedCell = isSelectedRow && seat.key === selectedSeatKey;
-                  const cellText = cell
-                    ? formatCouncilCellLabel(cell, row.topicKey, t)
-                    : t("Not raised");
-                  const cellTitle =
-                    stance === "silent"
-                      ? `${seat.title}: ${cellText} (${t("SILENT ≠ PASS")})`
-                      : `${seat.title}: ${formatCouncilSeverityLabel(severity, t)} · ${cellText}`;
-                  return (
-                    <button
-                      key={seat.key}
-                      type="button"
-                      className="syn-council-cell-btn"
-                      aria-pressed={isSelectedCell}
-                      aria-label={`${seat.title} · ${displayTopic} · ${
-                        stance === "silent"
-                          ? t("SILENT ≠ PASS")
-                          : formatCouncilSeverityLabel(severity, t)
-                      }`}
-                      title={cellTitle}
-                      data-matrix-cell={`${row.topicKey}::${seat.key}`}
-                      data-cell-topic-key={row.topicKey}
-                      data-cell-seat-key={seat.key}
-                      data-council-focus={JSON.stringify(["cell", seat.subagentId, row.topicKey])}
-                      data-stance={stance}
-                      data-severity={severity}
-                      onClick={() =>
-                        onSelectCoordinate({
-                          topicKey: row.topicKey,
-                          seatKey: seat.key,
-                        })
-                      }
-                    >
-                      <MatrixCellGlyph severity={severity} stance={stance} />
-                      <span className="syn-council-cell-code">
-                        {stance === "silent"
-                          ? "–"
-                          : stance === "explicit_pass"
-                            ? t("PASS")
-                            : formatCouncilSeverityLabel(severity, t)}
-                      </span>
-                    </button>
-                  );
-                })}
               </div>
-            );
-          })
+            ) : null}
+          </>
         )}
       </div>
+
+      <footer
+        className="syn-council-matrix-legend syn-council-mono"
+        aria-label={t("Matrix legend")}
+      >
+        <span>
+          {t("▲ Blocker · ◆ Major / Risk · · Note · ✓ Explicit Pass · ○ Silent (SILENT ≠ PASS)")}
+        </span>
+      </footer>
     </section>
   );
 }
@@ -518,19 +947,26 @@ export function CouncilVerdictMatrix({
   viewMode = "observatory",
   precomputedMatrix,
   scopeKey: explicitScopeKey,
+  hideHeroHeader = false,
   seatVersionsByKey: explicitVersionsByKey,
   externalChangeNotices,
   onDismissExternalNotices,
   rounds,
+  waveRoundByWaveId,
+  isMixedWave = false,
+  allWavesSeatCount,
+  followUpWave = null,
   roundDelta = null,
   currentRoundNumber = null,
   previousRoundNumber = null,
   workingSetCollisions,
   onSelectRound,
+  onSelectAllWaves,
+  onMergeFollowUpWave,
   onSelectResolvedTopic,
   onInspectSeat,
   onOpenRawReport,
-  onSwitchToRawColumns,
+  onCompareTopicInRaw,
 }: CouncilVerdictMatrixProps) {
   const t = useT("council");
   const matrix = useMemo(
@@ -574,9 +1010,10 @@ export function CouncilVerdictMatrix({
     return map;
   }, [explicitVersionsByKey, seats]);
 
-  const [showAllSeats, setShowAllSeats] = useState(false);
+  const [showAllCappedSeats, setShowAllCappedSeats] = useState(false);
+  const [observatoryDeskOpen, setObservatoryDeskOpen] = useState(false);
+  const [matrixExpandedTopicKey, setMatrixExpandedTopicKey] = useState<string | null>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
-  const stripRef = useRef<HTMLDivElement>(null);
   const revealSeat = useRef<string | null>(null);
   const matrixScrollElRef = useRef<HTMLDivElement | null>(null);
   const evidenceScrollElRef = useRef<HTMLDivElement | null>(null);
@@ -588,10 +1025,32 @@ export function CouncilVerdictMatrix({
     () => null,
   );
 
+  const signalFilter: CouncilSignalFilter = scopeMemory?.signalFilter ?? "signal";
+  const showSilentSeats = scopeMemory?.showSilentSeats === true;
+
+  const setSignalFilter = useCallback(
+    (next: CouncilSignalFilter) => {
+      patchCouncilScopeMemory(effectiveScopeKey, { signalFilter: next });
+    },
+    [effectiveScopeKey],
+  );
+
+  const toggleShowSilentSeats = useCallback(() => {
+    patchCouncilScopeMemory(effectiveScopeKey, { showSilentSeats: !showSilentSeats });
+  }, [effectiveScopeKey, showSilentSeats]);
+
   const seatsBySubagentId = useMemo(
     () => new Map(matrix.seats.map((seat) => [seat.subagentId, seat])),
     [matrix.seats],
   );
+
+  const badgeBySeatKey = useMemo(() => {
+    const map = new Map<string, string>();
+    matrix.seats.forEach((seat, index) => {
+      map.set(seat.key, formatCouncilSeatShortBadge(seat, index, waveRoundByWaveId, isMixedWave));
+    });
+    return map;
+  }, [isMixedWave, matrix.seats, waveRoundByWaveId]);
 
   // Detect changed or missing reports for the previously focused seat passage.
   const reconciliation = useMemo(() => {
@@ -656,7 +1115,6 @@ export function CouncilVerdictMatrix({
   useLayoutEffect(() => {
     const saved = readCouncilScopeMemory(effectiveScopeKey);
     if (bodyRef.current) bodyRef.current.scrollTop = saved?.bodyScrollTop ?? 0;
-    if (stripRef.current) stripRef.current.scrollLeft = saved?.stripScrollLeft ?? 0;
     if (matrixScrollElRef.current)
       matrixScrollElRef.current.scrollLeft = saved?.matrixScrollLeft ?? 0;
     if (saved?.matrixScrollTop !== undefined && matrixScrollElRef.current) {
@@ -708,15 +1166,21 @@ export function CouncilVerdictMatrix({
   const jumpToBlockerTarget = useCallback(
     (target: CouncilBlockerTarget) => {
       revealSeat.current = target.seatKey;
+      const targetTopic = target.topicKey ?? selectedRow?.topicKey ?? null;
       selectCoordinate({
         seatKey: target.seatKey,
-        topicKey: target.topicKey ?? selectedRow?.topicKey ?? null,
+        topicKey: targetTopic,
       });
+      if (viewMode === "observatory") {
+        setObservatoryDeskOpen(true);
+      } else if (targetTopic !== null) {
+        setMatrixExpandedTopicKey(targetTopic);
+      }
     },
-    [selectCoordinate, selectedRow?.topicKey],
+    [selectCoordinate, selectedRow?.topicKey, viewMode],
   );
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- scroll the focused Reading Desk card into view after a blocker jump commits
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- scroll the focused Reading Desk or inline evidence card into view after a blocker jump commits
   useLayoutEffect(() => {
     const key = revealSeat.current;
     if (key === null) return;
@@ -766,26 +1230,56 @@ export function CouncilVerdictMatrix({
     onDismissExternalNotices?.();
   };
 
-  const visibleSeatKeys = useMemo(() => {
-    if (showAllSeats || matrix.seats.length <= SEAT_STRIP_CAP) {
-      return matrix.seats.map((seat) => seat.key);
+  // Auto-collapse ready seats that raised zero findings across every non-summary topic.
+  const { activeSeats, silentHelperSeats } = useMemo(() => {
+    const substantive: CouncilMatrixSeat[] = [];
+    const silentOnly: CouncilMatrixSeat[] = [];
+    for (const seat of matrix.seats) {
+      if (seat.hasSubstantiveFinding || seat.key === activeSeatKey) {
+        substantive.push(seat);
+      } else {
+        silentOnly.push(seat);
+      }
     }
-    const seatBySubagentId = new Map(matrix.seats.map((seat) => [seat.subagentId, seat.key]));
+    if (substantive.length === 0) {
+      return {
+        activeSeats: matrix.seats,
+        silentHelperSeats: [] as ReadonlyArray<CouncilMatrixSeat>,
+      };
+    }
+    return { activeSeats: substantive, silentHelperSeats: silentOnly };
+  }, [activeSeatKey, matrix.seats]);
+
+  const uncollapsedSeats = showSilentSeats ? matrix.seats : activeSeats;
+
+  const visibleSeatKeys = useMemo(() => {
+    if (showAllCappedSeats || uncollapsedSeats.length <= SEAT_STRIP_CAP) {
+      return uncollapsedSeats.map((seat) => seat.key);
+    }
+    const seatBySubagentId = new Map(uncollapsedSeats.map((seat) => [seat.subagentId, seat.key]));
     const prevVisibleKeys = (scopeMemory?.visibleSeatIds ?? [])
       .map((id) => seatBySubagentId.get(id))
       .filter((key): key is string => key !== undefined);
     return selectCappedCouncilSeatKeys(
-      matrix.seats,
+      uncollapsedSeats,
       SEAT_STRIP_CAP,
       activeSeatKey,
       prevVisibleKeys,
     );
-  }, [activeSeatKey, matrix.seats, scopeMemory?.visibleSeatIds, showAllSeats]);
+  }, [activeSeatKey, scopeMemory?.visibleSeatIds, showAllCappedSeats, uncollapsedSeats]);
 
   const visibleSeats = useMemo(() => {
     const keySet = new Set(visibleSeatKeys);
-    return matrix.seats.filter((seat) => keySet.has(seat.key));
-  }, [matrix.seats, visibleSeatKeys]);
+    return uncollapsedSeats.filter((seat) => keySet.has(seat.key));
+  }, [uncollapsedSeats, visibleSeatKeys]);
+
+  const { signalCount, totalFindingCount } = useMemo(() => {
+    const nonSummary = matrix.rows.filter((row) => row.topicKey !== "bucket:summary");
+    const priority = nonSummary.filter(
+      (row) => row.signalKind === "converging" || row.signalKind === "lone_high",
+    );
+    return { signalCount: priority.length, totalFindingCount: nonSummary.length };
+  }, [matrix.rows]);
 
   const overviewMarks = useMemo<ReadonlyArray<CouncilOverviewMarkSeat>>(
     () =>
@@ -826,6 +1320,14 @@ export function CouncilVerdictMatrix({
     return [...map.values()];
   }, [externalChangeNotices, reconciliation.notices]);
 
+  const showToolbar =
+    (rounds !== undefined && rounds.length >= 2 && onSelectRound !== undefined) ||
+    roundDelta !== null ||
+    totalFindingCount > 0 ||
+    silentHelperSeats.length > 0 ||
+    uncollapsedSeats.length > SEAT_STRIP_CAP ||
+    blockerTargets.length > 0;
+
   return (
     <section
       aria-label={
@@ -836,22 +1338,203 @@ export function CouncilVerdictMatrix({
       data-council-view-mode={viewMode}
       data-council-scope-key={effectiveScopeKey ?? undefined}
     >
-      <CouncilHeroHeader
-        threadTitle={threadTitle}
-        roundSummary={matrix.roundSummary}
-        activeBlockerIndex={activeBlockerIndex}
-        totalBlockerTargets={blockerTargets.length}
-        onNextBlocker={handleNextBlocker}
-      />
-
-      {rounds && rounds.length >= 2 && onSelectRound ? (
-        <CouncilRoundProgressionBar
-          rounds={rounds}
-          roundDelta={roundDelta}
-          previousRoundNumber={previousRoundNumber}
-          onSelectRound={onSelectRound}
-          onSelectResolvedTopic={onSelectResolvedTopic}
+      {hideHeroHeader ? null : (
+        <CouncilHeroHeader
+          threadTitle={threadTitle}
+          roundSummary={matrix.roundSummary}
+          activeBlockerIndex={activeBlockerIndex}
+          totalBlockerTargets={blockerTargets.length}
+          onNextBlocker={handleNextBlocker}
         />
+      )}
+
+      {showToolbar ? (
+        <div
+          className="syn-council-toolbar"
+          role="region"
+          aria-label={t("Council filters and rounds")}
+          data-council-toolbar="true"
+        >
+          <div
+            className="syn-council-toolbar-left"
+            data-council-rounds-bar={
+              rounds && rounds.length >= 2 && onSelectRound ? "true" : undefined
+            }
+          >
+            {rounds && rounds.length >= 2 && onSelectRound ? (
+              <div
+                className="syn-council-round-pills"
+                role="group"
+                aria-label={t("Select council round")}
+              >
+                {rounds.map((round) => (
+                  <button
+                    key={round.waveId}
+                    type="button"
+                    className="syn-council-round-pill"
+                    aria-pressed={round.active}
+                    data-council-round-pill={round.waveId}
+                    data-round-number={String(round.roundNumber)}
+                    title={round.label}
+                    onClick={() => onSelectRound(round.waveId)}
+                  >
+                    <span className="syn-council-round-code">
+                      {t("R{round}", { round: round.roundNumber })}
+                    </span>
+                    <span className="syn-council-round-seats">{round.seatCount}</span>
+                  </button>
+                ))}
+                {followUpWave !== null && onMergeFollowUpWave ? (
+                  <button
+                    type="button"
+                    className="syn-council-round-pill syn-council-round-pill-merge"
+                    data-council-merge-followup={followUpWave.waveId}
+                    onClick={() => onMergeFollowUpWave(followUpWave.waveId)}
+                  >
+                    {t("+{count} in R{round}", {
+                      count: followUpWave.seatCount,
+                      round: followUpWave.roundNumber,
+                    })}
+                  </button>
+                ) : null}
+                {!isMixedWave &&
+                allWavesSeatCount !== undefined &&
+                allWavesSeatCount > matrix.seats.length &&
+                onSelectAllWaves ? (
+                  <button
+                    type="button"
+                    className="syn-council-round-pill"
+                    data-council-all-waves="true"
+                    onClick={onSelectAllWaves}
+                  >
+                    {t("All waves ({count})", { count: allWavesSeatCount })}
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+
+            {roundDelta !== null ? (
+              <div
+                className="syn-council-delta-pills"
+                data-council-round-delta="true"
+                data-resolved-deferred={roundDelta.resolvedDeferred ? "true" : undefined}
+              >
+                <span className="syn-council-delta-pill" data-delta-kind="resolved">
+                  {t("{count} RESOLVED", { count: roundDelta.counts.resolved })}
+                </span>
+                <span className="syn-council-delta-pill" data-delta-kind="persistent">
+                  {t("{count} PERSISTENT", { count: roundDelta.counts.persistent })}
+                </span>
+                <span className="syn-council-delta-pill" data-delta-kind="new">
+                  {t("{count} NEW", { count: roundDelta.counts.newCount })}
+                </span>
+              </div>
+            ) : null}
+
+            {totalFindingCount > 0 ? (
+              <div
+                className="syn-council-filter-seg"
+                role="group"
+                aria-label={t("Filter findings")}
+              >
+                <button
+                  type="button"
+                  className="syn-council-filter-btn"
+                  aria-pressed={signalFilter === "signal"}
+                  data-council-signal-filter="signal"
+                  onClick={() => setSignalFilter("signal")}
+                >
+                  {t("Signal ({count})", { count: signalCount })}
+                </button>
+                <button
+                  type="button"
+                  className="syn-council-filter-btn"
+                  aria-pressed={signalFilter === "all"}
+                  data-council-signal-filter="all"
+                  onClick={() => setSignalFilter("all")}
+                >
+                  {t("All ({count})", { count: totalFindingCount })}
+                </button>
+              </div>
+            ) : null}
+          </div>
+
+          <div className="syn-council-toolbar-right">
+            {silentHelperSeats.length > 0 ? (
+              <button
+                type="button"
+                className="syn-council-silent-pill"
+                aria-pressed={showSilentSeats}
+                data-council-silent-toggle="true"
+                onClick={toggleShowSilentSeats}
+              >
+                {showSilentSeats
+                  ? t("Hide {count} silent seats", { count: silentHelperSeats.length })
+                  : silentHelperSeats.length === 1
+                    ? t("1 silent seat hidden (SILENT ≠ PASS)")
+                    : t("{count} silent seats hidden (SILENT ≠ PASS)", {
+                        count: silentHelperSeats.length,
+                      })}
+              </button>
+            ) : null}
+
+            {viewMode === "matrix" && uncollapsedSeats.length > SEAT_STRIP_CAP ? (
+              <button
+                type="button"
+                className="syn-council-round-pill"
+                data-council-expand-seats="true"
+                onClick={() => setShowAllCappedSeats((prev) => !prev)}
+              >
+                {showAllCappedSeats
+                  ? t("Show exceptions & top {count}", { count: SEAT_STRIP_CAP })
+                  : t("Show all {count} seats", { count: uncollapsedSeats.length })}
+              </button>
+            ) : null}
+
+            {hideHeroHeader && blockerTargets.length > 0 ? (
+              <button
+                type="button"
+                className="syn-council-next-blocker"
+                data-council-next-blocker="true"
+                data-council-focus="next"
+                onClick={handleNextBlocker}
+              >
+                <span>{t("Next blocker")}</span>
+                <span className="syn-council-next-blocker-pos">
+                  {activeBlockerIndex >= 0
+                    ? `${activeBlockerIndex + 1}/${blockerTargets.length}`
+                    : String(blockerTargets.length)}
+                </span>
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      {roundDelta !== null && roundDelta.resolvedTopics.length > 0 ? (
+        <div
+          className="syn-council-resolved-bar"
+          data-council-resolved-strip="true"
+          role="group"
+          aria-label={t("Resolved topics from previous round")}
+        >
+          <span className="syn-council-mono syn-council-resolved-label">
+            {previousRoundNumber !== null
+              ? t("Resolved since R{round}:", { round: previousRoundNumber })
+              : t("Resolved:")}
+          </span>
+          {roundDelta.resolvedTopics.map((topic) => (
+            <button
+              key={`${topic.topicKey}:${topic.topicLabel}`}
+              type="button"
+              className="syn-council-resolved-chip"
+              data-resolved-topic-key={topic.topicKey}
+              onClick={() => onSelectResolvedTopic?.(topic.topicKey)}
+            >
+              {topic.topicLabel}
+            </button>
+          ))}
+        </div>
       ) : null}
 
       <CouncilOverviewBar
@@ -863,6 +1546,7 @@ export function CouncilVerdictMatrix({
         onNextBlocker={handleNextBlocker}
         onSelectBlocker={handleSelectBlockerByKey}
         showNextBlocker={false}
+        hideMarks={true}
       />
 
       <CouncilChangeNotices notices={combinedNotices} onDismiss={handleDismissNotices} />
@@ -889,54 +1573,6 @@ export function CouncilVerdictMatrix({
         </div>
       ) : null}
 
-      {viewMode === "matrix" ? (
-        <header className="syn-council-telemetry">
-          <div
-            className="syn-council-seat-strip"
-            ref={stripRef}
-            onScroll={(event) =>
-              patchCouncilScopeMemory(effectiveScopeKey, {
-                stripScrollLeft: event.currentTarget.scrollLeft,
-              })
-            }
-          >
-            {visibleSeats.map((seat) => (
-              <SeatVerdictCard
-                key={seat.key}
-                seat={seat}
-                input={inputsByKey.get(seat.key)}
-                focused={seat.key === activeSeatKey}
-                onInspectSeat={(agent) => {
-                  selectCoordinate({
-                    seatKey: seat.key,
-                    topicKey: selectedRow?.topicKey ?? null,
-                  });
-                  onInspectSeat(agent);
-                }}
-              />
-            ))}
-            {matrix.seats.length > SEAT_STRIP_CAP ? (
-              <button
-                type="button"
-                className="syn-council-ghost-btn syn-council-expand-btn"
-                data-council-expand-seats="true"
-                onClick={() => setShowAllSeats((prev) => !prev)}
-              >
-                {showAllSeats
-                  ? t("Show exceptions & top {count}", { count: SEAT_STRIP_CAP })
-                  : t("Show all {count} seats", { count: matrix.seats.length })}
-              </button>
-            ) : null}
-          </div>
-          {onSwitchToRawColumns ? (
-            <button type="button" className="syn-council-ghost-btn" onClick={onSwitchToRawColumns}>
-              <Columns2 size={ICON_SIZE} aria-hidden="true" />
-              {t("Raw Columns")}
-            </button>
-          ) : null}
-        </header>
-      ) : null}
-
       <div
         className="syn-council-body"
         ref={bodyRef}
@@ -949,9 +1585,14 @@ export function CouncilVerdictMatrix({
         {viewMode === "observatory" ? (
           <CouncilObservatory
             matrix={matrix}
+            visibleSeats={visibleSeats}
             inputsByKey={inputsByKey}
             activeTopicKey={selectedRow?.topicKey ?? null}
             activeSeatKey={activeSeatKey}
+            signalFilter={signalFilter}
+            deskOpen={observatoryDeskOpen}
+            waveRoundByWaveId={waveRoundByWaveId}
+            isMixedWave={isMixedWave}
             roundDelta={roundDelta}
             currentRoundNumber={currentRoundNumber}
             previousRoundNumber={previousRoundNumber}
@@ -962,53 +1603,44 @@ export function CouncilVerdictMatrix({
             onDeskScroll={(scrollTop) =>
               patchCouncilScopeMemory(effectiveScopeKey, { evidenceScrollTop: scrollTop })
             }
+            onDeskOpenChange={setObservatoryDeskOpen}
+            onShowAllSignals={() => setSignalFilter("all")}
             onSelectCoordinate={selectCoordinate}
             onInspectSeat={onInspectSeat}
             onOpenRawReport={onOpenRawReport}
+            onCompareTopicInRaw={onCompareTopicInRaw}
           />
         ) : (
           <div className="syn-council-matrix-layout">
             <CompactFindingsMatrix
               matrix={matrix}
               visibleSeats={visibleSeats}
+              inputsByKey={inputsByKey}
               selectedTopicKey={selectedRow?.topicKey ?? null}
               selectedSeatKey={activeSeatKey}
+              expandedTopicKey={matrixExpandedTopicKey}
+              signalFilter={signalFilter}
+              loneBlockerSet={loneBlockerSet}
+              badgeBySeatKey={badgeBySeatKey}
               roundDelta={roundDelta}
+              currentRoundNumber={currentRoundNumber}
+              previousRoundNumber={previousRoundNumber}
               scrollRef={(el) => {
                 matrixScrollElRef.current = el;
               }}
+              cardRefs={evidenceCardRefs}
               onScroll={(scrollTop) =>
                 patchCouncilScopeMemory(effectiveScopeKey, {
                   matrixScrollTop: scrollTop,
                   matrixScrollLeft: matrixScrollElRef.current?.scrollLeft,
                 })
               }
+              onToggleExpandTopic={setMatrixExpandedTopicKey}
+              onShowAllSignals={() => setSignalFilter("all")}
               onSelectCoordinate={selectCoordinate}
-            />
-            <CouncilReadingDesk
-              row={selectedRow}
-              seats={matrix.seats}
-              inputsByKey={inputsByKey}
-              focusedSeatKey={activeSeatKey}
-              loneBlockerSeatKeys={loneBlockerSet}
-              roundDelta={roundDelta}
-              currentRoundNumber={currentRoundNumber}
-              previousRoundNumber={previousRoundNumber}
-              scrollRef={(el) => {
-                evidenceScrollElRef.current = el;
-              }}
-              cardRefs={evidenceCardRefs}
-              onScroll={(scrollTop) =>
-                patchCouncilScopeMemory(effectiveScopeKey, { evidenceScrollTop: scrollTop })
-              }
-              onSelectSeat={(seat) =>
-                selectCoordinate({
-                  seatKey: seat.key,
-                  topicKey: selectedRow?.topicKey ?? null,
-                })
-              }
               onInspectSeat={onInspectSeat}
               onOpenRawReport={onOpenRawReport}
+              onCompareTopicInRaw={onCompareTopicInRaw}
             />
           </div>
         )}

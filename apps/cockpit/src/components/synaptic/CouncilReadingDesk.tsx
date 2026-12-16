@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, Columns2, Eye } from "lucide-react";
+import { ChevronDown, ChevronRight, Columns2, Eye, X } from "lucide-react";
 import { useMemo, useState, type MutableRefObject, type ReactNode } from "react";
 
 import { useT } from "../../i18n/index.ts";
@@ -91,12 +91,52 @@ function highlightSnippet(code: string): ReactNode[] {
   return nodes;
 }
 
+export function formatCouncilSeatShortBadge(
+  seat: Pick<CouncilMatrixSeat, "seatIndex" | "waveId">,
+  fallbackIndex: number,
+  waveRoundByWaveId?: ReadonlyMap<string, number> | null,
+  isMixedWave?: boolean,
+): string {
+  const base = seat.seatIndex !== null ? `S${seat.seatIndex}` : `S${fallbackIndex + 1}`;
+  if (isMixedWave && waveRoundByWaveId) {
+    const round = waveRoundByWaveId.get(seat.waveId);
+    if (round !== undefined) return `R${round}·${base}`;
+  }
+  return base;
+}
+
+/** Avoids rendering the same opening sentence twice when excerpt starts with cellLabel. */
+export function resolveDistinctEvidenceExcerpt(
+  cellLabel: string,
+  excerpt: string,
+): { readonly showLabel: boolean; readonly bodyText: string | null } {
+  const trimmedLabel = cellLabel.trim();
+  const trimmedExcerpt = excerpt.trim();
+  if (trimmedExcerpt.length === 0) {
+    return { showLabel: trimmedLabel.length > 0, bodyText: null };
+  }
+  if (trimmedLabel.length === 0) {
+    return { showLabel: false, bodyText: trimmedExcerpt };
+  }
+  const normalizedLabel = trimmedLabel.replace(/…$/u, "").trim().toLowerCase();
+  const normalizedExcerpt = trimmedExcerpt.toLowerCase();
+  if (normalizedExcerpt === normalizedLabel || normalizedExcerpt === trimmedLabel.toLowerCase()) {
+    return { showLabel: true, bodyText: null };
+  }
+  if (normalizedLabel.length >= 16 && normalizedExcerpt.startsWith(normalizedLabel)) {
+    return { showLabel: false, bodyText: trimmedExcerpt };
+  }
+  return { showLabel: true, bodyText: trimmedExcerpt };
+}
+
 export interface CouncilReadingDeskProps {
   readonly row: CouncilMatrixTopicRow | null;
   readonly seats: ReadonlyArray<CouncilMatrixSeat>;
   readonly inputsByKey: ReadonlyMap<string, CouncilMatrixInput>;
   readonly focusedSeatKey: string | null;
   readonly loneBlockerSeatKeys: ReadonlySet<string>;
+  readonly waveRoundByWaveId?: ReadonlyMap<string, number> | undefined;
+  readonly isMixedWave?: boolean | undefined;
   readonly roundDelta?: CouncilRoundDelta | null | undefined;
   readonly currentRoundNumber?: number | null | undefined;
   readonly previousRoundNumber?: number | null | undefined;
@@ -106,6 +146,10 @@ export interface CouncilReadingDeskProps {
   readonly onSelectSeat: (seat: CouncilMatrixSeat) => void;
   readonly onInspectSeat: (agent: FleetAgentEntry) => void;
   readonly onOpenRawReport?: ((seat: CouncilMatrixSeat, topicKey: string) => void) | undefined;
+  readonly onCompareTopicInRaw?:
+    | ((topicKey: string, seatKeys: ReadonlyArray<string>) => void)
+    | undefined;
+  readonly onClose?: (() => void) | undefined;
 }
 
 interface DeskEntry {
@@ -120,6 +164,8 @@ export function CouncilReadingDesk({
   inputsByKey,
   focusedSeatKey,
   loneBlockerSeatKeys,
+  waveRoundByWaveId,
+  isMixedWave = false,
   roundDelta,
   currentRoundNumber,
   previousRoundNumber,
@@ -129,6 +175,8 @@ export function CouncilReadingDesk({
   onSelectSeat,
   onInspectSeat,
   onOpenRawReport,
+  onCompareTopicInRaw,
+  onClose,
 }: CouncilReadingDeskProps) {
   const t = useT("council");
   const [expandedSilentTopicKey, setExpandedSilentTopicKey] = useState<string | null>(null);
@@ -185,13 +233,19 @@ export function CouncilReadingDesk({
     seats[0] ??
     null;
 
-  const renderCard = ({ seat, cell }: DeskEntry, sectionKind: "raised" | "explicit_pass") => {
+  const renderCard = (
+    { seat, cell, order }: DeskEntry,
+    sectionKind: "raised" | "explicit_pass",
+  ) => {
     const isFocused = focusedSeatKey === seat.key;
     const input = inputsByKey.get(seat.key);
-    const seatBadge = formatSeatIdentityBadge(seat.seatIndex, t);
+    const seatBadge = isMixedWave
+      ? formatCouncilSeatShortBadge(seat, order, waveRoundByWaveId, true)
+      : formatSeatIdentityBadge(seat.seatIndex, t);
     const isLoneBlocker =
       sectionKind === "raised" && cell.severity === "blocker" && loneBlockerSeatKeys.has(seat.key);
     const cellLabel = row ? formatCouncilCellLabel(cell, row.topicKey, t) : cell.label;
+    const { showLabel, bodyText } = resolveDistinctEvidenceExcerpt(cellLabel, cell.excerpt);
 
     return (
       <article
@@ -283,10 +337,8 @@ export function CouncilReadingDesk({
             ) : null}
           </span>
         </div>
-        <p className="syn-council-evidence-label">{cellLabel}</p>
-        {cell.excerpt.length > 0 && cell.excerpt !== cell.label ? (
-          <p className="syn-council-evidence-text">{cell.excerpt}</p>
-        ) : null}
+        {showLabel ? <p className="syn-council-evidence-label">{cellLabel}</p> : null}
+        {bodyText !== null ? <p className="syn-council-evidence-text">{bodyText}</p> : null}
         {cell.codeSnippet ? (
           <pre className="syn-council-code">
             <code>{highlightSnippet(cell.codeSnippet)}</code>
@@ -305,17 +357,45 @@ export function CouncilReadingDesk({
       <div className="syn-council-desk-header">
         <div className="syn-council-desk-eyebrow syn-council-mono">
           <span>{t("Multi-seat reading desk")}</span>
-          {row && onOpenRawReport && headerTargetSeat ? (
-            <button
-              type="button"
-              className="syn-council-link-btn"
-              data-open-raw-columns="true"
-              onClick={() => onOpenRawReport(headerTargetSeat, row.topicKey)}
-            >
-              <Columns2 size={ICON_SIZE} aria-hidden="true" />
-              {t("Open in Raw Columns")}
-            </button>
-          ) : null}
+          <span className="syn-council-evidence-actions">
+            {row && onCompareTopicInRaw && raisedEntries.length >= 2 ? (
+              <button
+                type="button"
+                className="syn-council-link-btn"
+                data-open-raw-columns="true"
+                onClick={() =>
+                  onCompareTopicInRaw(
+                    row.topicKey,
+                    raisedEntries.map((entry) => entry.seat.key),
+                  )
+                }
+              >
+                <Columns2 size={ICON_SIZE} aria-hidden="true" />
+                {t("Compare {count} seats in Raw Columns", { count: raisedEntries.length })}
+              </button>
+            ) : row && onOpenRawReport && headerTargetSeat ? (
+              <button
+                type="button"
+                className="syn-council-link-btn"
+                data-open-raw-columns="true"
+                onClick={() => onOpenRawReport(headerTargetSeat, row.topicKey)}
+              >
+                <Columns2 size={ICON_SIZE} aria-hidden="true" />
+                {t("Open in Raw Columns")}
+              </button>
+            ) : null}
+            {onClose ? (
+              <button
+                type="button"
+                className="syn-council-icon-btn"
+                data-close-reading-desk="true"
+                aria-label={t("Close reading desk")}
+                onClick={onClose}
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            ) : null}
+          </span>
         </div>
         {row ? (
           <div className="syn-council-desk-title-row">

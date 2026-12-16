@@ -146,7 +146,7 @@ describe("CouncilVerdictMatrix (View-Only V2 Observatory & Compact Matrix)", () 
     const handlers = {
       onInspectSeat: vi.fn<(agent: FleetAgentEntry) => void>(),
       onOpenRawReport: vi.fn(),
-      onSwitchToRawColumns: vi.fn<() => void>(),
+      onCompareTopicInRaw: vi.fn(),
     };
     act(() =>
       root.render(
@@ -177,7 +177,7 @@ describe("CouncilVerdictMatrix (View-Only V2 Observatory & Compact Matrix)", () 
     return container.querySelector(selector)?.textContent ?? "";
   }
 
-  it("renders the Spatial Argument Observatory by default with pods, clusters, lone-blocker fault-lines, and zero draft/pick chrome", () => {
+  it("renders the Two-Zone Signal Board Observatory by default with converging + lone high-criticality lanes and zero draft/pick chrome", () => {
     const settledSeats = SEATS.slice(0, 3);
     render({ seats: settledSeats });
 
@@ -188,33 +188,27 @@ describe("CouncilVerdictMatrix (View-Only V2 Observatory & Compact Matrix)", () 
     expect(text("[data-council-hero-ratio]")).toContain("1 BLOCK");
     expect(text("[data-council-hero-ratio]")).toContain("3/3 REPORTED");
 
-    // Observatory renders pods, cluster nodes, center ring, and rose lone-blocker fault-line.
-    const svg = container.querySelector<SVGSVGElement>('[data-observatory-svg="true"]');
-    expect(svg).not.toBeNull();
-    expect(svg!.querySelectorAll("[data-observatory-pod]")).toHaveLength(3);
-    expect(svg!.querySelectorAll("[data-observatory-cluster]")).toHaveLength(2);
-    expect(svg!.querySelector('[data-observatory-center="true"]')?.textContent).toContain("HOLD");
+    // Observatory renders Two-Zone Signal Board with on-demand Reading Desk closed by default.
+    const board = container.querySelector('[data-observatory-board="true"]')!;
+    expect(board).not.toBeNull();
+    expect(container.querySelector('[data-council-reading-desk="true"]')).toBeNull();
 
-    const authCluster = svg!.querySelector('[data-observatory-cluster="auth token handling"]')!;
-    expect(authCluster.getAttribute("data-selected")).toBe("true");
-    expect(authCluster.getAttribute("data-lone-blocker")).toBe("true");
-    expect(authCluster.textContent).toContain("LONE BLOCKER");
+    // Seat filter chips show all 3 substantive seats without the retired radial SVG.
+    expect(container.querySelectorAll("[data-observatory-seat-chip]")).toHaveLength(3);
 
-    const faultChord = svg!.querySelector(
-      '[data-observatory-chord="auth token handling::seat-claude"]',
-    )!;
-    expect(faultChord.getAttribute("data-fault-line")).toBe("true");
-    expect(faultChord.getAttribute("data-chord-stance")).toBe("raised");
+    // Lone high-criticality lane surfaces the lone blocker with honest explicit pass + silent counts.
+    const loneCard = board.querySelector('[data-observatory-lone-card="auth token handling"]')!;
+    expect(loneCard).not.toBeNull();
+    expect(loneCard.getAttribute("data-lone-blocker")).toBe("true");
+    expect(loneCard.textContent).toContain("LONE BLOCKER");
+    expect(loneCard.textContent).toContain("Auth token handling");
+    expect(loneCard.textContent).toContain("1 raised · 1 explicit pass · 1 silent");
 
-    // Explicit pass chord exists for Codex, while silent Gemini has NO chord!
-    expect(
-      svg!
-        .querySelector('[data-observatory-chord="auth token handling::seat-codex"]')
-        ?.getAttribute("data-chord-stance"),
-    ).toBe("explicit_pass");
-    expect(
-      svg!.querySelector('[data-observatory-chord="auth token handling::seat-gemini"]'),
-    ).toBeNull();
+    // Converging lane surfaces multi-seat Error paths finding.
+    const convergingCard = board.querySelector('[data-observatory-card="error paths"]')!;
+    expect(convergingCard).not.toBeNull();
+    expect(convergingCard.textContent).toContain("Error paths");
+    expect(convergingCard.textContent).toContain("SPLIT");
 
     // Zero retired draft / synthesis / pick chrome anywhere in DOM.
     expect(container.textContent).not.toContain("SYNTHESIS BUFFER");
@@ -224,10 +218,16 @@ describe("CouncilVerdictMatrix (View-Only V2 Observatory & Compact Matrix)", () 
     expect(container.querySelector("[data-draft-handoff-preview]")).toBeNull();
   });
 
-  it("separates Objections, Explicit Clearances, and collapsed-by-default SILENT ≠ PASS seats in the Multi-Seat Reading Desk", () => {
+  it("opens the on-demand Multi-Seat Reading Desk on card click and separates Objections, Clearances, and collapsed SILENT ≠ PASS seats", () => {
     const props = render();
 
+    // Clicking the lone blocker card opens the Reading Desk drawer on Auth token handling.
+    click(
+      container.querySelector('[data-observatory-lone-card="auth token handling"] [role="button"]'),
+    );
+
     const desk = container.querySelector('[data-council-reading-desk="true"]')!;
+    expect(desk).not.toBeNull();
     expect(desk.querySelector("[data-desk-topic-key]")?.textContent).toBe("Auth token handling");
 
     // Section 1: Objections / raised findings (Claude blocker with highlighted snippet).
@@ -287,19 +287,19 @@ describe("CouncilVerdictMatrix (View-Only V2 Observatory & Compact Matrix)", () 
       expect.objectContaining({ key: "seat-claude" }),
       "auth token handling",
     );
+
+    // Pressing Escape dismisses the Reading Desk drawer cleanly.
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+    });
+    expect(container.querySelector('[data-council-reading-desk="true"]')).toBeNull();
   });
 
-  it("supports keyboard and click selection on Observatory pods and clusters", () => {
+  it("supports seat filtering and card selection in the Signal Observatory", () => {
     render({ seats: SEATS.slice(0, 3) });
 
-    const errorCluster = container.querySelector<SVGGElement>(
-      '[data-observatory-cluster="error paths"]',
-    )!;
-    act(() => {
-      errorCluster.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
-      );
-    });
+    // Click Error paths converging card -> opens Reading Desk on Error paths focused on Claude (highest severity).
+    click(container.querySelector('[data-observatory-card="error paths"] .syn-obs-card-btn'));
     expect(text("[data-desk-topic-key]")).toBe("Error paths");
     expect(
       container
@@ -307,16 +307,60 @@ describe("CouncilVerdictMatrix (View-Only V2 Observatory & Compact Matrix)", () 
         ?.getAttribute("data-focused-passage"),
     ).toBe("true");
 
-    const codexPod = container.querySelector<SVGGElement>('[data-observatory-pod="seat-codex"]')!;
-    click(codexPod);
-    expect(codexPod.getAttribute("data-selected")).toBe("true");
+    // Seat filter chip narrows Observatory cards to findings raised by Codex.
+    const codexChip = container.querySelector<HTMLButtonElement>(
+      '[data-observatory-seat-chip="seat-codex"]',
+    )!;
+    click(codexChip);
+    expect(codexChip.getAttribute("aria-pressed")).toBe("true");
+    expect(container.querySelector('[data-observatory-card="error paths"]')).not.toBeNull();
   });
 
-  it("renders Read-Only Compact Matrix with cell-level (topicKey, seatKey) selection and SILENT ≠ PASS titles", () => {
-    const props = render({ viewMode: "matrix" });
+  it("renders Full-Width Findings Matrix with inline evidence expansion, silent-helper disclosure, and SILENT ≠ PASS titles", () => {
+    const helperSeat: CouncilVerdictMatrixSeatInput = {
+      agent: makeAgent({
+        key: "seat-helper",
+        subagentId: "seat-helper",
+        seatIndex: 4,
+        title: "UI Preview Generator",
+        role: "general",
+      }),
+      reportMarkdown: "Rendered preview artifact.",
+      structuredResult: null,
+    };
+    const props = render({ viewMode: "matrix", seats: [...SEATS, helperSeat] });
 
     const compact = container.querySelector('[data-council-compact-matrix="true"]')!;
     expect(compact).not.toBeNull();
+
+    // All-silent helper seat is auto-collapsed behind the honest SILENT ≠ PASS toggle by default.
+    const silentToggle = container.querySelector<HTMLButtonElement>(
+      '[data-council-silent-toggle="true"]',
+    )!;
+    expect(silentToggle.textContent).toContain("1 silent seat hidden (SILENT ≠ PASS)");
+    expect(
+      compact.querySelector('[data-matrix-cell="auth token handling::seat-helper"]'),
+    ).toBeNull();
+
+    // Revealing silent seats exposes the helper column with SILENT ≠ PASS title and hollow glyph.
+    click(silentToggle);
+    const helperSilentCell = compact.querySelector<HTMLButtonElement>(
+      '[data-matrix-cell="auth token handling::seat-helper"]',
+    )!;
+    expect(helperSilentCell.dataset.stance).toBe("silent");
+    expect(helperSilentCell.title).toContain("SILENT ≠ PASS");
+    expect(
+      helperSilentCell.querySelector("[data-cell-glyph]")?.getAttribute("data-cell-glyph"),
+    ).toBe("silent");
+
+    const silentCell = compact.querySelector<HTMLButtonElement>(
+      '[data-matrix-cell="auth token handling::seat-gemini"]',
+    )!;
+    expect(silentCell.dataset.stance).toBe("silent");
+    expect(silentCell.title).toContain("SILENT ≠ PASS");
+    expect(silentCell.querySelector("[data-cell-glyph]")?.getAttribute("data-cell-glyph")).toBe(
+      "silent",
+    );
 
     // Check geometric glyphs per stance/severity.
     const blockerCell = compact.querySelector<HTMLButtonElement>(
@@ -336,33 +380,22 @@ describe("CouncilVerdictMatrix (View-Only V2 Observatory & Compact Matrix)", () 
       "pass",
     );
 
-    const silentCell = compact.querySelector<HTMLButtonElement>(
-      '[data-matrix-cell="auth token handling::seat-gemini"]',
-    )!;
-    expect(silentCell.dataset.stance).toBe("silent");
-    expect(silentCell.title).toContain("SILENT ≠ PASS");
-    expect(silentCell.querySelector("[data-cell-glyph]")?.getAttribute("data-cell-glyph")).toBe(
-      "silent",
-    );
-
-    // Clicking a specific cell selects both topicKey and seatKey directly.
+    // Clicking a specific cell selects both topicKey and seatKey and opens the inline evidence tray.
     const minorCell = compact.querySelector<HTMLButtonElement>(
       '[data-matrix-cell="error paths::seat-codex"]',
     )!;
     click(minorCell);
     expect(minorCell.getAttribute("aria-pressed")).toBe("true");
-    expect(text("[data-desk-topic-key]")).toBe("Error paths");
+    expect(compact.querySelector('[data-matrix-inline-evidence="error paths"]')).not.toBeNull();
     expect(
-      container
+      compact
         .querySelector('[data-evidence-seat-key="seat-codex"]')
         ?.getAttribute("data-focused-passage"),
     ).toBe("true");
 
-    // Seat verdict cards still inspect on click and show Raw Columns switcher when provided.
-    click(container.querySelector('[data-seat-key="seat-codex"]'));
+    // Clicking a seat column header inspects that seat directly.
+    click(compact.querySelector('[data-seat-key="seat-codex"]'));
     expect(props.onInspectSeat).toHaveBeenCalledWith(CODEX_AGENT);
-    click(findButtonByText(container, "Raw Columns"));
-    expect(props.onSwitchToRawColumns).toHaveBeenCalledTimes(1);
   });
 
   it("renders R1 -> R2 progression bar with resolved, persistent, and new delta pills and clickable resolved strip", () => {
@@ -426,18 +459,21 @@ describe("CouncilVerdictMatrix (View-Only V2 Observatory & Compact Matrix)", () 
     expect(text('[data-delta-kind="persistent"]')).toBe("1 PERSISTENT");
     expect(text('[data-delta-kind="new"]')).toBe("1 NEW");
 
-    // Reading desk shows NEW badge and round history note for Auth token handling.
+    // Clicking the NEW lone blocker opens the Reading Desk with round history note.
     expect(container.querySelector('[data-topic-delta="new"]')?.textContent).toBe("NEW");
+    click(
+      container.querySelector('[data-observatory-lone-card="auth token handling"] [role="button"]'),
+    );
     expect(text('[data-reading-desk-round-note="new"]')).toContain("New in R2");
 
     // Clicking R1 switches rounds; clicking resolved chip inspects that resolved topic.
     click(bar.querySelector('[data-council-round-pill="wave-1"]'));
     expect(onSelectRound).toHaveBeenCalledWith("wave-1");
-    click(bar.querySelector('[data-resolved-topic-key="sql injection"]'));
+    click(container.querySelector('[data-resolved-topic-key="sql injection"]'));
     expect(onSelectResolvedTopic).toHaveBeenCalledWith("sql injection");
   });
 
-  it("distinguishes blocking verdicts, failed runs, and operator approvals with separate labels and shapes in Matrix view", async () => {
+  it("distinguishes blocking verdicts, failed runs, and operator approvals with separate exception stats and Serbian localization", async () => {
     const blockingSeat = makeAgent({
       key: "seat-0",
       subagentId: "task-0",
@@ -477,31 +513,18 @@ describe("CouncilVerdictMatrix (View-Only V2 Observatory & Compact Matrix)", () 
       ],
     });
 
-    expect(container.querySelector('[data-seat-index-badge="0"]')?.textContent).toBe("Seat 0");
-    const blockCard = container.querySelector('[data-seat-key="seat-0"]')!;
-    const failCard = container.querySelector('[data-seat-key="seat-fail"]')!;
-    const approvalCard = container.querySelector('[data-seat-key="seat-approve"]')!;
-
-    expect(blockCard.querySelector(".syn-council-verdict")?.textContent).toBe("BLOCK (1)");
-    expect(blockCard.querySelector("[data-state-shape]")?.getAttribute("data-state-shape")).toBe(
-      "chevron",
-    );
-    expect(failCard.querySelector(".syn-council-verdict")?.textContent).toBe("FAILED RUN");
-    expect(failCard.querySelector("[data-state-shape]")?.getAttribute("data-state-shape")).toBe(
-      "cross",
-    );
-    expect(approvalCard.querySelector(".syn-council-verdict")?.textContent).toBe("NEEDS APPROVAL");
-    expect(approvalCard.querySelector("[data-state-shape]")?.getAttribute("data-state-shape")).toBe(
-      "diamond",
+    expect(text('[data-overview-stat="blocking"]')).toContain("1 blocking verdict");
+    expect(text('[data-overview-stat="failed"]')).toContain("1 failed run");
+    expect(text('[data-overview-stat="approval"]')).toContain("1 awaiting approval");
+    expect(container.querySelector('[data-council-blocker-jump="seat-0"]')?.textContent).toContain(
+      "Seat 0",
     );
 
     try {
       await act(async () => setLanguage("sr-Cyrl"));
-      expect(container.querySelector('[data-seat-index-badge="0"]')?.textContent).toBe("Место 0");
-      expect(failCard.querySelector(".syn-council-verdict")?.textContent).toBe("ПАД ИЗВРШЕЊА");
-      expect(approvalCard.querySelector(".syn-council-verdict")?.textContent).toBe(
-        "ПОТРЕБНО ОДОБРЕЊЕ",
-      );
+      expect(
+        container.querySelector('[data-council-blocker-jump="seat-0"]')?.textContent,
+      ).toContain("Место 0");
       expect(text("[data-council-hero-verdict]")).toBe("ЗАДРЖИ");
     } finally {
       await act(async () => setLanguage("en"));
@@ -525,12 +548,8 @@ describe("CouncilVerdictMatrix (View-Only V2 Observatory & Compact Matrix)", () 
       }),
     );
     render({ viewMode: "matrix", seats: waiting });
-    expect(
-      Array.from(container.querySelectorAll(".syn-council-verdict"), (el) =>
-        el.textContent?.toLowerCase(),
-      ),
-    ).toEqual(["paused", "needs input", "needs secret", "needs approval"]);
     expect(text('[data-overview-stat="approval"]')).toContain("1 awaiting approval");
+    expect(container.querySelectorAll(".syn-council-head-seat")).toHaveLength(4);
   });
 
   it("reaches blockers 22, 31 and 38 directly in a 40-seat fixture, restores coordinate across remounts, and flags changed or missing reports", () => {
@@ -581,18 +600,18 @@ describe("CouncilVerdictMatrix (View-Only V2 Observatory & Compact Matrix)", () 
     const seats40 = buildFortySeats();
     render({ viewMode: "matrix", seats: seats40 });
 
-    const marksBar = container.querySelector('[data-council-seat-marks="true"]')!;
-    expect(marksBar.querySelectorAll("[data-mark-kind]")).toHaveLength(40);
-    expect(marksBar.querySelectorAll('[data-mark-kind="blocking"]')).toHaveLength(3);
-    expect(container.querySelectorAll(".syn-council-seat-card")).toHaveLength(16);
+    // Capped Matrix columns stay at 16 with direct blocker jump controls for all 3 blockers.
+    expect(container.querySelectorAll(".syn-council-head-seat")).toHaveLength(16);
+    expect(container.querySelectorAll("[data-council-blocker-jump]")).toHaveLength(3);
 
     const nextBlockerBtn = () =>
       container.querySelector<HTMLButtonElement>('[data-council-next-blocker="true"]')!;
-    // Default focus starts on Seat 22 (Portrait cache), so Next blocker cycles 31 -> 38 -> 22.
+
+    // Default focus starts on Seat 22 (Portrait cache), so Next blocker cycles 31 -> 38 -> 22 and expands inline evidence.
     expect(
       container
-        .querySelector('[data-evidence-seat-key="seat-22"]')
-        ?.getAttribute("data-focused-passage"),
+        .querySelector('[data-matrix-row="portrait cache"]')
+        ?.getAttribute("data-selected-row"),
     ).toBe("true");
 
     click(nextBlockerBtn());
@@ -601,7 +620,7 @@ describe("CouncilVerdictMatrix (View-Only V2 Observatory & Compact Matrix)", () 
         .querySelector('[data-evidence-seat-key="seat-31"]')
         ?.getAttribute("data-focused-passage"),
     ).toBe("true");
-    expect(text("[data-desk-topic-key]")).toBe("Importer");
+    expect(container.querySelector('[data-matrix-inline-evidence="importer"]')).not.toBeNull();
 
     click(nextBlockerBtn());
     expect(
@@ -620,7 +639,11 @@ describe("CouncilVerdictMatrix (View-Only V2 Observatory & Compact Matrix)", () 
     // Remount unchanged restores seat-22 / Portrait cache coordinate with zero notices.
     act(() => root.render(<div />));
     render({ viewMode: "matrix", seats: seats40 });
-    expect(text("[data-desk-topic-key]")).toBe("Portrait cache");
+    expect(
+      container
+        .querySelector('[data-matrix-row="portrait cache"]')
+        ?.getAttribute("data-selected-row"),
+    ).toBe("true");
     expect(container.querySelector("[data-council-change-notice]")).toBeNull();
 
     // Remount with changed Seat 22 report shows change notice.
@@ -666,15 +689,23 @@ describe("CouncilVerdictMatrix (View-Only V2 Observatory & Compact Matrix)", () 
 
     render({ viewMode: "matrix", seats: wave1Seats });
     click(container.querySelector('[data-matrix-cell="error paths::w1-b"]'));
-    expect(text("[data-desk-topic-key]")).toBe("Error paths");
+    expect(
+      container.querySelector('[data-matrix-row="error paths"]')?.getAttribute("data-selected-row"),
+    ).toBe("true");
 
     // Wave 2 keeps its own default blocker focus.
     render({ viewMode: "matrix", seats: wave2Seats });
-    expect(text("[data-desk-topic-key]")).toBe("Auth token handling");
+    expect(
+      container
+        .querySelector('[data-matrix-row="auth token handling"]')
+        ?.getAttribute("data-selected-row"),
+    ).toBe("true");
 
     // Returning to Wave 1 restores Error paths + w1-b.
     render({ viewMode: "matrix", seats: wave1Seats });
-    expect(text("[data-desk-topic-key]")).toBe("Error paths");
+    expect(
+      container.querySelector('[data-matrix-row="error paths"]')?.getAttribute("data-selected-row"),
+    ).toBe("true");
     expect(
       container
         .querySelector('[data-matrix-cell="error paths::w1-b"]')
@@ -682,7 +713,7 @@ describe("CouncilVerdictMatrix (View-Only V2 Observatory & Compact Matrix)", () 
     ).toBe("true");
   });
 
-  it("sizes lone-blocker Observatory cluster boxes >= 50px even with 6+ topics, differentiates failed pods/ring segments, and drops duplicate settled counter", () => {
+  it("surfaces all lone high-criticality topics without capping, collapses single-seat minors into the tail, and differentiates failed vs blocking chips", () => {
     const manyTopicsReportA = [
       "## Verdict",
       "BLOCK",
@@ -737,42 +768,28 @@ describe("CouncilVerdictMatrix (View-Only V2 Observatory & Compact Matrix)", () 
       ],
     });
 
-    const svg = container.querySelector<SVGSVGElement>('[data-observatory-svg="true"]')!;
-    expect(svg.querySelectorAll("[data-observatory-cluster]").length).toBeGreaterThanOrEqual(6);
-
-    // Lone-blocker box height accommodates the LONE BLOCKER badge strictly inside the rect.
-    const loneCluster = svg.querySelector('[data-observatory-cluster="topic alpha"]')!;
-    const loneRect = loneCluster.querySelector("rect.syn-obs-cluster-box")!;
-    const loneText = loneCluster.querySelector("text.syn-obs-cluster-lone")!;
-    const rectY = Number(loneRect.getAttribute("y"));
-    const rectH = Number(loneRect.getAttribute("height"));
-    const textY = Number(loneText.getAttribute("y"));
-    expect(rectH).toBeGreaterThanOrEqual(50);
-    expect(textY).toBeLessThan(rectY + rectH);
-
-    // Failed pod uses distinct '!' glyph + dashed box class, separate from blocking '✕'.
-    const failPod = svg.querySelector('[data-observatory-pod="seat-fail"]')!;
-    const blockPod = svg.querySelector('[data-observatory-pod="seat-claude"]')!;
-    expect(failPod.querySelector(".syn-obs-pod-glyph")?.textContent).toBe("!");
+    // All three lone high-criticality findings (Blocker, Major, Risk) appear in the Lone lane without capping.
+    expect(container.querySelectorAll("[data-observatory-lone-card]")).toHaveLength(3);
     expect(
-      failPod.querySelector(".syn-obs-pod-box")?.classList.contains("syn-obs-pod-box-failed"),
-    ).toBe(true);
-    expect(blockPod.querySelector(".syn-obs-pod-glyph")?.textContent).toBe("\u2715");
+      container.querySelector('[data-observatory-lone-card="topic alpha"]')?.textContent,
+    ).toContain("LONE BLOCKER");
     expect(
-      blockPod.querySelector(".syn-obs-pod-box")?.classList.contains("syn-obs-pod-box-failed"),
-    ).toBe(false);
+      container.querySelector('[data-observatory-lone-card="topic beta"]')?.textContent,
+    ).toContain("LONE MAJOR");
+    expect(
+      container.querySelector('[data-observatory-lone-card="topic gamma"]')?.textContent,
+    ).toContain("LONE RISK");
 
-    // Coverage ring separates failed from pending, shows accessible ✓ / △ / ✕ legend, and omits duplicate settled text.
-    const center = svg.querySelector('[data-observatory-center="true"]')!;
-    expect(center.querySelector('[data-ring-tone="failed"]')).not.toBeNull();
-    expect(center.querySelector('[data-ring-tone="pending"]')).not.toBeNull();
-    expect(center.querySelector('[data-observatory-ratio-legend="true"]')?.textContent).toBe(
-      "\u2713 / \u25B3 / \u2715",
+    // Low-signal single-seat minors and clearances fold cleanly into the collapsed tail.
+    expect(container.querySelector('[data-observatory-tail="true"]')?.textContent).toContain(
+      "4 low-signal single-seat notes collapsed",
     );
-    expect(center.querySelector(".syn-obs-center-ratio")?.getAttribute("aria-label")).toContain(
-      "1 approve, 0 changes, 1 block",
-    );
-    expect(center.textContent).not.toContain("settled");
+
+    // Failed seat chip uses '!' glyph while blocking seat chip uses '✕'.
+    const failChip = container.querySelector('[data-observatory-seat-chip="seat-fail"]')!;
+    const blockChip = container.querySelector('[data-observatory-seat-chip="seat-claude"]')!;
+    expect(failChip.querySelector(".syn-obs-seat-chip-glyph")?.textContent).toBe("!");
+    expect(blockChip.querySelector(".syn-obs-seat-chip-glyph")?.textContent).toBe("\u2715");
   });
 
   it("renders pure Serbian Cyrillic round codes (Р1/Р2) without Latin R in R1->R2 progression and Reading Desk", async () => {
@@ -823,12 +840,47 @@ describe("CouncilVerdictMatrix (View-Only V2 Observatory & Compact Matrix)", () 
       expect(text('[data-council-round-pill="wave-1"] .syn-council-round-code')).toBe("Р1");
       expect(text('[data-council-round-pill="wave-2"] .syn-council-round-code')).toBe("Р2");
       expect(text(".syn-council-resolved-label")).toBe("Решено од Р1:");
+      click(container.querySelector('[data-observatory-lone-card="auth leak"] [role="button"]'));
       expect(text('[data-reading-desk-round-note="new"]')).toContain(
         "Ново у Р2 · Није пријављено у Р1",
       );
     } finally {
       await act(async () => setLanguage("en"));
     }
+  });
+
+  it("places a converging finding with a single blocker escalator in both Observatory lanes and launches multi-seat Raw Columns", () => {
+    const escalatedSeats: ReadonlyArray<CouncilVerdictMatrixSeatInput> = [
+      {
+        agent: makeAgent({ key: "s0", seatIndex: 0, title: "Opus Reviewer" }),
+        reportMarkdown:
+          "## Verdict\nAPPROVE\n## Quota refresh\nNote: consider smoothing the gauge.",
+        structuredResult: null,
+      },
+      {
+        agent: makeAgent({ key: "s1", seatIndex: 1, title: "Neon Reviewer" }),
+        reportMarkdown: "## Verdict\nAPPROVE\n## Quota refresh\nMinor: label spacing is tight.",
+        structuredResult: null,
+      },
+      {
+        agent: makeAgent({ key: "s2", seatIndex: 2, title: "Astra Reviewer" }),
+        reportMarkdown:
+          "## Verdict\nBLOCK\n## Quota refresh\nBlocker: failed refresh keeps stale quota.",
+        structuredResult: null,
+      },
+    ];
+    const props = render({ seats: escalatedSeats });
+
+    expect(
+      container.querySelector('[data-observatory-card="quota refresh"]')?.textContent,
+    ).toContain("ONLY S2 BLOCKS");
+    expect(
+      container.querySelector('[data-observatory-lone-card="quota refresh"]')?.textContent,
+    ).toContain("ONLY S2 BLOCKS");
+
+    click(container.querySelector('[data-observatory-card="quota refresh"] .syn-obs-card-btn'));
+    click(container.querySelector('[data-open-raw-columns="true"]'));
+    expect(props.onCompareTopicInRaw).toHaveBeenCalledWith("quota refresh", ["s2", "s1", "s0"]);
   });
 });
 

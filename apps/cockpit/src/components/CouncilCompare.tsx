@@ -1771,6 +1771,29 @@ function CouncilSession({
     copy(digest);
   };
 
+  const waveRoundByWaveId = useMemo(() => {
+    const map = new Map<string, number>();
+    chronologicalWaves.forEach((wave, index) => {
+      map.set(wave.waveId, index + 1);
+    });
+    return map;
+  }, [chronologicalWaves]);
+
+  const isMixedWave = compareScope?.kind === "mixed";
+
+  const followUpWave = useMemo(() => {
+    if (activeWaveId === null || chronologicalWaves.length < 2) return null;
+    const latestWave = chronologicalWaves[chronologicalWaves.length - 1];
+    if (!latestWave || latestWave.waveId === activeWaveId || latestWave.agents.length >= 2) {
+      return null;
+    }
+    return {
+      waveId: latestWave.waveId,
+      roundNumber: chronologicalWaves.length,
+      seatCount: latestWave.agents.length,
+    };
+  }, [activeWaveId, chronologicalWaves]);
+
   const councilRoundTabs = useMemo<ReadonlyArray<CouncilRoundTabItem>>(
     () =>
       chronologicalWaves.length < 2
@@ -1910,6 +1933,81 @@ function CouncilSession({
     [openColumnsForTopicJump],
   );
 
+  const handleCompareTopicInRaw = useCallback(
+    (topicKey: string, seatKeys: ReadonlyArray<string>) => {
+      const validKeys = seatKeys
+        .filter((key) => seats.some((candidate) => candidate.entry.key === key))
+        .slice(0, maxColumns);
+      if (validKeys.length === 0) return;
+      commitOpenColumns(validKeys, null);
+      const primaryKey = validKeys[0]!;
+      const primarySeat = seats.find((candidate) => candidate.entry.key === primaryKey);
+      const headingTarget = resolveHeadingTargetForTopic(topicKey, primaryKey);
+      if (primarySeat) {
+        recordRawPassage(primarySeat);
+      }
+      patchCouncilScopeMemory(scopeKey, {
+        viewMode: "columns",
+        topicKey,
+        seatKey: primaryKey,
+      });
+      if (primarySeat && headingTarget !== null) {
+        queueColumnJump({
+          seatId: primarySeat.entry.subagentId,
+          kind: "heading",
+          targetKey: headingTarget,
+        });
+      }
+    },
+    [
+      commitOpenColumns,
+      maxColumns,
+      queueColumnJump,
+      recordRawPassage,
+      resolveHeadingTargetForTopic,
+      scopeKey,
+      seats,
+    ],
+  );
+
+  const handleSelectAllWaves = useCallback(() => {
+    if (allAgents.length === 0) return;
+    const allKeys = allAgents.map((agent) => agent.key);
+    const targetScope = resolveCouncilScopeKey({
+      threadId,
+      candidateEntries: allAgents,
+      allAgents,
+    });
+    if (targetScope && readCouncilScopeMemory(targetScope.key)?.viewMode === undefined) {
+      patchCouncilScopeMemory(targetScope.key, { viewMode });
+    }
+    openCompareWithKeys(threadId, allKeys);
+  }, [allAgents, openCompareWithKeys, threadId, viewMode]);
+
+  const handleMergeFollowUpWave = useCallback(
+    (waveId: string) => {
+      const extraWave = chronologicalWaves.find((wave) => wave.waveId === waveId);
+      if (!extraWave) return;
+      const mergedKeys = [
+        ...new Set([
+          ...candidateEntries.map((entry) => entry.key),
+          ...extraWave.agents.map((agent) => agent.key),
+        ]),
+      ];
+      const mergedEntries = allAgents.filter((agent) => mergedKeys.includes(agent.key));
+      const targetScope = resolveCouncilScopeKey({
+        threadId,
+        candidateEntries: mergedEntries,
+        allAgents,
+      });
+      if (targetScope && readCouncilScopeMemory(targetScope.key)?.viewMode === undefined) {
+        patchCouncilScopeMemory(targetScope.key, { viewMode });
+      }
+      openCompareWithKeys(threadId, mergedKeys);
+    },
+    [allAgents, candidateEntries, chronologicalWaves, openCompareWithKeys, threadId, viewMode],
+  );
+
   const handleSelectRound = useCallback(
     (waveId: string) => {
       const targetWave = chronologicalWaves.find((wave) => wave.waveId === waveId);
@@ -2029,6 +2127,14 @@ function CouncilSession({
                   ? t(" · {count} missing", { count: unresolvedSeatKeys.length })
                   : ""}
               </span>
+            ) : null}
+            {isAnalyticalView && seats.length > 0 ? (
+              <CouncilHeroHeader
+                inline={true}
+                roundSummary={currentMatrix.roundSummary}
+                activeBlockerIndex={rawActiveBlockerIndex}
+                totalBlockerTargets={0}
+              />
             ) : null}
             {isAnalyticalView ? null : (
               <span className="tabular-nums truncate font-mono text-2xs text-[var(--ink-muted)]">
@@ -2386,16 +2492,24 @@ function CouncilSession({
                 viewMode={viewMode}
                 precomputedMatrix={currentMatrix}
                 scopeKey={scopeKey}
+                hideHeroHeader={true}
                 seatVersionsByKey={seatVersionsByKey}
                 rounds={councilRoundTabs}
+                waveRoundByWaveId={waveRoundByWaveId}
+                isMixedWave={isMixedWave}
+                allWavesSeatCount={allAgents.length}
+                followUpWave={followUpWave}
                 roundDelta={roundDelta}
                 currentRoundNumber={currentRoundNumber}
                 previousRoundNumber={previousRoundNumber}
                 workingSetCollisions={workingSetCollisions}
                 onSelectRound={handleSelectRound}
+                onSelectAllWaves={handleSelectAllWaves}
+                onMergeFollowUpWave={handleMergeFollowUpWave}
                 onSelectResolvedTopic={handleSelectResolvedTopic}
                 onInspectSeat={handleInspectSeat}
                 onOpenRawReport={handleOpenRawReport}
+                onCompareTopicInRaw={handleCompareTopicInRaw}
               />
             </Suspense>
           </PanelErrorBoundary>

@@ -37,9 +37,12 @@ export interface SavedCouncilPassage {
 }
 
 export type CouncilViewMode = "observatory" | "matrix" | "columns";
+export type CouncilSignalFilter = "signal" | "all";
 
 export interface CouncilScopeMemory {
   readonly viewMode?: CouncilViewMode | undefined;
+  readonly signalFilter?: CouncilSignalFilter | undefined;
+  readonly showSilentSeats?: boolean | undefined;
   readonly topicKey?: string | null | undefined;
   readonly seatKey?: string | null | undefined;
   readonly passage?: SavedCouncilPassage | null | undefined;

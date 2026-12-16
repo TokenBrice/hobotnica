@@ -467,23 +467,20 @@ describe("cockpit CSS and rendering discipline audit", () => {
     }
   });
 
-  it("preserves non-color visual differentiation under forced-colors for observatory fault lines, lone-blocker pods, and ring tones", () => {
+  it("preserves non-color visual differentiation under forced-colors for observatory lone signals and silent pips", () => {
     const css = NodeFS.readFileSync(NodePath.join(SRC_ROOT, "styles/synaptic-council.css"), "utf8");
     const forcedIdx = css.indexOf("@media (forced-colors: active)");
     expect(forcedIdx).toBeGreaterThan(-1);
     const forcedBlock = css.slice(forcedIdx);
-    expect(forcedBlock).toMatch(/\.syn-obs-chord-fault\s*\{[^}]*stroke-dasharray:/s);
+    expect(forcedBlock).toMatch(/\.syn-obs-card-lone\s*\{[^}]*border-style:\s*dashed;/s);
     expect(forcedBlock).toMatch(
-      /\.syn-obs-pod\[data-lone-blocker="true"\]\s+\.syn-obs-pod-box[^}]*stroke-dasharray:/s,
+      /\.syn-obs-card-lone\[data-lone-blocker="true"\]\s*\{[^}]*border-style:\s*double;/s,
     );
     expect(forcedBlock).toMatch(
-      /\.syn-obs-ring-seg\[data-ring-tone="block"\]\s*\{[^}]*stroke-dasharray:/s,
+      /\.syn-obs-pip\[data-stance="silent"\]\s*\{[^}]*border-style:\s*dashed;/s,
     );
     expect(forcedBlock).toMatch(
-      /\.syn-obs-ring-seg\[data-ring-tone="changes"\]\s*\{[^}]*stroke-dasharray:/s,
-    );
-    expect(forcedBlock).toMatch(
-      /\.syn-obs-ring-seg\[data-ring-tone="approve"\]\s*\{[^}]*stroke-dasharray:\s*none;/s,
+      /\.syn-obs-card\[data-selected="true"\][^{]*\{[^}]*outline:\s*2px solid Highlight;/s,
     );
   });
 

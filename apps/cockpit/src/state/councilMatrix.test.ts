@@ -1114,4 +1114,73 @@ describe("prose finding extraction, silent-vs-pass consensus, focus and R1->R2 d
         ?.sourceHeadingKey,
     ).toBe("risks");
   });
+
+  it("splits multi-bullet prompt sections into finding rows, clusters via file:line anchors, strips ordinals, and tracks lone high-criticality and unique escalations", () => {
+    const matrix = buildCouncilMatrix([
+      seat(
+        { key: "opus", seatIndex: 0, title: "Opus 5.5" },
+        [
+          "## 1. Top highest-impact design & UX issues",
+          "- **Stacked KPI header bands**: Hero + telemetry repeat active load (NeuralGridView.tsx:597).",
+          "- **Doubled Standby labels**: Standby appears twice per card (NeuralGridView.tsx:877).",
+          "## 3. Complete Redundancy map",
+          "Minor: inspector repeats card metadata.",
+        ].join("\n"),
+      ),
+      seat(
+        { key: "neon", seatIndex: 1, title: "Neon xhigh" },
+        [
+          "## 1. Top highest-impact design & UX issues",
+          "- **Duplicate header load strip**: 6 ACTIVE LOAD repeats ACTIVE SEATS 06 in NeuralGridView.tsx:602 (major).",
+          "- **Overloaded card badges**: Too many Standby pills on NeuralGridView.tsx:880.",
+          "## 3. Redundancy map",
+          "Note: lower deck duplicates labels.",
+        ].join("\n"),
+      ),
+      seat(
+        { key: "astra", seatIndex: 2, title: "Astra 6.3" },
+        [
+          "## 1. Top highest-impact design & UX issues",
+          "- **Roster warnings masquerade as fleet problems**: Major: CHECK CAPACITY reflects unsaved roster edits (NeuralGridRoster.tsx:513).",
+          "- **Header load duplication**: Blocker: active load counter misleads operators at NeuralGridView.tsx:598.",
+        ].join("\n"),
+      ),
+      seat(
+        { key: "helper", seatIndex: 3, title: "UI Preview Generator" },
+        "Generated preview artifact.",
+      ),
+    ]);
+
+    // Helper seat with zero substantive findings is flagged for honest silent-seat collapsing.
+    expect(matrix.seats.find((s) => s.key === "helper")?.hasSubstantiveFinding).toBe(false);
+    expect(matrix.seats.find((s) => s.key === "opus")?.hasSubstantiveFinding).toBe(true);
+
+    // Three seats mentioning NeuralGridView.tsx:~597 cluster into one converging finding with unique blocker escalation.
+    const kpiRow = matrix.rows.find((row) => row.fileAnchor === "NeuralGridView.tsx:597")!;
+    expect(kpiRow).toBeDefined();
+    expect(kpiRow.signalKind).toBe("converging");
+    expect(kpiRow.raisedCount).toBe(3);
+    expect(kpiRow.highestSeverity).toBe("blocker");
+    expect(kpiRow.uniqueEscalationSeatKey).toBe("astra");
+    expect(kpiRow.hasSeveritySplit).toBe(true);
+    expect(kpiRow.sectionLabel).toBe("Top highest-impact design & UX issues");
+
+    // Astra's lone MAJOR finding is flagged as lone_high with clean ordinal-free label.
+    const rosterRow = matrix.rows.find((row) =>
+      row.topicLabel.includes("Roster warnings masquerade"),
+    )!;
+    expect(rosterRow).toBeDefined();
+    expect(rosterRow.signalKind).toBe("lone_high");
+    expect(rosterRow.isLoneHighCrit).toBe(true);
+    expect(rosterRow.raisedCount).toBe(1);
+    expect(rosterRow.highestSeverity).toBe("major");
+
+    // "3. Complete Redundancy map" and "3. Redundancy map" merge and strip their ordinal prefix.
+    const redundancyRows = matrix.rows.filter((row) =>
+      row.topicLabel.toLowerCase().includes("redundancy"),
+    );
+    expect(redundancyRows).toHaveLength(1);
+    expect(redundancyRows[0]!.topicLabel).not.toMatch(/^3\./);
+    expect(redundancyRows[0]!.raisedCount).toBe(2);
+  });
 });

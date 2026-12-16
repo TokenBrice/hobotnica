@@ -26,6 +26,7 @@ import { nonEmptyString, truncatePreview } from "./valueHelpers.ts";
 
 export type CouncilCellSeverity = "blocker" | "major" | "risk" | "minor" | "note" | "pass" | "na";
 export type CouncilCellStance = "raised" | "explicit_pass" | "silent";
+export type CouncilSignalKind = "converging" | "lone_high" | "lone_low" | "clearance";
 
 export interface CouncilMatrixCell {
   readonly seatKey: string;
@@ -42,8 +43,18 @@ export interface CouncilMatrixCell {
 export interface CouncilMatrixTopicRow {
   readonly topicKey: string;
   readonly topicLabel: string;
+  readonly sectionLabel?: string | null | undefined;
+  readonly fileAnchor?: string | null | undefined;
   readonly hasDivergence: boolean;
   readonly highestSeverity: CouncilCellSeverity;
+  readonly raisedCount: number;
+  readonly explicitPassCount: number;
+  readonly silentCount: number;
+  readonly activeSeatCount: number;
+  readonly signalKind: CouncilSignalKind;
+  readonly isLoneHighCrit: boolean;
+  readonly uniqueEscalationSeatKey: string | null;
+  readonly hasSeveritySplit: boolean;
   readonly cellsBySeatKey: Readonly<Record<string, CouncilMatrixCell>>;
 }
 
@@ -53,6 +64,7 @@ export type CouncilSeatReportState = "pending" | "missing" | "ready" | "failed";
 export interface CouncilMatrixSeat {
   readonly key: string;
   readonly subagentId: string;
+  readonly waveId: string;
   readonly seatIndex: number | null;
   readonly title: string;
   readonly providerKey: string;
@@ -63,6 +75,7 @@ export interface CouncilMatrixSeat {
   readonly exceptionKind: CouncilSeatExceptionKind;
   readonly attentionLabel: "Needs input" | "Needs secret" | "Needs You" | "Paused" | null;
   readonly reportState: CouncilSeatReportState;
+  readonly hasSubstantiveFinding: boolean;
 }
 
 export interface CouncilBlockerTarget {
@@ -259,8 +272,16 @@ const ITEM_MAX_CHARS = 160;
 const SNIPPET_MAX_LINES = 14;
 const MAX_ITEMS_PER_CELL = 4;
 
+interface ParsedFileAnchor {
+  readonly label: string;
+  readonly file: string;
+  readonly line: number | null;
+}
+
 interface SeatItem {
   readonly topicLabel: string | null;
+  readonly sectionLabel?: string | null | undefined;
+  readonly fileAnchor?: ParsedFileAnchor | null | undefined;
   readonly severity: CouncilCellSeverity;
   readonly headline: string;
   readonly detail: string | null;
@@ -309,6 +330,45 @@ function stripInline(raw: string): string {
 
 function clip(text: string, maxChars: number): string {
   return truncatePreview(text, maxChars) ?? "";
+}
+
+/** Word-safe clip that preserves line breaks and avoids slicing words in half. */
+function clipWordSafe(text: string, maxChars: number): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+  const budget = Math.max(1, maxChars - 1);
+  const candidate = trimmed.slice(0, budget);
+  const lastSpace = Math.max(candidate.lastIndexOf(" "), candidate.lastIndexOf("\n"));
+  const cut = lastSpace >= Math.floor(budget * 0.65) ? candidate.slice(0, lastSpace) : candidate;
+  return `${cut.replace(/[\s,;:-]+$/u, "")}…`;
+}
+
+/** Strips leading outline prefixes like "1. ", "2.1) ", or "3 - " for clean display titles. */
+function stripOrdinalPrefix(raw: string): string {
+  const cleaned = stripInline(raw);
+  const stripped = cleaned.replace(/^\d+(?:\.\d+)*[.):-]\s+/u, "").trim();
+  return stripped.length > 0 ? stripped : cleaned;
+}
+
+const FILE_ANCHOR_PATTERN =
+  /\b([A-Za-z0-9_@./-]+\.(?:tsx?|jsx?|css|scss|rs|py|go|sql|json|toml|ya?ml|md|html|sh|vue|svelte|c|cpp|h|hpp|java|rb))(?:[:#L](\d+))?/u;
+
+function extractFileAnchor(text: string): ParsedFileAnchor | null {
+  const match = FILE_ANCHOR_PATTERN.exec(text);
+  if (!match?.[1]) return null;
+  const rawPath = match[1].replace(/^\.\/+/u, "");
+  const line = match[2] ? Number(match[2]) : null;
+  const validLine = line !== null && Number.isSafeInteger(line) && line > 0 ? line : null;
+  const basename = rawPath.split("/").pop() ?? rawPath;
+  return {
+    label: validLine === null ? basename : `${basename}:${validLine}`,
+    file: basename.toLowerCase(),
+    line: validLine,
+  };
+}
+
+export function isHighCriticalitySeverity(severity: CouncilCellSeverity): boolean {
+  return severity === "blocker" || severity === "major" || severity === "risk";
 }
 
 function firstSentence(text: string): string {
@@ -373,7 +433,9 @@ function inferCouncilSeverity(text: string): CouncilCellSeverity {
     return "major";
   }
   if (
-    /\b(?:risks?|risky|warning|concerns?|caution|fragile|race condition|unsafe)\b/u.test(cleaned)
+    /\b(?:risks?|risky|fragile|race condition|unsafe|data loss|memory leak|regression risk)\b/u.test(
+      cleaned,
+    )
   ) {
     return "risk";
   }
@@ -667,10 +729,11 @@ function readSectionBody(lines: ReadonlyArray<string>): SectionBody {
 
 function distillExcerpt(body: SectionBody): string {
   const parts: string[] = [];
-  if (body.prose.length > 0) parts.push(clip(body.prose, 220));
-  for (const item of body.listItems.slice(0, 3)) parts.push(`- ${clip(item, ITEM_MAX_CHARS)}`);
+  if (body.prose.length > 0) parts.push(clipWordSafe(body.prose, 220));
+  for (const item of body.listItems.slice(0, 3))
+    parts.push(`- ${clipWordSafe(item, ITEM_MAX_CHARS)}`);
   if (body.listItems.length > 3) parts.push(`+${body.listItems.length - 3} more`);
-  return parts.join("\n").slice(0, EXCERPT_MAX_CHARS);
+  return clipWordSafe(parts.join("\n"), EXCERPT_MAX_CHARS);
 }
 
 function isPathLike(label: string): boolean {
@@ -730,18 +793,78 @@ function readMarkdownItems(markdown: string): {
   const flushTopic = () => {
     if (topic === null) return;
     const body = readSectionBody(topic.lines);
+    const cleanSectionLabel = stripOrdinalPrefix(topic.label);
+
+    // Split multi-bullet topic sections into individual findings while retaining section provenance.
+    if (body.rawListItems.length >= 2) {
+      let emittedCount = 0;
+      let sawClearanceBullet = false;
+      for (const rawItem of body.rawListItems) {
+        const lead = readBulletLead(rawItem);
+        const plain = stripInline(rawItem);
+        if (plain.length === 0) continue;
+        if (isClearanceClause(lead.rest || plain)) {
+          sawClearanceBullet = true;
+          continue;
+        }
+        const findingTitle =
+          lead.topic !== null
+            ? stripOrdinalPrefix(lead.topic)
+            : clipWordSafe(stripOrdinalPrefix(firstSentence(lead.rest || plain)), LABEL_MAX_CHARS);
+        if (findingTitle.length === 0) continue;
+        const bulletText =
+          lead.topic !== null ? `${findingTitle}: ${lead.rest}` : lead.rest || plain;
+        const severity =
+          lead.severity ??
+          (bucket?.severity === "blocker" && hasNegatedBlockClause(bulletText)
+            ? inferCouncilSeverity(bulletText)
+            : (bucket?.severity ?? inferCouncilSeverity(bulletText)));
+        const anchor = extractFileAnchor(rawItem) ?? extractFileAnchor(topic.label);
+        const headlineText = lead.rest.length > 0 ? firstSentence(lead.rest) : findingTitle;
+        items.push({
+          topicLabel: findingTitle,
+          sectionLabel: cleanSectionLabel,
+          fileAnchor: anchor,
+          severity,
+          headline: clipWordSafe(headlineText, LABEL_MAX_CHARS),
+          detail: clipWordSafe(lead.rest.length > 0 ? lead.rest : plain, EXCERPT_MAX_CHARS),
+          codeSnippet: emittedCount === 0 ? body.codeSnippet : null,
+          sourceHeadingKey: topic.headingKey || null,
+        });
+        emittedCount += 1;
+      }
+      if (emittedCount > 0) {
+        topic = null;
+        return;
+      }
+      if (sawClearanceBullet) {
+        items.push({
+          topicLabel: cleanSectionLabel,
+          fileAnchor: extractFileAnchor(topic.label),
+          severity: "pass",
+          headline: clipWordSafe(body.listItems[0] ?? cleanSectionLabel, LABEL_MAX_CHARS),
+          detail: distillExcerpt(body) || null,
+          codeSnippet: body.codeSnippet,
+          sourceHeadingKey: topic.headingKey || null,
+        });
+        topic = null;
+        return;
+      }
+    }
+
     const lead = body.prose.length > 0 ? firstSentence(body.prose) : (body.listItems[0] ?? "");
     const bodyText = [body.prose, ...body.listItems].filter((part) => part.length > 0).join(" ");
     const severity =
       bodyText.length > 0 && isClearanceClause(bodyText)
         ? "pass"
         : bucket?.severity === "blocker" && bodyText.length > 0 && hasNegatedBlockClause(bodyText)
-          ? inferCouncilSeverity(`${topic.label} ${bodyText}`)
-          : (bucket?.severity ?? inferCouncilSeverity(`${topic.label} ${bodyText}`));
+          ? inferCouncilSeverity(`${cleanSectionLabel} ${bodyText}`)
+          : (bucket?.severity ?? inferCouncilSeverity(`${cleanSectionLabel} ${bodyText}`));
     items.push({
-      topicLabel: topic.label,
+      topicLabel: cleanSectionLabel,
+      fileAnchor: extractFileAnchor(`${topic.label} ${bodyText}`),
       severity,
-      headline: clip(lead.length > 0 ? lead : topic.label, LABEL_MAX_CHARS),
+      headline: clipWordSafe(lead.length > 0 ? lead : cleanSectionLabel, LABEL_MAX_CHARS),
       detail: distillExcerpt(body) || null,
       codeSnippet: body.codeSnippet,
       sourceHeadingKey: topic.headingKey || null,
@@ -908,11 +1031,20 @@ function readStructuredItems(result: WireDelegatedStructuredResult | null): {
     const fix = readString(raw, ["fix", "suggestion", "recommendation"]);
     const source = file === null ? null : line === null ? file : `${file}:${line}`;
     const detail = [source, fix === null ? null : `Fix: ${fix}`].filter(Boolean).join(" · ");
+    const anchor: ParsedFileAnchor | null =
+      file === null
+        ? null
+        : {
+            label: source!,
+            file: (file.split("/").pop() ?? file).toLowerCase(),
+            line,
+          };
     items.push({
       topicLabel: readString(raw, ["topic", "category", "area", "section", "component"]) ?? file,
+      fileAnchor: anchor,
       severity,
-      headline: clip(issue, LABEL_MAX_CHARS),
-      detail: detail.length > 0 ? clip(`${issue} · ${detail}`, EXCERPT_MAX_CHARS) : null,
+      headline: clipWordSafe(issue, LABEL_MAX_CHARS),
+      detail: detail.length > 0 ? clipWordSafe(`${issue} · ${detail}`, EXCERPT_MAX_CHARS) : null,
       codeSnippet: readString(raw, ["snippet", "codeSnippet", "code"]),
       sourceHeadingKey: null,
     });
@@ -1006,6 +1138,7 @@ function analyzeSeat(input: CouncilMatrixInput): SeatAnalysis {
   const seat: CouncilMatrixSeat = {
     key: agent.key,
     subagentId: agent.subagentId,
+    waveId: agent.waveId,
     seatIndex: resolveRecordedSeatIndex(agent),
     title: agent.title,
     providerKey: resolveProviderIdentityKey(agent.providerDriver, agent.providerInstanceId),
@@ -1016,6 +1149,7 @@ function analyzeSeat(input: CouncilMatrixInput): SeatAnalysis {
     exceptionKind,
     attentionLabel: otherAttention,
     reportState,
+    hasSubstantiveFinding: exceptionKind !== "none" || reportState !== "ready",
   };
   const isReady = reportState === "ready";
   const summary = review?.summary ?? structured?.summary ?? parsed?.summary ?? null;
@@ -1040,14 +1174,38 @@ function isConfidentAlignment(left: string, right: string): boolean {
   const leftStems = left.split(" ").map(stemWord);
   const rightStems = new Set(right.split(" ").map(stemWord));
   const shared = leftStems.filter((stem) => rightStems.has(stem)).length;
-  return shared >= Math.min(2, leftStems.length, rightStems.size);
+  if (shared >= Math.min(2, leftStems.length, rightStems.size)) return true;
+  const overlap = tokenSetOverlap(tokenizeDeltaText(left), tokenizeDeltaText(right));
+  return overlap.jaccard >= 0.5 || (overlap.intersection >= 2 && overlap.overlapCoeff >= 0.5);
 }
 
 interface RowAccumulator {
   readonly key: string;
   readonly label: string;
+  sectionLabel: string | null;
+  fileAnchor: ParsedFileAnchor | null;
+  readonly tokens: ReadonlySet<string>;
   readonly order: number;
   readonly itemsBySeat: Map<string, SeatItem[]>;
+}
+
+const FILE_LINE_PROXIMITY_THRESHOLD = 25;
+
+function anchorsMatchConservatively(
+  left: ParsedFileAnchor | null | undefined,
+  right: ParsedFileAnchor | null | undefined,
+  leftTokens: ReadonlySet<string>,
+  rightTokens: ReadonlySet<string>,
+): boolean {
+  if (!left || !right || left.file !== right.file) return false;
+  if (
+    left.line !== null &&
+    right.line !== null &&
+    Math.abs(left.line - right.line) <= FILE_LINE_PROXIMITY_THRESHOLD
+  ) {
+    return true;
+  }
+  return tokenSetOverlap(leftTokens, rightTokens).intersection >= 1;
 }
 
 class TopicAligner {
@@ -1055,37 +1213,92 @@ class TopicAligner {
   readonly rows = new Map<string, RowAccumulator>();
 
   add(seatKey: string, label: string, item: SeatItem): void {
-    const key = this.resolveKey(label);
+    const cleanLabel = stripOrdinalPrefix(label) || label;
+    const itemTokens = tokenizeDeltaText(`${cleanLabel} ${item.headline}`);
+    const key = this.resolveKey(seatKey, cleanLabel, item.fileAnchor ?? null, itemTokens);
     const row = this.rows.get(key)!;
+    if (
+      row.sectionLabel === null &&
+      item.sectionLabel &&
+      item.sectionLabel.toLowerCase() !== row.label.toLowerCase()
+    ) {
+      row.sectionLabel = item.sectionLabel;
+    }
+    if (row.fileAnchor === null && item.fileAnchor) {
+      row.fileAnchor = item.fileAnchor;
+    } else if (
+      row.fileAnchor !== null &&
+      row.fileAnchor.line === null &&
+      item.fileAnchor?.line !== null &&
+      item.fileAnchor?.file === row.fileAnchor.file
+    ) {
+      row.fileAnchor = item.fileAnchor;
+    }
     const existing = row.itemsBySeat.get(seatKey);
     if (existing) existing.push(item);
     else row.itemsBySeat.set(seatKey, [item]);
   }
 
-  private resolveKey(label: string): string {
+  private resolveKey(
+    seatKey: string,
+    label: string,
+    fileAnchor: ParsedFileAnchor | null,
+    itemTokens: ReadonlySet<string>,
+  ): string {
     if (isPathLike(label)) {
       const key = `file:${label.toLowerCase()}`;
-      this.ensureRow(key, label);
+      this.ensureRow(key, label, fileAnchor, itemTokens);
       return key;
     }
     const parsed = extractMarkdownHeadings(`## ${label}`)[0];
     if (parsed === undefined || parsed.normalizedKey.length === 0) {
       const key = `topic:${label.toLowerCase()}`;
-      this.ensureRow(key, label);
+      this.ensureRow(key, label, fileAnchor, itemTokens);
       return key;
     }
     for (const anchor of this.anchors) {
       const matched = findMatchingHeadingKey([anchor], parsed.normalizedKey);
       if (matched !== null && isConfidentAlignment(matched, parsed.normalizedKey)) return matched;
     }
+    // Cross-seat clustering: prefer file:line anchor overlap, then conservative token overlap.
+    const labelTokens = tokenizeDeltaText(parsed.normalizedKey);
+    let bestKey: string | null = null;
+    let bestScore = 0;
+    for (const row of this.rows.values()) {
+      if (row.itemsBySeat.has(seatKey)) continue;
+      if (anchorsMatchConservatively(fileAnchor, row.fileAnchor, itemTokens, row.tokens)) {
+        return row.key;
+      }
+      const titleScore = findingMatchScore(labelTokens, row.tokens);
+      if (titleScore >= 0.5 && titleScore > bestScore) {
+        bestScore = titleScore;
+        bestKey = row.key;
+      }
+    }
+    if (bestKey !== null) return bestKey;
+
+    const displayLabel = stripOrdinalPrefix(parsed.text);
     this.anchors.push(parsed);
-    this.ensureRow(parsed.normalizedKey, parsed.text);
+    this.ensureRow(parsed.normalizedKey, displayLabel, fileAnchor, labelTokens);
     return parsed.normalizedKey;
   }
 
-  private ensureRow(key: string, label: string): void {
+  private ensureRow(
+    key: string,
+    label: string,
+    fileAnchor: ParsedFileAnchor | null,
+    tokens: ReadonlySet<string>,
+  ): void {
     if (!this.rows.has(key)) {
-      this.rows.set(key, { key, label, order: this.rows.size, itemsBySeat: new Map() });
+      this.rows.set(key, {
+        key,
+        label,
+        sectionLabel: null,
+        fileAnchor,
+        tokens,
+        order: this.rows.size,
+        itemsBySeat: new Map(),
+      });
     }
   }
 }
@@ -1160,8 +1373,8 @@ function buildCellFromItems(
     seatKey,
     severity: top.severity,
     stance: stanceForSeverity(top.severity),
-    label: clip(describe(top), LABEL_MAX_CHARS),
-    excerpt: excerpt.slice(0, EXCERPT_MAX_CHARS),
+    label: clipWordSafe(describe(top), LABEL_MAX_CHARS),
+    excerpt: clipWordSafe(excerpt, EXCERPT_MAX_CHARS),
     codeSnippet: ordered.find((item) => item.codeSnippet !== null)?.codeSnippet ?? null,
     findingId: `${seatKey}::${rowKey}`,
     sourceHeadingKey:
@@ -1207,14 +1420,22 @@ function finalizeRow(
   label: string,
   cells: ReadonlyArray<CouncilMatrixCell>,
   reportingSeatKeys: ReadonlySet<string>,
+  provenance?: {
+    readonly sectionLabel?: string | null | undefined;
+    readonly fileAnchor?: string | null | undefined;
+  },
 ): CouncilMatrixTopicRow & { readonly agreement: number; readonly coverage: number } {
   const cellsBySeatKey: Record<string, CouncilMatrixCell> = {};
   let highestSeverity: CouncilCellSeverity = "na";
   const tierCounts = new Map<number, number>();
+  const raisedTierCounts = new Map<number, number>();
   let reporting = 0;
   let coverage = 0;
+  let raisedCount = 0;
+  let explicitPassCount = 0;
   let silentCount = 0;
   let raisedIssueCount = 0;
+  const raisedCells: CouncilMatrixCell[] = [];
   for (const cell of cells) {
     cellsBySeatKey[cell.seatKey] = cell;
     if (councilSeverityRank(cell.severity) < councilSeverityRank(highestSeverity)) {
@@ -1228,6 +1449,14 @@ function finalizeRow(
       continue;
     }
     coverage += 1;
+    if (cell.stance === "explicit_pass") {
+      explicitPassCount += 1;
+    } else {
+      raisedCount += 1;
+      raisedCells.push(cell);
+      const rTier = SEVERITY_TIER[cell.severity];
+      raisedTierCounts.set(rTier, (raisedTierCounts.get(rTier) ?? 0) + 1);
+    }
     const tier = SEVERITY_TIER[cell.severity];
     if (tier > 0) raisedIssueCount += 1;
     tierCounts.set(tier, (tierCounts.get(tier) ?? 0) + 1);
@@ -1236,11 +1465,39 @@ function finalizeRow(
   const agreement = reporting < 2 ? 0 : modal / reporting;
   const hasDivergence =
     reporting >= 2 && (tierCounts.size > 1 || (raisedIssueCount > 0 && silentCount > 0));
+  const hasSeveritySplit = raisedCount >= 2 && raisedTierCounts.size > 1;
+  let uniqueEscalationSeatKey: string | null = null;
+  if (raisedCount >= 2 && (highestSeverity === "blocker" || highestSeverity === "major")) {
+    const highestTier = SEVERITY_TIER[highestSeverity];
+    const escalators = raisedCells.filter((cell) => SEVERITY_TIER[cell.severity] === highestTier);
+    const lowerRaisers = raisedCells.filter((cell) => SEVERITY_TIER[cell.severity] < highestTier);
+    if (escalators.length === 1 && lowerRaisers.length > 0) {
+      uniqueEscalationSeatKey = escalators[0]!.seatKey;
+    }
+  }
+  const signalKind: CouncilSignalKind =
+    raisedCount >= 2
+      ? "converging"
+      : raisedCount === 1 && isHighCriticalitySeverity(highestSeverity)
+        ? "lone_high"
+        : raisedCount === 0 && explicitPassCount > 0
+          ? "clearance"
+          : "lone_low";
   return {
     topicKey: key,
     topicLabel: label,
+    sectionLabel: provenance?.sectionLabel ?? null,
+    fileAnchor: provenance?.fileAnchor ?? null,
     hasDivergence,
     highestSeverity,
+    raisedCount,
+    explicitPassCount,
+    silentCount,
+    activeSeatCount: reporting,
+    signalKind,
+    isLoneHighCrit: signalKind === "lone_high",
+    uniqueEscalationSeatKey,
+    hasSeveritySplit,
     cellsBySeatKey,
     agreement,
     coverage,
@@ -1280,7 +1537,13 @@ export function buildCouncilMatrix(
           ? buildCellFromItems(analysis.seat.key, row.key, items, false)
           : buildEmptyCell(analysis, row.key, "na", "Not raised");
       });
-      return { row, final: finalizeRow(row.key, row.label, cells, reportingSeatKeys) };
+      return {
+        row,
+        final: finalizeRow(row.key, row.label, cells, reportingSeatKeys, {
+          sectionLabel: row.sectionLabel,
+          fileAnchor: row.fileAnchor?.label ?? null,
+        }),
+      };
     });
     built.sort(
       (left, right) =>
@@ -1370,12 +1633,52 @@ export function buildCouncilMatrix(
     }
   }
 
+  const substantiveSeatKeys = new Set<string>();
+  for (const row of finalRows) {
+    if (row.topicKey === "bucket:summary") continue;
+    for (const [seatKey, cell] of Object.entries(row.cellsBySeatKey)) {
+      if (cell.stance !== "silent") substantiveSeatKeys.add(seatKey);
+    }
+  }
+  const resolvedSeats: CouncilMatrixSeat[] = seats.map((seat) => ({
+    ...seat,
+    hasSubstantiveFinding: seat.hasSubstantiveFinding || substantiveSeatKeys.has(seat.key),
+  }));
+  const activeReadySeatCount =
+    resolvedSeats.filter((seat) => seat.reportState === "ready" && seat.hasSubstantiveFinding)
+      .length || reportingSeatKeys.size;
+
   const rows: CouncilMatrixTopicRow[] = finalRows.map(
-    ({ topicKey, topicLabel, hasDivergence, highestSeverity, cellsBySeatKey }) => ({
+    ({
       topicKey,
       topicLabel,
+      sectionLabel,
+      fileAnchor,
       hasDivergence,
       highestSeverity,
+      raisedCount,
+      explicitPassCount,
+      silentCount,
+      signalKind,
+      isLoneHighCrit,
+      uniqueEscalationSeatKey,
+      hasSeveritySplit,
+      cellsBySeatKey,
+    }) => ({
+      topicKey,
+      topicLabel,
+      sectionLabel,
+      fileAnchor,
+      hasDivergence,
+      highestSeverity,
+      raisedCount,
+      explicitPassCount,
+      silentCount,
+      activeSeatCount: activeReadySeatCount,
+      signalKind,
+      isLoneHighCrit,
+      uniqueEscalationSeatKey,
+      hasSeveritySplit,
       cellsBySeatKey,
     }),
   );
@@ -1387,7 +1690,7 @@ export function buildCouncilMatrix(
   ).length;
   const divergenceCount = rows.filter((row) => row.hasDivergence).length;
   const roundSummary = buildCouncilRoundSummary({
-    seats,
+    seats: resolvedSeats,
     rows,
     reportingSeatKeys,
     alignedPercent: clampedAlignedPercent,
@@ -1398,7 +1701,7 @@ export function buildCouncilMatrix(
   });
 
   return {
-    seats,
+    seats: resolvedSeats,
     rows,
     alignedPercent: clampedAlignedPercent,
     splitVerdict,
