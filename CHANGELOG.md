@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.7] - 2026-12-16
+
+Hobotnica 0.4.7 supercharges the Cockpit **Overdrive** HUD across every spatial lens with a lazy-loaded GPU-composited stylesheet (`hud-overdrive.css`), live activity badges, expanded WAAPI event impulses, and richer Constellation canvas kinematics, while keeping entry CSS budgets untouched for Stealth and Tactical modes.
+
+> Upgrading from `v0.4.6` requires no SQLite migrations or configuration changes.
+
+### Added
+
+- **Lazy Overdrive HUD stylesheet (`hud-overdrive.css`):** dynamically loaded via `themeSync` only when `hudIntensity === "overdrive"` (zero entry-CSS bytes in Stealth and Tactical) and enforced by `cssAudit.test.ts` (compositor-only `transform`/`opacity` keyframes, strict `[data-hud="overdrive"]` scoping, Focus-mode calm overrides, and `prefers-reduced-motion` / `forced-colors` gates).
+- **Overdrive chrome across all Cockpit lenses:** styled the shell topbar (with an Overdrive activity/oscilloscope badge), split pane frames, monolithic command strip, composer transmit bar and live streaming wave, timeline stream and plan circuit, delegation wave cards, holographic Octopus command fan and NavRail spine, Attention Triage, Council Observatory, and Neural Grid diagnostics.
+- **Overdrive Constellation canvas effects & WAAPI impulses:** added traveling photon pulses along cross-repo sightlines and inspector tethers, child-moon neon filaments and photon packets, rotating active-system compass arcs, expanding amber/rose attention and failure shockwave rings, and expanded single-shot WAAPI impulses in `hudImpulse.ts`, while keeping the canvas RAF loop at 0% CPU when idle.
+
+### Fixed
+
+- **Overdrive topbar brand sharpness:** kept the `Хоботница` topbar wordmark unfiltered at rest (with a single clean violet glow on hover and `filter: none` in Focus mode) so 14px Cyrillic display typography stays crisp.
+
 ## [0.4.6] - 2026-12-15
 
 Hobotnica 0.4.6 unifies the Cockpit composer, split-pane chrome, trays, timeline, and navigation rail around slanted-seam geometry, keeps the model picker open for effort adjustment, stabilizes topbar and dock layout slots across lenses, and enables signed Markdown media URLs for Antigravity conversation brain artifacts.
@@ -678,7 +694,8 @@ Hobotnica now puts approvals, failures and blocking reviews first when you retur
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.4.6...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.4.7...HEAD
+[0.4.7]: https://github.com/TokenBrice/hobotnica/compare/v0.4.6...v0.4.7
 [0.4.6]: https://github.com/TokenBrice/hobotnica/compare/v0.4.5...v0.4.6
 [0.4.5]: https://github.com/TokenBrice/hobotnica/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/TokenBrice/hobotnica/compare/v0.4.3...v0.4.4
