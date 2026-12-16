@@ -1457,7 +1457,7 @@ describe("constellationPainter", () => {
     expect(atMinZoom.scale / 0.42).toBeCloseTo(1 / 0.85, 4);
   });
 
-  it("paints Overdrive polar radar rings, degree labels, sweeping wedge, and attention shockwaves", () => {
+  it("paints Overdrive polar backdrop rings, degree labels, and attention shockwaves without a radar sweep wedge", () => {
     const palette = createStarPalette();
     const tacticalBg = makeMockCanvasContext();
     const overdriveBg = makeMockCanvasContext();
@@ -1526,9 +1526,15 @@ describe("constellationPainter", () => {
       rich: true,
       timeSec: 1.25,
     });
-    // Overdrive adds radar sweep slices + expanding attention shockwave rings + double orbital strokes.
-    expect((odLive.ctx.arc as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(
-      (tacLive.ctx.arc as ReturnType<typeof vi.fn>).mock.calls.length + 10,
+    // Overdrive adds expanding attention shockwave rings + double orbital strokes, but no radar sweep wedge.
+    const odArcCalls = (odLive.ctx.arc as ReturnType<typeof vi.fn>).mock.calls;
+    const tacArcCalls = (tacLive.ctx.arc as ReturnType<typeof vi.fn>).mock.calls;
+    expect(odArcCalls.length).toBeGreaterThan(tacArcCalls.length + 2);
+    const sweepR = Math.min(1280, 720) * 0.43;
+    const radarWedgeArcs = odArcCalls.filter(
+      ([x, y, r]) =>
+        Math.abs(x - 640) < 0.5 && Math.abs(y - 360) < 0.5 && Math.abs(r - sweepR) < 0.5,
     );
+    expect(radarWedgeArcs).toHaveLength(0);
   });
 });

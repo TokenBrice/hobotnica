@@ -1686,4 +1686,112 @@ describe("ConstellationField", () => {
     }
     expect(minDotGap).toBeGreaterThanOrEqual(20);
   });
+
+  it("stays idle at 0 RAF in Overdrive without active orbits, links, or alert beacons", () => {
+    const queue = new Map<number, FrameRequestCallback>();
+    let nextId = 1;
+    const raf = vi.fn((cb: FrameRequestCallback) => {
+      const id = nextId++;
+      queue.set(id, cb);
+      return id;
+    });
+    const caf = vi.fn((id: number) => {
+      queue.delete(id);
+    });
+    vi.stubGlobal("requestAnimationFrame", raf);
+    vi.stubGlobal("cancelAnimationFrame", caf);
+
+    const mockCtx = {
+      fillStyle: "",
+      strokeStyle: "",
+      lineWidth: 1,
+      lineCap: "butt",
+      globalAlpha: 1,
+      font: "",
+      textBaseline: "alphabetic",
+      save: vi.fn(),
+      restore: vi.fn(),
+      clearRect: vi.fn(),
+      fillRect: vi.fn(),
+      beginPath: vi.fn(),
+      closePath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      quadraticCurveTo: vi.fn(),
+      arc: vi.fn(),
+      fill: vi.fn(),
+      stroke: vi.fn(),
+      clip: vi.fn(),
+      drawImage: vi.fn(),
+      translate: vi.fn(),
+      scale: vi.fn(),
+      setTransform: vi.fn(),
+      setLineDash: vi.fn(),
+      fillText: vi.fn(),
+      measureText: vi.fn(() => ({ width: 40 })),
+      createRadialGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
+    };
+    vi.stubGlobal("CanvasRenderingContext2D", function () {});
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
+      mockCtx as unknown as CanvasRenderingContext2D,
+    );
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1200);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(720);
+
+    act(() => {
+      useCockpitStore.setState({ hudIntensity: "overdrive" });
+    });
+
+    const soloIdle = selectConstellationSystems({
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: { "proj-solo": makeProject({ id: "proj-solo", title: "solo-repo" }) },
+        threadsById: {
+          t1: makeThreadShell("t1", {
+            projectId: "proj-solo",
+            title: "Quiet orchestrator",
+            status: "idle",
+          }),
+        },
+      },
+      activeThread: createInitialActiveThreadState(),
+      subagentTelemetryByKey: {},
+      threadSubagentsByThreadId: {},
+      providers: [makeClaudeProvider()],
+    });
+    renderField({ systems: soloIdle });
+    expect(raf).not.toHaveBeenCalled();
+
+    const soloWithAlert = selectConstellationSystems({
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: { "proj-solo": makeProject({ id: "proj-solo", title: "solo-repo" }) },
+        threadsById: {
+          t1: makeThreadShell("t1", {
+            projectId: "proj-solo",
+            title: "Alert orchestrator",
+            status: "running",
+            activeRunId: "run-1",
+          }),
+        },
+      },
+      activeThread: createInitialActiveThreadState(),
+      subagentTelemetryByKey: {
+        s1: makeTelemetryEntry({
+          key: "s1",
+          owningThreadId: "t1",
+          subagentId: "s1",
+          childThreadId: null,
+          title: "approval-seat",
+          phase: "awaiting_approval",
+        }),
+      },
+      threadSubagentsByThreadId: {},
+      providers: [makeClaudeProvider()],
+    });
+    renderField({ systems: soloWithAlert });
+    expect(queue.size).toBe(1);
+  });
 });

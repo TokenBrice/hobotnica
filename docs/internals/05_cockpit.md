@@ -125,8 +125,9 @@ permanently banned. Overdrive (`data-hud="overdrive"`) uses two explicitly audit
      `@keyframes` block may animate only `transform` and `opacity`, every style rule is scoped under
      `[data-hud="overdrive"]`, and both `@media (prefers-reduced-motion: reduce)` (disabling all
      animations) and `@media (forced-colors: active)` are required.
-   - Inside Constellation, the 60fps 2D Canvas loop additionally renders Overdrive polar radar sweeps,
-     photon data-packets, and attention shockwave rings while visible and motion is enabled.
+   - Inside Constellation, the 60fps 2D Canvas loop additionally renders Overdrive photon
+     data-packets, rotating active-system compass arcs, and attention shockwave rings while visible
+     and motion is enabled.
 
 ## Escape arbitration
 

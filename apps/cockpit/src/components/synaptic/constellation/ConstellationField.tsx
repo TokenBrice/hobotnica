@@ -762,11 +762,26 @@ export function ConstellationField({
     [resolvePalette],
   );
 
-  /** Determines whether any moving system is unbraked, easing, or Overdrive War Room sweep is live. */
+  const hasOverdriveTimeEffects = useCallback((): boolean => {
+    const current = latestPropsRef.current;
+    if (!current.rich) return false;
+    if (current.scene.repoLinks.length > 0) return true;
+    if (current.selectedId !== null && current.inspectorPort !== null) return true;
+    for (const sys of current.scene.systems) {
+      for (const sat of sys.satellites) {
+        if (sat.state === "needs_you" || sat.state === "paused" || sat.state === "failed") {
+          return true;
+        }
+      }
+    }
+    return false;
+  }, []);
+
+  /** Determines whether any moving system is unbraked, easing, or an Overdrive effect is active. */
   const hasActiveKinematics = useCallback((): boolean => {
     const current = latestPropsRef.current;
     if (!current.allowMotion) return false;
-    if (current.rich && current.scene.systems.length > 0) return true;
+    if (hasOverdriveTimeEffects()) return true;
     if (!current.scene.hasMovingSatellites) return false;
     const brakes = brakeByThreadRef.current;
     const selectedBrakeThread =
@@ -784,22 +799,22 @@ export function ConstellationField({
       if (val < 0.999 || target === 0) return true;
     }
     return false;
-  }, []);
+  }, [hasOverdriveTimeEffects]);
 
   const startMotionLoopIfNeeded = useCallback(() => {
     if (rafRef.current !== null || !hasActiveKinematics()) return;
     const tick = (nowMs: number) => {
       rafRef.current = null;
       const current = latestPropsRef.current;
-      const hasOverdriveSweep = current.rich && current.scene.systems.length > 0;
-      if (!current.allowMotion || (!hasOverdriveSweep && !current.scene.hasMovingSatellites)) {
+      const hasOverdriveEffects = hasOverdriveTimeEffects();
+      if (!current.allowMotion || (!hasOverdriveEffects && !current.scene.hasMovingSatellites)) {
         lastTickMsRef.current = null;
         return;
       }
       const prevMs = lastTickMsRef.current ?? nowMs;
       lastTickMsRef.current = nowMs;
       const dt = Math.max(0, Math.min(0.05, (nowMs - prevMs) / 1000));
-      if (hasOverdriveSweep) {
+      if (current.rich) {
         overdriveTimeSecRef.current += dt;
       }
 
@@ -845,7 +860,7 @@ export function ConstellationField({
         setContextLost(true);
         return;
       }
-      if (anyMoving || anyEasing || hasOverdriveSweep) {
+      if (anyMoving || anyEasing || hasOverdriveEffects) {
         rafRef.current = requestAnimationFrame(tick);
       } else {
         // Every moving system has settled at brake=1: stop RAF for 0% idle CPU.
@@ -853,7 +868,7 @@ export function ConstellationField({
       }
     };
     rafRef.current = requestAnimationFrame(tick);
-  }, [hasActiveKinematics, paintLiveNow]);
+  }, [hasActiveKinematics, hasOverdriveTimeEffects, paintLiveNow]);
 
   // Drop cached surfaces on Activity hide/unmount so WebKitGTK reveal always repaints synchronously.
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- cancels pending animation frame and clears canvas caches on hide or unmount

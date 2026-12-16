@@ -97,7 +97,7 @@ export interface LivePaintOptions {
   readonly plateRects?: ReadonlyArray<StarScreenRect>;
   /** Precomputed shared collision-pill layout so Canvas drawing & hit-testing share exact rects. */
   readonly collisionPillLayout?: CollisionPillLayout;
-  /** Elapsed motion clock in seconds used by Overdrive radar sweeps, photon pulses, and shockwaves. */
+  /** Elapsed motion clock in seconds used by Overdrive photon pulses, compass rotation, and shockwaves. */
   readonly timeSec?: number | undefined;
 }
 
@@ -2250,37 +2250,6 @@ export function paintConstellationLive(
   }
 
   ctx.restore(); // end world transform
-
-  // Overdrive Orbital War Room sweeping polar radar wedge (screen-space, crisp vector sweep).
-  if (rich) {
-    const cx = width * 0.5;
-    const cy = height * 0.5;
-    const sweepR = Math.min(width, height) * 0.43;
-    const leadAngle = (timeSec * 0.46 - Math.PI / 2) % TAU;
-    const wedgeSpan = 0.62;
-    const slices = 10;
-    const step = wedgeSpan / slices;
-
-    ctx.save();
-    for (let i = 0; i < slices; i += 1) {
-      const a0 = leadAngle - (i + 1) * step;
-      const a1 = leadAngle - i * step;
-      const strength = 1 - i / slices;
-      ctx.beginPath();
-      ctx.moveTo(cx, cy);
-      ctx.arc(cx, cy, sweepR, a0, a1);
-      ctx.closePath();
-      ctx.fillStyle = rgba(tokens.cyan, 0.085 * strength * strength);
-      ctx.fill();
-    }
-    ctx.beginPath();
-    ctx.moveTo(cx, cy);
-    ctx.lineTo(cx + Math.cos(leadAngle) * sweepR, cy + Math.sin(leadAngle) * sweepR);
-    ctx.strokeStyle = rgba(tokens.cyan, 0.52);
-    ctx.lineWidth = 1.4;
-    ctx.stroke();
-    ctx.restore();
-  }
 
   // 2. Screen-space label placement pass (avoids covering star cores, satellites, beacons, or edges).
   const measureCtxText = (text: string, font: string): number => {
