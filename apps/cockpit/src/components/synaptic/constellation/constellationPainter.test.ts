@@ -1457,18 +1457,18 @@ describe("constellationPainter", () => {
     expect(atMinZoom.scale / 0.42).toBeCloseTo(1 / 0.85, 4);
   });
 
-  it("paints Overdrive polar backdrop rings, degree labels, and attention shockwaves without a radar sweep wedge", () => {
+  it("paints Overdrive attention shockwaves without a polar radar backdrop or sweeping wedge", () => {
     const palette = createStarPalette();
     const tacticalBg = makeMockCanvasContext();
     const overdriveBg = makeMockCanvasContext();
     paintStarfieldBackdrop(tacticalBg.ctx, 1280, 720, IDENTITY_CAMERA, { palette, rich: false });
     paintStarfieldBackdrop(overdriveBg.ctx, 1280, 720, IDENTITY_CAMERA, { palette, rich: true });
 
-    const drawnTexts = (overdriveBg.ctx.fillText as ReturnType<typeof vi.fn>).mock.calls.map(
-      (call) => call[0],
-    );
-    expect(drawnTexts).toEqual(expect.arrayContaining(["000°", "090°", "180°", "270°"]));
+    expect((overdriveBg.ctx.fillText as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(0);
     expect((tacticalBg.ctx.fillText as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(0);
+    expect((overdriveBg.ctx.arc as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(
+      (tacticalBg.ctx.arc as ReturnType<typeof vi.fn>).mock.calls.length,
+    );
 
     const source: ConstellationSourceState = {
       shell: {
