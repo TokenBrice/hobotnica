@@ -519,7 +519,7 @@ describe("RosterAlternatives", () => {
     expect(panel.querySelector("[data-alt-options-kept]")?.textContent).toContain("Reasoning");
     expect(panel.querySelector("[data-alt-options-kept]")?.textContent).toContain("Fast Mode");
     expect(panel.querySelector("[data-alt-readiness-delta]")?.textContent).toBe(
-      "Readiness · Check 2 items → Check 1 item",
+      "Readiness · Check 1 item → Ready for a draft",
     );
 
     // Switch back to Codex and explicitly apply to unsaved draft only.

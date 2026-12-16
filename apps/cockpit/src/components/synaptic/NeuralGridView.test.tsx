@@ -90,13 +90,6 @@ const GRID_CSS = NodeFS.readFileSync(
   "utf8",
 );
 
-/** Stroke colours of the lit segments on one dial track. */
-function litTrackStrokes(dial: Element, track: "primary" | "secondary"): ReadonlyArray<string> {
-  return Array.from(dial.querySelectorAll(`[data-track="${track}"] path`))
-    .filter((segment) => segment.getAttribute("stroke-opacity") === "1")
-    .map((segment) => segment.getAttribute("stroke") ?? "");
-}
-
 function seedStore(settings: WireServerSettings) {
   const updateSettings = vi.fn(async (input: { readonly patch: Partial<WireServerSettings> }) => {
     const next = { ...useCockpitStore.getState().settings!, ...input.patch };
@@ -163,7 +156,7 @@ describe("NeuralGridView", () => {
         true,
       );
       expect(document.activeElement?.getAttribute("data-diag-nav-instance")).toBe("work-codex");
-      expect(document.activeElement?.getAttribute("data-diag-nav")).toBe("limits");
+      expect(document.activeElement?.getAttribute("data-diag-nav")).toBe("connections");
       click(inspector().querySelector("[data-open-provider-settings]"));
       expect(getActiveProviderSettingsTarget()).toMatchObject({
         instanceId: "work-codex",
@@ -205,18 +198,16 @@ describe("NeuralGridView", () => {
     useCockpitStore.setState({ providers });
     render();
     try {
-      for (const [id, ring, cardState] of [
-        ["codex", "auth", "auth"],
-        ["broken", "off", "unavailable"],
+      for (const [id, expectedText, cardState] of [
+        ["codex", "Not authenticated", "auth"],
+        ["broken", "Unavailable", "unavailable"],
       ] as const) {
         const card = port(id);
         expect(card.dataset.cardState).toBe(cardState);
         expect(card.textContent).not.toContain("%");
         expect(card.hasAttribute("data-quota-exhausted")).toBe(false);
         click(card);
-        expect(
-          inspector().querySelector("[data-quota-ring]")?.getAttribute("data-quota-ring"),
-        ).toBe(ring);
+        expect(inspector().textContent).toContain(expectedText);
         click(inspector().querySelector("[data-open-provider-settings]"));
         expect(getActiveProviderSettingsTarget()).toMatchObject({
           instanceId: id,
@@ -280,6 +271,8 @@ describe("NeuralGridView", () => {
       expect(port(id).querySelector('[data-secondary-pool="Claude/GPT"]')?.textContent).toContain(
         "50%",
       );
+      // Clicking the default-model roster slot scopes the slot inspector to the limiting family.
+      click(container.querySelector('[data-roster-seat-card="provider-default"]'));
       expect(inspector().querySelector("[data-quota-family]")?.textContent).not.toContain(
         "claude-opus",
       );
@@ -323,9 +316,7 @@ describe("NeuralGridView", () => {
       modelRefreshErrors: { left: "Refresh interrupted" },
     });
     render();
-    expect(container.querySelector("[data-grid-roster-status]")?.textContent).toBe(
-      "Check capacity",
-    );
+    expect(container.querySelector("[data-grid-roster-status]")?.textContent).toBe("Tight");
     const warnings = container.querySelector("[data-plan-warnings]")!;
     expect(warnings.querySelectorAll('[data-warning="refresh-failed"]')).toHaveLength(3);
     for (const provider of providers)
@@ -335,7 +326,7 @@ describe("NeuralGridView", () => {
     expect(warnings.textContent).toContain("model refresh failed");
   });
 
-  it("renders all provider capacity cards with pace ticks, failover chain, inspector dial, and diagnostics", async () => {
+  it("renders provider capacity cards with pace ticks, slim failover strip, collapsible inspector, and diagnostics", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(T0_MS);
     const codex = makeProvider({
@@ -373,39 +364,31 @@ describe("NeuralGridView", () => {
     expect(ports.every((entry) => entry.tagName === "BUTTON")).toBe(true);
     expect(container.querySelector("[data-provider-mesh]")?.getAttribute("role")).toBe("group");
 
-    // Capacity card renders horizontal remaining bar with pace tick and behind-pace state.
+    // Capacity card renders horizontal remaining bar with passive pace tick and <= 20% Low quota state.
     expect(port("codex").dataset.cardState).toBe("low");
     expect(port("codex").textContent).toContain("12%");
     expect(port("codex").textContent).not.toContain("88%");
     expect(port("codex").querySelector("[data-pace-tick]")).not.toBeNull();
-    expect(port("codex").querySelector("[data-behind-pace-note]")?.textContent).toBe("Behind pace");
+    expect(port("codex").querySelector("[data-behind-pace-note]")).toBeNull();
 
-    // The first source is selected by default and inspected with its dual-track dial.
+    // Collapsible Inspector is closed by default so cards span full width; clicking a card opens it.
+    expect(port("codex").getAttribute("aria-pressed")).toBe("false");
+    expect(inspector()).toBeNull();
+    click(port("codex"));
     expect(port("codex").getAttribute("aria-pressed")).toBe("true");
     expect(inspector().dataset.inspectorKey).toBe("instance:codex");
-    const dial = inspector().querySelector<HTMLElement>(".syn-mesh-dial")!;
-    expect(dial.dataset.quotaRing).toBe("quota");
-    expect(dial.dataset.tone).toBe("warn");
-    expect(dial.title).toBe("12% of 5h session quota remaining");
-    const dialSvg = dial.querySelector("svg")!;
-    expect(dialSvg.getAttribute("aria-label")).toContain("5h left 12%");
-    expect(dialSvg.querySelector('[data-track="primary"]')?.getAttribute("data-lit")).toBe("3");
-    expect(litTrackStrokes(dialSvg, "primary")).toEqual(Array(3).fill("var(--status-needs-you)"));
-    expect(dialSvg.querySelector('[data-track="secondary"]')).toBeNull();
-    expect(inspector().textContent).toContain("CLI OK");
-    expect(inspector().textContent).toContain("5h resets in 2h 10m");
-    expect(inspector().textContent).toContain("Primary");
-    expect(inspector().querySelector('[role="meter"]')?.getAttribute("aria-valuenow")).toBe("12");
+    expect(inspector().textContent).toContain("12% left");
+    expect(inspector().textContent).toContain("Low quota");
+    expect(inspector().textContent).toContain("5h session · Resets in 2h 10m");
+    expect(inspector().textContent).toContain("#1 of 2");
+    expect(inspector().textContent).toContain("Codex → Claude");
 
     // Unknown quota renders hatched track stamped Unknown (never 0% exhausted).
     expect(port("claudeAgent").dataset.cardState).toBe("unknown");
     expect(port("claudeAgent").textContent).toContain("Unknown");
     expect(port("claudeAgent").hasAttribute("data-quota-exhausted")).toBe(false);
     click(port("claudeAgent"));
-    expect(inspector().querySelector<HTMLElement>(".syn-mesh-dial")?.dataset.quotaRing).toBe(
-      "ready",
-    );
-    expect(inspector().textContent).toContain("Failover 1");
+    expect(inspector().textContent).toContain("#2 of 2");
     expect(inspector().textContent).toContain(
       "Quota unreported. Check the provider before adding seats.",
     );
@@ -414,18 +397,20 @@ describe("NeuralGridView", () => {
     expect(port("gemini").textContent).toContain("Needs Auth");
     expect(port("gemini").textContent).toContain("Not authenticated");
     click(port("gemini"));
-    expect(inspector().querySelector<HTMLElement>(".syn-mesh-dial")?.dataset.quotaRing).toBe(
-      "auth",
-    );
+    expect(inspector().textContent).toContain("Not authenticated. Sign in before adding seats.");
 
-    const conduits = container.querySelectorAll("[data-failover-conduit]");
-    expect(conduits).toHaveLength(1);
-    expect(port("codex").querySelector("[data-failover-conduit]")?.textContent).toContain("on 429");
+    // Failover links live in the slim 429 Failover strip, not duplicated on calm card footers.
+    expect(
+      container.querySelectorAll("[data-failover-chain] [data-chain-link][data-linked]"),
+    ).toHaveLength(1);
 
-    // Diagnostics trigger in Hero header opens the Diagnostics terminal.
+    // Diagnostics trigger in command header opens the runtime-only Diagnostics console
+    // (1 idle link + 1 auth fault = 2 runtime issues; low quota on Codex is NOT counted here).
     const diagnostics = container.querySelector<HTMLDetailsElement>("[data-grid-diagnostics]")!;
     expect(diagnostics.open).toBe(false);
     expect(diagnostics.querySelector("[data-diagnostics-issues]")?.textContent).toBe("2 issues");
+    act(() => useCockpitStore.setState({ connectionState: "connected" }));
+    expect(diagnostics.querySelector("[data-diagnostics-issues]")?.textContent).toBe("1 issue");
     click(container.querySelector("[data-grid-open-diagnostics]"));
     expect(diagnostics.open).toBe(true);
     await act(async () => {
@@ -554,22 +539,17 @@ describe("NeuralGridView", () => {
       liveCount("gemini-work"),
       liveCount("ghost"),
       liveCount("unknown"),
-    ]).toEqual(["2", "2", "0", "0", "1", "1"]);
+    ]).toEqual(["2", "2", undefined, undefined, "1", "1"]);
     expect(port("codex").textContent).toContain("1 root · 1 seat · 1 paused");
 
     const total = (key: string) =>
-      container.querySelector(`[data-grid-total="${key}"] dd`)?.textContent;
-    // Child totals add up to the per-source counts, Unknown included; roots and paused stay apart.
-    expect([total("roots"), total("seats"), total("paused"), total("pending")]).toEqual([
-      "01",
-      "05",
-      "01",
-      "00",
-    ]);
+      container.querySelector(`[data-grid-total="${key}"] .syn-grid-kpi-val`)?.textContent;
+    // Active load combines running roots + active seats; zero-count conditional KPIs stay hidden.
+    expect([total("seats"), total("paused"), total("pending")]).toEqual(["6", "1", undefined]);
     expect(container.querySelector('[data-grid-total="unreported"]')).toBeNull();
     // Ghost and the ambiguous driver carry two seats no configured provider can claim.
-    expect(container.querySelector('[data-grid-total="unattributed"] dd')?.textContent).toBe("02");
-    expect(container.querySelector('[data-grid-total="providers"] dd')?.textContent).toBe("02/04");
+    expect(total("unattributed")).toBe("2");
+    expect(total("providers")).toBe("2/4");
 
     const consumers = Array.from(container.querySelectorAll<HTMLElement>("[data-grid-consumer]"));
     expect(consumers.map((entry) => entry.dataset.gridConsumer)).toEqual(["root-a", "root-b"]);
@@ -580,6 +560,7 @@ describe("NeuralGridView", () => {
       container.querySelector('[data-matrix-cell="root-a:instance:claudeAgent"]')?.textContent,
     ).toContain("2");
 
+    click(port("codex"));
     expect(
       inspector().querySelector('[data-affected-thread="root-a"] [data-share]')?.textContent,
     ).toBe("2 of 4 seats · root");
@@ -644,14 +625,16 @@ describe("NeuralGridView", () => {
     ]);
     render();
 
-    expect(container.querySelector('[data-grid-total="limited"] dd')?.textContent).toBe("01");
+    expect(
+      container.querySelector('[data-grid-total="limited"] .syn-grid-kpi-val')?.textContent,
+    ).toBe("1");
     const consumer = container.querySelector<HTMLElement>('[data-grid-consumer="limited"]')!;
     expect(consumer.hasAttribute("data-limited")).toBe(true);
     expect(port("claudeAgent").textContent).toContain("1 root · 1 limited");
     expect(
       container.querySelector('[data-matrix-cell="limited:instance:claudeAgent"]')?.textContent,
     ).toContain("429");
-    // The default provider inspector never fetches an offer.
+    // No offer is fetched while the collapsible inspector is closed.
     await flushMicrotasks();
     expect(getQuotaSwitchOffer).not.toHaveBeenCalled();
 
@@ -664,7 +647,7 @@ describe("NeuralGridView", () => {
     });
     const recovery = container.querySelector('[data-grid-recovery="limited"]')!;
     expect(recovery.querySelector("[data-failover-policy]")?.textContent).toContain(
-      "order codex → claudeAgent",
+      "Codex → Claude",
     );
     expect(getQuotaSwitchOffer).toHaveBeenCalledWith("limited");
     await act(async () => {
@@ -708,11 +691,11 @@ describe("NeuralGridView", () => {
     });
     expect(container.querySelector('[data-grid-recovery="limited"]')).not.toBeNull();
 
-    // The root recovers elsewhere and settles, then hits the limit again.
+    // The root recovers elsewhere and settles (inspector closes), then hits the limit again without resurrecting recovery.
     act(() => seedThreads([{ ...limited, status: "completed", lastErrorClass: null }]));
-    expect(inspector().dataset.gridInspector).toBe("source");
+    expect(inspector()).toBeNull();
     act(() => seedThreads([limited]));
-    expect(inspector().dataset.gridInspector).toBe("source");
+    expect(inspector()).toBeNull();
     expect(container.querySelector("[data-grid-recovery]")).toBeNull();
   });
 
@@ -750,8 +733,8 @@ describe("NeuralGridView", () => {
       ),
     ).toEqual(["root-b"]);
     const total = (key: string) =>
-      container.querySelector(`[data-grid-total="${key}"] dd`)?.textContent;
-    expect([total("unreported"), total("pending")]).toEqual(["02", "00"]);
+      container.querySelector(`[data-grid-total="${key}"] .syn-grid-kpi-val`)?.textContent;
+    expect([total("unreported"), total("pending")]).toEqual(["2", undefined]);
     click(container.querySelector('[data-grid-consumer="root-b"]'));
     expect(inspector().querySelector("[data-unreported-seats]")?.textContent).toContain(
       "2 more live seats not loaded yet",
@@ -761,7 +744,7 @@ describe("NeuralGridView", () => {
     expect(elsewhere.textContent).toContain("1 request in other projects");
     click(elsewhere);
     expect(container.querySelector<HTMLSelectElement>("[data-grid-scope]")?.value).toBe("");
-    expect(total("pending")).toBe("01");
+    expect(total("pending")).toBe("1");
     expect(container.querySelector("[data-grid-pending-elsewhere]")).toBeNull();
   });
 
@@ -783,6 +766,7 @@ describe("NeuralGridView", () => {
       }),
     ]);
     render();
+    click(port("codex"));
     click(inspector().querySelector('[data-provider-live-seat="deep"]'));
     expect(spies.selectThread).toHaveBeenCalledWith("root");
     expect(spies.setFleetRailOpen).toHaveBeenCalledWith("root", true);
@@ -966,6 +950,7 @@ describe("NeuralGridView", () => {
     expect(port("deepseek").textContent).toContain("$34.73");
     expect(port("deepseek").textContent).toContain("$0.00");
     expect(port("deepseek").querySelector("[data-quota-ring]")).toBeNull();
+    click(port("deepseek"));
     expect(inspector().textContent).toContain("Caelestia");
     expect(inspector().textContent).not.toContain("Quota unreported");
     expect(inspector().textContent).toContain("$0.00");
@@ -1025,9 +1010,12 @@ describe("NeuralGridView", () => {
       ],
     });
     render();
-    expect(inspector().textContent).toContain("7d resets in 1h");
+    expect(port("grok").textContent).toContain("1h");
+    click(port("grok"));
+    expect(inspector().textContent).toContain("Weekly · Resets in 1h");
     act(() => vi.advanceTimersByTime(60_000));
-    expect(inspector().textContent).toContain("7d resets in 59m");
+    expect(port("grok").textContent).toContain("59m");
+    expect(inspector().textContent).toContain("Weekly · Resets in 59m");
   });
 
   it("keeps the quota check age current with one timer and none while Grid is hidden", () => {
@@ -1055,6 +1043,7 @@ describe("NeuralGridView", () => {
         );
       });
     show("visible");
+    click(port("codex"));
     expect(freshness()).toBe("Checked 3m ago · provider report");
     expect(vi.getTimerCount()).toBe(1);
     act(() => vi.advanceTimersByTime(29_000));
@@ -1117,13 +1106,14 @@ describe("NeuralGridView", () => {
     useCockpitStore.setState({ providers: [makeProvider(), makeClaudeProvider()] });
     render();
 
-    // Always-live Roster Workbench is visible immediately with no mode wall.
+    // Always-live Roster Workbench uses compact horizontal tabs and flat 1-row footer.
     const tabs = Array.from(container.querySelectorAll<HTMLElement>('[role="tab"]'));
     expect(tabs.map((tab) => tab.dataset.rosterTab)).toEqual(["review-council", "security-sweep"]);
     expect(tabs[0]!.getAttribute("aria-selected")).toBe("true");
-    expect(tabs[0]!.querySelectorAll(".syn-roster-pip")).toHaveLength(3);
+    expect(tabs[0]!.textContent).toContain("Review Council");
+    expect(tabs[0]!.textContent).toContain("3");
     expect(container.querySelector('[data-wave-spec-hub="review-council"]')?.textContent).toContain(
-      "3 seats · 2 slots",
+      "Parallel · 2 · Wake when all settle",
     );
 
     const blueprint = container.querySelector('[data-roster-blueprint="review-council"]')!;
@@ -1135,7 +1125,7 @@ describe("NeuralGridView", () => {
     expect(planner.textContent).toContain("×2");
     expect(planner.textContent).toContain("Read only");
     expect(port("claudeAgent").querySelector("[data-planned-count]")?.textContent).toBe(
-      "2 planned seats",
+      "2 planned",
     );
     click(planner);
     expect(inspector().querySelector("[data-slot-order]")?.textContent).toBe(
@@ -1191,7 +1181,7 @@ describe("NeuralGridView", () => {
       },
     });
     expect(container.querySelector("[data-roster-inline-editor]")).toBeNull();
-    expect(container.querySelector('[data-wave-spec-hub="security-sweep"]')?.textContent).toContain(
+    expect(container.querySelector('[data-roster-tab="security-sweep"]')?.textContent).toContain(
       "Security Sweep Plus",
     );
   });
@@ -1479,16 +1469,17 @@ describe("NeuralGridView", () => {
     useCockpitStore.setState({ providers });
     render();
 
-    const hops = () =>
-      Array.from(container.querySelectorAll<HTMLElement>("[data-provider-card]")).map((entry) => [
-        entry.dataset.providerCard,
-        entry.querySelector("[data-failover-conduit]") !== null,
+    const linkedChainHops = () =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>("[data-failover-chain] [data-chain-hop]"),
+      ).map((step) => [
+        step.dataset.chainHop,
+        step.querySelector("[data-chain-link][data-linked]") !== null,
       ]);
-    expect(hops()).toEqual([
-      ["codex", true],
+    expect(linkedChainHops()).toEqual([
+      ["codex", false],
       ["claudeAgent", true],
-      ["codex-work", false],
-      ["gemini", false],
+      ["codex-work", true],
     ]);
     // Several instances of one driver show their instance ids.
     expect(port("codex-work").textContent).toContain("codex-work · codex");
@@ -1504,21 +1495,22 @@ describe("NeuralGridView", () => {
         }),
       });
     });
-    expect(hops()).toEqual([
-      ["codex", true],
-      ["codex-work", false],
+    expect(linkedChainHops()).toEqual([
+      ["codex", false],
+      ["codex-work", true],
       ["claudeAgent", false],
-      ["gemini", false],
     ]);
 
     act(() => {
       useCockpitStore.setState({ settings: makeSettings({ quotaFailoverMode: "manual" }) });
     });
-    expect(container.querySelectorAll("[data-failover-conduit]")).toHaveLength(0);
+    expect(
+      container.querySelectorAll("[data-failover-chain] [data-chain-link][data-linked]"),
+    ).toHaveLength(0);
     expect(container.querySelectorAll("[data-provider-card]")).toHaveLength(4);
   });
 
-  it("dials 5h outside, 7d inside, tones by the tightest window, and surfaces refresh errors", () => {
+  it("renders 5h and 7d bars, tones by the tightest window, and surfaces refresh errors", () => {
     const codex = makeProvider({
       usageLimits: {
         checkedAt: T0,
@@ -1556,18 +1548,12 @@ describe("NeuralGridView", () => {
     });
     render();
 
-    const dial = inspector().querySelector<HTMLElement>(".syn-mesh-dial")!;
-    expect(dial.title).toBe("5% of Weekly quota remaining");
-    expect(dial.dataset.tone).toBe("fail");
-    const label = dial.querySelector("svg")!.getAttribute("aria-label")!;
-    expect(label).toContain("5h left 60%");
-    expect(label).toContain("7d left 5%");
-    expect(dial.querySelector('[data-track="secondary"]')).not.toBeNull();
-    // The tightest window tones both tracks, so the roomy 5h ring still reads critical.
-    expect(litTrackStrokes(dial, "primary")).toEqual(Array(14).fill("var(--status-failed)"));
-    expect(litTrackStrokes(dial, "secondary")).toEqual(["var(--status-failed)"]);
     expect(port("codex").textContent).toContain("60%");
     expect(port("codex").textContent).toContain("5%");
+    expect(
+      port("codex").querySelector('[data-quota-row-window="7d"]')?.getAttribute("data-tone"),
+    ).toBe("fail");
+    click(port("codex"));
     expect(inspector().textContent).toContain("5h resets in 2h 7m");
     expect(inspector().textContent).toContain("7d resets in");
     expect(inspector().querySelector('[data-quota-window="7d"]')?.getAttribute("data-tone")).toBe(
@@ -1601,12 +1587,12 @@ describe("NeuralGridView", () => {
     );
   });
 
-  it("tones a behind-pace window amber in the dial, matching the topbar chip", () => {
+  it("keeps behind-pace windows above 20% calm with a passive pace tick and triggers Low quota at <= 20%", () => {
     vi.useFakeTimers();
     vi.setSystemTime(T0_MS);
     try {
-      // 73% used with 2h10m of the 5h window left is behind pace: the topbar shows 27% left in amber.
-      const claude = makeClaudeProvider({
+      // 73% used (27% remaining) with 2h10m left is behind pace, yet still above the 20% low threshold.
+      const claudeBehindPace = makeClaudeProvider({
         usageLimits: {
           checkedAt: T0,
           windows: [
@@ -1620,21 +1606,38 @@ describe("NeuralGridView", () => {
           ],
         },
       });
+      // 80% used (20% remaining) crosses the <= 20% low quota threshold.
+      const codexLow = makeProvider({
+        usageLimits: {
+          checkedAt: T0,
+          windows: [
+            {
+              id: "5h",
+              kind: "session",
+              label: "5h session",
+              usedPercent: 80,
+              resetsAt: "2026-11-27T12:10:00.000Z",
+            },
+          ],
+        },
+      });
       seedStore(makeSettings());
-      useCockpitStore.setState({ providers: [claude] });
+      useCockpitStore.setState({ providers: [claudeBehindPace, codexLow] });
       render();
 
-      expect(port("claudeAgent").dataset.cardState).toBe("low");
-      expect(port("claudeAgent").querySelector("[data-behind-pace-note]")?.textContent).toBe(
-        "Behind pace",
+      expect(port("claudeAgent").dataset.cardState).toBe("healthy");
+      expect(port("claudeAgent").textContent).toContain("27%");
+      expect(port("claudeAgent").textContent).not.toContain("Low quota");
+      expect(port("claudeAgent").querySelector("[data-pace-tick]")).not.toBeNull();
+      expect(port("claudeAgent").querySelector("[data-behind-pace-note]")).toBeNull();
+      click(port("claudeAgent"));
+      expect(inspector().querySelector("[data-pace-advisory]")?.textContent).toContain(
+        "Burn pace is ahead of window elapsed time",
       );
-      const dial = inspector().querySelector<HTMLElement>(".syn-mesh-dial")!;
-      expect(dial.title).toBe("27% of 5h session quota remaining");
-      expect(dial.dataset.tone).toBe("warn");
-      const svg = dial.querySelector("svg")!;
-      expect(svg.getAttribute("aria-label")).toContain("5h left 27%");
-      expect(litTrackStrokes(svg, "primary")).toEqual(Array(6).fill("var(--status-needs-you)"));
-      expect(svg.textContent).toContain("27%");
+
+      expect(port("codex").dataset.cardState).toBe("low");
+      expect(port("codex").textContent).toContain("Low quota");
+      expect(port("codex").textContent).toContain("20%");
     } finally {
       vi.useRealTimers();
     }
@@ -1668,7 +1671,7 @@ describe("NeuralGridView", () => {
     ]);
     expect(tabs[1]!.textContent).toContain("hobotnica.json");
     expect(tabs[2]!.textContent).toContain("shadowed");
-    expect(container.textContent).toContain("1 saved roster · 2 from hobotnica.json");
+    expect(container.textContent).toContain("2 from hobotnica.json");
 
     click(tabs[1]);
     const hub = container.querySelector('[data-wave-spec-hub="repo-audit"]')!;
@@ -1845,6 +1848,7 @@ describe("NeuralGridView", () => {
     // Only t-2 is a listed root; t-1 reports seats while its owner is not loaded.
     seedThreads([makeNavThread("t-2", "proj-1", { title: "Planner root" })]);
     render();
+    click(port("codex"));
     const chip = (key: string) =>
       inspector().querySelector<HTMLElement>(`[data-provider-live-seat="${key}"]`)!;
     expect(
@@ -1992,7 +1996,7 @@ describe("NeuralGridView", () => {
         ],
       },
     });
-    expect(container.querySelector('[data-wave-spec-hub="security-sweep"]')?.textContent).toContain(
+    expect(container.querySelector('[data-roster-tab="security-sweep"]')?.textContent).toContain(
       "Security Sweep Restored",
     );
   });
@@ -2177,7 +2181,7 @@ describe("NeuralGridView", () => {
     ]);
     render();
 
-    expect(port("codex").getAttribute("aria-pressed")).toBe("true");
+    expect(port("codex").getAttribute("aria-pressed")).toBe("false");
     click(container.querySelector('[data-grid-consumer="root-b"]'));
     expect(port("claudeAgent").hasAttribute("data-lit")).toBe(true);
     expect(port("codex").hasAttribute("data-lit")).toBe(false);
@@ -2188,7 +2192,7 @@ describe("NeuralGridView", () => {
     seedStore(makeSettings({ teamRosters: [REVIEW_COUNCIL, SECURITY_SWEEP] }));
     render();
     const tablist = container.querySelector<HTMLElement>('[role="tablist"]')!;
-    expect(tablist.getAttribute("aria-orientation")).toBe("vertical");
+    expect(tablist.getAttribute("aria-orientation")).toBe("horizontal");
     const tabs = () => Array.from(container.querySelectorAll<HTMLElement>('[role="tab"]'));
     const key = (target: Element, value: string) =>
       act(() => {
@@ -2327,7 +2331,7 @@ describe("NeuralGridView", () => {
       expect(container.querySelector("[data-grid-exhausted]")?.textContent).toBe("1");
       expect(container.querySelector("[data-grid-refresh-failed]")?.textContent).toBe("1");
       expect(container.querySelector("[data-grid-roster-status]")?.textContent).toBe(
-        "Cannot run as planned",
+        "1 slot blocked",
       );
 
       // GLM card renders both 5H/7D horizontal bars with tighter 7D emphasized and planned seats visible.
@@ -2337,7 +2341,7 @@ describe("NeuralGridView", () => {
         glmCard.querySelector('[data-quota-row-window="7d"]')?.hasAttribute("data-tightest"),
       ).toBe(true);
       expect(glmCard.querySelector('[data-quota-row-window="7d"]')?.textContent).toContain("34%");
-      expect(glmCard.querySelector("[data-planned-count]")?.textContent).toBe("4 planned seats");
+      expect(glmCard.querySelector("[data-planned-count]")?.textContent).toBe("4 planned");
 
       // DeepSeek card renders USD balance ledger with explicit No daily reading (never $0.00).
       const deepseekCard = port("deepseek");
@@ -2377,12 +2381,13 @@ describe("NeuralGridView", () => {
       click(container.querySelector('[data-grid-consumer="unloaded-root"]'));
       expect(inspector().querySelector('[data-next-step="unknown-owner"]')).not.toBeNull();
 
-      // Antigravity card applies Claude/GPT family for claude-opus AND displays secondary Gemini pool!
-      expect(port("antigravity").dataset.modelFamily).toBe("Claude/GPT");
-      expect(port("antigravity").textContent).toContain("5%");
+      // Live Antigravity card stays decoupled from roster preview (default Gemini family + Claude/GPT secondary pool chip),
+      // while clicking the Claude/GPT roster slot scopes SlotInspector to Claude/GPT.
+      expect(port("antigravity").dataset.modelFamily).toBe("Gemini");
+      expect(port("antigravity").textContent).toContain("85%");
       expect(
-        port("antigravity").querySelector('[data-secondary-pool="Gemini"]')?.textContent,
-      ).toContain("85%");
+        port("antigravity").querySelector('[data-secondary-pool="Claude/GPT"]')?.textContent,
+      ).toContain("5%");
       click(container.querySelector('[data-roster-seat-card="family"]'));
       expect(inspector().querySelector('[data-quota-family="Claude/GPT"]')).not.toBeNull();
       expect(
@@ -2396,19 +2401,17 @@ describe("NeuralGridView", () => {
           ?.hasAttribute("data-tightest"),
       ).toBe(true);
 
-      // PlanReadiness warnings expose traceability attributes and Compare Alternatives never writes settings.
+      // Quota warnings stay out of runtime-only Diagnostics and Compare Alternatives never writes settings.
       const exhaustedWarning = container.querySelector<HTMLElement>(
         '[data-plan-warnings] [data-warning="quota-exhausted"]',
       )!;
       expect(exhaustedWarning.dataset.warningSource).toBe("instance:claudeAgent");
       expect(exhaustedWarning.dataset.warningSlot).toBe("writing");
       expect(exhaustedWarning.dataset.warningProvider).toBe("claudeAgent");
-      expect(exhaustedWarning.dataset.warningDiagnostics).toBe("provider-health");
+      expect(exhaustedWarning.dataset.warningDiagnostics).toBeUndefined();
+      expect(exhaustedWarning.querySelector("[data-show-diagnostics]")).toBeNull();
       expect(exhaustedWarning.dataset.warningSettingsTab).toBe("providers");
       const originalSettings = useCockpitStore.getState().settings;
-      click(exhaustedWarning.querySelector("[data-show-diagnostics]"));
-      expect(document.activeElement?.getAttribute("data-diag-nav-instance")).toBe("claudeAgent");
-      expect(document.activeElement?.getAttribute("data-diag-nav")).toBe("limits");
       click(exhaustedWarning.querySelector("[data-compare-warning]"));
       expect(
         container.querySelector("[data-roster-alternatives]")?.getAttribute("data-slot-id"),
@@ -2434,7 +2437,7 @@ describe("NeuralGridView", () => {
     );
   });
 
-  it("scopes SourceInspector QuotaDial to the active model family and clears expired pace ticks/LOW state", () => {
+  it("scopes SlotInspector to the slot model family, keeps live cards stable, and clears expired pace ticks", () => {
     vi.useFakeTimers();
     const expiredReset = new Date(T0_MS + 2 * 3_600_000).toISOString();
     // Advance now past the 5h window reset while still within the 6h fresh reading window.
@@ -2532,12 +2535,25 @@ describe("NeuralGridView", () => {
         container.querySelector('[data-roster-seat-card="s-cx"] .syn-grid-flag')?.textContent,
       ).toBe("25% left");
 
-      // SourceInspector QuotaDial for Antigravity reflects the scoped Claude/GPT 0% window, not Gemini 90%.
-      click(port("antigravity"));
-      const dial = inspector().querySelector<HTMLElement>(".syn-mesh-dial")!;
-      expect(dial.hasAttribute("data-exhausted")).toBe(true);
-      expect(dial.getAttribute("title")).toContain("0%");
-      expect(dial.getAttribute("title")).not.toContain("90%");
+      // Live Antigravity card stays on its default Gemini pool (90%) with the exhausted Claude/GPT secondary pool chip,
+      // while clicking the roster slot opens SlotInspector scoped to Claude/GPT (0%).
+      expect(port("antigravity").dataset.modelFamily).toBe("Gemini");
+      expect(port("antigravity").textContent).toContain("90%");
+      expect(
+        port("antigravity").querySelector('[data-secondary-pool="Claude/GPT"]')?.textContent,
+      ).toContain("0%");
+      click(container.querySelector('[data-roster-seat-card="s-ag"]'));
+      expect(inspector().querySelector('[data-quota-family="Claude/GPT"]')).not.toBeNull();
+      expect(
+        inspector()
+          .querySelector('[data-quota-window="third-party-5h"]')
+          ?.hasAttribute("data-exhausted"),
+      ).toBe(true);
+      expect(
+        inspector()
+          .querySelector('[data-quota-window="gemini-5h"]')
+          ?.getAttribute("data-applicable"),
+      ).toBe("false");
 
       // Codex with expired resetsAt clears pace tick and is healthy (not stuck in low/behind-pace).
       const codexCard = port("codex");
@@ -2631,6 +2647,8 @@ describe("NeuralGridView", () => {
     const row = matrix.querySelector<HTMLTableRowElement>("tbody tr")!;
     expect(row.hasAttribute("aria-selected")).toBe(false);
     const colBtn = matrix.querySelector<HTMLButtonElement>('thead button[aria-label="Codex"]')!;
+    expect(colBtn.getAttribute("aria-pressed")).toBe("false");
+    click(colBtn);
     expect(colBtn.getAttribute("aria-pressed")).toBe("true");
     click(matrix.querySelector('[data-grid-consumer="root-a"]'));
     expect(row.hasAttribute("data-selected")).toBe(true);
@@ -2673,5 +2691,122 @@ describe("NeuralGridView", () => {
       cards[1]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
     });
     expect(document.activeElement).toBe(cards[0]);
+  });
+
+  it("toggles collapsible Inspector via click, close button and Escape with focus restoration", () => {
+    seedStore(makeSettings());
+    useCockpitStore.setState({
+      connectionState: "connected",
+      providers: [makeProvider(), makeClaudeProvider()],
+    });
+    render();
+
+    // Closed by default so cards span 100% width.
+    expect(inspector()).toBeNull();
+    expect(container.querySelector("[data-inspector-open]")).toBeNull();
+
+    // Click opens, second click toggles closed.
+    port("codex").focus();
+    click(port("codex"));
+    expect(inspector().dataset.inspectorKey).toBe("instance:codex");
+    expect(container.querySelector('[data-inspector-open="true"]')).not.toBeNull();
+    click(port("codex"));
+    expect(inspector()).toBeNull();
+
+    // Close button closes and restores focus to the trigger card.
+    port("claudeAgent").focus();
+    click(port("claudeAgent"));
+    expect(inspector().dataset.inspectorKey).toBe("instance:claudeAgent");
+    click(inspector().querySelector("[data-close-inspector]"));
+    expect(inspector()).toBeNull();
+    expect(document.activeElement).toBe(port("claudeAgent"));
+
+    // Escape closes the Inspector and stops propagation so Grid itself stays open.
+    port("codex").focus();
+    click(port("codex"));
+    expect(inspector()).not.toBeNull();
+    const escape = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      window.dispatchEvent(escape);
+    });
+    expect(escape.defaultPrevented).toBe(true);
+    expect(inspector()).toBeNull();
+    expect(document.activeElement).toBe(port("codex"));
+  });
+
+  it("deduplicates FailoverPolicy chain, opens provider settings from Configure, hides idle routing columns by default, and refreshes from command bar", async () => {
+    const antigravity = makeGridAntigravityProvider();
+    const deepseek = makeGridDeepseekProvider();
+    const glm = makeGridGlmProvider({ instanceId: "glm-acp", displayName: "GLM" });
+    const codex = makeProvider({ instanceId: "codex", displayName: "Codex" });
+    const refreshProviders = vi.fn(async () => [antigravity, deepseek, glm, codex]);
+
+    // Raw settings intentionally duplicate antigravity in quotaFailoverChain to verify deduplication.
+    seedStore(
+      makeSettings({
+        quotaFailoverMode: "cross-provider",
+        defaultModelSelection: { instanceId: "antigravity", model: "gemini-4-neon" },
+        quotaFailoverChain: [
+          { instanceId: "deepseek", model: "deepseek-chat" },
+          { instanceId: "glm-acp", model: "glm-5" },
+          { instanceId: "antigravity", model: "gemini-4-neon" },
+        ],
+      }),
+    );
+    useCockpitStore.setState({
+      connectionState: "connected",
+      providers: [antigravity, deepseek, glm, codex],
+      refreshProviders,
+      subagentTelemetryByKey: {
+        s1: makeTelemetryEntry({
+          key: "s1",
+          subagentId: "s1",
+          owningThreadId: "root-a",
+          providerInstanceId: "glm-acp",
+          providerDriver: "glm",
+        }),
+      },
+    });
+    seedThreads([makeNavThread("root-a", "proj-1", { title: "Subpolar specs" })]);
+    const onOpenSettingsTab = vi.fn();
+    render({ onOpenSettingsTab });
+
+    // Top command bar Refresh triggers provider refresh directly from the main view.
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>("[data-grid-refresh]")!.click();
+      await Promise.resolve();
+    });
+    await flushMicrotasks();
+    expect(refreshProviders).toHaveBeenCalledWith({ fresh: true, refreshModels: true });
+
+    // Slim Failover Strip Configure button opens Provider settings tab.
+    click(container.querySelector("[data-failover-configure]"));
+    expect(onOpenSettingsTab).toHaveBeenCalledWith("providers");
+
+    // Inspector FailoverPolicy reports 1-based #3 of 3 matching the card/strip, without duplicate Antigravity.
+    click(port("glm-acp"));
+    const policyText = inspector().querySelector("[data-failover-policy]")?.textContent ?? "";
+    expect(policyText).toContain("#3 of 3");
+    expect(policyText).toContain("Antigravity → DeepSeek → GLM");
+    expect(policyText.match(/Antigravity/gu)).toHaveLength(1);
+
+    // Live Routing hides the 3 idle provider columns by default and expands/collapses on demand.
+    const matrix = container.querySelector("[data-routing-matrix]")!;
+    const colLabels = () =>
+      Array.from(matrix.querySelectorAll<HTMLButtonElement>("thead button[aria-label]")).map(
+        (btn) => btn.getAttribute("aria-label"),
+      );
+    expect(colLabels()).toEqual(["GLM"]);
+    const idleToggle = matrix.querySelector<HTMLButtonElement>("[data-routing-toggle-idle]")!;
+    expect(idleToggle.textContent).toContain("+3 idle providers");
+    click(idleToggle);
+    expect(colLabels()).toEqual(["Antigravity", "DeepSeek", "GLM", "Codex"]);
+    expect(idleToggle.textContent).toContain("Hide idle providers");
+    click(idleToggle);
+    expect(colLabels()).toEqual(["GLM"]);
   });
 });

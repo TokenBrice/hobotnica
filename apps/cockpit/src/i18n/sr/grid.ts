@@ -1,11 +1,5 @@
 import type { Messages } from "../index.ts";
 
-const ALLOWANCE_EXHAUSTED_COUNT = {
-  one: "{count} квота исцрпљена",
-  few: "{count} квоте исцрпљене",
-  other: "{count} квота исцрпљено",
-};
-
 const ACTIVE_MISSION_COUNT = {
   one: "{count} активна мисија",
   few: "{count} активне мисије",
@@ -30,12 +24,6 @@ const SEAT_COUNT = {
   other: "{count} места",
 };
 
-const SLOT_COUNT = {
-  one: "{count} слот",
-  few: "{count} слота",
-  other: "{count} слотова",
-};
-
 const ROOT_COUNT = {
   one: "{count} корен",
   few: "{count} корена",
@@ -54,28 +42,22 @@ const LIMITED_ROOT_COUNT = {
   other: "{count} ограничених корена",
 };
 
-const PLANNED_SEAT_COUNT = {
-  one: "{count} планирано место",
-  few: "{count} планирана места",
-  other: "{count} планираних места",
+const PLANNED_COUNT = {
+  one: "{count} планирано",
+  few: "{count} планирана",
+  other: "{count} планираних",
 };
 
-const SAVED_ROSTER_COUNT = {
-  one: "{count} сачуван састав",
-  few: "{count} сачувана састава",
-  other: "{count} сачуваних састава",
+const IDLE_PROVIDER_COUNT = {
+  one: "+{count} неактиван провајдер",
+  few: "+{count} неактивна провајдера",
+  other: "+{count} неактивних провајдера",
 };
 
 const CHECK_ITEM_COUNT = {
   one: "Проверите {count} ставку",
   few: "Проверите {count} ставке",
   other: "Проверите {count} ставки",
-};
-
-const CAPACITY_ALERTS = {
-  one: "{count} упозорење о капацитету",
-  few: "{count} упозорења о капацитету",
-  other: "{count} упозорења о капацитету",
 };
 
 const ISSUE_COUNT = {
@@ -111,15 +93,10 @@ const UNREPORTED_LIVE_SEAT = {
 export default {
   // Capacity posture, active-row scales, prepaid states, and next steps
   "{connected}/{total}": "{connected}/{total}",
-  "{count} allowance exhausted": ALLOWANCE_EXHAUSTED_COUNT,
-  "{count} allowances exhausted": ALLOWANCE_EXHAUSTED_COUNT,
-  "Cannot run as planned": "Није спремно по плану",
-  "Can run this roster": "Може да покрене састав",
   "Resets now": "Ресетује се сада",
   "Resets in {time}": "Ресетује се за {time}",
   stale: "застарело",
   "USD balance": "USD стање",
-  "Today, estimated": "Данас, процена",
   "Top-up": "Допуна",
   "Top-up detected": "Уочена допуна",
   "No daily reading": "Нема дневног очитавања",
@@ -225,7 +202,7 @@ export default {
     other: "пре {count} дана",
   },
 
-  // Health, failover, connection, and dial copy
+  // Health, failover, connection, and quota readout copy
   "CLI OK": "CLI у реду",
   "Needs Auth": "Потребна пријава",
   Unavailable: "Недоступно",
@@ -235,19 +212,14 @@ export default {
   Manual: "Ручно",
   "Same-driver": "Исти драјвер",
   "Cross-provider": "Између провајдера",
-  "Auto 429": "Ауто 429",
   Live: "Уживо",
   Connecting: "Повезивање",
   Reconnecting: "Поновно повезивање",
   "Signed out": "Одјављено",
   Offline: "Ван мреже",
-  Quota: "Квота",
   ready: "спремно",
   auth: "пријава",
   off: "искљ.",
-  "{window} left": "{window} остало",
-  "{percent}% of {window} quota remaining": "Преостало {percent}% квоте за {window}",
-  "{status}, no quota window reported": "{status}, ниједан прозор квоте није пријављен",
   "{window} remaining": "Преостало за {window}",
   "{percent}% left": "{percent}% преостало",
   "{percent}% left · {window}": "преостало {percent}% · {window}",
@@ -280,27 +252,27 @@ export default {
   "{provider} has no reported quota": "{provider} нема пријављену квоту",
   "{slot} writes in a shared checkout": "{slot} уписује у заједничку радну копију",
 
-  // Grid header, capacity matrix, failover chain, routing matrix, and totals
-  "Capacity · Quotas · Failover · Rosters": "Капацитет · Квоте · Пребацивање · Састави",
+  // Grid header, capacity matrix, failover strip, routing matrix, and totals
   "Project scope": "Опсег пројекта",
-  "Providers OK": "Провајдери у реду",
+  Refresh: "Освежи",
+  "Providers ready": "Провајдери спремни",
   "Active load": "Активно оптерећење",
+  "Active seats": "Активна места",
+  "Not loaded": "Није учитано",
+  Unattributed: "Неприписано",
+  "In use": "У употреби",
+  Requests: "Захтеви",
   "Provider capacity matrix": "Матрица капацитета провајдера",
-  Healthy: "Исправно",
-  "#1 Primary": "#1 Примарни",
-  "#{rank} Failover": "#{rank} Резерва",
-  "Prepaid API": "Припејд API",
   "CLI does not report quota windows": "Овај CLI не пријављује прозоре квоте",
   "On 429 → #{rank} {provider}": "Код 429 → #{rank} {provider}",
   "Fallback for #{rank} on 429": "Резерва за #{rank} код 429",
-  "Behind pace": "Брже од темпа",
-  "Caelestia ledger": "Caelestia књига",
-  "CLI OK · External metering": "CLI у реду · Спољно мерење",
-  "{family} pool": "{family} квота",
+  "+1 pool {percent}%": "+1 квота {percent}%",
+  "{count} planned": PLANNED_COUNT,
   "Failover chain": "Ланац пребацивања",
-  "Failover chain · HTTP 429": "Ланац пребацивања · HTTP 429",
+  "429 Failover": "429 пребацивање",
   "Failover policy": "Политика пребацивања",
   "No failover chain configured.": "Ланац пребацивања није подешен.",
+  Configure: "Подеси",
   Off: "Искљ.",
   "429 fallback": "429 резерва",
   "Next on 429": "Следећи код 429",
@@ -314,22 +286,18 @@ export default {
   "Mission / Thread": "Мисија / Нит",
   Total: "Укупно",
   "{mission} on {provider}: {count}": "{mission} на {provider}: {count}",
+  "+{count} idle provider": IDLE_PROVIDER_COUNT,
+  "+{count} idle providers": IDLE_PROVIDER_COUNT,
+  "Hide idle providers": "Сакриј неактивне провајдере",
   draft: "нацрт",
   "{count} request in other projects · show all": REQUEST_ELSEWHERE,
   "{count} requests in other projects · show all": REQUEST_ELSEWHERE,
-  Roots: "Корени",
-  "Active seats": "Активна места",
-  "Not loaded": "Није учитано",
-  Unattributed: "Неприписано",
-  Requests: "Захтеви",
-  "Providers in use": "Провајдери у употреби",
   Seats: "Места",
   Checks: "Провере",
   "Planned roster distribution": "Планирана расподела састава",
   Projects: "Пројекти",
-  Standby: "У приправности",
   Inspector: "Инспектор",
-  "Select a provider, mission, or roster slot.": "Изаберите провајдера, мисију или слот састава.",
+  "Close inspector": "Затвори инспектор",
 
   // Empty and idle states
   "No provider CLIs reported": "Ниједан CLI провајдера није пријављен",
@@ -345,16 +313,12 @@ export default {
   // Ports, statuses, and counts
   "{count} seat": SEAT_COUNT,
   "{count} seats": SEAT_COUNT,
-  "{count} slot": SLOT_COUNT,
-  "{count} slots": SLOT_COUNT,
   "{count} root": ROOT_COUNT,
   "{count} roots": ROOT_COUNT,
   "{count} thread": THREAD_COUNT,
   "{count} threads": THREAD_COUNT,
   "{count} limited root": LIMITED_ROOT_COUNT,
   "{count} limited roots": LIMITED_ROOT_COUNT,
-  "{count} planned seat": PLANNED_SEAT_COUNT,
-  "{count} planned seats": PLANNED_SEAT_COUNT,
   "{share} of {count} seat": "{share} од {count} места",
   "{share} of {count} seats": "{share} од {count} места",
   root: "корен",
@@ -386,7 +350,6 @@ export default {
   "Attribution unknown": "Приписивање непознато",
   "{mode} · hand off on HTTP 429 quota exhaustion":
     "{mode} · пребацивање при исцрпљивању квоте (HTTP 429)",
-  "on 429": "код 429",
   "Model refresh failed: {reason}": "Освежавање модела није успело: {reason}",
   Worktree: "Радно стабло",
   "Own worktree": "Сопствено радно стабло",
@@ -400,7 +363,7 @@ export default {
   "Open {title} in Synapse": "Отвори {title} у Синапси",
 
   // Inspectors and consumer index
-  "Quota remaining": "Преостала квота",
+  "Provider inspector": "Инспектор провајдера",
   Attribution: "Приписивање",
   "Not authenticated. Sign in before adding seats.":
     "Нисте пријављени. Пријавите се пре додавања места.",
@@ -409,16 +372,15 @@ export default {
   "This CLI does not report quota windows.": "Овај CLI не пријављује прозоре квоте.",
   "Quota unreported. Check the provider before adding seats.":
     "Квота није пријављена. Проверите провајдера пре додавања места.",
+  "Burn pace is ahead of window elapsed time": "Потрошња је бржа од протеклог времена прозора",
   "Last known value · connection {state}": "Последња позната вредност · веза: {state}",
   "Checked {age} · {source}": "Проверено {age} · {source}",
   "at an unknown time": "у непознато време",
   "provider report": "извештај провајдера",
   "latest refresh failed": "последње освежавање није успело",
-  "Policy · {mode}": "Политика · {mode}",
-  Primary: "Примарни",
-  "Failover {rank}": "Резерва {rank}",
+  "429 order · {mode}": "429 редослед · {mode}",
+  "#{rank} of {total}": "#{rank} од {total}",
   "not in the chain": "није у ланцу",
-  "order {order}": "редослед {order}",
   "Seats report instance {instance}, which no configured provider matches.":
     "Места пријављују инстанцу {instance}, која не одговара ниједном подешеном провајдеру.",
   "Seats reported a driver without exactly one matching instance, so their provider is unknown.":
@@ -471,8 +433,6 @@ export default {
     "„{keyword}” одговара саставу {roster} у овом пројекту",
   '"{keyword}" resolves to another roster in this project':
     "„{keyword}” одговара другом саставу у овом пројекту",
-  "Wave spec": "Спецификација таласа",
-  "{seats} · {slots}": "{seats} · {slots}",
   "Parallel · {parallel} · {wakePolicy}": "Паралелно · {parallel} · {wakePolicy}",
   all: "све",
   "Defined in {project} hobotnica.json (read-only)":
@@ -490,8 +450,6 @@ export default {
   "{count} slots blocked": BLOCKED_SLOT_COUNT,
   Tight: "Тесно",
   Swap: "Замени",
-  "{count} saved roster": SAVED_ROSTER_COUNT,
-  "{count} saved rosters": SAVED_ROSTER_COUNT,
   "{count} from hobotnica.json": "{count} из hobotnica.json",
   "New Roster": "Нови састав",
   "Manage in Settings": "Управљај у Подешавањима",
@@ -518,12 +476,12 @@ export default {
   // Diagnostics drawer
   Diagnostics: "Дијагностика",
   "Show Diagnostics for {instance}": "Прикажи дијагностику за {instance}",
-  "Check capacity": "Проверите капацитет",
   "Limits & routing": "Ограничења и усмеравање",
   "No reported issues": "Нема пријављених проблема",
   "{count} issue": ISSUE_COUNT,
   "{count} issues": ISSUE_COUNT,
   "Provider health": "Здравље провајдера",
+  "Provider runtimes": "Извршавање провајдера",
   "{count} model refresh failed": MODEL_REFRESH_FAILED,
   "{count} model refreshes failed": MODEL_REFRESH_FAILED,
   "Refreshing...": "Освежавање...",
@@ -534,6 +492,9 @@ export default {
   ENDPOINT: "КРАЈЊА ТАЧКА",
   "Auth policy · {policy}": "Политика пријаве · {policy}",
   "Auth policy pending": "Политика пријаве на чекању",
+  "No telemetry · ~/.t3 isolated · Per-thread MCP auth":
+    "Без телеметрије · ~/.t3 изоловано · MCP пријава по нити",
+  Details: "Детаљи",
   "OUTBOUND POLICY": "ИЗЛАЗНА ПОЛИТИКА",
   "Enforced by source tests at build time. This view does not measure traffic.":
     "Обезбеђено тестовима изворног кода при изградњи. Овај приказ не мери саобраћај.",
@@ -553,6 +514,8 @@ export default {
   "Loopback relay · Wayland presence off": "Локални релеј · Wayland присуство искључено",
   Bridge: "Мост",
   "Service release": "Издање сервиса",
+  Synced: "Усклађено",
+  "Cockpit {bundle} = Server {live}": "Интерфејс {bundle} = Сервер {live}",
   "Version pending": "Верзија на чекању",
   "Update staged": "Ажурирање припремљено",
   "A newer cockpit bundle is live on the server": "Новија верзија интерфејса је активна на серверу",
@@ -657,15 +620,7 @@ export default {
   "No changes to provider counts.": "Нема промена у броју места по провајдерима.",
   "Brief kept": "Упутство сачувано",
   "Schema kept": "Шема сачувана",
-  "Links OK": "Везе у реду",
-  "{count} capacity alert": CAPACITY_ALERTS,
-  "{count} capacity alerts": CAPACITY_ALERTS,
-  "Balance empty": "Стање испражњено",
   "Low quota": "Ниска квота",
-  "Quota probe failed": "Провера квоте неуспешна",
-  "dashboard cache": "кеш контролне табле",
   Connection: "Веза",
-  Limits: "Ограничења",
   "Open {name} in Connections": "Отвори {name} у Везама",
-  "Open {name} in Limits & routing": "Отвори {name} у Ограничењима и усмеравању",
 } satisfies Messages;

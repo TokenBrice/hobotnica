@@ -8,7 +8,6 @@ import { useCockpitTestRoot } from "../../testUtils/cockpitFixtures.ts";
 import {
   BlastRadiusRadar,
   DiffTapeBar,
-  DualTrackQuotaDial,
   HudLedMeter,
   NeuralTapeSpark,
   resolveQuotaTone,
@@ -84,33 +83,11 @@ describe("SynapticMeters", () => {
     expect(cells("lit")).toBe(8);
   });
 
-  it("draws a dual-track quota dial with auto tones and a centered status", () => {
+  it("resolves quota meter tones from percent thresholds unless overridden", () => {
     expect(resolveQuotaTone(95)).toBe("critical");
     expect(resolveQuotaTone(80)).toBe("warn");
     expect(resolveQuotaTone(10)).toBe("default");
     expect(resolveQuotaTone(95, "success")).toBe("success");
-
-    render(
-      <DualTrackQuotaDial
-        primaryWindow={{ percent: 50, label: "5h" }}
-        secondaryWindow={{ percent: 80, label: "Week" }}
-        status="Live"
-        ariaLabel="Claude quota"
-      />,
-    );
-    const dial = container.querySelector('svg[role="img"]')!;
-    expect(dial.getAttribute("aria-label")).toBe("Claude quota, 5h 50%, Week 80%, Live");
-    expect(container.querySelector('[data-track="primary"]')?.getAttribute("data-lit")).toBe("12");
-    expect(container.querySelector('[data-track="secondary"]')?.getAttribute("data-lit")).toBe(
-      "19",
-    );
-    expect(container.querySelectorAll('[data-track="primary"] path')).toHaveLength(24);
-    expect(dial.textContent).toContain("50%");
-    expect(dial.textContent).toContain("LIVE");
-
-    render(<DualTrackQuotaDial primaryWindow={{ percent: null }} ariaLabel="Quota" />);
-    expect(container.querySelector('[data-track="secondary"]')).toBeNull();
-    expect(container.textContent).toContain("--");
   });
 
   it("steps the neural tape waveform and collapses it to an amber flatline when stalled", () => {

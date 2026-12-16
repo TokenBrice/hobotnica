@@ -1,12 +1,14 @@
 import { formatResetDuration } from "../../state/quotaDisplay.ts";
-import { BalanceMark } from "./BalanceMark.tsx";
 import { HudSelect } from "../HudSelect.tsx";
-import { Activity, Plus } from "lucide-react";
-import { type CSSProperties, type ReactNode, useMemo, useState } from "react";
+import { hudSelectOwnsEscape } from "../hudSelectModel.ts";
+import { requestGridSettings } from "../providerSettingsTarget.ts";
+import { Activity, Plus, RefreshCw } from "lucide-react";
+import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import { useT } from "../../i18n/index.ts";
 import "../../styles/cyber-hud.css";
 import "../../styles/synaptic-grid.css";
+import { hasBlockingModal, isImeKeyEvent } from "../../state/cockpitHelpers.ts";
 import { type SettingsModalTab, useCockpitStore } from "../../state/cockpitStore.ts";
 import { selectConstellationProjects } from "../../state/constellationSelectors.ts";
 import { formatResetCountdown, resolveProviderIdentityKey } from "../../state/providerOptions.ts";
@@ -27,7 +29,6 @@ import {
   buildMeshEntries,
   CardQuotaBars,
   FAILOVER_MODE_LABEL,
-  FAILOVER_MODE_SHORT,
   FailoverChainPanel,
   handlePortKeyDown,
   HEALTH_PILL,
@@ -63,7 +64,6 @@ import {
   planRoster,
   providerShortCodes,
   readQuota,
-  type RosterPlan,
   selectGridWorkload,
   sourceFromKey,
   sourceLoad,
@@ -71,9 +71,10 @@ import {
 import type { WireServerSettings } from "@hobotnica/contracts/cockpitWireTypes";
 import {
   assessProviderCapacity,
-  evaluateWindowPace,
   instanceCaptionOf,
+  isWindowLowAt,
   type ProviderCapacityAssessment,
+  secondaryQuotaPoolOf,
   summarizeProviderClock,
 } from "./providerCapacity.ts";
 
@@ -97,22 +98,10 @@ type Selection =
   | { readonly kind: "project"; readonly id: string }
   | { readonly kind: "slot"; readonly id: string };
 
-function modelsForSource(
-  plan: RosterPlan | null,
+function defaultModelsForSource(
   settings: WireServerSettings | null,
-  sourceKey: string,
   instanceId: string | null,
 ): ReadonlyArray<string | undefined> {
-  if (plan !== null) {
-    const models: (string | undefined)[] = [];
-    for (const slot of plan.slots) {
-      if (slot.source.key === sourceKey) {
-        const model = slot.seat.target?.model;
-        if (!models.includes(model)) models.push(model);
-      }
-    }
-    if (models.length > 0) return models;
-  }
   if (
     instanceId !== null &&
     settings?.defaultModelSelection?.instanceId === instanceId &&
@@ -121,6 +110,13 @@ function modelsForSource(
     return [settings.defaultModelSelection.model];
   }
   return [];
+}
+
+function sameSelection(left: Selection | null, right: Selection): boolean {
+  if (left === null || left.kind !== right.kind) return false;
+  if (left.kind === "source" && right.kind === "source") return left.key === right.key;
+  if (left.kind !== "source" && right.kind !== "source") return left.id === right.id;
+  return false;
 }
 
 function ProviderName({ source }: { readonly source: GridSource }) {
@@ -152,6 +148,7 @@ export function NeuralGridView({
 }: NeuralGridViewProps) {
   const t = useT("grid");
   const openSettingsModal = useCockpitStore((state) => state.openSettingsModal);
+  const refreshProviders = useCockpitStore((state) => state.refreshProviders);
   const providers = useQuotaProviders(useCockpitStore((state) => state.providers));
   const settings = useCockpitStore((state) => state.settings);
   const modelRefreshErrors = useCockpitStore((state) => state.modelRefreshErrors);
@@ -162,16 +159,20 @@ export function NeuralGridView({
   const threadSubagentsByThreadId = useCockpitStore((state) => state.threadSubagentsByThreadId);
   const rootThreadsById = useCockpitStore((state) => state.rootThreadsById);
   const projectFilterId = useCockpitStore((state) => state.selectedProjectFilterId);
+  const bundleBuildInfo = useCockpitStore((state) => state.bundleBuildInfo);
+  const liveBuildInfo = useCockpitStore((state) => state.serverConfig.config?.buildInfo ?? null);
+  const drainDraining = useCockpitStore(
+    (state) => state.serverConfig.config?.drainState?.draining === true,
+  );
+  const hasEventLoopStall = useCockpitStore(
+    (state) => state.serverConfig.config?.lastEventLoopStall != null,
+  );
+
   const [scope, setScope] = useState<string | null>(projectFilterId);
   // The shared filter Grid last adopted; a scope that differs from it is the operator's own pick.
   const [syncedFilter, setSyncedFilter] = useState<string | null>(projectFilterId);
   const [revealKey, setRevealKey] = useState<string | null>(null);
-  const [pickedSelection, setPickedSelection] = useState<Selection | null>(null);
-  const {
-    rootRef: focusRootRef,
-    onFocus: handleGridFocus,
-    onBlur: handleGridBlur,
-  } = usePortFocusKeeper();
+  const [refreshing, setRefreshing] = useState(false);
 
   const request = providerRequest ?? initialProviderId ?? null;
   const requestedId = providerRequest?.id ?? initialProviderId ?? null;
@@ -180,13 +181,26 @@ export function NeuralGridView({
       ? instanceSourceKey(requestedId)
       : missingSourceKey(requestedId)
     : null;
+
+  // Collapsible contextual Inspector: closed by default so the grid breathes full-width,
+  // opening on explicit hand-off or when the operator selects a card, mission, project, or slot.
+  const [pickedSelection, setPickedSelection] = useState<Selection | null>(() =>
+    requestedKey !== null ? { kind: "source", key: requestedKey } : null,
+  );
   const [seenInitialProvider, setSeenInitialProvider] = useState(request);
+  const inspectorTriggerRef = useRef<HTMLElement | null>(null);
+  const {
+    rootRef: focusRootRef,
+    onFocus: handleGridFocus,
+    onBlur: handleGridBlur,
+  } = usePortFocusKeeper();
+
   const freshRequest = request !== seenInitialProvider;
   const filterMoved = projectFilterId !== syncedFilter;
   if (freshRequest) {
-    // A new hand-off target replaces the operator's pick, like arriving fresh.
+    // A new hand-off target opens the Inspector on that provider, like arriving fresh.
     setSeenInitialProvider(request);
-    setPickedSelection(null);
+    setPickedSelection(requestedKey !== null ? { kind: "source", key: requestedKey } : null);
     if (request !== null && !filterMoved) setRevealKey(requestedKey);
   }
   if (filterMoved) {
@@ -195,7 +209,7 @@ export function NeuralGridView({
     setSyncedFilter(projectFilterId);
     if (freshRequest || scope === syncedFilter) {
       setScope(projectFilterId);
-      setPickedSelection(null);
+      if (!freshRequest) setPickedSelection(null);
     }
   }
 
@@ -212,6 +226,11 @@ export function NeuralGridView({
     if (onOpenSettingsTab !== undefined) onOpenSettingsTab(tab);
     else openSettingsModal(tab);
   };
+
+  // Every configured provider can hold the newest sample or the next reset countdown.
+  const { newestCheckedAt: clockCheckedAt, hasResetCountdown: clockCountdown } =
+    summarizeProviderClock(providers.map((provider) => ({ provider, quota: readQuota(provider) })));
+  const now = useQuotaClock(clockCheckedAt, clockCountdown);
 
   const entries = useMemo(
     () => buildMeshEntries(providers, settings, modelRefreshErrors),
@@ -246,12 +265,14 @@ export function NeuralGridView({
   const { saved: savedRoster, draft: draftRoster } = previewRosters(workbench);
   const shownRoster = draftRoster ?? savedRoster;
   const plan = useMemo(
-    () => (shownRoster === null ? null : planRoster(shownRoster, providers, t, modelRefreshErrors)),
-    [shownRoster, providers, t, modelRefreshErrors],
+    () =>
+      shownRoster === null ? null : planRoster(shownRoster, providers, t, modelRefreshErrors, now),
+    [shownRoster, providers, t, modelRefreshErrors, now],
   );
   const savedPlan = useMemo(
-    () => (savedRoster === null ? null : planRoster(savedRoster, providers, t, modelRefreshErrors)),
-    [savedRoster, providers, t, modelRefreshErrors],
+    () =>
+      savedRoster === null ? null : planRoster(savedRoster, providers, t, modelRefreshErrors, now),
+    [savedRoster, providers, t, modelRefreshErrors, now],
   );
   const changes =
     plan !== null && savedPlan !== null && draftRoster !== null ? diffPlans(savedPlan, plan) : [];
@@ -318,10 +339,14 @@ export function NeuralGridView({
     [plan],
   );
 
+  let revealingScope = false;
   if (revealKey !== null) {
     // A manual scope stays unless it hides the handed-off source; then the shared filter wins.
     setRevealKey(null);
-    if (!sourceByKey.has(revealKey) && scope !== projectFilterId) setScope(projectFilterId);
+    if (!sourceByKey.has(revealKey) && scope !== projectFilterId) {
+      revealingScope = true;
+      setScope(projectFilterId);
+    }
   }
 
   const isValidSelection = (selection: Selection | null): selection is Selection =>
@@ -331,33 +356,82 @@ export function NeuralGridView({
       (selection.kind === "project" && destRows.some((row) => row.key === selection.id)) ||
       (selection.kind === "slot" && slotIndex.has(selection.id)));
 
-  if (pickedSelection !== null && !isValidSelection(pickedSelection)) {
+  if (!revealingScope && pickedSelection !== null && !isValidSelection(pickedSelection)) {
     // A vanished pick is dropped, not parked: it must not resurrect later with a recovery action.
     setPickedSelection(null);
   }
 
-  const firstEngagedSource = sources.find((source) => engagedLive.has(source.key));
-  const defaultSelection: Selection | null =
-    requestedKey !== null && sourceByKey.has(requestedKey)
-      ? { kind: "source", key: requestedKey }
-      : sources.length > 0
-        ? { kind: "source", key: (firstEngagedSource ?? sources[0]!).key }
-        : null;
+  const selection = isValidSelection(pickedSelection) ? pickedSelection : null;
 
-  const selection = isValidSelection(pickedSelection) ? pickedSelection : defaultSelection;
-  const select = (next: Selection) => setPickedSelection(next);
+  const rememberTrigger = () => {
+    const active = globalThis.document?.activeElement;
+    if (active instanceof HTMLElement && !active.closest("[data-grid-inspector]")) {
+      inspectorTriggerRef.current = active;
+    }
+  };
+
+  const select = (next: Selection, { toggle = false }: { readonly toggle?: boolean } = {}) => {
+    if (toggle && sameSelection(selection, next)) {
+      setPickedSelection(null);
+      return;
+    }
+    rememberTrigger();
+    setPickedSelection(next);
+  };
+
+  const closeInspector = () => {
+    setPickedSelection(null);
+    const trigger = inspectorTriggerRef.current;
+    inspectorTriggerRef.current = null;
+    if (trigger !== null && trigger.isConnected) {
+      trigger.focus({ preventScroll: true });
+    }
+  };
+
+  // Escape closes the collapsible Inspector before falling back to App lens navigation.
+  const inspectorOpen = selection !== null;
+  const workbenchOwnsEscape = workbench.editing !== null || workbench.comparingSlotId !== null;
+  useEffect(() => {
+    if (!inspectorOpen || workbenchOwnsEscape) return;
+    const onWindowKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key !== "Escape" ||
+        hudSelectOwnsEscape(event.target) ||
+        event.defaultPrevented ||
+        isImeKeyEvent(event) ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey
+      ) {
+        return;
+      }
+      const state = useCockpitStore.getState();
+      if (hasBlockingModal(state) || state.navOverlayOpen) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      setPickedSelection(null);
+      const trigger = inspectorTriggerRef.current;
+      inspectorTriggerRef.current = null;
+      if (trigger !== null && trigger.isConnected) {
+        trigger.focus({ preventScroll: true });
+      }
+    };
+    globalThis.window?.addEventListener("keydown", onWindowKeyDown, true);
+    return () => {
+      globalThis.window?.removeEventListener("keydown", onWindowKeyDown, true);
+    };
+  }, [inspectorOpen, workbenchOwnsEscape]);
 
   const compareSlot = (slotId: string) => {
     if (workbench.saving || !slotIndex.has(slotId)) return;
+    rememberTrigger();
     setPickedSelection({ kind: "slot", id: slotId });
     workbench.compareSeat(slotId);
   };
 
-  // Every configured provider can hold the newest sample or the next reset countdown.
-  const { newestCheckedAt: clockCheckedAt, hasResetCountdown: clockCountdown } =
-    summarizeProviderClock(providers.map((provider) => ({ provider, quota: readQuota(provider) })));
-  const now = useQuotaClock(clockCheckedAt, clockCountdown);
-
+  // Live capacity cards stay decoupled from roster tab previews so hovering/switching rosters
+  // never mutates live fleet telemetry.
   const assessmentByKey = useMemo(() => {
     const map = new Map<string, ProviderCapacityAssessment>();
     for (const entry of entries) {
@@ -365,12 +439,12 @@ export function NeuralGridView({
       map.set(
         key,
         assessProviderCapacity(entry, now, connectionState, {
-          applicableModels: modelsForSource(plan, settings, key, entry.provider.instanceId),
+          applicableModels: defaultModelsForSource(settings, entry.provider.instanceId),
         }),
       );
     }
     return map;
-  }, [entries, now, connectionState, plan, settings]);
+  }, [entries, now, connectionState, settings]);
 
   const failoverHops = useMemo(
     () =>
@@ -429,92 +503,52 @@ export function NeuralGridView({
   const refreshFailedCount = [...assessmentByKey.values()].filter(
     (item) => item.hasRefreshFailure,
   ).length;
-
-  const shownWarnings = dedupeWarnings(plan?.warnings ?? []);
-  const checks = shownWarnings.filter((warning) => warning.level === "check");
-  const notes = shownWarnings.filter((warning) => warning.level === "note");
-  const blockedPlan = checks.some(
-    (w) => w.kind !== "shared-checkout" && w.kind !== "low-quota" && w.kind !== "refresh-failed",
-  );
-  const uncertainPlan =
-    checks.length > 0 ||
-    notes.length > 0 ||
-    connectionState !== "connected" ||
-    plan?.slots.some((slot) => {
-      const provider = sourceByKey.get(slot.source.key)?.provider ?? null;
-      if (provider === null) return true;
-      return (
-        assessProviderCapacity({ provider }, now, connectionState, {
-          model: slot.seat.target?.model,
-        }).freshness !== "fresh"
-      );
-    });
-
+  const configuredInUse = entries.filter((entry) =>
+    engagedLive.has(instanceSourceKey(entry.provider.instanceId)),
+  ).length;
+  const activeLoadTotal = workload.totals.activeSeats + workload.totals.roots;
   const unattributed = workload.extraSourceKeys.reduce((sum, key) => {
     const load = sourceLoad(workload, key);
     return sum + load.roots + load.activeSeats + load.pausedSeats;
   }, 0);
-  const pad = (value: number) => String(value).padStart(2, "0");
-  const configuredInUse = entries.filter((entry) =>
-    engagedLive.has(instanceSourceKey(entry.provider.instanceId)),
-  ).length;
 
-  const totals: ReadonlyArray<{
-    readonly key: string;
-    readonly value: string;
-    readonly label: string;
-    readonly attention?: boolean;
-  }> = [
-    { key: "roots", value: pad(workload.totals.roots), label: t("Roots") },
-    { key: "seats", value: pad(workload.totals.activeSeats), label: t("Active seats") },
-    ...(workload.totals.pausedSeats > 0
-      ? [{ key: "paused", value: pad(workload.totals.pausedSeats), label: t("Paused") }]
-      : []),
-    ...(workload.totals.unreportedSeats > 0
-      ? [
-          {
-            key: "unreported",
-            value: pad(workload.totals.unreportedSeats),
-            label: t("Not loaded"),
-          },
-        ]
-      : []),
-    ...(unattributed > 0
-      ? [
-          {
-            key: "unattributed",
-            value: pad(unattributed),
-            label: t("Unattributed"),
-            attention: true,
-          },
-        ]
-      : []),
-    {
-      key: "pending",
-      value: pad(workload.totals.pending),
-      label: t("Requests"),
-      attention: workload.totals.pending > 0,
-    },
-    ...(workload.totals.limited > 0
-      ? [
-          {
-            key: "limited",
-            value: pad(workload.totals.limited),
-            label: t("Limited"),
-            attention: true,
-          },
-        ]
-      : []),
-    {
-      key: "providers",
-      value: `${pad(configuredInUse)}/${pad(entries.length)}`,
-      label: t("Providers in use"),
-    },
-  ];
+  const runtimeFault =
+    CONNECTION_META[connectionState].tone === "fail" ||
+    entries.some((entry) => entry.health === "unavailable" || entry.refreshError !== null);
+  const bundleStale =
+    bundleBuildInfo !== null &&
+    liveBuildInfo !== null &&
+    bundleBuildInfo.commitSha !== liveBuildInfo.commitSha;
+  const runtimeIssues =
+    entries.filter((entry) => entry.health !== "ok" || entry.refreshError !== null).length +
+    (connectionState === "connected" ? 0 : 1) +
+    Number(drainDraining) +
+    Number(hasEventLoopStall);
+  const diagDotTone: "ok" | "warn" | "fail" = runtimeFault
+    ? "fail"
+    : runtimeIssues > 0 || bundleStale
+      ? "warn"
+      : "ok";
+
+  const shownWarnings = dedupeWarnings(plan?.warnings ?? []);
+  const checks = shownWarnings.filter((warning) => warning.level === "check");
+  const notes = shownWarnings.filter((warning) => warning.level === "note");
 
   const scopeLabel = scopedProject?.title ?? t("All projects");
   const selectedEntry = workbench.selected;
   const readiness = selectedEntry === null ? null : draftReadiness(workbench, selectedEntry);
+
+  const handleRefresh = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await refreshProviders({ fresh: true, refreshModels: true });
+    } catch {
+      // Refresh errors surface through provider status / Diagnostics without disrupting Grid.
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const openDiagnosticsPanel = (trigger: HTMLElement) => {
     const panel = trigger
@@ -526,14 +560,12 @@ export function NeuralGridView({
     panel.querySelector<HTMLElement>("summary")?.focus({ preventScroll: true });
   };
 
-  let inspector: ReactNode = (
-    <p className="syn-grid-fine">{t("Select a provider, mission, or roster slot.")}</p>
-  );
-  const selectSourceKey = (key: string) => select({ kind: "source", key });
+  const selectSourceKey = (key: string) => select({ kind: "source", key }, { toggle: true });
   const selectConsumer = (threadId: string) => select({ kind: "consumer", id: threadId });
   const selectProject = (projectKey: string) => select({ kind: "project", id: projectKey });
-  const selectSlot = (slotId: string) => select({ kind: "slot", id: slotId });
+  const selectSlot = (slotId: string) => select({ kind: "slot", id: slotId }, { toggle: true });
 
+  let inspector: ReactNode = null;
   if (selection !== null) {
     if (selection.kind === "source") {
       const source = sourceByKey.get(selection.key)!;
@@ -544,12 +576,15 @@ export function NeuralGridView({
           providers={providers}
           workload={workload}
           plan={plan}
+          hops={failoverHops}
+          mode={failoverMode}
           now={now}
-          applicableModels={modelsForSource(plan, settings, source.key, source.instanceId)}
+          applicableModels={defaultModelsForSource(settings, source.instanceId)}
           onOpenBeside={onOpenBeside}
           onSelectConsumer={selectConsumer}
           onSelectSlot={selectSlot}
           onOpenTab={openTab}
+          onClose={closeInspector}
         />
       );
     } else if (selection.kind === "consumer") {
@@ -559,15 +594,20 @@ export function NeuralGridView({
           consumer={consumer}
           workload={workload}
           sources={sources}
+          hops={failoverHops}
+          mode={failoverMode}
           scoped={scopedProject !== null}
           onShowAllProjects={() => changeScope(null)}
           onOpenBeside={onOpenBeside}
-          onSelectSource={selectSourceKey}
+          onSelectSource={(key) => select({ kind: "source", key })}
+          onClose={closeInspector}
         />
       );
     } else if (selection.kind === "project") {
       const row = destRows.find((entry) => entry.key === selection.id)!;
-      inspector = <ProjectInspector row={row} onSelectConsumer={selectConsumer} />;
+      inspector = (
+        <ProjectInspector row={row} onSelectConsumer={selectConsumer} onClose={closeInspector} />
+      );
     } else if (selection.kind === "slot" && plan !== null) {
       const slot = plan.slots[slotIndex.get(selection.id)!]!;
       const slotSource =
@@ -583,6 +623,7 @@ export function NeuralGridView({
           workload={workload}
           now={now}
           onOpenTab={openTab}
+          onClose={closeInspector}
         />
       );
     }
@@ -596,16 +637,21 @@ export function NeuralGridView({
       <section className="syn-grid-frame" aria-label={t("Neural Grid")}>
         <header className="syn-grid-hero">
           <div className="syn-grid-hero-ident">
-            <SynapticOctopusMark className="h-8 w-8 shrink-0" />
+            <SynapticOctopusMark className="h-7 w-7 shrink-0" />
             <div className="min-w-0">
-              <div className="syn-grid-k">
-                {t("Capacity · Quotas · Failover · Rosters")}
-                {scopedProject !== null ? ` · ${scopedProject.title}` : ""}
-                {connectionState !== "connected"
-                  ? ` · ${t(CONNECTION_META[connectionState].label)}`
-                  : ""}
-              </div>
               <h1 className="syn-grid-hero-title">{t("Neural Grid")}</h1>
+              {scopedProject !== null || connectionState !== "connected" ? (
+                <div className="syn-grid-k">
+                  {[
+                    scopedProject !== null ? scopedProject.title : null,
+                    connectionState !== "connected"
+                      ? t(CONNECTION_META[connectionState].label)
+                      : null,
+                  ]
+                    .filter((part) => part !== null)
+                    .join(" · ")}
+                </div>
+              ) : null}
             </div>
           </div>
 
@@ -631,15 +677,41 @@ export function NeuralGridView({
             <button
               type="button"
               className="syn-grid-btn"
+              data-grid-refresh=""
+              disabled={refreshing}
+              onClick={() => void handleRefresh()}
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              {refreshing ? t("Refreshing...") : t("Refresh")}
+            </button>
+            <button
+              type="button"
+              className="syn-grid-btn"
               data-grid-open-diagnostics=""
               onClick={(event) => openDiagnosticsPanel(event.currentTarget)}
             >
+              <span className="syn-grid-status-dot" data-tone={diagDotTone} aria-hidden="true" />
               <Activity className="h-3.5 w-3.5" aria-hidden="true" />
               {t("Diagnostics")}
             </button>
+            {scopedProject !== null && workload.totals.pendingElsewhere > 0 ? (
+              <button
+                type="button"
+                className="syn-grid-btn"
+                data-grid-pending-elsewhere={workload.totals.pendingElsewhere}
+                onClick={() => changeScope(null)}
+              >
+                {t(
+                  workload.totals.pendingElsewhere === 1
+                    ? "{count} request in other projects · show all"
+                    : "{count} requests in other projects · show all",
+                  { count: workload.totals.pendingElsewhere },
+                )}
+              </button>
+            ) : null}
           </div>
 
-          <div className="syn-grid-hero-kpis">
+          <div className="syn-grid-hero-kpis" data-grid-totals="">
             {entries.length > 0 ? (
               <div
                 className="syn-grid-kpi"
@@ -653,26 +725,77 @@ export function NeuralGridView({
                 >
                   {t("{connected}/{total}", { connected: connectedCount, total: entries.length })}
                 </span>
-                <span className="syn-grid-kpi-label">{t("Providers OK")}</span>
+                <span className="syn-grid-kpi-label">{t("Providers ready")}</span>
               </div>
             ) : null}
 
-            <div className="syn-grid-kpi" data-tone="cyan">
-              <span className="syn-grid-kpi-val tabular-nums">
-                {workload.totals.activeSeats + workload.totals.roots}
+            <div className="syn-grid-kpi" data-tone="cyan" data-grid-total="seats">
+              <span className="syn-grid-kpi-val tabular-nums">{activeLoadTotal}</span>
+              <span className="syn-grid-kpi-label">
+                {workload.totals.roots > 0 ? t("Active load") : t("Active seats")}
               </span>
-              <span className="syn-grid-kpi-label">{t("Active load")}</span>
             </div>
 
-            <div className="syn-grid-kpi" data-tone={exhaustedCount > 0 ? "fail" : "neutral"}>
-              <span
-                className="syn-grid-kpi-val tabular-nums"
-                data-grid-exhausted={exhaustedCount > 0 ? exhaustedCount : undefined}
-              >
-                {exhaustedCount}
-              </span>
-              <span className="syn-grid-kpi-label">{t("Exhausted")}</span>
-            </div>
+            {entries.length > 0 ? (
+              <div className="syn-grid-kpi" data-tone="neutral" data-grid-total="providers">
+                <span className="syn-grid-kpi-val tabular-nums">
+                  {t("{connected}/{total}", {
+                    connected: configuredInUse,
+                    total: entries.length,
+                  })}
+                </span>
+                <span className="syn-grid-kpi-label">{t("In use")}</span>
+              </div>
+            ) : null}
+
+            {workload.totals.pausedSeats > 0 ? (
+              <div className="syn-grid-kpi" data-tone="neutral" data-grid-total="paused">
+                <span className="syn-grid-kpi-val tabular-nums">{workload.totals.pausedSeats}</span>
+                <span className="syn-grid-kpi-label">{t("Paused")}</span>
+              </div>
+            ) : null}
+
+            {workload.totals.unreportedSeats > 0 ? (
+              <div className="syn-grid-kpi" data-tone="neutral" data-grid-total="unreported">
+                <span className="syn-grid-kpi-val tabular-nums">
+                  {workload.totals.unreportedSeats}
+                </span>
+                <span className="syn-grid-kpi-label">{t("Not loaded")}</span>
+              </div>
+            ) : null}
+
+            {unattributed > 0 ? (
+              <div className="syn-grid-kpi" data-tone="warn" data-grid-total="unattributed">
+                <span className="syn-grid-kpi-val tabular-nums">{unattributed}</span>
+                <span className="syn-grid-kpi-label">{t("Unattributed")}</span>
+              </div>
+            ) : null}
+
+            {workload.totals.pending > 0 ? (
+              <div className="syn-grid-kpi" data-tone="warn" data-grid-total="pending">
+                <span className="syn-grid-kpi-val tabular-nums">{workload.totals.pending}</span>
+                <span className="syn-grid-kpi-label">{t("Requests")}</span>
+              </div>
+            ) : null}
+
+            {workload.totals.limited > 0 ? (
+              <div className="syn-grid-kpi" data-tone="warn" data-grid-total="limited">
+                <span className="syn-grid-kpi-val tabular-nums">{workload.totals.limited}</span>
+                <span className="syn-grid-kpi-label">{t("Limited")}</span>
+              </div>
+            ) : null}
+
+            {exhaustedCount > 0 ? (
+              <div className="syn-grid-kpi" data-tone="fail">
+                <span
+                  className="syn-grid-kpi-val tabular-nums"
+                  data-grid-exhausted={exhaustedCount}
+                >
+                  {exhaustedCount}
+                </span>
+                <span className="syn-grid-kpi-label">{t("Exhausted")}</span>
+              </div>
+            ) : null}
 
             {refreshFailedCount > 0 ? (
               <div className="syn-grid-kpi" data-tone="fail">
@@ -685,67 +808,24 @@ export function NeuralGridView({
                 <span className="syn-grid-kpi-label">{t("Refresh failed")}</span>
               </div>
             ) : null}
-
-            <div
-              className="syn-grid-kpi"
-              data-tone={failoverMode === "manual" ? "neutral" : "warn"}
-              data-grid-failover-summary={failoverMode}
-            >
-              <span className="syn-grid-kpi-val">
-                {failoverMode === "manual" ? t("Manual") : t("Auto 429")}
-              </span>
-              <span className="syn-grid-kpi-label">{t(FAILOVER_MODE_SHORT[failoverMode])}</span>
-            </div>
           </div>
         </header>
 
-        <div className="syn-grid-telemetry-strip">
-          <dl className="syn-grid-totals" data-grid-totals="">
-            {totals.map((total) => (
-              <div
-                key={total.key}
-                data-grid-total={total.key}
-                data-attention={total.attention ? "" : undefined}
-              >
-                <dd className="tabular-nums">{total.value}</dd>
-                <dt>{total.label}</dt>
-              </div>
-            ))}
-          </dl>
-          {plan !== null && plan.totalSeats > 0 ? (
-            <span
-              className="syn-grid-posture-pill"
-              data-grid-roster-status={
-                blockedPlan ? "blocked" : uncertainPlan ? "unknown" : "ready"
-              }
-              data-tone={blockedPlan ? "fail" : uncertainPlan ? "warn" : "ok"}
-            >
-              {blockedPlan
-                ? t("Cannot run as planned")
-                : uncertainPlan
-                  ? t("Check capacity")
-                  : t("Can run this roster")}
-            </span>
-          ) : null}
-          {scopedProject !== null && workload.totals.pendingElsewhere > 0 ? (
-            <button
-              type="button"
-              className="syn-grid-btn"
-              data-grid-pending-elsewhere={workload.totals.pendingElsewhere}
-              onClick={() => changeScope(null)}
-            >
-              {t(
-                workload.totals.pendingElsewhere === 1
-                  ? "{count} request in other projects · show all"
-                  : "{count} requests in other projects · show all",
-                { count: workload.totals.pendingElsewhere },
-              )}
-            </button>
-          ) : null}
-        </div>
-
-        <div className="syn-grid-layout">
+        <div
+          className="syn-grid-layout"
+          data-inspector-open={inspector !== null ? "true" : undefined}
+        >
           <div className="syn-grid-main">
+            {entries.length > 0 ? (
+              <FailoverChainPanel
+                hops={failoverHops}
+                mode={failoverMode}
+                selectedSourceKey={selectedSourceKey}
+                onSelectSource={selectSourceKey}
+                onConfigure={(trigger) => requestGridSettings("providers", trigger, openTab)}
+              />
+            ) : null}
+
             {sources.length === 0 ? (
               <div data-provider-mesh-empty="" className="syn-grid-idle">
                 <div className="syn-grid-idle-title">
@@ -787,13 +867,22 @@ export function NeuralGridView({
                     ) ?? null;
                   const catchingHop =
                     sourceHops.find((item) => item.catchingFromRank !== null) ?? null;
-                  const hasLinkedHop = sourceHops.some((item) => item.linkedToNext);
                   const load = sourceLoad(workload, source.key);
                   const liveTotal = load.roots + load.activeSeats + load.pausedSeats;
                   const plannedCount = plan?.bySource.get(source.key) ?? 0;
                   const caption =
                     entry !== null ? instanceCaptionOf(entry.provider, providers) : null;
                   const quota = assessment?.quota ?? null;
+                  const secondaryPool =
+                    entry?.health === "ok" && quota !== null
+                      ? secondaryQuotaPoolOf(entry.provider, quota)
+                      : null;
+                  const secondaryPoolPct =
+                    secondaryPool !== null
+                      ? Math.round(secondaryPool.tightest.remainingPercent)
+                      : null;
+                  const secondaryPoolLow =
+                    secondaryPool !== null && isWindowLowAt(secondaryPool.tightest, now);
                   const cash = assessment?.isPrepaid ?? false;
                   const account =
                     entry?.health === "ok" ? entry.provider.dashboardBalance : undefined;
@@ -810,19 +899,12 @@ export function NeuralGridView({
                     assessment !== null && (!cash || entry?.health === "ok")
                       ? assessment.stale
                       : false;
-                  const behindPace =
+                  const isLow =
                     !exhausted &&
                     !cash &&
                     entry?.health === "ok" &&
                     quota !== null &&
-                    quota.dialWindows.some((w) => evaluateWindowPace(w, now).isBehindPace);
-                  const lowRemaining =
-                    !exhausted &&
-                    !cash &&
-                    entry?.health === "ok" &&
-                    quota !== null &&
-                    quota.dialWindows.some((w) => w.isLowRemaining);
-                  const isLow = lowRemaining || behindPace;
+                    quota.dialWindows.some((w) => isWindowLowAt(w, now));
                   const pressed = selection?.kind === "source" && selection.key === source.key;
                   const lit = !pressed && litSourceKeys.has(source.key);
 
@@ -855,55 +937,41 @@ export function NeuralGridView({
                                     ? "healthy"
                                     : "unknown";
 
+                  // Healthy is the silent default: render a state badge only on genuine exception.
                   const stateBadge =
                     cardState === "exhausted"
                       ? { label: t("Exhausted"), tone: "fail" as const }
                       : cardState === "low"
                         ? { label: t("Low quota"), tone: "warn" as const }
-                        : cardState === "healthy"
-                          ? { label: t("Healthy"), tone: "ok" as const }
-                          : cardState === "prepaid"
-                            ? {
-                                label: account !== undefined ? t("Healthy") : t("Unavailable"),
-                                tone: (account !== undefined ? "ok" : "warn") as "ok" | "warn",
-                              }
-                            : cardState === "refresh-failed"
-                              ? { label: t("Refresh failed"), tone: "fail" as const }
-                              : cardState === "auth"
-                                ? { label: t("Needs Auth"), tone: "warn" as const }
-                                : cardState === "unavailable"
-                                  ? { label: t("Unavailable"), tone: "fail" as const }
-                                  : { label: t("Unknown"), tone: "neutral" as const };
+                        : cardState === "prepaid" && account === undefined
+                          ? { label: t("Unavailable"), tone: "warn" as const }
+                          : cardState === "refresh-failed"
+                            ? { label: t("Refresh failed"), tone: "fail" as const }
+                            : cardState === "auth"
+                              ? { label: t("Needs Auth"), tone: "warn" as const }
+                              : cardState === "unavailable"
+                                ? { label: t("Unavailable"), tone: "fail" as const }
+                                : cardState === "unknown"
+                                  ? { label: t("Unknown"), tone: "neutral" as const }
+                                  : null;
 
-                  const rankTag =
-                    hop !== null
-                      ? hop.rank === 1
-                        ? t("#1 Primary")
-                        : t("#{rank} Failover", { rank: hop.rank })
-                      : cash
-                        ? t("Prepaid API")
-                        : liveTotal === 0
-                          ? t("Standby")
-                          : null;
+                  const rankTag = hop !== null ? `#${hop.rank}` : null;
 
-                  const loadText =
-                    [
-                      load.roots > 0
-                        ? countLabel(t, load.roots, "{count} root", "{count} roots")
-                        : null,
-                      load.activeSeats > 0
-                        ? countLabel(t, load.activeSeats, "{count} seat", "{count} seats")
-                        : null,
-                      load.pausedSeats > 0
-                        ? t("{count} paused", { count: load.pausedSeats })
-                        : null,
-                      load.pending > 0 ? t("{count} pending", { count: load.pending }) : null,
-                      load.limitedRoots > 0
-                        ? t("{count} limited", { count: load.limitedRoots })
-                        : null,
-                    ]
-                      .filter((part) => part !== null)
-                      .join(" · ") || t("Standby");
+                  const activeLoadParts = [
+                    load.roots > 0
+                      ? countLabel(t, load.roots, "{count} root", "{count} roots")
+                      : null,
+                    load.activeSeats > 0
+                      ? countLabel(t, load.activeSeats, "{count} seat", "{count} seats")
+                      : null,
+                    load.pausedSeats > 0 ? t("{count} paused", { count: load.pausedSeats }) : null,
+                    load.pending > 0 ? t("{count} pending", { count: load.pending }) : null,
+                    load.limitedRoots > 0
+                      ? t("{count} limited", { count: load.limitedRoots })
+                      : null,
+                  ].filter((part) => part !== null);
+                  const activeLoadText = activeLoadParts.join(" · ");
+                  const ariaLoadText = activeLoadText || t("Idle");
 
                   const ariaStatus =
                     entry !== null
@@ -949,6 +1017,12 @@ export function NeuralGridView({
                             ? t("Quota unknown")
                             : null;
 
+                  const cardBorderColor = exhausted
+                    ? "var(--status-failed)"
+                    : cardState === "low"
+                      ? "var(--status-needs-you)"
+                      : source.colorVar;
+
                   return (
                     <button
                       key={source.key}
@@ -968,14 +1042,10 @@ export function NeuralGridView({
                       aria-label={t("{source}, {status}, {load}", {
                         source: source.label,
                         status: ariaStatus,
-                        load: loadText,
+                        load: ariaLoadText,
                       })}
-                      style={
-                        {
-                          "--grid-port-color": exhausted ? "var(--status-failed)" : source.colorVar,
-                        } as CSSProperties
-                      }
-                      onClick={() => select({ kind: "source", key: source.key })}
+                      style={{ "--grid-port-color": cardBorderColor } as CSSProperties}
+                      onClick={() => selectSourceKey(source.key)}
                       onKeyDown={handlePortKeyDown}
                     >
                       <span className="syn-grid-card-head">
@@ -986,21 +1056,22 @@ export function NeuralGridView({
                               {rankTag}
                             </span>
                           ) : null}
-                          {quota?.family ? (
-                            <span className="syn-grid-family-tag">{quota.family}</span>
-                          ) : null}
                         </span>
                         <span className="syn-grid-card-badges">
-                          <span className="syn-grid-state-badge" data-tone={stateBadge.tone}>
-                            {stateBadge.label}
-                          </span>
-                          <span
-                            className="syn-grid-load-badge tabular-nums"
-                            data-live-count={load.activeSeats + load.pausedSeats}
-                            data-active={liveTotal > 0 ? "" : undefined}
-                          >
-                            {loadText}
-                          </span>
+                          {stateBadge !== null ? (
+                            <span className="syn-grid-state-badge" data-tone={stateBadge.tone}>
+                              {stateBadge.label}
+                            </span>
+                          ) : null}
+                          {liveTotal > 0 ? (
+                            <span
+                              className="syn-grid-load-badge tabular-nums"
+                              data-live-count={load.activeSeats + load.pausedSeats}
+                              data-active=""
+                            >
+                              {activeLoadText}
+                            </span>
+                          ) : null}
                         </span>
                       </span>
 
@@ -1010,20 +1081,12 @@ export function NeuralGridView({
 
                       <span className="syn-grid-card-body">
                         {entry?.health === "ok" && cash ? (
-                          <span className="syn-grid-card-balance-wrap">
-                            <BalanceMark available={account !== undefined} size={34} />
-                            <RowBalanceReadout account={account} freshness={freshness} />
-                          </span>
+                          <RowBalanceReadout account={account} freshness={freshness} />
                         ) : entry !== null &&
                           entry.health === "ok" &&
                           quota !== null &&
                           quota.dialWindows.length > 0 ? (
-                          <CardQuotaBars
-                            provider={entry.provider}
-                            quota={quota}
-                            colorVar={source.colorVar}
-                            now={now}
-                          />
+                          <CardQuotaBars quota={quota} colorVar={source.colorVar} now={now} />
                         ) : (
                           <UnknownQuotaTrack
                             state={
@@ -1067,24 +1130,6 @@ export function NeuralGridView({
                                     time: formatResetDuration(exhaustedReset, t),
                                   })}
                             </span>
-                          ) : behindPace ? (
-                            <>
-                              <span className="syn-grid-foot-warn" data-behind-pace-note="">
-                                {t("Behind pace")}
-                              </span>
-                              {hasLinkedHop ? (
-                                <>
-                                  {" · "}
-                                  <span
-                                    className="syn-grid-conduit"
-                                    data-failover-conduit=""
-                                    title={conduitTitle}
-                                  >
-                                    → {t("on 429")}
-                                  </span>
-                                </>
-                              ) : null}
-                            </>
                           ) : entry?.refreshError ? (
                             <span
                               className="syn-grid-foot-fail"
@@ -1104,37 +1149,37 @@ export function NeuralGridView({
                             >
                               {freshness === "probe-failed" ? t("Refresh failed") : t("Stale")}
                             </span>
-                          ) : cash && entry?.health === "ok" ? (
-                            <span className="syn-grid-foot-muted">{t("Caelestia ledger")}</span>
-                          ) : quota?.state === "unsupported" ? (
-                            <span className="syn-grid-foot-muted">
-                              {t("CLI OK · External metering")}
-                            </span>
-                          ) : hasLinkedHop ? (
+                          ) : secondaryPool !== null && secondaryPoolPct !== null ? (
                             <span
-                              className="syn-grid-conduit"
-                              data-failover-conduit=""
-                              title={conduitTitle}
+                              className={
+                                secondaryPoolPct <= 0
+                                  ? "syn-grid-foot-fail"
+                                  : secondaryPoolLow
+                                    ? "syn-grid-foot-warn"
+                                    : "syn-grid-foot-muted"
+                              }
+                              data-secondary-pool={secondaryPool.family}
                             >
-                              → {t("on 429")}
+                              {t("+1 pool {percent}%", { percent: secondaryPoolPct })}
                             </span>
-                          ) : (
-                            <span className="syn-grid-foot-muted">
-                              {entry !== null
-                                ? t(HEALTH_PILL[entry.health].label)
-                                : t("Unattributed")}
+                          ) : plannedCount > 0 ? (
+                            <span className="syn-grid-plan-chip" data-planned-count={plannedCount}>
+                              {countLabel(t, plannedCount, "{count} planned", "{count} planned")}
                             </span>
-                          )}
+                          ) : cash && entry?.health === "ok" ? (
+                            <span className="syn-grid-foot-muted">Caelestia</span>
+                          ) : null}
                         </span>
                         <span className="syn-grid-card-foot-meta tabular-nums">
-                          {plannedCount > 0 ? (
+                          {plannedCount > 0 &&
+                          (spilloverHop !== null ||
+                            catchingHop !== null ||
+                            (exhausted && exhaustedReset !== null) ||
+                            Boolean(entry?.refreshError) ||
+                            stale ||
+                            (secondaryPool !== null && secondaryPoolPct !== null)) ? (
                             <span className="syn-grid-plan-chip" data-planned-count={plannedCount}>
-                              {countLabel(
-                                t,
-                                plannedCount,
-                                "{count} planned seat",
-                                "{count} planned seats",
-                              )}
+                              {countLabel(t, plannedCount, "{count} planned", "{count} planned")}
                             </span>
                           ) : null}
                           {ageText !== null ? <span>{ageText}</span> : null}
@@ -1148,12 +1193,6 @@ export function NeuralGridView({
 
             <div className="syn-grid-lower-deck">
               <div className="syn-grid-lower-left">
-                <FailoverChainPanel
-                  hops={failoverHops}
-                  mode={failoverMode}
-                  selectedSourceKey={selectedSourceKey}
-                  onSelectSource={selectSourceKey}
-                />
                 <RoutingMatrixPanel
                   matrix={routingMatrix}
                   aggregated={aggregated}
@@ -1163,7 +1202,7 @@ export function NeuralGridView({
                   selectedSourceKey={selectedSourceKey}
                   onSelectConsumer={selectConsumer}
                   onSelectProject={selectProject}
-                  onSelectSource={selectSourceKey}
+                  onSelectSource={(key) => select({ kind: "source", key })}
                 />
                 {aggregated || sources.length > MAX_VISIBLE_ENDPOINTS ? (
                   <ConsumerIndex
@@ -1201,9 +1240,11 @@ export function NeuralGridView({
             </div>
           </div>
 
-          <aside className="syn-grid-plate" aria-label={t("Inspector")}>
-            {inspector}
-          </aside>
+          {inspector !== null ? (
+            <aside className="syn-grid-plate" aria-label={t("Inspector")}>
+              {inspector}
+            </aside>
+          ) : null}
         </div>
       </section>
       <GridDiagnostics entries={entries} onOpenTab={openTab} />

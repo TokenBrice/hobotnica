@@ -55,34 +55,158 @@ describe("GridDiagnostics control terminal", () => {
     });
   });
 
-  it("puts both DeepSeek amounts in the provider row, including a zero-spend day", () => {
-    const provider = makeProvider({
-      driver: "deepseek",
-      instanceId: "deepseek",
-      displayName: "DeepSeek",
-      dashboardBalance: {
-        balance: 34.73,
-        currency: "USD",
-        checkedAt: "2026-12-12T12:00:00.000Z",
-        since: "2026-12-12T00:00:00.000Z",
-        spentToday: 0,
+  it("omits quota bars, balances, capacity alerts, and Limits CTAs while tracking runtime health only", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0_MS + 5 * 60_000);
+
+    const settings = makeSettings({ waylandPresence: false });
+    const providers = [
+      makeGridClaudeProvider({
+        windows: [
+          {
+            id: "weekly",
+            label: "Weekly",
+            kind: "weekly",
+            usedPercent: 100,
+            windowDurationMins: 10080,
+            resetsAt: "2026-11-27T12:45:00.000Z",
+          },
+        ],
+      }),
+      makeGridCodexProvider({ displayName: "Codex Personal" }),
+      makeGridCodexWorkProvider(),
+      makeGridDeepseekProvider({
+        dashboardBalance: {
+          checkedAt: T0,
+          balance: 34.73,
+          currency: "USD",
+          spentToday: 2.19,
+        },
+      }),
+      makeGridAntigravityProvider({
+        windows: [
+          {
+            id: "gemini-5h",
+            label: "Gemini 5h",
+            kind: "session",
+            usedPercent: 10,
+            windowDurationMins: 300,
+          },
+          {
+            id: "third-party-weekly",
+            label: "Claude/GPT weekly",
+            kind: "weekly",
+            usedPercent: 95,
+            windowDurationMins: 10080,
+          },
+        ],
+      }),
+      makeGridGrokProvider(),
+    ];
+
+    const onOpenTab = vi.fn(useCockpitStore.getState().openSettingsModal);
+    useCockpitStore.setState({
+      connectionState: "connected",
+      settings,
+      providers,
+      settingsModalOpen: false,
+      settingsModalTab: "general",
+      bundleBuildInfo: { commitSha: "033f300aaaa", artifactId: "art-1", serviceManaged: true },
+      serverConfig: {
+        ...createInitialServerConfigState(),
+        config: {
+          auth: { policy: "loopback-browser" },
+          environment: { serverVersion: "0.4.6" },
+          buildInfo: { commitSha: "033f300aaaa", artifactId: "art-1", serviceManaged: true },
+          observability: {
+            logsDirectoryPath: "/tmp/logs",
+            localTracingEnabled: true,
+            otlpTracesEnabled: false,
+            otlpMetricsEnabled: false,
+            otlpLogsEnabled: false,
+          },
+          settings,
+        } as unknown as WireServerConfig,
       },
     });
-    act(() =>
+
+    act(() => {
       root.render(
         <GridDiagnostics
-          entries={buildMeshEntries([provider], makeSettings(), {})}
-          onOpenTab={vi.fn()}
+          entries={buildMeshEntries(providers, settings, {})}
+          onOpenTab={onOpenTab}
         />,
-      ),
+      );
+    });
+
+    const terminal = container.querySelector<HTMLDetailsElement>("[data-grid-diagnostics]")!;
+    // All 6 CLIs are operationally healthy: capacity/quota state never flips Diagnostics to attention.
+    expect(terminal.dataset.diagPosture).toBe("nominal");
+    expect(terminal.querySelector("summary")?.textContent).toContain("6/6");
+    expect(terminal.querySelector("[data-diagnostics-issues]")?.textContent).toBe(
+      "No reported issues",
     );
-    const row = container.querySelector('[data-diag-provider="deepseek"]');
-    expect(row?.textContent).toContain("$34.73");
-    expect(row?.textContent).toContain("$0.00 today");
+    expect(terminal.textContent).not.toContain("capacity alert");
+    expect(terminal.textContent).not.toContain("allowance exhausted");
+    expect(terminal.textContent).not.toContain("Low quota");
+    expect(terminal.textContent).not.toContain("$34.73");
+    expect(terminal.textContent).not.toContain("% left");
+    expect(terminal.querySelector('[data-diag-nav="limits"]')).toBeNull();
+
+    // Every summary LED is ok (strictly runtime health).
+    const summaryLeds = Array.from(
+      terminal.querySelectorAll<SVGRectElement>("summary [data-led-provider]"),
+    ).map((rect) => rect.dataset.ledTone);
+    expect(summaryLeds).toEqual(["ok", "ok", "ok", "ok", "ok", "ok"]);
+
+    // Wayland presence off uses neutral tone (not warn).
+    expect(
+      terminal.querySelector<HTMLElement>('[data-guard-row="CLAUDEVILLE BRIDGE"]')?.dataset.rowTone,
+    ).toBe("neutral");
+
+    // Shared-driver instances still surface distinct instance IDs with Connection navigation.
+    const codexWorkRow = terminal.querySelector('[data-diag-provider="codex-work"]')!;
+    expect(codexWorkRow.querySelector("[data-diag-instance-id]")?.textContent).toBe("codex-work");
+
+    // Synced release stays compact (no ReleaseStack isometric graphic until build drift).
+    const release = terminal.querySelector("[data-service-release]")!;
+    expect(release.textContent).toContain("Synced");
+    expect(release.textContent).toContain("Cockpit 033f300 = Server 033f300");
+    expect(release.querySelector(".syn-build-stack")).toBeNull();
+
+    // Per-provider Connection button targets Settings -> Providers connections section.
+    act(() => {
+      codexWorkRow.querySelector<HTMLButtonElement>('[data-diag-nav="connections"]')!.click();
+    });
+    expect(useCockpitStore.getState().settingsModalOpen).toBe(true);
+    expect(useCockpitStore.getState().settingsModalTab).toBe("providers");
+    expect(consumeProviderSettingsTarget()).toMatchObject({
+      instanceId: "codex-work",
+      section: "connections",
+    });
+
+    onOpenTab.mockClear();
+    act(() => {
+      findButtonByText(terminal, "Configure Providers")!.click();
+      findButtonByText(terminal, "General")!.click();
+    });
+    expect(onOpenTab).toHaveBeenNthCalledWith(1, "providers");
+    expect(onOpenTab).toHaveBeenNthCalledWith(2, "general");
+
+    // Live Serbian Cyrillic switch localizes runtime rows, policies footer, and synced release.
+    await act(async () => {
+      await setLanguage("sr-Cyrl");
+    });
+    expect(terminal.querySelector("[data-diagnostics-issues]")?.textContent).toBe(
+      "Нема пријављених проблема",
+    );
+    expect(terminal.textContent).toContain("Извршавање провајдера");
+    expect(codexWorkRow.querySelector('[data-diag-nav="connections"]')?.textContent).toBe("Веза");
+    expect(release.textContent).toContain("Усклађено");
   });
 
-  it("distinguishes measured probes from enforced policies and renders real telemetry without fake data", () => {
-    const settings = makeSettings();
+  it("distinguishes measured probes from collapsed build-time policies and expands ReleaseStack on build drift", () => {
+    const settings = makeSettings({ waylandPresence: false });
     const providers = [
       makeProvider({ version: "0.4.2" }),
       makeClaudeProvider({
@@ -137,7 +261,7 @@ describe("GridDiagnostics control terminal", () => {
     expect(terminal.dataset.diagPosture).toBe("fault");
     expect(terminal.querySelector("[data-diagnostics-issues]")?.textContent).toBe("3 issues");
 
-    // Collapsed summary reflects real provider LED states and stale bundle status.
+    // Collapsed summary reflects real operational LED states and stale bundle status.
     const summaryLeds = Array.from(
       terminal.querySelectorAll<SVGRectElement>("summary [data-led-provider]"),
     ).map((rect) => [rect.dataset.ledProvider, rect.dataset.ledTone]);
@@ -150,13 +274,15 @@ describe("GridDiagnostics control terminal", () => {
     expect(terminal.querySelector("summary")?.textContent).toContain("v0.4.0");
     expect(terminal.querySelector("summary")?.textContent).toContain("Bundle stale");
 
-    // Measured rows vs policy rows stay explicitly separated and honest.
+    // Measured rows vs policy rows stay explicitly separated and honest (policies collapsed by default).
     expect(
       terminal.querySelector<HTMLElement>('[data-guard-row="ENDPOINT"]')?.dataset.rowKind,
     ).toBe("measured");
     expect(
       terminal.querySelector<HTMLElement>('[data-guard-row="CLAUDEVILLE BRIDGE"]')?.dataset.rowKind,
     ).toBe("measured");
+    const policiesDisclosure = terminal.querySelector<HTMLDetailsElement>("[data-diag-policies]")!;
+    expect(policiesDisclosure.open).toBe(false);
     expect(
       terminal.querySelector<HTMLElement>('[data-guard-row="OUTBOUND POLICY"]')?.dataset.rowKind,
     ).toBe("policy");
@@ -171,13 +297,17 @@ describe("GridDiagnostics control terminal", () => {
     expect(terminal.textContent).not.toContain("VERIFIED");
     expect(terminal.textContent).not.toContain("guard active");
 
-    // Per-provider telemetry shows real refresh error and version.
+    // Per-provider telemetry shows real refresh error, version, and primary Connection step.
     const codexRow = terminal.querySelector('[data-diag-provider="codex"]')!;
     expect(codexRow.textContent).toContain("0.4.2");
     expect(codexRow.textContent).toContain("Refresh failed");
     expect(codexRow.textContent).toContain("codex models: timed out");
+    expect(
+      codexRow.querySelector<HTMLButtonElement>('[data-diag-nav="connections"]')?.dataset
+        .primaryStep,
+    ).toBe("true");
 
-    // Service release reports real commit delta, staged commit, and tracing state.
+    // Service release expands ReleaseStack diff on real build drift/staged release.
     const release = terminal.querySelector("[data-service-release]")!;
     expect(release.textContent).toContain("Bundle 1111111 → Server 2222222");
     expect(release.textContent).toContain("Staged 3333333");
@@ -190,8 +320,76 @@ describe("GridDiagnostics control terminal", () => {
     expect(release.textContent).toContain("Local tracing on · OTLP active");
   });
 
+  it("shows operational error, auth, disabled, and missing CLI details without cached quota clutter", async () => {
+    const settings = makeSettings({ waylandPresence: false });
+    const providers = [
+      makeProvider({
+        instanceId: "deepseek",
+        driver: "deepseek",
+        displayName: "DeepSeek",
+        status: "error",
+        message: "API key rejected",
+        dashboardBalance: { balance: 24.5, currency: "USD", checkedAt: T0 },
+      }),
+      makeProvider({
+        instanceId: "codex",
+        driver: "codex",
+        displayName: "Codex",
+        availability: "unavailable",
+        unavailableReason: "CLI binary missing",
+      }),
+      makeClaudeProvider({
+        auth: { status: "unauthenticated", type: "unknown" },
+      }),
+      makeProvider({
+        instanceId: "gemini-disabled",
+        driver: "gemini",
+        displayName: "Gemini Off",
+        enabled: false,
+        status: "disabled",
+      }),
+      makeProvider({
+        instanceId: "gemini-missing",
+        driver: "gemini",
+        displayName: "Gemini Missing",
+        installed: false,
+        availability: "unavailable",
+      }),
+    ];
+
+    useCockpitStore.setState({ connectionState: "connected", settings, providers });
+    act(() => {
+      root.render(
+        <GridDiagnostics entries={buildMeshEntries(providers, settings, {})} onOpenTab={vi.fn()} />,
+      );
+    });
+
+    const deepseekRow = container.querySelector('[data-diag-provider="deepseek"]')!;
+    expect(deepseekRow.textContent).toContain("API key rejected");
+    expect(deepseekRow.textContent).not.toContain("$24.50");
+
+    const codexRow = container.querySelector('[data-diag-provider="codex"]')!;
+    expect(codexRow.textContent).toContain("CLI binary missing");
+
+    const claudeRow = container.querySelector('[data-diag-provider="claudeAgent"]')!;
+    expect(claudeRow.textContent).toContain("Not authenticated");
+
+    const disabledRow = container.querySelector('[data-diag-provider="gemini-disabled"]')!;
+    expect(disabledRow.textContent).toContain("Disabled");
+
+    const missingRow = container.querySelector('[data-diag-provider="gemini-missing"]')!;
+    expect(missingRow.textContent).toContain("Not installed");
+
+    await act(async () => {
+      await setLanguage("sr-Cyrl");
+    });
+    expect(claudeRow.textContent).toContain("Није пријављено");
+    expect(disabledRow.textContent).toContain("Искључено");
+    expect(missingRow.textContent).toContain("Није инсталиран");
+  });
+
   it("surfaces real drain and event-loop stall probes, quiet Focus mode, and refresh failures", async () => {
-    const settings = makeSettings();
+    const settings = makeSettings({ waylandPresence: false });
     const entries = buildMeshEntries([makeProvider()], settings, {});
     const refreshProviders = vi.fn(async () => {
       throw new Error("rpc timed out");
@@ -256,7 +454,6 @@ describe("GridDiagnostics control terminal", () => {
     expect(terminal.querySelector('[role="alert"]')?.textContent).toBe("rpc timed out");
     expect(terminal.dataset.diagPosture).toBe("fault");
 
-    // Switching live to Serbian Cyrillic localizes the new control-terminal labels.
     await act(async () => {
       await setLanguage("sr-Cyrl");
     });
@@ -266,631 +463,10 @@ describe("GridDiagnostics control terminal", () => {
     expect(terminal.textContent).toContain("ПЕТЉА ДОГАЂАЈА");
   });
 
-  it("distinguishes 6/6 connected health from capacity alerts, probes, shared drivers, prepaid states, and keyboard navigation", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(T0_MS + 5 * 60_000);
-
-    const settings = makeSettings();
-    const providers = [
-      makeGridClaudeProvider({
-        windows: [
-          {
-            id: "session",
-            label: "5h",
-            kind: "session",
-            usedPercent: 12,
-            windowDurationMins: 300,
-            resetsAt: "2026-11-27T14:00:00.000Z",
-          },
-          {
-            id: "weekly",
-            label: "Weekly",
-            kind: "weekly",
-            usedPercent: 100,
-            windowDurationMins: 10080,
-            resetsAt: "2026-11-27T12:45:00.000Z",
-          },
-        ],
-      }),
-      makeGridCodexProvider({
-        displayName: "Codex Personal",
-        usageLimits: {
-          checkedAt: T0,
-          windows: [],
-          unavailable: { reason: "probeFailed" },
-        },
-      }),
-      makeGridCodexWorkProvider({
-        usageLimits: {
-          checkedAt: T0,
-          lastProbeFailed: true,
-          windows: [
-            {
-              id: "session",
-              label: "5h",
-              kind: "session",
-              usedPercent: 25,
-              windowDurationMins: 300,
-              resetsAt: "2026-11-27T15:00:00.000Z",
-            },
-          ],
-        },
-      }),
-      makeGridDeepseekProvider(),
-      makeGridAntigravityProvider({
-        windows: [
-          {
-            id: "gemini-5h",
-            label: "Gemini 5h",
-            kind: "session",
-            usedPercent: 10,
-            windowDurationMins: 300,
-          },
-          {
-            id: "third-party-weekly",
-            label: "Claude/GPT weekly",
-            kind: "weekly",
-            usedPercent: 40,
-            windowDurationMins: 10080,
-          },
-        ],
-      }),
-      makeGridGrokProvider(),
-    ];
-
-    const onOpenTab = vi.fn(useCockpitStore.getState().openSettingsModal);
-    useCockpitStore.setState({
-      connectionState: "connected",
-      settings,
-      providers,
-      settingsModalOpen: false,
-      settingsModalTab: "general",
-    });
-
-    act(() => {
-      root.render(
-        <GridDiagnostics
-          entries={buildMeshEntries(providers, settings, {})}
-          onOpenTab={onOpenTab}
-        />,
-      );
-    });
-
-    const terminal = container.querySelector<HTMLDetailsElement>("[data-grid-diagnostics]")!;
-    // All 6 providers are operationally connected while capacity alerts remain explicit.
-    expect(terminal.dataset.diagPosture).toBe("attention");
-    expect(terminal.querySelector("summary")?.textContent).toContain("6/6");
-    expect(terminal.querySelector("[data-diagnostics-issues]")?.textContent).toBe("Links OK");
-    expect(terminal.querySelector("[data-capacity-exhausted]")?.textContent).toBe(
-      "1 allowance exhausted",
-    );
-    expect(terminal.querySelector("[data-capacity-other]")?.textContent).toBe("2 capacity alerts");
-    expect(
-      terminal.querySelector<SVGRectElement>('summary [data-led-provider="claudeAgent"]')?.dataset
-        .ledTone,
-    ).toBe("warn");
-    expect(
-      terminal.querySelector<SVGRectElement>('summary [data-led-provider="claudeAgent"]')?.dataset
-        .ledCapacity,
-    ).toBe("exhausted");
-
-    // Exhausted provider shows CLI OK alongside Exhausted, both windows, reset countdown, and Limits as next step.
-    const claudeRow = terminal.querySelector('[data-diag-provider="claudeAgent"]')!;
-    expect(claudeRow.textContent).toContain("CLI OK");
-    expect(claudeRow.textContent).toContain("Exhausted");
-    expect(claudeRow.textContent).toContain("5h");
-    expect(claudeRow.textContent).toContain("88% left");
-    expect(claudeRow.textContent).toContain("Weekly");
-    expect(claudeRow.textContent).toContain("0% left");
-    expect(claudeRow.textContent).toContain("7d resets in 2h 40m");
-    expect(claudeRow.textContent).toContain("Checked 5m ago · provider report");
-    expect(
-      claudeRow.querySelector<HTMLElement>('[data-diag-window="weekly"]')?.dataset.tightest,
-    ).toBe("true");
-    const claudeLimitsBtn = claudeRow.querySelector<HTMLButtonElement>('[data-diag-nav="limits"]')!;
-    expect(claudeLimitsBtn.dataset.primaryStep).toBe("true");
-
-    // Shared-driver instances show distinct instance IDs with full titles and probe-failed status (distinct from stale).
-    const codexRow = terminal.querySelector('[data-diag-provider="codex"]')!;
-    const codexWorkRow = terminal.querySelector('[data-diag-provider="codex-work"]')!;
-    const codexIdBadge = codexRow.querySelector("[data-diag-instance-id]");
-    const codexWorkIdBadge = codexWorkRow.querySelector("[data-diag-instance-id]");
-    expect(codexIdBadge?.textContent).toBe("codex");
-    expect(codexIdBadge?.getAttribute("title")).toBe("codex");
-    expect(codexWorkIdBadge?.textContent).toBe("codex-work");
-    expect(codexWorkIdBadge?.getAttribute("title")).toBe("codex-work");
-    expect(codexRow.textContent).toContain("Quota probe failed");
-    expect(codexRow.textContent).toContain("Quota refresh failed. No window to show.");
-    expect(codexWorkRow.getAttribute("data-capacity-alert")).toBe("probe-failed");
-    expect(codexWorkRow.textContent).toContain("Quota probe failed");
-    expect(codexWorkRow.textContent).not.toContain("Stale reading");
-    expect(codexWorkRow.textContent).toContain("latest refresh failed");
-    expect(
-      codexWorkRow.querySelector<HTMLButtonElement>('[data-diag-nav="connections"]')?.dataset
-        .primaryStep,
-    ).toBe("true");
-
-    // Prepaid DeepSeek without daily reading shows balance, waiting message, and dashboard cache source.
-    const deepseekRow = terminal.querySelector('[data-diag-provider="deepseek"]')!;
-    expect(deepseekRow.textContent).toContain("Balance $34.73");
-    expect(deepseekRow.textContent).toContain("Waiting for comparable readings today.");
-    expect(deepseekRow.textContent).toContain("Checked 5m ago · dashboard cache");
-
-    // Dashboard-cached Antigravity labels model families, marks dashboard cache source, and highlights tightest across all families.
-    const agyRow = terminal.querySelector('[data-diag-provider="antigravity"]')!;
-    expect(agyRow.textContent).toContain("Gemini 5h");
-    expect(agyRow.textContent).toContain("Claude/GPT weekly");
-    expect(agyRow.textContent).toContain("dashboard cache");
-    expect(
-      agyRow.querySelector<HTMLElement>('[data-diag-window="third-party-weekly"]')?.dataset
-        .tightest,
-    ).toBe("true");
-    expect(
-      agyRow.querySelector<HTMLElement>('[data-diag-window="gemini-5h"]')?.dataset.tightest,
-    ).toBeUndefined();
-
-    // Unsupported CLI reports clearly without counting as an issue or capacity alert.
-    const grokRow = terminal.querySelector('[data-diag-provider="grok"]')!;
-    expect(grokRow.textContent).toContain("Not reported by this CLI");
-
-    // Explicit per-provider navigation targets Settings -> Providers with the exact instance & section.
-    act(() => {
-      codexWorkRow.querySelector<HTMLButtonElement>('[data-diag-nav="connections"]')!.click();
-    });
-    expect(useCockpitStore.getState().settingsModalOpen).toBe(true);
-    expect(useCockpitStore.getState().settingsModalTab).toBe("providers");
-    expect(consumeProviderSettingsTarget()).toMatchObject({
-      instanceId: "codex-work",
-      section: "connections",
-    });
-
-    act(() => {
-      claudeLimitsBtn.click();
-    });
-    expect(consumeProviderSettingsTarget()).toMatchObject({
-      instanceId: "claudeAgent",
-      section: "limits",
-    });
-
-    expect(onOpenTab.mock.calls).toEqual([["providers"], ["providers"]]);
-    onOpenTab.mockClear();
-
-    // Generic configure and general jumps keep using onOpenTab.
-    act(() => {
-      findButtonByText(terminal, "Configure Providers")!.click();
-      findButtonByText(terminal, "General")!.click();
-    });
-    expect(onOpenTab).toHaveBeenNthCalledWith(1, "providers");
-    expect(onOpenTab).toHaveBeenNthCalledWith(2, "general");
-
-    // Live Serbian Cyrillic switch localizes capacity alerts, windows, and navigation controls.
-    await act(async () => {
-      await setLanguage("sr-Cyrl");
-    });
-    expect(terminal.querySelector("[data-diagnostics-issues]")?.textContent).toBe("Везе у реду");
-    expect(terminal.querySelector("[data-capacity-exhausted]")?.textContent).toBe(
-      "1 квота исцрпљена",
-    );
-    expect(terminal.querySelector("[data-capacity-other]")?.textContent).toBe(
-      "2 упозорења о капацитету",
-    );
-    expect(claudeRow.textContent).toContain("Исцрпљено");
-    expect(claudeRow.textContent).toContain("Недељно");
-    expect(claudeRow.querySelector('[data-diag-nav="connections"]')?.textContent).toBe("Веза");
-    expect(claudeRow.querySelector('[data-diag-nav="limits"]')?.textContent).toBe("Ограничења");
-    expect(deepseekRow.textContent).toContain("Чекају се упоредива данашња очитавања.");
-  });
-
-  it("distinguishes prepaid top-up, empty balance, and unavailable balance states", () => {
-    const settings = makeSettings();
-    const providers = [
-      makeProvider({
-        instanceId: "ds-topup",
-        driver: "deepseek",
-        displayName: "DeepSeek TopUp",
-        dashboardBalance: { balance: 50, currency: "USD", checkedAt: T0, topUp: true },
-      }),
-      makeProvider({
-        instanceId: "ds-empty",
-        driver: "deepseek",
-        displayName: "DeepSeek Empty",
-        dashboardBalance: { balance: 0, currency: "USD", checkedAt: T0 },
-      }),
-      makeProvider({
-        instanceId: "ds-unavail",
-        driver: "deepseek",
-        displayName: "DeepSeek Missing",
-      }),
-    ];
-
-    act(() => {
-      root.render(
-        <GridDiagnostics entries={buildMeshEntries(providers, settings, {})} onOpenTab={vi.fn()} />,
-      );
-    });
-
-    const topUpRow = container.querySelector('[data-diag-provider="ds-topup"]')!;
-    expect(topUpRow.textContent).toContain("Top-up detected. Today's spend cannot be estimated.");
-
-    const emptyRow = container.querySelector('[data-diag-provider="ds-empty"]')!;
-    expect(emptyRow.textContent).toContain("Balance empty");
-    expect(
-      emptyRow.querySelector<HTMLButtonElement>('[data-diag-nav="connections"]')?.dataset
-        .primaryStep,
-    ).toBe("true");
-
-    const unavailRow = container.querySelector('[data-diag-provider="ds-unavail"]')!;
-    expect(unavailRow.textContent).toContain("Balance unavailable");
-    expect(container.querySelector("[data-capacity-exhausted]")?.textContent).toBe(
-      "1 allowance exhausted",
-    );
-  });
-
-  it("shows operational error and auth details above dimmed cached balances or quota windows", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(T0_MS + 5 * 60_000);
-
-    const settings = makeSettings();
-    const providers = [
-      makeProvider({
-        instanceId: "deepseek",
-        driver: "deepseek",
-        displayName: "DeepSeek",
-        status: "error",
-        message: "API key rejected",
-        dashboardBalance: {
-          balance: 24.5,
-          currency: "USD",
-          checkedAt: T0,
-        },
-      }),
-      makeProvider({
-        instanceId: "codex",
-        driver: "codex",
-        displayName: "Codex",
-        availability: "unavailable",
-        unavailableReason: "CLI binary missing",
-        usageLimits: {
-          checkedAt: T0,
-          windows: [
-            {
-              id: "session",
-              label: "5h",
-              kind: "session",
-              usedPercent: 20,
-              windowDurationMins: 300,
-            },
-          ],
-        },
-      }),
-      makeClaudeProvider({
-        auth: { status: "unauthenticated", type: "unknown" },
-        usageLimits: {
-          checkedAt: T0,
-          windows: [
-            {
-              id: "weekly",
-              label: "Weekly",
-              kind: "weekly",
-              usedPercent: 35,
-              windowDurationMins: 10080,
-            },
-          ],
-        },
-      }),
-      makeProvider({
-        instanceId: "gemini-disabled",
-        driver: "gemini",
-        displayName: "Gemini Off",
-        enabled: false,
-        status: "disabled",
-      }),
-      makeProvider({
-        instanceId: "gemini-missing",
-        driver: "gemini",
-        displayName: "Gemini Missing",
-        installed: false,
-        availability: "unavailable",
-      }),
-    ];
-
-    useCockpitStore.setState({ connectionState: "connected", settings, providers });
-    act(() => {
-      root.render(
-        <GridDiagnostics entries={buildMeshEntries(providers, settings, {})} onOpenTab={vi.fn()} />,
-      );
-    });
-
-    const deepseekRow = container.querySelector('[data-diag-provider="deepseek"]')!;
-    const deepseekDetail = deepseekRow.querySelector('[data-diag-capacity-kind="unavailable"]')!;
-    const deepseekCached = deepseekRow.querySelector('[data-diag-capacity-kind="balance"]')!;
-    expect(deepseekDetail.textContent).toContain("API key rejected");
-    expect(deepseekCached.getAttribute("data-dimmed")).toBe("true");
-    expect(deepseekCached.textContent).toContain("$24.50");
-    expect(
-      deepseekDetail.compareDocumentPosition(deepseekCached) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-
-    const codexRow = container.querySelector('[data-diag-provider="codex"]')!;
-    const codexDetail = codexRow.querySelector('[data-diag-capacity-kind="unavailable"]')!;
-    const codexCached = codexRow.querySelector('[data-diag-capacity-kind="windows"]')!;
-    expect(codexDetail.textContent).toContain("CLI binary missing");
-    expect(codexCached.getAttribute("data-dimmed")).toBe("true");
-    expect(codexCached.textContent).toContain("80% left");
-
-    const claudeRow = container.querySelector('[data-diag-provider="claudeAgent"]')!;
-    const claudeDetail = claudeRow.querySelector('[data-diag-capacity-kind="auth"]')!;
-    const claudeCached = claudeRow.querySelector('[data-diag-capacity-kind="windows"]')!;
-    expect(claudeDetail.textContent).toContain("Not authenticated");
-    expect(claudeCached.getAttribute("data-dimmed")).toBe("true");
-    expect(claudeCached.textContent).toContain("65% left");
-
-    const disabledRow = container.querySelector('[data-diag-provider="gemini-disabled"]')!;
-    expect(disabledRow.textContent).toContain("Disabled");
-    expect(disabledRow.textContent).not.toContain("Quota unknown");
-
-    const missingRow = container.querySelector('[data-diag-provider="gemini-missing"]')!;
-    expect(missingRow.textContent).toContain("Not installed");
-    expect(missingRow.textContent).not.toContain("Quota unknown");
-
-    await act(async () => {
-      await setLanguage("sr-Cyrl");
-    });
-    expect(claudeDetail.textContent).toContain("Није пријављено");
-    expect(disabledRow.textContent).toContain("Искључено");
-    expect(missingRow.textContent).toContain("Није инсталиран");
-  });
-
-  it("evaluates exhausted and low alerts, tightest highlight, LED, Limits CTA, and reset across all Antigravity families", () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(T0_MS + 5 * 60_000);
-
-    const settings = makeSettings();
-    const providers = [
-      makeProvider({
-        instanceId: "agy-exhausted",
-        driver: "antigravity",
-        displayName: "Antigravity Main",
-        dashboardUsageLimits: {
-          checkedAt: T0,
-          windows: [
-            {
-              id: "gemini-5h",
-              label: "Gemini 5h",
-              kind: "session",
-              usedPercent: 10,
-              windowDurationMins: 300,
-              resetsAt: "2026-11-27T14:00:00.000Z",
-            },
-            {
-              id: "gemini-weekly",
-              label: "Gemini weekly",
-              kind: "weekly",
-              usedPercent: 10,
-              windowDurationMins: 10080,
-              resetsAt: "2026-12-03T10:00:00.000Z",
-            },
-            {
-              id: "third-party-weekly",
-              label: "Claude/GPT weekly",
-              kind: "weekly",
-              usedPercent: 100,
-              windowDurationMins: 10080,
-              resetsAt: "2026-11-27T12:45:00.000Z",
-            },
-          ],
-        },
-      }),
-      makeProvider({
-        instanceId: "agy-low",
-        driver: "antigravity",
-        displayName: "Antigravity Backup",
-        dashboardUsageLimits: {
-          checkedAt: T0,
-          windows: [
-            {
-              id: "gemini-5h",
-              label: "Gemini 5h",
-              kind: "session",
-              usedPercent: 10,
-              windowDurationMins: 300,
-              resetsAt: "2026-11-27T14:00:00.000Z",
-            },
-            {
-              id: "third-party-5h",
-              label: "Claude/GPT 5h",
-              kind: "session",
-              usedPercent: 95,
-              windowDurationMins: 300,
-              resetsAt: "2026-11-27T11:35:00.000Z",
-            },
-          ],
-        },
-      }),
-    ];
-
-    useCockpitStore.setState({ connectionState: "connected", settings, providers });
-    act(() => {
-      root.render(
-        <GridDiagnostics entries={buildMeshEntries(providers, settings, {})} onOpenTab={vi.fn()} />,
-      );
-    });
-
-    const terminal = container.querySelector<HTMLDetailsElement>("[data-grid-diagnostics]")!;
-    expect(terminal.dataset.diagPosture).toBe("attention");
-    expect(terminal.querySelector("[data-capacity-exhausted]")?.textContent).toBe(
-      "1 allowance exhausted",
-    );
-    expect(terminal.querySelector("[data-capacity-other]")?.textContent).toBe("1 capacity alert");
-
-    const exhaustedRow = terminal.querySelector('[data-diag-provider="agy-exhausted"]')!;
-    expect(exhaustedRow.getAttribute("data-capacity-alert")).toBe("exhausted");
-    expect(exhaustedRow.getAttribute("data-tone")).toBe("warn");
-    expect(exhaustedRow.textContent).toContain("Exhausted");
-    expect(exhaustedRow.textContent).toContain("Claude/GPT weekly resets in 2h 40m");
-    expect(
-      exhaustedRow.querySelector<HTMLElement>('[data-diag-window="third-party-weekly"]')?.dataset
-        .tightest,
-    ).toBe("true");
-    expect(
-      exhaustedRow.querySelector<HTMLElement>('[data-diag-window="gemini-weekly"]')?.dataset
-        .tightest,
-    ).toBeUndefined();
-    expect(
-      exhaustedRow.querySelector<HTMLButtonElement>('[data-diag-nav="limits"]')?.dataset
-        .primaryStep,
-    ).toBe("true");
-    expect(
-      terminal.querySelector<SVGRectElement>('summary [data-led-provider="agy-exhausted"]')?.dataset
-        .ledTone,
-    ).toBe("warn");
-
-    const lowRow = terminal.querySelector('[data-diag-provider="agy-low"]')!;
-    expect(lowRow.getAttribute("data-capacity-alert")).toBe("low");
-    expect(lowRow.getAttribute("data-tone")).toBe("warn");
-    expect(lowRow.textContent).toContain("Low quota");
-    expect(lowRow.textContent).toContain("Claude/GPT 5h resets in 1h 30m");
-    expect(
-      lowRow.querySelector<HTMLElement>('[data-diag-window="third-party-5h"]')?.dataset.tightest,
-    ).toBe("true");
-    expect(
-      lowRow.querySelector<HTMLButtonElement>('[data-diag-nav="limits"]')?.dataset.primaryStep,
-    ).toBe("true");
-  });
-
-  it("separates aged/disconnected staleness from probe failures across quota and DeepSeek balances", () => {
-    vi.useFakeTimers();
-    const sixteenDaysLater = T0_MS + 16 * 24 * 3_600_000;
-    const fiveMinutesEarlier = new Date(sixteenDaysLater - 5 * 60_000).toISOString();
-    vi.setSystemTime(sixteenDaysLater);
-
-    const settings = makeSettings();
-    const providers = [
-      makeProvider({
-        instanceId: "codex-enterprise-eu-west",
-        driver: "codex",
-        displayName: "Codex Aged",
-        usageLimits: {
-          checkedAt: T0,
-          windows: [
-            {
-              id: "session",
-              label: "5h",
-              kind: "session",
-              usedPercent: 10,
-              windowDurationMins: 300,
-            },
-          ],
-        },
-      }),
-      makeProvider({
-        instanceId: "codex-fresh",
-        driver: "codex",
-        displayName: "Codex Fresh",
-        usageLimits: {
-          checkedAt: fiveMinutesEarlier,
-          windows: [
-            {
-              id: "session",
-              label: "5h",
-              kind: "session",
-              usedPercent: 10,
-              windowDurationMins: 300,
-            },
-          ],
-        },
-      }),
-      makeProvider({
-        instanceId: "ds-aged",
-        driver: "deepseek",
-        displayName: "DeepSeek Aged",
-        dashboardBalance: {
-          balance: 20,
-          currency: "USD",
-          checkedAt: T0,
-        },
-      }),
-      makeProvider({
-        instanceId: "ds-probe-failed",
-        driver: "deepseek",
-        displayName: "DeepSeek Failed",
-        dashboardBalance: {
-          balance: 20,
-          currency: "USD",
-          checkedAt: fiveMinutesEarlier,
-          lastProbeFailed: true,
-        },
-      }),
-      makeProvider({
-        instanceId: "grok",
-        driver: "grok",
-        displayName: "Grok",
-        usageLimits: {
-          checkedAt: T0,
-          windows: [],
-          unavailable: { reason: "unsupported" },
-        },
-      }),
-    ];
-
-    useCockpitStore.setState({ connectionState: "connected", settings, providers });
-    act(() => {
-      root.render(
-        <GridDiagnostics entries={buildMeshEntries(providers, settings, {})} onOpenTab={vi.fn()} />,
-      );
-    });
-
-    const terminal = container.querySelector<HTMLDetailsElement>("[data-grid-diagnostics]")!;
-    expect(terminal.dataset.diagPosture).toBe("attention");
-    expect(terminal.querySelector("[data-capacity-other]")?.textContent).toBe("3 capacity alerts");
-
-    const codexAgedRow = terminal.querySelector('[data-diag-provider="codex-enterprise-eu-west"]')!;
-    expect(codexAgedRow.querySelector("[data-diag-instance-id]")?.getAttribute("title")).toBe(
-      "codex-enterprise-eu-west",
-    );
-    expect(codexAgedRow.getAttribute("data-capacity-alert")).toBe("stale");
-    expect(codexAgedRow.getAttribute("data-tone")).toBe("warn");
-    expect(codexAgedRow.textContent).toContain("Stale reading");
-    expect(codexAgedRow.textContent).toContain("Checked 16d ago");
-
-    const codexFreshRow = terminal.querySelector('[data-diag-provider="codex-fresh"]')!;
-    expect(codexFreshRow.getAttribute("data-capacity-alert")).toBeNull();
-    expect(codexFreshRow.getAttribute("data-tone")).toBe("ok");
-
-    const dsAgedRow = terminal.querySelector('[data-diag-provider="ds-aged"]')!;
-    expect(dsAgedRow.getAttribute("data-capacity-alert")).toBe("stale");
-    expect(dsAgedRow.textContent).toContain("Stale reading");
-    expect(dsAgedRow.textContent).toContain("Checked 16d ago · dashboard cache");
-
-    const dsFailedRow = terminal.querySelector('[data-diag-provider="ds-probe-failed"]')!;
-    expect(dsFailedRow.getAttribute("data-capacity-alert")).toBe("probe-failed");
-    expect(dsFailedRow.textContent).toContain("Quota probe failed");
-    expect(dsFailedRow.textContent).not.toContain("Stale reading");
-    expect(dsFailedRow.textContent).toContain(
-      "Checked 5m ago · dashboard cache · latest refresh failed",
-    );
-    expect(
-      dsFailedRow.querySelector<HTMLButtonElement>('[data-diag-nav="connections"]')?.dataset
-        .primaryStep,
-    ).toBe("true");
-
-    const grokRow = terminal.querySelector('[data-diag-provider="grok"]')!;
-    expect(grokRow.getAttribute("data-capacity-alert")).toBeNull();
-    expect(grokRow.textContent).not.toContain("Stale reading");
-
-    // Disconnecting turns even a 5m-old reading into a stale reading without flagging unsupported CLIs.
-    act(() => {
-      useCockpitStore.setState({ connectionState: "reconnecting" });
-    });
-    expect(codexFreshRow.getAttribute("data-capacity-alert")).toBe("stale");
-    expect(codexFreshRow.textContent).toContain("Stale reading");
-    expect(grokRow.getAttribute("data-capacity-alert")).toBeNull();
-  });
-
   it.each([6, 12])(
-    "renders compact and expanded %i/%i provider strips cleanly in English and Serbian Cyrillic",
+    "renders %i/%i runtime provider strips cleanly in English and Serbian Cyrillic",
     async (count) => {
-      const settings = makeSettings();
+      const settings = makeSettings({ waylandPresence: false });
       const providers = Array.from({ length: count }, (_, index) =>
         makeProvider({
           instanceId: `provider-${index + 1}`,
@@ -914,25 +490,16 @@ describe("GridDiagnostics control terminal", () => {
       const summaryLed = terminal.querySelector<SVGSVGElement>(
         "summary [data-provider-led-array]",
       )!;
-      const heroLed = terminal.querySelector<SVGSVGElement>(
-        "[data-provider-health] [data-provider-led-array]",
-      )!;
       expect(Number(summaryLed.getAttribute("width"))).toBeLessThanOrEqual(64);
-      expect(Number(heroLed.getAttribute("width"))).toBeLessThanOrEqual(128);
       expect(summaryLed.querySelectorAll("[data-led-provider]")).toHaveLength(count);
       expect(terminal.querySelector("summary")?.textContent).toContain(`${count}/${count}`);
-      expect(terminal.querySelector("[data-provider-health]")?.textContent).toContain(
-        `${count}/${count}ready`,
-      );
       expect(terminal.querySelectorAll("[data-diag-provider]")).toHaveLength(count);
 
       await act(async () => {
         await setLanguage("sr-Cyrl");
       });
       expect(terminal.querySelector("summary")?.textContent).toContain(`${count}/${count}`);
-      expect(terminal.querySelector("[data-provider-health]")?.textContent).toContain(
-        `${count}/${count}спремно`,
-      );
+      expect(terminal.textContent).toContain("Извршавање провајдера");
     },
   );
 

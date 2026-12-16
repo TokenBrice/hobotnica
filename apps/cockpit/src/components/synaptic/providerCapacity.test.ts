@@ -350,10 +350,24 @@ describe("providerCapacity", () => {
       paceTickPercent: null,
       isBehindPace: false,
     });
-    // Live low check clears stale sample-time isWarning once pace catches up or reset passes.
-    expect(isWindowLowAt(expiredWindow, T0_MS)).toBe(true);
-    expect(isWindowLowAt(expiredWindow, T0_MS + 3_600_000)).toBe(false);
-    expect(isWindowLowAt(expiredWindow, T0_MS + 3 * 3_600_000)).toBe(false);
+    // Pace alone above 20% never triggers low quota; low quota fires strictly at <=20% and clears on expiry.
+    expect(isWindowLowAt(expiredWindow, T0_MS)).toBe(false);
+    const lowWindow = {
+      ...expiredWindow,
+      remainingPercent: 20,
+      usedPercent: 80,
+      isLowRemaining: true,
+    };
+    const justAboveThreshold = {
+      ...expiredWindow,
+      remainingPercent: 21,
+      usedPercent: 79,
+      isLowRemaining: false,
+    };
+    expect(isWindowLowAt(justAboveThreshold, T0_MS)).toBe(false);
+    expect(isWindowLowAt(lowWindow, T0_MS)).toBe(true);
+    expect(isWindowLowAt(lowWindow, T0_MS + 2 * 3_600_000)).toBe(false);
+    expect(isWindowLowAt(lowWindow, T0_MS + 3 * 3_600_000)).toBe(false);
 
     const ag = makeProvider({
       driver: "antigravity",

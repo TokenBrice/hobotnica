@@ -1,4 +1,4 @@
-/* Neural Grid lens (Option B — Swiss-Cyberpunk Capacity & Routing Board).
+/* Neural Grid lens (Swiss-Cyberpunk Capacity & Routing Board).
    Lazy: imported only by NeuralGridView. Static Nightrunner surface: zero blur, zero animations,
    token-only color mixing. Responsive tiers use container queries on .syn-grid-frame. */
 
@@ -7,11 +7,11 @@
   --grid-raised: color-mix(in oklab, var(--surface-panel) 84%, var(--surface-canvas));
   --grid-well: color-mix(in oklab, var(--surface-code) 86%, var(--surface-rail));
   min-height: 100%;
-  padding: 16px;
+  padding: 14px 16px;
   color: var(--ink-primary);
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
 }
 
 .syn-grid-frame {
@@ -49,38 +49,39 @@
   display: none;
 }
 
-/* ---------------------------------------------------------------- hero header */
+/* ---------------------------------------------------------------- unified command header */
 
 .syn-grid-hero {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px 20px;
-  padding: 16px 20px;
+  gap: 10px 18px;
+  min-height: 56px;
+  padding: 10px 18px;
   border-bottom: 1px solid var(--grid-line);
   background-image: linear-gradient(
     102deg,
-    color-mix(in oklab, var(--syn-cyan) 7%, var(--surface-panel)),
+    color-mix(in oklab, var(--syn-cyan) 6%, var(--surface-panel)),
     var(--surface-panel) 46%,
-    color-mix(in oklab, var(--accent-brand) 6%, var(--surface-canvas))
+    color-mix(in oklab, var(--accent-brand) 5%, var(--surface-canvas))
   );
 }
 
 .syn-grid-hero-ident {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   min-width: 0;
 }
 
 .syn-grid-hero-title {
-  margin: 2px 0 0;
+  margin: 0;
   font-family: var(--font-display);
-  font-size: clamp(20px, 2cqi, 28px);
+  font-size: clamp(18px, 1.8cqi, 22px);
   font-weight: 700;
   line-height: 1.1;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.05em;
   text-transform: uppercase;
   color: var(--ink-primary);
 }
@@ -93,14 +94,30 @@
 }
 
 .syn-grid-scope > .hud-select {
-  width: clamp(150px, 14vw, 220px);
+  width: clamp(148px, 13vw, 200px);
+}
+
+.syn-grid-status-dot {
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background-color: var(--status-success);
+}
+
+.syn-grid-status-dot[data-tone="warn"] {
+  background-color: var(--status-needs-you);
+}
+
+.syn-grid-status-dot[data-tone="fail"] {
+  background-color: var(--status-failed);
 }
 
 .syn-grid-hero-kpis {
   display: flex;
   flex-wrap: wrap;
   align-items: stretch;
-  gap: 6px 0;
+  gap: 4px 0;
   margin-left: auto;
 }
 
@@ -109,20 +126,20 @@
   flex-direction: column;
   justify-content: center;
   align-items: center;
-  min-width: 92px;
-  padding: 2px 14px;
+  min-width: 82px;
+  padding: 1px 13px;
   border-left: 1px solid var(--grid-line);
   text-align: center;
 }
 
 .syn-grid-kpi:first-child {
   border-left: 0;
-  padding-left: 6px;
+  padding-left: 4px;
 }
 
 .syn-grid-kpi-val {
   font-family: var(--font-mono);
-  font-size: 19px;
+  font-size: 17px;
   font-weight: 700;
   line-height: 1.15;
   letter-spacing: -0.02em;
@@ -150,124 +167,36 @@
   font-family: var(--font-mono);
   font-size: 10px;
   font-weight: 500;
-  letter-spacing: 0.09em;
-  text-transform: uppercase;
-  color: var(--ink-muted);
-}
-
-/* ---------------------------------------------------------------- telemetry strip */
-
-.syn-grid-telemetry-strip {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 16px;
-  padding: 8px 20px;
-  border-bottom: 1px solid var(--grid-line);
-  background-color: var(--surface-rail);
-}
-
-.syn-grid-totals {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 2px;
-  margin: 0;
-}
-
-.syn-grid-totals > div {
-  display: flex;
-  flex-direction: row-reverse;
-  align-items: baseline;
-  gap: 6px;
-  padding: 1px 12px 1px 10px;
-  border-left: 1px solid var(--grid-line);
-}
-
-.syn-grid-totals > div:first-child {
-  border-left: 0;
-  padding-left: 0;
-}
-
-.syn-grid-totals dd {
-  margin: 0;
-  font-family: var(--font-mono);
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--ink-primary);
-}
-
-.syn-grid-totals dt {
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  text-transform: uppercase;
   letter-spacing: 0.08em;
-  color: var(--ink-muted);
-}
-
-.syn-grid-totals [data-attention] {
-  border-left-color: color-mix(in oklab, var(--status-needs-you) 60%, transparent);
-}
-
-.syn-grid-totals [data-attention] dd {
-  color: var(--status-needs-you);
-}
-
-.syn-grid-posture-pill {
-  display: inline-flex;
-  align-items: center;
-  border-radius: var(--radius-chip);
-  border: 1px solid var(--hairline-strong);
-  padding: 2px 8px;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.05em;
   text-transform: uppercase;
-  color: var(--ink-secondary);
-  background-color: var(--surface-panel);
-}
-
-.syn-grid-posture-pill[data-tone="ok"] {
-  color: var(--status-success);
-  border-color: color-mix(in oklab, var(--status-success) 38%, transparent);
-  background-color: var(--status-success-surface);
-}
-
-.syn-grid-posture-pill[data-tone="warn"] {
-  color: var(--status-needs-you);
-  border-color: color-mix(in oklab, var(--status-needs-you) 44%, transparent);
-  background-color: var(--status-needs-you-surface);
-}
-
-.syn-grid-posture-pill[data-tone="fail"] {
-  color: var(--status-failed);
-  border-color: color-mix(in oklab, var(--status-failed) 48%, transparent);
-  background-color: var(--status-failed-surface);
+  color: var(--ink-muted);
 }
 
 /* ---------------------------------------------------------------- board shell layout */
 
 .syn-grid-layout {
-  --grid-side-w: clamp(320px, 24cqi, 420px);
+  --grid-side-w: clamp(320px, 25cqi, 380px);
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-areas: "main" "side";
+  grid-template-areas: "main";
   align-items: start;
+}
+
+.syn-grid-layout[data-inspector-open="true"] {
+  grid-template-areas: "main" "side";
 }
 
 .syn-grid-main {
   grid-area: main;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
   min-width: 0;
-  padding: 16px 20px 20px;
+  padding: 14px 18px 18px;
 }
 
 .syn-grid-k,
-.syn-grid-flag,
-.syn-grid-conduit {
+.syn-grid-flag {
   font-family: var(--font-mono);
   text-transform: uppercase;
   letter-spacing: 0.08em;
@@ -285,6 +214,206 @@
   color: var(--ink-primary);
 }
 
+/* ---------------------------------------------------------------- slim 429 failover strip */
+
+.syn-grid-failover-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  min-height: 40px;
+  padding: 6px 12px;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--grid-line);
+  background-color: var(--surface-panel);
+}
+
+.syn-grid-chain-lead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-width: 0;
+}
+
+.syn-grid-chain-label {
+  flex-shrink: 0;
+  color: var(--ink-muted);
+}
+
+.syn-grid-chain-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.syn-grid-mode-badge {
+  border-radius: var(--radius-chip);
+  border: 1px solid var(--hairline-strong);
+  background-color: var(--grid-well);
+  padding: 2px 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+}
+
+.syn-grid-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 2px 4px;
+  border-radius: var(--radius-chip);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  transition: color 120ms ease;
+}
+
+.syn-grid-link-btn:hover {
+  color: var(--syn-cyan);
+}
+
+.syn-grid-chain-track {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.syn-grid-chain-step {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.syn-grid-chain-step[data-chain-step-offset="down"] .syn-grid-hop-node {
+  margin-top: 6px;
+}
+
+.syn-grid-hop-node {
+  --grid-port-color: var(--syn-cyan);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 28px;
+  max-width: 220px;
+  padding: 3px 9px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--hairline-strong);
+  background-color: var(--grid-well);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink-primary);
+  cursor: pointer;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease;
+}
+
+.syn-grid-hop-node:hover {
+  border-color: var(--syn-cyan-border);
+}
+
+.syn-grid-hop-node[aria-pressed="true"] {
+  border-color: var(--syn-cyan);
+  background-color: var(--syn-cyan-surface);
+}
+
+.syn-grid-hop-node[data-tone="fail"] {
+  border-color: color-mix(in oklab, var(--status-failed) 72%, transparent);
+  background-color: var(--status-failed-surface);
+  color: var(--status-failed);
+}
+
+.syn-grid-hop-node[data-tone="warn"] {
+  border-color: color-mix(in oklab, var(--status-needs-you) 64%, transparent);
+  background-color: var(--status-needs-you-surface);
+}
+
+.syn-grid-hop-node[data-tone="off"] {
+  opacity: 0.62;
+  border-style: dashed;
+}
+
+.syn-grid-hop-node[data-active] {
+  border-color: color-mix(in oklab, var(--grid-port-color) 55%, var(--hairline-strong));
+}
+
+.syn-grid-hop-rank {
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
+.syn-grid-hop-node[data-tone="fail"] .syn-grid-hop-rank {
+  color: var(--status-failed);
+}
+
+.syn-grid-hop-name {
+  font-weight: 600;
+}
+
+.syn-grid-hop-stat {
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.syn-grid-hop-badge {
+  border-radius: var(--radius-chip);
+  padding: 0 5px;
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--syn-cyan);
+  background-color: var(--syn-cyan-surface);
+}
+
+.syn-grid-hop-link {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 0 2px;
+  color: var(--ink-faint);
+}
+
+.syn-grid-hop-link[data-linked] {
+  color: var(--ink-muted);
+}
+
+.syn-grid-hop-link[data-spillover] {
+  color: var(--status-needs-you);
+}
+
+.syn-grid-hop-handoff {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--status-needs-you);
+}
+
+.syn-grid-hop-svg {
+  display: block;
+}
+
 /* ---------------------------------------------------------------- 3x2 provider capacity matrix */
 
 .syn-grid-matrix {
@@ -299,17 +428,12 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
-  padding: 13px 14px 11px 16px;
+  padding: 12px 14px 10px 16px;
   border-radius: var(--radius-card);
   border: 1px solid var(--grid-line);
   background-color: var(--surface-panel);
-  background-image: linear-gradient(
-    145deg,
-    color-mix(in oklab, var(--grid-port-color) 6%, var(--surface-panel)),
-    var(--surface-canvas) 74%
-  );
   text-align: left;
   color: var(--ink-secondary);
   cursor: pointer;
@@ -319,35 +443,42 @@
     color 120ms ease;
 }
 
-/* Crisp 3px left provider rail. */
+/* Crisp 2.5px left provider rail. */
 .syn-grid-card::before {
   content: "";
   position: absolute;
   top: 8px;
   bottom: 8px;
   left: 0;
-  width: 3px;
+  width: 2.5px;
   border-radius: 0 2px 2px 0;
   background-color: var(--grid-port-color);
-  opacity: 0.72;
+  opacity: 0.8;
 }
 
 .syn-grid-card:hover {
   color: var(--ink-primary);
-  border-color: color-mix(in oklab, var(--grid-port-color) 62%, var(--hairline-strong));
+  border-color: color-mix(in oklab, var(--syn-cyan) 44%, var(--hairline-strong));
 }
 
-.syn-grid-card[aria-pressed="true"],
+/* Explicit cyan border strictly marks the Inspector-selected card. */
+.syn-grid-card[aria-pressed="true"] {
+  color: var(--ink-primary);
+  border-color: var(--syn-cyan);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--syn-cyan) 36%, transparent);
+}
+
+.syn-grid-card[aria-pressed="true"]::before {
+  opacity: 1;
+}
+
+/* Mission-highlighted cards use a distinct subtle tint so selection never blurs. */
 .syn-grid-card[data-lit] {
   color: var(--ink-primary);
-  border-color: color-mix(in oklab, var(--grid-port-color) 82%, var(--ink-primary) 12%);
-  box-shadow:
-    inset 0 0 0 1px color-mix(in oklab, var(--grid-port-color) 36%, transparent),
-    0 0 calc(16px * var(--hud-glow-scale, 1))
-      color-mix(in oklab, var(--grid-port-color) 16%, transparent);
+  border-color: color-mix(in oklab, var(--grid-port-color) 52%, var(--grid-line));
+  background-color: color-mix(in oklab, var(--grid-port-color) 6%, var(--surface-panel));
 }
 
-.syn-grid-card[aria-pressed="true"]::before,
 .syn-grid-card[data-lit]::before {
   opacity: 1;
 }
@@ -361,27 +492,17 @@
   opacity: 0.78;
 }
 
-/* Exhausted card: rose hazard top stripe rim + tinted surface. */
+/* Exhausted card: rose top hazard rim without full-card background wash. */
 .syn-grid-card[data-quota-exhausted] {
   border-color: color-mix(in oklab, var(--status-failed) 65%, var(--grid-line));
-  background-image:
-    repeating-linear-gradient(
-      -45deg,
-      color-mix(in oklab, var(--status-failed) 72%, transparent) 0 6px,
-      transparent 6px 12px
-    ),
-    linear-gradient(
-      145deg,
-      color-mix(in oklab, var(--status-failed) 12%, var(--surface-panel)),
-      var(--surface-canvas) 72%
-    );
+  background-image: repeating-linear-gradient(
+    -45deg,
+    color-mix(in oklab, var(--status-failed) 72%, transparent) 0 6px,
+    transparent 6px 12px
+  );
   background-repeat: no-repeat;
-  background-position:
-    0 0,
-    0 0;
-  background-size:
-    100% 3px,
-    100% 100%;
+  background-position: 0 0;
+  background-size: 100% 3px;
 }
 
 .syn-grid-card-head {
@@ -406,7 +527,7 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
-  font-size: 14.5px;
+  font-size: 14px;
   font-weight: 600;
   letter-spacing: -0.015em;
   color: var(--ink-primary);
@@ -435,34 +556,18 @@
   flex-shrink: 0;
   border-radius: var(--radius-chip);
   border: 1px solid var(--hairline-strong);
-  padding: 1px 6px;
+  padding: 0 5px;
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 10.5px;
   font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--ink-secondary);
+  letter-spacing: 0.04em;
+  color: var(--ink-muted);
   background-color: var(--surface-elevated);
 }
 
 .syn-grid-rank-tag[data-rank="1"] {
-  border-color: var(--syn-cyan-border);
-  color: var(--syn-cyan);
-  background-color: var(--syn-cyan-surface);
-}
-
-.syn-grid-family-tag {
-  flex-shrink: 0;
-  border-radius: var(--radius-chip);
-  border: 1px solid var(--syn-brand-border);
-  padding: 1px 6px;
-  font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: var(--accent-brand);
-  background-color: var(--syn-brand-surface);
+  border-color: color-mix(in oklab, var(--syn-cyan) 36%, var(--hairline-strong));
+  color: var(--ink-secondary);
 }
 
 .syn-grid-card-badges {
@@ -486,12 +591,6 @@
   background-color: var(--surface-chip);
 }
 
-.syn-grid-state-badge[data-tone="ok"] {
-  color: var(--status-success);
-  border-color: color-mix(in oklab, var(--status-success) 38%, transparent);
-  background-color: var(--status-success-surface);
-}
-
 .syn-grid-state-badge[data-tone="warn"] {
   color: var(--status-needs-you);
   border-color: color-mix(in oklab, var(--status-needs-you) 44%, transparent);
@@ -506,9 +605,9 @@
 
 .syn-grid-load-badge {
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 500;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.02em;
   color: var(--ink-muted);
 }
 
@@ -518,7 +617,7 @@
 }
 
 .syn-grid-card-caption {
-  margin-top: -6px;
+  margin-top: -4px;
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--ink-muted);
@@ -530,7 +629,7 @@
   flex-direction: column;
   justify-content: center;
   gap: 6px;
-  min-height: 52px;
+  min-height: 44px;
   min-width: 0;
 }
 
@@ -538,18 +637,18 @@
 .syn-grid-card-bars {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 6px;
   min-width: 0;
 }
 
 .syn-grid-bar-row {
   display: grid;
-  grid-template-columns: 28px minmax(52px, 1fr) 36px minmax(0, auto);
+  grid-template-columns: 26px minmax(52px, 1fr) 36px minmax(0, auto);
   align-items: center;
   gap: 8px;
   min-width: 0;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 11.5px;
   line-height: 1.2;
   color: var(--ink-secondary);
 }
@@ -618,48 +717,8 @@
 
 .syn-grid-bar-reset {
   white-space: nowrap;
-  font-size: 10px;
+  font-size: 11px;
   color: var(--ink-muted);
-}
-
-/* Antigravity secondary model-family pool strip */
-.syn-grid-secondary-pool {
-  display: grid;
-  grid-template-columns: auto minmax(44px, 1fr) auto;
-  align-items: center;
-  gap: 8px;
-  padding-top: 4px;
-  border-top: 1px dashed var(--hairline-subtle);
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  color: var(--ink-secondary);
-}
-
-.syn-grid-secondary-pool-label {
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--ink-muted);
-}
-
-.syn-grid-secondary-pool-track {
-  display: block;
-  height: 5px;
-  border-radius: 1px;
-  background-color: var(--surface-elevated);
-  overflow: hidden;
-}
-
-.syn-grid-secondary-pool-pct {
-  font-weight: 600;
-  color: var(--ink-primary);
-}
-
-.syn-grid-secondary-pool[data-tone="warn"] .syn-grid-secondary-pool-pct {
-  color: var(--status-needs-you);
-}
-
-.syn-grid-secondary-pool[data-tone="fail"] .syn-grid-secondary-pool-pct {
-  color: var(--status-failed);
 }
 
 /* Unknown / unsupported / refresh-failed diagonal hatched track */
@@ -674,7 +733,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 30px;
+  min-height: 28px;
   padding: 4px 10px;
   border-radius: var(--radius-chip);
   border: 1px dashed var(--hairline-strong);
@@ -708,18 +767,11 @@
 
 .syn-grid-hatched-detail {
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--ink-muted);
 }
 
 /* Prepaid USD balance card layout */
-.syn-grid-card-balance-wrap {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-
 .syn-grid-row-balance {
   display: flex;
   flex: 1 1 auto;
@@ -754,10 +806,10 @@
 
 .syn-grid-row-balance-spend {
   font-family: var(--font-mono);
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 1.15;
-  color: var(--ink-primary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.25;
+  color: var(--ink-muted);
 }
 
 .syn-grid-row-balance-sub {
@@ -776,10 +828,11 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding-top: 7px;
+  min-height: 18px;
+  padding-top: 6px;
   border-top: 1px solid var(--hairline-subtle);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
   min-width: 0;
 }
 
@@ -789,45 +842,26 @@
 
 .syn-grid-foot-spillover {
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
   color: var(--status-needs-you);
 }
 
 .syn-grid-foot-catching {
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
   color: var(--syn-cyan);
 }
 
 .syn-grid-foot-warn {
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
   color: var(--status-needs-you);
 }
 
 .syn-grid-foot-fail {
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
   color: var(--status-failed);
 }
 
 .syn-grid-foot-muted {
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
   color: var(--ink-muted);
-}
-
-.syn-grid-conduit {
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
-  font-size: 10.5px;
-  white-space: nowrap;
-  color: var(--syn-cyan);
 }
 
 .syn-grid-card-foot-meta {
@@ -835,13 +869,14 @@
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
+  margin-left: auto;
   color: var(--ink-muted);
 }
 
 .syn-grid-plan-chip {
   border-radius: var(--radius-chip);
-  padding: 0 5px;
-  font-size: 10px;
+  padding: 1px 6px;
+  font-size: 10.5px;
   color: var(--accent-brand);
   background-color: var(--syn-brand-surface);
 }
@@ -867,9 +902,9 @@
 .syn-grid-deck-card {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
   min-width: 0;
-  padding: 14px 16px;
+  padding: 13px 15px;
   border-radius: var(--radius-card);
   border: 1px solid var(--grid-line);
   background-color: var(--surface-panel);
@@ -883,184 +918,6 @@
   gap: 8px 12px;
 }
 
-.syn-grid-deck-title-group {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-/* ---------------------------------------------------------------- orthogonal HTTP 429 failover chain */
-
-.syn-grid-chain-card {
-  background-image: linear-gradient(
-    115deg,
-    color-mix(in oklab, var(--syn-cyan) 4%, var(--surface-panel)),
-    var(--surface-canvas) 82%
-  );
-}
-
-.syn-grid-mode-pills {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: var(--radius-control);
-  border: 1px solid var(--hairline-strong);
-  background-color: var(--grid-well);
-}
-
-.syn-grid-mode-pill {
-  padding: 3px 8px;
-  border-radius: var(--radius-chip);
-  font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--ink-muted);
-}
-
-.syn-grid-mode-pill[data-active] {
-  color: var(--accent-primary-foreground);
-  background-color: var(--accent-primary);
-}
-
-.syn-grid-chain-track {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 0;
-  margin: 0;
-  padding: 4px 0;
-  list-style: none;
-}
-
-.syn-grid-chain-step {
-  display: inline-flex;
-  flex-wrap: nowrap;
-  align-items: center;
-  min-width: 0;
-  max-width: 100%;
-}
-
-.syn-grid-chain-step[data-chain-step-offset="down"] .syn-grid-hop-node {
-  margin-top: 8px;
-}
-
-.syn-grid-hop-node {
-  --grid-port-color: var(--syn-cyan);
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  min-height: 32px;
-  max-width: 240px;
-  padding: 4px 10px;
-  border-radius: var(--radius-control);
-  border: 1px solid color-mix(in oklab, var(--grid-port-color) 55%, var(--hairline-strong));
-  background-color: color-mix(in oklab, var(--grid-port-color) 10%, var(--surface-canvas));
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  color: var(--ink-primary);
-  cursor: pointer;
-  transition:
-    border-color 120ms ease,
-    background-color 120ms ease;
-}
-
-.syn-grid-hop-node:hover {
-  border-color: var(--grid-port-color);
-}
-
-.syn-grid-hop-node[aria-pressed="true"] {
-  outline: 2px solid var(--grid-port-color);
-  outline-offset: -1px;
-}
-
-.syn-grid-hop-node[data-tone="fail"] {
-  border-color: color-mix(in oklab, var(--status-failed) 72%, transparent);
-  background-color: var(--status-failed-surface);
-  color: var(--status-failed);
-}
-
-.syn-grid-hop-node[data-tone="warn"] {
-  border-color: color-mix(in oklab, var(--status-needs-you) 64%, transparent);
-  background-color: var(--status-needs-you-surface);
-}
-
-.syn-grid-hop-node[data-tone="off"] {
-  opacity: 0.62;
-  border-style: dashed;
-}
-
-.syn-grid-hop-node[data-active] {
-  box-shadow: 0 0 calc(10px * var(--hud-glow-scale, 1))
-    color-mix(in oklab, var(--grid-port-color) 28%, transparent);
-}
-
-.syn-grid-hop-rank {
-  font-weight: 700;
-  color: var(--ink-muted);
-}
-
-.syn-grid-hop-node[data-tone="fail"] .syn-grid-hop-rank {
-  color: var(--status-failed);
-}
-
-.syn-grid-hop-name {
-  font-weight: 600;
-}
-
-.syn-grid-hop-stat {
-  font-weight: 600;
-  color: var(--ink-secondary);
-}
-
-.syn-grid-hop-badge {
-  border-radius: var(--radius-chip);
-  padding: 0 5px;
-  font-size: 9.5px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--syn-cyan);
-  background-color: var(--syn-cyan-surface);
-}
-
-.syn-grid-hop-link {
-  position: relative;
-  display: inline-flex;
-  flex-shrink: 0;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 0 2px;
-  color: var(--ink-faint);
-}
-
-.syn-grid-hop-link[data-linked] {
-  color: var(--syn-cyan);
-}
-
-.syn-grid-hop-link[data-spillover] {
-  color: var(--status-needs-you);
-}
-
-.syn-grid-hop-handoff {
-  font-family: var(--font-mono);
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  white-space: nowrap;
-  color: var(--status-needs-you);
-}
-
-.syn-grid-hop-svg {
-  display: block;
-}
-
 /* ---------------------------------------------------------------- mission x provider routing matrix */
 
 .syn-grid-routing-card {
@@ -1072,6 +929,12 @@
   flex-direction: column;
   gap: 4px;
   padding: 12px 2px 6px;
+}
+
+.syn-grid-routing-foot {
+  display: flex;
+  align-items: center;
+  padding-top: 2px;
 }
 
 .syn-grid-matrix-wrap {
@@ -1097,7 +960,7 @@
   padding-bottom: 6px;
   border-bottom: 1px solid var(--grid-line);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -1105,7 +968,7 @@
 }
 
 .syn-grid-matrix-mission-col {
-  width: 42%;
+  width: 50%;
   text-align: left;
 }
 
@@ -1123,10 +986,10 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 2px 5px;
+  padding: 2px 6px;
   border-radius: var(--radius-chip);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.06em;
   color: var(--ink-secondary);
@@ -1174,7 +1037,7 @@
 
 .syn-grid-matrix-mission-sub {
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--ink-muted);
 }
 
@@ -1231,12 +1094,12 @@
   text-align: right;
   white-space: nowrap;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
   color: var(--ink-secondary);
 }
 
-/* ---------------------------------------------------------------- always-live roster workbench */
+/* ---------------------------------------------------------------- flattened roster workbench */
 
 .syn-grid-workbench-wrap {
   display: flex;
@@ -1246,79 +1109,62 @@
 }
 
 .syn-grid-workbench {
-  background-image: linear-gradient(
-    165deg,
-    color-mix(in oklab, var(--accent-brand) 5%, var(--surface-panel)),
-    var(--surface-canvas) 78%
-  );
+  background-color: var(--surface-panel);
+}
+
+.syn-grid-panel-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
 }
 
 .syn-roster-tabs {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  max-height: 260px;
-  overflow-y: auto;
-  padding: 4px;
-  border-radius: var(--radius-card);
-  background-color: var(--grid-well);
-  box-shadow: inset 0 0 0 1px var(--grid-line);
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
 }
 
 .syn-roster-tab {
   position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  width: 100%;
-  min-width: 0;
-  min-height: 44px;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 120px;
+  flex: 1 1 130px;
+  max-width: 100%;
   border-radius: var(--radius-control);
-  border: 1px solid transparent;
-  padding: 7px 10px 7px 12px;
+  border: 1px solid var(--grid-line);
+  background-color: var(--grid-well);
+  padding: 7px 10px;
   text-align: left;
   color: var(--ink-secondary);
   cursor: pointer;
   transition:
     color 120ms ease,
-    border-color 120ms ease;
+    border-color 120ms ease,
+    background-color 120ms ease;
 }
 
 .syn-roster-tab:hover {
   color: var(--ink-primary);
-  border-color: var(--grid-line);
+  border-color: var(--syn-cyan-border);
 }
 
 .syn-roster-tab[aria-selected="true"] {
   color: var(--ink-primary);
-  border-color: var(--syn-cyan-border);
+  border-color: var(--syn-cyan);
   background-color: color-mix(in oklab, var(--syn-cyan) 8%, var(--surface-panel));
-}
-
-.syn-roster-tab[aria-selected="true"]::before {
-  content: "";
-  position: absolute;
-  top: 7px;
-  bottom: 7px;
-  left: -1px;
-  width: 3px;
-  border-radius: 2px;
-  background-color: var(--syn-cyan);
-}
-
-.syn-roster-tab-main {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  flex: 1 1 auto;
 }
 
 .syn-roster-tab-head {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  width: 100%;
   min-width: 0;
 }
 
@@ -1327,25 +1173,25 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13.5px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--ink-primary);
 }
 
-.syn-roster-tab-meta {
+.syn-roster-tab-count {
+  flex-shrink: 0;
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--ink-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .syn-roster-tab-end {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
 }
 
 .syn-roster-pips {
@@ -1355,8 +1201,8 @@
 }
 
 .syn-roster-pip {
-  width: 9px;
-  height: 9px;
+  width: 7px;
+  height: 7px;
   border-radius: 2px;
   background-color: var(--grid-port-color, var(--syn-cyan));
 }
@@ -1370,7 +1216,7 @@
 .syn-roster-fit-badge {
   border-radius: var(--radius-chip);
   border: 1px solid var(--hairline-strong);
-  padding: 2px 7px;
+  padding: 1px 6px;
   font-family: var(--font-mono);
   font-size: 10px;
   font-weight: 700;
@@ -1400,7 +1246,7 @@
 .syn-roster-source-badge {
   flex-shrink: 0;
   border-radius: var(--radius-chip);
-  padding: 0 6px;
+  padding: 0 5px;
   font-family: var(--font-mono);
   font-size: 10px;
   color: var(--syn-cyan);
@@ -1413,7 +1259,7 @@
   flex-direction: column;
   gap: 4px;
   min-width: 0;
-  padding: 8px 10px;
+  padding: 6px 8px;
   border-radius: var(--radius-control);
   border: 1px solid var(--grid-line);
   background-color: var(--grid-well);
@@ -1438,7 +1284,7 @@
   gap: 6px 8px;
   flex: 1 1 auto;
   min-width: 0;
-  padding: 5px 6px;
+  padding: 4px 6px;
   border-radius: var(--radius-chip);
   text-align: left;
   font-size: 12px;
@@ -1464,7 +1310,7 @@
 
 .syn-roster-slot-sub {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 10.5px;
   color: var(--ink-muted);
 }
 
@@ -1501,19 +1347,24 @@
   min-height: 24px;
   padding: 2px 8px;
   border-radius: var(--radius-chip);
-  border: 1px solid var(--syn-cyan-border);
-  background-color: var(--syn-cyan-surface);
+  border: 1px solid var(--hairline-strong);
+  background-color: var(--surface-panel);
   font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: var(--syn-cyan);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ink-secondary);
   cursor: pointer;
 }
 
+.syn-roster-swap-btn[data-emphasized] {
+  border-color: var(--syn-cyan-border);
+  background-color: var(--syn-cyan-surface);
+  color: var(--syn-cyan);
+}
+
 .syn-roster-swap-btn:hover:not(:disabled) {
-  background-color: color-mix(in oklab, var(--syn-cyan) 22%, transparent);
+  border-color: var(--syn-cyan-border);
+  color: var(--ink-primary);
 }
 
 .syn-roster-swap-btn:disabled {
@@ -1521,52 +1372,40 @@
   cursor: not-allowed;
 }
 
-.syn-grid-hub {
+/* Flattened single-row footer bar replacing nested WaveSpecHub */
+.syn-grid-hub-bar {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
-  border-radius: var(--radius-control);
-  border: 1px solid var(--grid-line);
-  background-color: color-mix(in oklab, var(--surface-panel) 80%, var(--surface-canvas));
-  padding: 10px 12px;
-}
-
-.syn-grid-hub-head {
-  display: flex;
-  align-items: flex-start;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px 12px;
+  padding-top: 6px;
+  border-top: 1px solid var(--hairline-subtle);
 }
 
-.syn-grid-hub-name {
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: -0.015em;
-  overflow-wrap: anywhere;
-  color: var(--ink-primary);
-}
-
-.syn-grid-hub-count {
-  flex-shrink: 0;
-  padding-top: 2px;
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  white-space: nowrap;
-  color: var(--ink-secondary);
+.syn-grid-hub-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
 }
 
 .syn-grid-hub-actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
+  margin-left: auto;
 }
 
 .syn-grid-hub-actions .syn-grid-btn {
-  min-height: 32px;
+  min-height: 30px;
 }
 
 .syn-grid-hub-blocked {
+  flex: 1 0 100%;
+  margin: 0;
   font-size: 12px;
   color: var(--status-needs-you);
 }
@@ -1627,17 +1466,18 @@
 .syn-grid-readiness {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
-  padding: 10px 12px;
+  padding: 9px 11px;
   border-radius: var(--radius-control);
   border: 1px solid var(--grid-line);
-  background-color: color-mix(in oklab, var(--surface-panel) 82%, transparent);
-  font-size: 13px;
+  background-color: var(--grid-well);
+  font-size: 12.5px;
 }
 
 .syn-grid-readiness h3 {
-  font-size: 14px;
+  margin: 0;
+  font-size: 13px;
   font-weight: 600;
 }
 
@@ -1645,16 +1485,13 @@
   color: var(--status-needs-you);
 }
 
-.syn-grid-readiness h3[data-tone="ok"] {
-  color: var(--status-success);
-}
-
 .syn-grid-readiness-changes {
-  font-size: 12.5px;
+  margin: 0;
+  font-size: 12px;
   color: var(--ink-secondary);
 }
 
-/* ---------------------------------------------------------------- inspector */
+/* ---------------------------------------------------------------- collapsible inspector */
 
 .syn-grid-plate {
   grid-area: side;
@@ -1664,11 +1501,7 @@
   min-width: 0;
   padding: 16px 18px;
   border-top: 1px solid var(--grid-line);
-  background-image: linear-gradient(
-    160deg,
-    color-mix(in oklab, var(--surface-panel) 90%, var(--accent-brand)),
-    var(--surface-canvas) 72%
-  );
+  background-color: color-mix(in oklab, var(--surface-panel) 88%, var(--surface-canvas));
 }
 
 .syn-grid-plate section {
@@ -1682,15 +1515,60 @@
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   min-width: 0;
+}
+
+.syn-grid-inspector-head-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.syn-grid-inspector-stat {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.syn-grid-inspector-stat[data-tone="warn"] {
+  color: var(--status-needs-you);
+}
+
+.syn-grid-inspector-stat[data-tone="fail"] {
+  color: var(--status-failed);
+}
+
+.syn-grid-close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--hairline-strong);
+  background-color: var(--surface-elevated);
+  color: var(--ink-secondary);
+  cursor: pointer;
+  transition:
+    color 120ms ease,
+    border-color 120ms ease;
+}
+
+.syn-grid-close-btn:hover {
+  color: var(--ink-primary);
+  border-color: var(--syn-cyan-border);
 }
 
 .syn-grid-plate-title {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 4px 10px;
+  gap: 4px 8px;
+  margin: 2px 0 0;
   font-size: 18px;
   font-weight: 600;
   letter-spacing: -0.025em;
@@ -1698,7 +1576,7 @@
 }
 
 .syn-grid-plate .syn-grid-k {
-  margin-top: 4px;
+  margin-top: 2px;
 }
 
 .syn-grid-minor {
@@ -1715,6 +1593,7 @@
 }
 
 .syn-grid-fine {
+  margin: 0;
   font-size: 12px;
   color: var(--ink-muted);
 }
@@ -1723,6 +1602,13 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.syn-grid-quota-summary {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-secondary);
 }
 
 [data-balance-caption] {
@@ -1833,6 +1719,7 @@
 
 .syn-grid-meter {
   --grid-meter-tone: var(--syn-cyan);
+  position: relative;
   display: block;
   height: 9px;
   background-image:
@@ -1908,7 +1795,7 @@
   gap: 6px 10px;
   padding: 8px 0;
   border-bottom: 1px solid var(--grid-line);
-  font-size: 13.5px;
+  font-size: 13px;
 }
 
 .syn-grid-work-title {
@@ -1941,14 +1828,14 @@ button.syn-grid-work-title:hover {
 .syn-grid-chips {
   display: flex;
   flex-basis: 100%;
-  flex-wrap: wrap;
-  gap: 4px;
+  flex-direction: column;
+  gap: 5px;
   min-width: 0;
 }
 
 .syn-grid-chip-word {
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 10px;
   color: var(--ink-muted);
 }
 
@@ -2099,12 +1986,13 @@ button.syn-grid-work-title:hover {
 .syn-grid-panel-head {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
 }
 
 .syn-grid-eyebrow {
+  margin: 0;
   font-family: var(--font-mono);
   font-size: 11px;
   font-weight: 600;
@@ -2117,11 +2005,11 @@ button.syn-grid-work-title:hover {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 32px;
+  min-height: 30px;
   border-radius: var(--radius-control);
   border: 1px solid var(--hairline-strong);
   background-color: var(--surface-elevated);
-  padding: 5px 10px;
+  padding: 4px 10px;
   font-size: 12.5px;
   font-weight: 500;
   color: var(--ink-secondary);
@@ -2165,6 +2053,8 @@ button.syn-grid-work-title:hover {
 }
 
 .syn-grid-btn:focus-visible,
+.syn-grid-close-btn:focus-visible,
+.syn-grid-link-btn:focus-visible,
 .syn-grid-pill-action:focus-visible,
 .syn-roster-tab:focus-visible,
 .syn-roster-slot-btn:focus-visible,
@@ -2187,8 +2077,8 @@ button.syn-grid-work-title:hover {
   margin-left: 6px;
   border-radius: var(--radius-chip);
   padding: 0 5px;
-  font-size: 9.5px;
-  letter-spacing: 0.06em;
+  font-size: 10px;
+  letter-spacing: 0.05em;
   vertical-align: middle;
   color: var(--ink-secondary);
   background-color: var(--surface-chip);
@@ -2276,25 +2166,21 @@ button.syn-grid-work-title:hover {
   padding: 12px;
 }
 
-.syn-mesh-dial {
-  display: inline-flex;
-  flex-shrink: 0;
-  color: var(--syn-cyan);
-}
-
+/* Readable multi-line seat rows inside Inspector */
 .syn-mesh-seat-chip {
   --syn-mesh-color: var(--syn-cyan);
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  max-width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  width: 100%;
   min-width: 0;
-  min-height: 24px;
-  border: 1px solid color-mix(in oklab, var(--syn-mesh-color) 34%, transparent);
-  border-radius: 999px;
-  background-color: color-mix(in oklab, var(--syn-mesh-color) 8%, transparent);
-  padding: 1px 8px 1px 6px;
+  border: 1px solid var(--grid-line);
+  border-radius: var(--radius-control);
+  background-color: var(--grid-well);
+  padding: 6px 9px;
+  text-align: left;
   font-size: 12px;
+  line-height: 1.35;
   color: var(--ink-primary);
   cursor: pointer;
 }
@@ -2303,9 +2189,17 @@ button.syn-grid-work-title:hover {
   border-color: var(--syn-mesh-color);
 }
 
+.syn-mesh-seat-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .syn-mesh-seat-dot {
   width: 6px;
   height: 6px;
+  margin-top: 5px;
   flex-shrink: 0;
   border-radius: 999px;
   background-color: var(--syn-cyan);
@@ -2324,6 +2218,7 @@ button.syn-grid-work-title:hover {
 }
 
 .syn-mesh-refresh-error {
+  margin: 0;
   font-size: 12px;
   color: var(--status-failed);
   overflow-wrap: anywhere;
@@ -2395,12 +2290,12 @@ button.syn-grid-work-title:hover {
   }
 
   .syn-grid-lower-deck {
-    grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.15fr);
   }
 }
 
-@container (min-width: 1360px) {
-  .syn-grid-layout {
+@container (min-width: 1120px) {
+  .syn-grid-layout[data-inspector-open="true"] {
     grid-template-columns: minmax(0, 1fr) var(--grid-side-w);
     grid-template-areas: "main side";
   }
@@ -2409,7 +2304,7 @@ button.syn-grid-work-title:hover {
     align-self: stretch;
     border-top: 0;
     border-left: 1px solid var(--grid-line);
-    padding: 18px 20px;
+    padding: 16px 18px;
   }
 }
 
@@ -2424,6 +2319,8 @@ button.syn-grid-work-title:hover {
 @media (prefers-reduced-motion: reduce) {
   .syn-grid-card,
   .syn-grid-btn,
+  .syn-grid-close-btn,
+  .syn-grid-link-btn,
   .syn-roster-tab,
   .syn-grid-hop-node {
     transition: none;
@@ -2448,7 +2345,6 @@ button.syn-grid-work-title:hover {
   }
 
   .syn-grid-bar-track,
-  .syn-grid-secondary-pool-track,
   .syn-grid-meter {
     forced-color-adjust: none;
     border: 1px solid CanvasText;

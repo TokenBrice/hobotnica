@@ -29,7 +29,6 @@ export default {
   Triage: "Тријажа",
   Model: "Модел",
   Provider: "Провајдер",
-  Providers: "Провајдери",
   "Full Access": "Пун приступ",
   "Full access": "Пун приступ",
   Auto: "Аутоматски",

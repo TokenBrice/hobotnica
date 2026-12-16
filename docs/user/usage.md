@@ -13,9 +13,9 @@ The picker shows the tightest session and weekly allowances for the highlighted 
 
 Pure API-key accounts generally do not report subscription quota windows.
 
-**Connected** describes provider health. A connected provider can have an exhausted allowance. The working rows show each window separately and emphasize the tightest one for the requested model family. The standby rack keeps compact gauges. An unknown balance or a failed refresh is different from a confirmed zero. Check the timestamp before acting on a cached value. Grid marks readings six hours old or older as stale.
+**Providers ready** describes provider health. A ready provider can still have an exhausted allowance. Provider cards show each window separately with a passive elapsed-time pace tick and flag **Low quota** at 20% or less remaining. An unknown balance or a failed refresh is different from a confirmed zero. Check the timestamp before acting on a cached value. Grid marks readings six hours old or older as stale.
 
-In **Roster preview**, follow a capacity warning to **Diagnostics** to check the account, or [compare alternatives for the planned seat](./constellation-and-grid.md#check-provider-load-and-plan-a-roster). Estimates cannot guarantee capacity. Changing the preview leaves all running agents on their current providers.
+In the **Roster workbench**, follow a runtime or connection warning to **Diagnostics** to check the account, or [compare alternatives for the planned seat](./constellation-and-grid.md#check-provider-load-and-plan-a-roster). Estimates cannot guarantee capacity. Changing the preview leaves all running agents on their current providers.
 
 ## Local dashboard readings
 

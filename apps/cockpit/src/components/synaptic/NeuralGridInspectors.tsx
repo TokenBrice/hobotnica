@@ -1,29 +1,29 @@
-import type { WireProviderStatus } from "@hobotnica/contracts/cockpitWireTypes";
-import { ArrowUpRight, Columns2, SlidersHorizontal } from "lucide-react";
+import type { WireProviderStatus, WireServerSettings } from "@hobotnica/contracts/cockpitWireTypes";
+import { ArrowUpRight, Columns2, SlidersHorizontal, X } from "lucide-react";
 import { Suspense, useState } from "react";
 
 import { type Translator, useT } from "../../i18n/index.ts";
 import { type SettingsModalTab, useCockpitStore } from "../../state/cockpitStore.ts";
 import type { FleetTask } from "../../state/fleetIndex.ts";
+import { formatResetCountdown } from "../../state/providerOptions.ts";
 import {
   balanceSummary,
   formatDashboardMoney,
   formatQuotaWindowLabel,
+  formatResetDuration,
 } from "../../state/quotaDisplay.ts";
 import { PanelErrorBoundary, retryableLazy } from "../PanelErrorBoundary.tsx";
 import { requestGridSettings, requestProviderSettings } from "../providerSettingsTarget.ts";
-import { BalanceMark } from "./BalanceMark.tsx";
 import { CONNECTION_META } from "./NeuralGridDiagnostics.tsx";
 import {
-  FAILOVER_MODE_LABEL,
+  FAILOVER_MODE_SHORT,
   HEALTH_PILL,
   type MeshEntry,
   openThread,
   Pill,
-  QuotaDial,
   QuotaScale,
 } from "./NeuralGridParts.tsx";
-import type { DestRow } from "./gridLayout.ts";
+import type { DestRow, FailoverHop } from "./gridLayout.ts";
 import {
   diffPlans,
   formatAge,
@@ -41,6 +41,7 @@ import {
 } from "./gridWorkload.ts";
 import {
   assessProviderCapacity,
+  isMateriallyBehindPace,
   isWindowLowAt,
   resolveProviderRemediation,
 } from "./providerCapacity.ts";
@@ -103,6 +104,22 @@ export function quotaCaption(
   return quota.word;
 }
 
+function CloseInspectorButton({ onClose }: { readonly onClose: (() => void) | undefined }) {
+  const t = useT("grid");
+  if (onClose === undefined) return null;
+  return (
+    <button
+      type="button"
+      className="syn-grid-close-btn"
+      data-close-inspector=""
+      aria-label={t("Close inspector")}
+      onClick={onClose}
+    >
+      <X className="h-3.5 w-3.5" aria-hidden="true" />
+    </button>
+  );
+}
+
 function DiagnosticsJump({ instanceId }: { readonly instanceId: string }) {
   const t = useT("grid");
   return (
@@ -139,12 +156,14 @@ function ProviderRoutes({
   source,
   quota,
   now,
+  showDiagnostics,
   onOpenTab,
 }: {
   readonly source: GridSource;
   readonly quota: QuotaReadout | null;
   readonly entry: MeshEntry | null;
   readonly now: number;
+  readonly showDiagnostics: boolean;
   readonly onOpenTab: OpenSettingsTab;
 }) {
   const t = useT("grid");
@@ -155,12 +174,13 @@ function ProviderRoutes({
     !entry.refreshError &&
     !quota?.lastProbeFailed &&
     source.provider?.driver !== "deepseek" &&
-    (quota?.exhausted || (quota?.dialWindows.some((w) => isWindowLowAt(w, now)) ?? false))
+    (quota?.exhausted ||
+      (quota?.dialWindows.some((w) => isWindowLowAt(w, now)) ?? false) ||
+      (quota?.dialWindows.length ?? 0) > 0)
       ? "limits"
       : "connections";
   return (
     <div className="syn-grid-provider-actions">
-      {instanceId !== null ? <DiagnosticsJump instanceId={instanceId} /> : null}
       <button
         type="button"
         className="syn-grid-btn"
@@ -174,6 +194,7 @@ function ProviderRoutes({
         <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
         {section === "limits" ? t("Limits & routing") : t("Provider settings")}
       </button>
+      {instanceId !== null && showDiagnostics ? <DiagnosticsJump instanceId={instanceId} /> : null}
     </div>
   );
 }
@@ -292,7 +313,7 @@ function SeatChips({
         const body = (
           <>
             <span className="syn-mesh-seat-dot" aria-hidden="true" />
-            <span className="truncate">{agent.title}</span>
+            <span className="syn-mesh-seat-title">{agent.title}</span>
             {paused ? <span className="syn-grid-chip-word">{t("paused")}</span> : null}
             {source.attribution === "inferred" ? (
               <span className="syn-grid-chip-word">{t("inferred")}</span>
@@ -331,10 +352,13 @@ function QuotaReadoutBlock({
   source,
   now,
   applicableModels = [],
+  compactSingleWindow = false,
 }: {
   readonly source: GridSource;
   readonly now: number;
   readonly applicableModels?: ReadonlyArray<string | undefined>;
+  /** When true, omits a redundant bar if only one healthy window exists (already shown on card). */
+  readonly compactSingleWindow?: boolean;
 }) {
   const t = useT("grid");
   const connectionState = useCockpitStore((state) => state.connectionState);
@@ -364,6 +388,13 @@ function QuotaReadoutBlock({
     applicableModels.length > 0 &&
     quota.dialWindows.length === 0 &&
     quota.windows.length > 0;
+  const singleCompactWindow =
+    compactSingleWindow && !cash && quota.windows.length === 1 && !unmatchedModel
+      ? quota.windows[0]!
+      : null;
+  const fastBurnWindow =
+    !cash && quota.dialWindows.find((window) => isMateriallyBehindPace(window, now));
+
   return (
     <div
       className="syn-grid-quota"
@@ -427,6 +458,23 @@ function QuotaReadoutBlock({
                 ? t("This CLI does not report quota windows.")
                 : t("Quota unreported. Check the provider before adding seats.")}
         </p>
+      ) : singleCompactWindow !== null ? (
+        <p
+          className="syn-grid-quota-summary tabular-nums"
+          data-quota-window={singleCompactWindow.id}
+        >
+          {(() => {
+            const reset = formatResetCountdown(singleCompactWindow.resetsAt ?? undefined, now);
+            const label = formatQuotaWindowLabel(singleCompactWindow.label, t);
+            const resetPart =
+              reset === null
+                ? t("No reset reported")
+                : reset === "now"
+                  ? t("Resets now")
+                  : t("Resets in {time}", { time: formatResetDuration(reset, t) });
+            return `${label} · ${resetPart}`;
+          })()}
+        </p>
       ) : (
         quota.windows.map((window) => {
           const applicable = !multipleFamilies || applicableIds.has(window.id);
@@ -442,6 +490,11 @@ function QuotaReadoutBlock({
           );
         })
       )}
+      {fastBurnWindow ? (
+        <p className="syn-grid-fine" data-pace-advisory="">
+          {t("Burn pace is ahead of window elapsed time")}
+        </p>
+      ) : null}
       {checkedAt !== null ? (
         <span
           className="syn-grid-fine"
@@ -464,26 +517,33 @@ function QuotaReadoutBlock({
   );
 }
 
-function FailoverPolicy({ instanceId }: { readonly instanceId: string | null }) {
+/** Normalized 1-based failover readout sourced directly from `failoverHops` (zero duplicate IDs). */
+function FailoverPolicy({
+  instanceId,
+  hops,
+  mode,
+}: {
+  readonly instanceId: string | null;
+  readonly hops: ReadonlyArray<FailoverHop<MeshEntry>>;
+  readonly mode: WireServerSettings["quotaFailoverMode"];
+}) {
   const t = useT("grid");
-  const settings = useCockpitStore((state) => state.settings);
-  const mode = settings?.quotaFailoverMode ?? "manual";
-  const chain = [settings?.defaultModelSelection, ...(settings?.quotaFailoverChain ?? [])].filter(
-    (entry) => entry != null,
-  );
-  const rank =
-    instanceId === null ? -1 : chain.findIndex((entry) => entry.instanceId === instanceId);
+  const matchedHop =
+    instanceId === null
+      ? null
+      : (hops.find((hop) => hop.entry.provider.instanceId === instanceId) ?? null);
+  const orderText = hops
+    .map((hop) =>
+      hop.showModel && hop.modelLabel !== null ? `${hop.label} (${hop.modelLabel})` : hop.label,
+    )
+    .join(" → ");
   return (
     <p className="syn-grid-fine" data-failover-policy="">
-      {t("Policy · {mode}", { mode: t(FAILOVER_MODE_LABEL[mode]) })}
-      {rank === 0
-        ? ` · ${t("Primary")}`
-        : rank > 0
-          ? ` · ${t("Failover {rank}", { rank })}`
-          : ` · ${t("not in the chain")}`}
-      {chain.length > 1
-        ? ` · ${t("order {order}", { order: chain.map((entry) => entry.instanceId).join(" → ") })}`
-        : ""}
+      {t("429 order · {mode}", { mode: t(FAILOVER_MODE_SHORT[mode]) })}
+      {matchedHop !== null
+        ? ` · ${t("#{rank} of {total}", { rank: matchedHop.rank, total: hops.length })}`
+        : ` · ${t("not in the chain")}`}
+      {hops.length > 1 ? ` · ${orderText}` : ""}
     </p>
   );
 }
@@ -494,24 +554,30 @@ export function SourceInspector({
   providers,
   workload,
   plan = null,
+  hops,
+  mode,
   now,
   applicableModels,
   onOpenBeside,
   onSelectConsumer,
   onSelectSlot,
   onOpenTab,
+  onClose,
 }: {
   readonly source: GridSource;
   readonly entry: MeshEntry | null;
   readonly providers: ReadonlyArray<WireProviderStatus>;
   readonly workload: GridWorkload;
   readonly plan?: RosterPlan | null | undefined;
+  readonly hops: ReadonlyArray<FailoverHop<MeshEntry>>;
+  readonly mode: WireServerSettings["quotaFailoverMode"];
   readonly now: number;
   readonly applicableModels: ReadonlyArray<string | undefined>;
   readonly onOpenBeside: ((threadId: string) => void) | undefined;
   readonly onSelectConsumer: (threadId: string) => void;
   readonly onSelectSlot?: ((slotId: string) => void) | undefined;
   readonly onOpenTab: OpenSettingsTab;
+  readonly onClose?: (() => void) | undefined;
 }) {
   const t = useT("grid");
   const connectionState = useCockpitStore((state) => state.connectionState);
@@ -533,6 +599,27 @@ export function SourceInspector({
       ? providers.filter((provider) => provider.driver === entry.provider.driver).length
       : 0;
   const nextStep = resolveProviderRemediation({ source, assessment, t });
+  const matchedHop =
+    source.instanceId === null
+      ? null
+      : (hops.find((hop) => hop.entry.provider.instanceId === source.instanceId) ?? null);
+  const tightestPct =
+    entry?.health === "ok" && !cash && quota?.tightest != null
+      ? Math.round(quota.tightest.remainingPercent)
+      : null;
+  const isLow =
+    !cash &&
+    entry?.health === "ok" &&
+    !(assessment?.isApplicableExhausted ?? false) &&
+    (quota?.dialWindows.some((w) => isWindowLowAt(w, now)) ?? false);
+  const showDiagnostics =
+    entry !== null &&
+    (entry.health !== "ok" ||
+      entry.refreshError !== null ||
+      assessment?.freshness === "probe-failed" ||
+      assessment?.freshness === "aged" ||
+      assessment?.hasRefreshFailure === true);
+
   return (
     <section
       data-grid-inspector="source"
@@ -546,7 +633,7 @@ export function SourceInspector({
             {source.provider?.driver === "deepseek"
               ? t("API account")
               : source.kind === "instance"
-                ? t("Quota remaining")
+                ? t("Provider inspector")
                 : t("Attribution")}
           </div>
           <h2 className="syn-grid-plate-title">
@@ -556,31 +643,62 @@ export function SourceInspector({
             ) : null}
           </h2>
         </div>
-        {entry !== null ? (
-          cash && entry.health === "ok" ? (
-            <BalanceMark available={entry.provider.dashboardBalance !== undefined} size={46} />
-          ) : !cash ? (
-            <QuotaDial entry={entry} quota={quota} now={now} />
-          ) : null
-        ) : null}
+        <div className="syn-grid-inspector-head-end">
+          {matchedHop !== null ? (
+            <span className="syn-grid-rank-tag" data-rank={matchedHop.rank}>
+              {t("#{rank} of {total}", { rank: matchedHop.rank, total: hops.length })}
+            </span>
+          ) : null}
+          {tightestPct !== null ? (
+            <span
+              className="syn-grid-inspector-stat tabular-nums"
+              data-tone={tightestPct <= 0 || tightestPct < 10 ? "fail" : isLow ? "warn" : "ok"}
+            >
+              {t("{percent}% left", { percent: tightestPct })}
+            </span>
+          ) : null}
+          <CloseInspectorButton onClose={onClose} />
+        </div>
       </div>
+
       {entry !== null ? (
         <>
-          <div className="flex flex-wrap gap-1.5">
-            <Pill tone={HEALTH_PILL[entry.health].tone}>{t(HEALTH_PILL[entry.health].label)}</Pill>
-            {assessment?.isApplicableExhausted ? (
-              <Pill tone="warn">{t("Allowance exhausted")}</Pill>
-            ) : null}
-            {assessment?.freshness === "disconnected" || assessment?.freshness === "aged" ? (
-              <Pill tone="warn">{t("Stale reading")}</Pill>
-            ) : null}
-            {assessment?.hasRefreshFailure ? <Pill tone="fail">{t("Refresh failed")}</Pill> : null}
-            {load.limitedRoots > 0 ? (
-              <Pill tone="warn">
-                {countLabel(t, load.limitedRoots, "{count} limited root", "{count} limited roots")}
-              </Pill>
-            ) : null}
-          </div>
+          {entry.health !== "ok" ||
+          assessment?.isApplicableExhausted ||
+          isLow ||
+          assessment?.freshness === "disconnected" ||
+          assessment?.freshness === "aged" ||
+          assessment?.hasRefreshFailure ||
+          load.limitedRoots > 0 ? (
+            <div className="flex flex-wrap gap-1.5">
+              {entry.health !== "ok" ? (
+                <Pill tone={HEALTH_PILL[entry.health].tone}>
+                  {t(HEALTH_PILL[entry.health].label)}
+                </Pill>
+              ) : null}
+              {assessment?.isApplicableExhausted ? (
+                <Pill tone="fail">{t("Allowance exhausted")}</Pill>
+              ) : isLow ? (
+                <Pill tone="warn">{t("Low quota")}</Pill>
+              ) : null}
+              {assessment?.freshness === "disconnected" || assessment?.freshness === "aged" ? (
+                <Pill tone="warn">{t("Stale reading")}</Pill>
+              ) : null}
+              {assessment?.hasRefreshFailure ? (
+                <Pill tone="fail">{t("Refresh failed")}</Pill>
+              ) : null}
+              {load.limitedRoots > 0 ? (
+                <Pill tone="warn">
+                  {countLabel(
+                    t,
+                    load.limitedRoots,
+                    "{count} limited root",
+                    "{count} limited roots",
+                  )}
+                </Pill>
+              ) : null}
+            </div>
+          ) : null}
           {sameDriverCount > 1 ? (
             <p className="syn-grid-fine" data-shared-driver={entry.provider.driver}>
               {t(
@@ -592,8 +710,19 @@ export function SourceInspector({
               )}
             </p>
           ) : null}
-          <QuotaReadoutBlock source={source} now={now} applicableModels={applicableModels} />
-          <FailoverPolicy instanceId={source.instanceId} />
+          {entry.health === "ok" ? (
+            <QuotaReadoutBlock
+              source={source}
+              now={now}
+              applicableModels={applicableModels}
+              compactSingleWindow
+            />
+          ) : entry.health === "auth" ? (
+            <p className="text-xs text-[var(--ink-secondary)]">
+              {t("Not authenticated. Sign in before adding seats.")}
+            </p>
+          ) : null}
+          <FailoverPolicy instanceId={source.instanceId} hops={hops} mode={mode} />
           {entry.refreshError !== null ? (
             <p className="syn-mesh-refresh-error" data-model-refresh-error="">
               {t("Model refresh failed: {reason}", { reason: entry.refreshError })}
@@ -619,8 +748,18 @@ export function SourceInspector({
         </p>
       )}
       <NextStepNote step={nextStep} />
-      <ProviderRoutes entry={entry} source={source} quota={quota} now={now} onOpenTab={onOpenTab} />
-      <div className="syn-grid-k">{t("Affected threads")}</div>
+      <ProviderRoutes
+        entry={entry}
+        source={source}
+        quota={quota}
+        now={now}
+        showDiagnostics={showDiagnostics}
+        onOpenTab={onOpenTab}
+      />
+      <div className="syn-grid-k">
+        {t("Affected threads")}
+        {affected.length > 0 ? ` (${affected.length})` : ""}
+      </div>
       {affected.length === 0 ? (
         <p className="syn-grid-fine">{t("No live work on this provider.")}</p>
       ) : (
@@ -694,18 +833,24 @@ export function ConsumerInspector({
   consumer,
   workload,
   sources,
+  hops,
+  mode,
   scoped,
   onShowAllProjects,
   onOpenBeside,
   onSelectSource,
+  onClose,
 }: {
   readonly consumer: GridConsumer;
   readonly workload: GridWorkload;
   readonly sources: ReadonlyArray<GridSource>;
+  readonly hops: ReadonlyArray<FailoverHop<MeshEntry>>;
+  readonly mode: WireServerSettings["quotaFailoverMode"];
   readonly scoped: boolean;
   readonly onShowAllProjects: () => void;
   readonly onOpenBeside: ((threadId: string) => void) | undefined;
   readonly onSelectSource: (key: string) => void;
+  readonly onClose?: (() => void) | undefined;
 }) {
   const t = useT("grid");
   const allocations = sources.flatMap((source) => {
@@ -715,10 +860,15 @@ export function ConsumerInspector({
   const thread = consumer.thread;
   return (
     <section data-grid-inspector="consumer" data-inspector-key={consumer.threadId}>
-      <div className="syn-grid-k">
-        {t("Project · {project}", { project: consumer.projectTitle })}
+      <div className="syn-grid-inspector-head">
+        <div className="min-w-0 flex-1">
+          <div className="syn-grid-k">
+            {t("Project · {project}", { project: consumer.projectTitle })}
+          </div>
+          <h2 className="syn-grid-plate-title">{consumer.title}</h2>
+        </div>
+        <CloseInspectorButton onClose={onClose} />
       </div>
-      <h2 className="syn-grid-plate-title">{consumer.title}</h2>
       <p className="syn-grid-fine">
         {[thread?.branch, consumerStatus(consumer, t) || t("Idle")].filter(Boolean).join(" · ")}
       </p>
@@ -777,7 +927,7 @@ export function ConsumerInspector({
       {consumer.limited && thread !== null ? (
         <div className="syn-grid-recovery" data-grid-recovery={consumer.threadId}>
           <div className="syn-grid-k">{t("Recovery")}</div>
-          <FailoverPolicy instanceId={thread.providerInstanceId} />
+          <FailoverPolicy instanceId={thread.providerInstanceId} hops={hops} mode={mode} />
           <PanelErrorBoundary panelName={t("Quota limit")} inline={true}>
             <Suspense fallback={<p className="syn-grid-fine">{t("Loading switch options")}</p>}>
               <LimitedThreadStrip
@@ -796,15 +946,22 @@ export function ConsumerInspector({
 export function ProjectInspector({
   row,
   onSelectConsumer,
+  onClose,
 }: {
   readonly row: DestRow;
   readonly onSelectConsumer: (threadId: string) => void;
+  readonly onClose?: (() => void) | undefined;
 }) {
   const t = useT("grid");
   return (
     <section data-grid-inspector="project" data-inspector-key={row.key}>
-      <div className="syn-grid-k">{t("Project")}</div>
-      <h2 className="syn-grid-plate-title">{row.title}</h2>
+      <div className="syn-grid-inspector-head">
+        <div className="min-w-0 flex-1">
+          <div className="syn-grid-k">{t("Project")}</div>
+          <h2 className="syn-grid-plate-title">{row.title}</h2>
+        </div>
+        <CloseInspectorButton onClose={onClose} />
+      </div>
       <ul className="syn-grid-work">
         {row.consumers.map((consumer) => (
           <li key={consumer.threadId}>
@@ -836,6 +993,7 @@ export function SlotInspector({
   onOpenTab,
   onCompare,
   comparing,
+  onClose,
 }: {
   readonly slot: PlannedSlot;
   readonly plan: RosterPlan;
@@ -846,6 +1004,7 @@ export function SlotInspector({
   readonly onOpenTab: OpenSettingsTab;
   readonly onCompare: ((slotId: string) => void) | undefined;
   readonly comparing: boolean;
+  readonly onClose?: (() => void) | undefined;
 }) {
   const t = useT("grid");
   const connectionState = useCockpitStore((state) => state.connectionState);
@@ -853,20 +1012,32 @@ export function SlotInspector({
   const last = slot.firstPosition + slot.count - 1;
   const load = sourceLoad(workload, source.key);
   const slotModel = slot.seat.target?.model;
-  const applicableModels = slotModel ? [slotModel] : [];
+  const applicableModels: ReadonlyArray<string | undefined> = [slotModel];
   const assessment =
     entry !== null
       ? assessProviderCapacity(entry, now, connectionState, { applicableModels })
       : null;
   const quota = assessment?.quota ?? null;
   const nextStep = resolveProviderRemediation({ source, assessment, t });
+  const showDiagnostics =
+    entry !== null &&
+    (entry.health !== "ok" ||
+      entry.refreshError !== null ||
+      assessment?.freshness === "probe-failed" ||
+      assessment?.freshness === "aged");
+
   return (
     <section data-grid-inspector="slot" data-inspector-key={slot.slotId}>
-      <div className="syn-grid-k">{t("Role · {access}", { access: slot.access })}</div>
-      <h2 className="syn-grid-plate-title">
-        {slot.label}
-        {slot.count > 1 ? <span className="syn-grid-minor">×{slot.count}</span> : null}
-      </h2>
+      <div className="syn-grid-inspector-head">
+        <div className="min-w-0 flex-1">
+          <div className="syn-grid-k">{t("Role · {access}", { access: slot.access })}</div>
+          <h2 className="syn-grid-plate-title">
+            {slot.label}
+            {slot.count > 1 ? <span className="syn-grid-minor">×{slot.count}</span> : null}
+          </h2>
+        </div>
+        <CloseInspectorButton onClose={onClose} />
+      </div>
       <dl className="syn-grid-facts">
         <dt>{t("Provider")}</dt>
         <dd>
@@ -960,7 +1131,14 @@ export function SlotInspector({
         <ArrowUpRight size={14} aria-hidden="true" />
         {t("Compare alternatives")}
       </button>
-      <ProviderRoutes entry={entry} source={source} quota={quota} now={now} onOpenTab={onOpenTab} />
+      <ProviderRoutes
+        entry={entry}
+        source={source}
+        quota={quota}
+        now={now}
+        showDiagnostics={showDiagnostics}
+        onOpenTab={onOpenTab}
+      />
     </section>
   );
 }
@@ -1058,19 +1236,21 @@ export function PlanReadiness({
   readonly readinessBlocked: string | null;
 }) {
   const t = useT("grid");
-  if (plan === null) return null;
+  if (
+    plan === null ||
+    (checks.length === 0 && notes.length === 0 && changes.length === 0 && readinessBlocked === null)
+  ) {
+    return null;
+  }
   const labelOf = (key: string) =>
     sources.find((source) => source.key === key)?.label ?? sourceFromKey(key, providers).label;
   return (
     <div className="syn-grid-readiness" data-grid-rosterbox="preview">
-      <h3
-        data-tone={checks.length > 0 ? "warn" : "ok"}
-        data-readiness={checks.length > 0 ? "check" : "ready"}
-      >
-        {checks.length > 0
-          ? countLabel(t, checks.length, "Check {count} item", "Check {count} items")
-          : t("Ready for a draft")}
-      </h3>
+      {checks.length > 0 ? (
+        <h3 data-tone="warn" data-readiness="check">
+          {countLabel(t, checks.length, "Check {count} item", "Check {count} items")}
+        </h3>
+      ) : null}
       {checks.length + notes.length > 0 ? (
         <ul className="syn-grid-warnings" data-plan-warnings="">
           {[...checks, ...notes].map((warning) => {

@@ -122,18 +122,24 @@ describe("grid layout tiers", () => {
     );
   });
 
-  it("splits the lower deck into routing and roster columns from 960px and docks the inspector from 1360px", () => {
+  it("splits the lower deck into routing and roster columns from 960px and docks the collapsible inspector from 1120px", () => {
     expect(resolveAt(800, ".syn-grid-lower-deck", "grid-template-columns")).toBe("minmax(0, 1fr)");
     expect(resolveAt(960, ".syn-grid-lower-deck", "grid-template-columns")).toBe(
-      "minmax(0, 1.05fr) minmax(0, 1fr)",
+      "minmax(0, 0.9fr) minmax(0, 1.15fr)",
     );
-    expect(resolveAt(1200, ".syn-grid-layout", "grid-template-areas")).toBe('"main" "side"');
-    expect(resolveAt(1360, ".syn-grid-layout", "grid-template-areas")).toBe('"main side"');
+    expect(resolveAt(1200, ".syn-grid-layout", "grid-template-areas")).toBe('"main"');
+    expect(
+      resolveAt(1000, '.syn-grid-layout[data-inspector-open="true"]', "grid-template-areas"),
+    ).toBe('"main" "side"');
+    expect(
+      resolveAt(1120, '.syn-grid-layout[data-inspector-open="true"]', "grid-template-areas"),
+    ).toBe('"main side"');
   });
 
-  it("protects secondary pool tracks under forced-colors and prevents failover step wrap breaks", () => {
+  it("protects quota bar tracks under forced-colors and prevents failover step wrap breaks", () => {
     const forcedColors = GRID_CSS.split("@media (forced-colors: active) {")[1] ?? "";
-    expect(forcedColors).toContain(".syn-grid-secondary-pool-track");
+    expect(forcedColors).toContain(".syn-grid-bar-track");
+    expect(forcedColors).toContain(".syn-grid-meter");
     expect(forcedColors).toContain("forced-color-adjust: none;");
     expect(forcedColors).toContain("border: 1px solid CanvasText;");
     expect(resolveAt(480, ".syn-grid-chain-step", "flex-wrap")).toBe("nowrap");

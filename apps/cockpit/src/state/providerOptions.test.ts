@@ -295,7 +295,7 @@ describe("providerOptions", () => {
     expect(healthy.isLowRemaining).toBe(false);
     expect(healthy.isWarning).toBe(false);
 
-    // Behind pace: only 25% of 7d window elapsed, 45% already used => amber warning!
+    // Behind pace above 20% remaining: tracked as passive pace telemetry without warning!
     const behindPace = evaluateQuotaWindow(
       {
         id: "7d",
@@ -309,9 +309,26 @@ describe("providerOptions", () => {
     );
     expect(behindPace.resetCountdown).toBe("5d 6h");
     expect(behindPace.isBehindPace).toBe(true);
-    expect(behindPace.isWarning).toBe(true);
+    expect(behindPace.isLowRemaining).toBe(false);
+    expect(behindPace.isWarning).toBe(false);
 
-    // Low remaining (<20%) even if near end of window => amber warning!
+    // At exactly 20% remaining (threshold is <= 20%) => amber low-quota warning!
+    const atThreshold = evaluateQuotaWindow(
+      {
+        id: "7d",
+        kind: "weekly",
+        label: "7d window",
+        usedPercent: 80,
+        resetsAt: "2026-12-02T18:00:00.000Z",
+        windowDurationMins: 7 * 24 * 60,
+      },
+      nowMs,
+    );
+    expect(atThreshold.remainingPercent).toBe(20);
+    expect(atThreshold.isLowRemaining).toBe(true);
+    expect(atThreshold.isWarning).toBe(true);
+
+    // Low remaining (<=20%) even if near end of window => amber warning!
     const lowRemaining = evaluateQuotaWindow(
       {
         id: "5h",

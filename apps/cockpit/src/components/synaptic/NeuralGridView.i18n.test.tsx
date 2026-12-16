@@ -341,12 +341,14 @@ describe("NeuralGridView live language switching", () => {
         container.querySelector<HTMLButtonElement>(`[data-provider-card="${id}"]`)!;
       const inspector = () => container.querySelector<HTMLElement>("[data-grid-inspector]")!;
 
-      // English baseline (always-live board: capacity matrix, routing matrix, failover chain, and roster workbench together)
+      // English baseline (always-live board with collapsible inspector closed by default)
       expect(container.querySelector(".syn-grid-hero-title")?.textContent).toContain("Neural Grid");
+      expect(container.querySelector("[data-grid-inspector]")).toBeNull();
       expect(port("codex").textContent).toContain("5h");
       expect(port("codex").textContent).toContain("12%");
-      expect(port("codex").textContent).toContain("Resets in 2h 9m");
-      expect(inspector().textContent).toContain("5h resets in 2h 9m");
+      expect(port("codex").textContent).toContain("2h 9m");
+      act(() => port("codex").click());
+      expect(inspector().textContent).toContain("Session · Resets in 2h 9m");
       expect(inspector().textContent).toContain("Checked 1m ago · provider report");
 
       // Switch live to Serbian Cyrillic
@@ -368,22 +370,22 @@ describe("NeuralGridView live language switching", () => {
       expect(port("codex").textContent).toContain("Codex");
       expect(port("codex").textContent).toContain("5ч");
       expect(port("codex").textContent).toContain("12%");
-      expect(port("codex").textContent).toContain("Ресетује се за 2ч 9м");
+      expect(port("codex").textContent).toContain("2ч 9м");
       expect(port("codex").textContent).toContain("1 корен · 1 место · 1 паузирано");
-      expect(port("codex").querySelector("[data-failover-conduit]")?.textContent).toContain(
-        "код 429",
+      expect(container.querySelector("[data-failover-chain]")?.textContent).toContain(
+        "429 пребацивање",
       );
+      expect(container.querySelector("[data-failover-configure]")?.textContent).toContain("Подеси");
       expect(port("antigravity").textContent).toContain("90%");
       expect(port("antigravity").textContent).toContain("60%");
       expect(port("gemini").textContent).toContain("Потребна пријава");
       expect(port("gemini").textContent).toContain("Није пријављено");
 
       // Source inspector preserves thread/project titles and translates chrome + reset countdown
-      expect(inspector().textContent).toContain("Преостала квота");
-      expect(inspector().textContent).toContain("CLI у реду");
-      expect(inspector().textContent).toContain("5ч се ресетује за 2ч 9м");
+      expect(inspector().textContent).toContain("Инспектор провајдера");
+      expect(inspector().textContent).toContain("Сесија · Ресетује се за 2ч 9м");
       expect(inspector().textContent).toContain("Проверено пре 1 мин · извештај провајдера");
-      expect(inspector().textContent).toContain("Примарни");
+      expect(inspector().textContent).toContain("#1 од 2");
       expect(inspector().textContent).toContain("Обухваћене нити");
       expect(inspector().textContent).toContain("Ship telemetry bridge");
       expect(inspector().textContent).toContain("Alpha");
@@ -420,12 +422,12 @@ describe("NeuralGridView live language switching", () => {
       expect(container.querySelector("[data-roster-architect]")?.textContent).toContain(
         "Радна табла састава",
       );
-      expect(
-        container.querySelector('[data-wave-spec-hub="review-council"]')?.textContent,
-      ).toContain("Review Council");
-      expect(
-        container.querySelector('[data-wave-spec-hub="review-council"]')?.textContent,
-      ).toContain("4 места · 3 слота");
+      expect(container.querySelector('[data-roster-tab="review-council"]')?.textContent).toContain(
+        "Review Council",
+      );
+      expect(container.querySelector('[data-roster-tab="review-council"]')?.textContent).toContain(
+        "1 слот блокиран",
+      );
       expect(
         container.querySelector('[data-wave-spec-hub="review-council"]')?.textContent,
       ).toContain("Јави при првој грешци");
@@ -526,7 +528,7 @@ describe("NeuralGridView live language switching", () => {
       expect(container.querySelector("[data-grid-exhausted]")?.textContent).toBe("1");
       expect(container.querySelector("[data-grid-refresh-failed]")?.textContent).toBe("1");
       expect(container.querySelector("[data-grid-roster-status]")?.textContent).toBe(
-        "Cannot run as planned",
+        "1 slot blocked",
       );
       expect(container.querySelector('[data-provider-card="deepseek"]')?.textContent).toContain(
         "No daily reading",
@@ -537,15 +539,15 @@ describe("NeuralGridView live language switching", () => {
       expect(container.querySelector("[data-grid-exhausted]")?.textContent).toBe("1");
       expect(container.querySelector("[data-grid-refresh-failed]")?.textContent).toBe("1");
       expect(container.querySelector("[data-grid-roster-status]")?.textContent).toBe(
-        "Није спремно по плану",
+        "1 слот блокиран",
       );
       expect(container.querySelector('[data-provider-card="deepseek"]')?.textContent).toContain(
         "Нема дневног очитавања",
       );
       expect(container.querySelector('[data-provider-card="glm"]')?.textContent).toContain("5ч");
       expect(container.querySelector('[data-provider-card="glm"]')?.textContent).toContain("7д");
-      // Healthy translates to "Исправно" (not "Здраво"), and slot flags use crisp remaining copy.
-      expect(container.querySelector('[data-provider-card="glm"]')?.textContent).toContain(
+      // Healthy is the silent default on provider cards (neither "Исправно" nor "Здраво" clutters the card).
+      expect(container.querySelector('[data-provider-card="glm"]')?.textContent).not.toContain(
         "Исправно",
       );
       expect(container.querySelector('[data-provider-card="glm"]')?.textContent).not.toContain(

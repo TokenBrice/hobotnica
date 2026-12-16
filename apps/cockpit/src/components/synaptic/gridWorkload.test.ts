@@ -568,6 +568,11 @@ describe("readQuota", () => {
     ]);
     expect(warningTraceTarget(plan.warnings[0]!)).toEqual({
       providerId: "claudeAgent",
+      diagnosticsSection: null,
+      settingsTab: "providers",
+    });
+    expect(warningTraceTarget(plan.warnings[1]!)).toEqual({
+      providerId: "codex",
       diagnosticsSection: "provider-health",
       settingsTab: "providers",
     });

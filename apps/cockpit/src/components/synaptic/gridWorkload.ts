@@ -17,6 +17,7 @@ import {
 } from "../../state/fleetIndex.ts";
 import type { FleetAgentEntry } from "../../state/fleetReducer.ts";
 import {
+  QUOTA_LOW_REMAINING_THRESHOLD_PERCENT,
   resolveProviderIdentityMeta,
   type QuotaMicroBarWindow,
 } from "../../state/providerOptions.ts";
@@ -605,8 +606,6 @@ export function warningTraceTarget(warning: PlanWarning): WarningTraceTarget {
     warning.kind === "refresh-failed" ||
     warning.kind === "balance-unavailable" ||
     warning.kind === "quota-unknown" ||
-    warning.kind === "quota-exhausted" ||
-    warning.kind === "low-quota" ||
     warning.kind === "model-unknown"
       ? "provider-health"
       : null;
@@ -685,6 +684,7 @@ export function planRoster(
   providers: ReadonlyArray<WireProviderStatus>,
   t: Translator = getT("grid"),
   modelRefreshErrors: Readonly<Record<string, string>> = {},
+  nowMs = 0,
 ): RosterPlan {
   const total = roster.seats.reduce((sum, seat) => sum + Math.max(0, seat.count ?? 1), 0);
   const maxParallel =
@@ -823,6 +823,8 @@ export function planRoster(
               "note",
             );
           }
+          const tightestResetMs = parseIsoMs(quota.tightest?.resetsAt);
+          const tightestExpired = nowMs > 0 && tightestResetMs !== null && tightestResetMs <= nowMs;
           if (quota.exhausted && quota.tightest !== null) {
             warn(
               "quota-exhausted",
@@ -831,7 +833,11 @@ export function planRoster(
                 window: formatQuotaWindowLabel(quota.tightest.label, t),
               }),
             );
-          } else if (quota.tightest !== null && quota.tightest.isWarning) {
+          } else if (
+            quota.tightest !== null &&
+            !tightestExpired &&
+            quota.tightest.remainingPercent <= QUOTA_LOW_REMAINING_THRESHOLD_PERCENT
+          ) {
             warn(
               "low-quota",
               t("{provider} has {percent}% left in its {window} window", {

@@ -51,6 +51,7 @@ import {
   type AllowanceBucket,
   assessProviderCapacity,
   instanceCaptionOf,
+  isWindowLowAt,
   type ProviderHealthDetail,
 } from "./providerCapacity.ts";
 import { useQuotaClock, useQuotaProviders } from "./useQuotaProviders.ts";
@@ -284,7 +285,7 @@ function CandidateWindowRow({
     ? "fail"
     : window.remainingPercent < 10
       ? "fail"
-      : window.isWarning
+      : isWindowLowAt(window, now)
         ? "warn"
         : "ok";
   const label = formatQuotaWindowLabel(window.label, t);
@@ -539,8 +540,8 @@ export function RosterAlternatives({
     () =>
       proposedDraft === null
         ? null
-        : planRoster(rosterFromDraft(proposedDraft), providers, t, modelRefreshErrors),
-    [proposedDraft, providers, t, modelRefreshErrors],
+        : planRoster(rosterFromDraft(proposedDraft), providers, t, modelRefreshErrors, now),
+    [proposedDraft, providers, t, modelRefreshErrors, now],
   );
 
   const seatDeltas = useMemo(

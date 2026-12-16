@@ -2,17 +2,7 @@ import { requestGridSettings } from "../providerSettingsTarget.ts";
 import { hudSelectOwnsEscape } from "../hudSelectModel.ts";
 import type { WireTeamRoster } from "@hobotnica/contracts/cockpitWireTypes";
 import { matchRosters } from "@hobotnica/shared/rosterMatch";
-import {
-  ArrowLeftRight,
-  ChevronDown,
-  ChevronUp,
-  Copy,
-  FileCode2,
-  Pencil,
-  Plus,
-  Rocket,
-  Users,
-} from "lucide-react";
+import { ChevronDown, ChevronUp, Copy, FileCode2, Pencil, Plus, Rocket, Users } from "lucide-react";
 import {
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -514,14 +504,10 @@ function WaveSpecHub({
   workbench,
   entry,
   onStartDraft,
-  onCompareSlot,
-  defaultCompareSlotId,
 }: {
   readonly workbench: RosterWorkbench;
   readonly entry: RosterEntry;
   readonly onStartDraft: StartDraft | undefined;
-  readonly onCompareSlot: (slotId: string) => void;
-  readonly defaultCompareSlotId: string | null;
 }) {
   const t = useT("grid");
   const { roster, source } = entry;
@@ -529,57 +515,44 @@ function WaveSpecHub({
   const useInDraft = () => startRosterDraft(readiness, onStartDraft);
   const shownKeywords = roster.keywords.slice(0, 3);
   const hiddenKeywords = roster.keywords.length - shownKeywords.length;
-  const seatCount = rosterSeatCount(roster);
   return (
-    <div className="syn-grid-hub" data-wave-spec-hub={roster.id}>
-      <div className="syn-grid-hub-head">
-        <div className="min-w-0">
-          <div className="syn-grid-eyebrow">{t("Wave spec")}</div>
-          <div className="syn-grid-hub-name">{roster.name}</div>
-        </div>
-        <span className="syn-grid-hub-count tabular-nums">
-          {t("{seats} · {slots}", {
-            seats: t(seatCount === 1 ? "{count} seat" : "{count} seats", { count: seatCount }),
-            slots: t(roster.seats.length === 1 ? "{count} slot" : "{count} slots", {
-              count: roster.seats.length,
-            }),
+    <div className="syn-grid-hub-bar" data-wave-spec-hub={roster.id}>
+      <div className="syn-grid-hub-meta">
+        <span className="syn-grid-fine">
+          {t("Parallel · {parallel} · {wakePolicy}", {
+            parallel: roster.maxParallel ?? t("all"),
+            wakePolicy: t(WAKE_POLICY_LABEL[roster.wakePolicy ?? "all_settled"]),
           })}
         </span>
-      </div>
-      <div className="syn-grid-fine">
-        {t("Parallel · {parallel} · {wakePolicy}", {
-          parallel: roster.maxParallel ?? t("all"),
-          wakePolicy: t(WAKE_POLICY_LABEL[roster.wakePolicy ?? "all_settled"]),
-        })}
-      </div>
-      {shownKeywords.length > 0 || source.kind === "repo" ? (
-        <div className="flex flex-wrap gap-1">
-          {shownKeywords.map((keyword) => (
-            <Pill key={keyword} tone="cyan">
-              {keyword}
-            </Pill>
-          ))}
-          {hiddenKeywords > 0 ? <Pill>+{hiddenKeywords}</Pill> : null}
-          {source.kind === "repo" ? (
-            <span data-roster-read-only="">
-              <Pill
-                tone="cyan"
-                title={t("Defined in {project} hobotnica.json (read-only)", {
-                  project: source.projectTitle,
-                })}
-              >
-                <FileCode2 className="h-2.5 w-2.5" aria-hidden="true" />
-                {t("hobotnica.json · read-only")}
+        {shownKeywords.length > 0 || source.kind === "repo" ? (
+          <div className="flex flex-wrap items-center gap-1">
+            {shownKeywords.map((keyword) => (
+              <Pill key={keyword} tone="cyan">
+                {keyword}
               </Pill>
-            </span>
-          ) : null}
-          {source.kind === "repo" && entry.shadowed ? (
-            <span data-roster-shadowed="">
-              <Pill tone="warn">{t("Shadowed by local roster")}</Pill>
-            </span>
-          ) : null}
-        </div>
-      ) : null}
+            ))}
+            {hiddenKeywords > 0 ? <Pill>+{hiddenKeywords}</Pill> : null}
+            {source.kind === "repo" ? (
+              <span data-roster-read-only="">
+                <Pill
+                  tone="cyan"
+                  title={t("Defined in {project} hobotnica.json (read-only)", {
+                    project: source.projectTitle,
+                  })}
+                >
+                  <FileCode2 className="h-2.5 w-2.5" aria-hidden="true" />
+                  {t("hobotnica.json · read-only")}
+                </Pill>
+              </span>
+            ) : null}
+            {source.kind === "repo" && entry.shadowed ? (
+              <span data-roster-shadowed="">
+                <Pill tone="warn">{t("Shadowed by local roster")}</Pill>
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
       <div className="syn-grid-hub-actions">
         <button
           type="button"
@@ -596,19 +569,6 @@ function WaveSpecHub({
           <Rocket className="h-3.5 w-3.5" aria-hidden="true" />
           {t("Use in draft")}
         </button>
-        {defaultCompareSlotId !== null ? (
-          <button
-            type="button"
-            className="syn-grid-btn"
-            data-roster-compare={defaultCompareSlotId}
-            disabled={workbench.saving}
-            aria-expanded={workbench.comparingSlotId !== null}
-            onClick={() => onCompareSlot(defaultCompareSlotId)}
-          >
-            <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" />
-            {t("Compare alternatives")}
-          </button>
-        ) : null}
         {source.kind === "local" ? (
           <button
             type="button"
@@ -724,16 +684,16 @@ export function RosterArchitectPanel({
         ? providedPlan
         : shownRoster === null
           ? null
-          : planRoster(shownRoster, providers, t, modelRefreshErrors),
-    [providedPlan, shownRoster, providers, t, modelRefreshErrors],
+          : planRoster(shownRoster, providers, t, modelRefreshErrors, now),
+    [providedPlan, shownRoster, providers, t, modelRefreshErrors, now],
   );
-
-  const defaultCompareSlotId = useMemo(() => {
-    if (compareDraft === null || compareDraft.seats.length === 0) return null;
-    const plan = planRoster(rosterFromDraft(compareDraft), providers, t, modelRefreshErrors);
-    const warned = plan.warnings.find((warning) => warning.level === "check");
-    return warned?.slotId ?? compareDraft.seats[0]?.id ?? null;
-  }, [compareDraft, providers, t, modelRefreshErrors]);
+  const activeFit = useMemo(
+    () =>
+      activePlan === null || activePlan.totalSeats === 0
+        ? null
+        : classifyRosterFit(activePlan, providers, now, connectionState),
+    [activePlan, providers, now, connectionState],
+  );
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- prevents focus falling to body when the trigger that opened Compare unmounted
   useEffect(() => {
@@ -867,7 +827,7 @@ export function RosterArchitectPanel({
       data-roster-architect=""
     >
       <header className="syn-grid-panel-head">
-        <div className="min-w-0">
+        <div className="syn-grid-panel-title-row">
           <h2 className="syn-grid-eyebrow">
             {t("Roster workbench")}
             {draftRoster !== null ? (
@@ -876,14 +836,35 @@ export function RosterArchitectPanel({
               </span>
             ) : null}
           </h2>
-          <div className="syn-grid-fine tabular-nums">
-            {t(rosters.length === 1 ? "{count} saved roster" : "{count} saved rosters", {
-              count: rosters.length,
-            })}
-            {repoRosterCount > 0
-              ? ` · ${t("{count} from hobotnica.json", { count: repoRosterCount })}`
-              : ""}
-          </div>
+          {activeFit !== null ? (
+            <span
+              className="syn-roster-fit-badge"
+              data-grid-roster-status={
+                activeFit.state === "blocked"
+                  ? "blocked"
+                  : activeFit.state === "tight"
+                    ? "unknown"
+                    : "ready"
+              }
+              data-tone={
+                activeFit.state === "blocked" ? "fail" : activeFit.state === "tight" ? "warn" : "ok"
+              }
+            >
+              {activeFit.state === "blocked"
+                ? t(
+                    activeFit.blockedCount === 1 ? "{count} slot blocked" : "{count} slots blocked",
+                    { count: activeFit.blockedCount },
+                  )
+                : activeFit.state === "tight"
+                  ? t("Tight")
+                  : t("Ready")}
+            </span>
+          ) : null}
+          {repoRosterCount > 0 ? (
+            <span className="syn-grid-fine tabular-nums">
+              {t("{count} from hobotnica.json", { count: repoRosterCount })}
+            </span>
+          ) : null}
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-1.5">
           <button
@@ -911,7 +892,7 @@ export function RosterArchitectPanel({
         <div
           role="tablist"
           aria-label={t("Saved rosters")}
-          aria-orientation="vertical"
+          aria-orientation="horizontal"
           className="syn-roster-tabs"
         >
           {entries.map((entry, index) => {
@@ -919,7 +900,7 @@ export function RosterArchitectPanel({
             const edited = dirty && editing?.sourceKey === entry.key;
             const entryRoster =
               edited && editing !== null ? rosterFromDraft(editing.draft) : entry.roster;
-            const entryPlan = planRoster(entryRoster, providers, t, modelRefreshErrors);
+            const entryPlan = planRoster(entryRoster, providers, t, modelRefreshErrors, now);
             const fit = classifyRosterFit(entryPlan, providers, now, connectionState);
             const seatTotal = rosterSeatCount(entryRoster);
             const pips: Array<{ readonly key: string; readonly color: string }> = [];
@@ -930,7 +911,6 @@ export function RosterArchitectPanel({
               }
             }
             const hiddenPips = Math.max(0, seatTotal - pips.length);
-            const primaryKeyword = entryRoster.keywords[0] ?? null;
             return (
               <button
                 key={entry.key}
@@ -956,20 +936,15 @@ export function RosterArchitectPanel({
                 onClick={() => workbench.selectKey(entry.key)}
                 onKeyDown={handleTabKeyDown}
               >
-                <span className="syn-roster-tab-main">
-                  <span className="syn-roster-tab-head">
-                    <span className="syn-roster-tab-name">{entry.roster.name}</span>
-                    {edited ? <span className="syn-roster-source-badge">{t("edited")}</span> : null}
-                    {entry.source.kind === "repo" ? (
-                      <span className="syn-roster-source-badge">
-                        {entry.shadowed ? t("shadowed") : "hobotnica.json"}
-                      </span>
-                    ) : null}
-                  </span>
-                  <span className="syn-roster-tab-meta tabular-nums">
-                    {t(seatTotal === 1 ? "{count} seat" : "{count} seats", { count: seatTotal })}
-                    {primaryKeyword !== null ? ` · ${primaryKeyword}` : ""}
-                  </span>
+                <span className="syn-roster-tab-head">
+                  <span className="syn-roster-tab-name">{entry.roster.name}</span>
+                  <span className="syn-roster-tab-count tabular-nums">· {seatTotal}</span>
+                  {edited ? <span className="syn-roster-source-badge">{t("edited")}</span> : null}
+                  {entry.source.kind === "repo" ? (
+                    <span className="syn-roster-source-badge">
+                      {entry.shadowed ? t("shadowed") : "hobotnica.json"}
+                    </span>
+                  ) : null}
                 </span>
                 <span className="syn-roster-tab-end">
                   <span className="syn-roster-pips" aria-hidden="true">
@@ -984,23 +959,21 @@ export function RosterArchitectPanel({
                       <span className="syn-roster-pip-more">+{hiddenPips}</span>
                     ) : null}
                   </span>
-                  <span
-                    className="syn-roster-fit-badge"
-                    data-tone={
-                      fit.state === "blocked" ? "fail" : fit.state === "tight" ? "warn" : "ok"
-                    }
-                  >
-                    {fit.state === "blocked"
-                      ? t(
-                          fit.blockedCount === 1 ? "{count} slot blocked" : "{count} slots blocked",
-                          {
-                            count: fit.blockedCount,
-                          },
-                        )
-                      : fit.state === "tight"
-                        ? t("Tight")
-                        : t("Ready")}
-                  </span>
+                  {fit.state !== "ready" ? (
+                    <span
+                      className="syn-roster-fit-badge"
+                      data-tone={fit.state === "blocked" ? "fail" : "warn"}
+                    >
+                      {fit.state === "blocked"
+                        ? t(
+                            fit.blockedCount === 1
+                              ? "{count} slot blocked"
+                              : "{count} slots blocked",
+                            { count: fit.blockedCount },
+                          )
+                        : t("Tight")}
+                    </span>
+                  ) : null}
                 </span>
               </button>
             );
@@ -1103,17 +1076,18 @@ export function RosterArchitectPanel({
                       )}
                     </span>
                   </button>
-                  {slotChecks.length > 0 ? (
-                    <button
-                      type="button"
-                      className="syn-roster-swap-btn"
-                      data-slot-swap={slot.slotId}
-                      disabled={saving}
-                      onClick={() => handleCompareSlot(slot.slotId)}
-                    >
-                      {t("Swap")}
-                    </button>
-                  ) : null}
+                  <button
+                    type="button"
+                    className="syn-roster-swap-btn"
+                    data-slot-swap={slot.slotId}
+                    data-roster-compare={slot.slotId}
+                    data-emphasized={slotChecks.length > 0 ? "" : undefined}
+                    disabled={saving}
+                    aria-expanded={comparingSlotId === slot.slotId}
+                    onClick={() => handleCompareSlot(slot.slotId)}
+                  >
+                    {t("Swap")}
+                  </button>
                 </div>
               );
             })
@@ -1123,13 +1097,7 @@ export function RosterArchitectPanel({
 
       {selected !== null ? (
         <div id={`${idBase}-panel`} role="tabpanel" aria-labelledby={tabId(selectedIndex)}>
-          <WaveSpecHub
-            workbench={workbench}
-            entry={selected}
-            onStartDraft={onStartDraft}
-            onCompareSlot={handleCompareSlot}
-            defaultCompareSlotId={defaultCompareSlotId}
-          />
+          <WaveSpecHub workbench={workbench} entry={selected} onStartDraft={onStartDraft} />
         </div>
       ) : editing === null ? (
         <div data-roster-empty="" className="syn-grid-empty">

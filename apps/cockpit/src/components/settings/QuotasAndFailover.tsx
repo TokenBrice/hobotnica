@@ -10,7 +10,10 @@ import { useEffect, useState } from "react";
 import { useLanguage, useT } from "../../i18n/index.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { describeModelDisplay, localizeOptionLabel } from "../../state/modelDisplay.ts";
-import { formatResetCountdown } from "../../state/providerOptions.ts";
+import {
+  formatResetCountdown,
+  QUOTA_LOW_REMAINING_THRESHOLD_PERCENT,
+} from "../../state/providerOptions.ts";
 import { reasoningDescriptorFor } from "../../state/teamRosters.ts";
 import { errorMessageOf } from "../../state/valueHelpers.ts";
 import { QuotaMicroBars } from "../QuotaMicroBars.tsx";
@@ -394,7 +397,7 @@ export function QuotasAndFailover({
                   ...window,
                   shortLabel: window.label,
                   paceTickRatio: null,
-                  isWarning: window.remainingPercent < 20,
+                  isWarning: window.remainingPercent <= QUOTA_LOW_REMAINING_THRESHOLD_PERCENT,
                   resetCountdown: formatResetCountdown(
                     window.nextResetAt === null
                       ? undefined

@@ -4,7 +4,10 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 
 import type { Translator } from "../../i18n/index.ts";
-import type { QuotaMicroBarWindow } from "../../state/providerOptions.ts";
+import {
+  QUOTA_LOW_REMAINING_THRESHOLD_PERCENT,
+  type QuotaMicroBarWindow,
+} from "../../state/providerOptions.ts";
 import { parseIsoMs } from "../../state/valueHelpers.ts";
 import type { CockpitRpcConnectionState } from "../../wire/rpcClient.ts";
 import {
@@ -204,7 +207,7 @@ export function assessProviderCapacity<TEntry extends ProviderCapacitySubject>(
   const hasExhaustedWindow =
     quota.state === "limited" || quota.windows.some((window) => window.remainingPercent <= 0);
   const hasLowWindow = quota.windows.some(
-    (window) => window.remainingPercent < 10 || isWindowLowAt(window, now),
+    (window) => window.remainingPercent > 0 && isWindowLowAt(window, now),
   );
   const isEmptyProbeFailure = quota.windows.length === 0 && quota.state === "refresh-failed";
 
@@ -468,9 +471,20 @@ export function evaluateWindowPace(
   };
 }
 
-/** True when a window is low on remaining quota or currently behind live pace at `nowMs`. */
+/** True when a non-expired window is at or below the low-remaining quota threshold (~20%). */
 export function isWindowLowAt(window: QuotaMicroBarWindow, nowMs: number): boolean {
-  return window.isLowRemaining || evaluateWindowPace(window, nowMs).isBehindPace;
+  const resetMs = parseIsoMs(window.resetsAt);
+  if (nowMs > 0 && resetMs !== null && resetMs <= nowMs) return false;
+  return window.remainingPercent <= QUOTA_LOW_REMAINING_THRESHOLD_PERCENT;
+}
+
+/** True when burn pace materially outstrips elapsed time, used for muted Inspector telemetry only. */
+export function isMateriallyBehindPace(window: QuotaMicroBarWindow, nowMs: number): boolean {
+  if (window.remainingPercent <= 0) return false;
+  const pace = evaluateWindowPace(window, nowMs);
+  if (pace.paceTickPercent === null) return false;
+  const elapsedPercent = 100 - pace.paceTickPercent;
+  return elapsedPercent >= 15 && pace.paceTickPercent - window.remainingPercent >= 15;
 }
 
 export interface SecondaryPoolSummary {

@@ -138,7 +138,7 @@ export const INTERACTION_MODE_OPTIONS: ReadonlyArray<{
   { id: "plan", label: "Plan" },
 ];
 
-const QUOTA_LOW_REMAINING_THRESHOLD_PERCENT = 20;
+export const QUOTA_LOW_REMAINING_THRESHOLD_PERCENT = 20;
 
 import { EFFORT_OPTION_IDS } from "@hobotnica/shared/wireConstants";
 export { EFFORT_OPTION_IDS };
@@ -580,8 +580,9 @@ export function evaluateQuotaWindow(
   // Pace tick marks expected remaining quota on a remaining-bar (1 - elapsedRatio).
   const paceTickRatio = elapsedRatio === null ? null : Math.max(0, Math.min(1, 1 - elapsedRatio));
   const isBehindPace = elapsedRatio !== null && usedPercent / 100 > elapsedRatio;
-  const isLowRemaining = remainingPercent < QUOTA_LOW_REMAINING_THRESHOLD_PERCENT;
-  const isWarning = isLowRemaining || isBehindPace;
+  const isLowRemaining = remainingPercent <= QUOTA_LOW_REMAINING_THRESHOLD_PERCENT;
+  // Burn pace is passive telemetry on the bar tick; only actual low remaining quota warns.
+  const isWarning = isLowRemaining;
 
   return {
     id: window.id,

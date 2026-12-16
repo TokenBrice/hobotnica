@@ -13,58 +13,30 @@ import {
   Settings2,
   ShieldCheck,
   SlidersHorizontal,
-  Timer,
   SquareTerminal,
+  Timer,
 } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
 import { useT } from "../../i18n/index.ts";
 import { type SettingsModalTab, useCockpitStore } from "../../state/cockpitStore.ts";
-import { formatResetCountdown } from "../../state/providerOptions.ts";
-import {
-  balanceSummary,
-  formatQuotaWindowLabel,
-  formatResetDuration,
-} from "../../state/quotaDisplay.ts";
 import { errorMessageOf } from "../../state/valueHelpers.ts";
 import type { CockpitRpcConnectionState } from "../../wire/rpcClient.ts";
 import { requestGridSettings, requestProviderSettings } from "../providerSettingsTarget.ts";
-import { formatAge, readQuota } from "./gridWorkload.ts";
-import {
-  FAILOVER_MODE_LABEL,
-  HEALTH_PILL,
-  type MeshEntry,
-  Pill,
-  type Tone,
-} from "./NeuralGridParts.tsx";
-import {
-  assessProviderCapacity,
-  type CapacityAlertKind,
-  operationalDetailOf,
-  type ProviderCapacityAssessment,
-  summarizeProviderClock,
-  tightestReportedWindow,
-} from "./providerCapacity.ts";
+import { HEALTH_PILL, type MeshEntry, Pill, type Tone } from "./NeuralGridParts.tsx";
+import { operationalDetailOf, operationalToneOf } from "./providerCapacity.ts";
 import { ReleaseStack } from "./ReleaseStack.tsx";
-import { useQuotaClock } from "./useQuotaProviders.ts";
 
 type OpenSettingsTab = (tab: SettingsModalTab) => void;
 type RowKind = "measured" | "policy";
 type DiagPosture = "nominal" | "attention" | "fault";
-type ProviderAssessment = ProviderCapacityAssessment<MeshEntry>;
+
+interface ProviderRuntimeRow {
+  readonly entry: MeshEntry;
+  readonly operationalTone: Tone;
+}
 
 const FALLBACK_ENDPOINT = "127.0.0.1:3873";
-const POLICY_ROW_COUNT = 3;
-
-const CAPACITY_PILL: Readonly<
-  Record<Exclude<CapacityAlertKind, null>, { readonly label: string; readonly tone: Tone }>
-> = {
-  exhausted: { label: "Exhausted", tone: "fail" },
-  "balance-empty": { label: "Balance empty", tone: "fail" },
-  low: { label: "Low quota", tone: "warn" },
-  "probe-failed": { label: "Quota probe failed", tone: "warn" },
-  stale: { label: "Stale reading", tone: "warn" },
-};
 
 export const CONNECTION_META: Readonly<
   Record<CockpitRpcConnectionState, { readonly label: string; readonly tone: Tone }>
@@ -146,42 +118,32 @@ function ConnectionSignalGlyph({ state }: { readonly state: CockpitRpcConnection
   );
 }
 
-function ProviderRatio({
-  ready,
-  total,
-  expanded = false,
-}: {
-  readonly ready: number;
-  readonly total: number;
-  readonly expanded?: boolean;
-}) {
+function ProviderRatio({ ready, total }: { readonly ready: number; readonly total: number }) {
   const t = useT("grid");
   return (
     <span
       className="syn-diag-ratio tabular-nums"
-      data-expanded={expanded || undefined}
       role="img"
       aria-label={t("{ready} of {total} providers ready", { ready, total })}
     >
       <span>{ready}</span>
       <span className="syn-diag-divider">/</span>
       <span>{total}</span>
-      {expanded ? <span className="syn-diag-ready">{t("ready")}</span> : null}
     </span>
   );
 }
 
-/** Crisp inline SVG LED strip: one hardware cell per real provider entry, or hollow standby slots. */
+/** Crisp inline SVG LED strip: one hardware cell per real provider entry reflecting runtime health only. */
 function ProviderLedArray({
-  assessments,
-  width = 88,
-  height = 10,
+  rows,
+  width = 64,
+  height = 9,
 }: {
-  readonly assessments: ReadonlyArray<ProviderAssessment>;
+  readonly rows: ReadonlyArray<ProviderRuntimeRow>;
   readonly width?: number;
   readonly height?: number;
 }) {
-  const count = assessments.length > 0 ? assessments.length : 3;
+  const count = rows.length > 0 ? rows.length : 3;
   const gap = 2;
   const cellWidth = Math.max(3, Math.floor((width - gap * (count - 1)) / count));
   const totalWidth = cellWidth * count + gap * (count - 1);
@@ -196,7 +158,7 @@ function ProviderLedArray({
       aria-hidden="true"
       data-provider-led-array=""
     >
-      {assessments.length === 0
+      {rows.length === 0
         ? [0, 1, 2].map((slot) => (
             <rect
               key={`standby-${slot}`}
@@ -210,20 +172,47 @@ function ProviderLedArray({
               strokeOpacity={0.6}
             />
           ))
-        : assessments.map(({ entry, ledTone, capacityAlert }, index) => (
+        : rows.map(({ entry, operationalTone }, index) => (
             <rect
               key={entry.provider.instanceId}
               data-led-provider={entry.provider.instanceId}
-              data-led-tone={ledTone}
-              data-led-capacity={capacityAlert ?? undefined}
+              data-led-tone={operationalTone}
               x={index * (cellWidth + gap)}
               y={0}
               width={cellWidth}
               height={height}
-              fill={ledColor(ledTone)}
-              fillOpacity={ledTone === "ok" ? 0.92 : 1}
+              fill={ledColor(operationalTone)}
+              fillOpacity={operationalTone === "ok" ? 0.92 : 1}
             />
           ))}
+    </svg>
+  );
+}
+
+/** Compact 22px dual-layer chip glyph for the synced Service Release strip. */
+function ReleaseMiniMark({ drift }: { readonly drift: boolean }) {
+  return (
+    <svg
+      className="syn-diag-release-mark"
+      width={22}
+      height={22}
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+    >
+      <path
+        d="M12 13.5 3.5 9.25 12 5l8.5 4.25L12 13.5Z"
+        stroke={drift ? "var(--status-needs-you)" : "var(--syn-cyan)"}
+        strokeWidth="1.5"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M3.5 14.5 12 18.75l8.5-4.25"
+        stroke="var(--accent-brand)"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
     </svg>
   );
 }
@@ -277,31 +266,24 @@ function GuardRow({
 }
 
 function ProviderControls({
-  assessments,
-  now,
+  rows,
   onOpenTab,
   refreshError,
   onRefreshErrorChange,
 }: {
-  readonly assessments: ReadonlyArray<ProviderAssessment>;
-  readonly now: number;
+  readonly rows: ReadonlyArray<ProviderRuntimeRow>;
   readonly onOpenTab: OpenSettingsTab;
   readonly refreshError: string | null;
   readonly onRefreshErrorChange: (error: string | null) => void;
 }) {
   const t = useT("grid");
   const refreshProviders = useCockpitStore((state) => state.refreshProviders);
-  const failoverMode = useCockpitStore((state) => state.settings?.quotaFailoverMode ?? "manual");
   const [refreshing, setRefreshing] = useState(false);
 
-  const readyCount = assessments.filter(({ entry }) => entry.health === "ok").length;
-  const refreshErrorCount = assessments.filter(({ entry }) => entry.refreshError !== null).length;
-  const exhaustedCount = assessments.filter((item) => item.isExhausted).length;
-  const capacityAlertCount = assessments.filter((item) => item.capacityAlert !== null).length;
-  const otherCapacityCount = capacityAlertCount - exhaustedCount;
+  const refreshErrorCount = rows.filter(({ entry }) => entry.refreshError !== null).length;
 
   const driverCounts = new Map<string, number>();
-  for (const { entry } of assessments) {
+  for (const { entry } of rows) {
     const driverKey = entry.provider.driver.toLowerCase();
     driverCounts.set(driverKey, (driverCounts.get(driverKey) ?? 0) + 1);
   }
@@ -328,45 +310,8 @@ function ProviderControls({
       <div className="syn-diag-bay-head">
         <span className="syn-diag-bay-title">
           <Cpu className="h-3.5 w-3.5 text-[var(--syn-cyan)]" aria-hidden="true" />
-          <h3 className="syn-grid-eyebrow">{t("Providers")}</h3>
+          <h3 className="syn-grid-eyebrow">{t("Provider runtimes")}</h3>
         </span>
-        <Pill tone={failoverMode === "manual" ? "neutral" : "cyan"}>
-          {t(FAILOVER_MODE_LABEL[failoverMode])}
-        </Pill>
-      </div>
-
-      <div className="syn-diag-provider-hero">
-        <ProviderRatio ready={readyCount} total={assessments.length} expanded />
-        <ProviderLedArray assessments={assessments} width={128} height={12} />
-        {capacityAlertCount > 0 ? (
-          <span
-            className="syn-diag-hero-alert"
-            data-diag-hero-capacity={capacityAlertCount}
-            data-tone="warn"
-          >
-            {exhaustedCount > 0 ? (
-              <span>
-                {t(
-                  exhaustedCount === 1
-                    ? "{count} allowance exhausted"
-                    : "{count} allowances exhausted",
-                  { count: exhaustedCount },
-                )}
-              </span>
-            ) : null}
-            {exhaustedCount > 0 && otherCapacityCount > 0 ? (
-              <span aria-hidden="true">·</span>
-            ) : null}
-            {otherCapacityCount > 0 ? (
-              <span>
-                {t(
-                  otherCapacityCount === 1 ? "{count} capacity alert" : "{count} capacity alerts",
-                  { count: otherCapacityCount },
-                )}
-              </span>
-            ) : null}
-          </span>
-        ) : null}
       </div>
 
       {refreshErrorCount > 0 ? (
@@ -380,21 +325,11 @@ function ProviderControls({
         </p>
       ) : null}
 
-      {assessments.length === 0 ? (
+      {rows.length === 0 ? (
         <p className="syn-diag-empty">{t("No providers reported yet")}</p>
       ) : (
         <ul className="syn-diag-provider-list" data-diag-provider-list="">
-          {assessments.map((assessment) => {
-            const {
-              entry,
-              quota,
-              tightestWindow,
-              isPrepaid,
-              operationalTone,
-              capacityAlert,
-              ledTone,
-              primaryNextStep,
-            } = assessment;
+          {rows.map(({ entry, operationalTone }) => {
             const instanceId = entry.provider.instanceId;
             const displayName = entry.provider.displayName;
             const name =
@@ -414,51 +349,24 @@ function ProviderControls({
               entry.refreshError !== null
                 ? { label: "Refresh failed", tone: "fail" as const }
                 : HEALTH_PILL[entry.health];
-            const capacityPill = capacityAlert !== null ? CAPACITY_PILL[capacityAlert] : null;
-            const balance = entry.provider.dashboardBalance;
-            const balanceAge =
-              balance?.checkedAt !== undefined ? formatAge(balance.checkedAt, now) : null;
-            const quotaAge = quota.checkedAt !== null ? formatAge(quota.checkedAt, now) : null;
-            const quotaSourceLabel =
-              quota.source === "dashboard" ? t("dashboard cache") : t("provider report");
-            const tightestResetWindow =
-              (tightestWindow !== null && tightestWindow.resetsAt != null
-                ? tightestWindow
-                : null) ??
-              tightestReportedWindow(quota.windows.filter((window) => window.resetsAt != null));
-            const resetCountdown =
-              tightestResetWindow !== null
-                ? formatResetCountdown(tightestResetWindow.resetsAt ?? undefined, now)
-                : null;
-            const resetWindowLabel =
-              tightestResetWindow !== null
-                ? formatQuotaWindowLabel(
-                    entry.provider.driver === "antigravity" ||
-                      quota.windows.some(
-                        (window) =>
-                          window.id !== tightestResetWindow.id &&
-                          window.shortLabel === tightestResetWindow.shortLabel,
-                      )
-                      ? tightestResetWindow.label
-                      : tightestResetWindow.shortLabel,
-                    t,
-                  )
-                : null;
             const operationalDetail = operationalDetailOf(entry, t);
-            const isDimmedCached = entry.health !== "ok";
+            const hasFault = operationalTone !== "ok";
 
             return (
               <li
                 key={instanceId}
                 className="syn-diag-provider-row"
                 data-diag-provider={instanceId}
-                data-tone={ledTone}
+                data-tone={operationalTone}
                 data-operational-tone={operationalTone}
-                data-capacity-alert={capacityAlert ?? undefined}
               >
                 <div className="syn-diag-provider-line">
                   <span className="syn-diag-provider-ident">
-                    <span className="syn-guard-dot" data-tone={ledTone} aria-hidden="true" />
+                    <span
+                      className="syn-guard-dot"
+                      data-tone={operationalTone}
+                      aria-hidden="true"
+                    />
                     <span className="syn-diag-provider-name">{name}</span>
                     {sharedDriver ? (
                       <span
@@ -477,151 +385,35 @@ function ProviderControls({
                   </span>
                   <span className="syn-diag-provider-end">
                     <Pill tone={statusPill.tone}>{t(statusPill.label)}</Pill>
-                    {capacityPill !== null ? (
-                      <Pill tone={capacityPill.tone}>{t(capacityPill.label)}</Pill>
-                    ) : null}
+                    <button
+                      type="button"
+                      className="syn-diag-nav-btn"
+                      data-diag-nav="connections"
+                      data-diag-nav-instance={instanceId}
+                      data-primary-step={hasFault ? "true" : undefined}
+                      data-tone={hasFault ? operationalTone : undefined}
+                      aria-label={t("Open {name} in Connections", { name: accessibleName })}
+                      onClick={(event) =>
+                        requestProviderSettings(
+                          instanceId,
+                          "connections",
+                          event.currentTarget,
+                          onOpenTab,
+                        )
+                      }
+                    >
+                      {t("Connection")}
+                    </button>
                   </span>
                 </div>
 
                 {operationalDetail !== null ? (
-                  <div
-                    className="syn-diag-provider-capacity"
-                    data-diag-capacity-kind={entry.health}
+                  <p
+                    className="syn-diag-provider-detail"
+                    data-tone={entry.health === "auth" ? "warn" : "fail"}
                   >
-                    <div className="syn-diag-provider-meta">
-                      <span data-tone={entry.health === "auth" ? "warn" : "fail"}>
-                        {operationalDetail}
-                      </span>
-                    </div>
-                  </div>
-                ) : null}
-
-                {balance !== undefined ? (
-                  <div
-                    className="syn-diag-provider-capacity"
-                    data-diag-capacity-kind="balance"
-                    data-dimmed={isDimmedCached ? "true" : undefined}
-                  >
-                    <span
-                      className="syn-diag-provider-cash tabular-nums"
-                      data-tone={balance.balance <= 0 ? "fail" : undefined}
-                    >
-                      {balanceSummary(balance, t)}
-                    </span>
-                    <div className="syn-diag-provider-meta">
-                      {balance.topUp === true ? (
-                        <span>{t("Top-up detected. Today's spend cannot be estimated.")}</span>
-                      ) : balance.spentToday === undefined ? (
-                        <span>{t("Waiting for comparable readings today.")}</span>
-                      ) : null}
-                      {balanceAge !== null || balance.lastProbeFailed === true ? (
-                        <span>
-                          {t("Checked {age} · {source}", {
-                            age: balanceAge ?? t("at an unknown time"),
-                            source: t("dashboard cache"),
-                          })}
-                          {balance.lastProbeFailed === true
-                            ? ` · ${t("latest refresh failed")}`
-                            : ""}
-                        </span>
-                      ) : null}
-                    </div>
-                  </div>
-                ) : quota.windows.length > 0 ? (
-                  <div
-                    className="syn-diag-provider-capacity"
-                    data-diag-capacity-kind="windows"
-                    data-dimmed={isDimmedCached ? "true" : undefined}
-                  >
-                    <div className="syn-diag-windows">
-                      {quota.windows.map((window) => {
-                        const percent = Math.round(window.remainingPercent);
-                        const windowTone: Tone | undefined =
-                          window.remainingPercent < 10
-                            ? "fail"
-                            : window.isWarning
-                              ? "warn"
-                              : undefined;
-                        const isTightest =
-                          tightestWindow !== null && window.id === tightestWindow.id;
-                        return (
-                          <div
-                            key={window.id}
-                            className="syn-diag-window"
-                            data-diag-window={window.id}
-                            data-tightest={isTightest ? "true" : undefined}
-                            data-tone={windowTone}
-                          >
-                            <span className="syn-diag-window-label">
-                              {formatQuotaWindowLabel(window.label, t)}
-                            </span>
-                            <span
-                              className="syn-diag-gauge"
-                              data-tone={windowTone}
-                              aria-hidden="true"
-                            >
-                              <i style={{ width: `${Math.min(100, Math.max(0, percent))}%` }} />
-                            </span>
-                            <span
-                              className="syn-diag-provider-quota tabular-nums"
-                              data-tone={windowTone}
-                            >
-                              {t("{percent}% left", { percent })}
-                            </span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                    <div className="syn-diag-provider-meta">
-                      {resetCountdown !== null && resetWindowLabel !== null ? (
-                        <span>
-                          {resetCountdown === "now"
-                            ? t("{window} resets in now", { window: resetWindowLabel })
-                            : t("{window} resets in {time}", {
-                                window: resetWindowLabel,
-                                time: formatResetDuration(resetCountdown, t),
-                              })}
-                        </span>
-                      ) : null}
-                      {quotaAge !== null || quota.lastProbeFailed ? (
-                        <span>
-                          {t("Checked {age} · {source}", {
-                            age: quotaAge ?? t("at an unknown time"),
-                            source: quotaSourceLabel,
-                          })}
-                          {quota.lastProbeFailed ? ` · ${t("latest refresh failed")}` : ""}
-                        </span>
-                      ) : null}
-                    </div>
-                  </div>
-                ) : entry.health === "ok" ? (
-                  isPrepaid ? (
-                    <div
-                      className="syn-diag-provider-capacity"
-                      data-diag-capacity-kind="unavailable"
-                    >
-                      <div className="syn-diag-provider-meta">
-                        <span>{t("Balance unavailable")}</span>
-                      </div>
-                    </div>
-                  ) : (
-                    <div
-                      className="syn-diag-provider-capacity"
-                      data-diag-capacity-kind={quota.state}
-                    >
-                      <div className="syn-diag-provider-meta">
-                        {quota.state === "refresh-failed" ? (
-                          <span data-tone="warn">
-                            {t("Quota refresh failed. No window to show.")}
-                          </span>
-                        ) : quota.state === "unsupported" ? (
-                          <span>{t("Not reported by this CLI")}</span>
-                        ) : (
-                          <span>{t("Quota unknown")}</span>
-                        )}
-                      </div>
-                    </div>
-                  )
+                    {operationalDetail}
+                  </p>
                 ) : null}
 
                 {entry.refreshError !== null ? (
@@ -629,42 +421,6 @@ function ProviderControls({
                     {entry.refreshError}
                   </p>
                 ) : null}
-
-                <div className="syn-diag-provider-nav">
-                  <button
-                    type="button"
-                    className="syn-diag-nav-btn"
-                    data-diag-nav="connections"
-                    data-diag-nav-instance={instanceId}
-                    data-primary-step={primaryNextStep === "connections" ? "true" : undefined}
-                    data-tone={primaryNextStep === "connections" ? operationalTone : undefined}
-                    aria-label={t("Open {name} in Connections", { name: accessibleName })}
-                    onClick={(event) =>
-                      requestProviderSettings(
-                        instanceId,
-                        "connections",
-                        event.currentTarget,
-                        onOpenTab,
-                      )
-                    }
-                  >
-                    {t("Connection")}
-                  </button>
-                  <button
-                    type="button"
-                    className="syn-diag-nav-btn"
-                    data-diag-nav="limits"
-                    data-diag-nav-instance={instanceId}
-                    data-primary-step={primaryNextStep === "limits" ? "true" : undefined}
-                    data-tone={primaryNextStep === "limits" ? "warn" : undefined}
-                    aria-label={t("Open {name} in Limits & routing", { name: accessibleName })}
-                    onClick={(event) =>
-                      requestProviderSettings(instanceId, "limits", event.currentTarget, onOpenTab)
-                    }
-                  >
-                    {t("Limits")}
-                  </button>
-                </div>
               </li>
             );
           })}
@@ -717,7 +473,7 @@ function RuntimeGuard({ onOpenTab }: { readonly onOpenTab: OpenSettingsTab }) {
         .length,
   );
   const connection = CONNECTION_META[connectionState];
-  const bridgeTone: Tone = !hasConfig ? "neutral" : waylandPresence ? "ok" : "warn";
+  const bridgeTone: Tone = !hasConfig ? "neutral" : waylandPresence ? "ok" : "neutral";
   const measuredCount =
     2 + (drainState?.draining === true ? 1 : 0) + (lastEventLoopStall !== null ? 1 : 0);
   const iconClass = "h-3 w-3";
@@ -835,48 +591,63 @@ function RuntimeGuard({ onOpenTab }: { readonly onOpenTab: OpenSettingsTab }) {
             </span>
           </GuardRow>
         ) : null}
-
-        <div className="syn-diag-group-bar" data-group="policy" role="presentation">
-          <span>{t("Enforced policies")}</span>
-          <span className="tabular-nums">{POLICY_ROW_COUNT}</span>
-        </div>
-        <GuardRow
-          rowKey="OUTBOUND POLICY"
-          label={t("OUTBOUND POLICY")}
-          kind="policy"
-          firstInGroup
-          icon={<ShieldCheck className={iconClass} aria-hidden="true" />}
-          detail={t("Enforced by source tests at build time. This view does not measure traffic.")}
-        >
-          <span className="syn-diag-policy-mark" aria-hidden="true" />
-          <span className="text-[var(--ink-secondary)]" data-outbound-policy="">
-            {t("Policy · no telemetry or update calls")}
-          </span>
-        </GuardRow>
-        <GuardRow
-          rowKey="STATE ISOLATION"
-          label={t("STATE ISOLATION")}
-          kind="policy"
-          icon={<Lock className={iconClass} aria-hidden="true" />}
-          detail={t("The server, launcher and installer refuse paths inside ~/.t3.")}
-        >
-          <span className="syn-diag-policy-mark" aria-hidden="true" />
-          <span className="text-[var(--ink-secondary)]">
-            {t("Policy · separate from stock ~/.t3")}
-          </span>
-        </GuardRow>
-        <GuardRow
-          rowKey="MCP AUTH"
-          label={t("MCP AUTH")}
-          kind="policy"
-          icon={<KeyRound className={iconClass} aria-hidden="true" />}
-        >
-          <span className="syn-diag-policy-mark" aria-hidden="true" />
-          <span className="text-[var(--ink-secondary)]">
-            {t("Policy · per-thread bearer, subagent ceiling")}
-          </span>
-        </GuardRow>
       </dl>
+
+      <details className="syn-diag-policies" data-diag-policies="">
+        <summary className="syn-diag-policies-summary">
+          <span className="syn-diag-policies-lead">
+            <span className="syn-diag-policy-mark" aria-hidden="true" />
+            <span className="syn-diag-policies-title">{t("Enforced policies")}</span>
+            <span className="syn-diag-policies-brief">
+              {t("No telemetry · ~/.t3 isolated · Per-thread MCP auth")}
+            </span>
+          </span>
+          <span className="syn-diag-policies-toggle">
+            {t("Details")}
+            <ChevronRight className="syn-diag-policies-chevron h-3 w-3" aria-hidden="true" />
+          </span>
+        </summary>
+        <dl className="syn-diag-console syn-diag-policies-list">
+          <GuardRow
+            rowKey="OUTBOUND POLICY"
+            label={t("OUTBOUND POLICY")}
+            kind="policy"
+            firstInGroup
+            icon={<ShieldCheck className={iconClass} aria-hidden="true" />}
+            detail={t(
+              "Enforced by source tests at build time. This view does not measure traffic.",
+            )}
+          >
+            <span className="syn-diag-policy-mark" aria-hidden="true" />
+            <span className="text-[var(--ink-secondary)]" data-outbound-policy="">
+              {t("Policy · no telemetry or update calls")}
+            </span>
+          </GuardRow>
+          <GuardRow
+            rowKey="STATE ISOLATION"
+            label={t("STATE ISOLATION")}
+            kind="policy"
+            icon={<Lock className={iconClass} aria-hidden="true" />}
+            detail={t("The server, launcher and installer refuse paths inside ~/.t3.")}
+          >
+            <span className="syn-diag-policy-mark" aria-hidden="true" />
+            <span className="text-[var(--ink-secondary)]">
+              {t("Policy · separate from stock ~/.t3")}
+            </span>
+          </GuardRow>
+          <GuardRow
+            rowKey="MCP AUTH"
+            label={t("MCP AUTH")}
+            kind="policy"
+            icon={<KeyRound className={iconClass} aria-hidden="true" />}
+          >
+            <span className="syn-diag-policy-mark" aria-hidden="true" />
+            <span className="text-[var(--ink-secondary)]">
+              {t("Policy · per-thread bearer, subagent ceiling")}
+            </span>
+          </GuardRow>
+        </dl>
+      </details>
     </section>
   );
 }
@@ -929,99 +700,114 @@ function ServiceRelease({
       : liveBuildInfo !== null && bundleBuildInfo !== null
         ? "synced"
         : "pending";
+  const showVisualDrift = bundleStale || staged;
 
   return (
     <section
       className="syn-grid-diag-block syn-diag-bay-release"
       aria-label={t("Service release")}
       data-service-release=""
+      data-release-state={releaseState}
     >
-      <div className="syn-diag-bay-head">
-        <span className="syn-diag-bay-title">
-          <Server className="h-3.5 w-3.5 text-[var(--accent-brand)]" aria-hidden="true" />
-          <h3 className="syn-grid-eyebrow">{t("Service release")}</h3>
-        </span>
-        {build !== null ? (
-          <Pill tone={build.serviceManaged ? "cyan" : "neutral"}>
-            {build.serviceManaged ? t("systemd --user service") : t("Manual or dev run")}
-          </Pill>
-        ) : null}
-      </div>
-
-      <ReleaseStack bundle={bundleBuildInfo?.commitSha} server={liveBuildInfo?.commitSha} />
-      <div className="syn-diag-release-card" data-release-state={releaseState}>
-        <div className="syn-diag-release-top">
-          <span className="syn-diag-version tabular-nums">
-            {serverVersion !== null ? `v${serverVersion}` : t("Version pending")}
-          </span>
-          {staged ? <Pill tone="warn">{t("Update staged")}</Pill> : null}
-          {bundleStale ? (
-            <button
-              type="button"
-              className="syn-grid-pill syn-grid-pill-action"
-              data-tone="warn"
-              data-reload-bundle=""
-              title={t("A newer cockpit bundle is live on the server")}
-              onClick={() => reloadUi()}
-            >
-              <RefreshCw className="h-2.5 w-2.5" aria-hidden="true" />
-              {t("Reload for new bundle")}
-            </button>
-          ) : null}
-        </div>
-        <div className="syn-diag-build-sha">
-          {build !== null
-            ? `${build.commitSha.slice(0, 7)} · ${build.artifactId}`
-            : t("Build info not reported yet")}
-        </div>
-        {bundleStale || staged || observability !== null ? (
-          <div className="syn-diag-build-meta">
-            {bundleStale && bundleBuildInfo !== null && liveBuildInfo !== null ? (
-              <span className="syn-diag-build-delta">
-                {t("Bundle {bundle} → Server {live}", {
-                  bundle: bundleBuildInfo.commitSha.slice(0, 7),
-                  live: liveBuildInfo.commitSha.slice(0, 7),
-                })}
+      <div className="syn-diag-release-strip">
+        <div className="syn-diag-release-main">
+          <ReleaseMiniMark drift={showVisualDrift} />
+          <div className="syn-diag-release-info">
+            <div className="syn-diag-release-top">
+              <h3 className="syn-grid-eyebrow">{t("Service release")}</h3>
+              <span className="syn-diag-version tabular-nums">
+                {serverVersion !== null ? `v${serverVersion}` : t("Version pending")}
               </span>
-            ) : null}
-            {staged && liveBuildInfo?.stagedCommitSha !== undefined ? (
-              <span className="syn-diag-build-delta">
-                {t("Staged {sha}", { sha: liveBuildInfo.stagedCommitSha.slice(0, 7) })}
-              </span>
-            ) : null}
-            {observability !== null ? (
-              <span>
-                {observability.localTracingEnabled ? t("Local tracing on") : t("Local tracing off")}
-                {otlpActive ? ` · ${t("OTLP active")}` : ""}
-              </span>
-            ) : null}
+              {releaseState === "synced" ? <Pill tone="ok">{t("Synced")}</Pill> : null}
+              {staged ? <Pill tone="warn">{t("Update staged")}</Pill> : null}
+              {bundleStale ? (
+                <button
+                  type="button"
+                  className="syn-grid-pill syn-grid-pill-action"
+                  data-tone="warn"
+                  data-reload-bundle=""
+                  title={t("A newer cockpit bundle is live on the server")}
+                  onClick={() => reloadUi()}
+                >
+                  <RefreshCw className="h-2.5 w-2.5" aria-hidden="true" />
+                  {t("Reload for new bundle")}
+                </button>
+              ) : null}
+              {build !== null ? (
+                <Pill tone={build.serviceManaged ? "cyan" : "neutral"}>
+                  {build.serviceManaged ? t("systemd --user service") : t("Manual or dev run")}
+                </Pill>
+              ) : null}
+            </div>
+            <div className="syn-diag-build-meta">
+              {bundleStale && bundleBuildInfo !== null && liveBuildInfo !== null ? (
+                <span className="syn-diag-build-delta">
+                  {t("Bundle {bundle} → Server {live}", {
+                    bundle: bundleBuildInfo.commitSha.slice(0, 7),
+                    live: liveBuildInfo.commitSha.slice(0, 7),
+                  })}
+                </span>
+              ) : releaseState === "synced" &&
+                bundleBuildInfo !== null &&
+                liveBuildInfo !== null ? (
+                <span className="syn-diag-build-sha">
+                  {t("Cockpit {bundle} = Server {live}", {
+                    bundle: bundleBuildInfo.commitSha.slice(0, 7),
+                    live: liveBuildInfo.commitSha.slice(0, 7),
+                  })}
+                </span>
+              ) : (
+                <span className="syn-diag-build-sha">
+                  {build !== null
+                    ? `${build.commitSha.slice(0, 7)} · ${build.artifactId}`
+                    : t("Build info not reported yet")}
+                </span>
+              )}
+              {staged && liveBuildInfo?.stagedCommitSha !== undefined ? (
+                <span className="syn-diag-build-delta">
+                  {t("Staged {sha}", { sha: liveBuildInfo.stagedCommitSha.slice(0, 7) })}
+                </span>
+              ) : null}
+              {observability !== null ? (
+                <span>
+                  {observability.localTracingEnabled
+                    ? t("Local tracing on")
+                    : t("Local tracing off")}
+                  {otlpActive ? ` · ${t("OTLP active")}` : ""}
+                </span>
+              ) : null}
+            </div>
           </div>
-        ) : null}
+        </div>
+
+        <div className="syn-diag-actions">
+          <button
+            type="button"
+            className="syn-grid-btn"
+            onClick={(event) => requestGridSettings("general", event.currentTarget, onOpenTab)}
+          >
+            <Settings2 className="h-3 w-3" aria-hidden="true" />
+            {t("General")}
+          </button>
+          <button
+            type="button"
+            className="syn-grid-btn"
+            onClick={(event) => requestGridSettings("keybindings", event.currentTarget, onOpenTab)}
+          >
+            <Keyboard className="h-3 w-3" aria-hidden="true" />
+            {t("Keybindings")}
+          </button>
+        </div>
       </div>
 
-      <div className="syn-diag-actions">
-        <button
-          type="button"
-          className="syn-grid-btn"
-          onClick={(event) => requestGridSettings("general", event.currentTarget, onOpenTab)}
-        >
-          <Settings2 className="h-3 w-3" aria-hidden="true" />
-          {t("General")}
-        </button>
-        <button
-          type="button"
-          className="syn-grid-btn"
-          onClick={(event) => requestGridSettings("keybindings", event.currentTarget, onOpenTab)}
-        >
-          <Keyboard className="h-3 w-3" aria-hidden="true" />
-          {t("Keybindings")}
-        </button>
-      </div>
+      {showVisualDrift ? (
+        <ReleaseStack bundle={bundleBuildInfo?.commitSha} server={liveBuildInfo?.commitSha} />
+      ) : null}
     </section>
   );
 }
 
-/** On-demand control terminal for measured health, enforced policy and release telemetry. */
+/** On-demand control terminal for measured runtime health, enforced policy and release telemetry. */
 export function GridDiagnostics({
   entries,
   onOpenTab,
@@ -1041,18 +827,11 @@ export function GridDiagnostics({
     (state) => state.serverConfig.config?.lastEventLoopStall != null,
   );
   const [refreshError, setRefreshError] = useState<string | null>(null);
-  const [isOpen, setIsOpen] = useState(false);
 
-  const readouts = entries.map((entry) => ({
+  const rows: ReadonlyArray<ProviderRuntimeRow> = entries.map((entry) => ({
     entry,
-    provider: entry.provider,
-    quota: readQuota(entry.provider),
+    operationalTone: operationalToneOf(entry.health, entry.refreshError),
   }));
-  const { newestCheckedAt, hasResetCountdown } = summarizeProviderClock(readouts);
-  const now = useQuotaClock(isOpen ? newestCheckedAt : null, isOpen && hasResetCountdown);
-  const assessments = readouts.map(({ entry, quota }) =>
-    assessProviderCapacity(entry, now, connectionState, { quota }),
-  );
   const readyCount = entries.filter((entry) => entry.health === "ok").length;
   const hasProviderFault = entries.some(
     (entry) => entry.health === "unavailable" || entry.refreshError !== null,
@@ -1063,15 +842,12 @@ export function GridDiagnostics({
     Number(refreshError !== null) +
     Number(drainDraining) +
     Number(hasEventLoopStall);
-  const exhaustedCount = assessments.filter((item) => item.isExhausted).length;
-  const capacityAlertCount = assessments.filter((item) => item.capacityAlert !== null).length;
-  const otherCapacityCount = capacityAlertCount - exhaustedCount;
   const connection = CONNECTION_META[connectionState];
 
   const posture: DiagPosture =
     connection.tone === "fail" || hasProviderFault || refreshError !== null
       ? "fault"
-      : issues > 0 || capacityAlertCount > 0 || bundleStale || staged
+      : issues > 0 || bundleStale || staged
         ? "attention"
         : "nominal";
   const issueTone: Tone = issues === 0 ? "ok" : posture === "fault" ? "fail" : "warn";
@@ -1082,7 +858,6 @@ export function GridDiagnostics({
       data-grid-diagnostics=""
       data-diag-posture={posture}
       data-focus-mode={focusMode ? "true" : undefined}
-      onToggle={(event) => setIsOpen(event.currentTarget.open)}
     >
       <summary>
         <span className="syn-diag-ident">
@@ -1097,40 +872,9 @@ export function GridDiagnostics({
             data-diagnostics-issues={issues}
           >
             {issues === 0
-              ? capacityAlertCount > 0
-                ? t("Links OK")
-                : t("No reported issues")
+              ? t("No reported issues")
               : t(issues === 1 ? "{count} issue" : "{count} issues", { count: issues })}
           </span>
-          {exhaustedCount > 0 ? (
-            <span
-              className="syn-diag-posture-pill"
-              data-tone="warn"
-              data-diagnostics-capacity-alerts={capacityAlertCount}
-              data-capacity-exhausted={exhaustedCount}
-            >
-              {t(
-                exhaustedCount === 1
-                  ? "{count} allowance exhausted"
-                  : "{count} allowances exhausted",
-                { count: exhaustedCount },
-              )}
-            </span>
-          ) : null}
-          {otherCapacityCount > 0 ? (
-            <span
-              className="syn-diag-posture-pill"
-              data-tone="warn"
-              data-diagnostics-capacity-alerts={
-                exhaustedCount === 0 ? capacityAlertCount : undefined
-              }
-              data-capacity-other={otherCapacityCount}
-            >
-              {t(otherCapacityCount === 1 ? "{count} capacity alert" : "{count} capacity alerts", {
-                count: otherCapacityCount,
-              })}
-            </span>
-          ) : null}
         </span>
 
         <span className="syn-diag-summary-strip" data-diag-summary-telemetry="">
@@ -1140,7 +884,7 @@ export function GridDiagnostics({
             <span className="syn-diag-summary-host">{readEndpointHost()}</span>
           </span>
           <span className="syn-diag-summary-cell">
-            <ProviderLedArray assessments={assessments} width={64} height={9} />
+            <ProviderLedArray rows={rows} width={64} height={9} />
             <ProviderRatio ready={readyCount} total={entries.length} />
           </span>
           {serverVersion !== null || build !== null || bundleStale || staged ? (
@@ -1160,8 +904,7 @@ export function GridDiagnostics({
         <div className="syn-diag-deck">
           <RuntimeGuard onOpenTab={onOpenTab} />
           <ProviderControls
-            assessments={assessments}
-            now={now}
+            rows={rows}
             onOpenTab={onOpenTab}
             refreshError={refreshError}
             onRefreshErrorChange={setRefreshError}
