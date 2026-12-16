@@ -20,12 +20,10 @@ export const formatClock = (ms: number) =>
   });
 
 function changeLabels(summary: ThreadChanges, t: Translator) {
-  const { replies, failed, requests, updates } = summary;
+  const { replies, requests, updates } = summary;
   const labels = [];
   if (requests)
     labels.push(t(requests === 1 ? "{count} request" : "{count} requests", { count: requests }));
-  if (failed)
-    labels.push(t(failed === 1 ? "{count} failure" : "{count} failures", { count: failed }));
   if (replies)
     labels.push(t(replies === 1 ? "{count} new reply" : "{count} new replies", { count: replies }));
   if (updates && labels.length === 0)
@@ -143,9 +141,9 @@ export function useChangeBadge(id: string | null) {
   const t = useT("timeline");
   if (!changes) return null;
   return {
-    tone: changes.requests ? "request" : changes.failed ? "failed" : "updates",
+    tone: changes.requests ? "request" : "updates",
     label: changeLabels(changes, t)[0],
     description: changeDescription(changes, t),
-    count: changes.requests || changes.failed || changes.replies || changes.updates,
+    count: changes.requests || changes.replies || changes.updates,
   };
 }

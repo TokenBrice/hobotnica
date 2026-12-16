@@ -3383,16 +3383,14 @@ describe("Conversation catch-up", () => {
     expect(changesSince(old, [...rows, original], true)).toEqual({
       at: 100,
       firstKey: id + ":check",
-      failed: 1,
-      updates: 1,
+      updates: 2,
       replies: 0,
       partial: false,
       requests: 0,
     });
     expect(changesSince(old, [...rows, makeAssistantRow(id, "reply", 3)], true)).toMatchObject({
-      failed: 1,
       replies: 1,
-      updates: 0,
+      updates: 1,
     });
     expect(changesSince(checkpoint([base], 102), [oldCopy, base], true)).toBeNull();
     expect(
@@ -3416,7 +3414,7 @@ describe("Conversation catch-up", () => {
       item: { ...running.item, status: "failed" as const, exitCode: 1 },
     };
     expect(changesSince(mark, [base, failed, ...settled], false)).toMatchObject({
-      failed: 1,
+      updates: 1,
       firstKey: id + ":test",
     });
   });
@@ -3551,7 +3549,7 @@ describe("Conversation catch-up", () => {
       configurable: true,
     });
 
-    // Scroll well above the end, clear the divider, and verify a single new failure is marked before switching panes.
+    // Scroll well above the end, clear the divider, and verify a single new failed command is marked as an update before switching panes.
     act(() => {
       scroller.scrollTop = 0;
       scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
@@ -3571,12 +3569,13 @@ describe("Conversation catch-up", () => {
     };
     const withFirstFailure = [...rows, failureBeforeSwitch];
     act(() => apply(withFirstFailure));
-    expect(marker()?.textContent).toContain("1 failure");
+    expect(marker()?.textContent).toContain("1 update");
+    expect(marker()?.textContent).not.toContain("failure");
     expect(marker()?.nextElementSibling?.getAttribute("data-scroll-anchor")).toBe(
       id + ":fail-before",
     );
 
-    // Clear again while scrolled back, switch panes, then receive a single failure in the background.
+    // Clear again while scrolled back, switch panes, then receive a single failed command in the background.
     act(() => marker()!.querySelector("button")!.click());
     expect(marker()).toBeNull();
     const afterSecondClear = useCockpitStore.getState().readingByThreadId[id]?.away;
@@ -3609,12 +3608,13 @@ describe("Conversation catch-up", () => {
     expect(useCockpitStore.getState().readingByThreadId[id]?.away).toBe(afterSecondClear);
     expect(changesSince(afterSecondClear, withSecondFailure, false)).toMatchObject({
       firstKey: id + ":fail-after",
-      failed: 1,
+      updates: 1,
     });
 
-    // Returning to the pane shows the failure divider; clearing and jumping to the end retires the empty checkpoint.
+    // Returning to the pane shows the update divider without a failure counter; clearing and jumping to the end retires the empty checkpoint.
     act(() => apply(withSecondFailure));
-    expect(marker()?.textContent).toContain("1 failure");
+    expect(marker()?.textContent).toContain("1 update");
+    expect(marker()?.textContent).not.toContain("failure");
     expect(marker()?.nextElementSibling?.getAttribute("data-scroll-anchor")).toBe(
       id + ":fail-after",
     );
@@ -3654,7 +3654,6 @@ describe("Conversation catch-up", () => {
       firstKey: id + ":new-reply",
       partial: false,
       replies: 1,
-      failed: 0,
       requests: 0,
       updates: 0,
     });
@@ -3675,7 +3674,6 @@ describe("Conversation catch-up", () => {
       firstKey: id + ":reply-after-more",
       partial: true,
       replies: 1,
-      failed: 0,
       requests: 0,
       updates: 0,
     });
@@ -3685,7 +3683,7 @@ describe("Conversation catch-up", () => {
       firstKey: id + ":reply-after-more",
       partial: true,
       replies: 1,
-      failed: 0,
+      updates: 0,
     });
 
     // Missing boundary with hasMoreHistory still filters proven older rows and reports uncertainty.
@@ -3694,7 +3692,6 @@ describe("Conversation catch-up", () => {
       firstKey: id + ":new-reply",
       partial: true,
       replies: 1,
-      failed: 0,
       requests: 0,
       updates: 0,
     });
@@ -3715,7 +3712,6 @@ describe("Conversation catch-up", () => {
       firstKey: id + ":new-reply",
       partial: true,
       replies: 1,
-      failed: 0,
       requests: 0,
       updates: 0,
     });

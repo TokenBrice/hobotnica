@@ -1762,6 +1762,7 @@ describe("StreamHeader fused instrument header and context instrument", () => {
     const seedHeader = (
       status: WireOrchestrationV2ThreadShell["status"],
       rows: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>,
+      activeThreadId: string = threadId,
     ) => {
       const shellThread = makeThreadShell(threadId, {
         projectId: project.id,
@@ -1778,7 +1779,7 @@ describe("StreamHeader fused instrument header and context instrument", () => {
           projectsById: { [project.id]: project },
           threadsById: { [threadId]: shellThread },
         },
-        activeThreadId: threadId,
+        activeThreadId,
         rootThreadsById: {
           [threadId]: {
             ...createInitialActiveThreadState(),
@@ -1805,6 +1806,19 @@ describe("StreamHeader fused instrument header and context instrument", () => {
     expect(identityEl().querySelector(".night-state")).toBeNull();
     expect(identityEl().querySelector(".night-slot-dot")).toBeNull();
     expect(identityEl().querySelector("[data-thread-changes]")).toBeNull();
+
+    // Inactive split pane headers count failed commands as updates rather than a failure counter.
+    await act(async () => {
+      seedHeader("running", [baseRow, failedCmdRow], "thread-other");
+      root.render(<StreamHeader threadId={threadId} paneSlot={1} paneWorking={true} />);
+      await Promise.resolve();
+    });
+    const changeBadge = identityEl().querySelector<HTMLButtonElement>("[data-pane-change-badge]");
+    expect(changeBadge).not.toBeNull();
+    expect(changeBadge?.dataset.paneChangeBadge).toBe("updates");
+    expect(changeBadge?.dataset.threadChanges).toBe("updates");
+    expect(changeBadge?.textContent).toContain("1 update");
+    expect(changeBadge?.textContent).not.toMatch(/failure/i);
 
     // Active runs show a compact live signal dot inside the slot badge rather than a redundant pill.
     await act(async () => {

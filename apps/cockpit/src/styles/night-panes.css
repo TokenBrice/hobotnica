@@ -209,11 +209,6 @@
   background: color-mix(in oklab, var(--pane-signal) 10%, var(--surface-code));
   cursor: pointer;
 }
-.night-state.night-state-btn[data-pane-change-badge="failed"] {
-  color: var(--status-failed);
-  border-color: color-mix(in oklab, var(--status-failed) 48%, transparent);
-  background: var(--status-failed-surface);
-}
 .night-state.night-state-btn[data-pane-change-badge="request"] {
   color: var(--status-needs-you);
   border-color: color-mix(in oklab, var(--status-needs-you) 48%, transparent);
@@ -618,10 +613,6 @@
 [data-thread-changes="request"][data-thread-changes] {
   color: var(--status-needs-you);
 }
-[data-thread-changes="failed"][data-thread-changes] {
-  color: var(--status-failed);
-}
-[data-thread-changes="failed"]::before,
 [data-thread-changes="request"]::before {
   border-radius: 0;
   transform: rotate(45deg);

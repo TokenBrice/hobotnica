@@ -10,7 +10,7 @@ interface Checkpoint {
   readonly through:
     | (EventKey & { readonly ordinal: number; readonly visibility: Row["visibility"] })
     | null;
-  /** A tool may fail or a reply finish in place while another pane is selected. */
+  /** A tool or reply may finish in place while another pane is selected. */
   readonly pending: ReadonlyMap<string, { readonly status: string; readonly updatedAt: string }>;
   readonly lookback: number;
 }
@@ -62,7 +62,6 @@ export interface ThreadChanges {
   readonly at: number;
   readonly partial: boolean;
   readonly replies: number;
-  readonly failed: number;
   readonly requests: number;
   readonly updates: number;
 }
@@ -119,7 +118,6 @@ export function changesSince(
   let seenPending = 0;
   let firstKey = "";
   let replies = 0,
-    failed = 0,
     requests = 0,
     updates = 0;
   for (let i = Math.max(0, boundary + 1 - mark.lookback); i < rows.length; i++) {
@@ -139,12 +137,6 @@ export function changesSince(
     firstKey ||= sourceThreadId + ":" + sourceItemId;
     if (item.deferredWork) partial = true;
     if (
-      item.status === "failed" ||
-      (item.type === "command_execution" &&
-        (item.outputIndicatesFailure || (item.exitCode != null && item.exitCode !== 0)))
-    )
-      failed++;
-    else if (
       item.type === "assistant_message" &&
       item.status === "completed" &&
       !item.streaming &&
@@ -170,10 +162,9 @@ export function changesSince(
       at,
       partial: true,
       replies: 0,
-      failed: 0,
       requests: 0,
       updates: 1,
     };
   }
-  return firstKey ? { firstKey, at, partial, replies, failed, requests, updates } : null;
+  return firstKey ? { firstKey, at, partial, replies, requests, updates } : null;
 }

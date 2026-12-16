@@ -1,4 +1,5 @@
 import type {
+  WireOrchestrationV2ProjectedTurnItem,
   WireProviderStatus,
   WireSubagentTelemetryEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
@@ -17,6 +18,7 @@ import { CommandPalette } from "./CommandPalette.tsx";
 import { ContextMenu } from "./ContextMenu.tsx";
 import { NavRail } from "./NavRail.tsx";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
+import { checkpoint } from "../state/threadReading.ts";
 import { NeedsYouTray } from "./NeedsYouTray.tsx";
 import {
   makeNamedProject,
@@ -3541,5 +3543,82 @@ describe("NavRail ArmMeter, ProjectSwitcher, and Needs You badge", () => {
       'button[aria-label="Collapse sidebar"]',
     )!;
     expect(document.activeElement).toBe(reopenedCollapseBtn);
+  });
+
+  it("shows away failed commands as ordinary updates instead of a failure counter on sidebar cards", () => {
+    const baseRow = {
+      position: 0,
+      sourceThreadId: "t-away",
+      sourceItemId: "item-base",
+      visibility: "local" as const,
+      item: {
+        id: "item-base",
+        type: "assistant_message" as const,
+        ordinal: 1,
+        status: "completed" as const,
+        streaming: false,
+        text: "Ready",
+        createdAt: T0,
+        updatedAt: T0,
+      },
+    } as unknown as WireOrchestrationV2ProjectedTurnItem;
+    const failedCmdRow = {
+      position: 1,
+      sourceThreadId: "t-away",
+      sourceItemId: "item-fail",
+      visibility: "local" as const,
+      item: {
+        id: "item-fail",
+        type: "command_execution" as const,
+        ordinal: 2,
+        status: "failed" as const,
+        command: "false",
+        exitCode: 1,
+        outputIndicatesFailure: true,
+        createdAt: T1,
+        updatedAt: T1,
+      },
+    } as unknown as WireOrchestrationV2ProjectedTurnItem;
+
+    useCockpitStore.setState((state) => ({
+      shell: {
+        ...createInitialShellState(),
+        synchronized: true,
+        projectsById: { "proj-1": makeNamedProject("proj-1", "Hobotnica") },
+        threadsById: {
+          "t-away": makeNavThread("t-away", "proj-1", {
+            title: "Background Audit",
+            status: "running",
+            updatedAt: T2,
+          }),
+        },
+      },
+      activeThreadId: "t-other",
+      workspace: { ...state.workspace, libraryPinned: true },
+      rootThreadsById: {
+        "t-away": {
+          ...createInitialActiveThreadState(),
+          threadId: "t-away",
+          synchronized: true,
+          projection: makeProjection("t-away", {
+            visibleTurnItems: [baseRow, failedCmdRow],
+          }),
+        },
+      },
+      readingByThreadId: {
+        "t-away": { away: checkpoint([baseRow], Date.parse(T0)) },
+      },
+    }));
+
+    act(() => {
+      root.render(<NavRail searchInputRef={createRef()} onStartDraft={vi.fn()} />);
+    });
+
+    const card = container.querySelector<HTMLElement>('[data-thread-card="t-away"]')!;
+    const badge = card.querySelector<HTMLElement>("[data-thread-changes]")!;
+    expect(badge).not.toBeNull();
+    expect(badge.dataset.threadChanges).toBe("updates");
+    expect(badge.textContent).toBe("1 update");
+    expect(badge.textContent).not.toMatch(/failure/i);
   });
 });

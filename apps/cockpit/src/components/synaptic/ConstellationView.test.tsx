@@ -1,6 +1,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import type {
+  WireOrchestrationV2ProjectedTurnItem,
   WireOrchestrationV2ThreadShell,
   WireSubagentTelemetryEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
@@ -11,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { setLanguage } from "../../i18n/index.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { createInitialShellState } from "../../state/shellReducer.ts";
+import { checkpoint } from "../../state/threadReading.ts";
 import { createInitialActiveThreadState } from "../../state/threadSync.ts";
 import {
   T0,
@@ -18,6 +20,7 @@ import {
   makeClaudeProvider,
   makeNavThread,
   makeProject,
+  makeProjection,
   makeProvider,
   makeSubagentSummary,
   makeTelemetryEntry,
@@ -983,5 +986,69 @@ describe("ConstellationView", () => {
     expect(container.textContent).toContain("src/hidden-beta.ts");
     expect(container.textContent).toContain("Worker 11");
     expect(container.textContent).toContain("Worker 12");
+  });
+
+  it("omits away failure counters from constellation thread cards", () => {
+    seedFleet();
+    const baseRow = {
+      position: 0,
+      sourceThreadId: "alpha-run",
+      sourceItemId: "item-base",
+      visibility: "local" as const,
+      item: {
+        id: "item-base",
+        type: "assistant_message" as const,
+        ordinal: 1,
+        status: "completed" as const,
+        streaming: false,
+        text: "Ready",
+        createdAt: T0,
+        updatedAt: T0,
+      },
+    } as unknown as WireOrchestrationV2ProjectedTurnItem;
+    const failedCmdRow = {
+      position: 1,
+      sourceThreadId: "alpha-run",
+      sourceItemId: "item-fail",
+      visibility: "local" as const,
+      item: {
+        id: "item-fail",
+        type: "command_execution" as const,
+        ordinal: 2,
+        status: "failed" as const,
+        command: "false",
+        exitCode: 1,
+        outputIndicatesFailure: true,
+        createdAt: LATER,
+        updatedAt: LATER,
+      },
+    } as unknown as WireOrchestrationV2ProjectedTurnItem;
+    useCockpitStore.setState((state) => ({
+      rootThreadsById: {
+        ...state.rootThreadsById,
+        "alpha-run": {
+          ...createInitialActiveThreadState(),
+          threadId: "alpha-run",
+          synchronized: true,
+          projection: makeProjection("alpha-run", {
+            visibleTurnItems: [baseRow, failedCmdRow],
+          }),
+        },
+      },
+      readingByThreadId: {
+        "alpha-run": { away: checkpoint([baseRow], T0_MS) },
+      },
+    }));
+
+    renderView();
+
+    const plate = container.querySelector<HTMLElement>(
+      '[data-constellation-plate="true"][data-thread-id="alpha-run"]',
+    )!;
+    const badge = plate.querySelector<HTMLElement>("[data-thread-changes]")!;
+    expect(badge).not.toBeNull();
+    expect(badge.dataset.threadChanges).toBe("updates");
+    expect(badge.textContent).toBe("1 update");
+    expect(badge.textContent).not.toMatch(/failure/i);
   });
 });

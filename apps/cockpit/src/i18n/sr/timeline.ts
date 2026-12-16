@@ -146,8 +146,6 @@ export default {
   "Passage unavailable in loaded history": "Обележено место није у учитаној историји",
   "{count} request": "{count} захтев",
   "{count} requests": { one: "{count} захтев", few: "{count} захтева", other: "{count} захтева" },
-  "{count} failure": "{count} грешка",
-  "{count} failures": { one: "{count} грешка", few: "{count} грешке", other: "{count} грешака" },
   "{count} new reply": "{count} нов одговор",
   "{count} new replies": {
     one: "{count} нов одговор",
