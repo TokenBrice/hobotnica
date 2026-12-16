@@ -6,6 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.8] - 2026-12-16
+
+Hobotnica 0.4.8 delivers a broad Cockpit UX and readability overhaul across **Council Compare** (signal-first Observatory & full-width Matrix), **Neural Grid & Diagnostics**, and **Threads** (pane-local Find & turn stepping, Finished-Turn Ledger mode, responsive diffs/waves, and split-pane ergonomics).
+
+> Upgrading from `v0.4.7` requires no SQLite migrations or configuration changes.
+
+### Added
+
+- **Council Observatory Two-Zone Signal Board & finding-level extraction:** replaced the radial SVG diagram with a pure HTML/CSS Nightrunner **Two-Zone Signal Board** separating **Converging Findings (`2+` seats)** on the left from **Lone High-Criticality (`1` seat at `BLOCKER`, `MAJOR`, or `RISK`)** on the right, with linked dual placement for single-voice severity escalations (`ONLY S# BLOCKS` / `ONLY S# MAJOR`), an interactive seat-filter ribbon, a collapsed low-signal tail, and an on-demand **Reading Desk** drawer (`Esc` to close) offering multi-seat **Compare N seats in Raw Columns** jumps.
+- **Threads pane-local Find & prompt stepping (`TimelineFindBar`):** added pane-local Find (`Ctrl+F`, with a second `Ctrl+F` or `Alt+1` escalating to library search) plus `Alt+Up`/`Alt+Down` prompt stepping.
+- **Finished-Turn Ledger mode:** added a 3-mode **Tool grouping** setting (defaulting to the Finished-Turn Ledger) with outcome-first summaries, touched file chips, and automatic recovered-failure folding.
+- **Split-pane ergonomics:** added draggable pane splitters, `Ctrl+PageUp`/`Ctrl+PageDown` pane cycling, unread and focus actions in `PaneHeading`, sticky code and diff headers with intra-line diff marks, and responsive `DelegationWaveCard` headers with live tool activity and inline verdict peek.
+
+### Changed
+
+- **Full-width Council Findings Matrix & 2-bar chrome:** collapsed five-to-six stacked Council header bars down to two compact bars (dropping the duplicate thread title, empty overview marks strip, and redundant Matrix telemetry card strip), widened the sticky **Finding** column (`clamp(280px, 42cqi, 560px)`) with multi-line wrapping and muted section/`file:line` provenance, added a sticky **Signal** column (`n/N` support bars, `LONE`, and `SPLIT` / `ONLY S#` badges), replaced the permanent 40% Reading Desk in Matrix with **inline row evidence expansion**, demoted `NOTE` cells to quiet neutral styling, and auto-collapsed all-silent helper seats behind an explicit `SILENT ≠ PASS` toggle.
+- **Finding-level clustering & multi-wave scoping (`councilMatrix.ts`, `fleetReducer.ts`):** split multi-bullet prompt sections into individual finding rows clustered conservatively via `file:line` anchor proximity and stop-word token overlap, stripped leading ordinal prefixes (`1. `, `3. `) from display labels, tightened severity inference and word-boundary excerpt clipping, and defaulted heterogeneous multi-wave threads with a single follow-up seat to the latest multi-seat review wave (with one-click follow-up merge and `All waves` buttons plus `R#·S#` mixed-wave seat badges).
+- **Neural Grid decluttering & runtime-only Diagnostics:** replaced always-open Grid inspectors with a collapsible inspector (`Esc` to close), defaulted **Live routing** to engaged providers with an idle-column toggle, unified the **Low quota** warning threshold at `≤ 20%` remaining across Grid and Settings with passive elapsed-time pace ticks, separated the **Roster workbench** from live provider cards, and scoped **Diagnostics** strictly to local endpoint health, ClaudeVille Bridge, provider CLI/auth/refresh status, and service release details without duplicating quota gauges.
+
+### Fixed
+
+- **Threads diff readability & split-pane selection:** fixed diff wrap width, improved heading hierarchy and container-query narrow density, and fixed copy and quick-quote behavior in inactive split panes.
+- **Reading Desk duplication & Serbian localization:** eliminated duplicated opening sentences in Council evidence cards, removed dead radial SVG/telemetry CSS, updated Overdrive and `forced-colors` non-color styling, and kept Serbian Cyrillic catalogs synchronized across Council, Grid, and Threads.
+
 ## [0.4.7] - 2026-12-16
 
 Hobotnica 0.4.7 supercharges the Cockpit **Overdrive** HUD across every spatial lens with a lazy-loaded GPU-composited stylesheet (`hud-overdrive.css`), live activity badges, expanded WAAPI event impulses, and richer Constellation canvas kinematics, while keeping entry CSS budgets untouched for Stealth and Tactical modes.
@@ -694,7 +718,8 @@ Hobotnica now puts approvals, failures and blocking reviews first when you retur
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.4.7...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.4.8...HEAD
+[0.4.8]: https://github.com/TokenBrice/hobotnica/compare/v0.4.7...v0.4.8
 [0.4.7]: https://github.com/TokenBrice/hobotnica/compare/v0.4.6...v0.4.7
 [0.4.6]: https://github.com/TokenBrice/hobotnica/compare/v0.4.5...v0.4.6
 [0.4.5]: https://github.com/TokenBrice/hobotnica/compare/v0.4.4...v0.4.5
