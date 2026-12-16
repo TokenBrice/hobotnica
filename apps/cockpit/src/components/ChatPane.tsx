@@ -201,10 +201,19 @@ export function ChatPane({
         ) : null}
       </div>
     );
+  const sharedBranchAcrossPanes =
+    split &&
+    threadBranch !== null &&
+    order.some(
+      (id) =>
+        id !== null && id !== activeThreadId && shell.threadsById[id]?.branch === threadBranch,
+    );
   const recipient = split
-    ? threadBranch
-      ? `0${slot} / ${threadBranch}`
-      : `0${slot}`
+    ? sharedBranchAcrossPanes
+      ? `0${slot} / ${threadTitle} · ${threadBranch}`
+      : threadBranch
+        ? `0${slot} / ${threadBranch}`
+        : `0${slot} / ${threadTitle}`
     : quiet && paneSlotNumber !== undefined
       ? threadBranch
         ? t("To 0{slot} / {project} / {title} · {branch}", {

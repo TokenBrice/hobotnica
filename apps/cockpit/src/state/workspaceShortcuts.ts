@@ -24,6 +24,8 @@ export const SHORTCUT = {
   back: "Ctrl+Shift+S",
   approve: "Ctrl+Shift+A",
   deny: "Ctrl+Shift+D",
+  nextPane: "Ctrl+PageDown",
+  prevPane: "Ctrl+PageUp",
 } as const;
 
 type Command = keyof typeof SHORTCUT;
@@ -58,11 +60,19 @@ const bindings = (Object.keys(SHORTCUT) as Command[]).flatMap((command) =>
     const key = symbol === "Space" ? " " : symbol === "Backquote" ? "`" : symbol.toLowerCase();
     const physical = /^[1-5]$/u.test(key)
       ? "Digit" + key
-      : symbol === "Backquote"
-        ? "Backquote"
+      : symbol === "Backquote" || symbol === "PageUp" || symbol === "PageDown"
+        ? symbol
         : null;
     const code =
-      key === "]" ? "BracketRight" : key === "," ? "Comma" : key === " " ? "Space" : "Key" + symbol;
+      key === "]"
+        ? "BracketRight"
+        : key === ","
+          ? "Comma"
+          : key === " "
+            ? "Space"
+            : symbol === "PageUp" || symbol === "PageDown"
+              ? symbol
+              : "Key" + symbol;
     return {
       command,
       physical,
@@ -89,7 +99,9 @@ export function workspaceCommand(event: ForwardedShortcutEvent) {
       (physical === null
         ? (code === "BracketRight" && event.code === code) ||
           matchesLetterShortcut(event, shortcut.key, code)
-        : event.code === physical || (!event.code && event.key === shortcut.key)),
+        : event.code === physical ||
+          event.key.toLowerCase() === shortcut.key ||
+          (!event.code && event.key === shortcut.key)),
   )?.command;
 }
 

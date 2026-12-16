@@ -542,4 +542,6 @@ export default {
     few: "Сакриј {count} уредна места",
     other: "Сакриј {count} уредних места",
   },
+  "Collapse seat summary": "Скупи сажетак места",
+  "Peek seat summary": "Прикажи сажетак места",
 } satisfies Messages;

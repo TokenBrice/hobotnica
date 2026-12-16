@@ -246,6 +246,7 @@ describe("localPersistence", () => {
     expect(readPersistedUiPrefs(storage)).toEqual({
       showRawDelegationTools: false,
       summarizeRoutineTools: false,
+      toolGroupingMode: "turns",
       streamWidth: "comfortable",
       sidebarCollapsed: false,
       settledShelfExpanded: false,
@@ -267,6 +268,7 @@ describe("localPersistence", () => {
     expect(readPersistedUiPrefs(storage)).toEqual({
       showRawDelegationTools: true,
       summarizeRoutineTools: false,
+      toolGroupingMode: "turns",
       streamWidth: "wide",
       sidebarCollapsed: true,
       settledShelfExpanded: true,
@@ -307,6 +309,7 @@ describe("localPersistence", () => {
     expect(readPersistedUiPrefs(storage)).toEqual({
       showRawDelegationTools: false,
       summarizeRoutineTools: false,
+      toolGroupingMode: "turns",
       streamWidth: "comfortable",
       sidebarCollapsed: false,
       settledShelfExpanded: false,
@@ -321,6 +324,7 @@ describe("localPersistence", () => {
       JSON.stringify({
         showRawDelegationTools: true,
         summarizeRoutineTools: "yes",
+        toolGroupingMode: "everything",
         streamWidth: "ultra-mega",
         sidebarCollapsed: "yes",
         settledShelfExpanded: 1,
@@ -330,6 +334,7 @@ describe("localPersistence", () => {
     expect(readPersistedUiPrefs(storage)).toEqual({
       showRawDelegationTools: true,
       summarizeRoutineTools: false,
+      toolGroupingMode: "turns",
       streamWidth: "comfortable",
       sidebarCollapsed: false,
       settledShelfExpanded: false,
@@ -346,8 +351,13 @@ describe("localPersistence", () => {
     ).toBe(true);
     expect(readCockpitUiPrefs(storage).summarizeRoutineTools).toBe(true);
     expect(readPersistedUiPrefs(storage).summarizeRoutineTools).toBe(true);
+    expect(readPersistedUiPrefs(storage).toolGroupingMode).toBe("routine");
     expect(readCockpitUiPrefs(storage).hudIntensity).toBe("overdrive");
     expect(readPersistedUiPrefs(storage).hudIntensity).toBe("overdrive");
+    expect(
+      writeCockpitUiPrefs({ showRawDelegationTools: false, toolGroupingMode: "off" }, storage),
+    ).toBe(true);
+    expect(readPersistedUiPrefs(storage).toolGroupingMode).toBe("off");
     storage.data.set(PERSISTENCE_KEYS.prefs, JSON.stringify({ hudIntensity: "max" }));
     expect(readCockpitUiPrefs(storage).hudIntensity).toBeUndefined();
     expect(readPersistedUiPrefs(storage).hudIntensity).toBe("tactical");

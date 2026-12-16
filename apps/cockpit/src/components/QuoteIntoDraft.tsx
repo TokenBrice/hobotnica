@@ -145,10 +145,20 @@ export function useQuoteIntoDraft({
     [picker, t],
   );
 
+  const sourceProjectId = useCockpitStore(
+    (state) => state.shell.threadsById[context?.sourceThreadId ?? ""]?.projectId ?? null,
+  );
+
   if (context === null || context.targets.length === 0) return { trigger: null, panel: null };
   const { sourceThreadId, targets, onQuoteTarget } = context;
   const destinations = targets.filter((target) => target.threadId !== sourceThreadId);
   if (destinations.length === 0) return { trigger: null, panel: null };
+  const soleSameProjectTarget =
+    destinations.length === 1 &&
+    sourceProjectId !== null &&
+    destinations[0]!.projectId === sourceProjectId
+      ? destinations[0]!
+      : null;
 
   const close = (restoreFocus: boolean) => {
     setPicker(null);
@@ -168,6 +178,32 @@ export function useQuoteIntoDraft({
     setExcerptKey(initialExcerpts[0]?.key ?? null);
     setTargetId(null);
     setStaleTargetError(false);
+  };
+
+  const quickCommit = (destination: QuoteTarget) => {
+    const selection = pointerSelection.current ?? readSelectionWithin(proseRef.current);
+    pointerSelection.current = null;
+    const live = isLiveDestination(targets, sourceThreadId, destination.threadId);
+    if (live === null) {
+      open();
+      setStaleTargetError(true);
+      return;
+    }
+    const initialExcerpts = collectQuoteExcerpts(markdown, selection, t);
+    const chosen = initialExcerpts[0];
+    if (!chosen) return;
+    const quickBlock = buildQuoteBlock(readQuoteSource(sourceThreadId), chosen.text);
+    let previousText = "";
+    let nextText = "";
+    useCockpitStore.getState().updateThreadDraft(live.threadId, (current) => {
+      previousText = current.text;
+      nextText = appendQuoteToDraft(current.text, quickBlock);
+      return { ...current, text: nextText };
+    });
+    setReceipt({ targetThreadId: live.threadId, targetTitle: live.title, previousText, nextText });
+    setPicker(null);
+    setStaleTargetError(false);
+    onQuoteTarget(live.threadId);
   };
 
   const excerpt = excerpts.find((candidate) => candidate.key === excerptKey) ?? null;
@@ -215,22 +251,42 @@ export function useQuoteIntoDraft({
   };
 
   const trigger = disabled ? null : (
-    <button
-      ref={triggerRef}
-      type="button"
-      onPointerDown={() => {
-        pointerSelection.current = readSelectionWithin(proseRef.current);
-      }}
-      onClick={open}
-      aria-expanded={picker !== null}
-      aria-controls={picker !== null ? panelId : undefined}
-      data-quote-trigger=""
-      aria-label={t("Quote into another draft")}
-      className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-    >
-      <Quote className="h-3 w-3" />
-      {t("Quote into…")}
-    </button>
+    <>
+      {soleSameProjectTarget !== null ? (
+        <button
+          type="button"
+          onPointerDown={() => {
+            pointerSelection.current = readSelectionWithin(proseRef.current);
+          }}
+          onClick={() => quickCommit(soleSameProjectTarget)}
+          data-quote-quick=""
+          title={t("Quote into pane {pane}: {title}", {
+            pane: soleSameProjectTarget.pane,
+            title: soleSameProjectTarget.title,
+          })}
+          aria-label={t("Quick quote into pane {pane}", { pane: soleSameProjectTarget.pane })}
+          className="inline-flex cursor-pointer items-center gap-0.5 rounded-[var(--radius-control)] px-1.5 py-0.5 font-mono text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+        >
+          → 0{soleSameProjectTarget.pane}
+        </button>
+      ) : null}
+      <button
+        ref={triggerRef}
+        type="button"
+        onPointerDown={() => {
+          pointerSelection.current = readSelectionWithin(proseRef.current);
+        }}
+        onClick={open}
+        aria-expanded={picker !== null}
+        aria-controls={picker !== null ? panelId : undefined}
+        data-quote-trigger=""
+        aria-label={t("Quote into another draft")}
+        className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+      >
+        <Quote className="h-3 w-3" />
+        {t("Quote into…")}
+      </button>
+    </>
   );
 
   const canUndo = receipt !== null && receiptDraftText === receipt.nextText;

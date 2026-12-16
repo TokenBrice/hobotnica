@@ -77,14 +77,18 @@ export function QueueTray({ threadId }: QueueTrayProps) {
       state.serverConfig.config?.drainState?.draining === true ||
       stopStatus(state, projection, activeRun) !== null,
   );
+  const isSplitPane = useCockpitStore(
+    (state) => state.workspace.order.length > 1 && !state.workspace.focus,
+  );
   if (queuedRuns.length === 0 || projection === null) return null;
 
+  const collapsedVisibleCount = isSplitPane ? 1 : COLLAPSED_VISIBLE_QUEUE_COUNT;
   const isHeld = queuedRuns.some((run) => run.queueHeld === true && run.drainHeld !== true);
   const isDrainHeld = queuedRuns.some((run) => run.drainHeld === true);
-  const hasOverflow = queuedRuns.length > COLLAPSED_VISIBLE_QUEUE_COUNT;
+  const hasOverflow = queuedRuns.length > collapsedVisibleCount;
   const isExpanded = hasOverflow && expandedForThreadId === threadId;
-  const visibleRuns = isExpanded ? queuedRuns : queuedRuns.slice(0, COLLAPSED_VISIBLE_QUEUE_COUNT);
-  const hiddenCount = queuedRuns.length - COLLAPSED_VISIBLE_QUEUE_COUNT;
+  const visibleRuns = isExpanded ? queuedRuns : queuedRuns.slice(0, collapsedVisibleCount);
+  const hiddenCount = queuedRuns.length - collapsedVisibleCount;
 
   const resolveQueuedMessage = (run: WireOrchestrationV2Run): ResolvedQueuedMessage => {
     const msg = projection.messages.find((entry) => entry.id === run.userMessageId);

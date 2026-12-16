@@ -1621,4 +1621,106 @@ describe("App overlays, composer focus, and lazy panel errors", () => {
     expect(childCard?.contains(document.activeElement)).toBe(true);
     expect(document.activeElement?.textContent).toContain("Approve");
   });
+
+  it("opens pane-local Find on Ctrl+F, escalates to library search on second Ctrl+F, and cycles split panes with Ctrl+PageDown", async () => {
+    await import("./components/TimelineFindBar.tsx");
+
+    const initialize = vi.fn().mockResolvedValue({ authenticated: true });
+    const shell = {
+      ...createInitialShellState(),
+      synchronized: true,
+      projectsById: { "proj-1": makeProject() },
+      threadsById: {
+        "thread-1": makeThreadShell("thread-1", { title: "Pane One" }),
+        "thread-2": makeThreadShell("thread-2", { title: "Pane Two" }),
+      },
+    };
+    const proj1 = makeProjection("thread-1");
+    const proj2 = makeProjection("thread-2");
+
+    setWindowWidth(1440);
+    useCockpitStore.setState({
+      authStatus: "authenticated",
+      connectionState: "connected",
+      initialize,
+      shell,
+      activeThreadId: "thread-1",
+      workspace: {
+        order: ["thread-1", "thread-2"],
+        recent: ["thread-1", "thread-2"],
+        count: 2,
+        focus: false,
+        replacement: null,
+      },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-1",
+        projection: proj1,
+      },
+      rootThreadsById: {
+        "thread-2": {
+          ...createInitialActiveThreadState(),
+          threadId: "thread-2",
+          projection: proj2,
+        },
+      },
+    });
+
+    await act(async () => {
+      root.render(<App />);
+      await Promise.resolve();
+    });
+
+    // First Ctrl+F opens pane-local Find inside the active pane.
+    await act(async () => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { code: "KeyF", key: "f", ctrlKey: true, cancelable: true }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const findBar = container.querySelector(
+      '[data-chat-pane="thread-1"] [data-timeline-find-bar="true"]',
+    );
+    expect(findBar).not.toBeNull();
+
+    // Second Ctrl+F while Find is already open escalates to All-Threads library search.
+    await act(async () => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { code: "KeyF", key: "f", ctrlKey: true, cancelable: true }),
+      );
+      await Promise.resolve();
+    });
+    expect(
+      useCockpitStore.getState().navOverlayOpen ||
+        !useCockpitStore.getState().uiPrefs.sidebarCollapsed,
+    ).toBe(true);
+
+    // Ctrl+PageDown cycles active split pane to thread-2; Ctrl+PageUp cycles back to thread-1.
+    await act(async () => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          code: "PageDown",
+          key: "PageDown",
+          ctrlKey: true,
+          cancelable: true,
+        }),
+      );
+      await Promise.resolve();
+    });
+    expect(useCockpitStore.getState().activeThreadId).toBe("thread-2");
+
+    await act(async () => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          code: "PageUp",
+          key: "PageUp",
+          ctrlKey: true,
+          cancelable: true,
+        }),
+      );
+      await Promise.resolve();
+    });
+    expect(useCockpitStore.getState().activeThreadId).toBe("thread-1");
+  });
 });

@@ -10,7 +10,7 @@ Open **Settings** anytime with `Ctrl+S` (`Cmd+,` on macOS) or from the gear on t
   - **Connections** shows the binary, account and models for each provider. Jump to a provider, then expand **Configuration** to edit its settings. Sign in to Antigravity, choose a local ACP command or manage API keys here.
   - **Limits & routing** shows quota reports and the [failover policy and chain](./usage.md#quotas-and-failover-settings).
 - **General** groups preferences by task.
-  - **Interface** sets the language, theme, HUD intensity, stream width (`Comfortable` at 744px, `Wide` at 1152px or `Full`), **Summarize routine tools**, and **Show raw delegation tool calls in timeline**.
+  - **Interface** sets the language, theme, HUD intensity, stream width (`Comfortable` at 744px, `Wide` at 1152px or `Full`), **Tool grouping** (`Off`, `Routine tools`, or `Finished turns`), and **Show raw delegation tool calls in timeline**.
   - **Defaults** sets the model, permission mode, workspace mode and **New worktrees fetch latest remote ref** for new threads.
   - **Projects** shows registered projects, the worktree directory and the **Clone / Add Project base directory**. A blank auto-settle interval disables it. Enter 1 to 90 days to settle idle threads automatically. You can also settle a thread when its linked pull request merges.
   - **Integrations** contains desktop notifications, Wayland and Hyprland presence, ClaudeVille portraits, the bridge status and **Test Connection**.

@@ -14,7 +14,7 @@ Open **Settings → Keybindings** with `Ctrl+S` for the in-app reference. The fi
 | `Ctrl+B`         | Show or hide Threads                                                                              |
 | `Ctrl+E`         | Open or close the Command Palette                                                                 |
 | `Ctrl+S`         | Open or close Settings. With unsaved edits, use `Esc` to review the discard prompt                |
-| `Ctrl+F`         | Focus Threads search, or toggle the library in a narrow window                                    |
+| `Ctrl+F`         | Find in the active conversation; press `Ctrl+F` again (or `Alt+1`) for Threads library search     |
 | `Ctrl+Space`     | Focus the selected conversation’s composer                                                        |
 | `Ctrl+D`         | Toggle Fleet for the selected conversation                                                        |
 | `Ctrl+Backquote` | Focus or toggle the Live Child Inspector using the key to the left of 1                           |
@@ -29,6 +29,9 @@ Open **Settings → Keybindings** with `Ctrl+S` for the in-app reference. The fi
 | `Ctrl+Shift+S`   | Return to the work you left for a Needs You item                                                  |
 | `Ctrl+Shift+A`   | Approve the highlighted request in the palette’s `!ap` results when an inline action is available |
 | `Ctrl+Shift+D`   | Deny the highlighted inline request in the palette’s `!ap` results                                |
+| `Ctrl+PageUp`    | Switch to the previous open split pane (keeps composer or timeline focus)                         |
+| `Ctrl+PageDown`  | Switch to the next open split pane (keeps composer or timeline focus)                             |
+| `Alt+Up/Down`    | Step between prompts in the active conversation timeline                                          |
 | `Enter`          | Send a message or queue it while a run is active                                                  |
 | `Ctrl+Enter`     | Steer, interrupt and restart, or queue as shown in the composer. Send when idle                   |
 | `Shift+Enter`    | Insert a newline in the composer or open a palette thread beside the current one                  |

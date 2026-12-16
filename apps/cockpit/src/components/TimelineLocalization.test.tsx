@@ -190,6 +190,12 @@ describe("Timeline domain Serbian Cyrillic localization", () => {
         "Thread history",
       );
       expect(container.textContent).toContain("Load earlier history");
+      expect(container.textContent).toContain("3 actions");
+      const ledgerBtn = container.querySelector<HTMLButtonElement>(
+        '[data-turn-ledger="true"] button',
+      )!;
+      expect(ledgerBtn).not.toBeNull();
+      act(() => ledgerBtn.click());
       expect(container.textContent).toContain("Ran 3 commands");
       expect(container.textContent).toContain("Worked 5m 00s");
 
@@ -211,6 +217,7 @@ describe("Timeline domain Serbian Cyrillic localization", () => {
       expect(container.textContent).toContain("Учитај ранију историју");
       expect(container.textContent).toContain("прекид и поновно покретање");
       expect(container.textContent).toContain("нов контекст");
+      expect(container.textContent).toContain("3 радње");
       expect(container.textContent).toContain("Извршене 3 команде");
       expect(container.textContent).toContain("Рад: 5 мин 00 с");
       expect(container.textContent).toContain("Цео одговор");
@@ -461,7 +468,7 @@ describe("Timeline domain Serbian Cyrillic localization", () => {
       const group = container.querySelector<HTMLButtonElement>(
         '[data-work-log-group="true"] button',
       )!;
-      expect(group.textContent).toContain("Read 1 · 1 cmd");
+      expect(group.textContent).toContain("1 cmd · Read 1");
       act(() => group.click());
       expect(container.textContent).toContain(`Read ${path}`);
       expect(container.textContent).toContain("Ran command" + command);
@@ -469,7 +476,7 @@ describe("Timeline domain Serbian Cyrillic localization", () => {
 
       await act(async () => setLanguage("sr-Cyrl"));
       expect(group.getAttribute("aria-expanded")).toBe("true");
-      expect(group.textContent).toContain("Прочитано 1 · 1 команда");
+      expect(group.textContent).toContain("1 команда · Прочитано 1");
       expect(group.textContent).toContain("1,8 с");
       expect(container.textContent).toContain(`Прочитана датотека ${path}`);
       expect(container.textContent).toContain("Извршена команда" + command);

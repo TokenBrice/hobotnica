@@ -17,25 +17,36 @@ export function useToolExpansion() {
   return { expandedTools, onToolExpansion };
 }
 
-/** A finished, successful tool row that can fold into a compact tool group. */
-function isGroupableCompletedToolRow(row: WireOrchestrationV2ProjectedTurnItem): boolean {
+/** A finished, successful (or explicitly recovered) tool row that can fold into a compact tool group. */
+function isGroupableCompletedToolRow(
+  row: WireOrchestrationV2ProjectedTurnItem,
+  recoveredKeys?: ReadonlySet<string>,
+): boolean {
   const { item } = row;
   if (item.deferredWork !== undefined) return false;
-  if (item.status !== "completed") return false;
+  if (item.status !== "completed" && item.status !== "failed") return false;
+  const key = `${row.sourceThreadId}:${row.sourceItemId}`;
+  const isRecovered = recoveredKeys?.has(key) === true;
+  if (item.status === "failed" && !isRecovered) return false;
 
   switch (item.type) {
     case "command_execution":
-      return !item.outputIndicatesFailure && (item.exitCode === undefined || item.exitCode === 0);
+      return (
+        isRecovered ||
+        (!item.outputIndicatesFailure && (item.exitCode === undefined || item.exitCode === 0))
+      );
     case "file_search":
     case "file_change":
     case "web_search":
     case "todo_list":
-      return true;
+      return item.status === "completed";
     case "reasoning":
-      return !item.streaming;
+      return item.status === "completed" && !item.streaming;
     case "dynamic_tool":
       return (
-        extractHtmlRenderMeta(item.output) === null && extractSentMessage(item.output) === null
+        item.status === "completed" &&
+        extractHtmlRenderMeta(item.output) === null &&
+        extractSentMessage(item.output) === null
       );
     default:
       return false;
@@ -66,6 +77,7 @@ export function groupToolRuns<Entry, Group>(
   makeGroup: (run: ReadonlyArray<Entry>) => Group,
   expandedTools?: ReadonlySet<string>,
   bridgeRowOf?: (entry: Entry) => WireOrchestrationV2ProjectedTurnItem | null,
+  recoveredKeys?: ReadonlySet<string>,
 ): Array<Entry | Group> {
   const grouped: Array<Entry | Group> = [];
   let run: Entry[] = [];
@@ -95,7 +107,7 @@ export function groupToolRuns<Entry, Group>(
         continue;
       }
     }
-    if (row !== null && isGroupableCompletedToolRow(row)) {
+    if (row !== null && isGroupableCompletedToolRow(row, recoveredKeys)) {
       if (
         runHead !== null &&
         (runHead.item.runId !== row.item.runId || runHead.sourceThreadId !== row.sourceThreadId)

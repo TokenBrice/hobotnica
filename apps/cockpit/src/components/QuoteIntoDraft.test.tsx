@@ -423,13 +423,14 @@ describe("Timeline narrative focus", () => {
   useCockpitTestRoot((view) => ({ container, root } = view));
   installMockResizeObserver();
 
-  it("shows lone finished tool rows individually by default, folds them when summarizeRoutineTools is on, and keeps them raw when raw tools are on", () => {
+  it("shows lone finished tool rows individually when off, folds them in routine/turns mode, and keeps them raw when raw tools are on", () => {
     seedStore([USER_ROW, COMMAND_ROW]);
+    useCockpitStore.setState({ synapseNarrativeFocus: false, toolGroupingMode: "off" });
     act(() => root.render(<Timeline threadId={SOURCE_ID} onOpenImage={vi.fn()} />));
     expect(container.querySelectorAll('[data-work-log-group="true"]')).toHaveLength(0);
     expect(container.textContent).toContain("git status");
 
-    act(() => useCockpitStore.getState().setSynapseNarrativeFocus(true));
+    act(() => useCockpitStore.getState().setToolGroupingMode("routine"));
     expect(container.querySelectorAll('[data-work-log-group="true"]')).toHaveLength(1);
 
     act(() =>
@@ -439,5 +440,44 @@ describe("Timeline narrative focus", () => {
     );
     expect(container.querySelectorAll('[data-work-log-group="true"]')).toHaveLength(0);
     expect(container.textContent).toContain("git status");
+  });
+
+  it("offers one-click quick-quoting only for a sole same-project sibling pane with Undo", () => {
+    seedStore([USER_ROW, ASSISTANT_ROW]);
+    const onQuoteTarget = vi.fn();
+    act(() =>
+      root.render(
+        <Timeline
+          threadId={SOURCE_ID}
+          onOpenImage={vi.fn()}
+          quoteTargets={[TARGETS[0]!]}
+          onQuoteTarget={onQuoteTarget}
+        />,
+      ),
+    );
+
+    const quickBtn = container.querySelector<HTMLButtonElement>("[data-quote-quick]")!;
+    expect(quickBtn).not.toBeNull();
+    expect(quickBtn.textContent).toContain("02");
+
+    act(() => quickBtn.click());
+    expect(onQuoteTarget).toHaveBeenCalledExactlyOnceWith(SAME_PROJECT_ID);
+    expect(useCockpitStore.getState().draftsByThreadId[SAME_PROJECT_ID]?.text).toContain(
+      "Root cause: the parser drops trailing commas.",
+    );
+    expect(container.querySelector(".quote-into-receipt")?.textContent).toContain("Undo");
+
+    // Cross-project sole sibling must NOT offer 1-click quick-quote (explicit confirmation required).
+    act(() =>
+      root.render(
+        <Timeline
+          threadId={SOURCE_ID}
+          onOpenImage={vi.fn()}
+          quoteTargets={[TARGETS[1]!]}
+          onQuoteTarget={onQuoteTarget}
+        />,
+      ),
+    );
+    expect(container.querySelector("[data-quote-quick]")).toBeNull();
   });
 });

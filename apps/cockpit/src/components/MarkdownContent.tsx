@@ -843,7 +843,7 @@ function MarkdownTableBlock({
   };
   return (
     <div className="group/table relative">
-      <div className="flex justify-end gap-2 text-2xs text-[var(--ink-muted)] opacity-0 group-hover/table:opacity-100 group-focus-within/table:opacity-100 [@media(hover:none)]:opacity-100">
+      <div className="md-table-actions text-2xs text-[var(--ink-muted)] opacity-0 transition-opacity group-hover/table:opacity-100 group-focus-within/table:opacity-100 [@media(hover:none)]:opacity-100">
         {(["text", "html"] as const).map((format) => (
           <button
             key={format}
@@ -894,7 +894,9 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
     !streaming && nestDepth === 0 && (normalizedLang === "markdown" || normalizedLang === "md");
   const [preview, setPreview] = useState(false);
   const previewing = canPreview && preview;
-  const [wrapped, setWrapped] = useState(false);
+  const [wrappedOverride, setWrappedOverride] = useState<boolean | null>(null);
+  const wrapped = wrappedOverride === true;
+  const wrapAuto = wrappedOverride === null;
   const [showLineNumbers, setShowLineNumbers] = useState(false);
   const [expanded, setExpanded] = useState(
     () => persistenceKey !== undefined && expandedCodeBlocks.has(persistenceKey),
@@ -963,17 +965,24 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
   const showLangLabel =
     normalizedLang.length > 0 && normalizedLang !== "plain" && normalizedLang !== "text";
   const showLineCount = lineCount >= CODE_LINE_COUNT_THRESHOLD;
-  const actionsPinned = previewing || copied || wrapped || showLineNumbers;
+  const actionsPinned =
+    previewing || copied || wrapped || showLineNumbers || (isFoldable && expanded);
   const gutterWidthClass = lineCount >= 1000 ? "w-11" : lineCount >= 100 ? "w-9" : "w-7";
+  const toggleFold = () =>
+    setExpanded((prev) => {
+      const next = !prev;
+      if (persistenceKey !== undefined) rememberCodeBlockExpansion(persistenceKey, next);
+      return next;
+    });
 
   return (
     <div
       ref={blockRef}
       data-code-block="true"
       data-code-folded={isFolded ? "true" : undefined}
-      className="group/code my-2.5 overflow-hidden rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-code)] shadow-[var(--edge-light)]"
+      className="group/code my-2.5 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-code)] shadow-[var(--edge-light)]"
     >
-      <div className="flex h-7 items-center justify-between px-3 text-[11px] text-[var(--ink-muted)]">
+      <div className="cockpit-code-header flex h-7 items-center justify-between px-3 text-[11px] text-[var(--ink-muted)]">
         <span className="flex items-center gap-2 font-mono">
           {showLangLabel ? <span>{normalizedLang}</span> : null}
           {showLineCount ? (
@@ -1013,7 +1022,7 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
               </button>
               <button
                 type="button"
-                onClick={() => setWrapped((prev) => !prev)}
+                onClick={() => setWrappedOverride((prev) => !(prev ?? false))}
                 aria-label={t("Toggle line wrap")}
                 aria-pressed={wrapped}
                 className={`inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] ${
@@ -1043,10 +1052,19 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
               <Copy className="h-3.5 w-3.5" />
             )}
           </button>
+          {isFoldable && expanded ? (
+            <button
+              type="button"
+              onClick={toggleFold}
+              className="cursor-pointer rounded-[var(--radius-control)] px-1.5 py-0.5 text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            >
+              {t("Collapse")}
+            </button>
+          ) : null}
         </div>
       </div>
 
-      <div className="relative">
+      <div className="relative overflow-hidden rounded-b-[calc(var(--radius-card)-1px)]">
         {previewing ? (
           <MarkdownContent
             markdown={displayCode}
@@ -1056,8 +1074,12 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
           />
         ) : showLineNumbers ? (
           <div
-            className={`overflow-x-auto px-3.5 pt-0.5 pb-2.5 font-mono text-[13px] leading-[20px] text-[var(--ink-prose)] ${
-              wrapped ? "whitespace-pre-wrap break-words" : "whitespace-pre"
+            className={`overflow-x-auto px-3.5 pt-1 pb-2.5 font-mono text-[13px] leading-[20px] text-[var(--ink-prose)] ${
+              wrapped
+                ? "whitespace-pre-wrap break-words"
+                : wrapAuto
+                  ? "cockpit-code-wrap-auto whitespace-pre"
+                  : "whitespace-pre"
             }`}
           >
             {highlightedLineEntries !== null
@@ -1089,17 +1111,23 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
           </div>
         ) : highlightedHtml !== null ? (
           <div
-            className={`overflow-x-auto px-3.5 pt-0.5 pb-2.5 font-mono text-[13px] leading-[20px] [&_pre]:m-0 [&_pre]:border-0 [&_pre]:bg-transparent [&_pre]:p-0 ${
+            className={`overflow-x-auto px-3.5 pt-1 pb-2.5 font-mono text-[13px] leading-[20px] [&_pre]:m-0 [&_pre]:border-0 [&_pre]:bg-transparent [&_pre]:p-0 ${
               wrapped
                 ? "whitespace-pre-wrap break-words [&_code]:whitespace-pre-wrap [&_code]:break-words [&_pre]:whitespace-pre-wrap [&_pre]:break-words"
-                : "whitespace-pre [&_code]:whitespace-pre [&_pre]:whitespace-pre"
+                : wrapAuto
+                  ? "cockpit-code-wrap-auto whitespace-pre [&_code]:whitespace-pre [&_pre]:whitespace-pre"
+                  : "whitespace-pre [&_code]:whitespace-pre [&_pre]:whitespace-pre"
             }`}
             dangerouslySetInnerHTML={{ __html: highlightedHtml }}
           />
         ) : (
           <pre
-            className={`m-0 overflow-x-auto border-0 bg-transparent px-3.5 pt-0.5 pb-2.5 font-mono text-[13px] leading-[20px] text-[var(--ink-prose)] ${
-              wrapped ? "whitespace-pre-wrap break-words" : "whitespace-pre"
+            className={`m-0 overflow-x-auto border-0 bg-transparent px-3.5 pt-1 pb-2.5 font-mono text-[13px] leading-[20px] text-[var(--ink-prose)] ${
+              wrapped
+                ? "whitespace-pre-wrap break-words"
+                : wrapAuto
+                  ? "cockpit-code-wrap-auto whitespace-pre"
+                  : "whitespace-pre"
             }`}
           >
             <code>{visibleCode}</code>
@@ -1118,14 +1146,8 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
         <button
           type="button"
           data-code-fold-toggle="true"
-          onClick={() =>
-            setExpanded((prev) => {
-              const next = !prev;
-              if (persistenceKey !== undefined) rememberCodeBlockExpansion(persistenceKey, next);
-              return next;
-            })
-          }
-          className="flex w-full cursor-pointer items-center justify-center border-t border-[var(--hairline-subtle)] py-1.5 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+          onClick={toggleFold}
+          className="flex w-full cursor-pointer items-center justify-center rounded-b-[calc(var(--radius-card)-1px)] border-t border-[var(--hairline-subtle)] py-1.5 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
         >
           {expanded ? t("Collapse") : t("Show all {count} lines", { count: lineCount })}
         </button>

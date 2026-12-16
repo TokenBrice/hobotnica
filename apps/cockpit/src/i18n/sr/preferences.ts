@@ -151,7 +151,11 @@ export default {
   "Open Model Picker": "Отвори избор модела",
   "Select numbered visible model in Model Picker":
     "Изабери нумерисани видљиви модел у избору модела",
-  "Focus or toggle Navigation Rail": "Фокусирај, прикажи или сакриј навигациону траку",
+  "Find in active conversation (press again for Threads search)":
+    "Пронађи у активном разговору (притисни поново за претрагу нити)",
+  "Switch to previous open pane": "Пређи на претходни отворени панел",
+  "Switch to next open pane": "Пређи на следећи отворени панел",
+  "Step between prompts in the active timeline": "Кретање између упита у активном разговору",
   "Focus the selected chat’s composer": "Фокусирај поље за поруку изабраног разговора",
   "Toggle Fleet for the selected chat": "Прикажи или сакриј Флоту за изабрани разговор",
   "Focus or toggle Live Child Inspector": "Фокусирај, прикажи или сакриј праћење подагента уживо",
@@ -199,9 +203,11 @@ export default {
   "Stream width": "Ширина тока",
   "Maximum reading measure for the thread stream and composer.":
     "Највећа ширина за читање тока нити и поља за поруку.",
-  "Summarize routine tools": "Сажми рутинске алате",
-  "Group consecutive routine tool calls into compact summaries in the timeline.":
-    "Групише узастопне рутинске позиве алата у сажете прегледе у разговору.",
+  "Tool grouping": "Груписање алата",
+  "Keep tool rows raw, group routine tool bursts, or roll completed turns into a single summary ledger.":
+    "Прикажи редове алата изворно, групиши рутинске низове или сажми завршене потезе у један ред.",
+  "Routine tools": "Рутински алати",
+  "Finished turns": "Завршени потези",
   "Show raw delegation tool calls in timeline":
     "Прикажи изворне позиве алата за делегирање у разговору",
   "Display low-level subagent dispatch and status tool rows alongside wave cards.":

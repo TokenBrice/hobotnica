@@ -45,7 +45,7 @@ const UnifiedDiffView = retryableLazy(() =>
 );
 
 const EXPANDED_PANEL_CLASS =
-  "mt-1 ml-7 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-2.5 shadow-[var(--edge-light)]";
+  "hud-expanded-panel mt-1 ml-7 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-2.5 shadow-[var(--edge-light)]";
 
 function formatJsonPreview(value: unknown): string {
   if (value === undefined) return "";

@@ -33,6 +33,7 @@ type UiActionKeys =
   | "openCompareWithKeys"
   | "setActiveLens"
   | "setSynapseNarrativeFocus"
+  | "setToolGroupingMode"
   | "setSelectedWaveIdForThread"
   | "setCouncilTopicKeyForThread"
   | "setBoardSelection"
@@ -307,7 +308,28 @@ export function createUiSlice(ctx: StoreContext) {
       })),
 
     setSynapseNarrativeFocus: (synapseNarrativeFocus) =>
-      updateUiPrefs({ summarizeRoutineTools: synapseNarrativeFocus }, { synapseNarrativeFocus }),
+      updateUiPrefs(
+        {
+          summarizeRoutineTools: synapseNarrativeFocus,
+          toolGroupingMode: synapseNarrativeFocus ? "routine" : "off",
+        },
+        {
+          synapseNarrativeFocus,
+          toolGroupingMode: synapseNarrativeFocus ? "routine" : "off",
+        },
+      ),
+
+    setToolGroupingMode: (toolGroupingMode) =>
+      updateUiPrefs(
+        {
+          toolGroupingMode,
+          summarizeRoutineTools: toolGroupingMode !== "off",
+        },
+        {
+          toolGroupingMode,
+          synapseNarrativeFocus: toolGroupingMode !== "off",
+        },
+      ),
 
     setSelectedWaveIdForThread: (threadId, waveId) =>
       set((state) => {

@@ -1,13 +1,38 @@
 :root {
   --surface-diff-add: rgba(40, 245, 163, 0.11);
   --surface-diff-del: rgba(255, 59, 107, 0.12);
+  --surface-diff-add-strong: rgba(40, 245, 163, 0.28);
+  --surface-diff-del-strong: rgba(255, 59, 107, 0.3);
   --surface-diff-hunk: rgba(46, 242, 255, 0.045);
+}
+
+.cockpit-diff-header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background-color: var(--surface-code);
+  border-bottom: 1px solid var(--hairline-subtle);
 }
 
 .cockpit-diff {
   font-family: var(--font-mono);
   font-size: 12px;
   line-height: 18px;
+  background-image:
+    linear-gradient(to left, var(--surface-code), var(--surface-code)),
+    linear-gradient(
+      to left,
+      color-mix(in oklab, var(--syn-cyan) 16%, var(--surface-code)),
+      transparent
+    );
+  background-position:
+    right center,
+    right center;
+  background-repeat: no-repeat;
+  background-size:
+    20px 100%,
+    14px 100%;
+  background-attachment: local, scroll;
 }
 
 .cockpit-diff-line {
@@ -15,6 +40,43 @@
   min-width: 100%;
   width: max-content;
   border-left: 2px solid transparent;
+}
+
+.cockpit-diff[data-wrapped="true"] .cockpit-diff-line {
+  width: 100%;
+  min-width: 0;
+}
+
+.cockpit-diff[data-wrapped="true"] .cockpit-diff-code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.cockpit-diff-gutter-single {
+  display: none;
+}
+
+@container stream (width < 580px) {
+  .cockpit-diff-gutter-old,
+  .cockpit-diff-gutter-new {
+    display: none;
+  }
+
+  .cockpit-diff-gutter-single {
+    display: inline-block;
+  }
+
+  .cockpit-diff[data-wrap-auto="true"] .cockpit-diff-line {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .cockpit-diff[data-wrap-auto="true"] .cockpit-diff-code {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
 }
 
 .cockpit-diff-add {
@@ -41,6 +103,18 @@
 
 .cockpit-diff-code-hl {
   color: var(--ink-prose);
+}
+
+.cockpit-diff-word-add,
+.cockpit-diff-word-del {
+  background-color: var(--surface-diff-add-strong);
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+.cockpit-diff-word-del {
+  background-color: var(--surface-diff-del-strong);
 }
 
 .cockpit-diff-hunk {

@@ -165,4 +165,6 @@ export default {
   "Settings ({keys})": "Подешавања ({keys})",
   "Open command palette": "Отвори палету команди",
   "Command palette ({keys})": "Палета команди ({keys})",
+  "Jump to unread changes: {description}": "Пређи на непрочитане промене: {description}",
+  "Focus pane {slot}": "Фокусирај панел {slot}",
 } satisfies Messages;

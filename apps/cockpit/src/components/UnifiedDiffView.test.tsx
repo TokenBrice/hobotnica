@@ -184,4 +184,34 @@ describe("UnifiedDiffView syntax highlighting", () => {
     );
     expect(container.querySelector(".cockpit-diff-code-hl")).toBeNull();
   });
+
+  it("highlights intra-line token edits on paired del/add lines and toggles wrapped diff mode cleanly", () => {
+    const diffStr = ["@@ -10,1 +10,1 @@", "-  width: max-content;", "+  width: 100%;"].join("\n");
+
+    act(() => {
+      root.render(
+        <UnifiedDiffView diffStr={diffStr} fileName="apps/cockpit/src/styles/diff.css" />,
+      );
+    });
+
+    expect(container.querySelector(".cockpit-diff-word-del")?.textContent).toBe("max-content");
+    expect(container.querySelector(".cockpit-diff-word-add")?.textContent).toBe("100%");
+    expect(
+      container.querySelector(".cockpit-diff-del .cockpit-diff-gutter-single")?.textContent,
+    ).toBe("10");
+    expect(
+      container.querySelector(".cockpit-diff-add .cockpit-diff-gutter-single")?.textContent,
+    ).toBe("10");
+
+    const diffEl = container.querySelector<HTMLElement>(".cockpit-diff")!;
+    expect(diffEl.dataset.wrapAuto).toBe("true");
+    expect(diffEl.dataset.wrapped).toBeUndefined();
+
+    const wrapBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Toggle diff wrap"]',
+    )!;
+    act(() => wrapBtn.click());
+    expect(diffEl.dataset.wrapped).toBe("true");
+    expect(diffEl.dataset.wrapAuto).toBeUndefined();
+  });
 });

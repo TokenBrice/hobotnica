@@ -3,7 +3,11 @@ import { BookOpenText, Crosshair, EyeOff, Palette, Zap } from "lucide-react";
 import type { CSSProperties } from "react";
 import { useT } from "../../i18n/index.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
-import type { CockpitStreamWidth, HudIntensity } from "../../state/localPersistence.ts";
+import type {
+  CockpitStreamWidth,
+  HudIntensity,
+  ToolGroupingMode,
+} from "../../state/localPersistence.ts";
 import {
   type SegmentedOption,
   SegmentedControl,
@@ -66,6 +70,12 @@ const STREAM_WIDTH_OPTIONS: ReadonlyArray<SegmentedOption<CockpitStreamWidth>> =
   { id: "full", label: "Full", hint: "100%", icon: <MeasureGlyph fill="calc(100% - 6px)" /> },
 ];
 
+const TOOL_GROUPING_OPTIONS: ReadonlyArray<SegmentedOption<ToolGroupingMode>> = [
+  { id: "off", label: "Off" },
+  { id: "routine", label: "Routine tools" },
+  { id: "turns", label: "Finished turns" },
+];
+
 /** General > Interface: theme, HUD chrome, and reading layout. */
 export function InterfaceSection({
   onActionError,
@@ -79,8 +89,8 @@ export function InterfaceSection({
   const setStreamWidth = useCockpitStore((state) => state.setStreamWidth);
   const hudIntensity = useCockpitStore((state) => state.hudIntensity);
   const setHudIntensity = useCockpitStore((state) => state.setHudIntensity);
-  const synapseNarrativeFocus = useCockpitStore((state) => state.synapseNarrativeFocus);
-  const setSynapseNarrativeFocus = useCockpitStore((state) => state.setSynapseNarrativeFocus);
+  const toolGroupingMode = useCockpitStore((state) => state.toolGroupingMode);
+  const setToolGroupingMode = useCockpitStore((state) => state.setToolGroupingMode);
   const setShowRawDelegationTools = useCockpitStore((state) => state.setShowRawDelegationTools);
   const { savingField, runPatch } = useSettingsPatch(onActionError);
 
@@ -164,14 +174,19 @@ export function InterfaceSection({
             />
           }
         />
-        <SettingsSwitchRow
-          id="settings-summarize-routine-tools"
-          title={t("Summarize routine tools")}
+        <SettingsRow
+          label={t("Tool grouping")}
           description={t(
-            "Group consecutive routine tool calls into compact summaries in the timeline.",
+            "Keep tool rows raw, group routine tool bursts, or roll completed turns into a single summary ledger.",
           )}
-          checked={synapseNarrativeFocus}
-          onToggle={(nextChecked) => setSynapseNarrativeFocus(nextChecked)}
+          control={
+            <SegmentedControl
+              label={t("Tool grouping")}
+              value={toolGroupingMode}
+              options={TOOL_GROUPING_OPTIONS}
+              onSelect={setToolGroupingMode}
+            />
+          }
         />
         <SettingsSwitchRow
           id="settings-raw-delegation-tools"

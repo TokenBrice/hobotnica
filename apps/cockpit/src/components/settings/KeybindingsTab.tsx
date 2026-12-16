@@ -36,7 +36,10 @@ export const KEYBINDING_REFERENCE_ROWS: ReadonlyArray<KeybindingReferenceRow> = 
   { shortcut: SHORTCUT.threads, description: "Show or hide Threads" },
   { shortcut: SHORTCUT.palette, description: "Open Command Palette" },
   { shortcut: SHORTCUT.settings, description: "Open Settings" },
-  { shortcut: SHORTCUT.search, description: "Focus or toggle Navigation Rail" },
+  {
+    shortcut: SHORTCUT.search,
+    description: "Find in active conversation (press again for Threads search)",
+  },
   { shortcut: SHORTCUT.composer, description: "Focus the selected chat’s composer" },
   { shortcut: SHORTCUT.fleet, description: "Toggle Fleet for the selected chat" },
   { shortcut: SHORTCUT.inspector, description: "Focus or toggle Live Child Inspector" },
@@ -54,6 +57,9 @@ export const KEYBINDING_REFERENCE_ROWS: ReadonlyArray<KeybindingReferenceRow> = 
     description: "Approve the highlighted inline request in the palette",
   },
   { shortcut: SHORTCUT.deny, description: "Deny the highlighted inline request in the palette" },
+  { shortcut: SHORTCUT.prevPane, description: "Switch to previous open pane" },
+  { shortcut: SHORTCUT.nextPane, description: "Switch to next open pane" },
+  { shortcut: "Alt+Up/Down", description: "Step between prompts in the active timeline" },
   { shortcut: "Enter", description: "Send message (or Queue while active)" },
   {
     shortcut: "Ctrl+Enter",

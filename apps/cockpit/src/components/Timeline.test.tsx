@@ -266,6 +266,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       assistant("no-later-work", 14, "run-3"),
     ];
     useCockpitStore.setState((state) => ({
+      toolGroupingMode: "routine",
       activeThread: { ...state.activeThread, projection: makeTimelineProjection(threadId, rows) },
     }));
     act(() => root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />));
@@ -411,6 +412,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
       makeAssistantRow(threadId, "live", 600, { streaming: true }),
     ];
     useCockpitStore.setState((state) => ({
+      toolGroupingMode: "routine",
       activeThread: { ...state.activeThread, projection: makeTimelineProjection(threadId, rows) },
     }));
     act(() => root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />));
@@ -1612,7 +1614,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     expect(running.getAttribute("aria-expanded")).toBe("true");
     expect(scroller.scrollTop).toBe(0);
     act(() => running.click());
-    expect(container.textContent).toContain("2 searches · 1 cmd");
+    expect(container.textContent).toContain("1 cmd · 2 searches");
   });
 
   it("presents Hobotnica MCP tools with clean human labels and strips hobotnica/hobotnica-direct prefixes", () => {
@@ -3308,6 +3310,7 @@ describe("Timeline signal spine and HUD stamps", () => {
     ];
     useCockpitStore.setState({
       activeThreadId: threadId,
+      toolGroupingMode: "routine",
       activeThread: {
         ...createInitialActiveThreadState(),
         threadId,
@@ -3957,7 +3960,7 @@ describe("Timeline hierarchy, work-log summaries, failure expansion, and turn na
     const groups = container.querySelectorAll<HTMLElement>('[data-work-log-group="true"]');
     expect(groups).toHaveLength(1);
     const groupBtn = groups[0]!.querySelector<HTMLButtonElement>("button")!;
-    expect(groupBtn.textContent).toContain("Read 4 · 3 cmds · Edited 2");
+    expect(groupBtn.textContent).toContain("Edited 2 · 3 cmds · Read 4 · 1 note");
     expect(groupBtn.textContent).toContain("+20");
     expect(groupBtn.textContent).toContain("−4");
     expect(container.querySelector('[data-message-item-id="n-mid"]')).toBeNull();
@@ -3994,7 +3997,7 @@ describe("Timeline hierarchy, work-log summaries, failure expansion, and turn na
       await act(async () => {
         await setLanguage("sr-Cyrl");
       });
-      expect(groupBtn.textContent).toContain("Прочитано 4 · 3 команде · Измењено 2");
+      expect(groupBtn.textContent).toContain("Измењено 2 · 3 команде · Прочитано 4");
     } finally {
       await act(async () => {
         await setLanguage("en");
@@ -4190,5 +4193,201 @@ describe("Timeline hierarchy, work-log summaries, failure expansion, and turn na
       root.render(null);
     });
     expect(unsubscribeCommandOutput).toHaveBeenCalledWith(threadId, "cmd-omitted-fail");
+  });
+
+  it("rolls completed multi-step turns into a single Finished-Turn Ledger with file chips and keeps per-run provider spines accurate", () => {
+    const threadId = "thread-ledger-and-spines";
+    const rows: WireOrchestrationV2ProjectedTurnItem[] = [
+      makeUserRow(threadId, "u-1", 0, "Fix diff wrapping"),
+      {
+        position: 1,
+        visibility: "local",
+        sourceThreadId: threadId,
+        sourceItemId: "fc-1",
+        item: {
+          id: "fc-1",
+          threadId,
+          runId: "run-1",
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "completed",
+          title: "Edit diff.css",
+          startedAt: T0,
+          completedAt: T1,
+          updatedAt: T1,
+          type: "file_change",
+          fileName: "apps/cockpit/src/styles/diff.css",
+          additions: 12,
+          deletions: 3,
+        } as WireOrchestrationV2ProjectedTurnItem["item"],
+      },
+      {
+        position: 2,
+        visibility: "local",
+        sourceThreadId: threadId,
+        sourceItemId: "cmd-1",
+        item: {
+          id: "cmd-1",
+          threadId,
+          runId: "run-1",
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 2,
+          status: "completed",
+          title: "Run tests",
+          startedAt: T0,
+          completedAt: T1,
+          updatedAt: T1,
+          type: "command_execution",
+          input: "vp test run",
+          exitCode: 0,
+        } as WireOrchestrationV2ProjectedTurnItem["item"],
+      },
+      makeAssistantRow(threadId, "a-1", 3, {
+        runId: "run-1",
+        phase: "final_answer",
+        text: "Fixed diff wrapping cleanly.",
+      }),
+      makeUserRow(threadId, "u-2", 4, "Second turn on Gemini"),
+      makeAssistantRow(threadId, "a-2", 5, {
+        runId: "run-2",
+        phase: "final_answer",
+        text: "Verified with Gemini.",
+      }),
+    ];
+
+    useCockpitStore.setState({
+      activeThreadId: threadId,
+      toolGroupingMode: "turns",
+      synapseNarrativeFocus: true,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        projection: {
+          ...makeTimelineProjection(threadId, rows),
+          runs: [
+            {
+              id: "run-1",
+              threadId,
+              ordinal: 1,
+              providerInstanceId: "claudeAgent",
+              modelSelection: { instanceId: "claudeAgent", model: "claude-opus-5-5" },
+              providerThreadId: null,
+              userMessageId: "msg-u-1",
+              rootNodeId: null,
+              activeAttemptId: null,
+              status: "completed",
+              requestedAt: T0,
+              startedAt: T0,
+              completedAt: T1,
+              contextHandoffId: null,
+            },
+            {
+              id: "run-2",
+              threadId,
+              ordinal: 2,
+              providerInstanceId: "antigravity",
+              modelSelection: { instanceId: "antigravity", model: "gemini-4-neon" },
+              providerThreadId: null,
+              userMessageId: "msg-u-2",
+              rootNodeId: null,
+              activeAttemptId: null,
+              status: "completed",
+              requestedAt: T1,
+              startedAt: T1,
+              completedAt: T1,
+              contextHandoffId: null,
+            },
+          ],
+        },
+      },
+    });
+
+    act(() => {
+      root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />);
+    });
+
+    const ledger = container.querySelector<HTMLElement>('[data-turn-ledger="true"]');
+    expect(ledger).not.toBeNull();
+    expect(ledger?.textContent).toContain("diff.css");
+    expect(ledger?.textContent).toContain("+12");
+
+    // Historical provider spines follow each run's own provider, and switching shows a compact pill.
+    const firstAnswer = container.querySelector<HTMLElement>('[data-message-item-id="a-1"]')!;
+    const secondAnswer = container.querySelector<HTMLElement>('[data-message-item-id="a-2"]')!;
+    expect(firstAnswer.style.getPropertyValue("--hud-turn-tint")).toBe("var(--provider-claude)");
+    expect(secondAnswer.style.getPropertyValue("--hud-turn-tint")).toBe("var(--provider-gemini)");
+    expect(secondAnswer.querySelector('[data-provider-switch-badge="true"]')).not.toBeNull();
+    expect(secondAnswer.dataset.latestAnswer).toBe("true");
+    expect(firstAnswer.dataset.latestAnswer).toBeUndefined();
+  });
+
+  it("supports pane-local Find bar matching, turn outline, and Escape close", async () => {
+    await import("./TimelineFindBar.tsx");
+    const threadId = "thread-pane-find";
+    const rows: WireOrchestrationV2ProjectedTurnItem[] = [
+      makeUserRow(threadId, "u-1", 0, "Check anchor offset"),
+      makeAssistantRow(threadId, "a-1", 1, { text: "Anchor offset fixed in Timeline." }),
+      makeUserRow(threadId, "u-2", 2, "Check diff wrap"),
+      makeAssistantRow(threadId, "a-2", 3, { text: "Anchor verified after diff wrap." }),
+    ];
+
+    useCockpitStore.setState({
+      activeThreadId: threadId,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        projection: makeTimelineProjection(threadId, rows),
+      },
+    });
+
+    const onCloseFind = vi.fn();
+    const onOpenAllThreadsSearch = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <Timeline
+          threadId={threadId}
+          onOpenImage={vi.fn()}
+          findOpen={true}
+          findFocusNonce={1}
+          onCloseFind={onCloseFind}
+          onOpenAllThreadsSearch={onOpenAllThreadsSearch}
+        />,
+      );
+      await Promise.resolve();
+    });
+
+    const input = container.querySelector<HTMLInputElement>(
+      '[data-timeline-find-bar="true"] input[type="search"]',
+    )!;
+    expect(input).not.toBeNull();
+
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(input, "anchor");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(container.querySelector('[data-timeline-find-bar="true"]')?.textContent).toContain(
+      "1/3",
+    );
+
+    const allBtn = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[data-timeline-find-bar="true"] button'),
+    ).find((btn) => btn.textContent?.includes("All threads"))!;
+    act(() => allBtn.click());
+    expect(onOpenAllThreadsSearch).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(onCloseFind).toHaveBeenCalledTimes(1);
   });
 });

@@ -807,4 +807,85 @@ describe("DelegationWaveCard HUD frame and laser bars", () => {
     expect(betaTitle()).toContain("gpt-6.2-astra · persistent");
     expect(betaTitle()).toContain("Searching files");
   });
+
+  it("shows live tool activity on running seats and an inline expandable verdict peek on completed seats", () => {
+    const telemetryByKey: Record<string, WireSubagentTelemetryEntry> = {
+      "seat-live": makeFleetTelemetry({
+        key: "seat-live",
+        subagentId: "sub-live",
+        owningThreadId: "thread-peek",
+        childThreadId: "seat-live",
+        waveId: "run-1:wave-0",
+        role: "review",
+        title: "Live Auditor",
+        phase: "tool_running",
+        startedAtMs: T0_MS,
+        updatedAtMs: T0_MS + 15_000,
+        activeToolName: "run_command",
+        currentActivityLabel: "Running vp test run",
+      }),
+      "seat-done": makeFleetTelemetry({
+        key: "seat-done",
+        subagentId: "sub-done",
+        owningThreadId: "thread-peek",
+        childThreadId: "seat-done",
+        waveId: "run-1:wave-0",
+        role: "review",
+        title: "Done Reviewer",
+        phase: "completed",
+        startedAtMs: T0_MS,
+        updatedAtMs: T0_MS + 30_000,
+        completedAtMs: T0_MS + 30_000,
+      }),
+    };
+
+    const agents = selectFleetAgentsForThread({
+      threadId: "thread-peek",
+      telemetryByKey,
+      summaries: [
+        {
+          subagentId: "sub-done",
+          threadId: "thread-peek",
+          childThreadId: "seat-done",
+          waveId: "run-1:wave-0",
+          role: "review",
+          title: "Done Reviewer",
+          status: "completed",
+          phase: "completed",
+          resultPreview:
+            "Found 2 narrow-pane diff wrap issues and proposed CSS fixes.\nLine 2 verifies sticky code headers stay anchored cleanly across three panes.",
+          startedAtMs: T0_MS,
+          updatedAtMs: T0_MS + 30_000,
+          completedAtMs: T0_MS + 30_000,
+        } as unknown as Parameters<typeof selectFleetAgentsForThread>[0]["summaries"][number],
+      ],
+      projection: null,
+    });
+    const wave = groupFleetAgentsByWave(agents, "all")[0]!;
+
+    act(() => {
+      root.render(<DelegationWaveCard threadId="thread-peek" wave={wave} fleetVisible={false} />);
+    });
+
+    const liveActivity = container.querySelector("[data-wave-live-activity]");
+    expect(liveActivity?.textContent).toContain("Running vp test run");
+
+    const peekSpan = container.querySelector("[data-wave-verdict-peek]");
+    expect(peekSpan?.textContent).toContain("Found 2 narrow-pane diff wrap issues");
+    expect(peekSpan?.classList.contains("wave-peek-box")).toBe(false);
+
+    const expandPeekBtn = container.querySelector<HTMLButtonElement>(
+      '[data-wave-child-key="seat-done"] .wave-row-detail button[aria-expanded]',
+    );
+    expect(expandPeekBtn).not.toBeNull();
+    expect(expandPeekBtn?.getAttribute("aria-expanded")).toBe("false");
+
+    act(() => {
+      expandPeekBtn!.click();
+    });
+    expect(expandPeekBtn?.getAttribute("aria-expanded")).toBe("true");
+    expect(container.querySelector(".wave-peek-box")?.textContent).toContain(
+      "Line 2 verifies sticky code headers",
+    );
+  });
 });

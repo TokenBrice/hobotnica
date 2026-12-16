@@ -1298,10 +1298,15 @@ describe("SettingsModal", () => {
         uiPrefs: { ...state.uiPrefs, showRawDelegationTools: show },
       }));
     });
-    const setSynapseNarrativeFocus = vi.fn((enabled: boolean) => {
+    const setToolGroupingMode = vi.fn((mode: "off" | "routine" | "turns") => {
       useCockpitStore.setState((state) => ({
-        synapseNarrativeFocus: enabled,
-        uiPrefs: { ...state.uiPrefs, summarizeRoutineTools: enabled },
+        toolGroupingMode: mode,
+        synapseNarrativeFocus: mode !== "off",
+        uiPrefs: {
+          ...state.uiPrefs,
+          toolGroupingMode: mode,
+          summarizeRoutineTools: mode !== "off",
+        },
       }));
     });
 
@@ -1309,11 +1314,16 @@ describe("SettingsModal", () => {
       providers: [codex],
       settings,
       serverConfig: makeServerConfigState(settings, [codex]),
-      uiPrefs: { showRawDelegationTools: false, summarizeRoutineTools: false },
-      synapseNarrativeFocus: false,
+      uiPrefs: {
+        showRawDelegationTools: false,
+        summarizeRoutineTools: false,
+        toolGroupingMode: "turns",
+      },
+      synapseNarrativeFocus: true,
+      toolGroupingMode: "turns",
       updateSettings,
       setShowRawDelegationTools,
-      setSynapseNarrativeFocus,
+      setToolGroupingMode,
     });
 
     act(() => {
@@ -1333,15 +1343,18 @@ describe("SettingsModal", () => {
       patch: { defaultRuntimeMode: "full-access" },
     });
 
-    const summarizeSwitch = container.querySelector<HTMLButtonElement>(
-      'button[role="switch"]#settings-summarize-routine-tools',
+    const groupingGroup = container.querySelector<HTMLElement>(
+      '[role="group"][aria-label="Tool grouping"]',
     )!;
-    expect(summarizeSwitch).not.toBeNull();
-    expect(summarizeSwitch.getAttribute("aria-checked")).toBe("false");
+    expect(groupingGroup).not.toBeNull();
+    const routineBtn = Array.from(groupingGroup.querySelectorAll<HTMLButtonElement>("button")).find(
+      (btn) => btn.textContent?.includes("Routine tools"),
+    )!;
+    expect(routineBtn).toBeDefined();
     act(() => {
-      summarizeSwitch.click();
+      routineBtn.click();
     });
-    expect(setSynapseNarrativeFocus).toHaveBeenCalledWith(true);
+    expect(setToolGroupingMode).toHaveBeenCalledWith("routine");
 
     const rawSwitch = container.querySelector<HTMLButtonElement>(
       'button[role="switch"]#settings-raw-delegation-tools',

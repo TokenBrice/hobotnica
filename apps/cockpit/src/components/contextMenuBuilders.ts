@@ -368,8 +368,15 @@ function buildThreadMenu(
   };
 }
 
-function findMessageText(state: CockpitState, messageItemId: string | null): string {
-  const projection = state.activeThread.projection;
+function findMessageText(
+  state: CockpitState,
+  messageItemId: string | null,
+  paneThreadId: string | null = null,
+): string {
+  const projection =
+    paneThreadId !== null && paneThreadId !== "draft"
+      ? rootSession(state, paneThreadId).projection
+      : state.activeThread.projection;
   if (!projection || messageItemId === null) return "";
   const isMessage = (entry: (typeof projection.turnItems)[number]) =>
     entry.id === messageItemId &&
@@ -472,7 +479,13 @@ export function resolveContextMenuContent(
       const messageEl = payload.target?.closest("[data-message-item-id]");
       if (messageEl) {
         const messageRole = messageEl.getAttribute("data-message-role");
-        const rawText = findMessageText(state, messageEl.getAttribute("data-message-item-id"));
+        const paneThreadId =
+          messageEl.closest("[data-chat-pane]")?.getAttribute("data-chat-pane") ?? null;
+        const rawText = findMessageText(
+          state,
+          messageEl.getAttribute("data-message-item-id"),
+          paneThreadId,
+        );
         const codeBlockEl = payload.target?.closest("[data-code-block]") ?? null;
         const codeBlockText =
           getCodeBlockSourceText(codeBlockEl)?.trim() ||

@@ -63,6 +63,7 @@ import type {
   HudIntensity,
   StorageLike,
   ThreadScrollPosition,
+  ToolGroupingMode,
 } from "../localPersistence.ts";
 import type { NeuralTapeBySeatKey } from "../neuralTape.ts";
 import type { ServerConfigState } from "../serverConfigReducer.ts";
@@ -332,6 +333,7 @@ export interface CockpitStoreState {
   readonly pinnedTaskIds: Readonly<Record<string, Readonly<Record<string, string>>>>;
   readonly activeLens: SynapticLens;
   readonly synapseNarrativeFocus: boolean;
+  readonly toolGroupingMode: ToolGroupingMode;
   /** Mission continuity, keyed by thread id and bounded; cleared on session reset. */
   readonly selectedWaveIdByThreadId: Readonly<Record<string, string>>;
   readonly councilTopicKeyByThreadId: Readonly<Record<string, string>>;
@@ -445,6 +447,7 @@ export interface CockpitStoreState {
   readonly openCompareWithKeys: (threadId: string, keys: ReadonlyArray<string>) => void;
   readonly setActiveLens: (lens: SynapticLens) => void;
   readonly setSynapseNarrativeFocus: (focus: boolean) => void;
+  readonly setToolGroupingMode: (mode: ToolGroupingMode) => void;
   readonly setSelectedWaveIdForThread: (threadId: string, waveId: string | null) => void;
   readonly setCouncilTopicKeyForThread: (threadId: string, topicKey: string | null) => void;
   readonly setBoardSelection: (key: string, items: ReadonlyArray<BoardSelectionItem>) => void;

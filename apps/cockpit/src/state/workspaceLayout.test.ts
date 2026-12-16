@@ -2,10 +2,12 @@ import { soloWorkspace } from "./chatWorkspace.ts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  DEFAULT_SPLIT_RATIOS,
   HALF_TILE_BREAKPOINT_PX,
   MIN_MAIN_WIDTH_PX,
   NAV_SPINE_WIDTH_PX,
   RIGHT_PANEL_OVERLAY_BREAKPOINT_PX,
+  adjustSplitRatios,
   canPinLibrary,
   SYNAPSE_STAGE_WITH_NAV_MIN_PX,
   TOPBAR_COMPACT_BREAKPOINT_PX,
@@ -14,6 +16,7 @@ import {
   resolveEffectiveFleetOpen,
   resolveSpatialGridPreset,
   resolveSynapseRightPanels,
+  splitGridTemplateColumns,
   type SpatialLayoutInput,
   type SpatialLayoutState,
 } from "./workspaceLayout.ts";
@@ -508,5 +511,23 @@ describe("workspaceLayout", () => {
     expect(resolveEffectiveFleetOpen(1280, 0, true)).toBe(true);
 
     expect(readViewportWidth()).toBeGreaterThan(0);
+  });
+
+  it("adjustSplitRatios clamps neighbor panes safely and splitGridTemplateColumns interleaves 8px splitters", () => {
+    expect(splitGridTemplateColumns(1, DEFAULT_SPLIT_RATIOS)).toBe("minmax(0,1fr)");
+    expect(splitGridTemplateColumns(2, DEFAULT_SPLIT_RATIOS)).toBe(
+      "minmax(0,1fr) 8px minmax(0,1fr)",
+    );
+    expect(splitGridTemplateColumns(3, DEFAULT_SPLIT_RATIOS)).toBe(
+      "minmax(0,1fr) 8px minmax(0,1fr) 8px minmax(0,1fr)",
+    );
+
+    const wider = adjustSplitRatios([1, 1], 0, 200, 1200, 340);
+    expect(wider[0]!).toBeGreaterThan(wider[1]!);
+
+    // Extreme drag clamps cleanly so neither pane collapses below minWidth.
+    const clamped = adjustSplitRatios([1, 1], 0, 5000, 1000, 340);
+    const total = clamped[0]! + clamped[1]!;
+    expect((clamped[1]! / total) * (1000 - 24)).toBeGreaterThanOrEqual(339);
   });
 });

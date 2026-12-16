@@ -29,6 +29,127 @@ export interface UnifiedDiffViewProps {
 const DIFF_FOLD_THRESHOLD = 120;
 const DIFF_HIGHLIGHT_MAX_LINES = 400;
 const DIFF_HIGHLIGHT_MAX_CHARS = 64_000;
+const INTRA_LINE_MAX_CHARS = 400;
+
+interface CharRange {
+  readonly start: number;
+  readonly end: number;
+}
+
+/** Computes a single changed span between paired del/add lines by common prefix/suffix trimming. */
+export function computeIntraLineDiffPair(
+  oldText: string,
+  newText: string,
+): { readonly oldRange: CharRange | null; readonly newRange: CharRange | null } {
+  if (
+    oldText === newText ||
+    oldText.length === 0 ||
+    newText.length === 0 ||
+    oldText.length > INTRA_LINE_MAX_CHARS ||
+    newText.length > INTRA_LINE_MAX_CHARS
+  ) {
+    return { oldRange: null, newRange: null };
+  }
+  const minLen = Math.min(oldText.length, newText.length);
+  let prefix = 0;
+  while (prefix < minLen && oldText.charCodeAt(prefix) === newText.charCodeAt(prefix)) {
+    prefix += 1;
+  }
+  let suffix = 0;
+  while (
+    suffix < minLen - prefix &&
+    oldText.charCodeAt(oldText.length - 1 - suffix) ===
+      newText.charCodeAt(newText.length - 1 - suffix)
+  ) {
+    suffix += 1;
+  }
+  // Skip highlighting if almost the entire line changed (noise) or nothing changed.
+  const shared = prefix + suffix;
+  if (shared < 2 || shared * 3 < minLen) {
+    return { oldRange: null, newRange: null };
+  }
+  const oldEnd = oldText.length - suffix;
+  const newEnd = newText.length - suffix;
+  return {
+    oldRange: oldEnd > prefix ? { start: prefix, end: oldEnd } : null,
+    newRange: newEnd > prefix ? { start: prefix, end: newEnd } : null,
+  };
+}
+
+function decodeEntityLength(html: string, pos: number): number {
+  const semi = html.indexOf(";", pos + 1);
+  if (semi !== -1 && semi - pos <= 10) {
+    return semi - pos + 1;
+  }
+  return 1;
+}
+
+/** Wraps plain-text character range [start, end) inside sanitized HTML without splitting tags or entities. */
+export function injectIntraLineMarkIntoHtml(
+  html: string,
+  range: CharRange,
+  className: string,
+): string {
+  const { start, end } = range;
+  if (end <= start) return html;
+  let out = "";
+  let textOffset = 0;
+  let inMark = false;
+  let i = 0;
+  const openTag = `<mark class="${className}">`;
+  const closeTag = "</mark>";
+
+  while (i < html.length) {
+    const ch = html[i]!;
+    if (ch === "<") {
+      const gt = html.indexOf(">", i + 1);
+      if (gt === -1) break;
+      const tag = html.slice(i, gt + 1);
+      if (inMark) {
+        out += closeTag + tag + openTag;
+      } else {
+        out += tag;
+      }
+      i = gt + 1;
+      continue;
+    }
+    const tokenLen = ch === "&" ? decodeEntityLength(html, i) : 1;
+    const token = html.slice(i, i + tokenLen);
+    if (!inMark && textOffset >= start && textOffset < end) {
+      out += openTag;
+      inMark = true;
+    }
+    out += token;
+    textOffset += 1;
+    if (inMark && textOffset >= end) {
+      out += closeTag;
+      inMark = false;
+    }
+    i += tokenLen;
+  }
+  if (inMark) {
+    out += closeTag;
+  }
+  return out;
+}
+
+function splitDiffPath(filePath: string): { readonly dir: string; readonly base: string } {
+  const slash = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
+  if (slash < 0) return { dir: "", base: filePath };
+  return { dir: filePath.slice(0, slash + 1), base: filePath.slice(slash + 1) };
+}
+
+function renderPlainIntraLine(text: string, range: CharRange | null, className: string) {
+  if (text.length === 0) return " ";
+  if (range === null) return text;
+  return (
+    <>
+      {text.slice(0, range.start)}
+      <mark className={className}>{text.slice(range.start, range.end)}</mark>
+      {text.slice(range.end)}
+    </>
+  );
+}
 const PLAIN_DIFF_EXTENSIONS = new Set(["txt", "text", "plain", "log", "lock"]);
 const DIFF_EXT_ALIASES: ReadonlyMap<string, string> = new Map([
   ["pyi", "py"],
@@ -515,7 +636,9 @@ export const UnifiedDiffView = memo(function UnifiedDiffView({
   onOpenFile,
 }: UnifiedDiffViewProps) {
   const t = useT("timeline");
-  const [wrapped, setWrapped] = useState(false);
+  const [wrappedOverride, setWrappedOverride] = useState<boolean | null>(null);
+  const wrapped = wrappedOverride === true;
+  const wrapAuto = wrappedOverride === null;
   const { copied, copy } = useCopyFeedback(1_600);
   const [showFull, setShowFull] = useState(false);
   const [highlightsEngine, setHighlightsEngine] = useState<HighlightsEngine | null>(() =>
@@ -550,6 +673,39 @@ export const UnifiedDiffView = memo(function UnifiedDiffView({
     () => (isFoldable && !showFull ? parsedLines.slice(0, DIFF_FOLD_THRESHOLD) : parsedLines),
     [isFoldable, parsedLines, showFull],
   );
+
+  const intraLineRanges = useMemo(() => {
+    const map = new Map<number, CharRange>();
+    let index = 0;
+    while (index < visibleLines.length) {
+      if (visibleLines[index]!.kind !== "del") {
+        index += 1;
+        continue;
+      }
+      const delStart = index;
+      while (index < visibleLines.length && visibleLines[index]!.kind === "del") {
+        index += 1;
+      }
+      const delCount = index - delStart;
+      const addStart = index;
+      while (index < visibleLines.length && visibleLines[index]!.kind === "add") {
+        index += 1;
+      }
+      const addCount = index - addStart;
+      const pairCount = Math.min(delCount, addCount);
+      for (let offset = 0; offset < pairCount; offset += 1) {
+        const delIdx = delStart + offset;
+        const addIdx = addStart + offset;
+        const { oldRange, newRange } = computeIntraLineDiffPair(
+          visibleLines[delIdx]!.text,
+          visibleLines[addIdx]!.text,
+        );
+        if (oldRange !== null) map.set(delIdx, oldRange);
+        if (newRange !== null) map.set(addIdx, newRange);
+      }
+    }
+    return map;
+  }, [visibleLines]);
 
   const shouldHighlight = useMemo(() => {
     if (
@@ -595,21 +751,39 @@ export const UnifiedDiffView = memo(function UnifiedDiffView({
     return null;
   }
 
+  const pathParts = fileName ? splitDiffPath(fileName) : null;
+
   return (
-    <div className="group/diff overflow-hidden rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-code)] shadow-[var(--edge-light)]">
-      <div className="flex h-7 items-center justify-between gap-2 px-3 text-[11px] text-[var(--ink-muted)]">
+    <div className="group/diff rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-code)] shadow-[var(--edge-light)]">
+      <div className="cockpit-diff-header flex h-7 items-center justify-between gap-2 rounded-t-[calc(var(--radius-card)-1px)] px-3 text-[11px] text-[var(--ink-muted)]">
         <div className="flex min-w-0 items-center gap-2">
-          {fileName ? (
+          {pathParts ? (
             onOpenFile ? (
               <button
                 type="button"
-                onClick={() => onOpenFile(fileName)}
-                className="truncate cursor-pointer font-mono text-[var(--ink-secondary)] underline decoration-[var(--hairline-strong)] hover:text-[var(--ink-primary)] hover:decoration-[var(--ink-primary)]"
+                onClick={() => onOpenFile(fileName!)}
+                title={fileName!}
+                className="inline-flex min-w-0 max-w-full cursor-pointer items-baseline font-mono text-[var(--ink-secondary)] underline decoration-[var(--hairline-strong)] hover:text-[var(--ink-primary)] hover:decoration-[var(--ink-primary)]"
               >
-                {fileName}
+                {pathParts.dir ? (
+                  <span className="min-w-0 truncate text-[var(--ink-muted)]">{pathParts.dir}</span>
+                ) : null}
+                <span className="shrink-0 font-medium text-[var(--ink-primary)]">
+                  {pathParts.base}
+                </span>
               </button>
             ) : (
-              <span className="truncate font-mono text-[var(--ink-secondary)]">{fileName}</span>
+              <span
+                title={fileName!}
+                className="inline-flex min-w-0 max-w-full items-baseline font-mono text-[var(--ink-secondary)]"
+              >
+                {pathParts.dir ? (
+                  <span className="min-w-0 truncate text-[var(--ink-muted)]">{pathParts.dir}</span>
+                ) : null}
+                <span className="shrink-0 font-medium text-[var(--ink-primary)]">
+                  {pathParts.base}
+                </span>
+              </span>
             )
           ) : (
             <span className="font-mono">{t("diff")}</span>
@@ -635,7 +809,7 @@ export const UnifiedDiffView = memo(function UnifiedDiffView({
         >
           <button
             type="button"
-            onClick={() => setWrapped((prev) => !prev)}
+            onClick={() => setWrappedOverride((prev) => !(prev ?? false))}
             aria-label={t("Toggle diff wrap")}
             aria-pressed={wrapped}
             className={`inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] ${
@@ -666,24 +840,40 @@ export const UnifiedDiffView = memo(function UnifiedDiffView({
         </div>
       </div>
 
-      <div className={`cockpit-diff overflow-auto ${showFull ? "" : "max-h-96"}`}>
+      <div
+        data-wrapped={wrapped ? "true" : undefined}
+        data-wrap-auto={wrapAuto ? "true" : undefined}
+        className={`cockpit-diff overflow-auto rounded-b-[calc(var(--radius-card)-1px)] ${showFull ? "" : "max-h-96"}`}
+      >
         {visibleLines.map((line, index) => {
-          const highlightedHtml = line.text.length > 0 ? highlightedLineMap?.get(index) : undefined;
+          const intraRange = intraLineRanges.get(index) ?? null;
+          const wordMarkClass =
+            line.kind === "add" ? "cockpit-diff-word-add" : "cockpit-diff-word-del";
+          const rawHighlightedHtml =
+            line.text.length > 0 ? highlightedLineMap?.get(index) : undefined;
+          const highlightedHtml =
+            rawHighlightedHtml !== undefined && intraRange !== null
+              ? injectIntraLineMarkIntoHtml(rawHighlightedHtml, intraRange, wordMarkClass)
+              : rawHighlightedHtml;
+          const singleLineNum = line.kind === "del" ? line.oldLine : (line.newLine ?? line.oldLine);
           return (
             <div key={line.key} className={`cockpit-diff-line ${lineKindClass(line.kind)}`}>
               {diffStr ? (
                 <>
-                  <span className="w-9 shrink-0 select-none px-1.5 text-right tabular-nums text-[var(--ink-muted)]">
+                  <span className="cockpit-diff-gutter-old w-9 shrink-0 select-none px-1.5 text-right tabular-nums text-[var(--ink-muted)]">
                     {line.oldLine ?? ""}
                   </span>
-                  <span className="w-9 shrink-0 select-none border-r border-[var(--hairline-subtle)] px-1.5 text-right tabular-nums text-[var(--ink-muted)]">
+                  <span className="cockpit-diff-gutter-new w-9 shrink-0 select-none border-r border-[var(--hairline-subtle)] px-1.5 text-right tabular-nums text-[var(--ink-muted)]">
                     {line.newLine ?? ""}
+                  </span>
+                  <span className="cockpit-diff-gutter-single w-9 shrink-0 select-none border-r border-[var(--hairline-subtle)] px-1.5 text-right tabular-nums text-[var(--ink-muted)]">
+                    {singleLineNum ?? ""}
                   </span>
                 </>
               ) : null}
               {line.kind === "hunk" || line.kind === "meta" ? (
                 <span
-                  className={`min-w-0 flex-1 px-2 ${
+                  className={`cockpit-diff-code min-w-0 flex-1 px-2 ${
                     wrapped ? "whitespace-pre-wrap break-words" : "whitespace-pre"
                   }`}
                 >
@@ -696,18 +886,18 @@ export const UnifiedDiffView = memo(function UnifiedDiffView({
                   </span>
                   {highlightedHtml !== undefined ? (
                     <span
-                      className={`cockpit-diff-code-hl min-w-0 flex-1 pr-3 ${
+                      className={`cockpit-diff-code cockpit-diff-code-hl min-w-0 flex-1 pr-3 ${
                         wrapped ? "whitespace-pre-wrap break-words" : "whitespace-pre"
                       }`}
                       dangerouslySetInnerHTML={{ __html: highlightedHtml }}
                     />
                   ) : (
                     <span
-                      className={`min-w-0 flex-1 pr-3 ${
+                      className={`cockpit-diff-code min-w-0 flex-1 pr-3 ${
                         wrapped ? "whitespace-pre-wrap break-words" : "whitespace-pre"
                       }`}
                     >
-                      {line.text.length > 0 ? line.text : " "}
+                      {renderPlainIntraLine(line.text, intraRange, wordMarkClass)}
                     </span>
                   )}
                 </>
@@ -721,7 +911,7 @@ export const UnifiedDiffView = memo(function UnifiedDiffView({
         <button
           type="button"
           onClick={() => setShowFull((prev) => !prev)}
-          className="flex w-full cursor-pointer items-center justify-center border-t border-[var(--hairline-subtle)] py-1.5 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+          className="flex w-full cursor-pointer items-center justify-center rounded-b-[calc(var(--radius-card)-1px)] border-t border-[var(--hairline-subtle)] py-1.5 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
         >
           {showFull
             ? t("Collapse diff")

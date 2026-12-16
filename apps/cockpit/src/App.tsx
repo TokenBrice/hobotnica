@@ -24,6 +24,7 @@ import { useThreadDispatch } from "./state/useThreadDispatch.ts";
 import { AlertTriangle, PanelLeft, PanelLeftOpen, X } from "lucide-react";
 import {
   Activity,
+  Fragment,
   Suspense,
   useMemo,
   useCallback,
@@ -32,6 +33,7 @@ import {
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type RefObject,
   type ReactNode,
 } from "react";
@@ -147,17 +149,23 @@ import {
   useContextMenuState,
 } from "./state/contextMenu.ts";
 import {
+  DEFAULT_SPLIT_RATIOS,
   HALF_TILE_BREAKPOINT_PX,
   PANE_GAP_PX,
+  adjustSplitRatios,
   canPinLibrary,
   visiblePanes,
   TOPBAR_COMPACT_BREAKPOINT_PX,
+  readPersistedSplitRatios,
   readViewportWidth,
   resolveCompactMonitorVisible,
   resolveEffectiveFleetOpen,
   resolveSpatialGridPreset,
+  splitGridTemplateColumns,
   splitStageWidth,
   resolveSynapseRightPanels,
+  writePersistedSplitRatios,
+  type SplitRatiosMap,
 } from "./state/workspaceLayout.ts";
 
 interface LightboxState {
@@ -359,6 +367,16 @@ function CockpitWorkspace() {
   const [draftProjectId, setDraftProjectId] = useState<string | null>(null);
   const [draftSelectionNonce, setDraftSelectionNonce] = useState(0);
   const [modelPickerOpenNonce, setModelPickerOpenNonce] = useState(0);
+  const [paneFindThreadId, setPaneFindThreadId] = useState<string | null>(null);
+  const [paneFindFocusNonce, setPaneFindFocusNonce] = useState(0);
+  const paneFindThreadIdRef = useRef<string | null>(null);
+  const changePaneFindThreadId = useCallback((nextId: string | null) => {
+    paneFindThreadIdRef.current = nextId;
+    setPaneFindThreadId(nextId);
+  }, []);
+  const [splitRatios, setSplitRatios] = useState<SplitRatiosMap>(readPersistedSplitRatios);
+  const [draggingSplitterIndex, setDraggingSplitterIndex] = useState<number | null>(null);
+  const splitGridRef = useRef<HTMLDivElement | null>(null);
   const [expandedErrorText, setExpandedErrorText] = useState<string | null>(null);
   const [lightbox, setLightbox] = useState<LightboxState | null>(null);
   const contextMenu = useContextMenuState();
@@ -666,7 +684,7 @@ function CockpitWorkspace() {
         return true;
       }
 
-      if (command === "search") {
+      const openLibrarySearch = () => {
         pendingComposerFocusRef.current = null;
         if (!canPinLibrary(viewportWidthNow, currentState.workspace)) {
           const nextOpen = !currentState.navOverlayOpen;
@@ -679,6 +697,53 @@ function CockpitWorkspace() {
             if (currentState.navOverlayOpen) currentState.setNavOverlayOpen(false);
           }
           focusPanelWhenMounted(navSearchRef, true);
+        }
+      };
+
+      if (command === "search") {
+        // Alt+1 opens the Threads library search directly; Ctrl+F opens active-pane Find first,
+        // and a second Ctrl+F escalates to the Threads library search.
+        const canOpenPaneFind =
+          !shortcut.altKey &&
+          currentState.activeLens === "synapse" &&
+          !currentState.compareOpen &&
+          currentThreadId !== null;
+        if (canOpenPaneFind && paneFindThreadIdRef.current !== currentThreadId) {
+          changePaneFindThreadId(currentThreadId);
+          setPaneFindFocusNonce((prev) => prev + 1);
+          return true;
+        }
+        if (paneFindThreadIdRef.current !== null) {
+          changePaneFindThreadId(null);
+        }
+        openLibrarySearch();
+        return true;
+      }
+
+      if (command === "nextPane" || command === "prevPane") {
+        if (currentState.activeLens !== "synapse" || currentState.workspace.order.length < 2) {
+          return false;
+        }
+        const items = currentState.workspace.order;
+        const delta = command === "nextPane" ? 1 : -1;
+        const nextId =
+          items[
+            (items.indexOf(currentState.activeThreadId) + delta + items.length) % items.length
+          ] ?? null;
+        const activeEl = document.activeElement;
+        const inTimeline =
+          activeEl instanceof Element && activeEl.closest("[data-thread-timeline]") !== null;
+        currentState.selectThread(nextId);
+        if (inTimeline && nextId !== null) {
+          pendingComposerFocusRef.current = null;
+          requestAnimationFrame(() => {
+            const pane = Array.from(
+              document.querySelectorAll<HTMLElement>("[data-chat-pane]"),
+            ).find((el) => el.getAttribute("data-chat-pane") === nextId);
+            pane?.querySelector<HTMLElement>('[data-thread-timeline] [role="region"]')?.focus();
+          });
+        } else {
+          focusComposerAfterRender(nextId);
         }
         return true;
       }
@@ -820,7 +885,7 @@ function CockpitWorkspace() {
       }
       return false;
     },
-    [focusComposerAfterRender, lightbox, openModelPicker, toggleFocus],
+    [changePaneFindThreadId, focusComposerAfterRender, lightbox, openModelPicker, toggleFocus],
   );
 
   const lightboxOpenRef = useRef(false);
@@ -879,6 +944,17 @@ function CockpitWorkspace() {
         return true;
       }
       if (cancelActiveVoiceCapture()) return true;
+      if (paneFindThreadIdRef.current !== null) {
+        const closingId = paneFindThreadIdRef.current;
+        changePaneFindThreadId(null);
+        const pane = Array.from(document.querySelectorAll<HTMLElement>("[data-chat-pane]")).find(
+          (el) => el.getAttribute("data-chat-pane") === closingId,
+        );
+        pane?.querySelector<HTMLElement>('[data-thread-timeline] [role="region"]')?.focus({
+          preventScroll: true,
+        });
+        return true;
+      }
       if (isEditableElement(target)) return false;
       if (currentState.compareOpen) {
         currentState.setCompareOpen(false);
@@ -944,7 +1020,7 @@ function CockpitWorkspace() {
       }
       return false;
     },
-    [changeFanOpen, setLightbox],
+    [changeFanOpen, changePaneFindThreadId, setLightbox],
   );
 
   // Registered once at mount so this window capture listener runs before layer-local Escape
@@ -1131,6 +1207,86 @@ function CockpitWorkspace() {
     },
     [focusComposerAfterRender],
   );
+  const closePaneFind = useCallback(() => {
+    const closingId = paneFindThreadIdRef.current;
+    changePaneFindThreadId(null);
+    if (closingId !== null) {
+      const pane = Array.from(document.querySelectorAll<HTMLElement>("[data-chat-pane]")).find(
+        (el) => el.getAttribute("data-chat-pane") === closingId,
+      );
+      pane?.querySelector<HTMLElement>('[data-thread-timeline] [role="region"]')?.focus({
+        preventScroll: true,
+      });
+    }
+  }, [changePaneFindThreadId]);
+
+  const openAllThreadsSearch = useCallback(() => {
+    changePaneFindThreadId(null);
+    const state = useCockpitStore.getState();
+    const width = readViewportWidth();
+    pendingComposerFocusRef.current = null;
+    if (!canPinLibrary(width, state.workspace)) {
+      state.setNavOverlayOpen(true);
+      focusPanelWhenMounted(navSearchRef, true);
+    } else {
+      if (state.activeLens !== "synapse") state.setActiveLens("synapse");
+      if (state.uiPrefs.sidebarCollapsed || state.workspace.order.length > 1) {
+        state.setSidebarCollapsed(false);
+        if (state.navOverlayOpen) state.setNavOverlayOpen(false);
+      }
+      focusPanelWhenMounted(navSearchRef, true);
+    }
+  }, [changePaneFindThreadId]);
+
+  const updateSplitTuple = useCallback((count: 2 | 3, leftIndex: number, deltaPx: number) => {
+    const gridWidth = splitGridRef.current?.clientWidth || readViewportWidth();
+    setSplitRatios((previous) => {
+      const nextTuple = adjustSplitRatios(previous[count], leftIndex, deltaPx, gridWidth);
+      const updated: SplitRatiosMap =
+        count === 2
+          ? { ...previous, 2: [nextTuple[0]!, nextTuple[1]!] as const }
+          : { ...previous, 3: [nextTuple[0]!, nextTuple[1]!, nextTuple[2]!] as const };
+      writePersistedSplitRatios(updated);
+      return updated;
+    });
+  }, []);
+
+  const resetSplitTuple = useCallback((count: 2 | 3) => {
+    setSplitRatios((previous) => {
+      const updated: SplitRatiosMap =
+        count === 2
+          ? { ...previous, 2: DEFAULT_SPLIT_RATIOS[2] }
+          : { ...previous, 3: DEFAULT_SPLIT_RATIOS[3] };
+      writePersistedSplitRatios(updated);
+      return updated;
+    });
+  }, []);
+
+  const handleSplitterPointerDown = useCallback(
+    (count: 2 | 3, leftIndex: number, event: ReactPointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      let lastX = event.clientX;
+      setDraggingSplitterIndex(leftIndex);
+      const handleMove = (moveEvent: PointerEvent) => {
+        const delta = moveEvent.clientX - lastX;
+        if (delta === 0) return;
+        lastX = moveEvent.clientX;
+        updateSplitTuple(count, leftIndex, delta);
+      };
+      const handleUp = () => {
+        setDraggingSplitterIndex(null);
+        window.removeEventListener("pointermove", handleMove);
+        window.removeEventListener("pointerup", handleUp);
+        window.removeEventListener("pointercancel", handleUp);
+      };
+      window.addEventListener("pointermove", handleMove);
+      window.addEventListener("pointerup", handleUp);
+      window.addEventListener("pointercancel", handleUp);
+    },
+    [updateSplitTuple],
+  );
+
   const handleOpenStage = useCallback(() => {
     const state = useCockpitStore.getState();
     if (state.activeThreadId === null) return;
@@ -1432,16 +1588,22 @@ function CockpitWorkspace() {
                 <main className="flex h-full min-h-0 min-w-0 flex-col bg-[var(--surface-canvas)]">
                   {!isFullLensActive && layout.showStream ? topBanners : null}
                   <div
+                    ref={splitGridRef}
                     className="grid min-h-0 min-w-0 flex-1"
                     data-thread-panes={visible.length}
                     style={{
-                      gridTemplateColumns: `repeat(${visible.length}, minmax(0,1fr))`,
+                      gridTemplateColumns: splitGridTemplateColumns(visible.length, splitRatios),
                       gridTemplateRows: "minmax(0,1fr)",
-                      ...(visible.length > 1 ? { padding: PANE_GAP_PX, gap: PANE_GAP_PX } : {}),
+                      ...(visible.length > 1 ? { padding: PANE_GAP_PX } : {}),
                     }}
                   >
                     {workspace.order.map((id, index) => {
                       const active = activeThreadId === id;
+                      const visibleIndex = visible.indexOf(id);
+                      const showSplitterAfter =
+                        (visible.length === 2 || visible.length === 3) &&
+                        visibleIndex >= 0 &&
+                        visibleIndex < visible.length - 1;
                       const activate = (event?: {
                         target: EventTarget | null;
                         currentTarget?: EventTarget | null;
@@ -1460,151 +1622,195 @@ function CockpitWorkspace() {
                         }
                       };
                       return (
-                        <Activity
-                          key={id === null ? "draft" : "thread:" + id}
-                          mode={visible.includes(id) ? "visible" : "hidden"}
-                        >
-                          <section
-                            data-chat-pane={id ?? "draft"}
-                            data-pane-number={index + 1}
-                            data-pane-active={active}
-                            data-split={(split && !focusing) || undefined}
-                            aria-label={t("Conversation {count}", { count: index + 1 })}
-                            onFocusCapture={activate}
-                            onPointerDownCapture={activate}
-                            onClickCapture={activate}
-                            className="relative flex min-h-0 min-w-0 flex-col"
-                          >
-                            {id === null ? (
-                              <PanelErrorBoundary panelName={t("New Thread")} inline={true}>
-                                <Suspense
-                                  fallback={<div className="flex-1 bg-[var(--surface-canvas)]" />}
-                                >
-                                  <NewThreadDraft
-                                    preferredProjectId={draftProjectId}
-                                    preferredProjectNonce={draftSelectionNonce}
-                                    composerTextareaRef={
-                                      active ? composerTextareaRef : backgroundDraftRef
-                                    }
-                                    showNavToggle={!layout.showNavInline && !layout.showNavSpine}
-                                    isSidebarCollapsed={isDesktopSidebarCollapsed}
-                                    onOpenNav={handleOpenNav}
-                                    modelPickerOpenNonce={active ? modelPickerOpenNonce : 0}
-                                  />
-                                </Suspense>
-                              </PanelErrorBoundary>
-                            ) : active &&
-                              !split &&
-                              (!thread || unavailable || reconnectingThread) ? (
-                              <>
-                                {!layout.showNavInline && !layout.showNavSpine ? (
-                                  <header className="flex h-[var(--topbar-height)] shrink-0 items-center px-3.5">
-                                    <button
-                                      type="button"
-                                      onClick={handleOpenNav}
-                                      aria-label={t("Open navigation")}
-                                      className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                                    >
-                                      {isDesktopSidebarCollapsed ? (
-                                        <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
-                                      ) : (
-                                        <PanelLeft className="h-4 w-4" aria-hidden="true" />
-                                      )}
-                                    </button>
-                                  </header>
-                                ) : null}
-                                <div className="flex min-h-0 flex-1 items-start justify-center overflow-y-auto scrollbar-gutter-both p-4">
-                                  {unavailable || reconnectingThread ? (
-                                    <section className="w-full max-w-lg space-y-3 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-4">
-                                      <div
-                                        role={unavailable ? "alert" : "status"}
-                                        className="space-y-1"
+                        <Fragment key={id === null ? "draft" : "thread:" + id}>
+                          <Activity mode={visible.includes(id) ? "visible" : "hidden"}>
+                            <section
+                              data-chat-pane={id ?? "draft"}
+                              data-pane-number={index + 1}
+                              data-pane-active={active}
+                              data-split={(split && !focusing) || undefined}
+                              aria-label={t("Conversation {count}", { count: index + 1 })}
+                              onFocusCapture={activate}
+                              onPointerDownCapture={activate}
+                              onClickCapture={activate}
+                              className="relative flex min-h-0 min-w-0 flex-col"
+                            >
+                              {id === null ? (
+                                <PanelErrorBoundary panelName={t("New Thread")} inline={true}>
+                                  <Suspense
+                                    fallback={<div className="flex-1 bg-[var(--surface-canvas)]" />}
+                                  >
+                                    <NewThreadDraft
+                                      preferredProjectId={draftProjectId}
+                                      preferredProjectNonce={draftSelectionNonce}
+                                      composerTextareaRef={
+                                        active ? composerTextareaRef : backgroundDraftRef
+                                      }
+                                      showNavToggle={!layout.showNavInline && !layout.showNavSpine}
+                                      isSidebarCollapsed={isDesktopSidebarCollapsed}
+                                      onOpenNav={handleOpenNav}
+                                      modelPickerOpenNonce={active ? modelPickerOpenNonce : 0}
+                                    />
+                                  </Suspense>
+                                </PanelErrorBoundary>
+                              ) : active &&
+                                !split &&
+                                (!thread || unavailable || reconnectingThread) ? (
+                                <>
+                                  {!layout.showNavInline && !layout.showNavSpine ? (
+                                    <header className="flex h-[var(--topbar-height)] shrink-0 items-center px-3.5">
+                                      <button
+                                        type="button"
+                                        onClick={handleOpenNav}
+                                        aria-label={t("Open navigation")}
+                                        className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                                       >
-                                        <h1 className="text-sm font-semibold">
-                                          {t(
-                                            unavailable ? "Thread unavailable" : "Reconnecting...",
-                                          )}
-                                        </h1>
-                                        {unavailable ? (
-                                          <p className="text-xs break-words text-[var(--ink-secondary)]">
-                                            {threadError}
-                                          </p>
-                                        ) : null}
-                                      </div>
-                                      <div className="flex flex-wrap gap-1.5">
-                                        <button
-                                          type="button"
-                                          onClick={() => selectThread(activeThreadId)}
-                                          className="cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-xs font-medium hover:border-[var(--ink-secondary)]"
+                                        {isDesktopSidebarCollapsed ? (
+                                          <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
+                                        ) : (
+                                          <PanelLeft className="h-4 w-4" aria-hidden="true" />
+                                        )}
+                                      </button>
+                                    </header>
+                                  ) : null}
+                                  <div className="flex min-h-0 flex-1 items-start justify-center overflow-y-auto scrollbar-gutter-both p-4">
+                                    {unavailable || reconnectingThread ? (
+                                      <section className="w-full max-w-lg space-y-3 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-4">
+                                        <div
+                                          role={unavailable ? "alert" : "status"}
+                                          className="space-y-1"
                                         >
-                                          {t("Retry")}
-                                        </button>
-                                        {unavailable ? (
+                                          <h1 className="text-sm font-semibold">
+                                            {t(
+                                              unavailable
+                                                ? "Thread unavailable"
+                                                : "Reconnecting...",
+                                            )}
+                                          </h1>
+                                          {unavailable ? (
+                                            <p className="text-xs break-words text-[var(--ink-secondary)]">
+                                              {threadError}
+                                            </p>
+                                          ) : null}
+                                        </div>
+                                        <div className="flex flex-wrap gap-1.5">
                                           <button
                                             type="button"
-                                            onClick={() => selectThread(null)}
-                                            className="cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                                            onClick={() => selectThread(activeThreadId)}
+                                            className="cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-xs font-medium hover:border-[var(--ink-secondary)]"
                                           >
-                                            {t("New thread")}
+                                            {t("Retry")}
                                           </button>
-                                        ) : null}
-                                      </div>
-                                    </section>
-                                  ) : (
-                                    <p role="status" className="text-xs text-[var(--ink-muted)]">
-                                      {t("Loading thread...")}
-                                    </p>
-                                  )}
-                                </div>
-                              </>
-                            ) : (
-                              <PanelErrorBoundary
-                                panelName={t("Stream")}
-                                placement="main"
-                                resetKey={id}
-                              >
-                                <Suspense fallback={<div className="flex-1" />}>
-                                  <ChatPane
-                                    threadId={id}
-                                    active={active}
-                                    errorBanner={null}
-                                    pendingComposerFocusRef={pendingComposerFocusRef}
-                                    header={{
-                                      isHalfTile: layout.isHalfTile,
-                                      inspectorVisible: active && layout.showInspector,
-                                      synapseStageInline: active && showInlineSynapseStage,
-                                      showNavToggle:
-                                        !layout.showNavInline && !layout.showNavSpine && !split,
-                                      isSidebarCollapsed: isDesktopSidebarCollapsed,
-                                      onOpenNav: handleOpenNav,
-                                      topbarSlot:
-                                        active && streamFused ? topbarStreamSlot : undefined,
-                                    }}
-                                    fleetVisible={
-                                      active && (showInlineSynapseStage || layout.showFleet)
-                                    }
-                                    onOpenCompactStage={
-                                      active && !focusing && showCompactMonitor
-                                        ? handleOpenStage
-                                        : undefined
-                                    }
-                                    rightColumnVisible={active && layout.showRightColumn}
-                                    onOpenImage={handleOpenImage}
-                                    onForwardedShortcut={(event) => {
-                                      activate();
-                                      if (useCockpitStore.getState().activeThreadId === id)
-                                        handleForwardedShortcut(event);
-                                    }}
-                                    focusComposer={focusComposerAfterRender}
-                                    activeRef={composerTextareaRef}
-                                    onQuoteTarget={quoteInto}
-                                    modelPickerOpenNonce={modelPickerOpenNonce}
-                                  />
-                                </Suspense>
-                              </PanelErrorBoundary>
-                            )}
-                          </section>
-                        </Activity>
+                                          {unavailable ? (
+                                            <button
+                                              type="button"
+                                              onClick={() => selectThread(null)}
+                                              className="cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                                            >
+                                              {t("New thread")}
+                                            </button>
+                                          ) : null}
+                                        </div>
+                                      </section>
+                                    ) : (
+                                      <p role="status" className="text-xs text-[var(--ink-muted)]">
+                                        {t("Loading thread...")}
+                                      </p>
+                                    )}
+                                  </div>
+                                </>
+                              ) : (
+                                <PanelErrorBoundary
+                                  panelName={t("Stream")}
+                                  placement="main"
+                                  resetKey={id}
+                                >
+                                  <Suspense fallback={<div className="flex-1" />}>
+                                    <ChatPane
+                                      threadId={id}
+                                      active={active}
+                                      errorBanner={null}
+                                      pendingComposerFocusRef={pendingComposerFocusRef}
+                                      header={{
+                                        isHalfTile: layout.isHalfTile,
+                                        inspectorVisible: active && layout.showInspector,
+                                        synapseStageInline: active && showInlineSynapseStage,
+                                        showNavToggle:
+                                          !layout.showNavInline && !layout.showNavSpine && !split,
+                                        isSidebarCollapsed: isDesktopSidebarCollapsed,
+                                        onOpenNav: handleOpenNav,
+                                        topbarSlot:
+                                          active && streamFused ? topbarStreamSlot : undefined,
+                                      }}
+                                      fleetVisible={
+                                        active && (showInlineSynapseStage || layout.showFleet)
+                                      }
+                                      onOpenCompactStage={
+                                        active && !focusing && showCompactMonitor
+                                          ? handleOpenStage
+                                          : undefined
+                                      }
+                                      rightColumnVisible={active && layout.showRightColumn}
+                                      onOpenImage={handleOpenImage}
+                                      onForwardedShortcut={(event) => {
+                                        activate();
+                                        if (useCockpitStore.getState().activeThreadId === id)
+                                          handleForwardedShortcut(event);
+                                      }}
+                                      focusComposer={focusComposerAfterRender}
+                                      activeRef={composerTextareaRef}
+                                      onQuoteTarget={quoteInto}
+                                      modelPickerOpenNonce={modelPickerOpenNonce}
+                                      findOpen={paneFindThreadId === id}
+                                      findFocusNonce={
+                                        paneFindThreadId === id ? paneFindFocusNonce : 0
+                                      }
+                                      onCloseFind={closePaneFind}
+                                      onOpenAllThreadsSearch={openAllThreadsSearch}
+                                    />
+                                  </Suspense>
+                                </PanelErrorBoundary>
+                              )}
+                            </section>
+                          </Activity>
+                          {showSplitterAfter ? (
+                            <div
+                              role="separator"
+                              tabIndex={0}
+                              aria-orientation="vertical"
+                              aria-label={t("Resize pane {left} and pane {right}", {
+                                left: visibleIndex + 1,
+                                right: visibleIndex + 2,
+                              })}
+                              title={t("Drag to resize panes; double-click to reset")}
+                              data-pane-splitter={visibleIndex}
+                              data-dragging={
+                                draggingSplitterIndex === visibleIndex ? "true" : undefined
+                              }
+                              className="pane-splitter"
+                              onPointerDown={(event) =>
+                                handleSplitterPointerDown(
+                                  visible.length as 2 | 3,
+                                  visibleIndex,
+                                  event,
+                                )
+                              }
+                              onDoubleClick={() => resetSplitTuple(visible.length as 2 | 3)}
+                              onKeyDown={(event) => {
+                                if (event.key === "ArrowLeft") {
+                                  event.preventDefault();
+                                  updateSplitTuple(visible.length as 2 | 3, visibleIndex, -24);
+                                } else if (event.key === "ArrowRight") {
+                                  event.preventDefault();
+                                  updateSplitTuple(visible.length as 2 | 3, visibleIndex, 24);
+                                } else if (event.key === "Home" || event.key === "Enter") {
+                                  event.preventDefault();
+                                  resetSplitTuple(visible.length as 2 | 3);
+                                }
+                              }}
+                            />
+                          ) : null}
+                        </Fragment>
                       );
                     })}
                   </div>

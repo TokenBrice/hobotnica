@@ -238,4 +238,63 @@ describe("unified thread context menu builder", () => {
     selectItem(menu.items, "Copy message");
     expect(writeText).toHaveBeenCalledWith("Inherited parent prompt");
   });
+
+  it("copies responses from an inactive split pane via rootThreadsById instead of activeThread", () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    useCockpitStore.setState({
+      activeThreadId: "active",
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "active",
+        projection: {
+          thread: { ...makeMenuThread("active"), lastVisitedAt: null },
+          turnItems: [
+            {
+              id: "shared-id",
+              type: "assistant_message",
+              text: "Active pane response",
+              updatedAt: T0,
+            },
+          ],
+          visibleTurnItems: [],
+        } as unknown as WireOrchestrationV2ThreadProjection,
+      },
+      rootThreadsById: {
+        settled: {
+          ...createInitialActiveThreadState(),
+          threadId: "settled",
+          projection: {
+            thread: { ...makeMenuThread("settled"), lastVisitedAt: null },
+            turnItems: [
+              {
+                id: "shared-id",
+                type: "assistant_message",
+                text: "Inactive split pane response",
+                updatedAt: T0,
+              },
+            ],
+            visibleTurnItems: [],
+          } as unknown as WireOrchestrationV2ThreadProjection,
+        },
+      },
+    });
+
+    const paneEl = document.createElement("div");
+    paneEl.setAttribute("data-chat-pane", "settled");
+    const messageEl = document.createElement("div");
+    messageEl.setAttribute("data-message-role", "assistant");
+    messageEl.setAttribute("data-message-item-id", "shared-id");
+    paneEl.appendChild(messageEl);
+
+    const menu = resolveContextMenuContent({
+      kind: "workspace",
+      target: messageEl,
+      isDesktopSidebarCollapsed: false,
+      onStartDraft: vi.fn(),
+    });
+    expect(menu.label).toBe("Message actions");
+    selectItem(menu.items, "Copy response");
+    expect(writeText).toHaveBeenCalledWith("Inactive split pane response");
+  });
 });

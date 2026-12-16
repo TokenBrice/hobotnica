@@ -129,4 +129,7 @@ export default {
   Menu: "Мени",
   "Command fan": "Лепеза команди",
   "Save as roster": "Сачувај као састав",
+  "Resize pane {left} and pane {right}": "Промени ширину панела {left} и панела {right}",
+  "Drag to resize panes; double-click to reset":
+    "Превуците да промените ширину панела; двоструки клик враћа једнаке ширине",
 } satisfies Messages;

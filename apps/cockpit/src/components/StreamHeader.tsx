@@ -506,7 +506,7 @@ export const StreamHeader = memo(function StreamHeader({
             type="button"
             onClick={startEditingTitle}
             aria-label={t("Rename thread")}
-            className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] opacity-0 transition-opacity group-hover/title:opacity-100 hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:opacity-100"
+            className="hidden size-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] group-focus-within/title:inline-flex group-hover/title:inline-flex hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:inline-flex [@media(hover:none)]:inline-flex"
           >
             <Pencil className="h-3 w-3" aria-hidden="true" />
           </button>

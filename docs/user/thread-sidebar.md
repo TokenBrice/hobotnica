@@ -8,8 +8,8 @@ Choose **Two** or **Three** on the bottom command strip to arrange independent c
 
 Each conversation keeps its own draft, attachments, model, permissions, queue and reading position. Click inside a pane or focus its composer to select it. The active frame, Threads row, model picker and composer share a pane number and one, two or three slanted marks. Check the project, title and branch above your draft. The color follows the position when panes move. Shortcuts follow the selected pane. Closing a pane leaves its thread and any running work intact.
 
-- **Focus** (`Ctrl+Shift+F`) isolates the selected conversation and reduces the visual effects. Open **Fleet** (`Ctrl+D`) or inspect an agent to keep a single conversation beside its agents. In a very narrow desktop tile the panel opens over the conversation. `Escape` closes the panel first. Choose **Exit focus** to restore your arrangement. This is separate from **Summarize routine tools** in **Settings → General → Interface**.
-- When the window narrows, use the numbered tabs to bring a hidden conversation back. Widen the window to see more of the same conversations at once. The palette also offers **Next pane** and **Previous pane**.
+- **Focus** (`Ctrl+Shift+F`) isolates the selected conversation and reduces the visual effects. Open **Fleet** (`Ctrl+D`) or inspect an agent to keep a single conversation beside its agents. In a very narrow desktop tile the panel opens over the conversation. `Escape` closes the panel first. Choose **Exit focus** to restore your arrangement. This is separate from **Tool grouping** in **Settings → General → Interface**.
+- Drag the vertical divider between open split panes (or focus it and use the arrow keys; double-click or press `Home` to reset) to adjust widths. Use `Ctrl+PageUp` / `Ctrl+PageDown` to cycle panes without losing composer or timeline focus, and `Alt+Up` / `Alt+Down` to step prompt-to-prompt in the active timeline. When the window narrows, use the numbered tabs to bring a hidden conversation back. Widen the window to see more of the same conversations at once. The palette also offers **Next pane** and **Previous pane**.
 - **Threads** (`Ctrl+B`) opens the searchable library. It can sit beside your conversations when they have room. In a narrow window it opens over the workspace.
 - Click **Command** at the lower left to open the fan, then choose Threads, Constellation, Neural Grid, Triage or Focus. You can also drag from the crest toward an action and release. Move back to the center to cancel. Use the arrow keys to move between commands and `Escape` to close.
 - Use `Ctrl+3` to compare subagents or open the Council picker. Use `Ctrl+2` to return to the workspace. See [Fleet and Council](./subagents.md#fleet-rail-live-child-inspector-and-council-compare).
@@ -29,7 +29,7 @@ The divider tracks changes in the current window. It does not certify that you r
 
 ## Navigation Rail and thread status
 
-The Threads library on the left (`Ctrl+B` to collapse/expand, `Ctrl+F` to focus search) organizes your projects and threads:
+The Threads library on the left (`Ctrl+B` to collapse/expand, `Alt+1` or pressing `Ctrl+F` twice to focus search) organizes your projects and threads:
 
 - The pane number and illuminated segment identify where each open conversation sits. **Plan** shows the completed steps and total for its visible mission plan. **Agents** counts active subagents separately. Dismissing a plan also hides its readout in Threads.
 - **Project switcher**: Filter the rail to a single project or view all projects. Right-click a project in the switcher for **Select** or **Remove**; see [Remove a project](./project-settings.md#remove-a-project).
@@ -65,7 +65,7 @@ Cockpit opens a recent window of the conversation and requests compact responses
 
 ## Search threads and messages
 
-- Use the Navigation Rail search box (`Ctrl+F`) or the Command Palette (`Ctrl+E`) to search threads by title, branch, project, and message contents across active and settled threads.
+- Press `Ctrl+F` to open the active pane's inline **Find in conversation** bar (with match stepping, a **Turns** outline, and **Errors** / **Files** jumpers). Press `Ctrl+F` a second time, click **All threads**, or press `Alt+1` to search across all active and settled threads in the Navigation Rail, or use the Command Palette (`Ctrl+E`).
 - Select **Continue search** to check older history or see more matches. A search can be incomplete even when the first page has no matches. Changing the query or project starts a new search.
 - Open the active thread's workspace directory in your preferred local editor from the stream header.
 

@@ -1856,10 +1856,11 @@ export const Composer = memo(function Composer({
     ? ({ "--hud-ultrathink-c": providerMeta.colorVar } as CSSProperties)
     : undefined;
   const hasSplitCta = hasActiveRun && !showCircularStopCta && activeAction !== "queue";
+  const wtShownInDatum = Boolean(shellThread?.worktreePath && recipient);
   const hasTelemetry =
     hasUploadingAttachments ||
     contextAlert.band !== null ||
-    Boolean(shellThread?.worktreePath) ||
+    (Boolean(shellThread?.worktreePath) && !wtShownInDatum) ||
     matchedRosters.length > 0 ||
     ultrathinkEnabled;
   const matchedSeatTotal = matchedRosters.reduce(
@@ -2054,39 +2055,6 @@ export const Composer = memo(function Composer({
           </p>
         ) : null}
 
-        {hasActiveRun && threadId !== null ? (
-          <div className="flex items-center justify-between gap-2 px-1 pb-1.5 text-xs text-[var(--ink-muted)]">
-            <div className="flex min-w-0 items-center gap-1.5">
-              <CircleDashed
-                className="h-3.5 w-3.5 shrink-0 text-[var(--status-working)]"
-                aria-hidden="true"
-              />
-              <span className="truncate" role={stopStatus ? "status" : undefined}>
-                {displayStopStatus ?? activeActivityLabel}
-              </span>
-              {activeRunStartedAtMs !== null ? (
-                <ElapsedTimer
-                  startedAtMs={activeRunStartedAtMs}
-                  completedAtMs={null}
-                  format="compact"
-                  className="shrink-0 font-mono text-2xs text-[var(--ink-muted)]"
-                />
-              ) : null}
-            </div>
-            {onStopActiveRun && !showCircularStopCta ? (
-              <button
-                type="button"
-                disabled={stopStatus !== null}
-                onClick={onStopActiveRun}
-                aria-label={stopStatus ? t("Stopping active run") : t("Stop active run")}
-                className="shrink-0 cursor-pointer rounded-[var(--radius-control)] px-1.5 py-0.5 text-2xs font-medium text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--status-failed)]"
-              >
-                {stopStatus ? t("Stopping...") : t("Stop")}
-              </button>
-            ) : null}
-          </div>
-        ) : null}
-
         {threadId !== null ? (
           <GitHobotnicaDraftStrip
             threadId={threadId}
@@ -2126,11 +2094,54 @@ export const Composer = memo(function Composer({
           className="hud-composer hud-rim-dual @container/composer rounded-[var(--radius-shell)] shadow-[var(--shadow-composer)]"
         >
           <span ref={overdriveRailRef} aria-hidden="true" className="hud-composer-overdrive-rail" />
-          {recipient ? (
-            <div className="night-recipient" id={recipientId}>
-              <span className="truncate" title={recipient}>
-                {recipient}
-              </span>
+          {recipient || (hasActiveRun && threadId !== null) ? (
+            <div className="night-datum-bar" data-composer-datum="true">
+              {recipient ? (
+                <div className="night-recipient" id={recipientId}>
+                  <span className="truncate" title={recipient}>
+                    {recipient}
+                  </span>
+                </div>
+              ) : null}
+              {wtShownInDatum ? (
+                <span
+                  className="hud-chip-key shrink-0"
+                  data-chip="wt"
+                  title={shellThread?.worktreePath ?? undefined}
+                >
+                  WT
+                </span>
+              ) : null}
+              {hasActiveRun && threadId !== null ? (
+                <div className="night-datum-run">
+                  <CircleDashed
+                    className="h-3 w-3 shrink-0 text-[var(--status-working)]"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate" role={stopStatus ? "status" : undefined}>
+                    {displayStopStatus ?? activeActivityLabel}
+                  </span>
+                  {activeRunStartedAtMs !== null ? (
+                    <ElapsedTimer
+                      startedAtMs={activeRunStartedAtMs}
+                      completedAtMs={null}
+                      format="compact"
+                      className="shrink-0 font-mono text-2xs text-[var(--ink-muted)]"
+                    />
+                  ) : null}
+                  {onStopActiveRun && !showCircularStopCta ? (
+                    <button
+                      type="button"
+                      disabled={stopStatus !== null}
+                      onClick={onStopActiveRun}
+                      aria-label={stopStatus ? t("Stopping active run") : t("Stop active run")}
+                      className="shrink-0 cursor-pointer rounded-[var(--radius-chip)] px-1.5 py-0.5 text-2xs font-medium text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--status-failed)]"
+                    >
+                      {stopStatus ? t("Stopping...") : t("Stop")}
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
           ) : null}
           {isDragOver ? (
@@ -2433,7 +2444,7 @@ export const Composer = memo(function Composer({
             ) : null}
             {hasTelemetry ? (
               <div className="hud-composer-telemetry" data-composer-telemetry="true">
-                {shellThread?.worktreePath ? (
+                {shellThread?.worktreePath && !wtShownInDatum ? (
                   <span className="hud-chip" data-chip="wt" title={shellThread.worktreePath}>
                     <span className="hud-chip-key" aria-hidden="true">
                       WT

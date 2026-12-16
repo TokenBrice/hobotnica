@@ -83,6 +83,8 @@ export interface CommandRowProps {
   readonly item: WireOrchestrationV2TurnItem;
   readonly projectRoot?: string | null | undefined;
   readonly onExpandedChange?: (expanded: boolean) => void;
+  readonly defaultExpanded?: boolean | undefined;
+  readonly recoveredFailure?: boolean | undefined;
   readonly subtle?: boolean | undefined;
   readonly showRawToolName?: boolean | undefined;
   readonly planDeltaLabel?: string | undefined;
@@ -213,6 +215,19 @@ function commandBinary(input: string): string | null {
     return token.split("/").at(-1) || null;
   }
   return null;
+}
+
+function stripLeadingProjectCd(input: string, projectRoot?: string | null): string {
+  if (!projectRoot) return input;
+  const normalizedRoot = projectRoot.replace(/\/+$/u, "");
+  if (!normalizedRoot) return input;
+  const match = /^cd\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s*&&\s*(.+)$/u.exec(input);
+  if (!match) return input;
+  const targetDir = (match[1] ?? match[2] ?? match[3] ?? "").replace(/\/+$/u, "");
+  if (targetDir === normalizedRoot) {
+    return match[4]!.trim();
+  }
+  return input;
 }
 
 function workLogTriggerClass(options: {
@@ -513,7 +528,7 @@ function TrailingChevron({ expanded }: { readonly expanded: boolean }) {
   return expanded ? (
     <ChevronDown className="h-3 w-3 shrink-0 text-[var(--ink-muted)] opacity-100" />
   ) : (
-    <ChevronRight className="h-3 w-3 shrink-0 text-[var(--ink-muted)] opacity-0 transition-opacity group-focus-within/row:opacity-100 group-hover/row:opacity-100 [@media(hover:none)]:opacity-100" />
+    <ChevronRight className="h-3 w-3 shrink-0 text-[var(--ink-muted)] opacity-45 transition-opacity group-focus-within/row:opacity-100 group-hover/row:opacity-100 [@media(hover:none)]:opacity-100" />
   );
 }
 
@@ -523,6 +538,8 @@ export const CommandRow = memo(function CommandRow({
   item,
   projectRoot,
   onExpandedChange,
+  defaultExpanded = false,
+  recoveredFailure = false,
   subtle = false,
   showRawToolName = false,
   planDeltaLabel,
@@ -538,7 +555,7 @@ export const CommandRow = memo(function CommandRow({
       ? (state.shell.threadsById[targetThreadIdForLookup]?.title ?? null)
       : null,
   );
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(defaultExpanded);
   const toggleExpanded = () => {
     onExpandedChange?.(!expanded);
     setExpanded(!expanded);
@@ -782,8 +799,9 @@ export const CommandRow = memo(function CommandRow({
       !failed && !isStopped && (item.status === "running" || item.status === "pending");
     const trimmedTitle = localizedActivityTitle(item, t) ?? item.title?.trim() ?? "";
     const trimmedInput = item.input.trim();
+    const displayInput = stripLeadingProjectCd(trimmedInput, projectRoot);
     const hasDistinctTitle = trimmedTitle.length > 0 && trimmedTitle !== trimmedInput;
-    const runningBinary = running ? commandBinary(trimmedInput) : null;
+    const runningBinary = running ? commandBinary(displayInput) : null;
 
     return (
       <div>
@@ -791,12 +809,18 @@ export const CommandRow = memo(function CommandRow({
           type="button"
           onClick={toggleExpanded}
           aria-expanded={expanded}
-          className={workLogTriggerClass({ failed, running, expanded, subtle })}
-          {...signalAttrs(failed ? "failed" : "command", running)}
+          title={trimmedInput || trimmedTitle || undefined}
+          className={workLogTriggerClass({
+            failed: failed && !recoveredFailure,
+            running,
+            expanded,
+            subtle: subtle || recoveredFailure,
+          })}
+          {...signalAttrs(failed && !recoveredFailure ? "failed" : "command", running)}
         >
           {running ? (
             <RunningDot />
-          ) : failed ? (
+          ) : failed && !recoveredFailure ? (
             <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[var(--status-failed)]" />
           ) : (
             <Terminal className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
@@ -804,16 +828,16 @@ export const CommandRow = memo(function CommandRow({
           <span className="flex min-w-0 flex-1 items-baseline gap-2 overflow-hidden">
             {hasDistinctTitle ? (
               <>
-                <span className="shrink-0 truncate">{trimmedTitle}</span>
-                {trimmedInput ? (
-                  <span className="min-w-0 truncate font-mono text-xs text-[var(--ink-muted)]">
-                    {trimmedInput}
+                <span className="min-w-0 max-w-[45%] truncate">{trimmedTitle}</span>
+                {displayInput ? (
+                  <span className="min-w-0 flex-1 truncate font-mono text-xs text-[var(--ink-muted)]">
+                    {displayInput}
                   </span>
                 ) : null}
               </>
             ) : (
               <span className="min-w-0 flex-1 truncate font-mono text-xs">
-                {trimmedInput || trimmedTitle || t("Command")}
+                {displayInput || trimmedTitle || t("Command")}
               </span>
             )}
           </span>
@@ -823,6 +847,12 @@ export const CommandRow = memo(function CommandRow({
           <ItemDurationMeta item={item} running={running} />
           {isStopped ? (
             <HudTag tone="muted">{t("stopped")}</HudTag>
+          ) : failed && recoveredFailure ? (
+            <HudTag tone="muted" className="tabular-nums">
+              {item.exitCode !== undefined && item.exitCode !== 0
+                ? t("exit {code} · recovered", { code: item.exitCode })
+                : t("recovered")}
+            </HudTag>
           ) : failed ? (
             <FailTag>
               {item.exitCode !== undefined && item.exitCode !== 0

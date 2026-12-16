@@ -71,7 +71,90 @@ export interface SpatialLayoutState {
 export type SpatialLayoutOutput = SpatialLayoutState;
 
 export const PANE_GAP_PX = 8;
+export const MIN_SPLIT_DRAG_WIDTH_PX = 340;
 const PINNED_LIBRARY_PX = 256;
+const SPLIT_RATIOS_STORAGE_KEY = "hobotnica.cockpit.v1.splitRatios";
+
+export interface SplitRatiosMap {
+  readonly 2: readonly [number, number];
+  readonly 3: readonly [number, number, number];
+}
+
+export const DEFAULT_SPLIT_RATIOS: SplitRatiosMap = {
+  2: [1, 1],
+  3: [1, 1, 1],
+};
+
+function isValidRatioTuple(value: unknown, length: 2 | 3): value is ReadonlyArray<number> {
+  return (
+    Array.isArray(value) &&
+    value.length === length &&
+    value.every((entry) => typeof entry === "number" && Number.isFinite(entry) && entry > 0.05)
+  );
+}
+
+export function readPersistedSplitRatios(): SplitRatiosMap {
+  try {
+    const raw = globalThis.sessionStorage?.getItem(SPLIT_RATIOS_STORAGE_KEY);
+    if (!raw) return DEFAULT_SPLIT_RATIOS;
+    const parsed = JSON.parse(raw) as Readonly<Record<string, unknown>>;
+    return {
+      2: isValidRatioTuple(parsed["2"], 2)
+        ? ([parsed["2"][0]!, parsed["2"][1]!] as const)
+        : DEFAULT_SPLIT_RATIOS[2],
+      3: isValidRatioTuple(parsed["3"], 3)
+        ? ([parsed["3"][0]!, parsed["3"][1]!, parsed["3"][2]!] as const)
+        : DEFAULT_SPLIT_RATIOS[3],
+    };
+  } catch {
+    return DEFAULT_SPLIT_RATIOS;
+  }
+}
+
+export function writePersistedSplitRatios(ratios: SplitRatiosMap): void {
+  try {
+    globalThis.sessionStorage?.setItem(SPLIT_RATIOS_STORAGE_KEY, JSON.stringify(ratios));
+  } catch {
+    // Ignore restricted sessionStorage contexts.
+  }
+}
+
+/** Shifts width by deltaPx across adjacent pane pair (leftIndex, leftIndex + 1), clamping each >= minWidthPx. */
+export function adjustSplitRatios(
+  ratios: ReadonlyArray<number>,
+  leftIndex: number,
+  deltaPx: number,
+  containerWidthPx: number,
+  minWidthPx = MIN_SPLIT_DRAG_WIDTH_PX,
+): ReadonlyArray<number> {
+  if (leftIndex < 0 || leftIndex + 1 >= ratios.length) return ratios;
+  const gapCount = ratios.length + 1;
+  const availablePx = Math.max(
+    ratios.length * minWidthPx,
+    containerWidthPx - gapCount * PANE_GAP_PX,
+  );
+  const total = ratios.reduce((sum, value) => sum + value, 0);
+  if (total <= 0) return ratios;
+  const widths = ratios.map((value) => (value / total) * availablePx);
+  const pairWidth = widths[leftIndex]! + widths[leftIndex + 1]!;
+  const effectiveMin = Math.min(minWidthPx, pairWidth / 2);
+  const nextLeft = Math.min(
+    pairWidth - effectiveMin,
+    Math.max(effectiveMin, widths[leftIndex]! + deltaPx),
+  );
+  const nextRight = pairWidth - nextLeft;
+  const nextWidths = widths.slice();
+  nextWidths[leftIndex] = nextLeft;
+  nextWidths[leftIndex + 1] = nextRight;
+  const unit = availablePx / ratios.length;
+  return nextWidths.map((width) => Math.max(0.1, Number((width / unit).toFixed(4))));
+}
+
+export function splitGridTemplateColumns(count: number, ratios: SplitRatiosMap): string {
+  if (count <= 1) return "minmax(0,1fr)";
+  const tuple = count === 2 ? ratios[2] : ratios[3];
+  return tuple.map((ratio) => `minmax(0,${ratio}fr)`).join(` ${PANE_GAP_PX}px `);
+}
 
 function paneGridWidth(count: number, minWidth = MIN_MAIN_WIDTH_PX) {
   return count * minWidth + (count + 1) * PANE_GAP_PX;

@@ -146,6 +146,19 @@
   border: 1px dashed;
 }
 
+.hud-wave-meta-band {
+  display: contents;
+}
+
+.wave-peek-box {
+  max-height: 120px;
+  overflow: auto;
+  padding: 4px 8px;
+  border: 1px solid var(--hairline-subtle);
+  border-radius: var(--radius-control);
+  background: var(--surface-code);
+}
+
 @container wave (width < 660px) {
   .wave-faces,
   .wave-action span {
@@ -153,9 +166,61 @@
   }
 }
 
+@container wave (width < 580px) {
+  .hud-wave-head {
+    flex-wrap: wrap;
+  }
+
+  .hud-wave-toggle {
+    order: 1;
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .wave-review {
+    order: 2;
+    margin-block: 4px;
+    margin-right: 4px;
+  }
+
+  .wave-compare-blade {
+    order: 3;
+  }
+
+  .hud-wave-meta-band {
+    order: 4;
+    display: flex;
+    flex: 1 0 100%;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+    padding: 5px 10px;
+    border-top: 1px solid var(--hairline-subtle);
+    background: var(--surface-code);
+  }
+
+  .hud-wave-meta-band .hud-wave-counts {
+    flex-wrap: wrap;
+    padding: 0;
+  }
+
+  .hud-wave-meta-band .hud-wave-counts::before {
+    display: none;
+  }
+
+  .hud-wave-meta-band .hud-wave-elapsed {
+    margin-left: auto;
+    padding: 0 0 0 8px;
+  }
+
+  .wave-card[data-wave-expanded="false"] .hud-wave-meta-band .hud-readout {
+    display: none;
+  }
+}
+
 @container wave (width < 560px) {
   .wave-assignment {
-    grid-template-columns: minmax(0, 1fr) 8rem 4.25rem;
+    grid-template-columns: minmax(0, 1fr) auto auto;
     gap: 0.375rem;
   }
   .wave-lane {

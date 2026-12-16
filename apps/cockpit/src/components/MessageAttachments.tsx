@@ -7,6 +7,17 @@ import { useCockpitStore } from "../state/cockpitStore.ts";
 const attachmentClassName =
   "inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-rail)] px-2 py-1 font-mono text-2xs text-[var(--ink-secondary)]";
 
+function splitAttachmentFileName(name: string): {
+  readonly stem: string;
+  readonly ext: string;
+} {
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0 || dot >= name.length - 1 || name.length - dot > 12) {
+    return { stem: name, ext: "" };
+  }
+  return { stem: name.slice(0, dot), ext: name.slice(dot) };
+}
+
 export const MessageAttachments = memo(function MessageAttachments({
   attachments,
   onOpenImage,
@@ -113,10 +124,14 @@ export const MessageAttachments = memo(function MessageAttachments({
             </button>
           );
         }
+        const { stem, ext } = splitAttachmentFileName(attachment.name);
         const label = (
           <>
-            <Paperclip className="h-3 w-3" aria-hidden="true" />
-            <span className="max-w-[180px] truncate">{attachment.name}</span>
+            <Paperclip className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span className="inline-flex max-w-[180px] min-w-0 items-baseline">
+              <span className="min-w-0 truncate">{stem}</span>
+              {ext ? <span className="shrink-0">{ext}</span> : null}
+            </span>
           </>
         );
         if (downloadFiles && attachment.type === "file") {
@@ -124,6 +139,7 @@ export const MessageAttachments = memo(function MessageAttachments({
             <button
               key={attachment.id}
               type="button"
+              title={attachment.name}
               onClick={() => void downloadFile(attachment)}
               className={`${attachmentClassName} cursor-pointer hover:border-[var(--ink-secondary)]`}
             >
@@ -132,7 +148,7 @@ export const MessageAttachments = memo(function MessageAttachments({
           );
         }
         return (
-          <span key={attachment.id} className={attachmentClassName}>
+          <span key={attachment.id} title={attachment.name} className={attachmentClassName}>
             {label}
           </span>
         );

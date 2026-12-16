@@ -335,6 +335,18 @@ const SubagentChildRow = memo(function SubagentChildRow({
     `min(100%, calc(100% * ${Math.max(0, ms - waveStart)} / var(--wave-duration)))`;
   const flatlined = useSeatFlatline(agent.lastTurnActivityAtMs, quietTimer);
   const stamp = resolveAgentStamp(status, flatlined);
+  const [peekExpanded, setPeekExpanded] = useState(false);
+
+  const liveActivity =
+    status.isActive && !status.needsOperatorAttention
+      ? (agent.currentActivityLabel ??
+        agent.activeToolName ??
+        (detail && detail !== status.label ? detail : null))
+      : null;
+  const terminalPeek =
+    !status.isActive && !status.needsOperatorAttention && status.kind === "done"
+      ? agent.resultPreview?.trim() || agent.fullResult?.trim() || null
+      : null;
 
   const showDetail =
     detail &&
@@ -342,6 +354,11 @@ const SubagentChildRow = memo(function SubagentChildRow({
       status.needsOperatorAttention ||
       status.kind === "failed" ||
       status.kind === "stopped");
+  const showLiveActivity = !showDetail && liveActivity !== null;
+  const showTerminalPeek = !showDetail && !showLiveActivity && terminalPeek !== null;
+  const peekBody = agent.fullResult?.trim() || terminalPeek;
+  const canExpandPeek =
+    showTerminalPeek && peekBody !== null && (peekBody.length > 120 || peekBody.includes("\n"));
 
   return (
     <AgentRow
@@ -406,12 +423,60 @@ const SubagentChildRow = memo(function SubagentChildRow({
           className="text-right font-mono text-[var(--ink-secondary)]"
         />
       </button>
-      {showDetail || needsReview || agent.pause || isInspected || quietTimer ? (
-        <div className="wave-row-detail flex min-w-0 items-center gap-2 pl-8 text-[var(--ink-muted)]">
+      {showDetail ||
+      showLiveActivity ||
+      showTerminalPeek ||
+      needsReview ||
+      agent.pause ||
+      isInspected ||
+      quietTimer ? (
+        <div className="wave-row-detail flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pl-8 text-[var(--ink-muted)]">
           {showDetail ? (
             <span className="min-w-0 flex-1 truncate" title={detail}>
               {detail}
             </span>
+          ) : showLiveActivity ? (
+            <span
+              data-wave-live-activity=""
+              className="min-w-0 flex-1 truncate font-mono text-2xs text-[var(--ink-secondary)]"
+              title={liveActivity}
+            >
+              ↳ {liveActivity}
+              {agent.toolCount > 0
+                ? ` · ${t(agent.toolCount === 1 ? "{count} tool" : "{count} tools", {
+                    count: agent.toolCount,
+                  })}`
+                : ""}
+            </span>
+          ) : showTerminalPeek ? (
+            <div className="flex min-w-0 flex-1 items-start gap-1.5">
+              <span
+                data-wave-verdict-peek=""
+                className={
+                  peekExpanded
+                    ? "wave-peek-box min-w-0 flex-1 whitespace-pre-wrap break-words font-mono text-2xs text-[var(--ink-secondary)]"
+                    : "min-w-0 flex-1 truncate font-mono text-2xs text-[var(--ink-muted)]"
+                }
+                title={peekExpanded ? undefined : terminalPeek}
+              >
+                {peekExpanded ? peekBody : terminalPeek}
+              </span>
+              {canExpandPeek ? (
+                <button
+                  type="button"
+                  aria-expanded={peekExpanded}
+                  aria-label={peekExpanded ? t("Collapse seat summary") : t("Peek seat summary")}
+                  onClick={() => setPeekExpanded((prev) => !prev)}
+                  className="inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-chip)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                >
+                  {peekExpanded ? (
+                    <ChevronDown className="size-3" />
+                  ) : (
+                    <ChevronRight className="size-3" />
+                  )}
+                </button>
+              ) : null}
+            </div>
           ) : null}
           {quietTimer ? (
             <ElapsedTimer
@@ -679,33 +744,35 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
           ) : null}
         </button>
 
-        <div className="hud-wave-counts flex shrink-0 items-center gap-2 tabular-nums">
-          {counts.map(([count, label, color, Icon, text]) =>
-            count > 0 ? (
-              <span
-                key={label}
-                style={{ color }}
-                className="inline-flex items-center gap-1 whitespace-nowrap"
-              >
-                <Icon className="size-3" aria-hidden="true" />
-                {text}
-              </span>
-            ) : null,
-          )}
+        <div className="hud-wave-meta-band">
+          <div className="hud-wave-counts flex shrink-0 items-center gap-2 tabular-nums">
+            {counts.map(([count, label, color, Icon, text]) =>
+              count > 0 ? (
+                <span
+                  key={label}
+                  style={{ color }}
+                  className="inline-flex items-center gap-1 whitespace-nowrap"
+                >
+                  <Icon className="size-3" aria-hidden="true" />
+                  {text}
+                </span>
+              ) : null,
+            )}
+          </div>
+
+          {waveTokens > 0 ? (
+            <span className="hud-readout shrink-0" data-wave-token-total={waveTokens}>
+              {t("{tokens} tok", { tokens: formatCompactTokens(waveTokens) })}
+            </span>
+          ) : null}
+
+          <ElapsedTimer
+            startedAtMs={wave.startedAtMs}
+            completedAtMs={waveCompletedAtMs}
+            format="detailed"
+            className="hud-wave-elapsed shrink-0 font-mono text-[var(--ink-muted)]"
+          />
         </div>
-
-        {waveTokens > 0 ? (
-          <span className="hud-readout shrink-0" data-wave-token-total={waveTokens}>
-            {t("{tokens} tok", { tokens: formatCompactTokens(waveTokens) })}
-          </span>
-        ) : null}
-
-        <ElapsedTimer
-          startedAtMs={wave.startedAtMs}
-          completedAtMs={waveCompletedAtMs}
-          format="detailed"
-          className="hud-wave-elapsed shrink-0 font-mono text-[var(--ink-muted)]"
-        />
 
         {firstAttentionAgent && !isExpanded ? (
           <button

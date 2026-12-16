@@ -34,6 +34,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
 import { useCopyFeedback } from "./useTimedFeedback.ts";
@@ -60,7 +61,7 @@ import {
 import { localizeModelName, localizeOptionLabel } from "../state/modelDisplay.ts";
 import { formatModelEffortLabel, resolveProviderVisualMeta } from "../state/providerOptions.ts";
 import { selectStickyTodoPlan } from "../state/threadSync.ts";
-import { toScrollAnchor } from "../state/passageAnchor.ts";
+import { findAnchorElement, toScrollAnchor } from "../state/passageAnchor.ts";
 import { useObservedMeasurement } from "../state/useElementSize.ts";
 import {
   useFollowBottom,
@@ -90,6 +91,10 @@ const DelegationWaveCard = retryableLazy(() =>
   import("./DelegationWaveCard.tsx").then((mod) => ({ default: mod.DelegationWaveCard })),
 );
 
+const TimelineFindBar = retryableLazy(() =>
+  import("./TimelineFindBar.tsx").then((mod) => ({ default: mod.TimelineFindBar })),
+);
+
 const RESTORE_PAGE_LIMIT = 4;
 const ROW_BATCH_SIZE = 32;
 const BASE_STREAM_SIDE_PADDING_PX = 16;
@@ -107,6 +112,10 @@ export interface TimelineProps {
   /** Drafts of other open threads that assistant prose may be quoted into; the parent scopes them. */
   readonly quoteTargets?: ReadonlyArray<QuoteTarget> | undefined;
   readonly onQuoteTarget?: ((threadId: string) => void) | undefined;
+  readonly findOpen?: boolean | undefined;
+  readonly findFocusNonce?: number | undefined;
+  readonly onCloseFind?: (() => void) | undefined;
+  readonly onOpenAllThreadsSearch?: (() => void) | undefined;
 }
 
 function formatWallTime(iso: string | null | undefined): string | undefined {
@@ -409,7 +418,9 @@ const UserMessageRow = memo(function UserMessageRow({
           <div>
             <div
               className={
-                isOverflowing && !expanded ? "relative max-h-44 overflow-hidden" : undefined
+                isOverflowing && !expanded
+                  ? "user-message-clipped relative max-h-44 overflow-hidden"
+                  : undefined
               }
             >
               <div
@@ -418,12 +429,6 @@ const UserMessageRow = memo(function UserMessageRow({
               >
                 {item.text}
               </div>
-              {isOverflowing && !expanded ? (
-                <div
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-[var(--surface-panel)] to-transparent"
-                />
-              ) : null}
             </div>
             {isOverflowing ? (
               <button
@@ -540,6 +545,8 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
   threadId,
   projectRoot,
   providerColorVar,
+  providerSwitchLabel,
+  isLatestAnswer = false,
   isNarration,
   workedDuration,
   onOpenImage,
@@ -548,6 +555,8 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
   readonly item: WireOrchestrationV2AssistantMessageTurnItem;
   readonly projectRoot?: string | null | undefined;
   readonly providerColorVar: string;
+  readonly providerSwitchLabel?: string | null | undefined;
+  readonly isLatestAnswer?: boolean | undefined;
   readonly isNarration: boolean;
   readonly workedDuration: string | null;
   readonly onOpenImage: (images: ReadonlyArray<LightboxImage>, index: number) => void;
@@ -569,9 +578,15 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
       data-message-item-id={item.id}
       data-streaming={item.streaming ? "true" : undefined}
       data-assistant-narration={isNarration ? "true" : undefined}
+      data-latest-answer={isLatestAnswer ? "true" : undefined}
       className="group hud-turn-assistant"
       style={{ "--hud-turn-tint": providerColorVar } as CSSProperties}
     >
+      {!isNarration && providerSwitchLabel ? (
+        <div className="provider-switch-pill" data-provider-switch-badge="true">
+          {providerSwitchLabel}
+        </div>
+      ) : null}
       <div ref={proseRef} className="contents">
         <MarkdownContent
           markdown={item.text}
@@ -764,6 +779,9 @@ const TimelineRow = memo(function TimelineRow({
   row,
   projectRoot,
   providerColorVar,
+  providerSwitchLabel,
+  isLatestAnswer,
+  recoveredFailure,
   showRawDelegationTools,
   isNarration,
   workedDuration,
@@ -781,6 +799,9 @@ const TimelineRow = memo(function TimelineRow({
   readonly row: WireOrchestrationV2ProjectedTurnItem;
   readonly projectRoot: string | null;
   readonly providerColorVar: string;
+  readonly providerSwitchLabel?: string | null | undefined;
+  readonly isLatestAnswer?: boolean | undefined;
+  readonly recoveredFailure?: boolean | undefined;
   readonly showRawDelegationTools: boolean;
   readonly isNarration: boolean;
   readonly workedDuration: string | null;
@@ -803,6 +824,7 @@ const TimelineRow = memo(function TimelineRow({
   const intrinsicClass = isMessageRow ? "timeline-item-message" : "timeline-item";
   const showFailedPreview =
     !commandExpanded &&
+    !recoveredFailure &&
     (row.item.type === "command_execution" || row.item.type === "dynamic_tool") &&
     isFailedToolItem(row.item);
 
@@ -828,6 +850,8 @@ const TimelineRow = memo(function TimelineRow({
           item={row.item}
           projectRoot={projectRoot}
           providerColorVar={providerColorVar}
+          providerSwitchLabel={providerSwitchLabel}
+          isLatestAnswer={isLatestAnswer}
           isNarration={isNarration}
           workedDuration={workedDuration}
           onOpenImage={onOpenImage}
@@ -839,6 +863,7 @@ const TimelineRow = memo(function TimelineRow({
             sourceThreadId={row.sourceThreadId}
             item={row.item}
             projectRoot={projectRoot}
+            recoveredFailure={recoveredFailure}
             onExpandedChange={(expanded) => {
               setCommandExpanded(expanded);
               onToolExpansion(anchorKey, expanded);
@@ -861,19 +886,117 @@ const TimelineRow = memo(function TimelineRow({
 
 const READ_TOOL_NAMES = new Set(["read", "read file", "read_file", "readfile"]);
 const SEARCH_TOOL_NAMES = new Set(["grep", "glob", "ls", "search"]);
+const FILE_CHIP_LIMIT = 3;
+
+interface EditedFileChip {
+  readonly path: string;
+  readonly base: string;
+  readonly rowKey: string;
+}
+
+function fileBasename(filePath: string): string {
+  const slash = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
+  return slash >= 0 ? filePath.slice(slash + 1) : filePath;
+}
+
+const WRAPPER_COMMAND_BINARIES = new Set([
+  "vp",
+  "npm",
+  "pnpm",
+  "yarn",
+  "bun",
+  "npx",
+  "git",
+  "cargo",
+  "docker",
+  "kubectl",
+  "python",
+  "python3",
+  "node",
+  "uv",
+]);
+
+function commandRecoveryKey(input: string): string | null {
+  const tokens = input
+    .trim()
+    .split(/\s+/u)
+    .filter((token) => token.length > 0 && !/^[A-Za-z_][A-Za-z0-9_]*=/u.test(token));
+  const rawBin = tokens[0];
+  if (!rawBin) return null;
+  const bin = rawBin.split("/").at(-1) || null;
+  if (!bin) return null;
+  if (WRAPPER_COMMAND_BINARIES.has(bin) && tokens[1] && !tokens[1].startsWith("-")) {
+    return `${bin} ${tokens[1]}`;
+  }
+  return bin;
+}
+
+/** Identifies failed command rows recovered by a later passing run of the same command or clean completion. */
+function computeRecoveredFailureKeys(
+  rows: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>,
+  runsById: ReadonlyMap<string, WireOrchestrationV2Run>,
+): ReadonlySet<string> {
+  const recovered = new Set<string>();
+  const succeededLaterByRunAndKey = new Map<string, number>();
+  const latestFinalAnswerIndexByRun = new Map<string, number>();
+
+  for (let index = 0; index < rows.length; index += 1) {
+    const { item } = rows[index]!;
+    if (item.runId === null) continue;
+    if (
+      item.type === "command_execution" &&
+      item.status === "completed" &&
+      !isFailedToolItem(item)
+    ) {
+      const cmdKey = commandRecoveryKey(item.input);
+      if (cmdKey !== null) {
+        succeededLaterByRunAndKey.set(`${item.runId}:${cmdKey}`, index);
+      }
+    } else if (
+      item.type === "assistant_message" &&
+      !item.streaming &&
+      item.status === "completed" &&
+      item.phase === "final_answer"
+    ) {
+      latestFinalAnswerIndexByRun.set(item.runId, index);
+    }
+  }
+
+  for (let index = 0; index < rows.length; index += 1) {
+    const row = rows[index]!;
+    const { item } = row;
+    if (item.type !== "command_execution" || !isFailedToolItem(item)) continue;
+    if (item.runId === null) continue;
+    const cmdKey = commandRecoveryKey(item.input);
+    const laterPassIndex =
+      cmdKey !== null ? succeededLaterByRunAndKey.get(`${item.runId}:${cmdKey}`) : undefined;
+    const run = runsById.get(item.runId);
+    const runCompletedCleanly =
+      run?.status === "completed" && (latestFinalAnswerIndexByRun.get(item.runId) ?? -1) > index;
+    if ((laterPassIndex !== undefined && laterPassIndex > index) || runCompletedCleanly) {
+      recovered.add(`${row.sourceThreadId}:${row.sourceItemId}`);
+    }
+  }
+  return recovered;
+}
 
 function summarizeToolGroup(
   rows: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>,
   t: Translator,
+  recoveredFailureKeys?: ReadonlySet<string>,
 ): {
   readonly label: string;
   readonly actionCountLabel: string | null;
   readonly kind: "command" | "file_search" | "file_change" | "web_search" | "mixed";
   readonly hasFailure: boolean;
+  readonly recoveredFailureCount: number;
   readonly editedFileCount: number;
+  readonly editedFileChips: ReadonlyArray<EditedFileChip>;
   readonly additions: number;
   readonly deletions: number;
   readonly durationMs: number | null;
+  readonly actionCount: number;
+  readonly spineColors: ReadonlyArray<string>;
 } {
   const toolRows = rows.filter((row) => row.item.type !== "assistant_message");
   const count = toolRows.length;
@@ -881,13 +1004,14 @@ function summarizeToolGroup(
   const homogeneous =
     firstType !== undefined && toolRows.every((row) => row.item.type === firstType);
 
-  const editedFiles = new Set<string>();
+  const editedFiles = new Map<string, EditedFileChip>();
   let fallbackFileChanges = 0;
   let additions = 0;
   let deletions = 0;
   let minStartMs = Number.POSITIVE_INFINITY;
   let maxEndMs = 0;
   let hasFailure = false;
+  let recoveredFailureCount = 0;
 
   let readCount = 0;
   let searchCount = 0;
@@ -900,7 +1024,14 @@ function summarizeToolGroup(
 
   for (const row of rows) {
     const { item } = row;
-    if (isFailedToolItem(item)) hasFailure = true;
+    const rowKey = `${row.sourceThreadId}:${row.sourceItemId}`;
+    if (isFailedToolItem(item)) {
+      if (recoveredFailureKeys?.has(rowKey)) {
+        recoveredFailureCount += 1;
+      } else {
+        hasFailure = true;
+      }
+    }
     const startMs = item.startedAt ? Date.parse(item.startedAt) : Number.NaN;
     const endMs = item.completedAt ? Date.parse(item.completedAt) : Number.NaN;
     if (Number.isFinite(startMs) && startMs < minStartMs) minStartMs = startMs;
@@ -913,7 +1044,13 @@ function summarizeToolGroup(
     switch (item.type) {
       case "file_change":
         if (item.fileName) {
-          editedFiles.add(item.fileName);
+          if (!editedFiles.has(item.fileName)) {
+            editedFiles.set(item.fileName, {
+              path: item.fileName,
+              base: fileBasename(item.fileName),
+              rowKey,
+            });
+          }
         } else {
           fallbackFileChanges += 1;
         }
@@ -952,11 +1089,20 @@ function summarizeToolGroup(
     }
   }
 
+  const editedFileChips = Array.from(editedFiles.values());
   const editedFileCount = editedFiles.size + fallbackFileChanges;
   const durationMs =
     Number.isFinite(minStartMs) && maxEndMs > minStartMs && maxEndMs - minStartMs >= 1_000
       ? maxEndMs - minStartMs
       : null;
+
+  const spineColors: string[] = [];
+  if (editedFileCount > 0) spineColors.push("var(--status-success)");
+  if (commandCount > 0) spineColors.push("var(--syn-cyan)");
+  if (searchCount > 0 || readCount > 0) spineColors.push("var(--accent-brand)");
+  if (webSearchCount > 0) spineColors.push("var(--provider-deepseek)");
+  if (hasFailure || recoveredFailureCount > 0) spineColors.push("var(--status-failed)");
+  if (spineColors.length === 0) spineColors.push("var(--ink-faint)");
 
   const noteSuffix =
     noteCount > 0
@@ -970,10 +1116,14 @@ function summarizeToolGroup(
       actionCountLabel: null,
       kind: "command",
       hasFailure,
+      recoveredFailureCount,
       editedFileCount,
+      editedFileChips,
       additions,
       deletions,
       durationMs,
+      actionCount: count,
+      spineColors,
     };
   }
   if (homogeneous && firstType === "file_search") {
@@ -984,10 +1134,14 @@ function summarizeToolGroup(
       actionCountLabel: null,
       kind: "file_search",
       hasFailure,
+      recoveredFailureCount,
       editedFileCount,
+      editedFileChips,
       additions,
       deletions,
       durationMs,
+      actionCount: count,
+      spineColors,
     };
   }
   if (homogeneous && firstType === "file_change") {
@@ -1001,10 +1155,14 @@ function summarizeToolGroup(
       actionCountLabel: null,
       kind: "file_change",
       hasFailure,
+      recoveredFailureCount,
       editedFileCount,
+      editedFileChips,
       additions,
       deletions,
       durationMs,
+      actionCount: count,
+      spineColors,
     };
   }
   if (homogeneous && firstType === "web_search") {
@@ -1015,24 +1173,29 @@ function summarizeToolGroup(
       actionCountLabel: null,
       kind: "web_search",
       hasFailure,
+      recoveredFailureCount,
       editedFileCount,
+      editedFileChips,
       additions,
       deletions,
       durationMs,
+      actionCount: count,
+      spineColors,
     };
   }
 
+  // Outcome-first ordering: edits and commands lead ahead of reads and searches.
   const parts: string[] = [];
+  if (editedFileCount > 0) parts.push(t("Edited {count}", { count: editedFileCount }));
+  if (commandCount > 0) {
+    parts.push(t(commandCount === 1 ? "{count} cmd" : "{count} cmds", { count: commandCount }));
+  }
   if (readCount > 0) parts.push(t("Read {count}", { count: readCount }));
   if (searchCount > 0) {
     parts.push(
       t(searchCount === 1 ? "{count} search" : "{count} searches", { count: searchCount }),
     );
   }
-  if (commandCount > 0) {
-    parts.push(t(commandCount === 1 ? "{count} cmd" : "{count} cmds", { count: commandCount }));
-  }
-  if (editedFileCount > 0) parts.push(t("Edited {count}", { count: editedFileCount }));
   if (webSearchCount > 0) {
     parts.push(
       t(webSearchCount === 1 ? "{count} web search" : "{count} web searches", {
@@ -1067,10 +1230,14 @@ function summarizeToolGroup(
       actionCountLabel: null,
       kind: "mixed",
       hasFailure,
+      recoveredFailureCount,
       editedFileCount,
+      editedFileChips,
       additions,
       deletions,
       durationMs,
+      actionCount: count,
+      spineColors,
     };
   }
 
@@ -1079,10 +1246,14 @@ function summarizeToolGroup(
     actionCountLabel: null,
     kind: "mixed",
     hasFailure,
+    recoveredFailureCount,
     editedFileCount,
+    editedFileChips,
     additions,
     deletions,
     durationMs,
+    actionCount: count,
+    spineColors,
   };
 }
 
@@ -1094,6 +1265,8 @@ const WorkLogGroupRow = memo(function WorkLogGroupRow({
   projectRoot,
   providerColorVar,
   planDeltaLabels,
+  recoveredFailureKeys,
+  forceExpanded = false,
   spacingClass,
   onJumpToPlan,
   onOpenImage,
@@ -1106,15 +1279,21 @@ const WorkLogGroupRow = memo(function WorkLogGroupRow({
   readonly projectRoot: string | null;
   readonly providerColorVar: string;
   readonly planDeltaLabels: ReadonlyArray<string | undefined>;
+  readonly recoveredFailureKeys: ReadonlySet<string>;
+  readonly forceExpanded?: boolean | undefined;
   readonly spacingClass: string;
   readonly onJumpToPlan: () => void;
   readonly onOpenImage: (images: ReadonlyArray<LightboxImage>, index: number) => void;
   readonly onForwardedShortcut?: ((shortcut: ForwardedShortcutEvent) => void) | undefined;
 }) {
   const t = useT("timeline");
-  const summary = useMemo(() => summarizeToolGroup(rows, t), [rows, t]);
+  const summary = useMemo(
+    () => summarizeToolGroup(rows, t, recoveredFailureKeys),
+    [recoveredFailureKeys, rows, t],
+  );
   const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
-  const expanded = userExpanded ?? summary.hasFailure;
+  const [focusedRowKey, setFocusedRowKey] = useState<string | null>(null);
+  const expanded = forceExpanded || (userExpanded ?? summary.hasFailure);
 
   const GroupIcon = summary.hasFailure
     ? AlertCircle
@@ -1135,59 +1314,103 @@ const WorkLogGroupRow = memo(function WorkLogGroupRow({
         ? "web"
         : summary.kind;
 
+  const visibleChips = summary.editedFileChips.slice(0, FILE_CHIP_LIMIT);
+  const extraChipCount = summary.editedFileChips.length - visibleChips.length;
+
   return (
     <div
       data-work-log-group="true"
       data-scroll-anchor={anchorKey}
       className={`timeline-item ${spacingClass}`.trim()}
     >
-      <button
-        type="button"
-        aria-expanded={expanded}
-        onClick={() => {
-          const nextExpanded = !expanded;
-          onToolExpansion(anchorKey, nextExpanded);
-          setUserExpanded(nextExpanded);
-        }}
+      <div
         data-signal={signal}
-        className={`hud-signal group/row flex min-h-[26px] w-full cursor-pointer items-center gap-2 rounded-[var(--radius-control)] px-1.5 py-0.5 text-left text-ui ${
+        className={`hud-signal group/row flex min-h-[26px] w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-[var(--radius-control)] px-1.5 py-0.5 text-left text-ui ${
           summary.hasFailure
             ? "text-[var(--ink-secondary)] hover:bg-[var(--status-failed-surface)]/45"
             : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
         }`}
       >
-        <GroupIcon
-          className={`h-3.5 w-3.5 shrink-0 ${
-            summary.hasFailure ? "text-[var(--status-failed)]" : "text-[var(--ink-muted)]"
-          }`}
-        />
-        <span className="min-w-0 flex-1 truncate">{summary.label}</span>
-        {summary.hasFailure ? <HudTag tone="fail">{t("Fail")}</HudTag> : null}
-        {summary.editedFileCount > 0 && (summary.additions > 0 || summary.deletions > 0) ? (
-          <span className="tabular-nums inline-flex shrink-0 items-center gap-1.5 font-mono text-2xs">
-            {summary.additions > 0 ? (
-              <span className="text-[var(--status-success)]">+{summary.additions}</span>
+        <button
+          type="button"
+          data-signal={signal}
+          aria-expanded={expanded}
+          onClick={() => {
+            const nextExpanded = !expanded;
+            onToolExpansion(anchorKey, nextExpanded);
+            setUserExpanded(nextExpanded);
+            if (!nextExpanded) setFocusedRowKey(null);
+          }}
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
+        >
+          <GroupIcon
+            className={`h-3.5 w-3.5 shrink-0 ${
+              summary.hasFailure ? "text-[var(--status-failed)]" : "text-[var(--ink-muted)]"
+            }`}
+          />
+          <span className="min-w-0 truncate">{summary.label}</span>
+          {summary.hasFailure ? <HudTag tone="fail">{t("Fail")}</HudTag> : null}
+          {summary.recoveredFailureCount > 0 ? (
+            <HudTag tone="muted">
+              {t(
+                summary.recoveredFailureCount === 1
+                  ? "{count} fail recovered"
+                  : "{count} fails recovered",
+                { count: summary.recoveredFailureCount },
+              )}
+            </HudTag>
+          ) : null}
+          {summary.editedFileCount > 0 && (summary.additions > 0 || summary.deletions > 0) ? (
+            <span className="tabular-nums ml-auto inline-flex shrink-0 items-center gap-1.5 font-mono text-2xs">
+              {summary.additions > 0 ? (
+                <span className="text-[var(--status-success)]">+{summary.additions}</span>
+              ) : null}
+              {summary.deletions > 0 ? (
+                <span className="text-[var(--status-failed)]">−{summary.deletions}</span>
+              ) : null}
+              <span className="timeline-group-ratio inline-flex items-center">
+                <GroupDiffRatio additions={summary.additions} deletions={summary.deletions} />
+              </span>
+            </span>
+          ) : null}
+          {summary.durationMs !== null ? (
+            <span className="tabular-nums shrink-0 font-mono text-2xs text-[var(--ink-muted)]">
+              {formatDurationMs(summary.durationMs, "detailed", t)}
+            </span>
+          ) : null}
+          {expanded ? (
+            <ChevronDown className="h-3 w-3 shrink-0 text-[var(--ink-muted)]" />
+          ) : (
+            <ChevronRight className="h-3 w-3 shrink-0 text-[var(--ink-muted)] opacity-45 transition-opacity group-focus-within/row:opacity-100 group-hover/row:opacity-100 [@media(hover:none)]:opacity-100" />
+          )}
+        </button>
+
+        {!expanded && visibleChips.length > 0 ? (
+          <span className="inline-flex min-w-0 flex-wrap items-center gap-1">
+            {visibleChips.map((chip) => (
+              <button
+                key={chip.rowKey}
+                type="button"
+                title={chip.path}
+                onClick={() => {
+                  onToolExpansion(anchorKey, true);
+                  setUserExpanded(true);
+                  setFocusedRowKey(chip.rowKey);
+                }}
+                className="turn-ledger-chip"
+              >
+                {chip.base}
+              </button>
+            ))}
+            {extraChipCount > 0 ? (
+              <span className="font-mono text-2xs text-[var(--ink-muted)]">+{extraChipCount}</span>
             ) : null}
-            {summary.deletions > 0 ? (
-              <span className="text-[var(--status-failed)]">−{summary.deletions}</span>
-            ) : null}
-            <GroupDiffRatio additions={summary.additions} deletions={summary.deletions} />
           </span>
         ) : null}
-        {summary.durationMs !== null ? (
-          <span className="tabular-nums shrink-0 font-mono text-2xs text-[var(--ink-muted)]">
-            {formatDurationMs(summary.durationMs, "detailed", t)}
-          </span>
-        ) : null}
-        {expanded ? (
-          <ChevronDown className="h-3 w-3 shrink-0 text-[var(--ink-muted)]" />
-        ) : (
-          <ChevronRight className="h-3 w-3 shrink-0 text-[var(--ink-muted)] opacity-0 transition-opacity group-focus-within/row:opacity-100 group-hover/row:opacity-100 [@media(hover:none)]:opacity-100" />
-        )}
-      </button>
+      </div>
 
       {expanded ? (
-        <div className="mt-0.5 ml-[13px] space-y-0.5 border-l border-[var(--hairline-subtle)] pl-3">
+        <div className="timeline-group-nested mt-0.5 ml-[13px] space-y-0.5 border-l border-[var(--hairline-subtle)] pl-3">
           {rows.map((row, index) => {
             const owningThreadId = row.sourceThreadId || row.item.threadId || threadId;
             const rowKey = `${row.sourceThreadId}:${row.sourceItemId}`;
@@ -1208,11 +1431,13 @@ const WorkLogGroupRow = memo(function WorkLogGroupRow({
             }
             return (
               <CommandRow
-                key={rowKey}
+                key={focusedRowKey === rowKey ? `${rowKey}:open` : rowKey}
                 threadId={owningThreadId}
                 sourceThreadId={row.sourceThreadId}
                 item={row.item}
                 projectRoot={projectRoot}
+                defaultExpanded={focusedRowKey === rowKey}
+                recoveredFailure={recoveredFailureKeys.has(rowKey)}
                 planDeltaLabel={planDeltaLabels[index]}
                 onJumpToPlan={row.item.type === "todo_list" ? onJumpToPlan : undefined}
                 onOpenImage={onOpenImage}
@@ -1220,6 +1445,170 @@ const WorkLogGroupRow = memo(function WorkLogGroupRow({
               />
             );
           })}
+        </div>
+      ) : null}
+    </div>
+  );
+});
+
+type TurnLedgerEntry = {
+  readonly kind: "turn_ledger";
+  readonly key: string;
+  readonly entries: ReadonlyArray<Exclude<TimelineDisplayEntry, { kind: "turn_ledger" }>>;
+  readonly allRows: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>;
+  readonly waveCount: number;
+  readonly settledWaveSeats: number;
+  readonly totalWaveSeats: number;
+  readonly durationMs: number | null;
+};
+
+const TurnLedgerRow = memo(function TurnLedgerRow({
+  anchorKey,
+  entry,
+  onToolExpansion,
+  recoveredFailureKeys,
+  forceExpanded = false,
+  spacingClass,
+  renderChildEntry,
+}: {
+  readonly anchorKey: string;
+  readonly entry: TurnLedgerEntry;
+  readonly onToolExpansion: (key: string, expanded: boolean) => void;
+  readonly recoveredFailureKeys: ReadonlySet<string>;
+  readonly forceExpanded?: boolean | undefined;
+  readonly spacingClass: string;
+  readonly renderChildEntry: (
+    child: Exclude<TimelineDisplayEntry, { kind: "turn_ledger" }>,
+    childSpacing: string,
+    focusedRowKey: string | null,
+  ) => ReactNode;
+}) {
+  const t = useT("timeline");
+  const summary = useMemo(
+    () => summarizeToolGroup(entry.allRows, t, recoveredFailureKeys),
+    [entry.allRows, recoveredFailureKeys, t],
+  );
+  const [userExpanded, setUserExpanded] = useState(false);
+  const [focusedRowKey, setFocusedRowKey] = useState<string | null>(null);
+  const expanded = forceExpanded || userExpanded;
+
+  const durationMs = entry.durationMs ?? summary.durationMs;
+  const visibleChips = summary.editedFileChips.slice(0, FILE_CHIP_LIMIT);
+  const extraChipCount = summary.editedFileChips.length - visibleChips.length;
+  const actionCount = summary.actionCount + entry.waveCount;
+
+  const toggle = () => {
+    const next = !expanded;
+    onToolExpansion(anchorKey, next);
+    setUserExpanded(next);
+    if (!next) setFocusedRowKey(null);
+  };
+
+  return (
+    <div
+      data-turn-ledger="true"
+      data-scroll-anchor={anchorKey}
+      className={`timeline-item ${spacingClass}`.trim()}
+    >
+      <div className="turn-ledger-row group/row">
+        <span aria-hidden="true" className="turn-ledger-spine">
+          {summary.spineColors.slice(0, 4).map((color) => (
+            <span key={color} style={{ backgroundColor: color }} />
+          ))}
+        </span>
+
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={toggle}
+          className="inline-flex min-w-0 items-center gap-1.5 text-left"
+        >
+          {expanded ? (
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
+          ) : (
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)] opacity-60 transition-opacity group-hover/row:opacity-100" />
+          )}
+          <span className="font-mono text-2xs font-medium text-[var(--ink-primary)]">
+            {durationMs !== null
+              ? t("Worked {duration}", {
+                  duration: formatDurationMs(durationMs, "detailed", t),
+                })
+              : t(actionCount === 1 ? "{count} action" : "{count} actions", {
+                  count: actionCount,
+                })}
+          </span>
+          {durationMs !== null && actionCount > 0 ? (
+            <span className="font-mono text-2xs text-[var(--ink-muted)]">
+              ·{" "}
+              {t(actionCount === 1 ? "{count} action" : "{count} actions", { count: actionCount })}
+            </span>
+          ) : null}
+        </button>
+
+        {visibleChips.length > 0 ? (
+          <span className="inline-flex min-w-0 flex-wrap items-center gap-1">
+            {visibleChips.map((chip) => (
+              <button
+                key={chip.rowKey}
+                type="button"
+                title={chip.path}
+                onClick={() => {
+                  onToolExpansion(anchorKey, true);
+                  setUserExpanded(true);
+                  setFocusedRowKey(chip.rowKey);
+                }}
+                className="turn-ledger-chip"
+              >
+                {chip.base}
+              </button>
+            ))}
+            {extraChipCount > 0 ? (
+              <span className="font-mono text-2xs text-[var(--ink-muted)]">+{extraChipCount}</span>
+            ) : null}
+          </span>
+        ) : null}
+
+        <span className="ml-auto inline-flex shrink-0 flex-wrap items-center gap-2 font-mono text-2xs tabular-nums">
+          {summary.editedFileCount > 0 && (summary.additions > 0 || summary.deletions > 0) ? (
+            <span className="inline-flex items-center gap-1">
+              {summary.additions > 0 ? (
+                <span className="text-[var(--status-success)]">+{summary.additions}</span>
+              ) : null}
+              {summary.deletions > 0 ? (
+                <span className="text-[var(--status-failed)]">−{summary.deletions}</span>
+              ) : null}
+            </span>
+          ) : null}
+          {entry.waveCount > 0 ? (
+            <span className="text-[var(--status-success)]">
+              {t("wave {done}/{total}", {
+                done: entry.settledWaveSeats,
+                total: entry.totalWaveSeats,
+              })}
+            </span>
+          ) : null}
+          {summary.recoveredFailureCount > 0 ? (
+            <span className="text-[var(--ink-muted)]">
+              {t(
+                summary.recoveredFailureCount === 1
+                  ? "{count} fail recovered"
+                  : "{count} fails recovered",
+                { count: summary.recoveredFailureCount },
+              )}
+            </span>
+          ) : null}
+        </span>
+      </div>
+
+      {expanded ? (
+        <div className="timeline-group-nested mt-1 ml-[13px] space-y-1 border-l border-[var(--hairline-subtle)] pl-3">
+          {entry.entries.map((child, idx) =>
+            renderChildEntry(
+              child,
+              idx === 0 ? "" : resolveSpacingClass(child, entry.entries[idx - 1]),
+              focusedRowKey,
+            ),
+          )}
         </div>
       ) : null}
     </div>
@@ -1251,7 +1640,212 @@ type TimelineDisplayEntry =
       readonly key: string;
       readonly rows: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>;
       readonly planDeltaLabels: ReadonlyArray<string | undefined>;
-    };
+    }
+  | TurnLedgerEntry;
+
+function entryContainsRowKey(entry: TimelineDisplayEntry, key: string): boolean {
+  if (entry.key === key) return true;
+  if (entry.kind === "tool_group") {
+    return (
+      entry.key === `tool-group:${key}` ||
+      entry.rows.some((row) => `${row.sourceThreadId}:${row.sourceItemId}` === key)
+    );
+  }
+  if (entry.kind === "wave") {
+    return entry.memberKeys.includes(key);
+  }
+  if (entry.kind === "turn_ledger") {
+    return (
+      entry.allRows.some((row) => `${row.sourceThreadId}:${row.sourceItemId}` === key) ||
+      entry.entries.some((child) => entryContainsRowKey(child, key))
+    );
+  }
+  return false;
+}
+
+function firstRowOfEntry(entry: TimelineDisplayEntry): WireOrchestrationV2ProjectedTurnItem {
+  if (entry.kind === "tool_group") return entry.rows[0]!;
+  if (entry.kind === "turn_ledger") return entry.allRows[0]!;
+  return entry.row;
+}
+
+function isLedgerFoldableEntry(
+  entry: Exclude<TimelineDisplayEntry, { kind: "turn_ledger" }>,
+  recoveredFailureKeys: ReadonlySet<string>,
+  runsById: ReadonlyMap<string, WireOrchestrationV2Run>,
+  groupingStops: ReadonlySet<string>,
+): boolean {
+  if (groupingStops.has(entry.key)) return false;
+  if (entry.kind === "tool_group") {
+    return entry.rows.every((row) => {
+      const rk = `${row.sourceThreadId}:${row.sourceItemId}`;
+      if (groupingStops.has(rk) || groupingStops.has(`tool-group:${rk}`)) return false;
+      if (row.item.deferredWork !== undefined) return false;
+      return !isFailedToolItem(row.item) || recoveredFailureKeys.has(rk);
+    });
+  }
+  if (entry.kind === "wave") {
+    if (entry.deferredRows.length > 0) return false;
+    if (
+      entry.memberKeys.some((mk) => groupingStops.has(mk) || groupingStops.has(`tool-group:${mk}`))
+    ) {
+      return false;
+    }
+    const { wave } = entry;
+    return (
+      wave.activeCount === 0 &&
+      wave.needsYouCount === 0 &&
+      wave.failedCount === 0 &&
+      wave.completedCount > 0
+    );
+  }
+  const { row, isNarration } = entry;
+  const { item } = row;
+  const rk = `${row.sourceThreadId}:${row.sourceItemId}`;
+  if (groupingStops.has(rk) || groupingStops.has(`tool-group:${rk}`)) return false;
+  if (item.deferredWork !== undefined) return false;
+  if (item.runId !== null) {
+    const run = runsById.get(item.runId);
+    if (
+      run &&
+      (run.status === "running" || run.status === "queued" || run.status === "preparing")
+    ) {
+      return false;
+    }
+  }
+  if (item.type === "assistant_message") {
+    return isNarration && !item.streaming && (!item.attachments || item.attachments.length === 0);
+  }
+  if (item.type === "error" || item.type === "user_message" || item.type === "proposed_plan") {
+    return false;
+  }
+  if (item.type === "dynamic_tool") {
+    if (extractHtmlRenderMeta(item.output) !== null || extractSentMessage(item.output) !== null) {
+      return false;
+    }
+  }
+  if (isFailedToolItem(item)) {
+    return recoveredFailureKeys.has(rk);
+  }
+  return item.status === "completed";
+}
+
+function foldFinishedTurnsIntoLedgers(
+  entries: ReadonlyArray<Exclude<TimelineDisplayEntry, { kind: "turn_ledger" }>>,
+  recoveredFailureKeys: ReadonlySet<string>,
+  runsById: ReadonlyMap<string, WireOrchestrationV2Run>,
+  groupingStops: ReadonlySet<string>,
+): ReadonlyArray<TimelineDisplayEntry> {
+  const result: TimelineDisplayEntry[] = [];
+  let index = 0;
+
+  while (index < entries.length) {
+    const current = entries[index]!;
+    if (current.kind === "row" && current.row.item.type === "user_message") {
+      result.push(current);
+      index += 1;
+      continue;
+    }
+
+    // Collect a contiguous span of work entries leading up to a concluding non-narration answer.
+    const workSpan: Array<Exclude<TimelineDisplayEntry, { kind: "turn_ledger" }>> = [];
+    let scan = index;
+    while (scan < entries.length) {
+      const candidate = entries[scan]!;
+      if (candidate.kind === "row" && candidate.row.item.type === "user_message") break;
+      if (
+        candidate.kind === "row" &&
+        candidate.row.item.type === "assistant_message" &&
+        !candidate.isNarration
+      ) {
+        break;
+      }
+      workSpan.push(candidate);
+      scan += 1;
+    }
+
+    const conclusion = scan < entries.length ? entries[scan] : undefined;
+    const hasCleanConclusion =
+      conclusion !== undefined &&
+      conclusion.kind === "row" &&
+      conclusion.row.item.type === "assistant_message" &&
+      !conclusion.isNarration &&
+      !conclusion.row.item.streaming &&
+      conclusion.row.item.status === "completed";
+
+    const conclusionRun =
+      hasCleanConclusion && conclusion.row.item.runId !== null
+        ? runsById.get(conclusion.row.item.runId)
+        : undefined;
+    const runIsActive =
+      conclusionRun !== undefined &&
+      (conclusionRun.status === "running" ||
+        conclusionRun.status === "queued" ||
+        conclusionRun.status === "preparing");
+
+    if (
+      hasCleanConclusion &&
+      !runIsActive &&
+      workSpan.length > 0 &&
+      workSpan.every((e) => isLedgerFoldableEntry(e, recoveredFailureKeys, runsById, groupingStops))
+    ) {
+      const allRows: WireOrchestrationV2ProjectedTurnItem[] = [];
+      let waveCount = 0;
+      let settledWaveSeats = 0;
+      let totalWaveSeats = 0;
+      for (const workEntry of workSpan) {
+        if (workEntry.kind === "tool_group") {
+          allRows.push(...workEntry.rows);
+        } else if (workEntry.kind === "wave") {
+          waveCount += 1;
+          settledWaveSeats += workEntry.wave.completedCount;
+          totalWaveSeats += workEntry.wave.agents.length;
+          allRows.push(workEntry.row);
+        } else {
+          allRows.push(workEntry.row);
+        }
+      }
+
+      // Only roll up turns with >= 2 underlying work items or a wave + tool work.
+      if (allRows.length >= 2 || waveCount > 0) {
+        const startIso =
+          conclusionRun?.startedAt ?? allRows[0]?.item.startedAt ?? allRows[0]?.item.updatedAt;
+        const endIso =
+          conclusion.row.item.completedAt ??
+          conclusionRun?.completedAt ??
+          conclusion.row.item.updatedAt;
+        const startMs = startIso ? Date.parse(startIso) : Number.NaN;
+        const endMs = endIso ? Date.parse(endIso) : Number.NaN;
+        const durationMs =
+          Number.isFinite(startMs) && Number.isFinite(endMs) && endMs - startMs >= 1_000
+            ? endMs - startMs
+            : null;
+        result.push({
+          kind: "turn_ledger",
+          key: `turn-ledger:${workSpan[0]!.key}`,
+          entries: workSpan,
+          allRows,
+          waveCount,
+          settledWaveSeats,
+          totalWaveSeats,
+          durationMs,
+        });
+        result.push(conclusion);
+        index = scan + 1;
+        continue;
+      }
+    }
+
+    for (const workEntry of workSpan) result.push(workEntry);
+    if (scan === index) {
+      result.push(current);
+      index += 1;
+    } else {
+      index = scan;
+    }
+  }
+  return result;
+}
 
 /** Finished low-level tool rows that Synapse narrative focus folds behind a summary chip. */
 function isNarrativeFoldableRow(row: WireOrchestrationV2ProjectedTurnItem): boolean {
@@ -1303,6 +1897,16 @@ function sameDisplayEntry(previous: TimelineDisplayEntry, next: TimelineDisplayE
         previous.wave === next.wave &&
         sameItems(previous.deferredRows, next.deferredRows) &&
         sameItems(previous.foldedDelegationTools, next.foldedDelegationTools)
+      );
+    case "turn_ledger":
+      return (
+        next.kind === "turn_ledger" &&
+        previous.durationMs === next.durationMs &&
+        previous.waveCount === next.waveCount &&
+        previous.settledWaveSeats === next.settledWaveSeats &&
+        previous.totalWaveSeats === next.totalWaveSeats &&
+        previous.entries.length === next.entries.length &&
+        previous.entries.every((child, idx) => sameDisplayEntry(child, next.entries[idx]!))
       );
   }
 }
@@ -1478,6 +2082,10 @@ export const Timeline = memo(function Timeline({
   onForwardedShortcut,
   quoteTargets,
   onQuoteTarget,
+  findOpen = false,
+  findFocusNonce = 0,
+  onCloseFind,
+  onOpenAllThreadsSearch,
 }: TimelineProps) {
   const t = useT("timeline");
   const scrollRestore = useCockpitStore((state) => state.attentionScrollRestores.timeline);
@@ -1495,7 +2103,11 @@ export const Timeline = memo(function Timeline({
   const fleetAgents = useCockpitStore((state) => selectThreadFleet(state, threadId));
   const showRawDelegationTools = useCockpitStore((state) => state.uiPrefs.showRawDelegationTools);
   const synapseNarrativeFocus = useCockpitStore((state) => state.synapseNarrativeFocus);
-  const narrativeFocus = synapseNarrativeFocus && !showRawDelegationTools;
+  const toolGroupingMode = useCockpitStore((state) => state.toolGroupingMode);
+  const effectiveGroupingMode =
+    showRawDelegationTools || !synapseNarrativeFocus ? "off" : toolGroupingMode;
+  const narrativeFocus = effectiveGroupingMode !== "off";
+  const foldFinishedTurns = effectiveGroupingMode === "turns";
   const projectRoot = useCockpitStore((state) => {
     const proj = rootSession(state, threadId).projection;
     if (!proj) return null;
@@ -1525,6 +2137,11 @@ export const Timeline = memo(function Timeline({
     readonly sawLoading: boolean;
   } | null>(null);
   const { expandedTools, onToolExpansion } = useToolExpansion();
+  const [findRevealRowKey, setFindRevealRowKey] = useState<string | null>(null);
+  const [activeFindMatch, setActiveFindMatch] = useState<{
+    readonly rowKey: string;
+    readonly query: string;
+  } | null>(null);
   const changes = useThreadChanges(threadId);
   const boundaryKey = changes?.firstKey;
   const passageKey = useCockpitStore((s) => s.readingByThreadId[threadId]?.passage?.anchor.itemKey);
@@ -1605,6 +2222,37 @@ export const Timeline = memo(function Timeline({
   }, [layoutRows, t]);
 
   const narrationKeys = useMemo(() => classifyNarration(layoutRows), [layoutRows]);
+  const recoveredFailureKeys = useMemo(
+    () => computeRecoveredFailureKeys(layoutRows, runsById),
+    [layoutRows, runsById],
+  );
+  const language = useLanguage();
+
+  const { latestAnswerKey, providerSwitchLabelByKey } = useMemo(() => {
+    let latest: string | null = null;
+    const switchLabels = new Map<string, string>();
+    let previousProviderKey: string | null = null;
+
+    for (const row of layoutRows) {
+      if (row.item.type !== "assistant_message") continue;
+      const key = `${row.sourceThreadId}:${row.sourceItemId}`;
+      if (narrationKeys.has(key)) continue;
+      latest = key;
+      const run = row.item.runId !== null ? runsById.get(row.item.runId) : undefined;
+      if (!run) continue;
+      const selection = run.modelSelection;
+      const nextKey = `${selection.instanceId}:${selection.model}`;
+      if (previousProviderKey !== null && previousProviderKey !== nextKey) {
+        const modelLabel = localizeModelName(selection.model, language);
+        const rawEffort = formatModelEffortLabel(null, selection.model, selection.options);
+        const effortLabel = rawEffort ? localizeOptionLabel(rawEffort, t) : null;
+        switchLabels.set(key, effortLabel ? `${modelLabel} · ${effortLabel}` : modelLabel);
+      }
+      previousProviderKey = nextKey;
+    }
+
+    return { latestAnswerKey: latest, providerSwitchLabelByKey: switchLabels };
+  }, [language, layoutRows, narrationKeys, runsById, t]);
 
   const displayEntries = useMemo<ReadonlyArray<TimelineDisplayEntry>>(() => {
     const rawEntries: RawDisplayEntry[] = [];
@@ -1723,20 +2371,32 @@ export const Timeline = memo(function Timeline({
         entry.row.item.type === "assistant_message"
           ? entry.row
           : null,
+      recoveredFailureKeys,
     );
-    if (!narrativeFocus) return grouped;
-    // Lone tool rows fold into the same summary chip a run of them gets; an expanded row stays open.
-    return grouped.map((entry) =>
-      entry.kind === "row" && !groupingStops.has(entry.key) && isNarrativeFoldableRow(entry.row)
-        ? makeToolGroup([entry])
-        : entry,
+    const withLoneFolds = !narrativeFocus
+      ? grouped
+      : // Lone tool rows fold into the same summary chip a run of them gets; an expanded row stays open.
+        grouped.map((entry) =>
+          entry.kind === "row" && !groupingStops.has(entry.key) && isNarrativeFoldableRow(entry.row)
+            ? makeToolGroup([entry])
+            : entry,
+        );
+    if (!foldFinishedTurns) return withLoneFolds;
+    return foldFinishedTurnsIntoLedgers(
+      withLoneFolds,
+      recoveredFailureKeys,
+      runsById,
+      groupingStops,
     );
   }, [
     delegationWaveLookups,
+    foldFinishedTurns,
     groupingStops,
     narrationKeys,
     narrativeFocus,
     planDeltaByKey,
+    recoveredFailureKeys,
+    runsById,
     showRawDelegationTools,
     toolGroups,
     layoutRows,
@@ -1745,12 +2405,7 @@ export const Timeline = memo(function Timeline({
 
   const marker = useMemo(() => {
     if (!changes) return;
-    const index = displayEntries.findIndex(
-      (e) =>
-        e.key === changes.firstKey ||
-        (e.kind === "tool_group" && e.key === "tool-group:" + changes.firstKey) ||
-        (e.kind === "wave" && e.memberKeys.includes(changes.firstKey)),
-    );
+    const index = displayEntries.findIndex((entry) => entryContainsRowKey(entry, changes.firstKey));
     const entry = displayEntries[index];
     if (!entry) return;
     return {
@@ -1780,12 +2435,7 @@ export const Timeline = memo(function Timeline({
   const anchorIndex =
     anchorKey === undefined
       ? -1
-      : displayEntries.findIndex(
-          (entry) =>
-            entry.key === anchorKey ||
-            (entry.kind === "tool_group" &&
-              entry.rows.some((row) => `${row.sourceThreadId}:${row.sourceItemId}` === anchorKey)),
-        );
+      : displayEntries.findIndex((entry) => entryContainsRowKey(entry, anchorKey));
   const attempted = attempts && attempts.restore === pendingRestore ? attempts.cursors : [];
   const waitingForAnchor =
     projection !== null &&
@@ -1930,8 +2580,23 @@ export const Timeline = memo(function Timeline({
     [onQuoteTarget, quoteTargets, threadId],
   );
 
-  const renderEntry = useCallback(
-    (entry: TimelineDisplayEntry, spacingClass: string) => {
+  const resolveRowProviderColorVar = useCallback(
+    (row: WireOrchestrationV2ProjectedTurnItem): string => {
+      const run = row.item.runId !== null ? runsById.get(row.item.runId) : undefined;
+      if (run) {
+        return resolveProviderVisualMeta(run.modelSelection.instanceId).colorVar;
+      }
+      return providerColorVar;
+    },
+    [providerColorVar, runsById],
+  );
+
+  const renderNonLedgerEntry = useCallback(
+    (
+      entry: Exclude<TimelineDisplayEntry, { kind: "turn_ledger" }>,
+      spacingClass: string,
+      focusedRowKey: string | null = null,
+    ): ReactNode => {
       if (entry.kind === "wave") {
         return (
           <div
@@ -1973,6 +2638,9 @@ export const Timeline = memo(function Timeline({
           (newest, { item }) => (item.updatedAt > newest ? item.updatedAt : newest),
           "",
         );
+        const groupMatchesFocus =
+          focusedRowKey !== null &&
+          entry.rows.some((r) => `${r.sourceThreadId}:${r.sourceItemId}` === focusedRowKey);
         return (
           <PanelErrorBoundary
             key={entry.key}
@@ -1986,8 +2654,10 @@ export const Timeline = memo(function Timeline({
               onToolExpansion={onToolExpansion}
               rows={entry.rows}
               projectRoot={projectRoot}
-              providerColorVar={providerColorVar}
+              providerColorVar={resolveRowProviderColorVar(entry.rows[0]!)}
               planDeltaLabels={entry.planDeltaLabels}
+              recoveredFailureKeys={recoveredFailureKeys}
+              forceExpanded={groupMatchesFocus}
               spacingClass={spacingClass}
               onJumpToPlan={handleJumpToPlan}
               onOpenImage={onOpenImage}
@@ -2023,7 +2693,10 @@ export const Timeline = memo(function Timeline({
             onToolExpansion={onToolExpansion}
             row={row}
             projectRoot={projectRoot}
-            providerColorVar={providerColorVar}
+            providerColorVar={resolveRowProviderColorVar(row)}
+            providerSwitchLabel={providerSwitchLabelByKey.get(entry.key) ?? null}
+            isLatestAnswer={entry.key === latestAnswerKey}
+            recoveredFailure={recoveredFailureKeys.has(entry.key)}
             showRawDelegationTools={showRawDelegationTools}
             isNarration={isNarration}
             workedDuration={workedDuration}
@@ -2043,15 +2716,238 @@ export const Timeline = memo(function Timeline({
       onToolExpansion,
       handleExpandDeferredWork,
       handleJumpToPlan,
+      latestAnswerKey,
       loadingDeferredWorkCursors,
       onForwardedShortcut,
       onOpenImage,
       projectRoot,
-      providerColorVar,
+      providerSwitchLabelByKey,
+      recoveredFailureKeys,
+      resolveRowProviderColorVar,
       runsById,
       showRawDelegationTools,
       t,
       threadId,
+    ],
+  );
+
+  const renderEntry = useCallback(
+    (entry: TimelineDisplayEntry, spacingClass: string): ReactNode => {
+      if (entry.kind === "turn_ledger") {
+        const ledgerMatchesFind =
+          findRevealRowKey !== null && entryContainsRowKey(entry, findRevealRowKey);
+        return (
+          <PanelErrorBoundary key={entry.key} panelName={t("Turn summary")} inline={true}>
+            <TurnLedgerRow
+              anchorKey={entry.key}
+              entry={entry}
+              onToolExpansion={onToolExpansion}
+              recoveredFailureKeys={recoveredFailureKeys}
+              forceExpanded={ledgerMatchesFind}
+              spacingClass={spacingClass}
+              renderChildEntry={(child, childSpacing, focusedRowKey) =>
+                renderNonLedgerEntry(child, childSpacing, focusedRowKey ?? findRevealRowKey)
+              }
+            />
+          </PanelErrorBoundary>
+        );
+      }
+      return renderNonLedgerEntry(entry, spacingClass, findRevealRowKey);
+    },
+    [findRevealRowKey, onToolExpansion, recoveredFailureKeys, renderNonLedgerEntry, t],
+  );
+
+  const saveReturnPassageBeforeJump = useCallback(() => {
+    const existing = useCockpitStore.getState().readingByThreadId[threadId]?.passage;
+    if (existing !== undefined) return;
+    const anchor = follow.capturePassage();
+    if (!anchor) return;
+    const matchedEntry = displayEntries.find((e) => e.key === anchor.itemKey);
+    const rawTime = matchedEntry
+      ? Date.parse(
+          firstRowOfEntry(matchedEntry).item.startedAt ??
+            firstRowOfEntry(matchedEntry).item.updatedAt,
+        )
+      : Number.NaN;
+    useCockpitStore.getState().setThreadReading(threadId, {
+      passage: { anchor, at: Number.isFinite(rawTime) ? rawTime : Date.now() },
+    });
+  }, [displayEntries, follow, threadId]);
+
+  const scrollToRowKey = useCallback(
+    (rowKey: string, focusRow = false) => {
+      const container = contentRef.current;
+      if (!container) return;
+      const directEl = findAnchorElement(container, rowKey);
+      const targetEl =
+        directEl ??
+        (() => {
+          const containing = displayEntries.find((entry) => entryContainsRowKey(entry, rowKey));
+          return containing ? findAnchorElement(container, containing.key) : null;
+        })();
+      if (!targetEl) return;
+      targetEl.scrollIntoView({ block: "center" });
+      if (focusRow && targetEl instanceof HTMLElement) {
+        targetEl.focus({ preventScroll: true });
+      }
+    },
+    [contentRef, displayEntries],
+  );
+
+  const handleFindJumpToRow = useCallback(
+    (rowKey: string, query?: string) => {
+      saveReturnPassageBeforeJump();
+      const entryIndex = displayEntries.findIndex((entry) => entryContainsRowKey(entry, rowKey));
+      if (entryIndex >= 0 && entryIndex < displayEntries.length - visibleLimit) {
+        setVisibleLimit(displayEntries.length - entryIndex);
+      }
+      const entry = entryIndex >= 0 ? displayEntries[entryIndex] : undefined;
+      if (entry && (entry.kind === "tool_group" || entry.kind === "turn_ledger")) {
+        onToolExpansion(entry.key, true);
+        setFindRevealRowKey(rowKey);
+      } else {
+        setFindRevealRowKey(null);
+      }
+      if (query !== undefined) {
+        setActiveFindMatch({ rowKey, query });
+      }
+      requestAnimationFrame(() => scrollToRowKey(rowKey, false));
+    },
+    [displayEntries, onToolExpansion, saveReturnPassageBeforeJump, scrollToRowKey, visibleLimit],
+  );
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- applies non-invasive CSS Custom Highlight API + row outline attribute for active in-pane Find match without re-rendering settled batches
+  useLayoutEffect(() => {
+    const container = contentRef.current;
+    const cssHighlights = (
+      globalThis.CSS as unknown as {
+        readonly highlights?: {
+          set: (name: string, highlight: unknown) => void;
+          delete: (name: string) => void;
+        };
+      }
+    )?.highlights;
+    const HighlightCtor = (
+      globalThis as unknown as { readonly Highlight?: new (...ranges: Range[]) => unknown }
+    ).Highlight;
+
+    if (!container || activeFindMatch === null) {
+      cssHighlights?.delete("pane-find");
+      return;
+    }
+
+    const containing = displayEntries.find((entry) =>
+      entryContainsRowKey(entry, activeFindMatch.rowKey),
+    );
+    const rowEl =
+      findAnchorElement(container, activeFindMatch.rowKey) ??
+      (containing ? findAnchorElement(container, containing.key) : null);
+    if (!rowEl) {
+      cssHighlights?.delete("pane-find");
+      return;
+    }
+
+    rowEl.setAttribute("data-find-active", "true");
+
+    if (cssHighlights && HighlightCtor && activeFindMatch.query.length > 0) {
+      const needle = activeFindMatch.query.toLowerCase();
+      const ranges: Range[] = [];
+      const walker = document.createTreeWalker(rowEl, NodeFilter.SHOW_TEXT);
+      let node = walker.nextNode();
+      while (node !== null && ranges.length < 64) {
+        const text = node.textContent ?? "";
+        const lower = text.toLowerCase();
+        let pos = lower.indexOf(needle);
+        while (pos !== -1 && ranges.length < 64) {
+          const range = document.createRange();
+          range.setStart(node, pos);
+          range.setEnd(node, pos + needle.length);
+          ranges.push(range);
+          pos = lower.indexOf(needle, pos + needle.length);
+        }
+        node = walker.nextNode();
+      }
+      if (ranges.length > 0) {
+        cssHighlights.set("pane-find", new HighlightCtor(...ranges));
+      } else {
+        cssHighlights.delete("pane-find");
+      }
+    }
+
+    return () => {
+      rowEl.removeAttribute("data-find-active");
+      cssHighlights?.delete("pane-find");
+    };
+  }, [activeFindMatch, contentRef, displayEntries]);
+
+  // Alt+Up / Alt+Down steps cleanly prompt-to-prompt inside the focused timeline.
+  const handleTimelineKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (
+        event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.shiftKey &&
+        (event.key === "ArrowUp" || event.key === "ArrowDown")
+      ) {
+        const scroller = scrollerRef.current;
+        const container = contentRef.current;
+        if (!scroller || !container) return;
+        const userKeys = displayEntries
+          .filter((entry) => entry.kind === "row" && entry.row.item.type === "user_message")
+          .map((entry) => entry.key);
+        if (userKeys.length === 0) return;
+
+        event.preventDefault();
+        event.stopPropagation();
+        saveReturnPassageBeforeJump();
+
+        const scrollerTop = scroller.getBoundingClientRect().top + 16;
+        const positions = userKeys.map((key) => {
+          const el = findAnchorElement(container, key);
+          return { key, top: el ? el.getBoundingClientRect().top - scrollerTop : null };
+        });
+
+        let targetKey: string | undefined;
+        if (event.key === "ArrowUp") {
+          for (let i = positions.length - 1; i >= 0; i -= 1) {
+            const top = positions[i]!.top;
+            if (top !== null && top < -4) {
+              targetKey = positions[i]!.key;
+              break;
+            }
+          }
+          targetKey ??= userKeys[0];
+        } else {
+          for (let i = 0; i < positions.length; i += 1) {
+            const top = positions[i]!.top;
+            if (top !== null && top > 8) {
+              targetKey = positions[i]!.key;
+              break;
+            }
+          }
+          targetKey ??= userKeys.at(-1);
+        }
+
+        if (targetKey) {
+          const entryIndex = displayEntries.findIndex((entry) => entry.key === targetKey);
+          if (entryIndex >= 0 && entryIndex < displayEntries.length - visibleLimit) {
+            setVisibleLimit(displayEntries.length - entryIndex);
+          }
+          requestAnimationFrame(() => scrollToRowKey(targetKey!, true));
+        }
+        return;
+      }
+      handleKeyDown(event);
+    },
+    [
+      contentRef,
+      displayEntries,
+      handleKeyDown,
+      saveReturnPassageBeforeJump,
+      scrollToRowKey,
+      scrollerRef,
+      visibleLimit,
     ],
   );
 
@@ -2063,7 +2959,7 @@ export const Timeline = memo(function Timeline({
     let currentBucket: string | undefined;
     for (let index = hiddenCount; index < displayEntries.length; index += 1) {
       const entry = displayEntries[index]!;
-      const row = entry.kind === "tool_group" ? entry.rows[0]! : entry.row;
+      const row = firstRowOfEntry(entry);
       const bucket = `${row.sourceThreadId}:${Math.floor(row.item.ordinal / ROW_BATCH_SIZE)}`;
       if (bucket !== currentBucket) {
         const occurrence = occurrences.get(bucket) ?? 0;
@@ -2089,14 +2985,33 @@ export const Timeline = memo(function Timeline({
         data-thread-timeline=""
         className="relative flex min-h-[min(160px,28vh)] flex-1 flex-col"
       >
+        {findOpen && onCloseFind ? (
+          <Suspense fallback={null}>
+            <TimelineFindBar
+              rows={visibleRows}
+              focusNonce={findFocusNonce}
+              hasMoreHistory={hasMoreHistory}
+              loadingOlderHistory={loadingOlderHistory}
+              onLoadOlderHistory={handleLoadOlder}
+              onJumpToRow={handleFindJumpToRow}
+              onActiveMatchChange={setActiveFindMatch}
+              onOpenAllThreadsSearch={onOpenAllThreadsSearch}
+              onClose={() => {
+                setActiveFindMatch(null);
+                setFindRevealRowKey(null);
+                onCloseFind();
+              }}
+            />
+          </Suspense>
+        ) : null}
         <div
           ref={scrollerRef}
           onScroll={handleScroll}
-          onKeyDown={handleKeyDown}
+          onKeyDown={handleTimelineKeyDown}
           tabIndex={0}
           role="region"
           aria-label={t("Thread history")}
-          className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto scrollbar-gutter-both px-4 pt-4 pb-10"
+          className="timeline-scroller min-h-0 flex-1 overflow-x-hidden overflow-y-auto scrollbar-gutter-both px-4 pt-4 pb-10"
         >
           <div ref={contentRef} className="mx-auto w-full max-w-[var(--stream-measure)]">
             {hasMoreHistory && hiddenCount === 0 ? (
@@ -2185,7 +3100,7 @@ export const Timeline = memo(function Timeline({
             timeOf={(key) => {
               const entry = displayEntries.find((e) => e.key === key);
               if (!entry) return;
-              const item = entry.kind === "tool_group" ? entry.rows[0]!.item : entry.row.item;
+              const item = firstRowOfEntry(entry).item;
               const ms = Date.parse(item.startedAt ?? item.updatedAt);
               return Number.isFinite(ms) ? ms : undefined;
             }}

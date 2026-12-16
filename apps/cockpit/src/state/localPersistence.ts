@@ -42,6 +42,11 @@ export interface ThreadScrollPosition {
 
 export type CockpitStreamWidth = "comfortable" | "wide" | "full";
 
+/** How aggressively the thread timeline folds work between prompt and answer. */
+export type ToolGroupingMode = "off" | "routine" | "turns";
+
+const DEFAULT_TOOL_GROUPING_MODE: ToolGroupingMode = "turns";
+
 /** How loud the Nightrunner HUD chrome is; mirrored to `data-hud` on the document root. */
 export type HudIntensity = "stealth" | "tactical" | "overdrive";
 
@@ -50,6 +55,7 @@ const DEFAULT_HUD_INTENSITY: HudIntensity = "tactical";
 export interface CockpitUiPrefs {
   readonly showRawDelegationTools: boolean;
   readonly summarizeRoutineTools?: boolean;
+  readonly toolGroupingMode?: ToolGroupingMode;
   readonly streamWidth?: CockpitStreamWidth;
   readonly sidebarCollapsed?: boolean;
   readonly settledShelfExpanded?: boolean;
@@ -60,6 +66,7 @@ export interface CockpitUiPrefs {
 export interface PersistedUiPrefs {
   readonly showRawDelegationTools: boolean;
   readonly summarizeRoutineTools: boolean;
+  readonly toolGroupingMode: ToolGroupingMode;
   readonly streamWidth: CockpitStreamWidth;
   readonly sidebarCollapsed: boolean;
   readonly settledShelfExpanded: boolean;
@@ -74,6 +81,7 @@ export const DEFAULT_COCKPIT_UI_PREFS: CockpitUiPrefs = {
 export const DEFAULT_PERSISTED_UI_PREFS: PersistedUiPrefs = {
   showRawDelegationTools: false,
   summarizeRoutineTools: false,
+  toolGroupingMode: DEFAULT_TOOL_GROUPING_MODE,
   streamWidth: "comfortable",
   sidebarCollapsed: false,
   settledShelfExpanded: false,
@@ -499,12 +507,22 @@ export function isHudIntensity(value: unknown): value is HudIntensity {
   return value === "stealth" || value === "tactical" || value === "overdrive";
 }
 
+export function isToolGroupingMode(value: unknown): value is ToolGroupingMode {
+  return value === "off" || value === "routine" || value === "turns";
+}
+
 export function resolveCockpitUiPrefs(
   prefs: Partial<CockpitUiPrefs> | null | undefined,
 ): PersistedUiPrefs {
+  const toolGroupingMode: ToolGroupingMode = isToolGroupingMode(prefs?.toolGroupingMode)
+    ? prefs.toolGroupingMode
+    : prefs?.summarizeRoutineTools === true
+      ? "routine"
+      : DEFAULT_TOOL_GROUPING_MODE;
   return {
     showRawDelegationTools: prefs?.showRawDelegationTools === true,
     summarizeRoutineTools: prefs?.summarizeRoutineTools === true,
+    toolGroupingMode,
     streamWidth: isValidStreamWidth(prefs?.streamWidth) ? prefs.streamWidth : "comfortable",
     sidebarCollapsed: prefs?.sidebarCollapsed === true,
     settledShelfExpanded: prefs?.settledShelfExpanded === true,
@@ -523,6 +541,9 @@ export function readCockpitUiPrefs(storage?: StorageLike | null): CockpitUiPrefs
     showRawDelegationTools: record.showRawDelegationTools === true,
     ...(typeof record.summarizeRoutineTools === "boolean"
       ? { summarizeRoutineTools: record.summarizeRoutineTools }
+      : {}),
+    ...(isToolGroupingMode(record.toolGroupingMode)
+      ? { toolGroupingMode: record.toolGroupingMode }
       : {}),
     ...(isValidStreamWidth(record.streamWidth) ? { streamWidth: record.streamWidth } : {}),
     ...(typeof record.sidebarCollapsed === "boolean"
@@ -543,6 +564,9 @@ export function writeCockpitUiPrefs(prefs: CockpitUiPrefs, storage?: StorageLike
     showRawDelegationTools: prefs.showRawDelegationTools === true,
     ...(typeof prefs.summarizeRoutineTools === "boolean"
       ? { summarizeRoutineTools: prefs.summarizeRoutineTools }
+      : {}),
+    ...(isToolGroupingMode(prefs.toolGroupingMode)
+      ? { toolGroupingMode: prefs.toolGroupingMode }
       : {}),
     ...(isValidStreamWidth(prefs.streamWidth) ? { streamWidth: prefs.streamWidth } : {}),
     ...(typeof prefs.sidebarCollapsed === "boolean"
