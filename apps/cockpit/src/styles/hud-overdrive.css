@@ -234,15 +234,8 @@
     0 4px 24px -12px color-mix(in oklab, var(--syn-cyan) 48%, transparent);
 }
 
-[data-hud="overdrive"] .syn-topbar-brand {
-  filter: drop-shadow(0 0 7px color-mix(in oklab, var(--syn-cyan) 58%, transparent))
-    drop-shadow(1px 0 0 color-mix(in oklab, var(--accent-brand) 52%, transparent))
-    drop-shadow(-1px 0 0 color-mix(in oklab, var(--syn-cyan) 45%, transparent));
-}
-
 [data-hud="overdrive"] .syn-topbar-brand:hover {
-  filter: drop-shadow(0 0 12px color-mix(in oklab, var(--syn-cyan) 85%, transparent))
-    drop-shadow(0 0 18px color-mix(in oklab, var(--accent-brand) 65%, transparent));
+  filter: drop-shadow(0 0 8px color-mix(in oklab, var(--accent-brand) 60%, transparent));
 }
 
 [data-hud="overdrive"] .syn-topbar-sep {
@@ -1492,6 +1485,10 @@
   )::after {
   animation: none;
   box-shadow: none;
+  filter: none;
+}
+
+[data-hud="overdrive"] [data-chat-focus] .syn-topbar-brand:hover {
   filter: none;
 }
 
