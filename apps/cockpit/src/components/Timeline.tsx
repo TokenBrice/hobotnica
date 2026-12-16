@@ -682,7 +682,7 @@ const DeferredWorkDivider = memo(function DeferredWorkDivider({
   );
 });
 
-const FAILED_PREVIEW_MAX_LINES = 10;
+const FAILED_PREVIEW_MAX_LINES = 4;
 
 function isFailedToolItem(item: WireOrchestrationV2TurnItem): boolean {
   switch (item.type) {
@@ -917,8 +917,8 @@ const WRAPPER_COMMAND_BINARIES = new Set([
 ]);
 
 function commandRecoveryKey(input: string): string | null {
-  const tokens = input
-    .trim()
+  const withoutCd = input.trim().replace(/^cd\s+(?:"[^"]+"|'[^']+'|\S+)\s*&&\s*/u, "");
+  const tokens = withoutCd
     .split(/\s+/u)
     .filter((token) => token.length > 0 && !/^[A-Za-z_][A-Za-z0-9_]*=/u.test(token));
   const rawBin = tokens[0];
@@ -956,7 +956,8 @@ function computeRecoveredFailureKeys(
       item.type === "assistant_message" &&
       !item.streaming &&
       item.status === "completed" &&
-      item.phase === "final_answer"
+      item.phase !== "commentary" &&
+      item.phase !== "partial_answer"
     ) {
       latestFinalAnswerIndexByRun.set(item.runId, index);
     }
@@ -1101,7 +1102,7 @@ function summarizeToolGroup(
   if (commandCount > 0) spineColors.push("var(--syn-cyan)");
   if (searchCount > 0 || readCount > 0) spineColors.push("var(--accent-brand)");
   if (webSearchCount > 0) spineColors.push("var(--provider-deepseek)");
-  if (hasFailure || recoveredFailureCount > 0) spineColors.push("var(--status-failed)");
+  if (hasFailure) spineColors.push("var(--status-failed)");
   if (spineColors.length === 0) spineColors.push("var(--ink-faint)");
 
   const noteSuffix =

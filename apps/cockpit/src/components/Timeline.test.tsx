@@ -4386,4 +4386,133 @@ describe("Timeline hierarchy, work-log summaries, failure expansion, and turn na
     });
     expect(onCloseFind).toHaveBeenCalledTimes(1);
   });
+
+  it("caps collapsed failure previews to 4 tail lines and recovers non-zero commands when a turn completes without an explicit phase", () => {
+    const threadId = "thread-toned-down-failure";
+    const noisyOutput = [
+      "> lint",
+      "line 2",
+      "line 3",
+      "line 4",
+      "line 5",
+      "vite.config.ts:39:28 warning no-control-regex",
+      "x 1 problem (0 errors, 1 warning)",
+      "ESLint found too many warnings (maximum: 0).",
+    ].join("\n");
+    const failedCmd = {
+      ...makeCmdRow(threadId, "c-lint-fail", 1, "cd /repo && npm run lint", {
+        status: "failed",
+        exitCode: 1,
+        output: noisyOutput,
+      }),
+      item: {
+        ...makeCmdRow(threadId, "c-lint-fail", 1, "cd /repo && npm run lint", {
+          status: "failed",
+          exitCode: 1,
+          output: noisyOutput,
+        }).item,
+        runId: "run-1",
+      },
+    };
+    const runningRows: WireOrchestrationV2ProjectedTurnItem[] = [
+      makeUserRow(threadId, "u-1", 0, "Run lint"),
+      failedCmd,
+    ];
+
+    useCockpitStore.setState({
+      activeThreadId: threadId,
+      toolGroupingMode: "turns",
+      synapseNarrativeFocus: false,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        projection: {
+          ...makeTimelineProjection(threadId, runningRows),
+          runs: [
+            {
+              id: "run-1",
+              threadId,
+              ordinal: 1,
+              providerInstanceId: "antigravity",
+              modelSelection: { instanceId: "antigravity", model: "gemini-4-neon" },
+              providerThreadId: null,
+              userMessageId: "msg-u-1",
+              rootNodeId: null,
+              activeAttemptId: null,
+              status: "running",
+              requestedAt: T0,
+              startedAt: T0,
+              completedAt: null,
+              contextHandoffId: null,
+            },
+          ],
+        },
+      },
+    });
+
+    act(() => {
+      root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />);
+    });
+
+    const preview = container.querySelector<HTMLElement>('[data-failed-tool-preview="true"]');
+    expect(preview).not.toBeNull();
+    expect(preview?.textContent).toBe(
+      [
+        "…",
+        "line 5",
+        "vite.config.ts:39:28 warning no-control-regex",
+        "x 1 problem (0 errors, 1 warning)",
+        "ESLint found too many warnings (maximum: 0).",
+      ].join("\n"),
+    );
+
+    // Once the run completes with an assistant reply (even when phase is omitted), the command recovers and hides its preview.
+    const completedRows: WireOrchestrationV2ProjectedTurnItem[] = [
+      ...runningRows,
+      {
+        ...makeAssistantRow(threadId, "a-1", 2, { text: "Fixed the lint warning." }),
+        item: {
+          ...makeAssistantRow(threadId, "a-1", 2, { text: "Fixed the lint warning." }).item,
+          runId: "run-1",
+        },
+      },
+    ];
+    act(() => {
+      useCockpitStore.setState({
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId,
+          projection: {
+            ...makeTimelineProjection(threadId, completedRows),
+            runs: [
+              {
+                id: "run-1",
+                threadId,
+                ordinal: 1,
+                providerInstanceId: "antigravity",
+                modelSelection: { instanceId: "antigravity", model: "gemini-4-neon" },
+                providerThreadId: null,
+                userMessageId: "msg-u-1",
+                rootNodeId: null,
+                activeAttemptId: null,
+                status: "completed",
+                requestedAt: T0,
+                startedAt: T0,
+                completedAt: T1,
+                contextHandoffId: null,
+              },
+            ],
+          },
+        },
+      });
+    });
+
+    expect(container.querySelector('[data-failed-tool-preview="true"]')).toBeNull();
+    const cmdRowBtn = container.querySelector<HTMLButtonElement>(
+      `[data-scroll-anchor="${threadId}:c-lint-fail"] button`,
+    )!;
+    expect(cmdRowBtn.dataset.signal).toBe("command");
+    expect(cmdRowBtn.textContent).toContain("exit 1 · recovered");
+    expect(cmdRowBtn.textContent).not.toContain("Fail");
+  });
 });

@@ -150,15 +150,15 @@
 
 .timeline-failed-output {
   margin: 4px 0 0 28px;
-  max-height: 180px;
+  max-height: 88px;
   overflow: auto;
-  padding: 8px 10px;
-  border: 1px solid color-mix(in oklab, var(--status-failed) 34%, transparent);
-  border-left: 2px solid var(--status-failed);
+  padding: 6px 9px;
+  border: 1px solid var(--hairline-subtle);
+  border-left: 2px solid color-mix(in oklab, var(--status-failed) 38%, var(--hairline-strong));
   border-radius: var(--radius-control);
-  background: color-mix(in oklab, var(--status-failed-surface) 45%, var(--surface-panel));
-  color: var(--ink-secondary);
-  font: 11.5px/1.45 var(--font-mono);
+  background: var(--surface-code);
+  color: var(--ink-muted);
+  font: 11px/1.45 var(--font-mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
