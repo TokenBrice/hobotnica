@@ -53,6 +53,7 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
     startingMcpServers,
     mcpStartupFailures,
     pendingRootTurns,
+    pendingSubagentTurns,
     goalHolds,
     continuedRuns,
     rootProviderThreads,
@@ -473,11 +474,23 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
       threadClosings.delete(payload.threadId);
       if (closing !== undefined) yield* Deferred.succeed(closing, undefined);
       const completedAt = yield* DateTime.now;
-      for (const context of (yield* Ref.get(settledTurns)).values()) {
+      const settled = yield* Ref.get(settledTurns);
+      for (const [turnId, routes] of unknownOutcomeCommandItemsByTurn) {
+        // A native turn belongs to one native thread. Other persistent tools
+        // can still retain its context and see late command notifications.
+        if (routes.values().next().value?.nativeThreadId !== payload.threadId) continue;
+        unknownOutcomeCommandItemsByTurn.delete(turnId);
+        const context = settled.get(turnId);
+        if (context) context.closedCommandItemIds = new Set(routes.keys());
+      }
+      for (const context of settled.values()) {
         if (context.providerThread.nativeThreadRef?.nativeId !== payload.threadId) continue;
         const commands = (yield* Ref.get(runningCommandItemsByTurn)).get(context.nativeTurnId);
         if (commands !== undefined) {
-          context.closedCommandItemIds = new Set(commands.keys());
+          context.closedCommandItemIds = new Set([
+            ...(context.closedCommandItemIds ?? []),
+            ...commands.keys(),
+          ]);
         }
         yield* ops.terminalizeRunningCommandItems(
           context,
@@ -551,7 +564,10 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
         if (payload.item.phase != null)
           context.messagePhases.set(payload.item.id, payload.item.phase);
         if (payload.item.delivery === "async") context.asyncMessageIds.add(payload.item.id);
-        if (payload.item.phase == null || payload.item.phase === "final_answer") {
+        if (
+          payload.item.delivery !== "async" &&
+          (payload.item.phase == null || payload.item.phase === "final_answer")
+        ) {
           yield* Ref.update(finalAnswerItemIdsByTurn, (current) => {
             const updated = new Map(current);
             const itemIds = new Set(updated.get(payload.turnId) ?? []);
@@ -670,51 +686,22 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
         yield* ops.updateSubagentStates({ item: payload.item });
         return;
       }
-      const resolved = yield* ops.resolveItemEventContext(payload.turnId);
-      if (resolved === undefined) {
-        return;
-      }
-      const { context, settled } = resolved;
-
-      if (payload.item.type === "reasoning") {
-        yield* ops.completeReasoning(payload.turnId, payload.item);
-        return;
-      }
-
-      if (payload.item.type === "contextCompaction") {
-        yield* ops.emitCompactionItem(
-          context,
-          payload.item.id,
-          "completed",
-          DateTime.makeUnsafe(payload.completedAtMs),
-        );
-        return;
-      }
-
-      if (payload.item.type === "userMessage") {
-        context.promptPending = false;
-        if (yield* ops.emitSubagentUserMessage(context, payload.item)) {
-          return;
-        }
-      }
-
       if (payload.item.type === "commandExecution") {
-        // Other tools can retain the context after thread closure.
-        if (context.closedCommandItemIds?.has(payload.item.id)) return;
+        const routes = unknownOutcomeCommandItemsByTurn.get(payload.turnId);
+        const route = routes?.get(payload.item.id);
+        if (route && route.nativeThreadId !== payload.threadId) return;
+        const resolved = route
+          ? { context: route, settled: true }
+          : yield* ops.resolveItemEventContext(payload.turnId);
+        if (resolved === undefined) return;
+        const { context, settled } = resolved;
+        if ("closedCommandItemIds" in context && context.closedCommandItemIds?.has(payload.item.id))
+          return;
         const turnDrained = yield* ops.clearRunningCommandItem(payload.turnId, payload.item.id);
-        // Its run stopped listening once the command settled, so the result is session-scoped.
-        const settledUnknown = yield* Ref.modify(unknownOutcomeCommandItemsByTurn, (current) => {
-          const items = current.get(payload.turnId);
-          if (items === undefined || !items.has(payload.item.id)) {
-            return [false, current] as const;
-          }
-          const remaining = new Set(items);
-          remaining.delete(payload.item.id);
-          const updated = new Map(current);
-          if (remaining.size === 0) updated.delete(payload.turnId);
-          else updated.set(payload.turnId, remaining);
-          return [true, updated] as const;
-        });
+        if (route && routes) {
+          routes.delete(payload.item.id);
+          if (!routes.size) unknownOutcomeCommandItemsByTurn.delete(payload.turnId);
+        }
         const artifacts = yield* ops.buildCommandExecutionArtifacts(context, payload.item);
         yield* ops.emitProviderEvent({
           type: "node.updated",
@@ -725,11 +712,11 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
           type: "turn_item.updated",
           driver: CODEX_PROVIDER,
           turnItem: artifacts.turnItem,
-          ...(settledUnknown ? { sessionScoped: true } : {}),
+          ...(route !== undefined ? { sessionScoped: true } : {}),
         });
         if (settled) {
           if (
-            context.subagent === null &&
+            ("placement" in context ? context.root : context.subagent === null) &&
             continuationRequests !== undefined &&
             !(yield* Ref.get(interruptingNativeTurns)).has(payload.turnId)
           ) {
@@ -746,8 +733,12 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
             });
             if (!alreadyOffered) {
               yield* continuationRequests.offer({
-                threadId: context.projectionThreadId,
-                providerThreadId: context.providerThread.id,
+                threadId:
+                  "placement" in context ? context.placement.threadId : context.projectionThreadId,
+                providerThreadId:
+                  "placement" in context
+                    ? context.placement.providerThreadId
+                    : context.providerThread.id,
                 driver: CODEX_PROVIDER,
                 // Codex starts a new turn from this text, so nothing is buffered.
                 delivery: "message_text",
@@ -776,6 +767,34 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
           }
         }
         return;
+      }
+
+      const resolved = yield* ops.resolveItemEventContext(payload.turnId);
+      if (resolved === undefined) {
+        return;
+      }
+      const { context, settled } = resolved;
+
+      if (payload.item.type === "reasoning") {
+        yield* ops.completeReasoning(payload.turnId, payload.item);
+        return;
+      }
+
+      if (payload.item.type === "contextCompaction") {
+        yield* ops.emitCompactionItem(
+          context,
+          payload.item.id,
+          "completed",
+          DateTime.makeUnsafe(payload.completedAtMs),
+        );
+        return;
+      }
+
+      if (payload.item.type === "userMessage") {
+        context.promptPending = false;
+        if (yield* ops.emitSubagentUserMessage(context, payload.item)) {
+          return;
+        }
       }
 
       if (payload.item.type === "mcpToolCall" || payload.item.type === "dynamicToolCall") {
@@ -962,7 +981,9 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
       if (payload.item.phase != null)
         context.messagePhases.set(payload.item.id, payload.item.phase);
       if (payload.item.delivery === "async") context.asyncMessageIds.add(payload.item.id);
-      const finalAnswer = payload.item.phase == null || payload.item.phase === "final_answer";
+      const finalAnswer =
+        !context.asyncMessageIds.has(payload.item.id) &&
+        (payload.item.phase == null || payload.item.phase === "final_answer");
       if (finalAnswer) {
         yield* Ref.update(finalAnswerItemIdsByTurn, (current) => {
           const updated = new Map(current);
@@ -977,7 +998,7 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
       const text = yield* ops.agentMessageDeltas.complete({
         turnId: payload.turnId,
         itemId: payload.item.id,
-        finalText: payload.item.text,
+        ...(payload.item.text ? { finalText: payload.item.text } : {}),
       });
       yield* Ref.update(finalAnswerItemIdsByTurn, (current) => {
         const itemIds = current.get(payload.turnId);
@@ -1020,27 +1041,15 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
         yield* ops
           .restoreAdditionalContext(payload.threadId)
           .pipe(Effect.forkIn(scope, { startImmediately: true }));
-      const context = (yield* Ref.get(activeTurns)).get(payload.turn.id);
-      if (context === undefined) {
-        return;
-      }
       const nativeStatus = mapCodexTurnStatus(payload.turn.status);
       const status =
         nativeStatus === "completed" &&
         (yield* Ref.get(interruptingNativeTurns)).has(payload.turn.id)
           ? "interrupted"
           : nativeStatus;
-      // Codex can acknowledge turn/start before recording the user message.
-      const promptDropped =
-        nativeStatus === "interrupted" &&
-        context.promptPending === true &&
-        !payload.turn.items.some((item) => item.type === "userMessage");
-      const terminal = {
-        context,
-        nativeTurnId: payload.turn.id,
+      const outcome = {
         status,
         completedAt: codexTimestamp(payload.turn.completedAt),
-        ...(promptDropped ? { promptDropped: true as const } : {}),
         ...(payload.turn.error?.message === undefined
           ? {}
           : {
@@ -1049,6 +1058,32 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
                 ? {}
                 : { failureErrorInfo: payload.turn.error.codexErrorInfo }),
             }),
+      };
+      const context = (yield* Ref.get(activeTurns)).get(payload.turn.id);
+      if (context === undefined) {
+        // Only retain a terminal for a matching child start awaiting its spawn record.
+        yield* Ref.update(pendingSubagentTurns, (current) => {
+          const starts = current.get(payload.threadId);
+          if (!starts?.some((start) => start.nativeTurnId === payload.turn.id)) return current;
+          return new Map(current).set(
+            payload.threadId,
+            starts.map((start) =>
+              start.nativeTurnId === payload.turn.id ? { ...start, terminal: outcome } : start,
+            ),
+          );
+        });
+        return;
+      }
+      // Codex can acknowledge turn/start before recording the user message.
+      const promptDropped =
+        nativeStatus === "interrupted" &&
+        context.promptPending === true &&
+        !payload.turn.items.some((item) => item.type === "userMessage");
+      const terminal = {
+        context,
+        nativeTurnId: payload.turn.id,
+        ...outcome,
+        ...(promptDropped ? { promptDropped: true as const } : {}),
       };
       if (!(yield* ops.retryCapacityFailure(terminal))) yield* ops.finalizeCodexTurn(terminal);
     });

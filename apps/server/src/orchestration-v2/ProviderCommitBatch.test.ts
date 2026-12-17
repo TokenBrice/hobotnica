@@ -76,6 +76,37 @@ const recordBatches = Effect.fn("test.recordProviderBatches")(function* (
   return { ...coordinator, process, output };
 });
 
+it.effect("skips unrelated snapshots before encoding and shares their size across owners", () =>
+  Effect.gen(function* () {
+    const recorder = yield* recordBatches();
+    const shared = event(1);
+    let encodes = 0;
+    Object.defineProperty(shared, "toJSON", {
+      value: () => {
+        encodes++;
+        return { value: "snapshot" };
+      },
+    });
+    const consume = (owns: boolean) =>
+      recorder.consume(
+        Stream.succeed(shared),
+        recorder.process,
+        Effect.succeed(false),
+        Effect.succeed(true),
+        {
+          threadId: "owner",
+          delegated: false,
+          ownsSnapshot: () => Effect.succeed(owns),
+        },
+      );
+    yield* consume(false);
+    assert.equal(encodes, 0);
+    yield* consume(true);
+    yield* consume(true);
+    assert.equal(encodes, 1);
+  }),
+);
+
 it.effect("publishes preceding snapshots before a control", () =>
   Effect.gen(function* () {
     const recorder = yield* recordBatches();

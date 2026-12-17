@@ -97,6 +97,59 @@ export const V2TurnStartParams = CodexSchema.V2TurnStartParams.pipe(
   }),
 );
 
+// The generated Turn also describes starts, where inProgress is valid.
+const completedNotification = CodexSchema.V2TurnCompletedNotification.pipe(
+  Schema.fieldsAssign({
+    threadId: Schema.NonEmptyString,
+    turn: CodexSchema.ServerNotification__Turn.pipe(
+      Schema.fieldsAssign({
+        id: Schema.NonEmptyString,
+        status: Schema.Literals(["completed", "interrupted", "failed"]),
+      }),
+    ),
+  }),
+);
+const terminalEnvelope = Schema.Struct({
+  threadId: Schema.NonEmptyString,
+  turn: Schema.Struct({
+    id: Schema.NonEmptyString,
+    status: Schema.optionalKey(Schema.Unknown),
+    completedAt: Schema.optionalKey(Schema.Unknown),
+    error: Schema.optionalKey(Schema.Unknown),
+    items: Schema.optionalKey(Schema.Unknown),
+  }),
+});
+
+const isTerminalEnvelope = Schema.is(terminalEnvelope);
+const isTurnError = Schema.is(CodexSchema.ServerNotification__TurnError);
+const hasErrorMessage = Schema.is(Schema.Struct({ message: Schema.String }));
+const isTurnItem = Schema.is(CodexSchema.ServerNotification__ThreadItem);
+
+// Item variants drift independently of the terminal that releases the turn.
+const recoverTerminal = (raw: unknown): CodexSchema.V2TurnCompletedNotification | undefined => {
+  if (!isTerminalEnvelope(raw)) return undefined;
+  const { threadId, turn } = raw;
+  const status = turn.status;
+  const valid = status === "completed" || status === "failed" || status === "interrupted";
+  const error = !valid
+    ? { message: "Codex returned an invalid turn completion." }
+    : isTurnError(turn.error)
+      ? turn.error
+      : hasErrorMessage(turn.error)
+        ? { message: turn.error.message }
+        : null;
+  return {
+    threadId,
+    turn: {
+      id: turn.id,
+      status: valid ? status : "failed",
+      error,
+      completedAt: typeof turn.completedAt === "number" ? turn.completedAt : null,
+      items: Array.isArray(turn.items) ? turn.items.filter(isTurnItem) : [],
+    },
+  };
+};
+
 export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make")(function* (
   stdio: Stdio.Stdio,
   options: CodexAppServerClientOptions = {},
@@ -181,16 +234,26 @@ export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make
     notification: CodexProtocol.CodexAppServerIncomingNotification,
   ): Effect.Effect<void, never> => {
     const schema: Schema.Codec<unknown> | undefined =
-      notification.method in CodexRpc.SERVER_NOTIFICATION_PARAMS
-        ? CodexRpc.SERVER_NOTIFICATION_PARAMS[
-            notification.method as CodexRpc.ServerNotificationMethod
-          ]
-        : undefined;
+      notification.method === "turn/completed"
+        ? completedNotification
+        : notification.method in CodexRpc.SERVER_NOTIFICATION_PARAMS
+          ? CodexRpc.SERVER_NOTIFICATION_PARAMS[
+              notification.method as CodexRpc.ServerNotificationMethod
+            ]
+          : undefined;
     const handlers = notificationHandlers.get(notification.method) ?? [];
 
     if (schema) {
       return decodeNotificationPayload(notification.method, schema, notification.params).pipe(
-        Effect.tapError(warnUndecodableNotification),
+        Effect.catch((error) => {
+          if (notification.method !== "turn/completed")
+            return warnUndecodableNotification(error).pipe(Effect.andThen(Effect.fail(error)));
+          const terminal = recoverTerminal(notification.params);
+          // Without an identity there is no safe owner to settle. Retire the session.
+          return terminal === undefined
+            ? Deferred.fail(termination, error).pipe(Effect.andThen(Effect.fail(error)))
+            : Effect.succeed(terminal);
+        }),
         Effect.flatMap((decoded) =>
           Effect.forEach(handlers, (handler) => handler(decoded), { discard: true }),
         ),

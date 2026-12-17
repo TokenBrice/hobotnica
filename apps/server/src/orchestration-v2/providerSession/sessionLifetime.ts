@@ -314,9 +314,7 @@ export const makeSessionLifetime = ({
                 releasedAt,
                 ...detachedThread,
               };
-              const recorded = yield* Effect.exit(
-                writeReleaseRecords({ ...records, replaced: false }),
-              );
+              const recorded = yield* Effect.exit(writeReleaseRecords(records));
               if (Exit.isFailure(recorded)) {
                 yield* retryReleaseRecords(records);
                 return yield* recorded;

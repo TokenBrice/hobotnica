@@ -83,6 +83,7 @@ export const make = (sql: SqlClient.SqlClient) => {
           request.runtime_request_id
         FROM sources JOIN orchestration_v2_projection_runtime_requests request USING (thread_id)
         WHERE request.status = 'pending' AND request.kind <> 'dynamic_tool_call'
+          AND (request.kind <> 'user_input' OR json_extract(request.payload_json, '$.responseCapability.type') IS NOT 'message')
         UNION ALL
         SELECT ${taskId}, item.thread_id, 'secret_request', item.turn_item_id
         FROM sources JOIN orchestration_v2_projection_turn_items item USING (thread_id)

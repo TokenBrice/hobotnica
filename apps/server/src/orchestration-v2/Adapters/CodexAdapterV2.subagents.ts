@@ -273,6 +273,14 @@ export const makeCodexSubagents = (ctx: CodexSessionContext) => {
           completedAt: null,
         },
       });
+      if (turn.terminal !== undefined) {
+        yield* ops.finalizeCodexTurn({
+          ...turn.terminal,
+          context: activeContext,
+          nativeTurnId: turn.nativeTurnId,
+          replayingChild: true,
+        });
+      }
     });
 
   const rememberSubagentTurnStarted =

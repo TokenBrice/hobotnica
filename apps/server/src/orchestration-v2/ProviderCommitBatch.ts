@@ -25,28 +25,22 @@ export const enabled = Config.Boolean("HOBOTNICA_PROVIDER_COMMIT_BATCHING").pipe
   Effect.orDie,
 );
 
+interface SnapshotEntity {
+  readonly id: string;
+  readonly threadId: string;
+  readonly runId?: string | null;
+}
 type Snapshot =
-  | {
-      readonly type: "node.updated";
-      readonly node: { readonly id: string; readonly threadId: string };
-    }
-  | {
-      readonly type: "message.updated";
-      readonly message: { readonly id: string; readonly threadId: string };
-    }
-  | {
-      readonly type: "turn_item.updated";
-      readonly turnItem: { readonly id: string; readonly threadId: string };
-    }
-  | {
-      readonly type: "plan.updated";
-      readonly plan: { readonly id: string; readonly threadId: string };
-    };
+  | { readonly type: "node.updated"; readonly node: SnapshotEntity }
+  | { readonly type: "message.updated"; readonly message: SnapshotEntity }
+  | { readonly type: "turn_item.updated"; readonly turnItem: SnapshotEntity }
+  | { readonly type: "plan.updated"; readonly plan: SnapshotEntity };
 const isSnapshot = (event: { readonly type: string }): event is Snapshot =>
   event.type === "node.updated" ||
   event.type === "message.updated" ||
   event.type === "turn_item.updated" ||
   event.type === "plan.updated";
+const snapshotBytes = new WeakMap<Snapshot, number>();
 const snapshotEntity = (event: Snapshot) => {
   const entity =
     event.type === "node.updated"
@@ -56,7 +50,7 @@ const snapshotEntity = (event: Snapshot) => {
         : event.type === "turn_item.updated"
           ? event.turnItem
           : event.plan;
-  return { key: `${event.type}:${entity.id}`, threadId: entity.threadId };
+  return { key: `${event.type}:${entity.id}`, threadId: entity.threadId, runId: entity.runId };
 };
 
 /** Who a provider stream writes for; ranks its snapshots against other streams'. */
@@ -64,6 +58,10 @@ export interface StreamPriority {
   readonly threadId: string;
   /** A subagent or delegated task, which yields to main threads. */
   readonly delegated: boolean;
+  readonly ownsSnapshot?: (
+    threadId: string,
+    runId: string | null | undefined,
+  ) => Effect.Effect<boolean>;
 }
 
 export class CommitBatchError extends Schema.TaggedError<CommitBatchError>()("CommitBatchError", {
@@ -465,11 +463,23 @@ export const make = Effect.fn("ProviderCommitBatch.make")(function* (
               ? signal.event
               : undefined;
           if (snapshot !== undefined) {
-            const bytes = Buffer.byteLength(yield* encodeQueue(snapshot));
+            const entity = snapshotEntity(snapshot);
+            // Prior controls have committed, including child adoption and handoff.
+            if (
+              priority?.ownsSnapshot &&
+              !(yield* priority.ownsSnapshot(entity.threadId, entity.runId))
+            ) {
+              return { reply: Effect.succeed(false), processed, check };
+            }
+            let bytes = snapshotBytes.get(snapshot);
+            if (bytes === undefined) {
+              bytes = Buffer.byteLength(yield* encodeQueue(snapshot));
+              snapshotBytes.set(snapshot, bytes);
+            }
             reply = yield* enqueue(
               process(snapshot).pipe(Effect.as(false)),
               stream,
-              snapshotEntity(snapshot),
+              entity,
               bytes,
               false,
             );

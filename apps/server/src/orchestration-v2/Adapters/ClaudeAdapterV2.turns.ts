@@ -482,28 +482,45 @@ export function makeClaudeTurnControl(ctx: ClaudeSessionContext) {
               entry.subtype === "task_notification" &&
               opaqueReplayTombstones.has(entry.task_id),
           );
-          for (const entry of drained) {
-            if (!(yield* Ref.get(wakeBuffers)).get(nativeThreadId)?.messages.includes(entry)) {
-              continue;
+          // Handlers may prune task frames or reset the query. Re-index only on
+          // replacement, and leave unread frames available if replay is interrupted.
+          let currentMessages = buffered;
+          let retained: Set<(typeof buffered)[number]> | undefined;
+          const consumed = new Map<(typeof buffered)[number], number>();
+          const limit = drained.length;
+          yield* Effect.gen(function* () {
+            for (let cursor = 0; cursor < limit; cursor++) {
+              const entry = drained[cursor]!;
+              const messages = (yield* Ref.get(wakeBuffers)).get(nativeThreadId)?.messages;
+              if (!messages) return;
+              if (messages !== currentMessages) {
+                currentMessages = messages;
+                retained = new Set(messages);
+              }
+              if (retained && !retained.has(entry)) continue;
+              if (entry.type !== "result") {
+                yield* ctx.ops.handleSdkMessage({ query: querySession.query, message: entry });
+              }
+              consumed.set(entry, (consumed.get(entry) ?? 0) + 1);
             }
-            if (entry.type !== "result") {
-              yield* ctx.ops.handleSdkMessage({ query: querySession.query, message: entry });
-            }
-            yield* Ref.update(wakeBuffers, (current) => {
-              const buffered = current.get(nativeThreadId);
-              if (buffered === undefined) return current;
-              const index = buffered.messages.indexOf(entry);
-              if (index === -1) return current;
-              const messages = [
-                ...buffered.messages.slice(0, index),
-                ...buffered.messages.slice(index + 1),
-              ];
-              const next = new Map(current);
-              if (messages.length === 0) next.delete(nativeThreadId);
-              else next.set(nativeThreadId, { ...buffered, messages });
-              return next;
-            });
-          }
+          }).pipe(
+            Effect.ensuring(
+              Ref.update(wakeBuffers, (current) => {
+                const buffer = current.get(nativeThreadId);
+                if (!buffer) return current;
+                const messages = buffer.messages.filter((entry) => {
+                  const count = consumed.get(entry) ?? 0;
+                  if (!count) return true;
+                  consumed.set(entry, count - 1);
+                  return false;
+                });
+                const next = new Map(current);
+                if (!messages.length) next.delete(nativeThreadId);
+                else next.set(nativeThreadId, { ...buffer, messages });
+                return next;
+              }),
+            ),
+          );
           if (lastResult !== undefined && !emptyTurnBeforeNextTurn) {
             yield* ctx.ops.handleSdkMessage({ query: querySession.query, message: lastResult });
             if (leavesLaterWake) yield* ctx.ops.offerBufferedWake(nativeThreadId);

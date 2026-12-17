@@ -552,8 +552,11 @@ export function makeClaudeWakeBuffer(ctx: ClaudeSessionContext) {
     yield* Ref.update(wakeBuffers, (current) => {
       const existing = current.get(wakeInput.nativeThreadId);
       const updated = new Map(current);
+      // SDK dispatch and replay share one permit. Appends never race a drain.
+      const messages = existing?.messages ?? [];
+      messages.push(message);
       updated.set(wakeInput.nativeThreadId, {
-        messages: [...(existing?.messages ?? []), message],
+        messages,
         detail: notificationSummary ?? existing?.detail ?? null,
       });
       return updated;
@@ -571,6 +574,7 @@ export function makeClaudeWakeBuffer(ctx: ClaudeSessionContext) {
         return new Map(current).set(wakeInput.nativeThreadId, { ...latch, end: message });
       });
     }
+    if ((yield* Ref.get(requestedContinuations)).has(wakeInput.nativeThreadId)) return;
     // Open continuations only after root init, user, assistant, or result frames prove a wake began.
     // Background child frames can stream while the root is idle.
     const buffered = (yield* Ref.get(wakeBuffers)).get(wakeInput.nativeThreadId);
@@ -720,7 +724,7 @@ export function makeClaudeWakeBuffer(ctx: ClaudeSessionContext) {
   const replaceWakeBuffer = Effect.fnUntraced(function* (
     nativeThreadId: string,
     expected: ReadonlyArray<SDKMessage> | undefined,
-    messages: ReadonlyArray<SDKMessage>,
+    messages: Array<SDKMessage>,
     droppedTaskIds: ReadonlySet<string>,
   ) {
     const replaced = yield* Ref.modify(wakeBuffers, (current) => {

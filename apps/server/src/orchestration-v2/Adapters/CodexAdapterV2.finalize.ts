@@ -59,13 +59,16 @@ export const makeCodexFinalize = (ctx: CodexSessionContext) => {
     readonly failureMessage?: string;
     readonly failureErrorInfo?: CodexErrorInfo;
     readonly continueRun?: boolean;
+    readonly replayingChild?: true;
     readonly stalledRetry?: {
       readonly state: ActiveCodexProviderRetry;
       readonly failure: NonNullable<ActiveCodexTurnContext["latestProviderFailure"]>;
     };
   }) =>
-    // Capacity continuation already holds the permit across finalization and restart.
-    (input.continueRun ? Function.identity : turnTerminalizationPermit.withPermits(1))(
+    // Capacity continuation and child registration already hold the permit.
+    (input.continueRun || input.replayingChild
+      ? Function.identity
+      : turnTerminalizationPermit.withPermits(1))(
       Effect.gen(function* () {
         const current = (yield* Ref.get(activeTurns)).get(input.nativeTurnId);
         if (current !== input.context) {

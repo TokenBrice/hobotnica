@@ -149,9 +149,9 @@ export function* makeCodexText(ctx: CodexSessionContext) {
         if (context === undefined) {
           return;
         }
-        const finalAnswerItem = (yield* Ref.get(finalAnswerItemIdsByTurn))
-          .get(update.turnId)
-          ?.has(update.itemId);
+        const finalAnswerItem =
+          !context.asyncMessageIds.has(update.itemId) &&
+          (yield* Ref.get(finalAnswerItemIdsByTurn)).get(update.turnId)?.has(update.itemId);
         if (finalAnswerItem) {
           const finalAnswerItemIds = (yield* Ref.get(finalAnswerItemIdsByTurn)).get(update.turnId);
           const completedTexts =

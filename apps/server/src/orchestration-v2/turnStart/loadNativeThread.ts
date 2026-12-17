@@ -225,29 +225,29 @@ export const openNativeSession = Effect.fnUntraced(function* ({
   // of such a run owns a possible abandoned turn, including attempts a steering
   // restart superseded, and the session cannot be reused until those turns stop.
   const abandonedTurns = abandonedProviderTurns(projection, run, providerThread.id);
-  const abandonedTurn = abandonedTurns.at(-1)?.turn;
   let providerTurns = projection.providerTurns;
-  if (abandonedTurn !== undefined) {
+  if (abandonedTurns.length > 0) {
     const liveSession = yield* providerSessions.get(providerSessionId);
     if (Option.isSome(liveSession)) {
-      // The run already ended without stopping its provider — a failed start, an
-      // ignored Stop, or an interrupt that never confirmed. Recover that exact
-      // turn before reusing its native conversation.
-      const recovered = yield* Effect.result(
-        liveSession.value.interruptTurn({
-          providerThread,
-          providerTurnId: abandonedTurn.id,
-          requestRuntimeRestart: true,
-        }),
-      );
-      if (recovered._tag === "Failure") {
-        if (willRetry === true) return yield* recovered.failure;
-        yield* settleStartFailure({
-          signal: "provider-turn-recovery-failure",
-          title: "Provider turn recovery failed",
-          error: recovered.failure,
-        });
-        return;
+      // Do not repair the projection until every distinct turn has stopped.
+      const ids = new Set(abandonedTurns.map(({ turn }) => turn.id));
+      for (const providerTurnId of ids) {
+        const recovered = yield* Effect.result(
+          liveSession.value.interruptTurn({
+            providerThread,
+            providerTurnId,
+            requestRuntimeRestart: true,
+          }),
+        );
+        if (recovered._tag === "Failure") {
+          if (willRetry === true) return yield* recovered.failure;
+          yield* settleStartFailure({
+            signal: "provider-turn-recovery-failure",
+            title: "Provider turn recovery failed",
+            error: recovered.failure,
+          });
+          return;
+        }
       }
     }
     const completedAt = yield* DateTime.now;

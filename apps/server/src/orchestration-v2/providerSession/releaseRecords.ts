@@ -1,4 +1,4 @@
-import type * as KeyedLock from "../../lib/KeyedLock.ts";
+import * as KeyedLock from "../../lib/KeyedLock.ts";
 import {
   CommandId,
   isOrchestrationV2WorkActive,
@@ -89,7 +89,20 @@ export const makeReleaseRecords = ({
   readonly sessionOpen: KeyedLock.KeyedLock<ProviderSessionId>;
   readonly releaseRecordRetries: FiberSet.FiberSet<unknown, unknown>;
 }) => {
-  const writeProviderSessionEvents = Effect.fn("ProviderSessionManager.writeProviderSessionEvents")(
+  // Opening can itself release a runtime. Serialize its initial attachment with
+  // release writes on an independent lock, never re-entering sessionOpen.
+  let statusLock: KeyedLock.KeyedLock<ProviderSessionId> | undefined;
+  const withStatusLock = Effect.fnUntraced(function* <A, E>(
+    id: ProviderSessionId,
+    write: Effect.Effect<A, E>,
+  ) {
+    if (!statusLock) {
+      const lock = yield* KeyedLock.make<ProviderSessionId>();
+      statusLock ??= lock;
+    }
+    return yield* statusLock.withLock(id, write);
+  });
+  const writeThreadEvents = Effect.fn("ProviderSessionManager.writeProviderSessionEvents")(
     function* (input: {
       readonly runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime;
       readonly threadIds: Iterable<ThreadId>;
@@ -119,6 +132,15 @@ export const makeReleaseRecords = ({
     },
   );
 
+  const writeProviderSessionEvents = (input: Parameters<typeof writeThreadEvents>[0]) =>
+    withStatusLock(
+      input.runtime.providerSessionId,
+      Effect.gen(function* () {
+        const current = (yield* Ref.get(sessions)).get(sessionKey(input.runtime.providerSessionId));
+        if (current?.runtime === input.runtime) yield* writeThreadEvents(input);
+      }),
+    );
+
   const writeReleasedSessionEvents = Effect.fn("ProviderSessionManager.writeReleasedSessionEvents")(
     function* (input: {
       readonly entry: LiveSessionEntry;
@@ -126,6 +148,7 @@ export const makeReleaseRecords = ({
       readonly detail?: string;
     }) {
       const now = yield* DateTime.now;
+      if ((yield* Ref.get(sessions)).has(sessionKey(input.entry.runtime.providerSessionId))) return;
       const payload: OrchestrationV2ProviderSession = {
         ...input.entry.runtime.providerSession,
         status: releaseStatusFor(input.reason),
@@ -136,7 +159,7 @@ export const makeReleaseRecords = ({
         lastError:
           input.reason === "runtime_error" ? (input.detail ?? "Provider runtime failed.") : null,
       };
-      yield* writeProviderSessionEvents({
+      yield* writeThreadEvents({
         runtime: input.entry.runtime,
         threadIds: input.entry.attachedThreadIds,
         type: "provider-session.updated",
@@ -628,11 +651,12 @@ export const makeReleaseRecords = ({
     readonly releasedProviderThreads: ReadonlyArray<ReleasedProviderThread>;
     readonly releasedAt: DateTime.Utc;
     readonly detachedThreadId?: ThreadId;
-    readonly replaced: boolean;
   }) =>
     Effect.all(
       [
-        input.replaced ? Effect.succeed(Exit.void) : Effect.exit(writeReleasedSessionEvents(input)),
+        Effect.exit(
+          withStatusLock(input.entry.runtime.providerSessionId, writeReleasedSessionEvents(input)),
+        ),
         Effect.exit(
           writeReleasedRuntimeRequestEvents(input).pipe(
             input.entry.requestEventPermit.withPermits(1),
@@ -646,19 +670,11 @@ export const makeReleaseRecords = ({
     ).pipe(Effect.flatMap(Exit.asVoidAll));
 
   // Retry after removal from the live map; later releases cannot clear stale ready sessions and approvals.
-  const retryReleaseRecords = (
-    input: Omit<Parameters<typeof writeReleaseRecords>[0], "replaced">,
-  ) => {
+  const retryReleaseRecords = (input: Parameters<typeof writeReleaseRecords>[0]) => {
     const providerSessionId = input.entry.runtime.providerSessionId;
     const attempt = Effect.gen(function* () {
       const exit = yield* Effect.exit(
-        sessionOpen.withLock(
-          providerSessionId,
-          Effect.gen(function* () {
-            const replaced = (yield* Ref.get(sessions)).has(sessionKey(providerSessionId));
-            yield* writeReleaseRecords({ ...input, replaced });
-          }),
-        ),
+        sessionOpen.withLock(providerSessionId, writeReleaseRecords(input)),
       );
       if (Exit.isSuccess(exit) || Cause.hasInterruptsOnly(exit.cause)) return yield* exit;
       yield* Effect.logWarning("orchestration-v2.provider-session-release-records-failed", {
@@ -683,6 +699,7 @@ export const makeReleaseRecords = ({
 
   return {
     writeProviderSessionEvents,
+    writeThreadEvents,
     readReleasedProviderThreads,
     writeReleasedToolCallEvents,
     writeReleasedSubagentEvents,
