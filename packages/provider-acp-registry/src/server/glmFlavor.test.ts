@@ -426,6 +426,14 @@ describe("glmFlavor", () => {
     });
 
     it("puts Z.AI business codes before quota wording", () => {
+      expect(classifyAcpProviderErrorText("429 Too Many Requests", true, "1308: Plan cap")).toEqual(
+        {
+          class: "usage_limit",
+          code: "1308",
+          retryable: false,
+        },
+      );
+      expect(classifyAcpProviderErrorText("1302: Busy", true, "1308: Plan cap")?.code).toBe("429");
       expect(
         classifyAcpProviderErrorText(
           '429 {"code":"1302","message":"High concurrency, retry within 5 hours usage limit"}',

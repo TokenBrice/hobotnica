@@ -289,6 +289,30 @@ it.effect("opens 50 concurrent sessions on two slots and routes updates and appr
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
+it.effect("projects updates before returning an agent-reported prompt failure", () =>
+  Effect.gen(function* () {
+    const fixture = yield* makeFixture();
+    const { value: lease } = yield* fixture.acquire();
+    const peer = yield* completeOpen(fixture, lease, "a", true);
+    const entered = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    yield* lease.client.handleSessionUpdate(() =>
+      Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release))),
+    );
+    const failed = yield* lease.client.agent
+      .prompt({ sessionId: "a", prompt })
+      .pipe(Effect.flip, Effect.forkChild);
+    const { request } = yield* fixture.take("session/prompt");
+    yield* peer.update("a", "partial reply");
+    yield* Deferred.await(entered);
+    yield* peer.error(request);
+    yield* TestClock.adjust(0);
+    assert.isUndefined(failed.pollUnsafe());
+    yield* Deferred.succeed(release, undefined);
+    assert.equal((yield* Fiber.join(failed))._tag, "AcpRequestError");
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
 it.effect("isolates callbacks and log backpressure, and drains after either close failure", () =>
   Effect.gen(function* () {
     const fixture = yield* makeFixture(undefined, { maxProcessesPerKey: 1 });

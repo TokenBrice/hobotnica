@@ -4,6 +4,8 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
+import * as FiberSet from "effect/FiberSet";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -75,6 +77,7 @@ export interface AcpStdio extends Omit<Stdio.Stdio, "stdin"> {
 
 export interface AcpPatchedProtocolOptions {
   readonly stdio: AcpStdio;
+  readonly maxOutgoingBytes?: number;
   readonly maxIncomingLineBytes?: number;
   readonly terminationError?: Effect.Effect<AcpError.AcpError>;
   readonly serverRequestMethods: ReadonlySet<string>;
@@ -161,14 +164,13 @@ interface AcpBufferedRawNotification {
 
 interface AcpOutgoingWrite {
   readonly acknowledgement?: Deferred.Deferred<void, AcpError.AcpError>;
-  readonly payload: string | Uint8Array;
+  readonly payload: string;
+  readonly bytes: number;
 }
 
-interface AcpOutgoingWriterState {
-  readonly outstandingAcknowledgements: ReadonlySet<Deferred.Deferred<void, AcpError.AcpError>>;
-  readonly intentionalEnd: boolean;
-  readonly terminalError?: AcpError.AcpError;
-}
+const MAX_OUTGOING_BYTES = 64 * 1024 * 1024;
+const MAX_OUTGOING_WRITES = 4096;
+const MAX_EXTENSION_REQUESTS = 32;
 
 const decodeSessionUpdate = Schema.decodeUnknownEffect(
   Schema.Union([
@@ -366,11 +368,14 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
   // does closing the scope, which interrupts the reader before it terminates.
   yield* Effect.addFinalizer(() => Queue.end(rawNotifications));
   const disconnects = yield* Queue.unbounded<number>();
-  const outgoing = yield* Queue.unbounded<AcpOutgoingWrite, AcpError.AcpError | Cause.Done<void>>();
-  const outgoingWriterState = yield* Ref.make<AcpOutgoingWriterState>({
-    intentionalEnd: false,
-    outstandingAcknowledgements: new Set(),
-  });
+  const outgoing = yield* Queue.dropping<AcpOutgoingWrite, Cause.Done<void>>(MAX_OUTGOING_WRITES);
+  const extensions = yield* FiberSet.make();
+  const protocolScope = yield* Effect.scope;
+  const progress = yield* Queue.dropping<void>(1);
+  const outstanding = new Set<AcpOutgoingWrite>();
+  let outstandingBytes = 0;
+  let intentionalEnd = false;
+  let writerError: AcpError.AcpError | undefined;
   const nextRequestId = yield* Ref.make(1);
   const warnedDecodeFailures = new Set<string>();
   const terminationHandled = yield* Ref.make(false);
@@ -393,6 +398,39 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
       Effect.logDebug("ACP protocol event").pipe(Effect.annotateLogs({ event }))
     );
   };
+
+  const enqueueWrite = Effect.fnUntraced(function* (
+    payload: string,
+    acknowledgement?: Deferred.Deferred<void, AcpError.AcpError>,
+  ) {
+    yield* options.testHooks?.onOutgoingWriteAdmitted?.() ?? Effect.void;
+    yield* ensureActive;
+    if (writerError !== undefined) return yield* writerError;
+    // Charge queued and in-flight writes together. Admission and queue offer cannot yield apart.
+    const bytes = Buffer.byteLength(payload);
+    if (
+      outstanding.size >= MAX_OUTGOING_WRITES ||
+      outstandingBytes + bytes > (options.maxOutgoingBytes ?? MAX_OUTGOING_BYTES)
+    ) {
+      const error = new AcpError.AcpTransportError({
+        detail: "ACP output exceeded the outstanding write limit",
+        cause: "Output queue full",
+      });
+      writerError = error;
+      yield* handleTermination(() => Effect.succeed(error));
+      return yield* error;
+    }
+    const write = { payload, bytes, ...(acknowledgement === undefined ? {} : { acknowledgement }) };
+    if (!Queue.offerUnsafe(outgoing, write)) {
+      return yield* new AcpError.AcpTransportError({
+        detail: "The ACP output queue was closed before accepting a message",
+        cause: "Output queue closed",
+      });
+    }
+    if (outstanding.size === 0) Queue.offerUnsafe(progress, undefined);
+    outstanding.add(write);
+    outstandingBytes += bytes;
+  });
 
   const offerOutgoing = Effect.fn("offerOutgoing")(function* (
     message: RpcMessage.FromClientEncoded | RpcMessage.FromServerEncoded,
@@ -426,64 +464,12 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
       yield* logProtocol({
         direction: "outgoing",
         stage: "raw",
-        payload: typeof encoded === "string" ? encoded : new TextDecoder().decode(encoded),
+        payload: encoded,
       });
 
-      yield* ensureActive;
       const acknowledgement =
         message._tag === "Exit" ? yield* Deferred.make<void, AcpError.AcpError>() : undefined;
-      const admissionError = yield* Ref.modify(outgoingWriterState, (state) => {
-        if (state.terminalError !== undefined) {
-          return [state.terminalError, state] as const;
-        }
-        if (acknowledgement === undefined) {
-          return [undefined, state] as const;
-        }
-        return [
-          undefined,
-          {
-            ...state,
-            outstandingAcknowledgements: new Set(state.outstandingAcknowledgements).add(
-              acknowledgement,
-            ),
-          },
-        ] as const;
-      });
-      if (admissionError !== undefined) {
-        return yield* admissionError;
-      }
-      if (options.testHooks?.onOutgoingWriteAdmitted !== undefined) {
-        yield* options.testHooks.onOutgoingWriteAdmitted();
-      }
-      yield* Queue.offer(outgoing, {
-        payload: encoded,
-        ...(acknowledgement === undefined ? {} : { acknowledgement }),
-      }).pipe(
-        Effect.mapError(
-          (cause) =>
-            new AcpError.AcpTransportError({
-              detail: "Failed to queue an outgoing ACP message",
-              cause,
-            }),
-        ),
-        Effect.filterOrFail(
-          (accepted) => accepted,
-          () =>
-            new AcpError.AcpTransportError({
-              detail: "The ACP output queue was closed before accepting a message",
-              cause: "Output queue closed",
-            }),
-        ),
-        Effect.tapError((error) =>
-          acknowledgement === undefined
-            ? Effect.void
-            : Ref.update(outgoingWriterState, (state) => {
-                const updated = new Set(state.outstandingAcknowledgements);
-                updated.delete(acknowledgement);
-                return { ...state, outstandingAcknowledgements: updated };
-              }).pipe(Effect.andThen(Deferred.fail(acknowledgement, error)), Effect.asVoid),
-        ),
-      );
+      yield* enqueueWrite(encoded, acknowledgement);
       const queued = yield* AcpOutgoingQueued;
       if (queued !== undefined) {
         yield* Deferred.succeed(queued, undefined);
@@ -595,7 +581,10 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
           if (options.onTermination) {
             yield* options.onTermination(error);
           }
-        }),
+        }).pipe(
+          // An extension may itself initiate shutdown. Let it finish notifying callers first.
+          Effect.ensuring(FiberSet.clear(extensions).pipe(Effect.forkIn(protocolScope))),
+        ),
         true,
       ] as const;
     }).pipe(Effect.flatten);
@@ -744,8 +733,7 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
       Effect.void;
 
     if (!options.serverRequestMethods.has(message.tag)) {
-      return observeIncoming.pipe(
-        Effect.andThen(handleExtRequest(message)),
+      const respond = Effect.suspend(() => handleExtRequest(message)).pipe(
         Effect.catchTags({
           AcpProtocolParseError: (error) =>
             Effect.logWarning(error).pipe(
@@ -766,8 +754,29 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
               ),
             ),
         }),
-        Effect.asVoid,
+        Effect.catchCause((cause) => {
+          if (Cause.hasInterruptsOnly(cause)) return Effect.void;
+          const error = Cause.squash(cause);
+          return handleTermination(() =>
+            Effect.succeed(
+              isAcpError(error)
+                ? error
+                : new AcpError.AcpTransportError({ operation: "read-input-stream", cause: error }),
+            ),
+          );
+        }),
       );
+      return Effect.gen(function* () {
+        yield* observeIncoming;
+        yield* ensureActive;
+        if ((yield* FiberSet.size(extensions)) >= MAX_EXTENSION_REQUESTS) {
+          return yield* new AcpError.AcpTransportError({
+            detail: "Too many concurrent ACP extension requests",
+            cause: "Extension request limit reached",
+          });
+        }
+        yield* FiberSet.run(extensions, respond);
+      });
     }
 
     return observeIncoming.pipe(Effect.andThen(Queue.offer(serverQueue, message)), Effect.asVoid);
@@ -879,7 +888,27 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
     }
   });
 
-  yield* options.stdio.stdin.pipe(
+  // A descendant can inherit stdout. Keep reading final replies briefly after the agent exits.
+  const exitStatus =
+    options.terminationError === undefined
+      ? undefined
+      : yield* options.terminationError.pipe(
+          Effect.catchDefect((cause) =>
+            Effect.succeed(
+              new AcpError.AcpTransportError({ operation: "read-input-stream", cause }),
+            ),
+          ),
+          Effect.forkScoped,
+        );
+  const input =
+    exitStatus === undefined
+      ? options.stdio.stdin
+      : options.stdio.stdin.pipe(
+          Stream.interruptWhen(
+            Fiber.join(exitStatus).pipe(Effect.andThen(Effect.sleep("250 millis"))),
+          ),
+        );
+  yield* input.pipe(
     Stream.runForEach((data) =>
       (options.logIncoming
         ? logProtocol({
@@ -908,123 +937,86 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
       onSuccess: () =>
         handleTermination(() => {
           const ended = new AcpError.AcpInputStreamEndedError({});
-          if (!options.terminationError) return Effect.succeed(ended);
+          if (!exitStatus) return Effect.succeed(ended);
           // Stdout can close without process exit; use a live-clock diagnostic grace period.
-          return options.terminationError.pipe(
+          return Fiber.join(exitStatus).pipe(
             Effect.timeoutOption("250 millis"),
             Effect.provideService(Clock.Clock, Clock.Clock.defaultValue()),
             Effect.map(Option.getOrElse(() => ended)),
-            // A defect here would leave termination marked handled but unfinished.
-            Effect.catchDefect((cause) =>
-              Effect.succeed(
-                new AcpError.AcpTransportError({ operation: "read-input-stream", cause }),
-              ),
-            ),
           );
         }),
     }),
     Effect.forkScoped,
   );
 
-  const failOutgoingWrites = (error: AcpError.AcpError) =>
-    Ref.modify(outgoingWriterState, (state) => {
-      const terminalError = state.terminalError ?? error;
-      return [
-        [terminalError, state.outstandingAcknowledgements] as const,
-        {
-          ...state,
-          terminalError,
-          outstandingAcknowledgements: new Set<Deferred.Deferred<void, AcpError.AcpError>>(),
-        },
-      ] as const;
-    }).pipe(
-      Effect.flatMap((acknowledgements) =>
-        Effect.forEach(
-          acknowledgements[1],
-          (acknowledgement) => Deferred.fail(acknowledgement, acknowledgements[0]),
-          { concurrency: "unbounded", discard: true },
+  // Only completed writes reset the deadline. More producers cannot hide a stalled sink.
+  const watchWriter = Effect.suspend(() =>
+    outstanding.size === 0
+      ? Queue.take(progress)
+      : Queue.take(progress).pipe(
+          Effect.timeoutOrElse({
+            duration: "30 seconds",
+            orElse: () =>
+              Effect.fail(
+                new AcpError.AcpTransportError({
+                  detail: "ACP output writer stalled for 30 seconds",
+                  cause: "Write deadline exceeded",
+                }),
+              ),
+          }),
         ),
-      ),
-      Effect.andThen(Queue.fail(outgoing, error)),
-      Effect.asVoid,
-    );
-  const completeOutgoingWrites = () =>
-    Ref.modify(outgoingWriterState, (state) => {
-      return [
-        state.outstandingAcknowledgements,
-        {
-          ...state,
-          outstandingAcknowledgements: new Set<Deferred.Deferred<void, AcpError.AcpError>>(),
-        },
-      ] as const;
-    }).pipe(
-      Effect.flatMap((acknowledgements) =>
-        Effect.forEach(
-          acknowledgements,
-          (acknowledgement) => Deferred.succeed(acknowledgement, undefined),
-          { concurrency: "unbounded", discard: true },
-        ),
-      ),
-      Effect.asVoid,
-    );
-  const acknowledgeOutgoingWrite = (acknowledgement: Deferred.Deferred<void, AcpError.AcpError>) =>
-    Ref.update(outgoingWriterState, (state) => {
-      const updated = new Set(state.outstandingAcknowledgements);
-      updated.delete(acknowledgement);
-      return { ...state, outstandingAcknowledgements: updated };
-    }).pipe(Effect.andThen(Deferred.succeed(acknowledgement, undefined)), Effect.asVoid);
+  ).pipe(Effect.forever);
+
   yield* Stream.fromQueue(outgoing).pipe(
     Stream.flatMap((write) => {
-      const acknowledgement = write.acknowledgement;
-      const completion =
-        acknowledgement === undefined
-          ? Stream.empty
-          : Stream.fromEffect(acknowledgeOutgoingWrite(acknowledgement)).pipe(Stream.drain);
-      return Stream.make(write.payload).pipe(Stream.concat(completion));
+      const completion = Effect.sync(() => {
+        outstanding.delete(write);
+        outstandingBytes -= write.bytes;
+        Queue.offerUnsafe(progress, undefined);
+        if (write.acknowledgement !== undefined) {
+          Deferred.doneUnsafe(write.acknowledgement, Effect.void);
+        }
+      });
+      return Stream.make(write.payload).pipe(
+        Stream.concat(Stream.fromEffect(completion).pipe(Stream.drain)),
+      );
     }),
     Stream.run(options.stdio.stdout()),
+    Effect.raceFirst(watchWriter),
+    Effect.raceFirst(Deferred.await(terminationFailure)),
     Effect.onExit((exit) =>
-      Exit.match(exit, {
-        onFailure: (cause) => {
-          const error = new AcpError.AcpTransportError({
-            detail: Cause.hasInterruptsOnly(cause)
-              ? "The ACP output writer was interrupted while closing"
-              : "Failed to write an outgoing ACP message",
-            cause,
+      Effect.gen(function* () {
+        if (Exit.isFailure(exit)) {
+          const failure = Cause.findErrorOption(exit.cause);
+          writerError ??=
+            Option.isSome(failure) && isAcpError(failure.value)
+              ? failure.value
+              : new AcpError.AcpTransportError({
+                  detail: Cause.hasInterruptsOnly(exit.cause)
+                    ? "The ACP output writer was interrupted while closing"
+                    : "Failed to write an outgoing ACP message",
+                  cause: exit.cause,
+                });
+        } else if (!intentionalEnd) {
+          writerError = new AcpError.AcpTransportError({
+            detail: "ACP output writer ended before the protocol closed",
+            cause: "Output writer ended",
           });
-          return failOutgoingWrites(error).pipe(
-            Effect.andThen(
-              Cause.hasInterruptsOnly(cause)
-                ? Effect.void
-                : handleTermination(() => Effect.succeed(error)),
-            ),
-          );
-        },
-        onSuccess: () =>
-          Ref.get(outgoingWriterState).pipe(
-            Effect.flatMap((state) => {
-              const handled = state.intentionalEnd
-                ? completeOutgoingWrites()
-                : (() => {
-                    const error = new AcpError.AcpTransportError({
-                      detail: "ACP output writer ended before the protocol closed",
-                      cause: "Output writer ended",
-                    });
-                    return failOutgoingWrites(error).pipe(
-                      Effect.andThen(handleTermination(() => Effect.succeed(error))),
-                    );
-                  })();
-              return handled.pipe(
-                Effect.andThen(
-                  options.testHooks?.onOutgoingWriterExit === undefined
-                    ? Effect.void
-                    : options.testHooks.onOutgoingWriterExit({
-                        intentionalEnd: state.intentionalEnd,
-                      }),
-                ),
-              );
-            }),
-          ),
+        }
+        yield* Queue.shutdown(outgoing);
+        for (const { acknowledgement } of outstanding) {
+          if (acknowledgement === undefined) continue;
+          if (writerError === undefined) yield* Deferred.succeed(acknowledgement, undefined);
+          else yield* Deferred.fail(acknowledgement, writerError);
+        }
+        outstanding.clear();
+        outstandingBytes = 0;
+        const error = writerError;
+        if (error !== undefined && !(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause))) {
+          yield* handleTermination(() => Effect.succeed(error));
+        }
+        if (Exit.isSuccess(exit))
+          yield* options.testHooks?.onOutgoingWriterExit?.({ intentionalEnd }) ?? Effect.void;
       }),
     ),
     Effect.forkScoped,
@@ -1075,9 +1067,9 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
       );
     }),
     end: Effect.fn("RpcServer.Protocol.end")(function (_clientId) {
-      return Ref.update(outgoingWriterState, (state) => ({ ...state, intentionalEnd: true })).pipe(
-        Effect.andThen(Queue.end(outgoing)),
-      );
+      return Effect.sync(() => {
+        intentionalEnd = true;
+      }).pipe(Effect.andThen(Queue.end(outgoing)));
     }),
     clientIds: Effect.succeed(new Set([0])),
     initialMessage: Effect.succeedNone,
@@ -1110,26 +1102,9 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
     }
     const encoded = `${exit.value}\n`;
     yield* logProtocol({ direction: "outgoing", stage: "raw", payload: encoded });
-    yield* ensureActive;
     // FIFO queue admission preserves wire ordering against later requests
     // (a session/prompt sent after session/cancel cannot overtake it).
-    yield* Queue.offer(outgoing, { payload: encoded }).pipe(
-      Effect.mapError(
-        (cause) =>
-          new AcpError.AcpTransportError({
-            detail: "Failed to queue an outgoing ACP notification",
-            cause,
-          }),
-      ),
-      Effect.filterOrFail(
-        (accepted) => accepted,
-        () =>
-          new AcpError.AcpTransportError({
-            detail: "The ACP output queue was closed before accepting a notification",
-            cause: "Output queue closed",
-          }),
-      ),
-    );
+    yield* enqueueWrite(encoded);
   });
 
   const sendRequest = Effect.fn("sendRequest")(function* (method: string, payload: unknown) {

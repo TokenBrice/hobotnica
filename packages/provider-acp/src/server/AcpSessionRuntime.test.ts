@@ -55,6 +55,7 @@ const makePeer = Effect.fnUntraced(function* (
     Queue.offer(incoming, encoder.encode(`${JSON.stringify({ jsonrpc: "2.0", ...frame })}\n`));
   const reply = (id: number, result: unknown) => send({ id, result });
   const killed = yield* Deferred.make<void>();
+  const exited = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
   const spawner = ChildProcessSpawner.make((command) =>
     Effect.gen(function* () {
       if (!ChildProcess.isStandardCommand(command)) throw new Error("Expected a standard command");
@@ -65,7 +66,7 @@ const makePeer = Effect.fnUntraced(function* (
       const initializeResult = { protocolVersion: 2, ...initializeFor(spawns++) };
       return ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(123),
-        exitCode: Effect.never,
+        exitCode: Deferred.await(exited),
         isRunning: Effect.succeed(true),
         kill: () => Deferred.succeed(killed, undefined).pipe(Effect.asVoid),
         unref: Effect.succeed(Effect.void),
@@ -93,6 +94,7 @@ const makePeer = Effect.fnUntraced(function* (
     send,
     spawner,
     killed,
+    exited,
     makeRuntime: (input?: Partial<AcpSessionRuntime.AcpSessionRuntimeOptions>) =>
       AcpSessionRuntime.make({
         spawn: { command: "mock-acp", args: [] },
@@ -814,6 +816,49 @@ const nextRequest = (outgoing: Queue.Queue<PeerFrame>) =>
       if (frame.id !== undefined) return frame;
     }
   });
+
+it.effect("fails an open turn when the private agent exits but stdout stays open", () =>
+  Effect.gen(function* () {
+    const peer = yield* makePeer();
+    const session = yield* openAdapterSession(peer, "inherited-stdout");
+    yield* session.runtime.startTurn(session.turnInput("default"));
+    assert.equal((yield* nextRequest(peer.outgoing)).method, "session/prompt");
+    yield* Deferred.succeed(peer.exited, ChildProcessSpawner.ExitCode(7));
+    yield* TestClock.adjust("1 second");
+    const terminal = yield* session.nextEvent("turn.terminal");
+    assert.equal(terminal.status, "failed");
+    assert.include(terminal.failure?.message ?? "", "7");
+  }).pipe(Effect.provide(adapterTestLayer)),
+);
+
+it.effect("backs off busy prompts and fails the turn at the retry deadline", () =>
+  Effect.gen(function* () {
+    const peer = yield* makePeer();
+    const session = yield* openAdapterSession(peer, "busy-deadline");
+    const rejected = yield* Deferred.make<void>();
+    let attempts = 0;
+    yield* Stream.fromQueue(peer.outgoing).pipe(
+      Stream.runForEach(({ method, id }) => {
+        assert.equal(method, "session/prompt");
+        attempts++;
+        return peer
+          .send({ id, error: { code: -32000, message: "Agent is already processing a prompt" } })
+          .pipe(Effect.andThen(Deferred.succeed(rejected, undefined)));
+      }),
+      Effect.forkScoped,
+    );
+    yield* session.runtime.startTurn(session.turnInput("default"));
+    yield* Deferred.await(rejected);
+    yield* TestClock.adjust("2 seconds");
+    assert.equal(attempts, 2);
+    yield* TestClock.adjust("58 seconds");
+    const terminal = yield* session.nextEvent("turn.terminal");
+    assert.equal(terminal.status, "failed");
+    assert.equal(terminal.failure?.code, "agent_busy");
+    assert.include(terminal.failure?.message ?? "", "still processing");
+    assert.isAtMost(attempts, 12);
+  }).pipe(Effect.provide(adapterTestLayer)),
+);
 
 it.effect("resends a restored mode after a timed-out plan entry may have landed", () =>
   Effect.gen(function* () {

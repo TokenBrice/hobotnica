@@ -73,6 +73,9 @@ const writesPerSelection = (
   wrapRuntime: (
     runtime: AcpSessionRuntime.AcpSessionRuntime["Service"],
   ) => AcpSessionRuntime.AcpSessionRuntime["Service"] = (runtime) => runtime,
+  onTerminal?: (
+    event: Extract<ProviderAdapter.ProviderAdapterV2Event, { type: "turn.terminal" }>,
+  ) => void,
 ) =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
@@ -165,13 +168,34 @@ const writesPerSelection = (
       );
       // A turn whose configuration failed never sent its prompt.
       if (started._tag === "Failure") continue;
-      yield* runtime.events.pipe(
+      const terminal = yield* runtime.events.pipe(
         Stream.filter((event) => event.type === "turn.terminal"),
         Stream.runHead,
       );
+      if (terminal._tag === "Some") onTerminal?.(terminal.value);
     }
     return writes;
   }).pipe(Effect.scoped, Effect.provide(layerTest));
+
+it.live("fails a Grok turn when its context window is exhausted", () =>
+  Effect.gen(function* () {
+    const terminals: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+    yield* writesPerSelection(
+      [select("grok-4.6"), select("grok-4.6")],
+      { HOBOTNICA_GROK_MOCK_PROTOCOL: "1" },
+      (runtime) => ({
+        ...runtime,
+        prompt: () => Effect.succeed({ stopReason: "context_window_exceeded" }),
+      }),
+      (event) => terminals.push(event),
+    );
+    assert.lengthOf(terminals, 1);
+    assert.nestedInclude(terminals[0], {
+      status: "failed",
+      "failure.code": "context_window_exceeded",
+    });
+  }),
+);
 
 describe("Grok reasoning effort", () => {
   // Grok's session starts at xhigh on grok-4.6. grok-4.6-fast offers only

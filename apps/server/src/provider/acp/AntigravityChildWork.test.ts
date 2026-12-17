@@ -5,6 +5,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as TestClock from "effect/testing/TestClock";
 
 import {
   ANTIGRAVITY_SUBAGENT_BATCH_TITLE,
@@ -1420,6 +1421,74 @@ it.layer(NodeServices.layer)("Antigravity batch model attribution", (it) => {
       siblings: [],
       executedModels,
     });
+
+  it.effect(
+    "shares a launch scan across followers and rejects ambiguous matches after refresh",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profile = yield* writeBatch([undefined, undefined]);
+        const launch = (child: string, id: string) =>
+          fs.writeFileString(
+            path.join(
+              profile,
+              "antigravity-acp",
+              "brain",
+              child,
+              ".system_generated",
+              "messages",
+              "launch.json",
+            ),
+            JSON.stringify({
+              sender: ROOT,
+              sourceMetadata: { tool: { toolCall: { id, name: "invoke_subagent" } } },
+            }),
+          );
+        const follow = (nativeTaskId: string) =>
+          readAntigravitySubagentTranscript({
+            profileDirectory: profile,
+            rootSessionId: ROOT,
+            nativeTaskId,
+            launch: { title: null, prompt: "Inspect" },
+            siblings: [],
+          });
+        yield* launch(workerOne, "first");
+        yield* launch(workerTwo, "second");
+        expect((yield* follow("first")).entries[0]?.childKey).toBe(workerOne);
+        yield* launch(workerTwo, "first");
+        expect((yield* follow("second")).entries[0]?.childKey).toBe(workerTwo);
+        yield* TestClock.adjust("1 second");
+        expect((yield* follow("first")).entries).toEqual([]);
+        expect((yield* follow("second")).entries).toEqual([]);
+      }),
+  );
+
+  it.effect("rejects an incomplete scan when sibling inboxes together exceed the byte budget", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const profile = yield* writeBatch([undefined, undefined]);
+      const message = JSON.stringify({ sender: ROOT, content: "x".repeat(900_000) });
+      for (const child of [workerOne, workerTwo]) {
+        for (let i = 0; i < 5; i++) {
+          yield* fs.writeFileString(
+            path.join(
+              profile,
+              "antigravity-acp",
+              "brain",
+              child,
+              ".system_generated",
+              "messages",
+              `extra-${i}.json`,
+            ),
+            message,
+          );
+        }
+      }
+      expect((yield* readBatch(profile)).entries).toEqual([]);
+    }),
+  );
 
   it.effect("names one model for a batch only once every child ran on it", () =>
     Effect.gen(function* () {

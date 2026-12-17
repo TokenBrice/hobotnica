@@ -4,7 +4,7 @@ import { readCustomModelEntries } from "@hobotnica/shared/model";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as FileSystem from "effect/FileSystem";
 import * as Effect from "effect/Effect";
-import * as Ref from "effect/Ref";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
@@ -20,7 +20,13 @@ import {
 import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
-import { acpRegistryPromptFailure, acpRegistryPromptResponseError } from "./adapter.ts";
+import {
+  acpRegistryPromptFailure,
+  acpRegistryPromptResponseError,
+  withGlmRateLimitAccounting,
+  type AcpRegistryPromptFailureOptions,
+} from "./adapter.ts";
+import { AcpRegistryRuntimeCoordinator } from "./AcpRegistryRuntimeCoordinator.ts";
 import { isGlmAcpRegistrySettings } from "./glmFlavor.ts";
 import {
   makeAcpRegistryManagementRuntime,
@@ -103,6 +109,56 @@ const applyModelSelection = Effect.fn("AcpRegistryTextGeneration.applyModelSelec
   }
 });
 
+export const runHiddenPrompt = Effect.fn("AcpRegistryTextGeneration.runHiddenPrompt")(
+  function* (input: {
+    readonly runtime: Pick<
+      AcpSessionRuntime.AcpSessionRuntime["Service"],
+      "handleSessionUpdate" | "prompt"
+    >;
+    readonly coordinator: AcpRegistryRuntimeCoordinator["Service"] | undefined;
+    readonly instanceId: AcpRegistryConfigurationProbeInput["instanceId"];
+    readonly failureOptions: AcpRegistryPromptFailureOptions;
+    readonly sessionId: string;
+    readonly prompt: string;
+  }) {
+    const { coordinator, instanceId, runtime } = input;
+    if (coordinator !== undefined) yield* coordinator.awaitRateLimitCooldown(instanceId);
+    let collecting = false;
+    let output = "";
+    yield* runtime.handleSessionUpdate(({ sessionId, update }) =>
+      Effect.sync(() => {
+        if (!collecting || sessionId !== input.sessionId) return;
+        if (update.sessionUpdate === "agent_message" && update.content != null) {
+          output = update.content
+            .map((block) => (block.type === "text" ? block.text : ""))
+            .join("");
+        } else if (
+          update.sessionUpdate === "agent_message_chunk" &&
+          update.content.type === "text"
+        ) {
+          output += update.content.text;
+        }
+      }),
+    );
+    const collect: typeof runtime.prompt = (payload) => {
+      collecting = true;
+      return runtime.prompt(payload).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            collecting = false;
+          }),
+        ),
+      );
+    };
+    const prompt =
+      coordinator === undefined
+        ? collect
+        : withGlmRateLimitAccounting(coordinator, instanceId, input.failureOptions, collect);
+    const response = yield* prompt({ prompt: [{ type: "text", text: input.prompt }] });
+    return { response, text: output.trim() };
+  },
+);
+
 export const makeAcpRegistryTextGeneration = Effect.fn("AcpRegistryTextGeneration.make")(function* (
   input: Omit<AcpRegistryConfigurationProbeInput, "cwd">,
 ) {
@@ -111,24 +167,19 @@ export const makeAcpRegistryTextGeneration = Effect.fn("AcpRegistryTextGeneratio
   const random = yield* SecureRandom.SecureRandom;
   const fs = yield* FileSystem.FileSystem;
   const homeDirectory = yield* HostProcess.HomeDirectory;
+  const glm = isGlmAcpRegistrySettings(input.settings);
+  const coordinator = glm
+    ? Option.getOrUndefined(yield* Effect.serviceOption(AcpRegistryRuntimeCoordinator))
+    : undefined;
+  const failureOptions = {
+    glm,
+    homeDirectory,
+    ...(input.sensitiveValues === undefined ? {} : { sensitiveValues: input.sensitiveValues }),
+  };
   const run: TextGenerationOperations.Runner = Effect.fn("AcpRegistryTextGeneration.run")(
     function* (request) {
       const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-acp-text-" });
       const runtime = yield* makeAcpRegistryManagementRuntime({ ...input, cwd });
-      const output = yield* Ref.make("");
-      yield* runtime.handleSessionUpdate(({ update }) => {
-        if (update.sessionUpdate === "agent_message" && update.content != null) {
-          return Ref.set(
-            output,
-            update.content.map((block) => (block.type === "text" ? block.text : "")).join(""),
-          );
-        }
-        if (update.sessionUpdate !== "agent_message_chunk" || update.content.type !== "text") {
-          return Effect.void;
-        }
-        const chunk = update.content.text;
-        return Ref.update(output, (text) => text + chunk);
-      });
       // A hidden session must never act on the checkout.
       yield* runtime.handleRequestPermission(() =>
         Effect.succeed({ outcome: { outcome: "cancelled" } } as const),
@@ -145,15 +196,19 @@ export const makeAcpRegistryTextGeneration = Effect.fn("AcpRegistryTextGeneratio
         request,
         readCustomModelEntries(input.settings.customModels).map((entry) => entry.slug),
       );
-      const response = yield* runtime.prompt({ prompt: [{ type: "text", text: request.prompt }] });
+      const { response, text } = yield* runHiddenPrompt({
+        runtime,
+        coordinator,
+        instanceId: input.instanceId,
+        failureOptions,
+        sessionId: started.sessionId,
+        prompt: request.prompt,
+      });
       if (response.stopReason === "error") {
-        const failure = acpRegistryPromptFailure(acpRegistryPromptResponseError(response.error), {
-          glm: isGlmAcpRegistrySettings(input.settings),
-          homeDirectory,
-          ...(input.sensitiveValues === undefined
-            ? {}
-            : { sensitiveValues: input.sensitiveValues }),
-        });
+        const failure = acpRegistryPromptFailure(
+          acpRegistryPromptResponseError(response.error),
+          failureOptions,
+        );
         return yield* new TextGenerationError({
           operation: request.operation,
           detail: `The ACP agent failed: ${failure.message}`,
@@ -166,7 +221,6 @@ export const makeAcpRegistryTextGeneration = Effect.fn("AcpRegistryTextGeneratio
           detail: `The ACP agent stopped before finishing its reply (${response.stopReason}).`,
         });
       }
-      const text = (yield* Ref.get(output)).trim();
       if (text.length === 0) {
         return yield* new TextGenerationError({
           operation: request.operation,

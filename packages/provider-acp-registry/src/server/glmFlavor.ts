@@ -321,7 +321,10 @@ export function classifyAcpProviderErrorText(
 ): AcpProviderErrorClassification | undefined {
   const status = HTTP_STATUS.exec(text)?.[1];
   const glmText = detail === undefined ? text : `${text}\n${detail}`;
-  const codeMatch = glm ? ZAI_BUSINESS_CODE.exec(glmText) : null;
+  const codeMatch = glm
+    ? (ZAI_BUSINESS_CODE.exec(text) ??
+      (detail === undefined ? null : ZAI_BUSINESS_CODE.exec(detail)))
+    : null;
   const businessCode = codeMatch?.[1] ?? codeMatch?.[2];
   const glmMatches = (pattern: RegExp) => glm && pattern.test(glmText);
   const quotaStatus = status === undefined || status === "429";
