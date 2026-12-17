@@ -170,7 +170,7 @@
 }
 
 .syn-stage-steer-input::placeholder {
-  color: var(--ink-faint);
+  color: var(--ink-muted);
 }
 
 .syn-stage-steer-outcome {
@@ -624,7 +624,7 @@
 
 .syn-report-detail[data-quiet="true"],
 .syn-report-scope-list > [data-quiet="true"] {
-  color: var(--ink-faint);
+  color: var(--ink-muted);
   font-style: italic;
 }
 
@@ -1241,7 +1241,7 @@ button.syn-matrix-file:hover .syn-matrix-file-name {
 }
 
 .syn-matrix-file-dir {
-  color: var(--ink-faint);
+  color: var(--ink-muted);
 }
 
 .syn-matrix-file-name {
