@@ -150,7 +150,7 @@ export function createUiSlice(ctx: StoreContext) {
   const { set, get, storage } = ctx;
   let highlightWaveTimer: ReturnType<typeof setTimeout> | null = null;
   let boardNotesPersistTimer: ReturnType<typeof setTimeout> | null = null;
-  let boardNotesPersistDirty = false;
+  const dirtyBoardNotes = new Set<string>();
 
   const setEntry = <K extends EntryField>(field: K, key: string, value: EntryOf<K>) => {
     set((state) => ({ [field]: { ...state[field], [key]: value } }) as Partial<CockpitStoreState>);
@@ -169,35 +169,25 @@ export function createUiSlice(ctx: StoreContext) {
     }
   };
 
-  const cancelBoardNotesPersistTimer = () => {
-    if (boardNotesPersistTimer !== null) {
-      clearTimeout(boardNotesPersistTimer);
-      boardNotesPersistTimer = null;
-    }
-    boardNotesPersistDirty = false;
-  };
-
-  const flushPersistedBoardNotes = (forceIfNonEmpty = false) => {
-    if (boardNotesPersistTimer !== null) {
-      clearTimeout(boardNotesPersistTimer);
-      boardNotesPersistTimer = null;
-    }
-    const dirty = boardNotesPersistDirty;
-    boardNotesPersistDirty = false;
-    const notes = get().boardOperatorNotesByKey;
-    if (!dirty && !(forceIfNonEmpty && Object.keys(notes).length > 0)) return;
-    writePersistedBoardOperatorNotes(notes, storage);
-  };
-
-  const schedulePersistedBoardNotesWrite = () => {
-    boardNotesPersistDirty = true;
+  const clearBoardNotesTimer = () => {
     if (boardNotesPersistTimer !== null) clearTimeout(boardNotesPersistTimer);
-    boardNotesPersistTimer = setTimeout(() => {
-      boardNotesPersistTimer = null;
-      if (!boardNotesPersistDirty) return;
-      boardNotesPersistDirty = false;
-      writePersistedBoardOperatorNotes(get().boardOperatorNotesByKey, storage);
-    }, DRAFT_PERSIST_DEBOUNCE_MS);
+    boardNotesPersistTimer = null;
+  };
+
+  const cancelBoardNotesPersistTimer = () => {
+    clearBoardNotesTimer();
+    dirtyBoardNotes.clear();
+  };
+
+  const flushPersistedBoardNotes = () => {
+    clearBoardNotesTimer();
+    writePersistedBoardOperatorNotes(get().boardOperatorNotesByKey, storage, dirtyBoardNotes);
+  };
+
+  const schedulePersistedBoardNotesWrite = (key: string) => {
+    dirtyBoardNotes.add(key);
+    clearBoardNotesTimer();
+    boardNotesPersistTimer = setTimeout(flushPersistedBoardNotes, DRAFT_PERSIST_DEBOUNCE_MS);
   };
 
   const actions: Pick<CockpitStoreState, UiActionKeys> = {
@@ -368,13 +358,13 @@ export function createUiSlice(ctx: StoreContext) {
               : pruneBoardOperatorNotesLru({ ...rest, [key]: { note, updatedAtMs: Date.now() } }),
         };
       });
-      schedulePersistedBoardNotesWrite();
+      schedulePersistedBoardNotesWrite(key);
     },
 
     clearBoardOperatorNote: (key, expectedNote) => {
       if (get().boardOperatorNotesByKey[key]?.note !== expectedNote) return;
       set((state) => ({ boardOperatorNotesByKey: omitKey(state.boardOperatorNotesByKey, key) }));
-      schedulePersistedBoardNotesWrite();
+      schedulePersistedBoardNotesWrite(key);
     },
 
     toggleRunControlBar: (threadId) =>

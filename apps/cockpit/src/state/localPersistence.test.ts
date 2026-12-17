@@ -363,18 +363,36 @@ describe("localPersistence", () => {
     expect(readPersistedUiPrefs(storage).hudIntensity).toBe("tactical");
   });
 
+  it("keeps independent notes and clears when legacy migration hits quota", () => {
+    const storage = makeMemoryStorage();
+    const current = { note: "current", updatedAtMs: 5 };
+    const legacy = { note: "old", updatedAtMs: 1 };
+    expect(writePersistedBoardOperatorNotes({ a: current }, storage)).toBe(true);
+    storage.setItem(
+      PERSISTENCE_KEYS.boardNotes,
+      JSON.stringify({ a: legacy, b: legacy, c: legacy }),
+    );
+    const limited: StorageLike = {
+      ...storage,
+      get length() {
+        return storage.length;
+      },
+      setItem(key, value) {
+        if (value === JSON.stringify(legacy)) throw new Error("QuotaExceededError");
+        storage.setItem(key, value);
+      },
+    };
+    expect(readPersistedBoardOperatorNotes(limited)).toEqual({ a: current, b: legacy, c: legacy });
+    const dirty = new Set(["b", "d"]);
+    writePersistedBoardOperatorNotes({ d: legacy }, limited, dirty);
+    expect([...dirty]).toEqual(["d"]);
+    expect(readPersistedBoardOperatorNotes(storage)).toEqual({ a: current, c: legacy });
+    writePersistedBoardOperatorNotes({ d: legacy }, storage, dirty);
+    expect(readPersistedBoardOperatorNotes(storage)).toEqual({ a: current, c: legacy, d: legacy });
+  });
+
   it("persists, validates, and LRU-prunes host-only board operator notes", () => {
     const storage = makeMemoryStorage();
-    expect(
-      writePersistedBoardOperatorNotes(
-        { "thread-1::att-1": { note: "Prefer A", updatedAtMs: 1_000 } },
-        storage,
-      ),
-    ).toBe(true);
-    expect(readPersistedBoardOperatorNotes(storage)).toEqual({
-      "thread-1::att-1": { note: "Prefer A", updatedAtMs: 1_000 },
-    });
-
     storage.data.set(
       PERSISTENCE_KEYS.boardNotes,
       JSON.stringify({
@@ -386,5 +404,18 @@ describe("localPersistence", () => {
     expect(readPersistedBoardOperatorNotes(storage)).toEqual({
       valid: { note: "Keep contrast", updatedAtMs: 25 },
     });
+    const notes = Object.fromEntries(
+      Array.from({ length: 100 }, (_, index) => [
+        String(index),
+        { note: String(index), updatedAtMs: index + 100 },
+      ]),
+    );
+    const dirty = new Set(Object.keys(notes));
+    writePersistedBoardOperatorNotes(notes, storage, dirty);
+    expect(dirty.size).toBe(0);
+    expect(readPersistedBoardOperatorNotes(storage)).toEqual(notes);
+    writePersistedBoardOperatorNotes({}, storage, new Set(["0"]));
+    expect(readPersistedBoardOperatorNotes(storage)).not.toHaveProperty("0");
+    expect(readPersistedBoardOperatorNotes(storage)).not.toHaveProperty("valid");
   });
 });

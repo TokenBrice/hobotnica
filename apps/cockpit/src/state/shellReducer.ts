@@ -29,6 +29,7 @@ export interface ShellState {
   readonly olderSettledCursorsByProjectId: Readonly<
     Record<string, WireOrchestrationV2OlderSettledCursor | null>
   >;
+  readonly pagedOlderSettledIds: ReadonlySet<string>;
   readonly olderSettledGeneration: number;
   readonly olderSettledLoading: boolean;
 }
@@ -54,6 +55,7 @@ export function createInitialShellState(): ShellState {
     olderSettled: null,
     olderSettledCursor: null,
     olderSettledCursorsByProjectId: {},
+    pagedOlderSettledIds: new Set(),
     olderSettledGeneration: 0,
     olderSettledLoading: false,
   };
@@ -118,33 +120,50 @@ function applyAuthoritativeShellSnapshot(
   const nextThreadsById = indexById(snapshot.threads);
   const nextArchivedById = indexById(snapshot.archivedThreads);
 
-  // Preserve already-paged-in settled threads that an authoritative active snapshot omits.
-  for (const [id, existing] of Object.entries(state.threadsById)) {
-    if (id in nextThreadsById || id in nextArchivedById) continue;
-    if (existing.deletedAt !== null || existing.archivedAt !== null) continue;
-    if (!isThreadSettled(existing)) continue;
-    nextThreadsById[id] = existing;
-  }
-
+  const projectsById = indexById(snapshot.projects);
   const olderSettled = snapshot.olderSettled ?? null;
   const hasOlder = olderSettled !== null && totalOlderSettledCount(olderSettled.counts) > 0;
   const sameBefore = hasOlder && state.olderSettled?.before === olderSettled.before;
-  const nextCountByProject = sameBefore
-    ? new Map(olderSettled.counts.map((entry) => [entry.projectId, entry.count]))
-    : null;
-  const prevCountByProject = sameBefore
-    ? new Map((state.olderSettled?.counts ?? []).map((entry) => [entry.projectId, entry.count]))
-    : null;
-  const anyCountIncreased =
-    sameBefore &&
-    olderSettled.counts.some(
-      (entry) => entry.count > (prevCountByProject!.get(entry.projectId) ?? 0),
-    );
+  const nextCounts = new Map(
+    olderSettled?.counts.map(({ projectId, count }) => [projectId, count]),
+  );
+  const prevCounts = new Map(
+    state.olderSettled?.counts.map(({ projectId, count }) => [projectId, count]),
+  );
+  const changed = (id: string) => (nextCounts.get(id) ?? 0) !== (prevCounts.get(id) ?? 0);
+  const countsChanged = [...nextCounts.keys(), ...prevCounts.keys()].some(changed);
+
+  // A smaller count cannot tell us which cached rows disappeared. Re-page that project.
+  const pagedOlderSettledIds = new Set<string>();
+  if (hasOlder) {
+    for (const id of state.pagedOlderSettledIds) {
+      const row = state.threadsById[id];
+      if (!row || id in nextThreadsById || id in nextArchivedById) continue;
+      const project = projectsById[row.projectId];
+      const count = nextCounts.get(row.projectId) ?? 0;
+      if (
+        !project ||
+        project.archivedAt != null ||
+        count === 0 ||
+        count < (prevCounts.get(row.projectId) ?? 0)
+      )
+        continue;
+      if (
+        !isListedOrchestratorThread(row) ||
+        row.settledOverride !== "settled" ||
+        row.settledAt === null ||
+        !isBeforeIso(row.settledAt, olderSettled.before)
+      )
+        continue;
+      nextThreadsById[id] = row;
+      pagedOlderSettledIds.add(id);
+    }
+  }
 
   const nextOlderSettledCursor: WireOrchestrationV2OlderSettledCursor | null = !hasOlder
     ? null
     : sameBefore &&
-        !anyCountIncreased &&
+        !countsChanged &&
         (state.olderSettledCursor === null ||
           isBeforeIso(state.olderSettledCursor.settledAt, olderSettled.before))
       ? state.olderSettledCursor
@@ -157,12 +176,7 @@ function applyAuthoritativeShellSnapshot(
   if (sameBefore) {
     for (const [scopeKey, cursor] of Object.entries(state.olderSettledCursorsByProjectId)) {
       const scopeIds = JSON.parse(scopeKey) as ReadonlyArray<string>;
-      if (
-        !scopeIds.some((id) => (nextCountByProject!.get(id) ?? 0) > 0) ||
-        scopeIds.some(
-          (id) => (nextCountByProject!.get(id) ?? 0) > (prevCountByProject!.get(id) ?? 0),
-        )
-      ) {
+      if (!scopeIds.some((id) => (nextCounts.get(id) ?? 0) > 0) || scopeIds.some(changed)) {
         continue;
       }
       if (cursor === null || isBeforeIso(cursor.settledAt, olderSettled.before)) {
@@ -171,23 +185,20 @@ function applyAuthoritativeShellSnapshot(
     }
   }
 
-  const paginationReset = !hasOlder || !sameBefore || anyCountIncreased;
-
   return {
     ...state,
     cursor: snapshot.snapshotSequence,
     snapshotRequired: false,
     projectIdentities:
       projectIdentities === undefined ? state.projectIdentities : projectIdentities,
-    projectsById: indexById(snapshot.projects),
+    projectsById,
     threadsById: nextThreadsById,
     archivedThreadsById: nextArchivedById,
     olderSettled,
     olderSettledCursor: nextOlderSettledCursor,
     olderSettledCursorsByProjectId: nextOlderSettledCursorsByProjectId,
-    olderSettledGeneration: paginationReset
-      ? state.olderSettledGeneration + 1
-      : state.olderSettledGeneration,
+    pagedOlderSettledIds,
+    olderSettledGeneration: state.olderSettledGeneration + 1,
     olderSettledLoading: false,
   };
 }
@@ -204,10 +215,21 @@ export function applyOlderSettledThreadsPage(
   page: WireOrchestrationV2OlderSettledThreadsPage,
   limit = 25,
   projectIds?: ReadonlyArray<string>,
+  changes?: {
+    readonly threads: ReadonlyMap<string, number>;
+    readonly removedProjects: ReadonlyMap<string, number>;
+  },
 ): ShellState {
+  const pagedOlderSettledIds = new Set(state.pagedOlderSettledIds);
   const nextThreadsById: Record<string, WireOrchestrationV2ThreadShell> = { ...state.threadsById };
   for (const thread of page.threads) {
+    if (
+      (changes?.threads.get(thread.id) ?? -1) > page.snapshotSequence ||
+      (changes?.removedProjects.get(thread.projectId) ?? -1) > page.snapshotSequence
+    )
+      continue;
     nextThreadsById[thread.id] = thread;
+    pagedOlderSettledIds.add(thread.id);
   }
 
   const scopeKey = olderSettledScopeKey(projectIds);
@@ -226,6 +248,7 @@ export function applyOlderSettledThreadsPage(
       return {
         ...state,
         threadsById: nextThreadsById,
+        pagedOlderSettledIds,
         olderSettledCursorsByProjectId: {
           ...state.olderSettledCursorsByProjectId,
           [scopeKey]: nextScopeCursor,
@@ -262,6 +285,7 @@ export function applyOlderSettledThreadsPage(
     return {
       ...state,
       threadsById: nextThreadsById,
+      pagedOlderSettledIds,
       olderSettled: nextOlderSettled,
       olderSettledCursor: nextCursor,
       olderSettledCursorsByProjectId: nextCursorsByProject,
@@ -296,6 +320,7 @@ export function applyOlderSettledThreadsPage(
     return {
       ...state,
       threadsById: nextThreadsById,
+      pagedOlderSettledIds,
       olderSettled: nextOlderSettled,
       olderSettledCursorsByProjectId: {
         ...state.olderSettledCursorsByProjectId,
@@ -349,6 +374,7 @@ export function applyOlderSettledThreadsPage(
   return {
     ...state,
     threadsById: nextThreadsById,
+    pagedOlderSettledIds,
     olderSettled: nextOlderSettled,
     olderSettledCursor: nextCursor,
     olderSettledCursorsByProjectId: nextCursorsByProject,
@@ -364,7 +390,7 @@ export function applyShellStreamItem(
     case "synchronized":
       return { ...state, synchronized: true, snapshotRequired: false };
     case "snapshot-required":
-      return { ...state, snapshotRequired: true };
+      return { ...state, synchronized: false, snapshotRequired: true };
     case "snapshot": {
       // Enrichment snapshots carry resolved repository identities with empty thread lists and must not wipe threads.
       const isEnrichmentRefresh =

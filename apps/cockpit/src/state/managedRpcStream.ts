@@ -51,16 +51,7 @@ export class ManagedRpcStream<Tag extends WireWsStreamRpcTag> {
       ) {
         return;
       }
-      const delay = computeReconnectDelayMs(++this.retryAttempt, {
-        initialDelayMs: 500,
-        maxDelayMs: 5_000,
-        jitterRatio: 0,
-      });
-      this.retryTimer = setTimeout(() => {
-        if (!isCurrent()) return;
-        this.retryTimer = null;
-        if (client.connectionState === "connected") retry();
-      }, delay);
+      this.retryAfterBackoff(client, retry);
     };
 
     try {
@@ -89,6 +80,20 @@ export class ManagedRpcStream<Tag extends WireWsStreamRpcTag> {
       if (!(error instanceof CockpitRpcError)) throw error;
       finish(error);
     }
+  }
+
+  retryAfterBackoff(client: CockpitRpcClient, retry: () => void): void {
+    const generation = this.generation;
+    const delay = computeReconnectDelayMs(++this.retryAttempt, {
+      initialDelayMs: 500,
+      maxDelayMs: 5_000,
+      jitterRatio: 0,
+    });
+    this.retryTimer = setTimeout(() => {
+      if (generation !== this.generation) return;
+      this.retryTimer = null;
+      if (client.connectionState === "connected") retry();
+    }, delay);
   }
 
   dispose(): void {

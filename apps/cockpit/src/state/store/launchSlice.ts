@@ -20,7 +20,7 @@ export function createLaunchSlice(
   ctx: StoreContext,
   deps: {
     readonly isShellReady: () => boolean;
-    readonly subscribeWorktreeSetup: (threadId: string) => void;
+    readonly subscribeWorktreeSetup: CockpitStoreState["subscribeWorktreeSetup"];
   },
 ) {
   const { set, get } = ctx;
@@ -142,7 +142,10 @@ export function createLaunchSlice(
       if (replay) set({ lastError: null });
       openResult(result.threadId);
       if (input.workspaceStrategy.type === "worktree") {
-        deps.subscribeWorktreeSetup(result.threadId);
+        deps.subscribeWorktreeSetup(result.threadId, {
+          existingOnly:
+            result.resumed && !result.projection.runs.some((run) => run.status === "preparing"),
+        });
       }
       return result;
     } finally {

@@ -4,7 +4,7 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { FakeWebSocket } from "../testUtils/FakeWebSocket.ts";
+import { FakeWebSocket as TestSocket } from "../testUtils/FakeWebSocket.ts";
 import {
   COCKPIT_WS_PING_INTERVAL_MS,
   COCKPIT_WS_WATCHDOG_TIMEOUT_MS,
@@ -15,6 +15,15 @@ import {
   resolveCockpitWsUrl,
   type CockpitRpcConnectionState,
 } from "./rpcClient.ts";
+
+class FakeWebSocket extends TestSocket {
+  override close(code = 1000, reason = ""): void {
+    if (code !== 1000 && (code < 3000 || code > 4999)) {
+      throw new DOMException("Invalid WebSocket close code", "InvalidAccessError");
+    }
+    super.close(code, reason);
+  }
+}
 
 describe("rpcClient", () => {
   beforeEach(() => {
@@ -717,7 +726,7 @@ describe("rpcClient", () => {
 
     client.connect();
     socket.open();
-    socket.close(1001, "Server shutting down");
+    socket.dropConnection(1001, "Server shutting down");
     await vi.advanceTimersByTimeAsync(10_000);
 
     expect(checkSession).toHaveBeenCalledOnce();
@@ -923,6 +932,7 @@ describe("rpcClient", () => {
   it("closes the socket and schedules reconnect upon receiving a socket-level Defect frame", () => {
     const sockets: FakeWebSocket[] = [];
     const reconnects: number[] = [];
+    const onDisconnect = vi.fn();
     const defects: CockpitRpcError[] = [];
 
     const client = new CockpitRpcClient({
@@ -933,6 +943,7 @@ describe("rpcClient", () => {
         return ws;
       },
       reconnectJitterRatio: 0,
+      onDisconnect,
       onDefect: (err) => defects.push(err),
       onReconnect: (attempt) => reconnects.push(attempt),
     });
@@ -955,7 +966,13 @@ describe("rpcClient", () => {
     expect(defects).toHaveLength(1);
     expect(streamErrors).toHaveLength(1);
     expect(streamErrors[0]).toMatchObject({ kind: "defect", retryable: true });
-    expect(ws1.closeCalls).toEqual([{ code: 1011, reason: "RPC defect" }]);
+    expect(ws1.closeCalls).toEqual([{ code: 4000, reason: "RPC defect" }]);
+    expect(ws1.readyState).toBe(3);
+    expect(onDisconnect).toHaveBeenCalledExactlyOnceWith({
+      code: 4000,
+      reason: "RPC defect",
+      wasClean: false,
+    });
     expect(client.connectionState).toBe("reconnecting");
 
     vi.advanceTimersByTime(250);

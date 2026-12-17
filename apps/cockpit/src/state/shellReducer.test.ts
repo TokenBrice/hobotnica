@@ -6,6 +6,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   applyOlderSettledThreadsPage,
+  applyShellHttpSnapshot,
   applyShellStreamItem,
   createInitialShellState,
   formatCockpitDocumentTitle,
@@ -321,6 +322,51 @@ describe("shellReducer", () => {
       settledAt: "2026-11-24T10:00:00.000Z",
       threadId: "t-old-2",
     });
+  });
+
+  it("retains only paged rows in surviving older scopes and reopens shrinking scopes", () => {
+    const before = "2026-11-26T12:00:00.000Z";
+    const older = (id: string, projectId: string, settledAt = "2026-11-24T10:00:00.000Z") =>
+      makeThread(id, projectId, { settledOverride: "settled", settledAt });
+    const snapshot = (ids: string[], count: number) => ({
+      schemaVersion: 2,
+      snapshotSequence: 20,
+      archivedThreads: [],
+      threads: [],
+      projects: ids.map((id) => makeProject(id, id)),
+      olderSettled: {
+        before,
+        asOfSequence: 20,
+        counts: ids.map((projectId) => ({ projectId, count })),
+      },
+    });
+    const initial = applyShellHttpSnapshot(createInitialShellState(), {
+      ...snapshot(["a", "b", "c"], 2),
+      threads: [older("recent", "a", before), older("unpaged", "b")],
+    });
+    const paged = applyOlderSettledThreadsPage(initial, {
+      snapshotSequence: 20,
+      threads: [older("maybe-deleted", "a"), older("keep", "b"), older("removed-project", "c")],
+      counts: [],
+      nextCursor: null,
+    });
+    const next = applyShellHttpSnapshot(paged, {
+      ...snapshot(["a", "b"], 2),
+      olderSettled: {
+        before,
+        asOfSequence: 21,
+        counts: [
+          { projectId: "a", count: 1 },
+          { projectId: "b", count: 2 },
+        ],
+      },
+      snapshotSequence: 21,
+    });
+    expect(Object.keys(next.threadsById)).toEqual(["keep"]);
+    expect(selectOlderSettledCursorForScope(next, "a")).toEqual({ settledAt: before });
+    expect(selectOlderSettledCursorForScope(next, "b")).toBeNull();
+    expect(next.olderSettledCursor).toEqual({ settledAt: before });
+    expect(applyShellHttpSnapshot(next, snapshot(["a", "b"], 0)).threadsById).toEqual({});
   });
 
   it.each([0, 1, 2])("honors the server's older settled cursor with %i returned rows", (size) => {
@@ -1268,11 +1314,11 @@ describe("shellReducer", () => {
       },
     });
 
-    // Cursors MUST reset to cut2 while already-loaded settled rows remain retained by ID!
+    // Only paged rows survive the cutoff shift. Formerly recent rows need a fresh page.
     expect(state.olderSettledCursor).toEqual({ settledAt: cut2 });
     expect(state.olderSettledCursorsByProjectId).toEqual({});
     expect(state.threadsById[pageA1[0]!.id]).toBeDefined();
-    expect(state.threadsById[snap1Recent[0]!.id]).toBeDefined();
+    expect(state.threadsById[snap1Recent[0]!.id]).toBeUndefined();
 
     // Exhaust Project A from the reset cursor -> recovers all newly-cut-off + oldest Project A rows.
     let seq = 201;

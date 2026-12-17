@@ -372,8 +372,17 @@ describe("fleetReducer", () => {
       blockedOnThreadWait: true,
       pendingBackgroundTasks: [{ kind: "background_task", taskId: "task-1" }],
     });
-    const shell = { threadsById: { "child-a": childShell } };
+    const readChild = vi.fn(() => childShell);
+    const shell = {
+      threadsById: {
+        get "child-a"() {
+          return readChild();
+        },
+      },
+    };
     const waiting = selectThreadFleet({ ...state, shell }, "ws-root");
+    expect(selectThreadFleet({ ...state, shell }, "ws-root")).toBe(waiting);
+    expect(readChild).toHaveBeenCalledOnce();
     expect(waiting[0]).toMatchObject({ pendingBackgroundTasks: 1, blockedOnThreadWait: true });
     expect(
       selectThreadFleet({ ...state, shell: { threadsById: { ...shell.threadsById } } }, "ws-root"),

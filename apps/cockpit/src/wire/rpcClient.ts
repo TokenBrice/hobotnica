@@ -903,33 +903,26 @@ export class CockpitRpcClient {
       this.watchdogTimer = null;
     }
     this.watchdogTimer = setTimeout(() => {
-      if (this.socket !== socket) return;
-      this.clearHeartbeatTimers();
-      this.detachSocket();
-      const closeInfo = {
-        code: 4000,
-        reason: "Heartbeat watchdog timeout",
-        wasClean: false,
-      };
-      if (this.state === "connected") {
-        this.setState("reconnecting");
-      }
-      this.onDisconnect?.(closeInfo);
-      if (this.state !== "closed" && this.state !== "unauthenticated") {
-        const disconnectError = new CockpitRpcError({
-          kind: "disconnected",
-          message: closeInfo.reason,
-          retryable: true,
-        });
-        this.failAllInFlight(disconnectError);
-        this.scheduleReconnect();
-      }
-      try {
-        socket.close(4000, "Heartbeat watchdog timeout");
-      } catch {
-        // Ignore close errors on stalled sockets.
-      }
+      this.disconnectSocket(socket, "Heartbeat watchdog timeout");
     }, this.watchdogTimeoutMs);
+  }
+
+  private disconnectSocket(socket: WebSocketLike, reason: string, error?: CockpitRpcError): void {
+    if (this.socket !== socket) return;
+    this.clearHeartbeatTimers();
+    this.detachAndCloseSocket(4000, reason);
+    if (this.state === "connected") this.setState("reconnecting");
+    this.onDisconnect?.({ code: 4000, reason, wasClean: false });
+    if (this.state === "closed" || this.state === "unauthenticated") return;
+    this.failAllInFlight(
+      error ??
+        new CockpitRpcError({
+          kind: "disconnected",
+          message: reason,
+          retryable: true,
+        }),
+    );
+    this.scheduleReconnect();
   }
 
   private clearHeartbeatTimers(): void {
@@ -1011,18 +1004,7 @@ export class CockpitRpcClient {
           retryable: true,
         });
         this.onDefect?.(error);
-        this.failAllInFlight(error);
-        if (this.socket === socket) {
-          this.clearHeartbeatTimers();
-          try {
-            socket.close(1011, "RPC defect");
-          } catch {
-            if (this.socket === socket) {
-              this.detachAndCloseSocket(1011, "RPC defect");
-              this.scheduleReconnect();
-            }
-          }
-        }
+        this.disconnectSocket(socket, "RPC defect", error);
         return true;
       }
       default:
