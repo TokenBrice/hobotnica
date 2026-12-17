@@ -1320,7 +1320,7 @@ function LiveChildInspectorBody({
           </div>
         </div>
 
-        <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline-subtle)]/60 px-3 py-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[var(--hairline-subtle)]/60 px-3 py-1.5">
           <div
             role="tablist"
             aria-label={t("Child inspector tabs")}
@@ -1361,7 +1361,7 @@ function LiveChildInspectorBody({
 
           <div
             data-inspector-telemetry-strip="true"
-            className="flex min-w-0 items-center justify-end gap-1.5 font-mono text-2xs text-[var(--ink-muted)]"
+            className="flex min-w-0 grow flex-wrap items-center justify-end gap-x-1.5 gap-y-1 font-mono text-2xs text-[var(--ink-muted)]"
           >
             <span
               data-inspector-status-pill="true"
@@ -1388,7 +1388,10 @@ function LiveChildInspectorBody({
                 {formatSeatWaitState(waitState)}
               </span>
             ) : null}
-            {modelEffort ? <span className="min-w-0 truncate">{modelEffort}</span> : null}
+            {/* Zero basis: the label fills leftover room and truncates instead of forcing a wrap. */}
+            {modelEffort ? (
+              <span className="w-0 grow truncate text-right">{modelEffort}</span>
+            ) : null}
             <ElapsedTimer
               startedAtMs={startedAtMs}
               completedAtMs={effectiveCompletedAtMs}
