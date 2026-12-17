@@ -1246,7 +1246,7 @@ export const issueMarkdownMediaUrls = Effect.fn("AssetAccess.issueMarkdownMediaU
         return null;
       const named = path.resolve(requested);
       const extension = path.extname(named).toLowerCase();
-      if (!/^\.(?:png|jpe?g|webp|gif|mp4|webm|mp3|wav|ogg|m4a)$/.test(extension)) return null;
+      if (!/^\.(?:png|jpe?g|webp|gif)$/.test(extension)) return null;
       const owned = isWithinRoot(path, named, ownedDirectory);
       if (isWithinRoot(path, named, artifactParent) && (!owned || canonicalOwned === null))
         return null;

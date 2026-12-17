@@ -80,9 +80,10 @@ export const COCKPIT_FOCUS_PATH = "/api/cockpit/focus";
 export const CLAUDEVILLE_STATUS_PATH = "/api/claudeville/status";
 export const CLAUDEVILLE_PORTRAIT_PATH = "/api/claudeville/portrait";
 // Opaque origin blocks cookies, storage and API access while allowing scripts.
-// Agent HTML can open without a click, so disallow blocking modals.
+// Agent HTML can open without a click, so disallow blocking modals and media loads
+// (WebKitGTK aborts on HTMLMediaElement when optional GStreamer plugins are absent).
 const HTML_CONTENT_SECURITY_POLICY =
-  "sandbox allow-scripts allow-forms allow-popups allow-downloads";
+  "sandbox allow-scripts allow-forms allow-popups allow-downloads; media-src 'none'";
 
 const XML_DOCUMENT_MIME_TYPE_PATTERN = /(?:\/xml(?:$|-)|\+xml$)/i;
 // Proxies may strip disposition; force document-capable downloads to octet-stream.

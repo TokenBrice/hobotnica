@@ -1,7 +1,9 @@
+import { Paperclip } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { useT } from "../i18n/index.ts";
 import type { LocalMarkdownMedia } from "../markdown/sanitizeBridge.ts";
+import { resolvePreferredEditor } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 
 interface MediaUrl {
@@ -97,7 +99,7 @@ export function LocalMediaEmbed({
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- subscribes to the signed URL request shared by matching embeds while mounted
   useEffect(() => {
-    if (streaming) return;
+    if (streaming || mediaKind !== "image") return;
     let active = true;
     const load = () => {
       const entry = mint(threadId, messageId, path, failure);
@@ -125,24 +127,42 @@ export function LocalMediaEmbed({
       active = false;
       unsubscribe();
     };
-  }, [threadId, messageId, path, streaming, failure]);
+  }, [threadId, messageId, path, mediaKind, streaming, failure]);
 
-  if (streaming || unavailable || !loaded || loaded.entry === failure) return <span>{alt}</span>;
+  if (streaming) return <span>{alt}</span>;
+  if (mediaKind !== "image") {
+    // WebKitGTK aborts on HTMLMediaElement when optional GStreamer plugins are absent (even preload="none").
+    const label = alt.trim() || (mediaKind === "video" ? t("video") : t("audio"));
+    const openExternalMedia = () => {
+      const { openInEditor, serverConfig } = useCockpitStore.getState();
+      const config = serverConfig.config;
+      const available = config?.availableEditors;
+      const editor =
+        !available || available.length === 0 || available.includes("file-manager")
+          ? "file-manager"
+          : resolvePreferredEditor(available);
+      void openInEditor({
+        editor,
+        cwd: path,
+        ...(editor === "file-manager" && config?.shellRevealInFileManager ? { reveal: true } : {}),
+      }).catch(() => undefined);
+    };
+    return (
+      <button
+        type="button"
+        title={path}
+        onClick={openExternalMedia}
+        className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-rail)] px-2 py-0.5 font-mono text-2xs text-[var(--ink-secondary)] hover:border-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+      >
+        <Paperclip className="h-3 w-3 shrink-0" aria-hidden="true" />
+        <span>{label}</span>
+      </button>
+    );
+  }
+  if (unavailable || !loaded || loaded.entry === failure) return <span>{alt}</span>;
   const onError = () => {
     if (failure) setUnavailable(true);
     else setFailure(loaded.entry);
   };
-  const src = loaded.url;
-  if (mediaKind === "image") return <img src={src} alt={alt} onError={onError} />;
-  const Tag = mediaKind;
-  const fallbackLabel = mediaKind === "video" ? t("video") : t("audio");
-  return (
-    <Tag
-      src={src}
-      controls
-      preload="metadata"
-      aria-label={alt || fallbackLabel}
-      onError={onError}
-    />
-  );
+  return <img src={loaded.url} alt={alt} onError={onError} />;
 }

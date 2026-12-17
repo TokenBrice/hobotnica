@@ -1,9 +1,11 @@
+import type { WireServerConfig } from "@hobotnica/contracts/cockpitWireTypes";
 import { act } from "react";
 import type { Root } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import { createInitialServerConfigState } from "../state/serverConfigReducer.ts";
 import { LocalMediaEmbed } from "./LocalMediaEmbed.tsx";
 
 describe("LocalMediaEmbed", () => {
@@ -43,5 +45,79 @@ describe("LocalMediaEmbed", () => {
     expect(container.querySelector("img")?.getAttribute("src")).toBe(relativeUrl);
     await reconnect();
     expect(mintMarkdownMediaUrls).toHaveBeenCalledTimes(2);
+  });
+
+  it("renders video and audio as clickable open chips without minting URLs or media elements", async () => {
+    const mintMarkdownMediaUrls = vi.fn();
+    const openInEditor = vi.fn(async () => undefined);
+    const setConfig = (patch: Partial<WireServerConfig>) =>
+      useCockpitStore.setState({
+        serverConfig: {
+          ...createInitialServerConfigState(),
+          config: patch as WireServerConfig,
+        },
+      });
+    useCockpitStore.setState({
+      connectionState: "connected",
+      mintMarkdownMediaUrls,
+      openInEditor,
+    });
+    setConfig({
+      availableEditors: ["vscode", "file-manager"],
+      shellRevealInFileManager: true,
+    });
+    await act(async () => {
+      root.render(
+        <div>
+          <LocalMediaEmbed
+            threadId="thread-av"
+            messageId="msg-av"
+            path="/work/demo.mp4"
+            alt="Demo clip"
+            mediaKind="video"
+            streaming={false}
+          />
+          <LocalMediaEmbed
+            threadId="thread-av"
+            messageId="msg-av"
+            path="/work/note.wav"
+            alt=""
+            mediaKind="audio"
+            streaming={false}
+          />
+        </div>,
+      );
+    });
+    expect(mintMarkdownMediaUrls).not.toHaveBeenCalled();
+    expect(container.querySelector("video,audio")).toBeNull();
+    const videoButton = container.querySelector<HTMLButtonElement>(
+      'button[title="/work/demo.mp4"]',
+    );
+    const audioButton = container.querySelector<HTMLButtonElement>(
+      'button[title="/work/note.wav"]',
+    );
+    expect(videoButton?.textContent).toBe("Demo clip");
+    expect(audioButton?.textContent).toBe("audio");
+
+    act(() => videoButton?.click());
+    expect(openInEditor).toHaveBeenLastCalledWith({
+      editor: "file-manager",
+      cwd: "/work/demo.mp4",
+      reveal: true,
+    });
+
+    setConfig({ availableEditors: ["vscode", "file-manager"] });
+    act(() => audioButton?.click());
+    expect(openInEditor).toHaveBeenLastCalledWith({
+      editor: "file-manager",
+      cwd: "/work/note.wav",
+    });
+
+    setConfig({ availableEditors: ["vscode"] });
+    act(() => videoButton?.click());
+    expect(openInEditor).toHaveBeenLastCalledWith({
+      editor: "vscode",
+      cwd: "/work/demo.mp4",
+    });
   });
 });

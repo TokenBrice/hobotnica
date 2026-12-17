@@ -387,7 +387,9 @@ describe("Timeline domain Serbian Cyrillic localization", () => {
     expect(container.textContent).toContain("Show all 42 lines");
     expect(container.textContent).toContain("Show full diff (123 lines)");
     expect(container.textContent).toContain("Open in editor");
-    expect(container.querySelector("video")?.getAttribute("aria-label")).toBe("video");
+    expect(container.querySelector("video,audio")).toBeNull();
+    expect(container.querySelector('button[title="/work/clip.webm"]')?.textContent).toBe("video");
+    expect(mintMarkdownMediaUrls).not.toHaveBeenCalled();
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(
       "Mermaid render failed: Unrecognized Mermaid diagram syntax.",
     );
@@ -404,7 +406,7 @@ describe("Timeline domain Serbian Cyrillic localization", () => {
     expect(container.textContent).toContain("Прикажи све разлике (123 реда)");
     expect(container.textContent).toContain("Преузми");
     expect(container.textContent).toContain("Отвори у уређивачу");
-    expect(container.querySelector("video")?.getAttribute("aria-label")).toBe("видео");
+    expect(container.querySelector('button[title="/work/clip.webm"]')?.textContent).toBe("видео");
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(
       "Приказ Mermaid дијаграма није успео: Непрепозната синтакса Mermaid дијаграма.",
     );

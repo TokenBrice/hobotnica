@@ -152,6 +152,8 @@ instead of adding their own window Escape listener. Enforced by
   never builds media URLs itself. It batches mint requests per message (32 paths per call), caches
   signed URLs until they expire (at most 45 minutes and 512 entries), and retries a rejected mint on
   reconnect ([`LocalMediaEmbed.test.tsx`](../../apps/cockpit/src/components/LocalMediaEmbed.test.tsx)).
+  Only raster images are minted and rendered inline; video and audio Markdown references render as
+  clickable file-open chips without minting URLs or mounting `<video>`/`<audio>` elements.
   Server checks: [Local media in Cockpit Markdown](../../SECURITY.md#local-media-in-cockpit-markdown).
 
 ## Project removal

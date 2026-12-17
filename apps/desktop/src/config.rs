@@ -26,6 +26,7 @@ pub struct DesktopConfig {
     pub webview_data_dir: PathBuf,
     pub devtools_enabled: bool,
     pub webview_hw_accel: WebviewHwAccel,
+    pub webview_media_enabled: bool,
     pub(crate) stock_homes: [PathBuf; 2],
 }
 
@@ -40,6 +41,7 @@ pub struct EnvSnapshot {
     pub no_mint: Option<String>,
     pub devtools: Option<String>,
     pub webview_hw_accel: Option<String>,
+    pub webview_media: Option<String>,
     pub runtime_dir: Option<PathBuf>,
 }
 
@@ -55,6 +57,7 @@ impl EnvSnapshot {
             no_mint: non_empty_env("HOBOTNICA_NO_MINT"),
             devtools: non_empty_env("HOBOTNICA_DESKTOP_DEVTOOLS"),
             webview_hw_accel: non_empty_env("HOBOTNICA_WEBKIT_HW_ACCEL"),
+            webview_media: non_empty_env("HOBOTNICA_WEBKIT_MEDIA"),
             runtime_dir: env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
         }
     }
@@ -315,6 +318,7 @@ impl DesktopConfig {
             webview_data_dir,
             devtools_enabled: parse_bool_flag(env.devtools.as_deref(), cfg!(debug_assertions)),
             webview_hw_accel,
+            webview_media_enabled: parse_bool_flag(env.webview_media.as_deref(), false),
             stock_homes,
         })
     }
@@ -368,6 +372,34 @@ mod tests {
             DesktopConfig::from_snapshot(&env).unwrap_err(),
             "invalid HOBOTNICA_WEBKIT_HW_ACCEL=always (expected auto, on, or never)."
         );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn disables_webview_media_by_default_unless_opted_in() {
+        let home = temp_test_dir("webview-media");
+        let mut env = base_env(&home);
+        assert!(
+            !DesktopConfig::from_snapshot(&env)
+                .unwrap()
+                .webview_media_enabled
+        );
+        for raw in ["1", "true", "yes", "on"] {
+            env.webview_media = Some(raw.into());
+            assert!(
+                DesktopConfig::from_snapshot(&env)
+                    .unwrap()
+                    .webview_media_enabled
+            );
+        }
+        for raw in ["0", "false", "no", "off", "unexpected"] {
+            env.webview_media = Some(raw.into());
+            assert!(
+                !DesktopConfig::from_snapshot(&env)
+                    .unwrap()
+                    .webview_media_enabled
+            );
+        }
         let _ = fs::remove_dir_all(&home);
     }
 

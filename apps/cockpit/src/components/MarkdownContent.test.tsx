@@ -227,12 +227,18 @@ describe("MarkdownContent XSS and link hardening", () => {
       expect(mintMarkdownMediaUrls).toHaveBeenCalledExactlyOnceWith({
         threadId: "thread-mix",
         messageId: "message-mix",
-        paths: ["/workspace/nested.png", "/workspace/clip.webm", "/workspace/sound.wav"],
+        paths: ["/workspace/nested.png"],
       });
       expect(container.querySelector("li strong img")?.getAttribute("alt")).toBe("nested");
       expect(container.querySelectorAll("img")).toHaveLength(2);
-      expect(container.querySelector("video[controls][preload=metadata]")).not.toBeNull();
-      expect(container.querySelector("audio[controls][preload=metadata]")).not.toBeNull();
+      expect(container.querySelector("video,audio")).toBeNull();
+      const mediaButtons = [...container.querySelectorAll("li button[type=button]")];
+      expect(
+        mediaButtons.map((button) => [button.textContent, button.getAttribute("title")]),
+      ).toEqual([
+        ["clip", "/workspace/clip.webm"],
+        ["sound", "/workspace/sound.wav"],
+      ]);
       expect(container.querySelector("[data-local-media], blockquote img")).toBeNull();
       expect(container.querySelector("pre")).not.toBeNull();
       const failImages = () =>

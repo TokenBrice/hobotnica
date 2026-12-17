@@ -236,7 +236,8 @@ other threads' screenshot directories, and other conversations' Antigravity brai
 excluded.
 
 The server checks canonical containment, a single hard link, and matching file extension and
-magic bytes for raster images, audio, and video. Signed URLs pin the exact file, device, inode,
+magic bytes for raster images; audio and video files are not minted as inline `markdown-media`
+assets. Signed URLs pin the exact file, device, inode,
 revision, and validated MIME type. The server rechecks the link count and revision on the open
 descriptor before serving a full or ranged response. The Cockpit leaves quoted Markdown,
 user messages, plans, and tool output in the ordinary sanitizer path.

@@ -317,10 +317,12 @@ function ensureHooks(purifier: DOMPurifyInstance): void {
           collector &&
           path &&
           mediaKind &&
-          (collector.paths.has(path) || collector.paths.size < 32)
+          (mediaKind === "image"
+            ? collector.paths.has(path) || collector.paths.size < 32
+            : !node.closest("a"))
         ) {
           const alt = node.getAttribute("alt") ?? "";
-          collector.paths.add(path);
+          if (mediaKind === "image") collector.paths.add(path);
           collector.nodes.set(node, { path, mediaKind, alt });
           node.removeAttribute("src");
           return;

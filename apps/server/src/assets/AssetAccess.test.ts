@@ -465,7 +465,9 @@ describe("AssetAccess", () => {
         const foreignScreenshot = path.join(forkDir, "capture.png");
         const legacy = path.join(config.browserArtifactsDir, "legacy.png");
         const outside = path.join(config.stateDir, "outside.png");
+        const siblingImage = path.join(repo, "sibling.png");
         const clip = path.join(repo, "clip.wav");
+        const video = path.join(repo, "clip.mp4");
         const childImage = path.join(childWorkspace, "existing.png");
         const strippedImage = path.join(workspace, "sk-abcdefghijkl.png");
         const hardlink = path.join(workspace, "hardlink.png");
@@ -478,6 +480,7 @@ describe("AssetAccess", () => {
           foreignScreenshot,
           legacy,
           outside,
+          siblingImage,
           childImage,
           strippedImage,
           ...forbidden,
@@ -487,6 +490,10 @@ describe("AssetAccess", () => {
         yield* fs.link(outside, hardlink);
         yield* fs.writeFileString(badMagic, "not PNG");
         yield* fs.writeFileString(clip, "RIFF0000WAVEfmt ");
+        yield* fs.writeFile(
+          video,
+          new Uint8Array([0, 0, 0, 16, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0, 0, 0, 0]),
+        );
         const owner = emptyProjection({
           id: EventId.make("event:markdown-media:owner"),
           type: "thread.created",
@@ -559,8 +566,10 @@ describe("AssetAccess", () => {
           badMagic,
           ...forbidden,
           clip,
+          video,
+          siblingImage,
         ]);
-        expect(urls.map((url) => url.path)).toEqual([ownScreenshot, clip]);
+        expect(urls.map((url) => url.path)).toEqual([ownScreenshot, siblingImage]);
 
         const delegated = yield* mint(
           messageId,
@@ -581,34 +590,36 @@ describe("AssetAccess", () => {
         );
         expect(inert.map(({ path }) => path)).toEqual([shown]);
 
-        const [screenshot, audio] = urls;
-        if (!screenshot || !audio) throw new Error("Expected both media URLs");
+        const [screenshot, sibling] = urls;
+        if (!screenshot || !sibling) throw new Error("Expected both media URLs");
         const resolve = ({ relativeUrl }: { readonly relativeUrl: string }) => {
           const [token, name] = relativeUrl.slice(ASSET_ROUTE_PREFIX.length + 1).split("/");
           return resolveAsset(token!, name!);
         };
-        const audioAsset = yield* resolve(audio);
-        if (audioAsset?.kind !== "file") throw new Error("Expected a pinned audio file");
+        const siblingAsset = yield* resolve(sibling);
+        if (siblingAsset?.kind !== "file") throw new Error("Expected a pinned sibling image");
         const response = HttpServerResponse.toWeb(
-          yield* assetFileResponse(audioAsset, "bytes=8-11"),
+          yield* assetFileResponse(siblingAsset, "bytes=1-3"),
         );
         expect(response.status).toBe(206);
-        expect(response.headers.get("content-type")).toBe("audio/wav");
-        expect(response.headers.get("content-range")).toBe("bytes 8-11/16");
-        expect(yield* Effect.promise(() => response.text())).toBe("WAVE");
+        expect(response.headers.get("content-type")).toBe("image/png");
+        expect(response.headers.get("content-range")).toBe(`bytes 1-3/${screenshotPng.byteLength}`);
+        expect(yield* Effect.promise(() => response.text())).toBe("PNG");
 
         const pinned = yield* resolve(screenshot);
         if (pinned?.kind !== "file") throw new Error("Expected a pinned screenshot");
         yield* fs.link(ownScreenshot, path.join(ownerDir, "extra-link.png"));
         expect(yield* resolve(screenshot)).toBeNull();
         expect((yield* assetFileResponse(pinned, "bytes=0-4")).status).toBe(404);
-        yield* fs.writeFileString(clip, "RIFF0000WAVEfmt changed");
-        expect(yield* resolve(audio)).toBeNull();
-        expect((yield* assetFileResponse(audioAsset, "bytes=0-4")).status).toBe(404);
-        const [freshAudio] = yield* mint(messageId, [clip]);
-        if (!freshAudio) throw new Error("Expected a fresh audio URL");
+        const updatedPng = new Uint8Array(screenshotPng.byteLength + 4);
+        updatedPng.set(screenshotPng);
+        yield* fs.writeFile(siblingImage, updatedPng);
+        expect(yield* resolve(sibling)).toBeNull();
+        expect((yield* assetFileResponse(siblingAsset, "bytes=0-4")).status).toBe(404);
+        const [freshSibling] = yield* mint(messageId, [siblingImage]);
+        if (!freshSibling) throw new Error("Expected a fresh sibling image URL");
         yield* TestClock.adjust("45 minutes");
-        expect(yield* resolve(freshAudio)).toBeNull();
+        expect(yield* resolve(freshSibling)).toBeNull();
       }).pipe(Effect.provide(layerTest)),
   );
 

@@ -36,6 +36,28 @@ describe("sanitizeHtml", () => {
       alt: "Win",
     });
   });
+
+  it("excludes video and audio inside links and keeps them outside the 32-image mint cap", () => {
+    const entries = new WeakMap<Element, LocalMarkdownMedia>();
+    const clips = Array.from(
+      { length: 4 },
+      (_, i) => `<img src="/work/clip-${i}.mp4" alt="Clip ${i}">`,
+    ).join("");
+    const pics = Array.from(
+      { length: 32 },
+      (_, i) => `<img src="/work/pic-${i}.png" alt="Pic ${i}">`,
+    ).join("");
+    const sanitized = sanitizeMarkdownMediaHtml(
+      `${clips}${pics}<a href="https://example.com"><img src="/work/linked.mp4" alt="Linked"></a>`,
+      entries,
+    );
+    if (typeof sanitized === "string") throw new Error("Expected a document fragment");
+    expect(sanitized.querySelector("a span")?.textContent).toBe("Linked");
+    const imgs = [...sanitized.querySelectorAll("img")];
+    expect(imgs).toHaveLength(36);
+    expect(imgs.filter((img) => entries.get(img)?.mediaKind === "image")).toHaveLength(32);
+    expect(imgs.filter((img) => entries.get(img)?.mediaKind === "video")).toHaveLength(4);
+  });
   it("strips scripts, event handlers, iframes, and dangerous href schemes", () => {
     const dirty = [
       "<p>Hello <strong>world</strong></p>",

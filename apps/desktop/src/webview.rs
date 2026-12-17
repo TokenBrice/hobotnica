@@ -209,6 +209,7 @@ impl Handles {
 pub fn configure(window: &tauri::WebviewWindow, recovery: Arc<LaunchRecovery>) {
     let config = &recovery.config;
     let devtools_enabled = config.devtools_enabled;
+    let media_enabled = config.webview_media_enabled;
     let acceleration_policy = match config.webview_hw_accel {
         WebviewHwAccel::Auto => HardwareAccelerationPolicy::OnDemand,
         WebviewHwAccel::On => HardwareAccelerationPolicy::Always,
@@ -223,6 +224,8 @@ pub fn configure(window: &tauri::WebviewWindow, recovery: Arc<LaunchRecovery>) {
         if let Some(settings) = WebViewExt::settings(&webview) {
             settings.set_enable_developer_extras(devtools_enabled);
             settings.set_hardware_acceleration_policy(acceleration_policy);
+            // Disabled by default: WebKitGTK aborts on HTMLMediaElement without optional GStreamer plugins.
+            settings.set_enable_media(media_enabled);
         }
         webview.set_zoom_level(initial_zoom);
         install_navigation_policy(&webview, &window, &recovery);
