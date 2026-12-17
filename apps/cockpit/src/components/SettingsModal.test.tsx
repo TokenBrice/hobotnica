@@ -757,6 +757,23 @@ describe("SettingsModal", () => {
       model: "gpt-5.4",
       options: [{ id: "reasoning_effort", value: "medium" }],
     });
+    const effortOptions = (slot: number) =>
+      Array.from(
+        container.querySelectorAll<HTMLOptionElement>(
+          `[aria-label="Fallback ${slot} Reasoning effort"] option`,
+        ),
+        (option) => [option.value, option.disabled],
+      );
+    expect(effortOptions(1)).toEqual([
+      ["", false],
+      ["medium", true],
+      ["high", false],
+    ]);
+    expect(effortOptions(3)).toEqual([
+      ["", true],
+      ["medium", false],
+      ["high", false],
+    ]);
     await act(async () => setSelectValue(provider3, ""));
     await act(async () => setSelectValue(provider2, ""));
     const effort1 = container.querySelector<HTMLSelectElement>(
@@ -817,6 +834,26 @@ describe("SettingsModal", () => {
           { instanceId: "claudeAgent", model: "claude-sonnet-4-6" },
         ],
       },
+    ]);
+
+    const base = { instanceId: "codex", model: "gpt-5.4" };
+    const fast = { id: "fast", value: true };
+    act(() =>
+      useCockpitStore.setState({
+        settings: makeSettings({
+          quotaFailoverChain: [
+            { ...base, options: [fast] },
+            { ...base, options: [{ id: "reasoning_effort", value: "medium" }, fast] },
+            { ...base, options: [{ id: "reasoning_effort", value: "high" }] },
+          ],
+        }),
+      }),
+    );
+    // Changing effort preserves fast mode, even when the other slot stores options in reverse.
+    expect(effortOptions(1)).toEqual([
+      ["", false],
+      ["medium", true],
+      ["high", false],
     ]);
   });
 
@@ -1187,7 +1224,7 @@ describe("SettingsModal", () => {
     expect(pathInput.value).toBe("/opt/bin/glm-acp-agent");
 
     act(() => {
-      setInputValue(pathInput, "/usr/local/bin/custom-glm-acp");
+      setInputValue(pathInput, "/usr/local/bin/glm-acp-agent");
     });
 
     const saveBtn = findButtonByText(glmCard, "Save & Test")!;
@@ -1199,6 +1236,7 @@ describe("SettingsModal", () => {
       patch: {},
       providerInstanceMutation: {
         operation: "upsert",
+        expectedDriver: "acpRegistry",
         instanceId: "glm-acp",
         instance: {
           driver: "acpRegistry",
@@ -1206,7 +1244,7 @@ describe("SettingsModal", () => {
           enabled: true,
           config: {
             source: "local",
-            commandPath: "/usr/local/bin/custom-glm-acp",
+            commandPath: "/usr/local/bin/glm-acp-agent",
             commandArgs: ["--stdio"],
           },
         },
@@ -2082,6 +2120,7 @@ describe("SettingsModal", () => {
       patch: {},
       providerInstanceMutation: {
         operation: "upsert",
+        expectedDriver: "codex",
         instanceId: "codex",
         instance: { ...instance, enabled: true },
       },
@@ -2124,6 +2163,7 @@ describe("SettingsModal", () => {
       patch: {},
       providerInstanceMutation: {
         operation: "upsert",
+        expectedDriver: "grok",
         instanceId: "grok",
         instance: { ...instance, enabled: false },
       },
@@ -2166,6 +2206,7 @@ describe("SettingsModal", () => {
       patch: {},
       providerInstanceMutation: {
         operation: "upsert",
+        expectedDriver: "grok",
         instanceId: "grok-work",
         instance: withOverride,
       },
@@ -2189,6 +2230,7 @@ describe("SettingsModal", () => {
       patch: {},
       providerInstanceMutation: {
         operation: "upsert",
+        expectedDriver: "grok",
         instanceId: "grok-work",
         instance: { ...instance, config },
       },
@@ -2199,6 +2241,29 @@ describe("SettingsModal", () => {
       fresh: true,
       refreshModels: true,
     });
+  });
+
+  it("keeps the Grok draft when a stale upsert encounters a different driver", async () => {
+    const provider = makeSettingsProvider({ instanceId: "work", driver: "grok" });
+    const settings = makeSettings({ providerInstances: { work: { driver: "grok" } } });
+    const updateSettings = vi.fn().mockRejectedValue(new Error("Provider driver changed"));
+    const refreshProviders = vi.fn();
+    useCockpitStore.setState({ settings, providers: [provider], updateSettings, refreshProviders });
+    act(() => {
+      root.render(<SettingsModal open tab="providers" onTabChange={vi.fn()} onClose={vi.fn()} />);
+    });
+    const card = container.querySelector('[data-provider-card="grok"]')!;
+    const input = card.querySelector<HTMLInputElement>('input[placeholder="grok"]')!;
+    act(() => setInputValue(input, "/opt/grok"));
+    await act(async () => findButtonByText(card, /^Save$/)!.click());
+    expect(updateSettings.mock.calls[0]?.[0].providerInstanceMutation).toMatchObject({
+      operation: "upsert",
+      instanceId: "work",
+      expectedDriver: "grok",
+    });
+    expect(refreshProviders).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("Provider driver changed");
+    expect(input.value).toBe("/opt/grok");
   });
 
   it("shows binary path settings and missing CLI guidance for an additional Grok instance", () => {
@@ -2295,6 +2360,7 @@ describe("SettingsModal", () => {
       patch: {},
       providerInstanceMutation: {
         operation: "upsert",
+        expectedDriver: "deepseek",
         instanceId: "deepseek",
         instance: {
           ...instance,
@@ -2352,6 +2418,7 @@ describe("SettingsModal", () => {
       patch: {},
       providerInstanceMutation: {
         operation: "upsert",
+        expectedDriver: "deepseek",
         instanceId: "ds-work",
         instance: { ...instance, config: { binaryPath: "dsh" }, environment: [savedKey] },
       },
@@ -2362,6 +2429,7 @@ describe("SettingsModal", () => {
       patch: {},
       providerInstanceMutation: {
         operation: "upsert",
+        expectedDriver: "deepseek",
         instanceId: "ds-work",
         instance: { ...instance, environment: [] },
       },
@@ -2477,6 +2545,7 @@ describe("SettingsModal", () => {
       patch: {},
       providerInstanceMutation: {
         operation: "upsert",
+        expectedDriver: "deepseek",
         instanceId: "deepseek",
         instance: { ...instance, config: {}, environment: [savedKey] },
       },
@@ -2520,6 +2589,7 @@ describe("SettingsModal", () => {
       patch: {},
       providerInstanceMutation: {
         operation: "upsert",
+        expectedDriver: "deepseek",
         instanceId: "deepseek",
         instance: { ...instance, config: {}, environment: [] },
       },
@@ -2565,6 +2635,7 @@ describe("SettingsModal", () => {
       patch: {},
       providerInstanceMutation: {
         operation: "upsert",
+        expectedDriver: "deepseek",
         instanceId: "deepseek",
         instance: { ...instance, environment: [] },
       },
@@ -2639,6 +2710,7 @@ describe("SettingsModal", () => {
       patch: {},
       providerInstanceMutation: {
         operation: "upsert",
+        expectedDriver: "deepseek",
         instanceId: "deepseek",
         instance: { ...instance, enabled: false },
       },
@@ -2687,6 +2759,7 @@ describe("SettingsModal", () => {
       patch: {},
       providerInstanceMutation: {
         operation: "upsert",
+        expectedDriver: "deepseek",
         instanceId: "ds-work",
         instance: { ...work, environment: [] },
       },
@@ -2744,7 +2817,7 @@ describe("SettingsModal", () => {
 
     // Editing ONLY commandPath preserves original commandArgs verbatim.
     act(() => {
-      setInputValue(pathInput, "/usr/local/bin/glm-v2");
+      setInputValue(pathInput, "/usr/local/bin/glm");
     });
     await act(async () => {
       findButtonByText(glmCard, "Save & Test")!.click();
@@ -2754,7 +2827,7 @@ describe("SettingsModal", () => {
         providerInstanceMutation: expect.objectContaining({
           instance: expect.objectContaining({
             config: expect.objectContaining({
-              commandPath: "/usr/local/bin/glm-v2",
+              commandPath: "/usr/local/bin/glm",
               commandArgs: ["--config", "/tmp/profile one"],
             }),
           }),
@@ -4426,6 +4499,7 @@ describe("GLM provider settings", () => {
       patch: {},
       providerInstanceMutation: {
         operation: "upsert",
+        expectedDriver: "acpRegistry",
         instanceId: "glm-acp",
         instance: {
           ...instance,
@@ -4474,6 +4548,7 @@ describe("GLM provider settings", () => {
       patch: {},
       providerInstanceMutation: {
         operation: "upsert",
+        expectedDriver: "acpRegistry",
         instanceId: "glm-acp",
         instance: {
           ...instance,
@@ -4574,6 +4649,7 @@ describe("GLM provider settings", () => {
       patch: {},
       providerInstanceMutation: {
         operation: "upsert",
+        expectedDriver: "acpRegistry",
         instanceId: "glm-acp",
         instance: {
           ...instance,
@@ -4588,6 +4664,7 @@ describe("GLM provider settings", () => {
       patch: {},
       providerInstanceMutation: {
         operation: "upsert",
+        expectedDriver: "acpRegistry",
         instanceId: "glm-acp",
         instance: { ...instance, environment: instance.environment.slice(1) },
       },
@@ -4654,6 +4731,7 @@ describe("GLM provider settings", () => {
       patch: {},
       providerInstanceMutation: {
         operation: "upsert",
+        expectedDriver: "acpRegistry",
         instanceId: "glm-acp",
         instance: { ...instance, enabled: true },
       },
@@ -4716,6 +4794,23 @@ describe("GLM provider settings", () => {
         expect(findButtonByText(canonical, "Enable")!.disabled).toBe(true);
     },
   );
+
+  it("rejects a non-GLM executable even without a saved or entered API key", async () => {
+    const { updateSettings, refreshProviders } = renderProviders(
+      { "glm-acp": { driver: "acpRegistry", config: { commandPath: "glm" } } },
+      [glmProvider()],
+    );
+    const card = container.querySelector('[data-provider-card="glm"]')!;
+    const path = field(card, "GLM executable path");
+    act(() => setInputValue(path, "/usr/local/bin/custom-glm-acp"));
+    await submit(card);
+    expect(updateSettings).not.toHaveBeenCalled();
+    expect(refreshProviders).not.toHaveBeenCalled();
+    expect(card.querySelector('[role="alert"]')?.textContent).toContain("glm-acp-agent");
+    act(() => setInputValue(path, "/usr/local/bin/glm"));
+    await submit(card);
+    expect(updateSettings).toHaveBeenCalledTimes(1);
+  });
 
   it("rejects a non-GLM executable when saving a key and keeps other forms dirty independently", async () => {
     const { updateSettings } = renderProviders(

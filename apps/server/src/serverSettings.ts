@@ -255,9 +255,12 @@ function ensureProviderInstanceMutationAllowed(
   mutation: ProviderInstanceMutation,
   settingsPath: string,
 ): Effect.Effect<void, ServerSettingsError> {
+  if (!Object.hasOwn(settings.providerInstances, mutation.instanceId)) return Effect.void;
   if (
-    mutation.operation === "create" &&
-    Object.hasOwn(settings.providerInstances, mutation.instanceId)
+    mutation.operation === "create" ||
+    (mutation.operation === "upsert" &&
+      mutation.expectedDriver !== undefined &&
+      settings.providerInstances[mutation.instanceId]?.driver !== mutation.expectedDriver)
   ) {
     return Effect.fail(
       new ServerSettingsError({

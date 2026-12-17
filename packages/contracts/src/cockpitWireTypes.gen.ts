@@ -5224,6 +5224,7 @@ export type WireProviderInstanceMutation =
       readonly operation: "upsert";
       readonly instanceId: string;
       readonly instance: WireProviderInstanceConfig;
+      readonly expectedDriver?: string;
     };
 
 export interface WireModelFavorite {

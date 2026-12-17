@@ -24,6 +24,15 @@ const FAILOVER_MODE_HINTS: Readonly<Record<string, string>> = {
   "cross-provider": "A limited run continues on the next eligible chain entry from any provider.",
 };
 
+// Match the server's quotaFailoverSettingsIssue regardless of option order.
+function candidateKey({ instanceId, model, options }: WireModelSelection) {
+  return JSON.stringify([
+    instanceId,
+    model,
+    (options ?? []).map(({ id, value }) => [id, value]).toSorted(),
+  ]);
+}
+
 export function QuotasAndFailover({
   active = true,
   settings,
@@ -83,6 +92,8 @@ export function QuotasAndFailover({
   };
 
   const chain = settings.quotaFailoverChain ?? [];
+
+  const candidateKeys = chain.map(candidateKey);
 
   const firstUnusedCandidate = (
     provider: WireProviderStatus,
@@ -220,6 +231,20 @@ export function QuotasAndFailover({
               descriptor && entry
                 ? entry.options?.find((option) => option.id === descriptor.id)?.value
                 : undefined;
+            const effortCandidate = (value: string): WireModelSelection | undefined => {
+              if (!entry || !descriptor) return undefined;
+              const options = (entry.options ?? []).filter((option) => option.id !== descriptor.id);
+              if (value !== "") options.push({ id: descriptor.id, value });
+              const candidate = {
+                instanceId: entry.instanceId,
+                model: entry.model,
+                ...(options.length > 0 ? { options } : {}),
+              };
+              const key = candidateKey(candidate);
+              return candidateKeys.some((other, slot) => slot !== index && other === key)
+                ? undefined
+                : candidate;
+            };
             const effortLabel = descriptor
               ? localizeOptionLabel(descriptor.label, tc)
               : t("Effort");
@@ -354,39 +379,20 @@ export function QuotasAndFailover({
                         value={typeof effort === "string" ? effort : ""}
                         disabled={saving || entry === null || descriptor === null}
                         onChange={(event) => {
-                          if (entry === null || descriptor === null) return;
-                          const others = (entry.options ?? []).filter(
-                            (option) => option.id !== descriptor.id,
-                          );
-                          const nextOptions =
-                            event.currentTarget.value === ""
-                              ? others
-                              : [
-                                  ...others,
-                                  { id: descriptor.id, value: event.currentTarget.value },
-                                ];
-                          updateChainSlot(
-                            index,
-                            nextOptions.length > 0
-                              ? {
-                                  instanceId: entry.instanceId,
-                                  model: entry.model,
-                                  options: nextOptions,
-                                }
-                              : {
-                                  instanceId: entry.instanceId,
-                                  model: entry.model,
-                                },
-                          );
+                          const candidate = effortCandidate(event.currentTarget.value);
+                          if (candidate) updateChainSlot(index, candidate);
                         }}
                       >
-                        <option value="">{t("Default")}</option>
+                        <option value="" disabled={!effortCandidate("")}>
+                          {t("Default")}
+                        </option>
                         {(descriptor?.options ?? []).map((choice) => {
                           const label = localizeOptionLabel(choice.label, tc);
                           return (
                             <option
                               key={choice.id}
                               value={choice.id}
+                              disabled={!effortCandidate(choice.id)}
                               title={label === choice.label ? undefined : choice.label}
                             >
                               {label}

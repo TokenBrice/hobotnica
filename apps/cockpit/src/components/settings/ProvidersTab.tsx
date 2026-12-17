@@ -42,6 +42,7 @@ import {
   DEFAULT_GLM_COMMAND_PATH,
   DEFAULT_PROVIDER_BINARY,
   GlmConfigControls,
+  providerInstanceWriteOperation,
   readProviderConfig,
 } from "../ProviderInstanceConfigForm.tsx";
 import { QuotasAndFailover } from "./QuotasAndFailover.tsx";
@@ -422,7 +423,7 @@ export function ProvidersTab({
       await updateSettings({
         patch: {},
         providerInstanceMutation: {
-          operation: existingInstance ? "upsert" : "create",
+          ...providerInstanceWriteOperation(existingInstance),
           instanceId: grokId,
           instance: {
             ...(existingInstance ?? {
@@ -497,7 +498,7 @@ export function ProvidersTab({
         await updateSettings({
           patch: {},
           providerInstanceMutation: {
-            operation: existingInstance ? "upsert" : "create",
+            ...providerInstanceWriteOperation(existingInstance),
             instanceId,
             instance: {
               ...(existingInstance ?? (provider ? { driver } : defaults!)),
