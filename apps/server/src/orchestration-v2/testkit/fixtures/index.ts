@@ -437,7 +437,7 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
   },
   {
     name: "acp_elicitation",
-    buildInput: planQuestionsInput,
+    buildInput: () => planQuestionsInput("schema_vs_ui_flexibility"),
     providers: [
       // Grok Build uses removed session/elicitation; cover the registry driver until it supports standard elicitation/create.
       {
@@ -845,7 +845,7 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
   },
   {
     name: "plan_questions",
-    buildInput: planQuestionsInput,
+    buildInput: () => planQuestionsInput("schema_preference"),
     providers: [
       {
         driver: ProviderDriverKind.make("codex"),

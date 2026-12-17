@@ -240,6 +240,7 @@ describe("handoff budget", () => {
             ...base,
             type: "assistant_message",
             messageId: MessageId.make("message:done"),
+            status: "completed",
             streaming: false,
             text: "Final parent context",
           },

@@ -1,6 +1,6 @@
 import { PLAN_QUESTIONS_PROMPT, type OrchestratorFixtureInput } from "../shared.ts";
 
-export function planQuestionsInput(): OrchestratorFixtureInput {
+export function planQuestionsInput(questionId: string): OrchestratorFixtureInput {
   return {
     interactionMode: "plan",
     steps: [
@@ -8,9 +8,7 @@ export function planQuestionsInput(): OrchestratorFixtureInput {
       {
         type: "answer_next_user_input_request",
         answers: {
-          schema_vs_ui_flexibility: "Strict schemas (Recommended)",
-          schema_preference: "Strict schemas (Recommended)",
-          "question-0-schema-vs-flexibility": "Strict schemas",
+          [questionId]: "Strict schemas (Recommended)",
         },
       },
     ],
