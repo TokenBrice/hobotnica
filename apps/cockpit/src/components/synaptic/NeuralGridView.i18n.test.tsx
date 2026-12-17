@@ -143,15 +143,17 @@ describe("Neural Grid localization helpers", () => {
     expect(formatAge(T0, T0_MS + 5 * 3_600_000)).toBe("пре 5 сати");
     expect(formatAge(T0, T0_MS + 3 * 86_400_000)).toBe("пре 3 дана");
 
-    expect(readQuota(makeProvider()).word).toBe("Квота непозната");
-    expect(readQuota(makeProvider({ auth: { status: "unauthenticated" } })).word).toBe(
-      "Није пријављено",
-    );
+    expect(readQuota(makeProvider(), undefined, T0_MS).word).toBe("Квота непозната");
+    expect(
+      readQuota(makeProvider({ auth: { status: "unauthenticated" } }), undefined, T0_MS).word,
+    ).toBe("Није пријављено");
     expect(
       readQuota(
         makeProvider({
           usageLimits: { checkedAt: T0, windows: [], unavailable: { reason: "unsupported" } },
         }),
+        undefined,
+        T0_MS,
       ).word,
     ).toBe("Овај CLI не пријављује квоту");
 

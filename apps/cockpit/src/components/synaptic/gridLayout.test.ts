@@ -213,7 +213,7 @@ describe("grid board data models", () => {
         { instanceId: "glm", model: "glm-5" },
       ],
     } as unknown as WireServerSettings;
-    const entries = buildMeshEntries(all, settings, {});
+    const entries = buildMeshEntries(all, settings, {}, T0_MS);
     const srcList = entries.map((entry) =>
       sourceFromKey(instanceSourceKey(entry.provider.instanceId), all),
     );
@@ -316,7 +316,7 @@ describe("grid board data models", () => {
       defaultModelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
       quotaFailoverChain: [{ instanceId: "claudeAgent", model: "claude-sonnet-4-6" }],
     } as unknown as WireServerSettings;
-    const sameInstanceEntries = buildMeshEntries(all, sameInstanceSettings, {});
+    const sameInstanceEntries = buildMeshEntries(all, sameInstanceSettings, {}, T0_MS);
     const sameInstanceSources = sameInstanceEntries.map((entry) =>
       sourceFromKey(instanceSourceKey(entry.provider.instanceId), all),
     );
@@ -350,7 +350,7 @@ describe("grid board data models", () => {
         { instanceId: "gemini", model: "gemini-4-neon" },
       ],
     } as unknown as WireServerSettings;
-    const gatedEntries = buildMeshEntries(all, gatedSettings, {});
+    const gatedEntries = buildMeshEntries(all, gatedSettings, {}, T0_MS);
     const gatedSources = gatedEntries.map((entry) =>
       sourceFromKey(instanceSourceKey(entry.provider.instanceId), all),
     );

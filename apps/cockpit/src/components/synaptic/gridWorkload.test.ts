@@ -402,15 +402,15 @@ describe("readQuota", () => {
   });
 
   it("shows both Antigravity families separately and advises the requested model only", () => {
-    expect(readQuota(antigravity).windows).toHaveLength(4);
-    expect(readQuota(antigravity).tightest?.remainingPercent).toBe(90);
+    expect(readQuota(antigravity, undefined, T0_MS).windows).toHaveLength(4);
+    expect(readQuota(antigravity, undefined, T0_MS).tightest?.remainingPercent).toBe(90);
     expect(
-      readQuota(antigravity, "gemini-4-neon").dialWindows.map((w) => w.remainingPercent),
+      readQuota(antigravity, "gemini-4-neon", T0_MS).dialWindows.map((w) => w.remainingPercent),
     ).toEqual([97, 90]);
     expect(
-      readQuota(antigravity, "claude-opus").dialWindows.map((w) => w.remainingPercent),
+      readQuota(antigravity, "claude-opus", T0_MS).dialWindows.map((w) => w.remainingPercent),
     ).toEqual([100, 4]);
-    expect(readQuota(antigravity, "models/gemma-4").tightest?.remainingPercent).toBe(90);
+    expect(readQuota(antigravity, "models/gemma-4", T0_MS).tightest?.remainingPercent).toBe(90);
     const onlyThirdParty = {
       ...antigravity,
       dashboardUsageLimits: {
@@ -418,11 +418,11 @@ describe("readQuota", () => {
         windows: antigravity.dashboardUsageLimits!.windows.slice(2),
       },
     };
-    expect(readQuota(onlyThirdParty).tightest).toBeNull();
-    expect(readQuota(onlyThirdParty).windows).toHaveLength(2);
-    expect(readQuota(antigravity, "unknown").tightest).toBeNull();
-    expect(readQuota(antigravity).family).toBe("Gemini");
-    expect(readQuota(antigravity, "claude-opus").family).toBe("Claude/GPT");
+    expect(readQuota(onlyThirdParty, undefined, T0_MS).tightest).toBeNull();
+    expect(readQuota(onlyThirdParty, undefined, T0_MS).windows).toHaveLength(2);
+    expect(readQuota(antigravity, "unknown", T0_MS).tightest).toBeNull();
+    expect(readQuota(antigravity, undefined, T0_MS).family).toBe("Gemini");
+    expect(readQuota(antigravity, "claude-opus", T0_MS).family).toBe("Claude/GPT");
     expect(selectApplicableQuota(antigravity, ["gemini-4-neon", "claude-opus"]).family).toBe(
       "Claude/GPT",
     );
@@ -455,7 +455,7 @@ describe("readQuota", () => {
         windows: [{ id: "weekly", kind: "weekly" as const, label: "Weekly", usedPercent: 85 }],
       },
     };
-    const quota = readQuota(provider);
+    const quota = readQuota(provider, undefined, T0_MS);
     expect(quota.source).toBe("provider");
     expect(quota.tightest?.remainingPercent).toBe(15);
     expect(quota.windows).toHaveLength(1);
@@ -477,15 +477,17 @@ describe("readQuota", () => {
   });
 
   it("keeps unknown, unauthenticated, refresh failure and exhaustion distinct", () => {
-    expect(readQuota(makeProvider()).state).toBe("unknown");
-    expect(readQuota(makeProvider({ auth: { status: "unauthenticated" } })).state).toBe(
-      "unauthenticated",
-    );
+    expect(readQuota(makeProvider(), undefined, T0_MS).state).toBe("unknown");
+    expect(
+      readQuota(makeProvider({ auth: { status: "unauthenticated" } }), undefined, T0_MS).state,
+    ).toBe("unauthenticated");
     expect(
       readQuota(
         makeProvider({
           usageLimits: { checkedAt: T0, windows: [], unavailable: { reason: "probeFailed" } },
         }),
+        undefined,
+        T0_MS,
       ).state,
     ).toBe("refresh-failed");
     const stale = readQuota(
@@ -496,6 +498,8 @@ describe("readQuota", () => {
           windows: [{ id: "5h", kind: "session", label: "5h session", usedPercent: 100 }],
         },
       }),
+      undefined,
+      T0_MS,
     );
     expect([stale.state, stale.lastProbeFailed, stale.exhausted]).toEqual([
       "refresh-failed",

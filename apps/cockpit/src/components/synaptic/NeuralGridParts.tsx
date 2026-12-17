@@ -111,6 +111,7 @@ export function buildMeshEntries(
   providers: ReadonlyArray<WireProviderStatus>,
   settings: WireServerSettings | null,
   modelRefreshErrors: Readonly<Record<string, string>>,
+  now: number,
 ): ReadonlyArray<MeshEntry> {
   const failoverChain = new Set(
     (settings?.quotaFailoverChain ?? []).map((selection) => selection.instanceId),
@@ -119,7 +120,7 @@ export function buildMeshEntries(
   const healthOrder: Readonly<Record<MeshHealth, number>> = { ok: 0, auth: 1, unavailable: 2 };
   return providers
     .map((provider, index) => {
-      const quota = readQuota(provider);
+      const quota = readQuota(provider, undefined, now);
       return {
         provider,
         index,

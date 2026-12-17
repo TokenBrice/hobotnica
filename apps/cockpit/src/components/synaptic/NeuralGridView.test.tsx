@@ -10,6 +10,7 @@ import { Activity, act } from "react";
 import type { Root } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { getT } from "../../i18n/index.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { createInitialServerConfigState } from "../../state/serverConfigReducer.ts";
 import { NEW_THREAD_DRAFT_KEY } from "../../state/store/pendingLaunch.ts";
@@ -42,6 +43,8 @@ import {
   getActiveProviderSettingsTarget,
   clearProviderSettingsTarget,
 } from "../providerSettingsTarget.ts";
+import { quotaCaption } from "./NeuralGridInspectors.tsx";
+import { buildMeshEntries } from "./NeuralGridParts.tsx";
 import { NeuralGridView, type NeuralGridViewProps } from "./NeuralGridView.tsx";
 
 const REVIEW_COUNCIL: WireTeamRoster = {
@@ -1965,59 +1968,26 @@ describe("NeuralGridView", () => {
     expect(useCockpitStore.getState().settings?.teamRosters).toEqual([REVIEW_COUNCIL]);
   });
 
-  it("keeps the inline draft when Settings changed the roster during editing", () => {
-    const updateSettings = seedStore(makeSettings({ teamRosters: [REVIEW_COUNCIL] }));
-    render();
-    click(findButtonByText(container, "Edit Roster"));
-    const editor = container.querySelector("[data-roster-inline-editor]")!;
-    const name = editor.querySelector<HTMLInputElement>('input[aria-label="Roster name"]')!;
-    act(() => setNativeValue(name, "My draft"));
-    act(() =>
-      useCockpitStore.setState({
-        settings: makeSettings({ teamRosters: [{ ...REVIEW_COUNCIL, maxParallel: 1 }] }),
-      }),
-    );
-    click(findButtonByText(editor, "Save roster"));
-    expect(updateSettings).not.toHaveBeenCalled();
-    expect(editor.querySelector('[role="alert"]')?.textContent).toContain("changed");
-    expect(name.value).toBe("My draft");
-  });
-
-  it("upserts an inline edit whose roster was deleted while the editor was open", async () => {
-    const updateSettings = seedStore(
-      makeSettings({ teamRosters: [REVIEW_COUNCIL, SECURITY_SWEEP] }),
-    );
-    render();
-    click(container.querySelector('[data-roster-tab="security-sweep"]'));
-    click(findButtonByText(container, "Edit Roster"));
-    act(() => {
-      useCockpitStore.setState({ settings: makeSettings({ teamRosters: [REVIEW_COUNCIL] }) });
-    });
-    const editor = container.querySelector("[data-roster-inline-editor]")!;
-    act(() => {
-      setNativeValue(
-        editor.querySelector<HTMLInputElement>('input[aria-label="Roster name"]')!,
-        "Security Sweep Restored",
-      );
-    });
-    await act(async () => {
-      findButtonByText(editor, "Save roster")!.click();
-      await Promise.resolve();
-    });
-    await flushMicrotasks();
-
-    expect(updateSettings).toHaveBeenCalledWith({
-      patch: {
-        teamRosters: [
-          REVIEW_COUNCIL,
-          expect.objectContaining({ id: "security-sweep", name: "Security Sweep Restored" }),
-        ],
-      },
-    });
-    expect(container.querySelector('[data-roster-tab="security-sweep"]')?.textContent).toContain(
-      "Security Sweep Restored",
-    );
-  });
+  it.each([
+    { change: "changed", teamRosters: [{ ...REVIEW_COUNCIL, maxParallel: 1 }] },
+    { change: "deleted", teamRosters: [] },
+  ])(
+    "keeps the inline draft when Settings $change the roster during editing",
+    ({ teamRosters }) => {
+      const updateSettings = seedStore(makeSettings({ teamRosters: [REVIEW_COUNCIL] }));
+      render();
+      click(findButtonByText(container, "Edit Roster"));
+      const editor = container.querySelector("[data-roster-inline-editor]")!;
+      const name = editor.querySelector<HTMLInputElement>('input[aria-label="Roster name"]')!;
+      act(() => setNativeValue(name, "My draft"));
+      act(() => useCockpitStore.setState({ settings: makeSettings({ teamRosters }) }));
+      click(findButtonByText(editor, "Save roster"));
+      expect(updateSettings).not.toHaveBeenCalled();
+      expect(editor.querySelector('[role="alert"]')?.textContent).toContain("changed elsewhere");
+      expect(name.value).toBe("My draft");
+      expect(name.disabled).toBe(false);
+    },
+  );
 
   it("counts only app-owned bridge seats and reloads a stale bundle from its pill", () => {
     const reloadUi = vi.fn();
@@ -2453,6 +2423,29 @@ describe("NeuralGridView", () => {
     expect(rule(".syn-grid-card:focus-visible")).toContain(
       "outline: 2px solid var(--ink-primary);",
     );
+  });
+
+  it("stops treating an expired native limit as exhausted in captions and mesh entries", () => {
+    const provider = makeProvider({
+      usageLimits: {
+        checkedAt: T0,
+        windows: [
+          { id: "primary", kind: "session", label: "5h", usedPercent: 10 },
+          {
+            id: "monthly",
+            kind: "monthly",
+            label: "Monthly",
+            usedPercent: 100,
+            resetsAt: new Date(T0_MS + 60_000).toISOString(),
+          },
+        ],
+      },
+    });
+    const now = T0_MS + 60_000;
+    const entryAt = (at: number) => buildMeshEntries([provider], null, {}, at)[0]!;
+    expect(entryAt(T0_MS).quota?.id).toBe("monthly");
+    expect(entryAt(now).quota?.id).toBe("primary");
+    expect(quotaCaption(provider, getT("grid"), now)).toBe("Quota unknown");
   });
 
   it("scopes SlotInspector to the slot model family, keeps live cards stable, and clears expired pace ticks", () => {

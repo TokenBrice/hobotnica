@@ -502,8 +502,8 @@ function tightestQuotaWindow(
 
 export function readQuota(
   provider: WireProviderStatus | null,
-  model?: string,
-  nowMs = 0,
+  model: string | undefined,
+  nowMs: number,
 ): QuotaReadout {
   const native = provider && nativeModelUsage(provider, nowMs, model);
   const { windows, dialWindows, limits, dashboard } = displayQuotaWindows(provider, model);

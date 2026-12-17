@@ -372,7 +372,7 @@ export function RosterAlternatives({
   const { newestCheckedAt, hasResetCountdown } = useMemo(
     () =>
       summarizeProviderClock(
-        providers.map((provider) => ({ provider, quota: readQuota(provider) })),
+        providers.map((provider) => ({ provider, quota: readQuota(provider, undefined, 0) })),
       ),
     [providers],
   );

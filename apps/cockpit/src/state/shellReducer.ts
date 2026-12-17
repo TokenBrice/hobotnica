@@ -133,7 +133,22 @@ function applyAuthoritativeShellSnapshot(
   const changed = (id: string) => (nextCounts.get(id) ?? 0) !== (prevCounts.get(id) ?? 0);
   const countsChanged = [...nextCounts.keys(), ...prevCounts.keys()].some(changed);
 
-  // A smaller count cannot tell us which cached rows disappeared. Re-page that project.
+  // Recent rows crossing the cutoff can mask a deletion in the older count. Re-page
+  // any project that falls short of its expected count, since we can't identify the loss.
+  const expectedCounts = new Map(prevCounts);
+  if (hasOlder && !sameBefore && state.olderSettled && state.pagedOlderSettledIds.size > 0) {
+    for (const row of Object.values(state.threadsById)) {
+      if (
+        isListedOrchestratorThread(row) &&
+        row.settledOverride === "settled" &&
+        row.settledAt !== null &&
+        !isBeforeIso(row.settledAt, state.olderSettled.before) &&
+        isBeforeIso(row.settledAt, olderSettled.before)
+      ) {
+        expectedCounts.set(row.projectId, (expectedCounts.get(row.projectId) ?? 0) + 1);
+      }
+    }
+  }
   const pagedOlderSettledIds = new Set<string>();
   if (hasOlder) {
     for (const id of state.pagedOlderSettledIds) {
@@ -145,7 +160,7 @@ function applyAuthoritativeShellSnapshot(
         !project ||
         project.archivedAt != null ||
         count === 0 ||
-        count < (prevCounts.get(row.projectId) ?? 0)
+        count < (expectedCounts.get(row.projectId) ?? 0)
       )
         continue;
       if (
@@ -223,11 +238,11 @@ export function applyOlderSettledThreadsPage(
   const pagedOlderSettledIds = new Set(state.pagedOlderSettledIds);
   const nextThreadsById: Record<string, WireOrchestrationV2ThreadShell> = { ...state.threadsById };
   for (const thread of page.threads) {
-    if (
-      (changes?.threads.get(thread.id) ?? -1) > page.snapshotSequence ||
-      (changes?.removedProjects.get(thread.projectId) ?? -1) > page.snapshotSequence
-    )
+    if ((changes?.removedProjects.get(thread.projectId) ?? -1) > page.snapshotSequence) continue;
+    if ((changes?.threads.get(thread.id) ?? -1) > page.snapshotSequence) {
+      if (nextThreadsById[thread.id]) pagedOlderSettledIds.add(thread.id);
       continue;
+    }
     nextThreadsById[thread.id] = thread;
     pagedOlderSettledIds.add(thread.id);
   }

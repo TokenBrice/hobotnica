@@ -229,12 +229,14 @@ export function NeuralGridView({
 
   // Every configured provider can hold the newest sample or the next reset countdown.
   const { newestCheckedAt: clockCheckedAt, hasResetCountdown: clockCountdown } =
-    summarizeProviderClock(providers.map((provider) => ({ provider, quota: readQuota(provider) })));
+    summarizeProviderClock(
+      providers.map((provider) => ({ provider, quota: readQuota(provider, undefined, 0) })),
+    );
   const now = useQuotaClock(clockCheckedAt, clockCountdown);
 
   const entries = useMemo(
-    () => buildMeshEntries(providers, settings, modelRefreshErrors),
-    [providers, settings, modelRefreshErrors],
+    () => buildMeshEntries(providers, settings, modelRefreshErrors, now),
+    [providers, settings, modelRefreshErrors, now],
   );
   const workload = useMemo(
     () =>
@@ -592,6 +594,7 @@ export function NeuralGridView({
       inspector = (
         <ConsumerInspector
           consumer={consumer}
+          now={now}
           workload={workload}
           sources={sources}
           hops={failoverHops}
@@ -977,7 +980,9 @@ export function NeuralGridView({
                     entry !== null
                       ? [
                           entry.health === "ok" ? null : t(HEALTH_PILL[entry.health].label),
-                          entry.health === "ok" ? quotaCaption(entry.provider, t, quota) : null,
+                          entry.health === "ok"
+                            ? quotaCaption(entry.provider, t, now, quota)
+                            : null,
                         ]
                           .filter((part) => part !== null)
                           .join(", ")
