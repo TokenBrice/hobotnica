@@ -535,7 +535,7 @@ export const make = Effect.gen(function* () {
     // repeat the whole walk on every sweep without ever deleting the worktree.
     Effect.orElseSucceed(() => ({ bytes: null, reason: "worktree could not be fully inspected" })),
   );
-  // For walks under a workspace lease, which provider startup waits on, or repeated under one.
+  // Bound full size measurements under a workspace lease, which provider startup waits on.
   const measureWorktreeBounded = (...args: Parameters<typeof measureWorktree>) =>
     measureWorktree(...args).pipe(
       Effect.timeoutOrElse({
@@ -1008,11 +1008,12 @@ export const make = Effect.gen(function* () {
     adminDir,
     identity,
   }: typeof WorktreeAdmin.Type) {
-    // Pruning by hand frees the name, and a worktree recreated since may have taken it.
+    // Legacy records cannot prove ownership. Pruning by hand can also free the name for reuse.
+    if (identity === undefined) return false;
     const initial = yield* fs
       .lstat(adminDir)
       .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
-    if (initial === null) return false;
+    if (initial === null || adminIdentity(initial) !== identity) return false;
     const gitFile = yield* fs.readFileString(path.join(adminDir, "gitdir")).pipe(
       Effect.map((gitdir) => path.resolve(adminDir, gitdir.trimEnd())),
       Effect.asSome,
@@ -1029,22 +1030,15 @@ export const make = Effect.gen(function* () {
         cwd: adminDir,
         detail,
       });
-    // A dangling backlink alone cannot distinguish legacy leftovers from offline checkouts.
-    const markers =
-      identity === undefined || Option.isNone(gitFile)
-        ? ["locked", "HEAD", "index", "index.lock", ...worktreeOperationMarkers]
-        : ["locked"];
+    const markers = Option.isNone(gitFile)
+      ? ["locked", "HEAD", "index", "index.lock", ...worktreeOperationMarkers]
+      : ["locked"];
     for (const marker of markers) {
       if (yield* metadataExists(path.join(adminDir, marker)))
         return yield* refuse(`Git metadata still contains ${marker}.`);
     }
     const current = yield* fs.lstat(adminDir);
-    if (
-      current.type !== "Directory" ||
-      adminIdentity(current) !== adminIdentity(initial) ||
-      (identity !== undefined && adminIdentity(current) !== identity)
-    )
-      return yield* refuse("Git metadata directory has changed.");
+    if (adminIdentity(current) !== identity) return false;
     yield* fs.remove(adminDir, { recursive: true });
     return true;
   });
@@ -1829,7 +1823,7 @@ export const make = Effect.gen(function* () {
         yield* withRemovalLease(
           worktreePath,
           Effect.gen(function* () {
-            const finalInspection = yield* measureWorktreeBounded(worktreePath, "markers-only");
+            const finalInspection = yield* measureWorktree(worktreePath, "markers-only");
             if (finalInspection.reason !== null) return keep(finalInspection.reason);
             const pathReason = yield* worktreePathReason(worktreePath);
             if (pathReason !== null) return keep(pathReason);

@@ -541,6 +541,37 @@ it.effect("notification-only mode skips idle thread reads and refreshes on event
   }).pipe(Effect.provide(layerNodePlatform)),
 );
 
+it.effect("announces the active request when the first thread in a batch was archived", () =>
+  Effect.gen(function* () {
+    const notifications = yield* Queue.unbounded<ReadonlyArray<string>>();
+    const archived = {
+      ...shell,
+      id: ThreadId.make("archived"),
+      title: "Old thread",
+      archivedAt: now,
+    };
+    const actions = [archived, shell].map(({ id }) => ({
+      threadId: id,
+      id,
+      kind: "approval" as const,
+      createdAt: DateTime.formatIso(now),
+    }));
+    yield* startPresence(
+      () => shell,
+      () => Effect.succeed(actions),
+      (_file, args, _options, complete) => {
+        if (args[0] !== "--help") Queue.offerUnsafe(notifications, args);
+        complete(null, "");
+      },
+      { active: () => [archived, shell] },
+    );
+    expect((yield* Queue.take(notifications)).slice(-2)).toEqual([
+      "Hobotnica needs approval",
+      shell.title,
+    ]);
+  }).pipe(Effect.provide(layerNodePlatform)),
+);
+
 it.effect("announces a secret behind nine approvals and keeps IDs outside the shell cap", () =>
   Effect.gen(function* () {
     const notifications = yield* Queue.unbounded<ReadonlyArray<string>>();

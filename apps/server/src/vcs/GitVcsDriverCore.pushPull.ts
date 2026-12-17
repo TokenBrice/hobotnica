@@ -17,7 +17,13 @@ const isAliasOfUpstreamHead = (branch: string, upstreamBranch: string, upstreamR
   branch === upstreamBranch ||
   (branch.endsWith(`/${upstreamBranch}`) && upstreamRef.endsWith(`/${branch}`));
 
-export function makePushPull({ ops }: GitVcsDriverCoreSession) {
+export function makePushPull(
+  { ops }: GitVcsDriverCoreSession,
+  mutateCheckout: <A>(
+    cwd: string,
+    mutation: Effect.Effect<A, GitCommandError>,
+  ) => Effect.Effect<A, GitCommandError>,
+) {
   // `push -u` exits 0 without the upstream when another writer holds the config lock.
   const recordPushedUpstream = Effect.fn("recordPushedUpstream")(
     function* (cwd: string, branch: string, remoteName: string, publishBranch: string) {
@@ -345,9 +351,10 @@ export function makePushPull({ ops }: GitVcsDriverCoreSession) {
     };
   });
 
-  const pullCurrentBranch: GitVcsDriver.GitVcsDriver["Service"]["pullCurrentBranch"] = Effect.fn(
-    "pullCurrentBranch",
-  )(function* (cwd) {
+  const pullBranch = Effect.fnUntraced(function* (
+    cwd: string,
+    expected: Effect.Success<typeof AutomaticPullTarget>,
+  ) {
     const [refName, currentUpstreamRef] = yield* Effect.all(
       [
         ops.readCurrentBranch("GitVcsDriver.pullCurrentBranch.branch", cwd),
@@ -355,7 +362,6 @@ export function makePushPull({ ops }: GitVcsDriverCoreSession) {
       ],
       { concurrency: 2 },
     );
-    const expected = yield* AutomaticPullTarget;
     const changed = () =>
       new GitCommandError({
         ...gitCommandContext({
@@ -422,37 +428,57 @@ export function makePushPull({ ops }: GitVcsDriverCoreSession) {
       yield* ops.runGit(
         "GitVcsDriver.pullCurrentBranch.fetch",
         cwd,
-        ["fetch", "--", remote, mergeRef],
-        { timeoutMs: null, appendTruncationMarker: true },
+        // A concurrent manual pull owns FETCH_HEAD. We merge by commit instead.
+        ["fetch", "--no-write-fetch-head", "--", remote, mergeRef],
+        {
+          timeoutMs: 300_000,
+          appendTruncationMarker: true,
+          env: {
+            GCM_INTERACTIVE: "never",
+            GIT_ASKPASS: "",
+            GIT_TERMINAL_PROMPT: "0",
+            SSH_ASKPASS: "",
+            SSH_ASKPASS_REQUIRE: "never",
+          },
+        },
       );
-      const { commitSha } = yield* ops.resolveCommit({ cwd, revision: `${refName}@{upstream}` });
-      const status = yield* ops.runGitStdout("GitVcsDriver.pullCurrentBranch.recheck", cwd, [
-        "status",
-        "--porcelain=v2",
-        "--branch",
-        "-z",
-        "--untracked-files=normal",
-        "--ignore-submodules=none",
-      ]);
-      const records = status.split("\0");
-      if (
-        !records.includes(`# branch.head ${expected.branch}`) ||
-        !records.includes(`# branch.oid ${expected.oid}`) ||
-        !records.includes(`# branch.upstream ${upstreamRef}`) ||
-        records.some((record) => record !== "" && !record.startsWith("# "))
-      )
-        return yield* changed();
-      yield* ops.runGit(
-        "GitVcsDriver.pullCurrentBranch.merge",
+      return yield* mutateCheckout(
         cwd,
-        ["merge", "--ff-only", "--no-autostash", "--", commitSha],
-        { timeoutMs: null, appendTruncationMarker: true },
+        Effect.gen(function* () {
+          const { commitSha } = yield* ops.resolveCommit({
+            cwd,
+            revision: `${refName}@{upstream}`,
+          });
+          const status = yield* ops.runGitStdout("GitVcsDriver.pullCurrentBranch.recheck", cwd, [
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "-z",
+            "--untracked-files=normal",
+            "--ignore-submodules=none",
+          ]);
+          const records = status.split("\0");
+          if (
+            !records.includes(`# branch.head ${expected.branch}`) ||
+            !records.includes(`# branch.oid ${expected.oid}`) ||
+            !records.includes(`# branch.upstream ${upstreamRef}`) ||
+            records.some((record) => record !== "" && !record.startsWith("# "))
+          )
+            return yield* changed();
+          yield* ops.runGit(
+            "GitVcsDriver.pullCurrentBranch.merge",
+            cwd,
+            ["merge", "--ff-only", "--no-autostash", "--", commitSha],
+            { timeoutMs: null, appendTruncationMarker: true },
+          );
+          return {
+            status:
+              commitSha === expected.oid ? ("skipped_up_to_date" as const) : ("pulled" as const),
+            refName,
+            upstreamRef,
+          };
+        }),
       );
-      return {
-        status: commitSha === expected.oid ? ("skipped_up_to_date" as const) : ("pulled" as const),
-        refName,
-        upstreamRef,
-      };
     }
     if ((yield* ops.readCurrentBranch("GitVcsDriver.pullCurrentBranch.recheck", cwd)) !== refName)
       return yield* changed();
@@ -542,6 +568,14 @@ export function makePushPull({ ops }: GitVcsDriverCoreSession) {
       upstreamRef,
     };
   }, Effect.scoped);
+  const pullCurrentBranch: GitVcsDriver.GitVcsDriver["Service"]["pullCurrentBranch"] = Effect.fn(
+    "pullCurrentBranch",
+  )(function* (cwd) {
+    const expected = yield* AutomaticPullTarget;
+    const pull = pullBranch(cwd, expected);
+    if (expected) return yield* pull;
+    return yield* mutateCheckout(cwd, pull);
+  });
   return { resolvePushTarget, pushCurrentBranch, pullCurrentBranch } satisfies Pick<
     GitVcsDriverCoreOps,
     "resolvePushTarget" | "pushCurrentBranch" | "pullCurrentBranch"

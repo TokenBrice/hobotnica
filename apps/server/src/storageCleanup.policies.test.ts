@@ -321,11 +321,12 @@ describe("storage cleanup reports and local file policies", () => {
     "permission denied",
     "missing",
   ] as const;
-  it.live.each(backlinks)(
+  it.effect.each(backlinks)(
     "preserves recreated worktree metadata when its backlink is %s",
     (backlink) =>
       runCleanupTest(
         Effect.gen(function* () {
+          yield* TestClock.setTime(NOW_MS);
           const fs = yield* FileSystem.FileSystem;
           let deniedPath: string | undefined;
           let deniedReads = 0;
@@ -361,6 +362,8 @@ describe("storage cleanup reports and local file policies", () => {
           yield* fixture.fs.chmod(stuck, 0o755);
           yield* fixture.command(fixture.repo, ["worktree", "prune"]);
           yield* fixture.command(fixture.repo, ["worktree", "add", fixture.worktree, "feature"]);
+          const record = `${fixture.config.stateDir}/storage-cleanup-leftovers.json`;
+          expect(yield* fs.exists(record)).toBe(true);
           if (backlink !== "readable") {
             fixture.setThreads([]);
             const index = yield* fs.readFile(`${adminDir}/index`);
@@ -368,7 +371,6 @@ describe("storage cleanup reports and local file policies", () => {
             if (backlink === "missing") yield* fs.remove(`${adminDir}/gitdir`);
             if (backlink === "permission denied") deniedPath = `${adminDir}/gitdir`;
             if (backlink === "legacy offline") {
-              const record = `${fixture.config.stateDir}/storage-cleanup-leftovers.json`;
               const entry = failedRemoval.entries[0];
               yield* fs.writeFileString(record, JSON.stringify([{ adminDir, entry }]));
             }
@@ -381,11 +383,8 @@ describe("storage cleanup reports and local file policies", () => {
             }
             for (let sweep = 0; sweep < 2; sweep++) {
               const report = yield* fixture.service.sweepNow;
-              expect(report.entries).toContainEqual(
-                expect.objectContaining({ path: fixture.worktree, outcome: "failed" }),
-              );
-              if (backlink === "unlocked offline")
-                expect(report.entries[0]?.reason).toContain("Git metadata directory has changed");
+              expect(report.entries).toEqual([]);
+              expect(yield* fs.exists(record)).toBe(false);
               expect(yield* fs.readFile(`${adminDir}/index`)).toEqual(index);
               expect(yield* fs.readFileString(`${adminDir}/HEAD`)).toBe(head);
               if (backlink.endsWith("offline"))
@@ -393,7 +392,7 @@ describe("storage cleanup reports and local file policies", () => {
                   "merge in progress",
                 );
             }
-            expect(deniedReads).toBe(backlink === "permission denied" ? 2 : 0);
+            expect(deniedReads).toBe(0);
             return;
           }
           // Only the cleanup rules remove it now: its metadata is no longer a leftover.
@@ -723,24 +722,24 @@ describe("storage cleanup reports and local file policies", () => {
       }),
     ),
   );
-  it.effect("removes an eligible worktree whose ignored files take over 30 seconds to walk", () =>
+  it.effect("removes an eligible worktree when both inspection passes exceed 30 seconds", () =>
     runCleanupTest(
       Effect.gen(function* () {
         yield* TestClock.setTime(NOW_MS);
         const fs = yield* FileSystem.FileSystem;
-        const walking = yield* Deferred.make<void>();
+        const walking = yield* Queue.unbounded<void>();
+        const resume = yield* Queue.unbounded<void>();
         let slowPath: string | undefined;
-        // Stands in for a flat Bun or npm node_modules with hundreds of thousands of files.
         const fixture = yield* cleanupFixture().pipe(
           Effect.provideService(FileSystem.FileSystem, {
             ...fs,
-            lstat: (target) =>
+            realPath: (target) =>
               Effect.gen(function* () {
                 if (target === slowPath) {
-                  yield* Deferred.succeed(walking, undefined);
-                  yield* Effect.sleep("31 seconds");
+                  yield* Queue.offer(walking, undefined);
+                  yield* Queue.take(resume);
                 }
-                return yield* fs.lstat(target);
+                return yield* fs.realPath(target);
               }),
           }),
         );
@@ -748,8 +747,11 @@ describe("storage cleanup reports and local file policies", () => {
         yield* fs.writeFileString(`${fixture.worktree}/node_modules/pkg/index.js`, "export {};\n");
         slowPath = `${yield* fs.realPath(fixture.worktree)}/node_modules`;
         const run = yield* fixture.service.sweepNow.pipe(Effect.forkChild);
-        yield* Deferred.await(walking);
-        yield* TestClock.adjust("31 seconds");
+        for (let pass = 0; pass < 2; pass++) {
+          yield* Queue.take(walking);
+          yield* TestClock.adjust("31 seconds");
+          yield* Queue.offer(resume, undefined);
+        }
         expect((yield* Fiber.join(run)).entries[0]).toMatchObject({ outcome: "removed" });
         expect(yield* fs.exists(fixture.worktree)).toBe(false);
       }),

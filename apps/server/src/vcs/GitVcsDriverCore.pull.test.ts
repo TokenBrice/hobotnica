@@ -83,6 +83,47 @@ describe("pullCurrentBranch", () => {
     };
   });
 
+  it.effect("bounds a non-interactive automatic fetch without blocking a branch switch", () =>
+    Effect.gen(function* () {
+      const { cwd, initialBranch } = yield* cloneBehindRemote;
+      const oid = yield* git(cwd, ["rev-parse", "HEAD"]);
+      yield* git(cwd, ["branch", "other"]);
+      const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const fetching = yield* Deferred.make<ChildProcess.CommandOptions["env"]>();
+      const cancelled = yield* Deferred.make<void>();
+      const spawner = ChildProcessSpawner.make((command) => {
+        if (!ChildProcess.isStandardCommand(command) || !command.args.includes("fetch"))
+          return delegate.spawn(command);
+        return Deferred.succeed(fetching, command.options.env).pipe(
+          Effect.andThen(Effect.never),
+          Effect.onInterrupt(() => Deferred.succeed(cancelled, undefined)),
+        );
+      });
+      const driver = yield* makeGitVcsDriverCore().pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      );
+      const pulling = yield* driver
+        .pullCurrentBranch(cwd)
+        .pipe(
+          Effect.provideService(AutomaticPullTarget, { branch: initialBranch, oid }),
+          Effect.flip,
+          Effect.forkChild,
+        );
+      const env = yield* Deferred.await(fetching);
+      assert.equal(env?.GCM_INTERACTIVE, "never");
+      assert.equal(env?.GIT_ASKPASS, "");
+      assert.equal(env?.GIT_TERMINAL_PROMPT, "0");
+      assert.equal(env?.SSH_ASKPASS, "");
+      assert.equal(env?.SSH_ASKPASS_REQUIRE, "never");
+      assert.equal((yield* driver.switchRef({ cwd, refName: "other" })).refName, "other");
+      yield* TestClock.adjust("299 seconds");
+      assert.isFalse(yield* Deferred.isDone(cancelled));
+      yield* TestClock.adjust("1 second");
+      assert.isTrue(yield* Deferred.isDone(cancelled));
+      assert.equal((yield* Fiber.join(pulling)).detail, "Git command timed out.");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect.each(["branch", "tip", "files", "unchanged"])(
     "rechecks the automatic pull target after fetching (%s)",
     (change) =>

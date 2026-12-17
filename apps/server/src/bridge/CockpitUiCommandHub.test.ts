@@ -14,7 +14,9 @@ it.effect("preserves accepted text and coalesces pending state while the window 
     const blocked = yield* Deferred.make<void>();
     const received: CockpitUiCommand[] = [];
     const worker = yield* hub.subscribe({ ownerConnection: Symbol() }).pipe(
-      Stream.take(19),
+      Stream.takeUntil(
+        (command) => command.type === "voiceStateChanged" && command.captureId === "15",
+      ),
       Stream.runForEach((command) =>
         Effect.gen(function* () {
           received.push(command);
@@ -26,17 +28,17 @@ it.effect("preserves accepted text and coalesces pending state while the window 
     );
     yield* TestClock.adjust(0);
     const threadId = ThreadId.make("target");
-    const focus = (issuedAtMs: number) =>
-      hub.dispatchFocus({ type: "focus", threadId, issuedAtMs });
+    const focus = (issuedAtMs: number, target = threadId) =>
+      hub.dispatchFocus({ type: "focus", threadId: target, issuedAtMs });
     yield* focus(0);
     yield* Deferred.await(blocked);
     const receivedAt = "2026-09-01T00:00:00Z";
-    const dictate = (text: string) =>
+    const dictate = (text: string, targetThreadId: ThreadId | null = threadId) =>
       hub.dispatchDictation({
         type: "insertDictation",
         source: "external_dictation",
         mode: "append",
-        targetThreadId: threadId,
+        targetThreadId,
         text,
         receivedAt,
       });
@@ -53,9 +55,12 @@ it.effect("preserves accepted text and coalesces pending state while the window 
         untrustedExternal: false,
       });
     expect(yield* draft()).toBe(true);
+    const first = ThreadId.make("first");
+    expect(yield* focus(1, first)).toBe(true);
+    expect(yield* dictate("for first", null)).toBe(true);
+    for (let i = 2; i <= 15; i++) expect(yield* focus(i)).toBe(true);
+    for (let i = 2; i <= 15; i++) expect(yield* dictate(String(i))).toBe(true);
     for (let i = 1; i <= 15; i++) {
-      expect(yield* dictate(String(i))).toBe(true);
-      expect(yield* focus(i)).toBe(true);
       expect(
         yield* hub.dispatchVoiceState({
           type: "voiceStateChanged",
@@ -71,9 +76,12 @@ it.effect("preserves accepted text and coalesces pending state while the window 
     yield* Deferred.succeed(release, undefined);
     yield* Fiber.join(worker);
     expect(received[1]).toMatchObject({ type: "insertDraft", content: "first" });
-    expect(received.slice(2, 17)).toMatchObject(
-      Array.from({ length: 15 }, (_, i) => ({ text: String(i + 1) })),
-    );
-    expect(received.slice(-2)).toMatchObject([{ issuedAtMs: 15 }, { captureId: "15" }]);
+    expect(received.slice(2)).toMatchObject([
+      { type: "focus", threadId: first },
+      { type: "insertDictation", targetThreadId: null, text: "for first" },
+      { type: "focus", threadId, issuedAtMs: 15 },
+      ...Array.from({ length: 14 }, (_, i) => ({ text: String(i + 2) })),
+      { type: "voiceStateChanged", captureId: "15" },
+    ]);
   }),
 );
