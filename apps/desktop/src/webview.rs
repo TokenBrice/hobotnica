@@ -5,18 +5,16 @@ use crate::navigation::{
     encode_uri_component, is_allowed_external_url, is_fallback_retry, is_same_app_origin,
     is_same_server_origin, needs_launch, recovery_target, url_origin_root,
 };
-use crate::profile::{
-    load_persisted_zoom, next_zoom_in, next_zoom_out, save_persisted_zoom, DEFAULT_ZOOM_LEVEL,
-};
+use crate::profile::{next_zoom_in, next_zoom_out, Zoom, DEFAULT_ZOOM_LEVEL};
 use crate::{open_external_url, LaunchRecovery};
 use gtk::gdk::{keys, ModifierType, ScrollDirection};
 use gtk::glib::{self, subclass::SignalId, translate::IntoGlib, ObjectType, Propagation};
 use gtk::prelude::{Cast, ObjectExt, WidgetExt};
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tauri::Manager;
 use url::Url;
 use webkit2gtk::{
     HardwareAccelerationPolicy, LoadEvent, NavigationPolicyDecision, NavigationPolicyDecisionExt,
@@ -192,7 +190,7 @@ struct Handles {
     native: Option<glib::WeakRef<gtk::ApplicationWindow>>,
     shell: Option<Rc<Shell>>,
     crashes: Rc<CrashState>,
-    data_dir: PathBuf,
+    zoom_save: Rc<Cell<Option<glib::SourceId>>>,
 }
 
 impl Handles {
@@ -215,8 +213,7 @@ pub fn configure(window: &tauri::WebviewWindow, recovery: Arc<LaunchRecovery>) {
         WebviewHwAccel::On => HardwareAccelerationPolicy::Always,
         WebviewHwAccel::Never => HardwareAccelerationPolicy::Never,
     };
-    let data_dir = config.webview_data_dir.clone();
-    let initial_zoom = load_persisted_zoom(&data_dir);
+    let initial_zoom = window.state::<Zoom>().level();
     let window = window.clone();
 
     let _ = window.clone().with_webview(move |platform_webview| {
@@ -237,12 +234,12 @@ pub fn configure(window: &tauri::WebviewWindow, recovery: Arc<LaunchRecovery>) {
             window,
             recovery,
             crashes: Rc::default(),
-            data_dir,
+            zoom_save: Rc::default(),
         };
         poll_presence_and_launch(&webview, handles.clone());
         install_crash_recovery(&webview, handles.clone());
         install_load_tracking(&webview, handles.clone());
-        install_scroll_zoom(&webview, handles.data_dir.clone());
+        install_scroll_zoom(&webview, handles.clone());
         if let Some(native) = native {
             install_shortcuts(&native, &webview, handles, devtools_enabled);
         }
@@ -428,14 +425,14 @@ fn install_crash_recovery(webview: &WebView, handles: Handles) {
         }
         let wv = wv.downgrade();
         let crashes = Rc::clone(&handles.crashes);
-        let data_dir = handles.data_dir.clone();
+        let app = handles.window.app_handle().clone();
         let fallback = crash_fallback.clone();
         let source = glib::timeout_add_local_once(Duration::from_millis(150), move || {
             crashes.pending.borrow_mut().take();
             let Some(wv) = wv.upgrade() else {
                 return;
             };
-            wv.set_zoom_level(load_persisted_zoom(&data_dir));
+            wv.set_zoom_level(app.state::<Zoom>().level());
             if action == CrashRecoveryAction::ShowFallback {
                 wv.load_uri(&fallback);
             } else {
@@ -502,12 +499,24 @@ fn install_load_tracking(webview: &WebView, handles: Handles) {
     });
 }
 
-fn set_zoom(webview: &WebView, data_dir: &std::path::Path, level: f64) {
+fn set_zoom(webview: &WebView, handles: &Handles, level: f64) {
+    if !handles.window.state::<Zoom>().set(level) {
+        return;
+    }
     webview.set_zoom_level(level);
-    save_persisted_zoom(data_dir, level);
+    if let Some(source) = handles.zoom_save.take() {
+        source.remove();
+    }
+    let pending = Rc::clone(&handles.zoom_save);
+    let app = handles.window.app_handle().clone();
+    let source = glib::timeout_add_local_once(Duration::from_millis(350), move || {
+        pending.take();
+        tauri::async_runtime::spawn_blocking(move || app.state::<Zoom>().flush());
+    });
+    handles.zoom_save.set(Some(source));
 }
 
-fn install_scroll_zoom(webview: &WebView, data_dir: PathBuf) {
+fn install_scroll_zoom(webview: &WebView, handles: Handles) {
     let accumulator = RefCell::new(SmoothScrollAccumulator::default());
     webview.connect_scroll_event(move |wv, scroll_event| {
         if !zoom_modifiers(scroll_event.state()) {
@@ -526,9 +535,9 @@ fn install_scroll_zoom(webview: &WebView, data_dir: PathBuf) {
             _ => return Propagation::Proceed,
         };
         if step > 0 {
-            set_zoom(wv, &data_dir, next_zoom_in(wv.zoom_level()));
+            set_zoom(wv, &handles, next_zoom_in(wv.zoom_level()));
         } else if step < 0 {
-            set_zoom(wv, &data_dir, next_zoom_out(wv.zoom_level()));
+            set_zoom(wv, &handles, next_zoom_out(wv.zoom_level()));
         }
         Propagation::Stop
     });
@@ -585,7 +594,7 @@ fn install_shortcuts(
                 _ => None,
             };
             if let Some(next) = target_zoom {
-                set_zoom(&webview, &handles.data_dir, next);
+                set_zoom(&webview, &handles, next);
                 return Propagation::Stop;
             }
         }

@@ -94,7 +94,7 @@ reject_control_chars "REPO_ROOT" "$REPO_ROOT"
 if [[ "$HOBOTNICA_HOME" == "~" ]]; then
   HOBOTNICA_HOME="$HOME"
 elif [[ "$HOBOTNICA_HOME" == "~/"* ]]; then
-  HOBOTNICA_HOME="${HOME}/${HOBOTNICA_HOME#~/}"
+  HOBOTNICA_HOME="${HOME}/${HOBOTNICA_HOME:2}"
 fi
 
 resolve_canonical_path() {

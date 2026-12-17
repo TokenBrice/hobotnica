@@ -848,10 +848,10 @@ describe("Linux production cutover packaging", () => {
         if (!NodeFS.existsSync(distBin)) {
           NodeFS.writeFileSync(stubBin, "#!/usr/bin/env node\n", "utf8");
         }
-        const hostEnv = yield* HostProcess.Environment;
+        const nodeDir = NodePath.dirname(yield* HostProcess.ExecutablePath);
         const sharedEnv: NodeJS.ProcessEnv = {
           HOME: tempHome,
-          PATH: hostEnv.PATH ?? "/usr/bin:/bin",
+          PATH: `${nodeDir}:/usr/bin:/bin`,
           ...(NodeFS.existsSync(distBin) ? {} : { HOBOTNICA_BIN: stubBin }),
         };
 
@@ -859,6 +859,7 @@ describe("Linux production cutover packaging", () => {
           syntheticT3,
           NodePath.join(syntheticT3, "userdata"),
           symlinkToT3,
+          "~/sneaky-home",
         ]) {
           const installAttempt = runScript(INSTALL_SCRIPT, ["--dry-run"], {
             ...sharedEnv,
@@ -1022,7 +1023,7 @@ describe("Linux production cutover packaging", () => {
         const fs = yield* FileSystem.FileSystem;
         const tempRoot = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-cli-wrap-" });
         const tempHome = NodePath.join(tempRoot, "user home");
-        const customHome = NodePath.join(tempRoot, "custom home", "hobotnica");
+        const customHome = NodePath.join(tempHome, "custom home", "hobotnica");
         const mockBin = NodePath.join(tempRoot, "mock bin.mjs");
         NodeFS.mkdirSync(tempHome, { recursive: true });
         NodeFS.mkdirSync(customHome, { recursive: true });
@@ -1032,11 +1033,11 @@ describe("Linux production cutover packaging", () => {
           "utf8",
         );
 
-        const hostEnv = yield* HostProcess.Environment;
+        const nodeDir = NodePath.dirname(yield* HostProcess.ExecutablePath);
         const installResult = runScript(INSTALL_SCRIPT, ["--no-enable"], {
           HOME: tempHome,
-          PATH: hostEnv.PATH ?? "/usr/bin:/bin",
-          HOBOTNICA_HOME: customHome,
+          PATH: `${nodeDir}:/usr/bin:/bin`,
+          HOBOTNICA_HOME: "~/custom home/hobotnica",
           HOBOTNICA_BIN: mockBin,
           HOBOTNICA_DESKTOP_BIN: NodePath.join(tempRoot, "missing-desktop"),
         });
@@ -1059,6 +1060,26 @@ describe("Linux production cutover packaging", () => {
           home: customHome,
           args: ["update", "stage", "--from", "HEAD"],
         });
+
+        const mockDesktop = NodePath.join(tempRoot, "desktop");
+        NodeFS.writeFileSync(mockDesktop, '#!/bin/sh\necho "$HOBOTNICA_HOME"\n', { mode: 0o755 });
+        const override = {
+          HOME: tempHome,
+          PATH: "/usr/bin:/bin",
+          HOBOTNICA_HOME: "~/override home",
+          HOBOTNICA_DESKTOP_BIN: mockDesktop,
+        };
+        const expected = NodePath.join(tempHome, "override home");
+        const cli = runScript(installedCli, [], override);
+        expect(cli.status, cli.stderr).toBe(0);
+        expect(JSON.parse(cli.stdout).home).toBe(expected);
+        const desktop = runScript(
+          NodePath.join(tempHome, ".local/bin/hobotnica-open"),
+          [],
+          override,
+        );
+        expect(desktop.status, desktop.stderr).toBe(0);
+        expect(desktop.stdout.trim()).toBe(expected);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

@@ -451,7 +451,13 @@ export const RELATED_TESTS: ReadonlyArray<readonly [RegExp, ReadonlyArray<string
     ["apps/server/src/testUtils/serverCiJobs.test.ts"],
   ],
   [/^\.github\/scripts\/release-gate\.mjs$/, ["scripts/release-gate.test.mjs"]],
-  [/^packaging\/linux\//, ["apps/server/src/bridge/LinuxPackaging.test.ts"]],
+  [
+    /^packaging\/linux\//,
+    [
+      "apps/server/src/bridge/LinuxPackaging.test.ts",
+      "apps/server/src/bridge/LinuxPackagingUpgrade.test.ts",
+    ],
+  ],
   [
     /^apps\/server\/src\/mcp\/(?:toolkits\/|McpToolExposure\.ts$|McpHttpServer\.ts$)/,
     [
