@@ -1213,10 +1213,14 @@ export const drag = async (
   if (failure) throw failure.error;
 };
 
-export const setInputFiles = async (page: Page, input: PreviewAutomationUploadInput) => {
+export const setInputFiles = async (
+  page: Page,
+  input: Omit<PreviewAutomationUploadInput, "paths">,
+  files: Array<{ name: string; mimeType: string; buffer: Buffer }>,
+) => {
   const locator = targetLocator(page, input);
   if (locator === null) return false;
-  await locator.setInputFiles([...input.paths], { timeout: input.timeoutMs ?? DEFAULT_TIMEOUT_MS });
+  await locator.setInputFiles(files, { timeout: input.timeoutMs ?? DEFAULT_TIMEOUT_MS });
   return true;
 };
 

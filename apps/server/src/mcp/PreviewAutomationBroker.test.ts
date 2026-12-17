@@ -88,6 +88,29 @@ it.effect("atomically registers a connected host and correlates its response", (
   }),
 );
 
+it.effect("never routes upload paths to an external host advertising upload support", () =>
+  Effect.gen(function* () {
+    const broker = yield* makeBroker;
+    const host = makeHost({ supportedOperations: ["status", "upload"] });
+    const requests = requestsFrom(yield* broker.connect(host));
+    yield* Stream.runForEach(requests, (request) =>
+      broker.respond({
+        clientId: host.clientId,
+        connectionId: request.connectionId,
+        requestId: request.requestId,
+        ok: true,
+        result: {},
+      }),
+    ).pipe(Effect.forkScoped);
+    yield* Effect.yieldNow;
+    yield* broker.invoke({ scope, operation: "status", input: {} });
+    const error = yield* broker
+      .invoke<void>({ scope, operation: "upload", input: { paths: ["/fixture"] } })
+      .pipe(Effect.flip);
+    expect(error).toBeInstanceOf(PreviewAutomationNoAvailableHostError);
+  }),
+);
+
 it.effect("targets multiple tabs explicitly while retaining a default tab", () =>
   Effect.gen(function* () {
     const broker = yield* makeBroker;

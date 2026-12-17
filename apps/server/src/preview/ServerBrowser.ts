@@ -71,6 +71,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
 import * as PreviewManager from "./Manager.ts";
 import * as ServerBrowserPage from "./ServerBrowserPage.ts";
+import { readPreviewUploads } from "./PreviewUpload.ts";
 import * as PreviewBrowser from "./PreviewBrowser.ts";
 import * as PreviewBrowserHost from "./PreviewBrowserHost.ts";
 import { presentAsChrome, ServerBrowserContexts } from "./ServerBrowserContexts.ts";
@@ -306,7 +307,9 @@ const make = Effect.gen(function* () {
   const environment = yield* ServerEnvironment.ServerEnvironment;
   const previewBrowser = yield* PreviewBrowser.PreviewBrowser;
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
-  const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
+  const runPromise = Effect.runPromiseWith(
+    yield* Effect.context<Effect.Services<ReturnType<typeof readPreviewUploads>>>(),
+  );
   const { setupCommand, diagnose } = yield* PreviewBrowserHost.makeLaunchDiagnosis(config.baseDir);
   const agentScope = yield* AgentScope;
   const launchersDir = NodePath.join(config.stateDir, "server-browser", "launchers");
@@ -1025,30 +1028,38 @@ const make = Effect.gen(function* () {
     };
   };
 
-  const uploadFiles = async (tab: ServerTab, input: PreviewAutomationUploadInput) => {
-    const relative = input.paths.find((path) => !NodePath.isAbsolute(path));
+  const uploadFiles = async (
+    tab: ServerTab,
+    { paths, ...target }: PreviewAutomationUploadInput,
+    deadlineMs: number,
+  ) => {
+    const relative = paths.find((path) => !NodePath.isAbsolute(path));
     if (relative !== undefined)
       throw new ServerBrowserPage.ServerBrowserOperationError({
         tag: "PreviewAutomationExecutionError",
         message: `Upload paths must be absolute: ${relative}`,
       });
-    if (await ServerBrowserPage.setInputFiles(tab.page, input)) return undefined;
     const open = tab.fileChooser;
-    if (!open)
+    const generation = tab.control.generation;
+    const files = await runPromise(readPreviewUploads(tab.threadId, paths));
+    if (generation !== tab.control.generation) throw new BrowserControlInterrupted();
+    if (performance.now() >= deadlineMs)
+      throw new DOMException("Upload expired while reading files.", "TimeoutError");
+    const timeout = remainingMs(deadlineMs);
+    if (await ServerBrowserPage.setInputFiles(tab.page, { ...target, timeoutMs: timeout }, files))
+      return undefined;
+    if (!open || tab.fileChooser !== open)
       throw new ServerBrowserPage.ServerBrowserOperationError({
         tag: "PreviewAutomationExecutionError",
         message:
-          "No file picker is open. Click the page's upload control first, or pass the file input's locator.",
+          "The file picker is missing or changed. Click the upload control again, or pass the file input's locator.",
       });
-    if (input.paths.length > 1 && !open.chooser.isMultiple())
+    if (files.length > 1 && !open.chooser.isMultiple())
       throw new ServerBrowserPage.ServerBrowserOperationError({
         tag: "PreviewAutomationExecutionError",
         message: "This file picker accepts one file.",
       });
-    if (input.paths.length > 0)
-      await open.chooser.setFiles([...input.paths], {
-        timeout: input.timeoutMs ?? NAVIGATION_TIMEOUT_MS,
-      });
+    if (files.length > 0) await open.chooser.setFiles(files, { timeout });
     if (tab.fileChooser === open) tab.fileChooser = null;
     return undefined;
   };
@@ -1936,10 +1947,7 @@ const make = Effect.gen(function* () {
         );
       case "upload":
         return recordAction(tab, "upload", () =>
-          uploadFiles(tab, {
-            ...(input as PreviewAutomationUploadInput),
-            timeoutMs: remainingMs(deadlineMs),
-          }),
+          uploadFiles(tab, input as PreviewAutomationUploadInput, deadlineMs),
         );
       case "fill": {
         const fillInput = input as PreviewAutomationFillInput;

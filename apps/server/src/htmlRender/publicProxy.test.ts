@@ -112,6 +112,9 @@ describe("publicProxy", () => {
         ipv6Target("2002:7f00:1::1", 80),
         ipv6Target("2001::1", 80),
         ipv6Target("::7f00:1", 80),
+        ipv6Target("fec0::1", 80),
+        ipv6Target("feff:ffff::1", 80),
+        ipv6Target("::ffff:0:7f00:1", 80),
       ]) {
         const { code, socket } = yield* connectThrough(port, target);
         socket.destroy();
