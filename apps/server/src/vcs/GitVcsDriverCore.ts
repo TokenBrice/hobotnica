@@ -35,7 +35,20 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   Object.assign(ops, yield* makeFetch(session));
   Object.assign(ops, makeReview(session));
   Object.assign(ops, yield* makeStatus(session));
-  Object.assign(ops, makePushPull(session));
+
+  const checkoutLocks = yield* KeyedLock.make<string>();
+  const mutateCheckout = <A, E>(cwd: string, mutation: Effect.Effect<A, E>) =>
+    ops
+      .resolveRepositoryPaths(cwd)
+      .pipe(
+        Effect.flatMap((paths) =>
+          checkoutLocks.withLock(
+            paths?.worktreeRoot ?? ops.normalizeRepositoryPathsCacheKey(cwd),
+            mutation,
+          ),
+        ),
+      );
+  Object.assign(ops, makePushPull(session, mutateCheckout));
 
   const {
     execute,
@@ -78,19 +91,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     listWorktreePaths,
   } = ops;
 
-  const checkoutLocks = yield* KeyedLock.make<string>();
-  const mutateCheckout = <A, E>(cwd: string, mutation: Effect.Effect<A, E>) =>
-    ops
-      .resolveRepositoryPaths(cwd)
-      .pipe(
-        Effect.flatMap((paths) =>
-          checkoutLocks.withLock(
-            paths?.worktreeRoot ?? ops.normalizeRepositoryPathsCacheKey(cwd),
-            mutation,
-          ),
-        ),
-      );
-
   // Forwarders retain the underlying Git operation spans.
   const driver: GitVcsDriver.GitVcsDriver["Service"] = {
     execute,
@@ -112,7 +112,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       return yield* withListRefsInvalidation(cwd, pushCurrentBranch(cwd, fallbackBranch, options));
     }),
     pullCurrentBranch: Effect.fnUntraced(function* (cwd) {
-      return yield* withListRefsInvalidation(cwd, mutateCheckout(cwd, pullCurrentBranch(cwd)));
+      return yield* withListRefsInvalidation(cwd, pullCurrentBranch(cwd));
     }),
     readConfigValue,
     readBranchBase,

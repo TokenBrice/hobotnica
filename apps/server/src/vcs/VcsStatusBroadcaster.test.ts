@@ -293,34 +293,43 @@ describe("VcsStatusBroadcaster", () => {
     },
   );
 
-  it.effect("gates retries after the first remote status read fails while paused", () => {
-    const attempted = Deferred.makeUnsafe<void>();
-    const state = {
-      currentLocalStatus: baseLocalStatus,
-      currentRemoteStatus: baseRemoteStatus,
-      localStatusCalls: 0,
-      remoteStatusCalls: 0,
-      localInvalidationCalls: 0,
-      remoteInvalidationCalls: 0,
-      backgroundWorkEnabled: false,
-      beforeRemoteStatus: Deferred.succeed(attempted, undefined).pipe(Effect.asVoid),
-      remoteStatusError: new GitManagerError({
-        cwd: "/repo",
-        operation: "test",
-        detail: "offline",
-      }),
-    };
-    return Effect.gen(function* () {
-      const broadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
-      yield* Stream.runDrain(broadcaster.streamStatus({ cwd: "/repo" })).pipe(Effect.forkScoped);
-      yield* Deferred.await(attempted);
-      yield* TestClock.adjust("2 minutes");
-      assert.equal(state.remoteStatusCalls, 1);
-      state.backgroundWorkEnabled = true;
-      yield* TestClock.adjust("30 seconds");
-      assert.equal(state.remoteStatusCalls, 2);
-    }).pipe(Effect.provide(layerTestFor(state)));
-  });
+  it.effect.each([0, 30])(
+    "gates retries after the first remote status read fails with fetch interval %i",
+    (interval) => {
+      const attempted = Deferred.makeUnsafe<void>();
+      const state: Parameters<typeof layerTestFor>[0] = {
+        automaticFetchInterval: Effect.succeed(Duration.seconds(interval)),
+        currentLocalStatus: baseLocalStatus,
+        currentRemoteStatus: baseRemoteStatus,
+        localStatusCalls: 0,
+        remoteStatusCalls: 0,
+        localInvalidationCalls: 0,
+        remoteInvalidationCalls: 0,
+        backgroundWorkEnabled: false,
+        beforeRemoteStatus: Deferred.succeed(attempted, undefined).pipe(Effect.asVoid),
+        remoteStatusError: new GitManagerError({
+          cwd: "/repo",
+          operation: "test",
+          detail: "offline",
+        }),
+      };
+      return Effect.gen(function* () {
+        const broadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+        yield* Stream.runDrain(broadcaster.streamStatus({ cwd: "/repo" })).pipe(Effect.forkScoped);
+        yield* Deferred.await(attempted);
+        yield* TestClock.adjust("2 minutes");
+        assert.equal(state.remoteStatusCalls, 1);
+        delete state.remoteStatusError;
+        state.backgroundWorkEnabled = true;
+        yield* TestClock.adjust("30 seconds");
+        assert.equal(state.remoteStatusCalls, 2);
+        if (interval === 0) {
+          yield* TestClock.adjust("2 minutes");
+          assert.equal(state.remoteStatusCalls, 2);
+        }
+      }).pipe(Effect.provide(layerTestFor(state)));
+    },
+  );
 
   it.effect("keeps a watched cwd's snapshot until its last subscriber leaves", () => {
     const state = {

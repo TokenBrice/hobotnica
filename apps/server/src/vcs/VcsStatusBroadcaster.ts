@@ -882,14 +882,14 @@ export const make = Effect.gen(function* () {
       const activeInterval = Duration.isZero(configuredInterval)
         ? DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL
         : configuredInterval;
-      const needsInitialRefresh = yield* Ref.getAndSet(needsInitialRefreshRef, false);
+      const needsInitialRefresh = yield* Ref.get(needsInitialRefreshRef);
       if (Duration.isZero(configuredInterval) && !needsInitialRefresh) {
         return activeInterval;
       }
 
       const demandCwds = yield* Ref.get(demandCwdsRef);
       const shouldRun =
-        needsInitialRefresh ||
+        (needsInitialRefresh && (yield* Ref.get(consecutiveFailuresRef)) === 0) ||
         (yield* Effect.forEach(
           [...demandCwds.keys()],
           (demandCwd) =>
@@ -909,6 +909,7 @@ export const make = Effect.gen(function* () {
         inputsAtLocalRead: inputsAtLocalReadRef,
       }).pipe(Effect.exit);
       if (Exit.isSuccess(exit)) {
+        yield* Ref.set(needsInitialRefreshRef, false);
         yield* Ref.set(consecutiveFailuresRef, 0);
         return activeInterval;
       }

@@ -81,21 +81,6 @@ interface ComparingState {
   readonly rosterKey: string | null;
 }
 
-// Saves against the latest rosters: an edit whose original was deleted meanwhile is re-added.
-function upsertRoster(
-  current: ReadonlyArray<WireTeamRoster>,
-  originalId: string | null,
-  roster: WireTeamRoster,
-): ReadonlyArray<WireTeamRoster> {
-  const matchId =
-    originalId !== null && current.some((entry) => entry.id === originalId)
-      ? originalId
-      : roster.id;
-  return current.some((entry) => entry.id === matchId)
-    ? current.map((entry) => (entry.id === matchId ? roster : entry))
-    : [...current, roster];
-}
-
 /**
  * Roster selection and the inline edit session. Unsaved edits stay local to the workbench;
  * nothing writes settings before an explicit Save and nothing reserves provider capacity.
@@ -341,8 +326,9 @@ export function useRosterWorkbench(scopeProjectId: string | null) {
     const latest = useCockpitStore.getState().settings?.teamRosters ?? EMPTY_ROSTERS;
     const original = latest.find((entry) => entry.id === editing.originalId);
     if (
-      original &&
-      JSON.stringify(draftFromRoster(original)) !== JSON.stringify(editing.initialDraft)
+      editing.originalId !== null &&
+      (original === undefined ||
+        JSON.stringify(draftFromRoster(original)) !== JSON.stringify(editing.initialDraft))
     ) {
       const t = getT("grid");
       setSaveError(t("This roster changed elsewhere. Copy your edits before reopening it."));
@@ -356,7 +342,10 @@ export function useRosterWorkbench(scopeProjectId: string | null) {
       setSaveError(error);
       return;
     }
-    const next = upsertRoster(latest, editing.originalId, roster);
+    const next =
+      original === undefined
+        ? [...latest, roster]
+        : latest.map((entry) => (entry === original ? roster : entry));
     savingRef.current = true;
     setSaving(true);
     setSaveError(null);

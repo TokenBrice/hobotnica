@@ -84,12 +84,13 @@ function balanceCaption(provider: WireProviderStatus, t: Translator): string {
 export function quotaCaption(
   provider: WireProviderStatus | null,
   t: Translator,
+  now: number,
   quotaOverride?: QuotaReadout | null,
 ): string {
   if (provider?.driver === "deepseek" || provider?.dashboardBalance) {
     return provider ? balanceCaption(provider, t) : t("Balance unavailable");
   }
-  const quota = quotaOverride ?? readQuota(provider);
+  const quota = quotaOverride ?? readQuota(provider, undefined, now);
   if ((quota.state === "reported" || quota.state === "limited") && quota.tightest) {
     const tightest = quota.tightest;
     const rawLabel =
@@ -381,7 +382,7 @@ function QuotaReadoutBlock({
   const applicableIds = new Set(quota.dialWindows.map((window) => window.id));
   const multipleFamilies = !cash && quota.windows.length > quota.dialWindows.length;
   const limitingModels = applicableModels
-    .filter((model) => readQuota(source.provider, model).family === quota.family)
+    .filter((model) => readQuota(source.provider, model, now).family === quota.family)
     .map((model) => model ?? t("Provider default"));
   const unmatchedModel =
     !cash &&
@@ -831,6 +832,7 @@ export function SourceInspector({
 
 export function ConsumerInspector({
   consumer,
+  now,
   workload,
   sources,
   hops,
@@ -842,6 +844,7 @@ export function ConsumerInspector({
   onClose,
 }: {
   readonly consumer: GridConsumer;
+  readonly now: number;
   readonly workload: GridWorkload;
   readonly sources: ReadonlyArray<GridSource>;
   readonly hops: ReadonlyArray<FailoverHop<MeshEntry>>;
@@ -885,7 +888,7 @@ export function ConsumerInspector({
               onClick={() => onSelectSource(source.key)}
             >
               <span className="truncate">{source.label}</span>
-              <span className="syn-grid-minor">{quotaCaption(source.provider, t)}</span>
+              <span className="syn-grid-minor">{quotaCaption(source.provider, t, now)}</span>
             </button>
             <span className="syn-grid-count">{shareLabel(share, consumer, t)}</span>
           </li>

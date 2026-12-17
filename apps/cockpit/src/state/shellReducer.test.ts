@@ -324,6 +324,44 @@ describe("shellReducer", () => {
     });
   });
 
+  it("retains the live version of an older row updated while its page was loading", () => {
+    const snapshot = (snapshotSequence: number) => ({
+      schemaVersion: 2,
+      snapshotSequence,
+      projects: [makeProject("a", "Alpha")],
+      threads: [],
+      archivedThreads: [],
+      olderSettled: {
+        before: "2026-11-26T12:00:00.000Z",
+        asOfSequence: snapshotSequence,
+        counts: [{ projectId: "a", count: 2 }],
+      },
+    });
+    const x = makeThread("x", "a", {
+      settledOverride: "settled",
+      settledAt: "2026-11-25T12:00:00.000Z",
+    });
+    const y = { ...x, id: "y", settledAt: "2026-11-24T12:00:00.000Z" };
+    const live = { ...x, title: "Renamed while loading" };
+    const initial = applyShellHttpSnapshot(createInitialShellState(), snapshot(20));
+    const updated = applyShellStreamItem(initial, {
+      kind: "thread.updated",
+      sequence: 25,
+      location: "active",
+      thread: live,
+    });
+    const paged = applyOlderSettledThreadsPage(
+      updated,
+      { snapshotSequence: 21, threads: [x, y], counts: [], nextCursor: null },
+      25,
+      undefined,
+      { threads: new Map([[x.id, 25]]), removedProjects: new Map() },
+    );
+    const next = applyShellHttpSnapshot(paged, snapshot(30));
+    expect(next.threadsById).toEqual({ x: live, y });
+    expect(next.olderSettledCursor).toBeNull();
+  });
+
   it("retains only paged rows in surviving older scopes and reopens shrinking scopes", () => {
     const before = "2026-11-26T12:00:00.000Z";
     const older = (id: string, projectId: string, settledAt = "2026-11-24T10:00:00.000Z") =>
@@ -367,6 +405,18 @@ describe("shellReducer", () => {
     expect(selectOlderSettledCursorForScope(next, "b")).toBeNull();
     expect(next.olderSettledCursor).toEqual({ settledAt: before });
     expect(applyShellHttpSnapshot(next, snapshot(["a", "b"], 0)).threadsById).toEqual({});
+
+    // "recent" crosses the cutoff as "maybe-deleted" disappears, masking the loss in A's count.
+    const later = snapshot(["a", "b"], 2);
+    const cutoff = "2026-11-27T12:00:00.000Z";
+    const shifted = applyShellHttpSnapshot(paged, {
+      ...later,
+      snapshotSequence: 22,
+      olderSettled: { ...later.olderSettled, before: cutoff, asOfSequence: 22 },
+    });
+    expect(shifted.threadsById["maybe-deleted"]).toBeUndefined();
+    expect(selectFlatNavThreads(shifted, { projectFilterId: "a" }).unloadedSettledCount).toBe(2);
+    expect(selectOlderSettledCursorForScope(shifted, "a")).toEqual({ settledAt: cutoff });
   });
 
   it.each([0, 1, 2])("honors the server's older settled cursor with %i returned rows", (size) => {

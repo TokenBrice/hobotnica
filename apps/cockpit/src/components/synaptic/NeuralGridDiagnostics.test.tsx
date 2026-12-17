@@ -133,7 +133,7 @@ describe("GridDiagnostics control terminal", () => {
     act(() => {
       root.render(
         <GridDiagnostics
-          entries={buildMeshEntries(providers, settings, {})}
+          entries={buildMeshEntries(providers, settings, {}, T0_MS)}
           onOpenTab={onOpenTab}
         />,
       );
@@ -220,9 +220,14 @@ describe("GridDiagnostics control terminal", () => {
         availability: "unavailable",
       }),
     ];
-    const entries = buildMeshEntries(providers, settings, {
-      codex: "codex models: timed out",
-    });
+    const entries = buildMeshEntries(
+      providers,
+      settings,
+      {
+        codex: "codex models: timed out",
+      },
+      T0_MS,
+    );
 
     useCockpitStore.setState({
       connectionState: "connected",
@@ -360,7 +365,10 @@ describe("GridDiagnostics control terminal", () => {
     useCockpitStore.setState({ connectionState: "connected", settings, providers });
     act(() => {
       root.render(
-        <GridDiagnostics entries={buildMeshEntries(providers, settings, {})} onOpenTab={vi.fn()} />,
+        <GridDiagnostics
+          entries={buildMeshEntries(providers, settings, {}, T0_MS)}
+          onOpenTab={vi.fn()}
+        />,
       );
     });
 
@@ -390,7 +398,7 @@ describe("GridDiagnostics control terminal", () => {
 
   it("surfaces real drain and event-loop stall probes, quiet Focus mode, and refresh failures", async () => {
     const settings = makeSettings({ waylandPresence: false });
-    const entries = buildMeshEntries([makeProvider()], settings, {});
+    const entries = buildMeshEntries([makeProvider()], settings, {}, T0_MS);
     const refreshProviders = vi.fn(async () => {
       throw new Error("rpc timed out");
     });
@@ -480,7 +488,7 @@ describe("GridDiagnostics control terminal", () => {
       act(() => {
         root.render(
           <GridDiagnostics
-            entries={buildMeshEntries(providers, settings, {})}
+            entries={buildMeshEntries(providers, settings, {}, T0_MS)}
             onOpenTab={vi.fn()}
           />,
         );

@@ -569,10 +569,13 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
 
     const notifyPending = Effect.fn("WaylandPresence.notifyPending")(function* () {
       const actions = yield* readAttention();
-      const alerts: PendingAction[] = [];
-      for (const action of actions) {
-        if (pendingAttention.delete(actionKey(action))) alerts.push(action);
+      const pendingAlerts = actions.filter((action) => pendingAttention.delete(actionKey(action)));
+      const titles = new Map<ThreadId, string>();
+      for (const id of new Set(pendingAlerts.map((action) => action.threadId))) {
+        const thread = yield* projections.findThread(id).pipe(Effect.orElseSucceed(() => null));
+        if (thread?.archivedAt === null && thread.deletedAt === null) titles.set(id, thread.title);
       }
+      const alerts = pendingAlerts.filter((action) => titles.has(action.threadId));
       const [first] = alerts;
       if (first === undefined) return;
       if (alerts.length > 1) {
@@ -589,11 +592,7 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
           question: "Hobotnica has a question",
           approval: "Hobotnica needs approval",
         }[first.kind];
-        const thread = yield* projections
-          .findThread(first.threadId)
-          .pipe(Effect.orElseSucceed(() => null));
-        if (thread && (thread.archivedAt !== null || thread.deletedAt !== null)) return;
-        yield* notify(summary, thread?.title ?? "", alerts);
+        yield* notify(summary, titles.get(first.threadId) ?? "", alerts);
       }
     });
 
