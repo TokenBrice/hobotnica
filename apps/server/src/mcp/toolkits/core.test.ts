@@ -40,6 +40,7 @@ import {
 } from "../../orchestration-v2/orchestrator/errors.ts";
 
 import * as ServerSecretStore from "../../security/ServerSecretStore.ts";
+import { createAttachmentId, resolveAttachmentPath } from "../../attachmentStore.ts";
 import * as ServerConfig from "../../config.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
@@ -216,10 +217,18 @@ const answeredQuestionRequestId = RuntimeRequestId.make("answered-question");
 const previewedQuestionRequestId = RuntimeRequestId.make("previewed-question");
 const previewedQuestions = [
   {
-    id: "post",
-    header: "Review",
-    question: "Post it?",
-    options: [{ label: "Post", description: "Publish the draft", preview: "Full proposed text" }],
+    id: "layout",
+    header: "Layout",
+    question: "Which layout?",
+    options: [{ label: "Compact", description: "Use less space", preview: "Compact preview" }],
+  },
+  {
+    id: "tags",
+    header: "Tags",
+    question: "Which tags?",
+    options: [],
+    required: false,
+    multiSelect: true,
   },
 ];
 const threadToolkitShell = McpToolAccessTestkit.liveThreadShell(threadId);
@@ -320,6 +329,15 @@ const layerThreadToolkitTest = layerThreadToolkit.pipe(
             ? McpToolAccessTestkit.liveThreadShell(id, { runtimeMode: "auto" })
             : McpToolAccessTestkit.liveThreadShell(id),
         ),
+      getRuntimeResponseContext: ({ requestId }) =>
+        Effect.succeed({
+          request: threadToolkitProjection.runtimeRequests.find((row) => row.id === requestId),
+          item: threadToolkitProjection.turnItems.find(
+            (row) => row.type === "user_input_request" && row.requestId === requestId,
+          ),
+          session: undefined,
+          node: undefined,
+        }),
       getProjectThreadRecords: (input, fields, filter) => {
         recordThreadToolkitRead(fields, filter);
         return Effect.succeed(
@@ -1488,12 +1506,18 @@ it.effect.each([
 ])("t3_thread_send_attachments $outcome", ({ refusal, reply }) => {
   const stored = ChatImageAttachment.make({
     type: "image",
-    id: "owned-image",
+    id: createAttachmentId(sendTargetId)!,
     name: "original.png",
     mimeType: "image/png",
     sizeBytes: 12,
   });
   return Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+    yield* fs.writeFile(
+      resolveAttachmentPath({ attachmentsDir, attachment: stored })!,
+      new Uint8Array(stored.sizeBytes),
+    );
     const server = yield* McpServer.McpServer;
     const result = yield* server
       .callTool({
@@ -1521,12 +1545,13 @@ it.effect.each([
                 ),
                 messages: [{ attachments: [stored] }],
               } as never),
+            hasReceipt: () => Effect.succeed(false),
             sendToThread: () => Effect.fail(refusal),
           }),
         ),
         Layer.provide(AssetSigner.layer.pipe(Layer.provideMerge(ServerSecretStore.layer))),
-        Layer.provide(configTest("t3-mcp-attachment-")),
-        Layer.provide(DocumentText.layer.pipe(Layer.provideMerge(layerNodePlatform))),
+        Layer.provideMerge(configTest("t3-mcp-attachment-")),
+        Layer.provideMerge(DocumentText.layer.pipe(Layer.provideMerge(layerNodePlatform))),
         Layer.provide(NodeCrypto.layer),
       ),
     ),

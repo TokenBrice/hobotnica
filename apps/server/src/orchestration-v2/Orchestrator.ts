@@ -1252,9 +1252,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     }
 
+    // Intake can discard this attempt's copies only while commitCommand has not started.
+    const beforeCommit = (error: OrchestratorV2Error) =>
+      error._tag === "OrchestratorDispatchError" &&
+      (command.type === "queued-run.edit" ||
+        (command.type === "runtime-request.respond" &&
+          command.attachmentsByQuestionId !== undefined))
+        ? new OrchestratorCommandRejectedError({
+            commandId: error.commandId,
+            commandType: error.commandType,
+            cause: error.cause,
+          })
+        : error;
     const existingReceipt = yield* commandReceipts
       .getByCommandId(command.commandId)
-      .pipe(mapDispatchError(command));
+      .pipe(mapDispatchError(command), Effect.mapError(beforeCommit));
 
     if (Option.isSome(existingReceipt)) {
       return yield* replayCommandReceipt(command, existingReceipt.value);
@@ -1324,6 +1336,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           planned.events.length > 0 ||
           command.idleCompactionSource !== undefined ||
           isUnobservedAcknowledgement(command) ||
+          command.type === "run.output.submit" ||
           command.type === "delegated_task.wake-policy" ||
           command.type === "thread.quota.switch" ||
           command.type === "thread.background-work.settle" ||
@@ -1341,12 +1354,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // A secret card may have already reached a terminal status.
           command.type === "secret_request.record" ||
           (command.type === "thread.delete" && command.onlyIfUnused === true),
-        (_planned) =>
-          new OrchestratorDispatchError({
-            commandId: command.commandId,
-            commandType: command.type,
-            cause: "Command produced no domain events.",
-          }),
+        () => reject(command, "invalid", "Command produced no domain events."),
       ),
       Effect.catch((cause) =>
         Effect.gen(function* () {
@@ -1356,7 +1364,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               !isProjectionStoreThreadNotFoundError(cause.cause)) ||
             (cause._tag === "OrchestratorDispatchError" && cause.reason === undefined)
           )
-            return yield* cause;
+            return yield* beforeCommit(cause);
           // Maintenance and cleanup progress/completion can retry the same receipt after a transient failure.
           if (
             command.idleCompactionSource !== undefined ||
@@ -1389,30 +1397,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                     ? cause.message
                     : String(cause),
             })
-            .pipe(
-              Effect.mapError(
-                (receiptCause) =>
-                  new OrchestratorDispatchError({
-                    commandId: command.commandId,
-                    commandType: command.type,
-                    cause: receiptCause,
-                  }),
-              ),
-            );
+            .pipe(mapDispatchError(command), Effect.mapError(beforeCommit));
           yield* validateCommandReceipt(command, receipt);
-          if (
-            (command.type === "queued-run.edit" ||
-              (command.type === "runtime-request.respond" &&
-                command.attachmentsByQuestionId !== undefined)) &&
-            receipt.status === "rejected" &&
-            cause._tag === "OrchestratorDispatchError"
-          ) {
-            return yield* new OrchestratorCommandRejectedError({
-              commandId: cause.commandId,
-              commandType: cause.commandType,
-              cause: cause.cause,
-            });
-          }
+          if (receipt.status === "rejected") return yield* beforeCommit(cause);
           return yield* cause;
         }),
       ),

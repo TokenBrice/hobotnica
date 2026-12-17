@@ -521,6 +521,24 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
     }),
   );
 
+  it.effect("distinguishes absent detached records from an unsafe records directory", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const profile = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-records-" });
+      const directory = path.join(profile, "antigravity-acp", "brain", ROOT, ".system_generated");
+      yield* fs.makeDirectory(directory, { recursive: true });
+      const active = readAntigravityChildrenAtWork({
+        profileDirectory: profile,
+        rootSessionId: ROOT,
+        toolCallIds: ["launch"],
+      });
+      expect(yield* active).toEqual([]);
+      yield* fs.symlink(directory, path.join(directory, "subagents"));
+      expect(yield* active).toEqual(["launch"]);
+    }),
+  );
+
   it.effect("counts a detached child killed before it reported as no longer at work", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -1487,7 +1505,58 @@ it.layer(NodeServices.layer)("Antigravity batch model attribution", (it) => {
         }
       }
       expect((yield* readBatch(profile)).entries).toEqual([]);
+      expect(
+        yield* readAntigravityChildrenAtWork({
+          profileDirectory: profile,
+          rootSessionId: ROOT,
+          toolCallIds: ["call_batch"],
+        }),
+      ).toEqual(["call_batch"]);
+      const final = yield* readAntigravitySubagentTranscript({
+        profileDirectory: profile,
+        rootSessionId: ROOT,
+        nativeTaskId: "call_batch",
+        launch: { title: null, prompt: "Inspect" },
+        siblings: [],
+        finalize: true,
+      });
+      expect(final.entries.map((entry) => entry.childKey).sort()).toEqual([workerOne, workerTwo]);
     }),
+  );
+
+  it.effect(
+    "skips bad reports but keeps every launch active when the root inbox exceeds its budget",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profile = yield* writeBatch([undefined, undefined]);
+        const inbox = path.join(
+          profile,
+          "antigravity-acp",
+          "brain",
+          ROOT,
+          ".system_generated",
+          "messages",
+        );
+        yield* fs.makeDirectory(inbox, { recursive: true });
+        const active = readAntigravityChildrenAtWork({
+          profileDirectory: profile,
+          rootSessionId: ROOT,
+          toolCallIds: [`swarm:${workerOne}`, `swarm:${workerTwo}`],
+        });
+        yield* fs.writeFileString(
+          path.join(inbox, "report.json"),
+          JSON.stringify({ sender: workerOne }),
+        );
+        yield* fs.symlink(path.join(inbox, "missing"), path.join(inbox, "broken.json"));
+        yield* fs.writeFileString(path.join(inbox, "large.json"), "x".repeat(1024 * 1024 + 1));
+        expect(yield* active).toEqual([`swarm:${workerTwo}`]);
+        const message = JSON.stringify({ sender: workerTwo, content: "x".repeat(950_000) });
+        for (let i = 0; i < 9; i++)
+          yield* fs.writeFileString(path.join(inbox, `extra-${i}.json`), message);
+        expect(yield* active).toEqual([`swarm:${workerOne}`, `swarm:${workerTwo}`]);
+      }),
   );
 
   it.effect("names one model for a batch only once every child ran on it", () =>

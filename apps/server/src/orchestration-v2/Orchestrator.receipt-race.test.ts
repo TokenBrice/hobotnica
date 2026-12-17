@@ -8,6 +8,7 @@ import {
   ProviderThreadId,
   ProviderTurnId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
 } from "@hobotnica/contracts";
 import * as Cause from "effect/Cause";
@@ -231,5 +232,67 @@ it.effect("a command id reused concurrently for two threads succeeds for only on
         winnerExit.value.storedEvents.map((stored) => stored.sequence),
       );
     }
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("records an eventless refusal but accepts a repeat of the same run output", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threadId = ThreadId.make("thread:eventless");
+    yield* orchestrator.dispatch(
+      commands.threadCreate({
+        commandId: CommandId.make("create:eventless"),
+        threadId,
+        projectId: ProjectId.make("project:eventless"),
+        title: "Eventless commands",
+        modelSelection,
+      }),
+    );
+    const missing = {
+      type: "runtime-request.delivery.fail",
+      threadId,
+      requestId: RuntimeRequestId.make("missing"),
+      commandId: CommandId.make("missing:eventless"),
+    } as const;
+    assert.include(yield* orchestrator.dispatch(missing).pipe(Effect.flip), {
+      _tag: "OrchestratorDispatchError",
+      reason: "invalid",
+    });
+    assert.equal(
+      (yield* orchestrator.dispatch(missing).pipe(Effect.flip))._tag,
+      "OrchestratorCommandPreviouslyRejectedError",
+    );
+    yield* orchestrator.dispatch(
+      commands.messageDispatch({
+        commandId: CommandId.make("message:eventless"),
+        messageId: MessageId.make("message:eventless"),
+        threadId,
+        text: "Report a result",
+        outputSchema: { type: "object" },
+      }),
+    );
+    const runId = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!.id;
+    const submit = {
+      type: "run.output.submit",
+      threadId,
+      runId,
+      commandId: CommandId.make("submit:first"),
+      value: { head: "abc" },
+    } as const;
+    const first = yield* orchestrator.dispatch(submit);
+    const repeated = { ...submit, commandId: CommandId.make("submit:repeat") };
+    const result = yield* orchestrator.dispatch(repeated);
+    assert.deepEqual(result, { sequence: first.sequence, storedEvents: [] });
+    assert.deepEqual(yield* orchestrator.dispatch(repeated), { ...result, replayed: true });
+    assert.include(
+      yield* orchestrator
+        .dispatch({
+          ...submit,
+          commandId: CommandId.make("submit:changed"),
+          value: { head: "def" },
+        })
+        .pipe(Effect.flip),
+      { reason: "invalid" },
+    );
   }).pipe(Effect.provide(layerTest)),
 );

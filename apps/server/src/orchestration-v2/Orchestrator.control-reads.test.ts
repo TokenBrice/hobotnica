@@ -707,7 +707,12 @@ it.effect(
             updatedAt: now,
             type: "user_input_request",
             requestId,
-            questions: [],
+            questions: ["text", "list", "codex"].map((id) => ({
+              id,
+              header: id,
+              question: "Which color?",
+              options: [],
+            })),
           }),
         });
         const answers = { text: "Blue", list: ["Red"], codex: { answers: ["Green"] } };

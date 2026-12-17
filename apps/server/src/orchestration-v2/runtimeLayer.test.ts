@@ -1,3 +1,4 @@
+import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as ThreadMessageIntake from "./ThreadMessageIntake.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import { PullRequestProviderError } from "@hobotnica/source-control-core/server/PullRequestProvider";
@@ -382,6 +383,7 @@ const makeLayerTest = (
 ) =>
   Layer.mergeAll(
     RuntimeLayerTestkit.layer,
+    CommandReceiptStore.layer,
     layerProjectionReplayTest,
     RuntimeLayer.layerEventSink,
     ProjectStore.layer,
@@ -2006,6 +2008,109 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
     }),
   );
 
+  it.effect.each(["runtime-request.respond", "queued-run.edit"] as const)(
+    "releases %s claims after a pre-commit read fails and retries the same ID",
+    (type) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+        const fs = yield* FileSystem.FileSystem;
+        const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+        const threadId = ThreadId.make(type === "queued-run.edit" ? "retry-edit" : "retry-answer");
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make(`${threadId}-create`),
+            threadId,
+            projectId: ProjectId.make("retry-attachments"),
+            title: "Retry attachments",
+            modelSelection,
+            worktreePath: process.cwd(),
+          }),
+        );
+        const image = {
+          type: "image",
+          id: ChatAttachmentId.make(createPendingAttachmentId()),
+          name: "file.png",
+          mimeType: "image/png",
+          sizeBytes: 3,
+        } as const;
+        const staged = resolveAttachmentPath({ attachmentsDir, attachment: image })!;
+        yield* fs.writeFile(staged, new Uint8Array([1, 2, 3]));
+        const commandId = CommandId.make(`${threadId}-retry`);
+        const command = yield* Effect.gen(function* () {
+          if (type === "runtime-request.respond") {
+            const { requestId } = yield* seedPendingQuestion(threadId, null, { type: "message" });
+            return {
+              type,
+              threadId,
+              commandId,
+              requestId,
+              answers: { color: "Blue", sizes: ["Small"] },
+              attachmentsByQuestionId: { color: [image] },
+            } as const;
+          }
+          yield* orchestrator.dispatch(
+            commands.messageDispatch({
+              commandId: CommandId.make("retry-active"),
+              threadId,
+              messageId: MessageId.make("retry-active"),
+              text: "Active",
+            }),
+          );
+          yield* orchestrator.dispatch(
+            commands.messageDispatch({
+              commandId: CommandId.make("retry-queue"),
+              threadId,
+              messageId: MessageId.make("retry-queue"),
+              text: "Queued",
+              dispatchMode: { type: "queue_after_active" },
+            }),
+          );
+          const runId = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+            (run) => run.status === "queued",
+          )!.id;
+          return {
+            type,
+            threadId,
+            commandId,
+            runId,
+            text: "Edited",
+            attachments: [image],
+          } as const;
+        });
+        const send = ThreadMessageIntake.dispatchCommand(command, { managesProviders: true });
+        const claims = fs
+          .readDirectory(attachmentsDir)
+          .pipe(Effect.map((names) => names.filter((name) => name.startsWith(threadId))));
+        if (type === "runtime-request.respond") {
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          // The parent-lock lookup succeeds. Fail the message-mode answer during planning.
+          const getThread = projections.getThread;
+          using _read = vi
+            .spyOn(projections, "getThread")
+            .mockImplementationOnce(getThread)
+            .mockReturnValueOnce(
+              Effect.fail(new ProjectionStore.ProjectionStoreReadError({ threadId })),
+            );
+          assert.equal((yield* send.pipe(Effect.flip))._tag, "OrchestratorCommandRejectedError");
+        } else {
+          // Intake checks the receipt before copying. Fail the read under the dispatch lock.
+          using _read = vi
+            .spyOn(receipts, "getByCommandId")
+            .mockReturnValueOnce(Effect.succeedNone)
+            .mockReturnValueOnce(
+              Effect.fail(new CommandReceiptStore.CommandReceiptStoreReadError({ commandId })),
+            );
+          assert.equal((yield* send.pipe(Effect.flip))._tag, "OrchestratorCommandRejectedError");
+        }
+        assert.isEmpty(yield* claims);
+        assert.isTrue(yield* fs.exists(staged));
+        assert.isTrue(Option.isNone(yield* receipts.getByCommandId(commandId)));
+        yield* send;
+        assert.lengthOf(yield* claims, 1);
+      }),
+  );
+
   it.effect.each([
     modelSelection.instanceId,
     claudeInstanceId,
@@ -2398,6 +2503,25 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
               createdAt: now,
               resolvedAt: null,
             },
+          }),
+          testEvents.turnItemUpdated({
+            id: "runtime-lost-answer-question-event",
+            nodeId,
+            occurredAt: now,
+            payload: turnItemFixture({
+              id: TurnItemId.make("runtime-lost-answer-question"),
+              type: "user_input_request",
+              threadId,
+              runId: null,
+              nodeId,
+              ordinal: 0,
+              status: "waiting",
+              startedAt: now,
+              completedAt: null,
+              updatedAt: now,
+              requestId,
+              questions: [{ id: "color", header: "Color", question: "Which color?", options: [] }],
+            }),
           }),
         ],
       });
