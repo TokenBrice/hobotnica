@@ -486,7 +486,12 @@ export const makeDelegation = (
         return yield* seatFailure(seatIndex, failure("invalid_request", problem));
     }
     const cwd = yield* parentWorkspaceCwd(parent);
-    const worktreeStrategy = yield* Effect.cached(delegatedWorkspaceStrategy(parent, {}));
+    const worktreeStrategy = yield* Effect.cached(
+      delegatedWorkspaceStrategy(
+        parent,
+        input.baseRef === undefined ? {} : { baseRef: input.baseRef },
+      ),
+    );
     const reservationDirectory = yield* Effect.cached(worktreesDirectory);
     const resolvedSeats = yield* Effect.forEach(tasks, (task, seatIndex) =>
       Effect.gen(function* () {
@@ -522,12 +527,16 @@ export const makeDelegation = (
           parent.thread.interactionMode,
           task.interactionMode,
         );
+        const effectiveBaseRef = task.baseRef ?? input.baseRef;
         const workspaceStrategy =
           task.isolation !== "worktree"
             ? undefined
             : task.baseRef === undefined && task.branch === undefined
               ? yield* worktreeStrategy
-              : yield* delegatedWorkspaceStrategy(parent, task);
+              : yield* delegatedWorkspaceStrategy(parent, {
+                  ...(effectiveBaseRef === undefined ? {} : { baseRef: effectiveBaseRef }),
+                  ...(task.branch === undefined ? {} : { branch: task.branch }),
+                });
         return {
           brief: briefs[seatIndex]!,
           ...(task.outputSchema === undefined ? {} : { outputSchema: task.outputSchema }),

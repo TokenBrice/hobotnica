@@ -310,6 +310,7 @@ const recordThreadToolkitRead = (
 
 const layerThreadToolkitTest = layerThreadToolkit.pipe(
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+  Layer.provideMerge(McpProviderSessions.layer),
   Layer.provide(NodeCrypto.layer),
   Layer.provide(
     Layer.mock(ThreadManagement.ThreadManagementService)({
@@ -445,6 +446,89 @@ it.layer(layerThreadToolkitTest)("thread toolkit", (it) => {
       expect(result.structuredContent).toEqual({ requestId, questions });
     });
   });
+
+  it.effect(
+    "hobotnica_pending_request advertises typed answers and accepts object or JSON-string answers",
+    () => {
+      const requestId = previewedQuestionRequestId;
+      return Effect.gen(function* () {
+        threadToolkitDispatched.length = 0;
+        const server = yield* McpServer.McpServer;
+        const tool = server.tools.find(
+          ({ tool }) => tool.name === "hobotnica_pending_request",
+        )?.tool;
+        const answersSchema = (
+          tool?.inputSchema as {
+            readonly properties?: { readonly answers?: Record<string, unknown> };
+          }
+        )?.properties?.answers;
+        expect(answersSchema).toMatchObject({
+          type: "object",
+          description: "question.id -> string | string[]",
+          additionalProperties: {
+            anyOf: [{ type: "string" }, { type: "array", items: { type: "string" } }],
+          },
+        });
+
+        const call = (answers: unknown) =>
+          server
+            .callTool({
+              name: "hobotnica_pending_request",
+              arguments: { action: "respond", requestId, answers },
+            })
+            .pipe(
+              Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+              Effect.provideService(McpSchema.McpServerClient, client),
+            );
+
+        const objectResult = yield* call({ layout: "Compact", tags: ["a", "b"] });
+        expect(objectResult.isError).not.toBe(true);
+        const stringResult = yield* call(JSON.stringify({ layout: "Compact" }));
+        expect(stringResult.isError).not.toBe(true);
+        const legacyResult = yield* call({ layout: { answers: ["Compact"] } });
+        expect(legacyResult.isError).not.toBe(true);
+        expect(threadToolkitDispatched).toMatchObject([
+          {
+            type: "runtime-request.respond",
+            requestId,
+            answers: { layout: "Compact", tags: ["a", "b"] },
+          },
+          {
+            type: "runtime-request.respond",
+            requestId,
+            answers: { layout: "Compact" },
+          },
+          {
+            type: "runtime-request.respond",
+            requestId,
+            answers: { layout: ["Compact"] },
+          },
+        ]);
+
+        const invalid = yield* call({ layout: { answer: "secret-raw-arg" } });
+        expect(invalid.isError).toBe(true);
+        expect(declaredFailure(invalid)).toMatchObject({
+          code: "invalid_request",
+          message: expect.stringContaining("Invalid answers"),
+        });
+        expect(declaredFailure(invalid)?.message).not.toContain("secret-raw-arg");
+        expect(
+          yield* (yield* McpProviderSessions.McpProviderSessions).takeToolResult(
+            threadId,
+            "hobotnica_pending_request",
+            {
+              action: "respond",
+              requestId,
+              answers: { layout: { answer: "secret-raw-arg" } },
+            },
+          ),
+        ).toEqual({
+          isError: true,
+          message: expect.stringContaining("Invalid answers"),
+        });
+      });
+    },
+  );
 });
 
 it("bounds public command rejections and redacts internal dispatch causes", () => {

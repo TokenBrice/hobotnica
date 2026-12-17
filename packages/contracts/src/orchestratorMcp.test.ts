@@ -130,6 +130,20 @@ describe("orchestrator MCP contracts", () => {
     ).toThrow();
   });
 
+  it("accepts top-level baseRef on delegate_wave for task waves and roster waves", () => {
+    const taskWave = decodeDelegateWaveInput({
+      baseRef: "origin/main",
+      tasks: [{ task: "Fix issue", isolation: "worktree" }],
+    });
+    expect(taskWave.baseRef).toBe("origin/main");
+    const rosterWave = decodeDelegateWaveInput({
+      baseRef: "release/v2",
+      roster: "council",
+      brief: "Review the diff.",
+    });
+    expect(rosterWave.baseRef).toBe("release/v2");
+  });
+
   it("bounds delegate_wave sharedContext at 32,000 characters", () => {
     expect(
       decodeDelegateWaveInput({

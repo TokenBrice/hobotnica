@@ -373,6 +373,80 @@ it.effect(
     }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("rejects malformed user_input answers with an invalid reason and guidance", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:invalid-user-input-answers");
+    const now = yield* DateTime.now;
+    const sessionId = ProviderSessionId.make("session:invalid-user-input-answers");
+    const requestId = RuntimeRequestId.make("request:invalid-user-input-answers");
+    yield* orchestrator.dispatch(
+      commands.threadCreate({
+        commandId: CommandId.make("create:invalid-user-input-answers"),
+        threadId,
+        projectId: ProjectId.make("project:invalid-user-input-answers"),
+        title: "Invalid answers",
+        modelSelection,
+      }),
+    );
+    yield* projections.apply({
+      id: EventId.make("invalid-user-input:session"),
+      type: "provider-session.attached",
+      threadId,
+      occurredAt: now,
+      payload: {
+        id: sessionId,
+        driver: adapter.driver,
+        providerInstanceId: instanceId,
+        status: "ready",
+        cwd: "/repo",
+        model: modelSelection.model,
+        capabilities: CodexProviderCapabilitiesV2,
+        createdAt: now,
+        updatedAt: now,
+        lastError: null,
+      },
+    });
+    yield* projections.apply({
+      id: EventId.make("invalid-user-input:request"),
+      type: "runtime-request.updated",
+      threadId,
+      occurredAt: now,
+      payload: {
+        id: requestId,
+        nodeId: NodeId.make("node:invalid-user-input"),
+        providerTurnId: null,
+        nativeRequestRef: null,
+        kind: "user_input",
+        status: "pending",
+        responseCapability: { type: "live", providerSessionId: sessionId },
+        createdAt: now,
+        resolvedAt: null,
+      },
+    });
+
+    const rejected = yield* orchestrator
+      .dispatch({
+        type: "runtime-request.respond",
+        commandId: CommandId.make("respond:invalid-user-input-answers"),
+        threadId,
+        requestId,
+        answers: { q1: { answer: "Option A" } },
+      })
+      .pipe(Effect.result);
+    assert.isTrue(Result.isFailure(rejected));
+    if (Result.isFailure(rejected)) {
+      assert.equal(rejected.failure._tag, "OrchestratorDispatchError");
+      if (rejected.failure._tag === "OrchestratorDispatchError") {
+        assert.equal(rejected.failure.reason, "invalid");
+        assert.equal(typeof rejected.failure.cause, "string");
+        assert.include(String(rejected.failure.cause), "Invalid answers");
+      }
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("marks a never-visited thread's first completion unread", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -1239,9 +1313,43 @@ it.effect("wakes the parent once when its delegated task asks a question", () =>
     const asyncQuestion = requestEvent("event:async-question", "request:async-question");
     const answered = requestEvent("event:answered", "request:answered", "live");
     const approval = requestEvent("event:approval", "request:approval", "message", "command");
+    const asyncQuestionItem: OrchestrationV2DomainEvent = {
+      id: EventId.make("event:async-question-item"),
+      type: "turn-item.updated",
+      threadId: task.childThreadId!,
+      runId: childRun.id,
+      occurredAt: now,
+      payload: {
+        id: TurnItemId.make("item:async-question"),
+        type: "user_input_request",
+        threadId: task.childThreadId!,
+        runId: childRun.id,
+        nodeId: childRun.rootNodeId!,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: "pending",
+        title: null,
+        requestId: asyncQuestion.payload.id,
+        questions: [
+          {
+            id: "Which branch should I target?",
+            header: "Branch",
+            question: "Which branch should I target?",
+            multiSelect: true,
+            options: [{ label: "main", description: "Default branch" }],
+          },
+        ],
+        startedAt: now,
+        completedAt: null,
+        updatedAt: now,
+      },
+    };
     const eventSink = yield* EventSink.EventSinkV2;
     yield* eventSink.write({
-      events: [question, asyncQuestion, answered, approval],
+      events: [question, asyncQuestion, asyncQuestionItem, answered, approval],
     });
 
     yield* reactor.handle(question);
@@ -1275,6 +1383,10 @@ it.effect("wakes the parent once when its delegated task asks a question", () =>
       (message) => message.notification !== undefined,
     );
     assert.include(wakes[0]?.text, "asked a question and is still working");
+    assert.include(wakes[0]?.text, '"id":"Which branch should I target?"');
+    assert.include(wakes[0]?.text, '"multiSelect":true');
+    assert.include(wakes[0]?.text, "answers mapping each question id to a string");
+    assert.notInclude(wakes[0]?.text, "Inline questions are incomplete or truncated");
     assert.deepEqual(
       wakes.map((message) => message.notification),
       [
@@ -1469,13 +1581,52 @@ it.effect("wakes the parent once when its delegated task asks a question", () =>
       "user_input",
       followup,
     );
-    yield* eventSink.write({ events: [followupQuestion] });
+    const overflowQuestionItem: OrchestrationV2DomainEvent = {
+      id: EventId.make("event:followup-question-item"),
+      type: "turn-item.updated",
+      threadId: task.childThreadId!,
+      runId: followup.id,
+      occurredAt: now,
+      payload: {
+        id: TurnItemId.make("item:followup-question"),
+        type: "user_input_request",
+        threadId: task.childThreadId!,
+        runId: followup.id,
+        nodeId: followup.rootNodeId!,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 2,
+        status: "pending",
+        title: null,
+        requestId: followupQuestion.payload.id,
+        questions: Array.from({ length: 12 }, (_, index) => ({
+          id: `question-${index + 1}`,
+          header: `Q${index + 1}`,
+          question: `Question ${index + 1}: ${"detail ".repeat(45)}`,
+          options: [
+            { label: `Option ${index + 1}A`, description: "First detailed choice for this step" },
+            { label: `Option ${index + 1}B`, description: "Second detailed choice for this step" },
+          ],
+        })),
+        startedAt: now,
+        completedAt: null,
+        updatedAt: now,
+      },
+    };
+    yield* eventSink.write({ events: [followupQuestion, overflowQuestionItem] });
     yield* reactor.handle(followupQuestion);
     const followupWake = (yield* projections.getThreadRecords(parentThreadId, [
       "messages",
     ])).messages.find((message) =>
       message.text.includes(`requestId ${followupQuestion.payload.id}`),
     )!;
+    assert.include(followupWake.text, "Inline questions are incomplete or truncated.");
+    assert.include(
+      followupWake.text,
+      `Read the full request first with hobotnica_pending_request action read, threadId ${task.childThreadId}, and requestId ${followupQuestion.payload.id}.`,
+    );
     assert.deepEqual(followupWake.notification?.source, {
       kind: "delegated_task",
       taskIds: [followup.delegatedTaskId],

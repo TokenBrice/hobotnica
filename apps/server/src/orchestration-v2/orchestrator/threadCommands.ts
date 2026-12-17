@@ -55,7 +55,8 @@ import {
   RUNTIME_REQUEST_DELIVERY_FAILED_MESSAGE,
   type RuntimeResponseCommand,
   contextSourcePointForRun,
-  decodeUserInputAnswers,
+  INVALID_USER_INPUT_ANSWERS_MESSAGE,
+  normalizeUserInputAnswers,
   isMessageQuestionAnswer,
   legacyPullRequestLink,
   mayStartSubagentFollowup,
@@ -2023,12 +2024,8 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
         : undefined;
       let answers = command.answers ?? (attachmentsByQuestionId === undefined ? undefined : {});
       if (runtimeRequest.kind === "user_input" && answers !== undefined) {
-        const decoded = yield* decodeUserInputAnswers(answers).pipe(mapDispatchError(command));
-        answers = Object.fromEntries(
-          Object.entries(decoded).map(([questionId, answer]) => [
-            questionId,
-            typeof answer === "object" && "answers" in answer ? answer.answers : answer,
-          ]),
+        answers = yield* normalizeUserInputAnswers(answers).pipe(
+          Effect.catch(() => reject(command, "invalid", INVALID_USER_INPUT_ANSWERS_MESSAGE)),
         );
       }
 

@@ -4515,4 +4515,89 @@ describe("Timeline hierarchy, work-log summaries, failure expansion, and turn na
     expect(cmdRowBtn.textContent).toContain("exit 1 · recovered");
     expect(cmdRowBtn.textContent).not.toContain("Fail");
   });
+
+  it("hydrates failed dynamic_tool items with compact { isError: true } output and renders their error message", async () => {
+    const threadId = "thread-failed-mcp-hydrate";
+    const itemId = "tool-pending-fail";
+    const failedToolItem: Extract<
+      WireOrchestrationV2ProjectedTurnItem["item"],
+      { type: "dynamic_tool" }
+    > = {
+      id: itemId,
+      type: "dynamic_tool",
+      threadId,
+      runId: "run-1",
+      nodeId: "node-1",
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 0,
+      status: "failed",
+      title: "Answer pending questions",
+      toolName: "hobotnica.hobotnica_pending_request",
+      input: { action: "respond" },
+      output: { isError: true },
+      outputOmitted: true,
+      startedAt: T0,
+      completedAt: T1,
+      updatedAt: T1,
+    };
+    const failedToolRow: WireOrchestrationV2ProjectedTurnItem = {
+      position: 0,
+      visibility: "local",
+      sourceThreadId: threadId,
+      sourceItemId: itemId,
+      item: failedToolItem,
+    };
+    const getTurnItem = vi.fn().mockImplementation(async () => {
+      const { outputOmitted: _omitted, ...hydratedBase } = failedToolItem;
+      const hydratedRow: WireOrchestrationV2ProjectedTurnItem = {
+        ...failedToolRow,
+        item: {
+          ...hydratedBase,
+          output: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                _tag: "OrchestratorMcpFailure",
+                code: "invalid_request",
+                message: "Invalid answers: map question.id to string.",
+              }),
+            },
+          ],
+        },
+      };
+      useCockpitStore.setState({
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId,
+          synchronized: true,
+          projection: makeTimelineProjection(threadId, [hydratedRow]),
+        },
+      });
+      return { item: hydratedRow.item };
+    });
+
+    useCockpitStore.setState({
+      getTurnItem,
+      activeThreadId: threadId,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        synchronized: true,
+        projection: makeTimelineProjection(threadId, [failedToolRow]),
+      },
+    });
+
+    await act(async () => {
+      root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />);
+      await Promise.resolve();
+    });
+
+    expect(getTurnItem).toHaveBeenCalledWith(threadId, itemId);
+    const preview = container.querySelector('[data-failed-tool-preview="true"]');
+    expect(preview?.textContent).toContain("Invalid answers: map question.id to string.");
+    expect(preview?.textContent).not.toContain('"isError"');
+  });
 });

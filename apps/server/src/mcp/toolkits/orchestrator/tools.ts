@@ -165,7 +165,7 @@ const RequestSecretTool = Tool.make("request_secret", {
 
 const ThreadListTool = Tool.make("hobotnica_thread_list", {
   description:
-    "List threads newest first by project or allProjects. Child threads require includeSubagents. Page with cursor.",
+    "List threads newest first (project or allProjects; includeSubagents for children). Page: cursor.",
   parameters: OrchestratorMcpThreadListInput,
   success: OrchestratorMcpThreadListResult,
   failure: OrchestratorMcpFailure,
@@ -179,7 +179,7 @@ const ThreadListTool = Tool.make("hobotnica_thread_list", {
 
 const ThreadReadTool = Tool.make("hobotnica_thread_read", {
   description:
-    "Read a thread's messages, or excerpts matching query; cite its link verbatim. Page on with afterPosition=nextPosition (-1 from the start), back with beforePosition=earlierPosition. One item in full: itemId without query, then textOffset=nextTextOffset; reading a child's result marks it delivered.",
+    "Read messages or query excerpts; cite link verbatim. Page: afterPosition=nextPosition (-1=start), beforePosition=earlierPosition. Full item: itemId (no query), textOffset=nextTextOffset; reading child result marks delivered.",
   parameters: OrchestratorMcpThreadReadInput,
   success: OrchestratorMcpThreadReadResult,
   failure: OrchestratorMcpFailure,
@@ -205,8 +205,7 @@ const ThreadUpdateTool = Tool.make("hobotnica_thread_update", {
   .annotate(Tool.Idempotent, false);
 
 const ThreadSendTool = Tool.make("hobotnica_thread_send", {
-  description:
-    "Message a thread. Use delegate_task for new reviews or re-checks, task_resume to continue paused children.",
+  description: "Message a thread. New review/re-check: delegate_task; paused child: task_resume.",
   parameters: OrchestratorMcpThreadSendInput,
   success: OrchestratorMcpThreadSendResult,
   failure: OrchestratorMcpFailure,
@@ -232,8 +231,7 @@ const ThreadWaitTool = Tool.make("hobotnica_thread_wait", {
   .annotate(Tool.Idempotent, true);
 
 const ThreadInterruptTool = Tool.make("hobotnica_thread_interrupt", {
-  description:
-    "Interrupt top-level turn (latest running by default). Idle is a no-op. For delegates use `task_cancel`.",
+  description: "Interrupt top-level turn (latest running; idle=no-op). Delegates: task_cancel.",
   parameters: OrchestratorMcpThreadInterruptInput,
   success: OrchestratorMcpThreadInterruptResult,
   failure: OrchestratorMcpFailure,

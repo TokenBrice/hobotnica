@@ -29,36 +29,61 @@ export class DelegatedTaskQuestionReactor extends Context.Service<
   }
 >()("hobotnica/orchestration-v2/DelegatedTaskQuestionReactor") {}
 
-function inlineQuestions(input: ReadonlyArray<OrchestrationV2UserInputQuestion>) {
+function inlineQuestions(input: ReadonlyArray<OrchestrationV2UserInputQuestion>): {
+  readonly text: string;
+  readonly complete: boolean;
+} {
   const encoder = new TextEncoder();
   const questions: Array<{
+    id: string;
     prompt: string;
-    options: Array<{ label: string; description: string }>;
+    multiSelect?: true;
+    allowCustomAnswer?: false;
+    required?: false;
+    options: Array<{ label: string; description: string; value?: string }>;
   }> = [];
+  let truncated = false;
   const serialize = () => JSON.stringify({ questions });
   const fits = () => encoder.encode(serialize()).byteLength <= 4096;
   for (const question of input) {
+    if (question.question.length > 448 || question.initialAnswer !== undefined) {
+      truncated = true;
+    }
     const entry: (typeof questions)[number] = {
+      id: question.id,
       prompt: question.question.slice(0, 448),
+      ...(question.multiSelect === true ? { multiSelect: true } : {}),
+      ...(question.allowCustomAnswer === false ? { allowCustomAnswer: false } : {}),
+      ...(question.required === false ? { required: false } : {}),
       options: [],
     };
     questions.push(entry);
     if (!fits()) {
       questions.pop();
+      truncated = true;
       break;
     }
     for (const option of question.options) {
+      if (
+        option.label.length > 96 ||
+        option.description.length > 128 ||
+        option.preview !== undefined
+      ) {
+        truncated = true;
+      }
       entry.options.push({
         label: option.label.slice(0, 96),
         description: option.description.slice(0, 128),
+        ...(option.value === undefined ? {} : { value: option.value }),
       });
       if (!fits()) {
         entry.options.pop();
+        truncated = true;
         break;
       }
     }
   }
-  return serialize();
+  return { text: serialize(), complete: input.length > 0 && !truncated };
 }
 
 const make = Effect.gen(function* () {
@@ -83,13 +108,16 @@ const make = Effect.gen(function* () {
     const item = turnItems.find(
       (item) => item.type === "user_input_request" && item.requestId === request.id,
     );
-    const questions = inlineQuestions(item?.type === "user_input_request" ? item.questions : []);
+    const inlined = inlineQuestions(item?.type === "user_input_request" ? item.questions : []);
+    const guidance = inlined.complete
+      ? `Answer with hobotnica_pending_request action respond, threadId ${task.childThreadId}, requestId ${request.id}, and answers mapping each question id to a string (or string[] for multiSelect) when the answer follows from the task or the user's instructions; otherwise ask the user, then answer it. Read the full request with hobotnica_pending_request action read, threadId ${task.childThreadId}, and requestId ${request.id} if needed.`
+      : `Inline questions are incomplete or truncated. Read the full request first with hobotnica_pending_request action read, threadId ${task.childThreadId}, and requestId ${request.id}. Then answer with action respond and answers mapping each question id to a string (or string[] for multiSelect) when the answer follows from the task or the user's instructions; otherwise ask the user, then answer it.`;
     yield* engine.dispatch({
       type: "message.dispatch",
       commandId: CommandId.make(`server:delegated-task-question:${key}`),
       threadId: task.threadId,
       messageId: MessageId.make(`message:delegated-task-question:${key}`),
-      text: `${situation} ${questions} Read the full request with hobotnica_pending_request action read, threadId ${task.childThreadId}, and requestId ${request.id}. Answer it with action respond when the answer follows from the task or the user's instructions; otherwise ask the user, then answer it. If it is no longer pending, it was answered or dismissed.`,
+      text: `${situation} ${inlined.text} ${guidance} If it is no longer pending, it was answered or dismissed.`,
       notification: {
         source: { kind: "delegated_task", taskIds: [task.id], childThreadId: task.childThreadId },
         outcome: "updated",

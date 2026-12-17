@@ -301,6 +301,7 @@ const WaveTask = OrchestratorMcpDelegateTaskInput.mapFields((fields) => ({
 }));
 
 export const OrchestratorMcpDelegateWaveInput = Schema.Struct({
+  baseRef: WorktreeOverrides.baseRef,
   contextMode: DelegateContextMode,
   sharedContext: Schema.optionalKey(
     Schema.String.check(Schema.isMaxLength(32_000)).annotate({

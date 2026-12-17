@@ -305,6 +305,27 @@ export function previewRecordingIdFromToolItem(item: {
   return result.failed || budget.exceeded ? undefined : boundedId(result.data?.id);
 }
 
+const MAX_FAILURE_MESSAGE_CHARS = 500;
+
+function hobotnicaFailureMessage(value: unknown): string | undefined {
+  const budget: ResultReadBudget = {
+    remainingBytes: MAX_PARSED_BYTES,
+    remainingNodes: MAX_ENVELOPE_NODES,
+    exceeded: false,
+  };
+  const result = readResult(value, budget);
+  if (budget.exceeded || !result.failed) return undefined;
+  const data = result.data;
+  if (data === undefined || data._tag !== "OrchestratorMcpFailure") return undefined;
+  if (typeof data.message !== "string") return undefined;
+  const trimmed = data.message.trim();
+  if (trimmed === "") return undefined;
+  const chars = Array.from(trimmed);
+  return chars.length <= MAX_FAILURE_MESSAGE_CHARS
+    ? trimmed
+    : chars.slice(0, MAX_FAILURE_MESSAGE_CHARS).join("");
+}
+
 /**
  * Compact structured result a Hobotnica MCP tool carries on its turn item.
  * Preserves every metadata field clients, summaries, and attachment retention read.
@@ -320,6 +341,12 @@ export function compactHobotnicaMcpToolOutput(
     const recordingId = previewRecordingIdFromToolItem({ toolName: resolved, output: value });
     if (recordingId !== undefined) {
       return { ...compact, id: recordingId };
+    }
+  }
+  if (compact?.isError) {
+    const message = hobotnicaFailureMessage(value);
+    if (message !== undefined) {
+      return { ...compact, message };
     }
   }
   return compact === undefined ? undefined : { ...compact };

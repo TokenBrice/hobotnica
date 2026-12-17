@@ -2889,6 +2889,8 @@ describe("OrchestratorMcpService provider resolution", () => {
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           getUsageLimitObservations: () => Effect.succeed([]),
           hasReceipt: () => Effect.succeed(false),
+          assertProviderInstanceEnabled: () => Effect.void,
+          getWave: () => Effect.undefined,
           getThreadRecords: (threadId) =>
             Effect.succeed(
               threadId === parentThreadId
@@ -2904,6 +2906,20 @@ describe("OrchestratorMcpService provider resolution", () => {
           dispatch: (command) =>
             Effect.sync(() => {
               commands.push(command);
+              if (command.type === "wave.request") {
+                return {
+                  sequence: 1,
+                  storedEvents: [],
+                  ...(command.manifest === undefined
+                    ? {}
+                    : {
+                        wave: {
+                          waveId: "wave-base-ref",
+                          memberCount: command.manifest.seats.length,
+                        },
+                      }),
+                } as never;
+              }
               return {
                 sequence: 1,
                 storedEvents: [{ event: { type: "subagent.updated", payload: task } }],
@@ -2949,6 +2965,45 @@ describe("OrchestratorMcpService provider resolution", () => {
           JSON.stringify(workspaceStrategy),
           "release",
           "the child's workspace names only the parent's commit, so other repositories fall back to their default branch",
+        );
+
+        commands.length = 0;
+        yield* service.delegateWave(scope, {
+          clientRequestId: "wave-top-level-base-ref",
+          baseRef: "main",
+          tasks: [
+            { task: "Seat using wave baseRef", isolation: "worktree" },
+            { task: "Seat overriding baseRef", isolation: "worktree", baseRef: "release" },
+            {
+              task: "Seat with branch inheriting wave baseRef",
+              isolation: "worktree",
+              branch: "fix-seat",
+            },
+          ],
+        });
+        const manifestCommand = commands.find(
+          (
+            command,
+          ): command is {
+            manifest: {
+              seats: ReadonlyArray<{ workspaceStrategy?: { baseRef?: string; branch?: string } }>;
+            };
+          } =>
+            typeof command === "object" &&
+            command !== null &&
+            "manifest" in command &&
+            command.manifest !== undefined,
+        );
+        assert.deepEqual(
+          manifestCommand?.manifest.seats.map((seat) => ({
+            baseRef: seat.workspaceStrategy?.baseRef,
+            branch: seat.workspaceStrategy?.branch,
+          })),
+          [
+            { baseRef: "main", branch: undefined },
+            { baseRef: "release", branch: undefined },
+            { baseRef: "main", branch: "fix-seat" },
+          ],
         );
       }).pipe(
         Effect.provide(

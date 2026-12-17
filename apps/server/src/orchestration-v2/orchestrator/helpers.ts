@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import {
   decodeDelegatedTaskRow,
   encodeDelegatedTaskLifecycle,
@@ -194,6 +195,9 @@ export function commandThreadId(
   }
 }
 
+export const INVALID_USER_INPUT_ANSWERS_MESSAGE =
+  'Invalid answers: pass an object mapping each question.id to a string or string[] (for example { "<question.id>": "<answer>" }).';
+
 // Validate before resolving the request: adapters may otherwise coerce unusable answers.
 export const decodeUserInputAnswers = Schema.decodeUnknownEffect(
   Schema.Record(
@@ -205,6 +209,18 @@ export const decodeUserInputAnswers = Schema.decodeUnknownEffect(
     ]),
   ),
 );
+
+export const normalizeUserInputAnswers = (answers: unknown) =>
+  decodeUserInputAnswers(answers).pipe(
+    Effect.map((decoded) =>
+      Object.fromEntries(
+        Object.entries(decoded).map(([questionId, answer]) => [
+          questionId,
+          typeof answer === "object" && "answers" in answer ? answer.answers : answer,
+        ]),
+      ),
+    ),
+  );
 
 export function pendingThreadTitleGenerationEffect(
   commandId: CommandId,

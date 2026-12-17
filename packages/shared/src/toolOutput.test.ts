@@ -50,6 +50,24 @@ describe("compactDynamicToolOutput", () => {
         id: "ignored",
       }),
     ).toEqual({ isError: true });
+    expect(
+      compactHobotnicaMcpToolOutput("hobotnica.hobotnica_pending_request", {
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              _tag: "OrchestratorMcpFailure",
+              code: "invalid_request",
+              message: "Invalid answers: pass question.id -> string | string[].",
+            }),
+          },
+        ],
+      }),
+    ).toEqual({
+      isError: true,
+      message: "Invalid answers: pass question.id -> string | string[].",
+    });
     expect(compactHobotnicaMcpToolOutput("other.send_to_user", output)).toBeUndefined();
   });
 

@@ -714,6 +714,59 @@ function formatFailurePreviewText(raw: string): string | null {
   return `…\n${lines.slice(-FAILED_PREVIEW_MAX_LINES).join("\n")}`;
 }
 
+function extractFailedContentBlockText(blocks: ReadonlyArray<unknown>): string | null {
+  for (const block of blocks) {
+    const text =
+      typeof block === "object" &&
+      block !== null &&
+      typeof (block as { text?: unknown }).text === "string"
+        ? (block as { text: string }).text
+        : null;
+    if (!text || text.trim().length === 0) continue;
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (
+        typeof parsed === "object" &&
+        parsed !== null &&
+        typeof (parsed as { message?: unknown }).message === "string" &&
+        (parsed as { message: string }).message.trim().length > 0
+      ) {
+        return (parsed as { message: string }).message;
+      }
+    } catch {
+      // Plain text failure block.
+    }
+    return text;
+  }
+  return null;
+}
+
+function extractFailedDynamicToolText(output: unknown, hydrating: boolean): string {
+  if (typeof output === "string") return output;
+  if (output === undefined || output === null) return "";
+  if (Array.isArray(output)) {
+    const blockText = extractFailedContentBlockText(output);
+    if (blockText !== null) return blockText;
+  } else if (typeof output === "object") {
+    const record = output as Record<string, unknown>;
+    if (typeof record.message === "string" && record.message.trim().length > 0) {
+      return record.message;
+    }
+    if (Array.isArray(record.content)) {
+      const blockText = extractFailedContentBlockText(record.content);
+      if (blockText !== null) return blockText;
+    }
+    if (hydrating && record.isError === true && Object.keys(record).length === 1) {
+      return "";
+    }
+  }
+  try {
+    return JSON.stringify(output, null, 2);
+  } catch {
+    return String(output);
+  }
+}
+
 function FailedToolOutputPreview({
   threadId,
   item,
@@ -731,8 +784,7 @@ function FailedToolOutputPreview({
   );
   const needsCommandSubscribe =
     item.type === "command_execution" && Boolean(item.outputOmitted) && !item.output;
-  const needsToolHydrate =
-    item.type === "dynamic_tool" && Boolean(item.outputOmitted) && item.output === undefined;
+  const needsToolHydrate = item.type === "dynamic_tool" && Boolean(item.outputOmitted);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- hydrates omitted output for failed command/tool rows so their failure preview renders without manual expansion
   useEffect(() => {
@@ -753,15 +805,7 @@ function FailedToolOutputPreview({
   if (item.type === "command_execution") {
     raw = liveOutput?.text ?? item.output ?? "";
   } else if (item.type === "dynamic_tool") {
-    if (typeof item.output === "string") {
-      raw = item.output;
-    } else if (item.output !== undefined && item.output !== null) {
-      try {
-        raw = JSON.stringify(item.output, null, 2);
-      } catch {
-        raw = String(item.output);
-      }
-    }
+    raw = extractFailedDynamicToolText(item.output, needsToolHydrate);
   }
   const preview = formatFailurePreviewText(raw);
   if (preview === null) return null;

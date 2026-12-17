@@ -31,6 +31,7 @@ import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import { withAdvertisedSchema } from "../../advertisedJsonSchema.ts";
 
 const ThreadOrganizeTool = Tool.make("hobotnica_thread_organize", {
   description:
@@ -121,15 +122,25 @@ const question = Schema.Struct({
   initialAnswer: Schema.optional(Schema.String),
   required: Schema.optional(Schema.Boolean),
 });
+const AdvertisedPendingRequestAnswers = Schema.Record(
+  Schema.String,
+  Schema.Union([Schema.String, Schema.Array(Schema.String)]),
+);
+const PendingRequestAnswers = withAdvertisedSchema(
+  Schema.Union([ProviderUserInputAnswers, Schema.fromJsonString(ProviderUserInputAnswers)]),
+  AdvertisedPendingRequestAnswers,
+).annotate({
+  description: "question.id -> string | string[]",
+});
 const PendingRequestTool = Tool.make("hobotnica_pending_request", {
   ...commandTool,
   description:
-    "Current thread's pending questions by default. list: IDs. read/respond: `requestId`; respond: `answers`. Excludes approvals.",
+    "Pending questions (current thread default; no approvals). list: IDs. read/respond: requestId; respond: answers.",
   parameters: Schema.Struct({
     action: Schema.Literals(["list", "read", "respond"]),
     threadId: Schema.optional(ThreadId),
     requestId: Schema.optional(RuntimeRequestId),
-    answers: Schema.optional(ProviderUserInputAnswers),
+    answers: Schema.optional(PendingRequestAnswers),
     includeQuestions: Schema.optional(Schema.Boolean),
   }),
   success: Schema.Union([

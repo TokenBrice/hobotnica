@@ -109,8 +109,17 @@ const copyAst = <A extends SchemaAST.AST>(ast: A, changes: Partial<A>): A =>
 // Effect emits the encoded schema, so carry explicit descriptions across encoding links.
 const restored = new WeakMap<SchemaAST.AST, SchemaAST.AST>();
 
+const ADVERTISED_SCHEMA_KEY = "hobotnica/mcp/advertisedSchema" as const;
+
+export const withAdvertisedSchema = <S extends Schema.Top>(schema: S, advertised: Schema.Top) =>
+  schema.annotate({ [ADVERTISED_SCHEMA_KEY]: advertised.ast });
+
 const preserveDescriptions = (ast: SchemaAST.AST, inherited?: string): SchemaAST.AST => {
   const description = inherited ?? SchemaAST.resolveDescription(ast);
+  const override = ast.annotations?.[ADVERTISED_SCHEMA_KEY];
+  if (override !== undefined) {
+    return preserveDescriptions(override as SchemaAST.AST, description);
+  }
   if (ast.encoding !== undefined) {
     const [first, ...rest] = ast.encoding;
     const asLink = (link: SchemaAST.Link) =>

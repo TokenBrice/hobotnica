@@ -30,6 +30,10 @@ import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementSer
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
+import {
+  INVALID_USER_INPUT_ANSWERS_MESSAGE,
+  normalizeUserInputAnswers,
+} from "../../../orchestration-v2/orchestrator/helpers.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
 import { ThreadToolkit } from "./tools.ts";
 
@@ -296,11 +300,20 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     writesThread((input) =>
       Effect.gen(function* () {
         const requestId = yield* required(input.requestId, "requestId");
-        const answers = yield* required(input.answers, "answers");
+        const rawAnswers = yield* required(input.answers, "answers");
         const { threads, projection } = yield* readQuestion({
           threadId: input.threadId,
           requestId,
         });
+        const answers = yield* normalizeUserInputAnswers(rawAnswers).pipe(
+          Effect.mapError(
+            () =>
+              new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: INVALID_USER_INPUT_ANSWERS_MESSAGE,
+              }),
+          ),
+        );
         const result = yield* threads
           .dispatch({
             type: "runtime-request.respond",
