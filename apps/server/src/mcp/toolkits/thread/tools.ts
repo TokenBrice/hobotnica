@@ -31,7 +31,7 @@ import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
-import { withAdvertisedSchema } from "../../advertisedJsonSchema.ts";
+import { McpModelSelection, withAdvertisedSchema } from "../../advertisedJsonSchema.ts";
 
 const ThreadOrganizeTool = Tool.make("hobotnica_thread_organize", {
   description:
@@ -171,7 +171,7 @@ const ThreadConfigureTool = Tool.make("hobotnica_thread_configure", {
     "Read provider/model/modes (default: current thread). Update via `modelSelection` from `orchestrator_capabilities`. Modes stay.",
   parameters: Schema.Struct({
     threadId: Schema.optional(ThreadId),
-    modelSelection: Schema.optional(ModelSelection),
+    modelSelection: Schema.optional(McpModelSelection),
   }),
   success: Schema.Union([threadConfiguration, OrchestrationV2DispatchCommandResult]),
   dependencies: [...commandTool.dependencies, ProviderRegistry.ProviderRegistry],
@@ -208,7 +208,8 @@ const ThreadTransferTool = Tool.make("hobotnica_thread_transfer", {
 
 const ThreadSearchTool = Tool.make("hobotnica_thread_search", {
   ...commandTool,
-  description: "Search threads and history. Pass nextCursor as cursor even on empty pages.",
+  description:
+    "Search threads and history. Terms including OR are literal. Pass nextCursor as cursor even on empty pages.",
   parameters: Schema.Struct({
     ...OrchestrationSearchThreadsInput.fields,
     cursor: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512))),

@@ -31,7 +31,7 @@ describe("Hobotnica orchestration instructions", () => {
       "hobotnica_thread_interrupt",
       "delegate_task",
       "Default `delegate_task` inherits your provider/model",
-      "Call `orchestrator_capabilities` only when choosing another provider/model or after a `model_unavailable` or `provider_unavailable` failure",
+      "Call `orchestrator_capabilities` for `worktreeSetup` before worktree briefs, model/provider selection, or `model_unavailable`/`provider_unavailable`",
       "request_secret",
       "html_preview",
       "html_render",

@@ -191,6 +191,7 @@ interface HarnessOptions {
       readonly status: string;
     }>;
   };
+  readonly waves?: ReadonlyArray<NonNullable<HarnessOptions["wave"]>>;
   readonly waveKey?: string;
   readonly waveReadFails?: boolean;
   readonly tasksReadFails?: boolean;
@@ -461,7 +462,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
       getWave: (id: ThreadId, key: string | { readonly clientRequestId: string }) => {
         if (options.waveReadFails === true)
           return Effect.fail(new OrchestratorProjectionError({ threadId: id })) as never;
-        const wave = options.wave;
+        const wave = options.waves?.find((candidate) => candidate.waveId === key) ?? options.wave;
         if (wave === undefined) return Effect.undefined;
         lookupIds.push(id);
         const matched =
@@ -1613,6 +1614,54 @@ describe("t3_worktree_cleanup_batch", () => {
         ]);
         const byKey = yield* runCleanupBatch(harness, { waveId: "delegate-wave-key" });
         expect(byKey.children).toEqual(byId.children);
+      });
+    },
+  );
+
+  it.effect(
+    "resolves every wave before cleanup and visits each child once in first seat order",
+    () => {
+      const first = ThreadId.make("thread:first");
+      const second = ThreadId.make("thread:second");
+      const removed: string[] = [];
+      const member = (thread_id: ThreadId, task: string, seat_index: number) => ({
+        thread_id,
+        task_id: NodeId.make(task),
+        seat_index,
+        label: null,
+        status: "completed",
+      });
+      const harness = makeHarness({
+        waves: [
+          { waveId: "a", members: [member(first, "task:first", 0)] },
+          {
+            waveId: "b",
+            members: [member(second, "task:second", 0), member(first, "task:again", 1)],
+          },
+        ],
+        cleanupChild: (id) =>
+          makeChildProjection(id, { worktreePath: `/managed/${id}`, branch: "feature" }),
+        taskFolders: {
+          cleanupMerged: (input) =>
+            Effect.sync(() => {
+              removed.push(input.worktreePath);
+              return {
+                checkouts: [{ path: input.worktreePath, status: "removed" as const }],
+                branches: [],
+              };
+            }),
+        },
+      });
+      return Effect.gen(function* () {
+        const failed = yield* Effect.exit(runCleanupBatch(harness, { waveIds: ["a", "missing"] }));
+        expectTypedFailure(failed, {
+          code: "invalid_request",
+          message: "No wave with id or clientRequestId missing on this thread.",
+        });
+        expect(removed).toEqual([]);
+        const result = yield* runCleanupBatch(harness, { waveIds: ["a", "b", "a"] });
+        expect(result.children.map((row) => row.taskId)).toEqual(["task:first", "task:second"]);
+        expect(removed).toEqual([`/managed/${first}`, `/managed/${second}`]);
       });
     },
   );

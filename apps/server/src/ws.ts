@@ -1770,7 +1770,7 @@ export const layerWsRpc = (
                 }),
             ),
           ),
-        [ORCHESTRATION_V2_WS_METHODS.launchThread]: (input) =>
+        [ORCHESTRATION_V2_WS_METHODS.launchThread]: ({ compactReceipt, ...input }) =>
           Effect.annotateCurrentSpan({
             "orchestration_v2.command_id": input.commandId,
             "orchestration_v2.project_id": input.projectId,
@@ -1799,10 +1799,14 @@ export const layerWsRpc = (
                     ),
                 )
                 .pipe(
-                  Effect.map((result) => ({
-                    ...result,
-                    projection: projectThreadProjectionForWire(result.projection),
-                  })),
+                  Effect.map(({ projection, ...receipt }) =>
+                    compactReceipt
+                      ? {
+                          ...receipt,
+                          preparing: projection.runs.some((run) => run.status === "preparing"),
+                        }
+                      : { ...receipt, projection: projectThreadProjectionForWire(projection) },
+                  ),
                   Effect.mapError((cause) => {
                     const operation =
                       cause._tag === "ThreadLaunchError"

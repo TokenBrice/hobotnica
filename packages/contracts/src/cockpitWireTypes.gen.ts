@@ -6306,17 +6306,25 @@ export interface WireOrchestrationV2ThreadLaunchInput {
     readonly suppressedRosterIds?: ReadonlyArray<string>;
   };
   readonly creationSource?: WireOrchestrationV2CreationSource;
+  readonly compactReceipt?: true;
   readonly reuseExistingThread?: boolean;
   readonly generateTitle?: boolean;
   readonly selectionSource?: "default" | "explicit";
 }
 
-export interface WireOrchestrationV2ThreadLaunchResult {
-  readonly threadId: string;
-  readonly projection: WireOrchestrationV2ThreadProjection;
-  readonly resumed: boolean;
-  readonly sequence?: number;
-}
+export type WireOrchestrationV2ThreadLaunchResult =
+  | {
+      readonly threadId: string;
+      readonly preparing: boolean;
+      readonly resumed: boolean;
+      readonly sequence?: number;
+    }
+  | {
+      readonly threadId: string;
+      readonly projection: WireOrchestrationV2ThreadProjection;
+      readonly resumed: boolean;
+      readonly sequence?: number;
+    };
 
 export interface WireOrchestrationV2SearchThreadsInput {
   readonly query: string;

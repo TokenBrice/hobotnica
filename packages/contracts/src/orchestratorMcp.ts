@@ -252,7 +252,7 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   isolation: Schema.optional(
     Isolation.annotate({
       description:
-        "Shared checkout or new worktree. Pass file contents or in-worktree paths to confined children. Before writing briefs, check orchestrator_capabilities.worktreeSetup. Omit duplicate install steps when the setup script runs (parallel or blocking).",
+        "Give confined children contents or in-worktree paths. Skip installs covered by a parallel or blocking setup script.",
     }),
   ),
   mode: Schema.optional(
