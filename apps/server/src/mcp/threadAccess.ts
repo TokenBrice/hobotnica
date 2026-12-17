@@ -123,7 +123,11 @@ const withRetryClientRequestIdHint = (message: string) =>
     : `${message} Use a new clientRequestId when retrying.`;
 
 /** The one mapping from a refused orchestration command to an MCP failure. */
-export const dispatchRejectionFailure = (error: { readonly _tag: string }, message: string) => {
+export const dispatchRejectionFailure = (
+  error: { readonly _tag: string },
+  message: string,
+  supportsClientRequestId = true,
+) => {
   const reason = isDispatchError(error)
     ? error.reason
     : // A recorded refusal replays identically for the same command ID; replayed
@@ -133,7 +137,9 @@ export const dispatchRejectionFailure = (error: { readonly _tag: string }, messa
       : undefined;
   return new OrchestratorMcpFailure({
     message:
-      reason === "busy" || reason === "conflict" ? withRetryClientRequestIdHint(message) : message,
+      supportsClientRequestId && (reason === "busy" || reason === "conflict")
+        ? withRetryClientRequestIdHint(message)
+        : message,
     causeTag: error._tag,
     ...(reason === undefined
       ? { code: "orchestration_error" }
@@ -143,6 +149,7 @@ export const dispatchRejectionFailure = (error: { readonly _tag: string }, messa
 
 export const dispatchFailure = (
   error: OrchestratorV2Error | ThreadManagement.ThreadManagementProviderInstanceDisabledError,
+  { supportsClientRequestId = false } = {},
 ) =>
   error._tag === "ThreadManagementProviderInstanceDisabledError" ||
   error._tag === "OrchestratorProviderSelectionBusyError"
@@ -151,7 +158,11 @@ export const dispatchFailure = (
           error._tag === "OrchestratorCommandRejectedError") &&
         typeof error.cause === "string" &&
         error.cause.length > 0
-      ? dispatchRejectionFailure(error, Array.from(error.cause).slice(0, 1000).join(""))
+      ? dispatchRejectionFailure(
+          error,
+          Array.from(error.cause).slice(0, 1000).join(""),
+          supportsClientRequestId,
+        )
       : unavailable();
 
 export interface CallerLimits {

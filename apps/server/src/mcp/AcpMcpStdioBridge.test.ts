@@ -419,6 +419,30 @@ describe("AcpMcpStdioBridge", () => {
     }),
   );
 
+  it.effect("rejects a second initialize and deletes the original HTTP session", () =>
+    Effect.gen(function* () {
+      const deleted: string[] = [];
+      let connections = 0;
+      const { input, written, bridge } = makeHarness(async (request) => {
+        if (request.method === "DELETE") {
+          deleted.push(request.headers.get("mcp-session-id")!);
+          return new Response(null, { status: 204 });
+        }
+        const { id } = (await request.json()) as { id: number };
+        return Response.json(
+          { jsonrpc: "2.0", id, result: { protocolVersion: "2025-06-18" } },
+          { headers: { "mcp-session-id": `session-${++connections}` } },
+        );
+      });
+      input.write('{"jsonrpc":"2.0","id":1,"method":"initialize"}\n');
+      input.end('{"jsonrpc":"2.0","id":2,"method":"initialize"}\n');
+      yield* bridge;
+      expect(connections).toBe(1);
+      expect(JSON.parse(written[1]!)).toMatchObject({ id: 2, error: { code: -32600 } });
+      expect(deleted).toEqual(["session-1"]);
+    }),
+  );
+
   it.effect("reinitializes a stale HTTP session and retries the rejected request once", () =>
     Effect.gen(function* () {
       const replayed = yield* Deferred.make<void>();

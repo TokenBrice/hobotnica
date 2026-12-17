@@ -329,6 +329,10 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
     )(
       function* (line: string, envelope: JsonRpcEnvelope) {
         const initialize = envelope.method === "initialize";
+        if (initialize && sessionId !== null) {
+          if (envelope.id === undefined) return;
+          return yield* respondWithError(envelope.id, "MCP session already initialized.", -32600);
+        }
         if (initialize) initializeMessage = envelope;
         const sentSessionId = sessionId;
         let response = yield* post(

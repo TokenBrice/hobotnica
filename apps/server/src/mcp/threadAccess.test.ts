@@ -171,7 +171,8 @@ it.each(REASON_FAILURES)(
       row.reason === "busy" || row.reason === "conflict"
         ? "Thread thread:a is still running. Stop it first, then settle. Use a new clientRequestId when retrying."
         : "Thread thread:a is still running. Stop it first, then settle.";
-    expect(dispatchFailure(error).message).toBe(expectedMessage);
+    expect(dispatchFailure(error).message).toBe(error.cause);
+    expect(dispatchFailure(error, { supportsClientRequestId: true }).message).toBe(expectedMessage);
   },
 );
 

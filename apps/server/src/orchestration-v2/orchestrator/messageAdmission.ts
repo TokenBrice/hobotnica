@@ -1,3 +1,4 @@
+import * as NodeUtil from "node:util";
 import { usageLimitBlockedRun } from "@hobotnica/shared/orchestrationV2ThreadError";
 import {
   isProviderNativeSubagentThread,
@@ -349,6 +350,10 @@ export const makeMessageAdmission = (ctx: OrchestratorServices & OrchestratorCor
         "invalid",
         `Run ${command.runId} was stopped and takes no result.`,
       );
+    }
+    if (run.output !== undefined) {
+      if (NodeUtil.isDeepStrictEqual(run.output.value, command.value)) return;
+      return yield* reject(command, "invalid", "This run already accepted a different result.");
     }
     const now = yield* DateTime.now;
     yield* emit(
