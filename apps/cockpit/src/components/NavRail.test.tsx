@@ -3545,7 +3545,7 @@ describe("NavRail ArmMeter, ProjectSwitcher, and Needs You badge", () => {
     expect(document.activeElement).toBe(reopenedCollapseBtn);
   });
 
-  it("shows away failed commands as ordinary updates instead of a failure counter on sidebar cards", () => {
+  it("omits away reply and update counters from sidebar cards", () => {
     const baseRow = {
       position: 0,
       sourceThreadId: "t-away",
@@ -3615,10 +3615,7 @@ describe("NavRail ArmMeter, ProjectSwitcher, and Needs You badge", () => {
     });
 
     const card = container.querySelector<HTMLElement>('[data-thread-card="t-away"]')!;
-    const badge = card.querySelector<HTMLElement>("[data-thread-changes]")!;
-    expect(badge).not.toBeNull();
-    expect(badge.dataset.threadChanges).toBe("updates");
-    expect(badge.textContent).toBe("1 update");
-    expect(badge.textContent).not.toMatch(/failure/i);
+    expect(card.querySelector("[data-thread-changes]")).toBeNull();
+    expect(card.textContent).not.toMatch(/new repl|update|failure/i);
   });
 });

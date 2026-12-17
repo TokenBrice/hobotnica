@@ -567,18 +567,13 @@
   }
 }
 
-/* The same priority and tone on the hidden pane tab and its library row. */
-.syn-pane-tab [data-thread-changes],
-.nav-changes {
+/* Unread change tone on hidden pane tabs. */
+.syn-pane-tab [data-thread-changes] {
   color: var(--pane-signal, var(--syn-cyan));
   display: inline-flex;
   align-items: center;
   gap: 5px;
   font-variant-numeric: tabular-nums;
-}
-.nav-changes {
-  font: 500 11px/1.4 var(--font-mono);
-  margin-block-start: 2px;
 }
 [data-thread-changes]::before {
   content: "";

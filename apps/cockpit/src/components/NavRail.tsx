@@ -1,4 +1,3 @@
-import { useChangeBadge } from "./threadChanges.ts";
 import { SHORTCUT } from "../state/workspaceShortcuts.ts";
 import type {
   WireOrchestrationProjectShell,
@@ -651,7 +650,6 @@ const ThreadCard = memo(function ThreadCard({
       : 0,
   );
   const plan = useThreadPlanReadout(thread.id);
-  const change = useChangeBadge(thread.id);
   const effectiveActiveChildCount = Math.max(
     activeSubagentCount,
     telemetrySummary?.activeCount ?? 0,
@@ -703,11 +701,8 @@ const ThreadCard = memo(function ThreadCard({
       hasGitHobotnicaDraft={hasGitHobotnicaDraft}
       providerDriverByInstanceId={providerDriverByInstanceId}
       plan={plan}
-      change={change}
       isSelected={isSelected}
       showPortrait={showPortrait}
-      isRenaming={isRenaming}
-      confirmDelete={confirmDelete}
       statusSlotVisibilityClass={statusSlotVisibilityClass}
       canReview={canReview}
       reviewAriaLabel={reviewAriaLabel}

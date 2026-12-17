@@ -28,7 +28,6 @@ import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { selectNavPlanReadoutOrEmpty, type NavPlanReadout } from "./navThreadPlan.ts";
 import { ProjectFavicon } from "./ProjectFavicon.tsx";
 import { ProviderIcon, resolveProviderIconKey } from "./ProviderIcons.tsx";
-import { useChangeBadge } from "./threadChanges.ts";
 
 const MINUTE_TICK_MS = 60_000;
 // Seams stop reading as steps past this count; the trace then draws as one continuous run.
@@ -479,11 +478,8 @@ export interface ThreadCardBodyProps {
   readonly hasGitHobotnicaDraft: boolean;
   readonly providerDriverByInstanceId: ReadonlyMap<string, string>;
   readonly plan: NavPlanReadout | null;
-  readonly change: ReturnType<typeof useChangeBadge>;
   readonly isSelected: boolean;
   readonly showPortrait?: boolean | undefined;
-  readonly isRenaming?: boolean | undefined;
-  readonly confirmDelete?: boolean | undefined;
   readonly statusSlotVisibilityClass?: string | undefined;
   readonly canReview?: boolean | undefined;
   readonly reviewAriaLabel?: string | undefined;
@@ -508,11 +504,8 @@ export function ThreadCardBody({
   hasGitHobotnicaDraft,
   providerDriverByInstanceId,
   plan,
-  change,
   isSelected,
   showPortrait = false,
-  isRenaming = false,
-  confirmDelete = false,
   statusSlotVisibilityClass = "",
   canReview = false,
   reviewAriaLabel,
@@ -594,11 +587,6 @@ export function ThreadCardBody({
         )}
       </div>
 
-      {change && !isRenaming && !confirmDelete ? (
-        <span data-thread-changes={change.tone} className="nav-changes" title={change.description}>
-          {change.label}
-        </span>
-      ) : null}
       {hasMetaRow ? (
         <div className="nav-thread-meta mt-1 text-2xs">
           {hasGitHobotnicaDraft ? (
@@ -741,7 +729,6 @@ export const OrchestratorThreadCard = memo(function OrchestratorThreadCard({
 }: OrchestratorThreadCardProps) {
   const { thread, status } = system.thread;
   const plan = useThreadPlanReadout(thread.id);
-  const change = useChangeBadge(thread.id);
   const hasGitHobotnicaDraft = useCockpitStore((state) =>
     state.pendingGitHobotnicaDrafts.some((draft) => draft.targetThreadId === thread.id),
   );
@@ -791,7 +778,6 @@ export const OrchestratorThreadCard = memo(function OrchestratorThreadCard({
         hasGitHobotnicaDraft={hasGitHobotnicaDraft}
         providerDriverByInstanceId={providerDriverByInstanceId}
         plan={plan}
-        change={change}
         isSelected={isSelected}
       />
     </button>

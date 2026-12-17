@@ -988,7 +988,7 @@ describe("ConstellationView", () => {
     expect(container.textContent).toContain("Worker 12");
   });
 
-  it("omits away failure counters from constellation thread cards", () => {
+  it("omits away reply and update counters from constellation thread cards", () => {
     seedFleet();
     const baseRow = {
       position: 0,
@@ -1045,10 +1045,7 @@ describe("ConstellationView", () => {
     const plate = container.querySelector<HTMLElement>(
       '[data-constellation-plate="true"][data-thread-id="alpha-run"]',
     )!;
-    const badge = plate.querySelector<HTMLElement>("[data-thread-changes]")!;
-    expect(badge).not.toBeNull();
-    expect(badge.dataset.threadChanges).toBe("updates");
-    expect(badge.textContent).toBe("1 update");
-    expect(badge.textContent).not.toMatch(/failure/i);
+    expect(plate.querySelector("[data-thread-changes]")).toBeNull();
+    expect(plate.textContent).not.toMatch(/new repl|update|failure/i);
   });
 });
