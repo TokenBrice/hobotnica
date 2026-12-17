@@ -159,33 +159,55 @@ export function resolveAttachmentPath(input: {
   });
 }
 
-export function resolveAttachmentPathById(input: {
+interface AttachmentLookup {
   readonly attachmentsDir: string;
   readonly attachmentId: string;
-}): string | null {
+}
+
+function* attachmentPathsById(input: AttachmentLookup) {
   const normalizedId = normalizeAttachmentRelativePath(input.attachmentId);
-  if (!normalizedId || normalizedId.includes("/") || normalizedId.includes(".")) {
-    return null;
-  }
-  const fileExtension = parseAttachmentFileExtension(normalizedId);
-  if (fileExtension) {
+  if (!normalizedId || normalizedId.includes("/") || normalizedId.includes(".")) return;
+
+  const extension = parseAttachmentFileExtension(normalizedId);
+  for (const suffix of extension ? [`.${extension}`] : ATTACHMENT_FILENAME_EXTENSIONS) {
     const filePath = resolveAttachmentRelativePath({
       attachmentsDir: input.attachmentsDir,
-      relativePath: `${normalizedId}.${fileExtension.toLowerCase()}`,
+      relativePath: `${normalizedId}${suffix}`,
     });
-    return filePath && NodeFS.existsSync(filePath) ? filePath : null;
+    if (filePath) yield filePath;
   }
-  for (const extension of ATTACHMENT_FILENAME_EXTENSIONS) {
-    const maybePath = resolveAttachmentRelativePath({
-      attachmentsDir: input.attachmentsDir,
-      relativePath: `${normalizedId}${extension}`,
-    });
-    if (maybePath && NodeFS.existsSync(maybePath)) {
-      return maybePath;
-    }
+}
+
+export function resolveAttachmentPathById(input: AttachmentLookup): string | null {
+  for (const path of attachmentPathsById(input)) {
+    if (NodeFS.existsSync(path)) return path;
   }
   return null;
 }
+
+export const resolveAttachmentFileById = Effect.fn("AttachmentStore.resolveAttachmentFileById")(
+  function* (input: AttachmentLookup) {
+    const fs = yield* FileSystem.FileSystem;
+    for (const path of attachmentPathsById(input)) {
+      const info = yield* fs.stat(path).pipe(
+        Effect.catchIf(
+          (error) => error.reason._tag === "NotFound",
+          () => Effect.succeed(null),
+        ),
+        Effect.tapError((cause) =>
+          Effect.logError("Failed to inspect attachment asset.", {
+            attachmentId: input.attachmentId,
+            path,
+            cause,
+          }),
+        ),
+        Effect.orElseSucceed(() => null),
+      );
+      if (info !== null) return info.type === "File" ? path : null;
+    }
+    return null;
+  },
+);
 
 export type AttachmentClaimPlan =
   | {

@@ -1,3 +1,5 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Effect Digest only hashes whole buffers.
+import * as NodeCrypto from "node:crypto";
 import type { AssetCreateMarkdownMediaUrlsInput, AssetResource } from "@hobotnica/contracts";
 import {
   AssetAttachmentNotFoundError,
@@ -39,9 +41,7 @@ import {
   toolOutputImages,
 } from "@hobotnica/shared/toolOutput";
 import * as Clock from "effect/Clock";
-import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
-import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -51,9 +51,10 @@ import * as Stream from "effect/Stream";
 import { base64UrlDecodeUtf8, base64UrlEncode } from "../security/utils.ts";
 import * as AssetSigner from "./AssetSigner.ts";
 import { makeIsServerInternalPath } from "../security/serverInternalPaths.ts";
-import { parseAttachmentFileExtension, resolveAttachmentPathById } from "../attachmentStore.ts";
+import { parseAttachmentFileExtension, resolveAttachmentFileById } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import type { ProjectionRecords } from "../orchestration-v2/ProjectionStore.ts";
 import { redactProviderFailureText } from "@hobotnica/provider-core/server/failure";
 import { chatMarkdownImageSources } from "@hobotnica/shared/markdownText";
 import { expandHomePath } from "@hobotnica/provider-core/server/pathExpansion";
@@ -69,6 +70,8 @@ import {
   openMediaFile,
   readMediaFileBytes,
   realPathWithoutNativeResolver,
+  statMediaFile,
+  streamMediaFile,
   type OpenMediaFile,
 } from "./MediaFile.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -100,6 +103,7 @@ const ASSET_TOKEN_TTL_MS = 60 * 60 * 1000;
 const MARKDOWN_MEDIA_TTL_MS = 45 * 60 * 1000;
 const ANTIGRAVITY_NATIVE_SESSION_ID = /^[A-Za-z0-9-]{1,64}$/;
 const MAX_ANTIGRAVITY_SUBAGENT_BRAIN_ROOTS = 64;
+const ANTIGRAVITY_LOOKUP_CONCURRENCY = 4;
 const PROJECT_FAVICON_TOKEN_BUCKET_MS = 30 * 60 * 1000;
 const HTML_ATTACHMENT_TOKEN_BUCKET_MS = 30 * 60 * 1000;
 const PROJECT_FAVICON_VERSION_PREFIX = "v";
@@ -314,6 +318,25 @@ export const readMcpAppHtml = Effect.fn("AssetAccess.readMcpAppHtml")(function* 
   return bytes;
 });
 
+function isCanonicalImageBase64(value: string): boolean {
+  const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
+  const length = value.length - padding;
+  if (length === 0 || (padding > 0 && value.length % 4 !== 0)) return false;
+  if (/[^A-Za-z0-9+/_-]/.test(value.slice(0, length))) return false;
+
+  // Buffer accepts both alphabets but ignores nonzero unused bits in the last sextet.
+  switch (length % 4) {
+    case 0:
+      return true;
+    case 2:
+      return "AQgw".includes(value[length - 1]!);
+    case 3:
+      return "AEIMQUYcgkosw048".includes(value[length - 1]!);
+    default:
+      return false;
+  }
+}
+
 const readToolOutputImage = Effect.fn("AssetAccess.readToolOutputImage")(function* (input: {
   readonly threadId: ThreadId;
   readonly itemId: TurnItemId;
@@ -329,17 +352,47 @@ const readToolOutputImage = Effect.fn("AssetAccess.readToolOutputImage")(functio
     image.data.length > MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH
   )
     return null;
-  const base64 = image.data
-    .replace(/[\t\n\r ]/g, "")
-    .replaceAll("-", "+")
-    .replaceAll("_", "/");
-  const bytes = Buffer.from(base64, "base64");
-  // Older storage caps could leave the truncation marker inside the image's base64 field.
-  const encoded = bytes.toString("base64");
-  return bytes.length > 0 && (encoded === base64 || encoded.replace(/=+$/, "") === base64)
-    ? { mimeType: image.mimeType, bytes }
-    : null;
+  const base64 = image.data.replace(/[\t\n\r ]/g, "");
+  // Older storage caps could leave a truncation marker inside the image's base64 field.
+  return isCanonicalImageBase64(base64) ? { mimeType: image.mimeType, base64 } : null;
 });
+
+function toolImageDimensions(base64: string) {
+  const headerLength = Math.ceil(IMAGE_DIMENSIONS_HEADER_BYTES / 3) * 4;
+  const header = Buffer.from(base64.slice(0, headerLength), "base64");
+  const dimensions = readImageDimensions(header);
+  // JPEG frame headers can follow arbitrarily many metadata segments.
+  return dimensions === null &&
+    base64.length > headerLength &&
+    header[0] === 0xff &&
+    header[1] === 0xd8
+    ? readImageDimensions(Buffer.from(base64, "base64"))
+    : dimensions;
+}
+
+const projectFaviconRevision = Effect.fn("AssetAccess.projectFaviconRevision")(function* (
+  filePath: string,
+) {
+  const file = yield* openMediaFile(filePath);
+  if (!file) return null;
+  const hash = NodeCrypto.createHash("sha256");
+  const size = file.info.size;
+  if (size > 0n) {
+    const stream = streamMediaFile(file, 0n, size);
+    if (!stream) return null;
+    const bytesRead = yield* Stream.runFold(
+      stream,
+      () => 0n,
+      (total, chunk) => {
+        hash.update(chunk);
+        return total + BigInt(chunk.byteLength);
+      },
+    );
+    if (bytesRead !== size) return null;
+  }
+  const after = yield* statMediaFile(filePath, file);
+  return mediaFileRevision(after) === mediaFileRevision(file.info) ? hash.digest("hex") : null;
+}, Effect.scoped);
 
 // Browsers cannot draw .icns; serve its embedded PNG.
 const projectFaviconAsset = Effect.fn("AssetAccess.projectFaviconAsset")(function* (
@@ -811,7 +864,7 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
     }
     case "attachment": {
       const config = yield* ServerConfig.ServerConfig;
-      const attachmentPath = resolveAttachmentPathById({
+      const attachmentPath = yield* resolveAttachmentFileById({
         attachmentsDir: config.attachmentsDir,
         attachmentId: input.resource.attachmentId,
       });
@@ -942,26 +995,14 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
               expiresAt,
             };
       if (sourceFaviconPath && canonicalFaviconPath) {
-        const digest = yield* Digest.Digest;
-        const faviconBytes = yield* fileSystem.readFile(canonicalFaviconPath).pipe(
+        const revision = yield* projectFaviconRevision(canonicalFaviconPath).pipe(
           Effect.mapError(
-            (cause) =>
-              new AssetProjectFaviconInspectionError({
-                resource: input.resource,
-                cause,
-              }),
+            (cause) => new AssetProjectFaviconInspectionError({ resource: input.resource, cause }),
           ),
         );
-        const revision = yield* digest.digest(Digest.sha256, faviconBytes).pipe(
-          Effect.map(Hex.encode),
-          Effect.mapError(
-            (cause) =>
-              new AssetProjectFaviconInspectionError({
-                resource: input.resource,
-                cause,
-              }),
-          ),
-        );
+        if (revision === null) {
+          return yield* new AssetProjectFaviconNotFoundError({ resource: input.resource });
+        }
         fileName = `${PROJECT_FAVICON_VERSION_PREFIX}${revision}-${path.basename(sourceFaviconPath)}`;
       } else {
         fileName = PROJECT_FAVICON_FALLBACK_MARKER;
@@ -986,7 +1027,7 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
         expiresAt,
       };
       fileName = `image-${input.resource.index + 1}.${image.mimeType.slice("image/".length)}`;
-      imageDimensions = readImageDimensions(image.bytes);
+      imageDimensions = toolImageDimensions(image.base64);
       break;
     }
     case "environment-theme-background": {
@@ -1065,6 +1106,118 @@ const signAssetUrl = Effect.fn("AssetAccess.signAssetUrl")(function* (
   };
 });
 
+const resolveAntigravityBrainRoots = Effect.fn("AssetAccess.resolveAntigravityBrainRoots")(
+  function* (ownerRecords: ProjectionRecords<"providerThreads" | "attempts">) {
+    const path = yield* Path.Path;
+    const fs = yield* FileSystem.FileSystem;
+    const config = yield* ServerConfig.ServerConfig;
+    const antigravityProviderThreadIds = new Set<string>();
+    const antigravitySessions = new Map<
+      string,
+      {
+        readonly providerInstanceId: (typeof ownerRecords.providerThreads)[number]["providerInstanceId"];
+        readonly sessionId: string;
+      }
+    >();
+    for (const providerThread of ownerRecords.providerThreads) {
+      if (providerThread.driver !== "antigravity") continue;
+      antigravityProviderThreadIds.add(providerThread.id);
+      const nativeId = providerThread.nativeThreadRef?.nativeId;
+      if (nativeId != null && ANTIGRAVITY_NATIVE_SESSION_ID.test(nativeId)) {
+        antigravitySessions.set(`${providerThread.providerInstanceId}\0${nativeId}`, {
+          providerInstanceId: providerThread.providerInstanceId,
+          sessionId: nativeId,
+        });
+      }
+    }
+    for (const attempt of ownerRecords.attempts) {
+      if (!antigravityProviderThreadIds.has(attempt.providerThreadId)) continue;
+      const nativeId = attempt.nativeThreadId;
+      if (nativeId !== undefined && ANTIGRAVITY_NATIVE_SESSION_ID.test(nativeId)) {
+        antigravitySessions.set(`${attempt.providerInstanceId}\0${nativeId}`, {
+          providerInstanceId: attempt.providerInstanceId,
+          sessionId: nativeId,
+        });
+      }
+    }
+    const sessions = Array.from(antigravitySessions.values());
+    const profiles = new Map(
+      yield* Effect.forEach(
+        new Set(sessions.map((session) => session.providerInstanceId)),
+        Effect.fnUntraced(function* (instanceId) {
+          const directories = yield* resolveAntigravityInstanceDirectories(
+            config.stateDir,
+            instanceId,
+          );
+          const canonical = yield* Effect.promise(() =>
+            antigravityProfileRoot(directories.profile),
+          );
+          return [
+            instanceId,
+            canonical === undefined
+              ? null
+              : { named: path.resolve(directories.profile), canonical },
+          ] as const;
+        }),
+        { concurrency: ANTIGRAVITY_LOOKUP_CONCURRENCY },
+      ),
+    );
+    type Root = { readonly named: string; readonly canonical: string };
+    const managedRoot = Effect.fnUntraced(function* (profile: Root, sessionId: string) {
+      const segments = ["antigravity-acp", "brain", sessionId];
+      const managed = yield* Effect.promise(() =>
+        antigravityManagedPath(profile.canonical, segments, "directory"),
+      );
+      return managed && { named: path.join(profile.named, ...segments), canonical: managed.path };
+    });
+    const inventories = yield* Effect.forEach(
+      sessions,
+      Effect.fnUntraced(function* ({ providerInstanceId, sessionId }) {
+        const profile = profiles.get(providerInstanceId);
+        if (!profile) return null;
+        const root = yield* managedRoot(profile, sessionId);
+        if (!root) return null;
+        const subagentsDir = yield* Effect.promise(() =>
+          antigravityManagedPath(
+            profile.canonical,
+            ["antigravity-acp", "brain", sessionId, ".system_generated", "subagents"],
+            "directory",
+          ),
+        );
+        const children: string[] = [];
+        if (subagentsDir) {
+          const entries = yield* fs
+            .readDirectory(subagentsDir.path)
+            .pipe(Effect.orElseSucceed(() => []));
+          for (const name of entries) {
+            if (children.length >= MAX_ANTIGRAVITY_SUBAGENT_BRAIN_ROOTS) break;
+            if (!name.endsWith(".json")) continue;
+            const childId = name.slice(0, -5);
+            if (ANTIGRAVITY_NATIVE_SESSION_ID.test(childId)) children.push(childId);
+          }
+        }
+        return { profile, root, children };
+      }),
+      { concurrency: ANTIGRAVITY_LOOKUP_CONCURRENCY },
+    );
+    // Preserve session order: a root already admitted as a child does not grant its children.
+    const roots = new Map<string, Root>();
+    for (const entry of inventories) {
+      if (!entry || roots.has(entry.root.canonical)) continue;
+      roots.set(entry.root.canonical, entry.root);
+      const children = yield* Effect.forEach(
+        entry.children,
+        (id) => managedRoot(entry.profile, id),
+        { concurrency: ANTIGRAVITY_LOOKUP_CONCURRENCY },
+      );
+      for (const child of children) {
+        if (child && !roots.has(child.canonical)) roots.set(child.canonical, child);
+      }
+    }
+    return Array.from(roots.values());
+  },
+);
+
 export const issueMarkdownMediaUrls = Effect.fn("AssetAccess.issueMarkdownMediaUrls")(function* ({
   threadId,
   messageId,
@@ -1094,8 +1247,26 @@ export const issueMarkdownMediaUrls = Effect.fn("AssetAccess.issueMarkdownMediaU
           }),
         )
       : undefined;
+  const path = yield* Path.Path;
+  const candidates = paths.flatMap((requested) => {
+    if (
+      (inheritedPaths !== undefined && !inheritedPaths.has(requested)) ||
+      requested.includes("\0") ||
+      isNetworkPath(requested) ||
+      !path.isAbsolute(requested)
+    )
+      return [];
+    const named = path.resolve(requested);
+    const extension = path.extname(named).toLowerCase();
+    if (!/^\.(?:png|jpe?g|webp|gif)$/.test(extension)) return [];
+    return [{ requested, named, extension }];
+  });
+  if (candidates.length === 0) return [];
+  const needsBrainRoots = candidates.some(({ named }) =>
+    /[\\/]antigravity-acp[\\/]brain[\\/]/i.test(named),
+  );
   const ownerRecords = yield* orchestrator
-    .getThreadRecords(item.threadId, ["providerThreads", "attempts"])
+    .getThreadRecords(item.threadId, needsBrainRoots ? ["providerThreads", "attempts"] : [])
     .pipe(Effect.mapError(resolutionError));
   const owner = ownerRecords.thread;
   const projects = yield* ProjectService.ProjectService;
@@ -1115,107 +1286,11 @@ export const issueMarkdownMediaUrls = Effect.fn("AssetAccess.issueMarkdownMediaU
       : []),
   ];
 
-  const path = yield* Path.Path;
   const fs = yield* FileSystem.FileSystem;
   const config = yield* ServerConfig.ServerConfig;
-  const antigravityProviderThreadIds = new Set<string>();
-  const antigravitySessions = new Map<
-    string,
-    {
-      readonly providerInstanceId: (typeof ownerRecords.providerThreads)[number]["providerInstanceId"];
-      readonly sessionId: string;
-    }
-  >();
-  for (const providerThread of ownerRecords.providerThreads) {
-    if (providerThread.driver !== "antigravity") continue;
-    antigravityProviderThreadIds.add(providerThread.id);
-    const nativeId = providerThread.nativeThreadRef?.nativeId;
-    if (nativeId != null && ANTIGRAVITY_NATIVE_SESSION_ID.test(nativeId)) {
-      antigravitySessions.set(`${providerThread.providerInstanceId}\0${nativeId}`, {
-        providerInstanceId: providerThread.providerInstanceId,
-        sessionId: nativeId,
-      });
-    }
-  }
-  for (const attempt of ownerRecords.attempts) {
-    if (!antigravityProviderThreadIds.has(attempt.providerThreadId)) continue;
-    const nativeId = attempt.nativeThreadId;
-    if (nativeId !== undefined && ANTIGRAVITY_NATIVE_SESSION_ID.test(nativeId)) {
-      antigravitySessions.set(`${attempt.providerInstanceId}\0${nativeId}`, {
-        providerInstanceId: attempt.providerInstanceId,
-        sessionId: nativeId,
-      });
-    }
-  }
-  const antigravityBrainRoots: Array<{ readonly named: string; readonly canonical: string }> = [];
-  if (antigravitySessions.size > 0) {
-    const profileByInstance = new Map<
-      string,
-      { readonly named: string; readonly canonical: string } | null
-    >();
-    const seenBrainRoots = new Set<string>();
-    const addManagedBrainRoot = Effect.fnUntraced(function* (
-      profileNamed: string,
-      profileCanonical: string,
-      sessionId: string,
-    ) {
-      const managed = yield* Effect.promise(() =>
-        antigravityManagedPath(
-          profileCanonical,
-          ["antigravity-acp", "brain", sessionId],
-          "directory",
-        ),
-      );
-      if (managed === undefined || seenBrainRoots.has(managed.path)) return undefined;
-      seenBrainRoots.add(managed.path);
-      const entry = {
-        named: path.join(profileNamed, "antigravity-acp", "brain", sessionId),
-        canonical: managed.path,
-      };
-      antigravityBrainRoots.push(entry);
-      return entry;
-    });
-    for (const { providerInstanceId, sessionId } of antigravitySessions.values()) {
-      let profile = profileByInstance.get(providerInstanceId);
-      if (profile === undefined) {
-        const directories = yield* resolveAntigravityInstanceDirectories(
-          config.stateDir,
-          providerInstanceId,
-        );
-        const profileCanonical = yield* Effect.promise(() =>
-          antigravityProfileRoot(directories.profile),
-        );
-        profile =
-          profileCanonical === undefined
-            ? null
-            : { named: path.resolve(directories.profile), canonical: profileCanonical };
-        profileByInstance.set(providerInstanceId, profile);
-      }
-      if (profile === null) continue;
-      const rootEntry = yield* addManagedBrainRoot(profile.named, profile.canonical, sessionId);
-      if (rootEntry === undefined) continue;
-      const subagentsDir = yield* Effect.promise(() =>
-        antigravityManagedPath(
-          profile.canonical,
-          ["antigravity-acp", "brain", sessionId, ".system_generated", "subagents"],
-          "directory",
-        ),
-      );
-      if (subagentsDir === undefined) continue;
-      const entries = yield* fs
-        .readDirectory(subagentsDir.path)
-        .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
-      let childCount = 0;
-      for (const name of entries) {
-        if (childCount >= MAX_ANTIGRAVITY_SUBAGENT_BRAIN_ROOTS) break;
-        if (!name.endsWith(".json")) continue;
-        const childId = name.slice(0, -5);
-        if (!ANTIGRAVITY_NATIVE_SESSION_ID.test(childId)) continue;
-        childCount += 1;
-        yield* addManagedBrainRoot(profile.named, profile.canonical, childId);
-      }
-    }
-  }
+  const antigravityBrainRoots = needsBrainRoots
+    ? yield* resolveAntigravityBrainRoots(ownerRecords)
+    : [];
   const isSystemGeneratedPath = (target: string, root: string) =>
     isWithinRoot(path, target, path.join(root, ".system_generated"));
   const artifactParent = path.resolve(config.browserArtifactsDir);
@@ -1235,18 +1310,8 @@ export const issueMarkdownMediaUrls = Effect.fn("AssetAccess.issueMarkdownMediaU
   );
   const expiresAt = (yield* Clock.currentTimeMillis) + MARKDOWN_MEDIA_TTL_MS;
 
-  return yield* Effect.forEach(paths, (requested) =>
+  return yield* Effect.forEach(candidates, ({ requested, named, extension }) =>
     Effect.gen(function* () {
-      if (
-        (inheritedPaths !== undefined && !inheritedPaths.has(requested)) ||
-        requested.includes("\0") ||
-        isNetworkPath(requested) ||
-        !path.isAbsolute(requested)
-      )
-        return null;
-      const named = path.resolve(requested);
-      const extension = path.extname(named).toLowerCase();
-      if (!/^\.(?:png|jpe?g|webp|gif)$/.test(extension)) return null;
       const owned = isWithinRoot(path, named, ownedDirectory);
       if (isWithinRoot(path, named, artifactParent) && (!owned || canonicalOwned === null))
         return null;
@@ -1331,34 +1396,19 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
 
   if (claims.kind === "attachment") {
     const config = yield* ServerConfig.ServerConfig;
-    const attachmentPath = resolveAttachmentPathById({
+    const attachmentPath = yield* resolveAttachmentFileById({
       attachmentsDir: config.attachmentsDir,
       attachmentId: claims.attachmentId,
     });
     if (!attachmentPath) return null;
-    const fileSystem = yield* FileSystem.FileSystem;
-    const info = yield* ProjectFaviconResolver.optionOnNotFound(
-      fileSystem.stat(attachmentPath),
-    ).pipe(
-      Effect.tapError((cause) =>
-        Effect.logError("Failed to inspect attachment asset.", {
-          attachmentId: claims.attachmentId,
-          path: attachmentPath,
-          cause,
-        }),
-      ),
-      Effect.orElseSucceed(() => Option.none()),
-    );
-    return Option.isSome(info) && info.value.type === "File"
-      ? ({
-          kind: "file",
-          path: attachmentPath,
-          ...(claims.download ? { download: true } : {}),
-          ...(claims.fileName !== undefined ? { fileName: claims.fileName } : {}),
-          ...(claims.mimeType !== undefined ? { mimeType: claims.mimeType } : {}),
-          ...(claims.renderIntent === "mcp-app" ? { renderIntent: "mcp-app" as const } : {}),
-        } satisfies ResolvedAsset)
-      : null;
+    return {
+      kind: "file",
+      path: attachmentPath,
+      ...(claims.download ? { download: true } : {}),
+      ...(claims.fileName !== undefined ? { fileName: claims.fileName } : {}),
+      ...(claims.mimeType !== undefined ? { mimeType: claims.mimeType } : {}),
+      ...(claims.renderIntent === "mcp-app" ? { renderIntent: "mcp-app" as const } : {}),
+    } satisfies ResolvedAsset;
   }
 
   if (claims.kind === "project-favicon") {
@@ -1399,7 +1449,13 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
       ),
       Effect.orElseSucceed(() => null),
     );
-    return image ? ({ kind: "bytes", ...image } satisfies ResolvedAsset) : null;
+    return image
+      ? ({
+          kind: "bytes",
+          mimeType: image.mimeType,
+          bytes: Buffer.from(image.base64, "base64"),
+        } satisfies ResolvedAsset)
+      : null;
   }
 
   if (claims.kind === "environment-theme-background") {
