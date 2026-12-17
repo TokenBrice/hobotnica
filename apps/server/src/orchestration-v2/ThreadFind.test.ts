@@ -760,6 +760,71 @@ describe("V2 thread find", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect(
+    "loads message tools only in Find batches and positions pages across skipped rows",
+    () =>
+      Effect.gen(function* () {
+        const projection = yield* setup;
+        yield* putItems(
+          Array.from({ length: 140 }, (_, i) =>
+            i % 2 === 0
+              ? item(`message-${i}`, i, "regular")
+              : {
+                  ...item(`tool-${i}`, i, ""),
+                  type: "dynamic_tool" as const,
+                  toolName: i === 3 ? "send_to_user" : "shell",
+                  input: {},
+                  output: { sentMessage: "needle" },
+                },
+          ),
+        );
+        const statements: string[] = [];
+        const observe = <A>(statement: Statement.Statement<A>) => {
+          statements.push(statement.compile()[0]);
+          return Effect.succeed(statement);
+        };
+        const find = (includeMessageTools?: true) =>
+          projection
+            .searchThread({
+              threadId,
+              query: "needle",
+              ...(includeMessageTools ? { includeMessageTools } : {}),
+            })
+            .pipe(Effect.provideService(Statement.CurrentTransformer, observe));
+        assert.equal((yield* find()).totalMatches, 0);
+        assert.isFalse(
+          statements.some((query) => query.includes("instr(item.payload_json, 'sentMessage')")),
+        );
+        assert.equal((yield* find(true)).totalMatches, 1);
+        assert.isFalse(
+          statements.some(
+            (query) =>
+              query.includes("WHERE turn_item_id =") &&
+              query.includes("SELECT payload_json FROM orchestration_v2_projection_turn_items"),
+          ),
+        );
+        const page = yield* projection
+          .getTimelinePage(threadId, {
+            view: "messages",
+            itemTypes: ["assistant_message"],
+            limit: 68,
+            beforePosition: 139,
+          })
+          .pipe(Effect.provideService(Statement.CurrentTransformer, observe));
+        assert.deepEqual(
+          page.items.map((row) => row.position),
+          Array.from({ length: 68 }, (_, i) => i * 2 + 4),
+        );
+        assert.isTrue(page.hasEarlier);
+        assert.isBelow(
+          statements.filter((query) =>
+            query.includes("COUNT(*) AS count FROM orchestration_v2_projection_turn_items"),
+          ).length,
+          4,
+        );
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("skips the empty-response fallback the timeline hides beside an HTML render", () =>
     Effect.gen(function* () {
       const projection = yield* setup;

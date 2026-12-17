@@ -15,7 +15,13 @@ import { TurnItemId } from "@hobotnica/contracts";
 import * as Effect from "effect/Effect";
 import type * as Statement from "effect/sql/Statement";
 import { DELEGATED_TASK_MESSAGE_CONDITION } from "../delegatedTaskMessage.ts";
-import { encodeThreadHistoryCursor } from "../threadHistoryPaging.ts";
+import { projectTurnItemForWire } from "../WireProjection.ts";
+import {
+  encodeThreadHistoryCursor,
+  projectedRowBoundedSnapshotEncodedBytes,
+  projectedRowEncodedBytes,
+  THREAD_HISTORY_PAGE_POLICY,
+} from "../threadHistoryPaging.ts";
 import {
   ProjectionStoreReadError,
   ProjectionStoreThreadNotFoundError,
@@ -264,7 +270,137 @@ export const makeCanonicalRecords = (ctx: Deps) => {
         readonly work_last_ordinal?: number | null;
         readonly work_item_count?: number | null;
       };
-      const boundedTurnItemRows: ReadonlyArray<WindowPayloadRow> =
+      // Decode items once for cohort ids and projection; repeated parsing duplicates retained tool output.
+      const decodeItem = Effect.fnUntraced(function* (row: WindowPayloadRow) {
+        const decoded = decodeTurnItemPayload(row.payload_json);
+        const item = !isolateUnreadable
+          ? yield* decoded
+          : yield* isolateDisplayRow(decoded, {
+              threadId,
+              itemId: row.turn_item_id,
+              record: "turn item",
+            });
+        if (item === null) return null;
+        return row.work_last_id == null ||
+          row.work_item_count == null ||
+          row.work_last_ordinal == null
+          ? item
+          : {
+              ...item,
+              deferredWork: {
+                cursor: encodeThreadHistoryCursor({
+                  snapshotSequence: 0,
+                  sourceThreadId: threadId,
+                  sourceItemId: TurnItemId.make(row.work_last_id),
+                  position: row.work_last_ordinal,
+                  inclusive: true,
+                }),
+                itemCount: row.work_item_count,
+                lastOrdinal: row.work_last_ordinal,
+              },
+            };
+      });
+
+      const readWindow = Effect.fnUntraced(function* (window: ProjectionWindow) {
+        const cold =
+          window.userTurnLimit !== undefined &&
+          window.historyAnchor === undefined &&
+          Number.isSafeInteger(window.rowLimit) &&
+          window.rowLimit > 0;
+        const candidates = yield* sql<
+          Omit<WindowPayloadRow, "payload_json"> & {
+            payload_json: string | null;
+            item_rowid: number;
+            type: OrchestrationV2TurnItem["type"];
+            payload_bytes: number;
+          }
+        >`
+          ${yield* retainedWindowRows(threadId, window)}
+          SELECT retained.item_rowid, retained.turn_item_id, item.type,
+            ${cold ? sql`NULL` : sql`item.payload_json`} AS payload_json,
+            octet_length(item.payload_json) AS payload_bytes, tail.turn_item_id AS work_last_id,
+            deferred.last_ordinal AS work_last_ordinal, deferred.item_count AS work_item_count
+          FROM retained
+          CROSS JOIN orchestration_v2_projection_turn_items AS item ON item.rowid = retained.item_rowid
+          LEFT JOIN deferred_work deferred ON deferred.run_id = item.run_id
+            AND deferred.first_ordinal = item.ordinal
+          LEFT JOIN orchestration_v2_projection_turn_items tail
+            ON tail.turn_item_id = (
+              SELECT turn_item_id FROM orchestration_v2_projection_turn_items
+              WHERE thread_id = item.thread_id AND ordinal = deferred.last_ordinal
+              ORDER BY turn_item_id DESC LIMIT 1
+            )
+          ORDER BY retained.ordinal ASC, retained.turn_item_id ASC
+        `;
+        if (!cold) {
+          const decoded = yield* Effect.forEach(candidates, (row) =>
+            decodeItem({ ...row, payload_json: row.payload_json! }),
+          );
+          return decoded.filter((item) => item !== null);
+        }
+        const newestFirst = candidates.toReversed();
+        // The wire pass charges local items twice and inherited items once.
+        const copies = window.requiredRunId === undefined ? 2 : 1;
+        const items: OrchestrationV2TurnItem[] = [];
+        let remaining: number = THREAD_HISTORY_PAGE_POLICY.maxEncodedBytes;
+        for (let start = 0; start < newestFirst.length;) {
+          // The first item may be a hidden watermark. Keep an overflow row for the
+          // cursor even if the first visible item alone exceeds the budget.
+          const dependenciesOnly = remaining < 0 && items.length >= 3;
+          let stop = dependenciesOnly ? newestFirst.length : start;
+          let estimate = 0;
+          let raw = 0;
+          while (stop < newestFirst.length) {
+            const row = newestFirst[stop]!;
+            raw += row.payload_bytes;
+            if (
+              stop > start &&
+              (raw > THREAD_HISTORY_PAGE_POLICY.maxEncodedBytes || estimate > remaining)
+            )
+              break;
+            stop++;
+            const omitsBody =
+              row.type === "command_execution" ||
+              row.type === "dynamic_tool" ||
+              row.type === "file_change";
+            estimate +=
+              copies * (omitsBody ? Math.min(row.payload_bytes, 1024) : row.payload_bytes);
+          }
+          // Interrupt requests are dependencies even when their turn is off screen.
+          const batch = dependenciesOnly
+            ? newestFirst.slice(start).filter((row) => row.type === "run_interrupt_request")
+            : newestFirst.slice(start, stop);
+          start = stop;
+          if (batch.length === 0) break;
+          const bodies = yield* sql<PayloadRow & { item_rowid: number }>`
+            SELECT item.rowid AS item_rowid, item.payload_json
+            FROM orchestration_v2_projection_turn_items AS item
+            WHERE item.rowid IN ${sql.in(batch.map((row) => row.item_rowid))}
+          `;
+          const byRowid = new Map(bodies.map((row) => [row.item_rowid, row.payload_json]));
+          for (const row of batch) {
+            const item = yield* decodeItem({ ...row, payload_json: byRowid.get(row.item_rowid)! });
+            if (item === null) continue;
+            items.push(item);
+            // Refill if projection or unreadable rows made the estimated batch too small.
+            if (start < newestFirst.length && items.length > 1) {
+              const projected = {
+                sourceThreadId: threadId,
+                sourceItemId: item.id,
+                visibility: "local" as const,
+                position: 0,
+                item: projectTurnItemForWire(item),
+              };
+              remaining -=
+                copies === 2
+                  ? projectedRowBoundedSnapshotEncodedBytes(projected, threadId)
+                  : projectedRowEncodedBytes(projected);
+            }
+          }
+        }
+        return items.reverse();
+      });
+      const storedTurnItems =
         (fields !== undefined && !fields.includes("turnItems")) ||
         (window?.suppressLocal === true && thread.contextForkSource != null) ||
         // A compacted thread reads its items once its runs are known.
@@ -292,59 +428,11 @@ export const makeCanonicalRecords = (ctx: Deps) => {
                   )`
                 }
                 ORDER BY ordinal ASC, turn_item_id ASC
-              `
-            : yield* sql<WindowPayloadRow>`
-                ${yield* retainedWindowRows(threadId, window)}
-                -- CROSS JOIN keeps the sorted IDs as the outer loop, so SQLite
-                -- skips sorting again once the payloads are attached. Carry the
-                -- rowid through selection to avoid a second string-key index lookup.
-                SELECT item.turn_item_id, item.payload_json, tail.turn_item_id AS work_last_id,
-                  deferred.last_ordinal AS work_last_ordinal, deferred.item_count AS work_item_count
-                FROM retained
-                CROSS JOIN orchestration_v2_projection_turn_items AS item
-                  ON item.rowid = retained.item_rowid
-                LEFT JOIN deferred_work deferred ON deferred.run_id = item.run_id
-                  AND deferred.first_ordinal = item.ordinal
-                LEFT JOIN orchestration_v2_projection_turn_items tail
-                  ON tail.turn_item_id = (
-                    SELECT turn_item_id FROM orchestration_v2_projection_turn_items
-                    WHERE thread_id = item.thread_id AND ordinal = deferred.last_ordinal
-                    ORDER BY turn_item_id DESC LIMIT 1
-                  )
-                ORDER BY retained.ordinal ASC, retained.turn_item_id ASC
-              `;
-      // Decode items once for cohort ids and projection; repeated parsing duplicates retained tool output.
-      const storedTurnItems = (yield* Effect.forEach(boundedTurnItemRows, (row) =>
-        Effect.gen(function* () {
-          const decoded = decodeTurnItemPayload(row.payload_json);
-          const item = !isolateUnreadable
-            ? yield* decoded
-            : yield* isolateDisplayRow(decoded, {
-                threadId,
-                itemId: row.turn_item_id,
-                record: "turn item",
-              });
-          if (item === null) return null;
-          return row.work_last_id == null ||
-            row.work_item_count == null ||
-            row.work_last_ordinal == null
-            ? item
-            : {
-                ...item,
-                deferredWork: {
-                  cursor: encodeThreadHistoryCursor({
-                    snapshotSequence: 0,
-                    sourceThreadId: threadId,
-                    sourceItemId: TurnItemId.make(row.work_last_id),
-                    position: row.work_last_ordinal,
-                    inclusive: true,
-                  }),
-                  itemCount: row.work_item_count,
-                  lastOrdinal: row.work_last_ordinal,
-                },
-              };
-        }),
-      )).filter((item) => item !== null);
+              `.pipe(
+                Effect.flatMap(Effect.forEach(decodeItem)),
+                Effect.map((rows) => rows.filter((row) => row !== null)),
+              )
+            : yield* readWindow(window);
       const cohortJson = (field: string) =>
         JSON.stringify(
           storedTurnItems.flatMap((payload) => {

@@ -22,6 +22,7 @@ it("bounds Unicode activity text before it reaches SQLite", () => {
       markdown,
     });
   assert.equal(plan("pre\0post\ud800last\udfffword"), "pre post last word");
+  assert.equal(plan("‘what’s next’"), "'what's next'");
   const capped = plan("🦉".repeat(1100));
   assert.equal(capped, "🦉".repeat(1024));
   assert.equal(Buffer.byteLength(capped!), 4096);
@@ -336,6 +337,26 @@ it.effect("advances past large denied tool rows without returning their payloads
       yield* sql`SELECT rowid FROM orchestration_v2_turn_item_search
         WHERE orchestration_v2_turn_item_search MATCH 'oversizedsecret'`,
       [],
+    );
+  }).pipe(Effect.provide(SqliteTestkit.layerMemory)),
+);
+
+it.effect("repairs completed activity indexes containing curly apostrophes", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_turn_items
+        (rowid, turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json, extended_search_text)
+      VALUES (1, 'file', 'thread', 1, 'file_change', 'completed', '2026-01-01',
+        '{"type":"file_change","status":"completed","fileName":"team’s.ts"}', 'team’s.ts')
+    `;
+    yield* sql`UPDATE orchestration_v2_extended_search_backfill
+      SET cursor_rowid = 1, high_water_rowid = 1 WHERE source = 'turn_items'`;
+    yield* runExtendedSearchBackfill();
+    assert.deepEqual(
+      yield* sql`SELECT rowid FROM orchestration_v2_turn_item_search
+      WHERE orchestration_v2_turn_item_search MATCH '"team''s"'`,
+      [{ rowid: 1 }],
     );
   }).pipe(Effect.provide(SqliteTestkit.layerMemory)),
 );

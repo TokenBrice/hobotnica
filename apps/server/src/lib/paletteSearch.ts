@@ -15,6 +15,8 @@ const SYMBOL = /\p{So}/u;
 const APOSTROPHE = /['’]/;
 const CURLY_APOSTROPHES = /[\u2018\u2019]/g;
 
+export const foldSearchApostrophes = (value: string) => value.replace(CURLY_APOSTROPHES, "'");
+
 interface SearchField {
   /** Case- and accent-folded text, one UTF-16 unit per source unit. */
   readonly text: string;
@@ -562,9 +564,7 @@ export function messageSearchTokens(query: string): {
   /** The query is in double quotes: only its words together, as typed, match. */
   readonly exact: boolean;
 } {
-  const tokens = unwrapQuery(query)
-    // The index stores apostrophes straight, as `indexedMessageText` writes them.
-    .replace(CURLY_APOSTROPHES, "'")
+  const tokens = foldSearchApostrophes(unwrapQuery(query))
     .normalize("NFC")
     .toLowerCase()
     .split(/\s+/)
@@ -764,7 +764,6 @@ export function messageMatcher(query: string): (text: string) => MessageMatch | 
     }
     // Written together as typed: the snippet starts there. Apostrophes are
     // straight in the query, and straightening keeps offsets.
-    const straight = (value: string) => value.replace(CURLY_APOSTROPHES, "'");
     const phraseAt = (pattern: RegExp | null, searched: string) =>
       pattern === null
         ? null
@@ -772,9 +771,9 @@ export function messageMatcher(query: string): (text: string) => MessageMatch | 
           ? (findExactPhrase(text, searched, pattern)?.start ?? null)
           : (pattern.exec(searched)?.index ?? null);
     const together =
-      phraseAt(phrase, straight(plain)) ??
+      phraseAt(phrase, foldSearchApostrophes(plain)) ??
       (queryNonAscii || NON_ASCII.test(text)
-        ? phraseAt(foldedPhrase, straight((folded ??= foldInPlace(text))))
+        ? phraseAt(foldedPhrase, foldSearchApostrophes((folded ??= foldInPlace(text))))
         : null);
     if (together !== null) return { quality: quality + MESSAGE_PHRASE_BONUS, offset: together };
     // An exact query matches only written together; a single word must be whole.

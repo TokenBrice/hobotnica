@@ -495,16 +495,14 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
 
       let compacted = 0;
 
-      // A capped string plus its JSON wrapper still exceeds the field limit. Check only
-      // oversized records, leaving structured tool values to the existing JS cappers.
+      // json_each returns decoded strings and serialized objects/arrays, matching the cappers.
       const oversizedTool = sql`
         type IN ('command_execution', 'dynamic_tool', 'reasoning', 'file_change')
         AND octet_length(payload_json) > ${SETTLED_SUBAGENT_TOOL_OUTPUT_MAX_BYTES}
         AND CASE WHEN json_valid(payload_json) THEN EXISTS (
           SELECT 1 FROM json_each(payload_json) AS field
           WHERE field.key IN ('input', 'output', 'text', 'diffStr', 'oldStr', 'newStr')
-            AND (field.type IN ('array', 'object')
-              OR octet_length(field.value) > ${SETTLED_SUBAGENT_TOOL_OUTPUT_MAX_BYTES})
+            AND octet_length(field.value) > ${SETTLED_SUBAGENT_TOOL_OUTPUT_MAX_BYTES}
         ) END
       `;
       // Keep idle archives cheap without excluding settled children from the separate prompt pass.
@@ -526,6 +524,13 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
         yield* Effect.yieldNow;
         yield* betweenPages;
       }
+      // Offline doctor can compact a database before migration 011 has run.
+      const hasSearchText =
+        candidates.length > 0 &&
+        (yield* sql`
+        SELECT 1 FROM pragma_table_info('orchestration_v2_projection_turn_items')
+        WHERE name = 'extended_search_text'
+      `).length > 0;
       for (const threadId of candidates) {
         let cursor = "";
         for (;;) {
@@ -572,8 +577,8 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
                 for (const update of updates) {
                   const updatedRows = yield* sql<{ readonly updated: number }>`
                       UPDATE orchestration_v2_projection_turn_items
-                      SET payload_json = ${update.nextPayloadJson},
-                          extended_search_text = ${update.nextSearchText}
+                      SET payload_json = ${update.nextPayloadJson}
+                          ${hasSearchText ? sql`, extended_search_text = ${update.nextSearchText}` : sql``}
                       WHERE turn_item_id = ${update.turnItemId}
                         AND thread_id = ${threadId}
                         AND payload_json = ${update.originalPayloadJson}

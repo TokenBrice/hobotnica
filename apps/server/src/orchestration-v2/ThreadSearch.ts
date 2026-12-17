@@ -102,7 +102,7 @@ const SearchRow = Schema.Struct({
   threadId: ThreadId,
   projectId: ProjectId,
   source: OrchestrationThreadSearchSource,
-  text: Schema.String,
+  textBytes: Schema.Number,
   messageCreatedAt: Schema.NullOr(IsoDateTime),
 });
 
@@ -119,6 +119,8 @@ const SNIPPET_LENGTH = 240;
 // The newest hits read per query. A common word stops here instead of reading
 // every message, so time stays flat as history grows.
 const MESSAGE_HIT_LIMIT = 2000;
+const MESSAGE_BATCH_BYTES = 1024 * 1024;
+const MESSAGE_BATCH_ROWS = 256;
 // How many of the newest index hits the filters may pass over to fill that
 // limit: a rare short word or hidden threads would otherwise read every hit.
 const MESSAGE_CANDIDATE_LIMIT = 10_000;
@@ -296,7 +298,7 @@ export const messageHitsQuery = (
             messages.thread_id AS "threadId",
             eligible.project_id AS "projectId",
             messages.role AS source,
-            ${messageSearchText(sql)} AS text,
+            octet_length(COALESCE(messages.search_text, messages.payload_json)) AS "textBytes",
             messages.created_at AS "messageCreatedAt"
           FROM orchestration_v2_projection_messages AS messages
           INNER JOIN eligible ON eligible.thread_id = messages.thread_id
@@ -310,7 +312,7 @@ export const messageHitsQuery = (
             messages.thread_id AS "threadId",
             eligible.project_id AS "projectId",
             messages.role AS source,
-            ${messageSearchText(sql)} AS text,
+            octet_length(COALESCE(messages.search_text, messages.payload_json)) AS "textBytes",
             messages.created_at AS "messageCreatedAt"
           FROM orchestration_v2_message_search
           INNER JOIN orchestration_v2_projection_messages AS messages
@@ -520,6 +522,17 @@ export const make = Effect.gen(function* () {
     execute: (request) => messageHitsQuery(sql, request),
   });
 
+  const messageBodies = SqlSchema.findAll({
+    Request: Schema.Array(Schema.Number),
+    Result: Schema.Struct({ message_text: Schema.String }),
+    execute: (rowids) => sql`
+      SELECT ${messageSearchText(sql)} AS message_text
+      FROM orchestration_v2_projection_messages AS messages
+      WHERE messages.rowid IN ${sql.in(rowids)}
+      ORDER BY messages.rowid DESC
+    `,
+  });
+
   const threadOpens = SqlSchema.findAll({
     Request: Schema.Struct({ threadIds: TokenList }),
     Result: ThreadOpensRow,
@@ -666,10 +679,7 @@ export const make = Effect.gen(function* () {
     // Text relevance (bm25) would cost a pass over every hit in history.
     type Hit = {
       readonly row: typeof SearchRow.Type;
-      /** The message as it reads, links as their text. */
-      readonly text: string;
       readonly quality: number;
-      readonly offset: number;
     };
     const newer = (left: Hit, right: Hit) =>
       (right.row.messageCreatedAt ?? "").localeCompare(left.row.messageCreatedAt ?? "");
@@ -677,15 +687,38 @@ export const make = Effect.gen(function* () {
       right.quality - left.quality ||
       Number(left.row.source !== "user") - Number(right.row.source !== "user") ||
       newer(left, right);
-    const { rows, through, after } = yield* read(
+    const best = new Map<ThreadId, Hit & { readonly snippet: string }>();
+    // Matching messages per thread at its best quality: a thread that keeps
+    // using the word ranks above a passing mention, and weaker hits ("Trust"
+    // for "rust") never add to a whole word's count.
+    const hitCounts = new Map<ThreadId, number>();
+    const hitCount = (threadId: ThreadId) => hitCounts.get(threadId) ?? 1;
+    const matchMessage = messageMatcher(input.query);
+    const grade = (row: typeof SearchRow.Type, body: string) => {
+      const text = stripSearchLinkTargets(body);
+      const match = matchMessage(text);
+      if (match === null) return;
+      const current = best.get(row.threadId);
+      if (current === undefined || match.quality > current.quality) {
+        hitCounts.set(row.threadId, 1);
+      } else if (match.quality === current.quality) {
+        hitCounts.set(row.threadId, hitCount(row.threadId) + 1);
+      }
+      const hit = { row, quality: match.quality };
+      if (current === undefined || compareHits(hit, current) < 0) {
+        // Copy the short slice so V8 can release the full message between batches.
+        const snippet = Buffer.from(buildSearchSnippet(text, match.offset)).toString();
+        best.set(row.threadId, { ...hit, snippet });
+      }
+    };
+    const { through, after } = yield* read(
       Effect.gen(function* () {
         const index = yield* sql`
           SELECT 1 FROM sqlite_master WHERE name = 'orchestration_v2_message_search'
           AND NOT EXISTS (SELECT 1 FROM orchestration_v2_extended_search_backfill WHERE needs_reset = 1)
         `;
         const messageSearch = buildMessageSearch(input.query, index.length > 0);
-        if (!messageSearch || input.cursor?.messages === 0)
-          return { rows: [], through: 0, after: 0 };
+        if (!messageSearch || input.cursor?.messages === 0) return { through: 0, after: 0 };
         const through =
           input.cursor?.messages ??
           (yield* sql<{ id: number }>`
@@ -716,34 +749,27 @@ export const make = Effect.gen(function* () {
             : { allowedThreadIds: input.allowedThreadIds }),
         });
         const extra = rows[messageSearch.hitLimit];
-        return {
-          rows: extra ? rows.slice(0, -1) : rows,
-          through,
-          after: extra?.messageRowid ?? after,
-        };
+        // Keep the original hit window and cursor. The stored JSON bounds the decoded
+        // text when search_text is absent. A single oversized message gets its own batch.
+        const end = Math.min(rows.length, messageSearch.hitLimit);
+        for (let start = 0; start < end;) {
+          let stop = start;
+          let bytes = 0;
+          while (stop < end && stop - start < MESSAGE_BATCH_ROWS) {
+            bytes += rows[stop]!.textBytes;
+            if (stop > start && bytes > MESSAGE_BATCH_BYTES) break;
+            stop++;
+          }
+          const batch = rows.slice(start, stop);
+          const bodies = yield* messageBodies(batch.map((row) => row.messageRowid));
+          for (const [i, body] of bodies.entries()) grade(batch[i]!, body.message_text);
+          start = stop;
+          if (start < end) yield* Effect.yieldNow;
+        }
+        return { through, after: extra?.messageRowid ?? after };
       }),
       input.allowedThreadIds !== undefined,
     );
-    const best = new Map<ThreadId, Hit>();
-    // Matching messages per thread at its best quality: a thread that keeps
-    // using the word ranks above a passing mention, and weaker hits ("Trust"
-    // for "rust") never add to a whole word's count.
-    const hitCounts = new Map<ThreadId, number>();
-    const hitCount = (threadId: ThreadId) => hitCounts.get(threadId) ?? 1;
-    const matchMessage = messageMatcher(input.query);
-    for (const row of rows) {
-      const text = stripSearchLinkTargets(row.text);
-      const match = matchMessage(text);
-      if (match === null) continue;
-      const hit = { row, text, ...match };
-      const current = best.get(row.threadId);
-      if (current === undefined || hit.quality > current.quality) {
-        hitCounts.set(row.threadId, 1);
-      } else if (hit.quality === current.quality) {
-        hitCounts.set(row.threadId, hitCount(row.threadId) + 1);
-      }
-      if (current === undefined || compareHits(hit, current) < 0) best.set(row.threadId, hit);
-    }
     // Ranked as clients rank them, with picks and use, before the limit cuts:
     // a thread picked for this query must come back even when it only
     // matches in a few old messages.
@@ -773,13 +799,13 @@ export const make = Effect.gen(function* () {
     return {
       through,
       after,
-      matches: ranked.map(({ row, text, quality, offset }) => ({
+      matches: ranked.map(({ row, snippet, quality }) => ({
         hits: hitCount(row.threadId),
         threadId: row.threadId,
         messageId: row.messageId,
         projectId: row.projectId,
         source: row.source,
-        snippet: buildSearchSnippet(text, offset),
+        snippet,
         messageCreatedAt: row.messageCreatedAt,
         quality,
       })),

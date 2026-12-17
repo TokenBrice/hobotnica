@@ -590,8 +590,10 @@ export const makeProjectionWriter = (ctx: ProjectionWriterDeps) => {
               created_at: createdAt,
               updated_at: updatedAt,
               payload_json: payloadJson,
-              search_text: readableSearchText(event.payload.text),
-              subagent_search_text: extractSubagentSearchText(event.payload, subagent),
+              search_text: event.payload.streaming ? null : readableSearchText(event.payload.text),
+              subagent_search_text: subagent
+                ? extractSubagentSearchText(event.payload, true)
+                : null,
             });
             break;
           }

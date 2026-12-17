@@ -1479,6 +1479,13 @@ it.effect("batches idle archive checks without skipping oversized output in the 
       assert.equal(foreground?.output, "ok");
       yield* Deferred.succeed(resume, undefined);
       assert.equal((yield* Fiber.join(pass)).compactedRowCount, 130);
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_turn_items
+          (turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json)
+        SELECT 'tool-' || thread_id, thread_id, 2, 'dynamic_tool', 'completed', ${settled},
+          json_object('input', json_array(${"a".repeat(4096)}), 'output', json_object('text', ${"b".repeat(4096)}))
+        FROM orchestration_v2_projection_threads
+      `;
       let statements = 0;
       let yields = 0;
       const idle = yield* maintenance
