@@ -73,6 +73,15 @@ const harness = Effect.gen(function* () {
       return Effect.succeed({ runId: shell.activeRunId! });
     },
     getThreadShell: () => Effect.succeed(shell),
+    getRuntimeResponseContext: (target) => {
+      reads.push(target);
+      return Effect.succeed({
+        request: projection.runtimeRequests[0],
+        item: projection.turnItems[0],
+        node: undefined,
+        session: undefined,
+      });
+    },
     getProjectThreadRecords: (_target, fields, filter) => {
       reads.push({ fields, filter });
       return Effect.succeed(empty ? idleThreadProjection(shell) : projection);
@@ -131,8 +140,11 @@ it.effect("limits card reads to requested or pending IDs and skips an empty list
       { fields: ["turnItems"], filter: { turnItemRequestIds: [requestId] } },
     ]);
     reads.length = 0;
-    yield* call({ action: "read", requestId });
-    expect(reads).toMatchObject([{ filter: { turnItemRequestIds: [requestId] } }]);
+    expect(yield* call({ action: "read", requestId })).toEqual({ requestId, questions });
+    expect(reads).toEqual([
+      { fields: [], filter: { turnItemTypes: ["user_input_request"] } },
+      { projectId: shell.projectId, threadId, requestId },
+    ]);
     clear();
     reads.length = 0;
     expect(yield* call({ action: "list", includeQuestions: true })).toEqual({

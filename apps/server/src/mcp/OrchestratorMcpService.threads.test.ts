@@ -400,7 +400,7 @@ describe("OrchestratorMcpService thread lookup", () => {
               providerInstanceId: ProviderInstanceId.make("codex"),
             },
           },
-          { threadId: launched.id },
+          { threadId: launched.id, untilDelegatedWorkSettled: true },
         );
         assert.deepEqual(result, {
           threadId: launched.id,

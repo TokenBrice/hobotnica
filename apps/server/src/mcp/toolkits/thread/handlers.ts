@@ -90,16 +90,25 @@ const readQuestion = Effect.fn("mcp.readQuestion")(function* (input: {
   threadId?: ThreadId | undefined;
   requestId: RuntimeRequestId;
 }) {
-  const context = yield* readThread(input.threadId, ["runtimeRequests", "turnItems"], {
-    turnItemRequestIds: [input.requestId],
-  });
-  const request = context.projection.runtimeRequests.find(
-    (request) => request.id === input.requestId && request.kind === "user_input",
-  );
-  const item = context.projection.turnItems.find(
-    (item) => item.type === "user_input_request" && item.requestId === input.requestId,
-  );
-  if (request === undefined || item?.type !== "user_input_request")
+  const context = yield* readThread(input.threadId);
+  const { thread } = context.projection;
+  const { request, item } = yield* context.threads
+    .getRuntimeResponseContext({
+      threadId: thread.id,
+      projectId: thread.projectId,
+      requestId: input.requestId,
+    })
+    .pipe(
+      Effect.mapError((error) =>
+        error._tag === "ThreadManagementThreadNotFoundError"
+          ? new OrchestratorMcpFailure({
+              code: "thread_not_found",
+              message: "The thread was not found.",
+            })
+          : unavailable(),
+      ),
+    );
+  if (request?.kind !== "user_input" || item?.type !== "user_input_request")
     return yield* new OrchestratorMcpFailure({
       code: "invalid_request",
       message: "The pending user-input request was not found.",

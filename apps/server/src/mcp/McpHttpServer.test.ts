@@ -1379,9 +1379,12 @@ it.effect(
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect(
-  "a tool asks a sessionless client for approval and reads the answer on the next call",
-  () =>
+it.effect.each([
+  { client: "thread", acceptance: "unconfirmed" },
+  { client: "outside", acceptance: "accepted" },
+] as const)(
+  "asks a sessionless $client client for approval and reads its reply on the next call",
+  ({ client, acceptance }) =>
     Effect.scoped(
       Effect.gen(function* () {
         const token = "providerTokenWithoutDots";
@@ -1425,6 +1428,11 @@ it.effect(
         ).pipe(
           Layer.provide(ServerSettings.layerTest()),
           Layer.provide(
+            Layer.mock(LocalAuth.LocalAuth)({
+              verifyOwnerToken: (presented) => Effect.succeed(presented === "ownerToken"),
+            }),
+          ),
+          Layer.provide(
             Layer.mock(McpSessionRegistry.McpSessionRegistry)({
               resolve: (presented) =>
                 Effect.succeed(
@@ -1440,7 +1448,9 @@ it.effect(
           disableLogger: true,
         }).pipe(Layer.build);
         const httpClient = (yield* HttpClient.HttpClient).pipe(
-          HttpClient.mapRequest(HttpClientRequest.bearerToken(token)),
+          HttpClient.mapRequest(
+            HttpClientRequest.bearerToken(client === "thread" ? token : "ownerToken"),
+          ),
         );
         const call = (clientCapabilities: object, continuation: object = {}) =>
           httpClient
@@ -1494,7 +1504,7 @@ it.effect(
         const answer = (action: string, requestState: string) =>
           call(canAsk, { inputResponses: { go: { action } }, requestState });
         expect(yield* answer("accept", "state-1")).toMatchObject({
-          structuredContent: { answer: "accepted" },
+          structuredContent: { answer: acceptance },
         });
         expect(yield* answer("decline", "state-1")).toMatchObject({
           structuredContent: { answer: "declined" },

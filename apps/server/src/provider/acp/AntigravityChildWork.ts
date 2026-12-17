@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off -- node:sqlite reads the native session database read-only.
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeURL from "node:url";
 
@@ -44,6 +45,8 @@ const INVOKE_SUBAGENT_STEP_TYPE = 127;
 const MAX_STEP_BYTES = 1024 * 1024;
 const MAX_INVOKE_ROWS = 200;
 const MAX_SCAN_BYTES = 8 * 1024 * 1024;
+// Final drains and explicit transcript reads can inspect more history than a repeated live poll.
+const MAX_LAUNCH_SCAN_BYTES = 16 * 1024 * 1024;
 const MAX_CHILDREN = 16;
 const TRANSCRIPT_BYTE_CAP = 256 * 1024;
 const BATCH_TRANSCRIPT_BYTES = 512 * 1024;
@@ -1367,6 +1370,13 @@ const decodeDetachedSubagent = Schema.decodeUnknownOption(
   ),
 );
 
+class InboxBudgetExceeded extends Schema.TaggedError<InboxBudgetExceeded>()(
+  "InboxBudgetExceeded",
+  {},
+) {}
+
+const isInboxBudgetExceeded = Schema.is(InboxBudgetExceeded);
+
 interface InboxBudget {
   remaining: number;
 }
@@ -1377,9 +1387,10 @@ async function readInboxFile(
   budget: InboxBudget,
 ) {
   const file = await antigravityManagedPath(profileRoot, segments, "file");
-  if (file === undefined || file.info.size > MAX_STEP_BYTES || file.info.size > budget.remaining) {
+  if (file === undefined || file.info.size > MAX_STEP_BYTES) {
     throw new Error("Unreadable or oversized inbox");
   }
+  if (file.info.size > budget.remaining) throw new InboxBudgetExceeded();
   budget.remaining -= file.info.size;
   // A message can grow after lstat. Never read beyond the size charged to this scan.
   const handle = await NodeFSP.open(
@@ -1430,12 +1441,22 @@ async function listDetachedChildIds(
   profileRoot: string,
   rootSessionId: string,
 ): Promise<ReadonlyArray<string> | undefined> {
-  const children = await antigravityManagedPath(
-    profileRoot,
-    ["antigravity-acp", "brain", rootSessionId, ".system_generated", "subagents"],
-    "directory",
-  );
-  if (children === undefined) return undefined;
+  const directory = ["antigravity-acp", "brain", rootSessionId, ".system_generated", "subagents"];
+  const children = await antigravityManagedPath(profileRoot, directory, "directory");
+  if (children === undefined) {
+    // Replayed calls can have no detached records. Only ENOENT proves absence, and
+    // probing the full path at once would follow links in intermediate directories.
+    let current = profileRoot;
+    for (const segment of directory) {
+      current = NodePath.join(current, segment);
+      const entry = await NodeFSP.lstat(current).catch((cause: unknown) =>
+        Predicate.hasProperty(cause, "code") && cause.code === "ENOENT" ? null : undefined,
+      );
+      if (entry === null) return [];
+      if (!entry?.isDirectory()) return undefined;
+    }
+    return undefined;
+  }
   const entries = await NodeFSP.readdir(children.path).catch(() => undefined);
   if (entries === undefined) return undefined;
   const childIds = entries.flatMap((name) =>
@@ -1563,8 +1584,9 @@ async function scanLaunches(
   profileRoot: string,
   rootSessionId: string,
   childIds: ReadonlyArray<string>,
+  byteLimit: number,
 ) {
-  const budget = { remaining: MAX_SCAN_BYTES };
+  const budget = { remaining: byteLimit };
   const launches = new Map<string, Map<string, ChildMessage>>();
   for (const childId of childIds) {
     const messages = await readInbox(profileRoot, childId, budget).catch(() => undefined);
@@ -1597,7 +1619,13 @@ async function findDetachedInvokeRecord(
   const launches = await pollLaunches(
     clock,
     JSON.stringify([profileRoot, rootSessionId, childIds]),
-    () => scanLaunches(profileRoot, rootSessionId, childIds),
+    () =>
+      scanLaunches(
+        profileRoot,
+        rootSessionId,
+        childIds,
+        clock === undefined ? MAX_LAUNCH_SCAN_BYTES : MAX_SCAN_BYTES,
+      ),
   );
   const candidates = launches?.get(nativeTaskId);
   if (candidates === undefined) return undefined;
@@ -1797,10 +1825,14 @@ async function readInboxSenders(
   const senders = new Set<string>();
   const budget = { remaining: MAX_SCAN_BYTES };
   for (const name of names) {
-    const raw = await readInboxFile(profileRoot, [...directory, name], budget).catch(
-      () => undefined,
-    );
-    if (raw === undefined) return undefined;
+    let raw: string;
+    try {
+      raw = await readInboxFile(profileRoot, [...directory, name], budget);
+    } catch (error) {
+      if (isInboxBudgetExceeded(error)) return undefined;
+      // An incomplete report proves nothing about its sender. Other reports still count.
+      continue;
+    }
     const decoded = decodeInboxSender(raw);
     if (Option.isSome(decoded)) senders.add(decoded.value.sender);
   }
@@ -1834,8 +1866,7 @@ async function areDetachedChildrenSettled(
 /**
  * agy 1.5 children outlive their `invoke_subagent` call and the agent reports no end for them:
  * a child is done, or waits for guidance, once its message is in the parent's inbox or its record
- * says it was killed. Returns the launching tool call ids of children with neither; none when the
- * records prove nothing.
+ * says it was killed. An incomplete scan must not mark still-running children idle.
  */
 export const readAntigravityChildrenAtWork = Effect.fn("readAntigravityChildrenAtWork")(
   function* (input: {
@@ -1843,16 +1874,17 @@ export const readAntigravityChildrenAtWork = Effect.fn("readAntigravityChildrenA
     readonly rootSessionId: string;
     readonly toolCallIds: ReadonlyArray<string>;
   }) {
-    if (!NATIVE_ID.test(input.rootSessionId)) return [];
+    if (!NATIVE_ID.test(input.rootSessionId)) return input.toolCallIds;
     const read = async (): Promise<ReadonlyArray<string>> => {
       const profileRoot = await antigravityProfileRoot(input.profileDirectory);
       const childIds =
         profileRoot === undefined
           ? undefined
           : await listDetachedChildIds(profileRoot, input.rootSessionId);
-      if (profileRoot === undefined || childIds === undefined) return [];
+      if (profileRoot === undefined || childIds === undefined) return input.toolCallIds;
+      if (childIds.length === 0) return [];
       const reported = await readInboxSenders(profileRoot, input.rootSessionId);
-      if (reported === undefined) return [];
+      if (reported === undefined) return input.toolCallIds;
       const swarmMembers = await readDiskSwarmMembersByConversationId(
         profileRoot,
         input.rootSessionId,
@@ -1882,6 +1914,6 @@ export const readAntigravityChildrenAtWork = Effect.fn("readAntigravityChildrenA
     return yield* Effect.tryPromise({
       try: read,
       catch: (cause) => new AntigravityChildWorkReadError({ cause }),
-    }).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+    }).pipe(Effect.orElseSucceed(() => input.toolCallIds));
   },
 );

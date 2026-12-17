@@ -1094,7 +1094,11 @@ describe("OrchestratorMcpService provider resolution", () => {
           completionWake: "always",
         });
 
-        yield* service.waitForThread(scope, { threadId: parentThreadId, ...budget });
+        yield* service.waitForThread(scope, {
+          threadId: parentThreadId,
+          untilDelegatedWorkSettled: true,
+          ...budget,
+        });
         assert.deepEqual(yield* Ref.get(threadWaitBudgets), [scenario.budgetMs]);
       }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
     }),
