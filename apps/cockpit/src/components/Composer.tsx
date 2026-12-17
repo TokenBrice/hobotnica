@@ -446,48 +446,68 @@ function rosterSeatSummary(seat: WireTeamRoster["seats"][number], t: Translator)
   if (seat.isolation === "worktree") parts.push(t("worktree"));
   return parts.join(" · ");
 }
-const MAX_LOCAL_PREVIEW_CACHE = 64;
 
-const localAttachmentPreviewUrls = new Map<string, string>();
+const previewFilesByDraft = new Map<string, Map<string, File>>();
 
-function filePreviewKey(name: string, sizeBytes: number, mimeType: string): string {
-  return `${name}\u0000${sizeBytes}\u0000${mimeType}`;
-}
-
-function cacheLocalFilePreview(file: File): void {
-  if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") return;
-  if (!file.type.startsWith("image/")) return;
-  const key = filePreviewKey(file.name, file.size, file.type);
-  if (localAttachmentPreviewUrls.has(key)) return;
-  if (localAttachmentPreviewUrls.size >= MAX_LOCAL_PREVIEW_CACHE) {
-    const oldest = localAttachmentPreviewUrls.entries().next().value;
-    if (oldest) {
-      localAttachmentPreviewUrls.delete(oldest[0]);
-      if (typeof URL.revokeObjectURL === "function") {
-        URL.revokeObjectURL(oldest[1]);
-      }
+function trackUploadPreviews(draftKey: string) {
+  if (previewFilesByDraft.has(draftKey)) return;
+  const previews = new Map<string, File>();
+  previewFilesByDraft.set(draftKey, previews);
+  // The store removes one upload and appends its result atomically, even across pane switches.
+  const unsubscribe = useCockpitStore.subscribe((state, previous) => {
+    const pending = state.pendingUploadsByDraftKey[draftKey];
+    const before = previous.pendingUploadsByDraftKey[draftKey];
+    const attachments = state.draftsByThreadId[draftKey]?.attachments;
+    const oldAttachments = previous.draftsByThreadId[draftKey]?.attachments;
+    if (pending === before && attachments === oldAttachments) return;
+    if (
+      before &&
+      before.length === (pending?.length ?? 0) + 1 &&
+      attachments?.length === (oldAttachments?.length ?? 0) + 1
+    ) {
+      const upload = before.find((entry) => !pending?.some((other) => other.id === entry.id));
+      const added = attachments.at(-1);
+      if (upload && added?.type === "image") previews.set(added.id, upload.file);
     }
-  }
-  try {
-    localAttachmentPreviewUrls.set(key, URL.createObjectURL(file));
-  } catch {
-    // Ignore object URL failures in constrained runtimes.
-  }
+    for (const id of previews.keys()) {
+      if (!attachments?.some((attachment) => attachment.id === id)) previews.delete(id);
+    }
+    if (!pending?.length && previews.size === 0) {
+      previewFilesByDraft.delete(draftKey);
+      unsubscribe();
+    }
+  });
 }
+
+const LocalAttachmentPreview = memo(function LocalAttachmentPreview({
+  file,
+}: {
+  readonly file: File;
+}) {
+  return (
+    <img
+      ref={(image) => {
+        if (!image) return;
+        try {
+          const url = URL.createObjectURL(file);
+          image.src = url;
+          return () => URL.revokeObjectURL(url);
+        } catch {
+          // Constrained runtimes can reject an object URL even when the API exists.
+          image.hidden = true;
+        }
+      }}
+      alt=""
+      data-attachment-thumb="image"
+      className="h-6 w-6 shrink-0 rounded-[var(--radius-chip)] object-cover"
+    />
+  );
+});
 
 function isSendableChatAttachment(
   attachment: WireChatAttachment,
 ): attachment is WireSendableChatAttachment {
   return attachment.type === "image" || attachment.type === "file";
-}
-
-function getLocalAttachmentPreviewUrl(attachment: WireChatAttachment): string | null {
-  if (attachment.type !== "image") return null;
-  return (
-    localAttachmentPreviewUrls.get(
-      filePreviewKey(attachment.name, attachment.sizeBytes, attachment.mimeType),
-    ) ?? null
-  );
 }
 
 function formatFileSize(bytes: number): string {
@@ -1563,12 +1583,16 @@ export const Composer = memo(function Composer({
     options?: { readonly source?: WirePastedTextAttachmentSource },
   ) => {
     if (files.length === 0) return;
-    for (const file of files) {
-      cacheLocalFilePreview(file);
-    }
     setComposerError(null);
     if (options === undefined) startDraftImageUploads(draftKey, threadId ?? draftKey, files);
     else startDraftImageUploads(draftKey, threadId ?? draftKey, files, options);
+    if (
+      typeof URL.createObjectURL === "function" &&
+      files.some((file) => file.type.startsWith("image/")) &&
+      useCockpitStore.getState().pendingUploadsByDraftKey[draftKey]?.length
+    ) {
+      trackUploadPreviews(draftKey);
+    }
   };
 
   const handleRetryUpload = (uploadId: string) => {
@@ -2261,7 +2285,7 @@ export const Composer = memo(function Composer({
                     </span>
                   );
                 }
-                const previewUrl = getLocalAttachmentPreviewUrl(attachment);
+                const previewFile = previewFilesByDraft.get(draftKey)?.get(attachment.id);
                 const sizeLabel = formatFileSize(attachment.sizeBytes);
                 return (
                   <span
@@ -2269,13 +2293,8 @@ export const Composer = memo(function Composer({
                     data-attachment-status="ready"
                     className="inline-flex items-center gap-1.5 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] py-0.5 pr-2 pl-1 text-2xs text-[var(--ink-secondary)]"
                   >
-                    {previewUrl ? (
-                      <img
-                        src={previewUrl}
-                        alt=""
-                        data-attachment-thumb="image"
-                        className="h-6 w-6 shrink-0 rounded-[var(--radius-chip)] object-cover"
-                      />
+                    {previewFile ? (
+                      <LocalAttachmentPreview file={previewFile} />
                     ) : (
                       <span
                         data-attachment-thumb="fallback"

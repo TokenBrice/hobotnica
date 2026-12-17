@@ -334,9 +334,11 @@ function ModelSwitchTag({ from, to }: WireOrchestrationV2ModelSwitch) {
 }
 
 const UserMessageRow = memo(function UserMessageRow({
+  reveal,
   item,
   onOpenImage,
 }: {
+  readonly reveal: boolean;
   readonly item: WireOrchestrationV2UserMessageTurnItem;
   readonly onOpenImage: (images: ReadonlyArray<LightboxImage>, index: number) => void;
 }) {
@@ -418,7 +420,7 @@ const UserMessageRow = memo(function UserMessageRow({
           <div>
             <div
               className={
-                isOverflowing && !expanded
+                isOverflowing && !expanded && !reveal
                   ? "user-message-clipped relative max-h-44 overflow-hidden"
                   : undefined
               }
@@ -430,7 +432,7 @@ const UserMessageRow = memo(function UserMessageRow({
                 {item.text}
               </div>
             </div>
-            {isOverflowing ? (
+            {isOverflowing && !reveal ? (
               <button
                 type="button"
                 aria-expanded={expanded}
@@ -817,6 +819,7 @@ function FailedToolOutputPreview({
 }
 
 const TimelineRow = memo(function TimelineRow({
+  reveal,
   threadId,
   anchorKey,
   onToolExpansion,
@@ -845,6 +848,7 @@ const TimelineRow = memo(function TimelineRow({
   readonly providerColorVar: string;
   readonly providerSwitchLabel?: string | null | undefined;
   readonly isLatestAnswer?: boolean | undefined;
+  readonly reveal: boolean;
   readonly recoveredFailure?: boolean | undefined;
   readonly showRawDelegationTools: boolean;
   readonly isNarration: boolean;
@@ -887,7 +891,7 @@ const TimelineRow = memo(function TimelineRow({
       ) : null}
 
       {row.item.type === "user_message" ? (
-        <UserMessageRow item={row.item} onOpenImage={onOpenImage} />
+        <UserMessageRow reveal={reveal} item={row.item} onOpenImage={onOpenImage} />
       ) : row.item.type === "assistant_message" ? (
         <AssistantMessageRow
           threadId={threadId}
@@ -943,36 +947,11 @@ function fileBasename(filePath: string): string {
   return slash >= 0 ? filePath.slice(slash + 1) : filePath;
 }
 
-const WRAPPER_COMMAND_BINARIES = new Set([
-  "vp",
-  "npm",
-  "pnpm",
-  "yarn",
-  "bun",
-  "npx",
-  "git",
-  "cargo",
-  "docker",
-  "kubectl",
-  "python",
-  "python3",
-  "node",
-  "uv",
-]);
-
 function commandRecoveryKey(input: string): string | null {
-  const withoutCd = input.trim().replace(/^cd\s+(?:"[^"]+"|'[^']+'|\S+)\s*&&\s*/u, "");
-  const tokens = withoutCd
-    .split(/\s+/u)
-    .filter((token) => token.length > 0 && !/^[A-Za-z_][A-Za-z0-9_]*=/u.test(token));
-  const rawBin = tokens[0];
-  if (!rawBin) return null;
-  const bin = rawBin.split("/").at(-1) || null;
-  if (!bin) return null;
-  if (WRAPPER_COMMAND_BINARIES.has(bin) && tokens[1] && !tokens[1].startsWith("-")) {
-    return `${bin} ${tokens[1]}`;
-  }
-  return bin;
+  // Keep cd prefixes, environment, and all arguments. Quoted or escaped whitespace can be significant.
+  const command = input.trim();
+  if (!command) return null;
+  return /["'`\\]/u.test(command) ? command : command.replace(/[ \t]+/gu, " ");
 }
 
 /** Identifies failed command rows recovered by a later passing run of the same command or clean completion. */
@@ -1461,7 +1440,7 @@ const WorkLogGroupRow = memo(function WorkLogGroupRow({
             const rowKey = `${row.sourceThreadId}:${row.sourceItemId}`;
             if (row.item.type === "assistant_message") {
               return (
-                <div key={rowKey} className="py-1">
+                <div key={rowKey} data-scroll-anchor={rowKey} className="py-1">
                   <AssistantMessageRow
                     threadId={owningThreadId}
                     item={row.item}
@@ -1475,19 +1454,21 @@ const WorkLogGroupRow = memo(function WorkLogGroupRow({
               );
             }
             return (
-              <CommandRow
-                key={focusedRowKey === rowKey ? `${rowKey}:open` : rowKey}
-                threadId={owningThreadId}
-                sourceThreadId={row.sourceThreadId}
-                item={row.item}
-                projectRoot={projectRoot}
-                defaultExpanded={focusedRowKey === rowKey}
-                recoveredFailure={recoveredFailureKeys.has(rowKey)}
-                planDeltaLabel={planDeltaLabels[index]}
-                onJumpToPlan={row.item.type === "todo_list" ? onJumpToPlan : undefined}
-                onOpenImage={onOpenImage}
-                onForwardedShortcut={onForwardedShortcut}
-              />
+              <div key={rowKey} data-scroll-anchor={rowKey}>
+                <CommandRow
+                  key={focusedRowKey === rowKey ? `${rowKey}:open` : rowKey}
+                  threadId={owningThreadId}
+                  sourceThreadId={row.sourceThreadId}
+                  item={row.item}
+                  projectRoot={projectRoot}
+                  defaultExpanded={focusedRowKey === rowKey}
+                  recoveredFailure={recoveredFailureKeys.has(rowKey)}
+                  planDeltaLabel={planDeltaLabels[index]}
+                  onJumpToPlan={row.item.type === "todo_list" ? onJumpToPlan : undefined}
+                  onOpenImage={onOpenImage}
+                  onForwardedShortcut={onForwardedShortcut}
+                />
+              </div>
             );
           })}
         </div>
@@ -2043,7 +2024,9 @@ function createLayoutSelector() {
       prev.item.runId === tail.item.runId &&
       ((prev.item.type === "assistant_message" &&
         tail.item.type === "assistant_message" &&
-        prev.item.phase === tail.item.phase) ||
+        prev.item.phase === tail.item.phase &&
+        prev.item.streaming === tail.item.streaming &&
+        prev.item.status === tail.item.status) ||
         (prev.item.type === "reasoning" &&
           tail.item.type === "reasoning" &&
           prev.item.streaming &&
@@ -2182,11 +2165,16 @@ export const Timeline = memo(function Timeline({
     readonly sawLoading: boolean;
   } | null>(null);
   const { expandedTools, onToolExpansion } = useToolExpansion();
-  const [findRevealRowKey, setFindRevealRowKey] = useState<string | null>(null);
+  const [jumpRowKey, setJumpRowKey] = useState<string | null>(null);
   const [activeFindMatch, setActiveFindMatch] = useState<{
     readonly rowKey: string;
     readonly query: string;
   } | null>(null);
+  const findRevealRowKey = findOpen ? (jumpRowKey ?? activeFindMatch?.rowKey ?? null) : null;
+  const handleActiveMatchChange = useCallback((match: typeof activeFindMatch) => {
+    setJumpRowKey(null);
+    setActiveFindMatch(match);
+  }, []);
   const changes = useThreadChanges(threadId);
   const boundaryKey = changes?.firstKey;
   const groupingStops = useMemo(() => {
@@ -2738,6 +2726,7 @@ export const Timeline = memo(function Timeline({
             projectRoot={projectRoot}
             providerColorVar={resolveRowProviderColorVar(row)}
             providerSwitchLabel={providerSwitchLabelByKey.get(entry.key) ?? null}
+            reveal={entry.key === focusedRowKey}
             isLatestAnswer={entry.key === latestAnswerKey}
             recoveredFailure={recoveredFailureKeys.has(entry.key)}
             showRawDelegationTools={showRawDelegationTools}
@@ -2789,7 +2778,7 @@ export const Timeline = memo(function Timeline({
               forceExpanded={ledgerMatchesFind}
               spacingClass={spacingClass}
               renderChildEntry={(child, childSpacing, focusedRowKey) =>
-                renderNonLedgerEntry(child, childSpacing, focusedRowKey ?? findRevealRowKey)
+                renderNonLedgerEntry(child, childSpacing, findRevealRowKey ?? focusedRowKey)
               }
             />
           </PanelErrorBoundary>
@@ -2821,24 +2810,15 @@ export const Timeline = memo(function Timeline({
   );
 
   const handleFindJumpToRow = useCallback(
-    (rowKey: string, query?: string) => {
+    (rowKey: string) => {
       const entryIndex = displayEntries.findIndex((entry) => entryContainsRowKey(entry, rowKey));
       if (entryIndex >= 0 && entryIndex < displayEntries.length - visibleLimit) {
         setVisibleLimit(displayEntries.length - entryIndex);
       }
-      const entry = entryIndex >= 0 ? displayEntries[entryIndex] : undefined;
-      if (entry && (entry.kind === "tool_group" || entry.kind === "turn_ledger")) {
-        onToolExpansion(entry.key, true);
-        setFindRevealRowKey(rowKey);
-      } else {
-        setFindRevealRowKey(null);
-      }
-      if (query !== undefined) {
-        setActiveFindMatch({ rowKey, query });
-      }
+      setJumpRowKey(rowKey);
       requestAnimationFrame(() => scrollToRowKey(rowKey, false));
     },
-    [displayEntries, onToolExpansion, scrollToRowKey, visibleLimit],
+    [displayEntries, scrollToRowKey, visibleLimit],
   );
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- applies non-invasive CSS Custom Highlight API + row outline attribute for active in-pane Find match without re-rendering settled batches
@@ -2883,12 +2863,25 @@ export const Timeline = memo(function Timeline({
         const text = node.textContent ?? "";
         const lower = text.toLowerCase();
         let pos = lower.indexOf(needle);
+        // Case conversion can expand one UTF-16 unit into several (İ becomes i + combining dot).
+        const offsets: number[] = [];
+        if (pos !== -1 && lower.length !== text.length) {
+          for (let i = 0; i < text.length; i++) {
+            const width = text.charAt(i).toLowerCase().length;
+            for (let j = 0; j < width; j++) offsets.push(i);
+          }
+        }
         while (pos !== -1 && ranges.length < 64) {
-          const range = document.createRange();
-          range.setStart(node, pos);
-          range.setEnd(node, pos + needle.length);
-          ranges.push(range);
-          pos = lower.indexOf(needle, pos + needle.length);
+          const last = pos + needle.length - 1;
+          const start = offsets[pos] ?? pos;
+          const end = (offsets[last] ?? last) + 1;
+          if (start < end && end <= text.length) {
+            const range = document.createRange();
+            range.setStart(node, start);
+            range.setEnd(node, end);
+            ranges.push(range);
+          }
+          pos = lower.indexOf(needle, last + 1);
         }
         node = walker.nextNode();
       }
@@ -2926,31 +2919,25 @@ export const Timeline = memo(function Timeline({
         event.preventDefault();
         event.stopPropagation();
 
-        const scrollerTop = scroller.getBoundingClientRect().top + 16;
-        const positions = userKeys.map((key) => {
-          const el = findAnchorElement(container, key);
-          return { key, top: el ? el.getBoundingClientRect().top - scrollerTop : null };
-        });
-
+        const up = event.key === "ArrowUp";
+        const focused = document.activeElement?.closest<HTMLElement>("[data-scroll-anchor]");
+        const index = userKeys.indexOf(focused?.dataset.scrollAnchor ?? "");
         let targetKey: string | undefined;
-        if (event.key === "ArrowUp") {
-          for (let i = positions.length - 1; i >= 0; i -= 1) {
-            const top = positions[i]!.top;
-            if (top !== null && top < -4) {
-              targetKey = positions[i]!.key;
-              break;
-            }
-          }
-          targetKey ??= userKeys[0];
+        if (index >= 0 && focused && container.contains(focused)) {
+          targetKey = userKeys[index + (up ? -1 : 1)] ?? userKeys[index];
         } else {
-          for (let i = 0; i < positions.length; i += 1) {
-            const top = positions[i]!.top;
-            if (top !== null && top > 8) {
-              targetKey = positions[i]!.key;
-              break;
+          const top = scroller.getBoundingClientRect().top + 16;
+          const mounted = container.querySelectorAll<HTMLElement>(
+            '[data-scroll-anchor][tabindex="-1"]',
+          );
+          for (const el of mounted) {
+            const offset = el.getBoundingClientRect().top - top;
+            if (up ? offset < -4 : offset > 8) {
+              targetKey = el.dataset.scrollAnchor;
+              if (!up) break;
             }
           }
-          targetKey ??= userKeys.at(-1);
+          targetKey ??= up ? userKeys[0] : userKeys.at(-1);
         }
 
         if (targetKey) {
@@ -3010,11 +2997,11 @@ export const Timeline = memo(function Timeline({
               loadingOlderHistory={loadingOlderHistory}
               onLoadOlderHistory={handleLoadOlder}
               onJumpToRow={handleFindJumpToRow}
-              onActiveMatchChange={setActiveFindMatch}
+              onActiveMatchChange={handleActiveMatchChange}
               onOpenAllThreadsSearch={onOpenAllThreadsSearch}
               onClose={() => {
                 setActiveFindMatch(null);
-                setFindRevealRowKey(null);
+                setJumpRowKey(null);
                 onCloseFind();
               }}
             />

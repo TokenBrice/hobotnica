@@ -1581,7 +1581,6 @@ export function NeedsYouTray({
   >({});
   const attemptedKeysRef = useRef<Set<string>>(new Set());
   const inFlightKeysRef = useRef<Map<string, symbol>>(new Map());
-  const mountedRef = useRef(false);
   const trayRef = useRef<HTMLElement | null>(null);
   const cardElementsRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const stepperTabRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
@@ -1862,14 +1861,6 @@ export function NeedsYouTray({
     [childMissingTargets, ownMissingTargets],
   );
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- tracks whether pending item requests can still publish into the tray
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
   const loadItem = useCallback(
     (target: MissingItemTarget, retry = false) => {
       const { key, targetThreadId, itemId, isChild } = target;
@@ -1883,7 +1874,8 @@ export function NeedsYouTray({
       const isCurrent = () => {
         if (inFlightKeysRef.current.get(key) !== request) return false;
         inFlightKeysRef.current.delete(key);
-        return mountedRef.current;
+        // Activity disconnects effects while hidden but retains this tray's state and attempt keys.
+        return true;
       };
       void getTurnItem(targetThreadId, itemId).then(
         (result) => {

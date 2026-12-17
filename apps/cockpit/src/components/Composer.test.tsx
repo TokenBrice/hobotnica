@@ -1852,6 +1852,8 @@ describe("Composer upload guards, status instruments, and draft races", () => {
 
     // Drag-and-drop image upload highlights card and attaches with thumbnail + formatted size.
     const card = container.querySelector<HTMLDivElement>('[data-composer-card="true"]')!;
+    const create = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:first");
+    const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
     const file = new File([new Uint8Array(2048)], "dropped.png", { type: "image/png" });
     act(() => {
       const enterEvent = new Event("dragenter", { bubbles: true, cancelable: true });
@@ -1875,7 +1877,23 @@ describe("Composer upload guards, status instruments, and draft races", () => {
     const readyChip = container.querySelector('[data-attachment-status="ready"]')!;
     expect(readyChip).not.toBeNull();
     expect(readyChip.textContent).toContain("2 KB");
-    expect(readyChip.querySelector("[data-attachment-thumb]")).not.toBeNull();
+    expect(readyChip.querySelector("img")?.getAttribute("src")).toBe("blob:first");
+    expect(create).toHaveBeenCalledWith(file);
+    act(() =>
+      useCockpitStore.getState().updateThreadDraft("thread-wait", (draft) => ({
+        ...draft,
+        attachments: [{ ...uploadedAttachment }],
+      })),
+    );
+    expect(readyChip.querySelector("img")?.getAttribute("src")).toBe("blob:first");
+    act(() =>
+      useCockpitStore.getState().updateThreadDraft("thread-wait", (draft) => ({
+        ...draft,
+        attachments: [{ ...uploadedAttachment, id: "different-id" }],
+      })),
+    );
+    expect(container.querySelector('[data-attachment-status="ready"] img')).toBeNull();
+    expect(revoke).toHaveBeenCalledWith("blob:first");
   });
 
   it("hardens Composer textarea and slash menu against phantom horizontal scrollbars and resets inline height on clear", () => {

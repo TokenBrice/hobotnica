@@ -473,6 +473,7 @@ export function PullRequestPopover({
                   key={`${link.host}:${link.repository}:${link.number}`}
                   type="button"
                   onClick={() => {
+                    if (index === safeIndex) return;
                     fetchIdRef.current += 1;
                     activePrKeyRef.current = `${projectId}:${link.host}:${link.repository}:${link.number}`;
                     setConfirmingMerge(null);

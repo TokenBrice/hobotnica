@@ -64,8 +64,8 @@ export function QueueTray({ threadId }: QueueTrayProps) {
   const projection = useCockpitStore((state) => rootSession(state, threadId).projection);
   const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
 
-  const [editingRunId, setEditingRunId] = useState<string | null>(null);
-  const [editText, setEditText] = useState("");
+  const [edit, setEdit] = useState<{ runId: string; text: string } | null>(null);
+  const editText = edit?.text ?? "";
   const [busyRunId, setBusyRunId] = useState<string | null>(null);
   const [expandedForThreadId, setExpandedForThreadId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -152,7 +152,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
         runId,
         text: trimmed,
       });
-      setEditingRunId(null);
+      setEdit((current) => (current === edit ? null : current));
     } catch (error: unknown) {
       setActionError(formatDispatchError(error));
     } finally {
@@ -169,7 +169,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
     if (event.key === "Escape" && !isImeKeyEvent(event)) {
       event.preventDefault();
       event.stopPropagation();
-      setEditingRunId(null);
+      setEdit(null);
       return;
     }
     if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && !isImeKeyEvent(event)) {
@@ -300,7 +300,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
             const displayText = isBlankText
               ? formatBlankQueuedMessageLabel(queued.attachments, t)
               : queued.text;
-            const isEditing = editingRunId === run.id;
+            const isEditing = edit?.runId === run.id;
             const isBusy = busyRunId === run.id;
             const prevRun = index > 0 ? queuedRuns[index - 1] : null;
             const nextAfterNextRun =
@@ -316,7 +316,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
                     <textarea
                       autoFocus
                       value={editText}
-                      onChange={(event) => setEditText(event.target.value)}
+                      onChange={(event) => setEdit({ runId: run.id, text: event.target.value })}
                       onKeyDown={(event) => handleEditKeyDown(event, run.id)}
                       rows={2}
                       aria-label={t("Edit queued prompt")}
@@ -325,7 +325,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
                     <div className="flex justify-end gap-1.5">
                       <button
                         type="button"
-                        onClick={() => setEditingRunId(null)}
+                        onClick={() => setEdit(null)}
                         className="cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-2xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                       >
                         {t("Cancel")}
@@ -408,8 +408,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
                         type="button"
                         disabled={isBusy}
                         onClick={() => {
-                          setEditingRunId(run.id);
-                          setEditText(queued.text);
+                          setEdit({ runId: run.id, text: queued.text });
                         }}
                         aria-label={t("Edit queued message")}
                         className="hud-queue-blade"
@@ -468,7 +467,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
             aria-expanded={isExpanded}
             onClick={() => {
               if (isExpanded) {
-                setEditingRunId(null);
+                setEdit(null);
                 setExpandedForThreadId(null);
               } else {
                 setExpandedForThreadId(threadId);

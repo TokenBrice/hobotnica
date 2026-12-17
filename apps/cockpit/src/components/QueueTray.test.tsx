@@ -14,6 +14,7 @@ import {
   makeActiveRun,
   makeProjection,
   makeRunningTurn,
+  setNativeValue,
   useCockpitTestRoot,
 } from "../testUtils/cockpitFixtures.ts";
 import { QueueTray } from "./QueueTray.tsx";
@@ -140,6 +141,60 @@ describe("QueueTray", () => {
       expect(container.querySelector('[aria-label="Promote queued message to steer"]')).toBeNull();
       expect(container.querySelector('[aria-label="Start queued message now"]')).toBeNull();
     }
+  });
+
+  it("keeps typing and editor switches made during a pending save", async () => {
+    const first = Promise.withResolvers<{ sequence: number }>();
+    const second = Promise.withResolvers<{ sequence: number }>();
+    const dispatchCommand = vi
+      .fn()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    const runs = ["a", "b"].map((id, queuePosition) => ({
+      ...makeActiveRun("thread-1", id),
+      status: "queued" as const,
+      queuePosition,
+      userMessageId: id,
+    }));
+    const messages = runs.map(({ id }) => ({
+      id,
+      threadId: "thread-1",
+      runId: id,
+      nodeId: null,
+      createdBy: "user" as const,
+      creationSource: "web" as const,
+      role: "user" as const,
+      text: id,
+      attachments: [],
+      streaming: false,
+      createdAt: T0,
+      updatedAt: T0,
+    }));
+    useCockpitStore.setState({
+      dispatchCommand,
+      activeThreadId: "thread-1",
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-1",
+        projection: { ...makeBaseProjection(), runs, messages },
+      },
+    });
+    act(() => root.render(<QueueTray threadId="thread-1" />));
+    const edit = () =>
+      act(() =>
+        container.querySelector<HTMLButtonElement>('[aria-label="Edit queued message"]')!.click(),
+      );
+    const save = () => act(() => findButtonByText(container, "Save")!.click());
+    edit();
+    save();
+    const input = container.querySelector("textarea")!;
+    act(() => setNativeValue(input, "new text"));
+    await act(async () => first.resolve({ sequence: 1 }));
+    expect(container.querySelector("textarea")?.value).toBe("new text");
+    save();
+    edit();
+    await act(async () => second.resolve({ sequence: 2 }));
+    expect(container.querySelector("textarea")?.value).toBe("b");
   });
 
   it("QueueTray ignores Escape during IME composition and closes inline editor on plain Escape", () => {

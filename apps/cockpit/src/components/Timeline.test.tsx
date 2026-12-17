@@ -27,6 +27,7 @@ import {
   T0 as FIXTURE_T0,
   makeProjection,
   makeProvider,
+  setNativeValue,
   useCockpitTestRoot,
 } from "../testUtils/cockpitFixtures.ts";
 
@@ -4325,14 +4326,114 @@ describe("Timeline hierarchy, work-log summaries, failure expansion, and turn na
     expect(firstAnswer.dataset.latestAnswer).toBeUndefined();
   });
 
+  it("folds a completed assistant tail after a streaming replacement with unchanged phase", () => {
+    const threadId = "tail";
+    const cmd = makeCmdRow(threadId, "cmd", 0, "npm test");
+    const edit = makeEditRow(threadId, "edit", 1, "example.ts", 2, 0);
+    const renderAnswer = (streaming: boolean, status: "running" | "completed") => {
+      const rows = [
+        cmd,
+        edit,
+        makeAssistantRow(threadId, "answer", 2, { streaming, status, phase: "final_answer" }),
+      ];
+      act(() =>
+        useCockpitStore.setState({
+          activeThreadId: threadId,
+          toolGroupingMode: "turns",
+          synapseNarrativeFocus: true,
+          activeThread: {
+            ...createInitialActiveThreadState(),
+            threadId,
+            projection: makeTimelineProjection(threadId, rows),
+          },
+        }),
+      );
+    };
+    renderAnswer(true, "running");
+    act(() => root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />));
+    expect(container.querySelector("[data-turn-ledger]")).toBeNull();
+    renderAnswer(false, "running");
+    expect(container.querySelector("[data-turn-ledger]")).toBeNull();
+    renderAnswer(false, "completed");
+    expect(container.querySelector("[data-turn-ledger]")).not.toBeNull();
+  });
+
+  it("steps Alt+Down and Alt+Up relative to the centered prompt", () => {
+    vi.useFakeTimers();
+    const threadId = "steps";
+    const rows = ["a", "b", "c"].map((id, i) => makeUserRow(threadId, id, i, id));
+    useCockpitStore.setState({
+      activeThreadId: threadId,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        projection: makeTimelineProjection(threadId, rows),
+      },
+    });
+    act(() => root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />));
+    const prompts = Array.from(container.querySelectorAll<HTMLElement>("[data-scroll-anchor]"));
+    for (const el of prompts) {
+      el.scrollIntoView = vi.fn();
+      el.getBoundingClientRect = () => new DOMRect(0, 100, 50, 30);
+    }
+    const step = (key: string) => {
+      act(() => {
+        document.activeElement!.dispatchEvent(
+          new KeyboardEvent("keydown", { altKey: true, key, bubbles: true }),
+        );
+      });
+      act(() => vi.advanceTimersToNextFrame());
+    };
+    prompts[0]!.focus();
+    step("ArrowDown");
+    expect(document.activeElement).toBe(prompts[1]);
+    step("ArrowDown");
+    expect(document.activeElement).toBe(prompts[2]);
+    step("ArrowUp");
+    expect(document.activeElement).toBe(prompts[1]);
+  });
+
+  it("indexes settled Find rows once and only syncs a changed query or active key", async () => {
+    const { TimelineFindBar } = await import("./TimelineFindBar.tsx");
+    const settled = makeUserRow("thread", "first", 0, "prompt");
+    const read = vi.fn(() => "prompt");
+    Object.defineProperty(settled.item, "text", { get: read });
+    const onChange = vi.fn();
+    const render = (text: string) =>
+      act(() =>
+        root.render(
+          <TimelineFindBar
+            rows={[settled, makeAssistantRow("thread", "tail", 1, { text, streaming: true })]}
+            focusNonce={0}
+            hasMoreHistory={false}
+            loadingOlderHistory={false}
+            onLoadOlderHistory={vi.fn()}
+            onJumpToRow={vi.fn()}
+            onClose={vi.fn()}
+            onActiveMatchChange={onChange}
+          />,
+        ),
+      );
+    render("token");
+    act(() => setNativeValue(container.querySelector("input")!, "TOKEN"));
+    expect(onChange).toHaveBeenLastCalledWith({ rowKey: "thread:tail", query: "token" });
+    read.mockClear();
+    onChange.mockClear();
+    render("token two");
+    expect(read).not.toHaveBeenCalled();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   it("supports pane-local Find bar matching, turn outline, and Escape close", async () => {
     await import("./TimelineFindBar.tsx");
     const threadId = "thread-pane-find";
     const rows: WireOrchestrationV2ProjectedTurnItem[] = [
-      makeUserRow(threadId, "u-1", 0, "Check anchor offset"),
+      makeUserRow(threadId, "u-1", 0, "Line\n".repeat(30) + "Check anchor offset İx"),
       makeAssistantRow(threadId, "a-1", 1, { text: "Anchor offset fixed in Timeline." }),
       makeUserRow(threadId, "u-2", 2, "Check diff wrap"),
       makeAssistantRow(threadId, "a-2", 3, { text: "Anchor verified after diff wrap." }),
+      makeCmdRow(threadId, "one", 4, "npm run build"),
+      makeCmdRow(threadId, "two", 5, "npm run lint"),
     ];
 
     useCockpitStore.setState({
@@ -4374,6 +4475,26 @@ describe("Timeline hierarchy, work-log summaries, failure expansion, and turn na
     expect(container.querySelector('[data-timeline-find-bar="true"]')?.textContent).toContain(
       "1/3",
     );
+
+    expect(container.querySelector(".user-message-clipped")).toBeNull();
+    act(() => setNativeValue(input, "lint"));
+    expect(container.querySelector(".user-message-clipped")).not.toBeNull();
+    expect(container.querySelector("[data-find-active]")?.getAttribute("data-scroll-anchor")).toBe(
+      threadId + ":two",
+    );
+    const highlights = new Map<string, Range[]>();
+    vi.stubGlobal("CSS", { ...globalThis.CSS, highlights });
+    vi.stubGlobal("Highlight", class extends Array<Range> {});
+    try {
+      act(() => setNativeValue(input, "x"));
+      expect(highlights.get("pane-find")?.[0]?.toString()).toBe("x");
+      act(() => setNativeValue(input, "İ"));
+      expect(highlights.get("pane-find")?.[0]?.toString()).toBe("İ");
+      act(() => setNativeValue(input, ""));
+      expect(container.querySelector(".user-message-clipped")).not.toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
 
     const allBtn = Array.from(
       container.querySelectorAll<HTMLButtonElement>('[data-timeline-find-bar="true"] button'),
@@ -4465,6 +4586,26 @@ describe("Timeline hierarchy, work-log summaries, failure expansion, and turn na
         "ESLint found too many warnings (maximum: 0).",
       ].join("\n"),
     );
+
+    for (const [input, recovered] of [
+      ["cd /repo && npm run build", false],
+      ["cd /other && npm run lint", false],
+      ["cd /repo && npm run lint --fix", false],
+      ["cd /repo && npm  run lint", true],
+    ] as const) {
+      act(() =>
+        useCockpitStore.setState((state) => ({
+          activeThread: {
+            ...state.activeThread,
+            projection: {
+              ...state.activeThread.projection!,
+              visibleTurnItems: [...runningRows, makeCmdRow(threadId, "retry", 2, input)],
+            },
+          },
+        })),
+      );
+      expect(container.querySelector("[data-failed-tool-preview]") === null, input).toBe(recovered);
+    }
 
     // Once the run completes with an assistant reply (even when phase is omitted), the command recovers and hides its preview.
     const completedRows: WireOrchestrationV2ProjectedTurnItem[] = [
