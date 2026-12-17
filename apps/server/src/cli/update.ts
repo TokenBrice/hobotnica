@@ -10,6 +10,7 @@ import { lock } from "proper-lockfile";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import {
   assertNoStockSqliteHardlinkSync,
+  assertNotStockT3Home,
   assertNotStockT3HomeSync,
 } from "@hobotnica/shared/devHome";
 import { selectCliRuntimeExternalDependencies } from "../../../../scripts/lib/cli-external-packages.ts";
@@ -151,17 +152,19 @@ const selectionReport = (
     : [`Staged release: ${staged}.`, activateHint(staged, baseDir)]),
 ];
 
+const releaseEntries = [
+  "bin.mjs",
+  "client/index.html",
+  "process-launcher.mjs",
+  "claude-history-worker.mjs",
+];
+
 const releaseMetadata = (dir: string, sha: string) => {
   const release = releasePath(dir, sha);
   const metadata = readJson(safePath(release, "release.json"), Metadata);
   if (metadata.commitSha !== sha && sha !== unstampedBaselineId(metadata.commitSha))
     throw new Error(`Release metadata does not match ${sha}.`);
-  for (const entry of [
-    "bin.mjs",
-    "client/index.html",
-    "process-launcher.mjs",
-    "claude-history-worker.mjs",
-  ]) {
+  for (const entry of releaseEntries) {
     if (!NodeFS.statSync(safePath(release, "dist", entry)).isFile()) {
       throw new Error(`Missing release entry ${entry} for ${sha}.`);
     }
@@ -364,22 +367,66 @@ const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 const readBuildMetadata = (dist: string) =>
   readOptional(() => readJson(NodePath.join(dist, "build-info.json"), Metadata));
 
+const decodeMetadata = Schema.decodeUnknownEffect(Schema.fromJsonString(Metadata));
+
 export const runningBuildMetadata = Effect.cached(
-  io(() => readBuildMetadata(import.meta.dirname)).pipe(
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const json = yield* fs.readFileString(NodePath.join(import.meta.dirname, "build-info.json"));
+    return yield* decodeMetadata(json);
+  }).pipe(
+    Effect.catchIf(
+      (error) => PlatformError.isPlatformError(error) && error.reason._tag === "NotFound",
+      () => Effect.undefined,
+    ),
     Effect.catch((cause) => Effect.logWarning(cause.message).pipe(Effect.as(undefined))),
   ),
 );
+
+// Pin the validated root for this server. Every sample still checks the current real paths,
+// so replacing the home, a release or an entry with a symlink cannot redirect a read.
+const releaseRoots = new WeakMap<ServerConfig.ServerConfig["Service"], string>();
 
 export const stagedBuildMetadata = Effect.fn("ReleaseUpdate.stagedBuildMetadata")(function* (
   runningArtifactId?: string,
 ) {
   const config = yield* ServerConfig.ServerConfig;
-  return yield* io(() => {
-    const dir = safePath(assertNotStockT3HomeSync(config.baseDir), "releases");
-    const staged = pointer(dir, "staged");
-    if (staged === null || staged === pointer(dir, "current")) return undefined;
-    const metadata = releaseMetadata(dir, staged);
-    return metadata.artifactId === runningArtifactId ? undefined : metadata;
+  const fs = yield* FileSystem.FileSystem;
+  return yield* Effect.gen(function* () {
+    let dir = releaseRoots.get(config);
+    if (dir === undefined) {
+      dir = NodePath.join(yield* assertNotStockT3Home(config.baseDir), "releases");
+      if ((yield* assertNotStockT3Home(dir)) !== dir) return undefined;
+      releaseRoots.set(config, dir);
+    }
+    if ((yield* fs.realPath(NodePath.join(config.baseDir, "releases"))) !== dir) return undefined;
+
+    const staged = yield* fs
+      .readLink(NodePath.join(dir, "staged"))
+      .pipe(Effect.flatMap(Schema.decodeUnknownEffect(ReleaseId)));
+    const current = yield* fs.readLink(NodePath.join(dir, "current")).pipe(
+      Effect.flatMap(Schema.decodeUnknownEffect(ReleaseId)),
+      Effect.catchIf(
+        (error) => PlatformError.isPlatformError(error) && error.reason._tag === "NotFound",
+        () => Effect.undefined,
+      ),
+    );
+    if (staged === current) return undefined;
+    const release = NodePath.join(dir, staged);
+    const file = NodePath.join(release, "release.json");
+    if ((yield* fs.realPath(file)) !== file) return undefined;
+    const metadata = yield* decodeMetadata(yield* fs.readFileString(file));
+    if (
+      metadata.artifactId === runningArtifactId ||
+      (metadata.commitSha !== staged && staged !== unstampedBaselineId(metadata.commitSha))
+    )
+      return undefined;
+    for (const entry of releaseEntries) {
+      const target = NodePath.join(release, "dist", entry);
+      if ((yield* fs.realPath(target)) !== target || (yield* fs.stat(target)).type !== "File")
+        return undefined;
+    }
+    return metadata;
   }).pipe(Effect.orElseSucceed(() => undefined));
 });
 

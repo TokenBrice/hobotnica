@@ -184,11 +184,41 @@ it.effect("publishes live themes in config snapshots without reverting the curre
   }),
 );
 
+it.effect("shares one release sample across subscribers and stops when idle", () =>
+  Effect.gen(function* () {
+    let reads = 0;
+    const updates = yield* Ws.shareReleaseUpdates(
+      Effect.sync(() => {
+        reads++;
+        return {};
+      }),
+    );
+    yield* TestClock.adjust("2 seconds");
+    assert.equal(reads, 0);
+    const consumers = yield* Effect.all([Stream.runHead(updates), Stream.runHead(updates)], {
+      concurrency: 2,
+    }).pipe(Effect.forkScoped);
+    yield* TestClock.adjust("1 second");
+    yield* Fiber.join(consumers);
+    assert.equal(reads, 1);
+    yield* TestClock.adjust("2 seconds");
+    assert.equal(reads, 1);
+  }),
+);
+
 it.effect("resolves editors and reveal kind side by side", () =>
   Effect.gen(function* () {
+    const editorsStarted = yield* Deferred.make<void>();
+    const revealStarted = yield* Deferred.make<void>();
     const discovery = yield* resolveOpenDiscoveryForConfig({
-      editors: Effect.succeed(["file-manager" as const]),
-      fileManagerRevealKind: Effect.succeed("finder" as const),
+      editors: Deferred.succeed(editorsStarted, undefined).pipe(
+        Effect.andThen(Deferred.await(revealStarted)),
+        Effect.as(["file-manager" as const]),
+      ),
+      fileManagerRevealKind: Deferred.succeed(revealStarted, undefined).pipe(
+        Effect.andThen(Deferred.await(editorsStarted)),
+        Effect.as("finder" as const),
+      ),
     });
 
     assert.deepEqual(discovery, {
@@ -1134,7 +1164,7 @@ it.live.each([
     }).pipe(Effect.scoped),
 );
 
-it.effect("preserves initial config and updates through discovery and ACK", () =>
+it.effect.each([false, true])("buffers config until ACK (overflow: %s)", (overflow) =>
   Effect.gen(function* () {
     const settings = yield* ServerSettings.ServerSettingsService;
     const settingsSubscribed = yield* Deferred.make<void>();
@@ -1220,6 +1250,11 @@ it.effect("preserves initial config and updates through discovery and ACK", () =
     });
     yield* Deferred.await(discoveryStarted);
 
+    if (overflow) {
+      for (let i = 0; i < ServerSettings.SETTINGS_CHANGE_CAPACITY; i++) {
+        yield* settings.updateSettings({ delegationGuidance: `buffered ${i}` });
+      }
+    }
     const duringDiscovery = yield* settings.updateSettings({ defaultAutoPull: true });
     yield* Deferred.succeed(finishDiscovery, undefined);
     const snapshot = yield* Queue.take(responses);
@@ -1229,6 +1264,17 @@ it.effect("preserves initial config and updates through discovery and ACK", () =
     const duringAck = yield* settings.updateSettings({ defaultAutoPull: false });
     yield* acknowledge;
     yield* Deferred.await(settingsSubscribed);
+
+    if (overflow) {
+      const resync = yield* Queue.take(responses);
+      if (resync.type !== "snapshot") return yield* Effect.die("Expected fresh snapshot");
+      assert.deepEqual(
+        resync.config.settings,
+        ServerSettings.redactServerSettingsForClient(duringAck, { secretReferences: true }),
+      );
+      yield* server.write(0, { _tag: "Interrupt", requestId, interruptors: [] });
+      return;
+    }
 
     // Later updates expose a dropped buffered event as a value mismatch, not a timeout.
     const latestSettings = yield* settings.updateSettings({ enableProviderUpdateChecks: false });
@@ -1483,6 +1529,7 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
     // A client that takes digests and deltas, against a catalog of over 200 KB.
     const heavy: ServerProvider = {
       ...provider,
+      usageLimits: { checkedAt: provider.checkedAt, windows: [] },
       slashCommands: Array.from({ length: 250 }, (_, index) => ({
         name: `command-${index}`,
         description: "d".repeat(400),
@@ -1494,6 +1541,13 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
         enabled: true,
       })),
     };
+    let serializations = 0;
+    Object.defineProperty(heavy.skills, "toJSON", {
+      value: () => {
+        serializations++;
+        return [...heavy.skills];
+      },
+    });
     registryProviders = [heavy];
     const lightRequest = RpcMessage.RequestId("light-config");
     yield* server.write(0, {
@@ -1503,6 +1557,7 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
       payload: {
         workspaceSnapshotsOnDemand: true,
         providerCatalogsOnDemand: true,
+        usageLimitsCommand: true,
         providerCatalogDigests: true,
         providerStatusDeltas: true,
       },
@@ -1525,6 +1580,7 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
     yield* Queue.take(pulled);
     yield* TestClock.adjust("1 second");
     const delta = (yield* Queue.take(responses)) as ServerConfigStreamEvent;
+    assert.equal(serializations, 1);
     if (delta.type !== "providerStatusDeltas") return yield* Effect.die("Expected provider deltas");
     assert.deepEqual(
       delta.payload.providers.map((entry) => [
@@ -1578,6 +1634,7 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
         workspaceSnapshotsOnDemand: true,
         providerCatalogsOnDemand: true,
         omitProviders: true,
+        usageLimitsCommand: true,
         machineCatalog: true,
       },
       headers: Headers.empty,
@@ -1586,6 +1643,8 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
       readonly providers: ReadonlyArray<ServerProvider>;
     };
     assert.equal(loaded.providers[0]?.catalogDigest, digest);
+    assert.equal(loaded.providers[0]?.slashCommands.at(-1)?.name, USAGE_LIMITS_COMMAND.name);
+    assert.equal(serializations, 1);
     assert.deepEqual(loaded.providers[0]?.slashCommands[0], { name: "command-0" });
     assert.deepEqual(loaded.providers[0]?.skills[0], {
       name: "skill-0",

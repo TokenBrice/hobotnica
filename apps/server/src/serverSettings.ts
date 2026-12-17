@@ -38,6 +38,7 @@ import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import * as Semaphore from "effect/Semaphore";
@@ -683,6 +684,8 @@ function foldLegacyProjectSettings(
   };
 }
 
+export const SETTINGS_CHANGE_CAPACITY = 32;
+
 const make = Effect.gen(function* () {
   const { settingsPath } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
@@ -693,7 +696,7 @@ const make = Effect.gen(function* () {
     resolveTextGenerationProvider(settings, () => true);
   const writeSemaphore = yield* Semaphore.make(1);
   const cacheKey = "settings" as const;
-  const changesPubSub = yield* PubSub.unbounded<ServerSettings>();
+  const changesPubSub = yield* PubSub.sliding<ServerSettings>(SETTINGS_CHANGE_CAPACITY);
   const startedRef = yield* Ref.make(false);
   const startedDeferred = yield* Deferred.make<void, ServerSettingsError>();
   const watcherScope = yield* Scope.make("sequential");
@@ -725,13 +728,18 @@ const make = Effect.gen(function* () {
   );
 
   const writeSettingsAtomically = Effect.fnUntraced(
-    function* (settings: ServerSettings) {
+    function* (
+      settings: ServerSettings,
+      onCommit?: (contents: string, info: FileSystem.File.Info | undefined) => void,
+    ) {
       const stripped = stripDefaultServerSettings(settings, DEFAULT_SERVER_SETTINGS) ?? {};
       const sparseSettingsJson = yield* encodeServerSettingsJson(stripped);
 
+      const contents = `${sparseSettingsJson}\n`;
       return yield* writeFileStringAtomically({
         filePath: settingsPath,
-        contents: `${sparseSettingsJson}\n`,
+        contents,
+        ...(onCommit && { onCommit: (info) => onCommit(contents, info) }),
       }).pipe(
         Effect.provideService(FileSystem.FileSystem, fs),
         Effect.provideService(Path.Path, pathService),
@@ -749,16 +757,16 @@ const make = Effect.gen(function* () {
 
   const moveInlineSettingsSecrets = Effect.fn("serverSettings.moveInlineSettingsSecrets")(
     function* (settings: ServerSettings) {
-      const pending: SettingsSecret[] = [];
+      const pending = new Map<string, SettingsSecret>();
       mapSettingsSecrets(settings, (secret) => {
         // Sensitive environment literals (API keys such as `Z_AI_API_KEY`) move too.
         if (secret.sensitive && !secret.redacted && secret.value.length > 0) {
-          pending.push(secret);
+          pending.set(secret.secretName, secret);
         }
         return secret;
       });
       const moved = new Set<string>();
-      for (const secret of pending) {
+      for (const secret of pending.values()) {
         const stored = yield* secretStore
           .set(secret.secretName, textEncoder.encode(secret.value))
           .pipe(
@@ -773,7 +781,12 @@ const make = Effect.gen(function* () {
       }
       if (moved.size === 0) return settings;
       return mapSettingsSecrets(settings, (secret) =>
-        moved.has(secret.secretName) ? { value: "", redacted: true } : secret,
+        secret.sensitive &&
+        !secret.redacted &&
+        secret.value.length > 0 &&
+        moved.has(secret.secretName)
+          ? { value: "", redacted: true }
+          : secret,
       );
     },
   );
@@ -962,23 +975,6 @@ const make = Effect.gen(function* () {
       }),
     );
 
-  const materializeChanges = (changes: Stream.Stream<ServerSettings>) =>
-    changes.pipe(
-      Stream.mapEffect((settings) =>
-        materializeSettingsSecrets(settings).pipe(
-          Effect.catch((error: ServerSettingsError) =>
-            Effect.logWarning("failed to materialize settings secrets", {
-              operation: error.operation,
-              providerInstanceId: error.providerInstanceId,
-              environmentVariable: error.environmentVariable,
-              cause: error.cause,
-            }).pipe(Effect.as(settings)),
-          ),
-        ),
-      ),
-      Stream.map(toEffective),
-    );
-
   type SecretChange = {
     readonly secretName: string;
     readonly providerInstanceId?: string;
@@ -1149,6 +1145,16 @@ const make = Effect.gen(function* () {
   const applyPatch = (current: ServerSettings, patch: ServerSettingsPatch) =>
     Effect.succeed(applyServerSettingsPatch(current, patch));
 
+  const revisionOf = (info: FileSystem.File.Info | undefined) =>
+    info && Option.isSome(info.ino) && Option.isSome(info.mtime)
+      ? `${info.dev}:${info.ino.value}:${info.size}:${info.mtime.value.getTime()}`
+      : undefined;
+  const fileRevision = fs.stat(settingsPath).pipe(
+    Effect.map(revisionOf),
+    Effect.orElseSucceed(() => undefined),
+  );
+  let savedRevision: string | undefined;
+
   const updateAndPersistSettings = (
     patchInput:
       | ServerSettingsPatch
@@ -1181,6 +1187,8 @@ const make = Effect.gen(function* () {
         yield* validateQuotaFailoverSettings(normalizedUpdated, settingsPath);
         const persisted = yield* persistSettingsSecrets(current, normalizedUpdated);
         const next = yield* normalizeServerSettings(persisted.settings);
+        let committedRevision: string | undefined;
+        let durabilityFailure: Cause.Cause<ServerSettingsError> | undefined;
         const materializedNext = yield* Effect.uninterruptibleMask(() =>
           Effect.gen(function* () {
             yield* invalidateMaterialized;
@@ -1190,10 +1198,30 @@ const make = Effect.gen(function* () {
               yield* rollbackSecretChanges;
               return yield* Effect.failCause(materializedExit.cause);
             }
-            const writeExit = yield* Effect.exit(writeSettingsAtomically(next));
+            let renamedContents: string | undefined;
+            const writeExit = yield* Effect.exit(
+              writeSettingsAtomically(next, (contents, info) => {
+                renamedContents = contents;
+                committedRevision = revisionOf(info);
+              }),
+            );
             if (Exit.isFailure(writeExit)) {
-              yield* rollbackSecretChanges;
-              return yield* Effect.failCause(writeExit.cause);
+              if (renamedContents === undefined) {
+                yield* rollbackSecretChanges;
+                return yield* Effect.failCause(writeExit.cause);
+              }
+              // A failed directory sync leaves the rename visible. Never restore old credentials
+              // unless we can confirm that the new settings are absent.
+              const visible = yield* Effect.result(fs.readFileString(settingsPath));
+              if (Result.isFailure(visible) || visible.success !== renamedContents) {
+                if (Result.isSuccess(visible) || visible.failure.reason._tag === "NotFound") {
+                  yield* rollbackSecretChanges;
+                }
+                savedRevision = undefined;
+                yield* Cache.invalidate(settingsCache, cacheKey);
+                return yield* Effect.failCause(writeExit.cause);
+              }
+              durabilityFailure = writeExit.cause;
             }
             return materializedExit.value;
           }).pipe(Effect.ensuring(invalidateMaterialized)),
@@ -1205,7 +1233,9 @@ const make = Effect.gen(function* () {
         });
         const resolved = toEffective(materializedNext);
         materialized = { source: next, value: resolved };
-        yield* emitChange(next);
+        yield* emitChange(resolved);
+        savedRevision = committedRevision;
+        if (durabilityFailure !== undefined) return yield* Effect.failCause(durabilityFailure);
         return { settings: resolved, changed: true };
       }),
     );
@@ -1215,8 +1245,21 @@ const make = Effect.gen(function* () {
 
   const revalidateAndEmit = writeSemaphore.withPermits(1)(
     Effect.gen(function* () {
+      const revision = savedRevision;
+      savedRevision = undefined;
+      if (revision !== undefined && (yield* fileRevision) === revision) return;
       const { settings } = yield* reloadSettings;
-      yield* emitChange(settings);
+      const resolved = yield* getMaterializedSettings().pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("failed to materialize settings secrets", {
+            operation: error.operation,
+            providerInstanceId: error.providerInstanceId,
+            environmentVariable: error.environmentVariable,
+            cause: error.cause,
+          }).pipe(Effect.as(toEffective(settings))),
+        ),
+      );
+      yield* emitChange(resolved);
     }),
   );
 
@@ -1225,16 +1268,44 @@ const make = Effect.gen(function* () {
     const directory = pathService.dirname(filePath);
     const fileName = pathService.basename(filePath);
     const resolvedFilePath = pathService.resolve(filePath);
-    const markReady = () => Deferred.doneUnsafe(ready, Exit.void);
-    return fs.watch(directory, { onReady: markReady }).pipe(
-      Stream.filter(
-        (event) =>
-          event.path === fileName ||
-          event.path === filePath ||
-          pathService.resolve(directory, event.path) === resolvedFilePath,
+    return Stream.unwrap(
+      Effect.gen(function* () {
+        const retry = yield* Deferred.isDone(ready);
+        const registered = yield* Deferred.make<void>();
+        const events = fs
+          .watch(directory, {
+            onReady: () => {
+              if (retry) savedRevision = undefined;
+              Deferred.doneUnsafe(ready, Exit.void);
+              Deferred.doneUnsafe(registered, Exit.void);
+            },
+          })
+          .pipe(
+            Stream.filter(
+              (event) =>
+                event.path === fileName ||
+                event.path === filePath ||
+                pathService.resolve(directory, event.path) === resolvedFilePath,
+            ),
+            Stream.as(undefined),
+            Stream.ensuring(Deferred.succeed(ready, undefined)),
+          );
+        // A watch gap may hide both edits and symlink repoints. Recheck once armed again.
+        return retry
+          ? Stream.merge(events, Stream.fromEffect(Deferred.await(registered)), {
+              haltStrategy: "left",
+            })
+          : events;
+      }),
+    ).pipe(
+      Stream.ignoreCause({ log: true }),
+      Stream.repeat(
+        Schedule.exponential("1 second").pipe(
+          Schedule.modifyDelay(({ duration }) =>
+            Effect.succeed(Duration.min(duration, Duration.seconds(60))),
+          ),
+        ),
       ),
-      Stream.as(undefined),
-      Stream.ensuring(Effect.sync(markReady)),
     );
   };
 
@@ -1247,7 +1318,7 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const registered = yield* Deferred.make<void>();
           return Stream.merge(
-            watchFileChanges(linkTargetPath, registered).pipe(Stream.ignoreCause({ log: true })),
+            watchFileChanges(linkTargetPath, registered),
             // Startup reloads once ready. Later watches trigger their own reload.
             Stream.fromEffect(
               Deferred.await(registered).pipe(Effect.andThen(Deferred.succeed(ready, undefined))),
@@ -1297,10 +1368,7 @@ const make = Effect.gen(function* () {
       const [settingsEvents, resolveEvents] = yield* watchFileChanges(
         settingsPath,
         settingsReady,
-      ).pipe(
-        Stream.ignoreCause({ log: true }),
-        Stream.broadcastN({ n: 2, capacity: 1, strategy: "sliding" }),
-      );
+      ).pipe(Stream.broadcastN({ n: 2, capacity: 1, strategy: "sliding" }));
       // Buffer settings path changes while resolving the first target.
       const linkTargetEvents = Stream.fromEffect(
         Deferred.await(settingsReady).pipe(Effect.andThen(watchLinkTarget)),
@@ -1370,12 +1438,10 @@ const make = Effect.gen(function* () {
       ).pipe(Effect.map(({ settings }) => settings)),
     withSettingsSnapshot,
     get streamChanges() {
-      return materializeChanges(Stream.fromPubSub(changesPubSub));
+      return Stream.fromPubSub(changesPubSub);
     },
     get subscribeChanges() {
-      return PubSub.subscribe(changesPubSub).pipe(
-        Effect.map((subscription) => materializeChanges(Stream.fromSubscription(subscription))),
-      );
+      return PubSub.subscribe(changesPubSub).pipe(Effect.map(Stream.fromSubscription));
     },
   } satisfies ServerSettingsService["Service"];
 });

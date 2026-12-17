@@ -339,11 +339,16 @@ it.layer(NodeServices.layer)("writeFileStringAtomically", (it) => {
             ),
       });
 
-      const exit = yield* writeFileStringAtomically({ filePath, contents: "after" }).pipe(
-        Effect.provideService(FileSystem.FileSystem, failingDirectorySync),
-        Effect.exit,
-      );
+      let committed: FileSystem.File.Info | undefined;
+      const exit = yield* writeFileStringAtomically({
+        filePath,
+        contents: "after",
+        onCommit: (info) => {
+          committed = info;
+        },
+      }).pipe(Effect.provideService(FileSystem.FileSystem, failingDirectorySync), Effect.exit);
 
+      assert.deepStrictEqual(committed?.ino, (yield* fs.stat(filePath)).ino);
       assert.deepStrictEqual(exit, fails ? Exit.fail(syncFailure) : Exit.void);
       assert.strictEqual(yield* fs.readFileString(filePath), "after");
     }),

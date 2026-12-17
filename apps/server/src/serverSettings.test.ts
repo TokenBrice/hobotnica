@@ -28,6 +28,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SchemaAST from "effect/SchemaAST";
@@ -1306,15 +1307,64 @@ it.layer(layerNodePlatform)("server settings", (it) => {
       const token = service.getSettings.pipe(
         Effect.map((settings) => settings.providerInstances[instanceId]?.environment?.[0]?.value),
       );
+      const first = yield* service.subscribeChanges;
+      const second = yield* service.subscribeChanges;
       yield* save("sk-first");
-      reads = 0;
-      assert.equal(yield* token, "sk-first");
-      assert.equal(yield* token, "sk-first");
-      assert.equal(reads, 0);
       yield* save("sk-second");
+      reads = 0;
+      for (const changes of [first, second]) {
+        const buffered = yield* changes.pipe(Stream.take(2), Stream.runCollect);
+        assert.deepEqual(
+          buffered.map(
+            (settings) => settings.providerInstances[instanceId]?.environment?.[0]?.value,
+          ),
+          ["sk-first", "sk-second"],
+        );
+      }
       assert.equal(yield* token, "sk-second");
+      assert.equal(yield* token, "sk-second");
+      assert.equal(reads, 0);
     }).pipe(Effect.provide(layerSettings));
   });
+
+  it.effect.each([true, false])(
+    "migrates only sensitive literals with a duplicate name (plain last: %s)",
+    (plainLast) =>
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const { settingsPath } = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const id = ProviderInstanceId.make("codex_personal");
+        const plain = { name: "FOO", sensitive: false, value: "public" };
+        const secrets = ["first", "last", ""].map((value) => ({
+          name: "FOO",
+          sensitive: true,
+          value,
+        }));
+        const environment = plainLast ? [...secrets, plain] : [plain, ...secrets];
+        yield* fs.writeFileString(
+          settingsPath,
+          JSON.stringify({
+            providerInstances: {
+              [id]: { driver: "codex", environment, config: {} },
+            },
+          }),
+        );
+        const loaded = (yield* service.getSettings).providerInstances[id]?.environment;
+        assert.deepEqual(
+          loaded?.map((row) => row.value),
+          environment.map((row) => (row.sensitive && row.value ? "last" : row.value)),
+        );
+        const disk = (yield* decodeServerSettingsJson(yield* fs.readFileString(settingsPath)))
+          .providerInstances[id]?.environment;
+        assert.deepEqual(
+          disk,
+          environment.map((row) =>
+            row.sensitive && row.value ? { ...row, value: "", valueRedacted: true } : row,
+          ),
+        );
+      }).pipe(Effect.provide(layerServerSettings())),
+  );
 
   it.effect("keeps the inline value on disk when secret migration fails", () => {
     const cause = new ServerSecretStore.SecretStorePersistError({
@@ -2404,6 +2454,78 @@ it.layer(layerNodePlatform)("server settings", (it) => {
       }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
   );
 
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "reports directory sync failure without rolling back a visible settings commit",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        let directory: string | undefined;
+        const failure = PlatformError.systemError({
+          _tag: "Unknown",
+          module: "FileSystem",
+          method: "sync",
+          cause: Object.assign(new Error("fsync"), { code: "EIO" }),
+        });
+        const failing = FileSystem.FileSystem.of({
+          ...fs,
+          open: (file, options) =>
+            fs
+              .open(file, options)
+              .pipe(
+                Effect.map((handle): FileSystem.File =>
+                  file === directory
+                    ? Object.create(handle, { sync: { value: Effect.fail(failure) } })
+                    : handle,
+                ),
+              ),
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* ServerSettingsModule.ServerSettingsService;
+          const { settingsPath } = yield* ServerConfig.ServerConfig;
+          directory = path.dirname(settingsPath);
+          const id = ProviderInstanceId.make("codex_personal");
+          const changes = yield* service.subscribeChanges;
+          const failed = yield* service
+            .updateSettings({
+              providerInstances: {
+                [id]: {
+                  driver: ProviderDriverKind.make("codex"),
+                  environment: [{ name: "FOO", value: "new", sensitive: true }],
+                  config: {},
+                },
+              },
+            })
+            .pipe(Effect.flip);
+          assert.equal(failed.operation, "write-file");
+          const stored = yield* ServerSecretStore.ServerSecretStore;
+          assert.equal(
+            new TextDecoder().decode(
+              Option.getOrThrow(yield* stored.get("provider-env-Y29kZXhfcGVyc29uYWw-Rk9P")),
+            ),
+            "new",
+          );
+          const disk = yield* decodeServerSettingsJson(yield* fs.readFileString(settingsPath));
+          assert.isTrue(disk.providerInstances[id]?.environment?.[0]?.valueRedacted);
+          assert.equal(
+            (yield* service.getSettings).providerInstances[id]?.environment?.[0]?.value,
+            "new",
+          );
+          assert.equal(
+            Option.getOrThrow(yield* Stream.runHead(changes)).providerInstances[id]
+              ?.environment?.[0]?.value,
+            "new",
+          );
+        }).pipe(
+          Effect.provide(
+            layerServerSettingsWithSecrets().pipe(
+              Layer.provide(Layer.succeed(FileSystem.FileSystem, failing)),
+            ),
+          ),
+        );
+      }),
+  );
+
   it.effect("rolls back provider secret changes when the settings file commit fails", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -2813,6 +2935,125 @@ it.live("reloads a symlinked settings file after its target directory is replace
     Effect.provide(layerServerSettings()),
     Effect.provide(layerNodePlatform),
   ),
+);
+
+it.effect("reloads edits made while a settings watch retries registration", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    let attempts = 0;
+    const recovering = FileSystem.FileSystem.of({
+      ...fs,
+      watch: (_, options) =>
+        Stream.suspend(() => {
+          attempts++;
+          if (attempts < 3)
+            return Stream.fail(
+              PlatformError.systemError({
+                _tag: "Unknown",
+                module: "FileSystem",
+                method: "watch",
+              }),
+            );
+          options?.onReady?.();
+          return Stream.never;
+        }),
+    });
+    yield* Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const { settingsPath } = yield* ServerConfig.ServerConfig;
+      yield* service.start;
+      const changes = yield* service.subscribeChanges;
+      yield* fs.writeFileString(settingsPath, '{"responseStreamingMode":"turn"}');
+      yield* TestClock.adjust("2 seconds");
+      assert.equal(attempts, 2);
+      yield* TestClock.adjust("2 seconds");
+      assert.equal(attempts, 3);
+      assert.equal(Option.getOrThrow(yield* Stream.runHead(changes)).responseStreamingMode, "turn");
+      assert.equal((yield* service.getSettings).responseStreamingMode, "turn");
+    }).pipe(
+      Effect.provide(
+        layerServerSettings().pipe(Layer.provide(Layer.succeed(FileSystem.FileSystem, recovering))),
+      ),
+    );
+  }).pipe(Effect.provide(layerNodePlatform)),
+);
+
+it.effect.each([false, true])(
+  "suppresses only the save echo when a secret changes externally (during rename: %s)",
+  (duringRename) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const events = yield* Queue.unbounded<FileSystem.WatchEvent>();
+      let replaceAfterRename: (target: string) => Effect.Effect<void> = () => Effect.void;
+      const watched = FileSystem.FileSystem.of({
+        ...fs,
+        rename: (from, to) =>
+          fs.rename(from, to).pipe(Effect.andThen(() => replaceAfterRename(to))),
+        watch: (_, options) =>
+          Stream.suspend(() => {
+            options?.onReady?.();
+            return Stream.fromQueue(events);
+          }),
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const store = yield* ServerSecretStore.ServerSecretStore;
+        const { settingsPath } = yield* ServerConfig.ServerConfig;
+        const notify = Effect.gen(function* () {
+          yield* Queue.offer(events, { _tag: "Create", path: path.basename(settingsPath) }).pipe(
+            Effect.delay(1),
+            Effect.forkScoped({ startImmediately: true }),
+          );
+          yield* TestClock.adjust("1 second");
+          yield* service.withSettingsSnapshot(() => Effect.void);
+        });
+        yield* service.start;
+        const changes = yield* service.subscribeChanges;
+        const id = ProviderInstanceId.make("codex_personal");
+        const replace = Effect.gen(function* () {
+          yield* store.set(
+            "provider-env-Y29kZXhfcGVyc29uYWw-Rk9P",
+            new TextEncoder().encode("external"),
+          );
+          yield* writeFileStringAtomically({
+            filePath: settingsPath,
+            contents: yield* fs.readFileString(settingsPath),
+          });
+        }).pipe(
+          Effect.provideService(FileSystem.FileSystem, fs),
+          Effect.provideService(Path.Path, path),
+        );
+        if (duringRename)
+          replaceAfterRename = (target) =>
+            target === settingsPath ? replace.pipe(Effect.orDie) : Effect.void;
+        yield* service.updateSettings({
+          providerInstances: {
+            [id]: {
+              driver: ProviderDriverKind.make("codex"),
+              environment: [{ name: "FOO", value: "initial", sensitive: true }],
+              config: {},
+            },
+          },
+        });
+        if (!duringRename) {
+          yield* notify;
+          yield* replace;
+        }
+        yield* notify;
+        const values = yield* changes.pipe(Stream.take(2), Stream.runCollect);
+        assert.deepEqual(
+          values.map((settings) => settings.providerInstances[id]?.environment?.[0]?.value),
+          ["initial", "external"],
+        );
+      }).pipe(
+        Effect.provide(
+          layerServerSettingsWithSecrets().pipe(
+            Layer.provide(Layer.succeed(FileSystem.FileSystem, watched)),
+          ),
+        ),
+      );
+    }).pipe(Effect.provide(layerNodePlatform)),
 );
 
 it.effect("starts with symlinked settings when the settings directory watch fails", () =>

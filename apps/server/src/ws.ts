@@ -315,12 +315,15 @@ export const resolveOpenDiscoveryForConfig = <E1, R1, E2, R2>(discovery: {
   readonly editors: Effect.Effect<ReadonlyArray<EditorId>, E1, R1>;
   readonly fileManagerRevealKind: Effect.Effect<FileManagerRevealKind | undefined, E2, R2>;
 }) =>
-  resolveAvailableEditorsForConfig(discovery.editors).pipe(
-    Effect.flatMap((availableEditors) =>
-      resolveEditorConfig(
-        availableEditors,
-        resolveFileManagerRevealKindForConfig(discovery.fileManagerRevealKind),
-      ),
+  Effect.all(
+    [
+      resolveAvailableEditorsForConfig(discovery.editors),
+      resolveFileManagerRevealKindForConfig(discovery.fileManagerRevealKind),
+    ],
+    { concurrency: 2 },
+  ).pipe(
+    Effect.flatMap(([availableEditors, reveal]) =>
+      resolveEditorConfig(availableEditors, Effect.succeed(reveal)),
     ),
   );
 
@@ -353,13 +356,46 @@ function machineCatalogNames(provider: Pick<ServerProvider, "slashCommands" | "s
   };
 }
 
+// Adding /usage-limits creates a new array on each projection. Keep its identity stable
+// for the digest cache while the underlying command catalog is unchanged.
+const commandsWithUsage = new WeakMap<
+  ServerProvider["slashCommands"],
+  ServerProvider["slashCommands"]
+>();
+const withConfigUsageCommands = (providers: ReadonlyArray<ServerProvider>) =>
+  withUsageLimitsCommands(providers, []).map((provider, index) => {
+    const original = providers[index]!.slashCommands;
+    if (original === provider.slashCommands) return provider;
+    const cached = commandsWithUsage.get(original);
+    if (cached) return { ...provider, slashCommands: cached };
+    commandsWithUsage.set(original, provider.slashCommands);
+    return provider;
+  });
+
 // Stable across restarts, so a client's cached lists stay current until the catalog changes.
 // It covers the full entries: a changed description or input hint must reach the client too.
-const machineCatalogDigest = (provider: Pick<ServerProvider, "slashCommands" | "skills">) =>
-  NodeCrypto.createHash("sha256")
-    .update(JSON.stringify([provider.slashCommands, provider.skills]))
+const catalogDigestsByCommands = new WeakMap<
+  ServerProvider["slashCommands"],
+  WeakMap<ServerProvider["skills"], string>
+>();
+const machineCatalogDigest = ({
+  slashCommands,
+  skills,
+}: Pick<ServerProvider, "slashCommands" | "skills">) => {
+  let digests = catalogDigestsByCommands.get(slashCommands);
+  if (digests === undefined) {
+    digests = new WeakMap();
+    catalogDigestsByCommands.set(slashCommands, digests);
+  }
+  const cached = digests.get(skills);
+  if (cached !== undefined) return cached;
+  const digest = NodeCrypto.createHash("sha256")
+    .update(JSON.stringify([slashCommands, skills]))
     .digest("hex")
     .slice(0, 16);
+  digests.set(skills, digest);
+  return digest;
+};
 
 // Names, or the digest that stands for them, still change the config when the machine catalog
 // does, so the client refetches its cwd snapshot.
@@ -1262,26 +1298,53 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
   },
 );
 
+// Both subscriptions drain all pending snapshots per chunk. A full sliding buffer may
+// have dropped history, so reacquire both before a fresh snapshot resets the delta base.
+const configOverflow = "config-overflow" as const;
+const checkConfigBacklog =
+  (capacity: number) =>
+  <A>(stream: Stream.Stream<A>) =>
+    stream.pipe(
+      Stream.mapArrayEffect((batch) =>
+        batch.length >= capacity ? Effect.fail(configOverflow) : Effect.succeed(batch),
+      ),
+    );
+
+type ReleaseState = Pick<ClientServerConfig, "buildInfo" | "drainState">;
+const readReleaseState = (
+  drain: DrainService.DrainService["Service"],
+): Effect.Effect<ReleaseState> =>
+  Effect.all({
+    buildInfo: drain.buildInfo,
+    drainState: drain.snapshot.pipe(Effect.orElseSucceed(() => undefined)),
+  }).pipe(
+    Effect.map(({ buildInfo, drainState }) => ({
+      buildInfo,
+      ...(drainState === undefined ? {} : { drainState }),
+    })),
+  );
+
+// Start one sampler with the first config subscriber and stop it with the last.
+export const shareReleaseUpdates = (read: Effect.Effect<ReleaseState>) =>
+  Stream.fromEffect(read.pipe(Effect.delay("1 second"))).pipe(
+    Stream.forever,
+    Stream.share({ capacity: 1, strategy: "sliding" }),
+  );
+
 export const layerWsRpc = (
   currentSession: LocalAuth.LocalAuthSession,
   settingsClient: ServerSettings.SettingsClient,
+  sharedReleaseUpdates?: Stream.Stream<ReleaseState>,
 ) =>
   ServerWsRpcGroup.toLayer(
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       const drain = Option.getOrUndefined(yield* Effect.serviceOption(DrainService.DrainService));
-      const releaseState: Effect.Effect<Pick<ClientServerConfig, "buildInfo" | "drainState">> =
-        drain === undefined
-          ? Effect.succeed({})
-          : Effect.all({
-              buildInfo: drain.buildInfo,
-              drainState: drain.snapshot.pipe(Effect.orElseSucceed(() => undefined)),
-            }).pipe(
-              Effect.map(({ buildInfo, drainState }) => ({
-                buildInfo,
-                ...(drainState === undefined ? {} : { drainState }),
-              })),
-            );
+      const releaseState =
+        drain === undefined ? Effect.succeed<ReleaseState>({}) : readReleaseState(drain);
+      const releaseUpdates =
+        sharedReleaseUpdates ??
+        (drain === undefined ? Stream.empty : yield* shareReleaseUpdates(releaseState));
       const threadManagement = yield* ThreadManagementService.ThreadManagementService;
       const intakeContext = yield* Effect.context<
         | ThreadManagementService.ThreadManagementService
@@ -1397,7 +1460,7 @@ export const layerWsRpc = (
                 options.dashboardUsage ?? (yield* dashboardUsage.read),
               );
         const commandProviders = options.usageLimitsCommand
-          ? withUsageLimitsCommands(currentProviders, [])
+          ? withConfigUsageCommands(currentProviders)
           : currentProviders;
         const providers = options.workspaceSnapshotsOnDemand
           ? withoutWorkspaceSnapshots(
@@ -1942,9 +2005,7 @@ export const layerWsRpc = (
             }
             if (input.workspaceSnapshotsOnDemand !== true) return { providers, ...diagnostics };
             const commandProviders =
-              input.usageLimitsCommand === true
-                ? withUsageLimitsCommands(providers, [])
-                : providers;
+              input.usageLimitsCommand === true ? withConfigUsageCommands(providers) : providers;
             if (instanceId === undefined || cwd === undefined) {
               return { providers: withoutWorkspaceSnapshots(commandProviders), ...diagnostics };
             }
@@ -2255,8 +2316,12 @@ export const layerWsRpc = (
                   : Effect.succeed(new Set<string>());
               const catalogDigests = input.providerCatalogDigests === true;
               // Buffer changes through discovery and the initial snapshot's send.
-              const settingsChanges = yield* serverSettings.subscribeChanges;
-              const providerChanges = yield* providerRegistry.subscribeChanges;
+              const settingsChanges = (yield* serverSettings.subscribeChanges).pipe(
+                checkConfigBacklog(ServerSettings.SETTINGS_CHANGE_CAPACITY),
+              );
+              const providerChanges = (yield* providerRegistry.subscribeChanges).pipe(
+                checkConfigBacklog(ProviderRegistry.PROVIDER_CHANGE_CAPACITY),
+              );
               const dashboardChanges =
                 dashboardUsage === undefined
                   ? Stream.empty
@@ -2292,16 +2357,19 @@ export const layerWsRpc = (
                         ),
                       ),
                     );
-              const dedupeProviderStatuses = (updates: Stream.Stream<typeof config.providers>) =>
-                Stream.concat(rpcInitialItems([config.providers]), updates).pipe(
-                  Stream.changesWith(
-                    (previous, next) => JSON.stringify(previous) === JSON.stringify(next),
-                  ),
+              const keyed = (providers: typeof config.providers) => ({
+                providers,
+                key: JSON.stringify(providers),
+              });
+              const initial = keyed(config.providers);
+              const dedupeProviderStatuses = <E>(updates: Stream.Stream<typeof initial, E>) =>
+                Stream.concat(rpcInitialItems([initial]), updates).pipe(
+                  Stream.changesWith((previous, next) => previous.key === next.key),
                   Stream.drop(1),
                 );
               const providerStatuses = registryStatuses.pipe(
                 Stream.map((providers) =>
-                  usageLimitsCommand ? withUsageLimitsCommands(providers, []) : providers,
+                  usageLimitsCommand ? withConfigUsageCommands(providers) : providers,
                 ),
                 // Stripped before the de-dupe below, so snapshot-only changes send nothing.
                 Stream.mapEffect((commandProviders) =>
@@ -2317,10 +2385,11 @@ export const layerWsRpc = (
                       )
                     : Effect.succeed(commandProviders),
                 ),
+                Stream.map(keyed),
                 dedupeProviderStatuses,
                 Stream.debounce(Duration.millis(PROVIDER_STATUS_DEBOUNCE_MS)),
                 dedupeProviderStatuses,
-                Stream.map((providers) => ({
+                Stream.map(({ providers }) => ({
                   version: 1 as const,
                   type: "providerStatuses" as const,
                   payload: { providers },
@@ -2347,9 +2416,7 @@ export const layerWsRpc = (
                         buildInfo: config.buildInfo,
                         drainState: config.drainState,
                       }),
-                      Stream.fromEffect(releaseState).pipe(
-                        Stream.repeat(Schedule.spaced("1 second")),
-                      ),
+                      releaseUpdates,
                     ).pipe(
                       Stream.changesWith(
                         (previous, next) => JSON.stringify(previous) === JSON.stringify(next),
@@ -2370,6 +2437,11 @@ export const layerWsRpc = (
                   : updates,
               );
             }),
+          ).pipe(
+            Stream.retry(
+              Schedule.forever.pipe(Schedule.while(({ input }) => input === configOverflow)),
+            ),
+            Stream.catchIf((error) => error === configOverflow, Stream.die),
           ),
       });
     }),
@@ -2386,6 +2458,9 @@ export const layer = Layer.unwrap(
     const pullRequests = yield* PullRequestService.PullRequestService;
     const sql = yield* SqlClient.SqlClient;
     const drain = yield* Effect.serviceOption(DrainService.DrainService);
+    const releaseUpdates = Option.isSome(drain)
+      ? yield* shareReleaseUpdates(readReleaseState(drain.value))
+      : Stream.empty;
     const subagentActivityHub = yield* Effect.serviceOption(
       SubagentActivityHub.SubagentActivityHub,
     );
@@ -2480,7 +2555,7 @@ export const layer = Layer.unwrap(
           return httpEffect;
         }).pipe(
           Effect.provide(
-            layerWsRpc(session, readSettingsClient(url.value)).pipe(
+            layerWsRpc(session, readSettingsClient(url.value), releaseUpdates).pipe(
               Layer.provideMerge(RpcSerialization.layerJson),
               // Handler-context reporters see only request defects, not server-wide defects.
               Layer.provide(DefectReporter.layer),

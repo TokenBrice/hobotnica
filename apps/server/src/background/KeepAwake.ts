@@ -112,6 +112,15 @@ export const holdWhileWanted = <E, R>(
     Stream.runDrain,
   );
 
+export const activeWhileEnabled = <E, R>(
+  enabled: Stream.Stream<boolean>,
+  active: Stream.Stream<boolean, E, R>,
+) =>
+  enabled.pipe(
+    Stream.changes,
+    Stream.switchMap((on) => (on ? active : Stream.succeed(false))),
+  );
+
 // Reads, the event subscription and the inhibitor retry until they succeed; the cap keeps a
 // host without an inhibitor (e.g. no logind) from retrying and warning constantly.
 const backoff = Schedule.exponential("5 seconds").pipe(
@@ -246,10 +255,9 @@ export const layer = Layer.effectDiscard(
     );
 
     yield* forkParked(
-      holdWhileWanted(
-        Stream.zipLatestWith(enabled, active, (on, busy) => on && busy),
-        hold,
-      ).pipe(Effect.catchCause((cause) => Effect.logWarning("keep-awake stopped", { cause }))),
+      holdWhileWanted(activeWhileEnabled(enabled, active), hold).pipe(
+        Effect.catchCause((cause) => Effect.logWarning("keep-awake stopped", { cause })),
+      ),
     );
   }),
 );

@@ -59,6 +59,8 @@ import type { ProviderSnapshotSource } from "./builtInProviderCatalog.ts";
 
 export type ProviderMaintenanceActionKind = "update";
 
+export const PROVIDER_CHANGE_CAPACITY = 32;
+
 export class ProviderRegistry extends Context.Service<
   ProviderRegistry,
   {
@@ -450,7 +452,7 @@ export const layer = Layer.effect(
     const path = yield* Path.Path;
 
     const changesPubSub = yield* Effect.acquireRelease(
-      PubSub.unbounded<ReadonlyArray<ServerProvider>>(),
+      PubSub.sliding<ReadonlyArray<ServerProvider>>(PROVIDER_CHANGE_CAPACITY),
       PubSub.shutdown,
     );
 
