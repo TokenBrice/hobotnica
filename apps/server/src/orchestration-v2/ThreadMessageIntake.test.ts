@@ -564,3 +564,33 @@ it.effect("a queued /logout edit without provider management must keep an attach
     expect(captured[2]).not.toHaveProperty("attachments");
   }).pipe(Effect.provide(layerIntakeTest)),
 );
+
+it.effect("rechecks a racing receipt after a pending upload disappears", () =>
+  Effect.gen(function* () {
+    let reads = 0;
+    const result = yield* dispatchCommand({
+      type: "queued-run.edit",
+      commandId: CommandId.make("edit-racing-upload"),
+      threadId: ThreadId.make("thread-racing-upload"),
+      runId: RunId.make("run-racing-upload"),
+      text: "Retried",
+      attachments: [
+        {
+          type: "image",
+          id: ChatAttachmentId.make(createPendingAttachmentId()!),
+          name: "swept.png",
+          mimeType: "image/png",
+          sizeBytes: 3,
+        },
+      ],
+    }).pipe(
+      Effect.provide(
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          hasReceipt: () => Effect.sync(() => ++reads > 1),
+          dispatch: () => Effect.succeed({ sequence: 42, storedEvents: [], replayed: true }),
+        }),
+      ),
+    );
+    expect(result).toMatchObject({ sequence: 42, replayed: true });
+  }).pipe(Effect.provide(layerIntakeTest)),
+);

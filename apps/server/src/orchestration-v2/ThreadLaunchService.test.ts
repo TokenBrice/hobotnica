@@ -60,6 +60,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import { ClaudeProviderCapabilitiesV2 } from "./Adapters/claudeIdentity.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
+import { OrchestratorProjectionError } from "./orchestrator/errors.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
@@ -144,6 +145,7 @@ interface HarnessOptions {
   readonly providers?: ReadonlyArray<ServerProvider>;
   readonly runtimeModeLimits?: ProviderRegistry["Service"]["runtimeModeLimits"];
   readonly git?: Partial<GitWorkflow.GitWorkflowService["Service"]>;
+  readonly failSchedulingRead?: boolean;
   readonly dispatch?: (
     command: Parameters<ThreadManagement.ThreadManagementService["Service"]["dispatch"]>[0],
     dispatch: ThreadManagement.ThreadManagementService["Service"]["dispatch"],
@@ -273,7 +275,7 @@ function makeHarness(options: HarnessOptions = {}) {
   );
   const interceptDispatch = options.dispatch;
   const layerLaunchThreads =
-    interceptDispatch === undefined
+    interceptDispatch === undefined && !options.failSchedulingRead
       ? layerThreadManagement
       : Layer.effect(
           ThreadManagement.ThreadManagementService,
@@ -281,7 +283,12 @@ function makeHarness(options: HarnessOptions = {}) {
             const threads = yield* ThreadManagement.ThreadManagementService;
             return ThreadManagement.ThreadManagementService.of({
               ...threads,
-              dispatch: (command) => interceptDispatch(command, threads.dispatch),
+              dispatch: (command) =>
+                interceptDispatch?.(command, threads.dispatch) ?? threads.dispatch(command),
+              getThreadRecords: (threadId, fields, filter) =>
+                options.failSchedulingRead && fields.some((field) => field === "messages")
+                  ? Effect.fail(new OrchestratorProjectionError({ threadId }))
+                  : threads.getThreadRecords(threadId, fields, filter),
             });
           }),
         ).pipe(Layer.provide(layerThreadManagement));
@@ -3009,6 +3016,11 @@ it.effect(
       });
       yield* send;
       yield* send;
+      yield* fs.remove(pendingPath);
+      yield* fs.remove(filePath);
+      assert.equal((yield* dispatch).replayed, true);
+      assert.equal((yield* edit).replayed, true);
+      assert.equal((yield* send).dispatch.replayed, true);
       assert.equal((yield* claimedFiles).length, 4);
       const final = yield* threads.getThreadProjection(input.threadId);
       assert.equal(final.messages.length, 3);
@@ -3885,3 +3897,18 @@ it.effect("replays an accepted send after the project disables the instance", ()
     }
   }).pipe(Effect.provide(Layer.mergeAll(harness.layer, layerFiles)));
 });
+
+it.effect("fails a committed preparation when its scheduling read fails", () =>
+  Effect.gen(function* () {
+    const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const input = launchInput({
+      command: "command:scheduling-read",
+      thread: "thread:scheduling-read",
+      message: "First message",
+    });
+    yield* launches.launch(input).pipe(Effect.flip);
+    const { runs } = yield* threads.getThreadProjection(input.threadId);
+    assert.equal(runs[0]?.status, "failed");
+  }).pipe(Effect.provide(makeHarness({ failSchedulingRead: true }).layer)),
+);

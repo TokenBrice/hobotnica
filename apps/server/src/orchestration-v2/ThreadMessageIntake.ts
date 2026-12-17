@@ -10,12 +10,12 @@ import {
   UserInputAttachments,
 } from "@hobotnica/contracts";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 import * as Result from "effect/Result";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import { withAttachmentLock } from "./ResourceCleanupService.ts";
 
 const rpcAuthorizationError = (requiredScope: AuthEnvironmentScope) =>
   new EnvironmentAuthorizationError({
@@ -73,6 +73,23 @@ const releaseUnusedClaims = Effect.fn("ThreadMessageIntake.releaseUnusedClaims")
   );
 });
 
+const hasStoredAttachment = (attachments: ReadonlyArray<ChatAttachment>) =>
+  attachments.some((attachment) => !AttachmentClaims.attachmentIsPendingUpload(attachment));
+
+const claimMessageAttachments = Effect.fn("ThreadMessageIntake.claimMessageAttachments")(function* (
+  input: Pick<ThreadManagement.ThreadManagementSendInput, "threadId" | "commandId" | "attachments">,
+) {
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  if (input.attachments.length > 0 && (yield* threads.hasReceipt(input.commandId))) return;
+  const prepared = yield* AttachmentClaims.claimPendingAttachments({
+    ...input,
+    validateExisting: hasStoredAttachment(input.attachments),
+  }).pipe(Effect.result);
+  if (Result.isSuccess(prepared)) return prepared.success;
+  // A concurrent attempt can have committed while this one was claiming its uploads.
+  if (!(yield* threads.hasReceipt(input.commandId))) return yield* prepared.failure;
+});
+
 /**
  * For a caller without `providers:manage`. An edit that omits `attachments` keeps the queued
  * ones, so `/logout` signs out only when the queued message has none. The edit goes on with
@@ -109,161 +126,163 @@ export const withQueuedAttachmentsOnSignOutText = Effect.fn(
  * has already checked every command whose payload shows a provider sign-out; a queued edit
  * that keeps its attachments is the one case decided here.
  */
-export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(function* (
-  incoming: OrchestrationV2Command,
-  sender: { readonly managesProviders: boolean; readonly publicOnly?: boolean },
-) {
-  if (
-    sender.publicOnly === true &&
-    (!isPublicOrchestrationV2CommandType(incoming.type) ||
-      (incoming.type === "message.dispatch" && "turnLimitContinuation" in incoming))
+export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(
+  function* (
+    incoming: OrchestrationV2Command,
+    sender: { readonly managesProviders: boolean; readonly publicOnly?: boolean },
   ) {
-    return yield* new Orchestrator.OrchestratorCommandRejectedError({
-      commandId: incoming.commandId,
-      commandType: incoming.type,
-      cause: new Error(`Command '${incoming.type}' is not allowed over WebSocket.`),
-    });
-  }
-  const command =
-    incoming.type === "queued-run.edit" && !sender.managesProviders
-      ? yield* withQueuedAttachmentsOnSignOutText(incoming)
-      : incoming;
-  const threads = yield* ThreadManagement.ThreadManagementService;
-  if (command.type === "runtime-request.respond" && command.attachmentsByQuestionId) {
-    const replay = yield* threads.preflightQuestionAttachments(command);
-    if (replay !== undefined) return replay;
-    const entries = Object.entries(command.attachmentsByQuestionId);
-    const prepared = yield* AttachmentClaims.claimPendingAttachments({
-      threadId: command.threadId,
-      attachments: entries.flatMap(([, attachments]) => attachments),
-      validateExisting: true,
-    }).pipe(Effect.result);
-    if (Result.isFailure(prepared)) {
-      const replay = yield* threads.preflightQuestionAttachments(command, { receiptOnly: true });
-      if (replay !== undefined) return replay;
-      return yield* prepared.failure;
-    }
-    const { claimedPaths, attachments } = prepared.success;
-    let offset = 0;
-    const attachmentsByQuestionId = Object.fromEntries(
-      entries.map(([questionId, originals]) => {
-        const start = offset;
-        offset += originals.length;
-        return [questionId, attachments.slice(start, offset)];
-      }),
-    );
-    if (!isUserInputAttachments(attachmentsByQuestionId)) {
-      yield* AttachmentClaims.releaseClaimedAttachments(claimedPaths);
-      return yield* new AttachmentClaims.AttachmentClaimError({
-        message: "Invalid question attachments.",
+    if (
+      sender.publicOnly === true &&
+      (!isPublicOrchestrationV2CommandType(incoming.type) ||
+        (incoming.type === "message.dispatch" && "turnLimitContinuation" in incoming))
+    ) {
+      return yield* new Orchestrator.OrchestratorCommandRejectedError({
+        commandId: incoming.commandId,
+        commandType: incoming.type,
+        cause: new Error(`Command '${incoming.type}' is not allowed over WebSocket.`),
       });
     }
+    const command =
+      incoming.type === "queued-run.edit" && !sender.managesProviders
+        ? yield* withQueuedAttachmentsOnSignOutText(incoming)
+        : incoming;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    if (command.type === "runtime-request.respond" && command.attachmentsByQuestionId) {
+      const replay = yield* threads.preflightQuestionAttachments(command);
+      if (replay !== undefined) return replay;
+      const entries = Object.entries(command.attachmentsByQuestionId);
+      const prepared = yield* AttachmentClaims.claimPendingAttachments({
+        threadId: command.threadId,
+        attachments: entries.flatMap(([, attachments]) => attachments),
+        validateExisting: true,
+      }).pipe(Effect.result);
+      if (Result.isFailure(prepared)) {
+        const replay = yield* threads.preflightQuestionAttachments(command, { receiptOnly: true });
+        if (replay !== undefined) return replay;
+        return yield* prepared.failure;
+      }
+      const { claimedPaths, attachments } = prepared.success;
+      let offset = 0;
+      const attachmentsByQuestionId = Object.fromEntries(
+        entries.map(([questionId, originals]) => {
+          const start = offset;
+          offset += originals.length;
+          return [questionId, attachments.slice(start, offset)];
+        }),
+      );
+      if (!isUserInputAttachments(attachmentsByQuestionId)) {
+        yield* AttachmentClaims.releaseClaimedAttachments(claimedPaths);
+        return yield* new AttachmentClaims.AttachmentClaimError({
+          message: "Invalid question attachments.",
+        });
+      }
+      return yield* threads
+        .dispatch({
+          ...command,
+          attachmentsByQuestionId,
+        })
+        .pipe(
+          Effect.tap((result) => {
+            // Replayed receipts refer to the first answer; release this attempt's unused copies only with a resolved item.
+            // Missing questionAnswer means no accepted attachments; missing resolution leaves delivery ambiguous.
+            const answeredItems = result.storedEvents.flatMap(({ event }) =>
+              event.type === "turn-item.updated" &&
+              event.payload.type === "user_input_request" &&
+              event.payload.requestId === command.requestId
+                ? [event.payload]
+                : [],
+            );
+            return answeredItems.length > 0
+              ? releaseUnusedClaims(
+                  claimedPaths,
+                  answeredItems.flatMap((item) =>
+                    item.questionAnswer === undefined
+                      ? []
+                      : Object.values(item.questionAnswer.attachmentsByQuestionId).flat(),
+                  ),
+                )
+              : Effect.void;
+          }),
+          Effect.tapError((error) =>
+            dispatchWasNotAccepted(error)
+              ? AttachmentClaims.releaseClaimedAttachments(claimedPaths)
+              : Effect.void,
+          ),
+        );
+    }
+    if (
+      command.type !== "message.dispatch" &&
+      (command.type !== "queued-run.edit" || command.attachments === undefined)
+    )
+      return yield* threads.dispatch(command);
+    const claimed = yield* claimMessageAttachments({
+      commandId: command.commandId,
+      threadId: command.threadId,
+      attachments: command.attachments ?? [],
+    });
+    if (claimed === undefined) return yield* threads.dispatch(command);
     return yield* threads
       .dispatch({
         ...command,
-        attachmentsByQuestionId,
+        attachments: claimed.attachments,
+        ...(command.context
+          ? {
+              context: remapComposerContextAttachments(
+                command.context,
+                command.attachments ?? [],
+                claimed.attachments,
+              ),
+            }
+          : {}),
       })
       .pipe(
-        Effect.tap((result) => {
-          // Replayed receipts refer to the first answer; release this attempt's unused copies only with a resolved item.
-          // Missing questionAnswer means no accepted attachments; missing resolution leaves delivery ambiguous.
-          const answeredItems = result.storedEvents.flatMap(({ event }) =>
-            event.type === "turn-item.updated" &&
-            event.payload.type === "user_input_request" &&
-            event.payload.requestId === command.requestId
-              ? [event.payload]
-              : [],
-          );
-          return answeredItems.length > 0
-            ? releaseUnusedClaims(
-                claimedPaths,
-                answeredItems.flatMap((item) =>
-                  item.questionAnswer === undefined
-                    ? []
-                    : Object.values(item.questionAnswer.attachmentsByQuestionId).flat(),
-                ),
-              )
-            : Effect.void;
-        }),
+        Effect.tap((result) =>
+          releaseUnusedClaims(
+            claimed.claimedPaths,
+            result.storedEvents.flatMap(({ event }) =>
+              event.type === "message.updated" ? event.payload.attachments : [],
+            ),
+          ),
+        ),
         Effect.tapError((error) =>
           dispatchWasNotAccepted(error)
-            ? AttachmentClaims.releaseClaimedAttachments(claimedPaths)
+            ? AttachmentClaims.releaseClaimedAttachments(claimed.claimedPaths)
             : Effect.void,
         ),
       );
-  }
-  if (
-    command.type !== "message.dispatch" &&
-    (command.type !== "queued-run.edit" || command.attachments === undefined)
-  )
-    return yield* threads.dispatch(command);
-  // An accepted edit's retry replays its receipt even if a later cleanup removed its files.
-  if (command.type === "queued-run.edit" && !(yield* threads.hasReceipt(command.commandId))) {
-    const config = yield* ServerConfig.ServerConfig;
-    const fileSystem = yield* FileSystem.FileSystem;
-    // A stale view can keep a file that another client's edit dropped and deleted.
-    for (const attachment of command.attachments ?? []) {
-      if (AttachmentClaims.attachmentIsPendingUpload(attachment)) continue;
-      const path = resolveAttachmentPath({ attachmentsDir: config.attachmentsDir, attachment });
-      if (
-        path !== null &&
-        !(yield* fileSystem.exists(path).pipe(Effect.orElseSucceed(() => false)))
-      ) {
-        return yield* new AttachmentClaims.AttachmentClaimError({
-          message: `Attachment '${attachment.name}' cannot be sent: attachment not found.`,
-        });
-      }
-    }
-  }
-  const claimed = yield* AttachmentClaims.claimPendingAttachments({
-    threadId: command.threadId,
-    attachments: command.attachments ?? [],
-  });
-  return yield* threads
-    .dispatch({
-      ...command,
-      attachments: claimed.attachments,
-      ...(command.context
-        ? {
-            context: remapComposerContextAttachments(
-              command.context,
-              command.attachments ?? [],
-              claimed.attachments,
-            ),
-          }
-        : {}),
-    })
-    .pipe(
-      Effect.tap((result) =>
-        releaseUnusedClaims(
-          claimed.claimedPaths,
-          result.storedEvents.flatMap(({ event }) =>
-            event.type === "message.updated" ? event.payload.attachments : [],
-          ),
-        ),
-      ),
+  },
+  (effect, command) => {
+    // Pending uploads copy to fresh IDs. Only reusing stored files races cleanup.
+    if (
+      (command.type === "queued-run.edit" &&
+        (command.attachments === undefined || hasStoredAttachment(command.attachments))) ||
+      (command.type === "message.dispatch" && hasStoredAttachment(command.attachments)) ||
+      (command.type === "runtime-request.respond" &&
+        command.attachmentsByQuestionId !== undefined &&
+        Object.values(command.attachmentsByQuestionId).some(hasStoredAttachment))
+    )
+      return withAttachmentLock(command.threadId, effect);
+    return effect;
+  },
+);
+
+export const sendToThread = Effect.fn("ThreadMessageIntake.sendToThread")(
+  function* (input: ThreadManagement.ThreadManagementSendInput) {
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const claimed = yield* claimMessageAttachments(input);
+    if (claimed === undefined) return yield* threads.sendToThread(input);
+    return yield* threads.sendToThread({ ...input, attachments: claimed.attachments }).pipe(
+      Effect.tap((result) => releaseUnusedClaims(claimed.claimedPaths, result.message.attachments)),
       Effect.tapError((error) =>
         dispatchWasNotAccepted(error)
           ? AttachmentClaims.releaseClaimedAttachments(claimed.claimedPaths)
           : Effect.void,
       ),
     );
-});
-
-export const sendToThread = Effect.fn("ThreadMessageIntake.sendToThread")(function* (
-  input: ThreadManagement.ThreadManagementSendInput,
-) {
-  const threads = yield* ThreadManagement.ThreadManagementService;
-  const claimed = yield* AttachmentClaims.claimPendingAttachments(input);
-  return yield* threads.sendToThread({ ...input, attachments: claimed.attachments }).pipe(
-    Effect.tap((result) => releaseUnusedClaims(claimed.claimedPaths, result.message.attachments)),
-    Effect.tapError((error) =>
-      dispatchWasNotAccepted(error)
-        ? AttachmentClaims.releaseClaimedAttachments(claimed.claimedPaths)
-        : Effect.void,
-    ),
-  );
-});
+  },
+  (effect, input) =>
+    hasStoredAttachment(input.attachments) ? withAttachmentLock(input.threadId, effect) : effect,
+);
 
 export const launchThread = Effect.fn("ThreadMessageIntake.launchThread")(function* (
   input: ThreadLaunch.ThreadLaunchInput,

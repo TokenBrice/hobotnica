@@ -1823,9 +1823,17 @@ const make = Effect.gen(function* () {
         const threadId =
           claimed.storedEvents.find((stored) => stored.event.type.startsWith("thread."))?.event
             .threadId ?? candidateThreadId;
-        const committedThread = yield* threads
-          .getThreadShell(threadId)
-          .pipe(Effect.mapError(mapError(input, "update-thread", threadId)));
+        // An atomic create already returned the thread and its preparing run. Do not
+        // put a fallible shell read between that commit and the scheduling reservation.
+        const createdThread = claimed.storedEvents.find(
+          ({ event }) => event.type === "thread.created",
+        )?.event;
+        const committedThread =
+          createdThread?.type === "thread.created" && claimed.replayed !== true
+            ? createdThread.payload
+            : yield* threads
+                .getThreadShell(threadId)
+                .pipe(Effect.mapError(mapError(input, "update-thread", threadId)));
         if (committedThread?.projectId !== input.projectId) {
           return yield* mapError(input, "update-thread", threadId)("Project identity changed.");
         }
@@ -1966,7 +1974,13 @@ const make = Effect.gen(function* () {
               threadId,
               runId,
             );
-          }).pipe(Effect.onError(() => releasePreparation(input.commandId)));
+          }).pipe(
+            Effect.onError((cause) =>
+              failPreparedRun(input, threadId, runId, Cause.squash(cause)).pipe(
+                Effect.ensuring(releasePreparation(input.commandId)),
+              ),
+            ),
+          );
         }
         const projection = yield* threads
           .getThreadProjection(threadId)

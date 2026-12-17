@@ -17,6 +17,7 @@ import { contextBoundaryOrdinal } from "../contextBoundary.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
+import { resolveRuntimeCwd } from "../RuntimePolicy.ts";
 import { makeRootRunScope } from "../RunScope.ts";
 import {
   buildRunStart,
@@ -304,27 +305,24 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
       const checkpointScope =
         dispatchMode.type === "defer_start"
           ? null
-          : yield* runtimePolicy
-              .resolve({
-                thread: projection.thread,
-                modelSelection,
-              })
-              .pipe(
-                mapDispatchError(command),
-                Effect.flatMap((resolvedRuntimePolicy) =>
-                  makeRootRunScope({
-                    idAllocator,
-                    threadId: command.threadId,
-                    runId,
-                    rootNodeId,
-                    providerThreadId,
-                    cwd:
-                      resolvedRuntimePolicy.cwd ?? projection.thread.worktreePath ?? process.cwd(),
-                    createdAt: now,
-                  }),
-                ),
-                mapDispatchError(command),
-              );
+          : yield* resolveRuntimeCwd(runtimePolicy, {
+              thread: projection.thread,
+              modelSelection,
+            }).pipe(
+              mapDispatchError(command),
+              Effect.flatMap((resolvedCwd) =>
+                makeRootRunScope({
+                  idAllocator,
+                  threadId: command.threadId,
+                  runId,
+                  rootNodeId,
+                  providerThreadId,
+                  cwd: resolvedCwd ?? projection.thread.worktreePath ?? process.cwd(),
+                  createdAt: now,
+                }),
+              ),
+              mapDispatchError(command),
+            );
       const run: OrchestrationV2Run = {
         id: runId,
         threadId: command.threadId,
@@ -604,9 +602,6 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
     const existingProviderSession = projection.providerSessions.find(
       (candidate) => candidate.id === providerSessionId,
     );
-    const resolvedRuntimePolicy = yield* runtimePolicy
-      .resolve({ thread: projection.thread, modelSelection })
-      .pipe(mapDispatchError(command));
 
     const capabilities = yield* adapter.getCapabilities().pipe(
       Effect.mapError(
@@ -858,7 +853,10 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
           rootNodeId,
           providerThreadId: providerThread.id,
           cwd:
-            resolvedRuntimePolicy.cwd ??
+            (yield* resolveRuntimeCwd(runtimePolicy, {
+              thread: projection.thread,
+              modelSelection,
+            }).pipe(mapDispatchError(command))) ??
             existingProviderSession?.cwd ??
             projection.thread.worktreePath ??
             process.cwd(),

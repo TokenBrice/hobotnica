@@ -28,6 +28,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import { resolveRuntimeCwd } from "../RuntimePolicy.ts";
 import { makeRootRunScope } from "../RunScope.ts";
 import { isActiveRun } from "../CommandPolicy.ts";
 import { notificationTurnItem } from "@hobotnica/provider-core/server/notification";
@@ -102,17 +103,16 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
   const failQueuedRunStart = Effect.fn("Orchestrator.failQueuedRunStart")(function* (
     threadId: ThreadId,
     cause: unknown,
-    queuedRunId?: RunId,
+    queuedRunId: RunId,
   ) {
     const projection = yield* projectionStore.getThreadRecords(
       threadId,
       ["runs", "nodes", "attempts", "providerThreads", "turnItems", "messages"],
       { turnItemTypes: ["user_message"], messageRoles: ["user"] },
     );
-    const queuedRun =
-      queuedRunId === undefined
-        ? nextQueuedRun(projection)
-        : projection.runs.find((run) => run.id === queuedRunId && run.status === "queued");
+    const queuedRun = projection.runs.find(
+      (run) => run.id === queuedRunId && run.status === "queued",
+    );
     if (queuedRun === undefined) return;
     // A steer that fell back to the queue keeps its user item, hidden while the
     // run is queued. Republish it before the failure so clients whose bounded
@@ -344,7 +344,7 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
     return true;
   });
 
-  const startNextQueuedRunOnce = Effect.fn("Orchestrator.startNextQueuedRun")(
+  const selectQueuedRun = Effect.fn("Orchestrator.selectQueuedRun")(
     function* (
       threadId: ThreadId,
       options?: {
@@ -425,6 +425,21 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
       if (storedQueuedRun === undefined) {
         return;
       }
+      return { projection, storedQueuedRun, options };
+    },
+    // Retry preflight without sleeping under the admission and dispatch locks.
+    Effect.retry({ times: 2 }),
+  );
+
+  const promoteQueuedRun = Effect.fn("Orchestrator.promoteQueuedRun")(
+    function* (
+      threadId: ThreadId,
+      {
+        projection,
+        storedQueuedRun,
+        options,
+      }: NonNullable<Effect.Success<ReturnType<typeof selectQueuedRun>>>,
+    ) {
       const queuedMessage = projection.messages.find(
         (candidate) => candidate.id === storedQueuedRun.userMessageId,
       );
@@ -533,12 +548,7 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
         failedRun && failedRunId !== undefined && failedRun.id === failedRunId
           ? latestRootProviderFailure(failedRun, projection.turnItems)?.class
           : undefined;
-      const worktreeMissing =
-        endedRunId !== undefined &&
-        failedRun?.id === endedRunId &&
-        failedRun.startedAt === null &&
-        failedRun.workspacePreparation?.type === "worktree" &&
-        projection.thread.worktreePath === null;
+      const worktreeMissing = worktreeSetupPending(projection);
       const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
       const projectOverride =
         settings.projectSettingsOverrides[projection.thread.projectId]?.providerInstances?.[
@@ -583,7 +593,7 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
               runId: run.id,
               providerInstanceId: run.providerInstanceId,
               occurredAt: now,
-              payload: { ...run, queueHeld: true },
+              payload: { ...run, queueHeld: true, ...(run.drainHeld ? { drainHeld: false } : {}) },
             })),
         );
         return wakes.length > 0;
@@ -856,15 +866,15 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
         storedCheckpointScope !== undefined &&
         storedCheckpointScope.cwd === projection.thread.worktreePath
           ? storedCheckpointScope.cwd
-          : yield* runtimePolicy
-              .resolve({ thread: projection.thread, modelSelection: queuedRun.modelSelection })
-              .pipe(
-                Effect.map(
-                  (resolvedRuntimePolicy) =>
-                    resolvedRuntimePolicy.cwd ?? projection.thread.worktreePath ?? process.cwd(),
-                ),
-                mapQueuedStartError,
-              );
+          : yield* resolveRuntimeCwd(runtimePolicy, {
+              thread: projection.thread,
+              modelSelection: queuedRun.modelSelection,
+            }).pipe(
+              Effect.map(
+                (resolvedCwd) => resolvedCwd ?? projection.thread.worktreePath ?? process.cwd(),
+              ),
+              mapQueuedStartError,
+            );
       // The thread may have moved between worktree and checkout while this message waited.
       const reusableCheckpointScope =
         storedCheckpointScope?.cwd === executionCwd ? storedCheckpointScope : undefined;
@@ -1216,11 +1226,18 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
         ],
       );
     },
-    (effect, threadId, options?) =>
+    (effect, threadId, selected) =>
       effect.pipe(
-        Effect.catch((cause) => failQueuedRunStart(threadId, cause, options?.queuedRunId)),
+        Effect.catch((cause) => failQueuedRunStart(threadId, cause, selected.storedQueuedRun.id)),
       ),
   );
+
+  const startNextQueuedRunOnce = (...args: Parameters<typeof selectQueuedRun>) =>
+    selectQueuedRun(...args).pipe(
+      Effect.flatMap((selected) =>
+        selected === undefined ? Effect.void : promoteQueuedRun(args[0], selected),
+      ),
+    );
 
   // A provider failure hold leaves buffered wakes unheld, so a second pass starts the first one.
   const startNextQueuedRun = (...args: Parameters<typeof startNextQueuedRunOnce>) =>
@@ -1465,7 +1482,8 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
 
   const resumeQueuedRun = Effect.fn("Orchestrator.resumeQueuedRun")(
     function* (threadId: ThreadId) {
-      if (!(yield* projectionStore.canStartQueuedRun(threadId))) return false;
+      if (!(yield* projectionStore.canStartQueuedRun(threadId).pipe(Effect.retry({ times: 2 }))))
+        return false;
       yield* threadDispatch.withLock(threadId, startNextQueuedRun(threadId));
       return true;
     },

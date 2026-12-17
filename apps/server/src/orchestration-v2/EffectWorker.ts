@@ -15,7 +15,6 @@ import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import * as SqlError from "effect/sql/SqlError";
 
 import {
   increment,
@@ -889,6 +888,7 @@ export const layerExecutor: Layer.Layer<
                 request.attachmentIds.filter((id) => !referenced.has(id)),
               );
             }).pipe(
+              (cleanup) => ResourceCleanupService.withAttachmentLock(effect.threadId, cleanup),
               Effect.mapError(
                 (cause) =>
                   new OrchestrationEffectExecutionError({
@@ -1019,13 +1019,32 @@ const isOrchestrationEffectWorkerError = Schema.is(OrchestrationEffectWorkerErro
 
 // Only the claiming worker settles its row, and a running row blocks every later effect on its
 // thread until the server restarts. onError masks interruption, so retries must restore it.
-const isLockTimeout = (error: EffectOutbox.EffectOutboxError) =>
-  SqlError.isSqlError(error.cause) && error.cause.reason._tag === "LockTimeoutError";
-const lockRetrySchedule = Schedule.spaced(Duration.millis(100));
-const retryWhileLocked = <A>(settlement: Effect.Effect<A, EffectOutbox.EffectOutboxError>) =>
-  Effect.interruptible(
-    Effect.retry(settlement, { schedule: lockRetrySchedule, while: isLockTimeout }),
+const retrySettlement = Effect.fn("EffectWorker.retrySettlement")(function* <A>(
+  settlement: Effect.Effect<A, EffectOutbox.EffectOutboxError>,
+) {
+  let nextWarning = yield* DateTime.now;
+  return yield* settlement.pipe(
+    Effect.catchCauseIf(
+      (cause) => !Cause.hasInterruptsOnly(cause),
+      (cause) =>
+        Effect.gen(function* () {
+          const now = yield* DateTime.now;
+          if (DateTime.isGreaterThanOrEqualTo(now, nextWarning)) {
+            yield* Effect.logWarning("Retrying orchestration effect settlement", { cause });
+            nextWarning = DateTime.add(now, { minutes: 10 });
+          }
+          return yield* Effect.fail(cause);
+        }),
+    ),
+    Effect.retry(
+      Schedule.exponential("100 millis").pipe(
+        Schedule.modifyDelay(({ duration }) =>
+          Effect.succeed(Duration.min(duration, Duration.seconds(30))),
+        ),
+      ),
+    ),
   );
+}, Effect.interruptible);
 
 type ClaimFilter = Omit<Parameters<EffectOutbox.EffectOutboxV2Shape["claimNext"]>[0], "workerId">;
 
@@ -1101,7 +1120,7 @@ export const layerWithOptions = (
                 delayMs: 0,
               })
               .pipe(
-                retryWhileLocked,
+                retrySettlement,
                 Effect.flatMap((requeued) =>
                   requeued
                     ? Effect.logWarning("Requeued effect after unexpected worker failure", {
@@ -1133,7 +1152,7 @@ export const layerWithOptions = (
             error: `Worker failed to settle a process-bound effect after execution started: ${Cause.pretty(cause)}`,
           })
           .pipe(
-            retryWhileLocked,
+            retrySettlement,
             Effect.flatMap((failed) =>
               failed
                 ? Effect.logError("Terminalized process-bound effect after settlement failure", {
