@@ -25,6 +25,7 @@ import {
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
+  type RuntimeRequestId,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadShellSnapshot,
   type OrchestrationV2StoredEvent,
@@ -66,6 +67,7 @@ import {
   type ProjectionTimelinePage,
   type ProjectionTimelinePageOptions,
   type ProjectionRecordFilter,
+  type ProjectionRuntimeResponseContext,
   type ProjectionLimitRecoveryCandidate,
   type ProjectionUsageLimitObservation,
   type ProjectionRecords,
@@ -138,6 +140,19 @@ type WaveLookup = {
   readonly members: Effect.Success<ReturnType<WaveCoordinatorService["members"]>>;
 };
 
+type DispatchCommand = OrchestratorDispatchCommand & { readonly delegationFingerprint?: string };
+type ReceiptCommand = (OrchestrationV2ServerCommand | DelegationReceiptCommand) & {
+  readonly delegationFingerprint?: string;
+};
+
+// The receipt's type and fingerprint commit atomically, including on a race with another caller.
+// Historical delegations have just the command type.
+function receiptType(command: ReceiptCommand) {
+  return command.type === "delegated_task.request" && command.delegationFingerprint !== undefined
+    ? `${command.type}:sha256:${command.delegationFingerprint}`
+    : command.type;
+}
+
 export interface OrchestratorV2Shape {
   readonly getStoppingRestart: RunControl["getStoppingRestart"];
   readonly resumeQueuedRuns: Effect.Effect<number, OrchestratorV2Error>;
@@ -154,6 +169,7 @@ export interface OrchestratorV2Shape {
   readonly replayDelegatedTaskRequest: (
     parentThreadId: ThreadId,
     commandId: CommandId,
+    delegationFingerprint?: string,
   ) => Effect.Effect<OrchestratorV2DispatchResult | undefined, OrchestratorV2Error>;
   readonly recoverDelegatedTask: (
     threadId: ThreadId,
@@ -179,7 +195,7 @@ export interface OrchestratorV2Shape {
     threadId: ThreadId,
   ) => Effect.Effect<boolean, OrchestratorV2Error>;
   readonly dispatch: (
-    command: OrchestratorDispatchCommand,
+    command: DispatchCommand,
   ) => Effect.Effect<OrchestratorV2DispatchResult, OrchestratorV2Error>;
   readonly latestThreadEventSequence: Effect.Effect<number, OrchestratorV2Error>;
   readonly getQuotaSwitchOffer: (
@@ -251,6 +267,10 @@ export interface OrchestratorV2Shape {
   readonly getThreadProjection: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2ThreadProjection, OrchestratorV2Error>;
+  readonly getRuntimeResponseContext: (
+    threadId: ThreadId,
+    requestId: RuntimeRequestId,
+  ) => Effect.Effect<ProjectionRuntimeResponseContext, OrchestratorProjectionError>;
   readonly getCheckpointContext: (
     threadId: ThreadId,
   ) => Effect.Effect<ProjectionCheckpointContext, OrchestratorV2Error>;
@@ -1051,10 +1071,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   });
 
   const validateCommandReceipt = Effect.fn("orchestrationV2.dispatch.validateReceipt")(function* (
-    command: OrchestrationV2ServerCommand | DelegationReceiptCommand,
+    command: ReceiptCommand,
     receipt: CommandReceiptV2,
   ) {
     const dispatchThreadId = commandThreadId(command);
+    if (
+      receipt.threadId === dispatchThreadId &&
+      command.type === "delegated_task.request" &&
+      receipt.commandType.startsWith("delegated_task.request:sha256:")
+    ) {
+      if (receipt.commandType !== receiptType(command)) {
+        return yield* reject(
+          command,
+          "invalid",
+          "clientRequestId already identifies a task with different input.",
+        );
+      }
+      return;
+    }
     if (receipt.threadId !== dispatchThreadId || receipt.commandType !== command.type) {
       return yield* new OrchestratorCommandIdConflictError({
         commandId: command.commandId,
@@ -1067,10 +1101,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   });
   const validateAcceptedCommandReceipt = Effect.fn(
     "orchestrationV2.dispatch.validateAcceptedReceipt",
-  )(function* (
-    command: OrchestrationV2ServerCommand | DelegationReceiptCommand,
-    receipt: CommandReceiptV2,
-  ) {
+  )(function* (command: ReceiptCommand, receipt: CommandReceiptV2) {
     yield* validateCommandReceipt(command, receipt);
     if (receipt.status === "rejected") {
       return yield* new OrchestratorCommandPreviouslyRejectedError({
@@ -1081,7 +1112,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
   });
   const replayCommandReceipt = Effect.fn("orchestrationV2.dispatch.replayReceipt")(function* (
-    command: OrchestrationV2ServerCommand | DelegationReceiptCommand,
+    command: ReceiptCommand,
     receipt: CommandReceiptV2,
   ) {
     yield* validateAcceptedCommandReceipt(command, receipt);
@@ -1151,8 +1182,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   const replayDelegatedTaskRequest: OrchestratorV2Shape["replayDelegatedTaskRequest"] = Effect.fn(
     "Orchestrator.replayDelegatedTaskRequest",
-  )(function* (parentThreadId, commandId) {
-    const command = { type: "delegated_task.request" as const, commandId, parentThreadId };
+  )(function* (parentThreadId, commandId, delegationFingerprint) {
+    const command = {
+      type: "delegated_task.request" as const,
+      commandId,
+      parentThreadId,
+      ...(delegationFingerprint === undefined ? {} : { delegationFingerprint }),
+    };
     return yield* threadDispatch.withLock(
       parentThreadId,
       Effect.gen(function* () {
@@ -1341,7 +1377,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             .commitRejectedCommand({
               commandId: command.commandId,
               threadId: commandThreadId(command),
-              commandType: command.type,
+              commandType: receiptType(command),
               rejectedAt,
               // A decided refusal keeps its reason text so a replay can explain itself.
               error:
@@ -1434,7 +1470,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       .commitCommand({
         commandId: command.commandId,
         threadId: commandThreadId(command),
-        commandType: command.type,
+        commandType: receiptType(command),
         acceptedAt,
         events:
           cancelledTask === undefined
@@ -1559,9 +1595,56 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     recoverDelegatedTasks,
     startTaskTimeouts,
     recoverDelegatedTask,
-    cancelDelegatedTask,
+    cancelDelegatedTask: cancelUnderLocks,
     delegatedTaskResultPending,
   } = yield* makeDelegatedRecovery(delegationContext);
+
+  // Recovery calls stopDescendants under both locks, before committing the thread-wide Stop.
+  // Abort both steps together when the thread has moved on to a different task.
+  const superseded = Symbol("superseded");
+  const cancelDelegatedTask: OrchestratorV2Shape["cancelDelegatedTask"] = (input) =>
+    cancelUnderLocks({
+      ...input,
+      stopDescendants: Effect.fn("OrchestratorV2.stopTaskDescendants")(function* (
+        dispatch: OrchestratorV2Shape["dispatch"],
+      ) {
+        const child = yield* projectionStore
+          .getThreadRecords(input.command.threadId, ["runs", "messages"], {
+            messageRoles: ["user"],
+            delegatedTaskMessagesOnly: true,
+          })
+          .pipe(mapDispatchError(input.command));
+        const monitors = new Set(
+          child.messages
+            .filter((message) => message.notification?.source.kind === "monitor")
+            .map((message) => message.runId),
+        );
+        const current = latestExecutedRun(child.runs.filter((run) => !monitors.has(run.id)));
+        if (current !== null) {
+          let source = current;
+          const seen = new Set<RunId>();
+          while (source.delegatedTaskId === undefined && !seen.has(source.id)) {
+            seen.add(source.id);
+            const parentId = child.messages.find(
+              (message) => message.runId === source.id && message.delegatedCompletion !== undefined,
+            )?.delegatedCompletion?.parentRunId;
+            const parent = child.runs.find((run) => run.id === parentId);
+            if (parent === undefined) break;
+            source = parent;
+          }
+          const owner =
+            source.delegatedTaskId ??
+            (child.thread.forkedFrom?.type === "node" ? child.thread.forkedFrom.nodeId : undefined);
+          if (owner !== undefined && owner !== input.taskId) return yield* Effect.fail(superseded);
+        }
+        yield* input.stopDescendants(dispatch);
+      }),
+    }).pipe(
+      Effect.catchIf(
+        (error): error is typeof superseded => error === superseded,
+        () => Effect.void,
+      ),
+    );
 
   const shellProjectionError = (cause: unknown) =>
     new OrchestratorProjectionError({ threadId: ThreadId.make("thread:shell"), cause });
@@ -1744,6 +1827,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         .getRunCount(threadId)
         .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
     }),
+    getRuntimeResponseContext: Effect.fn("OrchestratorV2.getRuntimeResponseContext")(
+      function (threadId, requestId) {
+        return projectionStore
+          .getRuntimeResponseContext(threadId, requestId)
+          .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+      },
+    ),
     getMessagesById: Effect.fn("OrchestratorV2.getMessagesById")(function (threadId, messageIds) {
       return projectionStore
         .getMessagesById(threadId, messageIds)

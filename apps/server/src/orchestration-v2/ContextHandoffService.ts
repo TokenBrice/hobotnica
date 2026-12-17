@@ -461,12 +461,8 @@ export function makeParentDigest(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "attempts" | "turnItems">,
 ): string {
   const { turnItems } = turnItemsSinceContextBoundary(projection);
-  const allowed = visibleConversationItems(projection, turnItems).filter(
-    (item) =>
-      item.type === "user_message" ||
-      (item.type === "assistant_message" && !item.streaming) ||
-      (item.type === "proposed_plan" && !item.streaming) ||
-      item.type === "file_change",
+  const allowed = visibleConversationItems(projection, turnItems).flatMap(
+    (item) => sanitizeDelegatedItem(item) ?? [],
   );
   return allowed
     .slice(-16)

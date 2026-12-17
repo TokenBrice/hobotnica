@@ -45,7 +45,7 @@ import {
   findBusyCheckoutThreads,
 } from "../../git/sharedCheckoutGuard.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
-import type * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
+import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import type * as ServerSettings from "../../serverSettings.ts";
 import { canActAsCaller, canWrite } from "../McpToolAccess.ts";
 import { refuseAgentModePick } from "../delegatedTaskModes.ts";
@@ -773,13 +773,17 @@ export const makeTargets = (
         ];
     const cwd = parent === undefined ? undefined : yield* parentWorkspaceCwd(parent);
     const machineProviders = yield* loadProviders;
+    const scanAt = yield* Clock.currentTimeMillis;
     const unscanned =
       cwd === undefined
         ? []
         : machineProviders.filter(
             (provider) =>
               provider.enabled &&
-              !provider.workspaceSnapshots?.some((snapshot) => snapshot.cwd === cwd),
+              !ProviderRegistry.workspaceSnapshotReady(
+                provider.workspaceSnapshots?.find((snapshot) => snapshot.cwd === cwd),
+                scanAt,
+              ),
           );
     if (cwd !== undefined && unscanned.length > 0) {
       yield* Effect.forEach(unscanned, (provider) => scanWorkspace(provider.instanceId, cwd), {

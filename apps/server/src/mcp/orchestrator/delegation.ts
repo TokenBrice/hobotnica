@@ -101,7 +101,18 @@ function setupScriptWarning(
   }
 }
 
-function waveRequestFingerprint(input: OrchestratorMcpDelegateWaveInput) {
+function checkoutProblem(
+  input: Pick<OrchestratorMcpDelegateTaskInput, "isolation" | "branch" | "baseRef">,
+) {
+  return input.isolation !== "worktree" &&
+    (input.branch !== undefined || input.baseRef !== undefined)
+    ? failure("invalid_request", 'Set isolation: "worktree" to use branch or baseRef.')
+    : undefined;
+}
+
+function requestFingerprint(
+  input: OrchestratorMcpDelegateWaveInput | OrchestratorMcpDelegateTaskInput,
+) {
   const json = JSON.stringify(input, (_, value: unknown) =>
     value !== null && typeof value === "object" && !Array.isArray(value)
       ? Object.fromEntries(
@@ -299,7 +310,7 @@ export const makeDelegation = (
       );
     }
     const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_wave");
-    const fingerprint = yield* waveRequestFingerprint(input);
+    const fingerprint = yield* requestFingerprint(input);
     const clientRequestId = yield* requestKey(input.clientRequestId);
     const commandId = CommandId.make(
       `command:mcp:wave:${stablePart(parent.thread.id)}:${stablePart(clientRequestId)}`,
@@ -480,6 +491,8 @@ export const makeDelegation = (
       );
     }
     for (const [seatIndex, task] of tasks.entries()) {
+      const checkout = checkoutProblem(task);
+      if (checkout !== undefined) return yield* seatFailure(seatIndex, checkout);
       if (task.outputSchema === undefined) continue;
       const problem = outputRequestProblem(task.outputSchema, { text: briefs[seatIndex]! });
       if (problem !== null)
@@ -652,6 +665,9 @@ export const makeDelegation = (
     const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
     const key = yield* requestKey(input.clientRequestId);
     const commandId = stableCommandId({ scope, requestKey: key, operation: "delegate-task" });
+    const checkout = checkoutProblem(input);
+    if (checkout !== undefined) return yield* checkout;
+    const delegationFingerprint = yield* requestFingerprint(input);
     const isRetryOfAcceptedDelegation =
       input.clientRequestId !== undefined && (yield* threadManagement.hasReceipt(commandId));
     const parentRun =
@@ -717,7 +733,7 @@ export const makeDelegation = (
     });
     if (isRetryOfAcceptedDelegation && (input.wakeGroup !== undefined || !sessionOwnsRun)) {
       const replay = yield* threadManagement
-        .replayDelegatedTaskRequest(scope.thread.threadId, commandId)
+        .replayDelegatedTaskRequest(scope.thread.threadId, commandId, delegationFingerprint)
         .pipe(Effect.mapError(delegateFailure));
       if (replay !== undefined)
         return yield* Effect.uninterruptibleMask((restore) => readDelegation(replay, restore));
@@ -793,6 +809,7 @@ export const makeDelegation = (
         const result = yield* threadManagement
           .dispatch({
             type: "delegated_task.request",
+            delegationFingerprint,
             createdBy: "agent",
             creationSource: "mcp",
             commandId,

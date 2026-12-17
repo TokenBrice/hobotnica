@@ -8,6 +8,7 @@ import type {
   ActiveThreadListEntry,
   ProjectionRecordField,
   ProjectionRecordFilter,
+  ProjectionRuntimeResponseContext,
   ProjectionRecords,
   ShellSnapshotOptions,
 } from "./ProjectionStore.ts";
@@ -31,12 +32,14 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShellSnapshot,
+  type OrchestrationV2ShellThreadStatus,
   type OrchestrationV2TurnItem,
   ProjectId,
   ProviderInstanceId,
   type ProviderSessionId,
   resolveProjectProviderInstanceEnabled,
   RunId,
+  type RuntimeRequestId,
   type ScheduledTaskId,
   ThreadId,
   type TurnItemId,
@@ -56,8 +59,17 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Struct from "effect/Struct";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as NodeSqliteClient from "../lib/nodeSqliteClient.ts";
+import { makeReadSupport } from "./projection/readSupport.ts";
+import { makeWindowReads } from "./projection/windowReads.ts";
+import {
+  decodeTurnItemPayload,
+  encodeIdList,
+  shellStatusFromStoredRunStatus,
+} from "./projection/helpers.ts";
 
-import { isActiveRun } from "./CommandPolicy.ts";
+import { ACTIVE_RUN_STATUSES, isActiveRun } from "./CommandPolicy.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
@@ -420,6 +432,14 @@ export interface ThreadManagementServiceShape extends Pick<
     readonly threadId: ThreadId;
     readonly itemId: TurnItemId;
   }) => Effect.Effect<OrchestrationV2GetTurnItemResult, Orchestrator.OrchestratorV2Error>;
+  readonly getRuntimeResponseContext: (input: {
+    readonly projectId: ProjectId;
+    readonly threadId: ThreadId;
+    readonly requestId: RuntimeRequestId;
+  }) => Effect.Effect<
+    ProjectionRuntimeResponseContext,
+    ThreadManagementProjectionLoadError | ThreadManagementThreadNotFoundError
+  >;
   readonly getProjectThreadRecords: <K extends ProjectionRecordField>(
     input: { readonly projectId: ProjectId; readonly threadId: ThreadId },
     fields: ReadonlyArray<K>,
@@ -445,6 +465,12 @@ export interface ThreadManagementServiceShape extends Pick<
     readonly projectId?: ProjectId | undefined;
     readonly includeSubagents: boolean;
   }) => Effect.Effect<ReadonlyArray<ActiveThreadListEntry>, ThreadManagementError>;
+  readonly getInactiveThreadStatuses: (
+    threadIds: ReadonlyArray<ThreadId>,
+  ) => Effect.Effect<
+    ReadonlyMap<ThreadId, OrchestrationV2ShellThreadStatus>,
+    ThreadManagementProjectThreadsListError
+  >;
   readonly sendToThread: (
     input: ThreadManagementSendInput,
   ) => Effect.Effect<ThreadManagementSendResult, ThreadManagementFailure>;
@@ -589,6 +615,8 @@ const FORCE_STOP_RELEASE_WAIT = "10 seconds";
 const isForceStopThreadError = Schema.is(OrchestrationV2ForceStopThreadError);
 
 const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const { presentedShellRunId } = makeWindowReads({ sql, ...makeReadSupport({ sql }) });
   const threadDispatch = yield* ThreadCommandExecutor.ThreadCommandExecutor;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
@@ -750,7 +778,7 @@ const make = Effect.gen(function* () {
   const sendToThread: ThreadManagementServiceShape["sendToThread"] = Effect.fn(
     "ThreadManagementService.sendToThread",
   )(function* (input) {
-    const target = yield* getProjectThreadRecords(input, ["runs", "providerTurns"]);
+    const target = yield* getProjectThreadRecords(input, ["runs"], { runStatuses: ["running"] });
     if (target.thread.archivedAt !== null) {
       return yield* new ThreadManagementThreadArchivedError({
         threadId: input.threadId,
@@ -764,7 +792,16 @@ const make = Effect.gen(function* () {
         problem: schemaProblem,
       });
     }
-    const steerableRun = latestSteerableRun(target);
+    const providerTurnAttemptIds = target.runs.flatMap((run) => run.activeAttemptId ?? []);
+    const steerableRun =
+      providerTurnAttemptIds.length === 0
+        ? undefined
+        : latestSteerableRun({
+            runs: target.runs,
+            providerTurns: (yield* getProjectThreadRecords(input, ["providerTurns"], {
+              providerTurnAttemptIds,
+            })).providerTurns,
+          });
     // A fresh send, or one that asks for a result, never joins a running turn.
     const mode =
       (input.freshContext || input.outputSchema !== undefined) &&
@@ -847,22 +884,41 @@ const make = Effect.gen(function* () {
       createdBy: input.createdBy,
       creationSource: input.creationSource,
     });
-    const projection = yield* getProjectThreadRecords(input, ["runs", "messages", "turnItems"], {
+    const { messages } = yield* getProjectThreadRecords(input, ["messages"], {
       messageIds: [input.messageId],
-      turnItemTypes: ["user_message"],
     });
-    const message = projection.messages.find((candidate) => candidate.id === input.messageId);
-    const run =
-      message?.runId === null || message?.runId === undefined
-        ? undefined
-        : projection.runs.find((candidate) => candidate.id === message.runId);
+    const message = messages.find((candidate) => candidate.id === input.messageId);
+    const records = yield* getProjectThreadRecords(input, ["runs"], {
+      runIds: message?.runId == null ? [] : [message.runId],
+    });
+    const run = records.runs.find((candidate) => candidate.id === message?.runId);
+    const item =
+      run === undefined
+        ? null
+        : // Migration 94's partial index requires this exact type list and json_valid predicate.
+          yield* sql<{ payload_json: string }>`
+            SELECT payload_json FROM orchestration_v2_projection_turn_items
+              INDEXED BY orchestration_v2_projection_turn_items_message_ordinal_idx
+            WHERE thread_id = ${input.threadId} AND type IN ('user_message', 'assistant_message')
+              AND json_valid(payload_json) AND json_extract(payload_json, '$.messageId') = ${input.messageId}
+            ORDER BY ordinal LIMIT 1
+          `.pipe(
+            NodeSqliteClient.readOnly,
+            Effect.flatMap(([row]) =>
+              row === undefined ? Effect.succeed(null) : decodeTurnItemPayload(row.payload_json),
+            ),
+            Effect.mapError(
+              (cause) =>
+                new ThreadManagementProjectionLoadError({
+                  threadId: input.threadId,
+                  projectId: input.projectId,
+                  cause,
+                }),
+            ),
+          );
     const turnItem =
-      projection.turnItems.find(
-        (
-          candidate,
-        ): candidate is Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }> =>
-          candidate.type === "user_message" && candidate.messageId === input.messageId,
-      ) ?? null;
+      item?.type === "user_message" && item.messageId === input.messageId ? item : null;
+    const projection = { ...records, messages, turnItems: turnItem === null ? [] : [turnItem] };
     if (
       message === undefined ||
       run === undefined ||
@@ -895,6 +951,38 @@ const make = Effect.gen(function* () {
     return { dispatch: dispatched, projection, message, run, turnItem, delivery };
   });
 
+  const owedOutputRun = Effect.fn("ThreadManagementService.owedOutputRun")(function* (
+    threadId: ThreadId,
+    runs: ReadonlyArray<OrchestrationV2Run>,
+  ) {
+    // A turn that ended without its result still owes it: the agent may have ended it to wait
+    // for something, and answer from the turn that woke it. Only the newest started run asked for
+    // one can owe it, and only while the agent's conversation still reaches it.
+    const asked = runs
+      .filter(
+        (candidate) =>
+          candidate.delegatedTaskId === undefined &&
+          candidate.outputSchema !== undefined &&
+          candidate.status !== "queued" &&
+          !cancelledBeforeStart(candidate),
+      )
+      .toSorted((left, right) => right.ordinal - left.ordinal)[0];
+    const owing = asked?.status === "completed" && asked.output === undefined ? asked : undefined;
+    const forgotten =
+      owing !== undefined &&
+      runs.some((later) => later.freshContext === true && later.ordinal > owing.ordinal) &&
+      contextBoundaryOrdinal({
+        runs,
+        turnItems: (yield* orchestrator.getThreadRecords(threadId, ["turnItems"], {
+          turnItemTypes: ["user_message"],
+          turnItemRunIds: runs
+            .filter((run) => run.freshContext && run.ordinal > owing.ordinal)
+            .map((run) => run.id),
+        })).turnItems,
+      }) > owing.ordinal;
+    return forgotten ? undefined : owing;
+  });
+
   const submitRunOutput: ThreadManagementServiceShape["submitRunOutput"] = Effect.fn(
     "ThreadManagementService.submitRunOutput",
   )(function* (input) {
@@ -918,26 +1006,7 @@ const make = Effect.gen(function* () {
       if (runId !== undefined) return { runId };
     }
     const active = latestActiveRun(records);
-    // A turn that ended without its result still owes it: the agent may have ended it to wait
-    // for something, and answer from the turn that woke it. Only the newest started run asked for
-    // one can owe it, and only while the agent's conversation still reaches it.
-    const asked = records.runs
-      .filter(
-        (candidate) =>
-          candidate.delegatedTaskId === undefined &&
-          candidate.outputSchema !== undefined &&
-          candidate.status !== "queued" &&
-          !cancelledBeforeStart(candidate),
-      )
-      .toSorted((left, right) => right.ordinal - left.ordinal)[0];
-    const owing = asked?.status === "completed" && asked.output === undefined ? asked : undefined;
-    const forgotten =
-      owing !== undefined &&
-      records.runs.some((later) => later.freshContext === true && later.ordinal > owing.ordinal) &&
-      contextBoundaryOrdinal(
-        yield* orchestrator.getThreadRecords(input.threadId, ["runs", "turnItems"]),
-      ) > owing.ordinal;
-    const owed = forgotten ? undefined : owing;
+    const owed = yield* owedOutputRun(input.threadId, records.runs);
     const run = active?.outputSchema !== undefined ? active : owed;
     if (active === undefined || run?.outputSchema === undefined) {
       return yield* new ThreadManagementRunOutputRejectedError({
@@ -1013,10 +1082,10 @@ const make = Effect.gen(function* () {
         isTerminalRunStatus(run.status) && (yield* orchestrator.restartContinuationPending(run));
       const owesOutput =
         input.untilOutput === true &&
-        run.delegatedTaskId === undefined &&
         run.status === "completed" &&
         run.outputSchema !== undefined &&
-        run.output === undefined;
+        (yield* owedOutputRun(input.threadId, runs).pipe(Effect.mapError(loadError)))?.id ===
+          run.id;
       return { run, pending, settled: isTerminalRunStatus(run.status) && !pending && !owesOutput };
     });
     const untilDelegatedWorkSettled = input.untilDelegatedWorkSettled === true;
@@ -1063,7 +1132,9 @@ const make = Effect.gen(function* () {
           [
             "run.updated",
             "thread.deleted",
-            ...(input.untilOutput === true ? (["run.output-submitted"] as const) : []),
+            ...(input.untilOutput === true
+              ? (["run.output-submitted", "run.created"] as const)
+              : []),
             // What delegated work reads besides runs: tasks and their
             // deliveries, and a provider thread's background tasks.
             ...(untilDelegatedWorkSettled
@@ -1088,6 +1159,7 @@ const make = Effect.gen(function* () {
         Stream.filter(
           (stored) =>
             untilDelegatedWorkSettled ||
+            input.untilOutput === true ||
             stored.event.type !== "run.updated" ||
             stored.event.payload.id === selectedRun.id ||
             stored.event.payload.restartContinuationOfRunId !== undefined,
@@ -1259,7 +1331,11 @@ const make = Effect.gen(function* () {
   const interruptThread: ThreadManagementServiceShape["interruptThread"] = Effect.fn(
     "ThreadManagementService.interruptThread",
   )(function* (input) {
-    const target = yield* getProjectThreadRecords(input, ["runs", "providerTurns"]);
+    const target = yield* getProjectThreadRecords(
+      input,
+      ["runs"],
+      input.runId === undefined ? { runStatuses: ACTIVE_RUN_STATUSES } : { runIds: [input.runId] },
+    );
     const explicitRun =
       input.runId === undefined
         ? undefined
@@ -1769,9 +1845,42 @@ const make = Effect.gen(function* () {
       return structuredResult === undefined ? { item: detail } : { item: detail, structuredResult };
     }),
     getProjectThreadRecords,
+    getRuntimeResponseContext: Effect.fn("ThreadManagementService.getRuntimeResponseContext")(
+      function* (input) {
+        yield* getProjectThreadRecords(input, []);
+        return yield* orchestrator.getRuntimeResponseContext(input.threadId, input.requestId).pipe(
+          Effect.mapError(
+            (cause) =>
+              new ThreadManagementProjectionLoadError({
+                threadId: input.threadId,
+                projectId: input.projectId,
+                cause,
+              }),
+          ),
+        );
+      },
+    ),
     getShellSnapshot: orchestrator.getShellSnapshot,
     readShellSnapshot: orchestrator.readShellSnapshot,
     listProjectThreads,
+    getInactiveThreadStatuses: Effect.fn("ThreadManagementService.getInactiveThreadStatuses")(
+      function* (threadIds) {
+        // The active index has ruled out activity and background work. Use the shell's run
+        // selection to skip hidden compactions, rolled-back turns and held queues.
+        const rows = yield* sql<{ id: string; status: string | null }>`
+        SELECT requested.value AS id, presented.status
+        FROM json_each(${encodeIdList(threadIds)}) AS requested
+        LEFT JOIN orchestration_v2_projection_runs presented
+          ON presented.run_id = ${presentedShellRunId(sql.literal("requested.value"))}
+      `.pipe(
+          NodeSqliteClient.readOnly,
+          Effect.mapError((cause) => new ThreadManagementProjectThreadsListError({ cause })),
+        );
+        return new Map(
+          rows.map(({ id, status }) => [ThreadId.make(id), shellStatusFromStoredRunStatus(status)]),
+        );
+      },
+    ),
     sendToThread,
     submitRunOutput,
     assertProviderInstanceEnabled,
@@ -1797,6 +1906,7 @@ export const layerWithWorktreeRestore: Layer.Layer<
   ThreadManagementService,
   never,
   | ThreadWorktreeRestore
+  | SqlClient.SqlClient
   | Orchestrator.OrchestratorV2
   | ProviderSessionManager.ProviderSessionManagerV2
   | ServerSettings.ServerSettingsService

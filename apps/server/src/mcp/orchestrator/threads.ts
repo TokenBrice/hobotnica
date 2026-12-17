@@ -12,7 +12,10 @@ import {
 } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import { SUBAGENT_RESULT_TURN_ITEM_TYPES } from "@hobotnica/provider-core/server/subagentProjection";
+import {
+  delegatedTaskReportRuns,
+  SUBAGENT_RESULT_TURN_ITEM_TYPES,
+} from "@hobotnica/provider-core/server/subagentProjection";
 import { runOutcome } from "../../orchestration-v2/RestartBackgroundNote.ts";
 import type * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { userFacingDispatchErrorMessage } from "../../orchestration-v2/UserFacingErrors.ts";
@@ -189,20 +192,7 @@ export const makeThreads = (
     const statuses =
       input.statuses === undefined || input.statuses.length === 0 ? null : new Set(input.statuses);
     const titleContains = input.titleContains?.toLocaleLowerCase();
-    // A live status needs a source the index's mayBeLive covers, so a live-only filter
-    // skips building shells for every thread that cannot match.
-    const mayBeLiveIds =
-      statuses !== null && [...statuses].every((status) => LIVE_LISTED_THREAD_STATUSES.has(status))
-        ? new Set(
-            (yield* threadManagement
-              .listActiveShellIndex()
-              .pipe(Effect.mapError(listFailure))).flatMap((entry) =>
-              entry.mayBeLive ? [entry.id] : [],
-            ),
-          )
-        : null;
     const candidates = projectThreads
-      .filter((thread) => mayBeLiveIds === null || mayBeLiveIds.has(thread.id))
       .filter(
         (thread) =>
           input.settled === undefined || threadSettlement(thread).settled === input.settled,
@@ -232,12 +222,33 @@ export const makeThreads = (
       total = candidates.length;
       page = yield* shellsOf(candidates.slice(cursor, cursor + limit));
     } else {
-      // Status is derived from the shell.
-      const filtered = (yield* shellsOf(candidates)).filter((thread) =>
-        statuses.has(listedThreadStatus(thread)),
+      const mayBeLiveIds = new Set(
+        (yield* threadManagement.listActiveShellIndex().pipe(Effect.mapError(listFailure))).flatMap(
+          (entry) => (entry.mayBeLive ? [entry.id] : []),
+        ),
       );
+      // Only possibly live threads need the shell's background-work and activity rules.
+      const live = yield* shellsOf(candidates.filter(({ id }) => mayBeLiveIds.has(id)));
+      const shellsById = new Map(live.map((shell) => [shell.id, shell]));
+      const inactiveIds = [...statuses].every((status) => LIVE_LISTED_THREAD_STATUSES.has(status))
+        ? []
+        : candidates.flatMap(({ id }) => (mayBeLiveIds.has(id) ? [] : [id]));
+      const inactive =
+        inactiveIds.length === 0
+          ? undefined
+          : yield* threadManagement
+              .getInactiveThreadStatuses(inactiveIds)
+              .pipe(Effect.mapError(listFailure));
+      const filtered = candidates.filter(({ id }) => {
+        const shell = shellsById.get(id);
+        const status = shell === undefined ? inactive?.get(id) : listedThreadStatus(shell);
+        return status !== undefined && statuses.has(status);
+      });
       total = filtered.length;
-      page = filtered.slice(cursor, cursor + limit);
+      const selected = filtered.slice(cursor, cursor + limit);
+      const historical = yield* shellsOf(selected.filter(({ id }) => !shellsById.has(id)));
+      for (const shell of historical) shellsById.set(shell.id, shell);
+      page = selected.flatMap(({ id }) => shellsById.get(id) ?? []);
     }
     const nextCursor = cursor + limit < total ? cursor + limit : null;
     return {
@@ -403,10 +414,22 @@ export const makeThreads = (
     // A read past the end of an item's text shows the agent nothing to acknowledge.
     const readPastEnd = (input.textOffset ?? 0) > 0 && items.every((item) => !item.text);
     if (parent !== undefined && scope.thread !== undefined && tasks.length > 0 && !readPastEnd) {
+      const { messages: monitors } = yield* threadManagement
+        .getThreadRecords(threadId, ["messages"], {
+          messageRoles: ["user"],
+          monitorNotificationsOnly: true,
+        })
+        .pipe(Effect.mapError(threadManagementFailure));
       for (const task of tasks) {
         const transfer = taskResultTransfer(parent.thread.id, target, task);
         const resultRunId = transfer?.sourcePoint.runId ?? delegatedTaskRun(target, task)?.id;
-        const resultRunIds = resultRunId === undefined ? [] : [resultRunId];
+        const resultRun = target.runs.find((run) => run.id === resultRunId);
+        if (resultRun === undefined) continue;
+        const reportRuns = delegatedTaskReportRuns(
+          { runs: target.runs, messages: monitors },
+          resultRun,
+        );
+        const resultRunIds = [resultRun.id, ...reportRuns.map((run) => run.id)];
         const resultRecords = yield* threadManagement
           .getThreadRecords(threadId, ["messages", "turnItems"], {
             messageRoles: ["assistant"],
@@ -420,7 +443,11 @@ export const makeThreads = (
             parentThreadId: parent.thread.id,
             items,
             task,
-            target: { ...target, ...resultRecords },
+            target: {
+              ...target,
+              ...resultRecords,
+              messages: [...monitors, ...resultRecords.messages],
+            },
           })
         ) {
           yield* readTask(
@@ -503,6 +530,13 @@ export const makeThreads = (
   const waitForThread: OrchestratorMcpServiceShape["waitForThread"] = Effect.fn(
     "OrchestratorMcpService.waitForThread",
   )(function* (scope, input) {
+    if (scope.thread?.threadId === input.threadId && input.untilDelegatedWorkSettled !== true) {
+      yield* requireCapability(scope);
+      return yield* failure(
+        "invalid_request",
+        "To wait on your own thread, pass untilDelegatedWorkSettled: true or wait on a child thread.",
+      );
+    }
     const { parent, target } = yield* loadScopedThread(scope, input.threadId, []);
     const result = yield* threadManagement
       .waitForThread({

@@ -465,8 +465,9 @@ export function timelineItemsWithinBudget(
     : { items, start: 0 };
 }
 
-// Each page reads at most this many members, plus the first member of the next page.
-export const WAVE_PAGE_MAX_MEMBERS = 8;
+export const WAVE_PAGE_MAX_DETAIL = 8;
+export const WAVE_PAGE_DETAIL_HINT =
+  "Use detail: true for richer rows (up to 8 per page), seatIndexes for up to 8 selected seats, or seatIndex for one full task.";
 const WAVE_EXCERPT_BYTES = 1_500;
 // A compact row's summary. An accepted structured value above the excerpt size becomes a handle.
 const COMPACT_SUMMARY_BYTES = 600;
@@ -479,7 +480,7 @@ export const WAVE_PAGE_NEXT_PAGE =
 export const WAVE_PAGE_NEXT_PAGE_DETAIL =
   "More members remain: call task_status({ waveId, cursor: nextCursor, detail: true }).";
 export const WAVE_PAGE_NEXT_TRUNCATED =
-  "Members with summaryTruncated show excerpts and may omit detail such as structuredResult; read one in full with task_status({ taskId }) or task_status({ waveId, seatIndex }).";
+  "Rows with summaryTruncated may omit structuredResult. Read one in full with task_status({ taskId }) or task_status({ waveId, seatIndex }).";
 export const wavePageUnlisted = (seatIndex: number) =>
   `seatIndex ${seatIndex} has a task ID too long for any page, so its task is not listed.`;
 

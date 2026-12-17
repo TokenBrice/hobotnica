@@ -1076,6 +1076,7 @@ const makeMcpLayer = (
           getThreadRecords,
           getUsageLimitObservations: () => Effect.succeed([]),
           getWave: orchestrator.getWave,
+          recoverDelegatedTask: orchestrator.recoverDelegatedTask,
           delegatedTaskResultPending: orchestrator.delegatedTaskResultPending,
           isTaskTimeoutClaimed: orchestrator.isTaskTimeoutClaimed,
           dispatch: orchestrator.dispatch,
@@ -1186,6 +1187,7 @@ it.effect(
                   Layer.mock(ThreadManagementService.ThreadManagementService)({
                     getThreadRecords: orchestrator.getThreadRecords,
                     getUsageLimitObservations: () => Effect.succeed([]),
+                    replayDelegatedTaskRequest: orchestrator.replayDelegatedTaskRequest,
                     hasReceipt: (commandId) =>
                       receipts.getByCommandId(commandId).pipe(
                         Effect.map(Option.isSome),
@@ -1428,6 +1430,17 @@ it.effect(
         assert.notInclude(records.messages[0]?.text, "stdout-secret");
         yield* writeActivity("after-standalone", "Unrelated newer progress");
         assert.equal((yield* mcp.delegateTask(scope, standalone)).taskId, task.taskId);
+        for (const changed of [
+          { task: "A different brief" },
+          { outputSchema: { type: "null" } },
+          { target: { providerInstanceId: instanceId, model: modelSelection.model } },
+        ]) {
+          const conflict = yield* mcp
+            .delegateTask(scope, { ...standalone, ...changed })
+            .pipe(Effect.flip);
+          assert.equal(conflict.code, "invalid_request");
+          assert.include(conflict.message, "different input");
+        }
         const replayed = yield* orchestrator.getThreadRecords(task.childThreadId!, ["messages"]);
         assert.deepEqual(replayed.messages, records.messages);
       }).pipe(
@@ -2152,9 +2165,14 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         ]);
         const task = (yield* readParent).subagents[0]!;
         const child = task.childThreadId!;
+        // Keep this read before finalization. The test explicitly recovers the child below.
         const status = OrchestratorMcpService.OrchestratorMcpService.use((mcp) =>
           mcp.taskStatus(mcpScope(parent.threadId), { taskId: task.id }),
-        ).pipe(Effect.provide(makeMcpLayer(orchestrator)));
+        ).pipe(
+          Effect.provide(
+            makeMcpLayer({ ...orchestrator, recoverDelegatedTask: () => Effect.void }),
+          ),
+        );
         const resume = (sourceRunId: RunId, retry: string) =>
           orchestrator.dispatch({
             type: "thread.delegatedTask.resume",
@@ -4473,13 +4491,21 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         Effect.provide(makeMcpLayer(orchestrator)),
       );
       const scope = mcpScope(parent.threadId);
-      const first = yield* mcp.taskStatus(scope, { waveId: "alias-cursor" });
+      const compact = yield* mcp.taskStatus(scope, { waveId: "alias-cursor" });
+      assert.isTrue(
+        "members" in compact && compact.members.length === 9 && compact.nextCursor === null,
+      );
+      const first = yield* mcp.taskStatus(scope, { waveId: "alias-cursor", detail: true });
       if (!("members" in first) || first.members.length !== 8)
         throw new Error("Expected first page");
       const cursor = "nextCursor" in first ? first.nextCursor : null;
       assert.isString(cursor);
-      const byAlias = yield* mcp.taskStatus(scope, { waveId: "alias-cursor", cursor: cursor! });
-      const byId = yield* mcp.taskStatus(scope, { waveId, cursor: cursor! });
+      const byAlias = yield* mcp.taskStatus(scope, {
+        waveId: "alias-cursor",
+        cursor: cursor!,
+        detail: true,
+      });
+      const byId = yield* mcp.taskStatus(scope, { waveId, cursor: cursor!, detail: true });
       assert.deepEqual(byAlias, byId);
       if (!("members" in byId) || byId.members.length !== 1) throw new Error("Expected final page");
     }),
@@ -5504,13 +5530,8 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
             if (!("members" in page)) throw new Error("Expected a wave page");
             assert.isAtMost(callToolResultBytes(page), 30_000);
             assert.isAtLeast(page.members.length, 1);
-            assert.isAtMost(page.members.length, 8);
-            if (!detail) {
-              // A compact row is small enough that only a wave's last page is short.
-              const total = page.counts?.total ?? 0;
-              const lastPageMembers = total - 8 * (Math.ceil(total / 8) - 1);
-              assert.equal(page.members.length, page.nextCursor == null ? lastPageMembers : 8);
-            }
+            assert.isAtMost(page.members.length, detail ? 8 : 100);
+            if (!detail && page.nextCursor != null) assert.isAbove(page.members.length, 8);
             // A page reads its own members and, at most, the member that starts the next page.
             const read = [
               ...page.members.map(({ seatIndex }) => seatIndex),
@@ -5581,7 +5602,8 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
               ? "call task_status({ waveId, cursor: nextCursor, detail: true })."
               : "call task_status({ waveId, cursor: nextCursor }).",
           );
-          assert.notInclude(page.next ?? "", detail ? "cursor: nextCursor })" : "detail: true");
+          assert.include(page.next ?? "", "detail: true");
+          assert.include(page.next ?? "", "seatIndexes");
         }
         assert.notInclude(owned.at(-1)?.next ?? "", "cursor: nextCursor");
         assert.isNull(owned.at(-1)?.nextCursor);
@@ -5908,7 +5930,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
         Effect.provide(makeMcpLayer(orchestrator)),
       );
-      const first = yield* mcp.taskStatus(mcpScope(parent.threadId), { waveId });
+      const first = yield* mcp.taskStatus(mcpScope(parent.threadId), { waveId, detail: true });
       assert.isTrue("members" in first && first.members.length === 8);
       const cursor = "nextCursor" in first ? first.nextCursor : null;
       assert.isString(cursor);
@@ -6473,6 +6495,131 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           Array.from({ length: 6 }, () => "completed"),
         );
       }),
+  );
+
+  it.effect("rejects checkout overrides on shared tasks and wave seats", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const parent = yield* seed("checkout-overrides");
+      const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+        Effect.provide(makeMcpLayer(orchestrator)),
+      );
+      const scope = mcpScope(parent.threadId);
+      for (const override of [
+        { branch: "feature" },
+        { baseRef: "main", isolation: "shared" as const },
+      ]) {
+        const task = { task: "Check the branch", ...override };
+        for (const error of [
+          yield* mcp.delegateTask(scope, task).pipe(Effect.flip),
+          yield* mcp.delegateWave(scope, { tasks: [task] }).pipe(Effect.flip),
+        ]) {
+          assert.equal(error.code, "invalid_request");
+          assert.include(error.message, 'isolation: "worktree"');
+        }
+      }
+      assert.isEmpty(
+        (yield* orchestrator.getThreadRecords(parent.threadId, ["subagents"])).subagents,
+      );
+    }),
+  );
+
+  it.effect("cancelling a settled task leaves the follow-up and its descendants alone", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const parent = yield* seed("cancel-old");
+      const { wave } = yield* orchestrator.dispatch(request(parent, "old", "all_settled", 1));
+      const child = childId(yield* launch(parent.threadId, wave!.waveId, 0));
+      yield* finish(child);
+      const taskId = (yield* orchestrator.getWave(parent.threadId, wave!.waveId))!.members[0]!
+        .task_id!;
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: parent.threadId,
+          threadId: child,
+          commandId: CommandId.make("command:cancel-old:follow-up"),
+          messageId: MessageId.make("message:cancel-old:follow-up"),
+          text: "Check again",
+        }),
+      );
+      const before = yield* orchestrator.getThreadRecords(child, ["runs", "turnItems"]);
+      assert.isDefined(before.runs.at(-1)?.delegatedTaskId);
+      assert.notEqual(before.runs.at(-1)?.delegatedTaskId, taskId);
+      yield* orchestrator.cancelDelegatedTask({
+        parentThreadId: parent.threadId,
+        taskId,
+        command: {
+          type: "thread.stop",
+          threadId: child,
+          commandId: CommandId.make("command:cancel-old"),
+        },
+        stopDescendants: () => Effect.die("stopped the follow-up's children"),
+      });
+      assert.deepEqual(yield* orchestrator.getThreadRecords(child, ["runs", "turnItems"]), before);
+    }),
+  );
+
+  it.effect.each([true, false])(
+    "refreshes wave counts and statuses after recovering a lost completion (single seat %s)",
+    (single) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const parent = yield* seed(`repair-wave-${single}`);
+        const { wave } = yield* orchestrator.dispatch(request(parent, "repair", "all_settled", 1));
+        const waveId = wave!.waveId;
+        const child = childId(yield* launch(parent.threadId, waveId, 0));
+        const run = (yield* orchestrator.getThreadRecords(child, ["runs"])).runs[0]!;
+        const now = yield* DateTime.now;
+        yield* sink.write({
+          commandId: CommandId.make(`command:runtime-reconcile:repair-wave-${single}`),
+          events: [
+            events.runUpdated({
+              id: `event:repair-wave-${single}`,
+              threadId: child,
+              runId: run.id,
+              occurredAt: now,
+              payload: { ...run, status: "completed", completedAt: now },
+            }),
+          ],
+        });
+        assert.equal(
+          (yield* orchestrator.getWave(parent.threadId, waveId))!.wave.settled_members,
+          0,
+        );
+        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+          Effect.provide(makeMcpLayer(orchestrator)),
+        );
+        const page = yield* mcp.taskStatus(mcpScope(parent.threadId), {
+          waveId,
+          ...(single ? { seatIndex: 0 } : {}),
+        });
+        if (!("members" in page)) throw new Error("Expected a wave page");
+        assert.equal(page.status, "settled");
+        assert.equal(page.counts?.pending, 0);
+        assert.equal(page.counts?.completed, 1);
+        assert.equal(page.members[0]?.status, "completed");
+        assert.equal(page.members[0]?.task?.status, "completed");
+      }),
+  );
+
+  it.effect("only reserves the final notice when the last seat is the first failure", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const parent = yield* seed("final-failure");
+      const { wave } = yield* orchestrator.dispatch(
+        request(parent, "two", "first_failure_or_all", 2),
+      );
+      const waveId = wave!.waveId;
+      yield* finish(childId(yield* launch(parent.threadId, waveId, 0)));
+      yield* finish(childId(yield* launch(parent.threadId, waveId, 1)), "failed");
+      const { runs } = yield* orchestrator.getThreadRecords(parent.threadId, ["runs"]);
+      const cohort = runs.find((run) => run.id === parent.runId)?.delegatedCompletion;
+      assert.equal(cohort?.delivery?.waveNotice?.id, `${waveId}:final`);
+      assert.isEmpty(cohort?.pendingWaveNotices ?? []);
+    }),
   );
 
   it.effect(
