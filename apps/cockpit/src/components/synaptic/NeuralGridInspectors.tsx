@@ -90,8 +90,8 @@ export function quotaCaption(
     return provider ? balanceCaption(provider, t) : t("Balance unavailable");
   }
   const quota = quotaOverride ?? readQuota(provider);
-  if (quota.state === "reported" || quota.state === "limited") {
-    const tightest = quota.tightest!;
+  if ((quota.state === "reported" || quota.state === "limited") && quota.tightest) {
+    const tightest = quota.tightest;
     const rawLabel =
       quota.source === "dashboard" && provider?.driver === "antigravity"
         ? tightest.label
@@ -368,7 +368,7 @@ function QuotaReadoutBlock({
           applicableModels,
         })
       : null;
-  const quota = assessment?.quota ?? selectApplicableQuota(source.provider, applicableModels);
+  const quota = assessment?.quota ?? selectApplicableQuota(source.provider, applicableModels, now);
   const account = assessment?.balance;
   const cash = assessment?.isPrepaid ?? false;
   const checkedAt = assessment?.checkedAt ?? null;

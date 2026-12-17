@@ -142,7 +142,6 @@ export interface CouncilReadingDeskProps {
   readonly previousRoundNumber?: number | null | undefined;
   readonly scrollRef?: ((el: HTMLDivElement | null) => void) | undefined;
   readonly cardRefs?: MutableRefObject<Map<string, HTMLElement>> | undefined;
-  readonly onScroll?: ((scrollTop: number) => void) | undefined;
   readonly onSelectSeat: (seat: CouncilMatrixSeat) => void;
   readonly onInspectSeat: (agent: FleetAgentEntry) => void;
   readonly onOpenRawReport?: ((seat: CouncilMatrixSeat, topicKey: string) => void) | undefined;
@@ -171,7 +170,6 @@ export function CouncilReadingDesk({
   previousRoundNumber,
   scrollRef,
   cardRefs,
-  onScroll,
   onSelectSeat,
   onInspectSeat,
   onOpenRawReport,
@@ -412,11 +410,7 @@ export function CouncilReadingDesk({
         ) : null}
       </div>
 
-      <div
-        ref={scrollRef}
-        className="syn-council-desk-body"
-        onScroll={(event) => onScroll?.(event.currentTarget.scrollTop)}
-      >
+      <div ref={scrollRef} className="syn-council-desk-body">
         {row === null ? (
           seats.length === 0 ? (
             <p className="syn-council-empty">{t("Select a topic or seat to inspect findings.")}</p>

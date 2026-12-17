@@ -2,6 +2,7 @@ import type {
   WireOrchestrationV2ThreadShell,
   WireSubagentTelemetryEntry,
   WireTeamRoster,
+  WireServerProviderUsageLimits,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -487,7 +488,7 @@ describe("readQuota", () => {
         }),
       ).state,
     ).toBe("refresh-failed");
-    const exhausted = readQuota(
+    const stale = readQuota(
       makeProvider({
         usageLimits: {
           checkedAt: T0,
@@ -496,17 +497,45 @@ describe("readQuota", () => {
         },
       }),
     );
-    expect([exhausted.state, exhausted.lastProbeFailed, exhausted.exhausted]).toEqual([
-      "limited",
+    expect([stale.state, stale.lastProbeFailed, stale.exhausted]).toEqual([
+      "refresh-failed",
       true,
-      true,
+      false,
     ]);
-    expect(exhausted.tightest?.resetCountdown).toBeNull();
+    expect(stale.tightest?.resetCountdown).toBeNull();
     expect(quotaFreshness(T0, "connected", false, T0_MS + 3_600_000)).toBe("fresh");
     expect(quotaFreshness(T0, "reconnecting", false, T0_MS + 60_000)).toBe("disconnected");
     expect(quotaFreshness(T0, "connected", true, T0_MS + 60_000)).toBe("probe-failed");
     expect(quotaFreshness(T0, "connected", false, T0_MS + 7 * 3_600_000)).toBe("aged");
     expect(quotaFreshness(null, "connected", false, T0_MS)).toBe("unknown");
+  });
+
+  it("checks all native quota constraints independently of the displayed dials", () => {
+    const full = { id: "primary", kind: "session" as const, label: "5h", usedPercent: 100 };
+    const plan = (limits: Omit<WireServerProviderUsageLimits, "checkedAt">) =>
+      planRoster(
+        {
+          id: "team",
+          name: "Team",
+          keywords: ["team"],
+          seats: [{ id: "s1", target: { providerInstanceId: "codex" } }],
+        },
+        [makeProvider({ usageLimits: { checkedAt: T0, ...limits } })],
+        undefined,
+        {},
+        T0_MS,
+      ).warnings.map(({ kind }) => kind);
+    expect(plan({ windows: [{ ...full, resetsAt: T0 }] })).toEqual(["quota-unknown"]);
+    expect(plan({ windows: [], zeroSpendCap: true })).toEqual(["quota-exhausted"]);
+    expect(
+      plan({
+        windows: [
+          { ...full, usedPercent: 12 },
+          { ...full, id: "monthly", kind: "monthly", label: "Monthly" },
+        ],
+      }),
+    ).toEqual(["quota-exhausted"]);
+    expect(plan({ windows: [full], lastProbeFailed: true })).toEqual(["refresh-failed"]);
   });
 
   it("classifies exhausted allowances, failed refreshes and prepaid gaps with traceability targets", () => {

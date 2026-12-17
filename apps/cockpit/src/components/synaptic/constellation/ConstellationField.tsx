@@ -22,7 +22,11 @@ import {
   resolveProjectFaviconKey,
   useProjectFaviconUrls,
 } from "../../../state/projectFaviconCache.ts";
-import { useElementSizeWithRef, useObservedMeasurement } from "../../../state/useElementSize.ts";
+import {
+  useDevicePixelRatio,
+  useElementSizeWithRef,
+  useObservedMeasurement,
+} from "../../../state/useElementSize.ts";
 import type {
   ConstellationAgentNode,
   ConstellationSystem,
@@ -375,6 +379,7 @@ export function ConstellationField({
   const liveRef = useRef<HTMLCanvasElement | null>(null);
   const itemRefs = useRef(new Map<string, HTMLButtonElement>());
   const plateRefs = useRef(new Map<string, HTMLDivElement>());
+  const pixelRatio = useDevicePixelRatio();
   const [stage, measuredStageRef] = useElementSizeWithRef(stageRef);
 
   const intensity = useCockpitStore((state) => state.hudIntensity);
@@ -558,7 +563,21 @@ export function ConstellationField({
   const overdriveTimeSecRef = useRef(0);
   const hoveredEnvelopeRef = useRef<string | null>(null);
   const focusedThreadRef = useRef<string | null>(null);
-  const liveFrameRef = useRef<OrbitalFrame>(evaluateOrbitalFrame(scene, EMPTY_OFFSETS));
+  const staticFrame = useMemo(() => evaluateOrbitalFrame(scene, EMPTY_OFFSETS), [scene]);
+  const liveFrameRef = useRef(staticFrame);
+  const visibleEffectsRef = useRef(false);
+  const visibleOrbits = useMemo(
+    () =>
+      scene.systems.filter((sys) => {
+        if (sys.activeOrbitCount === 0) return false;
+        const { x, y } = worldToScreen(sys.center, camera);
+        return (
+          Math.hypot(Math.max(0, -x, x - stageWidth), Math.max(0, -y, y - stageHeight)) <=
+          sys.envelopeRadius * camera.zoom
+        );
+      }),
+    [scene, camera, stageWidth, stageHeight],
+  );
   const livePillLayoutRef = useRef<{
     readonly frame: OrbitalFrame;
     readonly camera: StarCamera;
@@ -573,6 +592,13 @@ export function ConstellationField({
   );
   const backdropKeyRef = useRef<string | null>(null);
   const rafRef = useRef<number | null>(null);
+  const hoverFrameRef = useRef<number | null>(null);
+  const pendingHoverRef = useRef<StarPoint | null>(null);
+  const cancelHover = useCallback(() => {
+    if (hoverFrameRef.current !== null) cancelAnimationFrame(hoverFrameRef.current);
+    hoverFrameRef.current = null;
+    pendingHoverRef.current = null;
+  }, []);
   const lastTickMsRef = useRef<number | null>(null);
   const dragRef = useRef<DragState | null>(null);
   const lastClickRef = useRef<{ readonly id: string; readonly atMs: number } | null>(null);
@@ -644,6 +670,8 @@ export function ConstellationField({
 
   const latestPropsRef = useRef({
     scene,
+    visibleOrbits,
+    pixelRatio,
     camera,
     rich,
     selectedId,
@@ -662,8 +690,6 @@ export function ConstellationField({
     allowMotion,
     selectionKind: selection?.kind ?? null,
   });
-
-  const staticFrame = useMemo(() => evaluateOrbitalFrame(scene, EMPTY_OFFSETS), [scene]);
 
   const resolvePalette = useCallback((): StarPalette => {
     const stageEl = stageRef.current;
@@ -690,7 +716,7 @@ export function ConstellationField({
       rich: isRich,
       themeKey: tKey,
     } = latestPropsRef.current;
-    const dpr = resolveBackingScale(w, h, globalThis.devicePixelRatio ?? 1);
+    const dpr = resolveBackingScale(w, h, latestPropsRef.current.pixelRatio);
     const backingW = Math.round(w * dpr);
     const backingH = Math.round(h * dpr);
     const key = `${backingW}x${backingH}|${cam.panX.toFixed(1)},${cam.panY.toFixed(1)},${cam.zoom.toFixed(3)}|${isRich}|${tKey}`;
@@ -709,11 +735,7 @@ export function ConstellationField({
       const ctx = canvas.getContext("2d");
       if (ctx === null) return false;
       const props = latestPropsRef.current;
-      const dpr = resolveBackingScale(
-        props.stageWidth,
-        props.stageHeight,
-        globalThis.devicePixelRatio ?? 1,
-      );
+      const dpr = resolveBackingScale(props.stageWidth, props.stageHeight, props.pixelRatio);
       const backingW = Math.round(props.stageWidth * dpr);
       const backingH = Math.round(props.stageHeight * dpr);
       fitCanvas(canvas, backingW, backingH);
@@ -740,56 +762,47 @@ export function ConstellationField({
         height: props.stageHeight,
         layout: pillLayout,
       };
-      paintConstellationLive(ctx, props.stageWidth, props.stageHeight, props.scene, frame, {
-        palette: resolvePalette(),
-        rich: props.rich,
-        camera: props.camera,
-        selectedId: props.selectedId,
-        selectedThreadId: props.selectedThread,
-        focusedId: props.focusedMarkId,
-        hoveredId: props.hoveredId,
-        hoveredThreadId: props.hoveredThreadId,
-        inspectorPort: props.inspectorPort,
-        inspectorPortEdge: props.inspectorPortEdge,
-        labels: props.paintLabels,
-        projectLogos: props.projectLogosById,
-        plateRects: props.plateRects,
-        collisionPillLayout: pillLayout,
-        timeSec: overdriveTimeSecRef.current,
-      });
+      visibleEffectsRef.current = paintConstellationLive(
+        ctx,
+        props.stageWidth,
+        props.stageHeight,
+        props.scene,
+        frame,
+        {
+          palette: resolvePalette(),
+          rich: props.rich,
+          camera: props.camera,
+          selectedId: props.selectedId,
+          selectedThreadId: props.selectedThread,
+          focusedId: props.focusedMarkId,
+          hoveredId: props.hoveredId,
+          hoveredThreadId: props.hoveredThreadId,
+          inspectorPort: props.inspectorPort,
+          inspectorPortEdge: props.inspectorPortEdge,
+          labels: props.paintLabels,
+          projectLogos: props.projectLogosById,
+          plateRects: props.plateRects,
+          collisionPillLayout: pillLayout,
+          timeSec: overdriveTimeSecRef.current,
+        },
+      );
       return true;
     },
     [resolvePalette],
   );
 
-  const hasOverdriveTimeEffects = useCallback((): boolean => {
-    const current = latestPropsRef.current;
-    if (!current.rich) return false;
-    if (current.scene.repoLinks.length > 0) return true;
-    if (current.selectedId !== null && current.inspectorPort !== null) return true;
-    for (const sys of current.scene.systems) {
-      for (const sat of sys.satellites) {
-        if (sat.state === "needs_you" || sat.state === "paused" || sat.state === "failed") {
-          return true;
-        }
-      }
-    }
-    return false;
-  }, []);
-
   /** Determines whether any moving system is unbraked, easing, or an Overdrive effect is active. */
   const hasActiveKinematics = useCallback((): boolean => {
     const current = latestPropsRef.current;
     if (!current.allowMotion) return false;
-    if (hasOverdriveTimeEffects()) return true;
+    if (visibleEffectsRef.current) return true;
     if (!current.scene.hasMovingSatellites) return false;
     const brakes = brakeByThreadRef.current;
     const selectedBrakeThread =
       current.selectionKind === "seat" || current.selectionKind === "path"
         ? current.selectedThread
         : null;
-    for (const sys of current.scene.systems) {
-      if (sys.activeOrbitCount === 0) continue;
+    for (const sys of current.visibleOrbits) {
       const shouldBrake =
         sys.threadId === hoveredEnvelopeRef.current ||
         sys.threadId === focusedThreadRef.current ||
@@ -799,15 +812,14 @@ export function ConstellationField({
       if (val < 0.999 || target === 0) return true;
     }
     return false;
-  }, [hasOverdriveTimeEffects]);
+  }, []);
 
   const startMotionLoopIfNeeded = useCallback(() => {
     if (rafRef.current !== null || !hasActiveKinematics()) return;
     const tick = (nowMs: number) => {
       rafRef.current = null;
       const current = latestPropsRef.current;
-      const hasOverdriveEffects = hasOverdriveTimeEffects();
-      if (!current.allowMotion || (!hasOverdriveEffects && !current.scene.hasMovingSatellites)) {
+      if (!hasActiveKinematics()) {
         lastTickMsRef.current = null;
         return;
       }
@@ -825,8 +837,7 @@ export function ConstellationField({
           : null;
       let anyEasing = false;
       let anyMoving = false;
-      for (const sys of current.scene.systems) {
-        if (sys.activeOrbitCount === 0) continue;
+      for (const sys of current.visibleOrbits) {
         const shouldBrake =
           sys.threadId === hoveredEnvelopeRef.current ||
           sys.threadId === focusedThreadRef.current ||
@@ -860,7 +871,7 @@ export function ConstellationField({
         setContextLost(true);
         return;
       }
-      if (anyMoving || anyEasing || hasOverdriveEffects) {
+      if (anyMoving || anyEasing || visibleEffectsRef.current) {
         rafRef.current = requestAnimationFrame(tick);
       } else {
         // Every moving system has settled at brake=1: stop RAF for 0% idle CPU.
@@ -868,26 +879,36 @@ export function ConstellationField({
       }
     };
     rafRef.current = requestAnimationFrame(tick);
-  }, [hasActiveKinematics, hasOverdriveTimeEffects, paintLiveNow]);
+  }, [hasActiveKinematics, paintLiveNow]);
 
   // Drop cached surfaces on Activity hide/unmount so WebKitGTK reveal always repaints synchronously.
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- cancels pending animation frame and clears canvas caches on hide or unmount
   useLayoutEffect(
     () => () => {
+      cancelHover();
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
       lastTickMsRef.current = null;
       backdropKeyRef.current = null;
       paletteCacheRef.current = null;
     },
-    [],
+    [cancelHover],
   );
 
   // Synchronous initial/invalidation paint + motion-gated RAF loop (0% CPU when idle/braked/hidden/stealth).
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- syncs dual-canvas backing stores and drives orbital RAF strictly while satellites move
   useLayoutEffect(() => {
+    if (
+      !visible ||
+      latestPropsRef.current.scene !== scene ||
+      latestPropsRef.current.camera !== camera
+    ) {
+      cancelHover();
+    }
     latestPropsRef.current = {
       scene,
+      visibleOrbits,
+      pixelRatio,
       camera,
       rich,
       selectedId,
@@ -942,6 +963,9 @@ export function ConstellationField({
     startMotionLoopIfNeeded();
   }, [
     allowMotion,
+    cancelHover,
+    visibleOrbits,
+    pixelRatio,
     camera,
     effectivePortEdge,
     focusedMarkId,
@@ -1189,6 +1213,7 @@ export function ConstellationField({
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
+    cancelHover();
     const targetEl = event.target as HTMLElement;
     if (targetEl.closest("[data-constellation-chrome]")) return;
     if (targetEl.closest("[data-constellation-plate]")) return;
@@ -1211,6 +1236,47 @@ export function ConstellationField({
     event.currentTarget.setPointerCapture?.(event.pointerId);
   };
 
+  const flushHover = () => {
+    hoverFrameRef.current = null;
+    const pending = pendingHoverRef.current;
+    pendingHoverRef.current = null;
+    if (!pending) return;
+    const pt = toStagePoint(pending.x, pending.y);
+    if (pt === null) return;
+    const world = screenToWorld(pt, camera);
+    const envelope = hoveredEnvelopeThreadId(scene, world);
+    if (material) {
+      const prevEnvelope = hoveredEnvelopeRef.current;
+      hoveredEnvelopeRef.current = envelope;
+      if (prevEnvelope !== envelope) {
+        startMotionLoopIfNeeded();
+      }
+    }
+    const hit = hitTestStagePoint(pt);
+    const nextHoverId = hit?.mark.id ?? null;
+    const nextHoverThread = hit?.mark.threadId ?? envelope;
+
+    if (nextHoverId !== hoveredId) setHoveredId(nextHoverId);
+    if (nextHoverThread !== hoveredThreadId) setHoveredThreadId(nextHoverThread);
+    if (hit !== null && hit.mark.id !== selectedId) {
+      const screenPos = worldToScreen(hit.point, camera);
+      const next = buildTooltip(hit, screenPos);
+      if (
+        !tooltip ||
+        tooltip.id !== next.id ||
+        tooltip.x !== next.x ||
+        tooltip.y !== next.y ||
+        tooltip.kicker !== next.kicker ||
+        tooltip.title !== next.title ||
+        tooltip.meta !== next.meta ||
+        tooltip.tone !== next.tone
+      )
+        setTooltip(next);
+    } else if (tooltip !== null) {
+      setTooltip(null);
+    }
+  };
+
   const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
     if (drag !== null && drag.pointerId === event.pointerId) {
@@ -1231,31 +1297,12 @@ export function ConstellationField({
       return;
     }
     const targetEl = event.target as HTMLElement;
-    if (targetEl.closest("[data-constellation-chrome]")) return;
-    if (targetEl.closest("[data-constellation-plate]")) return;
-    const pt = toStagePoint(event.clientX, event.clientY);
-    if (pt === null) return;
-    const world = screenToWorld(pt, camera);
-    const envelope = hoveredEnvelopeThreadId(scene, world);
-    if (material) {
-      const prevEnvelope = hoveredEnvelopeRef.current;
-      hoveredEnvelopeRef.current = envelope;
-      if (prevEnvelope !== envelope) {
-        startMotionLoopIfNeeded();
-      }
+    if (targetEl.closest("[data-constellation-chrome], [data-constellation-plate]")) {
+      cancelHover();
+      return;
     }
-    const hit = hitTestStagePoint(pt);
-    const nextHoverId = hit?.mark.id ?? null;
-    const nextHoverThread = hit?.mark.threadId ?? envelope;
-
-    if (nextHoverId !== hoveredId) setHoveredId(nextHoverId);
-    if (nextHoverThread !== hoveredThreadId) setHoveredThreadId(nextHoverThread);
-    if (hit !== null && hit.mark.id !== selectedId) {
-      const screenPos = worldToScreen(hit.point, camera);
-      setTooltip(buildTooltip(hit, screenPos));
-    } else if (tooltip !== null) {
-      setTooltip(null);
-    }
+    pendingHoverRef.current = { x: event.clientX, y: event.clientY };
+    hoverFrameRef.current ??= requestAnimationFrame(flushHover);
   };
 
   const handlePointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -1269,6 +1316,7 @@ export function ConstellationField({
   };
 
   const handlePointerLeave = () => {
+    cancelHover();
     dragRef.current = null;
     if (dragging) setDragging(false);
     const hadEnvelope = hoveredEnvelopeRef.current !== null;
@@ -1452,7 +1500,7 @@ export function ConstellationField({
       className="syn-star-stage"
       data-slot="constellation-field"
       data-render-tier={material ? "canvas" : "svg"}
-      data-moving={allowMotion && scene.hasMovingSatellites ? "true" : "false"}
+      data-moving={allowMotion && visibleOrbits.length > 0 ? "true" : "false"}
       data-dragging={dragging ? "true" : undefined}
       data-hovered-kind={hoveredId !== null ? hoveredId.split(":")[0] : undefined}
       onPointerDown={handlePointerDown}

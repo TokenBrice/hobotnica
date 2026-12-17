@@ -6,6 +6,7 @@ import type {
   WireTeamRosterSeat,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
+import { nativeModelUsage } from "@hobotnica/shared/usageWindows";
 import { getT, type Translator } from "../../i18n/index.ts";
 import {
   attributeProvider,
@@ -19,6 +20,8 @@ import type { FleetAgentEntry } from "../../state/fleetReducer.ts";
 import {
   QUOTA_LOW_REMAINING_THRESHOLD_PERCENT,
   resolveProviderIdentityMeta,
+  evaluateQuotaWindow,
+  resolveQuotaShortLabel,
   type QuotaMicroBarWindow,
 } from "../../state/providerOptions.ts";
 import { displayQuotaWindows, formatQuotaWindowLabel } from "../../state/quotaDisplay.ts";
@@ -497,22 +500,44 @@ function tightestQuotaWindow(
   return tightest;
 }
 
-export function readQuota(provider: WireProviderStatus | null, model?: string): QuotaReadout {
+export function readQuota(
+  provider: WireProviderStatus | null,
+  model?: string,
+  nowMs = 0,
+): QuotaReadout {
+  const native = provider && nativeModelUsage(provider, nowMs, model);
   const { windows, dialWindows, limits, dashboard } = displayQuotaWindows(provider, model);
-  const tightest = tightestQuotaWindow(dialWindows);
+  const failed = limits?.unavailable?.reason === "probeFailed" || limits?.lastProbeFailed === true;
+  const exhausted =
+    native?.headroom === "exhausted" ||
+    (dashboard !== undefined &&
+      !failed &&
+      dialWindows.some((window) => window.remainingPercent <= 0));
+  let tightest = tightestQuotaWindow(dialWindows);
+  if (native?.exhaustedWindow && provider?.usageLimits) {
+    const full = native.exhaustedWindow;
+    const displayed = dialWindows.find((window) => window.id === full.id);
+    if (displayed) {
+      tightest = displayed;
+    } else {
+      const window = evaluateQuotaWindow(full, Date.parse(provider.usageLimits.checkedAt));
+      tightest = { ...window, shortLabel: resolveQuotaShortLabel(window) };
+    }
+  } else if (native?.headroom === "exhausted") {
+    tightest = null;
+  }
   const state: QuotaReadoutState =
     provider?.auth.status === "unauthenticated"
       ? "unauthenticated"
-      : tightest !== null
-        ? tightest.remainingPercent <= 0
-          ? "limited"
-          : "reported"
-        : limits?.unavailable?.reason === "probeFailed" || limits?.lastProbeFailed === true
+      : exhausted
+        ? "limited"
+        : failed
           ? "refresh-failed"
           : limits?.unavailable?.reason === "unsupported"
             ? "unsupported"
-            : "unknown";
-  const exhausted = tightest !== null && tightest.remainingPercent <= 0;
+            : tightest !== null && (dashboard || native?.headroom === "available")
+              ? "reported"
+              : "unknown";
   return {
     state,
     word: getT("grid")(QUOTA_WORD[state]),
@@ -521,7 +546,7 @@ export function readQuota(provider: WireProviderStatus | null, model?: string): 
     windows,
     tightest,
     checkedAt: limits?.checkedAt ?? null,
-    lastProbeFailed: limits?.lastProbeFailed === true && windows.length > 0,
+    lastProbeFailed: failed && windows.length > 0,
     family: resolveQuotaFamily(provider, dialWindows, model),
     exhausted,
     unavailableMessage: limits?.unavailable?.message ?? null,
@@ -535,12 +560,14 @@ export function readQuota(provider: WireProviderStatus | null, model?: string): 
 export function selectApplicableQuota(
   provider: WireProviderStatus | null,
   models: ReadonlyArray<string | undefined>,
+  nowMs = 0,
 ): QuotaReadout {
-  if (models.length === 0) return readQuota(provider);
-  let chosen = readQuota(provider, models[0]);
+  if (models.length === 0) return readQuota(provider, undefined, nowMs);
+  let chosen = readQuota(provider, models[0], nowMs);
   for (let index = 1; index < models.length; index += 1) {
-    const candidate = readQuota(provider, models[index]);
-    if (candidate.exhausted && !chosen.exhausted) {
+    if (chosen.exhausted) break;
+    const candidate = readQuota(provider, models[index], nowMs);
+    if (candidate.exhausted) {
       chosen = candidate;
     } else if (
       candidate.tightest !== null &&
@@ -815,7 +842,7 @@ export function planRoster(
             );
           }
         } else {
-          const quota = readQuota(provider, model);
+          const quota = readQuota(provider, model, nowMs);
           if (quota.lastProbeFailed) {
             warn(
               "refresh-failed",
@@ -823,19 +850,19 @@ export function planRoster(
               "note",
             );
           }
-          const tightestResetMs = parseIsoMs(quota.tightest?.resetsAt);
-          const tightestExpired = nowMs > 0 && tightestResetMs !== null && tightestResetMs <= nowMs;
-          if (quota.exhausted && quota.tightest !== null) {
+          if (quota.exhausted) {
             warn(
               "quota-exhausted",
-              t("{provider} {window} allowance is exhausted", {
-                provider: name,
-                window: formatQuotaWindowLabel(quota.tightest.label, t),
-              }),
+              quota.tightest === null
+                ? t("{provider} has a zero spending cap", { provider: name })
+                : t("{provider} {window} allowance is exhausted", {
+                    provider: name,
+                    window: formatQuotaWindowLabel(quota.tightest.label, t),
+                  }),
             );
           } else if (
+            quota.state === "reported" &&
             quota.tightest !== null &&
-            !tightestExpired &&
             quota.tightest.remainingPercent <= QUOTA_LOW_REMAINING_THRESHOLD_PERCENT
           ) {
             warn(
@@ -848,7 +875,7 @@ export function planRoster(
             );
           } else if (quota.state === "refresh-failed" && !quota.lastProbeFailed) {
             warn("refresh-failed", t("{provider} quota refresh failed", { provider: name }));
-          } else if (quota.tightest === null) {
+          } else if (quota.state === "unknown" || quota.state === "unsupported") {
             warn(
               "quota-unknown",
               t("{provider} has no reported quota", { provider: name }),

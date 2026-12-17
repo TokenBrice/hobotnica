@@ -5,6 +5,10 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { setLanguage } from "../../i18n/index.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { buildCouncilMatrix, computeCouncilRoundDelta } from "../../state/councilMatrix.ts";
+import {
+  readCouncilScopeMemory,
+  subscribeCouncilScopeMemory,
+} from "../../state/councilSessionCache.ts";
 import type { FleetAgentEntry } from "../../state/fleetReducer.ts";
 import { NEW_THREAD_DRAFT_KEY } from "../../state/store/pendingLaunch.ts";
 import {
@@ -293,6 +297,40 @@ describe("CouncilVerdictMatrix (View-Only V2 Observatory & Compact Matrix)", () 
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
     });
     expect(container.querySelector('[data-council-reading-desk="true"]')).toBeNull();
+  });
+
+  it("flushes scroll offsets only on completion or detach and restores each scope on mount", () => {
+    const matrix = () => container.querySelector<HTMLDivElement>(".syn-council-matrix-scroll")!;
+    render({ scopeKey: "alpha", viewMode: "matrix" });
+    const changed = vi.fn();
+    const unsubscribe = subscribeCouncilScopeMemory(changed);
+    try {
+      const initial = readCouncilScopeMemory("alpha");
+      matrix().scrollLeft = 88;
+      matrix().scrollTop = 44;
+      act(() => {
+        matrix().dispatchEvent(new Event("scroll"));
+      });
+      expect(changed).not.toHaveBeenCalled();
+      expect(readCouncilScopeMemory("alpha")).toBe(initial);
+      act(() => {
+        matrix().dispatchEvent(new Event("scrollend"));
+      });
+      expect(readCouncilScopeMemory("alpha")?.matrixScrollTop).toBe(44);
+      matrix().scrollTop = 55;
+      act(() => {
+        matrix().dispatchEvent(new Event("scroll"));
+      });
+      render({ scopeKey: "alpha", viewMode: "observatory" });
+      render({ scopeKey: "alpha", viewMode: "matrix" });
+      expect([matrix().scrollTop, matrix().scrollLeft]).toEqual([55, 88]);
+      render({ scopeKey: "beta", viewMode: "matrix" });
+      expect([matrix().scrollTop, matrix().scrollLeft]).toEqual([0, 0]);
+      render({ scopeKey: "alpha", viewMode: "matrix" });
+      expect([matrix().scrollTop, matrix().scrollLeft]).toEqual([55, 88]);
+    } finally {
+      unsubscribe();
+    }
   });
 
   it("supports seat filtering and card selection in the Signal Observatory", () => {
@@ -598,6 +636,10 @@ describe("CouncilVerdictMatrix (View-Only V2 Observatory & Compact Matrix)", () 
       }).filter((entry): entry is CouncilVerdictMatrixSeatInput => entry !== null);
 
     const seats40 = buildFortySeats();
+    render({ viewMode: "observatory", seats: seats40 });
+    const chip = container.querySelector('[data-observatory-seat-chip="seat-39"]');
+    click(chip);
+    expect(chip?.getAttribute("aria-pressed")).toBe("true");
     render({ viewMode: "matrix", seats: seats40 });
 
     // Capped Matrix columns stay at 16 with direct blocker jump controls for all 3 blockers.
@@ -889,6 +931,54 @@ describe("CouncilLensPicker review wave builder", () => {
   let root: Root;
   useCockpitTestRoot((view) => {
     ({ container, root } = view);
+  });
+
+  it("only opens a repo roster draft with a keyword that uniquely selects it", () => {
+    const selectThread = vi.fn();
+    const seed = (keywords: string[]) =>
+      useCockpitStore.setState((state) => ({
+        selectThread,
+        settings: {
+          ...state.settings,
+          teamRosters: [
+            { id: "local", name: "Local", keywords: ["shared"], seats: [{ id: "s1" }] },
+          ],
+        } as never,
+        shell: {
+          ...state.shell,
+          projectsById: {
+            alpha: makeProject({
+              id: "alpha",
+              title: "Alpha",
+              workspaceRoot: "/alpha",
+              repoTeamRosters: [{ id: "repo", name: "Repo", keywords, seats: [{ id: "s2" }] }],
+            }),
+          },
+        },
+      }));
+    seed(["shared"]);
+    act(() => root.render(<CouncilLensPicker onOpenThread={vi.fn()} onOpenLens={vi.fn()} />));
+    const draft = () =>
+      container.querySelector<HTMLButtonElement>("[data-review-wave-draft]")!.click();
+    act(draft);
+    expect(selectThread).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="alert"]')).not.toBeNull();
+    act(() => seed(["shared", "repo-only"]));
+    const suppress = (suppressedRosterIds: string[]) =>
+      act(() =>
+        useCockpitStore.getState().updateThreadDraft(NEW_THREAD_DRAFT_KEY, (current) => ({
+          ...current,
+          suppressedRosterIds,
+        })),
+      );
+    suppress(["repo"]);
+    act(draft);
+    expect(selectThread).not.toHaveBeenCalled();
+    suppress([]);
+    act(draft);
+    expect(useCockpitStore.getState().draftsByThreadId[NEW_THREAD_DRAFT_KEY]?.text).toMatch(
+      /^repo-only: /,
+    );
   });
 
   it("prefills project, branch, roster and seat count into a one-click review-wave draft", () => {

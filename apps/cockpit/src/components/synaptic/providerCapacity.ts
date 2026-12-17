@@ -191,8 +191,8 @@ export function assessProviderCapacity<TEntry extends ProviderCapacitySubject>(
   const quota =
     options?.quota ??
     (options?.applicableModels !== undefined
-      ? selectApplicableQuota(provider, options.applicableModels)
-      : readQuota(provider, options?.model));
+      ? selectApplicableQuota(provider, options.applicableModels, now)
+      : readQuota(provider, options?.model, now));
   const isPrepaid = provider.driver === "deepseek";
   const balance = provider.dashboardBalance;
   const operationalTone = operationalToneOf(health, refreshError);
@@ -205,10 +205,13 @@ export function assessProviderCapacity<TEntry extends ProviderCapacitySubject>(
   const stale =
     freshness === "disconnected" || freshness === "probe-failed" || freshness === "aged";
   const hasExhaustedWindow =
-    quota.state === "limited" || quota.windows.some((window) => window.remainingPercent <= 0);
-  const hasLowWindow = quota.windows.some(
-    (window) => window.remainingPercent > 0 && isWindowLowAt(window, now),
-  );
+    quota.exhausted ||
+    (quota.source === "dashboard" &&
+      quota.state === "reported" &&
+      quota.windows.some((window) => window.remainingPercent <= 0));
+  const hasLowWindow =
+    quota.state === "reported" &&
+    quota.windows.some((window) => window.remainingPercent > 0 && isWindowLowAt(window, now));
   const isEmptyProbeFailure = quota.windows.length === 0 && quota.state === "refresh-failed";
 
   let capacityAlert: CapacityAlertKind = null;
@@ -537,7 +540,8 @@ export function summarizeProviderClock(
     }
     if (
       !isPrepaid &&
-      quota.windows.some((window) => window.resetsAt !== null && window.resetsAt !== undefined)
+      (provider.usageLimits?.windows.some((window) => window.resetsAt !== undefined) ||
+        quota.windows.some((window) => window.resetsAt !== null && window.resetsAt !== undefined))
     ) {
       hasResetCountdown = true;
     }

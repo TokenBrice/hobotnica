@@ -7,6 +7,7 @@ import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { createInitialShellState } from "../../state/shellReducer.ts";
 import {
   T0,
+  T0_MS,
   makeClaudeProvider,
   makeProject,
   makeProvider,
@@ -368,6 +369,70 @@ describe("SynapticTopbar", () => {
     expect(lens.querySelector(".syn-topbar-lens-detail")?.textContent).toBe(
       "ORCHESTRATORS 1 · ACTIVE AGENTS 2",
     );
+  });
+
+  it("ignores individual Codex credits, expired limits and unrelated models on an active plan", () => {
+    seedTopbarState();
+    vi.useFakeTimers();
+    vi.setSystemTime(T0_MS);
+    try {
+      const full = { kind: "session" as const, id: "primary", label: "5h", usedPercent: 100 };
+      useCockpitStore.setState({
+        hudIntensity: "overdrive",
+        providers: [
+          makeProvider({
+            usageLimits: {
+              checkedAt: T0,
+              windows: [
+                { ...full, usedPercent: 25 },
+                { ...full, id: "individual" },
+                { ...full, id: "expired", resetsAt: T0 },
+                { ...full, id: "other", modelIds: ["other-model"] },
+              ],
+            },
+          }),
+        ],
+        subagentTelemetryByKey: {
+          s: makeTelemetryEntry({
+            key: "s",
+            subagentId: "s",
+            owningThreadId: "thread-1",
+            phase: "tool_running",
+            providerInstanceId: "codex",
+            providerDriver: "codex",
+            model: "active-model",
+          }),
+        },
+      });
+      act(() => root.render(<SynapticTopbar />));
+      const bar = container.querySelector('[data-slot="synaptic-topbar"]')!;
+      expect(bar.hasAttribute("data-overdrive-fault")).toBe(false);
+      act(() =>
+        useCockpitStore.setState({
+          providers: [
+            makeProvider({
+              usageLimits: {
+                checkedAt: T0,
+                windows: [
+                  {
+                    ...full,
+                    modelIds: ["active-model"],
+                    resetsAt: new Date(T0_MS + 1000).toISOString(),
+                  },
+                ],
+              },
+            }),
+          ],
+        }),
+      );
+      expect(bar.hasAttribute("data-overdrive-fault")).toBe(true);
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(bar.hasAttribute("data-overdrive-fault")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("fires finite Overdrive WAAPI impulses on real fleet transitions and flags only genuine faults (never full-access)", () => {

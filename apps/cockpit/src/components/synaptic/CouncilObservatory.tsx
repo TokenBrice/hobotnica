@@ -41,7 +41,6 @@ export interface CouncilObservatoryProps {
   readonly previousRoundNumber?: number | null | undefined;
   readonly deskScrollRef?: ((el: HTMLDivElement | null) => void) | undefined;
   readonly cardRefs?: MutableRefObject<Map<string, HTMLElement>> | undefined;
-  readonly onDeskScroll?: ((scrollTop: number) => void) | undefined;
   readonly onDeskOpenChange: (open: boolean) => void;
   readonly onShowAllSignals: () => void;
   readonly onSelectCoordinate: (coord: {
@@ -248,7 +247,6 @@ export function CouncilObservatory({
   previousRoundNumber,
   deskScrollRef,
   cardRefs,
-  onDeskScroll,
   onDeskOpenChange,
   onShowAllSignals,
   onSelectCoordinate,
@@ -901,7 +899,6 @@ export function CouncilObservatory({
           previousRoundNumber={previousRoundNumber}
           scrollRef={deskScrollRef}
           cardRefs={cardRefs}
-          onScroll={onDeskScroll}
           onSelectSeat={(seat) =>
             onSelectCoordinate({
               seatKey: seat.key,

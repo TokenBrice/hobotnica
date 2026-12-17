@@ -112,6 +112,8 @@ export default {
   "Running...": "У току...",
   "Paused · {reason}": "Паузирано · {reason}",
   "Failed.": "Неуспешно.",
+  "This draft cannot uniquely match the selected roster. Check the roster keywords and existing draft.":
+    "Овај нацрт не може једнозначно да одреди изабрани састав. Проверите кључне речи састава и постојећи нацрт.",
   "Prefilled review wave builder": "Припремљени састављач таласа прегледа",
   "Review wave builder": "Састављач таласа прегледа",
   "current branch": "тренутна грана",

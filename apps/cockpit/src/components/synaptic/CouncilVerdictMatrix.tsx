@@ -42,6 +42,7 @@ import {
   computeReportContentHash,
   computeSeatMetaFingerprint,
   formatSeatIdentityBadge,
+  getCouncilCacheGeneration,
   isSeatResultSuperseded,
   patchCouncilScopeMemory,
   readCouncilScopeMemory,
@@ -573,7 +574,6 @@ function CompactFindingsMatrix({
   previousRoundNumber,
   scrollRef,
   cardRefs,
-  onScroll,
   onToggleExpandTopic,
   onShowAllSignals,
   onSelectCoordinate,
@@ -595,7 +595,6 @@ function CompactFindingsMatrix({
   readonly previousRoundNumber?: number | null | undefined;
   readonly scrollRef: (el: HTMLDivElement | null) => void;
   readonly cardRefs: React.MutableRefObject<Map<string, HTMLElement>>;
-  readonly onScroll: (scrollTop: number) => void;
   readonly onToggleExpandTopic: (topicKey: string | null) => void;
   readonly onShowAllSignals: () => void;
   readonly onSelectCoordinate: (coord: {
@@ -820,12 +819,7 @@ function CompactFindingsMatrix({
       className="syn-council-panel syn-council-matrix syn-surface"
       data-council-compact-matrix="true"
     >
-      <div
-        ref={scrollRef}
-        className="syn-council-matrix-scroll"
-        style={gridStyle}
-        onScroll={(event) => onScroll(event.currentTarget.scrollTop)}
-      >
+      <div ref={scrollRef} className="syn-council-matrix-scroll" style={gridStyle}>
         <div
           className={`syn-council-matrix-row syn-council-matrix-head syn-council-mono${
             isDenseSeats ? " syn-council-matrix-row-dense" : ""
@@ -940,6 +934,43 @@ function CompactFindingsMatrix({
   );
 }
 
+function useCouncilScrollRef(
+  scopeKey: string | null,
+  top: "bodyScrollTop" | "matrixScrollTop" | "evidenceScrollTop",
+) {
+  return useCallback(
+    (el: HTMLDivElement | null) => {
+      if (!el) return;
+      const generation = getCouncilCacheGeneration();
+      const saved = readCouncilScopeMemory(scopeKey);
+      const matrix = top === "matrixScrollTop";
+      el.scrollTop = saved?.[top] ?? 0;
+      if (matrix) el.scrollLeft = saved?.matrixScrollLeft ?? 0;
+
+      // The DOM owns transient offsets. Detach also covers view changes before scrollend.
+      const flush = () => {
+        if (generation !== getCouncilCacheGeneration()) return;
+        const current = readCouncilScopeMemory(scopeKey);
+        if (
+          (current?.[top] ?? 0) === el.scrollTop &&
+          (!matrix || (current?.matrixScrollLeft ?? 0) === el.scrollLeft)
+        )
+          return;
+        patchCouncilScopeMemory(scopeKey, {
+          [top]: el.scrollTop,
+          ...(matrix ? { matrixScrollLeft: el.scrollLeft } : {}),
+        });
+      };
+      el.addEventListener("scrollend", flush);
+      return () => {
+        el.removeEventListener("scrollend", flush);
+        flush();
+      };
+    },
+    [scopeKey, top],
+  );
+}
+
 export function CouncilVerdictMatrix({
   threadId,
   threadTitle,
@@ -1013,10 +1044,10 @@ export function CouncilVerdictMatrix({
   const [showAllCappedSeats, setShowAllCappedSeats] = useState(false);
   const [observatoryDeskOpen, setObservatoryDeskOpen] = useState(false);
   const [matrixExpandedTopicKey, setMatrixExpandedTopicKey] = useState<string | null>(null);
-  const bodyRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useCouncilScrollRef(effectiveScopeKey, "bodyScrollTop");
   const revealSeat = useRef<string | null>(null);
-  const matrixScrollElRef = useRef<HTMLDivElement | null>(null);
-  const evidenceScrollElRef = useRef<HTMLDivElement | null>(null);
+  const matrixScrollElRef = useCouncilScrollRef(effectiveScopeKey, "matrixScrollTop");
+  const evidenceScrollElRef = useCouncilScrollRef(effectiveScopeKey, "evidenceScrollTop");
   const evidenceCardRefs = useRef<Map<string, HTMLElement>>(new Map());
 
   const scopeMemory = useSyncExternalStore(
@@ -1110,20 +1141,6 @@ export function CouncilVerdictMatrix({
       : defaultFocus.seatKey;
 
   const inputsByKey = useMemo(() => new Map(seats.map((seat) => [seat.agent.key, seat])), [seats]);
-
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- restore the nested scrollers before the first paint of a revisited wave
-  useLayoutEffect(() => {
-    const saved = readCouncilScopeMemory(effectiveScopeKey);
-    if (bodyRef.current) bodyRef.current.scrollTop = saved?.bodyScrollTop ?? 0;
-    if (matrixScrollElRef.current)
-      matrixScrollElRef.current.scrollLeft = saved?.matrixScrollLeft ?? 0;
-    if (saved?.matrixScrollTop !== undefined && matrixScrollElRef.current) {
-      matrixScrollElRef.current.scrollTop = saved.matrixScrollTop;
-    }
-    if (saved?.evidenceScrollTop !== undefined && evidenceScrollElRef.current) {
-      evidenceScrollElRef.current.scrollTop = saved.evidenceScrollTop;
-    }
-  }, [effectiveScopeKey]);
 
   const selectCoordinate = useCallback(
     ({
@@ -1573,19 +1590,11 @@ export function CouncilVerdictMatrix({
         </div>
       ) : null}
 
-      <div
-        className="syn-council-body"
-        ref={bodyRef}
-        onScroll={(event) =>
-          patchCouncilScopeMemory(effectiveScopeKey, {
-            bodyScrollTop: event.currentTarget.scrollTop,
-          })
-        }
-      >
+      <div className="syn-council-body" ref={bodyRef}>
         {viewMode === "observatory" ? (
           <CouncilObservatory
             matrix={matrix}
-            visibleSeats={visibleSeats}
+            visibleSeats={uncollapsedSeats}
             inputsByKey={inputsByKey}
             activeTopicKey={selectedRow?.topicKey ?? null}
             activeSeatKey={activeSeatKey}
@@ -1596,13 +1605,8 @@ export function CouncilVerdictMatrix({
             roundDelta={roundDelta}
             currentRoundNumber={currentRoundNumber}
             previousRoundNumber={previousRoundNumber}
-            deskScrollRef={(el) => {
-              evidenceScrollElRef.current = el;
-            }}
+            deskScrollRef={evidenceScrollElRef}
             cardRefs={evidenceCardRefs}
-            onDeskScroll={(scrollTop) =>
-              patchCouncilScopeMemory(effectiveScopeKey, { evidenceScrollTop: scrollTop })
-            }
             onDeskOpenChange={setObservatoryDeskOpen}
             onShowAllSignals={() => setSignalFilter("all")}
             onSelectCoordinate={selectCoordinate}
@@ -1625,16 +1629,8 @@ export function CouncilVerdictMatrix({
               roundDelta={roundDelta}
               currentRoundNumber={currentRoundNumber}
               previousRoundNumber={previousRoundNumber}
-              scrollRef={(el) => {
-                matrixScrollElRef.current = el;
-              }}
+              scrollRef={matrixScrollElRef}
               cardRefs={evidenceCardRefs}
-              onScroll={(scrollTop) =>
-                patchCouncilScopeMemory(effectiveScopeKey, {
-                  matrixScrollTop: scrollTop,
-                  matrixScrollLeft: matrixScrollElRef.current?.scrollLeft,
-                })
-              }
               onToggleExpandTopic={setMatrixExpandedTopicKey}
               onShowAllSignals={() => setSignalFilter("all")}
               onSelectCoordinate={selectCoordinate}

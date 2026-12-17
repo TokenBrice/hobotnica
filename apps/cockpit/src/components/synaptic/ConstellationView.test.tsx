@@ -299,6 +299,25 @@ describe("ConstellationView", () => {
     ).toBe("thread:alpha-run");
   });
 
+  it("retains shared edits only between live members of the located wave", () => {
+    seedFleet({
+      seats: ["a", "b", "c"].map((key) =>
+        makeTelemetryEntry({
+          key,
+          subagentId: key,
+          owningThreadId: "alpha-run",
+          childThreadId: null,
+          waveId: key === "c" ? "other" : "current",
+          phase: "tool_running",
+          workingSet: [...editing("shared.ts"), ...(key === "b" ? [] : editing("outside.ts"))],
+        }),
+      ),
+    });
+    renderView(vi.fn(), { locateWave: { threadId: "alpha-run", waveId: "current" } });
+    expect(container.querySelector('[data-star-id="path:alpha-run:shared.ts"]')).not.toBeNull();
+    expect(container.querySelector('[data-star-id="path:alpha-run:outside.ts"]')).toBeNull();
+  });
+
   it("supports wave review handoff via locateWave and Leave review", () => {
     seedFleet();
     renderView(vi.fn(), { locateWave: { threadId: "alpha-run", waveId: "run-a:wave-0" } });

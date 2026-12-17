@@ -43,6 +43,7 @@ import {
   diffPlans,
   formatAge,
   planRoster,
+  readQuota,
   type QuotaReadout,
   settingsFailoverRank,
   sourceFromKey,
@@ -50,6 +51,7 @@ import {
 import {
   type AllowanceBucket,
   assessProviderCapacity,
+  summarizeProviderClock,
   instanceCaptionOf,
   isWindowLowAt,
   type ProviderHealthDetail,
@@ -367,10 +369,18 @@ export function RosterAlternatives({
   const radioRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const titleId = useId();
 
+  const { newestCheckedAt, hasResetCountdown } = useMemo(
+    () =>
+      summarizeProviderClock(
+        providers.map((provider) => ({ provider, quota: readQuota(provider) })),
+      ),
+    [providers],
+  );
+  const now = useQuotaClock(newestCheckedAt, hasResetCountdown);
   const currentRoster = useMemo(() => rosterFromDraft(draft), [draft]);
   const currentPlan = useMemo(
-    () => planRoster(currentRoster, providers, t, modelRefreshErrors),
-    [currentRoster, providers, t, modelRefreshErrors],
+    () => planRoster(currentRoster, providers, t, modelRefreshErrors, now),
+    [currentRoster, providers, t, modelRefreshErrors, now],
   );
   const slotIndex = draft.seats.findIndex((entry) => entry.id === slotId);
   const seat = slotIndex === -1 ? null : draft.seats[slotIndex]!;
@@ -395,7 +405,7 @@ export function RosterAlternatives({
       const effectiveModel = isStaged ? stagedModel : resolveInitialModel(provider, currentModel);
       const refreshError =
         modelRefreshErrors[provider.instanceId] ?? provider.modelRefreshError ?? null;
-      const assessment = assessProviderCapacity({ provider, refreshError }, 0, "connected", {
+      const assessment = assessProviderCapacity({ provider, refreshError }, now, "connected", {
         model: effectiveModel,
       });
       const meta = resolveProviderIdentityMeta(provider.driver, provider.instanceId);
@@ -442,6 +452,7 @@ export function RosterAlternatives({
     currentProviderId,
     modelRefreshErrors,
     chainRanks,
+    now,
   ]);
 
   const eligibleCandidates = useMemo(
@@ -459,25 +470,6 @@ export function RosterAlternatives({
     () => evaluated.filter((candidate) => !candidate.eligible),
     [evaluated],
   );
-
-  const latestCheckedAt = useMemo(() => {
-    let latest: string | null = null;
-    for (const candidate of evaluated) {
-      if (candidate.checkedAt !== null && (latest === null || candidate.checkedAt > latest)) {
-        latest = candidate.checkedAt;
-      }
-    }
-    return latest;
-  }, [evaluated]);
-
-  const hasResets = useMemo(
-    () =>
-      evaluated.some((candidate) =>
-        candidate.quota.dialWindows.some((window) => window.resetsAt !== null),
-      ),
-    [evaluated],
-  );
-  const now = useQuotaClock(latestCheckedAt, hasResets);
 
   useEffect(() => {
     (firstOptionRef.current ?? closeButtonRef.current)?.focus();

@@ -1965,6 +1965,24 @@ describe("NeuralGridView", () => {
     expect(useCockpitStore.getState().settings?.teamRosters).toEqual([REVIEW_COUNCIL]);
   });
 
+  it("keeps the inline draft when Settings changed the roster during editing", () => {
+    const updateSettings = seedStore(makeSettings({ teamRosters: [REVIEW_COUNCIL] }));
+    render();
+    click(findButtonByText(container, "Edit Roster"));
+    const editor = container.querySelector("[data-roster-inline-editor]")!;
+    const name = editor.querySelector<HTMLInputElement>('input[aria-label="Roster name"]')!;
+    act(() => setNativeValue(name, "My draft"));
+    act(() =>
+      useCockpitStore.setState({
+        settings: makeSettings({ teamRosters: [{ ...REVIEW_COUNCIL, maxParallel: 1 }] }),
+      }),
+    );
+    click(findButtonByText(editor, "Save roster"));
+    expect(updateSettings).not.toHaveBeenCalled();
+    expect(editor.querySelector('[role="alert"]')?.textContent).toContain("changed");
+    expect(name.value).toBe("My draft");
+  });
+
   it("upserts an inline edit whose roster was deleted while the editor was open", async () => {
     const updateSettings = seedStore(
       makeSettings({ teamRosters: [REVIEW_COUNCIL, SECURITY_SWEEP] }),
@@ -2533,7 +2551,7 @@ describe("NeuralGridView", () => {
       ).toBe("12% left");
       expect(
         container.querySelector('[data-roster-seat-card="s-cx"] .syn-grid-flag')?.textContent,
-      ).toBe("25% left");
+      ).toBe("Unknown");
 
       // Live Antigravity card stays on its default Gemini pool (90%) with the exhausted Claude/GPT secondary pool chip,
       // while clicking the roster slot opens SlotInspector scoped to Claude/GPT (0%).
@@ -2555,11 +2573,11 @@ describe("NeuralGridView", () => {
           ?.getAttribute("data-applicable"),
       ).toBe("false");
 
-      // Codex with expired resetsAt clears pace tick and is healthy (not stuck in low/behind-pace).
+      // The expired window no longer establishes current headroom.
       const codexCard = port("codex");
       expect(codexCard.querySelector("[data-pace-tick]")).toBeNull();
       expect(codexCard.querySelector("[data-behind-pace]")).toBeNull();
-      expect(codexCard.dataset.cardState).toBe("healthy");
+      expect(codexCard.dataset.cardState).toBe("unknown");
     } finally {
       vi.useRealTimers();
     }
