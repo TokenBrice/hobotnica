@@ -16,7 +16,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 
 import * as NonBlockingSpawner from "./NonBlockingSpawner.ts";
-import type { LauncherEvent, LauncherSpawnRequest } from "./processLauncherWorker.ts";
+import type { LauncherEvent, LauncherRequest } from "./processLauncherWorker.ts";
 
 // A launcher that misses either is treated as hung; neither happens to a healthy one.
 const READY_TIMEOUT = "10 seconds";
@@ -50,12 +50,14 @@ class HostedChild
   /** No longer awaited: its spawn failed, timed out or it exited. */
   settled = false;
   readonly launcher: Launcher;
+  readonly id: number;
   /** The fds requested as pipes, each of which must arrive before the child counts as started. */
   readonly pipes: ReadonlyArray<number>;
 
-  constructor(launcher: Launcher, stdio: NodeChildProcess.SpawnOptions["stdio"]) {
+  constructor(launcher: Launcher, id: number, stdio: NodeChildProcess.SpawnOptions["stdio"]) {
     super();
     this.launcher = launcher;
+    this.id = id;
     this.pipes = stdioModes(stdio).flatMap((mode, fd) => (isPipe(mode) ? [fd] : []));
   }
 
@@ -70,12 +72,19 @@ class HostedChild
   }
 
   ref(): void {
-    this.referenced = true;
-    syncRef(this.launcher);
+    this.setReferenced(true);
   }
 
   unref(): void {
-    this.referenced = false;
+    this.setReferenced(false);
+  }
+
+  private setReferenced(referenced: boolean): void {
+    if (this.settled || this.launcher.closed || this.referenced === referenced) return;
+    this.referenced = referenced;
+    // The native spawner releases ownership on unref and can take it back with ref.
+    const request: LauncherRequest = { type: "ref", id: this.id, referenced };
+    this.launcher.worker.send(request);
     syncRef(this.launcher);
   }
 
@@ -186,7 +195,7 @@ export const make = Effect.fn("ProcessLauncher.make")(function* (
       hung ? "The process launcher did not respond." : "The process launcher exited.",
     );
     for (const child of launcher.children.values()) {
-      if (child.settled) continue;
+      if (child.settled || !child.referenced) continue;
       if (child.pid !== undefined) killGroup(child.pid);
       if (child.started) {
         child.exit(null, "SIGKILL");
@@ -197,7 +206,7 @@ export const make = Effect.fn("ProcessLauncher.make")(function* (
     }
     launcher.children.clear();
     if (launcher.worker.connected) launcher.worker.disconnect();
-    // A started launcher kills its children and exits once disconnected; a hung one never reads that.
+    // A started launcher kills its managed children and exits once disconnected; a hung one never reads that.
     if (hung || !ready) launcher.worker.kill("SIGKILL");
   };
 
@@ -311,10 +320,10 @@ export const make = Effect.fn("ProcessLauncher.make")(function* (
       return NodeChildProcess.spawn(command, [...commandArgs], options);
     }
     const id = ++nextId;
-    const child = new HostedChild(launcher, options.stdio);
+    const child = new HostedChild(launcher, id, options.stdio);
     launcher.children.set(id, child);
     syncRef(launcher);
-    const request: LauncherSpawnRequest = {
+    const request: LauncherRequest = {
       type: "spawn",
       id,
       command,

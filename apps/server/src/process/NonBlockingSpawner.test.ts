@@ -10,6 +10,8 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
+import * as TestClock from "effect/testing/TestClock";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
@@ -139,6 +141,57 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("NonBlockingSpa
         Array.from({ length: 6 }, () => ["/usr/bin/env", undefined]),
       );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("falls back to env while stalled checks still occupy both slots", () =>
+    Effect.gen(function* () {
+      const received: Array<ChildProcess.Command> = [];
+      const recording = Layer.succeed(
+        ChildProcessSpawner.ChildProcessSpawner,
+        ChildProcessSpawner.make((command) => {
+          received.push(command);
+          return Effect.fail(
+            PlatformError.badArgument({
+              module: "ChildProcess",
+              method: "spawn",
+              description: "recorded",
+            }),
+          );
+        }),
+      );
+      const stalled = Promise.withResolvers<void>();
+      const full = yield* Deferred.make<void>();
+      const checked: Array<string> = [];
+      using _access = vi.spyOn(NodeFSP, "access").mockImplementation((path) => {
+        checked.push(String(path));
+        if (checked.length === 2) Deferred.doneUnsafe(full, Effect.void);
+        return stalled.promise;
+      });
+      yield* Effect.gen(function* () {
+        const launch = (path: string) =>
+          outcome(ChildProcess.make(path, [])).pipe(Effect.forkChild({ startImmediately: true }));
+        const first = yield* launch("/a/tool");
+        const second = yield* launch("/b/tool");
+        yield* Deferred.await(full);
+        const sameDirectory = yield* launch("/a/other");
+        const differentDirectory = yield* launch("/c/other");
+        yield* Fiber.interrupt(sameDirectory);
+        yield* Fiber.interrupt(differentDirectory);
+        yield* Fiber.interrupt(first);
+        yield* Fiber.interrupt(second);
+        const local = yield* launch("/bin/true");
+        yield* TestClock.adjust("1 second");
+        yield* Fiber.join(local);
+        expect(received).toMatchObject([{ command: "/usr/bin/env", args: ["--", "/bin/true"] }]);
+        expect(checked).toEqual(["/a/tool", "/b/tool"]);
+        stalled.resolve();
+        yield* Fiber.join(yield* launch("/a/next"));
+        expect(checked).toEqual(["/a/tool", "/b/tool", "/a/next"]);
+      }).pipe(
+        Effect.ensuring(Effect.sync(() => stalled.resolve())),
+        Effect.provide(NonBlockingSpawner.layer.pipe(Layer.provide(recording))),
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.live("checks at most two paths at once, however many directories hang", () =>

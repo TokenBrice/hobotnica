@@ -20,37 +20,37 @@ const DEFAULT_PATH = "/usr/bin:/bin";
 // pool's four threads also compress every WebSocket frame. Checks therefore run one at a time
 // per directory and two at a time overall; the rest wait without holding a thread.
 const CHECK_LIMIT = 2;
-const directoryTails = new Map<string, Promise<unknown>>();
-const waiting: Array<() => void> = [];
-let running = 0;
-
-const access = async (path: string, mode: number) => {
-  if (running < CHECK_LIMIT) running++;
-  else await new Promise<void>((resume) => waiting.push(resume));
-  try {
-    await NodeFSP.access(path, mode);
-    return undefined;
-  } catch (error) {
-    return error as NodeJS.ErrnoException;
-  } finally {
-    // A waiter takes over the slot.
-    const next = waiting.shift();
-    if (next === undefined) running--;
-    else next();
-  }
-};
+const activeDirectories = new Set<string>();
+const waiting = new Set<{ directory: string; start: () => void }>();
 
 /** The errno error of `access(path, mode)`, or undefined when it passes. */
-const check = (directory: string, path: string, mode: number) => {
-  const result = (directoryTails.get(directory) ?? Promise.resolve()).then(() =>
-    access(path, mode),
-  );
-  directoryTails.set(directory, result);
-  void result.then(() => {
-    if (directoryTails.get(directory) === result) directoryTails.delete(directory);
+const check = (directory: string, path: string, mode: number) =>
+  Effect.callback<NodeJS.ErrnoException | undefined>((resume) => {
+    const finish = (error?: NodeJS.ErrnoException) => {
+      activeDirectories.delete(directory);
+      for (const next of waiting) {
+        if (activeDirectories.has(next.directory)) continue;
+        waiting.delete(next);
+        next.start();
+        break;
+      }
+      resume(Effect.succeed(error));
+    };
+    const start = () => {
+      activeDirectories.add(directory);
+      void NodeFSP.access(path, mode).then(() => finish(), finish);
+    };
+    if (activeDirectories.size < CHECK_LIMIT && !activeDirectories.has(directory)) {
+      start();
+      return;
+    }
+    const pending = { directory, start };
+    waiting.add(pending);
+    // An in-flight access cannot be cancelled. Only its completion frees the slot.
+    return Effect.sync(() => {
+      waiting.delete(pending);
+    });
   });
-  return Effect.promise(() => result);
-};
 
 // The PATH the child searches, from the environment Effect's Node spawner gives it.
 const childPath = ({ env, extendEnv }: ChildProcess.CommandOptions) => {
@@ -102,10 +102,15 @@ const cwdFailure = (cwd: string, cause: NodeJS.ErrnoException) =>
  * that error to tell a CLI that is not installed from one that failed. execvp reports EACCES
  * when a candidate exists but cannot be run, and ENOENT otherwise.
  */
-const findExecutable = Effect.fnUntraced(function* (
+const preflight = Effect.fnUntraced(function* (
   command: ChildProcess.StandardCommand,
+  givenCwd: string | undefined,
   cwd: string | undefined,
 ) {
+  if (givenCwd !== undefined && cwd !== undefined) {
+    const error = yield* check(cwd, givenCwd, NodeFS.constants.F_OK);
+    if (error !== undefined) return yield* cwdFailure(givenCwd, error);
+  }
   // Joined as text: the kernel resolves `..` after a symlink differently from a normalized path.
   const fromCwd = (path: string) =>
     cwd === undefined || path.startsWith("/") ? path : `${cwd}/${path}`;
@@ -147,11 +152,10 @@ const make = Effect.gen(function* () {
     const cwd = givenCwd === undefined ? undefined : path.resolve(givenCwd);
     const trampoline = envTrampoline(command.command, command.args, cwd);
     if (trampoline === undefined) return input;
-    if (givenCwd !== undefined && cwd !== undefined) {
-      const error = yield* check(cwd, givenCwd, NodeFS.constants.F_OK);
-      if (error !== undefined) return yield* cwdFailure(givenCwd, error);
-    }
-    yield* findExecutable(ChildProcess.make(command.command, command.args, options), cwd);
+    // Bound the whole search, including queueing. On a stalled mount env reports errors by exit code.
+    yield* preflight(ChildProcess.make(command.command, command.args, options), givenCwd, cwd).pipe(
+      Effect.timeoutOrElse({ duration: "1 second", orElse: () => Effect.void }),
+    );
     return ChildProcess.make(trampoline.command, trampoline.args, options);
   });
 
