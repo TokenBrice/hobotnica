@@ -124,6 +124,9 @@ const writePrivateLog = async (filePath: string, buffer?: Buffer) => {
   }
 };
 
+// Only changes to numbered backups share this lock. Ordinary writes remain per-sink.
+export const withLogRotationLock = Semaphore.makeUnsafe(1).withPermit;
+
 export const makeAsyncRotatingFileSink = Effect.fnUntraced(function* (
   options: RotatingFileSinkOptions,
 ) {
@@ -157,7 +160,7 @@ export const makeAsyncRotatingFileSink = Effect.fnUntraced(function* (
         continue;
       yield* fs.remove(path.join(directory, entry), { force: true });
     }
-  }).pipe(Effect.mapError(failure("prune")));
+  }).pipe(withLogRotationLock, Effect.mapError(failure("prune")));
   const inspect = (filePath: string, operation: "read" | "rotate") =>
     Effect.tryPromise({
       try: () => writePrivateLog(filePath).catch(ignoreMissingLogFile),
@@ -184,7 +187,7 @@ export const makeAsyncRotatingFileSink = Effect.fnUntraced(function* (
     }
     yield* rotateFile(options.filePath, `${options.filePath}.1`);
     currentSize = 0;
-  });
+  }).pipe(withLogRotationLock);
   const write = (chunk: string | Buffer) =>
     semaphore
       .withPermits(1)(

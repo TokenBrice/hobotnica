@@ -4,10 +4,12 @@ import * as NodePath from "node:path";
 import { afterEach, expect } from "vite-plus/test";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it as effectIt } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 
-import { makeAsyncRotatingFileSink } from "./logging.ts";
+import { makeAsyncRotatingFileSink, withLogRotationLock } from "./logging.ts";
 import * as HostProcess from "./HostProcess.ts";
 import { symlinksSupported } from "./testing/symlinks.ts";
 
@@ -74,6 +76,36 @@ effectIt.layer(NodeServices.layer)("rotating file sinks", (it) => {
       );
       expect(contents.every((chunk) => Buffer.byteLength(chunk) <= 32)).toBe(true);
       expect(contents.join("")).toBe(lines.join("") + "100\n");
+    }),
+  );
+
+  it.effect("keeps cleanup out of an in-progress rotation", () =>
+    Effect.gen(function* () {
+      const filePath = NodePath.join(makeTempDirectory(), "server.log");
+      NodeFS.writeFileSync(filePath, "old");
+      NodeFS.writeFileSync(`${filePath}.1`, "expired");
+      const fs = yield* FileSystem.FileSystem;
+      const renaming = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void>();
+      const sink = yield* makeAsyncRotatingFileSink({ filePath, maxBytes: 3, maxFiles: 1 }).pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          rename: (source, target) =>
+            Deferred.succeed(renaming, undefined).pipe(
+              Effect.andThen(Deferred.await(resume)),
+              Effect.andThen(fs.rename(source, target)),
+            ),
+        }),
+      );
+      const rotation = yield* sink.write("new").pipe(Effect.forkChild);
+      yield* Deferred.await(renaming);
+      const cleanup = yield* Effect.sync(() => NodeFS.readFileSync(`${filePath}.1`, "utf8")).pipe(
+        withLogRotationLock,
+        Effect.forkChild({ startImmediately: true }),
+      );
+      yield* Deferred.succeed(resume, undefined);
+      yield* Fiber.join(rotation);
+      expect(yield* Fiber.join(cleanup)).toBe("old");
     }),
   );
 

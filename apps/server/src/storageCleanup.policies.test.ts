@@ -313,7 +313,15 @@ describe("storage cleanup reports and local file policies", () => {
       }),
     ),
   );
-  it.live.each(["readable", "locked offline", "permission denied", "missing"] as const)(
+  const backlinks = [
+    "readable",
+    "locked offline",
+    "unlocked offline",
+    "legacy offline",
+    "permission denied",
+    "missing",
+  ] as const;
+  it.live.each(backlinks)(
     "preserves recreated worktree metadata when its backlink is %s",
     (backlink) =>
       runCleanupTest(
@@ -348,7 +356,7 @@ describe("storage cleanup reports and local file policies", () => {
           yield* fixture.fs.writeFileString(`${stuck}/f`, "x\n");
           yield* fixture.fs.chmod(stuck, 0o555);
           yield* Effect.addFinalizer(() => fixture.fs.chmod(stuck, 0o755).pipe(Effect.ignore));
-          yield* fixture.service.sweepNow;
+          const failedRemoval = yield* fixture.service.sweepNow;
           // The user repairs and prunes the leftover, then the thread resumes under the same name.
           yield* fixture.fs.chmod(stuck, 0o755);
           yield* fixture.command(fixture.repo, ["worktree", "prune"]);
@@ -359,17 +367,31 @@ describe("storage cleanup reports and local file policies", () => {
             const head = yield* fs.readFileString(`${adminDir}/HEAD`);
             if (backlink === "missing") yield* fs.remove(`${adminDir}/gitdir`);
             if (backlink === "permission denied") deniedPath = `${adminDir}/gitdir`;
-            if (backlink === "locked offline") {
-              yield* fixture.command(fixture.repo, ["worktree", "lock", fixture.worktree]);
+            if (backlink === "legacy offline") {
+              const record = `${fixture.config.stateDir}/storage-cleanup-leftovers.json`;
+              const entry = failedRemoval.entries[0];
+              yield* fs.writeFileString(record, JSON.stringify([{ adminDir, entry }]));
+            }
+            if (backlink.endsWith("offline")) {
+              if (backlink === "locked offline")
+                yield* fixture.command(fixture.repo, ["worktree", "lock", fixture.worktree]);
+              yield* fs.writeFileString(`${adminDir}/MERGE_HEAD`, "merge in progress");
               yield* fs.rename(fixture.worktree, `${fixture.worktree}-offline`);
               expect(yield* fs.exists(fixture.worktree)).toBe(false);
             }
             for (let sweep = 0; sweep < 2; sweep++) {
-              expect((yield* fixture.service.sweepNow).entries).toContainEqual(
+              const report = yield* fixture.service.sweepNow;
+              expect(report.entries).toContainEqual(
                 expect.objectContaining({ path: fixture.worktree, outcome: "failed" }),
               );
+              if (backlink === "unlocked offline")
+                expect(report.entries[0]?.reason).toContain("Git metadata directory has changed");
               expect(yield* fs.readFile(`${adminDir}/index`)).toEqual(index);
               expect(yield* fs.readFileString(`${adminDir}/HEAD`)).toBe(head);
+              if (backlink.endsWith("offline"))
+                expect(yield* fs.readFileString(`${adminDir}/MERGE_HEAD`)).toBe(
+                  "merge in progress",
+                );
             }
             expect(deniedReads).toBe(backlink === "permission denied" ? 2 : 0);
             return;
@@ -629,6 +651,55 @@ describe("storage cleanup reports and local file policies", () => {
         expect(yield* fs.exists(worktree)).toBe(false);
       }),
     ),
+  );
+  it.effect.each(["nested repository", "unreadable directory"] as const)(
+    "keeps a worktree with a late %s in an ignored folder",
+    (change) =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(NOW_MS);
+          const fs = yield* FileSystem.FileSystem;
+          let ignored: string | undefined;
+          let inspected = false;
+          const fixture = yield* cleanupFixture().pipe(
+            Effect.provideService(FileSystem.FileSystem, {
+              ...fs,
+              readDirectory: (directory, options) =>
+                Effect.gen(function* () {
+                  const names = yield* fs.readDirectory(directory, options);
+                  if (directory === ignored && !inspected) {
+                    inspected = true;
+                    if (change === "nested repository") {
+                      yield* copyTemplateGitRepo(
+                        `${directory}/nested`,
+                        cleanupFixtureGitTemplate,
+                      ).pipe(Effect.orDie);
+                      yield* fs.writeFileString(`${directory}/nested/unique`, "keep me");
+                    }
+                  }
+                  return names;
+                }),
+              realPath: (target) =>
+                inspected && target === ignored && change === "unreadable directory"
+                  ? fs.realPath(`${target}/missing`)
+                  : fs.realPath(target),
+            }),
+          );
+          fixture.setPolicy("tracked-changes");
+          ignored = `${yield* fs.realPath(fixture.worktree)}/dist`;
+          yield* fs.makeDirectory(ignored);
+          expect((yield* fixture.service.sweepNow).entries[0]).toMatchObject({
+            outcome: "kept",
+            reason:
+              change === "nested repository"
+                ? "Contains a nested Git repository"
+                : "Worktree could not be fully inspected",
+          });
+          expect(yield* fs.exists(fixture.worktree)).toBe(true);
+          if (change === "nested repository")
+            expect(yield* fs.readFileString(`${ignored}/nested/unique`)).toBe("keep me");
+        }),
+      ),
   );
   it.live("keeps a worktree when the inspection cannot read its directories", () =>
     runCleanupTest(

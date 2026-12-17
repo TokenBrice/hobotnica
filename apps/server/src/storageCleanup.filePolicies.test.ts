@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import { DEFAULT_SERVER_SETTINGS, ThreadId } from "@hobotnica/contracts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
+import { makeAsyncRotatingFileSink } from "@hobotnica/shared/logging";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -626,6 +627,52 @@ describe("storage cleanup reports and local file policies", () => {
             { outcome, reason },
           ]);
           expect(yield* fs.exists(`${disk}/real/logs/server.log.1`)).toBe(outcome === "kept");
+        }),
+      ),
+  );
+  it.effect.each(["rotated", "modified", "removed"] as const)(
+    "skips an expired log %s after the first stat",
+    (change) =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(NOW_MS);
+          const fs = yield* FileSystem.FileSystem;
+          const config = yield* ServerConfig.ServerConfig;
+          const filePath = `${config.logsDir}/server.log`;
+          const sink = yield* makeAsyncRotatingFileSink({ filePath, maxFiles: 1, maxBytes: 3 });
+          yield* sink.write("old");
+          yield* sink.write("new");
+          const expired = yield* fs.realPath(`${filePath}.1`);
+          yield* fs.utimes(expired, 1, 1);
+          // Even an identical timestamp must not authorize removal of a different inode.
+          yield* fs.utimes(filePath, 1, 1);
+          let changed = false;
+          const fixture = yield* cleanupFixture().pipe(
+            Effect.provideService(FileSystem.FileSystem, {
+              ...fs,
+              lstat: (target) =>
+                Effect.gen(function* () {
+                  const stat = yield* fs.lstat(target);
+                  if (target === expired && !changed) {
+                    changed = true;
+                    if (change === "rotated") yield* sink.write("now").pipe(Effect.orDie);
+                    else if (change === "removed") yield* fs.remove(target);
+                    else yield* fs.utimes(target, NOW_MS / 1000, NOW_MS / 1000);
+                  }
+                  return stat;
+                }),
+            }),
+          );
+          fixture.disable();
+          fixture.enableFiles();
+          const report = yield* fixture.service.sweepNow;
+          expect(report.entries.find((entry) => entry.kind === "logs")).toMatchObject({
+            outcome: "kept",
+            files: null,
+            bytes: null,
+          });
+          if (change === "removed") expect(yield* fs.exists(expired)).toBe(false);
+          else expect(yield* fs.readFileString(expired)).toBe(change === "rotated" ? "new" : "old");
         }),
       ),
   );
