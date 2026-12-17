@@ -146,9 +146,17 @@ export const makeReleaseRecords = ({
       readonly entry: LiveSessionEntry;
       readonly reason: ProviderSessionReleaseReason;
       readonly detail?: string;
+      readonly detachedThreadId?: ThreadId;
     }) {
       const now = yield* DateTime.now;
-      if ((yield* Ref.get(sessions)).has(sessionKey(input.entry.runtime.providerSessionId))) return;
+      const replacement = (yield* Ref.get(sessions)).get(
+        sessionKey(input.entry.runtime.providerSessionId),
+      );
+      const threadIds = releasedThreadIds(input);
+      if (replacement !== undefined) {
+        for (const threadId of replacement.attachedThreadIds) threadIds.delete(threadId);
+      }
+      if (threadIds.size === 0) return;
       const payload: OrchestrationV2ProviderSession = {
         ...input.entry.runtime.providerSession,
         status: releaseStatusFor(input.reason),
@@ -161,7 +169,7 @@ export const makeReleaseRecords = ({
       };
       yield* writeThreadEvents({
         runtime: input.entry.runtime,
-        threadIds: input.entry.attachedThreadIds,
+        threadIds,
         type: "provider-session.updated",
         payload,
       });

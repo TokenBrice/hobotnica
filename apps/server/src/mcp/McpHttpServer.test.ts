@@ -1379,12 +1379,9 @@ it.effect(
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect.each([
-  { client: "thread", acceptance: "unconfirmed" },
-  { client: "outside", acceptance: "accepted" },
-] as const)(
-  "asks a sessionless $client client for approval and reads its reply on the next call",
-  ({ client, acceptance }) =>
+it.effect.each([{ client: "thread" }, { client: "outside" }] as const)(
+  "only asks a sessionless $client client for approval when it can confirm consent",
+  ({ client }) =>
     Effect.scoped(
       Effect.gen(function* () {
         const token = "providerTokenWithoutDots";
@@ -1487,6 +1484,10 @@ it.effect.each([
         const canAsk = { elicitation: { form: {} } };
 
         const asked = yield* call(canAsk);
+        if (client === "thread") {
+          expect(asked).toMatchObject({ structuredContent: { answer: "unavailable" } });
+          return;
+        }
         expect(asked).toMatchObject({
           resultType: "input_required",
           requestState: "state-1",
@@ -1504,7 +1505,7 @@ it.effect.each([
         const answer = (action: string, requestState: string) =>
           call(canAsk, { inputResponses: { go: { action } }, requestState });
         expect(yield* answer("accept", "state-1")).toMatchObject({
-          structuredContent: { answer: acceptance },
+          structuredContent: { answer: "accepted" },
         });
         expect(yield* answer("decline", "state-1")).toMatchObject({
           structuredContent: { answer: "declined" },
