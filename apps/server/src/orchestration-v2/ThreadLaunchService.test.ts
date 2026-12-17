@@ -1766,7 +1766,14 @@ it.effect.each(["fails", "is interrupted"] as const)(
     }),
 );
 
-it.effect.each(["existing strategy", "reserved replay"] as const)(
+const durablePreparationCases = [
+  "existing strategy",
+  "reserved replay",
+  "cancel replay",
+  "cancel recreated",
+] as const;
+
+it.effect.each(durablePreparationCases)(
   "holds durable preparation until release and uses the admitted commit ($0)",
   (kind) =>
     Effect.gen(function* () {
@@ -1790,15 +1797,20 @@ it.effect.each(["existing strategy", "reserved replay"] as const)(
             repositories: [],
           },
           branch: branch + "-2",
+          createdWorktree: kind === "cancel recreated",
           createdBranchIn: new Map(),
         }),
       );
+      const remove = vi.fn<TaskFolders.TaskFolders["Service"]["remove"]>(() =>
+        Effect.succeed({ removed: [root], kept: [] }),
+      );
       const harness = makeHarness({
-        ...(kind === "reserved replay"
+        ...(kind !== "existing strategy"
           ? {
               taskFolders: Layer.mock(TaskFolders.TaskFolders)({
                 plan: () => Effect.succeed(plan),
                 create,
+                remove,
               }),
             }
           : {}),
@@ -1816,7 +1828,7 @@ it.effect.each(["existing strategy", "reserved replay"] as const)(
           type: "worktree",
           baseRef: "main",
           baseCommitSha,
-          ...(kind === "reserved replay" ? { reservationPath: root, branch } : {}),
+          ...(kind !== "existing strategy" ? { reservationPath: root, branch } : {}),
         } as const;
         const input = launchInput({
           command: "command:prepare-wave",
@@ -1859,7 +1871,7 @@ it.effect.each(["existing strategy", "reserved replay"] as const)(
         );
         yield* Deferred.await(setupEntered);
         assert.isUndefined(preparing.pollUnsafe());
-        if (kind === "reserved replay") {
+        if (kind !== "existing strategy") {
           assert.include(create.mock.calls[0]?.[0], { reservationPath: root, branch });
           assert.deepEqual(create.mock.calls[0]?.[0].projectStart, {
             refName: baseCommitSha,
@@ -1874,6 +1886,23 @@ it.effect.each(["existing strategy", "reserved replay"] as const)(
         } else {
           assert.equal(harness.createWorktree.mock.calls[0]?.[0].refName, baseCommitSha);
           assert.equal(harness.createWorktree.mock.calls[0]?.[0].baseRefName, "main");
+        }
+        if (kind === "cancel replay" || kind === "cancel recreated") {
+          const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+          assert.isTrue(yield* tracker.cancel(input.threadId));
+          assert.isEmpty(harness.removeWorktree.mock.calls);
+          assert.isEmpty(harness.deleteLocalBranch.mock.calls);
+          const bound = yield* threads.getThreadRecords(input.threadId, []);
+          if (kind === "cancel replay") {
+            assert.isEmpty(remove.mock.calls);
+            assert.equal(bound.thread.worktreePath, root);
+            assert.equal(bound.thread.branch, branch + "-2");
+          } else {
+            assert.equal(remove.mock.calls[0]?.[0].root, root);
+            assert.deepEqual(remove.mock.calls[0]?.[0].deleteBranchIn, new Map());
+            assert.isNull(bound.thread.worktreePath);
+          }
+          return;
         }
         yield* Deferred.succeed(allowSetup, undefined);
         yield* Fiber.join(preparing);

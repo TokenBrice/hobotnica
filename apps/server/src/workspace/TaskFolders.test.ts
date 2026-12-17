@@ -138,7 +138,7 @@ it.live(
   () =>
     withState((state) =>
       Effect.gen(function* () {
-        const { path, tmp, run, repository, worktreeCount } = yield* fixture;
+        const { fileSystem, path, tmp, run, repository, worktreeCount } = yield* fixture;
         const project = yield* repository("project");
         state.workspaceRoot = project;
         const folders = yield* TaskFolders.TaskFolders;
@@ -153,8 +153,13 @@ it.live(
         };
         const first = yield* folders.create(input);
         assert.equal(first.branch, branch);
+        assert.isTrue(first.createdWorktree);
+        const edited = path.join(first.taskFolder.projectPath, "README.md");
+        yield* fileSystem.writeFileString(edited, "before replay");
         const second = yield* folders.create(input);
+        assert.equal(yield* fileSystem.readFileString(edited), "before replay");
         assert.equal(second.branch, first.branch);
+        assert.isFalse(second.createdWorktree);
         assert.deepEqual(second.taskFolder, first.taskFolder);
         assert.equal(yield* worktreeCount(project), 2);
 
@@ -218,6 +223,8 @@ it.live.each([
       const result = yield* folders.create(input);
       assert.equal(result.branch, branch);
       assert.equal(result.taskFolder.projectPath, projectPath);
+      assert.isTrue(result.createdWorktree);
+      assert.equal(result.createdBranchIn.has(project), scenario !== "reserved branch");
       assert.equal(yield* run(projectPath, "rev-parse", "HEAD"), commit);
       assert.equal(yield* run(projectPath, "branch", "--show-current"), branch);
       assert.equal(yield* worktreeCount(project), 2);
@@ -402,7 +409,23 @@ it.effect.each([false, true])(
         const target = legacyWorktree ?? worktreePath;
         const dirty = path.join(target, "node_modules");
         yield* fileSystem.makeDirectory(dirty);
-        yield* fileSystem.writeFileString(path.join(dirty, "keep-me"), "untracked");
+        if (multi) {
+          yield* fileSystem.writeFileString(path.join(dirty, "keep-me"), "untracked");
+          yield* fileSystem.writeFileString(path.join(project, ".git/info/exclude"), "services/\n");
+        } else {
+          yield* fileSystem.writeFileString(
+            path.join(project, ".git/info/exclude"),
+            "node_modules/\n",
+          );
+          // Traditional --ignored with -uall expands these paths past the 1 MB output limit.
+          const modules = path.join(dirty, ...Array<string>(8).fill("m".repeat(180)));
+          yield* fileSystem.makeDirectory(modules, { recursive: true });
+          yield* Effect.forEach(
+            Array.from({ length: 750 }, (_, i) => i),
+            (i) => fileSystem.writeFileString(path.join(modules, String(i)), ""),
+            { concurrency: 16, discard: true },
+          );
+        }
         let fenced = false;
         const record = (worktreeCleanupState: WorktreeCleanupState) =>
           Effect.sync(() => {
@@ -438,8 +461,20 @@ it.effect.each([false, true])(
         }
         const refused = yield* cleanup();
         assert.isTrue(refused.checkouts.every(({ status }) => status === "kept"));
+        assert.equal(
+          refused.checkouts[0]?.reason,
+          `The checkout has local, untracked, or ignored files: ${target}`,
+        );
         assert.isFalse(fenced);
         assert.isTrue(yield* fileSystem.exists(worktreePath));
+        if (!multi) {
+          // The same files as untracked entries cannot be collapsed by --ignored=matching.
+          yield* fileSystem.writeFileString(path.join(project, ".git/info/exclude"), "");
+          assert.equal(
+            (yield* cleanup()).checkouts[0]?.reason,
+            `The checkout has local, untracked, or ignored files: ${target}`,
+          );
+        }
         yield* fileSystem.remove(dirty, { recursive: true });
         const gitDir = yield* run(target, "rev-parse", "--absolute-git-dir");
         const rerere = path.join(gitDir, "MERGE_RR");

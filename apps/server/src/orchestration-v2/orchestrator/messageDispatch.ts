@@ -24,6 +24,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import { resolveRuntimeCwd } from "../RuntimePolicy.ts";
 import { makeRootRunScope } from "../RunScope.ts";
 import { buildRunStart, emitRunStart, runContinuationFields } from "./runStart.ts";
 import {
@@ -1265,8 +1266,11 @@ export const makeMessageDispatch = (ctx: MessageDispatchDeps) => {
         queueBehindRun?.status === "preparing" ||
         worktreeMissingRun !== undefined
           ? null
-          : yield* runtimePolicy.resolve({ thread: projection.thread, modelSelection }).pipe(
-              Effect.flatMap((resolvedRuntimePolicy) =>
+          : yield* resolveRuntimeCwd(runtimePolicy, {
+              thread: projection.thread,
+              modelSelection,
+            }).pipe(
+              Effect.flatMap((resolvedCwd) =>
                 makeRootRunScope({
                   idAllocator,
                   threadId: command.threadId,
@@ -1274,7 +1278,7 @@ export const makeMessageDispatch = (ctx: MessageDispatchDeps) => {
                   rootNodeId,
                   providerThreadId: queuedProviderThread.id,
                   cwd:
-                    resolvedRuntimePolicy.cwd ??
+                    resolvedCwd ??
                     selectedProviderSession?.cwd ??
                     projection.thread.worktreePath ??
                     process.cwd(),

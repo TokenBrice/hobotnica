@@ -270,24 +270,42 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
       }
       if (branch === null) return yield* recreateScratchFolder(thread, worktreePath);
       if (taskFolder !== null) {
-        return yield* taskFolders
+        let recreated: RecreatedWorktree | undefined;
+        yield* taskFolders
           .restore({
             taskFolder,
-            recreate: (checkout) =>
-              Effect.logWarning("recreating missing worktree", {
-                threadId: thread.id,
-                worktreePath: checkout.worktreePath,
-                branch,
-              }).pipe(
-                Effect.andThen(prepareCheckout(checkout.worktreePath)),
-                Effect.andThen(
-                  recreateMissingWorktree({
-                    cwd: checkout.repositoryPath,
-                    worktreePath: checkout.worktreePath,
-                    branch,
-                  }),
-                ),
-              ),
+            recreate: Effect.fn("restoreMissingWorktree.recreateTaskCheckout")(
+              function* (checkout) {
+                if (
+                  taskFolder.projectIsWorktree &&
+                  checkout.worktreePath === taskFolder.projectPath &&
+                  worktreePath === taskFolder.projectPath
+                ) {
+                  const project = Option.getOrUndefined(yield* projects.getById(thread.projectId));
+                  if (
+                    project === undefined ||
+                    taskFolder.projectId !== thread.projectId ||
+                    path.resolve(project.workspaceRoot) !== taskFolder.projectRoot
+                  )
+                    return yield* new TaskFolderError({
+                      operation: "create",
+                      detail: "The project no longer matches the task folder.",
+                    });
+                  recreated = { project, worktreePath };
+                }
+                yield* Effect.logWarning("recreating missing worktree", {
+                  threadId: thread.id,
+                  worktreePath: checkout.worktreePath,
+                  branch,
+                });
+                yield* prepareCheckout(checkout.worktreePath);
+                yield* recreateMissingWorktree({
+                  cwd: checkout.repositoryPath,
+                  worktreePath: checkout.worktreePath,
+                  branch,
+                });
+              },
+            ),
           })
           .pipe(
             Effect.mapError((cause) =>
@@ -296,6 +314,7 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
                 : new WorktreeRecreateError({ worktreePath, branch, cause }),
             ),
           );
+        return recreated;
       }
       const exists = yield* fileSystem.exists(worktreePath).pipe(Effect.orElseSucceed(() => true));
       const leftover = exists && (yield* inspectLeftovers(worktreePath));

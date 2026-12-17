@@ -550,6 +550,8 @@ function makeLocalCommandHarness(input: {
   readonly runSetup?: WorktreeSetupRunner.WorktreeSetupRunner["Service"]["runForThread"];
   readonly isActive?: WorktreeSetupRunner.WorktreeSetupRunner["Service"]["isActive"];
   readonly recreatedBeforeDispatch?: boolean;
+  readonly setupSenderMode?: "approval-required" | "full-access";
+  readonly fencedLink?: boolean;
   readonly previousNativeSession?: boolean;
   readonly previousMessages?: ReadonlyArray<string>;
   readonly createdBy?: "agent" | "system";
@@ -647,6 +649,7 @@ function makeLocalCommandHarness(input: {
     attachments: [],
     streaming: false,
     createdBy: input.createdBy ?? "user",
+    ...(input.setupSenderMode ? { senderThreadId: ThreadId.make("setup-sender") } : {}),
     creationSource: input.createdBy === undefined ? "web" : "mcp",
     ...(input.scheduledTaskId === undefined ? {} : { scheduledTaskId: input.scheduledTaskId }),
     createdAt: now,
@@ -657,6 +660,7 @@ function makeLocalCommandHarness(input: {
       id: threadId,
       activeProviderThreadId: providerThreadId,
       projectId: ProjectId.make("project-native-account-command"),
+      ...(input.fencedLink ? { linkOrigin: { sessionId: "link", label: "linked" } } : {}),
       runtimeMode: "full-access",
       interactionMode: "default",
       branch: input.worktreePath === undefined ? null : "feature/restore",
@@ -1476,6 +1480,13 @@ function makeLocalCommandHarness(input: {
             } as never),
         }),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          getThreadShell: (id) =>
+            Effect.succeed({
+              ...projection.thread,
+              id,
+              deletedAt: null,
+              runtimeMode: id === message.senderThreadId ? input.setupSenderMode : "full-access",
+            } as never),
           getForkSourceRunIds: () => Effect.succeed(parentRecords.runs.map((run) => run.id)),
           getDelegatedForkHistory,
           getDelegatedHistoryRevision: () => Effect.succeed(0),
@@ -2263,7 +2274,17 @@ effectIt.effect.each([
   }).pipe(Effect.scoped, Effect.provide(layerNodePlatform)),
 );
 
-effectIt.effect("runs setup for a worktree a send recreated before dispatch", () =>
+effectIt.effect.each([
+  { name: "user", allowed: true },
+  { name: "full access sender", createdBy: "agent", setupSenderMode: "full-access", allowed: true },
+  {
+    name: "restricted sender",
+    createdBy: "agent",
+    setupSenderMode: "approval-required",
+    allowed: false,
+  },
+  { name: "fenced link", fencedLink: true, allowed: false },
+] as const)("checks setup access after a send recreated the worktree ($name)", (scenario) =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -2277,12 +2298,15 @@ effectIt.effect("runs setup for a worktree a send recreated before dispatch", ()
       worktreePath,
       fileSystem,
       failReadsAfterRunning: true,
+      ...scenario,
       recreatedBeforeDispatch: true,
       runSetup,
     });
     yield* harness.start;
     expect(harness.createWorktree).not.toHaveBeenCalled();
-    expect(runSetup).toHaveBeenCalledWith(expect.objectContaining({ worktreePath }));
+    expect(runSetup).toHaveBeenCalledTimes(scenario.allowed ? 1 : 0);
+    if (scenario.allowed)
+      expect(runSetup).toHaveBeenCalledWith(expect.objectContaining({ worktreePath }));
     expect(harness.open).toHaveBeenCalledTimes(1);
   }).pipe(Effect.scoped, Effect.provide(layerNodePlatform)),
 );

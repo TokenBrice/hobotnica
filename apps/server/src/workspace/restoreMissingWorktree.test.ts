@@ -60,3 +60,72 @@ it.effect.each(["new file", "replacement directory", "replacement leftover"])(
       assert.equal(yield* fs.readFileString(arriving), "keep");
     }).pipe(Effect.provide(layerNodePlatform)),
 );
+
+it.effect.each(["primary", "child", "present"] as const)(
+  "hands setup to turn start only for a recreated primary checkout (%s)",
+  (missing) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tmp = yield* fs.makeTempDirectoryScoped();
+      const worktreePath = path.join(tmp, "checkout");
+      const projectId = ProjectId.make("project");
+      const projectRoot = path.join(tmp, "project");
+      const child = {
+        repositoryPath: path.join(projectRoot, "child"),
+        worktreePath: path.join(worktreePath, "child"),
+        name: "child",
+      };
+      const taskFolder = {
+        projectId,
+        projectRoot,
+        anchor: projectRoot,
+        root: worktreePath,
+        projectPath: worktreePath,
+        projectIsWorktree: true,
+        repositories: [child],
+      };
+      const project = {
+        id: projectId,
+        title: "Project",
+        workspaceRoot: projectRoot,
+        defaultModelSelection: null,
+        scripts: [],
+        createdAt: "2026-06-20T00:00:00.000Z",
+        updatedAt: "2026-06-20T00:00:00.000Z",
+        deletedAt: null,
+      };
+      const restore = yield* makeRestoreMissingWorktree.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            ServerConfig.layerTest(tmp, tmp),
+            ServerSettings.layerTest(),
+            Layer.mock(TaskFolders.TaskFolders)({
+              find: () => Effect.succeed(taskFolder),
+              restore: ({ recreate }) =>
+                missing === "present"
+                  ? Effect.void
+                  : recreate(
+                      missing === "primary" ? { worktreePath, repositoryPath: projectRoot } : child,
+                    ),
+            }),
+            Layer.mock(GitWorkflow.GitWorkflowService)({
+              pruneWorktrees: () => Effect.void,
+              listLocalBranchNames: () => Effect.succeed(["branch"]),
+              createWorktree: () => Effect.succeed({} as never),
+            }),
+            Layer.mock(ProjectService.ProjectService)({
+              getById: () => Effect.succeedSome(project),
+            }),
+          ),
+        ),
+      );
+      const result = yield* restore({
+        id: ThreadId.make("thread"),
+        projectId,
+        worktreePath,
+        branch: "branch",
+      });
+      assert.deepEqual(result, missing === "primary" ? { project, worktreePath } : undefined);
+    }).pipe(Effect.provide(layerNodePlatform)),
+);

@@ -24,6 +24,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
+import { AutomaticPullTarget } from "./vcs/GitVcsDriverCore.process.ts";
 
 import * as ServerConfig from "./config.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
@@ -265,20 +266,30 @@ it.effect("enqueueCommand fails queued work when readiness fails", () =>
 
 it.effect("automatic pull only updates enabled, behind, clean default-branch checkouts", () =>
   Effect.gen(function* () {
-    const pulled: string[] = [];
+    const pulled: Array<{ cwd: string; target: typeof AutomaticPullTarget.Service }> = [];
+    const oid = "a".repeat(40);
+    const status = (cwd: string) => ({
+      branch: cwd === "/detached" ? null : "main",
+      isRepo: true,
+      isDefaultBranch: cwd !== "/feature",
+      hasUpstream: true,
+      hasWorkingTreeChanges: cwd === "/dirty",
+      aheadCount: cwd === "/ahead" ? 1 : 0,
+      behindCount: cwd === "/current" ? 0 : 1,
+    });
     const git = {
-      statusDetails: (cwd: string) =>
+      statusDetails: (cwd: string) => Effect.succeed(status(cwd)),
+      readStatusRefreshRefs: (cwd: string, { branch }: { branch: string }) =>
+        Effect.succeed(cwd === "/missing" || branch !== "main" ? null : oid),
+      statusDetailsLocal: (cwd: string) =>
         Effect.succeed({
-          isRepo: true,
-          isDefaultBranch: cwd !== "/feature",
-          hasUpstream: true,
-          hasWorkingTreeChanges: cwd === "/dirty",
-          aheadCount: cwd === "/ahead" ? 1 : 0,
-          behindCount: cwd === "/current" ? 0 : 1,
-        } as never),
+          ...status(cwd),
+          branch: cwd === "/switched" ? "different" : "main",
+          hasWorkingTreeChanges: cwd === "/edited",
+        }),
       pullCurrentBranch: (cwd: string) =>
-        Effect.sync(() => {
-          pulled.push(cwd);
+        Effect.map(AutomaticPullTarget, (target) => {
+          pulled.push({ cwd, target });
           return {
             status: "pulled" as const,
             refName: "main",
@@ -317,14 +328,22 @@ it.effect("automatic pull only updates enabled, behind, clean default-branch che
       }),
     ).pipe(Effect.provideService(GitVcsDriver.GitVcsDriver, git));
 
-    assert.deepStrictEqual(pulled, ["/clean"]);
+    assert.deepStrictEqual(pulled, [{ cwd: "/clean", target: { branch: "main", oid } }]);
 
     pulled.length = 0;
     yield* ServerRuntimeStartup.autoPullProjects(
-      [project("/inherited"), project("/opted-out"), project("/dirty")],
+      [
+        project("/inherited"),
+        project("/opted-out"),
+        project("/dirty"),
+        project("/detached"),
+        project("/missing"),
+        project("/switched"),
+        project("/edited"),
+      ],
       { ...overrides({ "/opted-out": false }), defaultAutoPull: true },
     ).pipe(Effect.provideService(GitVcsDriver.GitVcsDriver, git));
-    assert.deepStrictEqual(pulled, ["/inherited"]);
+    assert.deepStrictEqual(pulled, [{ cwd: "/inherited", target: { branch: "main", oid } }]);
   }),
 );
 

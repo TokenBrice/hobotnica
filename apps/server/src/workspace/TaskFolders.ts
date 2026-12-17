@@ -1,6 +1,7 @@
 import {
   linkOriginIsFenced,
   type OrchestrationV2LinkOrigin,
+  type OrchestrationV2ThreadShell,
   type ProjectId,
   type ProviderInteractionMode,
   type RuntimeMode,
@@ -110,6 +111,7 @@ export class TaskFolders extends Context.Service<
       {
         readonly taskFolder: TaskFolder;
         readonly branch: string;
+        readonly createdWorktree: boolean;
         readonly createdBranchIn: ReadonlyMap<string, string>;
       },
       TaskFolderError
@@ -166,9 +168,7 @@ const isTaskFolderError = Schema.is(TaskFolderError);
  */
 export type ProjectCommands = "permitted" | "request-not-permitted" | "agent-below-full-access";
 
-export const projectCommandsForLink = (
-  origin: OrchestrationV2LinkOrigin | undefined,
-): ProjectCommands =>
+const projectCommandsForLink = (origin: OrchestrationV2LinkOrigin | undefined): ProjectCommands =>
   origin === undefined || !linkOriginIsFenced(origin) ? "permitted" : "request-not-permitted";
 
 /**
@@ -188,6 +188,24 @@ export const projectCommandsForAgent = (
     ? "permitted"
     : "agent-below-full-access";
 };
+
+// A checkout can take minutes. Read the asking agent's current modes just before setup.
+export const projectCommandsForSetup = Effect.fn("TaskFolders.projectCommandsForSetup")(function* <
+  E,
+>(
+  origin: OrchestrationV2LinkOrigin | undefined,
+  agentThreadId: ThreadId | undefined,
+  getThreadShell: (id: ThreadId) => Effect.Effect<OrchestrationV2ThreadShell | null, E>,
+) {
+  if (agentThreadId === undefined) return projectCommandsForLink(origin);
+  const asker = yield* getThreadShell(agentThreadId).pipe(Effect.orElseSucceed(() => null));
+  return projectCommandsForAgent(
+    origin,
+    asker !== null && asker.deletedAt === null
+      ? asker
+      : { runtimeMode: "approval-required", interactionMode: "default" },
+  );
+});
 
 const failureDetail = (cause: unknown) =>
   typeof cause === "object" &&
@@ -799,7 +817,12 @@ const make = Effect.gen(function* () {
         }
         const taskFolder = current();
         yield* store.put(taskFolder);
-        return { taskFolder: publicFolder(taskFolder), branch, createdBranchIn };
+        return {
+          taskFolder: publicFolder(taskFolder),
+          branch,
+          createdWorktree: !recoveredProject,
+          createdBranchIn,
+        };
       }).pipe(
         Effect.onError(() =>
           reservation !== null
@@ -1174,29 +1197,30 @@ const make = Effect.gen(function* () {
                 ? null
                 : `The checkout has submodules, unmerged or hidden index entries: ${target}`,
             );
-            const status = yield* command(target, [
-              "status",
-              "--porcelain=v1",
-              "-z",
-              "--no-renames",
-              "--ignore-submodules=none",
-              "--untracked-files=all",
-              "--ignored",
-            ]);
             const children = paths.filter(
               (child) => child !== target && isWithinRoot(path, child, target),
             );
-            if (
-              status.stdout.split("\0").some((line) => {
-                if (line === "") return false;
-                if (!line.startsWith("?? ") && !line.startsWith("!! ")) return true;
-                const changed = path.resolve(target, line.slice(3));
-                return !children.some((child) => isWithinRoot(path, changed, child));
-              })
-            )
-              return yield* refuse(
-                `The checkout has local, untracked, or ignored files: ${target}`,
-              );
+            yield* command(
+              target,
+              [
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--no-renames",
+                "--ignore-submodules=none",
+                "--untracked-files=all",
+                // An ignored directory can contain both a managed child and unrelated files.
+                children.length === 0 ? "--ignored=matching" : "--ignored",
+              ],
+              false,
+              (record) => {
+                if (record.startsWith("?? ") || record.startsWith("!! ")) {
+                  const changed = path.resolve(target, record.slice(3));
+                  if (children.some((child) => isWithinRoot(path, changed, child))) return null;
+                }
+                return `The checkout has local, untracked, or ignored files: ${target}`;
+              },
+            );
           } else if (registered.length !== 0) {
             return yield* refuse(`The missing checkout still has a Git registration: ${target}`);
           }
