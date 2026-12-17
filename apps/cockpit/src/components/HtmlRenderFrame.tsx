@@ -353,6 +353,9 @@ export function HtmlRenderFrame({
         })
         .catch((error: unknown) => {
           if (!mountedRef.current || mintTokenRef.current !== token) return;
+          revokeDocumentBinding(bindingRef.current);
+          setReadyGeneration(null);
+          setIframeSrc(null);
           setLoadError(error instanceof Error ? error.message : String(error));
         });
     },

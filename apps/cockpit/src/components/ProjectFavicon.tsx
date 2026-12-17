@@ -40,21 +40,14 @@ interface DisplayedFavicon {
 
 interface FaviconErrorState {
   readonly key: string;
-  readonly count: number;
   readonly failedRevision: number;
 }
-
-const INITIAL_ERROR_STATE: FaviconErrorState = {
-  key: "",
-  count: 0,
-  failedRevision: 0,
-};
 
 export function ProjectFavicon({ project, title, size = "sm", className }: ProjectFaviconProps) {
   const hasExplicitIcon = project?.projectIcon != null;
   const faviconState = useProjectFaviconState(hasExplicitIcon ? null : project);
   const [displayed, setDisplayed] = useState<DisplayedFavicon | null>(null);
-  const [errorState, setErrorState] = useState<FaviconErrorState>(INITIAL_ERROR_STATE);
+  const [errorState, setErrorState] = useState<FaviconErrorState | null>(null);
 
   const resolvedTitle = project?.title ?? title ?? "";
   const monogramSize = size === "md" ? "md" : "sm";
@@ -77,10 +70,8 @@ export function ProjectFavicon({ project, title, size = "sm", className }: Proje
 
   const projectKey =
     project != null ? getProjectFaviconKey(project.workspaceRoot, project.faviconPath) : "";
-  const errorCount = errorState.key === projectKey ? errorState.count : 0;
-  const failedRevision = errorState.key === projectKey ? errorState.failedRevision : 0;
-  const candidateUrl =
-    errorCount < 2 && faviconState.revision !== failedRevision ? faviconState.url : null;
+  const failedRevision = errorState?.key === projectKey ? errorState.failedRevision : null;
+  const candidateUrl = faviconState.revision !== failedRevision ? faviconState.url : null;
   const displayedForProject =
     !faviconState.missing && displayed !== null && displayed.key === projectKey ? displayed : null;
   const isReady = displayedForProject !== null;
@@ -89,12 +80,7 @@ export function ProjectFavicon({ project, title, size = "sm", className }: Proje
     (displayedForProject === null || displayedForProject.url !== candidateUrl);
 
   const handleImageError = (failedUrl: string, failedRev: number, clearDisplayed: boolean) => {
-    const nextCount = errorCount + 1;
-    setErrorState({
-      key: projectKey,
-      count: nextCount,
-      failedRevision: failedRev,
-    });
+    setErrorState({ key: projectKey, failedRevision: failedRev });
     if (clearDisplayed) {
       setDisplayed((current) =>
         current !== null && current.key === projectKey && current.url === failedUrl
@@ -102,7 +88,7 @@ export function ProjectFavicon({ project, title, size = "sm", className }: Proje
           : current,
       );
     }
-    if (nextCount === 1 && project?.workspaceRoot) {
+    if (failedRevision === null && project?.workspaceRoot) {
       refreshProjectFavicon(project.workspaceRoot, project.faviconPath);
     }
   };
@@ -142,9 +128,7 @@ export function ProjectFavicon({ project, title, size = "sm", className }: Proje
               url: candidateUrl,
               revision: faviconState.revision,
             });
-            setErrorState((current) =>
-              current.key === projectKey && current.count > 0 ? INITIAL_ERROR_STATE : current,
-            );
+            setErrorState(null);
           }}
           onError={() => handleImageError(candidateUrl, faviconState.revision, false)}
         />

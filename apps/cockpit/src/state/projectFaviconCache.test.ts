@@ -418,13 +418,15 @@ describe("projectFaviconCache and ProjectFavicon", () => {
     expect(container.querySelector("img")).toBeNull();
   });
 
-  it("preloads hidden image over monogram, swaps only after onLoad, refreshes once on first error, and stays on monogram after second failure", async () => {
+  it("retries one image error immediately and recovers after a second error on scheduled renewal", async () => {
     const url1 = "/api/assets/tok-1/v1-logo.png";
     const url2 = "/api/assets/tok-2/v2-logo.png";
+    const renewedUrl = "/api/assets/tok-ok/v9-logo.png";
     const mintAssetUrl = vi
       .fn()
       .mockResolvedValueOnce({ relativeUrl: url1, expiresAt: FIXED_NOW_MS + 60 * 60_000 })
-      .mockResolvedValueOnce({ relativeUrl: url2, expiresAt: FIXED_NOW_MS + 60 * 60_000 });
+      .mockResolvedValueOnce({ relativeUrl: url2, expiresAt: FIXED_NOW_MS + 60 * 60_000 })
+      .mockResolvedValue({ relativeUrl: renewedUrl, expiresAt: FIXED_NOW_MS + 120 * 60_000 });
     useCockpitStore.setState({
       connectionState: "connected",
       mintAssetUrl,
@@ -466,26 +468,16 @@ describe("projectFaviconCache and ProjectFavicon", () => {
     expect(container.querySelector("img")).toBeNull();
     expect(container.querySelector('[data-slot="project-monogram"]')).not.toBeNull();
 
-    // Fresh component with valid preload swaps cleanly on load with rounded-[25%].
-    act(() => {
-      resetProjectFaviconCache();
-    });
-    const mintSuccess = vi.fn().mockResolvedValue({
-      relativeUrl: "/api/assets/tok-ok/v9-logo.png",
-      expiresAt: FIXED_NOW_MS + 60 * 60_000,
-    });
-    useCockpitStore.setState({ mintAssetUrl: mintSuccess });
-
     await act(async () => {
-      root.render(createElement(ProjectFavicon, { key: "ok", project, size: "xs" }));
-      await Promise.resolve();
-      await Promise.resolve();
+      vi.advanceTimersByTime(55 * 60_000);
     });
-
+    expect(mintAssetUrl).toHaveBeenCalledTimes(3);
     const preloadImg = container.querySelector<HTMLImageElement>("img.hidden");
-    expect(preloadImg).not.toBeNull();
+    expect(preloadImg?.getAttribute("src")).toBe(renewedUrl);
+    expect(wrapper?.getAttribute("data-state")).toBe("fallback");
     act(() => {
       preloadImg!.dispatchEvent(new Event("load"));
+      root.render(createElement(ProjectFavicon, { project, size: "xs" }));
     });
 
     const readyWrapper = container.querySelector('[data-slot="project-favicon"]');
@@ -502,7 +494,7 @@ describe("projectFaviconCache and ProjectFavicon", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(mintSuccess).toHaveBeenCalledTimes(2);
+    expect(mintAssetUrl).toHaveBeenCalledTimes(4);
   });
 
   it("rejects traversal and query-bearing asset URLs from both sessionStorage and mintAssetUrl responses", async () => {

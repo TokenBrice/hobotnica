@@ -14,7 +14,15 @@ describe("LocalMediaEmbed", () => {
 
   useCockpitTestRoot((view) => ({ container, root } = view));
 
-  it("retries a rejected media mint on reconnect and keeps the recovered URL", async () => {
+  it("retries a rejected media mint on reconnect and stops listening after recovery", async () => {
+    const subscribe = useCockpitStore.subscribe;
+    const onUpdate = vi.fn();
+    vi.spyOn(useCockpitStore, "subscribe").mockImplementation((listener) =>
+      subscribe((state, previous) => {
+        onUpdate();
+        listener(state, previous);
+      }),
+    );
     const path = "/work/reconnect.png";
     const relativeUrl = "/api/assets/recovered/reconnect.png";
     const mintMarkdownMediaUrls = vi
@@ -43,7 +51,9 @@ describe("LocalMediaEmbed", () => {
       });
     await reconnect();
     expect(container.querySelector("img")?.getAttribute("src")).toBe(relativeUrl);
+    onUpdate.mockClear();
     await reconnect();
+    expect(onUpdate).not.toHaveBeenCalled();
     expect(mintMarkdownMediaUrls).toHaveBeenCalledTimes(2);
   });
 

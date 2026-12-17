@@ -104,7 +104,9 @@ export function LocalMediaEmbed({
     const load = () => {
       const entry = mint(threadId, messageId, path, failure);
       void entry.promise.then((url) => {
-        if (active && url) setLoaded({ entry, url: url.relativeUrl });
+        if (!active || !url) return;
+        unsubscribe();
+        setLoaded({ entry, url: url.relativeUrl });
       });
       return entry;
     };
