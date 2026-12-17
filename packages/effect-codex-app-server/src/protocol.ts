@@ -246,7 +246,7 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
     const requestHandlerScope = yield* Scope.fork(protocolScope, "parallel");
     const writeFrame = yield* CodexAppServerOutputWriter;
     const outgoing = yield* Queue.unbounded<
-      { readonly encoded: string; readonly written?: ResponseWrite },
+      { readonly encoded: string; readonly written?: ResponseWrite; readonly requestId?: string },
       Cause.Done<void>
     >();
     const incomingNotifications = yield* makeRawMessageBuffer<CodexAppServerIncomingNotification>();
@@ -335,7 +335,13 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
 
     const offerOutgoing =
       /* Every protocol write reaches this helper; request spans cover the operation. */
-      Effect.fnUntraced(function* (message: Record<string, unknown>, written?: ResponseWrite) {
+      Effect.fnUntraced(function* (
+        message: Record<string, unknown>,
+        {
+          written,
+          requestId,
+        }: { readonly written?: ResponseWrite; readonly requestId?: string } = {},
+      ) {
         const failure = yield* Ref.get(terminationFailure);
         if (Option.isSome(failure)) return yield* failure.value;
 
@@ -350,10 +356,11 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
           stage: "raw",
           payload: encoded,
         });
-        const accepted = yield* Queue.offer(
-          outgoing,
-          writeFrame !== undefined && written !== undefined ? { encoded, written } : { encoded },
-        );
+        const accepted = yield* Queue.offer(outgoing, {
+          encoded,
+          ...(written && writeFrame ? { written } : {}),
+          ...(requestId ? { requestId } : {}),
+        });
         if (!accepted) {
           const closed = yield* Ref.get(terminationFailure);
           return yield* Option.getOrElse(
@@ -471,7 +478,7 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
                       ),
                     ),
                   onSuccess: (result) =>
-                    offerOutgoing(toProtocolMessage(request.id, { result }), response.written).pipe(
+                    offerOutgoing(toProtocolMessage(request.id, { result }), response).pipe(
                       Effect.andThen(
                         response.written === undefined
                           ? Effect.void
@@ -645,27 +652,29 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
       Effect.forkScoped,
     );
 
-    const outgoingFrames = Stream.fromQueue(outgoing);
+    const isPending = (requestId: string | undefined) =>
+      requestId === undefined || Ref.getUnsafe(pending).has(requestId);
     const writeOutgoing: Effect.Effect<
       void,
       CodexError.CodexAppServerError | PlatformError.PlatformError
     > =
       writeFrame === undefined
-        ? outgoingFrames.pipe(
+        ? // Pull one frame at a time so a blocked sink cannot pre-validate the next request.
+          Stream.fromEffectRepeat(Queue.take(outgoing)).pipe(
+            Stream.filter(({ requestId }) => isPending(requestId)),
             Stream.map(({ encoded }) => encoded),
             Stream.run(options.stdio.stdout()),
           )
-        : Stream.runForEach(outgoingFrames, ({ encoded, written }) =>
-            Effect.suspend(() =>
-              written === undefined
-                ? writeFrame(encoded)
-                : Deferred.isDoneUnsafe(written)
-                  ? Effect.void
-                  : writeFrame(encoded).pipe(
-                      Effect.tap(() => Deferred.succeed(written, undefined)),
-                      Effect.tapError((error) => Deferred.fail(written, error)),
-                    ),
-            ),
+        : Stream.runForEach(Stream.fromQueue(outgoing), ({ encoded, written, requestId }) =>
+            Effect.suspend(() => {
+              if (!isPending(requestId)) return Effect.void;
+              if (written === undefined) return writeFrame(encoded);
+              if (Deferred.isDoneUnsafe(written)) return Effect.void;
+              return writeFrame(encoded).pipe(
+                Effect.tap(() => Deferred.succeed(written, undefined)),
+                Effect.tapError((error) => Deferred.fail(written, error)),
+              );
+            }),
           );
     yield* writeOutgoing.pipe(
       Effect.catchCause((cause) =>
@@ -701,11 +710,14 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
         ),
         () =>
           Effect.gen(function* () {
-            yield* offerOutgoing({
-              id: requestId,
-              method,
-              ...(payload !== undefined ? { params: payload } : {}),
-            }).pipe(Effect.withSpan("CodexAppServerProtocol.request.enqueue", { attributes }));
+            yield* offerOutgoing(
+              {
+                id: requestId,
+                method,
+                ...(payload !== undefined ? { params: payload } : {}),
+              },
+              { requestId: String(requestId) },
+            ).pipe(Effect.withSpan("CodexAppServerProtocol.request.enqueue", { attributes }));
             // Includes queue/stdin delivery, Codex work and response routing, not just T3 CPU.
             return yield* Deferred.await(deferred).pipe(
               Effect.withSpan("CodexAppServerProtocol.request.awaitResponse", { attributes }),

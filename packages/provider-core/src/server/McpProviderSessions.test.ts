@@ -107,7 +107,7 @@ describe("McpProviderSessions tool results", () => {
   it.effect("drops stale-session writes and clears unconsumed results on clearToolResults", () =>
     Effect.gen(function* () {
       const sessions = yield* McpProviderSessions.McpProviderSessions;
-      yield* sessions.set({
+      const config = {
         environmentId: EnvironmentId.make("env-tool-results"),
         threadId,
         providerSessionId: "session-2",
@@ -115,7 +115,8 @@ describe("McpProviderSessions tool results", () => {
         endpoint: "http://127.0.0.1/mcp",
         authorizationHeader: "Bearer token",
         browserToolsAvailable: false,
-      });
+      };
+      yield* sessions.set(config);
       // A handler finishing for replaced session-1 must not populate session-2.
       yield* sessions.recordToolResult(
         threadId,
@@ -156,6 +157,28 @@ describe("McpProviderSessions tool results", () => {
         yield* sessions.takeToolResult(threadId, "send_to_user", { message: "Late from turn 1" }),
         undefined,
       );
+
+      const turn2Epoch = yield* sessions.toolResultEpoch(threadId);
+      assert.notStrictEqual(turn2Epoch, turn1Epoch);
+      yield* sessions.clear(threadId);
+      const otherThread = ThreadId.make("another-thread");
+      yield* sessions.set({ ...config, threadId: otherThread });
+      assert.notStrictEqual(yield* sessions.toolResultEpoch(otherThread), turn1Epoch);
+      yield* sessions.set(config);
+      const reopened = yield* sessions.toolResultEpoch(threadId);
+      assert.notStrictEqual(reopened, turn1Epoch);
+      assert.notStrictEqual(reopened, turn2Epoch);
+      yield* sessions.recordToolResult(
+        threadId,
+        "send_to_user",
+        {},
+        { stale: true },
+        {
+          providerSessionId: config.providerSessionId,
+          epoch: turn2Epoch,
+        },
+      );
+      assert.isUndefined(yield* sessions.takeToolResult(threadId, "send_to_user", {}));
     }).pipe(Effect.provide(McpProviderSessions.layer)),
   );
 });

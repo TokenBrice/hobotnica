@@ -40,6 +40,7 @@ import {
   makeClaudeEnvironment,
 } from "../provider/Drivers/ClaudeHome.ts";
 import { readClaudeLaunchArgSettings } from "../orchestration-v2/Adapters/claudeRuntimePolicy.ts";
+import { collectCliDiagnostic, collectCliOutput, diagnosticTail } from "./cliOutput.ts";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 
@@ -103,7 +104,7 @@ export const claudeCliFailureDetail = (
   const detail =
     claudeErrorResult(stdoutDetail) ?? (stderrDetail.length > 0 ? stderrDetail : stdoutDetail);
   return detail.length > 0
-    ? `Claude CLI command failed: ${detail}`
+    ? `Claude CLI command failed: ${diagnosticTail(detail)}`
     : `Claude CLI command failed with code ${exitCode}.`;
 };
 
@@ -228,6 +229,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
   routeModelCatalog: (
     catalog: ClaudeModelCatalog,
     cwd: string,
+    launchSettings?: ClaudeSdkSettings,
   ) => Effect.Effect<ClaudeModelCatalog> = Effect.succeed,
 ) {
   const commandSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -240,21 +242,6 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
   );
   // Models that failed with images and then succeeded without them; later runs skip the image attempt.
   const textOnlyModels = new Set<string>();
-
-  const readStreamAsString = <E>(
-    operation: string,
-    stream: Stream.Stream<Uint8Array, E>,
-  ): Effect.Effect<string, TextGenerationError> =>
-    stream.pipe(
-      Stream.decodeText(),
-      Stream.runFold(
-        () => "",
-        (acc, chunk) => acc + chunk,
-      ),
-      Effect.mapError((cause) =>
-        normalizeCliError("claude", operation, cause, "Failed to collect process output"),
-      ),
-    );
 
   const encodeJsonForOperation = (
     operation: TextGenerationOperations.Operation,
@@ -329,7 +316,6 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
               ),
             )
         : cwd;
-    const catalog = yield* routeModelCatalog(yield* scopedModelCatalog, workingDirectory);
     const jsonSchemaStr = yield* encodeJsonForOperation(
       operation,
       toJsonSchemaObject(outputSchemaJson),
@@ -344,6 +330,11 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       Effect.mapError(
         (cause) => new TextGenerationError({ operation, detail: cause.message, cause }),
       ),
+    );
+    const catalog = yield* routeModelCatalog(
+      yield* scopedModelCatalog,
+      workingDirectory,
+      launchArgSettings,
     );
     const { apiModelId, cliEffort, settings } = planClaudeTextGeneration({
       catalog,
@@ -410,8 +401,8 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
 
       const [stdout, stderr, exitCode] = yield* Effect.all(
         [
-          readStreamAsString(operation, child.stdout),
-          readStreamAsString(operation, child.stderr),
+          collectCliOutput(operation, child.stdout, "Claude CLI output"),
+          collectCliDiagnostic("claude", operation, child.stderr),
           child.exitCode.pipe(
             Effect.mapError((cause) =>
               normalizeCliError("claude", operation, cause, "Failed to read Claude CLI exit code"),

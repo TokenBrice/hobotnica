@@ -21,6 +21,7 @@ import {
   makePendingCodexProvider,
   probeCodexSkillsForCwd,
 } from "../CodexProvider.ts";
+import { resolveProviderProbeTimeoutMs } from "@hobotnica/provider-core/server/snapshotProbe";
 import { makeManagedServerProvider } from "@hobotnica/provider-core/server/managedProvider";
 import { mergeProviderInstanceEnvironment } from "@hobotnica/provider-core/server/instanceEnvironment";
 import {
@@ -41,11 +42,12 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const host = yield* ProviderHost.ProviderHost;
+  const environment = yield* mergeProviderInstanceEnvironment(input.environment);
   const runtime = yield* makeCodexManagedRuntime({
     instanceId,
     enabled,
     config,
-    environment: yield* mergeProviderInstanceEnvironment(input.environment),
+    environment,
   });
   const continuationIdentity = codexContinuationIdentity(runtime.homeLayout);
   const stamp = withInstanceIdentity({
@@ -233,11 +235,10 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
         }),
     ),
   );
-  yield* runtime.auth.controller.subscribe("managed-codex-snapshot").pipe(
-    Stream.filter((state) => ["idle", "succeeded", "failed", "cancelled"].includes(state.phase)),
-    // Sign-out interrupts in-flight probes; keep listening for its subsequent idle refresh.
+  yield* runtime.auth.controller.credentialChanges.pipe(
+    // Sign-out interrupts in-flight probes; keep listening for the completed sign-out.
     Stream.runForEach(() => snapshot.refresh.pipe(Effect.ignoreCause({ log: true }))),
-    Effect.forkScoped,
+    Effect.forkScoped({ startImmediately: true }),
   );
   const resolveRuntime = runtime.auth.controller.withAccess!(runtime.resolve);
   // Launch settings bind the refresh command to the signed-in profile. The registry
@@ -322,6 +323,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
                   ),
                 ),
             }),
+            Effect.timeout(resolveProviderProbeTimeoutMs("codex", 20_000, environment)),
             Effect.scoped,
             Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
             // Fail instead of returning machine inventory, which the registry would publish as workspace inventory.

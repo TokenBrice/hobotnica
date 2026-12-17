@@ -630,6 +630,40 @@ it.layer(NodeServices.layer)("effect-codex-app-server protocol", (it) => {
     }),
   );
 
+  it.effect.each(["stdio", "frame writer"])(
+    "skips interrupted requests queued behind a blocked %s",
+    (writer) =>
+      Effect.gen(function* () {
+        const { stdio, output } = yield* makeInMemoryStdio();
+        const started = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const write = (frame: string | Uint8Array) =>
+          Deferred.succeed(started, undefined).pipe(
+            Effect.andThen(Deferred.await(release)),
+            Effect.andThen(Queue.offer(output, String(frame))),
+            Effect.asVoid,
+          );
+        const transport = yield* CodexProtocol.makeCodexAppServerPatchedProtocol({
+          stdio: Stdio.make({ ...stdio, stdout: () => Sink.forEach(write) }),
+        }).pipe(
+          Effect.provideService(
+            CodexProtocol.CodexAppServerOutputWriter,
+            writer === "stdio" ? undefined : write,
+          ),
+        );
+        yield* transport.notify("block");
+        yield* Deferred.await(started);
+        const steer = yield* transport
+          .request("turn/steer", {})
+          .pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* Fiber.interrupt(steer);
+        yield* transport.notify("next");
+        yield* Deferred.succeed(release, undefined);
+        assert.deepEqual(yield* decodeJson(yield* Queue.take(output)), { method: "block" });
+        assert.deepEqual(yield* decodeJson(yield* Queue.take(output)), { method: "next" });
+      }),
+  );
+
   it.effect("drops a queued reply when Codex resolves its request before stdin writes it", () =>
     Effect.gen(function* () {
       const { stdio, input, output } = yield* makeInMemoryStdio();

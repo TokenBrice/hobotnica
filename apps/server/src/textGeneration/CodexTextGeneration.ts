@@ -16,6 +16,7 @@ import {
 } from "@hobotnica/contracts";
 import { resolveSpawnCommand } from "@hobotnica/shared/shell";
 
+import { collectCliDiagnostic, collectCliOutput, MAX_CLI_OUTPUT_BYTES } from "./cliOutput.ts";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import { expandHomePath } from "@hobotnica/provider-core/server/pathExpansion";
@@ -198,21 +199,6 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
   const serverConfig = yield* Effect.service(ServerConfig.ServerConfig);
   const resolvedEnvironment = environment ?? process.env;
 
-  const readStreamAsString = <E>(
-    operation: string,
-    stream: Stream.Stream<Uint8Array, E>,
-  ): Effect.Effect<string, TextGenerationError> =>
-    stream.pipe(
-      Stream.decodeText(),
-      Stream.runFold(
-        () => "",
-        (acc, chunk) => acc + chunk,
-      ),
-      Effect.mapError((cause) =>
-        normalizeCliError("codex", operation, cause, "Failed to collect process output"),
-      ),
-    );
-
   const removeTempFileDir = (filePath: string): Effect.Effect<void, never> =>
     fileSystem.remove(path.dirname(filePath), { recursive: true }).pipe(Effect.ignore);
 
@@ -308,7 +294,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       );
       const [stdout, , exitCode] = yield* Effect.all(
         [
-          child.stdout.pipe(Stream.decodeText(), Stream.mkString),
+          collectCliOutput("listEnabledMcpServers", child.stdout, "Codex MCP list"),
           child.stderr.pipe(Stream.runDrain),
           child.exitCode,
         ],
@@ -438,8 +424,8 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
 
       const [stdout, stderr, exitCode] = yield* Effect.all(
         [
-          readStreamAsString(operation, child.stdout),
-          readStreamAsString(operation, child.stderr),
+          collectCliDiagnostic("codex", operation, child.stdout),
+          collectCliDiagnostic("codex", operation, child.stderr),
           child.exitCode.pipe(
             Effect.mapError((cause) =>
               normalizeCliError("codex", operation, cause, "Failed to read Codex CLI exit code"),
@@ -484,15 +470,11 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
 
       const decodeOutput = Schema.decodeEffect(Schema.fromJsonString(outputSchemaJson));
 
-      return yield* fileSystem.readFileString(outputPath).pipe(
-        Effect.mapError(
-          (cause) =>
-            new TextGenerationError({
-              operation,
-              detail: "Failed to read Codex output file.",
-              cause,
-            }),
-        ),
+      return yield* collectCliOutput(
+        operation,
+        fileSystem.stream(outputPath, { bytesToRead: MAX_CLI_OUTPUT_BYTES + 1 }),
+        "Codex output file",
+      ).pipe(
         Effect.flatMap(decodeOutput),
         Effect.catchTags({
           SchemaError: (cause) =>

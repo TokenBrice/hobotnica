@@ -59,7 +59,27 @@ const ApiErrorBody = Schema.Struct({
 });
 const decodeApiErrorBody = Schema.decodeUnknownOption(ApiErrorBody);
 
-const describeStatus = (label: string, status: number, message: string | undefined) => {
+function scrubApiMessage(message: string, apiKey: string) {
+  let safe = message;
+  if (apiKey) {
+    const encoded = encodeURIComponent(apiKey.toWellFormed());
+    const formEncoded = new URLSearchParams({ key: apiKey }).toString().slice("key=".length);
+    safe = safe.replaceAll(apiKey, "[REDACTED]");
+    if (encoded !== apiKey || formEncoded !== apiKey) {
+      safe = safe
+        .replace(/%[0-9a-f]{2}/giu, (escape) => escape.toUpperCase())
+        .replaceAll(encoded, "[REDACTED]")
+        .replaceAll(formEncoded, "[REDACTED]");
+    }
+  }
+  return safe.replace(/\bBearer(?:\s|%20|%09|\+)+[^\s,;"']+/giu, "Bearer [REDACTED]");
+}
+
+const describeStatus = (
+  { label, apiKey }: TextGeneratorConnection,
+  status: number,
+  message: string | undefined,
+) => {
   const reason =
     status === 401 || status === 403
       ? "rejected the API key"
@@ -68,7 +88,10 @@ const describeStatus = (label: string, status: number, message: string | undefin
         : status === 429
           ? "is rate-limiting requests"
           : `returned HTTP ${status}`;
-  const detail = message?.trim().slice(0, 300);
+  const detail =
+    status === 401 || status === 403 || !message
+      ? undefined
+      : scrubApiMessage(message, apiKey).trim().slice(0, 300);
   return `${label} ${reason}${detail ? `: ${detail}` : "."}`;
 };
 
@@ -77,10 +100,11 @@ const endpoint = (connection: TextGeneratorConnection, path: string) =>
 
 /** Sends a request and decodes a 2xx JSON body; anything else becomes a readable error. */
 const sendJson = Effect.fn("TextGenerator.sendJson")(function* <S extends Schema.Top>(
-  label: string,
+  connection: TextGeneratorConnection,
   request: HttpClientRequest.HttpClientRequest,
   schema: S,
 ) {
+  const { label } = connection;
   const http = yield* HttpClient.HttpClient;
   const response: HttpClientResponse.HttpClientResponse = yield* http.execute(request).pipe(
     // A redirect could carry the key to another origin.
@@ -114,7 +138,7 @@ const sendJson = Effect.fn("TextGenerator.sendJson")(function* <S extends Schema
       option._tag === "Some" ? option.value.error.message : undefined,
     );
     return yield* new TextGeneratorRequestError({
-      detail: describeStatus(label, response.status, message),
+      detail: describeStatus(connection, response.status, message),
     });
   }
   return yield* Schema.decodeUnknownEffect(schema)(body).pipe(
@@ -157,7 +181,7 @@ const openAICompatible: TextGeneratorDriver = {
       HttpClientRequest.bodyJsonUnsafe({ model, messages: [{ role: "user", content: prompt }] }),
     );
     if (connection.apiKey) request = HttpClientRequest.bearerToken(request, connection.apiKey);
-    return sendJson(label, request, ChatCompletion).pipe(
+    return sendJson(connection, request, ChatCompletion).pipe(
       Effect.flatMap((completion) => {
         const choice = completion.choices[0];
         const text = choice?.message.content?.trim();
@@ -202,7 +226,7 @@ const anthropic: TextGeneratorDriver = {
       ),
       connection.apiKey,
     );
-    return sendJson(label, request, AnthropicMessage).pipe(
+    return sendJson(connection, request, AnthropicMessage).pipe(
       Effect.flatMap((message) => {
         if (message.stop_reason === "max_tokens") {
           return Effect.fail(

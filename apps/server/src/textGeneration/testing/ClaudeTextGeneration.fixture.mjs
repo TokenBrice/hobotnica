@@ -94,4 +94,5 @@ if (stderrText) {
 }
 
 process.stdout.write(process.env.T3_FAKE_CLAUDE_OUTPUT ?? "");
+process.stdout.write(" ".repeat(Number(process.env.T3_FAKE_CLAUDE_PADDING ?? 0)));
 process.exitCode = Number(process.env.T3_FAKE_CLAUDE_EXIT_CODE ?? 0);

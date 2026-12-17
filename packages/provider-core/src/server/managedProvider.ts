@@ -27,9 +27,19 @@ import type { ManagedServerProvider } from "./snapshot.ts";
 interface ProviderSnapshotState {
   readonly snapshot: ServerProvider;
   readonly enrichmentGeneration: number;
+  readonly completeUsageGeneration: number;
   // null preserves an explicitly cleared plan across probes and enrichment.
   readonly usageAuthLabel: string | null | undefined;
   readonly checked: boolean;
+}
+
+function sparseUpdateBase(before: ProviderSnapshotState, current: ProviderSnapshotState) {
+  if (
+    before.completeUsageGeneration !== current.completeUsageGeneration ||
+    before.snapshot.usageLimits === current.snapshot.usageLimits
+  )
+    return undefined;
+  return before.snapshot.usageLimits?.windows ?? [];
 }
 
 function withUsageLimits(
@@ -90,6 +100,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   const snapshotStateRef = yield* Ref.make<ProviderSnapshotState>({
     snapshot: initialSnapshot,
     enrichmentGeneration: 0,
+    completeUsageGeneration: 0,
     usageAuthLabel: undefined,
     checked: false,
   });
@@ -186,7 +197,8 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     }
 
     // A probe without usage must not erase a report published while its I/O was in flight.
-    const usageBeforeProbe = (yield* Ref.get(snapshotStateRef)).snapshot.usageLimits;
+    const beforeProbe = yield* Ref.get(snapshotStateRef);
+    const usageBeforeProbe = beforeProbe.snapshot.usageLimits;
     const probedSnapshot = yield* input.checkProvider.pipe(
       Effect.provideService(DeferringFailedCheck, options?.deferFailure === true),
     );
@@ -222,6 +234,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
               state.snapshot.usageLimits !== usageBeforeProbe
             ? state.snapshot.usageLimits
             : resolveUsageLimitsAfterProbe({
+                sparseBase: sparseUpdateBase(beforeProbe, state),
                 published: state.snapshot.usageLimits,
                 probed: probedSnapshot.usageLimits,
               });
@@ -246,7 +259,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
         );
         return [
           { snapshot, generation },
-          { snapshot, enrichmentGeneration: generation, usageAuthLabel, checked: true },
+          { ...state, snapshot, enrichmentGeneration: generation, usageAuthLabel, checked: true },
         ] as const;
       },
     );
@@ -287,6 +300,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
           {
             ...state,
             snapshot,
+            completeUsageGeneration: state.completeUsageGeneration + (complete ? 1 : 0),
             usageAuthLabel: label ?? (complete ? null : state.usageAuthLabel),
           },
         ] as const;
@@ -348,7 +362,8 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   const refreshOnInterval = Effect.fn("ManagedServerProvider.refreshOnInterval")(function* (
     deferFailure: boolean,
   ) {
-    const { snapshot } = yield* Ref.get(snapshotStateRef);
+    const beforeProbe = yield* Ref.get(snapshotStateRef);
+    const { snapshot } = beforeProbe;
     if (!snapshot.enabled) return;
     if (!needsUsageRecovery(snapshot) || !input.checkUsageLimits) {
       if (needsProviderRefresh(snapshot)) {
@@ -359,6 +374,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     const probed = yield* input.checkUsageLimits;
     const next = yield* Ref.modify(snapshotStateRef, (state) => {
       const usageLimits = resolveUsageLimitsAfterProbe({
+        sparseBase: sparseUpdateBase(beforeProbe, state),
         published: state.snapshot.usageLimits,
         probed,
       });

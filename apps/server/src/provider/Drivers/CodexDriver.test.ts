@@ -168,9 +168,12 @@ it.layer(layerTest)("CodexDriver", (it) => {
         let materializations = 0;
         const launches: Array<Parameters<CodexAppServerClientFactoryShape["open"]>[0]> = [];
 
-        let interruptedChecks = 0;
+        let checks = 0;
+        let stallAcquire = false;
+        const acquiring = yield* Deferred.make<void>();
+        const released = yield* Deferred.make<void>();
         let failAcquire = false;
-        const startupChecksInterrupted = yield* Deferred.make<void>();
+        const startupCheckInterrupted = yield* Deferred.make<void>();
         const acquire = () =>
           Effect.suspend(() => {
             if (failAcquire)
@@ -180,19 +183,27 @@ it.layer(layerTest)("CodexDriver", (it) => {
                   detail: "The fixture runtime is unavailable",
                 }),
               );
-            if (interruptedChecks === 2) return Effect.succeed(executable);
-            interruptedChecks += 1;
-            return (
-              interruptedChecks === 2
-                ? Deferred.succeed(startupChecksInterrupted, undefined)
-                : Effect.void
-            ).pipe(Effect.andThen(Effect.interrupt));
+            if (stallAcquire)
+              return Effect.gen(function* () {
+                yield* Effect.addFinalizer(() => Deferred.succeed(released, undefined));
+                yield* Deferred.succeed(acquiring, undefined);
+                return yield* Effect.never;
+              });
+            checks++;
+            return checks === 1
+              ? Deferred.succeed(startupCheckInterrupted, undefined).pipe(
+                  Effect.andThen(Effect.interrupt),
+                )
+              : Effect.succeed(executable);
           });
         const instance = yield* CodexDriver.create({
           instanceId,
           displayName: "Restored account",
           enabled: true,
-          environment: [{ name: "OPENAI_API_KEY", value: "ambient-key", sensitive: true }],
+          environment: [
+            { name: "OPENAI_API_KEY", value: "ambient-key", sensitive: true },
+            { name: "HOBOTNICA_CODEX_PROBE_TIMEOUT_MS", value: "25000", sensitive: false },
+          ],
           config: { ...CodexDriver.defaultConfig(), setupMode: "managed", homePath: sharedHome },
         }).pipe(
           Effect.provideService(FileSystem.FileSystem, {
@@ -225,8 +236,13 @@ it.layer(layerTest)("CodexDriver", (it) => {
           ),
           Effect.provideService(
             ChildProcessSpawner.ChildProcessSpawner,
-            ChildProcessSpawner.make(() =>
+            ChildProcessSpawner.make((command) =>
               Effect.gen(function* () {
+                if (command._tag !== "StandardCommand")
+                  return yield* Effect.die("unexpected pipeline");
+                expect(command.options.extendEnv).toBe(false);
+                expect(command.options.env?.OPENAI_API_KEY).toBeUndefined();
+                expect(command.options.env?.CODEX_HOME).toContain(instanceId);
                 if (replacementTiming === "during-probe") {
                   yield* Deferred.succeed(probeEntered, undefined);
                   yield* Deferred.await(resumeProbe);
@@ -251,7 +267,7 @@ it.layer(layerTest)("CodexDriver", (it) => {
           Stream.runHead,
           Effect.forkScoped,
         );
-        yield* Deferred.await(startupChecksInterrupted);
+        yield* Deferred.await(startupCheckInterrupted);
         const refresh = yield* instance.snapshot.refresh.pipe(Effect.forkChild);
         if (replacementTiming === "during-probe") {
           yield* Deferred.await(probeEntered);
@@ -259,6 +275,8 @@ it.layer(layerTest)("CodexDriver", (it) => {
           yield* Deferred.succeed(resumeProbe, undefined);
         }
         const restored = yield* Fiber.join(refresh);
+        // Exactly one startup check and one explicit refresh, even after auth methods arrive.
+        expect(checks).toBe(2);
         if (replacementTiming === "during-probe") {
           expect(catalogTokens).toEqual([]);
           expect(restored.models).toEqual([]);
@@ -281,6 +299,18 @@ it.layer(layerTest)("CodexDriver", (it) => {
         failAcquire = false;
         expect(Exit.isFailure(runtimeScan)).toBe(true);
         yield* Deferred.await(observedAccount);
+        stallAcquire = true;
+        const stalled = yield* instance.snapshotForCwd!(serverConfig.stateDir).pipe(
+          Effect.flip,
+          Effect.forkScoped,
+        );
+        yield* Deferred.await(acquiring);
+        yield* TestClock.adjust("20 seconds");
+        expect(stalled.pollUnsafe()).toBeUndefined();
+        yield* TestClock.adjust("5 seconds");
+        expect((yield* Fiber.join(stalled))._tag).toBe("ProviderDriverError");
+        expect(yield* Deferred.isDone(released)).toBe(true);
+        stallAcquire = false;
 
         const threadId = ThreadId.make("managed-account-thread");
         const beforeOpen = materializations;
