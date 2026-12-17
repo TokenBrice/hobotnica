@@ -43,6 +43,23 @@ it("matches the reverse established IPv4 tuple in native byte order, ignoring de
   assert.isTrue(await verifyLoopbackPeerUid(ipv4Socket, uid, bigEndian, "BE"));
 });
 
+it("checks the connecting client rather than the accepted socket for inbound TCP", async () => {
+  const inbound = {
+    localAddress: "::ffff:127.0.0.1",
+    localPort: 4000,
+    remoteAddress: "::ffff:127.0.0.2",
+    remotePort: 49152,
+  };
+  const accepted = row(`${ipv4}:0FA0`, "0200007F:C000");
+  const client = (owner: number) => row("0200007F:C000", `${ipv4}:0FA0`, owner);
+  assert.isFalse(
+    await verifyLoopbackPeerUid(inbound, uid, procTables([accepted, client(uid + 1)]), "LE"),
+  );
+  assert.isTrue(
+    await verifyLoopbackPeerUid(inbound, uid, procTables([accepted, client(uid)]), "LE"),
+  );
+});
+
 it("matches IPv6 loopback and normalizes mapped IPv4 across both proc tables", async () => {
   const ipv6Socket = { ...ipv4Socket, localAddress: "::1", remoteAddress: "::1" };
   assert.isTrue(

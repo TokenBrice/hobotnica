@@ -13,6 +13,8 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as TestConsole from "effect/testing/TestConsole";
 import { Command } from "effect/cli";
 import { FetchHttpClient, HttpBody, HttpClient, HttpRouter, HttpServer } from "effect/http";
@@ -22,7 +24,6 @@ import * as NetAddress from "effect/net/NetAddress";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
-import * as ExternalLauncher from "../process/externalLauncher.ts";
 import * as LocalAuth from "../security/LocalAuth.ts";
 import * as LocalAuthHttp from "../security/localAuthHttp.ts";
 import * as LoopbackGuard from "../security/LoopbackGuard.ts";
@@ -155,9 +156,18 @@ describe("hobotnica open", () => {
           }
 
           // 1. `--print` prints only the fresh `#nonce=...` launch URL without launching a browser.
-          const launchedUrls: Array<string> = [];
-          const mockLauncher = Layer.mock(ExternalLauncher.ExternalLauncher)({
-            launchBrowser: (target) => Effect.sync(() => void launchedUrls.push(target)),
+          const launches: ChildProcess.StandardCommand[] = [];
+          const mockLauncher = Layer.mock(ChildProcessSpawner.ChildProcessSpawner)({
+            spawn: (command) => {
+              if (ChildProcess.isStandardCommand(command)) launches.push(command);
+              return Effect.fail(
+                PlatformError.systemError({
+                  _tag: "NotFound",
+                  module: "ChildProcess",
+                  method: "spawn",
+                }),
+              );
+            },
           });
 
           const threadId = "delegated:" + "parent:wave:child%3A".repeat(20);
@@ -183,7 +193,7 @@ describe("hobotnica open", () => {
           expect(printedUrl).toMatch(
             new RegExp(`^http://127\\.0\\.0\\.1:${port}/#nonce=[A-Za-z0-9_-]+&thread=delegated%3A`),
           );
-          expect(launchedUrls).toEqual([]);
+          expect(launches).toEqual([]);
 
           // Verify the minted nonce exchanges cleanly for a browser session cookie.
           const fragment = new URLSearchParams(new URL(printedUrl).hash.slice(1));
@@ -211,11 +221,34 @@ describe("hobotnica open", () => {
               ),
             ),
           );
-          expect(launchedUrls).toHaveLength(1);
-          expect(launchedUrls[0]).toMatch(
+          expect(launches).toHaveLength(1);
+          const launchedUrl = String((yield* TestConsole.logLines).at(-1)).replace(
+            /^Launch URL: /,
+            "",
+          );
+          expect(launchedUrl).toMatch(
             new RegExp(`^http://127\\.0\\.0\\.1:${port}/#nonce=[A-Za-z0-9_-]+$`),
           );
-          expect(launchedUrls[0]).not.toBe(printedUrl);
+          expect(launchedUrl).not.toBe(printedUrl);
+          const args = launches[0]!.args;
+          expect(args).toHaveLength(1);
+          expect(String(args[0])).not.toContain("#nonce=");
+          const file = yield* path.fromFileUrl(new URL(String(args[0])));
+          expect(path.dirname(file)).toBe(path.join(stateDir, "secrets"));
+          expect(yield* fs.readFileString(file)).toContain(launchedUrl);
+
+          // The private Unix listener can exchange the second nonce without a TCP peer.
+          const controlClient = yield* serverClient(
+            { ...state, controlSocketPath },
+            statePath,
+          ).pipe(Effect.provide(context));
+          const launchedNonce = new URLSearchParams(new URL(launchedUrl).hash.slice(1)).get(
+            "nonce",
+          )!;
+          const session = yield* controlClient.auth.createSession({
+            payload: { nonce: launchedNonce },
+          });
+          expect(session.authenticated).toBe(true);
         }),
       ).pipe(
         Effect.provide(

@@ -251,6 +251,45 @@ it.effect.skipIf(windowsHost)(
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+it.effect.skipIf(windowsHost)("hands xdg-open a private redirect only for nonce fragments", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseDir = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "launch # " }));
+    const secrets = path.join(baseDir, "userdata", "secrets");
+    const spawned: ChildProcess.StandardCommand[] = [];
+    const target = "http://127.0.0.1:5833/#thread=demo&nonce=TESTNONCE";
+    const ordinary = "https://example.com/#thread=demo";
+    yield* Effect.gen(function* () {
+      const launcher = yield* ExternalLauncher.ExternalLauncher;
+      yield* launcher.launchBrowser(target);
+      const first = spawned[0]!;
+      assert.equal(first.command, "xdg-open");
+      assert.notInclude(first.args.join(" "), "TESTNONCE");
+      const file = yield* path.fromFileUrl(new URL(String(first.args[0])));
+      assert.equal(path.dirname(file), secrets);
+      assert.equal((yield* fs.stat(secrets)).mode & 0o777, 0o700);
+      assert.equal((yield* fs.stat(file)).mode & 0o777, 0o600);
+      assert.include(yield* fs.readFileString(file), `location.replace(${JSON.stringify(target)})`);
+      yield* launcher.launchBrowser(ordinary);
+      assert.deepEqual(spawned[1]!.args, [ordinary]);
+      yield* TestClock.adjust("6 minutes");
+      yield* launcher.openExternal("http://localhost:5833/#nonce=SECOND");
+      assert.notInclude(spawned[2]!.args.join(" "), "SECOND");
+      assert.isFalse(yield* fs.exists(file));
+      yield* fs.remove(secrets, { recursive: true });
+      yield* fs.symlink(baseDir, secrets);
+      const error = yield* launcher.launchBrowser(target).pipe(Effect.flip);
+      assert.notInclude(String(error), "TESTNONCE");
+      assert.lengthOf(spawned, 3);
+    }).pipe(
+      Effect.provide(
+        layerTest({ platform: "linux", baseDir, onSpawn: (command) => spawned.push(command) }),
+      ),
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 // A project opened from T3 must not replace the editor's last active window.
 it.effect.skipIf(windowsHost)(
   "opens a project folder in a new VS Code window and a file in the existing one",
