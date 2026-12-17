@@ -163,6 +163,45 @@ it.layer(NodeServices.layer)("effect-codex-app-server client", (it) => {
     }),
   );
 
+  it.effect("recovers turn terminals with unknown items and fails unidentifiable completions", () =>
+    Effect.gen(function* () {
+      const { stdio, input } = yield* makeInMemoryStdio();
+      const client = yield* CodexClient.make(stdio);
+      const delivered: unknown[] = [];
+      yield* client.handleServerNotification("turn/completed", (payload) =>
+        Effect.sync(() => {
+          delivered.push(payload);
+        }),
+      );
+      const send = (turn: unknown) =>
+        Queue.offer(
+          input,
+          new TextEncoder().encode(
+            JSON.stringify({ method: "turn/completed", params: { threadId: "thread", turn } }) +
+              "\n",
+          ),
+        );
+      const error = { message: "overloaded", codexErrorInfo: "serverOverloaded" };
+      yield* send({ id: "turn", status: "failed", items: [{ type: "futureItem" }], error });
+      yield* send({ id: "next", status: "futureStatus", items: [] });
+      yield* send({ id: "running", status: "inProgress", items: [] });
+      yield* send({ items: [] });
+      const failure = yield* Effect.flip(client.awaitTermination);
+      assert.equal(failure._tag, "CodexAppServerProtocolParseError");
+      expect(delivered).toMatchObject([
+        { threadId: "thread", turn: { id: "turn", status: "failed", items: [], error } },
+        {
+          threadId: "thread",
+          turn: { id: "next", status: "failed", error: { message: expect.any(String) } },
+        },
+        {
+          threadId: "thread",
+          turn: { id: "running", status: "failed", error: { message: expect.any(String) } },
+        },
+      ]);
+    }),
+  );
+
   it.effect("warns once about a notification that fails to decode and keeps dispatching", () =>
     Effect.gen(function* () {
       const secret = "codex-notification-secret-sentinel";

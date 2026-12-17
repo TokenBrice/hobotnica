@@ -71,6 +71,21 @@ describe.skipIf(missingBrowser)("server browser element refs", () => {
     expect(locator).toBeDefined();
     return locator!;
   };
+  it("sets a file input from the supplied bytes and clears it with an empty selection", async () => {
+    await page.setContent('<input type="file">');
+    const input = { selector: "input" };
+    const file = { name: "report.txt", mimeType: "text/plain", buffer: Buffer.from("fixture") };
+    expect(await ServerBrowserPage.setInputFiles(page, input, [file])).toBe(true);
+    expect(
+      await page.evaluate(`(async () => {
+      const file = document.querySelector("input").files[0];
+      return [file.name, file.type, await file.text()];
+    })()`),
+    ).toEqual(["report.txt", "text/plain", "fixture"]);
+    await ServerBrowserPage.setInputFiles(page, input, []);
+    expect(await page.evaluate('document.querySelector("input").files.length')).toBe(0);
+  });
+
   it("rejects refs issued by a previous allocator lifetime", async () => {
     await page.setContent('<input aria-label="Name" value="before">');
     const locator = locators((await takeSnapshot()).accessibilityTree).at(-1)!;

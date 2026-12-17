@@ -15,6 +15,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   TurnItemId,
 } from "@hobotnica/contracts";
@@ -27,6 +28,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import { AgentScope } from "@hobotnica/shared/AgentScope";
@@ -93,6 +95,75 @@ it("stamps authoritative provenance on commands that create threads or messages"
 });
 
 const layerReceiptsTest = CommandReceiptStore.layer.pipe(Layer.provide(SqliteTestkit.layerMemory));
+
+it.effect(
+  "reads the projected status without letting a rollback supersede the last visible run",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = ThreadId.make("thread:historical");
+      yield* sql`INSERT INTO orchestration_v2_projection_runs
+      (run_id, thread_id, ordinal, provider, status, requested_at, payload_json) VALUES
+      ('run:one', ${threadId}, 1, 'codex', 'completed', '2026-10-01T00:00:00Z', '{}'),
+      ('run:two', ${threadId}, 2, 'codex', 'rolled_back', '2026-10-01T00:00:00Z', '{}')`;
+      const service = yield* ThreadManagementService.ThreadManagementService;
+      const statuses = yield* service.getInactiveThreadStatuses([threadId]);
+      expect(statuses.get(threadId)).toBe("completed");
+    }).pipe(
+      Effect.provide(
+        ThreadManagementServiceTestkit.layer.pipe(
+          Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+          Layer.provide(Layer.mock(Orchestrator.OrchestratorV2)({})),
+          Layer.provide(ServerSettings.layerTest()),
+          Layer.provide(layerReceiptsTest),
+          Layer.provideMerge(SqliteTestkit.layerMemory),
+        ),
+      ),
+    ),
+);
+
+it.effect("looks up a single runtime request only after checking the project", () => {
+  const threadId = ThreadId.make("thread:runtime");
+  const requestId = RuntimeRequestId.make("request:runtime");
+  const projectId = ProjectId.make("project:runtime");
+  const context = { request: undefined, item: undefined, session: undefined, node: undefined };
+  let reads = 0;
+  return Effect.gen(function* () {
+    const service = yield* ThreadManagementService.ThreadManagementService;
+    const refused = yield* service
+      .getRuntimeResponseContext({ projectId: ProjectId.make("other"), threadId, requestId })
+      .pipe(Effect.flip);
+    expect(refused._tag).toBe("ThreadManagementThreadNotFoundError");
+    expect(reads).toBe(0);
+    expect(yield* service.getRuntimeResponseContext({ projectId, threadId, requestId })).toEqual(
+      context,
+    );
+    expect(reads).toBe(1);
+  }).pipe(
+    Effect.provide(
+      ThreadManagementServiceTestkit.layer.pipe(
+        Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+        Layer.provide(
+          Layer.mock(Orchestrator.OrchestratorV2)({
+            getThreadRecords: (_, fields) => {
+              expect(fields).toEqual([]);
+              return Effect.succeed({
+                thread: { id: threadId, projectId, deletedAt: null },
+              } as never);
+            },
+            getRuntimeResponseContext: (thread, request) => {
+              expect([thread, request]).toEqual([threadId, requestId]);
+              reads++;
+              return Effect.succeed(context);
+            },
+          }),
+        ),
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(layerReceiptsTest),
+      ),
+    ),
+  );
+});
 
 const layerDispatchChokepointTest =
   (settingsLayer: ReturnType<typeof ServerSettings.layerTest>) => (dispatched: Array<string>) =>
@@ -220,6 +291,7 @@ it.effect.each([
   const threadId = ThreadId.make("thread:thread-management:worktree-gone");
   const dispatched: Array<string> = [];
   const layerTest = ThreadManagementService.layerWithWorktreeRestore.pipe(
+    Layer.provide(SqliteTestkit.layerMemory),
     Layer.provide(
       Layer.succeed(ThreadWorktreeRestore, {
         takeRecreated: () => Effect.undefined,
@@ -236,8 +308,23 @@ it.effect.each([
     Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
     Layer.provide(
       Layer.mock(Orchestrator.OrchestratorV2)({
-        getThreadRecords: () =>
-          Effect.succeed({
+        getThreadRecords: (_, fields, filter) => {
+          expect(fields).not.toContain("turnItems");
+          if (!running) expect(fields).not.toContain("providerTurns");
+          for (const field of fields) {
+            if (field === "runs" && filter?.runIds === undefined) {
+              expect(filter?.runStatuses).toEqual(["running"]);
+            }
+            if (field === "providerTurns") {
+              expect(filter?.providerTurnAttemptIds).toEqual([
+                "attempt:thread-management:worktree-gone",
+              ]);
+            }
+            if (field === "messages") {
+              expect(filter?.messageIds).toEqual(["message:thread-management:worktree-gone"]);
+            }
+          }
+          return Effect.succeed({
             thread: {
               id: threadId,
               projectId,
@@ -266,7 +353,8 @@ it.effect.each([
               : [],
             messages: [],
             turnItems: [],
-          } as unknown as OrchestrationV2ThreadProjection),
+          } as unknown as OrchestrationV2ThreadProjection);
+        },
         dispatch: (command) =>
           Effect.sync(() => {
             dispatched.push(command.type);
@@ -300,6 +388,17 @@ it.effect.each([
         : "ThreadManagementWorktreeRestoreError",
     );
     expect(dispatched).toEqual(running ? ["message.dispatch"] : []);
+    if (!running) {
+      const missing = yield* threads
+        .interruptThread({
+          projectId,
+          threadId,
+          commandId: CommandId.make("command:thread-management:interrupt"),
+          runId: RunId.make("run:thread-management:missing"),
+        })
+        .pipe(Effect.flip);
+      expect(missing._tag).toBe("ThreadManagementRunNotFoundError");
+    }
   }).pipe(Effect.provide(layerTest));
 });
 
@@ -505,6 +604,7 @@ it.effect(
                   ({
                     thread: { id: threadId, projectId, deletedAt: null },
                     runs,
+                    turnItems: [],
                   }) as unknown as OrchestrationV2ThreadProjection,
               ),
             dispatch: (command) =>
@@ -572,6 +672,16 @@ it.effect(
         })
         .pipe(Effect.flip);
       expect(again.message).toContain("not asked for a result");
+      for (const change of [{ freshContext: true }, { outputSchema }]) {
+        runs = [
+          run(runId, 1, { status: "completed", outputSchema }),
+          run(wakeRunId, 2, { status: "running", ...change }),
+        ];
+        expect(yield* service.waitForThread({ ...wait, untilOutput: true })).toMatchObject({
+          timedOut: false,
+          run: { id: runId },
+        });
+      }
     }),
 );
 

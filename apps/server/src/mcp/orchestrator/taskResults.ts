@@ -481,7 +481,10 @@ export const makeTaskResults = (
     const settled = yield* settleLostCompletion({ ...task, childThreadId: task.childThreadId });
     return settled === undefined
       ? prepared
-      : yield* readTaskResult(scope, settled, waitTimedOut, recordedWaveStatus);
+      : {
+          ...(yield* readTaskResult(scope, settled, waitTimedOut, recordedWaveStatus)),
+          recovered: true,
+        };
   });
 
   const readTaskResult = Effect.fn("OrchestratorMcpService.readTaskResult")(function* (

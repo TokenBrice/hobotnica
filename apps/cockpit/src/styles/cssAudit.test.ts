@@ -1,6 +1,7 @@
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import { parseSync, Visitor } from "vite-plus";
 import { describe, expect, it } from "vite-plus/test";
 
 const SRC_ROOT = NodePath.resolve(import.meta.dirname, "..");
@@ -61,7 +62,7 @@ const FORBIDDEN_PATTERNS: ReadonlyArray<{
     allowInOverdriveCss: true,
   },
   { label: "Baked-in origin env vars", regex: /\bVITE_(?:HTTP|WS)_URL\b/ },
-  { label: "Unsafe allow-same-origin iframe sandbox", regex: /\ballow-same-origin\b/ },
+  { label: "Unsafe allow-same-origin iframe sandbox", regex: /\ballow-same-origin\b/i },
 ];
 
 const OVERDRIVE_ALLOWED_KEYFRAME_PROPS = new Set(["transform", "opacity"]);
@@ -292,6 +293,37 @@ describe("cockpit CSS and rendering discipline audit", () => {
     }
 
     expect(violations).toEqual([]);
+  });
+
+  it("requires a literal iframe sandbox and limits raw HTML to reviewed sinks", () => {
+    const sinks: Record<string, number> = {};
+    for (const file of collectSourceFiles(SRC_ROOT)) {
+      if (!/\.tsx?$/u.test(file)) continue;
+      const relative = NodePath.relative(SRC_ROOT, file).replaceAll("\\", "/");
+      const source = NodeFS.readFileSync(file, "utf8");
+      const count = source.match(/\bdangerouslySetInnerHTML\b/gu)?.length;
+      if (count) sinks[relative] = count;
+      if (!file.endsWith(".tsx") || !source.includes("iframe")) continue;
+      const { program, errors } = parseSync(file, source);
+      expect(errors, relative).toEqual([]);
+      new Visitor({
+        JSXOpeningElement(node) {
+          if (node.name.type !== "JSXIdentifier" || node.name.name !== "iframe") return;
+          const sandbox = node.attributes.findLast(
+            (attr) => attr.type === "JSXSpreadAttribute" || attr.name.name === "sandbox",
+          );
+          const value = sandbox?.type === "JSXAttribute" ? sandbox.value : null;
+          expect(value?.type, relative).toBe("Literal");
+          if (value?.type === "Literal")
+            expect(value.value, relative).not.toMatch(/allow-same-origin/i);
+        },
+      }).visit(program);
+    }
+    expect(sinks).toEqual({
+      "components/CommandRowExpanded.tsx": 1,
+      "components/MarkdownContent.tsx": 5,
+      "components/UnifiedDiffView.tsx": 1,
+    });
   });
 
   it("keeps Overdrive GPU animations strictly compositor-only, scoped to data-hud=overdrive, and gated on reduced-motion and forced-colors", () => {

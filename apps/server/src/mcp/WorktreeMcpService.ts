@@ -72,7 +72,7 @@ const batchReceiptKey = (clientRequestId: string, childThreadId: ThreadId) =>
 
 type WorktreeMcpCleanupSingleInput = Omit<
   WorktreeMcpCleanupInput,
-  "threadId" | "taskIds" | "waveId"
+  "threadId" | "taskIds" | "waveId" | "waveIds"
 > & { readonly threadId: ThreadId };
 
 type WorktreeMcpCleanupCheckServices =
@@ -1093,32 +1093,35 @@ const make = Effect.gen(function* () {
       readonly label?: string;
       readonly skipReason?: string;
     }>;
-    if (input.waveId !== undefined) {
-      const found = yield* access
-        .findWave(callerId, input.waveId)
-        .pipe(
-          Effect.mapError((error) =>
-            failure("operation_failed", `Unable to read wave: ${error.message}`),
-          ),
-        );
-      if (found === undefined) {
-        return yield* failure(
-          "invalid_request",
-          `No wave with id or clientRequestId ${input.waveId} on this thread.`,
-        );
+    const waveIds = input.waveId === undefined ? input.waveIds : [input.waveId];
+    if (waveIds !== undefined) {
+      const byChild = new Map<ThreadId, (typeof targets)[number]>();
+      for (const waveId of new Set(waveIds)) {
+        const found = yield* access
+          .findWave(callerId, waveId)
+          .pipe(
+            Effect.mapError((error) =>
+              failure("operation_failed", `Unable to read wave: ${error.message}`),
+            ),
+          );
+        if (found === undefined) {
+          return yield* failure(
+            "invalid_request",
+            `No wave with id or clientRequestId ${waveId} on this thread.`,
+          );
+        }
+        for (const member of found.members) {
+          if (member.task_id === null || member.thread_id === null || byChild.has(member.thread_id))
+            continue;
+          byChild.set(member.thread_id, {
+            taskId: member.task_id,
+            threadId: member.thread_id,
+            seatIndex: member.seat_index,
+            ...(member.label === null ? {} : { label: member.label }),
+          });
+        }
       }
-      targets = found.members.flatMap((member) =>
-        member.task_id === null || member.thread_id === null
-          ? []
-          : [
-              {
-                taskId: member.task_id,
-                threadId: member.thread_id,
-                seatIndex: member.seat_index,
-                ...(member.label === null ? {} : { label: member.label }),
-              },
-            ],
-      );
+      targets = Array.from(byChild.values());
     } else {
       const taskIds = input.taskIds ?? [];
       const { subagents } = yield* threadManagement

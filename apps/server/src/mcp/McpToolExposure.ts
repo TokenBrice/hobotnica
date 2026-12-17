@@ -48,8 +48,7 @@ const termsOf = (value: string): ReadonlyArray<string> =>
     .toLowerCase()
     .match(/[a-z0-9]+/gu) ?? [];
 
-const score = (tool: SearchableTool, query: string, terms: ReadonlyArray<string>) => {
-  if (tool.name === query) return 1000;
+const score = (tool: SearchableTool, terms: ReadonlyArray<string>) => {
   const names = termsOf(tool.name);
   const parameters = tool.parameters.flatMap(termsOf);
   const description = termsOf(tool.description);
@@ -92,16 +91,20 @@ export const make = (
       );
       const normalized = query.trim().toLowerCase();
       const terms = [...new Set(termsOf(query))];
-      const found = tools(scope, {
+      const candidates = tools(scope, {
         protocolVersion: request?.protocolVersion ?? "2026-07-28",
         capabilities: request?.clientCapabilities ?? new McpSchema.ClientCapabilities({}),
-      })
-        .filter((tool) => tool.name !== TOOL_SEARCH)
-        .map((tool) => ({ tool, score: score(tool, normalized, terms) }))
-        .filter((match) => match.score > 0)
-        .sort((a, b) => b.score - a.score)
-        .slice(0, MAX_RESULTS)
-        .map(({ tool: { name, description } }) => ({ name, description }));
+      }).filter((tool) => tool.name !== TOOL_SEARCH);
+      const exact = candidates.find((tool) => tool.name === normalized);
+      const matches = exact
+        ? [exact]
+        : candidates
+            .map((tool) => ({ tool, score: score(tool, terms) }))
+            .filter((match) => match.score > 0)
+            .sort((a, b) => b.score - a.score)
+            .slice(0, MAX_RESULTS)
+            .map(({ tool }) => tool);
+      const found = matches.map(({ name, description }) => ({ name, description }));
 
       scope.stageToolActivation?.(found.map(({ name }) => name));
       return found;

@@ -4043,6 +4043,8 @@ export class OrchestrationV2CommandOutputError extends Schema.TaggedError<Orches
 ) {}
 
 export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
+  /** Subscribe separately for the projection, including on launch replay. */
+  compactReceipt: Schema.optionalKey(Schema.Literal(true)),
   commandId: CommandId,
   creationSource: Schema.optional(OrchestrationV2CreationSource),
   threadId: Schema.optional(ThreadId),
@@ -4067,13 +4069,16 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
 });
 export type OrchestrationV2ThreadLaunchInput = typeof OrchestrationV2ThreadLaunchInput.Type;
 
-export const OrchestrationV2ThreadLaunchResult = Schema.Struct({
+const launchReceiptFields = {
   threadId: ThreadId,
-  projection: OrchestrationV2ThreadProjection,
   resumed: Schema.Boolean,
   /** The initial message's commit sequence. Older servers omit it. */
   sequence: Schema.optionalKey(NonNegativeInt),
-});
+};
+export const OrchestrationV2ThreadLaunchResult = Schema.Union([
+  Schema.Struct({ ...launchReceiptFields, projection: OrchestrationV2ThreadProjection }),
+  Schema.Struct({ ...launchReceiptFields, preparing: Schema.Boolean }),
+]);
 export type OrchestrationV2ThreadLaunchResult = typeof OrchestrationV2ThreadLaunchResult.Type;
 
 export const OrchestrationV2DispatchCommandResult = Schema.Struct({

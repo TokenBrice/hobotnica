@@ -231,6 +231,7 @@ export function settledMembers(
     const earlyFailureNotified =
       !stopping &&
       !earlyNotified &&
+      settledCount < wave.total_members &&
       wave.wake_policy === "first_failure_or_all" &&
       status !== "completed";
     if (earlyFailureNotified) earlyNotified = true;

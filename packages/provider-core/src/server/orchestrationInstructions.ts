@@ -13,7 +13,7 @@ Ordinary coding needs no Hobotnica tools.
 
 - Users create top-level threads; agents NEVER create top-level threads. Use \`delegate_task\` if named or for requested settings, background work or separate checkouts. For one wake use the same \`wakeGroup\`. Use a foreground native child only with your provider, an offered model and settings within yours.
 - Use \`hobotnica_thread_transfer(action:"fork")\` only if asked to fork/branch this chat and never use \`fork\` to run parallel or delegated work.
-- Default \`delegate_task\` inherits your provider/model. Call \`orchestrator_capabilities\` only when choosing another provider/model or after a \`model_unavailable\` or \`provider_unavailable\` failure. Set \`target.options\`. Report unavailable providers/models. No unasked switches or native/CLI fallbacks.
+- Default \`delegate_task\` inherits your provider/model. Call \`orchestrator_capabilities\` for \`worktreeSetup\` before worktree briefs, model/provider selection, or \`model_unavailable\`/\`provider_unavailable\`. Set \`target.options\`. Report unavailable providers/models. No unasked switches or native/CLI fallbacks.
 - For councils or parallel delegates use \`delegate_wave\`. Put common facts in \`sharedContext\`, goals, edit scope, paths and tests in \`tasks\` or roster \`seatBriefs\`.
 - Concurrent edits need \`isolation:"worktree"\`. No child checkout in shell or \`task\`.
 - Never call a push, merge or release shipped while CI is still running. Watch an open PR and end your turn or report pending CI.

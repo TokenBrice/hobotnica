@@ -51,7 +51,7 @@ export const makeSessionRuntime = ({
     | "clearMcpSession"
   >;
   readonly subscribers: Pick<Effect.Success<typeof makeSubscribers>, "makeEventSubscription">;
-  readonly records: Pick<ReturnType<typeof makeReleaseRecords>, "writeProviderSessionEvents">;
+  readonly records: Pick<ReturnType<typeof makeReleaseRecords>, "writeThreadEvents">;
   readonly lifetime: Pick<
     ReturnType<typeof makeSessionLifetime>,
     "touchActivity" | "markBusy" | "markIdle" | "holdThreadLoaded"
@@ -64,7 +64,7 @@ export const makeSessionRuntime = ({
     clearMcpSession,
   } = credentials;
   const { makeEventSubscription } = subscribers;
-  const { writeProviderSessionEvents } = records;
+  const { writeThreadEvents } = records;
   const { touchActivity, markBusy, markIdle, holdThreadLoaded } = lifetime;
 
   const attachThread = (input: {
@@ -145,6 +145,7 @@ export const makeSessionRuntime = ({
     });
 
   const markProviderThreadLoaded = (input: {
+    readonly runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime;
     readonly providerSessionId: ProviderSessionId;
     readonly threadId: ThreadId;
     readonly providerThreadKey: string;
@@ -152,7 +153,7 @@ export const makeSessionRuntime = ({
     Ref.update(sessions, (current) => {
       const key = sessionKey(input.providerSessionId);
       const entry = current.get(key);
-      if (entry === undefined) {
+      if (entry?.runtime !== input.runtime || !entry.attachedThreadIds.has(input.threadId)) {
         return current;
       }
       const loadedProviderThreadKeyByThread = new Map(entry.loadedProviderThreadKeyByThread);
@@ -210,7 +211,7 @@ export const makeSessionRuntime = ({
           if (entry !== undefined) {
             yield* withActivityError(
               input.providerSessionId,
-              writeProviderSessionEvents({
+              writeThreadEvents({
                 runtime: entry.runtime,
                 threadIds: [input.threadId],
                 type: "provider-session.attached",
@@ -371,6 +372,7 @@ export const makeSessionRuntime = ({
           Effect.andThen(runtime.ensureThread(input)),
           Effect.tap((providerThread) =>
             markProviderThreadLoaded({
+              runtime,
               providerSessionId,
               threadId: input.threadId,
               providerThreadKey: providerThreadLoadKey({
@@ -416,6 +418,7 @@ export const makeSessionRuntime = ({
           ),
           Effect.tap((providerThread) =>
             markProviderThreadLoaded({
+              runtime,
               providerSessionId,
               threadId,
               providerThreadKey: providerThreadLoadKey({
@@ -444,6 +447,7 @@ export const makeSessionRuntime = ({
           Effect.andThen(runtime.forkThread(input)),
           Effect.tap((providerThread) =>
             markProviderThreadLoaded({
+              runtime,
               providerSessionId,
               threadId: input.targetThreadId,
               providerThreadKey: providerThreadLoadKey({

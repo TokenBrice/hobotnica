@@ -7,6 +7,9 @@ import { chromium, type BrowserContext } from "playwright-core";
 import { beforeEach, expect, vi } from "vite-plus/test";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { liveThreadsLayer } from "../mcp/McpToolAccess.testkit.ts";
+import { ProjectService } from "../project/ProjectService.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as Broker from "../mcp/PreviewAutomationBroker.ts";
 import {
   MISSING_TEST_BROWSER,
@@ -47,6 +50,9 @@ const scope = {
 };
 const dependencies = Layer.mergeAll(
   Broker.layer,
+  liveThreadsLayer,
+  Layer.mock(ProjectService)({}),
+  ServerSettings.layerTest(),
   Manager.layer,
   Layer.succeed(ServerEnvironment.ServerEnvironment, {
     getEnvironmentId: Effect.succeed(scope.environmentId),

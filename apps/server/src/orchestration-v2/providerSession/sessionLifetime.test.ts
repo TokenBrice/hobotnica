@@ -1,0 +1,228 @@
+import { assert, it } from "@effect/vitest";
+import {
+  type OrchestrationV2ProviderThread,
+  ProviderSessionId,
+  ThreadId,
+  ProviderThreadId,
+  ProviderTurnId,
+  ProviderDriverKind,
+} from "@hobotnica/contracts";
+import * as Effect from "effect/Effect";
+import * as DateTime from "effect/DateTime";
+import * as Ref from "effect/Ref";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
+import * as Semaphore from "effect/Semaphore";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+import * as KeyedLock from "../../lib/KeyedLock.ts";
+import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
+import { makeReleaseRecords } from "./releaseRecords.ts";
+import { makeSessionRuntime } from "./sessionRuntime.ts";
+import { makeSessionEventPump } from "./sessionEventPump.ts";
+import type { LiveSessionEntry } from "./sessionTypes.ts";
+
+const threadId = ThreadId.make("thread");
+const providerSessionId = ProviderSessionId.make("shared");
+const providerThreadId = ProviderThreadId.make("native");
+const providerTurnId = ProviderTurnId.make("turn");
+const driver = ProviderDriverKind.make("codex");
+const makeEntry = Effect.gen(function* () {
+  const runtime = { driver, providerSessionId, providerSession: { status: "ready" } };
+  return {
+    runtime,
+    exposedRuntime: runtime,
+    attachedThreadIds: new Set([threadId]),
+    requestEventPermit: yield* Semaphore.make(1),
+    loadedProviderThreadKeyByThread: new Map(),
+  } as unknown as LiveSessionEntry;
+});
+
+it.effect("guards the first release write while opening the same session ID", () =>
+  Effect.gen(function* () {
+    const old = yield* makeEntry;
+    const replacement = yield* makeEntry;
+    const sessions = yield* Ref.make(new Map([[providerSessionId, replacement]]));
+    const sessionOpen = yield* KeyedLock.make<ProviderSessionId>();
+    const statuses: string[] = [];
+    const writing = yield* Deferred.make<void>();
+    const finish = yield* Deferred.make<void>();
+    const records = makeReleaseRecords({
+      sessionOpen,
+      sessions,
+      idAllocator: { allocate: { event: () => Effect.succeed("event") } },
+      eventSink: {
+        write: ({ events }: { events: { payload: { status: string } }[] }) =>
+          Effect.gen(function* () {
+            if (events[0]?.payload.status === "error") {
+              yield* Deferred.succeed(writing, undefined);
+              yield* Deferred.await(finish);
+            }
+            statuses.push(...events.map((e) => e.payload.status));
+          }),
+      },
+      projectionStore: { getThreadRecords: () => Effect.succeed({ runtimeRequests: [] }) },
+    } as unknown as Parameters<typeof makeReleaseRecords>[0]);
+    const release = records.writeReleaseRecords({
+      entry: old,
+      reason: "runtime_error",
+      releasedAt: yield* DateTime.now,
+      releasedProviderThreads: [],
+    });
+    yield* sessionOpen.withLock(providerSessionId, release);
+    assert.deepEqual(statuses, []);
+    yield* Ref.set(sessions, new Map());
+    const releasing = yield* release.pipe(Effect.forkChild);
+    yield* Deferred.await(writing);
+    yield* Ref.set(sessions, new Map([[providerSessionId, replacement]]));
+    const attaching = yield* sessionOpen
+      .withLock(
+        providerSessionId,
+        records.writeProviderSessionEvents({
+          runtime: replacement.runtime,
+          threadIds: [threadId],
+          type: "provider-session.attached",
+          payload: replacement.runtime.providerSession,
+        }),
+      )
+      .pipe(Effect.forkChild({ startImmediately: true }));
+    yield* Deferred.succeed(finish, undefined);
+    yield* Fiber.join(releasing);
+    yield* Fiber.join(attaching);
+    assert.deepEqual(statuses, ["error", "ready"]);
+  }),
+);
+
+it.effect.each(["replacement", "detach"])("ignores an old resume completing after %s", (scenario) =>
+  Effect.gen(function* () {
+    const started = yield* Deferred.make<void>();
+    const resume = yield* Deferred.make<void>();
+    const entry = yield* makeEntry;
+    const providerThread = {
+      id: providerThreadId,
+      appThreadId: threadId,
+      nativeThreadRef: null,
+    } as OrchestrationV2ProviderThread;
+    const runtime: typeof entry.runtime = {
+      ...entry.runtime,
+      resumeThread: () =>
+        Deferred.succeed(started, undefined).pipe(
+          Effect.andThen(Deferred.await(resume)),
+          Effect.as(providerThread),
+        ),
+    };
+    const sessions = yield* Ref.make(new Map([[providerSessionId, { ...entry, runtime }]]));
+    const service = makeSessionRuntime({
+      sessions,
+      threadAttachment: yield* KeyedLock.make<string>(),
+      credentials: {},
+      records: {},
+      subscribers: { makeEventSubscription: () => Effect.never },
+      lifetime: { holdThreadLoaded: () => Effect.void },
+    } as unknown as Parameters<typeof makeSessionRuntime>[0]);
+    const decorated = service.decorateRuntime(runtime, entry.eventSubscribers);
+    const fiber = yield* decorated
+      .resumeThread({ threadId, providerThread })
+      .pipe(Effect.forkChild);
+    yield* Deferred.await(started);
+    const next =
+      scenario === "replacement"
+        ? yield* makeEntry
+        : { ...entry, runtime, attachedThreadIds: new Set<ThreadId>() };
+    yield* Ref.set(sessions, new Map([[providerSessionId, next]]));
+    yield* Deferred.succeed(resume, undefined);
+    yield* Fiber.join(fiber);
+    assert.equal(
+      (yield* Ref.get(sessions)).get(providerSessionId)?.loadedProviderThreadKeyByThread.size,
+      0,
+    );
+  }),
+);
+
+it.effect.each(["transient", "persistent", "settled", "timeout", "read failure"])(
+  "rechecks a stalled provider retry after a failed Stop (%s)",
+  (scenario) =>
+    Effect.gen(function* () {
+      const queue = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+      const published = yield* Queue.unbounded<void>();
+      const released = yield* Deferred.make<void>();
+      let attempts = 0;
+      let reads = 0;
+      const base = yield* makeEntry;
+      const runtime = {
+        ...base.runtime,
+        events: Stream.fromQueue(queue),
+        interruptTurn: () =>
+          Effect.gen(function* () {
+            attempts++;
+            if (scenario === "timeout" && attempts === 1) {
+              return yield* new ProviderAdapter.ProviderAdapterInterruptTimeoutError({
+                driver,
+                providerThreadId,
+                providerTurnId,
+                timeoutMs: 15_000,
+              });
+            }
+            if (scenario === "read failure" || (scenario !== "persistent" && attempts === 2))
+              return;
+            return yield* new ProviderAdapter.ProviderAdapterInterruptError({
+              driver,
+              providerThreadId,
+              providerTurnId,
+              cause: "rejected",
+            });
+          }),
+      };
+      const entry: LiveSessionEntry = { ...base, runtime, exposedRuntime: runtime };
+      const pump = makeSessionEventPump({
+        layerScope: yield* Effect.scope,
+        sessions: yield* Ref.make(new Map([[providerSessionId, entry]])),
+        shutdownSignal: { received: false },
+        projectionStore: {
+          getProviderControlContext: () =>
+            Effect.suspend(() => {
+              reads++;
+              return scenario === "read failure" && reads === 1
+                ? Effect.fail("unavailable")
+                : Effect.succeed({ providerThread: { id: providerThreadId } });
+            }),
+        },
+        lifetime: {
+          touchActivity: () => Effect.void,
+          markIdle: () => Effect.void,
+          releaseEntry: () => Deferred.succeed(released, undefined),
+        },
+        subscribers: { publishToSubscribers: () => Queue.offer(published, undefined) },
+        records: {},
+      } as unknown as Parameters<typeof makeSessionEventPump>[0]);
+      yield* pump.startEventPump(entry, yield* Deferred.make<void>());
+      const send = (status: string) =>
+        Queue.offer(queue, {
+          type: "turn_item.updated",
+          driver,
+          turnItem: {
+            type: "error",
+            status,
+            providerThreadId,
+            providerTurnId,
+            threadId,
+            retry: { attempt: 1, maxAttempts: 3 },
+          },
+        } as ProviderAdapter.ProviderAdapterV2Event).pipe(Effect.andThen(Queue.take(published)));
+      yield* send("running");
+      yield* TestClock.adjust("15 minutes");
+      assert.equal(attempts, scenario === "read failure" ? 0 : 1);
+      if (scenario === "settled") yield* send("completed");
+      yield* TestClock.adjust("3 minutes");
+      assert.equal(
+        attempts,
+        scenario === "persistent"
+          ? 3
+          : scenario === "settled" || scenario === "read failure"
+            ? 1
+            : 2,
+      );
+      assert.equal(yield* Deferred.isDone(released), scenario === "persistent");
+    }),
+);

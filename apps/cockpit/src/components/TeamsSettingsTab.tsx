@@ -1,20 +1,18 @@
 import type { WireTeamRoster } from "@hobotnica/contracts/cockpitWireTypes";
 import { Copy, FileCode2, GitBranch, Pencil, Plus, Trash2, Users } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 
 import { useT } from "../i18n/index.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import {
-  availableRosterId,
   draftFromRoster,
   rosterFromDraft,
   rosterSeatCount,
-  validateRosterDraft,
   type RosterDraft,
 } from "../state/teamRosters.ts";
-import { RosterEditor } from "./RosterEditor.tsx";
+import { RosterEditor, validateRosterEditor } from "./RosterEditor.tsx";
 import { DelegationGuidance } from "./settings/DelegationGuidance.tsx";
-import { SettingsGroup, SettingsStamp } from "./settings/shared.tsx";
+import { SettingsGroup, SettingsStamp, useSettingsDraft } from "./settings/shared.tsx";
 
 const EMPTY_ROSTERS: ReadonlyArray<WireTeamRoster> = [];
 const ICON_CLASS = "h-3.5 w-3.5";
@@ -72,7 +70,6 @@ export function TeamsSettingsTab({
   const projectsById = useCockpitStore((state) => state.shell.projectsById);
   const providers = useCockpitStore((state) => state.providers);
   const updateSettings = useCockpitStore((state) => state.updateSettings);
-  const setSettingsDirty = useCockpitStore((state) => state.setSettingsDirty);
   const [editing, setEditing] = useState<EditingState | null>(null);
   const [guidanceDraft, setGuidanceDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -83,7 +80,7 @@ export function TeamsSettingsTab({
   const guidanceDirty = guidanceValue.trim() !== savedGuidance;
   const rosterDirty =
     editing !== null && JSON.stringify(editing.draft) !== JSON.stringify(editing.initialDraft);
-  const dirty = rosterDirty || guidanceDirty;
+  useSettingsDraft(rosterDirty || guidanceDirty);
 
   const repoGroups = useMemo<ReadonlyArray<RepoRosterGroup>>(
     () =>
@@ -103,11 +100,13 @@ export function TeamsSettingsTab({
   );
   const localRosterIds = new Set(rosters.map((roster) => roster.id));
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- mirrors this tab's unsaved roster and guidance edits into the modal-level flag that guards Escape, tab switches and close, and clears it on unmount
-  useEffect(() => {
-    setSettingsDirty(dirty);
-    return () => setSettingsDirty(false);
-  }, [dirty, setSettingsDirty]);
+  const copyId = (id: string) => {
+    for (let index = 1; ; index++) {
+      const suffix = index === 1 ? "-copy" : `-copy-${index}`;
+      const candidate = id.slice(0, 64 - suffix.length).replace(/-$/u, "") + suffix;
+      if (!localRosterIds.has(candidate)) return candidate;
+    }
+  };
 
   const startEditing = (originalId: string | null, draft: RosterDraft) => {
     setConfirmingDeleteId(null);
@@ -161,16 +160,16 @@ export function TeamsSettingsTab({
   const otherRosters =
     editing === null ? rosters : rosters.filter((roster) => roster.id !== editing.originalId);
   const validationError =
-    editing === null ? null : validateRosterDraft(editing.draft, otherRosters);
+    editing === null ? null : validateRosterEditor(editing.draft, otherRosters);
 
   const handleSave = async () => {
-    if (editing === null || validationError !== null || !settingsLoaded) return;
+    if (saving || editing === null || validationError !== null || !settingsLoaded) return;
     const roster = rosterFromDraft(editing.draft);
     const next =
       editing.originalId === null
         ? [...rosters, roster]
         : rosters.map((entry) => (entry.id === editing.originalId ? roster : entry));
-    if (await persist(next)) setEditing(null);
+    if (await persist(next)) setEditing((current) => (current === editing ? null : current));
   };
 
   if (editing !== null) {
@@ -185,6 +184,7 @@ export function TeamsSettingsTab({
           padded
         >
           <RosterEditor
+            disabled={saving}
             draft={editing.draft}
             providers={providers}
             error={validationError}
@@ -193,6 +193,7 @@ export function TeamsSettingsTab({
           <div className="mt-3 flex flex-wrap items-center justify-end gap-2 border-t border-[var(--hairline-subtle)] pt-3">
             <button
               type="button"
+              disabled={saving}
               onClick={() => setEditing(null)}
               className="stg-btn"
               data-variant="ghost"
@@ -304,8 +305,8 @@ export function TeamsSettingsTab({
                         onClick={() =>
                           startEditing(null, {
                             ...draftFromRoster(roster),
-                            id: availableRosterId(roster.id, rosters),
-                            name: `${roster.name} copy`,
+                            id: copyId(roster.id),
+                            name: `${roster.name.slice(0, 95).trimEnd()} copy`,
                           })
                         }
                         className="stg-btn"

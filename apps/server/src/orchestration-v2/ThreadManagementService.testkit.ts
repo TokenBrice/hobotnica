@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import type * as ServerSettings from "../serverSettings.ts";
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import type * as CommandReceiptStore from "./CommandReceiptStore.ts";
@@ -26,4 +27,5 @@ export const layer: Layer.Layer<
   | CommandReceiptStore.CommandReceiptStoreV2
 > = ThreadManagementService.layerWithWorktreeRestore.pipe(
   Layer.provide(layerThreadWorktreeRestoreNoop),
+  Layer.provide(SqliteTestkit.layerMemory.pipe(Layer.orDie)),
 );

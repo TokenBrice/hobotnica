@@ -12,6 +12,12 @@ export default {
   Voice: "Глас",
   "Shortcut & trigger": "Пречица и начин активирања",
   "Press a key...": "Притисните тастер...",
+  "Enabled by project": "Омогућено у пројекту",
+  "Instance ID {id} already belongs to {driver}.":
+    "ID инстанце {id} већ припада драјверу {driver}.",
+  "Voice will intercept {shortcut} even when typing or navigating in the composer.":
+    "Глас ће пресрести {shortcut} и током куцања или кретања у уређивачу порука.",
+  "Use shortcut anyway": "Ипак употреби пречицу",
   "Record shortcut": "Забележи пречицу",
   Clear: "Обриши",
   Reset: "Врати подразумевано",
@@ -247,8 +253,8 @@ export default {
     "Покрећите нове нити у режиму плана или радите директно. Подразумевана подешавања пројекта и даље важе.",
 
   // General > Projects
-  "Auto-settle days must be a positive whole number or blank to disable.":
-    "Број дана за аутоматско завршавање мора бити позитиван цео број или празно поље за искључивање.",
+  "Auto-settle days must be a positive whole number up to 90 or blank to disable.":
+    "Број дана за аутоматско завршавање мора бити позитиван цео број до 90 или празно поље за искључивање.",
   Locations: "Локације",
   "Where Hobotnica clones, creates, and isolates project work.":
     "Где Hobotnica клонира, прави и изолује рад на пројектима.",
@@ -413,6 +419,9 @@ export default {
 
   // Teams & Rosters
   "{name} · {count} seats": ROSTER_SEATS,
+  "Use up to 64 lowercase letters or digits with single hyphens between groups.":
+    "Унесите до 64 мала латинична слова или цифре са по једном цртицом између група.",
+  "Use up to 100 characters for the roster name.": "Назив састава може имати до 100 знакова.",
   "New roster": "Нови састав",
   "Edit roster": "Уреди састав",
   "Seats expand into delegated agents when a message mentions a keyword.":

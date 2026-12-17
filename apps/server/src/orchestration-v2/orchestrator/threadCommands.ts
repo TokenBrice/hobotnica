@@ -25,6 +25,9 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
+  type OrchestrationV2UserInputQuestion,
+  type ProviderUserInputAnswers,
+  type OrchestrationV2RuntimeRequest,
   resolveProjectProviderInstanceEnabled,
   TurnItemId,
 } from "@hobotnica/contracts";
@@ -109,6 +112,35 @@ function replaceLegacyPullRequestLink(
         : [legacyPullRequestLink(thread, linkedPullRequest, now)]),
     ],
   };
+}
+
+const noneSelected = (question: OrchestrationV2UserInputQuestion, answer: unknown) =>
+  question.multiSelect === true &&
+  question.required !== true &&
+  Array.isArray(answer) &&
+  answer.length === 0;
+
+export function questionAnswerProblem(
+  questions: ReadonlyArray<OrchestrationV2UserInputQuestion>,
+  answers: ProviderUserInputAnswers,
+  mode: OrchestrationV2RuntimeRequest["responseCapability"]["type"],
+  attachmentAnswerIds?: ReadonlySet<string>,
+) {
+  const ids = new Set(questions.map(({ id }) => id));
+  if (Object.keys(answers).some((id) => !ids.has(id))) {
+    return "Use only question IDs from this request.";
+  }
+  for (const question of questions) {
+    const answer = answers[question.id];
+    if (
+      question.required !== false &&
+      !isMessageQuestionAnswer(answer) &&
+      !attachmentAnswerIds?.has(question.id) &&
+      !(mode === "message" && noneSelected(question, answer))
+    )
+      return "Answer each required question before sending.";
+  }
+  return undefined;
 }
 
 /** Thread lifecycle, metadata and runtime request commands. */
@@ -2039,23 +2071,12 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
           files.length > 0 ? [id] : [],
         ),
       );
-      if (
-        runtimeRequest.responseCapability.type === "live" &&
-        attachmentAnswerIds.size > 0 &&
-        approvalTurnItem?.type === "user_input_request" &&
-        approvalTurnItem.questions.some(
-          (question) =>
-            question.required !== false &&
-            !isMessageQuestionAnswer(answers?.[question.id]) &&
-            !attachmentAnswerIds.has(question.id),
-        )
-      ) {
-        return yield* reject(command, "invalid", "Answer each question before sending.");
-      }
       const replies: string[] = [];
+      const answering = resolvedNodeStatus !== "cancelled";
       if (
-        runtimeRequest.responseCapability.type === "message" &&
-        resolvedNodeStatus !== "cancelled"
+        answering &&
+        (runtimeRequest.kind === "user_input" ||
+          runtimeRequest.responseCapability.type === "message")
       ) {
         if (approvalTurnItem?.type !== "user_input_request") {
           return yield* reject(
@@ -2064,6 +2085,19 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
             "The question for this request was not found.",
           );
         }
+        const problem = questionAnswerProblem(
+          approvalTurnItem.questions,
+          answers ?? {},
+          runtimeRequest.responseCapability.type,
+          attachmentAnswerIds,
+        );
+        if (problem !== undefined) return yield* reject(command, "invalid", problem);
+      }
+      if (
+        answering &&
+        runtimeRequest.responseCapability.type === "message" &&
+        approvalTurnItem?.type === "user_input_request"
+      ) {
         const thread = yield* projectionStore
           .getThread(command.threadId)
           .pipe(mapDispatchError(command));
@@ -2077,33 +2111,15 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
         ) {
           return yield* reject(command, "invalid", "The provider for this project is disabled.");
         }
-        const questionIds = new Set(approvalTurnItem.questions.map((question) => question.id));
-        if (
-          !Object.entries(answers ?? {}).every(
-            ([questionId, answer]) =>
-              questionIds.has(questionId) || isMessageQuestionAnswer(answer),
-          )
-        ) {
-          return yield* reject(command, "invalid", "Answer each question before sending.");
-        }
         for (const question of approvalTurnItem.questions) {
           const answer = answers?.[question.id];
-          if (
-            question.multiSelect === true &&
-            question.required !== true &&
-            Array.isArray(answer) &&
-            answer.length === 0 &&
-            !attachmentAnswerIds.has(question.id)
-          ) {
+          if (noneSelected(question, answer) && !attachmentAnswerIds.has(question.id)) {
             replies.push(`${question.question}\nNone selected`);
             continue;
           }
           const answered = isMessageQuestionAnswer(answer);
           // Clients send "" for a skipped optional question or an attachment-only answer.
-          if (!answered && !attachmentAnswerIds.has(question.id)) {
-            if (question.required === false) continue;
-            return yield* reject(command, "invalid", "Answer each question before sending.");
-          }
+          if (!answered && !attachmentAnswerIds.has(question.id)) continue;
           if (!answered) {
             replies.push(question.question);
             continue;

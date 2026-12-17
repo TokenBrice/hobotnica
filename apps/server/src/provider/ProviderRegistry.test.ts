@@ -4847,3 +4847,21 @@ it.layer(
     );
   });
 });
+
+it("only reuses a complete workspace snapshot within its TTL", () => {
+  const snapshot = {
+    cwd: "/work",
+    checkedAt: "2026-01-01T00:00:00.000Z",
+    skills: [],
+    slashCommands: [],
+  };
+  const now = Date.parse(snapshot.checkedAt);
+  assert.isTrue(ProviderRegistry.workspaceSnapshotReady(snapshot, now));
+  assert.isFalse(ProviderRegistry.workspaceSnapshotReady(undefined, now));
+  assert.isFalse(
+    ProviderRegistry.workspaceSnapshotReady({ ...snapshot, modelsPending: true }, now),
+  );
+  assert.isFalse(
+    ProviderRegistry.workspaceSnapshotReady(snapshot, now + PROVIDER_WORKSPACE_SNAPSHOT_TTL_MS),
+  );
+});

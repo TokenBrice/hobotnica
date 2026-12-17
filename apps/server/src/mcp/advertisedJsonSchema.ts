@@ -1,3 +1,4 @@
+import { ModelSelection, ModelSelectionWire } from "@hobotnica/contracts";
 import * as Schema from "effect/Schema";
 import * as SchemaAST from "effect/SchemaAST";
 import * as Predicate from "effect/Predicate";
@@ -5,9 +6,6 @@ import { Tool } from "effect/ai";
 
 type Json = unknown;
 type JsonObject = { [key: string]: Json };
-
-const isNullSchema = (value: Json) =>
-  Predicate.isObject(value) && value.type === "null" && Object.keys(value).length === 1;
 
 const isBareAnyOf = (value: Json): value is { anyOf: Array<Json> } =>
   Predicate.isObject(value) && Array.isArray(value.anyOf) && Object.keys(value).length === 1;
@@ -73,29 +71,20 @@ const mergeTaggedObjects = (branches: ReadonlyArray<Json>): JsonObject | undefin
   return { type: "object", properties, required: [tag, ...requiredByAll] };
 };
 
-const compact = (schema: Json, optional: boolean): Json => {
-  if (Array.isArray(schema)) return schema.map((item) => compact(item, false));
+const compact = (schema: Json): Json => {
+  if (Array.isArray(schema)) return schema.map(compact);
   if (!Predicate.isObject(schema)) return schema;
-  const required = new Set(Array.isArray(schema.required) ? schema.required : []);
   let result: JsonObject = {};
   for (const [key, value] of Object.entries(schema)) {
     if (key === "additionalProperties" && value === true) continue;
     if (SAFE_INTEGER_BOUNDS[key] === value) continue;
     if (isNonStringEnum(key, value)) continue;
-    result[key] =
-      key === "properties" && Predicate.isObject(value)
-        ? Object.fromEntries(
-            Object.entries(value).map(([name, property]) => [
-              name,
-              compact(property, !required.has(name)),
-            ]),
-          )
-        : compact(value, false);
+    result[key] = compact(value);
   }
   if (Array.isArray(result.anyOf)) {
     const branches = result.anyOf
       .flatMap((branch) => (isBareAnyOf(branch) ? branch.anyOf : [branch]))
-      .filter((branch) => !(optional && isNullSchema(branch)) && !isJsonStringSchema(branch));
+      .filter((branch) => !isJsonStringSchema(branch));
     const { anyOf: _anyOf, ...rest } = result;
     const only = branches.length === 1 ? branches[0] : mergeTaggedObjects(branches);
     result = Predicate.isObject(only) ? { ...only, ...rest } : { ...rest, anyOf: branches };
@@ -113,6 +102,9 @@ const ADVERTISED_SCHEMA_KEY = "hobotnica/mcp/advertisedSchema" as const;
 
 export const withAdvertisedSchema = <S extends Schema.Top>(schema: S, advertised: Schema.Top) =>
   schema.annotate({ [ADVERTISED_SCHEMA_KEY]: advertised.ast });
+
+// Decode legacy provider IDs, but only invite canonical selections in new calls.
+export const McpModelSelection = withAdvertisedSchema(ModelSelection, ModelSelectionWire);
 
 const preserveDescriptions = (ast: SchemaAST.AST, inherited?: string): SchemaAST.AST => {
   const description = inherited ?? SchemaAST.resolveDescription(ast);
@@ -148,9 +140,15 @@ const preserveDescriptions = (ast: SchemaAST.AST, inherited?: string): SchemaAST
         ),
       });
       break;
-    case "Union":
-      result = copyAst(ast, { types: ast.types.map(visit) });
+    case "Union": {
+      // Effect renders undefined as null in JSON. Drop only the omission branch of
+      // Schema.optional before conversion so an explicit Schema.NullOr survives.
+      const types = SchemaAST.isOptional(ast)
+        ? ast.types.filter((type) => !SchemaAST.isUndefined(type))
+        : ast.types;
+      result = copyAst(ast, { types: types.map(visit) });
       break;
+    }
     case "Suspend":
       result = copyAst(ast, { thunk: () => visit(ast.thunk()) });
       break;
@@ -161,13 +159,12 @@ const preserveDescriptions = (ast: SchemaAST.AST, inherited?: string): SchemaAST
 };
 
 /**
- * The input schema T3 advertises for a tool. Drops JSON noise that every thread pays for:
+ * The advertised input schema omits redundant details from every tool listing, including
  * `additionalProperties: true`, safe-integer bounds, nested `anyOf`, JSON-string fallbacks, and
- * the `null` branch of optional properties. A tagged union of objects becomes one object.
+ * implicit undefined on optional properties. A tagged union of objects becomes one object.
  * Decoding still uses the full schema, so each tag's own required fields still apply.
  */
 export const advertisedJsonSchema = (tool: Tool.Any) =>
   compact(
     Tool.getJsonSchemaFromSchema(Schema.make(preserveDescriptions(tool.parametersSchema.ast))),
-    false,
   ) as ReturnType<typeof Tool.getJsonSchema>;

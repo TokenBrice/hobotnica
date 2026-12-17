@@ -202,6 +202,8 @@ export default {
     "Подразумевано 3; прилагодите ограничењу вашег GLM Coding Plan-а (на пример 3-6).",
   "Executable path": "Путања извршне датотеке",
   "ACP Registry agent": "Агент из ACP регистра",
+  "Use glm or glm-acp-agent as the executable when saving a GLM API key.":
+    "Када чувате API кључ за GLM, користите извршну датотеку glm или glm-acp-agent.",
   "GLM executable path": "Путања извршне датотеке за GLM",
   "Extra args (optional)": "Додатни аргументи (опционо)",
   "GLM extra args": "Додатни аргументи за GLM",

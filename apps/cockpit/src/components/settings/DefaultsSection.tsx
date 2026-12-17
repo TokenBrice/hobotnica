@@ -56,7 +56,7 @@ export function DefaultsSection({
   const language = useLanguage();
   const providers = useCockpitStore((state) => state.providers);
   const settings = useCockpitStore((state) => state.settings);
-  const { savingField, runPatch } = useSettingsPatch(onActionError);
+  const { savingFields, runPatch } = useSettingsPatch(onActionError);
 
   const enabledProvidersWithModels = useMemo(
     () => providers.filter((provider) => provider.enabled && provider.models.length > 0),
@@ -101,7 +101,7 @@ export function DefaultsSection({
               aria-label={t("Default model")}
               title={currentModelDisplay?.localized ? currentModelDisplay.original : undefined}
               value={currentModelValue}
-              disabled={savingField === "defaultModelSelection"}
+              disabled={savingFields.has("defaultModelSelection")}
               onChange={(event) => {
                 const selection = decodeModelSelectionKey(event.target.value);
                 void runPatch("defaultModelSelection", { defaultModelSelection: selection });
@@ -149,7 +149,7 @@ export function DefaultsSection({
               id="settings-default-permissions"
               aria-label={t("Default permissions")}
               value={currentRuntimeMode}
-              disabled={savingField === "defaultRuntimeMode"}
+              disabled={savingFields.has("defaultRuntimeMode")}
               onChange={(event) => {
                 const nextMode = event.target.value as WireRuntimeMode;
                 void runPatch("defaultRuntimeMode", { defaultRuntimeMode: nextMode });
@@ -183,7 +183,7 @@ export function DefaultsSection({
               label={t("Default workspace mode")}
               value={currentEnvMode}
               options={ENV_MODE_OPTIONS}
-              disabled={savingField === "defaultThreadEnvMode"}
+              disabled={savingFields.has("defaultThreadEnvMode")}
               onSelect={(next) =>
                 void runPatch("defaultThreadEnvMode", { defaultThreadEnvMode: next })
               }
@@ -196,7 +196,7 @@ export function DefaultsSection({
           title={t("New worktrees fetch latest remote ref")}
           description={t("Fetch and branch from origin when creating isolated worktrees.")}
           checked={newWorktreesStartFromOrigin}
-          disabled={savingField === "newWorktreesStartFromOrigin"}
+          disabled={savingFields.has("newWorktreesStartFromOrigin")}
           onToggle={(nextChecked) => {
             void runPatch("newWorktreesStartFromOrigin", {
               newWorktreesStartFromOrigin: nextChecked,
@@ -213,7 +213,7 @@ export function DefaultsSection({
               label={t("Default interaction mode")}
               value={currentInteractionMode}
               options={INTERACTION_MODE_OPTIONS}
-              disabled={savingField === "defaultInteractionMode"}
+              disabled={savingFields.has("defaultInteractionMode")}
               onSelect={(next) =>
                 void runPatch("defaultInteractionMode", { defaultInteractionMode: next })
               }

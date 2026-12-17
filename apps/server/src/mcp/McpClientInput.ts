@@ -26,8 +26,8 @@ export class McpClientInput extends Context.Service<
 /**
  * "asked": the request went out with this call's answer, so the handler ends now and runs again
  * when the client calls back. "unavailable": this client cannot ask a person anything.
- * "unconfirmed": the client replied that the person accepted, and Hobotnica, which showed the
- * request to the person itself, has no approval from them for it.
+ * "unconfirmed": a thread client claimed acceptance without a matching in-app approval,
+ * including when its adapter cannot show the request.
  */
 export type Approval = "accepted" | "declined" | "unconfirmed" | "asked" | "unavailable";
 
@@ -44,28 +44,29 @@ const sentState = (requestState: string) => {
   return match === null ? { state: requestState } : { state: match[1]!, id: match[2]! };
 };
 
-/** The calling thread and where its requests are kept, when the call comes from a thread. */
+/** Only a thread needs a server-side record of the person's approval. */
 const threadRequests = Effect.gen(function* () {
-  const sessions = Option.getOrUndefined(yield* Effect.serviceOption(McpClientInput))?.sessions;
   const thread = Option.getOrUndefined(
     yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext),
   )?.thread;
-  return sessions === undefined || thread === undefined ? undefined : { sessions, thread };
+  if (thread === undefined) return undefined;
+  const sessions = Option.getOrUndefined(yield* Effect.serviceOption(McpClientInput))?.sessions;
+  return { sessions, thread };
 });
 
 /**
- * Ends the request `id` and reads the client's "accept" for it. Where the thread's adapter shows
- * Hobotnica's own requests, only the person's answer in the app, for this request and `state`, is
- * an approval, and a request that is gone has none. Any other client's reply is all there is.
+ * Consume the request even when the adapter cannot show it. Thread clients need the person's
+ * in-app approval for this request and state. Outside clients supply their own answer.
  */
 const accepted = Effect.fnUntraced(function* (id: string | undefined, state?: string) {
   const requests = yield* threadRequests;
   if (requests === undefined) return "accepted" as const;
   const { sessions, thread } = requests;
+  if (sessions === undefined) return "unconfirmed" as const;
   const request =
     id === undefined ? undefined : yield* sessions.takeApprovalRequest(thread.threadId, id);
   if (!(yield* sessions.areApprovalRequestsShown(thread.providerInstanceId))) {
-    return "accepted" as const;
+    return "unconfirmed" as const;
   }
   return request?.approved === true && (state === undefined || request.state === state)
     ? ("accepted" as const)
@@ -85,7 +86,7 @@ export const answered = Effect.fn("McpClientInput.answered")(function* (key: str
   const { state, id } = sentState(context.requestState);
   if (answer.action === "accept") return { state, answer: yield* accepted(id, state) };
   const requests = yield* threadRequests;
-  if (requests !== undefined && id !== undefined) {
+  if (requests?.sessions !== undefined && id !== undefined) {
     yield* requests.sessions.forgetApprovalRequest(requests.thread.threadId, id);
   }
   return { state, answer: "declined" as const };
@@ -119,7 +120,7 @@ export const askApproval = Effect.fn("McpClientInput.askApproval")(function* (in
   // left with the thread's MCP session too, so the adapter knows Hobotnica asked it and what it
   // names, and has where to leave the person's answer.
   const record =
-    requests === undefined
+    requests?.sessions === undefined
       ? Effect.undefined
       : requests.sessions.recordApprovalRequest(requests.thread.threadId, {
           message: input.message,
@@ -141,7 +142,7 @@ export const askApproval = Effect.fn("McpClientInput.askApproval")(function* (in
       // A request that ends without an answer is not an approval.
       Effect.catchCause(() => Effect.succeed("declined" as const)),
       Effect.ensuring(
-        requests === undefined || recorded === undefined
+        requests?.sessions === undefined || recorded === undefined
           ? Effect.void
           : requests.sessions.forgetApprovalRequest(requests.thread.threadId, recorded),
       ),
@@ -153,7 +154,7 @@ export const askApproval = Effect.fn("McpClientInput.askApproval")(function* (in
   const sent = context.requestState === undefined ? undefined : sentState(context.requestState);
   if (answer !== undefined && sent?.state === input.state) {
     if (answer.action === "accept") return yield* accepted(sent.id, sent.state);
-    if (requests !== undefined && sent.id !== undefined) {
+    if (requests?.sessions !== undefined && sent.id !== undefined) {
       yield* requests.sessions.forgetApprovalRequest(requests.thread.threadId, sent.id);
     }
     return "declined";

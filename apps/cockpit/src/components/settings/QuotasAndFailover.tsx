@@ -10,10 +10,7 @@ import { useEffect, useState } from "react";
 import { useLanguage, useT } from "../../i18n/index.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { describeModelDisplay, localizeOptionLabel } from "../../state/modelDisplay.ts";
-import {
-  formatResetCountdown,
-  QUOTA_LOW_REMAINING_THRESHOLD_PERCENT,
-} from "../../state/providerOptions.ts";
+import { QUOTA_LOW_REMAINING_THRESHOLD_PERCENT } from "../../state/providerOptions.ts";
 import { reasoningDescriptorFor } from "../../state/teamRosters.ts";
 import { errorMessageOf } from "../../state/valueHelpers.ts";
 import { QuotaMicroBars } from "../QuotaMicroBars.tsx";
@@ -28,10 +25,12 @@ const FAILOVER_MODE_HINTS: Readonly<Record<string, string>> = {
 };
 
 export function QuotasAndFailover({
+  active = true,
   settings,
   providers,
   onActionError,
 }: {
+  readonly active?: boolean;
   readonly settings: WireServerSettings;
   readonly providers: ReadonlyArray<WireProviderStatus>;
   readonly onActionError: (message: string | null) => void;
@@ -49,6 +48,7 @@ export function QuotasAndFailover({
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- refreshes server aggregates when provider quota snapshots change
   useEffect(() => {
+    if (!active) return;
     let cancelled = false;
     void Promise.resolve()
       .then(getQuotaPools)
@@ -66,7 +66,7 @@ export function QuotasAndFailover({
       cancelled = true;
     };
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- provider status changes invalidate the server aggregates
-  }, [getQuotaPools, providers]);
+  }, [active, getQuotaPools, providers]);
 
   const save = async (patch: Parameters<typeof updateSettings>[0]["patch"]) => {
     setSaving(true);
@@ -83,6 +83,39 @@ export function QuotasAndFailover({
   };
 
   const chain = settings.quotaFailoverChain ?? [];
+
+  const firstUnusedCandidate = (
+    provider: WireProviderStatus,
+    index: number,
+    model?: string,
+  ): WireModelSelection | undefined => {
+    const { instanceId } = provider;
+    const models = model === undefined ? provider.models : [{ slug: model }];
+    const used = chain.filter((entry, slot) => slot !== index && entry.instanceId === instanceId);
+    const available = models.find(
+      ({ slug }) => !used.some((entry) => entry.model === slug && !entry.options?.length),
+    );
+    if (available) return { instanceId, model: available.slug };
+
+    // A single-model provider can still offer distinct reasoning efforts.
+    for (const { slug } of models) {
+      const descriptor = reasoningDescriptorFor(provider, slug);
+      if (!descriptor) continue;
+      const choice = descriptor.options.find(
+        ({ id }) =>
+          !used.some(
+            (entry) =>
+              entry.model === slug &&
+              entry.options?.length === 1 &&
+              entry.options[0]?.id === descriptor.id &&
+              entry.options[0].value === id,
+          ),
+      );
+      if (choice)
+        return { instanceId, model: slug, options: [{ id: descriptor.id, value: choice.id }] };
+    }
+    return undefined;
+  };
 
   const updateChainSlot = (index: number, nextEntry: WireModelSelection | null) => {
     const nextChain = [...chain];
@@ -244,12 +277,9 @@ export function QuotasAndFailover({
                           const nextProvider = providers.find(
                             (candidate) => candidate.instanceId === nextInstanceId,
                           );
-                          const defaultModel = nextProvider?.models[0]?.slug;
-                          if (defaultModel === undefined) return;
-                          updateChainSlot(index, {
-                            instanceId: nextInstanceId,
-                            model: defaultModel,
-                          });
+                          const candidate =
+                            nextProvider && firstUnusedCandidate(nextProvider, index);
+                          if (candidate) updateChainSlot(index, candidate);
                         }}
                       >
                         <option value="">{t("None")}</option>
@@ -262,7 +292,7 @@ export function QuotasAndFailover({
                           <option
                             key={candidate.instanceId}
                             value={candidate.instanceId}
-                            disabled={candidate.models.length === 0}
+                            disabled={firstUnusedCandidate(candidate, index) === undefined}
                           >
                             {candidate.displayName ?? candidate.instanceId}
                           </option>
@@ -278,13 +308,13 @@ export function QuotasAndFailover({
                         value={entry?.model ?? ""}
                         disabled={saving || entry === null}
                         onChange={(event) => {
-                          if (entry === null) return;
-                          const nextModel = event.currentTarget.value;
-                          if (nextModel === "") return;
-                          updateChainSlot(index, {
-                            instanceId: entry.instanceId,
-                            model: nextModel,
-                          });
+                          if (!provider || !event.currentTarget.value) return;
+                          const candidate = firstUnusedCandidate(
+                            provider,
+                            index,
+                            event.currentTarget.value,
+                          );
+                          if (candidate) updateChainSlot(index, candidate);
                         }}
                       >
                         {entry === null ? <option value="">{t("Select provider")}</option> : null}
@@ -297,6 +327,10 @@ export function QuotasAndFailover({
                           <option
                             key={candidate.slug}
                             value={candidate.slug}
+                            disabled={
+                              provider !== null &&
+                              !firstUnusedCandidate(provider, index, candidate.slug)
+                            }
                             title={candidate.localized ? candidate.original : undefined}
                           >
                             {candidate.label}
@@ -398,12 +432,11 @@ export function QuotasAndFailover({
                   shortLabel: window.label,
                   paceTickRatio: null,
                   isWarning: window.remainingPercent <= QUOTA_LOW_REMAINING_THRESHOLD_PERCENT,
-                  resetCountdown: formatResetCountdown(
-                    window.nextResetAt === null
-                      ? undefined
-                      : new Date(window.nextResetAt).toISOString(),
-                    Date.now(),
-                  ),
+                  resetCountdown: null,
+                  resetsAt:
+                    active && window.nextResetAt !== null
+                      ? new Date(window.nextResetAt).toISOString()
+                      : null,
                 }))}
               />
             </div>

@@ -97,13 +97,16 @@ export const WorktreeMcpCleanupInput = Schema.Struct({
     Schema.Array(NodeId).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
   ),
   waveId: Schema.optionalKey(TrimmedNonEmptyString),
+  waveIds: Schema.optionalKey(
+    Schema.Array(TrimmedNonEmptyString).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
+  ),
   clientRequestId: Schema.optionalKey(OrchestratorMcpClientRequestId),
   deleteBranch: Schema.optionalKey(Schema.Boolean),
 }).check(
   Schema.makeFilter(
-    ({ threadId, taskIds, waveId }) =>
-      [threadId, taskIds, waveId].filter((selector) => selector !== undefined).length === 1 ||
-      "Pass exactly one of threadId, taskIds (1 to 20), or waveId.",
+    ({ threadId, taskIds, waveId, waveIds }) =>
+      [threadId, taskIds, waveId, waveIds].filter((selector) => selector !== undefined).length ===
+        1 || "Pass exactly one of threadId, taskIds, waveId, or waveIds.",
   ),
 );
 export type WorktreeMcpCleanupInput = typeof WorktreeMcpCleanupInput.Type;

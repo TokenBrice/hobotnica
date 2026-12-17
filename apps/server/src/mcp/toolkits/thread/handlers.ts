@@ -1,5 +1,6 @@
+import { stableStringify } from "@hobotnica/shared/relaySigning";
 import {
-  type CommandId,
+  CommandId,
   OrchestrationThreadSearchCursor,
   type RuntimeRequestId,
   ThreadId,
@@ -8,6 +9,8 @@ import {
   OrchestratorMcpFailure,
   type OrchestrationV2Command,
 } from "@hobotnica/contracts";
+import * as Digest from "effect/crypto/Digest";
+import * as Result from "effect/Result";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Schema from "effect/Schema";
 import * as DateTime from "effect/DateTime";
@@ -34,8 +37,25 @@ import {
   INVALID_USER_INPUT_ANSWERS_MESSAGE,
   normalizeUserInputAnswers,
 } from "../../../orchestration-v2/orchestrator/helpers.ts";
+import { questionAnswerProblem } from "../../../orchestration-v2/orchestrator/threadCommands.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
 import { ThreadToolkit } from "./tools.ts";
+
+// A retry replays the active turn's receipt. A different value must reach the dispatch lock.
+const outputCommandId = Effect.fnUntraced(function* (
+  threadId: ThreadId,
+  activeRunId: RunId | null,
+  json: string,
+) {
+  if (activeRunId === null) return yield* newCommandId();
+  const canonical = Result.try(() => stableStringify([threadId, activeRunId, JSON.parse(json)]));
+  if (Result.isFailure(canonical)) return yield* newCommandId();
+  const bytes = new TextEncoder().encode(canonical.success);
+  const digest = yield* Digest.Digest.use((crypto) => crypto.digestHex(Digest.sha256, bytes)).pipe(
+    Effect.provide(Digest.layerWebCrypto),
+  );
+  return CommandId.make(`mcp:output:${digest}`);
+});
 
 function queueEntry(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "messages">,
@@ -70,7 +90,9 @@ const readQuestion = Effect.fn("mcp.readQuestion")(function* (input: {
   threadId?: ThreadId | undefined;
   requestId: RuntimeRequestId;
 }) {
-  const context = yield* readThread(input.threadId, ["runtimeRequests", "turnItems"]);
+  const context = yield* readThread(input.threadId, ["runtimeRequests", "turnItems"], {
+    turnItemRequestIds: [input.requestId],
+  });
   const request = context.projection.runtimeRequests.find(
     (request) => request.id === input.requestId && request.kind === "user_input",
   );
@@ -271,25 +293,28 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     McpToolAccess.reads((input) =>
       Effect.gen(function* () {
         if (input.action === "list") {
-          const { projection } = yield* readThread(input.threadId, [
-            "runtimeRequests",
-            ...(input.includeQuestions ? ["turnItems" as const] : []),
-          ]);
+          const { projection, threads } = yield* readThread(input.threadId, ["runtimeRequests"], {
+            runtimeRequestStatuses: ["pending"],
+          });
           const requestIds = projection.runtimeRequests
             .filter((request) => request.kind === "user_input" && request.status === "pending")
             .map((request) => request.id);
-          const pending = new Set(requestIds);
+          if (!input.includeQuestions) return { requestIds };
+          if (requestIds.length === 0) return { requestIds, requests: [] };
+          const { turnItems } = yield* threads
+            .getProjectThreadRecords(
+              { projectId: projection.thread.projectId, threadId: projection.thread.id },
+              ["turnItems"],
+              { turnItemTypes: ["user_input_request"], turnItemRequestIds: requestIds },
+            )
+            .pipe(Effect.mapError(unavailable));
           return {
             requestIds,
-            ...(input.includeQuestions
-              ? {
-                  requests: projection.turnItems.flatMap((item) =>
-                    item.type === "user_input_request" && pending.has(item.requestId)
-                      ? [{ requestId: item.requestId, questions: item.questions }]
-                      : [],
-                  ),
-                }
-              : {}),
+            requests: turnItems.flatMap((item) =>
+              item.type === "user_input_request"
+                ? [{ requestId: item.requestId, questions: item.questions }]
+                : [],
+            ),
           };
         }
         const requestId = yield* required(input.requestId, "requestId");
@@ -301,7 +326,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       Effect.gen(function* () {
         const requestId = yield* required(input.requestId, "requestId");
         const rawAnswers = yield* required(input.answers, "answers");
-        const { threads, projection } = yield* readQuestion({
+        const { threads, projection, item, request } = yield* readQuestion({
           threadId: input.threadId,
           requestId,
         });
@@ -314,6 +339,13 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               }),
           ),
         );
+        const problem = questionAnswerProblem(
+          item.questions,
+          answers,
+          request.responseCapability.type,
+        );
+        if (problem !== undefined)
+          return yield* new OrchestratorMcpFailure({ code: "invalid_request", message: problem });
         const result = yield* threads
           .dispatch({
             type: "runtime-request.respond",
@@ -329,12 +361,12 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   ),
   hobotnica_submit_output: McpToolAccess.reportsAsCaller((input) =>
     Effect.gen(function* () {
-      const { scope, threads } = yield* readCaller();
-      if (scope.thread === undefined) return yield* unavailable();
+      const { caller, threads } = yield* readCaller();
+      if (caller === undefined) return yield* unavailable();
       return yield* threads
         .submitRunOutput({
-          threadId: scope.thread.threadId,
-          commandId: yield* newCommandId(),
+          threadId: caller.id,
+          commandId: yield* outputCommandId(caller.id, caller.activeRunId, input.json),
           json: input.json,
         })
         .pipe(
@@ -345,7 +377,9 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
                   // The agent wrote the value, so it is told what in it did not fit.
                   message: rejectionText(error),
                 })
-              : unavailable(),
+              : error._tag === "OrchestratorDispatchError" && error.reason === "invalid"
+                ? dispatchFailure(error)
+                : unavailable(),
           ),
         );
     }),

@@ -92,19 +92,19 @@ export function createLaunchSlice(
     pending: PendingLaunch,
     origin: MissionLaunchOrigin | null,
   ) => {
-    const { input } = pending;
+    const input = { ...pending.input, compactReceipt: true as const };
     const epoch = ctx.runtime.epoch;
     const replay = origin === null;
     const openResult = (threadId: string) =>
       openLaunched(threadId, input.projectId, pending.draft !== undefined, origin);
-    let current = pending;
+    let current: PendingLaunch = { ...pending, input };
     const markMayHaveCommitted = () => {
       if (epoch !== ctx.runtime.epoch || current.mayHaveCommitted) return;
       current = { ...current, mayHaveCommitted: true };
       rememberPendingLaunch(input.projectId, current);
     };
     set({ launchingThreadId: input.threadId });
-    rememberPendingLaunch(input.projectId, pending);
+    rememberPendingLaunch(input.projectId, current);
     try {
       let result;
       try {
@@ -144,7 +144,10 @@ export function createLaunchSlice(
       if (input.workspaceStrategy.type === "worktree") {
         deps.subscribeWorktreeSetup(result.threadId, {
           existingOnly:
-            result.resumed && !result.projection.runs.some((run) => run.status === "preparing"),
+            result.resumed &&
+            !("preparing" in result
+              ? result.preparing
+              : result.projection.runs.some((run) => run.status === "preparing")),
         });
       }
       return result;

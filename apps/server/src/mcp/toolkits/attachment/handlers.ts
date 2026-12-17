@@ -239,9 +239,7 @@ export const layer = McpToolAccess.toLayer(
         (input) => [input.threadId],
         (input) =>
           Effect.gen(function* () {
-            const { caller, projection, scope, threads } = yield* readThread(input.threadId, [
-              "messages",
-            ]);
+            const { caller, projection, scope, threads } = yield* readThread(input.threadId);
             if (projection.thread.archivedAt !== null)
               return yield* new OrchestratorMcpFailure({
                 code: "invalid_request",
@@ -271,10 +269,17 @@ export const layer = McpToolAccess.toLayer(
             const result = yield* Effect.gen(function* () {
               if (input.clientRequestId !== undefined && (yield* threads.hasReceipt(commandId)))
                 return yield* threads.sendToThread({ ...send, attachments: [] });
-              const uploaded = yield* resolveAttachmentReferences(
-                input.attachments ?? [],
-                projection.messages.flatMap((message) => message.attachments),
-              );
+              const requested = input.attachments ?? [];
+              const uploaded = requested.every(Claims.attachmentIsPendingUpload)
+                ? requested
+                : yield* threads.getProjectThreadRecords(send, ["messages"]).pipe(
+                    Effect.flatMap(({ messages }) =>
+                      resolveAttachmentReferences(
+                        requested,
+                        messages.flatMap((message) => message.attachments),
+                      ),
+                    ),
+                  );
               const localPaths = input.localPaths ?? [];
               if (localPaths.length === 0)
                 return yield* ThreadMessageIntake.sendToThread({ ...send, attachments: uploaded });
@@ -388,7 +393,7 @@ export const layer = McpToolAccess.toLayer(
                       })
                     : isThreadManagementError(error)
                       ? threadManagementFailure(error)
-                      : dispatchFailure(error),
+                      : dispatchFailure(error, { supportsClientRequestId: true }),
               ),
             );
             return {

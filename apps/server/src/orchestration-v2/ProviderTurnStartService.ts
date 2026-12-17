@@ -42,7 +42,7 @@ import {
   ThreadWorktreeRestore,
   WorktreeRecreateError,
 } from "../workspace/restoreMissingWorktree.ts";
-import type * as TaskFolders from "../workspace/TaskFolders.ts";
+import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import { exceededDispatchModeLimit, unrecordedContinuationModes } from "./DispatchModeLimit.ts";
@@ -418,6 +418,14 @@ export const layer: Layer.Layer<
           worktreeSetup: Effect.gen(function* () {
             const setupResult = yield* Effect.result(
               Effect.gen(function* () {
+                const access = yield* TaskFolders.projectCommandsForSetup(
+                  projection.thread.linkOrigin,
+                  message.createdBy === "agent"
+                    ? (message.senderThreadId ?? projection.thread.id)
+                    : undefined,
+                  projectionStore.getThreadShell,
+                );
+                if (access !== "permitted") return;
                 const setup = yield* setupScripts.runForThread({
                   threadId: projection.thread.id,
                   projectId: project.id,

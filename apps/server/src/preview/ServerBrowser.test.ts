@@ -26,6 +26,10 @@ import { beforeEach, expect, vi } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
+import { liveThreadShell, liveThreadsLayer } from "../mcp/McpToolAccess.testkit.ts";
+import { ProjectService } from "../project/ProjectService.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as Broker from "../mcp/PreviewAutomationBroker.ts";
 import * as Manager from "./Manager.ts";
 import * as ServerBrowser from "./ServerBrowser.ts";
@@ -245,6 +249,9 @@ const asSession = (providerSessionId: string) => ({
 });
 const dependencies = Layer.mergeAll(
   Broker.layer,
+  liveThreadsLayer,
+  Layer.mock(ProjectService)({}),
+  ServerSettings.layerTest(),
   Manager.layer,
   Layer.succeed(ServerEnvironment.ServerEnvironment, {
     getEnvironmentId: Effect.succeed(scope.environmentId),
@@ -1416,6 +1423,74 @@ it.effect("a restarted server removes the previous run's downloads and keeps its
   ).pipe(Effect.provide(dependencies)),
 );
 
+it.effect.each(["auto", "full-access"] as const)(
+  "checks upload paths and supplies only descriptor bytes in %s mode",
+  (runtimeMode) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { baseDir, worktreesDir } = yield* ServerConfig.ServerConfig;
+      const home = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      const stock = path.join(home, ".t3", "fixture");
+      const outside = path.join(home, "outside");
+      const nested = path.join(worktreesDir, "repo", "other", "fixture");
+      const escape = path.join(baseDir, "escape");
+      const hardlink = path.join(baseDir, "hardlink");
+      const report = path.join(baseDir, "report.txt");
+      const oversized = path.join(baseDir, "oversized");
+      yield* fs.makeDirectory(path.dirname(stock));
+      yield* fs.makeDirectory(path.dirname(nested), { recursive: true });
+      for (const file of [stock, outside, nested, report, oversized])
+        yield* fs.writeFileString(file, "fixture");
+      yield* fs.truncate(oversized, 50 * 1024 * 1024);
+      yield* fs.symlink(outside, escape);
+      const linked = path.join(baseDir, "linked");
+      yield* fs.writeFileString(linked, "fixture");
+      yield* fs.link(linked, hardlink);
+      yield* Layer.build(
+        ServerBrowser.layer.pipe(
+          Layer.provide(
+            Layer.mock(ThreadManagementService)({
+              getThreadShell: (id) =>
+                Effect.succeed({ ...liveThreadShell(id, { runtimeMode }), worktreePath: baseDir }),
+            }),
+          ),
+        ),
+      ).pipe(Effect.provideService(HostProcess.HomeDirectory, home));
+      const { broker, tabId } = yield* ready;
+      const setFiles = vi.fn(async (_files: unknown) => {});
+      yield* Effect.promise(() =>
+        contexts[0]!.page.emitAsync("filechooser", {
+          isMultiple: () => true,
+          element: () => fileChooserElement(""),
+          setFiles,
+        }),
+      );
+      const upload = (paths: string[]) =>
+        broker.invoke<void>({ scope, tabId, operation: "upload", input: { paths } });
+      const forbidden = [stock, oversized, hardlink];
+      if (runtimeMode === "auto") forbidden.push(outside, escape, nested);
+      for (const file of forbidden) {
+        expect(yield* upload([report, file]).pipe(Effect.flip)).toMatchObject({
+          _tag: "PreviewAutomationExecutionError",
+        });
+      }
+      expect(setFiles).not.toHaveBeenCalled();
+      const full = runtimeMode === "full-access";
+      yield* upload([full ? outside : report]);
+      expect(setFiles).toHaveBeenCalledExactlyOnceWith(
+        [
+          {
+            name: full ? "outside" : "report.txt",
+            mimeType: full ? "application/octet-stream" : "text/plain",
+            buffer: Buffer.from("fixture"),
+          },
+        ],
+        expect.anything(),
+      );
+    }).pipe(Effect.provide(dependencies)),
+);
+
 it.effect("reports the latest file picker and uploads through the broker", () =>
   Effect.gen(function* () {
     const { broker, tabId } = yield* ready;
@@ -1443,7 +1518,15 @@ it.effect("reports the latest file picker and uploads through the broker", () =>
       input: {},
     });
     expect((yield* status).fileChooser).toEqual({ multiple: false, accept: ".csv" });
-    const absolute = (yield* Path.Path).resolve("report.csv");
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const { baseDir, secretsDir, dbPath } = yield* ServerConfig.ServerConfig;
+    const absolute = path.join(baseDir, "report.csv");
+    yield* fs.writeFileString(absolute, "a,b");
+    const secret = path.join(secretsDir, "owner-token.bin");
+    yield* fs.makeDirectory(secretsDir, { recursive: true });
+    yield* fs.writeFileString(secret, "fixture");
+    yield* fs.writeFileString(dbPath, "fixture");
     const upload = (paths: string[]) =>
       broker.invoke<void>({ scope, tabId, operation: "upload", input: { paths } });
     expect(yield* upload(["relative.csv"]).pipe(Effect.flip)).toMatchObject({
@@ -1452,12 +1535,20 @@ it.effect("reports the latest file picker and uploads through the broker", () =>
     expect(yield* upload([absolute, absolute]).pipe(Effect.flip)).toMatchObject({
       reason: "This file picker accepts one file.",
     });
+    for (const file of [secret, dbPath]) {
+      expect(yield* upload([file]).pipe(Effect.flip)).toMatchObject({
+        _tag: "PreviewAutomationExecutionError",
+      });
+    }
     yield* upload([absolute]);
     expect(firstFiles).not.toHaveBeenCalled();
     // The picker gets what is left of the request's 15s deadline.
-    expect(secondFiles).toHaveBeenCalledExactlyOnceWith([absolute], {
-      timeout: expect.any(Number),
-    });
+    expect(secondFiles).toHaveBeenCalledExactlyOnceWith(
+      [{ name: "report.csv", mimeType: "text/csv", buffer: Buffer.from("a,b") }],
+      {
+        timeout: expect.any(Number),
+      },
+    );
     const [[, { timeout }]] = secondFiles.mock.calls as unknown as [[unknown, { timeout: number }]];
     expect(timeout).toBeGreaterThan(0);
     expect(timeout).toBeLessThanOrEqual(15_000);

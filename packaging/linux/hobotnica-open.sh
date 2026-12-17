@@ -321,20 +321,55 @@ fi
 LAUNCH_URL="$BASE_URL"
 MINTED_URL="$(mint_launch_url || true)"
 if [[ -n "$MINTED_URL" ]]; then LAUNCH_URL="$MINTED_URL"; fi
-if [[ -n "$THREAD_ID" && -n "$RESOLVED_NODE_BIN" ]]; then
-  LAUNCH_URL="$("$RESOLVED_NODE_BIN" -p '
-    const url = new URL(process.argv[1]);
-    const fragment = new URLSearchParams(url.hash.slice(1));
-    fragment.set("thread", process.argv[2]);
-    url.hash = fragment.toString();
-    url.href;
-  ' -- "$LAUNCH_URL" "$THREAD_ID")"
-elif [[ "$NEEDS_YOU" == 1 ]]; then
+if [[ -z "$THREAD_ID" && "$NEEDS_YOU" == 1 ]]; then
   if [[ "$LAUNCH_URL" == *'#'* ]]; then
     LAUNCH_URL+='&attention=oldest'
   else
     LAUNCH_URL+='#attention=oldest'
   fi
+fi
+
+# Neither the URL rewriter nor Chrome may receive the nonce through argv.
+if [[ -n "$MINTED_URL" || -n "$THREAD_ID" ]]; then
+  if [[ -z "$RESOLVED_NODE_BIN" ]]; then
+    printf 'Error: Node.js is required for a private browser launch.\n' >&2
+    exit 1
+  fi
+  LAUNCH_URL="$(umask 077; "$RESOLVED_NODE_BIN" --input-type=module -e '
+    import { randomUUID } from "node:crypto";
+    import * as fs from "node:fs";
+    import { join } from "node:path";
+    import { pathToFileURL } from "node:url";
+
+    const [profile, thread] = process.argv.slice(1);
+    const url = new URL(fs.readFileSync(0, "utf8").trim());
+    const fragment = new URLSearchParams(url.hash.slice(1));
+    if (thread) {
+      fragment.set("thread", thread);
+      url.hash = fragment.toString();
+    }
+    if (!fragment.has("nonce")) {
+      process.stdout.write(url.href);
+    } else {
+      const dir = fs.lstatSync(profile);
+      if (!dir.isDirectory() || dir.uid !== process.getuid() || (dir.mode & 0o7777) !== 0o700) {
+        throw new Error("Expected a private 0700 Chrome profile");
+      }
+      // Chrome replaces the launcher, so retire expired redirects at the next launch.
+      const cutoff = Date.now() - 5 * 60_000;
+      for (const name of fs.readdirSync(profile)) {
+        if (!/^launch-[a-f0-9-]{36}\.html$/.test(name)) continue;
+        const file = join(profile, name);
+        const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+        if (stat?.isFile() && stat.mtimeMs < cutoff) fs.rmSync(file, { force: true });
+      }
+      const file = join(profile, `launch-${randomUUID()}.html`);
+      const target = JSON.stringify(url.href).replaceAll("<", "\\u003c");
+      fs.writeFileSync(file, `<!doctype html><meta charset="utf-8"><script>location.replace(${target})</script>`,
+        { mode: 0o600, flag: "wx" });
+      process.stdout.write(pathToFileURL(file).href);
+    }
+  ' -- "$PROFILE_DIR" "$THREAD_ID" <<<"$LAUNCH_URL")"
 fi
 
 CHROME_ARGS=(

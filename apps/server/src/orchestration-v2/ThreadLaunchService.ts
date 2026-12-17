@@ -362,31 +362,6 @@ const make = Effect.gen(function* () {
         cause,
       });
 
-  /**
-   * Whether the project's own code may run for this preparation. An agent has it run only from a
-   * thread in Full access: the thread it asked from, or the one being prepared when it named
-   * none, whose modes whoever asked could not set above their own. Asked again before each piece
-   * of the project's code, since fetching and checking out in between can take minutes.
-   */
-  const projectCommandsFor = Effect.fn("ThreadLaunchService.projectCommandsFor")(function* (
-    input: PreparationInput,
-    threadId: ThreadId,
-  ) {
-    if (input.askedByAgent === undefined)
-      return TaskFolders.projectCommandsForLink(input.linkOrigin);
-    const live = (id: ThreadId) =>
-      threads.getThreadShell(id).pipe(
-        Effect.map((shell) => (shell === null || shell.deletedAt !== null ? null : shell)),
-        Effect.orElseSucceed(() => null),
-      );
-    const asker = yield* live(input.askedByAgent.threadId ?? threadId);
-    // A thread that cannot be read might be below Full access, the one that asked included.
-    return TaskFolders.projectCommandsForAgent(
-      input.linkOrigin,
-      asker ?? { runtimeMode: "approval-required", interactionMode: "default" },
-    );
-  });
-
   // Who sent a run's message asked for the run; preparing it again asks for the same run.
   const askedByAgent = (
     thread: Pick<OrchestrationV2ThreadProjection["thread"], "createdBy">,
@@ -757,7 +732,11 @@ const make = Effect.gen(function* () {
         fiber: yield* Effect.fiber,
       });
     }
-    const projectCommandsNow = projectCommandsFor(input, threadId);
+    const projectCommandsNow = TaskFolders.projectCommandsForSetup(
+      input.linkOrigin,
+      input.askedByAgent === undefined ? undefined : (input.askedByAgent.threadId ?? threadId),
+      threads.getThreadShell,
+    );
     return yield* Effect.gen(function* () {
       const initialMessage = input.initialMessage;
       const generateBranchNameFor = Effect.fn("ThreadLaunchService.generateBranchNameFor")(
@@ -965,12 +944,6 @@ const make = Effect.gen(function* () {
         yield* setupTracker.stageStatus(threadId, "checkout", "running");
         let submoduleProgressReportedAt = Number.NEGATIVE_INFINITY;
         const progress: GitVcsDriver.CreateWorktreeProgress = {
-          onWorktreeClaimed: (path) =>
-            Effect.sync(() => {
-              createdWorktreePath = path;
-              // A task folder has already claimed its branch name.
-              createdBranch ??= branch;
-            }),
           onCheckoutProgress: (progress) =>
             setupTracker.stage(threadId, "checkout", { percent: progress.percent }),
           onSubmodulesStarted: () =>
@@ -1014,7 +987,16 @@ const make = Effect.gen(function* () {
                     baseRefName,
                     path: null,
                   },
-                  { progress },
+                  {
+                    progress: {
+                      ...progress,
+                      onWorktreeClaimed: (path) =>
+                        Effect.sync(() => {
+                          createdWorktreePath = path;
+                          createdBranch = branch;
+                        }),
+                    },
+                  },
                 )
                 .pipe(
                   Effect.catchIf(
@@ -1054,15 +1036,22 @@ const make = Effect.gen(function* () {
                 })
                 .pipe(
                   Effect.map((created) => {
-                    createdBranchIn = created.createdBranchIn;
+                    if (created.createdWorktree) {
+                      createdTaskFolder = created.taskFolder.root;
+                      createdWorktreePath = created.taskFolder.projectPath;
+                      createdBranch = created.branch;
+                      createdBranchIn = created.createdBranchIn;
+                    }
                     return { path: created.taskFolder.projectPath, refName: created.branch };
                   }),
                   Effect.mapError(mapError(input, "provision-worktree", threadId)),
                 );
         worktreePath = worktree.path;
         branch = worktree.refName;
-        createdWorktreePath = worktreePath;
-        createdBranch = branch;
+        if (taskPlan === null) {
+          createdWorktreePath = worktreePath;
+          createdBranch = branch;
+        }
         yield* setupTracker.update(threadId, (snapshot) => ({
           ...snapshot,
           worktreePath,

@@ -446,7 +446,7 @@ describe("wave page hints", () => {
   it("name both full reads", () => {
     assert.equal(
       WAVE_PAGE_NEXT_TRUNCATED,
-      "Members with summaryTruncated show excerpts and may omit detail such as structuredResult; read one in full with task_status({ taskId }) or task_status({ waveId, seatIndex }).",
+      "Rows with summaryTruncated may omit structuredResult. Read one in full with task_status({ taskId }) or task_status({ waveId, seatIndex }).",
     );
     assert.equal(
       wavePageUnlisted(0),

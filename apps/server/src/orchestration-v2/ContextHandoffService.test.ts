@@ -348,6 +348,40 @@ it.effect("portable fork history keeps history past a restarted scheduled fresh 
   }),
 );
 
+it("omits unfinished messages and sanitizes the parent digest", () => {
+  const item = runlessMessageItem({
+    role: "assistant",
+    id: "digest",
+    text: "finished secret-ref:0123456789abcdef0123456789abcdef",
+    ordinal: 1,
+  });
+  if (item.type !== "assistant_message") throw new Error("Expected an assistant item");
+  const digest = ContextHandoffService.makeParentDigest({
+    runs: [],
+    attempts: [],
+    turnItems: [
+      item,
+      {
+        ...item,
+        id: TurnItemId.make("partial"),
+        ordinal: 2,
+        text: "partial",
+        phase: "partial_answer",
+      },
+      {
+        ...item,
+        id: TurnItemId.make("unfinished"),
+        ordinal: 3,
+        text: "unfinished",
+        status: "running",
+      },
+    ],
+  });
+  assert.include(digest, "finished [redacted]");
+  assert.notInclude(digest, "partial");
+  assert.notInclude(digest, "unfinished");
+});
+
 it.effect("pins only completed runs before the requester above the latest started clear", () =>
   Effect.gen(function* () {
     const prior = RunId.make("run:prior");

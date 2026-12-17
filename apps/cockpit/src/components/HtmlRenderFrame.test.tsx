@@ -205,6 +205,41 @@ describe("HtmlRenderFrame interactive boards", () => {
     ]);
   });
 
+  it("retires a failed reload's board until the retry is ready and keeps the operator note", async () => {
+    useCockpitStore.getState().setBoardOperatorNote(BOARD_KEY, "Keep this note");
+    await mount();
+    const port = createFakePort();
+    await bindDocument(port);
+    await boardReady();
+    await selectionChanged([{ id: "a", state: "pick" }]);
+    expect(strip()?.querySelector("textarea")?.value).toBe("Keep this note");
+
+    const retry = Promise.withResolvers<{ relativeUrl: string; expiresAt: number }>();
+    vi.mocked(useCockpitStore.getState().mintAssetUrl)
+      .mockRejectedValueOnce(new Error("Reload failed"))
+      .mockReturnValueOnce(retry.promise);
+    await act(async () => button("Reload")!.click());
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Reload failed");
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(strip()).toBeNull();
+    expect(port.closed).toBe(true);
+
+    act(() => button("Retry")!.click());
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(strip()).toBeNull();
+    await act(async () => {
+      retry.resolve({ relativeUrl: "/api/assets/retry/board.html", expiresAt: 1_900_000_000_000 });
+    });
+    const iframe = container.querySelector("iframe")!;
+    expect(iframe.src).toContain("/api/assets/retry/board.html");
+    Object.defineProperty(iframe, "contentWindow", { value: frameWindow, configurable: true });
+    await bindDocument(createFakePort());
+    expect(strip()).toBeNull();
+    await boardReady();
+    expect(strip()?.textContent).toContain("Shortlisted: 1");
+    expect(strip()?.querySelector("textarea")?.value).toBe("Keep this note");
+  });
+
   it("revokes a bound port that stops answering liveness pings", async () => {
     useCockpitStore.getState().setBoardSelection(BOARD_KEY, [{ id: "a", state: "pick" }]);
     await mount();

@@ -14,6 +14,8 @@ import {
   ORCHESTRATION_PROTOCOL_HEADER,
   ORCHESTRATION_PROTOCOL_VERSION_TEXT,
 } from "@hobotnica/contracts";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -428,6 +430,43 @@ describe("LocalAuth", () => {
         expect(yield* localAuth.exchangeLaunchNonce(nonce!)).toBe(false);
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, nodeCryptoLayer))),
+  );
+
+  it.effect.each([
+    { uid: (HostProcess.UserId.defaultValue() ?? 0) + 1, allow: false, status: 403 },
+    { uid: undefined, allow: false, status: 403 },
+    { uid: undefined, allow: true, status: 200 },
+  ])(
+    "checks the Linux TCP peer before creating a session ($uid, allow=$allow)",
+    ({ uid, allow, status }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped();
+        yield* Effect.gen(function* () {
+          const auth = yield* LocalAuth.LocalAuth;
+          const http = yield* HttpClient.HttpClient;
+          const { nonce } = yield* auth.issueLaunchNonce();
+          for (const payload of [{ nonce }, { token: yield* LocalAuth.readOwnerToken() }]) {
+            const response = yield* http.post("/api/auth/session", {
+              body: HttpBody.jsonUnsafe(payload),
+            });
+            expect(response.status).toBe(status);
+            if (!allow) expect(response.headers["set-cookie"]).toBeUndefined();
+          }
+          expect(yield* auth.exchangeLaunchNonce(nonce)).toBe(!allow);
+        }).pipe(
+          Effect.provide(makeServedHttpLayer(baseDir)),
+          Effect.provideService(HostProcess.UserId, uid),
+          Effect.provideService(HostProcess.Platform, "linux"),
+          Effect.provide(
+            ConfigProvider.layer(
+              ConfigProvider.fromEnv({
+                env: { HOBOTNICA_ALLOW_NON_LOOPBACK: allow ? "1" : "0" },
+              }),
+            ),
+          ),
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect(

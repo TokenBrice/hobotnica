@@ -27,6 +27,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import { resolveRuntimeCwd } from "../RuntimePolicy.ts";
 import { makeRootRunScope } from "../RunScope.ts";
 import { pendingRootNode, pendingRunAttempt } from "./runStart.ts";
 import { isNativeMaintenanceCommand } from "../CommandPolicy.ts";
@@ -651,19 +652,17 @@ export const makeMessageSteering = (ctx: MessageSteeringDeps) => {
         replacementProviderSessionId: nextProviderSessionId,
       };
     }
-    const resolvedRuntimePolicy = yield* runtimePolicy
-      .resolve({ thread: input.projection.thread, modelSelection: input.modelSelection })
-      .pipe(mapDispatchError(input.command));
+    const resolvedCwd = yield* resolveRuntimeCwd(runtimePolicy, {
+      thread: input.projection.thread,
+      modelSelection: input.modelSelection,
+    }).pipe(mapDispatchError(input.command));
     const checkpointScope = yield* makeRootRunScope({
       idAllocator,
       threadId: input.command.threadId,
       runId: targetRun.id,
       rootNodeId: nextRootNodeId,
       providerThreadId: restartProviderThread.id,
-      cwd:
-        resolvedRuntimePolicy.cwd ??
-        input.projection.thread.worktreePath ??
-        session.providerSession.cwd,
+      cwd: resolvedCwd ?? input.projection.thread.worktreePath ?? session.providerSession.cwd,
       createdAt: now,
     }).pipe(mapDispatchError(input.command));
     const restartedRun: OrchestrationV2Run = {

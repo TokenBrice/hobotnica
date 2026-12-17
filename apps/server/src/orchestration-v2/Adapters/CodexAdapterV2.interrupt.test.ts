@@ -354,7 +354,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
   );
 
   // A completed turn asks Codex which retained commands still have a live terminal.
-  const backgroundTerminalLive = (id: number) => [
+  const backgroundTerminalLive = (id: number, exited = false) => [
     {
       type: "expect_outbound" as const,
       label: "list-live-background-terminals",
@@ -367,13 +367,18 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     {
       type: "emit_inbound" as const,
       label: "list-live-background-terminals",
-      frame: { id, result: { data: [{ processId: "4242" }], nextCursor: null } },
+      frame: { id, result: { data: exited ? [] : [{ processId: "4242" }], nextCursor: null } },
     },
   ];
 
-  it.effect.each([false, true])(
-    "keeps commands interrupted after native thread closure (persistent tool: %s)",
-    (retainContext) =>
+  it.effect.each([
+    { retainContext: false, exited: false },
+    { retainContext: true, exited: false },
+    { retainContext: false, exited: true },
+    { retainContext: true, exited: true },
+  ])(
+    "ignores command results after native thread closure (persistent tool: $retainContext, exited: $exited)",
+    ({ retainContext, exited }) =>
       Effect.gen(function* () {
         const notification = (method: string, params: unknown) => ({
           type: "emit_inbound" as const,
@@ -414,7 +419,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             ...backgroundExecTranscript.entries.slice(0, -2),
             ...(retainContext ? [monitor("inProgress")] : []),
             backgroundExecTranscript.entries.at(-2)!,
-            ...backgroundTerminalLive(4),
+            ...backgroundTerminalLive(4, exited),
             ...unsubscribe(5),
             ...unsubscribe(6, [notification("thread/closed", { threadId: "unrelated-thread" })]),
             ...unsubscribe(7, [closed]),
@@ -429,13 +434,14 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             ]),
           ],
         });
+        const stoppedStatus = exited ? "cancelled" : "interrupted";
         const interrupted = yield* Deferred.make<void>();
         const monitorCompleted = yield* Deferred.make<void>();
         const harness = yield* makeCodexReplayHarness(transcript, (event) => {
           if (event.type !== "turn_item.updated") return Effect.void;
           if (
             event.turnItem.nativeItemRef?.nativeId === BG_COMMAND_ITEM &&
-            event.turnItem.status === "interrupted"
+            event.turnItem.status === stoppedStatus
           ) {
             return Deferred.succeed(interrupted, undefined);
           }
@@ -455,10 +461,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         );
         yield* harness.firstTerminal;
         const unload = harness.runtime.unloadThread!({ providerThread: harness.providerThread });
+        if (exited) yield* Deferred.await(interrupted);
         yield* unload;
-        assert.isTrue(yield* harness.hasPendingBackgroundWork);
+        assert.equal(yield* harness.hasPendingBackgroundWork, !exited || retainContext);
         yield* unload;
-        assert.isTrue(yield* harness.hasPendingBackgroundWork);
+        assert.equal(yield* harness.hasPendingBackgroundWork, !exited || retainContext);
         yield* unload;
         assert.equal(yield* harness.hasPendingBackgroundWork, retainContext);
         yield* Deferred.await(interrupted);
@@ -482,8 +489,8 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             continuations: harness.continuationRequests.length,
           },
           {
-            items: ["running", "interrupted"],
-            nodes: ["running", "interrupted"],
+            items: ["running", stoppedStatus],
+            nodes: ["running", stoppedStatus],
             roots: ["completed"],
             continuations: 0,
           },
@@ -1408,6 +1415,57 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     }).pipe(provideAdapterTestServices),
   );
 
+  it.effect("settles a child that started and ended before spawn registration", () =>
+    Effect.gen(function* () {
+      const entries = interruptSubagentCommandTranscript.entries;
+      const spawn = entries.findIndex(
+        (entry) =>
+          entry.type === "emit_inbound" &&
+          entry.label === "item/completed/subAgentActivity-started",
+      );
+      const completed = (threadId: string, id: string, status: "completed" | "interrupted") => ({
+        type: "emit_inbound" as const,
+        label: "completed-" + id,
+        frame: {
+          method: "turn/completed",
+          params: { threadId, turn: makeCodexReplayTurn({ id, status }) },
+        },
+      });
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: "child-completion-before-spawn",
+          entries: [
+            ...entries.slice(0, spawn),
+            entries[spawn + 1]!,
+            completed(INTERRUPT_CHILD_NATIVE_THREAD, INTERRUPT_CHILD_NATIVE_TURN, "completed"),
+            entries[spawn]!,
+            completed(INTERRUPT_NATIVE_THREAD, INTERRUPT_NATIVE_TURN, "interrupted"),
+          ],
+        }),
+      );
+      yield* harness.runtime.startTurn(
+        makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("early-child"),
+          text: INTERRUPT_PROMPT,
+        }),
+      );
+      yield* harness.firstTerminal;
+      assert.deepEqual(
+        harness.events.flatMap((e) =>
+          e.type === "provider_turn.updated" &&
+          e.providerTurn.nativeTurnRef?.nativeId === INTERRUPT_CHILD_NATIVE_TURN
+            ? [e.providerTurn.status]
+            : [],
+        ),
+        ["running", "completed"],
+      );
+      assert.equal(harness.terminalEvents()[0]?.status, "interrupted");
+    }).pipe(provideAdapterTestServices),
+  );
+
   const rootCompletionIndex = interruptSubagentCommandTranscript.entries.findIndex(
     (entry) => entry.type === "emit_inbound" && entry.label === "turn/completed/root",
   );
@@ -1636,6 +1694,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
 
   it.effect.each([
     "Codex completes it later",
+    "Codex completes it after the first Stop fails",
     "its thread is unloaded",
     "Codex completes it after the session's Stop deadline",
     "Codex completes it after a second Stop fails",
@@ -1682,7 +1741,10 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               label: "turn/interrupt",
               // A slow acknowledgement leaves the adapter's own wait running past the deadline.
               ...(pastDeadline ? { afterMs: 6_000 } : {}),
-              frame: { id: 4, result: {} },
+              frame:
+                ending === "Codex completes it after the first Stop fails"
+                  ? { id: 4, error: { code: -32603, message: "internal error" } }
+                  : { id: 4, result: {} },
             },
             ...(ending === "its thread is unloaded"
               ? ([

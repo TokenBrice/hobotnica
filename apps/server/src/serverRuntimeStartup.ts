@@ -37,6 +37,7 @@ import * as ThreadLaunch from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "./project/ProjectService.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
+import { AutomaticPullTarget } from "./vcs/GitVcsDriverCore.process.ts";
 import { VcsAutomaticFetchInterval } from "./vcs/VcsAutomaticFetchInterval.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
@@ -184,9 +185,25 @@ export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
           return;
         }
 
-        if (status.behindCount <= 0) return;
+        const { branch } = status;
+        if (status.behindCount <= 0 || !branch) return;
+        const oid = yield* git.readStatusRefreshRefs(cwd, { branch });
+        if (!oid) return;
+        const local = yield* git.statusDetailsLocal(cwd, { includeBranchChanges: false });
+        if (
+          !local.isRepo ||
+          !local.isDefaultBranch ||
+          local.branch !== branch ||
+          !local.hasUpstream ||
+          local.hasWorkingTreeChanges ||
+          local.aheadCount > 0 ||
+          local.behindCount <= 0
+        )
+          return;
 
-        const result = yield* git.pullCurrentBranch(cwd);
+        const result = yield* git
+          .pullCurrentBranch(cwd)
+          .pipe(Effect.provideService(AutomaticPullTarget, { branch, oid }));
         yield* Effect.logDebug("Automatic project pull completed", {
           cwd,
           status: result.status,

@@ -922,10 +922,7 @@ export function* makeClaudeSessionState(
   // A gateway's relative reset counts from the result's arrival, not its replay.
   const bufferedResultArrivals = new WeakMap<SDKMessage, DateTime.Utc>();
   const wakeBuffers = yield* Ref.make(
-    new Map<
-      string,
-      { readonly messages: ReadonlyArray<SDKMessage>; readonly detail: string | null }
-    >(),
+    new Map<string, { readonly messages: Array<SDKMessage>; readonly detail: string | null }>(),
   );
   // Wake results lack task ids and can follow queued prompts; retain reports for one user turn.
   // Keep report stamps atomic with turn changes.

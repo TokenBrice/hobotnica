@@ -7,6 +7,7 @@ import {
   type ProviderRuntimeModeLimit,
   type ServerProvider,
   type ServerProviderUpdateState,
+  type ServerProviderWorkspaceSnapshot,
 } from "@hobotnica/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -60,6 +61,17 @@ import type { ProviderSnapshotSource } from "./builtInProviderCatalog.ts";
 export type ProviderMaintenanceActionKind = "update";
 
 export const PROVIDER_CHANGE_CAPACITY = 32;
+
+export function workspaceSnapshotReady(
+  snapshot: ServerProviderWorkspaceSnapshot | undefined,
+  nowMs: number,
+) {
+  return (
+    snapshot !== undefined &&
+    !isProviderWorkspaceSnapshotPending(snapshot) &&
+    isProviderWorkspaceSnapshotCurrent(snapshot, nowMs)
+  );
+}
 
 export class ProviderRegistry extends Context.Service<
   ProviderRegistry,
@@ -1251,9 +1263,7 @@ export const layer = Layer.effect(
         !provider.enabled ||
         (!input.fresh &&
           !input.rescan &&
-          scannedFrom &&
-          !isProviderWorkspaceSnapshotPending(scannedFrom) &&
-          isProviderWorkspaceSnapshotCurrent(scannedFrom, DateTime.toEpochMillis(now)))
+          workspaceSnapshotReady(scannedFrom, DateTime.toEpochMillis(now)))
       ) {
         return providers;
       }

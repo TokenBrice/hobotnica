@@ -1,3 +1,4 @@
+import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import {
   authScopeRequiredResponse,
   type AuthEnvironmentScope,
@@ -14,6 +15,7 @@ import {
   type EnvironmentResourceNotFoundReason,
   EnvironmentScopeRequiredError,
 } from "@hobotnica/contracts";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { causeErrorTag } from "@hobotnica/shared/observability";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -24,6 +26,7 @@ import * as HttpEffect from "effect/http/HttpEffect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
+import { verifyLoopbackPeerUid } from "../bridge/loopbackPeerUid.ts";
 import * as ServerConfig from "../config.ts";
 import { requestUrl } from "../requestUrl.ts";
 import { buildLaunchUrl, resolveLocalOrigin } from "../startupAccess.ts";
@@ -178,6 +181,15 @@ export const layerAuthenticatedAuth = Layer.effect(
   }),
 );
 
+function verifySessionPeer(request: HttpServerRequest.HttpServerRequest, uid: number | undefined) {
+  const socket = NodeHttpServerRequest.toIncomingMessage(request).socket;
+  if (socket?.destroyed) return Effect.succeed(false);
+  // Unix control sockets and in-memory requests have no TCP port.
+  if (socket?.remotePort === undefined && socket?.localPort === undefined)
+    return Effect.succeed(true);
+  return Effect.promise(() => verifyLoopbackPeerUid(socket, uid));
+}
+
 export const layer = HttpApiBuilder.group(
   EnvironmentHttpApi,
   "auth",
@@ -190,6 +202,10 @@ export const layer = HttpApiBuilder.group(
           Effect.provideService(ServerConfig.ServerConfig, maybeConfig.value),
         )
       : undefined;
+
+    const verifyTcpPeer =
+      (yield* HostProcess.Platform) === "linux" && !loopbackPolicy?.allowNonLoopback;
+    const uid = yield* HostProcess.UserId;
 
     return handlers
       .handle(
@@ -211,6 +227,13 @@ export const layer = HttpApiBuilder.group(
             if (!check.ok) {
               return LoopbackGuard.rejectionResponse(check);
             }
+          }
+
+          if (verifyTcpPeer && !(yield* verifySessionPeer(request, uid))) {
+            return HttpServerResponse.jsonUnsafe(
+              { error: "unverified_peer", message: "Cannot verify the local session peer." },
+              { status: 403, headers: { "cache-control": "no-store" } },
+            );
           }
 
           const { nonce, token } = args.payload;

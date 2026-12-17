@@ -56,14 +56,14 @@ const OrchestratorCapabilitiesTool = Tool.make("orchestrator_capabilities", {
 
 const DelegateWaveTool = Tool.make("delegate_wave", {
   description:
-    "Start parallel children from tasks, or a roster with brief, seatBriefs, or tasks. Wakes on finish.",
+    "Run parallel tasks or a roster with brief, seatBriefs or tasks. Wakes on finish. Reuse a stable clientRequestId for retries.",
   parameters: OrchestratorMcpDelegateWaveInput,
   success: OrchestratorMcpDelegateWaveResult,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies,
 })
-  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.Idempotent, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const DelegateTaskTool = Tool.make("delegate_task", {

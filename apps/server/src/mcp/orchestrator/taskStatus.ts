@@ -1,4 +1,5 @@
 import {
+  MAX_WAVE_SEATS,
   type RunId,
   type NodeId,
   type OrchestratorMcpFailure,
@@ -36,7 +37,8 @@ import {
 } from "../McpInvocationContext.ts";
 import { resolveInteractionMode, resolveRuntimeMode } from "../delegatedTaskModes.ts";
 import {
-  WAVE_PAGE_MAX_MEMBERS,
+  WAVE_PAGE_MAX_DETAIL,
+  WAVE_PAGE_DETAIL_HINT,
   WAVE_PAGE_NEXT_PAGE,
   WAVE_PAGE_NEXT_PAGE_DETAIL,
   WAVE_PAGE_NEXT_TRUNCATED,
@@ -208,6 +210,21 @@ export const makeTaskStatus = (
       status: wave.status,
       counts: waveCounts(members.map((member) => member.status)),
     };
+    let recovered = false;
+    const refresh = Effect.fnUntraced(function* (entries: Array<WaveStatusMember>) {
+      if (!recovered) return;
+      const latest = yield* findWave(scope.thread.threadId, waveId);
+      if (latest === undefined) return yield* waveNotFound(waveId);
+      const visible = latest.members.filter(
+        (member) => member.task_id === null || member.thread_id !== null,
+      );
+      envelope.status = latest.wave.status;
+      envelope.counts = waveCounts(visible.map((member) => member.status));
+      for (const [index, entry] of entries.entries()) {
+        const updated = visible.find((member) => member.seat_index === entry.seatIndex);
+        if (updated !== undefined) entries[index] = { ...entry, status: updated.status };
+      }
+    });
     const nextPage =
       seatIndexes === undefined
         ? detail
@@ -217,12 +234,12 @@ export const makeTaskStatus = (
     let used = callToolResultBytes({
       ...envelope,
       nextCursor: encodeStatusCursor(selection, wave.total_members),
-      next: `${nextPage} ${WAVE_PAGE_NEXT_TRUNCATED} ${wavePageUnlisted(wave.total_members)}`,
+      next: `${nextPage} ${WAVE_PAGE_DETAIL_HINT} ${WAVE_PAGE_NEXT_TRUNCATED} ${wavePageUnlisted(wave.total_members)}`,
       members: [],
     });
     const entries: Array<WaveStatusMember> = [];
     let unlisted: number | undefined;
-    for (const member of remaining.slice(0, WAVE_PAGE_MAX_MEMBERS)) {
+    for (const member of remaining.slice(0, detail ? WAVE_PAGE_MAX_DETAIL : MAX_WAVE_SEATS)) {
       const [task] =
         member.task_id === null
           ? []
@@ -236,6 +253,8 @@ export const makeTaskStatus = (
       const budget = THREAD_READ_RESULT_MAX_BYTES - used - 2;
       const prepared =
         task === undefined ? undefined : yield* prepareTaskResult(scope, task, false, wave.status);
+      const repaired = prepared !== undefined && "recovered" in prepared;
+      if (repaired) recovered = true;
       const seat = { seatIndex: member.seat_index, label: member.label, status: member.status };
       if (seatIndex !== undefined) {
         // One seat returns task_status({ taskId })'s payload, uncut, so it needs no second read. It
@@ -244,7 +263,9 @@ export const makeTaskStatus = (
           prepared === undefined
             ? null
             : yield* withTelemetry(taskResponse(prepared, true), wave.thread_id);
-        return { ...envelope, nextCursor: null, members: [{ ...seat, task }] };
+        entries.push({ ...seat, task });
+        yield* refresh(entries);
+        return { ...envelope, nextCursor: null, members: entries };
       }
       const record = prepared?.result ?? null;
       const row: WaveStatusMember = {
@@ -261,12 +282,14 @@ export const makeTaskStatus = (
         // Later members join only whole; one that needs cutting starts the next page.
         entries.length === 0 ? budget : Number.POSITIVE_INFINITY,
       );
-      const bytes = toolResultBytes(entry) + 2;
+      // The refresh can grow a recovered member's status in both copies of the MCP result.
+      const bytes = toolResultBytes(repaired ? { ...entry, status: "interrupted" } : entry) + 2;
       if (entries.length > 0 && bytes > budget) break;
       if (task !== undefined && entry.task === null) unlisted = member.seat_index;
       entries.push(entry);
       used += bytes;
     }
+    yield* refresh(entries);
     const following = remaining[entries.length];
     const nextCursor =
       following === undefined
@@ -280,6 +303,9 @@ export const makeTaskStatus = (
     );
     const next = [
       ...(nextCursor === null ? [] : [nextPage]),
+      ...(entries.length > 0 && (!detail || nextCursor !== null || truncated)
+        ? [WAVE_PAGE_DETAIL_HINT]
+        : []),
       ...(truncated ? [WAVE_PAGE_NEXT_TRUNCATED] : []),
       ...(unlisted === undefined ? [] : [wavePageUnlisted(unlisted)]),
     ].join(" ");
@@ -291,7 +317,7 @@ export const makeTaskStatus = (
     } satisfies OrchestratorMcpWaveStatusResult;
     // A nested wave ID can exceed the cap even with every task omitted.
     if (
-      used > THREAD_READ_RESULT_MAX_BYTES &&
+      (recovered || used > THREAD_READ_RESULT_MAX_BYTES) &&
       callToolResultBytes(page) > THREAD_READ_RESULT_MAX_BYTES
     )
       return yield* failure("invalid_request", "Wave ID exceeds the page cap. Read by taskId.");
@@ -764,7 +790,7 @@ export const makeTaskStatus = (
       return subagents.some((task) => task.id === taskId && task.status === "cancelled");
     }).pipe(Effect.mapError(threadManagementFailure));
     if (isTerminalTaskStatus(current.status)) {
-      // The child can still run work for another turn, so it is stopped either way.
+      // A finished task can still own background work. The child lock protects newer turns.
       yield* stopWithinLimit;
       const cancelled = yield* cancelOrphan;
       yield* disposeCompletionDelivery;

@@ -50,6 +50,7 @@ import type {
   ActiveCodexProviderRetry,
   PendingCodexRuntimeRequest,
   TrackedRunningCommandItem,
+  LateCommandRoute,
   DeferredCodexRootTerminal,
   CodexGoalHold,
   CodexCollabAgentToolCallItem,
@@ -89,6 +90,7 @@ type CodexFinalizeInput = {
   readonly failureMessage?: string;
   readonly failureErrorInfo?: CodexErrorInfo;
   readonly continueRun?: boolean;
+  readonly replayingChild?: true;
   readonly stalledRetry?: {
     readonly state: ActiveCodexProviderRetry;
     readonly failure: NonNullable<ActiveCodexTurnContext["latestProviderFailure"]>;
@@ -259,7 +261,7 @@ export interface CodexOps {
     includePersistent: boolean,
   ) => Effect.Effect<void>;
   readonly buildCommandExecutionArtifacts: (
-    context: ActiveCodexTurnContext,
+    context: ActiveCodexTurnContext | LateCommandRoute,
     item: Extract<
       | CodexSchema.V2ItemStartedNotification__ThreadItem
       | CodexSchema.V2ItemCompletedNotification__ThreadItem,
@@ -699,7 +701,7 @@ export function makeCodexSessionState(ctx: CodexStartupContext) {
     );
     const interruptingNativeTurns = yield* Ref.make(new Set<string>());
     // Commands settled as cancelled, by turn, while their item/completed may still arrive.
-    const unknownOutcomeCommandItemsByTurn = yield* Ref.make(new Map<string, Set<string>>());
+    const unknownOutcomeCommandItemsByTurn = new Map<string, Map<string, LateCommandRoute>>();
     const terminalizedNonCompletedNativeTurns = yield* Ref.make(new Set<string>());
     // Keep the stream open until descendants settle to avoid stranding child projections.
     const deferredRootTerminals = yield* Ref.make(new Map<string, DeferredCodexRootTerminal>());

@@ -1,4 +1,5 @@
 import { expect, it } from "@effect/vitest";
+import * as Context from "effect/Context";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 import { Tool } from "effect/ai";
@@ -14,6 +15,12 @@ const descriptionAt = (schema: unknown, path: ReadonlyArray<string>): string => 
   if (typeof description !== "string") throw new Error(`no description at ${path.join(".")}`);
   return description;
 };
+
+it("does not promise idempotent wave creation without a retry key", () => {
+  const tool = OrchestratorToolkit.tools.delegate_wave;
+  expect(Context.get(tool.annotations, Tool.Idempotent)).toBe(false);
+  expect(tool.description).toContain("clientRequestId");
+});
 
 // Oversized page sizes clamp on decode, so the schema has no `maximum`; Codex also drops
 // bounds from its TypeScript view. The description is the only place a model sees a limit.

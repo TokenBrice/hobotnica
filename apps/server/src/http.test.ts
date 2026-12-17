@@ -564,7 +564,7 @@ it.layer(configTest("t3-static-http-test-").pipe(Layer.provideMerge(NodeServices
           expect(yield* response.text).toBe(nextHtml);
           expect(response.headers["cache-control"]).toBe("no-cache");
           expect(response.headers["content-security-policy"]).toBe(
-            "frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'",
+            "frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'",
           );
           expect(response.headers["x-frame-options"]).toBe("DENY");
           expect(response.headers["etag"]).toBeUndefined();
@@ -616,7 +616,7 @@ it.layer(configTest("t3-static-http-test-").pipe(Layer.provideMerge(NodeServices
           expect(yield* deepLink.text).toBe(indexHtml);
           expect(deepLink.headers["content-type"]).toContain("text/html");
           expect(deepLink.headers["content-security-policy"]).toBe(
-            "frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'",
+            "frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'",
           );
         }),
     );

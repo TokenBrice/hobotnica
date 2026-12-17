@@ -85,7 +85,9 @@ export const openCommand = Command.make("open", {
           ? existingLauncher.value.launchBrowser(launchUrl)
           : ExternalLauncher.ExternalLauncher.pipe(
               Effect.flatMap((launcher) => launcher.launchBrowser(launchUrl)),
-              Effect.provide(ExternalLauncher.layer),
+              Effect.provide(
+                ExternalLauncher.layer.pipe(Layer.provide(ServerConfig.layer(config))),
+              ),
             );
         yield* launchBrowser.pipe(Effect.withTracerEnabled(false), Effect.ignore);
         yield* Console.log(`Launch URL: ${launchUrl}`);

@@ -29,25 +29,25 @@ resolve_canonical_path() {
   elif command -v python3 >/dev/null 2>&1; then
     python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$target"
   else
-    printf '%s\n' "$target"
+    printf 'Error: cannot resolve %s without realpath or python3.\n' "$target" >&2
+    return 1
   fi
 }
 
 reject_stock_t3_path() {
-  local label="$1"
-  local candidate="$2"
-  local raw_stock="${HOME%/}/.t3"
-  local canonical_stock
-  canonical_stock="$(resolve_canonical_path "$raw_stock")"
-  local canonical_candidate
+  local label="$1" candidate="$2" canonical_candidate
   canonical_candidate="$(resolve_canonical_path "$candidate")"
-
-  if [[ "$candidate" == "$raw_stock" || "$candidate" == "$raw_stock/"* \
-     || "$canonical_candidate" == "$canonical_stock" || "$canonical_candidate" == "$canonical_stock/"* ]]; then
-    printf 'Error: refusing %s=%s (resolves to %s); Hobotnica must not share %s.\n' \
-      "$label" "$candidate" "$canonical_candidate" "$raw_stock" >&2
-    exit 1
-  fi
+  local home raw_stock canonical_stock
+  for home in "$HOME" "$ACCOUNT_HOME"; do
+    raw_stock="${home%/}/.t3"
+    canonical_stock="$(resolve_canonical_path "$raw_stock")"
+    if [[ "$candidate" == "$raw_stock" || "$candidate" == "$raw_stock/"* \
+       || "$canonical_candidate" == "$canonical_stock" || "$canonical_candidate" == "${canonical_stock%/}/"* ]]; then
+      printf 'Error: refusing %s=%s (resolves to %s); Hobotnica must not share %s.\n' \
+        "$label" "$candidate" "$canonical_candidate" "$raw_stock" >&2
+      exit 1
+    fi
+  done
 }
 
 resolve_node_and_cli_bins() {
@@ -73,6 +73,15 @@ resolve_node_and_cli_bins() {
   RESOLVED_CLI_BIN="$cli_bin"
 }
 
+ACCOUNT_UID="$(id -u)"
+ACCOUNT_HOME="$(getent passwd "$ACCOUNT_UID" 2>/dev/null | cut -d: -f6)" || ACCOUNT_HOME=""
+if [[ "$ACCOUNT_HOME" != /* ]]; then
+  ACCOUNT_HOME="$(awk -F: -v uid="$ACCOUNT_UID" '$3 == uid { print $6; exit }' /etc/passwd 2>/dev/null)" || ACCOUNT_HOME=""
+fi
+if [[ "$ACCOUNT_HOME" != /* || "$ACCOUNT_HOME" == *$'\n'* ]]; then
+  printf 'Error: cannot resolve the OS account home for UID %s.\n' "$ACCOUNT_UID" >&2
+  exit 1
+fi
 reject_stock_t3_path "HOBOTNICA_HOME" "$HOBOTNICA_HOME"
 resolve_node_and_cli_bins
 

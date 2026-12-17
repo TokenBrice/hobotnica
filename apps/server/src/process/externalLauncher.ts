@@ -15,12 +15,16 @@ import {
   type FileManagerRevealKind,
   type LaunchEditorInput,
 } from "@hobotnica/contracts";
+import { assertNotStockT3Home } from "@hobotnica/shared/devHome";
 import { buildRepoEditorArgs, resolveEditorCommand } from "@hobotnica/shared/editor";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
+import { ensurePrivateDirectory } from "@hobotnica/shared/privateFile";
 import { isCommandAvailable, resolveSpawnCommand } from "@hobotnica/shared/shell";
+import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Base64 from "effect/encoding/Base64";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -969,11 +973,60 @@ function parseExternalHttpUrl(rawUrl: string): string | null {
   return parsed.toString();
 }
 
+const quoteLaunchUrl = Schema.encodeSync(Schema.fromJsonString(Schema.String));
+
+const privateBrowserTarget = Effect.fn("externalLauncher.privateBrowserTarget")(function* (
+  target: string,
+  command: string,
+  secretsDir: string | undefined,
+) {
+  const hash = target.indexOf("#");
+  if (hash < 0 || !new URLSearchParams(target.slice(hash + 1)).has("nonce")) return target;
+
+  const failure = (cause: unknown) =>
+    new ExternalLauncherBrowserSpawnError({
+      target: "private browser launch",
+      command,
+      args: [],
+      cause,
+    });
+  const uid = yield* HostProcess.UserId;
+  const url = parseExternalHttpUrl(target);
+  if (uid === undefined || secretsDir === undefined || url === null) {
+    return yield* failure(new Error("Cannot prepare a private launch URL."));
+  }
+
+  return yield* Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    yield* assertNotStockT3Home(secretsDir);
+    const directory = yield* ensurePrivateDirectory(secretsDir, uid);
+    // The opener may exit before the browser reads the redirect. Prune after the nonce TTL.
+    const now = yield* Clock.currentTimeMillis;
+    for (const name of yield* fs.readDirectory(directory)) {
+      const match = /^launch-(\d+)-[a-f0-9-]{36}\.html$/.exec(name);
+      if (match && Number(match[1]) < now - 5 * 60_000) {
+        yield* fs.remove(path.join(directory, name), { force: true }).pipe(Effect.ignore);
+      }
+    }
+    const random = yield* SecureRandom.SecureRandom;
+    const file = path.join(directory, `launch-${now}-${yield* random.uuidV4()}.html`);
+    const literal = quoteLaunchUrl(url).replaceAll("<", "\\u003c");
+    yield* fs.writeFileString(
+      file,
+      `<!doctype html><meta charset="utf-8"><script>location.replace(${literal})</script>`,
+      { flag: "wx", mode: 0o600 },
+    );
+    return (yield* path.toFileUrl(file)).href;
+  }).pipe(Effect.provide(SecureRandom.layerWebCrypto), Effect.mapError(failure));
+});
+
 const openExternalUrl = Effect.fn("externalLauncher.openExternal")(function* (
   rawUrl: string,
-): Effect.fn.Return<void, ExternalLauncherError, ChildProcessSpawner.ChildProcessSpawner> {
-  const normalizedUrl = parseExternalHttpUrl(rawUrl);
-  if (normalizedUrl === null) {
+  secretsDir: string | undefined,
+) {
+  const url = parseExternalHttpUrl(rawUrl);
+  if (url === null) {
     return yield* new ExternalLauncherUnsupportedUrlSchemeError({
       url: rawUrl,
       reason: "Only http:// and https:// URLs without embedded credentials are allowed.",
@@ -982,6 +1035,7 @@ const openExternalUrl = Effect.fn("externalLauncher.openExternal")(function* (
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const { ELECTRON_RUN_AS_NODE: _runAsNode, ...env } = yield* HostProcess.Environment;
   const graphicalEnv = yield* readGraphicalSessionEnv();
+  const normalizedUrl = yield* privateBrowserTarget(url, "xdg-open", secretsDir);
   const command = ChildProcess.make("xdg-open", [normalizedUrl], {
     detached: true,
     shell: false,
@@ -1005,16 +1059,22 @@ const openExternalUrl = Effect.fn("externalLauncher.openExternal")(function* (
 });
 
 const launchBrowser = Effect.fn("externalLauncher.launchBrowser")(function* (
-  target: string,
-): Effect.fn.Return<void, ExternalLauncherError, ChildProcessSpawner.ChildProcessSpawner> {
-  const launch = yield* resolveBrowserLaunch(target);
+  rawTarget: string,
+  secretsDir: string | undefined,
+) {
+  const launch = yield* resolveBrowserLaunch(rawTarget);
+  const target =
+    launch.command === "xdg-open" || launch.command === "open"
+      ? yield* privateBrowserTarget(rawTarget, launch.command, secretsDir)
+      : rawTarget;
+  const args = target === rawTarget ? launch.args : [target];
   return yield* launchProcess(
-    launch,
+    { ...launch, args },
     (cause) =>
       new ExternalLauncherBrowserSpawnError({
         target,
         command: launch.command,
-        args: launch.args,
+        args,
         cause,
       }),
   );
@@ -1067,6 +1127,7 @@ const launchEditorProcess = Effect.fn("externalLauncher.launchEditorProcess")(fu
 /** @public */
 export const make = Effect.gen(function* () {
   const config = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const secretsDir = Option.getOrUndefined(config)?.secretsDir;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -1108,7 +1169,7 @@ export const make = Effect.gen(function* () {
     }),
     launchBrowser: Effect.fnUntraced(
       function* (target) {
-        return yield* launchBrowser(target);
+        return yield* provideCommandResolutionServices(launchBrowser(target, secretsDir));
       },
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
     ),
@@ -1122,7 +1183,7 @@ export const make = Effect.gen(function* () {
     ),
     openExternal: Effect.fnUntraced(
       function* (url) {
-        return yield* openExternalUrl(url);
+        return yield* provideCommandResolutionServices(openExternalUrl(url, secretsDir));
       },
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
     ),

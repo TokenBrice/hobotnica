@@ -175,7 +175,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             prompt: "Alert me, then finish.",
           }),
           agentMessage("call_alert_1", "I found an important detail.", "async"),
-          agentMessage("msg_final", "Here is the ordinary final answer.", null),
+          agentMessage("msg_final", "I found an important detail.", null),
           {
             type: "emit_inbound",
             label: "complete",
@@ -289,6 +289,18 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                     label: "turn/interrupt/failed",
                     frame: { id: 4, error: { code: -32_000, message: "Interrupt failed" } },
                   },
+                  {
+                    type: "emit_inbound" as const,
+                    label: "turn/completed/after-failed-stop",
+                    afterMs: 1000,
+                    frame: {
+                      method: "turn/completed",
+                      params: {
+                        threadId: nativeThreadId,
+                        turn: makeCodexReplayTurn({ id: nativeTurnId, status: "interrupted" }),
+                      },
+                    },
+                  },
                 ]
               : [
                   {
@@ -333,6 +345,8 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             .interruptTurn({ providerThread: harness.providerThread, providerTurnId })
             .pipe(Effect.exit);
           assert.equal(interrupt._tag, "Failure");
+          assert.deepEqual(harness.terminalEvents(), []);
+          yield* TestClock.adjust("1 second");
         }
         yield* harness.firstTerminal;
         const items = harness.events.flatMap((event) =>
@@ -365,10 +379,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             ["running", status],
           );
         }
-        assert.deepEqual(
-          unfinished[1]?.completedAt,
-          DateTime.makeUnsafe(outcome === "Stop" ? 1782622445000 : 1782622450000),
-        );
+        assert.deepEqual(unfinished[1]?.completedAt, DateTime.makeUnsafe(1782622450000));
         assert.deepEqual(
           completed.map((item) => item.status),
           ["running", "completed"],
@@ -779,6 +790,8 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       readonly omitPhase?: boolean;
       readonly streamed?: boolean;
       readonly completionDelayMs?: number;
+      readonly completionText?: string;
+      readonly delivery?: "async";
     }>,
   ) => {
     const nativeThreadId = `native-${scenario}-thread`;
@@ -805,8 +818,9 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                   item: {
                     type: "agentMessage",
                     id: answer.id,
-                    text: answer.text,
+                    text: answer.completionText ?? answer.text,
                     ...phase,
+                    delivery: answer.delivery ?? null,
                     memoryCitation: null,
                   },
                   threadId: nativeThreadId,
@@ -830,6 +844,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                       id: answer.id,
                       text: "",
                       ...phase,
+                      delivery: answer.delivery ?? null,
                       memoryCitation: null,
                     },
                     threadId: nativeThreadId,
@@ -870,9 +885,13 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     });
   };
 
-  it.effect.each([false, true])(
-    "preserves a final answer that repeats a preceding partial answer (streamed: %s)",
-    (streamed) =>
+  it.effect.each([
+    { streamed: false, alert: false },
+    { streamed: true, alert: false },
+    { streamed: true, alert: true },
+  ])(
+    "preserves a repeated final answer (streamed: $streamed, async alert: $alert)",
+    ({ streamed, alert }) =>
       Effect.gen(function* () {
         const transcript = finalAnswerTranscript("codex-partial-then-final", [
           {
@@ -884,13 +903,16 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           {
             id: "partial",
             text: "CODEX_RECOVERY_OK",
-            phase: "partial_answer",
+            ...(alert
+              ? { delivery: "async" as const, omitPhase: true }
+              : { phase: "partial_answer" as const }),
             streamed,
           },
           {
             id: "final",
             text: "CODEX_RECOVERY_OK",
             phase: "final_answer",
+            ...(streamed ? { completionText: "" } : {}),
             streamed,
           },
         ]);
@@ -957,7 +979,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         );
         for (const [text, phase] of [
           ["Checking the files", "commentary"],
-          ["CODEX_RECOVERY_OK", "partial_answer"],
+          ["CODEX_RECOVERY_OK", alert ? undefined : "partial_answer"],
           ["CODEX_RECOVERY_OK", "final_answer"],
         ]) {
           const matching = updates.filter((item) => item.text === text && item.phase === phase);

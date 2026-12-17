@@ -11,7 +11,8 @@ import { useState, type FormEvent, type ReactNode } from "react";
 import { useT, type Translator } from "../i18n/index.ts";
 import { renderWithSlot, renderWithTwoSlots } from "../i18n/renderSlots.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
-import type { CanonicalProviderKey } from "../state/providerOptions.ts";
+import { useSettingsDraft } from "./settings/shared.tsx";
+import { isGlmConfig, type CanonicalProviderKey } from "../state/providerOptions.ts";
 import { errorMessageOf } from "../state/valueHelpers.ts";
 
 type FeedbackRenderer = (t: Translator) => string;
@@ -362,6 +363,8 @@ export function AntigravityAuthControls({
       : null;
   const credentialFieldName = credentialField?.name ?? "code";
   const interactionId = authState?.interaction?.id ?? authState?.flowId ?? null;
+
+  useSettingsDraft(codeInput.trim().length > 0 && isInFlight);
 
   const handleStartAuth = async (methodId: string) => {
     if (busyAction !== null) return;
@@ -715,6 +718,15 @@ export function GlmConfigControls({
   const commandArgsValue = argsDraft ?? saved.commandArgsText;
   const blocked = saving || pending || !settingsLoaded || conflictDriver !== null;
 
+  useSettingsDraft(
+    apiKeyDraft.trim() !== "" ||
+      maxTokensValue !== savedEnvironmentValue(environment, GLM_MAX_TOKENS_ENV) ||
+      maxTurnsValue !== savedEnvironmentValue(environment, GLM_MAX_TURNS_ENV) ||
+      concurrencyValue !== savedConcurrency ||
+      commandPathValue !== (runsRegistryAgent ? "" : saved.commandPath) ||
+      commandArgsValue !== saved.commandArgsText,
+  );
+
   const clearFieldError = (field: NonNullable<ConfigFeedback["field"]>) => {
     if (feedback?.field === field) setFeedback(null);
   };
@@ -728,7 +740,7 @@ export function GlmConfigControls({
     onPendingChange(true);
     const savedOk = await save(
       {
-        operation: existingInstance !== undefined || provider !== null ? "upsert" : "create",
+        operation: existingInstance ? "upsert" : "create",
         instanceId: glmId,
         instance: {
           ...existingInstance,
@@ -812,6 +824,12 @@ export function GlmConfigControls({
     if (concurrencyDraft !== null) {
       if (typeof concurrency === "number") config.maxConcurrentDelegatedSessions = concurrency;
       else delete config.maxConcurrentDelegatedSessions;
+    }
+
+    if ((apiKey || hasSavedKey) && !isGlmConfig(config)) {
+      return fail("path", (translate) =>
+        translate("Use glm or glm-acp-agent as the executable when saving a GLM API key."),
+      );
     }
 
     let nextEnvironment = environment;
@@ -1070,6 +1088,13 @@ export function DeepSeekConfigControls({
   const homePathValue = homePathDraft ?? savedHomePath;
   const maxSessionsValue = maxSessionsDraft ?? savedMaxSessions;
   const usagePatchValue = usagePatchDraft ?? savedUsagePatch;
+  useSettingsDraft(
+    apiKeyDraft.trim() !== "" ||
+      binaryPathValue !== savedBinaryPath ||
+      homePathValue !== savedHomePath ||
+      maxSessionsValue !== savedMaxSessions ||
+      usagePatchValue !== savedUsagePatch,
+  );
   const showInstallHint = conflictDriver === null && (provider === null || !provider.installed);
   const blocked = saving || pending || !settingsLoaded || conflictDriver !== null;
 
@@ -1082,13 +1107,13 @@ export function DeepSeekConfigControls({
     onPendingChange(true);
     const savedOk = await save(
       {
-        operation: "upsert",
+        operation: existingInstance ? "upsert" : "create",
         instanceId: deepseekId,
         instance: {
           ...existingInstance,
           driver: existingInstance?.driver ?? provider?.driver ?? "deepseek",
           displayName: existingInstance?.displayName ?? provider?.displayName ?? "DeepSeek",
-          enabled: existingInstance?.enabled ?? provider?.enabled ?? false,
+          enabled: existingInstance?.enabled ?? false,
           config,
           environment: nextEnvironment,
         },

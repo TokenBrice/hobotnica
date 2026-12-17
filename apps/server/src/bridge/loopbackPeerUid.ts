@@ -52,7 +52,7 @@ async function readProcTable(chunks: AsyncIterable<Uint8Array>) {
 export async function verifyLoopbackPeerUid(
   socket: Pick<NodeNet.Socket, "localAddress" | "localPort" | "remoteAddress" | "remotePort">,
   expectedUid: number | undefined,
-  readProc: (path: string) => AsyncIterable<Uint8Array>,
+  readProc: (path: string) => AsyncIterable<Uint8Array> = (path) => NodeFS.createReadStream(path),
   byteOrder = NodeOS.endianness(),
 ): Promise<boolean> {
   try {
@@ -86,7 +86,7 @@ export async function verifyLoopbackPeerUid(
       const [header, ...rows] = table.trim().split("\n");
       if (header === undefined || !PROC_HEADER.test(header.trim())) return false;
       const peerEndpoint = procEndpoint(remote, remotePort, family, byteOrder);
-      const clientEndpoint = procEndpoint(local, localPort, family, byteOrder);
+      const localEndpoint = procEndpoint(local, localPort, family, byteOrder);
       const endpoint = `([0-9A-F]{${family === 4 ? 8 : 32}}:[0-9A-F]{4})`;
       const rowPattern = new RegExp(
         `^\\d+:\\s+${endpoint}\\s+${endpoint}\\s+([0-9A-F]{2})\\s+[0-9A-F]{8}:[0-9A-F]{8}\\s+[0-9A-F]{2}:[0-9A-F]{8}\\s+[0-9A-F]{8}\\s+(\\d{1,10})\\s+\\d+\\s+\\d+(?:\\s|$)`,
@@ -97,7 +97,7 @@ export async function verifyLoopbackPeerUid(
         const [, source, destination, state, uidText] = match;
         const uid = Number(uidText);
         if (uid > 0xffff_ffff) return false;
-        if (state !== "01" || source !== peerEndpoint || destination !== clientEndpoint) continue;
+        if (state !== "01" || source !== peerEndpoint || destination !== localEndpoint) continue;
         if (uid !== expectedUid) return false;
         matched = true;
       }

@@ -175,7 +175,11 @@ const readResultTabId = (result: unknown): PreviewTabId | null | undefined => {
 const supportsOperation = (
   connection: ClientConnection,
   operation: PreviewAutomationOperation,
-): boolean => connection.supportedOperations.has(operation);
+): boolean =>
+  connection.supportedOperations.has(operation) &&
+  // Only the in-process browser enforces the calling thread's local file policy.
+  (operation !== "upload" ||
+    (connection.preferred && connection.clientId === SERVER_BROWSER_AUTOMATION_CLIENT_ID));
 
 type RemoteDetailKind = "null" | "array" | "object" | "string" | "number" | "boolean";
 

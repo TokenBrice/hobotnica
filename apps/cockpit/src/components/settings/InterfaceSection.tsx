@@ -92,7 +92,7 @@ export function InterfaceSection({
   const toolGroupingMode = useCockpitStore((state) => state.toolGroupingMode);
   const setToolGroupingMode = useCockpitStore((state) => state.setToolGroupingMode);
   const setShowRawDelegationTools = useCockpitStore((state) => state.setShowRawDelegationTools);
-  const { savingField, runPatch } = useSettingsPatch(onActionError);
+  const { savingFields, runPatch } = useSettingsPatch(onActionError);
 
   const currentThemePreference = settings?.themePreference ?? "nightrunner";
   const currentStreamWidth: CockpitStreamWidth = uiPrefs.streamWidth ?? "comfortable";
@@ -134,7 +134,7 @@ export function InterfaceSection({
               variant="tiles"
               value={currentThemePreference}
               options={THEME_OPTIONS}
-              disabled={savingField === "themePreference"}
+              disabled={savingFields.has("themePreference")}
               onSelect={(next) => void runPatch("themePreference", { themePreference: next })}
             />
           }

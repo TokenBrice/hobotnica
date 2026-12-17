@@ -1,3 +1,4 @@
+import type { ProviderItemPlacement } from "@hobotnica/provider-core/server/itemEnvelope";
 import type { ManagedServerProvider } from "@hobotnica/provider-core/server/snapshot";
 import type { CodexEffectiveRuntime } from "../../provider/CodexManagedRuntime.ts";
 import type {
@@ -101,6 +102,16 @@ export interface ActiveCodexProviderRetry {
   readonly id: TurnItemId | undefined;
 }
 
+export interface LateCommandRoute {
+  readonly nativeThreadId: string;
+  readonly placement: ProviderItemPlacement & {
+    readonly providerThreadId: OrchestrationV2ProviderThread["id"];
+  };
+  readonly root: boolean;
+  readonly ordinal: number;
+  readonly startedAt: DateTime.Utc;
+}
+
 export interface TrackedRunningCommandItem {
   readonly id: string;
   readonly command: string;
@@ -140,6 +151,12 @@ export interface CodexSubagentThreadContext {
 }
 
 export interface PendingCodexSubagentTurnStarted {
+  readonly terminal?: {
+    readonly status: OrchestrationV2ProviderTurn["status"];
+    readonly completedAt: DateTime.Utc;
+    readonly failureMessage?: string;
+    readonly failureErrorInfo?: CodexErrorInfo;
+  };
   readonly nativeTurnId: string;
   readonly startedAt: DateTime.Utc;
 }

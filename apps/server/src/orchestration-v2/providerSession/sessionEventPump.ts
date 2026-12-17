@@ -122,9 +122,13 @@ export const makeSessionEventPump = ({
   );
 
   const makeRetryStallWatch = (entry: LiveSessionEntry) => {
+    const stalledSession = Deferred.makeUnsafe<
+      never,
+      ProviderAdapter.ProviderAdapterEventStreamError
+    >();
     const runningRetries = new Map<ProviderTurnId, ProviderRetryItem>();
     const stalledRetries = new Map<ProviderTurnId, ProviderRetryItem>();
-    const stallTimers = new Map<ProviderTurnId, Fiber.Fiber<void>>();
+    const stallTimers = new Map<ProviderTurnId, Fiber.Fiber<unknown, unknown>>();
     // Claude and Pi keep the retry row running while a recovered reply streams, so any
     // event on the retry's thread counts as the provider being alive.
     const activeSinceCheck = new Set<ProviderTurnId>();
@@ -148,42 +152,41 @@ export const makeSessionEventPump = ({
     // Stops the stalled turn; its interrupted terminal is then reported as the retry's failure.
     const stopStalledRetry = Effect.fn("ProviderSessionManager.stopStalledRetry")(
       function* (item: ProviderRetryItem) {
-        if (runningRetries.get(item.providerTurnId) !== item) return;
+        if (runningRetries.get(item.providerTurnId) !== item) return true;
         // The terminal this stop causes must not interrupt the stop itself.
         stallTimers.delete(item.providerTurnId);
         const current = (yield* Ref.get(sessions)).get(sessionKey(entry.runtime.providerSessionId));
-        if (current?.runtime !== entry.runtime) return;
-        const { providerThread } = yield* projectionStore.getProviderControlContext(item.threadId, {
-          providerThreadId: item.providerThreadId,
+        if (current?.runtime !== entry.runtime) return true;
+        const { providerThread } = yield* projectionStore
+          .getProviderControlContext(item.threadId, {
+            providerThreadId: item.providerThreadId,
+            providerTurnId: item.providerTurnId,
+          })
+          .pipe(Effect.timeout("15 seconds"));
+        if (
+          runningRetries.get(item.providerTurnId) !== item ||
+          (yield* Ref.get(sessions)).get(sessionKey(entry.runtime.providerSessionId))?.runtime !==
+            entry.runtime
+        )
+          return true;
+        if (providerThread === undefined) return false;
+        stalledRetries.set(item.providerTurnId, item);
+        yield* entry.exposedRuntime.interruptTurn({
+          providerThread,
           providerTurnId: item.providerTurnId,
         });
-        if (providerThread === undefined || runningRetries.get(item.providerTurnId) !== item)
-          return;
-        stalledRetries.set(item.providerTurnId, item);
-        yield* entry.exposedRuntime
-          .interruptTurn({ providerThread, providerTurnId: item.providerTurnId })
-          .pipe(
-            // A slow stop can still end the turn later, so that terminal keeps the retry failure.
-            Effect.catchTags({
-              ProviderAdapterInterruptTimeoutError: (cause) =>
-                Effect.logWarning("orchestration-v2.provider-retry-stall-stop-timed-out", {
-                  providerSessionId: entry.runtime.providerSessionId,
-                  cause,
-                }),
-            }),
-          );
+        return true;
       },
       (effect, item) =>
         effect.pipe(
           Effect.catchCause((cause) =>
-            Effect.sync(() => stalledRetries.delete(item.providerTurnId)).pipe(
-              Effect.andThen(
-                Effect.logWarning("orchestration-v2.provider-retry-stall-stop-failed", {
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.interrupt
+              : Effect.logWarning("orchestration-v2.provider-retry-stall-stop-failed", {
                   providerSessionId: entry.runtime.providerSessionId,
+                  providerTurnId: item.providerTurnId,
                   cause,
-                }),
-              ),
-            ),
+                }).pipe(Effect.as(false)),
           ),
         ),
     );
@@ -217,6 +220,7 @@ export const makeSessionEventPump = ({
           retry: item.retry,
         };
         if (item.status === "running") {
+          stalledRetries.delete(retryItem.providerTurnId);
           runningRetries.set(retryItem.providerTurnId, retryItem);
           return { event, armed: retryItem };
         }
@@ -265,6 +269,7 @@ export const makeSessionEventPump = ({
       };
     };
     return {
+      failure: Deferred.await(stalledSession),
       track: trackProviderRetry,
       // Runs for every provider event; spans would be per-event noise. Timers are children
       // of the pump fiber, so a released session takes them down.
@@ -279,15 +284,35 @@ export const makeSessionEventPump = ({
           PROVIDER_RETRY_STALL_TIMEOUT,
           Duration.millis(item.retry.retryDelayMs ?? 0),
         );
-        const timer = yield* Effect.gen(function* () {
-          // Only a thread that stayed silent for a whole window has stalled.
-          do {
+        yield* Effect.gen(function* () {
+          let failures = 0;
+          const self = yield* Effect.fiber;
+          while (runningRetries.get(item.providerTurnId) === item) {
+            stallTimers.set(item.providerTurnId, self);
             activeSinceCheck.delete(item.providerTurnId);
-            yield* Effect.sleep(window);
-          } while (activeSinceCheck.has(item.providerTurnId));
-          yield* stopStalledRetry(item);
+            // Allow late terminals from an unconfirmed Stop before retrying.
+            yield* Effect.sleep(failures === 0 ? window : Duration.minutes(1));
+            if (runningRetries.get(item.providerTurnId) !== item) return;
+            if (activeSinceCheck.has(item.providerTurnId)) {
+              stalledRetries.delete(item.providerTurnId);
+              failures = 0;
+              continue;
+            }
+            if (failures >= 3) break;
+            if (yield* stopStalledRetry(item)) return;
+            failures++;
+          }
+          if (runningRetries.get(item.providerTurnId) !== item) return;
+          yield* Deferred.fail(
+            stalledSession,
+            new ProviderAdapter.ProviderAdapterEventStreamError({
+              driver: entry.runtime.driver,
+              providerSessionId: entry.runtime.providerSessionId,
+              raisedByT3: true,
+              cause: "The provider did not respond to repeated attempts to stop a stalled retry.",
+            }),
+          );
         }).pipe(Effect.forkChild({ startImmediately: true }));
-        stallTimers.set(item.providerTurnId, timer);
       }),
     };
   };
@@ -427,6 +452,7 @@ export const makeSessionEventPump = ({
     });
     const run = entry.runtime.events.pipe(
       Stream.interruptWhen(Deferred.await(sessionClosed)),
+      Stream.interruptWhen(retryStalls.failure),
       Stream.runForEach(apply),
     );
     return run.pipe(

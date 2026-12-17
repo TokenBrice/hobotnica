@@ -27,6 +27,7 @@ import {
   requestGridSettings,
 } from "./providerSettingsTarget.ts";
 import { SettingsModal } from "./SettingsModal.tsx";
+import { SaveRosterDialog } from "./SaveRosterDialog.tsx";
 import type { CockpitRpcClient } from "../wire/rpcClient.ts";
 import {
   flushMicrotasks,
@@ -339,6 +340,26 @@ describe("SettingsModal", () => {
     act(() => press("Escape", "Escape"));
     expect(onClose).not.toHaveBeenCalled();
     expect(updateSettings).not.toHaveBeenCalled();
+    for (const [key, code] of [
+      ["a", "KeyA"],
+      [" ", "Space"],
+      ["Tab", "Tab"],
+      ["Enter", "Enter"],
+    ] as const) {
+      record();
+      act(() => press(key, code));
+      expect(group.querySelector('[role="alert"]')).not.toBeNull();
+      expect(updateSettings).not.toHaveBeenCalled();
+      act(() => findButtonByText(group, "Cancel")!.click());
+    }
+    record();
+    act(() => press("Enter", "Enter", true));
+    expect(group.textContent).toContain("Steer, Interrupt");
+    expect(updateSettings).not.toHaveBeenCalled();
+    await act(async () => findButtonByText(group, "Use shortcut anyway")!.click());
+    expect(updateSettings).toHaveBeenCalledWith({
+      patch: { voice: { shortcut: expect.objectContaining({ code: "Enter", ctrlKey: true }) } },
+    });
     record();
     await act(async () => press("F24", "F24"));
     expect(updateSettings).toHaveBeenLastCalledWith({
@@ -541,6 +562,69 @@ describe("SettingsModal", () => {
     );
   });
 
+  it("guards voice endpoint and correction edits independently", async () => {
+    const settings = voiceSettings();
+    useCockpitStore.setState({ settings, getVoiceStatus: vi.fn().mockResolvedValue(null) });
+    act(() =>
+      root.render(<SettingsModal open tab="voice" onTabChange={vi.fn()} onClose={vi.fn()} />),
+    );
+    await act(() => vi.dynamicImportSettled());
+    const cue = container.querySelector<HTMLInputElement>("#settings-voice-cue")!;
+    const url = container.querySelector<HTMLInputElement>("#settings-voice-url")!;
+    act(() => {
+      setInputValue(cue, "actually");
+      setInputValue(url, "http://localhost:8765");
+    });
+    act(() => setInputValue(cue, ""));
+    expect(useCockpitStore.getState().settingsDirty).toBe(true);
+    act(() => {
+      setInputValue(cue, "instead");
+      setInputValue(url, settings.voice!.local.baseUrl);
+    });
+    act(() => useCockpitStore.getState().closeSettingsModal());
+    expect(container.querySelector('[role="alertdialog"]')).not.toBeNull();
+    act(() => setInputValue(cue, ""));
+    expect(useCockpitStore.getState().settingsDirty).toBe(false);
+  });
+
+  it("ticks visible quota resets and skips hidden refreshes", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    try {
+      vi.setSystemTime(Date.parse(T0));
+      const getQuotaPools = vi.fn().mockResolvedValue([
+        {
+          driver: "codex",
+          reportingAccounts: ["account"],
+          windows: [
+            {
+              id: "week",
+              label: "Weekly",
+              remainingPercent: 42,
+              nextResetAt: Date.parse(T0) + 150000,
+            },
+          ],
+        },
+      ]);
+      useCockpitStore.setState({ settings: makeSettings(), providers: [], getQuotaPools });
+      await act(async () =>
+        root.render(<SettingsModal open tab="providers" onTabChange={vi.fn()} onClose={vi.fn()} />),
+      );
+      expect(getQuotaPools).not.toHaveBeenCalled();
+      await act(async () => sectionTab(container, "Limits & routing").click());
+      const reset = () => container.querySelector('[data-quota-reset="week"]')?.textContent;
+      expect(reset()).toBe("↻ 2m");
+      act(() => {
+        vi.advanceTimersByTime(60000);
+      });
+      expect(reset()).toBe("↻ 1m");
+      await act(async () => sectionTab(container, "Connections").click());
+      await act(async () => useCockpitStore.setState({ providers: [] }));
+      expect(getQuotaPools).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("edits quota preferences and 3-layer failover chain dropdowns without raw JSON", async () => {
     const codex = makeSettingsProvider({
       instanceId: "codex",
@@ -607,7 +691,10 @@ describe("SettingsModal", () => {
     const limitsPanel = container.querySelector<HTMLElement>("#settings-section-limits")!;
     expect(limitsPanel.hidden).toBe(true);
     expect(sectionTab(container, "Limits & routing").textContent).toContain("Manual");
-    expect(openSection(container, "Limits & routing")).toBe(limitsPanel);
+    expect(getQuotaPools).not.toHaveBeenCalled();
+    await act(async () => sectionTab(container, "Limits & routing").click());
+    expect(limitsPanel.hidden).toBe(false);
+    expect(getQuotaPools).toHaveBeenCalledTimes(1);
     expect(container.querySelector<HTMLElement>("#settings-section-connections")!.hidden).toBe(
       true,
     );
@@ -655,6 +742,23 @@ describe("SettingsModal", () => {
       setSelectValue(provider1, "codex");
     });
     expect(provider2.disabled).toBe(false);
+    await act(async () => setSelectValue(provider2, "codex"));
+    expect(updateSettings).toHaveBeenLastCalledWith({
+      patch: {
+        quotaFailoverChain: [
+          { instanceId: "codex", model: "gpt-5.4" },
+          { instanceId: "codex", model: "gpt-5.3-codex" },
+        ],
+      },
+    });
+    await act(async () => setSelectValue(provider3, "codex"));
+    expect(currentSettings.quotaFailoverChain?.[2]).toEqual({
+      instanceId: "codex",
+      model: "gpt-5.4",
+      options: [{ id: "reasoning_effort", value: "medium" }],
+    });
+    await act(async () => setSelectValue(provider3, ""));
+    await act(async () => setSelectValue(provider2, ""));
     const effort1 = container.querySelector<HTMLSelectElement>(
       '[aria-label="Fallback 1 Reasoning effort"]',
     )!;
@@ -669,6 +773,30 @@ describe("SettingsModal", () => {
     expect(updateSettings.mock.calls.map(([input]) => input.patch)).toEqual([
       { autoResumeLimitedThreads: true },
       { quotaFailoverMode: "cross-provider" },
+      { quotaFailoverChain: [{ instanceId: "codex", model: "gpt-5.4" }] },
+      {
+        quotaFailoverChain: [
+          { instanceId: "codex", model: "gpt-5.4" },
+          { instanceId: "codex", model: "gpt-5.3-codex" },
+        ],
+      },
+      {
+        quotaFailoverChain: [
+          { instanceId: "codex", model: "gpt-5.4" },
+          { instanceId: "codex", model: "gpt-5.3-codex" },
+          {
+            instanceId: "codex",
+            model: "gpt-5.4",
+            options: [{ id: "reasoning_effort", value: "medium" }],
+          },
+        ],
+      },
+      {
+        quotaFailoverChain: [
+          { instanceId: "codex", model: "gpt-5.4" },
+          { instanceId: "codex", model: "gpt-5.3-codex" },
+        ],
+      },
       { quotaFailoverChain: [{ instanceId: "codex", model: "gpt-5.4" }] },
       {
         quotaFailoverChain: [
@@ -1884,6 +2012,82 @@ describe("SettingsModal", () => {
     });
   });
 
+  it.each([
+    ["codex", "codex"],
+    ["claude", "claudeAgent"],
+    ["gemini", "antigravity"],
+    ["grok", "grok"],
+  ])("protects the built-in %s ID and creates it only when absent", async (cardKey, instanceId) => {
+    const updateSettings = vi.fn().mockResolvedValue({});
+    const foreign = {
+      driver: "acpRegistry",
+      config: { commandPath: "other" },
+      environment: [{ name: "HOME", value: "custom" }],
+    };
+    const snapshot = makeSettings({ providerInstances: { [instanceId]: foreign } });
+    useCockpitStore.setState({
+      settings: null,
+      providers: [],
+      updateSettings,
+      refreshProviders: vi.fn().mockResolvedValue([]),
+    });
+    act(() =>
+      root.render(<SettingsModal open tab="providers" onTabChange={vi.fn()} onClose={vi.fn()} />),
+    );
+    const card = container.querySelector(`[data-provider-card="${cardKey}"]`)!;
+    const enable = () => findButtonByText(card, "Enable")!;
+    expect(enable().disabled).toBe(true);
+    act(() =>
+      useCockpitStore.setState({
+        settings: snapshot,
+        providers: [makeSettingsProvider({ driver: "acpRegistry", instanceId })],
+      }),
+    );
+    expect(enable().disabled).toBe(true);
+    expect(card.textContent).toContain("acpRegistry");
+    act(() => enable().click());
+    expect(updateSettings).not.toHaveBeenCalled();
+    act(() => useCockpitStore.setState({ settings: makeSettings(), providers: [] }));
+    await act(async () => enable().click());
+    expect(updateSettings).toHaveBeenCalledWith({
+      patch: {},
+      providerInstanceMutation: {
+        operation: "create",
+        instanceId,
+        instance: expect.objectContaining({ driver: instanceId, enabled: true }),
+      },
+    });
+  });
+
+  it("enables a project-only provider globally without replacing its configuration", async () => {
+    const instance = { driver: "codex", enabled: false, config: { binaryPath: "/opt/codex" } };
+    const settings = makeSettings({
+      providerInstances: { codex: instance },
+      projectSettingsOverrides: { project: { providerInstances: { codex: { enabled: true } } } },
+    });
+    const updateSettings = vi.fn().mockResolvedValue(settings);
+    useCockpitStore.setState({
+      settings,
+      providers: [makeSettingsProvider({ instanceId: "codex", driver: "codex", enabled: true })],
+      updateSettings,
+      refreshProviders: vi.fn().mockResolvedValue([]),
+    });
+    act(() =>
+      root.render(<SettingsModal open tab="providers" onTabChange={vi.fn()} onClose={vi.fn()} />),
+    );
+    const card = container.querySelector('[data-provider-card="codex"]')!;
+    expect(card.textContent).toContain("Enabled by project");
+    await act(async () => findButtonByText(card, "Enable")!.click());
+    expect(updateSettings).toHaveBeenCalledWith({
+      patch: {},
+      providerInstanceMutation: {
+        operation: "upsert",
+        instanceId: "codex",
+        instance: { ...instance, enabled: true },
+      },
+    });
+  });
+
   it("enables and disables the Grok instance", async () => {
     const settings = makeSettings();
     const updateSettings = vi.fn().mockResolvedValue(settings);
@@ -1901,7 +2105,7 @@ describe("SettingsModal", () => {
     const instance = { driver: "grok", displayName: "Grok", enabled: true };
     expect(updateSettings).toHaveBeenLastCalledWith({
       patch: {},
-      providerInstanceMutation: { operation: "upsert", instanceId: "grok", instance },
+      providerInstanceMutation: { operation: "create", instanceId: "grok", instance },
     });
 
     act(() => {
@@ -2042,7 +2246,7 @@ describe("SettingsModal", () => {
     expect(updateSettings).toHaveBeenLastCalledWith({
       patch: {},
       providerInstanceMutation: {
-        operation: "upsert",
+        operation: "create",
         instanceId: "deepseek",
         instance: { driver: "deepseek", displayName: "DeepSeek", enabled: true },
       },
@@ -3121,6 +3325,109 @@ describe("SettingsModal", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it("preserves new project edits across concurrent saves and skips hidden portrait probes", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}"));
+    const settings = makeSettings();
+    const baseSave = Promise.withResolvers<WireServerSettings>();
+    const daysSave = Promise.withResolvers<WireServerSettings>();
+    const updateSettings = vi
+      .fn()
+      .mockReturnValueOnce(baseSave.promise)
+      .mockReturnValueOnce(daysSave.promise);
+    useCockpitStore.setState({ settings, updateSettings });
+    await act(async () =>
+      root.render(<SettingsModal open tab="general" onTabChange={vi.fn()} onClose={vi.fn()} />),
+    );
+    expect(fetchSpy).not.toHaveBeenCalled();
+    openSection(container, "Projects");
+    const base = container.querySelector<HTMLInputElement>("#settings-project-base-dir")!;
+    const days = container.querySelector<HTMLInputElement>("#settings-auto-settle-days")!;
+    const submit = (input: HTMLInputElement) =>
+      input.form!.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    act(() => {
+      setInputValue(base, "/first");
+      setInputValue(days, "91");
+    });
+    act(() => {
+      days.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(updateSettings).not.toHaveBeenCalled();
+    expect(days.form!.textContent).toContain("90");
+    act(() => setInputValue(days, "90"));
+    act(() => submit(base).click());
+    act(() => submit(days).click());
+    expect(submit(base).disabled).toBe(true);
+    expect(submit(days).disabled).toBe(true);
+    act(() => {
+      setInputValue(base, "/second");
+      setInputValue(days, "15");
+    });
+    await act(async () => baseSave.resolve(settings));
+    expect(submit(base).disabled).toBe(false);
+    expect(submit(days).disabled).toBe(true);
+    await act(async () => daysSave.resolve(settings));
+    expect(base.value).toBe("/second");
+    expect(days.value).toBe("15");
+    expect(useCockpitStore.getState().settingsDirty).toBe(true);
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Close settings"]')!.click());
+    expect(container.querySelector('[role="alertdialog"]')).not.toBeNull();
+  });
+
+  it("locks the save-as-roster form until persistence finishes", async () => {
+    const save = Promise.withResolvers<WireServerSettings>();
+    const settings = makeSettings();
+    useCockpitStore.setState({
+      settings,
+      saveRosterTarget: {
+        threadId: "thread",
+        waveId: "wave",
+        defaultName: "Review",
+        agents: [{ providerInstanceId: null, model: null, effort: null }],
+      },
+      updateSettings: vi.fn().mockReturnValue(save.promise),
+    });
+    act(() => root.render(<SaveRosterDialog />));
+    const dialog = document.querySelector('[role="dialog"][aria-label="Save as roster"]')!;
+    const input = dialog.querySelector<HTMLInputElement>('[aria-label="Roster keywords"]')!;
+    act(() => setInputValue(input, "design review"));
+    act(() => findButtonByText(dialog, "Save roster")!.click());
+    expect(input.closest("fieldset")?.disabled).toBe(true);
+    expect(findButtonByText(dialog, "Cancel")!.disabled).toBe(true);
+    await act(async () => save.resolve(settings));
+    expect(useCockpitStore.getState().saveRosterTarget).toBeNull();
+  });
+
+  it("reserves copy suffixes and checks roster slugs and lengths before saving", () => {
+    const roster = {
+      id: "a".repeat(64),
+      name: "b".repeat(100),
+      seats: [{ id: "seat" }],
+      keywords: ["test"],
+    };
+    const updateSettings = vi.fn();
+    useCockpitStore.setState({ settings: makeSettings({ teamRosters: [roster] }), updateSettings });
+    act(() =>
+      root.render(<SettingsModal open tab="teams" onTabChange={vi.fn()} onClose={vi.fn()} />),
+    );
+    act(() => findButtonByText(container, "Duplicate")!.click());
+    const name = container.querySelector<HTMLInputElement>('[aria-label="Roster name"]')!;
+    const id = container.querySelector<HTMLInputElement>('[aria-label="Roster ID"]')!;
+    const save = findButtonByText(container, "Save roster")!;
+    expect(name.value).toBe("b".repeat(95) + " copy");
+    expect(id.value).toBe("a".repeat(59) + "-copy");
+    expect(save.disabled).toBe(false);
+    for (const value of ["bad--slug", "Upper", "has space", "x".repeat(65)]) {
+      act(() => setInputValue(id, value));
+      expect(save.disabled).toBe(true);
+    }
+    act(() => {
+      setInputValue(id, "valid-id");
+      setInputValue(name, "c".repeat(101));
+    });
+    expect(save.disabled).toBe(true);
+    expect(updateSettings).not.toHaveBeenCalled();
+  });
+
   it("creates, edits, and deletes team rosters with native selects, warns on generic keywords and unavailable providers, caps seats at 20, and guards dirty edits on Escape and close", async () => {
     const codex = makeSettingsProvider({
       instanceId: "codex",
@@ -3635,6 +3942,8 @@ describe("SettingsModal", () => {
       findButtonByText(container, "Save roster")!.click();
     });
     expect(updateSettings).toHaveBeenCalledTimes(1);
+    expect(input("Roster name").closest("fieldset")?.disabled).toBe(true);
+    expect(findButtonByText(container, "Cancel")!.disabled).toBe(true);
     act(() => {
       setInputValue(textarea(), "Typed during the roster save.");
     });
@@ -4384,6 +4693,58 @@ describe("GLM provider settings", () => {
     const devin = container.querySelector('[data-provider-card="devin"]')!;
     expect(devin.querySelector('[aria-label="GLM API key"]')).toBeNull();
     expect(devin.querySelector('[data-provider-icon="glm"]')).toBeNull();
+  });
+
+  it.each(["opencode-glm", "glm-acp"])(
+    "never offers a GLM key to an unrelated executable named by instance ID %s",
+    (instanceId) => {
+      renderProviders(
+        {
+          [instanceId]: {
+            driver: "acpRegistry",
+            config: { source: "registry", agentId: "glm-acp-agent", commandPath: "opencode" },
+          },
+        },
+        [glmProvider({ instanceId, displayName: "OpenCode" })],
+      );
+      const card = container.querySelector(`[data-provider-card="${instanceId}"]`)!;
+      expect(card.textContent).toContain("OpenCode");
+      expect(card.querySelector('[aria-label="GLM API key"]')).toBeNull();
+      const canonical = container.querySelector('[data-provider-card="glm"]')!;
+      expect(canonical.textContent).not.toContain("OpenCode");
+      if (instanceId === "glm-acp")
+        expect(findButtonByText(canonical, "Enable")!.disabled).toBe(true);
+    },
+  );
+
+  it("rejects a non-GLM executable when saving a key and keeps other forms dirty independently", async () => {
+    const { updateSettings } = renderProviders(
+      { "glm-acp": { driver: "acpRegistry", config: { commandPath: "glm" } } },
+      [glmProvider()],
+    );
+    const card = container.querySelector('[data-provider-card="glm"]')!;
+    const key = field(card, "GLM API key");
+    const path = field(card, "GLM executable path");
+    const other = field(container, "DeepSeek API key");
+    act(() => {
+      setInputValue(key, "new-key");
+      setInputValue(path, "other");
+      setInputValue(other, "draft");
+    });
+    await submit(card);
+    expect(updateSettings).not.toHaveBeenCalled();
+    expect(card.querySelector('[role="alert"]')?.textContent).toContain("glm-acp-agent");
+    act(() => {
+      setInputValue(key, "");
+      setInputValue(path, "glm");
+    });
+    expect(useCockpitStore.getState().settingsDirty).toBe(true);
+    act(() => container.querySelector<HTMLButtonElement>("#settings-tab-general")!.click());
+    expect(container.querySelector('[role="alertdialog"]')).not.toBeNull();
+    act(() => findButtonByText(container, "Keep editing")!.click());
+    expect(other.value).toBe("draft");
+    act(() => setInputValue(other, ""));
+    expect(useCockpitStore.getState().settingsDirty).toBe(false);
   });
 
   it("never gives GLM controls to another agent whose name mentions GLM", () => {

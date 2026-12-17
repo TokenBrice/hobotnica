@@ -2023,7 +2023,18 @@ export const layer: Layer.Layer<
               return yield* shouldStopProviderEventIngestion;
             }),
             Ref.get(rootTerminalSeen).pipe(Effect.map((seen) => !seen)),
-            { threadId: input.run.threadId, delegated: isDelegatedAppThread(input.appThread) },
+            {
+              threadId: input.run.threadId,
+              delegated: isDelegatedAppThread(input.appThread),
+              ownsSnapshot: (threadId, runId) =>
+                Ref.get(eventRouting).pipe(
+                  Effect.map(
+                    (state) =>
+                      runId === input.run.id ||
+                      (state.ownedThreadIds as ReadonlySet<string>).has(threadId),
+                  ),
+                ),
+            },
           )
           .pipe(
             Effect.ensuring(closeIdleFlush),

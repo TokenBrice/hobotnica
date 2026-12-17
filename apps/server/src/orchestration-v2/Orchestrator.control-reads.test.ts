@@ -1208,6 +1208,13 @@ it.effect("keeps delegated child pull-request links independent of the parent", 
       .pipe(Effect.withTracer(tracer));
     // The child thread is created by this command; a failed span here reads as an error in traces.
     assert.deepEqual(failedSpans, []);
+    // A receipt written before input fingerprints were stored remains replayable.
+    const historical = yield* orchestrator.replayDelegatedTaskRequest(
+      parentThreadId,
+      CommandId.make("delegate-parent-pr"),
+      "fingerprint",
+    );
+    assert.isTrue(historical?.replayed);
     const updatedParent = yield* projections.getThreadProjection(parentThreadId);
     assert.deepEqual(updatedParent.subagents[0]!.modelSelection, modelSelection);
     const childThreadId = updatedParent.subagents[0]!.childThreadId!;

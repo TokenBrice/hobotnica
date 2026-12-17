@@ -552,7 +552,7 @@ const streamStaticFile = (file: FileSystem.File, size: bigint) =>
 // and defense-in-depth CSP blocks injected inline scripts, plugins, and base-URI hijacking.
 const SPA_FRAME_HEADERS = {
   "Content-Security-Policy":
-    "frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'",
+    "frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'",
   "X-Frame-Options": "DENY",
 };
 

@@ -1,4 +1,5 @@
 import * as Struct from "effect/Struct";
+import { McpModelSelection } from "../../advertisedJsonSchema.ts";
 import { McpAttachmentInput } from "../attachment/input.ts";
 import {
   clampedPositiveInt,
@@ -94,6 +95,7 @@ const ProjectUpdateTool = Tool.make("hobotnica_project_update", {
   parameters: Schema.Struct({
     projectId: ProjectId,
     ...Struct.omit(ProjectUpdatePayload.fields, ["projectIcon", "faviconPath", "pinned"]),
+    defaultModelSelection: Schema.optional(Schema.NullOr(McpModelSelection)),
   }),
 })
   .annotate(Tool.Destructive, true)
@@ -141,13 +143,13 @@ const ThreadLaunchTool = Tool.make("hobotnica_thread_launch", {
     ),
     title: TrimmedNonEmptyString,
     generateTitle: Schema.optional(Schema.Boolean),
-    modelSelection: Schema.optional(ModelSelection),
+    modelSelection: Schema.optional(McpModelSelection),
     runtimeMode: Schema.optional(RuntimeMode),
     interactionMode: Schema.optional(ProviderInteractionMode),
     workspaceStrategy: Schema.optional(
       OrchestrationV2ThreadLaunchWorkspaceStrategy.annotate({
         description:
-          "New worktree at baseRef, existing at worktreePath, or project root (default).",
+          "Defaults to project settings, which may create a worktree. Use root for the shared checkout.",
       }),
     ),
     message: Schema.optional(

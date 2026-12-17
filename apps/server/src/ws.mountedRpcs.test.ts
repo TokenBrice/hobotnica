@@ -59,7 +59,12 @@ import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts"
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
 import * as SubagentActivityHub from "./orchestration-v2/SubagentActivityHub.ts";
-import { subagentFixture } from "./orchestration-v2/testkit/OrchestrationBuilders.ts";
+import {
+  events,
+  runFixture,
+  subagentFixture,
+  threadFixture,
+} from "./orchestration-v2/testkit/OrchestrationBuilders.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
 import * as SqliteTestkit from "./persistence/Sqlite.testkit.ts";
@@ -879,12 +884,42 @@ describe("server.refreshProviders", () => {
   );
 
   it.effect(
-    "passes default, explicit, and legacy selection sources through the WebSocket launch",
+    "forwards default, explicit and legacy selections and returns compact launch receipts only on request",
     () =>
       Effect.gen(function* () {
         const launches: ThreadLaunchService.ThreadLaunchInput[] = [];
         const rpc = WsRpcGroup.requests.get(ORCHESTRATION_V2_WS_METHODS.launchThread);
         if (rpc === undefined) return yield* Effect.die("Launch RPC is missing.");
+        const threadId = ThreadId.make("thread:quota");
+        const projectId = ProjectId.make("project:quota");
+        const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "model" };
+        const at = DateTime.makeUnsafe("2026-11-27T00:00:00Z");
+        const projection = {
+          ...ProjectionStore.emptyProjection(
+            events.threadCreated({
+              id: "event:launch",
+              occurredAt: at,
+              payload: threadFixture({
+                id: threadId,
+                projectId,
+                modelSelection,
+                title: "Quota test",
+                createdAt: at,
+              }),
+            }),
+          ),
+          runs: [
+            runFixture({
+              id: RunId.make("run:launch"),
+              threadId,
+              modelSelection,
+              userMessageId: MessageId.make("msg:launch"),
+              status: "preparing",
+              requestedAt: at,
+            }),
+          ],
+        };
+        const receipt = { threadId, resumed: true, sequence: 42 };
         const services = makeUnusedWsServices({
           providerRegistry: Layer.mock(ProviderRegistry.ProviderRegistry)({}),
           providerInstances: Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({}),
@@ -896,14 +931,16 @@ describe("server.refreshProviders", () => {
             launch: (input) =>
               Effect.sync(() => launches.push(input)).pipe(
                 Effect.andThen(
-                  Effect.fail(
-                    new ThreadLaunchService.ThreadLaunchError({
-                      commandId: input.commandId,
-                      projectId: input.projectId,
-                      operation: "create-thread",
-                      cause: "Launch captured.",
-                    }),
-                  ),
+                  input.selectionSource !== undefined
+                    ? Effect.succeed({ ...receipt, projection })
+                    : Effect.fail(
+                        new ThreadLaunchService.ThreadLaunchError({
+                          commandId: input.commandId,
+                          projectId: input.projectId,
+                          operation: "create-thread",
+                          cause: "Launch captured.",
+                        }),
+                      ),
                 ),
               ),
           }),
@@ -933,9 +970,10 @@ describe("server.refreshProviders", () => {
             tag: ORCHESTRATION_V2_WS_METHODS.launchThread,
             payload: {
               commandId: CommandId.make(`command:quota:${selectionSource}`),
-              projectId: ProjectId.make("project:quota"),
+              projectId,
               title: "Quota test",
-              modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "model" },
+              modelSelection,
+              ...(selectionSource === "explicit" ? { compactReceipt: true } : {}),
               runtimeMode: "approval-required",
               workspaceStrategy: { type: "root" },
               ...(selectionSource === undefined ? {} : { selectionSource }),
@@ -943,10 +981,19 @@ describe("server.refreshProviders", () => {
             headers: Headers.empty,
           });
           const exit = yield* Queue.take(exits);
-          expect(Exit.findErrorOption(exit)).toMatchObject({
-            _tag: "Some",
-            value: { operation: "create-thread" },
-          });
+          if (selectionSource === undefined) {
+            expect(Exit.findErrorOption(exit)).toMatchObject({
+              _tag: "Some",
+              value: { operation: "create-thread" },
+            });
+          } else {
+            const expected =
+              selectionSource === "explicit"
+                ? { ...receipt, preparing: true }
+                : { ...receipt, projection };
+            expect(exit).toEqual(Exit.succeed(expected));
+          }
+          expect(launches.at(-1)).not.toHaveProperty("compactReceipt");
           expect(launches.at(-1)?.selectionSource).toBe(selectionSource);
         }
       }).pipe(Effect.scoped),

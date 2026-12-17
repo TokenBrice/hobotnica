@@ -263,7 +263,6 @@ export const makeCodexRuntime = (ctx: CodexSessionContext) => {
         readonly completion: Deferred.Deferred<void, never>;
       }> = [];
       const trackedInterruptNativeTurnIds = new Set<string>();
-      let joinedPendingStop = false;
       // Untraced: runs once per lineage turn inside the interruptTurn span.
       const trackInterruptTarget = Effect.fnUntraced(function* (context: ActiveCodexTurnContext) {
         const fresh = yield* Deferred.make<void>();
@@ -274,7 +273,6 @@ export const makeCodexRuntime = (ctx: CodexSessionContext) => {
             ? [fresh, new Map(current).set(context.nativeTurnId, fresh)]
             : [pending, current];
         });
-        joinedPendingStop ||= completion !== fresh;
         yield* Ref.update(interruptingNativeTurns, (current) =>
           new Set(current).add(context.nativeTurnId),
         );
@@ -582,16 +580,25 @@ export const makeCodexRuntime = (ctx: CodexSessionContext) => {
         }
         return true;
       }).pipe(
+        // A rejected interrupt leaves native work running just like an unanswered one.
+        Effect.catch((error) =>
+          Effect.gen(function* () {
+            if (!(yield* deferToActiveRoots)) return yield* error;
+            yield* Effect.logWarning("orchestration-v2.codex-interrupt-unconfirmed", {
+              providerSessionId: input.providerSessionId,
+              error,
+            });
+            return true;
+          }),
+        ),
         Effect.onExit((exit) => {
           if (Exit.isSuccess(exit)) return exit.value ? Effect.void : cleanupInterruptState;
           const abandon = finalizeRemainingInterruptLineage.pipe(
             Effect.ensuring(cleanupInterruptState),
           );
-          // Neither a caller's deadline nor a failed retry of a pending Stop confirms
-          // that the turn ended.
-          return Cause.hasInterruptsOnly(exit.cause) || joinedPendingStop
-            ? Effect.flatMap(deferToActiveRoots, (deferred) => (deferred ? Effect.void : abandon))
-            : abandon;
+          return Effect.flatMap(deferToActiveRoots, (deferred) =>
+            deferred ? Effect.void : abandon,
+          );
         }),
       );
       if (unconfirmed) {

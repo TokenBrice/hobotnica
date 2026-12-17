@@ -330,6 +330,10 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                 threadId: RESUME_NATIVE_THREAD,
                 turn: {
                   ...makeCodexReplayTurn({ id: RESUME_NATIVE_TURN, status: "failed" }),
+                  // A new item variant must not swallow the capacity failure.
+                  ...(parentStatus === "completed"
+                    ? { items: [{ type: "futureItem", id: "unknown" }] }
+                    : {}),
                   error: {
                     message: "Selected model is at capacity.",
                     codexErrorInfo: "serverOverloaded",

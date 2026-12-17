@@ -10,7 +10,11 @@ import * as Ref from "effect/Ref";
 import { CODEX_DRIVER_KIND as CODEX_PROVIDER } from "./codexIdentity.ts";
 import { toProtocolError } from "./codexAppServer.ts";
 import { codexItemStatus, type CodexDynamicToolItem } from "./codexItemProjection.ts";
-import type { ActiveCodexTurnContext, TrackedRunningCommandItem } from "./CodexAdapterV2.types.ts";
+import type {
+  ActiveCodexTurnContext,
+  TrackedRunningCommandItem,
+  LateCommandRoute,
+} from "./CodexAdapterV2.types.ts";
 import { isCodexThreadNotFoundError } from "./CodexAdapterV2.failures.ts";
 import {
   decodeCodexBackgroundTerminalTerminateResponse,
@@ -126,8 +130,6 @@ export const makeCodexCommands = (ctx: CodexSessionContext) => {
       if (yield* turnHasRetainedBackgroundWork(nativeTurnId)) {
         return;
       }
-      // Not pending work, but a late item/completed still needs this context to route.
-      if ((yield* Ref.get(unknownOutcomeCommandItemsByTurn)).has(nativeTurnId)) return;
       yield* Ref.update(settledTurns, (current) => {
         if (!current.has(nativeTurnId)) {
           return current;
@@ -309,14 +311,24 @@ export const makeCodexCommands = (ctx: CodexSessionContext) => {
             yield* DateTime.now,
             exited,
           );
-          // Keep the settled context: a late item/completed still routes its result and wake.
-          for (const itemId of exited) yield* clearRunningCommandItem(nativeTurnId, itemId);
-          yield* Ref.update(unknownOutcomeCommandItemsByTurn, (current) =>
-            new Map(current).set(
-              nativeTurnId,
-              new Set([...(current.get(nativeTurnId) ?? []), ...exited]),
-            ),
-          );
+          const routes =
+            unknownOutcomeCommandItemsByTurn.get(nativeTurnId) ??
+            new Map<string, LateCommandRoute>();
+          const placement = {
+            ...codexItemPlacement(context),
+            providerThreadId: context.providerThread.id,
+          };
+          for (const itemId of exited) {
+            routes.set(itemId, {
+              nativeThreadId,
+              placement,
+              root: context.subagent === null,
+              ...(yield* ops.resolveItemPosition(context, itemId)),
+            });
+            yield* clearRunningCommandItem(nativeTurnId, itemId);
+          }
+          unknownOutcomeCommandItemsByTurn.set(nativeTurnId, routes);
+          yield* releaseSettledTurnIfIdle(nativeTurnId);
         }),
       );
     },
@@ -392,7 +404,7 @@ export const makeCodexCommands = (ctx: CodexSessionContext) => {
 
   const buildCommandExecutionArtifacts = Effect.fn("CodexAdapterV2.buildCommandExecutionArtifacts")(
     function* (
-      context: ActiveCodexTurnContext,
+      context: ActiveCodexTurnContext | LateCommandRoute,
       item: Extract<
         | CodexSchema.V2ItemStartedNotification__ThreadItem
         | CodexSchema.V2ItemCompletedNotification__ThreadItem,
@@ -406,9 +418,10 @@ export const makeCodexCommands = (ctx: CodexSessionContext) => {
         driver: CODEX_PROVIDER,
         nativeItemId: item.id,
       });
-      const { ordinal, startedAt } = yield* ops.resolveItemPosition(context, item.id);
+      const { ordinal, startedAt } =
+        "placement" in context ? context : yield* ops.resolveItemPosition(context, item.id);
       const { node, turnItemFields } = providerItemEnvelope({
-        placement: codexItemPlacement(context),
+        placement: "placement" in context ? context.placement : codexItemPlacement(context),
         nodeId,
         turnItemId,
         kind: "tool_call",
@@ -431,7 +444,8 @@ export const makeCodexCommands = (ctx: CodexSessionContext) => {
           ? {}
           : { exitCode: item.exitCode }),
         // Matches the continuation offered when it completes after the turn.
-        ...(context.subagent === null && continuationRequests !== undefined
+        ...(("placement" in context ? context.root : context.subagent === null) &&
+        continuationRequests !== undefined
           ? { completionWake: "always" as const }
           : {}),
       };

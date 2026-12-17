@@ -1987,6 +1987,57 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     }).pipe(provideAdapterTestServices),
   );
 
+  it.effect(
+    "replays a burst of buffered assistant frames once in order before the wake result",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        const now = yield* DateTime.now;
+        const start = (ordinal: number) =>
+          harness.runtime.startTurn(
+            makeClaudeTestTurnInput({
+              threadId: harness.threadId,
+              providerThread: harness.providerThread,
+              now,
+              attemptId: RunAttemptId.make("burst-" + ordinal),
+              text: "Run a build",
+              attachments: [],
+              providerTurnOrdinal: ordinal,
+              ...(ordinal === 2
+                ? { messageCreatedBy: "agent" as const, messageCreationSource: "provider" as const }
+                : {}),
+            }),
+          );
+        yield* start(1);
+        yield* Queue.offer(harness.sdkMessages, wakeTaskStarted);
+        yield* Queue.offer(harness.sdkMessages, turnOneResult);
+        yield* harness.awaitTerminal(1);
+        yield* harness.offerAndWait(wakeNotification);
+        const texts = Array.from({ length: 128 }, (_, index) => "burst-" + index);
+        for (const [index, text] of texts.entries()) {
+          yield* Queue.offer(
+            harness.sdkMessages,
+            makeAssistantTextFrame({
+              uuid: "00000000-0000-4000-8000-" + String(1000 + index).padStart(12, "0"),
+              text,
+            }),
+          );
+        }
+        yield* harness.offerAndWait(wakeResult);
+        yield* start(2);
+        yield* harness.awaitTerminal(2);
+        assert.deepEqual(
+          harness.events.flatMap((e) =>
+            e.type === "message.updated" && e.message.text.startsWith("burst-")
+              ? [e.message.text]
+              : [],
+          ),
+          texts,
+        );
+        assert.lengthOf(harness.continuationRequests, 1);
+      }).pipe(provideAdapterTestServices),
+  );
+
   it.effect("starts the wake run when Claude opens the wake turn, before its output", () =>
     Effect.gen(function* () {
       const harness = yield* makeWakeHarness;

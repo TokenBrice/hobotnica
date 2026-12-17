@@ -4,22 +4,22 @@ import * as Schema from "effect/Schema";
 import { Tool } from "effect/ai";
 
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
+import { ProjectToolkit } from "./toolkits/project/tools.ts";
+import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 
-it("drops JSON noise, merges tagged unions, and keeps null where it is required", () => {
+it("drops JSON noise, merges tagged unions, and distinguishes explicit null from omission", () => {
   const Every = Schema.Struct({ ms: Schema.Int });
   const tool = Tool.make("example", {
     parameters: Schema.Struct({
-      threadId: Schema.optional(Schema.NullOr(Schema.String)),
+      threadId: Schema.optional(Schema.String),
       beforeRunId: Schema.NullOr(Schema.String),
       limit: Schema.optional(Schema.Int),
       every: Schema.Union([Every, Schema.fromJsonString(Every)]),
       target: Schema.optional(
-        Schema.NullOr(
-          Schema.Union([
-            Schema.Struct({ kind: Schema.Literal("url"), url: Schema.String }),
-            Schema.Struct({ kind: Schema.Literal("number"), number: Schema.Int }),
-          ]),
-        ),
+        Schema.Union([
+          Schema.Struct({ kind: Schema.Literal("url"), url: Schema.String }),
+          Schema.Struct({ kind: Schema.Literal("number"), number: Schema.Int }),
+        ]),
       ),
     }),
   });
@@ -66,45 +66,72 @@ it("advertises only string enum values, which Gemini requires", () => {
   expect(enumValues.filter((value) => typeof value !== "string")).toEqual([]);
 });
 
-const decodeModelSelection = Schema.decodeSync(ModelSelection);
+const queue = ThreadToolkit.tools.hobotnica_queue;
+const decodeQueue = Schema.decodeUnknownSync(queue.parametersSchema);
 
-it("advertises annotated transformed fields and both model selection option forms", () => {
+it("allows a queue reorder to explicitly move a run to the end", () => {
+  const input = { action: "reorder", queuedRunId: "run-1", beforeRunId: null };
+  expect(decodeQueue(input)).toEqual(input);
+  expect(advertisedJsonSchema(queue).properties).toMatchObject({
+    beforeRunId: { anyOf: [{ type: "string" }, { type: "null" }] },
+    queuedRunId: { type: "string" },
+  });
+});
+
+it("advertises annotated transformed fields", () => {
   const tool = Tool.make("model", {
     parameters: Schema.Struct({
       threadId: Schema.optional(ThreadId.annotate({ description: "Current thread." })),
       label: TrimmedNonEmptyString.annotate({ description: "Short label." }),
-      modelSelection: ModelSelection,
     }),
   });
   expect(advertisedJsonSchema(tool).properties).toMatchObject({
     threadId: { type: "string", description: "Current thread." },
     label: { type: "string", description: "Short label." },
-    modelSelection: {
-      type: "object",
-      required: ["model"],
-      properties: {
-        provider: { type: "string" },
-        instanceId: { type: "string" },
-        model: { type: "string" },
-        options: {
-          anyOf: [
-            {
-              type: "array",
-              items: {
-                properties: {
-                  id: { type: "string" },
-                  value: {
-                    anyOf: [{ type: "string" }, { type: "boolean" }],
-                  },
+  });
+});
+
+const decodeModelSelection = Schema.decodeSync(ModelSelection);
+
+it("advertises the canonical model pair and both option forms while decoding legacy selections", () => {
+  const selection = {
+    type: "object",
+    required: ["instanceId", "model"],
+    properties: {
+      instanceId: { type: "string" },
+      model: { type: "string" },
+      options: {
+        anyOf: [
+          {
+            type: "array",
+            items: {
+              properties: {
+                id: { type: "string" },
+                value: {
+                  anyOf: [{ type: "string" }, { type: "boolean" }],
                 },
               },
             },
-            { type: "object" },
-          ],
-        },
+          },
+          { type: "object" },
+        ],
       },
     },
+  };
+  for (const tool of [
+    ThreadToolkit.tools.hobotnica_thread_configure,
+    ProjectToolkit.tools.hobotnica_thread_launch,
+  ]) {
+    const properties = advertisedJsonSchema(tool).properties;
+    expect(properties).toMatchObject({ modelSelection: selection });
+    expect(properties).not.toHaveProperty("modelSelection.properties.provider");
+  }
+  expect(
+    advertisedJsonSchema(ProjectToolkit.tools.hobotnica_project_update).properties,
+  ).toMatchObject({
+    defaultModelSelection: { anyOf: [selection, { type: "null" }] },
   });
+  expect(() => decodeModelSelection({ model: "opus" })).toThrow();
   expect(
     decodeModelSelection({
       provider: "claude",
