@@ -311,6 +311,10 @@ if [[ "$PROFILE_DIR" != "${CANONICAL_HOME%/}/"* ]]; then
 fi
 BROWSER="$(detect_browser)"
 (umask 077 && mkdir -p "$PROFILE_DIR")
+if [[ ! -d "$PROFILE_DIR" || "$(stat -c '%u:%a' -- "$PROFILE_DIR")" != "$ACCOUNT_UID:700" ]]; then
+  printf 'Error: expected a private 0700 Chrome profile.\n' >&2
+  exit 1
+fi
 
 if [[ "$HOBOTNICA_HOST" == *:* && "$HOBOTNICA_HOST" != \[*\] ]]; then
   BASE_URL="http://[${HOBOTNICA_HOST}]:${HOBOTNICA_PORT}"
@@ -329,47 +333,16 @@ if [[ -z "$THREAD_ID" && "$NEEDS_YOU" == 1 ]]; then
   fi
 fi
 
-# Neither the URL rewriter nor Chrome may receive the nonce through argv.
-if [[ -n "$MINTED_URL" || -n "$THREAD_ID" ]]; then
-  if [[ -z "$RESOLVED_NODE_BIN" ]]; then
-    printf 'Error: Node.js is required for a private browser launch.\n' >&2
-    exit 1
-  fi
-  LAUNCH_URL="$(umask 077; "$RESOLVED_NODE_BIN" --input-type=module -e '
-    import { randomUUID } from "node:crypto";
-    import * as fs from "node:fs";
-    import { join } from "node:path";
-    import { pathToFileURL } from "node:url";
-
-    const [profile, thread] = process.argv.slice(1);
-    const url = new URL(fs.readFileSync(0, "utf8").trim());
+# Chrome derives its window class from the app URL. Keep the nonce out of Node's argv.
+if [[ -n "$THREAD_ID" && -n "$RESOLVED_NODE_BIN" ]]; then
+  LAUNCH_URL="$("$RESOLVED_NODE_BIN" --input-type=module -e '
+    import { readFileSync } from "node:fs";
+    const url = new URL(readFileSync(0, "utf8").trim());
     const fragment = new URLSearchParams(url.hash.slice(1));
-    if (thread) {
-      fragment.set("thread", thread);
-      url.hash = fragment.toString();
-    }
-    if (!fragment.has("nonce")) {
-      process.stdout.write(url.href);
-    } else {
-      const dir = fs.lstatSync(profile);
-      if (!dir.isDirectory() || dir.uid !== process.getuid() || (dir.mode & 0o7777) !== 0o700) {
-        throw new Error("Expected a private 0700 Chrome profile");
-      }
-      // Chrome replaces the launcher, so retire expired redirects at the next launch.
-      const cutoff = Date.now() - 5 * 60_000;
-      for (const name of fs.readdirSync(profile)) {
-        if (!/^launch-[a-f0-9-]{36}\.html$/.test(name)) continue;
-        const file = join(profile, name);
-        const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-        if (stat?.isFile() && stat.mtimeMs < cutoff) fs.rmSync(file, { force: true });
-      }
-      const file = join(profile, `launch-${randomUUID()}.html`);
-      const target = JSON.stringify(url.href).replaceAll("<", "\\u003c");
-      fs.writeFileSync(file, `<!doctype html><meta charset="utf-8"><script>location.replace(${target})</script>`,
-        { mode: 0o600, flag: "wx" });
-      process.stdout.write(pathToFileURL(file).href);
-    }
-  ' -- "$PROFILE_DIR" "$THREAD_ID" <<<"$LAUNCH_URL")"
+    fragment.set("thread", process.argv[1]);
+    url.hash = fragment.toString();
+    process.stdout.write(url.href);
+  ' -- "$THREAD_ID" <<<"$LAUNCH_URL")"
 fi
 
 CHROME_ARGS=(

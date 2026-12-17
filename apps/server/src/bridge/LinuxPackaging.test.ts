@@ -1,7 +1,6 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import * as NodeURL from "node:url";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
@@ -269,21 +268,12 @@ describe("Linux production cutover packaging", () => {
         expect(launchNoWayland.status, launchNoWayland.stderr).toBe(0);
 
         const noWaylandArgs = NodeFS.readFileSync(browserArgsLog, "utf8").trim().split("\n");
-        const redirect = () => {
-          const args = NodeFS.readFileSync(browserArgsLog, "utf8");
-          expect(args).not.toContain("TESTNONCE");
-          const app = args.split("\n").find((arg) => arg.startsWith("--app="))!;
-          const file = NodeURL.fileURLToPath(app.slice("--app=".length));
-          expect(NodePath.dirname(file)).toBe(NodePath.join(customDataHome, "chrome-profile"));
-          expect(NodeFS.statSync(NodePath.dirname(file)).mode & 0o777).toBe(0o700);
-          expect(NodeFS.statSync(file).mode & 0o777).toBe(0o600);
-          const html = NodeFS.readFileSync(file, "utf8");
-          const url = JSON.parse(/location\.replace\((.+)\)/.exec(html)![1]!) as string;
-          return { file, url };
-        };
-        const first = redirect();
-        expect(first.url).toBe("http://127.0.0.1:3873/#nonce=TESTNONCE");
-        NodeFS.utimesSync(first.file, 0, 0);
+        const appUrl = () =>
+          NodeFS.readFileSync(browserArgsLog, "utf8")
+            .split("\n")
+            .find((arg) => arg.startsWith("--app="))!
+            .slice("--app=".length);
+        expect(appUrl()).toBe("http://127.0.0.1:3873/#nonce=TESTNONCE");
         expect(noWaylandArgs).toContain(`--user-data-dir=${customDataHome}/chrome-profile`);
         expect(noWaylandArgs).toContain("--profile-directory=Hobotnica");
         expect(noWaylandArgs).toContain("--class=Hobotnica");
@@ -308,7 +298,8 @@ describe("Linux production cutover packaging", () => {
             },
             encoding: "utf8",
           });
-        const profile = NodePath.dirname(first.file);
+        const profile = NodePath.join(customDataHome, "chrome-profile");
+        expect(NodeFS.statSync(profile).mode & 0o777).toBe(0o700);
         NodeFS.chmodSync(profile, 0o755);
         const unsafe = launchChromium([]);
         expect(unsafe.status).toBe(1);
@@ -317,6 +308,20 @@ describe("Linux production cutover packaging", () => {
           noWaylandArgs,
         );
         NodeFS.chmodSync(profile, 0o700);
+
+        const noNodeBin = NodePath.join(tempRoot, "no-node");
+        NodeFS.mkdirSync(noNodeBin);
+        for (const tool of ["bash", "id", "getent", "cut", "realpath", "mkdir", "stat", "tail"]) {
+          NodeFS.symlinkSync(`/usr/bin/${tool}`, NodePath.join(noNodeBin, tool));
+        }
+        NodeFS.writeFileSync(
+          NodePath.join(noNodeBin, "hobotnica"),
+          "#!/bin/bash\necho 'http://127.0.0.1:3873/#nonce=WITHOUTNODE'\n",
+          { mode: 0o755 },
+        );
+        const withoutNode = launchChromium([], { PATH: noNodeBin, HOBOTNICA_NODE_BIN: "" });
+        expect(withoutNode.status, withoutNode.stderr).toBe(0);
+        expect(appUrl()).toBe("http://127.0.0.1:3873/#nonce=WITHOUTNODE");
 
         const nodeArgs = NodePath.join(tempRoot, "node-args");
         const nodeWrapper = NodePath.join(tempRoot, "node-wrapper");
@@ -328,15 +333,15 @@ describe("Linux production cutover packaging", () => {
         const direct = launchChromium(["--thread", "demo"], { HOBOTNICA_NODE_BIN: nodeWrapper });
         expect(NodeFS.readFileSync(nodeArgs, "utf8")).not.toContain("TESTNONCE");
         expect(direct.status, direct.stderr).toBe(0);
-        expect(redirect().url).toBe("http://127.0.0.1:3873/#nonce=TESTNONCE&thread=demo");
-        expect(NodeFS.existsSync(first.file)).toBe(false);
+        expect(appUrl()).toBe("http://127.0.0.1:3873/#nonce=TESTNONCE&thread=demo");
+        expect(NodeFS.readdirSync(profile)).toEqual([]);
         const devUrl = "http://127.0.0.1:5833/";
         const dev = launchChromium(["--thread", "demo", "--dev-url", devUrl], {
           HOBOTNICA_PORT: "5833",
         });
         expect(dev.status, dev.stderr).toBe(0);
         const devArgs = NodeFS.readFileSync(browserArgsLog, "utf8");
-        expect(redirect().url).toBe(`${devUrl}#nonce=TESTNONCE&thread=demo`);
+        expect(appUrl()).toBe(`${devUrl}#nonce=TESTNONCE&thread=demo`);
         expect(devArgs).not.toContain("--dev-url");
         for (const args of [
           ...["", " ", "-demo", "demo\n", "a\u0085b", "🦑".repeat(513)].map((id) => [
@@ -371,11 +376,11 @@ describe("Linux production cutover packaging", () => {
         const clicked = launchChromium(["--needs-you"]);
         expect(clicked.status, clicked.stderr).toBe(0);
         const clickedArgs = NodeFS.readFileSync(browserArgsLog, "utf8").trim().split("\n");
-        expect(redirect().url).toBe("http://127.0.0.1:3873/#nonce=TESTNONCE&attention=oldest");
+        expect(appUrl()).toBe("http://127.0.0.1:3873/#nonce=TESTNONCE&attention=oldest");
         expect(clickedArgs).not.toContain("--needs-you");
         const explicit = launchChromium(["--needs-you", "--thread", "demo"]);
         expect(explicit.status, explicit.stderr).toBe(0);
-        expect(redirect().url).toBe("http://127.0.0.1:3873/#nonce=TESTNONCE&thread=demo");
+        expect(appUrl()).toBe("http://127.0.0.1:3873/#nonce=TESTNONCE&thread=demo");
 
         const uriThreadId = `thread:delegated-task:command%3Amcp%3A${"c".repeat(150)}`;
         const uriLaunch = NodeChildProcess.spawnSync(
@@ -392,7 +397,7 @@ describe("Linux production cutover packaging", () => {
           },
         );
         expect(uriLaunch.status, uriLaunch.stderr).toBe(0);
-        const fragment = new URLSearchParams(new URL(redirect().url).hash.slice(1));
+        const fragment = new URLSearchParams(new URL(appUrl()).hash.slice(1));
         expect([...fragment]).toEqual([
           ["nonce", "TESTNONCE"],
           ["thread", uriThreadId],

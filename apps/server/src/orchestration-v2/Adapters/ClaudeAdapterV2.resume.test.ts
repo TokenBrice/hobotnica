@@ -1129,6 +1129,49 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 
+  it.effect("skips a stale Claude turn before stopping the active turn during recovery", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarnessWithOptions({
+        freshQueueOnReopen: true,
+        close: (queue) => Queue.shutdown(queue),
+      });
+      const turn = (ordinal: number) =>
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: DateTime.makeUnsafe(0),
+          attemptId: RunAttemptId.make(`recovery-${ordinal}`),
+          text: "Continue",
+          attachments: [],
+          providerTurnOrdinal: ordinal,
+        });
+      yield* harness.runtime.startTurn(turn(1));
+      yield* harness.offerAndWait(turnOneResult);
+      const first = yield* Queue.take(harness.terminalReceipts);
+      yield* harness.runtime.startTurn(turn(2));
+      yield* harness.offerAndWait(
+        makeAssistantTextFrame({
+          uuid: "00000000-0000-4000-8000-000000000502",
+          text: "Working",
+        }),
+      );
+      const second = lastProviderTurn(harness.events).id;
+      assert.notEqual(first.providerTurnId, second);
+      for (const providerTurnId of [first.providerTurnId, second]) {
+        yield* harness.runtime.interruptTurn({
+          providerThread: harness.providerThread,
+          providerTurnId,
+          requestRuntimeRestart: true,
+        });
+      }
+      const stopped = yield* Queue.take(harness.terminalReceipts);
+      assert.equal(stopped.providerTurnId, second);
+      assert.equal(stopped.status, "interrupted");
+      yield* harness.runtime.startTurn(turn(3));
+      assert.lengthOf(harness.processQueues, 2);
+    }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+
   it.effect("resumes the session a /clear selected after the Claude process is replaced", () =>
     Effect.gen(function* () {
       const harness = yield* makeWakeHarnessWithOptions({

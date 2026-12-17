@@ -22,6 +22,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
   dispatchFailure,
+  dispatchRejectionFailure,
   newCommandId,
   readCaller,
   readThread,
@@ -386,9 +387,11 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
                   // The agent wrote the value, so it is told what in it did not fit.
                   message: rejectionText(error),
                 })
-              : error._tag === "OrchestratorDispatchError" && error.reason === "invalid"
-                ? dispatchFailure(error)
-                : unavailable(),
+              : error._tag === "OrchestratorCommandPreviouslyRejectedError"
+                ? dispatchRejectionFailure(error, error.detail, false)
+                : error._tag === "OrchestratorDispatchError" && error.reason === "invalid"
+                  ? dispatchFailure(error)
+                  : unavailable(),
           ),
         );
     }),

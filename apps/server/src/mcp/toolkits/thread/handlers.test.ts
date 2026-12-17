@@ -12,6 +12,10 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import type * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import {
+  OrchestratorCommandPreviouslyRejectedError,
+  reject,
+} from "../../../orchestration-v2/orchestrator/errors.ts";
 import { ThreadManagementService } from "../../../orchestration-v2/ThreadManagementService.ts";
 import { turnItemFixture } from "../../../orchestration-v2/testkit/OrchestrationBuilders.ts";
 import { McpInvocationContext } from "../../McpInvocationContext.ts";
@@ -69,7 +73,17 @@ const harness = Effect.gen(function* () {
   const submissions: string[] = [];
   const threads = Layer.mock(ThreadManagementService)({
     submitRunOutput: ({ commandId }) => {
+      const replay = submissions.includes(commandId);
       submissions.push(commandId);
+      if (commandId !== submissions[0]) {
+        const detail = "This run already accepted a different result.";
+        const commandType = "run.output.submit";
+        return Effect.fail(
+          replay
+            ? new OrchestratorCommandPreviouslyRejectedError({ commandId, commandType, detail })
+            : reject({ commandId, type: commandType }, "invalid", detail),
+        );
+      }
       return Effect.succeed({ runId: shell.activeRunId! });
     },
     getThreadShell: () => Effect.succeed(shell),
@@ -180,8 +194,13 @@ it.effect(
       const { submit, submissions } = yield* harness;
       yield* submit('{"a":1, "b":[2,3]}');
       yield* submit('{"b":[2,3],"a":1}');
-      yield* submit('{"b":[3,2],"a":1}');
-      expect(submissions).toHaveLength(3);
+      const refusal = {
+        code: "invalid_request",
+        message: "This run already accepted a different result.",
+      };
+      expect(yield* submit('{"b":[3,2],"a":1}')).toMatchObject(refusal);
+      expect(yield* submit('{"b":[3,2],"a":1}')).toMatchObject(refusal);
+      expect(submissions).toHaveLength(4);
       expect(submissions[0]).toEqual(submissions[1]);
       expect(submissions[0]).not.toEqual(submissions[2]);
     }),

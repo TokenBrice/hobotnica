@@ -771,6 +771,42 @@ it.layer(layerNodePlatform)("server settings", (it) => {
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect("rejects a stale provider upsert after the driver changes on disk", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const settings = yield* ServerSettingsModule.ServerSettingsService;
+      const instanceId = ProviderInstanceId.make("shared");
+      const driver = ProviderDriverKind.make("codex");
+      const mutation = {
+        operation: "upsert" as const,
+        instanceId,
+        expectedDriver: driver,
+        instance: { driver, enabled: true },
+      };
+      yield* settings.updateProviderInstance(mutation);
+      const replacement = JSON.stringify({ providerInstances: { shared: { driver: "grok" } } });
+      yield* writeFileStringAtomically({ filePath: config.settingsPath, contents: replacement });
+      const error = yield* Effect.flip(
+        settings.updateProviderInstance(mutation, { responseStreamingMode: "turn" }),
+      );
+      assert.equal(error.providerInstanceId, instanceId);
+      assert.equal(yield* fs.readFileString(config.settingsPath), replacement);
+
+      const legacy = yield* settings.updateProviderInstance({
+        operation: "upsert",
+        instanceId,
+        instance: mutation.instance,
+      });
+      assert.equal(legacy.providerInstances[instanceId]?.driver, driver);
+      const updated = yield* settings.updateProviderInstance({
+        ...mutation,
+        instance: { driver, enabled: false },
+      });
+      assert.equal(updated.providerInstances[instanceId]?.enabled, false);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect("keeps a project's removed verifyGates approvals readable and untouched", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;

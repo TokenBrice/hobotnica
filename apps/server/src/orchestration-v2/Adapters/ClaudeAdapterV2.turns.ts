@@ -616,6 +616,8 @@ export function makeClaudeTurnControl(ctx: ClaudeSessionContext) {
         });
       }
       if (currentTurn?.providerTurnId !== turnInput.providerTurnId) {
+        // Recovery checks every abandoned attempt. A newer active turn owns this query.
+        if (turnInput.requestRuntimeRestart === true) return;
         return yield* new ProviderAdapter.ProviderAdapterProtocolError({
           driver: CLAUDE_PROVIDER,
           detail: `Claude provider turn ${turnInput.providerTurnId} is not the active turn.`,

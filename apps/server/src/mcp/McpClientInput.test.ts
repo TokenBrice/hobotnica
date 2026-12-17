@@ -25,12 +25,15 @@ it.effect("consumes an ACP reply without trusting approval the adapter cannot sh
         yield* askApproval({ key, message, state }).pipe(
           Effect.provideService(McpSchema.McpRequestContext, context),
         ),
-      ).toBe("asked");
-      const pending = yield* Ref.get(request);
+      ).toBe("unavailable");
+      expect(yield* Ref.get(request)).toBeUndefined();
+      expect(yield* sessions.findApprovalRequest(threadId, message)).toBeUndefined();
+      const id = yield* sessions.recordApprovalRequest(threadId, { message, state });
+      yield* sessions.answerApprovalRequests(threadId, message, true);
       const reply = answered(key).pipe(
         Effect.provideService(McpSchema.McpRequestContext, {
           ...context,
-          requestState: pending!.requestState!,
+          requestState: `${state} request=${id}`,
           inputResponses: { [key]: { action: "accept" } },
         }),
       );

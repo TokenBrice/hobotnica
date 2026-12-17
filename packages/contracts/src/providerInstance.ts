@@ -90,6 +90,7 @@ export const ProviderInstanceMutation = Schema.Union([
   }),
   Schema.Struct({
     operation: Schema.Literal("upsert"),
+    expectedDriver: Schema.optionalKey(ProviderDriverKind),
     instanceId: ProviderInstanceId,
     instance: ProviderInstanceConfig,
   }),

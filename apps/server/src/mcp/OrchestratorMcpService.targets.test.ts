@@ -3870,12 +3870,12 @@ describe("OrchestratorMcpService provider resolution", () => {
               mode: "wait",
               clientRequestId: "delegate-wait-cancelled",
               ...(grouped ? { wakeGroup: "review" } : {}),
-              timeoutMs: 25,
+              timeoutMs: 45_000,
             })
             .pipe(Effect.forkChild);
           yield* Deferred.await(waiting);
           if (exit === "group timeout") {
-            yield* TestClock.adjust(25);
+            yield* TestClock.adjust(45_000);
             assert.isTrue((yield* Fiber.join(call)).waitTimedOut);
           } else {
             yield* Fiber.interrupt(call);
@@ -3885,6 +3885,37 @@ describe("OrchestratorMcpService provider resolution", () => {
           const task = parent.subagents.find((subagent) => subagent.origin === "app_owned");
           assert.equal(task?.status, "running");
           assert.equal(task?.completionWake, grouped ? "group_barrier" : "always");
+          if (exit === "group timeout") {
+            const retry = {
+              task: "Review the change.",
+              mode: "async",
+              clientRequestId: "delegate-wait-cancelled",
+              wakeGroup: "review",
+              isolation: "shared",
+              maxAutoContinuations: 1,
+              contextMode: "none",
+              runtimeMode: "inherit",
+              interactionMode: "inherit",
+              role: "general",
+              outputSchema: false,
+              target: {},
+            } as const;
+            assert.equal((yield* service.delegateTask(scope, retry)).taskId, task?.id);
+            for (const change of [
+              { task: "Write the change." },
+              { target: { providerInstanceId: codexInstanceId } },
+              { outputSchema: { type: "string" } },
+            ]) {
+              const refusal = yield* service
+                .delegateTask(scope, { ...retry, ...change })
+                .pipe(Effect.flip);
+              assert.equal(refusal.code, "invalid_request");
+              assert.include(
+                refusal.message,
+                "clientRequestId already identifies a task with different input",
+              );
+            }
+          }
         }).pipe(Effect.provide(layerTest));
       }).pipe(Effect.provide(layerNodePlatform)),
   );

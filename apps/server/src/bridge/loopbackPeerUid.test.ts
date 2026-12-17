@@ -89,6 +89,18 @@ it("fails closed for missing or mismatched UIDs and conflicting established rows
   );
 });
 
+it("stops on a malformed or conflicting row even after a match", async () => {
+  for (const invalid of ["malformed", row(`${ipv4}:0FA0`, `${ipv4}:C000`, uid + 1)]) {
+    let reachedEnd = false;
+    const readProc = async function* (path: string) {
+      yield* procTables([ipv4Peer, invalid])(path);
+      reachedEnd = true;
+    };
+    assert.isFalse(await verifyLoopbackPeerUid(ipv4Socket, uid, readProc, "LE"));
+    assert.isFalse(reachedEnd);
+  }
+});
+
 it("fails closed when either proc table is unreadable or malformed", async () => {
   const healthy = procTables([ipv4Peer], [mappedPeer]);
   for (const table of ["/proc/net/tcp", "/proc/net/tcp6"]) {
@@ -143,7 +155,21 @@ it("accepts a missing IPv6 table only", async () => {
   }
 });
 
-it("stops reading when a TCP table exceeds the byte budget", async () => {
+it("checks the peer even after more than 4 MiB of TIME_WAIT rows", async () => {
+  const chunk = Buffer.from((row(`${ipv4}:0FA0`, `${ipv4}:C000`, 0, "06") + "\n").repeat(512));
+  const largeTable = async function* (path: string) {
+    yield* procTables()(path);
+    if (path === "/proc/net/tcp") {
+      for (let bytes = 0; bytes <= 4 * 1024 * 1024; bytes += chunk.length) yield chunk;
+      yield Buffer.from(ipv4Peer.slice(0, 12));
+      yield Buffer.from(ipv4Peer.slice(12));
+    }
+  };
+  assert.isTrue(await verifyLoopbackPeerUid(ipv4Socket, uid, largeTable, "LE"));
+  assert.isFalse(await verifyLoopbackPeerUid(ipv4Socket, uid + 1, largeTable, "LE"));
+});
+
+it("stops reading when a single TCP row exceeds the byte budget", async () => {
   const healthy = procTables([ipv4Peer]);
   let reachedEnd = false;
   const verified = await verifyLoopbackPeerUid(
@@ -152,7 +178,8 @@ it("stops reading when a TCP table exceeds the byte budget", async () => {
     async function* (path) {
       yield* healthy(path);
       if (path === "/proc/net/tcp") {
-        yield Buffer.alloc(4 * 1024 * 1024, " ");
+        yield Buffer.alloc(4096, " ");
+        yield Buffer.from(" ");
         reachedEnd = true;
       }
     },

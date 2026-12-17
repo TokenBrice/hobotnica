@@ -616,7 +616,8 @@ const isForceStopThreadError = Schema.is(OrchestrationV2ForceStopThreadError);
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const { presentedShellRunId } = makeWindowReads({ sql, ...makeReadSupport({ sql }) });
+  const readSupport = makeReadSupport({ sql });
+  const { presentedShellRunId } = makeWindowReads({ sql, ...readSupport });
   const threadDispatch = yield* ThreadCommandExecutor.ThreadCommandExecutor;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
@@ -1867,18 +1868,50 @@ const make = Effect.gen(function* () {
       function* (threadIds) {
         // The active index has ruled out activity and background work. Use the shell's run
         // selection to skip hidden compactions, rolled-back turns and held queues.
-        const rows = yield* sql<{ id: string; status: string | null }>`
-        SELECT requested.value AS id, presented.status
-        FROM json_each(${encodeIdList(threadIds)}) AS requested
-        LEFT JOIN orchestration_v2_projection_runs presented
-          ON presented.run_id = ${presentedShellRunId(sql.literal("requested.value"))}
-      `.pipe(
-          NodeSqliteClient.readOnly,
-          Effect.mapError((cause) => new ThreadManagementProjectThreadsListError({ cause })),
-        );
-        return new Map(
-          rows.map(({ id, status }) => [ThreadId.make(id), shellStatusFromStoredRunStatus(status)]),
-        );
+        const listError = (cause: unknown) =>
+          new ThreadManagementProjectThreadsListError({ cause });
+        const rows = yield* sql<{
+          id: string;
+          status: string | null;
+          presented_id: string | null;
+          failed_id: string | null;
+        }>`
+          SELECT requested.value AS id, presented.status, presented.run_id AS presented_id,
+            (
+              SELECT CASE WHEN candidate.status = 'failed' THEN candidate.run_id END
+              FROM orchestration_v2_projection_runs candidate
+                INDEXED BY orchestration_v2_projection_runs_last_executed_idx
+              WHERE candidate.thread_id = requested.value
+                AND candidate.status <> 'queued'
+                AND candidate.status <> 'rolled_back'
+                AND NOT (candidate.status = 'cancelled' AND json_extract(candidate.payload_json, '$.startedAt') IS NULL)
+                AND NOT (
+                  candidate.status = 'cancelled'
+                  AND ${readSupport.displayJsonField("candidate.payload_json", "$.startedAt")} IS NULL
+                )
+              ORDER BY candidate.completed_at IS NULL DESC, candidate.completed_at DESC,
+                candidate.ordinal DESC, candidate.run_id DESC
+              LIMIT 1
+            ) AS failed_id
+          FROM json_each(${encodeIdList(threadIds)}) AS requested
+          LEFT JOIN orchestration_v2_projection_runs presented
+            ON presented.run_id = ${presentedShellRunId(sql.literal("requested.value"))}
+        `.pipe(NodeSqliteClient.readOnly, Effect.mapError(listError));
+        const statuses = new Map<ThreadId, OrchestrationV2ShellThreadStatus>();
+        const ambiguous: ThreadId[] = [];
+        for (const row of rows) {
+          const id = ThreadId.make(row.id);
+          // ProjectionShell can override the presented run with a usage-limited failure.
+          if (row.failed_id !== null && row.failed_id !== row.presented_id) ambiguous.push(id);
+          else statuses.set(id, shellStatusFromStoredRunStatus(row.status));
+        }
+        if (ambiguous.length > 0) {
+          const snapshot = yield* orchestrator
+            .getShellSnapshot({ threadIds: ambiguous })
+            .pipe(Effect.mapError(listError));
+          for (const shell of snapshot.threads) statuses.set(shell.id, shell.status);
+        }
+        return statuses;
       },
     ),
     sendToThread,

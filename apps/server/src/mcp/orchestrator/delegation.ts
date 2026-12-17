@@ -667,7 +667,20 @@ export const makeDelegation = (
     const commandId = stableCommandId({ scope, requestKey: key, operation: "delegate-task" });
     const checkout = checkoutProblem(input);
     if (checkout !== undefined) return yield* checkout;
-    const delegationFingerprint = yield* requestFingerprint(input);
+    const outputSchema = outputSchemaFor(input.role, input.outputSchema);
+    // A retry can change how it waits without changing the child it requested.
+    const { mode: _mode, timeoutMs: _timeout, clientRequestId: _key, ...taskInput } = input;
+    const delegationFingerprint = yield* requestFingerprint({
+      ...taskInput,
+      role: input.role ?? "general",
+      isolation: input.isolation ?? "shared",
+      contextMode: input.contextMode ?? "none",
+      runtimeMode: input.runtimeMode ?? "inherit",
+      interactionMode: input.interactionMode ?? "inherit",
+      maxAutoContinuations: input.maxAutoContinuations ?? DEFAULT_MCP_AUTO_CONTINUATIONS,
+      target: input.target ?? {},
+      outputSchema: outputSchema ?? false,
+    });
     const isRetryOfAcceptedDelegation =
       input.clientRequestId !== undefined && (yield* threadManagement.hasReceipt(commandId));
     const parentRun =
@@ -800,7 +813,6 @@ export const makeDelegation = (
       }
     }
     const parentNodeId = parentRun.rootNodeId;
-    const outputSchema = outputSchemaFor(input.role, input.outputSchema);
     return yield* Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         // ThreadManagementService.dispatch is the chokepoint for this command

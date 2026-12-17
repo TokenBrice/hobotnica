@@ -15,6 +15,12 @@ import { useSettingsDraft } from "./settings/shared.tsx";
 import { isGlmConfig, type CanonicalProviderKey } from "../state/providerOptions.ts";
 import { errorMessageOf } from "../state/valueHelpers.ts";
 
+export function providerInstanceWriteOperation(existing: WireProviderInstanceConfig | undefined) {
+  return existing
+    ? { operation: "upsert" as const, expectedDriver: existing.driver }
+    : { operation: "create" as const };
+}
+
 type FeedbackRenderer = (t: Translator) => string;
 
 interface ConfigFeedback {
@@ -376,7 +382,7 @@ export function AntigravityAuthControls({
         await updateSettings({
           patch: {},
           providerInstanceMutation: {
-            operation: existingInstance ? "upsert" : "create",
+            ...providerInstanceWriteOperation(existingInstance),
             instanceId,
             instance: {
               ...(existingInstance ?? {
@@ -740,7 +746,7 @@ export function GlmConfigControls({
     onPendingChange(true);
     const savedOk = await save(
       {
-        operation: existingInstance ? "upsert" : "create",
+        ...providerInstanceWriteOperation(existingInstance),
         instanceId: glmId,
         instance: {
           ...existingInstance,
@@ -826,9 +832,11 @@ export function GlmConfigControls({
       else delete config.maxConcurrentDelegatedSessions;
     }
 
-    if ((apiKey || hasSavedKey) && !isGlmConfig(config)) {
+    if (!isGlmConfig(config)) {
       return fail("path", (translate) =>
-        translate("Use glm or glm-acp-agent as the executable when saving a GLM API key."),
+        apiKey || hasSavedKey
+          ? translate("Use glm or glm-acp-agent as the executable when saving a GLM API key.")
+          : `${translate("GLM executable path")}: glm / glm-acp-agent`,
       );
     }
 
@@ -1107,7 +1115,7 @@ export function DeepSeekConfigControls({
     onPendingChange(true);
     const savedOk = await save(
       {
-        operation: existingInstance ? "upsert" : "create",
+        ...providerInstanceWriteOperation(existingInstance),
         instanceId: deepseekId,
         instance: {
           ...existingInstance,

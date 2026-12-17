@@ -1,3 +1,5 @@
+import * as NodeOS from "node:os";
+
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import {
   authScopeRequiredResponse,
@@ -203,8 +205,15 @@ export const layer = HttpApiBuilder.group(
         )
       : undefined;
 
+    // WSL relays Windows browser connections without a verifiable Linux UID.
+    // User services may only have the kernel release to identify WSL.
+    const env = yield* HostProcess.Environment;
     const verifyTcpPeer =
-      (yield* HostProcess.Platform) === "linux" && !loopbackPolicy?.allowNonLoopback;
+      (yield* HostProcess.Platform) === "linux" &&
+      !loopbackPolicy?.allowNonLoopback &&
+      !env.WSL_DISTRO_NAME &&
+      !env.WSL_INTEROP &&
+      !/microsoft|wsl/i.test(NodeOS.release());
     const uid = yield* HostProcess.UserId;
 
     return handlers

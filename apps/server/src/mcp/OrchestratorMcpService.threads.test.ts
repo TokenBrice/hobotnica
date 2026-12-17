@@ -6,6 +6,7 @@ import {
   EnvironmentId,
   isLiveSubagentShell,
   MessageId,
+  NodeId,
   type OrchestrationV2ThreadShell,
   ProjectId,
   ProviderDriverKind,
@@ -30,6 +31,7 @@ import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/codexI
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -46,6 +48,9 @@ import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import {
   commands as testCommands,
+  events,
+  runFixture,
+  turnItemFixture,
   providerThreadFixture,
 } from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
 import { makeDelegatedTaskLifecycleOracle } from "../orchestration-v2/testkit/delegatedTaskLifecycleOracle.ts";
@@ -633,7 +638,7 @@ describe("OrchestratorMcpService thread list", () => {
   );
 });
 
-describe("OrchestratorMcpService thread stop", () => {
+describe("OrchestratorMcpService thread lifecycle", () => {
   const driver = ProviderDriverKind.make("codex");
   const instanceId = ProviderInstanceId.make("codex");
   const modelSelection = { instanceId, model: "gpt-5.4" };
@@ -710,6 +715,135 @@ describe("OrchestratorMcpService thread stop", () => {
       }),
   });
 
+  const threadLayer = (cwd: string) => {
+    const layerAdapters = ProviderAdapterRegistryTestkit.layerSingle(liveAdapter(cwd));
+    const layerDatabase = SqliteTestkit.layerMemory;
+    const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
+      { name: "mcp-thread-stop" },
+      layerAdapters,
+      {
+        databaseLayer: layerDatabase,
+        runEffectWorker: false,
+        wrapProjectionStore: lifecycleOracle.wrapProjectionStore,
+      },
+    );
+    const layerThreads = ThreadManagementServiceTestkit.layer.pipe(
+      Layer.provideMerge(layerOrchestrator),
+      Layer.provide(ServerSettings.layerTest()),
+      Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
+    );
+    return layerOrchestratorService.pipe(
+      Layer.provideMerge(layerThreads),
+      Layer.provide(
+        Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          layerAdapters,
+          ServerSettings.layerTest(),
+          Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+          Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+        ),
+      ),
+    );
+  };
+
+  it.effect("lists a usage-limited thread as failed after cancelling a later queued run", () =>
+    Effect.gen(function* () {
+      const cwd = yield* checkpointWorkspace("mcp-thread-limit");
+      yield* Effect.gen(function* () {
+        const store = yield* ProjectionStoreV2;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        yield* orchestrator.dispatch(
+          testCommands.threadCreate({
+            commandId: CommandId.make("create"),
+            threadId,
+            projectId: ProjectId.make("project:limit"),
+            title: "Limited",
+            modelSelection,
+          }),
+        );
+        const now = yield* DateTime.now;
+        const later = DateTime.add(now, { seconds: 1 });
+        const runId = RunId.make("run:failed");
+        const nodeId = NodeId.make("node:failed");
+        const failed = runFixture({
+          id: runId,
+          threadId,
+          modelSelection,
+          rootNodeId: nodeId,
+          userMessageId: MessageId.make("message:failed"),
+          status: "failed",
+          requestedAt: now,
+          startedAt: now,
+          completedAt: now,
+        });
+        yield* store.apply(
+          events.runCreated({ id: "failed", occurredAt: now, runId, nodeId, payload: failed }),
+        );
+        yield* store.apply(
+          events.turnItemUpdated({
+            id: "error",
+            occurredAt: now,
+            runId,
+            nodeId,
+            payload: turnItemFixture({
+              id: TurnItemId.make("item:limit"),
+              type: "error",
+              threadId,
+              runId,
+              nodeId,
+              ordinal: 1,
+              status: "failed",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              failure: {
+                class: "usage_limit",
+                message: "Plan limit reached.",
+                code: "usageLimitExceeded",
+                retryable: null,
+              },
+            }),
+          }),
+        );
+        const cancelled = RunId.make("run:cancelled");
+        yield* store.apply(
+          events.runCreated({
+            id: "cancelled",
+            occurredAt: later,
+            runId: cancelled,
+            payload: runFixture({
+              id: cancelled,
+              threadId,
+              modelSelection,
+              ordinal: 2,
+              userMessageId: MessageId.make("message:cancelled"),
+              status: "cancelled",
+              requestedAt: now,
+              startedAt: null,
+              completedAt: later,
+            }),
+          }),
+        );
+        const failedPage = yield* service.listThreads(client, {
+          allProjects: true,
+          statuses: ["failed"],
+        });
+        assert.deepEqual(
+          failedPage.threads.map((thread) => thread.threadId),
+          [threadId],
+        );
+        const cancelledPage = yield* service.listThreads(client, {
+          allProjects: true,
+          statuses: ["cancelled"],
+        });
+        assert.equal(cancelledPage.total, 0);
+      }).pipe(Effect.provide(threadLayer(cwd)));
+    }),
+  );
+
   it.effect.each([
     {
       name: "a running turn",
@@ -724,36 +858,7 @@ describe("OrchestratorMcpService thread stop", () => {
   ])("t3_thread_interrupt stop reports the run it interrupted on $name", ({ queued, stop }) =>
     Effect.gen(function* () {
       const cwd = yield* checkpointWorkspace("mcp-thread-stop");
-      const layerAdapters = ProviderAdapterRegistryTestkit.layerSingle(liveAdapter(cwd));
-      const layerDatabase = SqliteTestkit.layerMemory;
-      const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
-        { name: "mcp-thread-stop" },
-        layerAdapters,
-        {
-          databaseLayer: layerDatabase,
-          runEffectWorker: false,
-          wrapProjectionStore: lifecycleOracle.wrapProjectionStore,
-        },
-      );
-      const layerThreads = ThreadManagementServiceTestkit.layer.pipe(
-        Layer.provideMerge(layerOrchestrator),
-        Layer.provide(ServerSettings.layerTest()),
-        Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
-      );
-      const layerTest = layerOrchestratorService.pipe(
-        Layer.provideMerge(layerThreads),
-        Layer.provide(
-          Layer.mergeAll(
-            NodeServices.layer,
-            NodeCrypto.layer,
-            layerAdapters,
-            ServerSettings.layerTest(),
-            Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
-            Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
-            Layer.mock(SecretRequests.SecretRequests)({}),
-          ),
-        ),
-      );
+      const layerTest = threadLayer(cwd);
       yield* Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;

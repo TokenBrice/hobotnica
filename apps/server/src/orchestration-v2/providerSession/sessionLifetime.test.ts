@@ -39,6 +39,41 @@ const makeEntry = Effect.gen(function* () {
   } as unknown as LiveSessionEntry;
 });
 
+it.effect("releases only the threads that did not reopen the shared session", () =>
+  Effect.gen(function* () {
+    const other = ThreadId.make("other");
+    const old = { ...(yield* makeEntry), attachedThreadIds: new Set([threadId, other]) };
+    const replacement = yield* makeEntry;
+    const sessions = yield* Ref.make(new Map([[providerSessionId, replacement]]));
+    const writes: unknown[] = [];
+    const records = makeReleaseRecords({
+      sessionOpen: yield* KeyedLock.make<ProviderSessionId>(),
+      sessions,
+      idAllocator: { allocate: { event: () => Effect.succeed("event") } },
+      eventSink: {
+        write: ({
+          events,
+        }: {
+          events: { threadId: ThreadId; payload: { status: string; lastError: string } }[];
+        }) =>
+          Effect.sync(() => {
+            for (const event of events)
+              writes.push([event.threadId, event.payload.status, event.payload.lastError]);
+          }),
+      },
+      projectionStore: { getThreadRecords: () => Effect.succeed({ runtimeRequests: [] }) },
+    } as unknown as Parameters<typeof makeReleaseRecords>[0]);
+    yield* records.writeReleaseRecords({
+      entry: old,
+      reason: "runtime_error",
+      detail: "Runtime closed",
+      releasedAt: yield* DateTime.now,
+      releasedProviderThreads: [],
+    });
+    assert.deepEqual(writes, [[other, "error", "Runtime closed"]]);
+  }),
+);
+
 it.effect("guards the first release write while opening the same session ID", () =>
   Effect.gen(function* () {
     const old = yield* makeEntry;

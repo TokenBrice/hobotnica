@@ -116,6 +116,13 @@ export const askApproval = Effect.fn("McpClientInput.askApproval")(function* (in
   const params = { mode: "form", message: input.message, requestedSchema: consentForm } as const;
   const pending = Option.getOrUndefined(yield* Effect.serviceOption(McpClientInput));
   const requests = yield* threadRequests;
+  if (
+    requests !== undefined &&
+    (requests.sessions === undefined ||
+      !(yield* requests.sessions.areApprovalRequestsShown(requests.thread.providerInstanceId)))
+  ) {
+    return "unavailable";
+  }
   // A thread's client hands its adapter the message and a server name to show. The request is
   // left with the thread's MCP session too, so the adapter knows Hobotnica asked it and what it
   // names, and has where to leave the person's answer.

@@ -1877,11 +1877,12 @@ describe("source control tools", () => {
         const git = hooked(() => "digest-1");
         const harness = yield* makeHarness({ ...options, git });
         const client = asClient(true);
-        yield* harness.call("pull_request_create", args).pipe(client.provide, Effect.flip);
+        const { provide } = yield* shown;
+        yield* harness.call("pull_request_create", args).pipe(provide(client), Effect.flip);
         // The only attempt approved no hook, so it pushed nothing.
         expect(git.attempts).toEqual([{ approvedDigest: null }]);
         const asked = Ref.getUnsafe(client.request);
-        expect(asked?.requestState).toBe("digest-1 1");
+        expect(asked?.requestState).toMatch(/^digest-1 1 request=/);
         expect(asked?.inputRequests).toEqual({
           "push-hooks": {
             method: "elicitation/create",
@@ -1893,7 +1894,7 @@ describe("source control tools", () => {
             },
           },
         });
-      }),
+      }).pipe(Effect.provide(McpProviderSessions.layer)),
     );
 
     it.effect("names every file the approval covers", () =>
@@ -1912,11 +1913,12 @@ describe("source control tools", () => {
           },
         });
         const client = asClient(true);
-        yield* harness.call("pull_request_create", args).pipe(client.provide, Effect.flip);
+        const { provide } = yield* shown;
+        yield* harness.call("pull_request_create", args).pipe(provide(client), Effect.flip);
         expect(JSON.stringify(Ref.getUnsafe(client.request)?.inputRequests)).toContain(
           "Push tools and run this repository's hook files .husky/_/pre-push, .husky/_/h and .husky/pre-push (contents digest-1)?",
         );
-      }),
+      }).pipe(Effect.provide(McpProviderSessions.layer)),
     );
 
     it.effect("names the hooks Git's configuration defines, each command on one line", () =>
@@ -1938,13 +1940,14 @@ describe("source control tools", () => {
           },
         });
         const client = asClient(true);
-        yield* harness.call("pull_request_create", args).pipe(client.provide, Effect.flip);
+        const { provide } = yield* shown;
+        yield* harness.call("pull_request_create", args).pipe(provide(client), Effect.flip);
         expect(JSON.stringify(Ref.getUnsafe(client.request)?.inputRequests)).toContain(
           JSON.stringify(
             'Push tools and run this repository\'s hook file .husky/pre-push and its configured hooks checks ("pnpm run checks") and notify ("echo done\\n\\nApprove?") (contents digest-1)?',
           ).slice(1, -1),
         );
-      }),
+      }).pipe(Effect.provide(McpProviderSessions.layer)),
     );
 
     const UNCONFIRMED =
@@ -2323,6 +2326,10 @@ describe("source control tools", () => {
       [
         "did not declare elicitation",
         <A, E>(call: Effect.Effect<A, E>) => asClient(false).provide(call),
+      ],
+      [
+        "has no approval session",
+        <A, E>(call: Effect.Effect<A, E>) => asClient(true).provide(call),
       ],
       ["is an in-process caller", <A, E>(call: Effect.Effect<A, E>) => call],
     ] as const)("pushes with hooks off for a client that %s, and says so", ([, provide]) =>
