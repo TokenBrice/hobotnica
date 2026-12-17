@@ -450,9 +450,9 @@ export const makeSessionEventPump = ({
         ),
       );
     });
+    // Single interruptWhen: nested Channel.merge(..., haltStrategy: "either") in Effect 4 can drop/stall events on close.
     const run = entry.runtime.events.pipe(
-      Stream.interruptWhen(Deferred.await(sessionClosed)),
-      Stream.interruptWhen(retryStalls.failure),
+      Stream.interruptWhen(Effect.raceFirst(Deferred.await(sessionClosed), retryStalls.failure)),
       Stream.runForEach(apply),
     );
     return run.pipe(

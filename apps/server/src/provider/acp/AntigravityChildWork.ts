@@ -1866,7 +1866,8 @@ async function areDetachedChildrenSettled(
 /**
  * agy 1.5 children outlive their `invoke_subagent` call and the agent reports no end for them:
  * a child is done, or waits for guidance, once its message is in the parent's inbox or its record
- * says it was killed. An incomplete scan must not mark still-running children idle.
+ * says it was killed. Returns the launching tool call ids of children with neither; none when the
+ * scan cannot prove work (permanent inbox/child caps must not hold turns open forever).
  */
 export const readAntigravityChildrenAtWork = Effect.fn("readAntigravityChildrenAtWork")(
   function* (input: {
@@ -1874,17 +1875,16 @@ export const readAntigravityChildrenAtWork = Effect.fn("readAntigravityChildrenA
     readonly rootSessionId: string;
     readonly toolCallIds: ReadonlyArray<string>;
   }) {
-    if (!NATIVE_ID.test(input.rootSessionId)) return input.toolCallIds;
+    if (!NATIVE_ID.test(input.rootSessionId)) return [];
     const read = async (): Promise<ReadonlyArray<string>> => {
       const profileRoot = await antigravityProfileRoot(input.profileDirectory);
       const childIds =
         profileRoot === undefined
           ? undefined
           : await listDetachedChildIds(profileRoot, input.rootSessionId);
-      if (profileRoot === undefined || childIds === undefined) return input.toolCallIds;
-      if (childIds.length === 0) return [];
+      if (profileRoot === undefined || childIds === undefined || childIds.length === 0) return [];
       const reported = await readInboxSenders(profileRoot, input.rootSessionId);
-      if (reported === undefined) return input.toolCallIds;
+      if (reported === undefined) return [];
       const swarmMembers = await readDiskSwarmMembersByConversationId(
         profileRoot,
         input.rootSessionId,
@@ -1902,7 +1902,14 @@ export const readAntigravityChildrenAtWork = Effect.fn("readAntigravityChildrenA
         if (input.toolCallIds.includes(directTaskId)) {
           atWork.add(directTaskId);
         }
-        for (const message of await readInbox(profileRoot, childId, budget)) {
+        let messages: ReadonlyArray<ChildMessage>;
+        try {
+          messages = await readInbox(profileRoot, childId, budget);
+        } catch (error) {
+          if (isInboxBudgetExceeded(error)) return [];
+          continue;
+        }
+        for (const message of messages) {
           const launch = detachedLaunchCall(message, input.rootSessionId);
           if (launch !== undefined && input.toolCallIds.includes(launch.id)) {
             atWork.add(launch.id);
@@ -1914,6 +1921,6 @@ export const readAntigravityChildrenAtWork = Effect.fn("readAntigravityChildrenA
     return yield* Effect.tryPromise({
       try: read,
       catch: (cause) => new AntigravityChildWorkReadError({ cause }),
-    }).pipe(Effect.orElseSucceed(() => input.toolCallIds));
+    }).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
   },
 );

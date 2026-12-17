@@ -521,7 +521,7 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
     }),
   );
 
-  it.effect("distinguishes absent detached records from an unsafe records directory", () =>
+  it.effect("returns empty for absent or unsafe detached records directories", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -535,7 +535,7 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
       });
       expect(yield* active).toEqual([]);
       yield* fs.symlink(directory, path.join(directory, "subagents"));
-      expect(yield* active).toEqual(["launch"]);
+      expect(yield* active).toEqual([]);
     }),
   );
 
@@ -1511,7 +1511,7 @@ it.layer(NodeServices.layer)("Antigravity batch model attribution", (it) => {
           rootSessionId: ROOT,
           toolCallIds: ["call_batch"],
         }),
-      ).toEqual(["call_batch"]);
+      ).toEqual([]);
       const final = yield* readAntigravitySubagentTranscript({
         profileDirectory: profile,
         rootSessionId: ROOT,
@@ -1525,7 +1525,7 @@ it.layer(NodeServices.layer)("Antigravity batch model attribution", (it) => {
   );
 
   it.effect(
-    "skips bad reports but keeps every launch active when the root inbox exceeds its budget",
+    "skips bad reports without holding turns open when the root inbox exceeds its budget",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -1555,7 +1555,7 @@ it.layer(NodeServices.layer)("Antigravity batch model attribution", (it) => {
         const message = JSON.stringify({ sender: workerTwo, content: "x".repeat(950_000) });
         for (let i = 0; i < 9; i++)
           yield* fs.writeFileString(path.join(inbox, `extra-${i}.json`), message);
-        expect(yield* active).toEqual([`swarm:${workerOne}`, `swarm:${workerTwo}`]);
+        expect(yield* active).toEqual([]);
       }),
   );
 
