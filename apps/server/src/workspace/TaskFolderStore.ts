@@ -15,6 +15,7 @@ import * as SqlSchema from "effect/sql/SqlSchema";
  */
 const CheckoutProof = Schema.Struct({
   integrationRef: Schema.optionalKey(Schema.String),
+  deletionIntentOid: Schema.optionalKey(Schema.String),
   createdBranch: Schema.optionalKey(Schema.Struct({ name: Schema.String, oid: Schema.String })),
 });
 export type CheckoutProof = typeof CheckoutProof.Type;

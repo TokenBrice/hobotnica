@@ -492,6 +492,35 @@ const maskedGate = {
   required: true,
 };
 
+it.effect("keeps failed unfinished workflow reads visible as unavailable checks", () =>
+  Effect.gen(function* () {
+    const provider = yield* make;
+    const detail = yield* provider.getChangeRequest({
+      cwd: "/w",
+      repository: "acme/web",
+      host: "github.com",
+      number: 7,
+    });
+    expect(detail.checks).toMatchObject([{ placeholder: true, status: "pending" }]);
+    expect(detail.workflowApprovalsRequired).toBe(0);
+  }).pipe(
+    Effect.provide(
+      Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+        getPullRequestDetail: () => Effect.succeed(openDetail),
+        listWorkflowRunsRequiringApproval: () => Effect.succeed([]),
+        listUnfinishedWorkflowRuns: () =>
+          Effect.fail(
+            new GitHubPullRequestReadError({
+              cwd: "/w",
+              operation: "listUnfinishedWorkflowRuns",
+              cause: "incomplete",
+            }),
+          ),
+      }),
+    ),
+  ),
+);
+
 it.effect("adds unstarted same-repository workflow runs as pending, not as approvals", () =>
   Effect.gen(function* () {
     const provider = yield* make;
@@ -811,14 +840,14 @@ describe("getChangeRequestActivity", () => {
     botLogins: new Set(["macroscopeapp"]),
     viewer: { canUpdate: true, didAuthor: false },
   };
-  const layerFor = (body: string) =>
+  const layerFor = (body: string, truncated = false) =>
     Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
       revalidateChecks: (_input, read) => read,
       getPullRequestActivity: () =>
         Effect.succeed({
           author: null,
           comments: [dismissedReview(body)],
-          truncated: false,
+          truncated,
         }),
       listReviewThreadComments: () => Effect.succeed(threadComments),
     });
@@ -831,6 +860,16 @@ describe("getChangeRequestActivity", () => {
       number: 7,
     });
   });
+
+  it.effect("does not certify tail-only truncation when top-level reviews are missing", () =>
+    readActivity.pipe(
+      Effect.map((activity) => {
+        expect(activity.commentsTruncated).toBe(true);
+        expect(activity.reviewThreadsTruncated).toBeUndefined();
+      }),
+      Effect.provide(layerFor("review", true)),
+    ),
+  );
 
   it.effect("fills a marker-only dismissed review with the timeline's reason", () =>
     readActivity.pipe(

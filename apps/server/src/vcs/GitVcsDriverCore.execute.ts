@@ -417,6 +417,7 @@ export function makeExecute(
               appendTruncationMarker,
               input.progress?.onStdoutLine,
               input.keepLineCallbacksAfterTruncation,
+              input.validateStdoutRecord,
             ),
             collectOutput(
               commandInput,

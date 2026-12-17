@@ -26,6 +26,14 @@ export const AwaitStatusFetch = Context.Reference<boolean>("t3/vcs/AwaitStatusFe
   defaultValue: () => false,
 });
 
+/** Bind the automatic pull to the clean checkout observed before workflow routing. */
+export const AutomaticPullTarget = Context.Reference<{
+  readonly branch: string;
+  readonly oid: string;
+} | null>("hobotnica/vcs/AutomaticPullTarget", {
+  defaultValue: () => null,
+});
+
 /**
  * Which repository hooks Git runs for the calling work. "approved-push" runs them for the push
  * alone, while they are what `digest` was taken from (null: none approved): the driver reads them
@@ -316,7 +324,38 @@ export const collectOutput = Effect.fnUntraced(function* (
   appendTruncationMarker: boolean,
   onLine: ((line: string) => Effect.Effect<void, never>) | undefined,
   keepLineCallbacksAfterTruncation = false,
+  validateRecord?: GitVcsDriver.ExecuteGitInput["validateStdoutRecord"],
 ): Effect.fn.Return<{ readonly text: string; readonly truncated: boolean }, GitCommandError> {
+  if (validateRecord) {
+    const invalid = (detail: string) =>
+      new GitCommandError({ ...gitCommandContext(input), detail });
+    let pending = "";
+    const maxRecordLength = 64 * 1024;
+    yield* Stream.runForEach(Stream.decodeText(stream), (chunk) => {
+      const records = (pending + chunk).split("\0");
+      pending = records.pop()!;
+      if (pending.length > maxRecordLength)
+        return Effect.fail(invalid("Oversized Git output record."));
+      for (const record of records) {
+        if (record.length > maxRecordLength)
+          return Effect.fail(invalid("Oversized Git output record."));
+        const detail = validateRecord(record);
+        if (detail !== null) return Effect.fail(invalid(detail));
+      }
+      return Effect.void;
+    }).pipe(
+      Effect.catchTags({
+        PlatformError: (cause) =>
+          new GitCommandError({
+            ...gitCommandContext(input),
+            detail: "Failed to read Git process output.",
+            cause,
+          }),
+      }),
+    );
+    if (pending !== "") return yield* invalid("Git output ended with an incomplete record.");
+    return { text: "", truncated: false };
+  }
   const lineDecoder = keepLineCallbacksAfterTruncation && onLine ? new TextDecoder() : null;
   const lineStreamDecoder = new TextDecoder("utf-8", { ignoreBOM: true });
   const chunks: Array<Uint8Array> = [];

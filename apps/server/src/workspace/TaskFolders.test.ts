@@ -376,7 +376,7 @@ it.live(
     ),
 );
 
-it.live.each([false, true])(
+it.effect.each([false, true])(
   "proves each checkout before merged removal (legacy tracked repository: %s)",
   (multi) =>
     withState((state) =>
@@ -451,6 +451,9 @@ it.live.each([false, true])(
         assert.include((yield* cleanup()).checkouts[0]?.reason ?? "", "Git operation");
         assert.isFalse(fenced);
         yield* fileSystem.remove(mergeHead);
+        yield* run(target, "update-index", "--assume-unchanged", "README.md");
+        assert.include((yield* cleanup()).checkouts[0]?.reason ?? "", "hidden index");
+        yield* run(target, "update-index", "--no-assume-unchanged", "README.md");
         const removed = yield* cleanup();
         assert.lengthOf(removed.checkouts, multi ? 2 : 1);
         assert.deepEqual(
@@ -471,7 +474,7 @@ it.live.each([false, true])(
     ),
 );
 
-it.live(
+it.effect(
   "retains legacy branches and reports a compare-and-delete failure after checkout removal",
   () =>
     withState((state) =>
@@ -537,7 +540,8 @@ it.live(
     ),
 );
 
-it.live.each([
+it.effect.each([
+  "bounded parallel scan",
   "unreadable cwd",
   "stat permission denied",
   "still in the workspace",
@@ -551,6 +555,9 @@ it.live.each([
   "readlink not found",
 ] as const)("verifies process quiescence before removal (%s)", (scenario) => {
   let cwdOverride: string | null = null;
+  let active = 0;
+  let peak = 0;
+  let probes = 0;
   return withState(
     (state) =>
       Effect.gen(function* () {
@@ -582,6 +589,12 @@ it.live.each([
           })
           .pipe(Effect.provideService(HostProcess.UserId, 123));
         switch (scenario) {
+          case "bounded parallel scan":
+            assert.equal(cleanup.checkouts[0]?.status, "removed", JSON.stringify(cleanup));
+            assert.isAbove(peak, 1);
+            assert.isAtMost(peak, 16);
+            assert.equal(probes, 3 * 64);
+            break;
           case "unreadable cwd":
           case "stat permission denied":
           case "stat not found":
@@ -634,41 +647,53 @@ it.live.each([
                       method: "readDirectory",
                     }),
                   )
-                : Effect.succeed(["42"])
+                : Effect.succeed(
+                    scenario === "bounded parallel scan"
+                      ? Array.from({ length: 64 }, (_, i) => String(i + 1))
+                      : ["42"],
+                  )
               : fs.readDirectory(target, options),
           stat: (target) =>
-            target === "/proc/42"
-              ? scenario === "stat permission denied"
-                ? Effect.fail(
-                    PlatformError.systemError({
-                      _tag: "PermissionDenied",
-                      module: "FileSystem",
-                      method: "stat",
-                    }),
-                  )
-                : scenario === "stat unknown"
+            scenario === "bounded parallel scan" && target.startsWith("/proc/")
+              ? Effect.gen(function* () {
+                  probes++;
+                  peak = Math.max(peak, ++active);
+                  yield* Effect.yieldNow;
+                  active--;
+                  return { ...(yield* fs.stat("/proc")), uid: Option.some(456) };
+                })
+              : target === "/proc/42"
+                ? scenario === "stat permission denied"
                   ? Effect.fail(
                       PlatformError.systemError({
-                        _tag: "Unknown",
+                        _tag: "PermissionDenied",
                         module: "FileSystem",
                         method: "stat",
                       }),
                     )
-                  : scenario === "stat not found"
+                  : scenario === "stat unknown"
                     ? Effect.fail(
                         PlatformError.systemError({
-                          _tag: "NotFound",
+                          _tag: "Unknown",
                           module: "FileSystem",
                           method: "stat",
                         }),
                       )
-                    : fs.stat("/proc").pipe(
-                        Effect.map((info) => ({
-                          ...info,
-                          uid: Option.some(scenario === "another UID" ? 456 : 123),
-                        })),
-                      )
-              : fs.stat(target),
+                    : scenario === "stat not found"
+                      ? Effect.fail(
+                          PlatformError.systemError({
+                            _tag: "NotFound",
+                            module: "FileSystem",
+                            method: "stat",
+                          }),
+                        )
+                      : fs.stat("/proc").pipe(
+                          Effect.map((info) => ({
+                            ...info,
+                            uid: Option.some(scenario === "another UID" ? 456 : 123),
+                          })),
+                        )
+                : fs.stat(target),
           readLink: (target) =>
             target === "/proc/42/cwd"
               ? scenario === "unreadable cwd"
@@ -717,7 +742,7 @@ it.live.each([
   );
 });
 
-it.live(
+it.effect(
   "preserves checkout proofs through restore and resumes partial cleanup after reopening SQLite",
   () =>
     Effect.gen(function* () {
@@ -726,13 +751,21 @@ it.live(
       const project = yield* repository("project");
       const keptSource = yield* repository("project/keep");
       const branch = "cold-restart";
-      const reservationPath = path.join(config.worktreesDir, "project", branch);
+      const oldDirectory = path.join(tmp, "old-managed");
+      const reservationPath = path.join(oldDirectory, "project", branch);
+      let moved = false;
       const state: TaskFoldersTestState = { workspaceRoot: project, thread: null };
       const db = SqlitePersistence.layerFromPath(path.join(tmp, "state.sqlite"));
       const services = () =>
         layerTaskFoldersWithGit(state, {
           persistence: db,
           liveProjections: true,
+          settings: moved
+            ? {
+                worktreesDirectory: config.worktreesDir,
+                previousWorktreesDirectories: [oldDirectory],
+              }
+            : { worktreesDirectory: oldDirectory },
         });
       const input = {
         threadId,
@@ -831,6 +864,7 @@ it.live(
         assert.isTrue(yield* fileSystem.exists(input.worktreePath));
       }).pipe(Effect.provide(services()));
 
+      moved = true;
       yield* Effect.gen(function* () {
         const store = yield* TaskFolderStore.TaskFolderStore;
         const folders = yield* TaskFolders.TaskFolders;
@@ -867,7 +901,7 @@ it.live(
     }).pipe(Effect.provide(testDependencies)),
 );
 
-it.live(
+it.effect(
   "preserves recorded branch removals on resume and refuses to delete a recreated branch",
   () =>
     Effect.gen(function* () {
@@ -959,4 +993,89 @@ it.live(
         );
       }).pipe(Effect.provide(services()));
     }).pipe(Effect.provide(testDependencies)),
+);
+
+it.effect.each(["same", "descendant"])(
+  "preserves a %s replacement when recording a branch deletion fails",
+  (replacement) =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { repository, run } = yield* fixture;
+        const project = yield* repository("project");
+        state.workspaceRoot = project;
+        const folders = yield* TaskFolders.TaskFolders;
+        const {
+          taskFolder: { projectPath: worktreePath },
+          branch,
+        } = yield* create("merged");
+        state.thread = { worktreePath, branch };
+        const input = {
+          threadId,
+          projectId,
+          worktreePath,
+          branch,
+          deleteBranch: true,
+          authorize: Effect.void,
+        };
+        const first = yield* folders.cleanupMerged({
+          ...input,
+          record: (next) =>
+            Effect.suspend(() => {
+              if (next.branches.some((entry) => entry.status === "removed"))
+                return Effect.fail(
+                  new TaskFolderError({ operation: "remove", detail: "progress failed" }),
+                );
+              state.thread = { worktreePath, branch, worktreeCleanupState: next };
+              return Effect.void;
+            }),
+        });
+        assert.isTrue(first.reconciliationPending);
+        assert.equal(yield* run(project, "branch", "--list", branch), "");
+        if (replacement === "descendant")
+          yield* run(project, "commit", "--allow-empty", "-m", "integrated");
+        yield* run(project, "branch", branch, "main");
+        const resumed = yield* folders.cleanupMerged({ ...input, record: () => Effect.void });
+        assert.equal(resumed.branches[0]?.status, "kept", JSON.stringify(resumed));
+        assert.equal(
+          yield* run(project, "rev-parse", branch),
+          yield* run(project, "rev-parse", "main"),
+        );
+      }),
+    ),
+);
+
+it.effect(
+  "recognizes relative worktree pointers and a project below the repository top level",
+  () =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { repository, path, fileSystem, run } = yield* fixture;
+        const project = yield* repository("project");
+        state.workspaceRoot = path.join(project, "nested");
+        yield* fileSystem.makeDirectory(state.workspaceRoot);
+        const folders = yield* TaskFolders.TaskFolders;
+        const { taskFolder, branch } = yield* create("merged");
+        const worktreePath = taskFolder.projectPath;
+        state.thread = { worktreePath, branch };
+        const dir = yield* run(worktreePath, "rev-parse", "--absolute-git-dir");
+        const pointer = path.join(dir, "gitdir");
+        const original = yield* fileSystem.readFileString(pointer);
+        yield* fileSystem.writeFileString(
+          pointer,
+          path.relative(dir, path.join(worktreePath, ".git")) + "\n",
+        );
+        yield* folders.restore({ taskFolder, recreate: () => Effect.die("already present") });
+        yield* fileSystem.writeFileString(pointer, original);
+        const result = yield* folders.cleanupMerged({
+          threadId,
+          projectId,
+          worktreePath,
+          branch,
+          deleteBranch: false,
+          authorize: Effect.void,
+          record: () => Effect.void,
+        });
+        assert.equal(result.checkouts[0]?.status, "removed", JSON.stringify(result));
+      }),
+    ),
 );

@@ -39,6 +39,8 @@ export interface ExecuteGitInput {
   readonly cwd: string;
   readonly args: ReadonlyArray<string>;
   readonly stdin?: string;
+  /** Consume NUL-delimited stdout without buffering. Return an error detail to reject a record. */
+  readonly validateStdoutRecord?: (record: string) => string | null;
   readonly env?: NodeJS.ProcessEnv;
   readonly allowNonZeroExit?: boolean;
   readonly timeoutMs?: number | null;
@@ -291,8 +293,11 @@ export class GitVcsDriver extends Context.Service<
       cwd: string,
       options?: GitRemoteStatusOptions,
     ) => Effect.Effect<GitRemoteStatusDetails, GitCommandError>;
-    /** Refs used by an explicit refresh and its branch-picker digest. */
-    readonly readStatusRefreshRefs: (cwd: string) => Effect.Effect<string | null>;
+    /** Read the branch-picker snapshot, or just the named local branch's tip before an automatic pull. */
+    readonly readStatusRefreshRefs: (
+      cwd: string,
+      options?: { readonly branch: string },
+    ) => Effect.Effect<string | null>;
     readonly readStatusPoll: (
       cwd: string,
       branch: string | null,

@@ -230,6 +230,7 @@ interface Harness {
 const reactorWith = (options: {
   readonly watch: ThreadPullRequestWatch;
   readonly detail?: Partial<PullRequestDetail>;
+  readonly discussionTruncated?: () => boolean;
 }) =>
   Effect.gen(function* () {
     const threadId = ThreadId.make("thread:gap");
@@ -277,9 +278,23 @@ const reactorWith = (options: {
               ),
             activity: () =>
               Effect.succeed({
-                comments: [],
-                commentCount: 0,
-                commentsTruncated: false,
+                comments: options.discussionTruncated
+                  ? [
+                      {
+                        id: "new",
+                        kind: "issue-comment" as const,
+                        author: null,
+                        body: "later",
+                        createdAt: "2026-10-03T12:00:00.000Z",
+                        url: null,
+                        path: null,
+                        reviewState: null,
+                      },
+                    ]
+                  : [],
+                commentCount: options.discussionTruncated ? 1 : 0,
+                commentsTruncated: options.discussionTruncated?.() ?? false,
+                reviewThreadsTruncated: false,
                 reviewThreads: [],
                 commits: [],
               }),
@@ -295,6 +310,28 @@ const reactorWith = (options: {
     );
     return { reactor, syncs, detailReads, watch, detail, fingerprint } satisfies Harness;
   });
+
+it.effect(
+  "holds the remark watermark when a truncated discussion has no recoverable thread tails",
+  () =>
+    Effect.gen(function* () {
+      let truncated = true;
+      const { reactor, syncs } = yield* reactorWith({
+        watch: { ...settledWatch, passedCheckIds: { A: "a", B: "b" }, checksPending: false },
+        discussionTruncated: () => truncated,
+      });
+      yield* reactor.sweep;
+      const first = yield* Ref.get(syncs);
+      assert.equal(first[0]?.watch?.remarksThrough, AT);
+      assert.isUndefined(first[0]?.wake);
+      truncated = false;
+      yield* TestClock.adjust("2 minutes");
+      yield* reactor.sweep;
+      const recorded = yield* Ref.get(syncs);
+      assert.lengthOf(recorded, 2);
+      assert.equal(recorded[1]?.watch?.remarksThrough, "2026-10-03T12:00:00.000Z");
+    }),
+);
 
 it.effect(
   "reads again next sweep while a suite runs between jobs, and records backfilled gate identities and a changed owed wake",

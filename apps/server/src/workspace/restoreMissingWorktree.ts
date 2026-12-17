@@ -1,5 +1,6 @@
 import {
   ThreadId,
+  TaskFolderError,
   type OrchestrationV2LinkOrigin,
   type Project,
   type ProjectId,
@@ -8,6 +9,7 @@ import {
 } from "@hobotnica/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -104,40 +106,64 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
   );
 
   // Only folders holding nothing but leftovers are cleared, never user files.
-  const isLeftoverFolder = (worktreePath: string) =>
-    fileSystem.exists(path.join(worktreePath, ".git")).pipe(
-      Effect.flatMap((hasGit) =>
-        hasGit
-          ? Effect.succeed(false)
-          : fileSystem.readDirectory(worktreePath).pipe(
-              Effect.flatMap((entries) =>
-                Effect.forEach(entries, (entry) =>
-                  LEFTOVER_WORKTREE_ENTRIES.has(entry)
-                    ? fileSystem
-                        .stat(path.join(worktreePath, entry))
-                        .pipe(Effect.map((info) => info.type === "Directory"))
-                    : Effect.succeed(false),
-                ),
-              ),
-              Effect.map((leftovers) => leftovers.every(Boolean)),
-            ),
-      ),
-      Effect.orElseSucceed(() => false),
-    );
-  // `git worktree add` refuses a non-empty target but accepts an empty one. Keep the folder
-  // itself: Windows cannot remove a folder that is still a terminal's or provider's cwd.
-  const clearLeftovers = (worktreePath: string) =>
-    fileSystem
-      .readDirectory(worktreePath)
-      .pipe(
-        Effect.flatMap((entries) =>
-          Effect.forEach(
-            entries,
-            (entry) => fileSystem.remove(path.join(worktreePath, entry), { recursive: true }),
-            { discard: true },
-          ),
-        ),
-      );
+  const directoryIdentity = Effect.fnUntraced(function* (target: string) {
+    const { type, dev, ino } = yield* fileSystem.stat(target);
+    if (type !== "Directory") return null;
+    return { dev, ino, real: yield* fileSystem.realPath(target) };
+  });
+  const inspectLeftovers = Effect.fnUntraced(
+    function* (worktreePath: string) {
+      if (yield* fileSystem.exists(path.join(worktreePath, ".git"))) return null;
+      const root = yield* directoryIdentity(worktreePath);
+      if (root === null) return null;
+      const entries = new Map<string, typeof root>();
+      for (const name of yield* fileSystem.readDirectory(worktreePath)) {
+        if (!LEFTOVER_WORKTREE_ENTRIES.has(name)) return null;
+        const identity = yield* directoryIdentity(path.join(worktreePath, name));
+        if (identity === null || identity.real !== path.join(root.real, name)) return null;
+        entries.set(name, identity);
+      }
+      return { root, entries };
+    },
+    Effect.orElseSucceed(() => null),
+  );
+
+  // Keep the target itself, which can still be a terminal's cwd on Windows.
+  const clearLeftovers = Effect.fnUntraced(function* (
+    worktreePath: string,
+    snapshot: NonNullable<Effect.Success<ReturnType<typeof inspectLeftovers>>>,
+  ) {
+    const changed = new TaskFolderError({
+      operation: "create",
+      detail: `The worktree changed during restore: ${worktreePath}.`,
+    });
+    const current = yield* fileSystem.readDirectory(worktreePath);
+    if (
+      current.length !== snapshot.entries.size ||
+      current.some((name) => !snapshot.entries.has(name))
+    )
+      return yield* changed;
+    if (!Equal.equals(snapshot.root, yield* directoryIdentity(worktreePath))) return yield* changed;
+    for (const [name, identity] of snapshot.entries) {
+      const target = path.join(worktreePath, name);
+      if (
+        !Equal.equals(identity, yield* directoryIdentity(target)) ||
+        !Equal.equals(snapshot.root, yield* directoryIdentity(worktreePath))
+      )
+        return yield* changed;
+      yield* fileSystem.remove(target, { recursive: true });
+    }
+  });
+  const prepareCheckout = Effect.fnUntraced(function* (worktreePath: string) {
+    if (!(yield* fileSystem.exists(worktreePath))) return;
+    const leftovers = yield* inspectLeftovers(worktreePath);
+    if (!leftovers)
+      return yield* new TaskFolderError({
+        operation: "create",
+        detail: `The worktree folder contains unexpected entries: ${worktreePath}.`,
+      });
+    yield* clearLeftovers(worktreePath, leftovers);
+  });
   const taskFolders = yield* TaskFolders.TaskFolders;
 
   const resolveRecreateBase = Effect.fn("restoreMissingWorktree.resolveRecreateBase")(function* (
@@ -253,10 +279,7 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
                 worktreePath: checkout.worktreePath,
                 branch,
               }).pipe(
-                Effect.andThen(isLeftoverFolder(checkout.worktreePath)),
-                Effect.flatMap((leftover) =>
-                  leftover ? clearLeftovers(checkout.worktreePath) : Effect.void,
-                ),
+                Effect.andThen(prepareCheckout(checkout.worktreePath)),
                 Effect.andThen(
                   recreateMissingWorktree({
                     cwd: checkout.repositoryPath,
@@ -275,7 +298,7 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
           );
       }
       const exists = yield* fileSystem.exists(worktreePath).pipe(Effect.orElseSucceed(() => true));
-      const leftover = exists && (yield* isLeftoverFolder(worktreePath));
+      const leftover = exists && (yield* inspectLeftovers(worktreePath));
       if ((exists && !leftover) || !(yield* isManagedWorktreePath(worktreePath))) return;
       const project = yield* projects.getById(thread.projectId).pipe(
         Effect.map(Option.getOrUndefined),
@@ -287,7 +310,7 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
         worktreePath,
         branch,
       });
-      yield* (leftover ? clearLeftovers(worktreePath) : Effect.void).pipe(
+      yield* (leftover ? clearLeftovers(worktreePath, leftover) : Effect.void).pipe(
         Effect.andThen(
           recreateMissingWorktree({ cwd: project.workspaceRoot, worktreePath, branch }),
         ),
