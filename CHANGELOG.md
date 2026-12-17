@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.9] - 2026-12-17
+
+Hobotnica 0.4.9 streamlines Cockpit thread chrome by removing redundant unread/away counters and return-passage bookmarks, tones down failed command previews in completed turns, and fixes MCP orchestration ergonomics around answering subagent questions, surfacing MCP failure diagnostics, and setting wave-wide `baseRef`.
+
+> Upgrading from `v0.4.8` requires no SQLite migrations or configuration changes.
+
+### Changed
+
+- **Cleaner Cockpit chrome across split panes, sidebar, Constellation, and timeline:** removed the split `PaneHeading` unread pill (`Since <time> · N new replies`), the sidebar and Constellation card unread/away reply and failure counters, and the floating `Back to <time>` return-passage bookmark (while keeping `Jump to latest`, hidden pane tab indicators, and inline timeline change markers).
+- **Calmer failed-command previews in `Timeline`:** toned down failed command preview styling and folded recovered non-zero commands cleanly once a turn completes.
+
+### Fixed
+
+- **Subagent question answering (`hobotnica_pending_request` & `DelegatedTaskQuestionReactor`):** advertised a typed `question.id -> string | string[]` schema for `answers`, accepted JSON-stringified objects and legacy Codex `{ answers: string[] }` payloads, returned an actionable `invalid_request` message instead of an opaque orchestration error on malformed answers, included question `id` and metadata (`multiSelect`, `allowCustomAnswer`, `required`, option `value`) in question wake notifications, and explicitly instructed parents to call `action: "read"` first when inline questions are incomplete or truncated.
+- **Readable MCP failure previews in Cockpit:** preserved bounded `OrchestratorMcpFailure.message` in `compactHobotnicaMcpToolOutput` for ACP-recovered results and hydrated failed `dynamic_tool` items with `outputOmitted: true` in `Timeline` so the actual error text surfaces instead of bare `{ "isError": true }`.
+- **Wave-wide `baseRef` in `delegate_wave`:** accepted optional top-level `baseRef` on `OrchestratorMcpDelegateWaveInput` as the shared worktree default for both task waves and roster waves while preserving per-seat overrides.
+
 ## [0.4.8] - 2026-12-16
 
 Hobotnica 0.4.8 delivers a broad Cockpit UX and readability overhaul across **Council Compare** (signal-first Observatory & full-width Matrix), **Neural Grid & Diagnostics**, and **Threads** (pane-local Find & turn stepping, Finished-Turn Ledger mode, responsive diffs/waves, and split-pane ergonomics).
@@ -718,7 +735,8 @@ Hobotnica now puts approvals, failures and blocking reviews first when you retur
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.4.8...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.4.9...HEAD
+[0.4.9]: https://github.com/TokenBrice/hobotnica/compare/v0.4.8...v0.4.9
 [0.4.8]: https://github.com/TokenBrice/hobotnica/compare/v0.4.7...v0.4.8
 [0.4.7]: https://github.com/TokenBrice/hobotnica/compare/v0.4.6...v0.4.7
 [0.4.6]: https://github.com/TokenBrice/hobotnica/compare/v0.4.5...v0.4.6
