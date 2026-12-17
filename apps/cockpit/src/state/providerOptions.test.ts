@@ -119,7 +119,20 @@ describe("providerOptions", () => {
     expect(findProviderForCanonicalKey(providers, "claude")?.instanceId).toBe("claude");
     expect(findProviderForCanonicalKey(providers, "codex")).toBeNull();
     expect(findProviderForCanonicalKey(providers, "gemini")).toBeNull();
-    expect(findProviderForCanonicalKey(providers, "glm")?.instanceId).toBe("glm-acp");
+    expect(findProviderForCanonicalKey(providers, "glm")).toBeNull();
+    expect(
+      findProviderForCanonicalKey(providers, "glm", {
+        "glm-acp": { driver: "acpRegistry", config: { commandPath: "/opt/glm-acp-agent" } },
+      })?.instanceId,
+    ).toBe("glm-acp");
+    expect(
+      findProviderForCanonicalKey(providers, "glm", {
+        "glm-acp": {
+          driver: "acpRegistry",
+          config: { source: "registry", agentId: "glm-acp-agent", commandPath: "opencode" },
+        },
+      }),
+    ).toBeNull();
     expect(
       findProviderForCanonicalKey(
         [{ ...status("acpRegistry", "opencode"), displayName: "OpenCode (GLM)" }],

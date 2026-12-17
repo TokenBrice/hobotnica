@@ -9,12 +9,11 @@ import {
   rosterFromDraft,
   seatsFromAgents,
   slugifyRosterId,
-  validateRosterDraft,
   type RosterDraft,
   type RosterSourceAgent,
 } from "../state/teamRosters.ts";
 import { ModalShell } from "./ModalShell.tsx";
-import { RosterEditor } from "./RosterEditor.tsx";
+import { RosterEditor, validateRosterEditor } from "./RosterEditor.tsx";
 
 const EMPTY_ROSTERS: ReadonlyArray<WireTeamRoster> = [];
 
@@ -50,9 +49,9 @@ function RosterForm({
   const settingsLoaded = useCockpitStore((state) => state.settings !== null);
   const updateSettings = useCockpitStore((state) => state.updateSettings);
   const [draft, setDraft] = useState<RosterDraft>(() => ({
-    id: availableRosterId(slugifyRosterId(defaultName), rosters),
+    id: availableRosterId(slugifyRosterId(defaultName).replace(/-$/u, ""), rosters),
     idTouched: false,
-    name: defaultName,
+    name: defaultName.slice(0, 100),
     keywordsText: "",
     maxParallelText: "",
     seats: seatsFromAgents(agents, providers),
@@ -63,7 +62,7 @@ function RosterForm({
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   useRestoreFocus(true, nameInputRef);
 
-  const validationError = validateRosterDraft(draft, rosters);
+  const validationError = validateRosterEditor(draft, rosters);
 
   const handleSave = async () => {
     if (validationError !== null || saving || !settingsLoaded) return;
@@ -84,7 +83,9 @@ function RosterForm({
     <ModalShell
       label={t("Save as roster")}
       dialogRef={dialogRef}
-      onDismiss={onClose}
+      onDismiss={() => {
+        if (!saving) onClose();
+      }}
       onKeyDown={(event) => handleModalFocusTrap(event, dialogRef.current)}
       focusable
       className="flex h-[min(640px,calc(100vh-48px))] w-[780px] max-w-[calc(100vw-32px)] flex-col overflow-hidden"
@@ -101,6 +102,7 @@ function RosterForm({
           )}
         </p>
         <RosterEditor
+          disabled={saving}
           draft={draft}
           providers={providers}
           error={saveError ?? validationError}
@@ -111,6 +113,7 @@ function RosterForm({
       <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--hairline-subtle)] px-4 py-3">
         <button
           type="button"
+          disabled={saving}
           onClick={onClose}
           className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)]"
         >

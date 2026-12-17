@@ -202,11 +202,13 @@ describe("Settings Serbian Cyrillic localization", () => {
     });
     const alert = () => projectsPanel.querySelector('[role="alert"]')?.textContent;
     expect(alert()).toBe(
-      "Број дана за аутоматско завршавање мора бити позитиван цео број или празно поље за искључивање.",
+      "Број дана за аутоматско завршавање мора бити позитиван цео број до 90 или празно поље за искључивање.",
     );
 
     await switchLanguage("en");
-    expect(alert()).toBe("Auto-settle days must be a positive whole number or blank to disable.");
+    expect(alert()).toBe(
+      "Auto-settle days must be a positive whole number up to 90 or blank to disable.",
+    );
     expect(container.querySelector(".stg-head-title")?.textContent).toBe("Projects");
     expect(tabs[1]!.querySelector(".stg-tab-label")?.textContent).toBe("General");
   });

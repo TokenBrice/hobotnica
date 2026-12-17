@@ -38,7 +38,11 @@ import {
   SettingsSubnav,
   settingsTabMeta,
 } from "./settings/settingsNav.tsx";
-import { CANONICAL_SETTINGS_PROVIDERS, type SettingsTone } from "./settings/shared.tsx";
+import {
+  SettingsDrafts,
+  CANONICAL_SETTINGS_PROVIDERS,
+  type SettingsTone,
+} from "./settings/shared.tsx";
 import { TeamsSettingsTab } from "./TeamsSettingsTab.tsx";
 import "../styles/kbd.css";
 import "../styles/settings-console.css";
@@ -68,6 +72,7 @@ function readinessTone(ready: number, total: number): SettingsTone {
 export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModalProps) {
   const t = useT("preferences");
   const providers = useCockpitStore((state) => state.providers);
+  const instances = useCockpitStore((state) => state.settings?.providerInstances);
   const refreshProviders = useCockpitStore((state) => state.refreshProviders);
   const settingsDirty = useCockpitStore((state) => state.settingsDirty);
   const discardPrompt = useCockpitStore((state) => state.settingsDiscardPrompt);
@@ -77,6 +82,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
   const failoverMode = useCockpitStore((state) => state.settings?.quotaFailoverMode ?? null);
   const projectsById = useCockpitStore((state) => state.shell.projectsById);
 
+  const [drafts] = useState(() => new Set<symbol>());
   const [refreshingAll, setRefreshingAll] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [generalSection, setGeneralSection] = useState<GeneralSectionId>(() =>
@@ -201,7 +207,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
 
   const providerCounts = useMemo(() => {
     const canonicalProviders = CANONICAL_SETTINGS_PROVIDERS.map((spec) =>
-      findProviderForCanonicalKey(providers, spec.key),
+      findProviderForCanonicalKey(providers, spec.key, instances),
     );
     const matchedIds = new Set(
       canonicalProviders
@@ -214,7 +220,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
       (provider) => provider !== null && provider.enabled && provider.status === "ready",
     ).length;
     return { ready, total };
-  }, [providers]);
+  }, [providers, instances]);
 
   const projectCount = useMemo(
     () => Object.values(projectsById).filter((project) => project.archivedAt == null).length,
@@ -507,29 +513,31 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
           aria-labelledby={`settings-tab-${activeNav.id}`}
           className="scrollbar-gutter-both min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
         >
-          <div className="stg-body">
-            {activeTab === "providers" ? (
-              <ProvidersTab
-                refreshingAll={refreshingAll}
-                activeSection={providersSection}
-                target={providerTarget}
-                focusTargetRef={focusProviderTargetRef}
-                onActionError={setActionError}
-              />
-            ) : null}
-            {activeTab === "general" ? (
-              <GeneralTab activeSection={activeGeneralSection} onActionError={setActionError} />
-            ) : null}
-            {activeTab === "teams" ? <TeamsSettingsTab onActionError={setActionError} /> : null}
-            {activeTab === "voice" ? (
-              <PanelErrorBoundary inline panelName={t("Voice")}>
-                <Suspense fallback={<span role="status">{t("Loading...")}</span>}>
-                  <VoiceSettingsTab onActionError={setActionError} />
-                </Suspense>
-              </PanelErrorBoundary>
-            ) : null}
-            {activeTab === "keybindings" ? <KeybindingsTab /> : null}
-          </div>
+          <SettingsDrafts.Provider value={drafts}>
+            <div className="stg-body">
+              {activeTab === "providers" ? (
+                <ProvidersTab
+                  refreshingAll={refreshingAll}
+                  activeSection={providersSection}
+                  target={providerTarget}
+                  focusTargetRef={focusProviderTargetRef}
+                  onActionError={setActionError}
+                />
+              ) : null}
+              {activeTab === "general" ? (
+                <GeneralTab activeSection={activeGeneralSection} onActionError={setActionError} />
+              ) : null}
+              {activeTab === "teams" ? <TeamsSettingsTab onActionError={setActionError} /> : null}
+              {activeTab === "voice" ? (
+                <PanelErrorBoundary inline panelName={t("Voice")}>
+                  <Suspense fallback={<span role="status">{t("Loading...")}</span>}>
+                    <VoiceSettingsTab onActionError={setActionError} />
+                  </Suspense>
+                </PanelErrorBoundary>
+              ) : null}
+              {activeTab === "keybindings" ? <KeybindingsTab /> : null}
+            </div>
+          </SettingsDrafts.Provider>
         </div>
       </div>
     </ModalShell>

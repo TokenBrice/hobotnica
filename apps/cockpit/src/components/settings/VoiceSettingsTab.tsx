@@ -21,6 +21,7 @@ import {
   SettingsGroup,
   SettingsRow,
   SettingsSwitchRow,
+  useSettingsDraft,
   useSettingsPatch,
 } from "./shared.tsx";
 
@@ -84,8 +85,8 @@ export function VoiceSettingsTab({
 }) {
   const t = useT("preferences");
   const voice = useCockpitStore((state) => state.settings?.voice);
-  const { savingField, runPatch } = useSettingsPatch(onActionError);
-  const saving = savingField === "voice";
+  const { savingFields, runPatch } = useSettingsPatch(onActionError);
+  const saving = savingFields.has("voice");
   const dictationEnabled = voice?.externalDictationBridgeEnabled === true;
   const { status, error, refresh } = useVoiceStatus();
   const probing = !status && error === null;
@@ -96,13 +97,14 @@ export function VoiceSettingsTab({
   const [modelInput, setModelInput] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
   const [result, setResult] = useState<WireVoiceTestEndpointResult | null>(null);
+  const baseUrl = (urlInput ?? voice?.local.baseUrl ?? "").trim();
+  const model = (modelInput ?? voice?.local.model ?? "").trim();
+  const changed = !!voice && (baseUrl !== voice.local.baseUrl || model !== voice.local.model);
+  useSettingsDraft(changed);
   if (!voice) return <span role="status">{t("Loading...")}</span>;
   const { local } = voice;
-  const baseUrl = (urlInput ?? local.baseUrl).trim();
-  const model = (modelInput ?? local.model).trim();
   const validUrl = isLoopback(baseUrl);
   const valid = validUrl && model.length > 0;
-  const changed = baseUrl !== local.baseUrl || model !== local.model;
   const test = async () => {
     const { getVoiceRuntime, testVoiceEndpoint } = useCockpitStore.getState();
     const { epoch } = getVoiceRuntime();
@@ -410,12 +412,27 @@ function formatShortcut(binding: WireVoiceShortcutBinding) {
     .join("+");
 }
 
+function shortcutConflict(binding: WireVoiceShortcutBinding) {
+  const command = workspaceCommand(binding);
+  const shortcut = command ? SHORTCUT[command] : formatShortcut(binding);
+  const action = KEYBINDING_REFERENCE_ROWS.find((row) => row.shortcut === shortcut);
+  if (action) return action.description;
+  const { code, ctrlKey, metaKey, altKey } = binding;
+  if (
+    ["Enter", "NumpadEnter", "Tab", "ArrowUp", "ArrowDown"].includes(code) ||
+    (!ctrlKey && !metaKey && !altKey && !/^F\d+$/u.test(code))
+  )
+    return "typing";
+  return null;
+}
+
 function ShortcutSettings({ voice, saving, runPatch }: VoiceGroupProps) {
   const t = useT("preferences");
   const [recording, setRecording] = useState(false);
-  const conflict = voice.shortcut && workspaceCommand(voice.shortcut);
-  const action =
-    conflict && KEYBINDING_REFERENCE_ROWS.find((row) => row.shortcut === SHORTCUT[conflict]);
+  const [pending, setPending] = useState<WireVoiceShortcutBinding | null>(null);
+  const binding = pending ?? voice.shortcut;
+  const conflict = binding && shortcutConflict(binding);
+  useSettingsDraft(pending !== null);
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- Own the window keyboard while the recorder is armed, including Escape outside the button.
   useEffect(() => {
     if (!recording) return;
@@ -434,9 +451,9 @@ function ShortcutSettings({ voice, saving, runPatch }: VoiceGroupProps) {
       )
         return;
       cancel();
-      void runPatch("voice", {
-        voice: { shortcut: { code, key, altKey, ctrlKey, shiftKey, metaKey } },
-      });
+      const shortcut = { code, key, altKey, ctrlKey, shiftKey, metaKey };
+      if (shortcutConflict(shortcut)) setPending(shortcut);
+      else void runPatch("voice", { voice: { shortcut } });
     };
     window.addEventListener("keydown", capture, true);
     window.addEventListener("blur", cancel);
@@ -467,14 +484,17 @@ function ShortcutSettings({ voice, saving, runPatch }: VoiceGroupProps) {
               className="stg-btn"
               aria-pressed={recording}
               disabled={saving}
-              onClick={() => setRecording(!recording)}
+              onClick={() => {
+                setPending(null);
+                setRecording(!recording);
+              }}
             >
               {recording ? t("Press a key...") : t("Record shortcut")}
             </button>
             <button
               type="button"
               className="stg-btn"
-              disabled={saving || recording || !voice.shortcut}
+              disabled={saving || recording || !!pending || !voice.shortcut}
               onClick={() => void runPatch("voice", { voice: { shortcut: null } })}
             >
               {t("Clear")}
@@ -482,7 +502,7 @@ function ShortcutSettings({ voice, saving, runPatch }: VoiceGroupProps) {
             <button
               type="button"
               className="stg-btn"
-              disabled={saving || recording}
+              disabled={saving || recording || !!pending}
               onClick={() => void runPatch("voice", { voice: { shortcut: defaultShortcut } })}
             >
               {t("Reset")}
@@ -490,13 +510,45 @@ function ShortcutSettings({ voice, saving, runPatch }: VoiceGroupProps) {
           </div>
         }
         footer={
-          action && (
-            <p className="stg-note" data-tone="warn">
-              {t("Voice takes priority over {action} ({shortcut}).", {
-                action: t(action.description),
-                shortcut: action.shortcut,
-              })}
-            </p>
+          binding &&
+          conflict && (
+            <div className="stg-note" data-tone="warn" role="alert">
+              {conflict === "typing"
+                ? t(
+                    "Voice will intercept {shortcut} even when typing or navigating in the composer.",
+                    { shortcut: formatShortcut(binding) },
+                  )
+                : t("Voice takes priority over {action} ({shortcut}).", {
+                    action: t(conflict),
+                    shortcut: formatShortcut(binding),
+                  })}
+              {pending && (
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    className="stg-btn"
+                    disabled={saving}
+                    onClick={() => setPending(null)}
+                  >
+                    {t("Cancel")}
+                  </button>
+                  <button
+                    type="button"
+                    className="stg-btn"
+                    disabled={saving}
+                    onClick={() =>
+                      void runPatch(
+                        "voice",
+                        { voice: { shortcut: pending } },
+                        { onSuccess: () => setPending(null) },
+                      )
+                    }
+                  >
+                    {t("Use shortcut anyway")}
+                  </button>
+                </div>
+              )}
+            </div>
           )
         }
       />
@@ -540,6 +592,7 @@ function DictionarySettings({ voice: { customWords }, saving, runPatch }: VoiceG
   const projects = useCockpitStore((state) => state.shell.projectsById);
   const [word, setWord] = useState("");
   const [alternatives, setAlternatives] = useState("");
+  useSettingsDraft(word.trim() !== "" || alternatives.trim() !== "");
   const term = word.trim().normalize("NFC");
   const aliases = alternatives
     .split(",")
@@ -695,6 +748,7 @@ function CleanupSettings({ voice: { cleanup }, saving, runPatch }: VoiceGroupPro
       },
     );
   const correctionCue = (cue ?? cleanup.correctionCue).trim();
+  useSettingsDraft(generator !== null || correctionCue !== cleanup.correctionCue);
   return (
     <SettingsGroup
       id="settings-group-voice-cleanup"

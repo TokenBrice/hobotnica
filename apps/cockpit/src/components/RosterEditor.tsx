@@ -1,8 +1,12 @@
 import { HudSelect } from "./HudSelect.tsx";
-import type { WireProviderStatus, WireTeamRosterSeat } from "@hobotnica/contracts/cockpitWireTypes";
+import type {
+  WireProviderStatus,
+  WireTeamRoster,
+  WireTeamRosterSeat,
+} from "@hobotnica/contracts/cockpitWireTypes";
 import { AlertTriangle, Plus, Trash2 } from "lucide-react";
 import type { Ref } from "react";
-import { useLanguage, useT } from "../i18n/index.ts";
+import { getT, useLanguage, useT } from "../i18n/index.ts";
 import { describeModelDisplay, localizeOptionLabel } from "../state/modelDisplay.ts";
 
 import {
@@ -13,6 +17,7 @@ import {
   reasoningDescriptorFor,
   rosterSeatCount,
   slugifyRosterId,
+  validateRosterDraft,
   type RosterDraft,
 } from "../state/teamRosters.ts";
 
@@ -21,7 +26,18 @@ const FIELD_CLASS =
 const LABEL_CLASS = "flex min-w-0 flex-col gap-1";
 const LABEL_TEXT_CLASS = "text-2xs font-medium uppercase tracking-wide text-[var(--ink-muted)]";
 
+export function validateRosterEditor(draft: RosterDraft, others: ReadonlyArray<WireTeamRoster>) {
+  const t = getT("preferences");
+  const id = draft.id.trim();
+  if (id && (id.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(id))) {
+    return t("Use up to 64 lowercase letters or digits with single hyphens between groups.");
+  }
+  if (draft.name.trim().length > 100) return t("Use up to 100 characters for the roster name.");
+  return validateRosterDraft(draft, others);
+}
+
 interface RosterEditorProps {
+  readonly disabled?: boolean;
   readonly draft: RosterDraft;
   readonly providers: ReadonlyArray<WireProviderStatus>;
   readonly error: string | null;
@@ -31,6 +47,7 @@ interface RosterEditorProps {
 
 export function RosterEditor({
   draft,
+  disabled = false,
   providers,
   error,
   nameInputRef,
@@ -66,7 +83,7 @@ export function RosterEditor({
   };
 
   return (
-    <div className="space-y-3 text-xs">
+    <fieldset disabled={disabled} className="min-w-0 space-y-3 text-xs">
       <div className="flex flex-wrap gap-2">
         <label className={`${LABEL_CLASS} flex-1`}>
           <span className={LABEL_TEXT_CLASS}>{t("Name")}</span>
@@ -79,7 +96,7 @@ export function RosterEditor({
               onChange({
                 ...draft,
                 name,
-                ...(draft.idTouched ? {} : { id: slugifyRosterId(name) }),
+                ...(draft.idTouched ? {} : { id: slugifyRosterId(name).replace(/-$/u, "") }),
               });
             }}
             className={FIELD_CLASS}
@@ -345,6 +362,6 @@ export function RosterEditor({
           {error}
         </div>
       ) : null}
-    </div>
+    </fieldset>
   );
 }

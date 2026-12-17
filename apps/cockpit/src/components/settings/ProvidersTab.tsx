@@ -2,7 +2,6 @@ import type {
   WireProviderInstanceConfig,
   WireProviderStatus,
 } from "@hobotnica/contracts/cockpitWireTypes";
-import { GLM_REGISTRY_AGENT_ID } from "@hobotnica/shared/wireConstants";
 import {
   Check,
   ChevronRight,
@@ -30,6 +29,7 @@ import { useT, type Translator } from "../../i18n/index.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import {
   findProviderForCanonicalKey,
+  isGlmConfig,
   resolveProviderIdentityMeta,
   type CanonicalProviderKey,
 } from "../../state/providerOptions.ts";
@@ -46,11 +46,26 @@ import {
 } from "../ProviderInstanceConfigForm.tsx";
 import { QuotasAndFailover } from "./QuotasAndFailover.tsx";
 import { type ProvidersSectionId, SettingsSectionPanel } from "./settingsNav.tsx";
-import { CANONICAL_SETTINGS_PROVIDERS, type SettingsTone, SettingsStamp } from "./shared.tsx";
+import {
+  CANONICAL_SETTINGS_PROVIDERS,
+  type SettingsTone,
+  SettingsStamp,
+  useSettingsDraft,
+} from "./shared.tsx";
 import { copyWithFeedback, useTimedFeedback } from "../useTimedFeedback.ts";
 
-const DEFAULT_GLM_INSTANCE_ID = "glm-acp";
-const DEFAULT_DEEPSEEK_INSTANCE_ID = "deepseek";
+const BUILT_IN_DEFAULTS: Record<CanonicalProviderKey, WireProviderInstanceConfig> = {
+  codex: { driver: "codex" },
+  claude: { driver: "claudeAgent" },
+  gemini: { driver: "antigravity", displayName: "Antigravity" },
+  grok: { driver: "grok", displayName: "Grok" },
+  deepseek: { driver: "deepseek", displayName: "DeepSeek" },
+  glm: {
+    driver: "acpRegistry",
+    displayName: "GLM",
+    config: { source: "local", commandPath: DEFAULT_GLM_COMMAND_PATH },
+  },
+};
 
 // `installed: false` errors also cover unknown ACP registry agents and unsupported platforms.
 const MISSING_BINARY_DIAGNOSTIC =
@@ -122,18 +137,6 @@ function ToneGlyph({ tone, off }: { readonly tone: SettingsTone; readonly off?: 
   if (tone === "fail") return <CircleX className={ICON_CLASS} aria-hidden="true" />;
   if (off) return <CircleOff className={ICON_CLASS} aria-hidden="true" />;
   return <CircleDashed className={ICON_CLASS} aria-hidden="true" />;
-}
-
-function isAntigravityProvider(
-  provider: WireProviderStatus | null,
-  canonicalKey?: CanonicalProviderKey,
-): boolean {
-  if (canonicalKey === "gemini") return true;
-  if (provider === null) return false;
-  return (
-    provider.driver.toLowerCase() === "antigravity" ||
-    provider.instanceId.toLowerCase() === "antigravity"
-  );
 }
 
 interface ProviderSignalChainProps {
@@ -225,46 +228,6 @@ function ProviderSignalChain({ provider, configuredCommandPath }: ProviderSignal
   );
 }
 
-function deepseekInstanceConflictDriver(
-  instance: WireProviderInstanceConfig | undefined,
-): string | null {
-  if (instance === undefined || instance.driver.toLowerCase() === "deepseek") return null;
-  return instance.driver;
-}
-
-function glmInstanceConflictDriver(
-  instance: WireProviderInstanceConfig | undefined,
-): string | null {
-  if (instance === undefined || instance.driver.toLowerCase() === "acpregistry") return null;
-  return instance.driver;
-}
-
-const GLM_EXECUTABLE_PATTERN = /^glm(?:-acp-agent)?(?:\.exe|\.cmd)?$/iu;
-
-/**
- * The GLM card, or an ACP Registry instance the server flavors as GLM (`isGlmAcpRegistrySettings`):
- * a local executable named `glm`/`glm-acp-agent`, else the `glm-acp-agent` registry agent. Never
- * the display name, so "OpenCode (GLM)" running `opencode` stays a plain ACP agent.
- */
-function isGlmProviderCard(
-  provider: WireProviderStatus | null,
-  existingInstance: WireProviderInstanceConfig | undefined,
-  canonicalKey: CanonicalProviderKey | undefined,
-): boolean {
-  if (canonicalKey !== undefined) return canonicalKey === "glm";
-  const driver = existingInstance?.driver ?? provider?.driver ?? "";
-  if (driver.toLowerCase() !== "acpregistry") return false;
-  if (existingInstance === undefined) {
-    return resolveProviderIdentityMeta(driver, provider?.instanceId).key === "glm";
-  }
-  const config = readProviderConfig(existingInstance.config);
-  const commandPath = typeof config.commandPath === "string" ? config.commandPath.trim() : "";
-  if (config.source !== "registry" || commandPath.length > 0) {
-    return GLM_EXECUTABLE_PATTERN.test(commandPath.split(/[\\/]/u).pop() ?? "");
-  }
-  return typeof config.agentId === "string" && config.agentId.trim() === GLM_REGISTRY_AGENT_ID;
-}
-
 export interface ProvidersTabProps {
   readonly refreshingAll: boolean;
   readonly activeSection: ProvidersSectionId;
@@ -273,6 +236,13 @@ export interface ProvidersTabProps {
     | MutableRefObject<((target: ProviderSettingsTarget) => void) | null>
     | undefined;
   readonly onActionError: (message: string | null) => void;
+}
+
+// Keep an ACP instance named after a built-in distinct from its empty settings card.
+function customCardKey(instanceId: string) {
+  return CANONICAL_SETTINGS_PROVIDERS.some(({ key }) => key === instanceId)
+    ? `instance:${instanceId}`
+    : instanceId;
 }
 
 function providerCardDomId(cardKey: string): string {
@@ -307,13 +277,21 @@ export function ProvidersTab({
   const limitsTargetRef = useRef<HTMLDivElement | null>(null);
   const { feedback: copiedKey, showFeedback } = useTimedFeedback<string>(1_600);
 
+  const instances = settings?.providerInstances;
+  useSettingsDraft(
+    Object.entries(grokPathDrafts).some(
+      ([id, path]) =>
+        path.trim() !== (readProviderConfig(instances?.[id]?.config).binaryPath ?? ""),
+    ),
+  );
+
   const canonicalRows = useMemo(
     () =>
       CANONICAL_SETTINGS_PROVIDERS.map((spec) => ({
         spec,
-        provider: findProviderForCanonicalKey(providers, spec.key),
+        provider: findProviderForCanonicalKey(providers, spec.key, instances),
       })),
-    [providers],
+    [providers, instances],
   );
 
   const matchedIds = useMemo(
@@ -349,7 +327,7 @@ export function ProvidersTab({
         provider,
       })),
       ...customProviders.map((provider) => ({
-        cardKey: provider.instanceId,
+        cardKey: customCardKey(provider.instanceId),
         label: provider.displayName || provider.instanceId,
         iconKey: provider.driver,
         provider,
@@ -383,7 +361,7 @@ export function ProvidersTab({
   const antigravityInstanceIdsKey = useMemo(
     () =>
       providers
-        .filter((provider) => isAntigravityProvider(provider))
+        .filter((provider) => provider.driver === "antigravity")
         .map((provider) => provider.instanceId)
         .join("\u0000"),
     [providers],
@@ -421,135 +399,6 @@ export function ProvidersTab({
     }
   };
 
-  const handleToggleProvider = async (
-    toggleKey: string,
-    provider: WireProviderStatus | null,
-    canonicalKey?: CanonicalProviderKey,
-  ) => {
-    if (busyProviderId !== null) return;
-    if (canonicalKey === "deepseek" || provider?.driver.toLowerCase() === "deepseek") {
-      const target =
-        settings?.providerInstances[provider?.instanceId ?? DEFAULT_DEEPSEEK_INSTANCE_ID];
-      if (settings === null || deepseekInstanceConflictDriver(target) !== null) return;
-    }
-    if (canonicalKey === "glm" && provider === null) {
-      const target = settings?.providerInstances[DEFAULT_GLM_INSTANCE_ID];
-      if (settings === null || glmInstanceConflictDriver(target) !== null) return;
-    }
-    setBusyProviderId(toggleKey);
-    onActionError(null);
-    try {
-      if (provider === null) {
-        if (canonicalKey === "glm") {
-          const existingInstance = settings?.providerInstances[DEFAULT_GLM_INSTANCE_ID];
-          await updateSettings({
-            patch: {},
-            providerInstanceMutation:
-              existingInstance === undefined
-                ? {
-                    operation: "create",
-                    instanceId: DEFAULT_GLM_INSTANCE_ID,
-                    instance: {
-                      driver: "acpRegistry",
-                      displayName: "GLM",
-                      enabled: true,
-                      config: {
-                        source: "local",
-                        commandPath: DEFAULT_GLM_COMMAND_PATH,
-                      },
-                    },
-                  }
-                : {
-                    operation: "upsert",
-                    instanceId: DEFAULT_GLM_INSTANCE_ID,
-                    instance: { ...existingInstance, enabled: true },
-                  },
-          });
-        } else if (canonicalKey === "gemini") {
-          await updateSettings({
-            patch: {},
-            providerInstanceMutation: {
-              operation: "upsert",
-              instanceId: "antigravity",
-              instance: {
-                driver: "antigravity",
-                displayName: "Antigravity",
-                enabled: true,
-              },
-            },
-          });
-        } else if (canonicalKey === "grok") {
-          const existingInstance = settings?.providerInstances.grok;
-          await updateSettings({
-            patch: {},
-            providerInstanceMutation: {
-              operation: "upsert",
-              instanceId: "grok",
-              instance: {
-                ...existingInstance,
-                driver: "grok",
-                displayName: existingInstance?.displayName ?? "Grok",
-                enabled: true,
-              },
-            },
-          });
-        } else if (canonicalKey === "deepseek") {
-          const existingInstance = settings?.providerInstances[DEFAULT_DEEPSEEK_INSTANCE_ID];
-          await updateSettings({
-            patch: {},
-            providerInstanceMutation: {
-              operation: "upsert",
-              instanceId: DEFAULT_DEEPSEEK_INSTANCE_ID,
-              instance: {
-                ...existingInstance,
-                driver: "deepseek",
-                displayName: existingInstance?.displayName ?? "DeepSeek",
-                enabled: true,
-              },
-            },
-          });
-        } else {
-          const driver = canonicalKey === "claude" ? "claudeAgent" : "codex";
-          await updateSettings({
-            patch: {},
-            providerInstanceMutation: {
-              operation: "upsert",
-              instanceId: driver,
-              instance: {
-                driver,
-                enabled: true,
-              },
-            },
-          });
-        }
-        await refreshProviders({ fresh: true, refreshModels: true });
-      } else {
-        const existingConfig = settings?.providerInstances?.[provider.instanceId];
-        await updateSettings({
-          patch: {},
-          providerInstanceMutation: {
-            operation: "upsert",
-            instanceId: provider.instanceId,
-            instance: {
-              ...(existingConfig ?? { driver: provider.driver }),
-              driver: existingConfig?.driver ?? provider.driver,
-              enabled: !provider.enabled,
-            },
-          },
-        });
-        await refreshProviders({
-          instanceId: provider.instanceId,
-          fresh: true,
-          refreshModels: true,
-        });
-      }
-    } catch (error) {
-      onActionError(errorMessageOf(error));
-    } finally {
-      setBusyProviderId(null);
-    }
-  };
-
   const handleSaveGrokPath = async (
     event: FormEvent,
     provider: WireProviderStatus | null,
@@ -560,7 +409,8 @@ export function ProvidersTab({
     const draftValue = grokPathDrafts[grokId];
     if (busyProviderId !== null || draftValue === undefined) return;
 
-    const existingInstance = settings?.providerInstances[grokId];
+    const existingInstance = instances?.[grokId];
+    if (!settings || (existingInstance && existingInstance.driver !== "grok")) return;
     const config = { ...readProviderConfig(existingInstance?.config) };
     const binaryPath = draftValue.trim();
     if (binaryPath) config.binaryPath = binaryPath;
@@ -572,13 +422,13 @@ export function ProvidersTab({
       await updateSettings({
         patch: {},
         providerInstanceMutation: {
-          operation: "upsert",
+          operation: existingInstance ? "upsert" : "create",
           instanceId: grokId,
           instance: {
             ...(existingInstance ?? {
               driver: provider?.driver ?? "grok",
               displayName: provider?.displayName ?? "Grok",
-              enabled: provider?.enabled ?? false,
+              enabled: false,
             }),
             config,
           },
@@ -609,28 +459,66 @@ export function ProvidersTab({
     const isRefreshing =
       refreshingAll || (provider !== null && refreshingInstanceId === provider.instanceId);
     const displayName = provider?.displayName || defaultLabel;
-    const isAntigravity = isAntigravityProvider(provider, canonicalKey);
-    const isGrok = canonicalKey === "grok" || provider?.driver.toLowerCase() === "grok";
-    const glmId = provider?.instanceId ?? DEFAULT_GLM_INSTANCE_ID;
-    const isDeepSeek = canonicalKey === "deepseek" || provider?.driver.toLowerCase() === "deepseek";
-    const grokId = provider?.instanceId ?? "grok";
-    const deepseekId = provider?.instanceId ?? DEFAULT_DEEPSEEK_INSTANCE_ID;
-    const instanceId =
-      provider?.instanceId ??
-      (canonicalKey === "glm" ? glmId : isGrok ? grokId : isDeepSeek ? deepseekId : null);
-    const existingInstance =
-      instanceId === null ? undefined : settings?.providerInstances[instanceId];
-    const isGlm = isGlmProviderCard(provider, existingInstance, canonicalKey);
-    const deepseekConflictDriver = isDeepSeek
-      ? deepseekInstanceConflictDriver(existingInstance)
-      : null;
-    const glmConflictDriver = isGlm ? glmInstanceConflictDriver(existingInstance) : null;
-    const toggleBlocked =
-      (isDeepSeek && (settings === null || deepseekConflictDriver !== null)) ||
-      (isGlm && (settings === null || glmConflictDriver !== null));
+    const defaults = canonicalKey && BUILT_IN_DEFAULTS[canonicalKey];
+    const driver = provider?.driver ?? defaults!.driver;
+    const instanceId = provider?.instanceId ?? (canonicalKey === "glm" ? "glm-acp" : driver);
+    const existingInstance = instances?.[instanceId];
+    const isGrok = driver === "grok";
+    const isDeepSeek = driver === "deepseek";
+    const verifiedGlm =
+      driver === "acpRegistry" &&
+      existingInstance?.driver === driver &&
+      isGlmConfig(existingInstance.config);
+    const isGlm = canonicalKey === "glm" || verifiedGlm;
+    const owner =
+      existingInstance ?? provider ?? providers.find((row) => row.instanceId === instanceId);
+    const conflictDriver =
+      owner && (owner.driver !== driver || (isGlm && !verifiedGlm)) ? owner.driver : null;
+    const toggleBlocked = !settings || conflictDriver !== null;
+    // Server settings fold config.enabled into enabled. Omitted flags use driver defaults.
+    const globalEnabled = !settings
+      ? provider?.enabled
+      : !conflictDriver &&
+        (existingInstance?.enabled ??
+          (existingInstance || provider
+            ? !["antigravity", "grok", "deepseek"].includes(driver)
+            : false));
+    const projectEnabled =
+      !globalEnabled &&
+      provider?.enabled &&
+      Object.values(settings?.projectSettingsOverrides ?? {}).some(
+        (overrides) => overrides.providerInstances?.[instanceId]?.enabled === true,
+      );
+    const toggle = async () => {
+      if (toggleBlocked || busyProviderId !== null) return;
+      setBusyProviderId(cardKey);
+      onActionError(null);
+      try {
+        await updateSettings({
+          patch: {},
+          providerInstanceMutation: {
+            operation: existingInstance ? "upsert" : "create",
+            instanceId,
+            instance: {
+              ...(existingInstance ?? (provider ? { driver } : defaults!)),
+              enabled: !globalEnabled,
+            },
+          },
+        });
+        await refreshProviders({
+          ...(provider ? { instanceId } : {}),
+          fresh: true,
+          refreshModels: true,
+        });
+      } catch (error) {
+        onActionError(errorMessageOf(error));
+      } finally {
+        setBusyProviderId(null);
+      }
+    };
     const rawConfig = readProviderConfig(existingInstance?.config);
     const savedGrokPath = typeof rawConfig.binaryPath === "string" ? rawConfig.binaryPath : "";
-    const grokPath = grokPathDrafts[grokId] ?? savedGrokPath;
+    const grokPath = grokPathDrafts[instanceId] ?? savedGrokPath;
     const isSharedDriver = provider !== null && sharedDrivers.has(provider.driver.toLowerCase());
     const configuredCommandPath =
       [rawConfig.commandPath, rawConfig.binaryPath].find(
@@ -652,10 +540,11 @@ export function ProvidersTab({
       (provider === null || provider.auth.status !== "authenticated");
 
     const tone = providerTone(provider);
-    const hasConfig = isGrok || isGlm || isDeepSeek;
-    const configConflict = glmConflictDriver !== null || deepseekConflictDriver !== null;
+    const hasGlmControls = isGlm && conflictDriver !== "acpRegistry";
+    const hasConfig = isGrok || hasGlmControls || isDeepSeek;
     const configNeedsAttention =
-      configConflict || (provider !== null && provider.enabled && provider.status !== "ready");
+      conflictDriver !== null ||
+      (provider !== null && provider.enabled && provider.status !== "ready");
     const configOpen = configOpenByCard[cardKey] ?? configNeedsAttention;
     const configPanelId = `${providerCardDomId(cardKey)}-config`;
     const configHint = isGrok
@@ -674,7 +563,7 @@ export function ProvidersTab({
         id={providerCardDomId(cardKey)}
         tabIndex={-1}
         data-provider-card={cardKey}
-        data-provider-instance={provider?.instanceId ?? instanceId ?? undefined}
+        data-provider-instance={provider?.instanceId}
         data-targeted={highlightedCardKey === cardKey ? "true" : undefined}
         data-tone={tone}
         className="stg-provider"
@@ -702,6 +591,9 @@ export function ProvidersTab({
             {t(statusLabelFor(provider))}
           </span>
 
+          {projectEnabled ? (
+            <SettingsStamp tone="info">{t("Enabled by project")}</SettingsStamp>
+          ) : null}
           <div className="stg-provider-actions">
             {provider !== null ? (
               <button
@@ -721,20 +613,14 @@ export function ProvidersTab({
             ) : null}
             <button
               type="button"
-              disabled={isBusy || toggleBlocked}
-              onClick={() => void handleToggleProvider(cardKey, provider, canonicalKey)}
+              disabled={busyProviderId !== null || toggleBlocked}
+              onClick={() => void toggle()}
               className="stg-btn"
-              data-variant={provider === null || !provider.enabled ? "primary" : undefined}
+              data-variant={!globalEnabled ? "primary" : undefined}
               data-size="sm"
             >
               <Power className="h-3.5 w-3.5" aria-hidden="true" />
-              {isBusy
-                ? "..."
-                : provider === null
-                  ? t("Enable")
-                  : provider.enabled
-                    ? t("Disable")
-                    : t("Enable")}
+              {isBusy ? "..." : globalEnabled ? t("Disable") : t("Enable")}
             </button>
           </div>
         </div>
@@ -771,7 +657,15 @@ export function ProvidersTab({
             </div>
           ) : null}
 
-          {isAntigravity && provider !== null ? (
+          {conflictDriver && !hasGlmControls && !isDeepSeek ? (
+            <p role="alert" className="stg-note" data-tone="warn">
+              {t("Instance ID {id} already belongs to {driver}.", {
+                id: instanceId,
+                driver: conflictDriver,
+              })}
+            </p>
+          ) : null}
+          {driver === "antigravity" && provider !== null && !toggleBlocked ? (
             <AntigravityAuthControls
               instanceId={provider.instanceId}
               provider={provider}
@@ -805,14 +699,14 @@ export function ProvidersTab({
                   }
                 }}
               >
-                {isGlm ? (
+                {hasGlmControls ? (
                   <GlmConfigControls
-                    key={glmId}
-                    glmId={glmId}
+                    key={instanceId}
+                    glmId={instanceId}
                     provider={provider}
                     existingInstance={existingInstance}
                     settingsLoaded={settings !== null}
-                    conflictDriver={glmConflictDriver}
+                    conflictDriver={conflictDriver}
                     pending={busyProviderId !== null}
                     onPendingChange={(next) => setBusyProviderId(next ? cardKey : null)}
                   />
@@ -820,12 +714,12 @@ export function ProvidersTab({
 
                 {isDeepSeek ? (
                   <DeepSeekConfigControls
-                    key={deepseekId}
-                    deepseekId={deepseekId}
+                    key={instanceId}
+                    deepseekId={instanceId}
                     provider={provider}
                     existingInstance={existingInstance}
                     settingsLoaded={settings !== null}
-                    conflictDriver={deepseekConflictDriver}
+                    conflictDriver={conflictDriver}
                     pending={busyProviderId !== null}
                     onPendingChange={(next) => setBusyProviderId(next ? cardKey : null)}
                   />
@@ -841,10 +735,10 @@ export function ProvidersTab({
                       <input
                         type="text"
                         value={grokPath}
-                        readOnly={isBusy}
+                        readOnly={isBusy || toggleBlocked}
                         onChange={(event) => {
                           const value = event.target.value;
-                          setGrokPathDrafts((current) => ({ ...current, [grokId]: value }));
+                          setGrokPathDrafts((current) => ({ ...current, [instanceId]: value }));
                         }}
                         placeholder={DEFAULT_PROVIDER_BINARY.grok}
                         className="stg-input"
@@ -853,7 +747,11 @@ export function ProvidersTab({
                     </label>
                     <button
                       type="submit"
-                      disabled={busyProviderId !== null || grokPath.trim() === savedGrokPath}
+                      disabled={
+                        toggleBlocked ||
+                        busyProviderId !== null ||
+                        grokPath.trim() === savedGrokPath
+                      }
                       className="stg-btn"
                     >
                       {t("Save")}
@@ -983,7 +881,7 @@ export function ProvidersTab({
             <ul className="stg-provider-list">
               {customProviders.map((provider) =>
                 renderProviderCard({
-                  cardKey: provider.instanceId,
+                  cardKey: customCardKey(provider.instanceId),
                   defaultLabel: provider.displayName || provider.instanceId,
                   loginCommand: "",
                   provider,
@@ -1015,6 +913,7 @@ export function ProvidersTab({
         ) : null}
         {settings ? (
           <QuotasAndFailover
+            active={activeSection === "limits"}
             settings={settings}
             providers={providers}
             onActionError={onActionError}

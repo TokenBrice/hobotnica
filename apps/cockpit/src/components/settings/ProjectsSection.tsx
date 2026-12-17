@@ -6,9 +6,16 @@ import { projectRemovalBlock } from "../../state/projectRemoval.ts";
 import { ProjectFavicon } from "../ProjectFavicon.tsx";
 import { shortenHomePath } from "../ProjectSwitcher.tsx";
 import { RemoveProjectConfirm } from "../RemoveProjectConfirm.tsx";
-import { SettingsGroup, SettingsStamp, SettingsSwitchRow, useSettingsPatch } from "./shared.tsx";
+import {
+  SettingsGroup,
+  SettingsStamp,
+  SettingsSwitchRow,
+  useSettingsDraft,
+  useSettingsPatch,
+} from "./shared.tsx";
 
-const AUTO_SETTLE_INVALID = "Auto-settle days must be a positive whole number or blank to disable.";
+const AUTO_SETTLE_INVALID =
+  "Auto-settle days must be a positive whole number up to 90 or blank to disable.";
 
 function SavedMark() {
   const t = useT("preferences");
@@ -32,7 +39,7 @@ export function ProjectsSection({
   const serverConfig = useCockpitStore((state) => state.serverConfig.config);
   const projectRemoval = useCockpitStore((state) => state.settingsProjectRemoval);
   const setProjectRemoval = useCockpitStore((state) => state.setSettingsProjectRemoval);
-  const { savingField, runPatch } = useSettingsPatch(onActionError);
+  const { savingFields, runPatch } = useSettingsPatch(onActionError);
 
   const [baseDirDraft, setBaseDirDraft] = useState<string | null>(null);
   const [autoSettleDaysDraft, setAutoSettleDaysDraft] = useState<string | null>(null);
@@ -84,6 +91,8 @@ export function ProjectsSection({
   const baseDirDirty = baseDirValue.trim() !== savedBaseDir.trim();
   const autoSettleDirty = autoSettleDaysValue.trim() !== savedAutoSettleDays.trim();
 
+  useSettingsDraft(baseDirDirty || autoSettleDirty);
+
   const handleSaveBaseDir = (event: FormEvent) => {
     event.preventDefault();
     if (!baseDirDirty) return;
@@ -93,7 +102,7 @@ export function ProjectsSection({
       { addProjectBaseDirectory: baseDirValue.trim() },
       {
         onSuccess: () => {
-          setBaseDirDraft(null);
+          setBaseDirDraft((current) => (current === baseDirDraft ? null : current));
           markFieldSaved("addProjectBaseDirectory");
         },
         onError: (message) => setBaseDirError(message),
@@ -108,7 +117,7 @@ export function ProjectsSection({
       { sidebarAutoSettleAfterDays: value },
       {
         onSuccess: () => {
-          setAutoSettleDaysDraft(null);
+          setAutoSettleDaysDraft((current) => (current === autoSettleDaysDraft ? null : current));
           markFieldSaved("sidebarAutoSettleAfterDays");
         },
         onError: (message) => setAutoSettleError(message),
@@ -125,7 +134,7 @@ export function ProjectsSection({
       return;
     }
     const parsed = Number.parseInt(trimmed, 10);
-    if (!/^\d+$/u.test(trimmed) || !Number.isFinite(parsed) || parsed <= 0) {
+    if (!/^\d+$/u.test(trimmed) || !Number.isFinite(parsed) || parsed <= 0 || parsed > 90) {
       setAutoSettleError(AUTO_SETTLE_INVALID);
       return;
     }
@@ -166,10 +175,10 @@ export function ProjectsSection({
               />
               <button
                 type="submit"
-                disabled={!baseDirDirty || savingField === "addProjectBaseDirectory"}
+                disabled={!baseDirDirty || savingFields.has("addProjectBaseDirectory")}
                 className="stg-btn"
               >
-                {savingField === "addProjectBaseDirectory" ? t("Saving...") : t("Save")}
+                {savingFields.has("addProjectBaseDirectory") ? t("Saving...") : t("Save")}
               </button>
             </div>
           </div>
@@ -287,6 +296,7 @@ export function ProjectsSection({
                 id="settings-auto-settle-days"
                 type="number"
                 min={1}
+                max={90}
                 step={1}
                 value={autoSettleDaysValue}
                 aria-invalid={autoSettleError !== null || undefined}
@@ -301,10 +311,10 @@ export function ProjectsSection({
               />
               <button
                 type="submit"
-                disabled={!autoSettleDirty || savingField === "sidebarAutoSettleAfterDays"}
+                disabled={!autoSettleDirty || savingFields.has("sidebarAutoSettleAfterDays")}
                 className="stg-btn"
               >
-                {savingField === "sidebarAutoSettleAfterDays" ? t("Saving...") : t("Save")}
+                {savingFields.has("sidebarAutoSettleAfterDays") ? t("Saving...") : t("Save")}
               </button>
             </div>
           </div>
@@ -319,7 +329,7 @@ export function ProjectsSection({
           title={t("Auto-settle thread on PR merge")}
           description={t("Move threads to Settled automatically once their linked PR merges.")}
           checked={sidebarAutoSettleOnMerge}
-          disabled={savingField === "sidebarAutoSettleOnMerge"}
+          disabled={savingFields.has("sidebarAutoSettleOnMerge")}
           onToggle={(nextChecked) => {
             void runPatch("sidebarAutoSettleOnMerge", { sidebarAutoSettleOnMerge: nextChecked });
           }}

@@ -169,6 +169,7 @@ import {
 } from "./state/workspaceLayout.ts";
 
 interface LightboxState {
+  readonly openId: number;
   readonly images: ReadonlyArray<LightboxImage>;
   readonly index: number;
 }
@@ -378,6 +379,7 @@ function CockpitWorkspace() {
   const [draggingSplitterIndex, setDraggingSplitterIndex] = useState<number | null>(null);
   const splitGridRef = useRef<HTMLDivElement | null>(null);
   const [expandedErrorText, setExpandedErrorText] = useState<string | null>(null);
+  const lightboxOpenId = useRef(0);
   const [lightbox, setLightbox] = useState<LightboxState | null>(null);
   const contextMenu = useContextMenuState();
 
@@ -1120,7 +1122,7 @@ function CockpitWorkspace() {
 
   const handleOpenImage = useCallback(
     (images: ReadonlyArray<LightboxImage>, index: number) => {
-      setLightbox({ images, index });
+      setLightbox({ openId: ++lightboxOpenId.current, images, index });
     },
     [setLightbox],
   );
@@ -2070,6 +2072,7 @@ function CockpitWorkspace() {
         >
           <Suspense fallback={null}>
             <ImageLightbox
+              key={lightbox.openId}
               images={lightbox.images}
               initialIndex={lightbox.index}
               onClose={() => setLightbox(null)}

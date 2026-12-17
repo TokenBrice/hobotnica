@@ -1,4 +1,5 @@
 import type {
+  WireProviderInstanceConfig,
   WireProviderInteractionMode,
   WireProviderOptionDescriptor,
   WireProviderOptionSelection,
@@ -10,6 +11,7 @@ import type {
   WireServerProviderUsageWindow,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
+import { GLM_REGISTRY_AGENT_ID } from "@hobotnica/shared/wireConstants";
 import { usageWindowsForModel } from "@hobotnica/shared/usageWindows";
 
 export type CanonicalProviderKey = "codex" | "claude" | "gemini" | "glm" | "grok" | "deepseek";
@@ -296,14 +298,31 @@ export function resolveProviderIdentityKey(
   return meta.key === "custom" ? driver || instanceId || "" : meta.key;
 }
 
+// Match the server's isGlmAcpRegistrySettings. A command path overrides the registry agent.
+export function isGlmConfig(config: unknown): boolean {
+  if (!config || typeof config !== "object") return false;
+  const { commandPath, source, agentId } = config as Record<string, unknown>;
+  const path = typeof commandPath === "string" ? commandPath.trim() : "";
+  if (path) return /^glm(?:-acp-agent)?(?:\.exe|\.cmd)?$/i.test(path.split(/[\\/]/u).pop() ?? "");
+  return (
+    source === "registry" && typeof agentId === "string" && agentId.trim() === GLM_REGISTRY_AGENT_ID
+  );
+}
+
 export function findProviderForCanonicalKey(
   providers: ReadonlyArray<WireProviderStatus>,
   key: CanonicalProviderKey,
+  instances?: Readonly<Record<string, WireProviderInstanceConfig>>,
 ): WireProviderStatus | null {
   return (
-    providers.find(
-      (provider) => resolveProviderIdentityMeta(provider.driver, provider.instanceId).key === key,
-    ) ?? null
+    providers.find(({ driver, instanceId }) => {
+      if (key !== "glm")
+        return CANONICAL_PROVIDER_META[key].driverAliases.includes(driver.toLowerCase());
+      const instance = instances?.[instanceId];
+      return (
+        driver === "acpRegistry" && instance?.driver === driver && isGlmConfig(instance.config)
+      );
+    }) ?? null
   );
 }
 

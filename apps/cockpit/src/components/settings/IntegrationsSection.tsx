@@ -109,8 +109,10 @@ function BridgeProbeResult({ state }: { readonly state: BridgeProbeState }) {
 
 /** General > Integrations: desktop signals and the ClaudeVille loopback bridge. */
 export function IntegrationsSection({
+  active,
   onActionError,
 }: {
+  readonly active: boolean;
   readonly onActionError: (message: string | null) => void;
 }) {
   const t = useT("preferences");
@@ -121,8 +123,8 @@ export function IntegrationsSection({
   );
   const setShowClaudeVillePortraits = useCockpitStore((state) => state.setShowClaudeVillePortraits);
   const focusInClaudeVille = useCockpitStore((state) => state.focusInClaudeVille);
-  const portraitStatus = useClaudeVillePortraitStatus(true);
-  const { savingField, runPatch } = useSettingsPatch(onActionError);
+  const portraitStatus = useClaudeVillePortraitStatus(active && showClaudeVillePortraits);
+  const { savingFields, runPatch } = useSettingsPatch(onActionError);
 
   const [testing, setTesting] = useState(false);
   const [probeState, setProbeState] = useState<BridgeProbeState>({ kind: "idle" });
@@ -213,7 +215,7 @@ export function IntegrationsSection({
               label={t("Desktop notifications")}
               value={desktopNotifications}
               options={NOTIFICATION_OPTIONS}
-              disabled={savingField === "desktopNotifications"}
+              disabled={savingFields.has("desktopNotifications")}
               onSelect={(next) =>
                 void runPatch("desktopNotifications", { desktopNotifications: next })
               }
@@ -227,7 +229,7 @@ export function IntegrationsSection({
             "Publish local workspace status for Waybar, tray badges, and Hyprland desktop integrations.",
           )}
           checked={waylandPresence}
-          disabled={savingField === "waylandPresence"}
+          disabled={savingFields.has("waylandPresence")}
           onToggle={(nextChecked) => {
             void runPatch("waylandPresence", { waylandPresence: nextChecked });
           }}

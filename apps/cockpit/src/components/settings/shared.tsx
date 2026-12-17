@@ -1,5 +1,5 @@
 import type { WireModelSelection } from "@hobotnica/contracts/cockpitWireTypes";
-import { useState, type ReactNode } from "react";
+import { createContext, useContext, useLayoutEffect, useState, type ReactNode } from "react";
 import { useT } from "../../i18n/index.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
 import { CANONICAL_PROVIDER_META, type CanonicalProviderKey } from "../../state/providerOptions.ts";
@@ -31,10 +31,26 @@ type SettingsPatch = Parameters<
   ReturnType<typeof useCockpitStore.getState>["updateSettings"]
 >[0]["patch"];
 
-/** Autosaves one server settings field at a time and reports failures inline or to the modal. */
+export const SettingsDrafts = createContext<Set<symbol> | null>(null);
+
+export function useSettingsDraft(dirty: boolean) {
+  const drafts = useContext(SettingsDrafts);
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- publish all mounted drafts to the store before the next global shortcut
+  useLayoutEffect(() => {
+    if (!dirty || !drafts) return;
+    const token = Symbol();
+    drafts.add(token);
+    if (drafts.size === 1) useCockpitStore.getState().setSettingsDirty(true);
+    return () => {
+      drafts.delete(token);
+      if (drafts.size === 0) useCockpitStore.getState().setSettingsDirty(false);
+    };
+  }, [dirty, drafts]);
+}
+
 export function useSettingsPatch(onActionError: (message: string | null) => void) {
   const updateSettings = useCockpitStore((state) => state.updateSettings);
-  const [savingField, setSavingField] = useState<string | null>(null);
+  const [savingFields, setSavingFields] = useState(() => new Set<string>());
 
   const runPatch = async (
     fieldKey: string,
@@ -44,7 +60,8 @@ export function useSettingsPatch(onActionError: (message: string | null) => void
       readonly onError?: (message: string) => void;
     },
   ) => {
-    setSavingField(fieldKey);
+    if (savingFields.has(fieldKey)) return;
+    setSavingFields((fields) => new Set(fields).add(fieldKey));
     onActionError(null);
     try {
       await updateSettings({ patch });
@@ -54,11 +71,15 @@ export function useSettingsPatch(onActionError: (message: string | null) => void
       if (options?.onError) options.onError(message);
       else onActionError(message);
     } finally {
-      setSavingField(null);
+      setSavingFields((fields) => {
+        const next = new Set(fields);
+        next.delete(fieldKey);
+        return next;
+      });
     }
   };
 
-  return { savingField, runPatch };
+  return { savingFields, runPatch };
 }
 
 interface SettingsGroupProps {

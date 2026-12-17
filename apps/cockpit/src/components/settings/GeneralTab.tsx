@@ -82,7 +82,10 @@ export function GeneralTab({ activeSection, onActionError }: GeneralTabProps) {
         <ProjectsSection onActionError={onActionError} />
       </SettingsSectionPanel>
       <SettingsSectionPanel id="integrations" active={activeSection === "integrations"}>
-        <IntegrationsSection onActionError={onActionError} />
+        <IntegrationsSection
+          active={activeSection === "integrations"}
+          onActionError={onActionError}
+        />
       </SettingsSectionPanel>
       <SettingsSectionPanel id="system" active={activeSection === "system"}>
         <SystemSection onActionError={onActionError} />

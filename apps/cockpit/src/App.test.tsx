@@ -478,6 +478,30 @@ describe("App spatial presets and keyboard shortcuts", () => {
     });
     expect(useCockpitStore.getState().settingsModalOpen).toBe(true);
     expect(container.querySelector('[role="dialog"][aria-label="Settings"]')).not.toBeNull();
+    act(() => container.querySelector<HTMLButtonElement>("#settings-tab-general")!.click());
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-controls="settings-section-projects"]')!
+        .click(),
+    );
+    const directory = container.querySelector<HTMLInputElement>("#settings-project-base-dir")!;
+    const originalDirectory = directory.value;
+    act(() => setNativeValue(directory, "/pending"));
+    const save = new KeyboardEvent("keydown", {
+      code: "KeyS",
+      key: "s",
+      ctrlKey: true,
+      cancelable: true,
+      bubbles: true,
+    });
+    act(() => {
+      directory.dispatchEvent(save);
+    });
+    expect(save.defaultPrevented).toBe(true);
+    expect(useCockpitStore.getState().settingsModalOpen).toBe(true);
+    expect(useCockpitStore.getState().settingsDiscardPrompt).toBeNull();
+    expect(directory.value).toBe("/pending");
+    act(() => setNativeValue(directory, originalDirectory));
 
     act(() => {
       window.dispatchEvent(
@@ -1316,7 +1340,7 @@ describe("App spatial presets and keyboard shortcuts", () => {
     ).not.toBeNull();
   });
 
-  it("blocks Ctrl+, and Ctrl+K global shortcuts while ImageLightbox is open", async () => {
+  it("resets ImageLightbox for a replacement gallery and blocks Ctrl+, and Ctrl+K while open", async () => {
     await import("./components/ImageLightbox.tsx");
     const shell = {
       ...createInitialShellState(),
@@ -1355,9 +1379,27 @@ describe("App spatial presets and keyboard shortcuts", () => {
         },
       ],
     };
+    const galleryItem = {
+      ...imageTurnItem,
+      id: "gallery",
+      messageId: "gallery-message",
+      ordinal: 0,
+      attachments: ["first.png", "second.png"].map((name) => ({
+        ...imageTurnItem.attachments[0]!,
+        id: name,
+        name,
+      })),
+    };
     const projectionWithImage = makeProjection("thread-1", {
-      turnItems: [imageTurnItem],
+      turnItems: [galleryItem, imageTurnItem],
       visibleTurnItems: [
+        {
+          position: 0,
+          visibility: "local",
+          sourceThreadId: "thread-1",
+          sourceItemId: galleryItem.id,
+          item: galleryItem,
+        },
         {
           position: 1,
           visibility: "local",
@@ -1397,6 +1439,18 @@ describe("App spatial presets and keyboard shortcuts", () => {
       .querySelector<HTMLImageElement>('img[alt="preview.png"]')
       ?.closest("button");
     expect(imgBtn).not.toBeNull();
+    await act(async () =>
+      container
+        .querySelector<HTMLImageElement>('img[alt="second.png"]')!
+        .closest("button")!
+        .click(),
+    );
+    const gallery = container.querySelector('[role="dialog"][aria-label="second.png"]')!;
+    expect(gallery.textContent).toContain("2 / 2");
+    act(() =>
+      gallery.querySelector<HTMLButtonElement>('[aria-label="Show image at full size"]')!.click(),
+    );
+    expect(gallery.querySelector('[aria-label="Fit image to screen"]')).not.toBeNull();
     await act(async () => {
       imgBtn!.click();
       await Promise.resolve();
@@ -1405,6 +1459,11 @@ describe("App spatial presets and keyboard shortcuts", () => {
 
     expect(container.querySelector('[role="dialog"][aria-label="preview.png"]')).not.toBeNull();
 
+    expect(
+      container.querySelector(
+        '[role="dialog"][aria-label="preview.png"] [aria-label="Show image at full size"]',
+      ),
+    ).not.toBeNull();
     // Global shortcuts must be blocked while the lightbox is open.
     act(() => {
       window.dispatchEvent(
