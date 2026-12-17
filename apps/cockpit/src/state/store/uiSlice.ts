@@ -534,13 +534,9 @@ export function createUiSlice(ctx: StoreContext) {
       set((state) => {
         const previous = state.readingByThreadId[id];
         const next = { ...previous, ...patch };
-        if (next.away === previous?.away && next.passage === previous?.passage) return state;
+        if (next.away === previous?.away) return state;
         return {
-          readingByThreadId: setBoundedEntry(
-            state.readingByThreadId,
-            id,
-            next.passage || next.away ? next : null,
-          ),
+          readingByThreadId: setBoundedEntry(state.readingByThreadId, id, next.away ? next : null),
         };
       }),
     setLastError: (lastError) => set({ lastError }),

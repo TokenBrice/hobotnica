@@ -1,5 +1,4 @@
 import type { WireOrchestrationV2ProjectedTurnItem as Row } from "@hobotnica/contracts/cockpitWireTypes";
-import type { PassageAnchor } from "./useFollowBottom.ts";
 
 export const LIVE_ROW_LIMIT = 600;
 
@@ -17,7 +16,6 @@ interface Checkpoint {
 
 export interface ThreadReading {
   readonly away?: Checkpoint | undefined;
-  readonly passage?: { readonly anchor: PassageAnchor; readonly at: number } | undefined;
 }
 
 function eventId(row: EventKey) {

@@ -195,30 +195,7 @@
   background: var(--status-needs-you-surface);
   border-color: color-mix(in oklab, var(--status-needs-you) 48%, transparent);
 }
-.night-state.night-state-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  max-width: 11rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  text-transform: none;
-  letter-spacing: 0.02em;
-  color: var(--pane-signal);
-  border-color: color-mix(in oklab, var(--pane-signal) 42%, var(--hairline-subtle));
-  background: color-mix(in oklab, var(--pane-signal) 10%, var(--surface-code));
-  cursor: pointer;
-}
-.night-state.night-state-btn[data-pane-change-badge="request"] {
-  color: var(--status-needs-you);
-  border-color: color-mix(in oklab, var(--status-needs-you) 48%, transparent);
-  background: var(--status-needs-you-surface);
-}
-.night-state.night-state-btn:hover {
-  background: var(--surface-elevated);
-  border-color: currentColor;
-}
-.night-identity > button:not(.night-state-btn) {
+.night-identity > button {
   display: grid;
   place-items: center;
   flex: none;
@@ -230,7 +207,7 @@
   border-radius: var(--radius-chip);
   cursor: pointer;
 }
-.night-identity > button:not(.night-state-btn):hover {
+.night-identity > button:hover {
   color: var(--ink-primary);
   background: var(--surface-elevated);
   border-color: var(--hairline-subtle);

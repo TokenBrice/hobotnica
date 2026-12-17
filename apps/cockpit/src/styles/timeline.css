@@ -403,8 +403,7 @@
   gap: 5px;
   z-index: 2;
 }
-.reading-actions,
-.reading-missing {
+.reading-actions {
   pointer-events: auto;
   display: flex;
   max-width: 100%;
@@ -418,14 +417,8 @@
   font: 500 12px/1.4 var(--font-sans);
   border-radius: var(--radius-control);
 }
-.reading-missing {
-  color: var(--status-needs-you);
-  padding-inline: 9px;
-  gap: 6px;
-}
 .reading-actions button,
-.reading-marker button,
-.reading-missing button {
+.reading-marker button {
   display: inline-flex;
   gap: 6px;
   min-height: 28px;
@@ -436,17 +429,10 @@
   color: var(--ink-primary);
   cursor: pointer;
 }
-.reading-actions button + button {
-  border-inline-start: 1px solid var(--hairline-strong);
-}
 .reading-actions [data-jump-latest] svg {
   color: var(--syn-cyan);
 }
-.reading-actions [data-passage-return] {
-  color: color-mix(in oklab, var(--accent-brand) 65%, var(--ink-primary));
-}
 .reading-actions button:hover,
-.reading-missing button:hover,
 .reading-marker button:hover {
   background: var(--surface-hover);
 }
@@ -477,10 +463,6 @@
 }
 .reading-marker button {
   order: 1;
-}
-[data-return-passage] {
-  background: linear-gradient(var(--accent-brand), var(--accent-brand)) top left / 2px 26px
-    no-repeat;
 }
 [data-chat-focus]
   [data-chat-pane]
@@ -646,9 +628,6 @@
 }
 
 @media (forced-colors: active) {
-  [data-return-passage] {
-    outline: 1px solid Highlight;
-  }
   .reading-marker {
     border-top: 1px solid CanvasText;
   }

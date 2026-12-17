@@ -1,13 +1,10 @@
-import { ArrowDown, Bookmark, Check, History, Terminal, X } from "lucide-react";
-import { useLayoutEffect, useState } from "react";
-import { flushSync } from "react-dom";
-import { findAnchorElement } from "../state/passageAnchor.ts";
+import { ArrowDown, Check, Terminal } from "lucide-react";
 import { useT } from "../i18n/index.ts";
 import { rootSession } from "../state/chatWorkspace.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { checkpoint, type ThreadChanges } from "../state/threadReading.ts";
 import type { UseFollowBottomResult } from "../state/useFollowBottom.ts";
-import { changeDescription, formatClock } from "./threadChanges.ts";
+import { changeDescription } from "./threadChanges.ts";
 
 export function ReadingMarker({
   id,
@@ -44,66 +41,15 @@ export function ReadingMarker({
 }
 
 type ControlsProps = {
-  readonly id: string;
   readonly changes: ThreadChanges | null;
   readonly follow: UseFollowBottomResult;
-  readonly showAll: () => void;
-  readonly loadEarlier: (() => void) | undefined;
-  readonly loading: boolean;
-  readonly timeOf: (key: string) => number | undefined;
 };
 
-export function ReadingControls({
-  id,
-  changes,
-  follow,
-  showAll,
-  loadEarlier,
-  loading,
-  timeOf,
-}: ControlsProps) {
+export function ReadingControls({ changes, follow }: ControlsProps) {
   const t = useT("timeline");
-  const {
-    scrollerRef,
-    contentRef,
-    jumpToLatest,
-    hasNewActivity,
-    showJumpLatest,
-    capturePassage,
-    restorePassage,
-  } = follow;
-  const passage = useCockpitStore((s) => s.readingByThreadId[id]?.passage);
-  const update = useCockpitStore((s) => s.setThreadReading);
-  const [missing, setMissing] = useState(false);
+  const { scrollerRef, jumpToLatest, hasNewActivity, showJumpLatest } = follow;
 
-  const savePlace = () => {
-    if (!passage && showJumpLatest) {
-      const anchor = capturePassage();
-      if (anchor) update(id, { passage: { anchor, at: timeOf(anchor.itemKey) ?? Date.now() } });
-    }
-  };
-  const returnToPassage = () => {
-    // Reveal any windowed-out rows before reading their geometry in the same event.
-    flushSync(showAll);
-    const el = scrollerRef.current;
-    if (!el || !passage) return;
-    const restored = restorePassage(passage.anchor);
-    setMissing(!restored);
-    if (restored) {
-      update(id, { passage: undefined });
-      el.focus({ preventScroll: true });
-    }
-  };
-
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- annotate just the saved DOM row without rebuilding the settled timeline batches
-  useLayoutEffect(() => {
-    if (!passage) return;
-    const row = contentRef.current && findAnchorElement(contentRef.current, passage.anchor.itemKey);
-    row?.setAttribute("data-return-passage", "");
-    return () => row?.removeAttribute("data-return-passage");
-  }, [passage, contentRef]);
-
-  if (!showJumpLatest && !passage) return null;
+  if (!showJumpLatest) return null;
   const replies = changes?.replies ?? 0;
   const jumpLabel = t("Jump to latest");
   const latestLabel = hasNewActivity
@@ -115,52 +61,19 @@ export function ReadingControls({
     latestLabel === jumpLabel ? jumpLabel : t("{label}: Jump to latest", { label: latestLabel });
   return (
     <div className="reading-controls">
-      {missing && passage ? (
-        <div className="reading-missing" role="status">
-          {t("Passage unavailable in loaded history")}
-          {loadEarlier ? (
-            <button type="button" disabled={loading} onClick={loadEarlier}>
-              <History size={13} />
-              {loading ? t("Loading earlier history...") : t("Load earlier history")}
-            </button>
-          ) : null}
-        </div>
-      ) : null}
       <div className="reading-actions">
-        {passage ? (
-          <>
-            <button type="button" data-passage-return="" onClick={returnToPassage}>
-              <Bookmark size={13} />
-              {t("Back to {time}", { time: formatClock(passage.at) })}
-            </button>
-            <button
-              type="button"
-              aria-label={t("Forget return passage")}
-              title={t("Forget return passage")}
-              onClick={() => {
-                setMissing(false);
-                update(id, { passage: undefined });
-              }}
-            >
-              <X size={13} />
-            </button>
-          </>
-        ) : null}
-        {showJumpLatest ? (
-          <button
-            type="button"
-            data-jump-latest=""
-            aria-label={latestAriaLabel}
-            onClick={() => {
-              savePlace();
-              jumpToLatest();
-              scrollerRef.current?.focus({ preventScroll: true });
-            }}
-          >
-            <ArrowDown size={14} />
-            {latestLabel}
-          </button>
-        ) : null}
+        <button
+          type="button"
+          data-jump-latest=""
+          aria-label={latestAriaLabel}
+          onClick={() => {
+            jumpToLatest();
+            scrollerRef.current?.focus({ preventScroll: true });
+          }}
+        >
+          <ArrowDown size={14} />
+          {latestLabel}
+        </button>
       </div>
     </div>
   );

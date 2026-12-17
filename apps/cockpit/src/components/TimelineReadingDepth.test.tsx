@@ -99,7 +99,7 @@ describe("Timeline reading depth regressions", () => {
     vi.restoreAllMocks();
   });
 
-  it("restores line 80 of an expanded 100-line code block across the 600-row cutoff and retains Back when a saved line cannot resolve", async () => {
+  it("jumps to latest across the 600-row cutoff without rendering a Back to return-passage bookmark", async () => {
     await loadWordsMarkdown();
     const threadId = "thread-600-fold";
     const codeLines = Array.from({ length: 100 }, (_, i) => `const step_${i} = runStep(${i});`);
@@ -229,58 +229,14 @@ describe("Timeline reading depth regressions", () => {
       }));
     });
 
-    // Jump to latest: saves Back bookmark and advances live window past row 0 (unmounting code-msg).
+    // Jump to latest: advances live window past row 0 without rendering a Back bookmark.
     const jumpLatestBtn = container.querySelector<HTMLButtonElement>("[data-jump-latest]")!;
     expect(jumpLatestBtn).not.toBeNull();
     act(() => jumpLatestBtn.click());
     expect(container.querySelector('[data-message-item-id="code-msg"]')).toBeNull();
-    expect(useCockpitStore.getState().readingByThreadId[threadId]?.passage).toBeDefined();
-
-    // Click Back: remounts code-msg expanded, restores line 80 (scrollTop = 1632), and clears Back!
-    const backBtn = container.querySelector<HTMLButtonElement>("[data-passage-return]")!;
-    expect(backBtn).not.toBeNull();
-    act(() => backBtn.click());
-    expect(container.querySelector('[data-message-item-id="code-msg"]')).not.toBeNull();
-    expect(container.querySelector('[data-code-folded="true"]')).toBeNull();
-    expect(scrollTop).toBe(1632);
-    expect(useCockpitStore.getState().readingByThreadId[threadId]?.passage).toBeUndefined();
-
-    // Now verify unresolvable code line retains Back and displays missing status.
-    act(() => {
-      useCockpitStore.getState().setThreadReading(threadId, {
-        passage: {
-          at: Date.parse(T0),
-          anchor: {
-            itemKey: `${threadId}:code-msg`,
-            offsetPx: -4000,
-            contentWidthPx: 744,
-            itemHeightPx: 4200,
-            block: {
-              index: 0,
-              tag: "code",
-              offsetPx: -4000,
-              progress: 0.9,
-              heightPx: 4188,
-              textFingerprint: "const step_0 = runStep(0);",
-              codeLineIndex: 250,
-              codeLineOffsetPx: -4,
-              codeLineProgress: 0.2,
-              codeLineHeightPx: 20,
-              codeLineCount: 300,
-              codeLineFingerprint: "const step_250 = runStep(250);",
-            },
-          },
-        },
-      });
-    });
-
-    const retainedBackBtn = container.querySelector<HTMLButtonElement>("[data-passage-return]")!;
-    expect(retainedBackBtn).not.toBeNull();
-    const beforeFailedRestore = scrollTop;
-    act(() => retainedBackBtn.click());
-    expect(scrollTop).toBe(beforeFailedRestore);
-    expect(useCockpitStore.getState().readingByThreadId[threadId]?.passage).toBeDefined();
-    expect(container.querySelector(".reading-missing")).not.toBeNull();
+    expect(container.querySelector("[data-passage-return]")).toBeNull();
+    expect(container.querySelector(".reading-missing")).toBeNull();
+    expect(container.textContent).not.toMatch(/Back to \d{2}:\d{2}/);
   });
 
   it("restores the exact paragraph after a Triage detour across pane widths without persisting snippets", async () => {

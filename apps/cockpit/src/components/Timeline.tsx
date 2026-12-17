@@ -2145,14 +2145,12 @@ export const Timeline = memo(function Timeline({
   } | null>(null);
   const changes = useThreadChanges(threadId);
   const boundaryKey = changes?.firstKey;
-  const passageKey = useCockpitStore((s) => s.readingByThreadId[threadId]?.passage?.anchor.itemKey);
   const groupingStops = useMemo(() => {
-    if (!boundaryKey && !passageKey) return expandedTools;
+    if (!boundaryKey) return expandedTools;
     const stops = new Set(expandedTools);
-    if (boundaryKey) stops.add("tool-group:" + boundaryKey);
-    if (passageKey) stops.add(passageKey);
+    stops.add("tool-group:" + boundaryKey);
     return stops;
-  }, [boundaryKey, passageKey, expandedTools]);
+  }, [boundaryKey, expandedTools]);
   const [toolGroups] = useState(
     () =>
       new WeakMap<
@@ -2758,23 +2756,6 @@ export const Timeline = memo(function Timeline({
     [findRevealRowKey, onToolExpansion, recoveredFailureKeys, renderNonLedgerEntry, t],
   );
 
-  const saveReturnPassageBeforeJump = useCallback(() => {
-    const existing = useCockpitStore.getState().readingByThreadId[threadId]?.passage;
-    if (existing !== undefined) return;
-    const anchor = follow.capturePassage();
-    if (!anchor) return;
-    const matchedEntry = displayEntries.find((e) => e.key === anchor.itemKey);
-    const rawTime = matchedEntry
-      ? Date.parse(
-          firstRowOfEntry(matchedEntry).item.startedAt ??
-            firstRowOfEntry(matchedEntry).item.updatedAt,
-        )
-      : Number.NaN;
-    useCockpitStore.getState().setThreadReading(threadId, {
-      passage: { anchor, at: Number.isFinite(rawTime) ? rawTime : Date.now() },
-    });
-  }, [displayEntries, follow, threadId]);
-
   const scrollToRowKey = useCallback(
     (rowKey: string, focusRow = false) => {
       const container = contentRef.current;
@@ -2797,7 +2778,6 @@ export const Timeline = memo(function Timeline({
 
   const handleFindJumpToRow = useCallback(
     (rowKey: string, query?: string) => {
-      saveReturnPassageBeforeJump();
       const entryIndex = displayEntries.findIndex((entry) => entryContainsRowKey(entry, rowKey));
       if (entryIndex >= 0 && entryIndex < displayEntries.length - visibleLimit) {
         setVisibleLimit(displayEntries.length - entryIndex);
@@ -2814,7 +2794,7 @@ export const Timeline = memo(function Timeline({
       }
       requestAnimationFrame(() => scrollToRowKey(rowKey, false));
     },
-    [displayEntries, onToolExpansion, saveReturnPassageBeforeJump, scrollToRowKey, visibleLimit],
+    [displayEntries, onToolExpansion, scrollToRowKey, visibleLimit],
   );
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- applies non-invasive CSS Custom Highlight API + row outline attribute for active in-pane Find match without re-rendering settled batches
@@ -2901,7 +2881,6 @@ export const Timeline = memo(function Timeline({
 
         event.preventDefault();
         event.stopPropagation();
-        saveReturnPassageBeforeJump();
 
         const scrollerTop = scroller.getBoundingClientRect().top + 16;
         const positions = userKeys.map((key) => {
@@ -2941,15 +2920,7 @@ export const Timeline = memo(function Timeline({
       }
       handleKeyDown(event);
     },
-    [
-      contentRef,
-      displayEntries,
-      handleKeyDown,
-      saveReturnPassageBeforeJump,
-      scrollToRowKey,
-      scrollerRef,
-      visibleLimit,
-    ],
+    [contentRef, displayEntries, handleKeyDown, scrollToRowKey, scrollerRef, visibleLimit],
   );
 
   // Stable ordinal boundaries keep settled batches mounted when the live tail grows or history is prepended.
@@ -3089,23 +3060,7 @@ export const Timeline = memo(function Timeline({
         </div>
 
         {projection !== null && !waitingForAnchor ? (
-          <ReadingControls
-            id={threadId}
-            changes={marker ? changes : null}
-            follow={follow}
-            loading={loadingOlderHistory}
-            loadEarlier={hasMoreHistory ? handleLoadOlder : undefined}
-            showAll={() => {
-              if (hiddenCount > 0) setVisibleLimit(displayEntries.length);
-            }}
-            timeOf={(key) => {
-              const entry = displayEntries.find((e) => e.key === key);
-              if (!entry) return;
-              const item = firstRowOfEntry(entry).item;
-              const ms = Date.parse(item.startedAt ?? item.updatedAt);
-              return Number.isFinite(ms) ? ms : undefined;
-            }}
-          />
+          <ReadingControls changes={marker ? changes : null} follow={follow} />
         ) : null}
       </div>
     </QuoteIntoContext.Provider>

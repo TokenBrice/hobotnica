@@ -1742,6 +1742,22 @@ describe("StreamHeader fused instrument header and context instrument", () => {
         updatedAt: "2026-11-27T10:01:00.000Z",
       },
     } as unknown as WireOrchestrationV2ProjectedTurnItem;
+    const replyRow = {
+      position: 1,
+      sourceThreadId: threadId,
+      sourceItemId: "item-reply",
+      visibility: "local" as const,
+      item: {
+        id: "item-reply",
+        type: "assistant_message" as const,
+        ordinal: 2,
+        status: "completed" as const,
+        streaming: false,
+        text: "Finished the change",
+        createdAt: "2026-11-27T10:01:00.000Z",
+        updatedAt: "2026-11-27T10:01:00.000Z",
+      },
+    } as unknown as WireOrchestrationV2ProjectedTurnItem;
     const updateRow = {
       position: 1,
       sourceThreadId: threadId,
@@ -1807,18 +1823,16 @@ describe("StreamHeader fused instrument header and context instrument", () => {
     expect(identityEl().querySelector(".night-slot-dot")).toBeNull();
     expect(identityEl().querySelector("[data-thread-changes]")).toBeNull();
 
-    // Inactive split pane headers count failed commands as updates rather than a failure counter.
+    // Inactive split pane headers omit away reply and update summary pills.
     await act(async () => {
-      seedHeader("running", [baseRow, failedCmdRow], "thread-other");
+      seedHeader("running", [baseRow, failedCmdRow, replyRow], "thread-other");
       root.render(<StreamHeader threadId={threadId} paneSlot={1} paneWorking={true} />);
       await Promise.resolve();
     });
-    const changeBadge = identityEl().querySelector<HTMLButtonElement>("[data-pane-change-badge]");
-    expect(changeBadge).not.toBeNull();
-    expect(changeBadge?.dataset.paneChangeBadge).toBe("updates");
-    expect(changeBadge?.dataset.threadChanges).toBe("updates");
-    expect(changeBadge?.textContent).toContain("1 update");
-    expect(changeBadge?.textContent).not.toMatch(/failure/i);
+    expect(identityEl().querySelector("[data-pane-change-badge]")).toBeNull();
+    expect(identityEl().querySelector("[data-thread-changes]")).toBeNull();
+    expect(identityEl().querySelector(".night-state")).toBeNull();
+    expect(identityEl().textContent).not.toMatch(/Since |new repl|update|failure/i);
 
     // Active runs show a compact live signal dot inside the slot badge rather than a redundant pill.
     await act(async () => {

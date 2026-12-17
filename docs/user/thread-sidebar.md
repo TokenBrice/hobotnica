@@ -48,8 +48,6 @@ Switching threads or pressing `Ctrl+Shift+S` brings back the thread’s draft an
 
 Opening tool details pauses automatic scrolling. An expanded command stays open when it finishes, even as nearby commands group together. Scroll to the bottom or choose **Jump to latest** to follow new output again. Moving between visible agents with the arrow keys keeps automatic scrolling active.
 
-If you jump to the latest message while reading an earlier passage, **Back to** and a time appear below the conversation. Choose it to return to the earlier message, paragraph or line of code. Each thread remembers one such place in this window. Use the small close button to forget it. If the message is no longer loaded, you can load earlier history and try again.
-
 You can check a reply and steer a run in **Focus** while the agents stay beside the conversation. This reading position is independent of the shortcut for returning from **Needs You**.
 
 ### Automatic settlement
