@@ -1371,8 +1371,21 @@ describe("NeuralGridView", () => {
     expect(input("Roster ID").value).toBe("triage-pod");
     expect(container.querySelector('[data-roster-blueprint="triage-pod"]')).not.toBeNull();
 
+    const save = findButtonByText(editor, "Save roster")!;
+    for (const invalidId of ["triage--pod", "Triage_Pod", "a".repeat(65)]) {
+      act(() => setNativeValue(input("Roster ID"), invalidId));
+      expect(save.disabled).toBe(true);
+    }
+    const id = "a".repeat(64);
+    const name = "b".repeat(100);
+    act(() => setNativeValue(input("Roster ID"), id));
+    act(() => setNativeValue(input("Roster name"), name + "b"));
+    expect(save.disabled).toBe(true);
+    act(() => setNativeValue(input("Roster name"), name));
+    expect(save.disabled).toBe(false);
+
     await act(async () => {
-      findButtonByText(editor, "Save roster")!.click();
+      save.click();
       await Promise.resolve();
     });
     await flushMicrotasks();
@@ -1381,15 +1394,15 @@ describe("NeuralGridView", () => {
       patch: {
         teamRosters: [
           {
-            id: "triage-pod",
-            name: "Triage Pod",
+            id,
+            name,
             keywords: ["triage pod"],
             seats: [{ id: "seat-1", count: 1 }],
           },
         ],
       },
     });
-    expect(container.querySelector('[data-roster-blueprint="triage-pod"]')).not.toBeNull();
+    expect(container.querySelector(`[data-roster-blueprint="${id}"]`)).not.toBeNull();
   });
 
   it("describes runtime policy without measured claims and routes Settings tab navigation", () => {

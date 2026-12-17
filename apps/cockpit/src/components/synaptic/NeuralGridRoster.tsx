@@ -23,11 +23,10 @@ import {
   draftFromRoster,
   rosterFromDraft,
   rosterSeatCount,
-  validateRosterDraft,
   type RosterDraft,
 } from "../../state/teamRosters.ts";
 import { errorMessageOf } from "../../state/valueHelpers.ts";
-import { RosterEditor } from "../RosterEditor.tsx";
+import { RosterEditor, validateRosterEditor } from "../RosterEditor.tsx";
 import { Pill } from "./NeuralGridParts.tsx";
 import { RosterAlternatives } from "./RosterAlternatives.tsx";
 import { SynapticOctopusMark } from "./SynapticOctopusMark.tsx";
@@ -141,7 +140,7 @@ export function useRosterWorkbench(scopeProjectId: string | null) {
   const otherRosters =
     editing === null ? rosters : rosters.filter((roster) => roster.id !== editing.originalId);
   const validationError =
-    editing === null ? null : validateRosterDraft(editing.draft, otherRosters);
+    editing === null ? null : validateRosterEditor(editing.draft, otherRosters);
   const dirty =
     editing !== null && JSON.stringify(editing.draft) !== JSON.stringify(editing.initialDraft);
   const editsSelected =
@@ -334,7 +333,7 @@ export function useRosterWorkbench(scopeProjectId: string | null) {
       setSaveError(t("This roster changed elsewhere. Copy your edits before reopening it."));
       return;
     }
-    const error = validateRosterDraft(
+    const error = validateRosterEditor(
       editing.draft,
       latest.filter((entry) => entry !== original),
     );

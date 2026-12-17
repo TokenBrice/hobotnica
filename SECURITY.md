@@ -21,13 +21,21 @@ It is **not a sandbox**: it intentionally launches coding agents (every driver i
 
 | Principal                                                                | How it gets in                                                                              | What it may do                                                                                                                                                                                                                                                                                                                                                                                  |
 | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Unauthenticated loopback caller                                          | Loopback HTTP (`127.0.0.1` / `localhost` / `[::1]`)                                         | Read public auth descriptor/session status (`GET /api/auth/session`) and exchange a valid single-use `#nonce=` launch URL or owner token for a session. Nothing else.                                                                                                                                                                                                                           |
+| Unauthenticated loopback caller                                          | Loopback HTTP (`127.0.0.1` / `localhost` / `[::1]`)                                         | Read public auth descriptor/session status (`GET /api/auth/session`) and exchange a valid single-use `#nonce=` launch URL or owner token for a session. On Linux, `POST /api/auth/session` requires a verified same-UID TCP peer unless `HOBOTNICA_ALLOW_NON_LOOPBACK=1`.                                                                                                                       |
 | Authenticated local client (cockpit browser or CLI)                      | Single-use launch nonce (`5m` TTL) -> HttpOnly session cookie, or `0600` owner bearer token | Full access to the local Hobotnica environment (equivalent to the OS user running the server), including the authenticated loopback portrait proxy (`/api/claudeville/status`, `/api/claudeville/portrait`).                                                                                                                                                                                    |
 | Desktop shell (`hobotnica-desktop`)                                      | Native Linux/Wayland Tauri v2 shell loading the local loopback origin                       | Renders the cockpit in an isolated `0700` WebKitGTK data dir (`<HOBOTNICA_HOME>/desktop-webview`) with `withGlobalTauri: false` (zero JS->Rust IPC), navigation restricted to the configured loopback scheme/port (`127.0.0.1`/`localhost`/`[::1]`) and local fallback pages, popup windows denied, and an `http`/`https`/`mailto`-only `xdg-open` allowlist gated on main-frame user gestures. |
 | Agent running inside a thread (`/mcp`)                                   | Per-thread bearer credential issued by `McpSessionRegistry`                                 | Call `/mcp` tools allowed by its capabilities, runtime-mode ceiling, live-caller check, and subagent policy (`hiddenFromSubagents`). Rejected on all non-`/mcp` routes.                                                                                                                                                                                                                         |
 | Signed asset URL                                                         | Minted via authenticated `/api/assets/` flow                                                | Read one specific file pinned by device/inode identity until expiration.                                                                                                                                                                                                                                                                                                                        |
 | ClaudeVille bridge peer (optional)                                       | Loopback-only HTTP + `0600` shared bearer token (`secrets/claudeville-bridge-token`)        | Exchange telemetry and trigger cockpit focus on loopback only. Upstream portrait reads (`/api/portrait*`) are loopback-only unauthenticated GETs and never carry the bridge token.                                                                                                                                                                                                              |
 | Untrusted rendered content (Markdown, HTML renders, SVGs, preview pages) | Rendered in cockpit                                                                         | Must never execute script in the cockpit origin, break out of its iframe sandbox (`allow-same-origin` is forbidden), or load remote `http(s)://` images from Markdown.                                                                                                                                                                                                                          |
+
+The Chrome and POSIX browser launchers keep `#nonce=` out of process arguments by writing
+`0600` redirect files in verified `0700` directories. Subsequent launches prune files older
+than five minutes.
+
+Local-owner session cookies are host-scoped. Port-specific names keep each Hobotnica instance
+from selecting another instance's cookie, but browsers still send cookies to other ports on
+the same loopback host.
 
 The `system.requestDrainAndRestart` and `system.cancelDrain` methods are available to
 authenticated local-owner `/ws` sessions (browser cookie or owner bearer token). MCP credentials,
@@ -62,6 +70,10 @@ submodules. Forge-generated reverts are refused when PR creation requires
 verification. If a branch moves around PR creation, the result preserves the
 created PR identity and reports the head discrepancy or missing confirmation.
 Protected merges require an immediate forge mutation with an atomic head comparison.
+
+Below Full access, thread MCP callers need recorded approval for push hooks from an adapter
+that displays Hobotnica's approval request. Without that record, consent is unconfirmed and
+hooks stay off.
 
 ## Managed worktree mutations
 
@@ -174,6 +186,12 @@ source-file access. A caller's enclosing checkout grants no access to other chec
 managed worktree directory. The server checks canonical containment and rejects multiple links on
 the open descriptor. External clients can still prepare and discard uploads they own.
 
+Below full access, preview uploads must come from the caller's checkout, excluding other
+managed worktrees. Every mode rejects server-internal and stock `~/.t3` paths and requires
+regular files with a single hard link to prevent aliases to protected files. Playwright receives
+bytes from validated file descriptors (under 50 MiB total). External preview hosts cannot
+receive uploads.
+
 ## DeepSeek ACP pools
 
 DeepSeek instances use private homes and separate shared processes for Supervised, Full access,
@@ -244,6 +262,8 @@ user messages, plans, and tool output in the ordinary sanitizer path.
 
 ## Personal Linux workstation integrations
 
+- **Linux launchers** `hobotnica.sh` and `hobotnica-open.sh` reject stock `.t3` paths under
+  both `$HOME` and the OS account home. Both refuse to launch if they cannot canonicalize paths.
 - **ClaudeVille authenticated POSTs** on Linux require the reverse established TCP
   tuple of the connected loopback socket in `/proc/net/tcp` or `/proc/net/tcp6`
   to belong to Hobotnica's UID before any HTTP bytes are sent. If verification
