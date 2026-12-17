@@ -15,16 +15,12 @@ import {
   type FileManagerRevealKind,
   type LaunchEditorInput,
 } from "@hobotnica/contracts";
-import { assertNotStockT3Home } from "@hobotnica/shared/devHome";
 import { buildRepoEditorArgs, resolveEditorCommand } from "@hobotnica/shared/editor";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
-import { ensurePrivateDirectory } from "@hobotnica/shared/privateFile";
 import { isCommandAvailable, resolveSpawnCommand } from "@hobotnica/shared/shell";
-import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Base64 from "effect/encoding/Base64";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -64,6 +60,7 @@ interface ProcessLaunch {
   readonly command: string;
   readonly args: ReadonlyArray<string>;
   readonly options: ChildProcess.CommandOptions;
+  readonly stdinScript?: string;
   readonly waitForExit?: boolean;
 }
 
@@ -81,7 +78,6 @@ const POWERSHELL_ARGUMENTS_PREFIX = [
   "-NonInteractive",
   "-ExecutionPolicy",
   "Bypass",
-  "-EncodedCommand",
 ] as const;
 
 // Detached Windows PowerShell exits 0 without executing; only WSL interop keeps detached launches.
@@ -248,16 +244,18 @@ function resolveWindowsBrowserLaunch(
   command: string,
   detached: boolean,
 ): ProcessLaunch {
-  const encodedCommand = encodeUtf16LeBase64(
-    `$ProgressPreference = 'SilentlyContinue'; Start ${escapePowerShellStringLiteral(target)}`,
-  );
+  const script = `$ProgressPreference = 'SilentlyContinue'; Start ${escapePowerShellStringLiteral(target)}`;
+  const viaStdin = hasLaunchNonce(target);
   return {
     command,
-    args: [...POWERSHELL_ARGUMENTS_PREFIX, encodedCommand],
+    args: viaStdin
+      ? [...POWERSHELL_ARGUMENTS_PREFIX, "-Command", "-"]
+      : [...POWERSHELL_ARGUMENTS_PREFIX, "-EncodedCommand", encodeUtf16LeBase64(script)],
+    ...(viaStdin ? { stdinScript: `${script}\n` } : {}),
     options: {
       detached,
       shell: false,
-      stdin: "ignore",
+      stdin: viaStdin ? "pipe" : "ignore",
       stdout: "ignore",
       stderr: "ignore",
     },
@@ -685,7 +683,7 @@ function powerShellFileManagerLaunch(
     editor: "file-manager",
     target,
     command: powershellCommand,
-    args: [...POWERSHELL_ARGUMENTS_PREFIX, encodeUtf16LeBase64(source)],
+    args: [...POWERSHELL_ARGUMENTS_PREFIX, "-EncodedCommand", encodeUtf16LeBase64(source)],
   };
 }
 
@@ -952,6 +950,12 @@ const launchProcess = Effect.fn("externalLauncher.launchProcess")(function* (
   }
 
   yield* spawner.spawn(command).pipe(
+    // Closing the spawn scope interrupts background stdin streams. Finish the pipe before unref.
+    Effect.tap((handle) =>
+      launch.stdinScript === undefined
+        ? Effect.void
+        : Stream.run(Stream.make(new TextEncoder().encode(launch.stdinScript)), handle.stdin),
+    ),
     Effect.flatMap((handle) => handle.unref),
     Effect.asVoid,
     Effect.scoped,
@@ -973,58 +977,31 @@ function parseExternalHttpUrl(rawUrl: string): string | null {
   return parsed.toString();
 }
 
-const quoteLaunchUrl = Schema.encodeSync(Schema.fromJsonString(Schema.String));
+function hasLaunchNonce(target: string) {
+  const hash = target.indexOf("#");
+  return hash >= 0 && new URLSearchParams(target.slice(hash + 1)).has("nonce");
+}
 
-const privateBrowserTarget = Effect.fn("externalLauncher.privateBrowserTarget")(function* (
+function browserSpawnError(
   target: string,
   command: string,
-  secretsDir: string | undefined,
+  args: readonly string[],
+  cause: unknown,
 ) {
-  const hash = target.indexOf("#");
-  if (hash < 0 || !new URLSearchParams(target.slice(hash + 1)).has("nonce")) return target;
+  // Spawn errors can include the entire command line, including in the underlying cause.
+  return new ExternalLauncherBrowserSpawnError(
+    hasLaunchNonce(target)
+      ? {
+          target: "private browser launch",
+          command,
+          args: [],
+          cause: new Error("Browser launch failed"),
+        }
+      : { target, command, args, cause },
+  );
+}
 
-  const failure = (cause: unknown) =>
-    new ExternalLauncherBrowserSpawnError({
-      target: "private browser launch",
-      command,
-      args: [],
-      cause,
-    });
-  const uid = yield* HostProcess.UserId;
-  const url = parseExternalHttpUrl(target);
-  if (uid === undefined || secretsDir === undefined || url === null) {
-    return yield* failure(new Error("Cannot prepare a private launch URL."));
-  }
-
-  return yield* Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    yield* assertNotStockT3Home(secretsDir);
-    const directory = yield* ensurePrivateDirectory(secretsDir, uid);
-    // The opener may exit before the browser reads the redirect. Prune after the nonce TTL.
-    const now = yield* Clock.currentTimeMillis;
-    for (const name of yield* fs.readDirectory(directory)) {
-      const match = /^launch-(\d+)-[a-f0-9-]{36}\.html$/.exec(name);
-      if (match && Number(match[1]) < now - 5 * 60_000) {
-        yield* fs.remove(path.join(directory, name), { force: true }).pipe(Effect.ignore);
-      }
-    }
-    const random = yield* SecureRandom.SecureRandom;
-    const file = path.join(directory, `launch-${now}-${yield* random.uuidV4()}.html`);
-    const literal = quoteLaunchUrl(url).replaceAll("<", "\\u003c");
-    yield* fs.writeFileString(
-      file,
-      `<!doctype html><meta charset="utf-8"><script>location.replace(${literal})</script>`,
-      { flag: "wx", mode: 0o600 },
-    );
-    return (yield* path.toFileUrl(file)).href;
-  }).pipe(Effect.provide(SecureRandom.layerWebCrypto), Effect.mapError(failure));
-});
-
-const openExternalUrl = Effect.fn("externalLauncher.openExternal")(function* (
-  rawUrl: string,
-  secretsDir: string | undefined,
-) {
+const openExternalUrl = Effect.fn("externalLauncher.openExternal")(function* (rawUrl: string) {
   const url = parseExternalHttpUrl(rawUrl);
   if (url === null) {
     return yield* new ExternalLauncherUnsupportedUrlSchemeError({
@@ -1035,8 +1012,7 @@ const openExternalUrl = Effect.fn("externalLauncher.openExternal")(function* (
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const { ELECTRON_RUN_AS_NODE: _runAsNode, ...env } = yield* HostProcess.Environment;
   const graphicalEnv = yield* readGraphicalSessionEnv();
-  const normalizedUrl = yield* privateBrowserTarget(url, "xdg-open", secretsDir);
-  const command = ChildProcess.make("xdg-open", [normalizedUrl], {
+  const command = ChildProcess.make("xdg-open", [url], {
     detached: true,
     shell: false,
     env: { ...env, ...graphicalEnv },
@@ -1045,38 +1021,17 @@ const openExternalUrl = Effect.fn("externalLauncher.openExternal")(function* (
     stdout: "ignore",
     stderr: "ignore",
   });
-  const toBrowserSpawnError = (cause: unknown) =>
-    new ExternalLauncherBrowserSpawnError({
-      target: normalizedUrl,
-      command: "xdg-open",
-      args: [normalizedUrl],
-      cause,
-    });
+  const toBrowserSpawnError = (cause: unknown) => browserSpawnError(url, "xdg-open", [url], cause);
   const exitCode = yield* spawner.exitCode(command).pipe(Effect.mapError(toBrowserSpawnError));
   if (exitCode !== 0) {
     return yield* toBrowserSpawnError(new Error(`xdg-open exited with status ${exitCode}`));
   }
 });
 
-const launchBrowser = Effect.fn("externalLauncher.launchBrowser")(function* (
-  rawTarget: string,
-  secretsDir: string | undefined,
-) {
-  const launch = yield* resolveBrowserLaunch(rawTarget);
-  const target =
-    launch.command === "xdg-open" || launch.command === "open"
-      ? yield* privateBrowserTarget(rawTarget, launch.command, secretsDir)
-      : rawTarget;
-  const args = target === rawTarget ? launch.args : [target];
-  return yield* launchProcess(
-    { ...launch, args },
-    (cause) =>
-      new ExternalLauncherBrowserSpawnError({
-        target,
-        command: launch.command,
-        args,
-        cause,
-      }),
+const launchBrowser = Effect.fn("externalLauncher.launchBrowser")(function* (target: string) {
+  const launch = yield* resolveBrowserLaunch(target);
+  return yield* launchProcess(launch, (cause) =>
+    browserSpawnError(target, launch.command, launch.args, cause),
   );
 });
 
@@ -1127,7 +1082,6 @@ const launchEditorProcess = Effect.fn("externalLauncher.launchEditorProcess")(fu
 /** @public */
 export const make = Effect.gen(function* () {
   const config = yield* Effect.serviceOption(ServerConfig.ServerConfig);
-  const secretsDir = Option.getOrUndefined(config)?.secretsDir;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -1169,7 +1123,7 @@ export const make = Effect.gen(function* () {
     }),
     launchBrowser: Effect.fnUntraced(
       function* (target) {
-        return yield* provideCommandResolutionServices(launchBrowser(target, secretsDir));
+        return yield* launchBrowser(target);
       },
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
     ),
@@ -1183,7 +1137,7 @@ export const make = Effect.gen(function* () {
     ),
     openExternal: Effect.fnUntraced(
       function* (url) {
-        return yield* provideCommandResolutionServices(openExternalUrl(url, secretsDir));
+        return yield* openExternalUrl(url);
       },
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
     ),

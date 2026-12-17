@@ -21,7 +21,7 @@ It is **not a sandbox**: it intentionally launches coding agents (every driver i
 
 | Principal                                                                | How it gets in                                                                              | What it may do                                                                                                                                                                                                                                                                                                                                                                                  |
 | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Unauthenticated loopback caller                                          | Loopback HTTP (`127.0.0.1` / `localhost` / `[::1]`)                                         | Read public auth descriptor/session status (`GET /api/auth/session`) and exchange a valid single-use `#nonce=` launch URL or owner token for a session. On Linux, `POST /api/auth/session` requires a verified same-UID TCP peer unless `HOBOTNICA_ALLOW_NON_LOOPBACK=1`.                                                                                                                       |
+| Unauthenticated loopback caller                                          | Loopback HTTP (`127.0.0.1` / `localhost` / `[::1]`)                                         | Read public auth descriptor/session status (`GET /api/auth/session`) and exchange a valid single-use `#nonce=` launch URL or owner token for a session. On native Linux, loopback-only servers verify the TCP peer UID before the exchange.                                                                                                                                                     |
 | Authenticated local client (cockpit browser or CLI)                      | Single-use launch nonce (`5m` TTL) -> HttpOnly session cookie, or `0600` owner bearer token | Full access to the local Hobotnica environment (equivalent to the OS user running the server), including the authenticated loopback portrait proxy (`/api/claudeville/status`, `/api/claudeville/portrait`).                                                                                                                                                                                    |
 | Desktop shell (`hobotnica-desktop`)                                      | Native Linux/Wayland Tauri v2 shell loading the local loopback origin                       | Renders the cockpit in an isolated `0700` WebKitGTK data dir (`<HOBOTNICA_HOME>/desktop-webview`) with `withGlobalTauri: false` (zero JS->Rust IPC), navigation restricted to the configured loopback scheme/port (`127.0.0.1`/`localhost`/`[::1]`) and local fallback pages, popup windows denied, and an `http`/`https`/`mailto`-only `xdg-open` allowlist gated on main-frame user gestures. |
 | Agent running inside a thread (`/mcp`)                                   | Per-thread bearer credential issued by `McpSessionRegistry`                                 | Call `/mcp` tools allowed by its capabilities, runtime-mode ceiling, live-caller check, and subagent policy (`hiddenFromSubagents`). Rejected on all non-`/mcp` routes.                                                                                                                                                                                                                         |
@@ -29,9 +29,24 @@ It is **not a sandbox**: it intentionally launches coding agents (every driver i
 | ClaudeVille bridge peer (optional)                                       | Loopback-only HTTP + `0600` shared bearer token (`secrets/claudeville-bridge-token`)        | Exchange telemetry and trigger cockpit focus on loopback only. Upstream portrait reads (`/api/portrait*`) are loopback-only unauthenticated GETs and never carry the bridge token.                                                                                                                                                                                                              |
 | Untrusted rendered content (Markdown, HTML renders, SVGs, preview pages) | Rendered in cockpit                                                                         | Must never execute script in the cockpit origin, break out of its iframe sandbox (`allow-same-origin` is forbidden), or load remote `http(s)://` images from Markdown.                                                                                                                                                                                                                          |
 
-The Chrome and POSIX browser launchers keep `#nonce=` out of process arguments by writing
-`0600` redirect files in verified `0700` directories. Subsequent launches prune files older
-than five minutes.
+On Linux, `POST /api/auth/session` streams `/proc/net/tcp` and `/proc/net/tcp6` to verify
+that the connecting TCP socket belongs to the server's UID **before** consuming a launch
+nonce or checking an owner token. A missing or unverifiable peer fails closed. This check
+is skipped with `HOBOTNICA_ALLOW_NON_LOOPBACK=1` and on WSL, where Windows browser
+connections can arrive through a root-owned relay or have no matching Linux socket.
+
+`hobotnica-open.sh` passes the launch URL to Node over stdin when adding a thread to the
+fragment. Chrome receives the HTTP URL directly in `--app` so its `WM_CLASS` and Wayland
+app ID remain stable for Hyprland. `xdg-open` and macOS `open` also receive the HTTP(S)
+URL directly. This preserves `x-scheme-handler/http` routing on Linux and lets Snap and
+Flatpak browsers open the URL without reading a private file. These arguments include
+the single-use `#nonce=` fragment. Windows and WSL PowerShell launches read the script
+containing the nonce from stdin, but the browser itself may still receive the URL in argv.
+
+On a shared host, especially with `HOBOTNICA_ALLOW_NON_LOOPBACK=1` or WSL2, use
+`hidepid=2` where supported to restrict access to other users' Linux process arguments,
+or use `hobotnica-desktop` where available. The desktop shell mints its nonce over
+the private control socket and keeps it out of process arguments.
 
 Local-owner session cookies are host-scoped. Port-specific names keep each Hobotnica instance
 from selecting another instance's cookie, but browsers still send cookies to other ports on
@@ -72,8 +87,9 @@ created PR identity and reports the head discrepancy or missing confirmation.
 Protected merges require an immediate forge mutation with an atomic head comparison.
 
 Below Full access, thread MCP callers need recorded approval for push hooks from an adapter
-that displays Hobotnica's approval request. Without that record, consent is unconfirmed and
-hooks stay off.
+that displays Hobotnica's approval request. If the adapter cannot display that request,
+consent is unavailable. Hobotnica skips the client prompt and keeps hooks off. An unsolicited
+client acceptance remains unconfirmed and cannot enable hooks.
 
 ## Managed worktree mutations
 

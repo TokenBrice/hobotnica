@@ -230,12 +230,7 @@ describe("hobotnica open", () => {
             new RegExp(`^http://127\\.0\\.0\\.1:${port}/#nonce=[A-Za-z0-9_-]+$`),
           );
           expect(launchedUrl).not.toBe(printedUrl);
-          const args = launches[0]!.args;
-          expect(args).toHaveLength(1);
-          expect(String(args[0])).not.toContain("#nonce=");
-          const file = yield* path.fromFileUrl(new URL(String(args[0])));
-          expect(path.dirname(file)).toBe(path.join(stateDir, "secrets"));
-          expect(yield* fs.readFileString(file)).toContain(launchedUrl);
+          expect(launches[0]!.args).toEqual([launchedUrl]);
 
           // The private Unix listener can exchange the second nonce without a TCP peer.
           const controlClient = yield* serverClient(

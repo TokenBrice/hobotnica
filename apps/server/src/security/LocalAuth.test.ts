@@ -1,5 +1,6 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { layer as nodeCryptoLayer } from "@effect/platform-node/NodeCrypto";
@@ -27,6 +28,7 @@ import { HttpBody, HttpClient, HttpRouter, HttpServer, HttpServerRequest } from 
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as NetAddress from "effect/net/NetAddress";
+import { vi } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -35,6 +37,11 @@ import * as LocalAuthHttp from "./localAuthHttp.ts";
 import * as LoopbackGuard from "./LoopbackGuard.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
 import { SESSION_COOKIE_NAME, sessionCookieName } from "./utils.ts";
+
+vi.mock("node:os", async (importOriginal) => ({
+  ...(await importOriginal<typeof NodeOS>()),
+  release: vi.fn(() => "6.8.0-generic"),
+}));
 
 class LocalAuthTestApi extends HttpApi.make("environment")
   .add(EnvironmentHttpApi.groups.auth)
@@ -436,10 +443,16 @@ describe("LocalAuth", () => {
     { uid: (HostProcess.UserId.defaultValue() ?? 0) + 1, allow: false, status: 403 },
     { uid: undefined, allow: false, status: 403 },
     { uid: undefined, allow: true, status: 200 },
+    { uid: undefined, allow: false, status: 200, env: { WSL_DISTRO_NAME: "Ubuntu" } },
+    { uid: undefined, allow: false, status: 200, env: { WSL_INTEROP: "/run/WSL/1_interop" } },
+    { uid: undefined, allow: false, status: 200, release: "5.15.0-microsoft-standard" },
+    { uid: undefined, allow: false, status: 200, release: "6.6.0-WSL2" },
   ])(
-    "checks the Linux TCP peer before creating a session ($uid, allow=$allow)",
-    ({ uid, allow, status }) =>
+    "checks the Linux TCP peer before creating a session ($uid, allow=$allow, $env, $release)",
+    ({ uid, allow, status, env = {}, release = "6.8.0-generic" }) =>
       Effect.gen(function* () {
+        vi.mocked(NodeOS.release).mockReturnValue(release);
+        yield* Effect.addFinalizer(() => Effect.sync(() => vi.mocked(NodeOS.release).mockReset()));
         const fs = yield* FileSystem.FileSystem;
         const baseDir = yield* fs.makeTempDirectoryScoped();
         yield* Effect.gen(function* () {
@@ -451,12 +464,13 @@ describe("LocalAuth", () => {
               body: HttpBody.jsonUnsafe(payload),
             });
             expect(response.status).toBe(status);
-            if (!allow) expect(response.headers["set-cookie"]).toBeUndefined();
+            if (status === 403) expect(response.headers["set-cookie"]).toBeUndefined();
           }
-          expect(yield* auth.exchangeLaunchNonce(nonce)).toBe(!allow);
+          expect(yield* auth.exchangeLaunchNonce(nonce)).toBe(status === 403);
         }).pipe(
           Effect.provide(makeServedHttpLayer(baseDir)),
           Effect.provideService(HostProcess.UserId, uid),
+          Effect.provideService(HostProcess.Environment, env),
           Effect.provideService(HostProcess.Platform, "linux"),
           Effect.provide(
             ConfigProvider.layer(
