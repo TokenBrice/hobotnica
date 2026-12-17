@@ -10,6 +10,8 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   RunId,
+  RuntimeRequestId,
+  ProviderSessionId,
   ThreadId,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2StoredEvent,
@@ -33,6 +35,8 @@ import * as DrainService from "../orchestration-v2/DrainService.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as Settings from "../serverSettings.ts";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import type { launchLocalCockpitThread } from "../process/localCockpitLauncher.ts";
 import type { HyprlandExecFile } from "./HyprlandFocus.ts";
 import {
@@ -41,7 +45,7 @@ import {
   resolveNotificationIcon,
   sendAttentionNotification,
 } from "./WaylandPresenceService.ts";
-import { runFixture } from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
+import { runFixture, threadFixture } from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
 import { layerNodePlatform } from "../testUtils/layers.ts";
 
 it.effect("suppresses focused alerts, escapes external text, and tolerates a missing daemon", () =>
@@ -362,6 +366,8 @@ const startPresence = Effect.fn("test.startPresence")(function* (
         ),
       ),
   };
+  const lookup = (id: ThreadId) =>
+    options?.active ? (options.active().find((thread) => thread.id === id) ?? null) : getShell();
   yield* make(
     runNotify,
     options?.runHyprctl ?? ((_file, _args, _options, complete) => complete?.(null, "{}")),
@@ -379,13 +385,23 @@ const startPresence = Effect.fn("test.startPresence")(function* (
           stream: () => Stream.fromQueue(events),
         }),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
-          getThreadShell: (id) =>
-            Effect.sync(() =>
-              options?.active
-                ? (options.active().find((thread) => thread.id === id) ?? null)
-                : getShell(),
-            ),
-          listActiveThreads: () => Effect.sync(() => options?.active?.() ?? [getShell()]),
+          getThreadShell: (id) => Effect.sync(() => lookup(id)),
+          findThread: (id) =>
+            Effect.sync(() => {
+              const thread = lookup(id);
+              return (
+                thread &&
+                threadFixture({
+                  id,
+                  projectId: thread.projectId,
+                  title: thread.title,
+                  createdAt: now,
+                  modelSelection,
+                  archivedAt: thread.archivedAt,
+                  deletedAt: thread.deletedAt,
+                })
+              );
+            }),
           getShellSnapshot: () =>
             Effect.sync(() => ({
               schemaVersion: 1,
@@ -408,6 +424,7 @@ const startPresence = Effect.fn("test.startPresence")(function* (
         }),
       ),
     ),
+    Effect.provide(yield* Layer.build(SqliteTestkit.layerMemory)),
     Effect.provideService(FileSystem.FileSystem, trackedFs),
     Effect.provideService(HostProcess.Platform, "linux"),
     Effect.provideService(HostProcess.Environment, {
@@ -438,6 +455,92 @@ const startPresence = Effect.fn("test.startPresence")(function* (
   };
 });
 
+const attentionEvent = (index: number): OrchestrationV2DomainEvent => ({
+  type: "runtime-request.updated",
+  id: EventId.make(`request-event-${index}`),
+  threadId,
+  runId: RunId.make("run"),
+  occurredAt: now,
+  payload: {
+    id: RuntimeRequestId.make(`request-${index}`),
+    nodeId: NodeId.make("node"),
+    providerTurnId: null,
+    nativeRequestRef: null,
+    kind: "command",
+    status: "pending",
+    responseCapability: { type: "live", providerSessionId: ProviderSessionId.make("session") },
+    createdAt: now,
+    resolvedAt: null,
+  },
+});
+
+it.effect("restricts pending actions to unarchived, undeleted threads", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`INSERT INTO orchestration_v2_projection_threads
+      (thread_id, project_id, title, created_at, updated_at, archived_at, deleted_at, payload_json)
+      VALUES ('active','p','A','a','a',NULL,NULL,'{}'),
+             ('archived','p','B','a','a','a',NULL,'{}'),
+             ('deleted','p','C','a','a',NULL,'a','{}')`;
+    yield* sql`INSERT INTO orchestration_v2_projection_runtime_requests
+      (runtime_request_id, thread_id, node_id, kind, status, created_at, payload_json)
+      SELECT thread_id, thread_id, 'n', 'command', 'pending', 'a', '{}' FROM orchestration_v2_projection_threads`;
+    yield* sql`INSERT INTO orchestration_v2_projection_threads
+      (thread_id, project_id, title, created_at, updated_at, payload_json)
+      VALUES ('paused','p','D','a','a','{}'), ('secret','p','E','a','a','{}')`;
+    yield* sql`INSERT INTO orchestration_v2_projection_subagents
+      (thread_id, subagent_id, parent_node_id, provider, origin, status, updated_at, payload_json)
+      VALUES ('paused','task','n','codex','app_owned','paused','a','{}')`;
+    yield* sql`INSERT INTO orchestration_v2_projection_runs
+      (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+      VALUES ('run','secret',1,'codex','waiting','a','{}')`;
+    yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+      (thread_id, turn_item_id, run_id, ordinal, type, status, updated_at, payload_json)
+      VALUES ('secret','item','run',1,'secret_request','waiting','a','{"secretStatus":"pending"}')`;
+    expect(
+      (yield* ProjectionStore.listActivePendingOperatorActions).toSorted((a, b) =>
+        a.threadId.localeCompare(b.threadId),
+      ),
+    ).toEqual([
+      { threadId: "active", id: "active", kind: "approval", createdAt: "a" },
+      { threadId: "paused", id: "task", kind: "paused_task", createdAt: "a" },
+      { threadId: "secret", id: "item", kind: "secret", createdAt: "a" },
+    ]);
+  }).pipe(
+    Effect.provide(ProjectionStore.layer.pipe(Layer.provideMerge(SqliteTestkit.layerMemory))),
+  ),
+);
+
+it.effect("notification-only mode skips idle thread reads and refreshes on events", () =>
+  Effect.gen(function* () {
+    let reads = 0;
+    let titles = 0;
+    const scanned = yield* Queue.unbounded<void>();
+    const presence = yield* startPresence(
+      () => {
+        titles++;
+        return shell;
+      },
+      () =>
+        Effect.sync(() => {
+          reads++;
+          Queue.offerUnsafe(scanned, undefined);
+          return [];
+        }),
+      (_file, _args, _options, complete) => complete(null, ""),
+      { settings: { waylandPresence: false, desktopNotifications: "needs-you" } },
+    );
+    yield* Queue.take(scanned);
+    yield* TestClock.adjust("20 seconds");
+    expect(reads).toBe(1);
+    yield* presence.emit(attentionEvent(20));
+    yield* TestClock.adjust("150 millis");
+    yield* Queue.take(scanned);
+    expect(reads).toBe(2);
+    expect(titles).toBe(0);
+  }).pipe(Effect.provide(layerNodePlatform)),
+);
+
 it.effect("announces a secret behind nine approvals and keeps IDs outside the shell cap", () =>
   Effect.gen(function* () {
     const notifications = yield* Queue.unbounded<ReadonlyArray<string>>();
@@ -466,7 +569,7 @@ it.effect("announces a secret behind nine approvals and keeps IDs outside the sh
           .slice(0, 8)
           .map((action) => ({ ...action, summary: action.kind })),
       }),
-      (ids) => Effect.sync(() => actions.filter((action) => ids.includes(action.threadId))),
+      () => Effect.sync(() => actions),
       (_file, args, _options, complete) => {
         if (args[0] === "--help") return complete(null, "No options");
         Queue.offerUnsafe(notifications, args);
@@ -485,7 +588,7 @@ it.effect("announces a secret behind nine approvals and keeps IDs outside the sh
     });
 
     actions = [...actions, secret];
-    yield* TestClock.adjust("2 seconds");
+    yield* TestClock.adjust("30 seconds");
     expect((yield* Queue.take(notifications)).slice(3)).toEqual([
       "--",
       "Hobotnica needs a secret",
@@ -494,14 +597,14 @@ it.effect("announces a secret behind nine approvals and keeps IDs outside the sh
 
     const before = actions;
     actions = [...Array.from({ length: 8 }, (_, i) => approval(`earlier-${i}`)), ...before];
-    yield* TestClock.adjust("2 seconds");
+    yield* TestClock.adjust("30 seconds");
     expect((yield* Queue.take(notifications)).slice(3)).toEqual([
       "--",
       "Hobotnica needs attention",
       "8 new operator requests",
     ]);
     actions = before;
-    yield* TestClock.adjust("2 seconds");
+    yield* TestClock.adjust("30 seconds");
     expect(yield* Queue.size(notifications)).toBe(0);
   }).pipe(Effect.provide(layerNodePlatform)),
 );
@@ -629,7 +732,7 @@ it.effect(
       const scoped = Effect.gen(function* () {
         const presence = yield* startPresence(
           () => first,
-          (ids) => Effect.sync(() => actions.filter((action) => ids.includes(action.threadId))),
+          () => Effect.sync(() => actions),
           (file, args, options, complete) => {
             if (args[0] === "--help") {
               expect(options.env?.LC_ALL).toBe("C");
@@ -672,7 +775,8 @@ it.effect(
         capabilities = "(['actions'],)";
         yield* TestClock.adjust("6 seconds");
         actions = [approve(second.id)];
-        yield* TestClock.adjust("2 seconds");
+        yield* presence.emit(attentionEvent(21));
+        yield* TestClock.adjust("150 millis");
         const clickable = yield* Queue.take(notifications);
         yield* Queue.take(writes);
         expect(clickable.args).toEqual([
@@ -693,11 +797,13 @@ it.effect(
 
         const older = { ...approve(third.id), createdAt: "2020-01-01T00:00:00.000Z" };
         actions = [older];
-        yield* TestClock.adjust("2 seconds");
+        yield* presence.emit(attentionEvent(22));
+        yield* TestClock.adjust("150 millis");
         yield* Queue.take(writes);
         const oldest = { ...approve(first.id), createdAt: "2019-01-01T00:00:00.000Z" };
         actions = [approve(fourth.id), older, oldest, approve(second.id, "new")];
-        yield* TestClock.adjust("2 seconds");
+        yield* presence.emit(attentionEvent(23));
+        yield* TestClock.adjust("150 millis");
         yield* Queue.take(writes);
         expect(yield* Queue.size(notifications)).toBe(0);
         expect(JSON.parse(yield* presence.status)).toMatchObject({
@@ -723,13 +829,15 @@ it.effect(
         });
 
         actions = [approve(first.id, "again")];
-        yield* TestClock.adjust("2 seconds");
+        yield* presence.emit(attentionEvent(24));
+        yield* TestClock.adjust("150 millis");
         const timedOut = yield* Queue.take(notifications);
         yield* TestClock.adjust("17 seconds");
         expect(yield* Queue.take(cancelled)).toEqual(timedOut.args);
 
         actions = [approve(second.id, "shutdown")];
-        yield* TestClock.adjust("2 seconds");
+        yield* presence.emit(attentionEvent(25));
+        yield* TestClock.adjust("150 millis");
         return (yield* Queue.take(notifications)).args;
       });
       const onShutdown = yield* Effect.scoped(scoped);
@@ -916,6 +1024,7 @@ it.effect("switches desktop notification modes live without recreating the statu
     expect(yield* Queue.size(notifications)).toBe(0);
 
     actions = [...actions, makeApproval("new-approval")];
+    yield* presence.emit(attentionEvent(13));
     yield* TestClock.adjust("2 seconds");
     expect((yield* Queue.take(notifications)).slice(3)).toEqual([
       "--",

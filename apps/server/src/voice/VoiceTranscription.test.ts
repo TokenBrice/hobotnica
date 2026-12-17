@@ -92,6 +92,30 @@ it.effect.each([
   }),
 );
 
+it.effect(
+  "rejects a chunked transcript above the byte limit even with a small character count",
+  () =>
+    Effect.gen(function* () {
+      const encoder = new TextEncoder();
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode('{"text":"'));
+          const chunk = encoder.encode("ћ".repeat(256 * 1024));
+          controller.enqueue(chunk);
+          controller.enqueue(chunk);
+          controller.enqueue(encoder.encode('"}'));
+          controller.close();
+        },
+      });
+      const speech = yield* service(
+        HttpClient.make((request) =>
+          Effect.succeed(HttpClientResponse.fromWeb(request, new Response(body))),
+        ),
+      );
+      expect((yield* Effect.flip(speech.transcribe(input))).code).toBe("invalid_response");
+    }),
+);
+
 it.effect("bounds transcription and endpoint probes independently", () =>
   Effect.gen(function* () {
     const speech = yield* service(HttpClient.make(() => Effect.never));

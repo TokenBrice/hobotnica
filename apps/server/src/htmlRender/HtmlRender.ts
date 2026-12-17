@@ -444,20 +444,20 @@ const inlineLocalImages = Effect.fn("HtmlRender.inlineLocalImages")(function* (
   );
   const parts: Array<string> = [];
   let cursor = 0;
+  let inlinedBytes = Buffer.byteLength(html);
   for (const reference of references) {
     const dataUri = dataUris.get(reference.path);
     if (dataUri === undefined) continue;
+    inlinedBytes += dataUri.length - Buffer.byteLength(reference.path);
     parts.push(html.slice(cursor, reference.start), dataUri);
     cursor = reference.end;
   }
   parts.push(html.slice(cursor));
-  const inlined = parts.join("");
-  const inlinedBytes = Buffer.byteLength(inlined);
   if (inlinedBytes > MAX_PAGE_BYTES) {
     return yield* new HtmlRenderPageTooLargeError({ sizeBytes: inlinedBytes });
   }
   return {
-    html: inlined,
+    html: parts.join(""),
     missing: files.filter((file) => !dataUris.has(file.path)).map((file) => file.path),
   };
 });

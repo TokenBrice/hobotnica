@@ -18,6 +18,7 @@ import {
   ThreadId,
   type CockpitUiCommand,
   type OrchestrationV2AppThread,
+  type OrchestrationV2SubagentTelemetryFrame,
   type SubagentTelemetryEntry,
 } from "@hobotnica/contracts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
@@ -1184,6 +1185,69 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
             NodeServices.layer,
             NodeCrypto.layer,
             configTest("hobotnica-bridge-test-").pipe(Layer.provide(NodeServices.layer)),
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "serializes heartbeat and telemetry and skips snapshot reads during ingest backoff",
+    () =>
+      Effect.gen(function* () {
+        const frames = yield* Queue.unbounded<OrchestrationV2SubagentTelemetryFrame>();
+        const started = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const entries = [makeEntry(1)];
+        const reads = vi.fn(() => Effect.succeed(entries));
+        const hub = yield* SubagentActivityHub.make();
+        const sequences: number[] = [];
+        const client = HttpClient.make((request) =>
+          Effect.gen(function* () {
+            if (request.body._tag !== "Uint8Array") return yield* Effect.die("Expected JSON bytes");
+            sequences.push(JSON.parse(new TextDecoder().decode(request.body.body)).seq);
+            const initial = sequences.length === 1;
+            if (initial) {
+              yield* Deferred.succeed(started, undefined);
+              yield* Deferred.await(release);
+            }
+            return HttpClientResponse.fromWeb(
+              request,
+              Response.json({}, { status: initial ? 503 : 200 }),
+            );
+          }),
+        );
+        yield* ClaudeVilleBridge.make({
+          pushEnabled: true,
+          heartbeatIntervalMs: 500,
+          pushTimeoutMs: 5000,
+        }).pipe(
+          Effect.provideService(HttpClient.HttpClient, client),
+          Effect.provideService(SubagentActivityHub.SubagentActivityHub, {
+            ...hub,
+            getSnapshot: reads,
+            subscribeBridge: () => Stream.fromQueue(frames),
+          }),
+        );
+        yield* Queue.offer(frames, { type: "snapshot", entries, serverTimeMs: 0 });
+        yield* Deferred.await(started);
+        yield* TestClock.adjust(500);
+        assert.deepEqual(sequences, [1]);
+        yield* Deferred.succeed(release, undefined);
+        yield* TestClock.adjust(0);
+        yield* Queue.offer(frames, { type: "upsert", entries, serverTimeMs: 600 });
+        yield* TestClock.adjust(1000);
+        assert.equal(reads.mock.calls.length, 0);
+        assert.deepEqual(sequences, [1]);
+        yield* TestClock.adjust(500);
+        assert.equal(reads.mock.calls.length, 1);
+        assert.deepEqual(sequences, [1, 2]);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            configTest("hobotnica-bridge-serial-").pipe(Layer.provide(NodeServices.layer)),
           ),
         ),
       ),

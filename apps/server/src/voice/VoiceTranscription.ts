@@ -8,7 +8,8 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import * as Stream from "effect/Stream";
+import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
 interface TranscriptionInput {
   readonly wavBytes: Uint8Array;
@@ -32,7 +33,10 @@ export class VoiceTranscription extends Context.Service<
   }
 >()("hobotnica/voice/VoiceTranscription") {}
 
-const decodeTranscript = HttpClientResponse.schemaBodyJson(Schema.Struct({ text: Schema.String }));
+const MAX_TRANSCRIPT_BYTES = 1024 * 1024;
+const decodeTranscript = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Struct({ text: Schema.String })),
+);
 const timedOut = () =>
   Effect.fail(
     new VoiceTranscriptionError({ code: "timeout", detail: "The local speech service timed out." }),
@@ -89,7 +93,17 @@ const make = Effect.gen(function* () {
       if (language && language !== "auto") form.set("language", language);
       if (input.prompt?.trim()) form.set("prompt", input.prompt.trim());
       const response = yield* request(input.baseUrl, "/v1/audio/transcriptions", form);
-      const body = yield* decodeTranscript(response).pipe(
+      let bytes = 0;
+      const body = yield* response.stream.pipe(
+        Stream.tap((chunk) => {
+          bytes += chunk.byteLength;
+          return bytes > MAX_TRANSCRIPT_BYTES
+            ? Effect.fail("Transcript response too large" as const)
+            : Effect.void;
+        }),
+        Stream.decodeText(),
+        Stream.mkString,
+        Effect.flatMap(decodeTranscript),
         Effect.mapError(
           (cause) =>
             new VoiceTranscriptionError({

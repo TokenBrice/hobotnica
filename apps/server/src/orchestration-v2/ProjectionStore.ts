@@ -1,4 +1,4 @@
-import { applyOrchestrationV2ThreadVisit } from "@hobotnica/contracts";
+import { applyOrchestrationV2ThreadVisit, ThreadId } from "@hobotnica/contracts";
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
 import * as NodeSqliteClient from "../lib/nodeSqliteClient.ts";
 import { preserveRunRecordedFields } from "@hobotnica/shared/orchestrationV2RunMerge";
@@ -81,6 +81,45 @@ export {
 export class ProjectionStoreV2 extends Context.Service<ProjectionStoreV2, ProjectionStoreV2Shape>()(
   "hobotnica/orchestration-v2/ProjectionStore/ProjectionStoreV2",
 ) {}
+
+// Restrict the existing operator-action query to candidates from the pending indexes.
+// Keep both reads on one snapshot so an archive cannot race the eligibility check.
+export const listActivePendingOperatorActions = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const store = yield* ProjectionStoreV2;
+  return yield* sql.withTransaction(
+    Effect.gen(function* () {
+      const candidates = yield* sql<{ thread_id: string }>`
+        WITH candidates AS (
+          SELECT thread_id FROM orchestration_v2_projection_runtime_requests
+            INDEXED BY orchestration_v2_projection_requests_recovery_idx
+            WHERE status = 'pending'
+          UNION
+          SELECT r.thread_id FROM orchestration_v2_projection_runs r
+            INDEXED BY orchestration_v2_projection_runs_recovery_idx
+            CROSS JOIN orchestration_v2_projection_turn_items item
+            INDEXED BY orchestration_v2_projection_turn_items_thread_run_idx
+            WHERE r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+              AND r.status <> 'queued' AND item.thread_id = r.thread_id AND item.run_id = r.run_id
+              AND item.type = 'secret_request' AND item.status = 'waiting'
+          UNION
+          SELECT thread_id FROM orchestration_v2_projection_subagents
+            INDEXED BY orchestration_v2_projection_subagents_settled_idx
+            WHERE status = 'paused' AND origin = 'app_owned'
+        )
+        SELECT c.thread_id FROM candidates c
+          CROSS JOIN orchestration_v2_projection_threads t ON t.thread_id = c.thread_id
+          WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
+      `;
+      return yield* store.listPendingOperatorActions(
+        candidates.map((row) => ThreadId.make(row.thread_id)),
+      );
+    }),
+  );
+}).pipe(
+  NodeSqliteClient.readOnly,
+  Effect.withSpan("ProjectionStore.listActivePendingOperatorActions"),
+);
 
 function preserveCompletionDelivery(
   current: OrchestrationV2Subagent | undefined,

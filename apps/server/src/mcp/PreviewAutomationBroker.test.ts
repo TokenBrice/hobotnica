@@ -1092,7 +1092,7 @@ it.effect("keeps each thread's current tab when threads share a provider session
     };
 
     yield* broker.invoke({ scope, operation: "open", input: {} });
-    yield* broker.invoke({ scope: otherThread, operation: "snapshot", input: {} });
+    yield* broker.invoke({ scope: otherThread, operation: "open", input: {} });
     yield* broker.invoke({ scope, operation: "snapshot", input: {} });
     yield* broker.invoke({ scope: otherThread, operation: "snapshot", input: {} });
 
@@ -1113,7 +1113,9 @@ const connectTabHost = Effect.fn("connectTabHost")(function* (
   const routed: RoutedRequest[] = [];
   const connected = yield* Deferred.make<void>();
   const requests = requestsFrom(
-    yield* broker.connect(makeHost({ supportedOperations: ["open", "snapshot", "close"] })),
+    yield* broker.connect(
+      makeHost({ supportedOperations: ["open", "snapshot", "close", "evaluate"] }),
+    ),
     () => Deferred.doneUnsafe(connected, Effect.void),
   );
   yield* Stream.runForEach(requests, (request) => {
@@ -1139,7 +1141,12 @@ const connectTabHost = Effect.fn("connectTabHost")(function* (
       });
     }
     if (request.operation === "close") openTabs.splice(openTabs.indexOf(tabId), 1);
-    return broker.respond({ ...reply, requestId: request.requestId, ok: true, result: {} });
+    return broker.respond({
+      ...reply,
+      requestId: request.requestId,
+      ok: true,
+      result: request.operation === "evaluate" ? { tabId: openTabs[1] } : {},
+    });
   }).pipe(Effect.forkScoped);
   yield* Deferred.await(connected);
   return { routed, openTabs };
@@ -1160,6 +1167,19 @@ const openTwoTabs = Effect.fn("openTwoTabs")(function* (
   });
   return [first.tabId, second.tabId] as const;
 });
+
+it.effect("keeps the requested tab when evaluation returns another tabId", () =>
+  Effect.gen(function* () {
+    const broker = yield* makeBroker;
+    const { routed } = yield* connectTabHost(broker);
+    const [first, second] = yield* openTwoTabs(broker);
+    expect(yield* broker.invoke({ scope, operation: "evaluate", tabId: first, input: {} })).toEqual(
+      { tabId: second },
+    );
+    yield* broker.invoke({ scope, operation: "snapshot", input: {} });
+    expect(routed.at(-1)?.tabId).toBe(first);
+  }),
+);
 
 it.effect("forgets a current tab that closed elsewhere instead of naming it", () =>
   Effect.scoped(

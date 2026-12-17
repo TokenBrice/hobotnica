@@ -133,6 +133,7 @@ const refsFor = (page: Page) => {
   return state;
 };
 
+const ARIA_REF_SELECTOR = /^\s*aria-ref\s*=\s*(\S+)\s*$/;
 const targetLocator = (
   page: Page,
   input: { readonly locator?: string | undefined; readonly selector?: string | undefined },
@@ -144,7 +145,7 @@ const targetLocator = (
     " ",
   );
   if (/(?:^|>>)\s*\*?aria-ref\s*=/.test(engines)) {
-    const ref = /^\s*aria-ref\s*=\s*(\S+)\s*$/.exec(selector)?.[1];
+    const ref = ARIA_REF_SELECTOR.exec(selector)?.[1];
     const nativeRef = ref === undefined ? undefined : pageRefs.get(page)?.refs.get(ref);
     if (nativeRef === undefined) {
       throw new ServerBrowserOperationError({
@@ -292,6 +293,7 @@ type SnapshotStage = typeof PreviewAutomationSnapshotStage.Type;
  * screenshot. A stage whose own timeout fired has stopped running but is still the cause.
  */
 interface SnapshotStages {
+  revokedTargetRef?: boolean;
   readonly running: Map<SnapshotStage, number>;
   readonly timedOut: Set<SnapshotStage>;
 }
@@ -717,6 +719,7 @@ const capture = async (
   const target = targetLocator(input.page, input);
   const state = refsFor(input.page);
   invalidateRefs(input.page);
+  stages.revokedTargetRef = ARIA_REF_SELECTOR.test(input.locator ?? input.selector ?? "");
   const generation = state.generation;
   const { readers, read } = await track("frames", () => openReaders(input.page, input.cdp));
   const before = await track("frames", () => read());
@@ -866,6 +869,7 @@ const runSnapshot = async (input: SnapshotInput, metadataOnly: boolean) => {
     (cause: unknown) =>
       Date.now() < deadline &&
       snapshotTurns.get(input.page) === turn &&
+      !stages.revokedTargetRef &&
       !(cause instanceof Error && cause.message === VALUE_TOO_LONG)
         ? capture(input, deadline, budgetMs, stages, metadataOnly)
         : Promise.reject(cause),
@@ -1018,7 +1022,11 @@ const focusTextTarget = (target: FocusCandidate | null) => {
 };
 
 // Playwright's own timeout covers finding the element, not a page that stops answering the evaluation.
-const pageAnswer = async <A>(answer: Promise<A>, timeout: number) => {
+const pageAnswer = async <A>(
+  answer: Promise<A>,
+  timeout: number,
+  detail = ", so no text was typed",
+) => {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<never>((_, reject) => {
     timer = setTimeout(
@@ -1026,7 +1034,7 @@ const pageAnswer = async <A>(answer: Promise<A>, timeout: number) => {
         reject(
           new ServerBrowserOperationError({
             tag: "PreviewAutomationTimeoutError",
-            message: `The page did not answer within ${timeout}ms, so no text was typed.`,
+            message: `The page did not answer within ${timeout}ms${detail}.`,
             detail: { timeoutMs: timeout },
           }),
         ),
@@ -1216,15 +1224,15 @@ export const press = async (page: Page, input: PreviewAutomationPressInput) => {
   await page.keyboard.press([...(input.modifiers ?? []), input.key].join("+"));
 };
 
-export const scroll = async (page: Page, input: PreviewAutomationScrollInput) => {
+export const scroll = async (page: Page, input: PreviewAutomationScrollInput, timeout: number) => {
   const delta = [input.deltaX ?? 0, input.deltaY ?? 0] as const;
   const locator = targetLocator(page, input);
-  if (locator === null) {
-    // Page-side code is passed as source: the server compiles without DOM types.
-    await page.evaluate(`scrollBy(${delta[0]}, ${delta[1]})`);
-    return;
-  }
-  await locator.evaluate((element, [x, y]) => element.scrollBy(x, y), delta);
+  // Page-side code is passed as source: the server compiles without DOM types.
+  const answer =
+    locator === null
+      ? page.evaluate(`scrollBy(${delta[0]}, ${delta[1]})`)
+      : locator.evaluate((element, [x, y]) => element.scrollBy(x, y), delta, { timeout });
+  await pageAnswer(answer, timeout, " while scrolling");
 };
 
 const UNRESPONSIVE_SCRIPT_PROBE_MS = 1_000;

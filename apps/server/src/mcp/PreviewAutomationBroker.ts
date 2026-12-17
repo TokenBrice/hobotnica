@@ -701,6 +701,16 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
       if (requestContext.tabId !== undefined) yield* rememberCurrentTab(null, requestContext.tabId);
       return result;
     }
+    // Evaluation returns arbitrary page data, including objects that look like tab metadata.
+    const responseTabId =
+      input.operation === "status" ||
+      input.operation === "open" ||
+      input.operation === "navigate" ||
+      input.operation === "dialog" ||
+      input.operation === "resize" ||
+      input.operation === "setColorScheme"
+        ? readResultTabId(result)
+        : undefined;
     if (
       input.operation === "status" &&
       typeof result === "object" &&
@@ -712,13 +722,12 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
           typeof tab === "object" &&
           tab !== null &&
           "tabId" in tab &&
-          tab.tabId === readResultTabId(result) &&
+          tab.tabId === responseTabId &&
           "runtime" in tab &&
           tab.runtime === "desktop",
       )
     )
       return result;
-    const responseTabId = readResultTabId(result);
     const resultTabId = responseTabId === undefined ? input.tabId : responseTabId;
     if (resultTabId !== undefined) yield* rememberCurrentTab(resultTabId);
     return result;
