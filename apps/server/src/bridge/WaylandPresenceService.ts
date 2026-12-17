@@ -442,17 +442,13 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
     });
 
     const readAttention = Effect.fn("WaylandPresence.readAttention")(function* () {
-      const activeThreads = yield* projections.listActiveThreads();
-      const actions = (yield* projections.listPendingOperatorActions(
-        activeThreads.map(({ id }) => id),
-      )).toSorted(
+      return (yield* ProjectionStore.listActivePendingOperatorActions).toSorted(
         (a, b) =>
           Date.parse(a.createdAt) - Date.parse(b.createdAt) ||
           a.threadId.localeCompare(b.threadId) ||
           a.kind.localeCompare(b.kind) ||
           a.id.localeCompare(b.id),
       );
-      return { activeThreads, actions };
     });
 
     const notify = Effect.fn("WaylandPresence.notifyOnce")(
@@ -481,7 +477,7 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
         if (launcher === null || alerts === undefined || (result !== "open" && result !== "open\n"))
           return;
         const advertised = new Set(alerts.map(actionKey));
-        const action = (yield* readAttention()).actions.find((candidate) =>
+        const action = (yield* readAttention()).find((candidate) =>
           advertised.has(actionKey(candidate)),
         );
         if (action === undefined) return;
@@ -511,7 +507,7 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
 
     const refreshStatus = Effect.fn("WaylandPresence.refreshStatus")(function* () {
       const notificationModeAtScan = getNotificationMode();
-      const { actions } = yield* readAttention();
+      const actions = yield* readAttention();
       const notifyNew = notificationModeAtScan !== "off" && getNotificationMode() !== "off";
       const needsYouThreadId = actions[0]?.threadId ?? null;
       const needsYou = new Set<ThreadId>();
@@ -572,7 +568,7 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
     });
 
     const notifyPending = Effect.fn("WaylandPresence.notifyPending")(function* () {
-      const { activeThreads, actions } = yield* readAttention();
+      const actions = yield* readAttention();
       const alerts: PendingAction[] = [];
       for (const action of actions) {
         if (pendingAttention.delete(actionKey(action))) alerts.push(action);
@@ -593,11 +589,11 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
           question: "Hobotnica has a question",
           approval: "Hobotnica needs approval",
         }[first.kind];
-        yield* notify(
-          summary,
-          activeThreads.find(({ id }) => id === first.threadId)?.title ?? "",
-          alerts,
-        );
+        const thread = yield* projections
+          .findThread(first.threadId)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (thread && (thread.archivedAt !== null || thread.deletedAt !== null)) return;
+        yield* notify(summary, thread?.title ?? "", alerts);
       }
     });
 
@@ -701,7 +697,7 @@ export const make = Effect.fn("WaylandPresence.make")(function* (
 
     const refresh = Stream.merge(
       Stream.fromQueue(refreshQueue).pipe(Stream.debounce("150 millis")),
-      Stream.tick("2 seconds"),
+      Stream.tick("30 seconds"),
     ).pipe(
       Stream.runForEach(() =>
         Effect.gen(function* () {

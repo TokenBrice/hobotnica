@@ -5,10 +5,26 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
+import * as KeyedLock from "../lib/KeyedLock.ts";
 import { resolveAttachmentRelativePath } from "../attachmentPaths.ts";
 import { parseAttachmentFileExtension, resolveAttachmentPathById } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as PreviewManager from "../preview/Manager.ts";
+
+// Intake and the outbox run in separate service layers. Acquire before dispatch,
+// never from inside a writer transaction or the thread command lock.
+let attachmentLocks: KeyedLock.KeyedLock<ThreadId> | undefined;
+export const withAttachmentLock = Effect.fn("ResourceCleanupService.withAttachmentLock")(function* <
+  A,
+  E,
+  R,
+>(threadId: ThreadId, effect: Effect.Effect<A, E, R>) {
+  if (attachmentLocks === undefined) {
+    const locks = yield* KeyedLock.make<ThreadId>();
+    attachmentLocks ??= locks;
+  }
+  return yield* attachmentLocks.withLock(threadId, effect);
+});
 
 export class ResourceCleanupError extends Schema.TaggedError<ResourceCleanupError>()(
   "ResourceCleanupError",

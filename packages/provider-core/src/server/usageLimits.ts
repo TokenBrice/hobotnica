@@ -122,6 +122,7 @@ function usageWindowEquals(a: ServerProviderUsageWindow, b: ServerProviderUsageW
 
 export function resolveUsageLimitsAfterProbe(input: {
   readonly published: ServerProviderUsageLimits | undefined;
+  readonly sparseBase?: ReadonlyArray<ServerProviderUsageWindow> | undefined;
   readonly probed: ServerProviderUsageLimits | undefined;
 }): ServerProviderUsageLimits | undefined {
   const { published, probed } = input;
@@ -131,11 +132,19 @@ export function resolveUsageLimitsAfterProbe(input: {
   if (
     published &&
     probed &&
-    !published.unavailable &&
-    !published.lastProbeFailed &&
+    (input.sparseBase || (!published.unavailable && !published.lastProbeFailed)) &&
     !probed.unavailable &&
     Date.parse(published.checkedAt) > Date.parse(probed.checkedAt)
   ) {
+    if (input.sparseBase) {
+      // Sparse updates retain the object identity of windows they did not change.
+      const unchanged = new Set(input.sparseBase);
+      const merged = new Map(probed.windows.map((window) => [window.id, window]));
+      for (const window of published.windows) {
+        if (!unchanged.has(window)) merged.set(window.id, window);
+      }
+      return { ...probed, checkedAt: published.checkedAt, windows: sortWindows(merged.values()) };
+    }
     return { ...probed, checkedAt: published.checkedAt, windows: published.windows };
   }
   return probed;

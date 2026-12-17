@@ -5,8 +5,7 @@
   background: linear-gradient(
     90deg,
     color-mix(in oklab, var(--syn-cyan) 5%, var(--surface-rail)) 0%,
-    var(--surface-rail) 34%,
-    var(--surface-rail) 74%,
+    var(--surface-rail) 34% 74%,
     color-mix(in oklab, var(--accent-brand) 5%, var(--surface-rail)) 100%
   );
   box-shadow: var(--edge-light);
@@ -30,13 +29,7 @@
 .syn-topbar-sep {
   width: 1px;
   height: 14px;
-  background: linear-gradient(
-    180deg,
-    transparent,
-    var(--hairline-strong) 24%,
-    var(--hairline-strong) 76%,
-    transparent
-  );
+  background: linear-gradient(transparent, var(--hairline-strong) 24% 76%, transparent);
 }
 
 .syn-topbar-lens-name {
@@ -68,9 +61,7 @@
 
 .syn-topbar-alert,
 .syn-topbar-runtime,
-.syn-runtime-link,
-.syn-crest-trigger,
-.syn-strip-btn {
+.syn-runtime-link {
   transition:
     color 120ms ease,
     background-color 120ms ease,
@@ -346,17 +337,21 @@
   display: none;
 }
 
-.syn-crest-trigger {
+.syn-crest-trigger,
+.syn-strip-btn {
   position: relative;
-  z-index: 2;
   display: inline-flex;
   align-items: center;
-  justify-content: center;
   height: 100%;
-  padding: 0 15px 0 12px;
   border: 0;
-  color: color-mix(in oklab, var(--syn-cyan) 70%, var(--ink-primary));
   cursor: pointer;
+}
+
+.syn-crest-trigger {
+  z-index: 2;
+  justify-content: center;
+  padding: 0 15px 0 12px;
+  color: color-mix(in oklab, var(--syn-cyan) 70%, var(--ink-primary));
   touch-action: none;
   transition: background-color 110ms ease;
 }
@@ -388,49 +383,42 @@
 
 .syn-strip-btn {
   --syn-bay-accent: var(--syn-cyan);
-  position: relative;
   isolation: isolate;
-  display: inline-flex;
-  align-items: center;
   gap: 6px;
-  height: 100%;
   padding: 0 14px;
-  border: 0;
   color: var(--ink-secondary);
   font: 500 var(--t-label) / 1 var(--font-mono);
   font-variation-settings: "wdth" var(--hud-mono-wdth);
   letter-spacing: var(--hud-tracking);
   text-transform: uppercase;
   white-space: nowrap;
-  cursor: pointer;
   transition: color 110ms ease;
 }
 
 /* Forward-slanted -18deg machined seam and flush bay tint, keeping text/icons crisp upright. */
-.syn-strip-btn::before {
+.syn-strip-btn::before,
+.syn-strip-btn::after {
   content: "";
   position: absolute;
-  inset: 0 -4px;
-  z-index: -1;
   transform: skewX(-18deg);
-  border-inline-start: 1px solid var(--hairline-subtle);
   background: transparent;
   pointer-events: none;
+}
+
+.syn-strip-btn::before {
+  inset: 0 -4px;
+  z-index: -1;
+  border-inline-start: 1px solid var(--hairline-subtle);
   transition:
     background-color 110ms ease,
     border-color 110ms ease;
 }
 
 .syn-strip-btn::after {
-  content: "";
-  position: absolute;
   right: -2px;
   bottom: 0;
   left: -2px;
   height: 2px;
-  transform: skewX(-18deg);
-  background: transparent;
-  pointer-events: none;
   transition: background-color 110ms ease;
 }
 
@@ -465,10 +453,6 @@
   outline: 2px solid var(--ring-focus);
   outline-offset: -2px;
   z-index: 1;
-}
-
-.syn-strip-icon {
-  padding: 0 14px;
 }
 
 .syn-strip-end > .syn-strip-btn:last-child::before {

@@ -41,7 +41,7 @@ import {
 import type { AcpOps, AcpSessionContext, ActiveAcpSubagent, ActiveAcpTurn } from "./acpSession.ts";
 import { isAcpModelSelectionError } from "./acpSessionConfiguration.ts";
 
-const ACP_BUSY_PROMPT_RETRY_INTERVAL: Duration.Input = "1 second";
+const ACP_BUSY_PROMPT_DEADLINE_MS = 60_000;
 
 // Agents such as omp advertise a loaded session's commands shortly after answering session/load.
 const ACP_LOADED_COMMANDS_WAIT: Duration.Input = "2 seconds";
@@ -60,25 +60,24 @@ function sendPromptWhenIdle<A>(
   // A Stop, mode change, or prompt-steer can land before or during a busy wait,
   // so policy and stop state are rechecked before every outbound attempt.
   const stopped = () => turn.interrupted || turn.finalized || superseded();
-  return assertPolicy().pipe(
-    Effect.flatMap(() => prompt()),
-    Effect.tapError((error) =>
-      isBusyPromptError(error) ? Deferred.succeed(turn.promptDispatched, undefined) : Effect.void,
-    ),
-    Effect.catchIf(
-      (error) => isBusyPromptError(error) && !stopped(),
-      (error) =>
-        Effect.sleep(ACP_BUSY_PROMPT_RETRY_INTERVAL).pipe(
-          Effect.andThen(
-            Effect.suspend(() =>
-              stopped()
-                ? Effect.fail(error)
-                : sendPromptWhenIdle(turn, assertPolicy, prompt, superseded),
-            ),
-          ),
-        ),
-    ),
-  );
+  return Effect.gen(function* () {
+    let deadline: number | undefined;
+    let delay = 1_000;
+    while (true) {
+      yield* assertPolicy();
+      const result = yield* Effect.result(prompt());
+      if (Result.isSuccess(result)) return result.success;
+      const error = result.failure;
+      if (!isBusyPromptError(error)) return yield* error;
+      yield* Deferred.succeed(turn.promptDispatched, undefined);
+      const now = yield* Clock.currentTimeMillis;
+      deadline ??= now + ACP_BUSY_PROMPT_DEADLINE_MS;
+      if (stopped() || now >= deadline) return yield* error;
+      yield* Effect.sleep(Math.min(delay, deadline - now));
+      if (stopped() || (yield* Clock.currentTimeMillis) >= deadline) return yield* error;
+      delay = Math.min(delay * 2, 8_000);
+    }
+  });
 }
 
 const isProviderCompactionUnsupportedError = Schema.is(
@@ -442,6 +441,17 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
               // never pending ones; any other failure means its process or pipe is gone.
               const agentAnswered =
                 Result.isSuccess(error) && error.success._tag === "AcpRequestError";
+              // Some agents reuse the auth-required code for busy refusals.
+              const busyFailure =
+                Result.isSuccess(error) && isBusyPromptError(error.success)
+                  ? makeProviderFailure({
+                      class: "provider_error",
+                      code: "agent_busy",
+                      message:
+                        "The agent is still processing another prompt. Wait for it to finish, then retry.",
+                      retryable: false,
+                    })
+                  : undefined;
               if (!interrupted) {
                 yield* ctx.ops.terminalizeOpenForegroundTools(context, "failed", {
                   unstartedOnly: agentAnswered,
@@ -454,6 +464,7 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
                   (Result.isSuccess(error) && error.success._tag === "AcpRequestError"
                     ? ctx.ops.turnLimitFailure(undefined, error.success.data)
                     : undefined) ??
+                    busyFailure ??
                     acpProcessFailure(failure) ??
                     flavor.promptFailure?.(failure) ??
                     makeProviderFailure({

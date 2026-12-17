@@ -1,7 +1,10 @@
 @import "tailwindcss";
 @source not "../**/*.test.*";
-/* Exclude unused Tailwind tokens that collide with JS identifiers/events (e.g. window blur, turnOrdinal). */
+/* Exclude unused utilities picked up from identifiers, comments and palette keywords. */
 @source not inline("blur filter ordinal container ring transform collapse table static resize visible");
+@source not inline("isolate outline sticky");
+/* Keep the unlayered scrollbar rule below as the sole definition. */
+@source not inline("scrollbar-gutter-both");
 
 @font-face {
   font-family: "Hobotnica Sans";
@@ -186,11 +189,7 @@
 
   --t-micro: 0.625rem;
   --t-label: 0.6875rem;
-  --t-code: 0.78125rem;
   --t-ui: 0.8125rem;
-  --t-body: 0.9375rem;
-  --t-h: 1.125rem;
-  --t-display: 1.375rem;
   --hud-tracking: 0.1em;
   --hud-mono-wdth: 85;
 

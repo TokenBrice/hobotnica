@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect";
+import * as KeyedLock from "../lib/KeyedLock.ts";
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
 import { makeBaseBranch } from "./GitVcsDriverCore.baseBranch.ts";
 import { makeBranches } from "./GitVcsDriverCore.branches.ts";
@@ -77,6 +78,19 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     listWorktreePaths,
   } = ops;
 
+  const checkoutLocks = yield* KeyedLock.make<string>();
+  const mutateCheckout = <A, E>(cwd: string, mutation: Effect.Effect<A, E>) =>
+    ops
+      .resolveRepositoryPaths(cwd)
+      .pipe(
+        Effect.flatMap((paths) =>
+          checkoutLocks.withLock(
+            paths?.worktreeRoot ?? ops.normalizeRepositoryPathsCacheKey(cwd),
+            mutation,
+          ),
+        ),
+      );
+
   // Forwarders retain the underlying Git operation spans.
   const driver: GitVcsDriver.GitVcsDriver["Service"] = {
     execute,
@@ -84,7 +98,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     statusDetailsLocal,
     statusDetailsRemote,
     readStatusPoll,
-    readStatusRefreshRefs: readBranchPickerRefs,
+    readStatusRefreshRefs: (cwd, options) =>
+      options === undefined
+        ? readBranchPickerRefs(cwd)
+        : resolveCommit({ cwd, revision: `refs/heads/${options.branch}` }).pipe(
+            Effect.map(({ commitSha }) => commitSha),
+            Effect.orElseSucceed(() => null),
+          ),
     readRefSnapshot,
     pushHooks,
     resolvePushTarget,
@@ -92,7 +112,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       return yield* withListRefsInvalidation(cwd, pushCurrentBranch(cwd, fallbackBranch, options));
     }),
     pullCurrentBranch: Effect.fnUntraced(function* (cwd) {
-      return yield* withListRefsInvalidation(cwd, pullCurrentBranch(cwd));
+      return yield* withListRefsInvalidation(cwd, mutateCheckout(cwd, pullCurrentBranch(cwd)));
     }),
     readConfigValue,
     readBranchBase,
@@ -137,10 +157,16 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       return yield* withListRefsInvalidation(input.cwd, deleteLocalBranch(input));
     }),
     renameBranch: Effect.fnUntraced(function* (input) {
-      return yield* withListRefsInvalidation(input.cwd, renameBranch(input));
+      return yield* withListRefsInvalidation(
+        input.cwd,
+        mutateCheckout(input.cwd, renameBranch(input)),
+      );
     }),
     switchRef: Effect.fnUntraced(function* (input) {
-      return yield* withListRefsInvalidation(input.cwd, switchRef(input));
+      return yield* withListRefsInvalidation(
+        input.cwd,
+        mutateCheckout(input.cwd, switchRef(input)),
+      );
     }),
     invalidateRefs,
     listLocalBranchNames,

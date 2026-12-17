@@ -9,6 +9,8 @@ import {
 import * as NodeSqliteClient from "../lib/nodeSqliteClient.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Duration from "effect/Duration";
+import * as Schedule from "effect/Schedule";
 import * as FiberMap from "effect/FiberMap";
 import type * as SqlClient from "effect/sql/SqlClient";
 
@@ -342,21 +344,56 @@ export const runTimers = Effect.fn("DelegatedTaskTimeouts.runTimers")(function* 
 ) {
   const timers = yield* FiberMap.make<NodeId>();
   let scheduled = new Map<NodeId, TaskTimeoutDeadline>();
-  const fire = Effect.fn("DelegatedTaskTimeouts.fire")(function* (task: TaskTimeoutDeadline) {
-    const now = DateTime.toEpochMillis(yield* DateTime.now);
-    if (task.timeout_at > now) yield* Effect.sleep(task.timeout_at - now);
-    yield* Effect.uninterruptible(
-      Effect.gen(function* () {
-        if (yield* timeouts.claim(task, yield* DateTime.now)) yield* finishClaim(task);
-      }),
-    ).pipe(
-      Effect.catch((cause) =>
-        Effect.logError("Failed to claim delegated task timeout", { cause, taskId: task.task_id }),
+  const readDeadlines = timeouts.deadlines.pipe(
+    Effect.tapError((cause) =>
+      Effect.logWarning("Retrying delegated task deadline read", { cause }),
+    ),
+    Effect.retry(
+      Schedule.exponential("100 millis").pipe(
+        Schedule.modifyDelay(({ duration }) =>
+          Effect.succeed(Duration.min(duration, Duration.seconds(30))),
+        ),
       ),
-    );
+    ),
+  );
+  const fire = Effect.fn("DelegatedTaskTimeouts.fire")(function* (task: TaskTimeoutDeadline) {
+    let deadline = task.timeout_at;
+    let delay = 100;
+    while (true) {
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
+      if (deadline > now) yield* Effect.sleep(deadline - now);
+      const claimed = yield* Effect.uninterruptible(
+        Effect.gen(function* () {
+          if (!(yield* timeouts.claim(task, yield* DateTime.now))) return false;
+          yield* finishClaim(task);
+          return true;
+        }),
+      ).pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Retrying delegated task timeout claim", {
+            cause,
+            taskId: task.task_id,
+          }).pipe(Effect.as(false)),
+        ),
+      );
+      if (claimed) return;
+      // A backward clock step can leave the very same deadline armed without a change signal.
+      const current = (yield* readDeadlines).find(
+        (row) =>
+          row.task_id === task.task_id &&
+          row.attempt_id === task.attempt_id &&
+          row.child_run_id === task.child_run_id,
+      );
+      if (current === undefined) return;
+      deadline = current.timeout_at;
+      if (deadline <= DateTime.toEpochMillis(yield* DateTime.now)) {
+        yield* Effect.sleep(delay);
+        delay = Math.min(delay * 2, 30_000);
+      }
+    }
   });
   const reconcile = Effect.gen(function* () {
-    const deadlines = yield* timeouts.deadlines;
+    const deadlines = yield* readDeadlines;
     const next = new Map(deadlines.map((task) => [task.task_id, task]));
     for (const taskId of scheduled.keys()) {
       if (!next.has(taskId)) yield* FiberMap.remove(timers, taskId);
@@ -372,9 +409,7 @@ export const runTimers = Effect.fn("DelegatedTaskTimeouts.runTimers")(function* 
       yield* FiberMap.run(timers, task.task_id, fire(task));
     }
     scheduled = next;
-  }).pipe(
-    Effect.catch((cause) => Effect.logError("Failed to read delegated task deadlines", { cause })),
-  );
+  });
   yield* reconcile;
   return yield* changed.pipe(Effect.andThen(reconcile), Effect.forever);
 });

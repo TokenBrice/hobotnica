@@ -136,6 +136,37 @@ export function acpRegistryPromptResponseError(error: EffectAcpSchema.PromptResp
   });
 }
 
+type RegistryPrompt = AcpSessionRuntime.AcpSessionRuntime["Service"]["prompt"];
+
+export function withGlmRateLimitAccounting(
+  coordinator: AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator["Service"],
+  instanceId: AcpRegistryAdapterV2Options["instanceId"],
+  failureOptions: AcpRegistryPromptFailureOptions,
+  prompt: RegistryPrompt,
+): RegistryPrompt {
+  return (payload, options) =>
+    Effect.gen(function* () {
+      const epoch = yield* coordinator.rateLimitEpoch(instanceId);
+      const recordIfRateLimited = (cause: unknown) =>
+        isTransientRateLimitFailure(acpRegistryPromptFailure(cause, failureOptions))
+          ? coordinator.recordRateLimit(instanceId, epoch)
+          : Effect.void;
+      const result = yield* prompt(payload, options).pipe(Effect.tapError(recordIfRateLimited));
+      switch (result.stopReason) {
+        // ACP v2 reports a failed idle prompt as a response, not an error.
+        case "error":
+          yield* recordIfRateLimited(acpRegistryPromptResponseError(result.error));
+          break;
+        case "end_turn":
+        case "max_tokens":
+        case "max_turn_requests":
+          yield* coordinator.clearRateLimit(instanceId, epoch);
+          break;
+      }
+      return result;
+    });
+}
+
 function makeAcpRegistryRuntime(
   options: AcpRegistryAdapterV2Options,
   catalog: AcpRegistrySupport.AcpRegistryCatalog["Service"],
@@ -269,36 +300,12 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
             makeRuntime(input).pipe(
               Effect.map((runtime) => ({
                 ...runtime,
-                prompt: (payload, promptOptions) =>
-                  rateLimitCooldown.rateLimitEpoch(options.instanceId).pipe(
-                    Effect.flatMap((admittedEpoch) => {
-                      const recordIfRateLimited = (cause: unknown) =>
-                        isTransientRateLimitFailure(promptFailure(cause))
-                          ? rateLimitCooldown.recordRateLimit(options.instanceId, admittedEpoch)
-                          : Effect.void;
-                      return runtime.prompt(payload, promptOptions).pipe(
-                        Effect.tap((result) => {
-                          switch (result.stopReason) {
-                            // ACP v2 reports a failed idle prompt as a response, not an error.
-                            case "error":
-                              return recordIfRateLimited(
-                                acpRegistryPromptResponseError(result.error),
-                              );
-                            case "end_turn":
-                            case "max_tokens":
-                            case "max_turn_requests":
-                              return rateLimitCooldown.clearRateLimit(
-                                options.instanceId,
-                                admittedEpoch,
-                              );
-                            default:
-                              return Effect.void;
-                          }
-                        }),
-                        Effect.tapError(recordIfRateLimited),
-                      );
-                    }),
-                  ),
+                prompt: withGlmRateLimitAccounting(
+                  rateLimitCooldown,
+                  options.instanceId,
+                  failureOptions,
+                  runtime.prompt,
+                ),
               })),
             ),
         }),

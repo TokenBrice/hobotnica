@@ -17,6 +17,7 @@ import * as Stream from "effect/Stream";
 
 import type { ProviderInstance } from "@hobotnica/provider-core/server/driver";
 import { acpPermissionDisposition } from "@hobotnica/provider-acp/server/clientPolicy";
+import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -301,3 +302,27 @@ it.layer(layerTaskFolderPolicy)("RuntimePolicyV2 in a task folder", (it) => {
     }),
   );
 });
+
+it.effect("resolves checkpoint directories without Git discovery", () =>
+  Effect.gen(function* () {
+    const policy = yield* RuntimePolicy.RuntimePolicyV2;
+    const now = yield* DateTime.now;
+    for (const worktreePath of [null, "/other-worktree"]) {
+      const thread = makeThread({ now, worktreePath });
+      assert.equal(
+        yield* RuntimePolicy.resolveRuntimeCwd(policy, { thread, modelSelection }),
+        worktreePath ?? "/project-root",
+      );
+    }
+  }).pipe(
+    Effect.provide(
+      layerTest.pipe(
+        Layer.provide(
+          Layer.mock(GitVcsDriver)({
+            resolvePrimaryRemoteName: () => Effect.die("checkpoint directory triggered Git"),
+          }),
+        ),
+      ),
+    ),
+  ),
+);

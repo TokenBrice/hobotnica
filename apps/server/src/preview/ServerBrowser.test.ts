@@ -323,6 +323,7 @@ it.effect(
         initialNavigation = async () => {
           contexts[1]!.page.emit("download", {
             failure: async () => null,
+            path: async () => import.meta.filename,
             delete: async () => released.resolve(),
             saveAs: (path: string) => NodeFSP.writeFile(path, "a,b"),
             suggestedFilename: () => "report.csv",
@@ -1058,6 +1059,7 @@ it.effect("a tab opened to a file the browser cannot show reports the file to do
       const written = Promise.withResolvers<void>();
       page.emit("download", {
         failure: async () => null,
+        path: async () => import.meta.filename,
         delete: async () => {
           // A new navigation during cleanup must not erase the settled download status.
           page.emit("request", {
@@ -1255,6 +1257,7 @@ it.effect.each([false, true])(
         const released = Promise.withResolvers<void>();
         page.emit("download", {
           failure: async () => null,
+          path: async () => original,
           delete: async () => {
             try {
               if (deleteFails) throw new Error("context closed");
@@ -1291,6 +1294,7 @@ it.effect.each([false, true])(
           const cleaned = Promise.withResolvers<void>();
           page.emit("download", {
             failure: async () => null,
+            path: async () => file!.path,
             delete: async () => {
               cleaned.resolve();
             },
@@ -1344,7 +1348,7 @@ it.effect("a tab showing a data: page reports its URL without the content", () =
   ).pipe(Effect.provide(layer)),
 );
 
-it.effect.each(["save failed", "oversized"])(
+it.effect.each(["save failed", "oversized", "oversized original"])(
   "a rejected download releases the original and keeps no saved copy (%s)",
   (outcome) =>
     Effect.scoped(
@@ -1353,16 +1357,20 @@ it.effect.each(["save failed", "oversized"])(
         const fs = yield* FileSystem.FileSystem;
         const original = `${yield* fs.makeTempDirectoryScoped()}/chromium-download`;
         yield* fs.writeFileString(original, "a,b");
+        if (outcome === "oversized original")
+          yield* Effect.promise(() => NodeFSP.truncate(original, 1024 ** 3 + 1));
         let savedPath: string | undefined;
         const released = Promise.withResolvers<void>();
         contexts[0]!.page.emit("download", {
           failure: async () => null,
+          path: async () => original,
           delete: async () => {
             await NodeFSP.rm(original);
             released.resolve();
           },
           saveAs: async (path: string) => {
             savedPath = path;
+            if (outcome === "oversized original") throw new Error("unexpected copy");
             await NodeFSP.copyFile(original, path);
             if (outcome === "save failed") throw new Error("save interrupted");
             // A sparse file exercises the size limit without writing a GiB of data.
@@ -1373,6 +1381,8 @@ it.effect.each(["save failed", "oversized"])(
         });
         yield* Effect.promise(() => released.promise);
         expect(yield* fs.exists(original)).toBe(false);
+        if (outcome === "oversized original") expect(savedPath).toBeUndefined();
+        else expect(savedPath).toBeDefined();
         if (savedPath !== undefined) expect(yield* fs.exists(savedPath)).toBe(false);
         const status = yield* broker.invoke<PreviewAutomationStatus>({
           scope,
@@ -1757,7 +1767,7 @@ it.effect("failed session and browser launches release capacity, as does closing
   ).pipe(Effect.provide(layer)),
 );
 
-it.effect("the idle sweep closes agent tabs after the idle limit", () =>
+it.effect("the idle sweep closes untouched sibling tabs after the idle limit", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const now = vi.spyOn(Date, "now").mockReturnValue(0);
@@ -1765,7 +1775,7 @@ it.effect("the idle sweep closes agent tabs after the idle limit", () =>
       const { broker, tabId } = yield* ready;
       const manager = yield* Manager.PreviewManager;
       const active = yield* broker.invoke<PreviewAutomationStatus>({
-        scope: asSession("active-agent"),
+        scope,
         operation: "open",
         input: { reuseExistingTab: false, open: false },
       });
@@ -1777,7 +1787,7 @@ it.effect("the idle sweep closes agent tabs after the idle limit", () =>
       expect((yield* list).sessions).toHaveLength(2);
 
       yield* broker.invoke({
-        scope: asSession("active-agent"),
+        scope,
         tabId: PreviewTabId.make(active.tabId!),
         operation: "resize",
         input: { width: 900, height: 700 },

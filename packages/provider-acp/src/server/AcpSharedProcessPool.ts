@@ -1268,6 +1268,11 @@ export const make = Effect.fn("AcpSharedProcessPool.make")(function* (
                 lease.admitted && payload.sessionId === lease.sessionId
                   ? physicalRpc(run(payload)).pipe(
                       Effect.tap(() => (drainUpdates ? flushCallbacks(lease) : Effect.void)),
+                      Effect.tapError((error) =>
+                        drainUpdates && error._tag === "AcpRequestError"
+                          ? flushCallbacks(lease)
+                          : Effect.void,
+                      ),
                     )
                   : unsupported<A>(),
               ),

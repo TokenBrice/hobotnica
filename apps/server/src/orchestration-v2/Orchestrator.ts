@@ -1314,6 +1314,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
       Effect.catch((cause) =>
         Effect.gen(function* () {
+          // Infrastructure failures leave the command undecided. Recovery reuses its ID.
+          if (
+            (cause._tag === "OrchestratorProjectionError" &&
+              !isProjectionStoreThreadNotFoundError(cause.cause)) ||
+            (cause._tag === "OrchestratorDispatchError" && cause.reason === undefined)
+          )
+            return yield* cause;
           // Maintenance and cleanup progress/completion can retry the same receipt after a transient failure.
           if (
             command.idleCompactionSource !== undefined ||

@@ -1,8 +1,9 @@
 use std::fs::{self, Metadata, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 pub const DEFAULT_ZOOM_LEVEL: f64 = 1.0;
 const ZOOM_STEPS: &[f64] = &[
@@ -65,6 +66,46 @@ pub fn read_regular_file(
 
 pub fn is_private_file(info: &Metadata, uid: u32) -> bool {
     info.uid() == uid && info.nlink() == 1 && info.mode() & 0o7777 == 0o600
+}
+
+pub struct Zoom {
+    directory: PathBuf,
+    current: Mutex<f64>,
+    saved: Mutex<f64>,
+}
+
+impl Zoom {
+    pub fn restore(directory: PathBuf) -> Self {
+        let level = load_persisted_zoom(&directory);
+        Self {
+            directory,
+            current: Mutex::new(level),
+            saved: Mutex::new(level),
+        }
+    }
+
+    pub fn level(&self) -> f64 {
+        *self.current.lock().unwrap()
+    }
+
+    pub fn set(&self, level: f64) -> bool {
+        let mut current = self.current.lock().unwrap();
+        if *current == level {
+            return false;
+        }
+        *current = level;
+        true
+    }
+
+    pub fn flush(&self) {
+        // Serialize background saves and the exit flush without blocking zoom gestures on disk I/O.
+        let mut saved = self.saved.lock().unwrap();
+        let level = self.level();
+        if *saved != level {
+            save_persisted_zoom(&self.directory, level);
+            *saved = level;
+        }
+    }
 }
 
 pub fn load_persisted_zoom(webview_data_dir: &Path) -> f64 {
@@ -187,6 +228,23 @@ mod tests {
         zoom = next_zoom_out(zoom);
         assert_eq!(zoom, 0.8);
         assert_eq!(next_zoom_out(0.5), 0.5);
+    }
+
+    #[test]
+    fn zoom_changes_coalesce_until_flush_and_skip_unchanged_levels() {
+        let dir = temp_test_dir("zoom-save");
+        let zoom = Zoom::restore(dir.clone());
+        assert!(!zoom.set(DEFAULT_ZOOM_LEVEL));
+        assert!(zoom.set(1.1));
+        assert!(zoom.set(3.0));
+        assert!(!zoom.set(next_zoom_in(zoom.level())));
+        assert!(!dir.join(ZOOM_STATE_FILE).exists());
+        zoom.flush();
+        assert_eq!(load_persisted_zoom(&dir), 3.0);
+        fs::remove_file(dir.join(ZOOM_STATE_FILE)).unwrap();
+        zoom.flush();
+        assert!(!dir.join(ZOOM_STATE_FILE).exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -9,7 +9,9 @@ import * as Effect from "effect/Effect";
 import * as Schedule from "effect/Schedule";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { foldSearchApostrophes } from "../lib/paletteSearch.ts";
 import {
+  decodeMarkdownLinkLabel,
   nonPlaceholderMessageCondition,
   rebuildMessageSearch,
   stripSearchLinkTargets,
@@ -70,7 +72,7 @@ function searchText(parts: ReadonlyArray<unknown>) {
     if (characters.length === maxCodePoints) break;
   }
   // One well-formed Unicode code point occupies at most four UTF-8 bytes.
-  return characters.join("").trim() || null;
+  return foldSearchApostrophes(characters.join("").trim()) || null;
 }
 
 const entries = (value: unknown) =>
@@ -82,12 +84,6 @@ export function activityKind(type: unknown): ActivityKind | null {
     OrchestratorMcpActivityKind.literals.find((kind) => kind !== "command" && kind === type) ?? null
   );
 }
-
-const decodeMarkdownLinkLabel = (label: string) =>
-  label.replace(
-    /\\([\\*_~&])|&#9(1|3);/g,
-    (_match, escaped?: string, code?: string) => escaped ?? (code === "1" ? "[" : "]"),
-  );
 
 function sanitizeMarkdownForSearch(markdown: string, truncated: boolean) {
   let stripped = stripSearchLinkTargets(markdown, decodeMarkdownLinkLabel);
@@ -162,7 +158,7 @@ export function extractSubagentSearchText(payload: unknown, subagent: boolean): 
     sanitizeMarkdownForSearch(
       assistantCitationsToPlainText(message.text),
       message.truncated === true,
-    ).replace(/[‘’]/g, "'"),
+    ),
   ]);
 }
 
@@ -355,10 +351,24 @@ const fillPage = Effect.fn("ExtendedSearchIndex.fillPage")(function* (sql: SqlCl
 export const extendedSearchBackfillPage = (sql: SqlClient.SqlClient) =>
   sql.withTransaction(
     Effect.gen(function* () {
-      const [dirty] = yield* sql`
-      SELECT 1 FROM orchestration_v2_extended_search_backfill WHERE needs_reset = 1 LIMIT 1
-    `;
-      if (dirty !== undefined) {
+      const [state] = yield* sql<{ dirty: number; folded: number }>`
+        SELECT EXISTS (SELECT 1 FROM orchestration_v2_extended_search_backfill
+          WHERE needs_reset = 1) AS dirty,
+          EXISTS (SELECT 1 FROM orchestration_v2_projection_metadata
+            WHERE projection_name = 'activity-search-apostrophes') AS folded
+      `;
+      // Revisit activity once on upgrade, including live inserts beyond the old high water.
+      // Existing FTS rows stay available until their replacement commits with each page.
+      if (!state!.folded) {
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_metadata
+            (projection_name, schema_version, last_sequence, updated_at)
+          VALUES ('activity-search-apostrophes', 1, 0, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        `;
+        yield* sql`UPDATE orchestration_v2_extended_search_backfill
+          SET cursor_rowid = 0, high_water_rowid = NULL WHERE source = 'turn_items'`;
+      }
+      if (state!.dirty) {
         yield* rebuildMessageSearch(sql);
         yield* reset(sql);
         yield* clearDirtyFlag(sql);

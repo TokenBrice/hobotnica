@@ -1038,7 +1038,12 @@ function CockpitWorkspace() {
       ) {
         return;
       }
-      if (hudSelectOwnsEscape(event.target) || !arbitrateEscape("overlays", event.target)) return;
+      // Repeats must not reach the overlay's own key listener either.
+      if (
+        hudSelectOwnsEscape(event.target) ||
+        (!event.repeat && !arbitrateEscape("overlays", event.target))
+      )
+        return;
       event.preventDefault();
       event.stopImmediatePropagation();
     };

@@ -27,6 +27,7 @@ import type {
 import { GitCommandError, GitManagerError } from "@hobotnica/contracts";
 import { applyGitStatusStreamEvent } from "@hobotnica/shared/testing/git";
 
+import { AutomaticPullTarget } from "./GitVcsDriverCore.process.ts";
 import * as VcsAutomaticFetchInterval from "./VcsAutomaticFetchInterval.ts";
 import * as VcsStatusBroadcaster from "./VcsStatusBroadcaster.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
@@ -291,6 +292,35 @@ describe("VcsStatusBroadcaster", () => {
       }).pipe(Effect.provide(layerTestFor(state)));
     },
   );
+
+  it.effect("gates retries after the first remote status read fails while paused", () => {
+    const attempted = Deferred.makeUnsafe<void>();
+    const state = {
+      currentLocalStatus: baseLocalStatus,
+      currentRemoteStatus: baseRemoteStatus,
+      localStatusCalls: 0,
+      remoteStatusCalls: 0,
+      localInvalidationCalls: 0,
+      remoteInvalidationCalls: 0,
+      backgroundWorkEnabled: false,
+      beforeRemoteStatus: Deferred.succeed(attempted, undefined).pipe(Effect.asVoid),
+      remoteStatusError: new GitManagerError({
+        cwd: "/repo",
+        operation: "test",
+        detail: "offline",
+      }),
+    };
+    return Effect.gen(function* () {
+      const broadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+      yield* Stream.runDrain(broadcaster.streamStatus({ cwd: "/repo" })).pipe(Effect.forkScoped);
+      yield* Deferred.await(attempted);
+      yield* TestClock.adjust("2 minutes");
+      assert.equal(state.remoteStatusCalls, 1);
+      state.backgroundWorkEnabled = true;
+      yield* TestClock.adjust("30 seconds");
+      assert.equal(state.remoteStatusCalls, 2);
+    }).pipe(Effect.provide(layerTestFor(state)));
+  });
 
   it.effect("keeps a watched cwd's snapshot until its last subscriber leaves", () => {
     const state = {
@@ -974,7 +1004,8 @@ describe("VcsStatusBroadcaster", () => {
           Layer.mock(GitWorkflowService.GitWorkflowService)({
             localStatus: () => Effect.succeed(localStatus),
             currentBranch: () => Effect.succeed(localStatus.refName),
-            readStatusRefreshRefs: () => Effect.succeed("refs"),
+            readStatusRefreshRefs: (_cwd, options) =>
+              Effect.succeed(options?.branch === "main" ? "a".repeat(40) : "refs"),
             readStatusPoll: () => Effect.succeed(null),
             readRefSnapshot: () => Effect.succeed("refs"),
             remoteStatus: () => Effect.succeed(remoteStatus),
@@ -982,7 +1013,8 @@ describe("VcsStatusBroadcaster", () => {
             invalidateRemoteStatus: () => Effect.void,
             invalidateStatus: () => Effect.void,
             pullCurrentBranch: () =>
-              Effect.sync(() => {
+              Effect.map(AutomaticPullTarget, (target) => {
+                assert.deepEqual(target, { branch: "main", oid: "a".repeat(40) });
                 pullCalls += 1;
                 remoteStatus = { ...remoteStatus, behindCount: 0 };
                 return {
@@ -1824,6 +1856,7 @@ describe("VcsStatusBroadcaster", () => {
       };
       const autoPull = operation === "autoPull" || operation === "autoPullFailure";
       if (autoPull) {
+        state.refSnapshot = "a".repeat(40);
         state.currentLocalStatus = { ...baseLocalStatus, isDefaultRef: true };
         state.currentRemoteStatus = { ...remoteStatusWithPr, aheadCount: 0, behindCount: 5 };
         state.pullCurrentBranch = () =>

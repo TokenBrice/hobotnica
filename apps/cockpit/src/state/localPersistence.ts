@@ -100,6 +100,7 @@ export const PERSISTENCE_KEYS = {
 } as const;
 
 const MAX_PERSISTED_THREADS = 100;
+const BOARD_NOTE_PREFIX = "hobotnica.cockpit.v2.boardNote:";
 const DRAFTS_KEY_PREFIX = "hobotnica.cockpit.v2.draft:";
 
 export function resolveStorage(override?: StorageLike | null): StorageLike | null {
@@ -467,36 +468,86 @@ export function pruneBoardOperatorNotesLru(
   );
 }
 
-export function readPersistedBoardOperatorNotes(
-  storage?: StorageLike | null,
-): Readonly<Record<string, BoardOperatorNoteEntry>> {
-  const parsed = safeReadJson(resolveStorage(storage), PERSISTENCE_KEYS.boardNotes);
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
-  const result: Record<string, BoardOperatorNoteEntry> = {};
-  for (const [key, candidate] of Object.entries(parsed as Readonly<Record<string, unknown>>)) {
+function storedBoardNotes(storage: StorageLike, cleared?: ReadonlySet<string>) {
+  const notes = new Map<string, BoardOperatorNoteEntry>();
+  const add = (key: string, candidate: unknown) => {
     const entry = candidate as Partial<BoardOperatorNoteEntry> | null;
-    if (entry !== null && typeof entry.note === "string" && entry.note.length > 0) {
-      result[key] = {
+    if (typeof entry?.note === "string" && entry.note.length > 0) {
+      notes.set(key, {
         note: entry.note,
         updatedAtMs:
           typeof entry.updatedAtMs === "number" && Number.isFinite(entry.updatedAtMs)
             ? entry.updatedAtMs
             : 0,
-      };
+      });
+    }
+  };
+  for (let i = 0; i < storage.length; i++) {
+    const key = storage.key(i);
+    if (key?.startsWith(BOARD_NOTE_PREFIX)) {
+      add(key.slice(BOARD_NOTE_PREFIX.length), safeReadJson(storage, key));
     }
   }
-  return pruneBoardOperatorNotesLru(result);
+  const legacy = safeReadJson(storage, PERSISTENCE_KEYS.boardNotes);
+  let migrated = true;
+  if (
+    legacy &&
+    typeof legacy === "object" &&
+    !Array.isArray(legacy) &&
+    !("perKey" in legacy && legacy.perKey === true)
+  ) {
+    for (const [key, value] of Object.entries(legacy)) {
+      if (notes.has(key) || cleared?.has(key)) continue;
+      add(key, value);
+      const note = notes.get(key);
+      if (note && !safeWriteJson(storage, BOARD_NOTE_PREFIX + key, note)) migrated = false;
+    }
+    if (migrated) storage.removeItem(PERSISTENCE_KEYS.boardNotes);
+  }
+  return { notes: Object.fromEntries(notes), migrated };
+}
+
+export function readPersistedBoardOperatorNotes(
+  storage?: StorageLike | null,
+): Readonly<Record<string, BoardOperatorNoteEntry>> {
+  const resolved = resolveStorage(storage);
+  if (!resolved) return {};
+  try {
+    return pruneBoardOperatorNotesLru(storedBoardNotes(resolved).notes);
+  } catch {
+    return {};
+  }
 }
 
 export function writePersistedBoardOperatorNotes(
   notes: Readonly<Record<string, BoardOperatorNoteEntry>>,
   storage?: StorageLike | null,
+  dirtyKeys = new Set(Object.keys(notes)),
 ): boolean {
-  return safeWriteJson(
-    resolveStorage(storage),
-    PERSISTENCE_KEYS.boardNotes,
-    pruneBoardOperatorNotesLru(notes),
-  );
+  if (dirtyKeys.size === 0) return true;
+  const resolved = resolveStorage(storage);
+  if (!resolved) return false;
+  try {
+    const cleared = new Set<string>();
+    for (const key of dirtyKeys) {
+      const entry = Object.hasOwn(notes, key) ? notes[key] : undefined;
+      if (entry === undefined) {
+        resolved.removeItem(BOARD_NOTE_PREFIX + key);
+        cleared.add(key);
+      } else if (!safeWriteJson(resolved, BOARD_NOTE_PREFIX + key, entry)) continue;
+      dirtyKeys.delete(key);
+    }
+    const { notes: saved, migrated } = storedBoardNotes(resolved, cleared);
+    const kept = pruneBoardOperatorNotesLru(saved);
+    for (const key of Object.keys(saved)) {
+      if (!Object.hasOwn(kept, key)) resolved.removeItem(BOARD_NOTE_PREFIX + key);
+    }
+    // Older windows still read the v1 record. Never hydrate its copy over per-board edits or clears.
+    safeWriteJson(resolved, PERSISTENCE_KEYS.boardNotes, { ...kept, perKey: migrated });
+    return dirtyKeys.size === 0;
+  } catch {
+    return false;
+  }
 }
 
 function isValidStreamWidth(value: unknown): value is CockpitStreamWidth {

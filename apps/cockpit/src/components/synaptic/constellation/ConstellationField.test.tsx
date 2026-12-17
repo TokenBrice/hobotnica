@@ -98,6 +98,37 @@ describe("ConstellationField", () => {
     return props;
   }
 
+  function panOutOfView() {
+    const stage = container.querySelector<HTMLElement>('[data-slot="constellation-field"]')!;
+    act(() => {
+      for (const type of ["pointerdown", "pointermove", "pointerup"]) {
+        stage.dispatchEvent(
+          new PointerEvent(type, {
+            bubbles: true,
+            button: 0,
+            pointerId: 1,
+            clientX: type === "pointerdown" ? 10 : 5000,
+            clientY: 10,
+          }),
+        );
+      }
+    });
+    return () =>
+      act(() => {
+        stage.dispatchEvent(new KeyboardEvent("keydown", { key: "0", bubbles: true }));
+      });
+  }
+
+  function captureHoverFrame() {
+    const request = vi.fn((_cb: FrameRequestCallback) => 1);
+    vi.stubGlobal("requestAnimationFrame", request);
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    return () =>
+      act(() => {
+        request.mock.calls.at(-1)?.[0](16);
+      });
+  }
+
   it("renders the SVG fallback star-chart with orchestrators, orbiting seats, same-repo link, and keyboard navigation", () => {
     const onSelect = vi.fn();
     const onOpenThread = vi.fn();
@@ -354,13 +385,40 @@ describe("ConstellationField", () => {
       for (const [, cb] of entries) cb(nowMs);
     };
 
+    const media = new Map<string, EventTarget>();
+    vi.stubGlobal("devicePixelRatio", 1);
+    vi.stubGlobal("matchMedia", (query: string) => {
+      const target = media.get(query) ?? Object.assign(new EventTarget(), { matches: false });
+      media.set(query, target);
+      return target;
+    });
     // 1. Solo idle orchestrators -> 0 moving satellites -> 0 RAF frames scheduled.
     renderField({ systems: makeSystems(false) });
     expect(raf).not.toHaveBeenCalled();
 
+    const canvasWidths = () =>
+      Array.from(container.querySelectorAll("canvas"), (canvas) => canvas.width);
+    expect(canvasWidths()).toEqual([1200, 1200]);
+    const changeScale = (from: number, to: number) => {
+      vi.stubGlobal("devicePixelRatio", to);
+      act(() => {
+        media.get(`(resolution: ${from}dppx)`)?.dispatchEvent(new Event("change"));
+      });
+    };
+    changeScale(1, 2);
+    expect(canvasWidths()).toEqual([2400, 2400]);
+    changeScale(2, 1);
+    expect(canvasWidths()).toEqual([1200, 1200]);
+    expect(queue.size).toBe(0);
+
     // 2. Active orbiting satellite -> schedules exactly 1 RAF frame.
     const activeSystems = makeSystems(true);
     const props = renderField({ systems: activeSystems });
+    expect(queue.size).toBe(1);
+
+    const reset = panOutOfView();
+    expect(queue.size).toBe(0);
+    reset();
     expect(queue.size).toBe(1);
 
     // Advance orbit a couple of frames so the satellite moves away from its starting angle.
@@ -412,6 +470,8 @@ describe("ConstellationField", () => {
     expect(mockCtx.clearRect.mock.calls.length).toBeGreaterThan(clearCallsBeforeHide);
     expect(queue.size).toBe(1);
 
+    const resolution = media.get("(resolution: 1dppx)")!;
+    const remove = vi.spyOn(resolution, "removeEventListener");
     // 6. Switching HUD intensity to stealth cancels RAF and falls back to SVG.
     act(() => {
       useCockpitStore.setState({ hudIntensity: "stealth" });
@@ -420,6 +480,8 @@ describe("ConstellationField", () => {
     expect(
       container.querySelector<HTMLElement>('[data-slot="constellation-field"]')?.dataset.renderTier,
     ).toBe("svg");
+    act(() => root.render(null));
+    expect(remove).toHaveBeenCalledWith("change", expect.any(Function));
   });
 
   it("reuses the sidebar thread card under each star with plan progress, agents, branch, PR, pane cuts, and click actions", () => {
@@ -1105,11 +1167,7 @@ describe("ConstellationField", () => {
     expect(onSelectSvg).toHaveBeenCalledWith({ kind: "path", threadId: "t1", path: "src/auth.ts" });
 
     // 2. Canvas tier: clicking & hovering the shifted pill rect activates the collision instead of panning.
-    vi.stubGlobal(
-      "requestAnimationFrame",
-      vi.fn(() => 1),
-    );
-    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    const flushHover = captureHoverFrame();
     const mockCtx = {
       fillStyle: "",
       strokeStyle: "",
@@ -1188,7 +1246,14 @@ describe("ConstellationField", () => {
     const clickY = shiftedPill.rect.y + shiftedPill.rect.h / 2;
     expect(Math.abs(clickY - midScreen.y)).toBeGreaterThanOrEqual(30);
 
-    // Hover over the shifted pill shows its tooltip and sets hovered kind to "path".
+    // Only the last pointer sample should cause a layout read.
+    const read = vi.mocked(stageCanvas.getBoundingClientRect);
+    read.mockClear();
+    act(() => {
+      stageCanvas.dispatchEvent(
+        new PointerEvent("pointermove", { bubbles: true, clientX: 1, clientY: 1 }),
+      );
+    });
     act(() => {
       stageCanvas.dispatchEvent(
         new PointerEvent("pointermove", {
@@ -1198,6 +1263,9 @@ describe("ConstellationField", () => {
         }),
       );
     });
+    expect(read).not.toHaveBeenCalled();
+    flushHover();
+    expect(read).toHaveBeenCalledTimes(1);
     expect(stageCanvas.dataset.hoveredKind).toBe("path");
     expect(container.querySelector('[data-slot="constellation-tooltip"]')?.textContent).toContain(
       "src/auth.ts",
@@ -1311,6 +1379,7 @@ describe("ConstellationField", () => {
     const satBtn = container.querySelector<HTMLButtonElement>(
       '[data-star-id="seat:t-swarm/a-12"]',
     )!;
+    const flushHover = captureHoverFrame();
     const satX = Number.parseFloat(satBtn.style.left);
     const satY = Number.parseFloat(satBtn.style.top);
     act(() => {
@@ -1318,6 +1387,7 @@ describe("ConstellationField", () => {
         new PointerEvent("pointermove", { bubbles: true, clientX: satX, clientY: satY }),
       );
     });
+    flushHover();
     const hoveredLabels = container.querySelectorAll('[data-slot="constellation-svg-sat-label"]');
     expect(hoveredLabels).toHaveLength(1);
     expect(hoveredLabels[0]?.getAttribute("data-sat-id")).toBe("seat:t-swarm/a-12");
@@ -1449,6 +1519,7 @@ describe("ConstellationField", () => {
     }
     expect(earlierPair).not.toBeNull();
 
+    const flushHover = captureHoverFrame();
     // Pointer hover at the earlier dot's center hits the earlier dot (NOT the later overlapping button) and renders full mark.label.
     act(() => {
       stage.dispatchEvent(
@@ -1459,6 +1530,7 @@ describe("ConstellationField", () => {
         }),
       );
     });
+    flushHover();
     const hoveredLabel = container.querySelector('[data-slot="constellation-svg-sat-label"]');
     expect(hoveredLabel?.getAttribute("data-sat-id")).toBe(earlierPair!.earlierId);
     expect(hoveredLabel?.textContent).toContain(earlierPair!.earlierLabel);
@@ -1792,6 +1864,12 @@ describe("ConstellationField", () => {
       providers: [makeClaudeProvider()],
     });
     renderField({ systems: soloWithAlert });
+    expect(queue.size).toBe(1);
+    const reset = panOutOfView();
+    expect(queue.size).toBe(0);
+    renderField({ systems: makeSystems(false) });
+    expect(queue.size).toBe(0);
+    reset();
     expect(queue.size).toBe(1);
   });
 });

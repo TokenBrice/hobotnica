@@ -52,25 +52,45 @@ const readableText = (row: string) =>
 
 // A file mention stores `__init__.py` as `[\_\_init\_\_.py](...)`; the index
 // holds the label as it reads, so search can find the name as typed.
-const LINK_LABEL = /(!?\[)([^\]\n]*)(\]\([^)\s]*\))/g;
-
-/**
- * What search_text holds for a message: its text as it reads, a quote's
- * percent-encoded link replaced by its words and comment. NULL when that is
- * the stored text, so most messages store nothing extra.
- */
-export const readableSearchText = (text: string) => {
-  const readable = assistantCitationsToPlainText(text).replace(
-    LINK_LABEL,
-    (link, _open: string, label: string) => {
-      const decoded = label.replace(
-        /\\([\\*_~&])|&#9(1|3);/g,
-        (_match, escaped?: string, code?: string) => escaped ?? (code === "1" ? "[" : "]"),
-      );
-      return decoded === label ? link : decoded;
-    },
+export const decodeMarkdownLinkLabel = (label: string) =>
+  label.replace(
+    /\\([\\*_~&])|&#9(1|3);/g,
+    (_match, escaped?: string, code?: string) => escaped ?? (code === "1" ? "[" : "]"),
   );
-  return readable === text ? null : readable;
+
+/** Preserve ordinary links. Only escaped labels and citations need a separate search_text. */
+export const readableSearchText = (text: string) => {
+  const plain = assistantCitationsToPlainText(text);
+  const parts: string[] = [];
+  let copied = 0;
+  let open = -1;
+  // A failed destination may contain another opener. Reuse its first delimiter
+  // until we pass it so even repeated "[x](" scans each character at most twice.
+  let destinationEnd = -1;
+  const delimiter = /[)\s]/g;
+  for (let i = 0; i < plain.length; i++) {
+    if (plain[i] === "[" && open < 0) open = i;
+    if (plain[i] === "\n") open = -1;
+    if (plain[i] !== "]" || open < 0) continue;
+    const start = open;
+    open = -1;
+    if (plain[i + 1] !== "(") continue;
+    if (destinationEnd < i + 2) {
+      delimiter.lastIndex = i + 2;
+      destinationEnd = delimiter.exec(plain)?.index ?? plain.length;
+    }
+    if (plain[destinationEnd] !== ")") continue;
+    const label = plain.slice(start + 1, i);
+    const decoded = decodeMarkdownLinkLabel(label);
+    if (decoded !== label) {
+      parts.push(plain.slice(copied, plain[start - 1] === "!" ? start - 1 : start), decoded);
+      copied = destinationEnd + 1;
+    }
+    i = destinationEnd;
+  }
+  if (copied === 0) return plain === text ? null : plain;
+  parts.push(plain.slice(copied));
+  return parts.join("");
 };
 
 /** A message's text as it reads, for thread search. */

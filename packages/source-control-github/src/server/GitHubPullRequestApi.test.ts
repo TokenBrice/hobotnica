@@ -2774,6 +2774,48 @@ layer("GitHubPullRequestApi.layer", (it) => {
     }),
   );
 
+  it.effect(
+    "finds queued workflows after a full page of completed runs and refuses incomplete lists",
+    () =>
+      Effect.gen(function* () {
+        const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+        const input = { cwd: "/w", repository: "acme/web", host: "github.com", headSha: "abc123" };
+        const completed = Array.from({ length: 100 }, (_, id) => ({ id, status: "completed" }));
+        let repeated = false;
+        mockedExecute.mockImplementation((call) =>
+          Effect.succeed(
+            output(
+              encodeJson({
+                total_count: 101,
+                workflow_runs:
+                  call.kind === "rest" && call.path.endsWith("&page=2")
+                    ? [{ id: repeated ? 99 : 100, status: "queued" }]
+                    : completed,
+              }),
+            ),
+          ),
+        );
+        expect(yield* cli.listUnfinishedWorkflowRuns(input)).toMatchObject([{ id: 100 }]);
+        repeated = true;
+        expect((yield* Effect.flip(cli.listUnfinishedWorkflowRuns(input)))._tag).toBe(
+          "GitHubPullRequestReadError",
+        );
+        mockedExecute.mockImplementation(() =>
+          Effect.succeed(
+            output(
+              encodeJson({
+                total_count: 1001,
+                workflow_runs: completed,
+              }),
+            ),
+          ),
+        );
+        expect((yield* Effect.flip(cli.listUnfinishedWorkflowRuns(input)))._tag).toBe(
+          "GitHubPullRequestReadError",
+        );
+      }),
+  );
+
   it.effect("lists only the head's workflow runs that have not finished", () =>
     Effect.gen(function* () {
       mockedExecute.mockImplementation(() =>

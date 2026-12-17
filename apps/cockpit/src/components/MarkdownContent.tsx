@@ -3,6 +3,7 @@ import {
   Suspense,
   memo,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -40,6 +41,8 @@ const MermaidDiagram = retryableLazy(() =>
   import("./MermaidDiagram.tsx").then((mod) => ({ default: mod.MermaidDiagram })),
 );
 
+const STREAM_RENDER_INTERVAL_MS = 80;
+const STREAM_COALESCE_THRESHOLD = 256;
 const CODE_LINE_COUNT_THRESHOLD = 12;
 const CODE_FOLD_THRESHOLD = 40;
 const CODE_FOLD_PREVIEW_LINES = 28;
@@ -874,11 +877,13 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
   code,
   language,
   streaming = false,
+  deferHighlight,
   nestDepth = 0,
   persistenceKey,
 }: {
   readonly code: string;
   readonly language: string;
+  readonly deferHighlight: boolean;
   readonly streaming?: boolean | undefined;
   readonly nestDepth?: number;
   readonly persistenceKey?: string | undefined;
@@ -904,7 +909,7 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- lazily loads highlightBridge and the WASM syntax highlighter for fenced code blocks on cold first mount
   useEffect(() => {
-    if (highlightsEngine !== null) return;
+    if (deferHighlight || highlightsEngine !== null) return;
     let cancelled = false;
     void loadLazyHighlightsEngine()
       .then((engine) => {
@@ -914,7 +919,7 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
     return () => {
       cancelled = true;
     };
-  }, [highlightsEngine]);
+  }, [deferHighlight, highlightsEngine]);
 
   const displayCode = useMemo(() => code.replace(/\n$/u, ""), [code]);
   const allLines = useMemo(() => displayCode.split("\n"), [displayCode]);
@@ -940,7 +945,7 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
     [displayCode, isFolded, visibleLines],
   );
 
-  const activeEngine = highlightsEngine ?? getLoadedHighlightsEngine();
+  const activeEngine = deferHighlight ? null : (highlightsEngine ?? getLoadedHighlightsEngine());
   const highlightedHtml = useMemo(() => {
     if (activeEngine === null) return null;
     try {
@@ -1156,6 +1161,21 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
   );
 });
 
+function growingCodeBlock(segments: ReadonlyArray<MarkdownSegment>, markdown: string) {
+  let tail = segments.findLast(hasContent);
+  while (tail?.kind === "container" || tail?.kind === "table") {
+    tail = tail.children?.findLast(hasContent);
+  }
+  if (tail?.kind !== "code") return undefined;
+  const end = markdown.trimEnd();
+  const lastLine = end.slice(end.lastIndexOf("\n") + 1);
+  return /^[> \t]*(?:`{3,}|~{3,})$/u.test(lastLine) ? undefined : tail;
+
+  function hasContent(segment: MarkdownSegment) {
+    return segment.kind !== "html" || segment.html.trim() !== "";
+  }
+}
+
 function renderSegment(
   segment: MarkdownSegment,
   streaming: boolean,
@@ -1163,13 +1183,14 @@ function renderSegment(
   t: Translator,
   identity?: { readonly threadId: string; readonly messageId: string },
   codeBlockScope?: string,
+  growingBlock?: MarkdownSegment,
   inline = false,
 ): ReactNode {
   if (segment.kind === "table") {
     return (
       <MarkdownTableBlock key={segment.key} html={segment.html}>
         {segment.children?.map((child) =>
-          renderSegment(child, streaming, nestDepth, t, identity, codeBlockScope),
+          renderSegment(child, streaming, nestDepth, t, identity, codeBlockScope, growingBlock),
         )}
       </MarkdownTableBlock>
     );
@@ -1185,6 +1206,7 @@ function renderSegment(
       <HighlightedCodeBlock
         key={segment.key}
         code={segment.code}
+        deferHighlight={segment === growingBlock}
         language={segment.language}
         nestDepth={nestDepth}
         streaming={streaming}
@@ -1244,6 +1266,7 @@ function renderSegment(
             t,
             identity,
             codeBlockScope,
+            growingBlock,
             INLINE_MEDIA_CONTAINERS.has(Tag),
           ),
         )}
@@ -1258,7 +1281,32 @@ function renderSegment(
   );
 }
 
-export const MarkdownContent = memo(function MarkdownContent({
+function useStreamingMarkdown(source: string, scope: string | null) {
+  const [frame, setFrame] = useState({ scope, text: source });
+  const flush = useEffectEvent(() => setFrame({ scope, text: source }));
+  const pending = scope !== null && frame.scope === scope && frame.text !== source ? frame : null;
+  // Sample the latest committed source without restarting the timer on every token.
+  useEffect(() => {
+    if (!pending) return;
+    const timer = setTimeout(flush, STREAM_RENDER_INTERVAL_MS);
+    return () => clearTimeout(timer);
+  }, [pending]);
+  if (frame.scope !== scope) setFrame({ scope, text: source });
+  return pending?.text ?? source;
+}
+
+export const MarkdownContent = memo(function MarkdownContent(props: MarkdownContentProps) {
+  const { markdown: source, streaming, threadId, messageId } = props;
+  const coalesce =
+    streaming && (source.length >= STREAM_COALESCE_THRESHOLD || /`{3}|~{3}/u.test(source));
+  const markdown = useStreamingMarkdown(
+    source,
+    coalesce ? `${threadId ?? ""}\0${messageId ?? ""}` : null,
+  );
+  return <MarkdownBody {...props} markdown={markdown} />;
+});
+
+const MarkdownBody = memo(function MarkdownBody({
   markdown,
   nestDepth = 0,
   threadId,
@@ -1401,6 +1449,7 @@ export const MarkdownContent = memo(function MarkdownContent({
     );
   }
 
+  const growingBlock = streaming ? growingCodeBlock(segments, markdown) : undefined;
   return (
     <div
       className={rootClassName}
@@ -1409,7 +1458,15 @@ export const MarkdownContent = memo(function MarkdownContent({
       onClick={handleClick}
     >
       {segments.map((segment) =>
-        renderSegment(segment, Boolean(streaming), nestDepth, t, identity, codeBlockScope),
+        renderSegment(
+          segment,
+          Boolean(streaming),
+          nestDepth,
+          t,
+          identity,
+          codeBlockScope,
+          growingBlock,
+        ),
       )}
     </div>
   );

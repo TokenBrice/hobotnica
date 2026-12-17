@@ -17,6 +17,9 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
+import { vi } from "vite-plus/test";
+import * as MediaFile from "../assets/MediaFile.ts";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
@@ -818,6 +821,25 @@ describe("HtmlRender", () => {
       const prepared = yield* htmlRender.prepare(`<img src="${svg}">`);
 
       expect(prepared).toContain(`data:image/svg+xml;base64,${Base64.encode(source)}`);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("bounds all references when an image grows between stat and read", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const image = (yield* Path.Path).join(yield* fs.makeTempDirectoryScoped(), "shot.png");
+      yield* fs.writeFile(image, PNG_BYTES);
+      const grown = new Uint8Array(1024 * 1024);
+      grown.set(PNG_BYTES);
+      const read = vi
+        .spyOn(MediaFile, "streamMediaFile")
+        .mockReturnValueOnce(Stream.succeed(grown));
+      yield* Effect.addFinalizer(() => Effect.sync(() => read.mockRestore()));
+      // The expanded string exceeds V8's string limit. Reject it before attempting to join.
+      const error = yield* (yield* HtmlRender.HtmlRender)
+        .prepare(`<img src="${image}">`.repeat(512))
+        .pipe(Effect.flip);
+      expect(error).toMatchObject({ _tag: "HtmlRenderPageTooLargeError" });
     }).pipe(Effect.provide(layerTest)),
   );
 

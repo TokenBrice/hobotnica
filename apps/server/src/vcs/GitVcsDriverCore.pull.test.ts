@@ -12,6 +12,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { DEFAULT_SERVER_SETTINGS, ProjectId } from "@hobotnica/contracts";
+import { AutomaticPullTarget } from "./GitVcsDriverCore.process.ts";
 import { makeGitVcsDriverCore } from "./GitVcsDriverCore.ts";
 import { autoPullProjects } from "../serverRuntimeStartup.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
@@ -81,6 +82,53 @@ describe("pullCurrentBranch", () => {
       remoteHead: yield* git(updater, ["rev-parse", "HEAD"]),
     };
   });
+
+  it.effect.each(["branch", "tip", "files", "unchanged"])(
+    "rechecks the automatic pull target after fetching (%s)",
+    (change) =>
+      Effect.gen(function* () {
+        const { cwd, initialBranch, remoteHead } = yield* cloneBehindRemote;
+        const oid = yield* git(cwd, ["rev-parse", "HEAD"]);
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const fs = yield* FileSystem.FileSystem;
+        const yieldedDriver = yield* GitVcsDriver.GitVcsDriver;
+        const spawner = ChildProcessSpawner.make((command) =>
+          Effect.gen(function* () {
+            const handle = yield* delegate.spawn(command);
+            if (ChildProcess.isStandardCommand(command) && command.args.includes("fetch")) {
+              yield* handle.exitCode;
+              if (change === "branch")
+                yield* git(cwd, ["switch", "-c", "other", oid]).pipe(Effect.orDie);
+              if (change === "tip")
+                yield* git(cwd, ["commit", "--allow-empty", "-m", "different"]).pipe(Effect.orDie);
+              if (change === "files")
+                yield* fs.writeFileString(cwd + "/untracked", "local").pipe(Effect.orDie);
+            }
+            return handle;
+          }).pipe(Effect.provideService(GitVcsDriver.GitVcsDriver, yieldedDriver)),
+        );
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        );
+        const result = yield* driver
+          .pullCurrentBranch(cwd)
+          .pipe(
+            Effect.provideService(AutomaticPullTarget, { branch: initialBranch, oid }),
+            Effect.result,
+          );
+        if (change === "unchanged") {
+          assert.equal(result._tag, "Success");
+          assert.equal(yield* git(cwd, ["rev-parse", "HEAD"]), remoteHead);
+        } else {
+          assert.equal(result._tag, "Failure");
+          assert.equal(
+            yield* git(cwd, ["rev-parse", initialBranch]),
+            change === "tip" ? yield* git(cwd, ["rev-parse", "HEAD"]) : oid,
+          );
+          assert.notEqual(yield* git(cwd, ["rev-parse", "HEAD"]), remoteHead);
+        }
+      }).pipe(Effect.provide(layerTest)),
+  );
 
   it.effect("resolves a status waiter when Pull claims its queued fetch", () =>
     Effect.scoped(

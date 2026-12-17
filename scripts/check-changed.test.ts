@@ -676,7 +676,11 @@ describe("planChecks test selection", () => {
     {
       label: "Linux packaging",
       files: ["packaging/linux/hobotnica.service"],
-      tests: [...broadTests.scripts, ...SERVER_AUDITS],
+      tests: [
+        ...broadTests.scripts,
+        ...SERVER_AUDITS,
+        "apps/server/src/bridge/LinuxPackagingUpgrade.test.ts",
+      ],
     },
     {
       label: "a cockpit source file",

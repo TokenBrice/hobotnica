@@ -971,6 +971,11 @@ it.live("advertises stagedBuildMetadata only from the explicit staged pointer", 
       assert.equal(staged?.commitSha, newSha);
       assert.equal(staged?.artifactId, `artifact-${newSha.slice(0, 6)}`);
       assert.isUndefined(yield* stagedBuildMetadata(`artifact-${newSha.slice(0, 6)}`));
+      const entry = NodePath.join(releases, newSha, "dist", "bin.mjs");
+      yield* fs.remove(entry);
+      assert.isUndefined(yield* stagedBuildMetadata());
+      yield* fs.symlink(NodePath.join(releases, oldSha, "dist", "bin.mjs"), entry);
+      assert.isUndefined(yield* stagedBuildMetadata());
       NodeFS.unlinkSync(NodePath.join(releases, "staged"));
       NodeFS.symlinkSync(oldSha, NodePath.join(releases, "staged"));
       assert.isUndefined(yield* stagedBuildMetadata("different-artifact"));

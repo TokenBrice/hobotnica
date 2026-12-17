@@ -10,7 +10,14 @@ const backendPort =
   Number.isInteger(configuredBackendPort) && configuredBackendPort > 0
     ? configuredBackendPort
     : 13873;
-const proxyTarget = `http://127.0.0.1:${backendPort}`;
+const backendHost = process.env.HOBOTNICA_HOST?.trim();
+const proxyHost =
+  backendHost === "::1" || backendHost === "::"
+    ? "[::1]"
+    : backendHost === "localhost"
+      ? "localhost"
+      : "127.0.0.1";
+const proxyTarget = `http://${proxyHost}:${backendPort}`;
 
 // Permanent cockpit-isolated suites need their own module graph: sanitizeHtml re-evaluation adds a
 // stale DOMPurify hook to the shared singleton, and full App mounts plus tests with module mocks

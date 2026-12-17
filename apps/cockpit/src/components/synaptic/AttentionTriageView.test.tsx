@@ -25,6 +25,7 @@ import {
 } from "../../testUtils/cockpitFixtures.ts";
 import type { NeedsYouTrayProps } from "../NeedsYouTray.tsx";
 import { AttentionTriageView } from "./AttentionTriageView.tsx";
+import { SynapticDock } from "./SynapticDock.tsx";
 import { SynapticTopbar } from "./SynapticTopbar.tsx";
 
 const trayMode = vi.hoisted(() => ({ real: false }));
@@ -951,6 +952,7 @@ describe("AttentionTriageView", () => {
       root.render(
         <>
           <SynapticTopbar />
+          <SynapticDock onStartDraft={vi.fn()} onToggleNav={vi.fn()} navOpen={false} />
           <AttentionTriageView />
         </>,
       ),
@@ -968,6 +970,18 @@ describe("AttentionTriageView", () => {
     await flush();
     expect(dispatchCommand).not.toHaveBeenCalled();
     act(() => runtime()?.click());
+
+    const fan = container.querySelector<HTMLButtonElement>('[data-fan-trigger="true"]')!;
+    await act(async () => {
+      fan.click();
+      await import("./SynapticCommandFan.tsx");
+    });
+    expect(container.querySelector("[data-fan-open]")).not.toBeNull();
+    press("a");
+    press("d");
+    await flush();
+    expect(dispatchCommand).not.toHaveBeenCalled();
+    act(() => fan.click());
 
     // Workspace context menu, from the shared context menu store.
     act(() =>

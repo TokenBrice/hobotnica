@@ -1830,7 +1830,7 @@ effectIt.effect("preserves a replacement committed after the final pre-running s
   }).pipe(Effect.provide(layerStartEffectWorker(harness)));
 });
 
-effectIt.effect("preserves a replacement committed before exhausted start settlement reads", () =>
+effectIt.effect("preserves a replacement when retrying a failed start write", () =>
   Effect.gen(function* () {
     const harness = makeLocalCommandHarness({ text: "Continue", failReadsAfterRunning: true });
     harness.getRuntimeRecoveryProjection.mockImplementation(() =>
@@ -1860,8 +1860,12 @@ effectIt.effect("preserves a replacement committed before exhausted start settle
       cause: "terminal-write ownership query unavailable",
     });
     const write = harness.writeIfRunCurrent.getMockImplementation()!;
+    const failedWrite = yield* Deferred.make<void>();
+    let terminalWrites = 0;
     harness.writeIfRunCurrent.mockImplementation((input) =>
-      input.expectedStatus === "running" ? Effect.fail(storageFailure) : write(input),
+      input.expectedStatus === "running" && ++terminalWrites === 1
+        ? Deferred.succeed(failedWrite, undefined).pipe(Effect.andThen(Effect.fail(storageFailure)))
+        : write(input),
     );
     harness.open.mockImplementationOnce(() =>
       Effect.fail(
@@ -1899,7 +1903,6 @@ effectIt.effect("preserves a replacement committed before exhausted start settle
       ),
     );
     let protectedProjection = projection;
-    let escapedStartError: RunExecutionService.RunExecutionServiceV2Error | undefined;
     return yield* Effect.gen(function* () {
       const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
       const outbox = yield* EffectOutbox.EffectOutboxV2;
@@ -1990,20 +1993,17 @@ effectIt.effect("preserves a replacement committed before exhausted start settle
                 }),
             },
           });
-        }).pipe(
-          Effect.tapError((error) =>
-            Effect.sync(() => {
-              escapedStartError = error;
-            }),
-          ),
-          Effect.provide(executionLayer.pipe(Layer.orDie)),
-        ),
+        }).pipe(Effect.provide(executionLayer.pipe(Layer.orDie))),
       );
       const { storedEffect } = yield* enqueueStart(projection);
       expect(yield* worker.drain()).toBe(1);
       yield* TestClock.adjust("100 millis");
-      expect(yield* worker.drain(1)).toBe(1);
-      expect(escapedStartError).toMatchObject({ cause: { write: storageFailure } });
+      const retry = yield* worker.drain(1).pipe(Effect.forkChild);
+      yield* Deferred.await(failedWrite);
+      yield* TestClock.adjust("1 second");
+      expect(yield* Fiber.join(retry)).toBe(1);
+      expect(terminalWrites).toBe(2);
+      expect(harness.startRootRun).toHaveBeenCalledTimes(1);
       expect(yield* outbox.get("effect:replacement-restart")).toMatchObject({
         value: { status: "pending", attemptCount: 0 },
       });

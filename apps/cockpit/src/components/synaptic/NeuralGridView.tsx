@@ -903,7 +903,7 @@ export function NeuralGridView({
                     !exhausted &&
                     !cash &&
                     entry?.health === "ok" &&
-                    quota !== null &&
+                    quota?.state === "reported" &&
                     quota.dialWindows.some((w) => isWindowLowAt(w, now));
                   const pressed = selection?.kind === "source" && selection.key === source.key;
                   const lit = !pressed && litSourceKeys.has(source.key);
@@ -933,7 +933,7 @@ export function NeuralGridView({
                                 ? "prepaid"
                                 : isLow
                                   ? "low"
-                                  : quota !== null && quota.dialWindows.length > 0
+                                  : quota?.state === "reported"
                                     ? "healthy"
                                     : "unknown";
 

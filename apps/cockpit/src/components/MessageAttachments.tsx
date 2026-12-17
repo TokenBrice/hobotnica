@@ -1,6 +1,9 @@
-import type { WireChatAttachment } from "@hobotnica/contracts/cockpitWireTypes";
+import type {
+  WireAssetCreateUrlResult,
+  WireChatAttachment,
+} from "@hobotnica/contracts/cockpitWireTypes";
 import { Paperclip } from "lucide-react";
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { LightboxImage } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 
@@ -18,6 +21,9 @@ function splitAttachmentFileName(name: string): {
   return { stem: name.slice(0, dot), ext: name.slice(dot) };
 }
 
+type Preview = WireAssetCreateUrlResult & { readonly retried: boolean };
+type PreviewResult = Preview | { readonly error: string } | null;
+
 export const MessageAttachments = memo(function MessageAttachments({
   attachments,
   onOpenImage,
@@ -30,40 +36,52 @@ export const MessageAttachments = memo(function MessageAttachments({
   readonly className?: string | undefined;
 }) {
   const mintAssetUrl = useCockpitStore((state) => state.mintAssetUrl);
-  const [urlsById, setUrlsById] = useState<Readonly<Record<string, string>>>({});
-
+  const [urlsById, setUrlsById] = useState<Readonly<Record<string, Preview | null>>>({});
+  const pending = useRef(new Map<string, Promise<PreviewResult>>());
+  const galleryRequest = useRef(0);
   const imageAttachments = useMemo(
     () => attachments.filter((attachment) => attachment.type === "image"),
     [attachments],
   );
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- mints inline asset URLs for all image attachments in a message so lightbox receives full gallery
-  useEffect(() => {
-    let cancelled = false;
-    for (const attachment of imageAttachments) {
-      void mintAssetUrl({
+  const loadImage = useCallback(
+    (attachment: WireChatAttachment, retried = false) => {
+      const { id } = attachment;
+      const existing = pending.current.get(id);
+      if (existing) return existing;
+      const request = mintAssetUrl({
         resource: {
           _tag: "attachment",
-          attachmentId: attachment.id,
+          attachmentId: id,
           fileName: attachment.name,
           mimeType: attachment.mimeType,
           disposition: "inline",
         },
       })
-        .then((res) => {
-          if (cancelled) return;
-          setUrlsById((prev) =>
-            prev[attachment.id] === res.relativeUrl
-              ? prev
-              : { ...prev, [attachment.id]: res.relativeUrl },
-          );
-        })
-        .catch(() => undefined);
-    }
+        .then(
+          (result) => ({ ...result, retried }),
+          (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }),
+        )
+        .then((preview) => {
+          if (pending.current.get(id) !== request) return null;
+          pending.current.delete(id);
+          setUrlsById((prev) => ({ ...prev, [id]: "error" in preview ? null : preview }));
+          return preview;
+        });
+      pending.current.set(id, request);
+      return request;
+    },
+    [mintAssetUrl],
+  );
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- mint signed previews and discard pending gallery work when the message leaves the pane
+  useEffect(() => {
+    for (const attachment of imageAttachments) void loadImage(attachment);
     return () => {
-      cancelled = true;
+      galleryRequest.current++;
+      pending.current.clear();
     };
-  }, [imageAttachments, mintAssetUrl]);
+  }, [imageAttachments, loadImage]);
 
   const downloadFile = async (attachment: WireChatAttachment) => {
     try {
@@ -87,36 +105,53 @@ export const MessageAttachments = memo(function MessageAttachments({
     }
   };
 
-  const handleOpenImageAttachment = (clickedId: string) => {
+  const handleOpenImageAttachment = async (clickedId: string) => {
+    const request = ++galleryRequest.current;
+    const now = Date.now();
+    const previews = await Promise.all(
+      imageAttachments.map((attachment) => {
+        const cached = urlsById[attachment.id];
+        return (
+          pending.current.get(attachment.id) ??
+          (cached && cached.expiresAt > now ? cached : loadImage(attachment))
+        );
+      }),
+    );
+    if (galleryRequest.current !== request) return;
     const gallery: LightboxImage[] = [];
-    let targetIndex = 0;
-    for (const att of imageAttachments) {
-      const src = urlsById[att.id];
-      if (!src) continue;
-      if (att.id === clickedId) {
-        targetIndex = gallery.length;
+    let targetIndex = -1;
+    for (const [index, attachment] of imageAttachments.entries()) {
+      const preview = previews[index];
+      if (!preview) continue;
+      if ("error" in preview) {
+        if (attachment.id === clickedId) useCockpitStore.getState().setLastError(preview.error);
+        continue;
       }
-      gallery.push({ src, name: att.name });
+      if (attachment.id === clickedId) targetIndex = gallery.length;
+      gallery.push({ src: preview.relativeUrl, name: attachment.name });
     }
-    if (gallery.length > 0) {
-      onOpenImage(gallery, targetIndex);
-    }
+    if (targetIndex >= 0) onOpenImage(gallery, targetIndex);
   };
 
   return (
     <div className={className ?? "flex flex-wrap gap-2"}>
       {attachments.map((attachment) => {
         const imageUrl = attachment.type === "image" ? urlsById[attachment.id] : undefined;
-        if (attachment.type === "image" && imageUrl !== undefined) {
+        if (attachment.type === "image" && imageUrl) {
           return (
             <button
               key={attachment.id}
               type="button"
-              onClick={() => handleOpenImageAttachment(attachment.id)}
+              onClick={() => void handleOpenImageAttachment(attachment.id)}
               className="cursor-pointer overflow-hidden rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-rail)] hover:border-[var(--ink-secondary)]"
             >
               <img
-                src={imageUrl}
+                key={String(imageUrl.retried)}
+                src={imageUrl.relativeUrl}
+                onError={() => {
+                  if (!imageUrl.retried) void loadImage(attachment, true);
+                  else setUrlsById((prev) => ({ ...prev, [attachment.id]: null }));
+                }}
                 alt={attachment.name}
                 className="h-20 w-24 object-cover"
                 loading="lazy"
@@ -134,13 +169,17 @@ export const MessageAttachments = memo(function MessageAttachments({
             </span>
           </>
         );
-        if (downloadFiles && attachment.type === "file") {
+        if (attachment.type === "image" || (downloadFiles && attachment.type === "file")) {
           return (
             <button
               key={attachment.id}
               type="button"
               title={attachment.name}
-              onClick={() => void downloadFile(attachment)}
+              onClick={() =>
+                void (attachment.type === "image"
+                  ? handleOpenImageAttachment(attachment.id)
+                  : downloadFile(attachment))
+              }
               className={`${attachmentClassName} cursor-pointer hover:border-[var(--ink-secondary)]`}
             >
               {label}

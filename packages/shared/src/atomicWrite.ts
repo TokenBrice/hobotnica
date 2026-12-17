@@ -37,6 +37,8 @@ const isUnsupportedSync = (error: PlatformError.PlatformError) => {
 export const writeFileStringAtomically = (input: {
   readonly filePath: string;
   readonly contents: string | Iterable<string>;
+  /** Called after rename, before directory sync, with the original file identity when available. */
+  readonly onCommit?: (info: FileSystem.File.Info | undefined) => void;
 }) =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -60,7 +62,7 @@ export const writeFileStringAtomically = (input: {
       // One write-only handle: a reopen fails when the umask or the chmod drops access.
       // Without the sync, a crash soon after the rename can leave the target empty.
       // Closed before the rename, which Windows refuses for open files.
-      yield* Effect.scoped(
+      const info = yield* Effect.scoped(
         Effect.gen(function* () {
           const file = yield* fs.open(tempPath, { flag: "w" });
           const encoder = new TextEncoder();
@@ -84,10 +86,16 @@ export const writeFileStringAtomically = (input: {
             yield* fs.chmod(tempPath, yield* replacedMode(fs, targetPath));
           }
           yield* file.sync;
+          // A stat of the destination after rename can observe someone else's replacement.
+          if (input.onCommit) return yield* file.stat.pipe(Effect.orElseSucceed(() => undefined));
+          return undefined;
         }),
       );
+      const rename = fs
+        .rename(tempPath, targetPath)
+        .pipe(Effect.tap(() => Effect.sync(() => input.onCommit?.(info))));
       if (platform !== "win32") {
-        yield* fs.rename(tempPath, targetPath);
+        yield* rename;
         // Persists the rename. A directory without read access cannot be opened to sync, and
         // replacing in one needs only write and search access, so that save stands.
         return yield* fs.open(targetDirectory, { flag: "r" }).pipe(
@@ -113,7 +121,7 @@ export const writeFileStringAtomically = (input: {
         Effect.option,
       );
       const before = yield* targetVersion;
-      const firstAttempt = yield* Effect.result(fs.rename(tempPath, targetPath));
+      const firstAttempt = yield* Effect.result(rename);
       if (Result.isSuccess(firstAttempt)) return;
       const lockError = firstAttempt.failure;
       if (!isWindowsRenameLock(lockError) || Option.isNone(before) || before.value.readOnly) {
@@ -123,7 +131,7 @@ export const writeFileStringAtomically = (input: {
         yield* Effect.sleep(LOCKED_RENAME_RETRY_DELAY);
         const current = yield* targetVersion;
         if (Option.isNone(current) || current.value.id !== before.value.id) break;
-        const attempt = yield* Effect.result(fs.rename(tempPath, targetPath));
+        const attempt = yield* Effect.result(rename);
         if (Result.isSuccess(attempt)) return;
         if (!isWindowsRenameLock(attempt.failure)) return yield* attempt.failure;
       }

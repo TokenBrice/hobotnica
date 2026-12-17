@@ -80,6 +80,7 @@ interface FindPayload extends FindRow {
   readonly runId: OrchestrationV2TurnItem["runId"];
   readonly type: OrchestrationV2TurnItem["type"];
   readonly emptyText: boolean;
+  readonly toolText?: string;
 }
 interface FindDocument extends FindRow {
   readonly entryId: string;
@@ -330,7 +331,10 @@ function resultForPage(
 }
 
 export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
-  readIndex: (threadId: ThreadId) => Effect.Effect<
+  readIndex: (
+    threadId: ThreadId,
+    includeMessageTools: boolean,
+  ) => Effect.Effect<
     readonly (Omit<FindRow, "position"> & {
       readonly item: Pick<OrchestrationV2TurnItem, "type" | "runId"> & {
         readonly messageTool?: boolean;
@@ -380,10 +384,10 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
       empty_text: number | null;
     }>`
       SELECT item.thread_id, item.turn_item_id, item.payload_json,
-        COALESCE(json_extract(item.payload_json, '$.messageId'), item.turn_item_id) AS entry_id,
-        json_extract(item.payload_json, '$.runId') AS run_id,
-        json_extract(item.payload_json, '$.type') AS item_type,
-        json_extract(item.payload_json, '$.text') = '' AS empty_text
+        CASE WHEN item.type = 'dynamic_tool' THEN item.turn_item_id
+          ELSE COALESCE(json_extract(item.payload_json, '$.messageId'), item.turn_item_id) END AS entry_id,
+        item.run_id, item.type AS item_type,
+        CASE WHEN item.type = 'assistant_message' THEN json_extract(item.payload_json, '$.text') = '' END AS empty_text
       FROM orchestration_v2_projection_turn_items AS item
       JOIN json_each(${sources}) AS wanted
         ON item.thread_id = json_extract(wanted.value, '$.threadId')
@@ -513,17 +517,15 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
           sourceThreadIds: rendered.sourceThreadIds,
         };
       }
-      const index = yield* readIndex(threadId);
+      const index = yield* readIndex(threadId, input.includeMessageTools === true);
       const sourceThreadIds = [...new Set([threadId, ...index.map((row) => row.sourceThreadId)])];
       const sequence = yield* readRevision(sourceThreadIds);
       const candidates = index
         .map((row, position) => ({ ...row, position }))
-        .filter(
-          (row) =>
-            (input.includeMessageTools && row.item.messageTool) ||
-            ["user_message", "assistant_message", "proposed_plan", "user_input_request"].includes(
-              row.item.type,
-            ),
+        .filter((row) =>
+          ["user_message", "assistant_message", "proposed_plan", "user_input_request"].includes(
+            row.item.type,
+          ),
         );
       const loadAll = Effect.fnUntraced(function* (rows: readonly FindRow[]) {
         const loaded: FindPayload[] = [];
@@ -533,7 +535,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         return loaded;
       });
       const payloads = yield* loadAll(candidates);
-      // Only runs with an empty reply can hide its fallback, so other tool payloads stay unread.
+      // An empty reply needs its run's embedded results even when tool search is off.
       const emptyReplyRunIds = new Set(
         payloads.flatMap((row) =>
           row.type === "assistant_message" && row.emptyText && row.runId !== null
@@ -547,11 +549,20 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
           .filter(
             (row) =>
               row.item.type === "dynamic_tool" &&
-              row.item.runId !== null &&
-              emptyReplyRunIds.has(row.item.runId),
+              (row.item.messageTool ||
+                (row.item.runId !== null && emptyReplyRunIds.has(row.item.runId))),
           ),
       );
-      return { payloads, toolPayloads, cwd, sequence, cacheKey, documentKey, sourceThreadIds };
+      return {
+        payloads,
+        toolPayloads,
+        emptyReplyRunIds,
+        cwd,
+        sequence,
+        cacheKey,
+        documentKey,
+        sourceThreadIds,
+      };
     },
     (effect) => sql.withTransaction(effect).pipe(NodeSqliteClient.readOnly),
     (effect, input) =>
@@ -599,14 +610,23 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         // The timeline hides an empty reply's fallback when its run shows an HTML render or MCP app.
         const embeddedResultRunIds = new Set<OrchestrationV2TurnItem["runId"]>();
         for (const payload of toolPayloads) {
-          const { item } = yield* decode(payload);
+          // A substring in a tool input is only a candidate. Validate the tool name,
+          // result envelope and status once, after the batched read releases SQLite.
+          const decoded = yield* decode(payload).pipe(Effect.orElseSucceed(() => null));
+          if (decoded?.item.type !== "dynamic_tool") continue;
+          const { item } = decoded;
           if (
-            item?.type === "dynamic_tool" &&
+            item.runId !== null &&
+            data.emptyReplyRunIds?.has(item.runId) &&
             ((item.status === "completed" && htmlRenderFromToolItem(item)) ||
               mcpAppFromToolItem(item))
           )
             embeddedResultRunIds.add(item.runId);
+          const tool = input.includeMessageTools ? conversationToolContent(item) : undefined;
+          if (tool !== undefined)
+            payloads.push({ ...payload, hydrated: item, toolText: tool.text });
         }
+        if (toolPayloads.length > 0) payloads.sort((a, b) => a.position - b.position);
         const rows =
           data.rendered ??
           payloads.filter(
@@ -623,14 +643,10 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
             rendered = row;
           } else {
             const decoded = yield* decode(row);
-            const tool =
-              decoded.item.type === "dynamic_tool"
-                ? conversationToolContent(decoded.item)
-                : undefined;
             const key = textKey(decoded.item, cwd, input.skills ?? [], input.theme);
             const segments =
-              tool !== undefined
-                ? [tool.text]
+              row.toolText !== undefined
+                ? [row.toolText]
                 : decoded.item.type === "assistant_message" &&
                     decoded.item.text === "" &&
                     embeddedResultRunIds.has(decoded.item.runId)
@@ -646,7 +662,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
               updatedAt: decoded.item.updatedAt,
               messageId: "messageId" in decoded.item ? decoded.item.messageId : null,
               segments,
-              sourceLength: tool?.text.length ?? key.text.length,
+              sourceLength: row.toolText?.length ?? key.text.length,
             };
           }
           const document = {

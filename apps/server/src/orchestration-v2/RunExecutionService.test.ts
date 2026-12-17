@@ -2895,26 +2895,41 @@ it.effect("refreshes pull requests after a provider stream exits with an error",
 it.effect("records a provider's input rejection at turn start in the terminal error", () =>
   Effect.gen(function* () {
     const rejection = "goal objective must be at most 4000 characters";
-    const { written, observed } = yield* captureRootRunTermination({
+    let starts = 0;
+    let writes = 0;
+    const firstWrite = yield* Deferred.make<void>();
+    const run = yield* captureRootRunTermination({
       key: "start-failure:input-rejected",
+      beforeTerminalWrite: () =>
+        ++writes === 1
+          ? Deferred.succeed(firstWrite, undefined).pipe(Effect.andThen(Effect.die("disk full")))
+          : Effect.succeed(true),
       shouldFinalizeRun: () => Effect.succeed(true),
       events: () => Stream.never,
       afterStart: (closed) => Deferred.succeed(closed, undefined),
       startTurn: (turnInput) =>
-        Effect.fail(
-          new ProviderAdapter.ProviderAdapterTurnStartError({
-            driver,
-            threadId: turnInput.threadId,
-            providerThreadId: turnInput.providerThread.id,
-            runId: turnInput.runId,
-            cause: new CodexAppServerRequestError({
-              code: -32600,
-              errorMessage: rejection,
-              method: "thread/goal/set",
+        Effect.suspend(() => {
+          starts++;
+          return Effect.fail(
+            new ProviderAdapter.ProviderAdapterTurnStartError({
+              driver,
+              threadId: turnInput.threadId,
+              providerThreadId: turnInput.providerThread.id,
+              runId: turnInput.runId,
+              cause: new CodexAppServerRequestError({
+                code: -32600,
+                errorMessage: rejection,
+                method: "thread/goal/set",
+              }),
             }),
-          }),
-        ),
-    });
+          );
+        }),
+    }).pipe(Effect.forkChild);
+    yield* Deferred.await(firstWrite);
+    yield* TestClock.adjust("1 second");
+    const { written, observed } = yield* Fiber.join(run);
+    assert.equal(starts, 1);
+    assert.equal(writes, 2);
     assert.deepEqual(observed, ["run:failed", "pull-requests-refreshed"]);
     const error = written.find((item) => item.type === "error");
     assert.include(error?.failure.message ?? "", rejection);

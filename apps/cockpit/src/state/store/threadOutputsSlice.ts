@@ -1,7 +1,7 @@
 import { applyCommandOutputFrame, commandOutputKey } from "./commandOutput.ts";
 import type { StoreContext } from "./context.ts";
 import { KeyedRpcStreamPool } from "./keyedRpcStreamPool.ts";
-import { isTerminalWorktreePhase } from "./storeHelpers.ts";
+import { isTerminalWorktreePhase, omitKey } from "./storeHelpers.ts";
 import { compareIsoTimestamps } from "../valueHelpers.ts";
 import type { CockpitStoreState, SubscribeWorktreeSetupOptions } from "./types.ts";
 
@@ -133,7 +133,10 @@ export function createThreadOutputsSlice(ctx: StoreContext) {
         }
         if (snapshot !== null && desired !== undefined) desired.waitingForStart = false;
         set((state) => ({
-          worktreeSetupByThreadId: { ...state.worktreeSetupByThreadId, [threadId]: snapshot },
+          worktreeSetupByThreadId:
+            snapshot === null
+              ? omitKey(state.worktreeSetupByThreadId, threadId)
+              : { ...state.worktreeSetupByThreadId, [threadId]: snapshot },
         }));
         if (isTerminal) worktreeSetups.drop(threadId);
       },
@@ -164,6 +167,14 @@ export function createThreadOutputsSlice(ctx: StoreContext) {
     commandOutputs,
     worktreeSetups,
     subscribeWorktreeSetup,
+    releaseWorktreeSetup: (threadId: string) => {
+      worktreeSetups.drop(threadId);
+      if (Object.hasOwn(ctx.get().worktreeSetupByThreadId, threadId)) {
+        set((state) => ({
+          worktreeSetupByThreadId: omitKey(state.worktreeSetupByThreadId, threadId),
+        }));
+      }
+    },
     /**
      * Closes every output stream. Keep references only when a reconnect will reattach the existing panes.
      */

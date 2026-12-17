@@ -17,6 +17,7 @@ import type {
   ThreadId,
 } from "@hobotnica/contracts";
 import { writeFileStringAtomically } from "@hobotnica/shared/atomicWrite";
+import { withLogRotationLock } from "@hobotnica/shared/logging";
 import { resolveWorktreeCleanup } from "@hobotnica/shared/projectSettings";
 import { resolveWorktreeHobotnicaHome } from "@hobotnica/shared/devHome";
 import { makeDrainableWorker } from "./lib/DrainableWorker.ts";
@@ -75,10 +76,16 @@ const decodeCleanupThread = Schema.decodeUnknownEffect(
 const decodeCleanupSession = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2ProviderSessionJson),
 );
+const WorktreeAdmin = Schema.Struct({
+  adminDir: Schema.String,
+  identity: Schema.optional(Schema.String),
+});
+const WorktreeLeftover = Schema.Struct({
+  ...WorktreeAdmin.fields,
+  entry: StorageCleanupReportEntry,
+});
 const decodeWorktreeLeftovers = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(
-    Schema.Array(Schema.Struct({ adminDir: Schema.String, entry: StorageCleanupReportEntry })),
-  ),
+  Schema.fromJsonString(Schema.Array(WorktreeLeftover)),
 );
 // pnpm 11 writes this file as JSON, older versions as YAML.
 const decodePnpmModulesManifest = Schema.decodeUnknownEffect(
@@ -395,14 +402,21 @@ export const make = Effect.gen(function* () {
   );
 
   const measureWorktree = Effect.fn("storageCleanup.measureWorktree")(
-    function* (worktreePath: string, inspectRepositories: boolean | "plain-folder" = false) {
+    function* (
+      worktreePath: string,
+      inspectRepositories: boolean | "plain-folder" | "markers-only" = false,
+    ) {
       const root = yield* fs.realPath(worktreePath);
-      const skipped = yield* sharedPnpmVirtualStore(root);
+      const markersOnly = inspectRepositories === "markers-only";
+      const skipped = markersOnly ? null : yield* sharedPnpmVirtualStore(root);
       const incomplete = { bytes: null, reason: "worktree could not be fully inspected" };
       // A plain folder is not a checkout, so a repository at its root counts like one below it.
       const repositories = new Set(inspectRepositories === "plain-folder" ? [] : [pathKey(root)]);
       const moduleStores: string[] = [];
-      if (inspectRepositories === true && (yield* fs.exists(path.join(root, ".gitmodules")))) {
+      if (
+        (inspectRepositories === true || markersOnly) &&
+        (yield* fs.exists(path.join(root, ".gitmodules")))
+      ) {
         const submodules = yield* git.execute({
           operation: "StorageCleanup.nestedRepositories",
           cwd: root,
@@ -464,15 +478,15 @@ export const make = Effect.gen(function* () {
             const empty = { target, bytes: 0, names: [], children: [] };
             const inStore = skipped !== null && (target === skipped || inside(skipped, target));
             if (inStore && !inspectRepositories) return empty;
-            const stat = yield* fs.lstat(target);
-            if (stat.type === "SymbolicLink") return empty;
+            // The final pass only queues directories from readdir, avoiding a second stat per file.
+            const stat = markersOnly ? null : yield* fs.lstat(target);
+            if (stat?.type === "SymbolicLink") return empty;
             if ((yield* fs.realPath(target)) !== target) return null;
-            if (stat.type === "Directory") {
-              if (!inStore) {
+            if (stat === null || stat.type === "Directory") {
+              if (!inStore && !markersOnly) {
                 const names = yield* fs.readDirectory(target);
                 return { target, bytes: 0, names, children: names };
               }
-              // The store is excluded from reclaimed bytes; only walk its directories.
               const dirents = yield* Effect.tryPromise({
                 try: () => NodeFSP.readdir(target, { withFileTypes: true }),
                 catch: (cause) => new WorktreeDirectoryReadError({ cause }),
@@ -939,12 +953,7 @@ export const make = Effect.gen(function* () {
     Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed("[]")),
     Effect.flatMap(decodeWorktreeLeftovers),
   );
-  const writeLeftovers = (
-    leftovers: ReadonlyArray<{
-      readonly adminDir: string;
-      readonly entry: StorageCleanupReportEntry;
-    }>,
-  ) =>
+  const writeLeftovers = (leftovers: ReadonlyArray<typeof WorktreeLeftover.Type>) =>
     leftovers.length === 0
       ? fs.remove(leftoversPath, { force: true })
       : writeFileStringAtomically({
@@ -966,31 +975,44 @@ export const make = Effect.gen(function* () {
       Effect.as(true),
       Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
     );
+  // An inode can be recycled as soon as Git prunes a worktree.
+  const adminIdentity = (info: FileSystem.File.Info) =>
+    info.type === "Directory" && Option.isSome(info.ino) && info.ino.value !== 0n
+      ? `${info.dev}:${info.ino.value}:${Option.getOrNull(info.birthtime)?.getTime() ?? ""}`
+      : undefined;
   const inspectWorktreeLock = Effect.fn("StorageCleanup.inspectWorktreeLock")(
     function* (worktreePath: string) {
       const adminDir = yield* worktreeAdminDir(worktreePath);
       if (yield* metadataExists(path.join(adminDir, "locked")))
-        return { keep: "Git worktree is locked", adminDir: null };
-      return { keep: null, adminDir };
+        return { keep: "Git worktree is locked", admin: null };
+      const identity = adminIdentity(yield* fs.lstat(adminDir));
+      return { keep: null, admin: { adminDir, identity } };
     },
-    Effect.catch((error) => Effect.succeed({ keep: cleanupFailureReason(error), adminDir: null })),
+    Effect.catch((error) => Effect.succeed({ keep: cleanupFailureReason(error), admin: null })),
   );
   const noteLeftover = Effect.fn("StorageCleanup.noteLeftover")(
-    function* (adminDir: string, entry: StorageCleanupReportEntry) {
+    function* (admin: typeof WorktreeAdmin.Type, entry: StorageCleanupReportEntry) {
+      const { adminDir } = admin;
       if (entry.path === null || path.basename(path.dirname(adminDir)) !== "worktrees") return;
       // A removal Git refused keeps its checkout, and the next sweep looks at it again.
       if (yield* fs.exists(entry.path).pipe(Effect.orElseSucceed(() => true))) return;
       if (!(yield* fs.exists(adminDir).pipe(Effect.orElseSucceed(() => true)))) return;
       const others = (yield* readLeftovers).filter((leftover) => leftover.adminDir !== adminDir);
-      yield* writeLeftovers([...others, { adminDir, entry }]);
+      yield* writeLeftovers([...others, { ...admin, entry }]);
     },
     Effect.catch((error) =>
       Effect.logWarning("storage cleanup could not record leftover git metadata", { error }),
     ),
   );
-  const removeLeftover = Effect.fn("StorageCleanup.removeLeftover")(function* (adminDir: string) {
+  const removeLeftover = Effect.fn("StorageCleanup.removeLeftover")(function* ({
+    adminDir,
+    identity,
+  }: typeof WorktreeAdmin.Type) {
     // Pruning by hand frees the name, and a worktree recreated since may have taken it.
-    if (!(yield* metadataExists(adminDir))) return false;
+    const initial = yield* fs
+      .lstat(adminDir)
+      .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+    if (initial === null) return false;
     const gitFile = yield* fs.readFileString(path.join(adminDir, "gitdir")).pipe(
       Effect.map((gitdir) => path.resolve(adminDir, gitdir.trimEnd())),
       Effect.asSome,
@@ -1000,18 +1022,29 @@ export const make = Effect.gen(function* () {
       const current = yield* worktreeAdminDir(path.dirname(gitFile.value));
       if ((yield* fs.realPath(current)) === (yield* fs.realPath(adminDir))) return false;
     }
-    const markers = Option.isNone(gitFile)
-      ? ["locked", "HEAD", "index", "index.lock", ...worktreeOperationMarkers]
-      : ["locked"];
+    const refuse = (detail: string) =>
+      new GitCommandError({
+        operation: "StorageCleanup.removeLeftover",
+        command: "git worktree remove",
+        cwd: adminDir,
+        detail,
+      });
+    // A dangling backlink alone cannot distinguish legacy leftovers from offline checkouts.
+    const markers =
+      identity === undefined || Option.isNone(gitFile)
+        ? ["locked", "HEAD", "index", "index.lock", ...worktreeOperationMarkers]
+        : ["locked"];
     for (const marker of markers) {
       if (yield* metadataExists(path.join(adminDir, marker)))
-        return yield* new GitCommandError({
-          operation: "StorageCleanup.removeLeftover",
-          command: "git worktree remove",
-          cwd: adminDir,
-          detail: `Git metadata still contains ${marker}.`,
-        });
+        return yield* refuse(`Git metadata still contains ${marker}.`);
     }
+    const current = yield* fs.lstat(adminDir);
+    if (
+      current.type !== "Directory" ||
+      adminIdentity(current) !== adminIdentity(initial) ||
+      (identity !== undefined && adminIdentity(current) !== identity)
+    )
+      return yield* refuse("Git metadata directory has changed.");
     yield* fs.remove(adminDir, { recursive: true });
     return true;
   });
@@ -1022,7 +1055,7 @@ export const make = Effect.gen(function* () {
     const remaining: Array<(typeof leftovers)[number]> = [];
     for (const leftover of leftovers) {
       const { adminDir, entry } = leftover;
-      const failure = yield* removeLeftover(adminDir).pipe(
+      const failure = yield* removeLeftover(leftover).pipe(
         Effect.map((removed) => {
           if (removed)
             entries.push({
@@ -1171,7 +1204,7 @@ export const make = Effect.gen(function* () {
         if (submodules.reason !== null)
           return { keep: submodules.reason, force: submodules.force, bytes };
         const lock = yield* inspectWorktreeLock(checkoutPath);
-        if (lock.adminDir === null) return { keep: lock.keep, force: false, bytes };
+        if (lock.admin === null) return { keep: lock.keep, force: false, bytes };
         if (submodules.force) {
           const changes = yield* localChangesReason(checkoutPath, rules);
           if (changes !== null) return { keep: changes, force: false, bytes };
@@ -1189,7 +1222,7 @@ export const make = Effect.gen(function* () {
           keep: null,
           force: submodules.force,
           bytes,
-          adminDir: lock.adminDir,
+          admin: lock.admin,
         };
       },
       Effect.catch((error) =>
@@ -1197,7 +1230,7 @@ export const make = Effect.gen(function* () {
           keep: cleanupFailureReason(error),
           force: false,
           bytes: null,
-          adminDir: undefined,
+          admin: undefined,
         }),
       ),
     );
@@ -1571,7 +1604,7 @@ export const make = Effect.gen(function* () {
               if (blockedSinceLease !== null) return keep(blockedSinceLease);
               if (yield* settingsChangedSinceCheck) return keep("settings changed since check");
               const checkoutBytes = new Map<string, number | null>();
-              const adminDirs = new Map<string, string>();
+              const admins = new Map<string, typeof WorktreeAdmin.Type>();
               // Each checkout passes the checks a single worktree does, or it stays.
               const result = yield* taskFolders.remove({
                 root: taskFolder.root,
@@ -1584,10 +1617,10 @@ export const make = Effect.gen(function* () {
                     settings,
                     settingsChangedSinceCheck,
                   ).pipe(
-                    Effect.tap(({ bytes, adminDir }) =>
+                    Effect.tap(({ bytes, admin }) =>
                       Effect.sync(() => {
                         checkoutBytes.set(checkout.worktreePath, bytes);
-                        if (adminDir !== undefined) adminDirs.set(checkout.worktreePath, adminDir);
+                        if (admin !== undefined) admins.set(checkout.worktreePath, admin);
                       }),
                     ),
                     Effect.provideService(FileSystem.FileSystem, fs),
@@ -1608,9 +1641,9 @@ export const make = Effect.gen(function* () {
                   path: keptCheckout.path,
                   reason: sentence(keptCheckout.reason),
                 });
-                const adminDir = adminDirs.get(keptCheckout.path);
-                if (adminDir !== undefined)
-                  yield* noteLeftover(adminDir, { ...entry, path: keptCheckout.path });
+                const admin = admins.get(keptCheckout.path);
+                if (admin !== undefined)
+                  yield* noteLeftover(admin, { ...entry, path: keptCheckout.path });
               }
               if (result.kept.length > 0 && deleted && settings.worktreeOnDelete)
                 kept.push(worktreePath);
@@ -1789,13 +1822,15 @@ export const make = Effect.gen(function* () {
         if (changes !== null) return keep(changes);
         const blocked = yield* blockedSinceCheck();
         if (blocked !== null) return keep(blocked);
-        // Inspect before the lease; provider startup must not wait for directory traversal.
+        // Keep the full size measurement outside the lease so provider startup need not wait for it.
         const inspection = yield* measureWorktree(worktreePath, true);
         if (inspection.reason !== null) return keep(inspection.reason);
         const bytes = inspection.bytes;
         yield* withRemovalLease(
           worktreePath,
           Effect.gen(function* () {
+            const finalInspection = yield* measureWorktreeBounded(worktreePath, "markers-only");
+            if (finalInspection.reason !== null) return keep(finalInspection.reason);
             const pathReason = yield* worktreePathReason(worktreePath);
             if (pathReason !== null) return keep(pathReason);
             const blockedWhileMeasuring = yield* blockedSinceCheck();
@@ -1818,7 +1853,7 @@ export const make = Effect.gen(function* () {
             }
             const repository = yield* worktreeRepository(worktreePath);
             const lock = yield* inspectWorktreeLock(worktreePath);
-            if (lock.adminDir === null) return keep(lock.keep);
+            if (lock.admin === null) return keep(lock.keep);
             // Forced removal already discards local files; do not widen its final-check window.
             if (settings.worktreeKeepWhen === "tracked-changes" && !submodules.force)
               yield* cleanupGit(worktreePath, ["clean", "-ffdx"], "git clean");
@@ -1830,7 +1865,7 @@ export const make = Effect.gen(function* () {
               force: submodules.force,
               execute: git.execute,
               run: (args) => cleanupGit(repository, [...args], "git worktree remove"),
-            }).pipe(Effect.tapError(() => noteLeftover(lock.adminDir, entry)));
+            }).pipe(Effect.tapError(() => noteLeftover(lock.admin, entry)));
             entries.push({ ...entry, outcome: "removed", reason: sentence(removalReason), bytes });
             yield* gitManager.invalidateStatus(project.workspaceRoot);
             // Preserve branch/path so ProviderTurnStartService can recreate the checkout on resume.
@@ -1927,6 +1962,26 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  const removeRotatedLog = Effect.fn("StorageCleanup.removeRotatedLog")(
+    function* (target: string, expected: FileSystem.File.Info) {
+      if (Option.isNone(expected.ino) || expected.ino.value === 0n) return false;
+      if ((yield* fs.realPath(target)) !== target) return false;
+      const current = yield* fs.lstat(target);
+      if (
+        current.type !== "File" ||
+        current.dev !== expected.dev ||
+        Option.getOrNull(current.ino) !== expected.ino.value ||
+        Option.getOrNull(current.mtime)?.getTime() !== Option.getOrNull(expected.mtime)?.getTime()
+      )
+        return false;
+      yield* fs.remove(target);
+      return true;
+    },
+    Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
+    Effect.uninterruptible,
+    withLogRotationLock,
+  );
+
   const cleanFiles = Effect.fn("StorageCleanup.cleanFiles")(function* (
     root: string,
     days: number | null,
@@ -1945,9 +2000,15 @@ export const make = Effect.gen(function* () {
       for (const name of yield* fs.readDirectory(directory)) {
         const target = path.join(directory, name);
         if (!inside(realRoot, target)) continue;
-        const stat = yield* fs.lstat(target);
-        if (stat.type === "SymbolicLink") continue;
-        if ((yield* fs.realPath(target)) !== target) continue;
+        const stat = yield* rotatedLogs
+          ? fs
+              .lstat(target)
+              .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)))
+          : fs.lstat(target);
+        if (stat === null || stat.type === "SymbolicLink") continue;
+        // For logs the canonical path is checked under the rotation lock.
+        if ((!rotatedLogs || stat.type === "Directory") && (yield* fs.realPath(target)) !== target)
+          continue;
         if (
           stat.type === "Directory" &&
           (rotatedLogs || (directory === realRoot && isBrowserArtifactThreadDirectoryName(name)))
@@ -1959,7 +2020,9 @@ export const make = Effect.gen(function* () {
             const current = (yield* settingsService.getSettings).storageCleanup;
             if ((rotatedLogs ? current.logsAfterDays : current.browserArtifactsAfterDays) !== days)
               return;
-            yield* fs.remove(target);
+            if (rotatedLogs) {
+              if (!(yield* removeRotatedLog(target, stat))) continue;
+            } else yield* fs.remove(target);
             removed.files++;
             removed.bytes += Number(stat.size);
           }

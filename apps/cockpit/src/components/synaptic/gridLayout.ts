@@ -3,7 +3,7 @@ import type {
   WireProviderStatus,
   WireServerSettings,
 } from "@hobotnica/contracts/cockpitWireTypes";
-import { usageWindowsForModel } from "@hobotnica/shared/usageWindows";
+import { usageWindowsForModel, nativeModelUsage } from "@hobotnica/shared/usageWindows";
 import type { CockpitRpcConnectionState } from "../../wire/rpcClient.ts";
 import {
   dedupeWarnings,
@@ -129,37 +129,6 @@ export interface FailoverHop<TEntry extends FailoverChainEntry = FailoverChainEn
   readonly activeInChain: boolean;
 }
 
-/**
- * Mirrors server `usageHeadroom`: automatic 429 failover requires live native provider usage
- * windows (never unknown, refresh-failed, expired, or display-only Caelestia dashboard readings).
- */
-function nativeModelHeadroom(
-  provider: WireProviderStatus,
-  now: number,
-  model?: string,
-): NativeFailoverHeadroom {
-  const limits = provider.usageLimits;
-  if (!limits || limits.unavailable || limits.lastProbeFailed) return "unknown";
-  if (limits.zeroSpendCap) return "exhausted";
-  const windows = usageWindowsForModel(limits.windows, provider, model);
-  if (
-    windows.some((window) => {
-      const reset = window.resetsAt !== undefined ? Date.parse(window.resetsAt) : Number.NaN;
-      return window.usedPercent >= 100 && (!Number.isFinite(reset) || reset > now);
-    })
-  ) {
-    return "exhausted";
-  }
-  return windows.some((window) => window.usedPercent < 100) &&
-    windows.every((window) => {
-      if (window.resetsAt === undefined) return true;
-      const reset = Date.parse(window.resetsAt);
-      return Number.isFinite(reset) && reset > now;
-    })
-    ? "available"
-    : "unknown";
-}
-
 function hasDistinctSameInstanceWindow(
   provider: WireProviderStatus,
   sourceModel: string | null,
@@ -272,7 +241,7 @@ export function buildFailoverChain<TEntry extends FailoverChainEntry>({
     const assessment = assessProviderCapacity(entry, now, connectionState, {
       model: model ?? undefined,
     });
-    const nativeHeadroom = nativeModelHeadroom(entry.provider, now, model ?? undefined);
+    const nativeHeadroom = nativeModelUsage(entry.provider, now, model ?? undefined).headroom;
     const exhausted =
       entry.health === "ok" &&
       (nativeHeadroom === "exhausted" ||

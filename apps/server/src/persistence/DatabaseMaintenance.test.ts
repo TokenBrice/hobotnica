@@ -98,7 +98,22 @@ it.layer(DatabaseMaintenance.layer.pipe(Layer.provideMerge(NodeServices.layer)))
         const maintenance = yield* DatabaseMaintenance.DatabaseMaintenance;
         const db = path.join(yield* fs.makeTempDirectoryScoped(), "statev2.sqlite");
         const storage = NodeSqliteClient.layer({ filename: db });
-        yield* runMigrations({ toMigrationInclusive: 10 }).pipe(Effect.provide(storage));
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* runMigrations({ toMigrationInclusive: 10 });
+          yield* sql`
+            INSERT INTO orchestration_v2_projection_threads
+              (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at, updated_at, payload_json)
+            VALUES ('child', 'project', 'Child', 'codex', 'full-access', 'default', '1960-01-01', '1960-01-01',
+              '{"settledAt":"1960-01-01T00:00:00Z","lineage":{"parentThreadId":"parent","relationshipToParent":"subagent"}}')
+          `;
+          yield* sql`
+            INSERT INTO orchestration_v2_projection_turn_items
+              (turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json)
+            VALUES ('item', 'child', 1, 'command_execution', 'completed', '1960-01-01',
+              json_object('type', 'command_execution', 'output', ${"x".repeat(16384)}))
+          `;
+        }).pipe(Effect.provide(storage));
         yield* maintenance.compact(db);
         const tables = yield* Effect.flatMap(
           SqlClient.SqlClient,
@@ -107,6 +122,14 @@ it.layer(DatabaseMaintenance.layer.pipe(Layer.provideMerge(NodeServices.layer)))
         `,
         ).pipe(Effect.provide(storage));
         assert.deepEqual(tables, []);
+        const output = yield* Effect.flatMap(
+          SqlClient.SqlClient,
+          (sql) => sql`
+          SELECT octet_length(payload_json ->> '$.output') AS bytes
+          FROM orchestration_v2_projection_turn_items WHERE turn_item_id = 'item'
+        `,
+        ).pipe(Effect.provide(storage));
+        assert.deepEqual(output, [{ bytes: 8192 }]);
       }),
     );
 

@@ -8,6 +8,7 @@ import {
   gitCommandContext,
   isRefLockFailure,
 } from "./GitVcsDriverCore.failures.ts";
+import { AutomaticPullTarget } from "./GitVcsDriverCore.process.ts";
 import { branchNameFromHeadRef } from "./GitVcsDriverCore.parsing.ts";
 import type { GitVcsDriverCoreOps, GitVcsDriverCoreSession } from "./GitVcsDriverCore.session.ts";
 
@@ -354,6 +355,17 @@ export function makePushPull({ ops }: GitVcsDriverCoreSession) {
       ],
       { concurrency: 2 },
     );
+    const expected = yield* AutomaticPullTarget;
+    const changed = () =>
+      new GitCommandError({
+        ...gitCommandContext({
+          operation: "GitVcsDriver.pullCurrentBranch",
+          cwd,
+          args: ["pull", "--ff-only"],
+        }),
+        detail: "The checkout changed before the pull.",
+      });
+    if (expected && refName !== expected.branch) return yield* changed();
     let upstreamRef = currentUpstreamRef;
     // `@{upstream}` needs the tracking ref, which an unborn branch's first pull has not fetched.
     if (upstreamRef === null && refName) {
@@ -402,6 +414,48 @@ export function makePushPull({ ops }: GitVcsDriverCoreSession) {
     if (remote) {
       yield* ops.waitForStatusFetchBeforePull(cwd, remote, () => fetchedUpstreamOnly);
     }
+    if (expected) {
+      // Split fetch from fast-forward so the last checkout proof follows all network work.
+      const mergeRef = yield* ops.readConfigValue(cwd, `branch.${refName}.merge`);
+      if (!remote || !mergeRef?.startsWith("refs/heads/")) return yield* changed();
+      fetchedUpstreamOnly = true;
+      yield* ops.runGit(
+        "GitVcsDriver.pullCurrentBranch.fetch",
+        cwd,
+        ["fetch", "--", remote, mergeRef],
+        { timeoutMs: null, appendTruncationMarker: true },
+      );
+      const { commitSha } = yield* ops.resolveCommit({ cwd, revision: `${refName}@{upstream}` });
+      const status = yield* ops.runGitStdout("GitVcsDriver.pullCurrentBranch.recheck", cwd, [
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "-z",
+        "--untracked-files=normal",
+        "--ignore-submodules=none",
+      ]);
+      const records = status.split("\0");
+      if (
+        !records.includes(`# branch.head ${expected.branch}`) ||
+        !records.includes(`# branch.oid ${expected.oid}`) ||
+        !records.includes(`# branch.upstream ${upstreamRef}`) ||
+        records.some((record) => record !== "" && !record.startsWith("# "))
+      )
+        return yield* changed();
+      yield* ops.runGit(
+        "GitVcsDriver.pullCurrentBranch.merge",
+        cwd,
+        ["merge", "--ff-only", "--no-autostash", "--", commitSha],
+        { timeoutMs: null, appendTruncationMarker: true },
+      );
+      return {
+        status: commitSha === expected.oid ? ("skipped_up_to_date" as const) : ("pulled" as const),
+        refName,
+        upstreamRef,
+      };
+    }
+    if ((yield* ops.readCurrentBranch("GitVcsDriver.pullCurrentBranch.recheck", cwd)) !== refName)
+      return yield* changed();
     const beforeSha = yield* ops
       .runGitStdout("GitVcsDriver.pullCurrentBranch.beforeSha", cwd, ["rev-parse", "HEAD"], true)
       .pipe(Effect.map((stdout) => stdout.trim()));

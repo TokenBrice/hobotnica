@@ -39,6 +39,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import { resolveRuntimeCwd } from "../RuntimePolicy.ts";
 import { makeRootRunScope } from "../RunScope.ts";
 import { isActiveRun } from "../CommandPolicy.ts";
 import { isBufferedProviderNotification } from "../NotificationMailbox.ts";
@@ -388,16 +389,17 @@ export const makeRunControl = (ctx: RunControlDeps) => {
         );
       }
       const now = yield* DateTime.now;
-      const resolvedRuntimePolicy = yield* runtimePolicy
-        .resolve({ thread: projection.thread, modelSelection: state.run.modelSelection })
-        .pipe(mapDispatchError(command));
+      const resolvedCwd = yield* resolveRuntimeCwd(runtimePolicy, {
+        thread: projection.thread,
+        modelSelection: state.run.modelSelection,
+      }).pipe(mapDispatchError(command));
       const checkpointScope = yield* makeRootRunScope({
         idAllocator,
         threadId: command.threadId,
         runId: state.run.id,
         rootNodeId: state.rootNode.id,
         providerThreadId: state.providerThread.id,
-        cwd: resolvedRuntimePolicy.cwd ?? projection.thread.worktreePath ?? process.cwd(),
+        cwd: resolvedCwd ?? projection.thread.worktreePath ?? process.cwd(),
         createdAt: now,
       }).pipe(mapDispatchError(command));
       const emitEvent = emit(events, command);

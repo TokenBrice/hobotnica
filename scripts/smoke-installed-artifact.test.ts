@@ -1,5 +1,12 @@
-import { expect, it } from "vite-plus/test";
-import { verifyExternalImports } from "./smoke-installed-artifact.ts";
+import * as NodeChildProcess from "node:child_process";
+import { expect, it, vi } from "vite-plus/test";
+import {
+  stagedEnvironment,
+  stopChildProcess,
+  verifyExternalImports,
+  verifyHttpEndpoint,
+  waitForHttpReady,
+} from "./smoke-installed-artifact.ts";
 
 it("rejects omitted externals even when imports are lazy or use createRequire", () => {
   const source = `
@@ -20,5 +27,78 @@ it("rejects omitted externals even when imports are lazy or use createRequire", 
     expect(() => verifyExternalImports("server.mjs", source, staged)).toThrow(
       `server.mjs imports unstaged runtime dependency ${missing}`,
     );
+  }
+});
+
+it("isolates the staged server and CLI from inherited routing and bootstrap settings", () => {
+  const env = stagedEnvironment(
+    {
+      PATH: "/bin",
+      HOBOTNICA_HOME: "/parent",
+      VITE_DEV_SERVER_URL: "http://localhost:5833",
+      HOBOTNICA_BOOTSTRAP_FD: "3",
+      HOBOTNICA_MODE: "desktop",
+      HOBOTNICA_SERVICE_MANAGED: "1",
+      HOBOTNICA_HOST: "::1",
+      HOBOTNICA_PORT: "13873",
+      HOBOTNICA_AUTO_BOOTSTRAP_PROJECT_FROM_CWD: "1",
+    },
+    "/stage",
+  );
+  expect(env).toEqual({ PATH: "/bin", HOBOTNICA_HOME: "/stage" });
+});
+
+it("rejects redirects instead of verifying a different server's assets", async () => {
+  using _fetch = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async (_url, init) =>
+      init?.redirect === "manual" ? new Response(null, { status: 302 }) : new Response("dev page"),
+    );
+  const url = "http://127.0.0.1:1234";
+  await expect(
+    waitForHttpReady(url, new NodeChildProcess.ChildProcess(), () => ""),
+  ).rejects.toThrow("302");
+  await expect(verifyHttpEndpoint(url, "/")).rejects.toThrow("302");
+});
+
+it("uses the readiness budget through body consumption and bounds later requests independently", async () => {
+  const deadline = new AbortController();
+  const endpoint = new AbortController();
+  using timeout = vi
+    .spyOn(AbortSignal, "timeout")
+    .mockReturnValueOnce(deadline.signal)
+    .mockReturnValue(endpoint.signal);
+  using requests = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementationOnce(async (_url, init) => {
+      const response = new Response("ready");
+      vi.spyOn(response, "arrayBuffer").mockImplementation(async () => {
+        deadline.abort();
+        init?.signal?.throwIfAborted();
+        return new ArrayBuffer(0);
+      });
+      return response;
+    })
+    .mockResolvedValueOnce(new Response("asset"));
+  const url = "http://127.0.0.1:1234";
+  await expect(
+    waitForHttpReady(url, new NodeChildProcess.ChildProcess(), () => "logs"),
+  ).rejects.toThrow("Timed out");
+  expect(timeout).toHaveBeenNthCalledWith(1, 20_000);
+  expect(requests.mock.calls[0]?.[1]?.signal).toBe(deadline.signal);
+  await verifyHttpEndpoint(url, "/asset");
+  expect(requests.mock.calls[1]?.[1]?.signal).toBe(endpoint.signal);
+});
+
+it("clears the shutdown timer when the staged server closes promptly", async () => {
+  vi.useFakeTimers();
+  try {
+    const child = new NodeChildProcess.ChildProcess();
+    const kill = vi.spyOn(child, "kill").mockImplementation(() => child.emit("close", 0, null));
+    await stopChildProcess(child);
+    expect(kill).toHaveBeenCalledExactlyOnceWith("SIGTERM");
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
   }
 });

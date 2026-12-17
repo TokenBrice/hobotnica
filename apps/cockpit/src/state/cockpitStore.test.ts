@@ -20,6 +20,7 @@ import { createCockpitStore } from "./cockpitStore.ts";
 import { createInitialShellState } from "./shellReducer.ts";
 import {
   PERSISTENCE_KEYS,
+  readPersistedBoardOperatorNotes,
   readPersistedDrafts,
   readPersistedNavigation,
   writePersistedNavigation,
@@ -234,6 +235,214 @@ describe("cockpitStore", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("flushes only dirty board notes, including clears, across two windows", () => {
+    const { createStore, storage } = makeStoreHarness();
+    const first = createStore().getState();
+    first.setBoardOperatorNote("a", "old");
+    first.flushUnsavedWork();
+    const second = createStore().getState();
+    first.setBoardOperatorNote("a", "new");
+    first.flushUnsavedWork();
+    second.setBoardOperatorNote("b", "independent");
+    second.flushUnsavedWork();
+    expect(readPersistedBoardOperatorNotes(storage).a?.note).toBe("new");
+    first.clearBoardOperatorNote("a", "new");
+    first.flushUnsavedWork();
+    second.flushUnsavedWork();
+    expect(readPersistedBoardOperatorNotes(storage)).toEqual({
+      b: expect.objectContaining({ note: "independent" }),
+    });
+    first.reset();
+    second.reset();
+  });
+
+  it("suspends shell retries while recovering via HTTP and backs off failed snapshots", async () => {
+    const pending = Promise.withResolvers<never>();
+    const fetchShellSnapshot = vi
+      .fn<NonNullable<CockpitStoreDependencies["fetchShellSnapshot"]>>()
+      .mockReturnValueOnce(pending.promise)
+      .mockRejectedValueOnce(new Error("again"))
+      .mockResolvedValue({
+        schemaVersion: 2,
+        snapshotSequence: 20,
+        projects: [],
+        threads: [],
+        archivedThreads: [],
+      });
+    const { createStore, initialize } = makeStoreHarness({ fetchShellSnapshot });
+    const store = createStore();
+    const ws = await initialize(store);
+    syncLaunchShell(ws);
+    const subscriptions = () => ws.findRequests("orchestration.subscribeShell");
+    const requestId = subscriptions()[0]!.id;
+    ws.receiveJson({ _tag: "Chunk", requestId, values: [{ kind: "snapshot-required" }] });
+    ws.receiveJson({ _tag: "Exit", requestId, exit: { _tag: "Success" } });
+    expect(store.getState().shell.synchronized).toBe(false);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(subscriptions()).toHaveLength(1);
+    expect(fetchShellSnapshot).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(14_000);
+    expect(fetchShellSnapshot.mock.calls[0]![1]?.signal?.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(fetchShellSnapshot).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(fetchShellSnapshot).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(subscriptions()).toHaveLength(2);
+    expect(subscriptions()[1]!.payload.afterSequence).toBe(20);
+    pending.reject(new CockpitHttpError({ status: 401, message: "Late" }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getState().authStatus).toBe("authenticated");
+    expect(store.getState().shell.synchronized).toBe(false);
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: subscriptions()[1]!.id,
+      values: [{ kind: "synchronized" }],
+    });
+    expect(store.getState().shell.synchronized).toBe(true);
+    expect(store.getState().lastError).toBeNull();
+    store.getState().reset();
+  });
+
+  it("keeps a manual selection when a pending thread link resolves", async () => {
+    const pending = Promise.withResolvers<Response>();
+    const fetch = vi.spyOn(globalThis, "fetch").mockReturnValue(pending.promise);
+    const { createStore, initialize } = makeStoreHarness();
+    const store = createStore();
+    try {
+      const ws = await initialize(store);
+      syncLaunchShell(ws);
+      store.getState().openThreadLink("old");
+      expect(fetch).toHaveBeenCalledOnce();
+      store.getState().selectThread("manual");
+      pending.resolve(
+        Response.json({ snapshotSequence: 10, projection: makeCommandProjection("old") }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(store.getState().activeThreadId).toBe("manual");
+    } finally {
+      fetch.mockRestore();
+      store.getState().reset();
+    }
+  });
+
+  it.each(["link", "history", "upload"])(
+    "ignores a late %s 401 after signing back in",
+    async (source) => {
+      const pending = Promise.withResolvers<never>();
+      const { createStore, initialize, sockets } = makeStoreHarness({
+        signInWithToken: async () => ({ authenticated: true, mode: "local" }),
+        fetchThreadHistory: () => pending.promise,
+        uploadAttachmentFile: () => pending.promise,
+      });
+      const store = createStore();
+      const fetch = vi.spyOn(globalThis, "fetch").mockReturnValue(pending.promise);
+      try {
+        const ws = await initialize(store);
+        syncLaunchShell(ws);
+        store.getState().selectThread("manual");
+        let request: Promise<unknown> | undefined;
+        if (source === "history") {
+          store.setState((s) => ({
+            activeThread: { ...s.activeThread, hasMoreHistory: true, historyCursor: "older" },
+          }));
+          request = store.getState().loadOlderHistory();
+        } else if (source === "upload") {
+          request = store.getState().uploadAttachment("manual", new File(["a"], "a.txt"));
+          ws.receiveJson({
+            _tag: "Exit",
+            requestId: ws.findRequests("attachments.createUploadUrl")[0]!.id,
+            exit: { _tag: "Success", value: { attachmentId: "a", relativeUrl: "/upload" } },
+          });
+          await vi.advanceTimersByTimeAsync(0);
+        } else {
+          store.getState().openThreadLink("old");
+          expect(fetch).toHaveBeenCalledOnce();
+        }
+        ws.dropConnection(4401);
+        await store.getState().signInWithToken("token");
+        const next = sockets.at(-1)!;
+        next.open();
+        syncLaunchShell(next);
+        const failure = new CockpitHttpError({ status: 401, message: "Expired" });
+        pending.reject(failure);
+        if (request) await expect(request).rejects.toBe(failure);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(store.getState().authStatus).toBe("authenticated");
+        expect(store.getState().activeThreadId).toBe("manual");
+        expect(store.getState().activeThread.loadingOlderHistory).toBe(false);
+        expect(next.readyState).toBe(1);
+      } finally {
+        fetch.mockRestore();
+        store.getState().reset();
+      }
+    },
+  );
+
+  it("keeps live updates and removals ahead of stale rows in the same settled page", async () => {
+    const { createStore, initialize } = makeStoreHarness();
+    const store = createStore();
+    const ws = await initialize(store);
+    const requestId = ws.findRequests("orchestration.subscribeShell")[0]!.id;
+    const older = (id: string) =>
+      makeThreadShell(id, { settledOverride: "settled", settledAt: "2026-10-01T00:00:00.000Z" });
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId,
+      values: [
+        {
+          kind: "snapshot",
+          snapshot: {
+            schemaVersion: 2,
+            snapshotSequence: 100,
+            projects: [],
+            threads: [],
+            archivedThreads: [],
+            olderSettled: {
+              before: T0,
+              asOfSequence: 100,
+              counts: [{ projectId: "proj-1", count: 3 }],
+            },
+          },
+        },
+      ],
+    });
+    const load = store.getState().loadOlderSettledThreads();
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId,
+      values: [
+        { kind: "thread.removed", location: "active", sequence: 102, threadId: "gone" },
+        {
+          kind: "thread.updated",
+          location: "active",
+          sequence: 103,
+          thread: makeThreadShell("changed", { title: "newer" }),
+        },
+      ],
+    });
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: ws.findRequests("orchestration.getOlderSettledThreads")[0]!.id,
+      exit: {
+        _tag: "Success",
+        value: {
+          snapshotSequence: 101,
+          threads: ["gone", "changed", "untouched"].map(older),
+          counts: [],
+          nextCursor: null,
+        },
+      },
+    });
+    await load;
+    const { threadsById, olderSettledCursor } = store.getState().shell;
+    expect(threadsById.gone).toBeUndefined();
+    expect(threadsById.changed?.title).toBe("newer");
+    expect(threadsById.untouched).toBeDefined();
+    expect(olderSettledCursor).toBeNull();
+    store.getState().reset();
   });
 
   it.each([false, true])(
@@ -1461,7 +1670,16 @@ describe("cockpitStore", () => {
         },
       ],
     });
-    expect(store.getState().worktreeSetupByThreadId["thread-wt-2"]?.phase).toBe("running");
+    const running = store.getState().worktreeSetupByThreadId["thread-wt-2"];
+    expect(running?.phase).toBe("running");
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: wtReq.id,
+      values: [{ ...running, phase: "done", endedAt: T0, sequence: 2 }],
+    });
+    expect(store.getState().worktreeSetupByThreadId["thread-wt-2"]?.phase).toBe("done");
+    store.getState().selectThread("thread-1");
+    expect(store.getState().worktreeSetupByThreadId["thread-wt-2"]).toBeUndefined();
 
     store.getState().reset();
     expect(store.getState().authStatus).toBe("unknown");
@@ -1476,7 +1694,10 @@ describe("cockpitStore", () => {
     syncLaunchShell(ws);
 
     const accepted = new Map<string, unknown>();
-    const launch = store.getState().launchThread(launchInput);
+    const launch = store.getState().launchThread({
+      ...launchInput,
+      workspaceStrategy: { type: "worktree", baseRef: "main" },
+    });
     const rejected = expect(launch).rejects.toMatchObject({ kind: "timeout" });
     const pending = store.getState().pendingLaunch!;
     const threadId = pending.input.threadId;
@@ -1516,12 +1737,19 @@ describe("cockpitStore", () => {
     ws.receiveJson({
       _tag: "Exit",
       requestId: replay.id,
-      exit: { _tag: "Success", value: { threadId, resumed: true } },
+      exit: {
+        _tag: "Success",
+        value: { threadId, resumed: true, projection: makeCommandProjection(threadId) },
+      },
     });
     await vi.advanceTimersByTimeAsync(0);
     expect(store.getState().activeThreadId).toBe(threadId);
     expect(store.getState().pendingLaunch).toBeNull();
     expect(createStore().getState().pendingLaunch).toBeNull();
+    const setup = ws.findRequests("orchestration.subscribeWorktreeSetup")[0]!;
+    ws.receiveJson({ _tag: "Chunk", requestId: setup.id, values: [null] });
+    expect(ws.sentFrames).toContainEqual({ _tag: "Interrupt", requestId: setup.id });
+    expect(store.getState().worktreeSetupByThreadId).not.toHaveProperty(threadId);
     store.getState().reset();
   });
 
@@ -6130,6 +6358,34 @@ describe("cockpitStore drain, build and verification RPCs", () => {
     expect(Object.keys(state.draftsByThreadId)).toEqual(["t-b"]);
     expect(Object.keys(state.threadSubagentsByThreadId)).toEqual(["t-b"]);
   };
+
+  it("discards late upload results after draft and upload-only project cleanup", async () => {
+    const { store, ws, shellReq } = await storeWithActiveProjectThread();
+    const pending = Promise.withResolvers<WireChatAttachment>();
+    store.setState({ uploadAttachment: () => pending.promise });
+    store.getState().clearThreadDraft("t-a2");
+    for (const id of ["t-a", "t-a2", "t-b"]) {
+      store.getState().startDraftImageUploads(id, id, [new File(["a"], "a.png")]);
+    }
+    store.getState().clearThreadDraft("t-a");
+    expect(store.getState().pendingUploadsByDraftKey["t-a"]).toBeUndefined();
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: shellReq.id,
+      values: [{ kind: "thread.removed", location: "active", threadId: "t-a2", sequence: 11 }],
+    });
+    ws.receiveJson({
+      _tag: "Chunk",
+      requestId: shellReq.id,
+      values: [{ kind: "project.removed", projectId: "proj-a", sequence: 12 }],
+    });
+    expect(Object.keys(store.getState().pendingUploadsByDraftKey)).toEqual(["t-b"]);
+    pending.resolve({ type: "image", id: "a", name: "a.png", mimeType: "image/png", sizeBytes: 1 });
+    await pending.promise;
+    expectProjectAForgotten(store);
+    expect(store.getState().draftsByThreadId["t-b"]?.attachments).toHaveLength(1);
+    store.getState().reset();
+  });
 
   it("clears the selection, drafts and subagents of a project this client removes", async () => {
     const { store, ws, storage } = await storeWithActiveProjectThread();

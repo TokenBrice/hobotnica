@@ -94,12 +94,19 @@ fn open_external_url(url: &Url) {
     if !navigation::is_allowed_external_url(url) {
         return;
     }
-    let _ = Command::new("xdg-open")
+    let mut command = Command::new("xdg-open");
+    command
         .arg(url.as_str())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+        .stderr(Stdio::null());
+    let _ = run_external(command);
+}
+
+fn run_external(
+    mut command: Command,
+) -> std::io::Result<std::thread::JoinHandle<std::io::Result<std::process::ExitStatus>>> {
+    std::thread::Builder::new().spawn(move || command.status())
 }
 
 fn installed_binary_changed(running: &Path, installed: &Path, uid: u32) -> bool {
@@ -294,6 +301,15 @@ impl ServerRecovery {
             probed_http: true,
             starttime,
         }
+    }
+
+    fn observe_launch(
+        &mut self,
+        boot: Option<(u32, String)>,
+        outcome: ProbeOutcome,
+        navigated: bool,
+    ) {
+        self.observe(navigated, boot, outcome.starttime, outcome.probed_http);
     }
 
     fn observe(
@@ -523,12 +539,6 @@ impl LaunchRecovery {
                     ready,
                 )
             };
-            server.observe(
-                launch.is_some(),
-                boot,
-                outcome.starttime,
-                outcome.probed_http,
-            );
             drop(server);
             let replacement = if restarted && launch.is_some() {
                 recovery
@@ -544,13 +554,18 @@ impl LaunchRecovery {
             let main_recovery = Arc::clone(&recovery);
             if window
                 .run_on_main_thread(move || {
-                    main_recovery.apply_launch(
+                    let navigated = main_recovery.apply_launch(
                         &main_window,
                         manual,
                         restarted,
                         launch,
                         replacement,
                     );
+                    main_recovery
+                        .server
+                        .lock()
+                        .unwrap()
+                        .observe_launch(boot, outcome, navigated);
                     main_recovery.pending.store(false, Ordering::Release);
                 })
                 .is_err()
@@ -579,12 +594,12 @@ impl LaunchRecovery {
         restarted: bool,
         launch: Option<Url>,
         replacement: Option<PathBuf>,
-    ) {
+    ) -> bool {
         let current = window.url().ok();
         if !needs_launch(current.as_ref(), manual)
             && !(restarted && self.is_on_server(current.as_ref()))
         {
-            return;
+            return false;
         }
         let Some(launch) = launch else {
             if let Some(mut url) = current.filter(is_connecting_fallback) {
@@ -594,7 +609,7 @@ impl LaunchRecovery {
                     .append_pair("target", target.as_str());
                 let _ = window.navigate(url);
             }
-            return;
+            return false;
         };
         let resume = current
             .as_ref()
@@ -630,7 +645,7 @@ impl LaunchRecovery {
             }
             *self.replacement.lock().unwrap() = Some(command);
             window.app_handle().exit(0);
-            return;
+            return true;
         }
         target.set_fragment(launch.fragment());
         let mut pending = self.pending_target.lock().unwrap();
@@ -654,6 +669,7 @@ impl LaunchRecovery {
             *pending = LaunchTarget::Cockpit;
             self.initial_launch.lock().unwrap().take();
         }
+        navigation.is_ok()
     }
 }
 
@@ -739,6 +755,9 @@ fn main() {
                 &window,
                 recovery.config.webview_data_dir.clone(),
             ));
+            app.manage(profile::Zoom::restore(
+                recovery.config.webview_data_dir.clone(),
+            ));
             webview::configure(&window, Arc::clone(&recovery));
             window.show()?;
             recovery.try_launch(&window, false);
@@ -753,6 +772,7 @@ fn main() {
     let exit_code = app.run_return(move |app, event| {
         if matches!(event, tauri::RunEvent::Exit) {
             app.state::<linux_shell::Geometry>().flush();
+            app.state::<profile::Zoom>().flush();
         }
         release_before_relaunch(app, event, &exit_replacement);
     });
@@ -958,6 +978,29 @@ mod tests {
         ] {
             assert!(parse(args).is_err(), "{args:?}");
         }
+    }
+
+    #[test]
+    fn failed_navigation_retries_the_same_restart_on_the_next_poll() {
+        let mut fixture = ServerRecoveryFixture::seeded();
+        let boot = boot_record(9999, "new");
+        for navigated in [false, true] {
+            let outcome = fixture.probe(false, false, true, Some(&boot), |_| Some(2000), || true);
+            assert!(outcome.probed_http && outcome.ready);
+            assert!(fixture.recovery.restarted(Some(&boot)));
+            fixture
+                .recovery
+                .observe_launch(Some(boot.clone()), outcome, navigated);
+        }
+        assert!(!fixture.recovery.restarted(Some(&boot)));
+    }
+
+    #[test]
+    fn waits_for_the_external_opener_off_the_calling_thread() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "exit 7"]);
+        let waiter = run_external(command).unwrap();
+        assert_eq!(waiter.join().unwrap().unwrap().code(), Some(7));
     }
 
     #[test]

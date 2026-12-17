@@ -113,6 +113,36 @@ describe("Git output collection", () => {
     }).pipe(Effect.provide(layerServerConfig.pipe(Layer.provideMerge(layerNodePlatform)))),
   );
 
+  it.effect("validates NUL records past the output cap and rejects incomplete records", () =>
+    Effect.gen(function* () {
+      const driver = yield* makeDriver({ stdout: "one\n雪\0two\0" });
+      const records: string[] = [];
+      const input = {
+        operation: "test.records",
+        cwd: "/repo",
+        args: ["ls-files", "-z"],
+        maxOutputBytes: 2,
+        validateStdoutRecord: (record: string) => {
+          records.push(record);
+          return null;
+        },
+      };
+      assert.equal((yield* driver.execute(input)).stdout, "");
+      assert.deepEqual(records, ["one\n雪", "two"]);
+      const partial = yield* makeDriver({ stdout: "one\0two" });
+      assert.include((yield* Effect.flip(partial.execute(input))).detail, "incomplete");
+      assert.include(
+        (yield* Effect.flip(
+          driver.execute({
+            ...input,
+            validateStdoutRecord: (r) => (r === "two" ? "unsafe" : null),
+          }),
+        )).detail,
+        "unsafe",
+      );
+    }).pipe(Effect.provide(layerServerConfig.pipe(Layer.provideMerge(layerNodePlatform)))),
+  );
+
   it.effect("caps output without line callbacks", () =>
     Effect.gen(function* () {
       const driver = yield* makeDriver({ stderr: "é雪\rdone" });

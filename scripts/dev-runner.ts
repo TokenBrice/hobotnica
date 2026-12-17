@@ -44,18 +44,21 @@ const FETCH_BAD_PORTS = new Set([
 // Dev binds loopback; other interfaces cannot establish port availability.
 const DEV_PORT_PROBE_HOSTS = ["127.0.0.1", "::1"] as const;
 
+function devBindHost(host: string | undefined): string | undefined {
+  const value = host?.trim();
+  return value === "[::1]" || value === "[::]" ? value.slice(1, -1) : value || undefined;
+}
+
 /** Only loopback and wildcard binds keep the loopback proxy target reachable. */
 export function isProxiableBindHost(host: string): boolean {
-  const normalized = host.trim();
+  const normalized = devBindHost(host);
   return (
-    normalized === "" ||
+    normalized === undefined ||
     normalized === "localhost" ||
     normalized === "127.0.0.1" ||
     normalized === "::1" ||
-    normalized === "[::1]" ||
     normalized === "0.0.0.0" ||
-    normalized === "::" ||
-    normalized === "[::]"
+    normalized === "::"
   );
 }
 
@@ -327,8 +330,9 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
   delete output.VITE_WS_URL;
 
   // Agent shells inherit the parent server's bind settings; only --host widens the dev server.
-  if (host !== undefined) {
-    output.HOBOTNICA_HOST = host;
+  const bindHost = devBindHost(host);
+  if (bindHost !== undefined) {
+    output.HOBOTNICA_HOST = bindHost;
   } else {
     delete output.HOBOTNICA_HOST;
   }
@@ -377,7 +381,7 @@ export const checkPortAvailabilityOnHosts = Effect.fn("dev-runner.checkPortAvail
 );
 
 export function devPortProbeHosts(configuredHost: string | undefined): ReadonlyArray<string> {
-  const host = configuredHost?.trim();
+  const host = devBindHost(configuredHost);
   if (!host || DEV_PORT_PROBE_HOSTS.includes(host as (typeof DEV_PORT_PROBE_HOSTS)[number])) {
     return DEV_PORT_PROBE_HOSTS;
   }
@@ -467,7 +471,7 @@ export const findFirstAvailableOffset = Effect.fn("dev-runner.findFirstAvailable
 interface ResolveModePortOffsetsInput<R = NetService.NetService> {
   readonly mode: DevMode;
   readonly startOffset: number;
-  readonly hasExplicitServerPort: boolean;
+  readonly explicitServerPort: number | undefined;
   readonly hasExplicitDevUrl: boolean;
   readonly checkPortAvailability?: PortAvailabilityCheck<R>;
 }
@@ -477,7 +481,7 @@ export const resolveModePortOffsets = Effect.fn("dev-runner.resolveModePortOffse
 >({
   mode,
   startOffset,
-  hasExplicitServerPort,
+  explicitServerPort,
   hasExplicitDevUrl,
   checkPortAvailability,
 }: ResolveModePortOffsetsInput<R>): Effect.fn.Return<
@@ -488,8 +492,12 @@ export const resolveModePortOffsets = Effect.fn("dev-runner.resolveModePortOffse
   const checkPort = (checkPortAvailability ??
     defaultCheckPortAvailability) as PortAvailabilityCheck<R>;
 
+  const requireWebPort = !hasExplicitDevUrl || explicitServerPort === BASE_WEB_PORT + startOffset;
+  const checkCandidate: PortAvailabilityCheck<R> = (port, role) =>
+    role === "web" && port === explicitServerPort ? Effect.succeed(false) : checkPort(port, role);
+
   if (mode === "dev:cockpit") {
-    if (hasExplicitDevUrl) {
+    if (!requireWebPort) {
       return { serverOffset: startOffset, webOffset: startOffset };
     }
 
@@ -497,13 +505,13 @@ export const resolveModePortOffsets = Effect.fn("dev-runner.resolveModePortOffse
       startOffset,
       requireServerPort: false,
       requireWebPort: true,
-      checkPortAvailability: checkPort,
+      checkPortAvailability: checkCandidate,
     });
     return { serverOffset: startOffset, webOffset };
   }
 
   if (mode === "dev:server") {
-    if (hasExplicitServerPort) {
+    if (explicitServerPort !== undefined) {
       return { serverOffset: startOffset, webOffset: startOffset };
     }
 
@@ -518,9 +526,9 @@ export const resolveModePortOffsets = Effect.fn("dev-runner.resolveModePortOffse
 
   const sharedOffset = yield* findFirstAvailableOffset({
     startOffset,
-    requireServerPort: !hasExplicitServerPort,
-    requireWebPort: !hasExplicitDevUrl,
-    checkPortAvailability: checkPort,
+    requireServerPort: explicitServerPort === undefined,
+    requireWebPort,
+    checkPortAvailability: checkCandidate,
   });
 
   return { serverOffset: sharedOffset, webOffset: sharedOffset };
@@ -572,7 +580,7 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
   const { serverOffset, webOffset } = yield* resolveModePortOffsets({
     mode: input.mode,
     startOffset: offset,
-    hasExplicitServerPort: input.port !== undefined,
+    explicitServerPort: input.port,
     hasExplicitDevUrl: input.devUrl !== undefined,
     checkPortAvailability: makeDefaultCheckPortAvailability(input.host),
   });

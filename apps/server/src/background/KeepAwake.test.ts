@@ -35,6 +35,37 @@ describe("KeepAwake.holdWhileWanted", () => {
   );
 });
 
+it.effect("subscribes to runs only while enabled and reads a new snapshot on reactivation", () =>
+  Effect.gen(function* () {
+    const enabled = yield* Queue.unbounded<boolean>();
+    const states = yield* Queue.unbounded<boolean>();
+    const closed = yield* Queue.unbounded<void>();
+    let subscriptions = 0;
+    const active = Stream.suspend(() => {
+      subscriptions++;
+      return Stream.succeed(subscriptions === 1).pipe(
+        Stream.concat(Stream.never),
+        Stream.ensuring(Queue.offer(closed, undefined)),
+      );
+    });
+    yield* KeepAwake.activeWhileEnabled(Stream.fromQueue(enabled), active).pipe(
+      Stream.runForEach((busy) => Queue.offer(states, busy)),
+      Effect.forkScoped,
+    );
+    yield* Queue.offer(enabled, false);
+    expect(yield* Queue.take(states)).toBe(false);
+    expect(subscriptions).toBe(0);
+    yield* Queue.offer(enabled, true);
+    expect(yield* Queue.take(states)).toBe(true);
+    yield* Queue.offer(enabled, false);
+    yield* Queue.take(closed);
+    expect(yield* Queue.take(states)).toBe(false);
+    yield* Queue.offer(enabled, true);
+    expect(yield* Queue.take(states)).toBe(false);
+    expect(subscriptions).toBe(2);
+  }),
+);
+
 describe("KeepAwake.inhibitorCommand", () => {
   it("runs PowerShell by its System32 path on Windows", () => {
     expect(

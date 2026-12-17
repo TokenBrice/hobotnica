@@ -25,6 +25,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Statement from "effect/sql/Statement";
 import * as SqlClient from "effect/sql/SqlClient";
 import { serializeAssistantCitation } from "@hobotnica/shared/testing/assistantCitations";
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@hobotnica/shared/composerContextReferences";
@@ -523,11 +524,20 @@ it.layer(layerTest)("ThreadSearch", (it) => {
         search.search({ query }).pipe(Effect.map(({ matches }) => matches.map((m) => m.threadId)));
 
       yield* projections.apply(
-        message(threadId, "sync", "assistant", "streaming draft", { streaming: true }),
+        message(threadId, "sync", "assistant", String.raw`[draft\_file](private)`, {
+          streaming: true,
+        }),
       );
       assert.deepEqual(yield* threadIds("draft"), []);
 
-      yield* projections.apply(message(threadId, "sync", "assistant", "finished answer"));
+      const sql = yield* SqlClient.SqlClient;
+      const stored = sql`SELECT search_text FROM orchestration_v2_projection_messages WHERE thread_id = ${threadId}`;
+      assert.deepEqual(yield* stored, [{ search_text: null }]);
+      const prefix = "[".repeat(16_384) + "\n";
+      yield* projections.apply(
+        message(threadId, "sync", "assistant", prefix + String.raw`![finished\_file](private)`),
+      );
+      assert.deepEqual(yield* stored, [{ search_text: prefix + "finished_file" }]);
       assert.deepEqual(yield* threadIds("finished"), [threadId]);
 
       yield* projections.apply(message(threadId, "sync", "assistant", "edited reply"));
@@ -1012,6 +1022,47 @@ it.layer(layerTest)("ThreadSearch filters before it ranks", (it) => {
         );
       }
       assert.deepEqual((yield* search.search({ query: "[lit" })).matches, []);
+    }),
+  );
+
+  it.effect("grades large messages in bounded batches across one ranking window", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const sql = yield* SqlClient.SqlClient;
+      const project = ProjectId.make("project:batch");
+      const id = ThreadId.make("thread:batch");
+      yield* createProject(project);
+      yield* projections.apply(thread(id, project));
+      yield* projections.apply(message(id, "earliest", "user", "distinct phrase"));
+      yield* sql`
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 36)
+        INSERT INTO orchestration_v2_projection_messages
+          (message_id, thread_id, role, streaming, created_at, updated_at, payload_json)
+        SELECT 'batch-' || i, ${id}, 'assistant', 0, ${DateTime.formatIso(at(5))},
+          ${DateTime.formatIso(at(5))}, json_object('text', ${"x".repeat(64 * 1024)} || ' distinct phrase')
+        FROM n
+      `;
+      let batches = 0;
+      const result = yield* search.search({ query: '"distinct phrase"' }).pipe(
+        Effect.provideService(Statement.CurrentTransformer, (statement) => {
+          const [query, params] = statement.compile();
+          if (!query.includes("AS message_text")) return Effect.succeed(statement);
+          batches++;
+          return Effect.succeed(
+            sql.unsafe(
+              `SELECT * FROM (
+            SELECT *, sum(octet_length(message_text)) OVER () AS bytes FROM (${query})
+          ) WHERE CASE WHEN bytes > 1048576 THEN json_extract('batch too large', '$') ELSE 1 END`,
+              params,
+            ),
+          );
+        }),
+      );
+      assert.isAtLeast(batches, 3);
+      assert.equal(result.matches[0]?.messageId, "earliest");
+      assert.equal(result.matches[0]?.hits, 37);
+      assert.isUndefined(result.nextCursor);
     }),
   );
 

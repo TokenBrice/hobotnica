@@ -43,13 +43,22 @@ export const RuntimePolicyV2Override = Schema.Struct({
 });
 export type RuntimePolicyV2Override = typeof RuntimePolicyV2Override.Type;
 
-export interface RuntimePolicyV2Shape {
-  readonly resolve: (input: {
-    readonly thread: OrchestrationV2AppThread;
-    readonly modelSelection: ModelSelection;
-    readonly setupScriptRunning?: boolean;
-  }) => Effect.Effect<ProviderAdapter.ProviderAdapterV2RuntimePolicy, RuntimePolicyV2Error>;
+interface RuntimePolicyInput {
+  readonly thread: OrchestrationV2AppThread;
+  readonly modelSelection: ModelSelection;
+  readonly setupScriptRunning?: boolean;
 }
+
+export interface RuntimePolicyV2Shape {
+  readonly resolveCwd?: (input: RuntimePolicyInput) => Effect.Effect<string, RuntimePolicyV2Error>;
+  readonly resolve: (
+    input: RuntimePolicyInput,
+  ) => Effect.Effect<ProviderAdapter.ProviderAdapterV2RuntimePolicy, RuntimePolicyV2Error>;
+}
+
+// A custom policy may override the checkout without exposing a separate directory lookup.
+export const resolveRuntimeCwd = (policy: RuntimePolicyV2Shape, input: RuntimePolicyInput) =>
+  policy.resolveCwd?.(input) ?? policy.resolve(input).pipe(Effect.map(({ cwd }) => cwd));
 
 export class RuntimePolicyV2 extends Context.Service<RuntimePolicyV2, RuntimePolicyV2Shape>()(
   "hobotnica/orchestration-v2/RuntimePolicy/RuntimePolicyV2",
@@ -81,35 +90,46 @@ export const layerFromProjectStore: Layer.Layer<
     const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     const settings = yield* ServerSettings.ServerSettingsService;
     const git = yield* Effect.serviceOption(GitVcsDriver);
+    const resolveProject = Effect.fn("RuntimePolicyV2.resolveProject")(function* (
+      input: RuntimePolicyInput,
+    ) {
+      const project = yield* projects.get(input.thread.projectId).pipe(
+        Effect.catch((cause) =>
+          input.thread.worktreePath !== null
+            ? Effect.succeedNone
+            : Effect.fail(
+                new RuntimePolicyResolveError({
+                  projectId: input.thread.projectId,
+                  providerInstanceId: input.modelSelection.instanceId,
+                  cause,
+                }),
+              ),
+        ),
+        Effect.map(Option.getOrUndefined),
+      );
+      const cwd = input.thread.worktreePath ?? project?.workspaceRoot;
+      if (cwd === undefined) {
+        return yield* new RuntimePolicyResolveError({
+          projectId: input.thread.projectId,
+          providerInstanceId: input.modelSelection.instanceId,
+          cause: "Project not found.",
+        });
+      }
+      return { project, cwd };
+    });
     return RuntimePolicyV2.of({
+      resolveCwd: Effect.fn("RuntimePolicyV2.resolveCwd")((input) =>
+        input.thread.worktreePath !== null
+          ? Effect.succeed(input.thread.worktreePath)
+          : resolveProject(input).pipe(Effect.map(({ cwd }) => cwd)),
+      ),
       resolve: Effect.fn("RuntimePolicyV2.resolve")(function* (input) {
         const instance = yield* providerInstances.getInstance(input.modelSelection.instanceId);
         const supportedRuntimeModes =
           instance === undefined
             ? undefined
             : (yield* instance.snapshot.getSnapshot).supportedRuntimeModes;
-        const project = yield* projects.get(input.thread.projectId).pipe(
-          Effect.catch((cause) =>
-            input.thread.worktreePath !== null
-              ? Effect.succeedNone
-              : Effect.fail(
-                  new RuntimePolicyResolveError({
-                    projectId: input.thread.projectId,
-                    providerInstanceId: input.modelSelection.instanceId,
-                    cause,
-                  }),
-                ),
-          ),
-          Effect.map(Option.getOrUndefined),
-        );
-        const cwd = input.thread.worktreePath ?? project?.workspaceRoot;
-        if (cwd === undefined) {
-          return yield* new RuntimePolicyResolveError({
-            projectId: input.thread.projectId,
-            providerInstanceId: input.modelSelection.instanceId,
-            cause: "Project not found.",
-          });
-        }
+        const { project, cwd } = yield* resolveProject(input);
         // The turn can still run in its own cwd, as a single-folder thread does.
         const workspace = yield* workspaceFolders
           .forThread({

@@ -1,5 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import {
   AssetAccessError,
@@ -259,6 +260,64 @@ describe("AssetAccess", () => {
         resource: { ...resource, itemId: truncatedScreenshotItem.id },
       }).pipe(Effect.flip);
       expect(truncated._tag).toBe("AssetWorkspaceAssetNotFoundError");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  const withToolImage = (data: string, mimeType = "image/png") =>
+    Effect.provide(
+      Layer.mock(Orchestrator.OrchestratorV2)({
+        getTurnItem: () =>
+          Effect.succeed({
+            ...screenshotItem,
+            output: [{ type: "image", mimeType, data }],
+          }),
+      }),
+    );
+  const mintToolImage = issueAssetUrl({
+    resource: {
+      _tag: "tool-output-image",
+      threadId: screenshotItem.threadId,
+      itemId: screenshotItem.id,
+      index: 0,
+    },
+  });
+
+  it.effect(
+    "accepts canonical tool image tails with optional padding and rejects bad pad bits",
+    () =>
+      Effect.gen(function* () {
+        for (const data of ["+w==", "-w", "+/8=", " -\t_8\r\n", "AA+/"]) {
+          const result = yield* mintToolImage.pipe(withToolImage(data));
+          const [token, name] = result.relativeUrl.slice(ASSET_ROUTE_PREFIX.length + 1).split("/");
+          expect(yield* resolveAsset(token!, name!).pipe(withToolImage(data))).toMatchObject({
+            kind: "bytes",
+            bytes: Buffer.from(data, "base64"),
+          });
+        }
+        const badTails = ["+x==", "-x", "+/9=", "-_9", "+w=", "AA===", "AA+/=", "A"];
+        for (const data of [...badTails, "A=AA", "AA!A", "AA\vAA", "   "]) {
+          const error = yield* mintToolImage.pipe(Effect.flip, withToolImage(data));
+          expect(error._tag, data).toBe("AssetWorkspaceAssetNotFoundError");
+        }
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("keeps tool image dimensions after large JPEG metadata segments", () =>
+    Effect.gen(function* () {
+      const segment = Buffer.alloc(65537);
+      segment.set([0xff, 0xe0, 0xff, 0xff]);
+      const jpeg = Buffer.concat([
+        Buffer.from([0xff, 0xd8]),
+        segment,
+        segment,
+        segment,
+        segment,
+        Buffer.from([0xff, 0xc0, 0, 17, 8, 0, 120, 0, 160]),
+      ]);
+      const result = yield* mintToolImage.pipe(
+        withToolImage(jpeg.toString("base64"), "image/jpeg"),
+      );
+      expect(result.imageDimensions).toEqual({ width: 160, height: 120 });
     }).pipe(Effect.provide(layerTest)),
   );
 
@@ -666,6 +725,7 @@ describe("AssetAccess", () => {
         const systemGeneratedLeak = path.join(rootBrain, ".system_generated", "internal.png");
         const foreignImage = path.join(foreignBrain, "secret.png");
         const escapeLink = path.join(rootBrain, "escape.png");
+        const internalLink = path.join(rootBrain, "alias.png");
         yield* fs.writeFile(scratchPreview, jpegBytes);
         for (const image of [
           rootArtifact,
@@ -678,8 +738,12 @@ describe("AssetAccess", () => {
         }
         if (symlinksSupported) {
           yield* fs.symlink(foreignImage, escapeLink);
+          yield* fs.symlink(systemGeneratedLeak, internalLink);
         }
 
+        const workspace = yield* fs.makeTempDirectoryScoped({ prefix: "antigravity-workspace-" });
+        const workspaceImage = path.join(workspace, "image.png");
+        yield* fs.writeFile(workspaceImage, screenshotPng);
         const baseOwner = emptyProjection({
           id: EventId.make("event:antigravity-media:owner"),
           type: "thread.created",
@@ -689,6 +753,7 @@ describe("AssetAccess", () => {
             id: ownerId,
             projectId,
             title: "Antigravity Owner",
+            worktreePath: workspace,
             providerInstanceId,
             modelSelection: { instanceId: providerInstanceId, model: "gemini-4-neon" },
             lineage: { rootThreadId: ownerId, parentThreadId: null, relationshipToParent: null },
@@ -739,46 +804,58 @@ describe("AssetAccess", () => {
           ],
         };
 
-        const urls = yield* issueMarkdownMediaUrls({
-          threadId: ownerId,
-          messageId,
-          paths: [
-            scratchPreview,
-            rootArtifact,
-            previousArtifact,
-            childGenerated,
-            systemGeneratedLeak,
-            foreignImage,
-            ...(symlinksSupported ? [escapeLink] : []),
-          ],
-        }).pipe(
-          Effect.provide(
-            Layer.mergeAll(
-              Layer.mock(Orchestrator.OrchestratorV2)({
-                getAssistantMessageItem: (requestedThread, requestedMessage) =>
-                  Effect.succeed(
-                    requestedThread === ownerId && requestedMessage === messageId
-                      ? {
-                          ...screenshotItem,
-                          threadId: ownerId,
-                          type: "assistant_message",
-                          messageId,
-                          text: "",
-                          streaming: false,
-                        }
-                      : null,
-                  ),
-                getThreadRecords: (threadId) =>
-                  threadId === ownerId
-                    ? Effect.succeed(owner)
-                    : Effect.die("Expected the message owner's thread"),
+        const listings: string[] = [];
+        const mint = (paths: ReadonlyArray<string>) =>
+          issueMarkdownMediaUrls({ threadId: ownerId, messageId, paths }).pipe(
+            Effect.provideService(
+              FileSystem.FileSystem,
+              FileSystem.FileSystem.of({
+                ...fs,
+                readDirectory: (dir) => {
+                  listings.push(dir);
+                  return fs.readDirectory(dir);
+                },
               }),
-              Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
-              Layer.mock(TaskFolders.TaskFolders)({ find: () => Effect.succeed(null) }),
             ),
-          ),
-        );
+            Effect.provide(
+              Layer.mergeAll(
+                Layer.mock(Orchestrator.OrchestratorV2)({
+                  getAssistantMessageItem: (requestedThread, requestedMessage) =>
+                    Effect.succeed(
+                      requestedThread === ownerId && requestedMessage === messageId
+                        ? {
+                            ...screenshotItem,
+                            threadId: ownerId,
+                            type: "assistant_message",
+                            messageId,
+                            text: "",
+                            streaming: false,
+                          }
+                        : null,
+                    ),
+                  getThreadRecords: (threadId) =>
+                    threadId === ownerId
+                      ? Effect.succeed(owner)
+                      : Effect.die("Expected the message owner's thread"),
+                }),
+                Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+                Layer.mock(TaskFolders.TaskFolders)({ find: () => Effect.succeed(null) }),
+              ),
+            ),
+          );
 
+        expect((yield* mint([workspaceImage])).map((url) => url.path)).toEqual([workspaceImage]);
+        expect(listings).toEqual([]);
+        const urls = yield* mint([
+          scratchPreview,
+          rootArtifact,
+          previousArtifact,
+          childGenerated,
+          systemGeneratedLeak,
+          foreignImage,
+          ...(symlinksSupported ? [escapeLink, internalLink] : []),
+        ]);
+        expect(listings).toEqual([yield* fs.realPath(subagentsDir)]);
         expect(urls.map((url) => url.path)).toEqual([
           scratchPreview,
           rootArtifact,
@@ -2240,15 +2317,34 @@ describe("AssetAccess", () => {
       yield* fileSystem.makeDirectory(config.attachmentsDir, { recursive: true });
       yield* fileSystem.writeFile(attachmentPath, screenshotPng);
 
+      const probes: string[] = [];
+      const recordProbes = Effect.provideService(
+        FileSystem.FileSystem,
+        FileSystem.FileSystem.of({
+          ...fileSystem,
+          stat: (file) => {
+            if (file.startsWith(path.join(config.attachmentsDir, attachmentId)))
+              probes.push(path.extname(file));
+            return fileSystem.stat(file);
+          },
+        }),
+      );
       const result = yield* issueAssetUrl({
         resource: { _tag: "attachment", attachmentId, mimeType: "text/html" },
-      });
+      }).pipe(recordProbes);
+      expect(probes[0]).toBe(".avif");
+      expect(probes.at(-1)).toBe(".png");
+      const mintProbes = probes.splice(0);
       const suffix = result.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
       const separatorIndex = suffix.indexOf("/");
 
       expect(
-        yield* resolveAsset(suffix.slice(0, separatorIndex), suffix.slice(separatorIndex + 1)),
+        yield* resolveAsset(suffix.slice(0, separatorIndex), suffix.slice(separatorIndex + 1)).pipe(
+          recordProbes,
+        ),
       ).toEqual({ kind: "file", path: attachmentPath });
+      expect(probes).toEqual(mintProbes);
+      expect(probes.filter((ext) => ext === ".png")).toHaveLength(1);
     }).pipe(Effect.provide(layerTest)),
   );
   it.effect("issues project favicon capabilities with a signed fallback", () =>
@@ -2259,17 +2355,30 @@ describe("AssetAccess", () => {
         prefix: "t3-asset-favicon-",
       });
       const faviconPath = path.join(root, "favicon.svg");
-      const initialFavicon = "<svg>a</svg>";
-      const updatedFavicon = "<svg>b</svg>";
+      const prefix = "<svg>" + " ".repeat(128 * 1024);
+      const initialFavicon = prefix + "a</svg>";
+      const updatedFavicon = prefix + "b</svg>";
       expect(updatedFavicon).toHaveLength(initialFavicon.length);
       yield* fileSystem.writeFileString(faviconPath, initialFavicon);
       const canonicalFaviconPath = yield* fileSystem.realPath(faviconPath);
 
       const faviconResult = yield* issueAssetUrl({
         resource: { _tag: "project-favicon", cwd: root },
-      });
+      }).pipe(
+        Effect.provideService(
+          FileSystem.FileSystem,
+          FileSystem.FileSystem.of({
+            ...fileSystem,
+            readFile: (file) =>
+              file === canonicalFaviconPath
+                ? Effect.die("Favicon versioning must stream the file")
+                : fileSystem.readFile(file),
+          }),
+        ),
+      );
       expect(faviconResult.sourcePath).toBe("favicon.svg");
-      expect(faviconResult.relativeUrl).toMatch(/\/v[0-9a-f]{64}-favicon\.svg$/);
+      const revision = NodeCrypto.createHash("sha256").update(initialFavicon).digest("hex");
+      expect(faviconResult.relativeUrl.endsWith(`/v${revision}-favicon.svg`)).toBe(true);
       expect(
         yield* issueAssetUrl({
           resource: { _tag: "project-favicon", cwd: root },

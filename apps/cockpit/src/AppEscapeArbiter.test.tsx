@@ -87,9 +87,9 @@ const projection: WireOrchestrationV2ThreadProjection = makeProjection(
   { title: "Escape Thread", runtimeMode: "auto", branch: "main" },
 );
 
-function pressEscape(): void {
+function pressEscape(repeat = false): void {
   act(() => {
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true, repeat }));
   });
 }
 
@@ -546,6 +546,7 @@ describe("App topmost-layer Escape arbiter", () => {
 
     pressEscape();
     expect(getContextMenuState()).toBeNull();
+    pressEscape(true);
     expect(useCockpitStore.getState().settingsModalOpen).toBe(true);
 
     pressEscape();

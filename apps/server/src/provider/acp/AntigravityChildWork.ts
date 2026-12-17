@@ -14,6 +14,7 @@ import type {
   AcpSubagentTranscriptEntry,
 } from "@hobotnica/provider-acp/server/adapter";
 import type { AcpToolCallState } from "@hobotnica/provider-acp/server/runtimeModel";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -49,6 +50,8 @@ const BATCH_TRANSCRIPT_BYTES = 512 * 1024;
 const STEP_TEXT_CAP = 4_000;
 const TOOL_INPUT_CAP = 1_000;
 const MAX_MESSAGE_FILES = 1024;
+const INBOX_READ_CONCURRENCY = 4;
+const POLL_LOOKUP_TTL_MS = 750;
 const MAX_DETACHED_CHILDREN = 256;
 
 /** T3's title for a batch whose launch text it never saw. */
@@ -1134,11 +1137,13 @@ async function resolveAntigravityInvokeRecord(
     readonly launch: BatchLaunch;
     readonly siblings: ReadonlyArray<BatchLaunch & { readonly nativeTaskId: string }>;
   },
+  clock?: Clock.Clock,
 ): Promise<{ readonly record: InvokeRecord; readonly detached: boolean } | undefined> {
   const detached = await findDetachedInvokeRecord(
     profileRoot,
     input.rootSessionId,
     input.nativeTaskId,
+    clock,
   );
   if (detached !== undefined) return { record: detached, detached: true };
   if (input.childSessionId != null && NATIVE_ID.test(input.childSessionId)) {
@@ -1187,10 +1192,11 @@ export const readAntigravitySubagentTranscript = Effect.fn("readAntigravitySubag
   }): Effect.fn.Return<AcpSubagentTranscript> {
     const none: AcpSubagentTranscript = { entries: [] };
     if (!NATIVE_ID.test(input.rootSessionId)) return none;
+    const clock = input.finalize === true ? undefined : yield* Clock.Clock;
     const read = async (): Promise<AcpSubagentTranscript> => {
       const profileRoot = await antigravityProfileRoot(input.profileDirectory);
       if (profileRoot === undefined) return none;
-      const resolved = await resolveAntigravityInvokeRecord(profileRoot, input);
+      const resolved = await resolveAntigravityInvokeRecord(profileRoot, input, clock);
       if (resolved === undefined) return none;
       const { record, detached } = resolved;
       const { launches, children } = record;
@@ -1240,7 +1246,13 @@ export const readAntigravitySubagentTranscript = Effect.fn("readAntigravitySubag
       const attribution = { executedModels, executedModel };
       const settled =
         input.finalize !== true && detached
-          ? await areDetachedChildrenSettled(profileRoot, input.rootSessionId, children, expected)
+          ? await areDetachedChildrenSettled(
+              profileRoot,
+              input.rootSessionId,
+              children,
+              expected,
+              clock,
+            )
           : false;
       const settlement = settled ? { settled: true } : {};
       if (!multiChild)
@@ -1355,8 +1367,41 @@ const decodeDetachedSubagent = Schema.decodeUnknownOption(
   ),
 );
 
+interface InboxBudget {
+  remaining: number;
+}
+
+async function readInboxFile(
+  profileRoot: string,
+  segments: ReadonlyArray<string>,
+  budget: InboxBudget,
+) {
+  const file = await antigravityManagedPath(profileRoot, segments, "file");
+  if (file === undefined || file.info.size > MAX_STEP_BYTES || file.info.size > budget.remaining) {
+    throw new Error("Unreadable or oversized inbox");
+  }
+  budget.remaining -= file.info.size;
+  // A message can grow after lstat. Never read beyond the size charged to this scan.
+  const handle = await NodeFSP.open(
+    file.path,
+    NodeFS.constants.O_RDONLY | (NodeFS.constants.O_NOFOLLOW ?? 0),
+  );
+  try {
+    const buffer = Buffer.alloc(file.info.size);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    if (bytesRead !== buffer.length || (await handle.stat()).size !== bytesRead) {
+      throw new Error("Inbox changed during scan");
+    }
+    return buffer.toString("utf8");
+  } finally {
+    await handle.close();
+  }
+}
+
+type ChildMessage = Option.Option.Value<ReturnType<typeof decodeChildMessage>>;
+
 /** A conversation's inbox. Throws past a bound or on a file it cannot read, so nothing is proven. */
-async function readInbox(profileRoot: string, conversationId: string) {
+async function readInbox(profileRoot: string, conversationId: string, budget: InboxBudget) {
   const directory = ["antigravity-acp", "brain", conversationId, ".system_generated", "messages"];
   const inbox = await antigravityManagedPath(profileRoot, directory, "directory");
   if (inbox === undefined) return [];
@@ -1365,16 +1410,21 @@ async function readInbox(profileRoot: string, conversationId: string) {
     (name) => name.endsWith(".json") && name !== "read.json",
   );
   if (names.length > MAX_MESSAGE_FILES) throw new Error("Too many messages");
-  return Promise.all(
-    names.map(async (name) => {
-      const file = await antigravityManagedPath(profileRoot, [...directory, name], "file");
-      if (file === undefined || file.info.size > MAX_STEP_BYTES) throw new Error("Unreadable");
-      return Option.getOrThrow(decodeChildMessage(await NodeFSP.readFile(file.path, "utf8")));
-    }),
-  );
+  const messages: ChildMessage[] = [];
+  for (let i = 0; i < names.length; i += INBOX_READ_CONCURRENCY) {
+    const batch = names.slice(i, i + INBOX_READ_CONCURRENCY);
+    messages.push(
+      ...(await Promise.all(
+        batch.map(async (name) =>
+          Option.getOrThrow(
+            decodeChildMessage(await readInboxFile(profileRoot, [...directory, name], budget)),
+          ),
+        ),
+      )),
+    );
+  }
+  return messages;
 }
-
-type ChildMessage = Awaited<ReturnType<typeof readInbox>>[number];
 
 async function listDetachedChildIds(
   profileRoot: string,
@@ -1487,6 +1537,50 @@ async function readDetachedSubagent(profileRoot: string, rootSessionId: string, 
     : undefined;
 }
 
+// Only live followers share scans. Explicit reads and final drains always see fresh records.
+function makePollLookup<A>() {
+  const cache = new Map<string, { expires: number; result: Promise<A> }>();
+  return (clock: Clock.Clock | undefined, key: string, read: () => Promise<A>) => {
+    if (clock === undefined) return read();
+    const now = clock.currentTimeMillisUnsafe();
+    for (const [id, entry] of cache) if (entry.expires <= now) cache.delete(id);
+    const cached = cache.get(key);
+    if (cached !== undefined) return cached.result;
+    const oldest = cache.keys().next().value;
+    if (cache.size >= 8 && oldest !== undefined) cache.delete(oldest);
+    const entry = { expires: Infinity, result: read() };
+    cache.set(key, entry);
+    return entry.result.finally(() => {
+      entry.expires = clock.currentTimeMillisUnsafe() + POLL_LOOKUP_TTL_MS;
+    });
+  };
+}
+
+const pollLaunches = makePollLookup<Map<string, Map<string, ChildMessage>> | undefined>();
+const pollSenders = makePollLookup<ReadonlySet<string> | undefined>();
+
+async function scanLaunches(
+  profileRoot: string,
+  rootSessionId: string,
+  childIds: ReadonlyArray<string>,
+) {
+  const budget = { remaining: MAX_SCAN_BYTES };
+  const launches = new Map<string, Map<string, ChildMessage>>();
+  for (const childId of childIds) {
+    const messages = await readInbox(profileRoot, childId, budget).catch(() => undefined);
+    // An unreadable or oversized sibling inbox could also claim this id, so uniqueness is unproven.
+    if (messages === undefined) return undefined;
+    for (const message of messages) {
+      const call = detachedLaunchCall(message, rootSessionId);
+      if (call === undefined) continue;
+      const byChild = launches.get(call.id) ?? new Map<string, ChildMessage>();
+      if (!byChild.has(childId)) byChild.set(childId, message);
+      launches.set(call.id, byChild);
+    }
+  }
+  return launches;
+}
+
 /**
  * agy 1.5 records detached children under `subagents/` instead of a SQLite `INVOKE_SUBAGENT` step;
  * the child's own inbox carries the parent's launching `invoke_subagent` tool call id.
@@ -1495,18 +1589,20 @@ async function findDetachedInvokeRecord(
   profileRoot: string,
   rootSessionId: string,
   nativeTaskId: string,
+  clock: Clock.Clock | undefined,
 ): Promise<InvokeRecord | undefined> {
   const childIds = await listDetachedChildIds(profileRoot, rootSessionId);
   if (childIds === undefined || childIds.length === 0) return undefined;
+  // A newly launched sibling invalidates the snapshot even inside the polling interval.
+  const launches = await pollLaunches(
+    clock,
+    JSON.stringify([profileRoot, rootSessionId, childIds]),
+    () => scanLaunches(profileRoot, rootSessionId, childIds),
+  );
+  const candidates = launches?.get(nativeTaskId);
+  if (candidates === undefined) return undefined;
   const matches: Array<InvokeRecord & { readonly isSwarm: boolean }> = [];
-  for (const childId of childIds) {
-    const messages = await readInbox(profileRoot, childId).catch(() => undefined);
-    // An unreadable or oversized sibling inbox could also claim this id, so uniqueness is unproven.
-    if (messages === undefined) return undefined;
-    const launchMessage = messages.find(
-      (message) => detachedLaunchCall(message, rootSessionId)?.id === nativeTaskId,
-    );
-    if (launchMessage === undefined) continue;
+  for (const [childId, launchMessage] of candidates) {
     const subagent = await readDetachedSubagent(profileRoot, rootSessionId, childId);
     if (subagent === undefined) return undefined;
     const call = launchMessage.sourceMetadata?.tool?.toolCall;
@@ -1699,11 +1795,12 @@ async function readInboxSenders(
   );
   if (names === undefined || names.length > MAX_MESSAGE_FILES) return undefined;
   const senders = new Set<string>();
+  const budget = { remaining: MAX_SCAN_BYTES };
   for (const name of names) {
-    const file = await antigravityManagedPath(profileRoot, [...directory, name], "file");
-    if (file === undefined || file.info.size > MAX_STEP_BYTES) continue;
-    const raw = await NodeFSP.readFile(file.path, "utf8").catch(() => undefined);
-    if (raw === undefined) continue;
+    const raw = await readInboxFile(profileRoot, [...directory, name], budget).catch(
+      () => undefined,
+    );
+    if (raw === undefined) return undefined;
     const decoded = decodeInboxSender(raw);
     if (Option.isSome(decoded)) senders.add(decoded.value.sender);
   }
@@ -1715,9 +1812,12 @@ async function areDetachedChildrenSettled(
   rootSessionId: string,
   children: ReadonlyArray<{ readonly conversationId: string }>,
   expected: number,
+  clock: Clock.Clock | undefined,
 ): Promise<boolean> {
   if (children.length === 0 || children.length < expected) return false;
-  const reported = await readInboxSenders(profileRoot, rootSessionId);
+  const reported = await pollSenders(clock, JSON.stringify([profileRoot, rootSessionId]), () =>
+    readInboxSenders(profileRoot, rootSessionId),
+  );
   if (reported === undefined) return false;
   const swarmMembers = await readDiskSwarmMembersByConversationId(profileRoot, rootSessionId);
   for (const child of children) {
@@ -1758,6 +1858,7 @@ export const readAntigravityChildrenAtWork = Effect.fn("readAntigravityChildrenA
         input.rootSessionId,
       );
       const atWork = new Set<string>();
+      const budget = { remaining: MAX_SCAN_BYTES };
       for (const childId of childIds) {
         if (reported.has(childId)) continue;
         const swarmMember = swarmMembers.get(childId);
@@ -1769,7 +1870,7 @@ export const readAntigravityChildrenAtWork = Effect.fn("readAntigravityChildrenA
         if (input.toolCallIds.includes(directTaskId)) {
           atWork.add(directTaskId);
         }
-        for (const message of await readInbox(profileRoot, childId)) {
+        for (const message of await readInbox(profileRoot, childId, budget)) {
           const launch = detachedLaunchCall(message, input.rootSessionId);
           if (launch !== undefined && input.toolCallIds.includes(launch.id)) {
             atWork.add(launch.id);

@@ -10,7 +10,7 @@ import type {
   WireRunLedgerRollup,
   WireSubagentTelemetryEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
-import { act } from "react";
+import { Activity, act } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -975,8 +975,11 @@ describe("NeedsYouTray question box", () => {
         disposition: "attachment",
       },
     });
-    act(() => image?.closest("button")?.click());
-    expect(onOpenImage).toHaveBeenCalledWith([{ src: firstUrl, name: attachment.name }], 0);
+    await act(async () => image?.closest("button")?.click());
+    expect(onOpenImage).toHaveBeenCalledWith(
+      [{ src: `/api/assets/signed-${afterExpiry}`, name: attachment.name }],
+      0,
+    );
   });
 
   it("renders an option description only when it adds text beyond the label", () => {
@@ -2289,11 +2292,12 @@ describe("NeedsYouTray operator requests", () => {
       getTurnItem,
     });
 
-    await act(async () => {
-      root.render(<NeedsYouTray threadId="thread-1" />);
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    const tray = (mode: "visible" | "hidden") => (
+      <Activity mode={mode}>
+        <NeedsYouTray threadId="thread-1" />
+      </Activity>
+    );
+    await act(async () => root.render(tray("visible")));
     showAllNeedsYouCards(container);
 
     for (const updatedAt of ["2026-11-27T10:01:00.000Z", "2026-11-27T10:02:00.000Z"]) {
@@ -2303,9 +2307,11 @@ describe("NeedsYouTray operator requests", () => {
         }));
       });
     }
+    await act(async () => root.render(tray("hidden")));
     await act(async () => {
       childDetails.resolve();
     });
+    await act(async () => root.render(tray("visible")));
     expect(
       getTurnItem.mock.calls.filter(([targetThreadId]) => targetThreadId === "thread-child-1"),
     ).toHaveLength(1);

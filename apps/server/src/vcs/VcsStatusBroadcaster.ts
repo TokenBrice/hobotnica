@@ -37,6 +37,7 @@ import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { AutomaticPullTarget } from "./GitVcsDriverCore.process.ts";
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
 import { VcsAutomaticFetchInterval } from "./VcsAutomaticFetchInterval.ts";
 
@@ -690,6 +691,10 @@ export const make = Effect.gen(function* () {
         return null;
       }
 
+      const branch = remoteRead?.branch;
+      if (!branch) return null;
+      const oid = yield* workflow.readStatusRefreshRefs(cwd, { branch });
+      if (!oid) return null;
       yield* workflow.invalidateLocalStatus(cwd);
       const local = yield* workflow.localStatus({ cwd });
       if (
@@ -701,7 +706,9 @@ export const make = Effect.gen(function* () {
         return null;
 
       pullAttempted = true;
-      yield* workflow.pullCurrentBranch(cwd);
+      yield* workflow
+        .pullCurrentBranch(cwd)
+        .pipe(Effect.provideService(AutomaticPullTarget, { branch, oid }));
       yield* workflow.invalidateStatus(cwd);
       yield* refreshLocalStatusCore(cwd);
       const { remote: refreshedRemote } = yield* readRemoteStatus(cwd, { refreshUpstream: false });
@@ -875,7 +882,7 @@ export const make = Effect.gen(function* () {
       const activeInterval = Duration.isZero(configuredInterval)
         ? DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL
         : configuredInterval;
-      const needsInitialRefresh = yield* Ref.get(needsInitialRefreshRef);
+      const needsInitialRefresh = yield* Ref.getAndSet(needsInitialRefreshRef, false);
       if (Duration.isZero(configuredInterval) && !needsInitialRefresh) {
         return activeInterval;
       }
@@ -902,7 +909,6 @@ export const make = Effect.gen(function* () {
         inputsAtLocalRead: inputsAtLocalReadRef,
       }).pipe(Effect.exit);
       if (Exit.isSuccess(exit)) {
-        yield* Ref.set(needsInitialRefreshRef, false);
         yield* Ref.set(consecutiveFailuresRef, 0);
         return activeInterval;
       }

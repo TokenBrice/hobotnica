@@ -26,6 +26,7 @@ describe("snapshot deadline diagnostics", () => {
   const never = () => new Promise<never>(() => {});
   const stalledSnapshot = async (options: {
     readonly stalled?: "metrics";
+    readonly scopeByRef?: boolean;
     readonly page?: Partial<Record<keyof Page, unknown>>;
     readonly advanceMs: number;
     readonly deadlineInMs?: number;
@@ -59,7 +60,7 @@ describe("snapshot deadline diagnostics", () => {
           throw new Error(`Unexpected command: ${method}`);
         },
       } as unknown as CDPSession;
-      const captured = ServerBrowserPage.snapshot({
+      const input: Parameters<typeof ServerBrowserPage.snapshot>[0] = {
         page,
         cdp,
         renderScale: options.stalled === "metrics" ? "display" : 1,
@@ -67,6 +68,18 @@ describe("snapshot deadline diagnostics", () => {
         networkEntries: [],
         actionTimeline: [],
         ...(options.deadlineInMs === undefined ? {} : { deadline: options.deadlineInMs }),
+      };
+      const first = options.scopeByRef
+        ? await ServerBrowserPage.snapshotMetadata({
+            ...input,
+            exactViewportSize: true,
+          })
+        : undefined;
+      const captured = ServerBrowserPage.snapshot({
+        ...input,
+        ...(first && {
+          locator: "aria-ref=" + /ref=([^\]]+)/.exec(String(first.accessibilityTree))![1],
+        }),
       }).catch((error: unknown) => error);
       await vi.advanceTimersByTimeAsync(options.advanceMs);
       return await captured;
@@ -74,6 +87,24 @@ describe("snapshot deadline diagnostics", () => {
       vi.useRealTimers();
     }
   };
+
+  it("preserves the capture error after revoking a scoped ref", async () => {
+    const original = new Error("frame changed");
+    expect(
+      await stalledSnapshot({
+        scopeByRef: true,
+        advanceMs: 0,
+        page: {
+          ariaSnapshot: async () => "- button [ref=e1]",
+          locator: () => ({
+            innerText: async () => {
+              throw original;
+            },
+          }),
+        },
+      }),
+    ).toBe(original);
+  });
 
   it("identifies a stalled metrics read", async () => {
     expect(await stalledSnapshot({ stalled: "metrics", advanceMs: 10_000 })).toMatchObject({
@@ -379,6 +410,30 @@ describe("server browser drag", () => {
 });
 
 describe("server browser action timeout", () => {
+  it.each([{}, { locator: "#list" }])(
+    "releases control when a scroll stalls %o",
+    async (target) => {
+      vi.useFakeTimers();
+      try {
+        const evaluate = () => new Promise<never>(() => {});
+        const page = { evaluate, locator: () => ({ evaluate }) } as unknown as Page;
+        const control = new SessionControl("agent");
+        const error = control
+          .agent("agent", () => ServerBrowserPage.scroll(page, { ...target, deltaY: 1 }, 300))
+          .catch((cause: unknown) => cause);
+        const next = control.agent("agent", async () => "done");
+        await vi.advanceTimersByTimeAsync(300);
+        expect(await error).toMatchObject({
+          tag: "PreviewAutomationTimeoutError",
+          detail: { timeoutMs: 300 },
+        });
+        expect(await next).toBe("done");
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   type StepOptions = { readonly timeout?: number };
   it.each([
     {

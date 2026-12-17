@@ -469,6 +469,30 @@ describe("MarkdownContent XSS and link hardening", () => {
     expect(localPath.getAttribute("marker-end")).toBe("url(#arrow_end)");
   });
 
+  it("waits for streaming Mermaid edits to settle and renders the final source immediately", async () => {
+    await import("pele/lazy").then((pele) => pele.load("flowchart"));
+    vi.useFakeTimers();
+    const render = (label: string, streaming = true) =>
+      act(async () =>
+        root.render(
+          <MermaidDiagram
+            source={"flowchart LR\n  A[Start] --> B[" + label + "]"}
+            streaming={streaming}
+          />,
+        ),
+      );
+    await render("First");
+    await render("Second");
+    const svg = () => container.querySelector("[data-mermaid-diagram] svg");
+    expect(svg()).toBeNull();
+    await act(async () => vi.advanceTimersByTime(350));
+    expect(svg()?.textContent).toContain("Second");
+    await render("Third");
+    expect(svg()?.textContent).toContain("Second");
+    await render("Final", false);
+    expect(svg()?.textContent).toContain("Final");
+  });
+
   it("MermaidDiagram keeps the last valid SVG visible during brief streaming edits and settles errors after 300ms", async () => {
     vi.useFakeTimers();
     await import("pele/lazy").then((pele) => pele.load("flowchart"));
@@ -1021,6 +1045,54 @@ describe("MarkdownContent XSS and link hardening", () => {
     ).not.toBeNull();
     expect(COCKPIT_HTML_RENDER_THEME.appearance).toBe("dark");
     expect(buildCockpitHtmlRenderThemeFragment()).toContain("#hobotnica-theme=");
+  });
+
+  it("coalesces growing fences, skips unfinished highlighting and flushes completion", async () => {
+    const words = await loadWordsMarkdown();
+    const highlights = await (
+      await import("../markdown/highlightBridge.ts")
+    ).loadHighlightsEngine();
+    await act(async () => root.render(<MarkdownContent markdown={"~~~ts\nlet warm = 1;\n~~~"} />));
+    await act(() => vi.dynamicImportSettled());
+    const render = vi.spyOn(words, "renderHtml");
+    const highlight = vi.spyOn(highlights, "highlightCodeToHtml");
+    vi.useFakeTimers();
+    const update = (count: number, streaming = true) =>
+      act(() =>
+        root.render(
+          <MarkdownContent
+            markdown={[
+              "~~~ts",
+              "const x = 1;",
+              ...Array.from({ length: count }, (_, i) => String(i)),
+            ].join("\n")}
+            streaming={streaming}
+          />,
+        ),
+      );
+    update(1);
+    update(2);
+    update(3);
+    expect(render).toHaveBeenCalledTimes(1);
+    act(() => vi.advanceTimersByTime(150));
+    expect(render).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain("0\n1\n2");
+    expect(highlight).not.toHaveBeenCalled();
+    update(4);
+    update(5, false);
+    expect(container.textContent).toContain("2\n3\n4");
+    expect(highlight).toHaveBeenCalledTimes(1);
+    act(() => vi.advanceTimersByTime(150));
+    expect(render).toHaveBeenCalledTimes(3);
+
+    highlight.mockClear();
+    const quoted = "> ```ts\n> const nested = 42;";
+    act(() => root.render(<MarkdownContent markdown={quoted} streaming />));
+    expect(container.textContent).toContain("const nested = 42;");
+    expect(highlight).not.toHaveBeenCalled();
+    act(() => root.render(<MarkdownContent markdown={quoted + "\n> ```"} streaming />));
+    act(() => vi.advanceTimersByTime(150));
+    expect(highlight).toHaveBeenCalledTimes(1);
   });
 
   it("lazily loads highlightBridge for fenced code blocks and renders subsequent blocks synchronously with zero flash", async () => {

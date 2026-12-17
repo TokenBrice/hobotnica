@@ -26,6 +26,7 @@ const PELE_THEME_STYLE = {
 } as CSSProperties;
 
 const MERMAID_OUTPUT_LIMIT_BYTES = 512 * 1024;
+const MERMAID_STREAM_SETTLE_MS = 250;
 const MERMAID_ERROR_SETTLE_MS = 300;
 const UNSAFE_SVG_STYLE_PATTERN =
   /(?:url\s*\(|position\s*:|@import|expression\s*\(|image-set\s*\(|\\|\/\*)/i;
@@ -222,7 +223,7 @@ export const MermaidDiagram = memo(function MermaidDiagram({
       }, MERMAID_ERROR_SETTLE_MS);
     };
 
-    void (async () => {
+    const render = async () => {
       try {
         const pele = await loadPeleCore();
         if (cancelled) return;
@@ -276,10 +277,13 @@ export const MermaidDiagram = memo(function MermaidDiagram({
         if (cancelled) return;
         surfaceError(formatRenderError(error));
       }
-    })();
+    };
+    const timer = streaming ? setTimeout(() => void render(), MERMAID_STREAM_SETTLE_MS) : null;
+    if (!streaming) void render();
 
     return () => {
       cancelled = true;
+      if (timer !== null) clearTimeout(timer);
       if (errorTimerRef.current !== null) {
         clearTimeout(errorTimerRef.current);
         errorTimerRef.current = null;

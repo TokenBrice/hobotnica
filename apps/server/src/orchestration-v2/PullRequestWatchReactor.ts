@@ -442,16 +442,19 @@ export const make = Effect.gen(function* () {
       now: number,
       rereadMs: number,
     ) {
-      // Comment cursors cannot account for missing threads. Only finish a truncated read
-      // when the host confirms that every thread was listed.
-      if (activity.commentsTruncated && activity.reviewThreadsTruncated !== false) return null;
+      // Thread cursors cannot recover missing top-level reviews or missing threads.
+      const paginated = activity.reviewThreads.filter(
+        (thread) => thread.nextCommentsCursor != null,
+      );
+      if (
+        activity.commentsTruncated &&
+        (activity.reviewThreadsTruncated !== false || paginated.length === 0)
+      )
+        return null;
 
       const visibleThrough = activity.comments.reduce(
         (latest, comment) => Math.max(latest, Date.parse(comment.editedAt ?? comment.createdAt)),
         0,
-      );
-      const paginated = activity.reviewThreads.filter(
-        (thread) => thread.nextCommentsCursor != null,
       );
       const cached = threadTails.get(key);
       // All tails share one watermark, so newer visible remarks or a changed thread must

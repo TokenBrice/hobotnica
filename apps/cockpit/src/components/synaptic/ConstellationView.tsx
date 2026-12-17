@@ -1019,6 +1019,29 @@ export function ConstellationView({
         (entry) => entry.thread.thread.id === thread.id,
       );
       if (base !== undefined) {
+        const members = new Set(wave.agents.map((agent) => `${thread.id}/${agent.subagentId}`));
+        const collisions = base.collisions.flatMap<ConstellationCollision>((collision) => {
+          const inWave = (_: unknown, index: number) => members.has(collision.taskIds[index]!);
+          const taskIds = collision.taskIds.filter(inWave);
+          if (taskIds.length < 2) return [];
+          if (taskIds.length === collision.taskIds.length) return [collision];
+          const workingDirectories = collision.workingDirectories.filter(inWave);
+          return [
+            {
+              ...collision,
+              taskIds,
+              seatKeys: collision.seatKeys.filter(inWave),
+              seatTitles: collision.seatTitles.filter(inWave),
+              workingDirectories,
+              directoryRelation: workingDirectories.includes(null)
+                ? "unknown"
+                : new Set(workingDirectories).size === 1
+                  ? "same"
+                  : "different",
+            },
+          ];
+        });
+        const colliding = new Set(collisions.flatMap((collision) => collision.taskIds));
         const agents: ConstellationAgentNode[] = wave.agents.map((agent) => ({
           agent,
           owningThreadId: thread.id,
@@ -1027,12 +1050,12 @@ export function ConstellationView({
           provider: attributeProvider(agent, source.providers),
           cwd: resolveAgentCwd(agent, subagentTelemetryByKey, shell.threadsById),
           totalTokens: resolveTotalTokens(agent.tokenUsage),
-          colliding: false,
+          colliding: colliding.has(`${thread.id}/${agent.subagentId}`),
         }));
         system = {
           ...base,
           agents,
-          collisions: [],
+          collisions,
           needsYouCount: wave.needsYouCount + wave.pausedCount,
           tokenTotal: agents.reduce((sum, node) => sum + (node.totalTokens ?? 0), 0),
         };

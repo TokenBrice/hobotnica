@@ -18,6 +18,7 @@ import {
   SYNTHETIC_CLAUDE_MODEL_CATALOG,
   SYNTHETIC_CLAUDE_STANDARD_MODEL,
 } from "../provider/ClaudeModelCatalog.testFixtures.ts";
+import { makeClaudeCodeModelRoutes } from "../provider/ClaudeCodeModelRoutes.ts";
 import { scopeClaudeModelCatalog } from "../provider/ClaudeModelCatalog.ts";
 import * as TextGeneration from "./TextGeneration.ts";
 import { sanitizeThreadTitle } from "@hobotnica/provider-core/server/textGenerationUtils";
@@ -88,6 +89,8 @@ function withFakeClaudeEnv<A, E, R>(
     configDirMustBe?: string;
     cwdMustNotBe?: string;
     claudeConfig?: Partial<ClaudeSettings>;
+    cachedRoute?: string;
+    padding?: number;
   },
   effectFn: (textGeneration: TextGeneration.TextGeneration["Service"]) => Effect.Effect<A, E, R>,
 ) {
@@ -99,6 +102,7 @@ function withFakeClaudeEnv<A, E, R>(
     const hostEnv = yield* HostProcess.Environment;
     const fakeClaudeEnv: Record<string, string | undefined> = {
       T3_FAKE_CLAUDE_OUTPUT: input.output,
+      T3_FAKE_CLAUDE_PADDING: String(input.padding ?? 0),
       T3_FAKE_CLAUDE_REJECTS_NO_SESSION_PERSISTENCE: input.rejectsNoSessionPersistence
         ? "1"
         : undefined,
@@ -123,10 +127,21 @@ function withFakeClaudeEnv<A, E, R>(
     };
 
     const config = decodeClaudeSettings(input.claudeConfig ?? {});
+    const routes = yield* makeClaudeCodeModelRoutes(() => Effect.succeed("default"), tempDir);
+    if (input.cachedRoute) {
+      yield* routes.record([
+        {
+          value: input.cachedRoute,
+          resolvedModel: `us.anthropic.${SYNTHETIC_CLAUDE_STANDARD_MODEL}-v1`,
+        },
+      ]);
+    }
+    yield* routes.settle;
     const textGeneration = yield* makeClaudeTextGeneration(
       config,
       environment,
       Effect.succeed(SYNTHETIC_CLAUDE_MODEL_CATALOG),
+      routes.route,
     );
     return yield* effectFn(textGeneration);
   }).pipe(Effect.scoped);
@@ -360,6 +375,8 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
     withFakeClaudeEnv(
       {
         output: JSON.stringify({ structured_output: { title: "Use instance settings" } }),
+        cachedRoute: "cached-bedrock-alias",
+        argsMustNotContain: "cached-bedrock-alias",
         claudeConfig: {
           launchArgs: `--settings '{"env":{"ANTHROPIC_VERTEX_PROJECT_ID":"vertex-project-a"}}'`,
         },
@@ -377,6 +394,29 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
           });
 
           expect(generated.title).toBe(sanitizeThreadTitle("Use instance settings"));
+        }),
+    ),
+  );
+
+  it.effect("rejects oversized Claude stdout even when it starts with valid JSON", () =>
+    withFakeClaudeEnv(
+      {
+        output: JSON.stringify({ structured_output: { title: "Too big" } }),
+        padding: 8 * 1024 * 1024,
+      },
+      (generator) =>
+        Effect.gen(function* () {
+          const error = yield* generator
+            .generateThreadTitle({
+              cwd: ".",
+              message: "Fix this",
+              modelSelection: {
+                instanceId: ProviderInstanceId.make("claudeAgent"),
+                model: SYNTHETIC_CLAUDE_STANDARD_MODEL,
+              },
+            })
+            .pipe(Effect.flip);
+          expect(error.detail).toContain("exceeded");
         }),
     ),
   );

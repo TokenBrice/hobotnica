@@ -125,6 +125,11 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
       executablePath,
       [
         "#!/bin/sh",
+        'if [ "$6" = "--login" ]; then',
+        "  echo 'https://accounts.google.com/o/oauth2/auth?response_type=code&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=login-state'",
+        "  read -r code",
+        "  exit 0",
+        "fi",
         ...(options.loginRequired
           ? [`printf '%s\\n' ${shellQuote(ANTIGRAVITY_AUTH_STDOUT_PREFIX + authorizationUrl)}`]
           : []),
@@ -161,6 +166,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     args: ReadonlyArray<string>;
     cwd: string | undefined;
     extendEnv: boolean | undefined;
+    forceKillAfter: unknown;
     environment: Record<string, string | undefined>;
     profileDirectory: string | undefined;
     forceFileStorage: string | undefined;
@@ -224,6 +230,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
         args: command.args.map(String),
         cwd: command.options.cwd,
         extendEnv: command.options.extendEnv,
+        forceKillAfter: command.options.forceKillAfter,
         environment: Object.fromEntries(Object.keys(environment).map((name) => [name, env(name)])),
         profileDirectory: env("GEMINI_HOME"),
         forceFileStorage: env("AGY_ACP_FORCE_FILE_STORAGE"),
@@ -368,14 +375,24 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         for (const launch of h.launches) expect(launch.credentialKeys).toEqual([]);
         expect(h.releases).toEqual([h.first.version, h.second.version]);
         const requests = yield* h.readRequests;
+        // Even a fixed-effort default can have siblings with their own thinking controls.
         expect(requests.map((request) => request.method)).toEqual([
           "initialize",
           "auth/login",
           "session/new",
+          "session/set_config_option",
+          "session/set_config_option",
           "initialize",
           "auth/login",
           "session/new",
+          "session/set_config_option",
+          "session/set_config_option",
         ]);
+        expect(
+          requests
+            .filter((request) => request.params?.configId === "model")
+            .map((request) => request.params?.value),
+        ).toEqual(["gemini-test-high", "gemini-test-low", "gemini-test-high", "gemini-test-low"]);
         expect(
           requests
             .filter((request) => request.method === "auth/login")
@@ -595,6 +612,25 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         }),
     );
   }
+
+  it.effect.skipIf(windowsHost)("bounds Google login teardown on cancellation", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness();
+      const auth = h.instance.auth!;
+      const started = yield* auth.start("owner", Effect.void, "oauth-personal");
+      const waiting = yield* auth.subscribe("owner").pipe(
+        Stream.filter((state) => state.phase === "waiting" || state.phase === "failed"),
+        Stream.runHead,
+        Effect.map(Option.getOrThrow),
+      );
+      expect(waiting.phase).toBe("waiting");
+      yield* auth.cancel("owner", started.flowId!);
+      expect(h.launches.find((launch) => launch.args.includes("--login"))?.forceKillAfter).toBe(
+        "1 second",
+      );
+      yield* h.assertClosed;
+    }),
+  );
 
   it.effect.skipIf(windowsHost)(
     "closes refresh processes and clears account metadata when Google sign-in is required",

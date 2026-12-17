@@ -116,6 +116,7 @@ export default {
   "Next step": "Следећи корак",
   "Applicable allowance": "Примењива квота",
   "Show all projects": "Прикажи све пројекте",
+  "{provider} has a zero spending cap": "Ограничење потрошње за {provider} је нула",
   "{provider} {window} allowance is exhausted": "Квота за {provider} ({window}) је исцрпљена",
   "{provider} quota refresh failed": "Освежавање квоте за {provider} није успело",
   "{provider} model refresh failed": "Освежавање модела за {provider} није успело",
@@ -428,6 +429,8 @@ export default {
     "Додајте кључну реч да би поље за поруку могло да препозна овај састав",
   "A local roster with this ID overrides this definition":
     "Локални састав са овим ID-јем замењује ову дефиницију",
+  "This roster changed elsewhere. Copy your edits before reopening it.":
+    "Овај састав је измењен на другом месту. Копирајте своје измене пре поновног отварања.",
   "Save or discard the roster edits first": "Прво сачувајте или одбаците измене састава",
   '"{keyword}" resolves to {roster} in this project':
     "„{keyword}” одговара саставу {roster} у овом пројекту",

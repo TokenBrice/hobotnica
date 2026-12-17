@@ -271,16 +271,35 @@ export function makeCheckRuns(context: ApiContext) {
   return {
     listWorkflowRunsRequiringApproval,
     listUnfinishedWorkflowRuns: Effect.fn("GitHubPullRequestApi.listUnfinishedWorkflowRuns")(
-      function (input) {
+      function* (input) {
         const { owner, name } = parseRepositorySelector(input.repository);
-        // Read with every pull request detail, so revalidate it.
-        return revalidatedRestRead({
-          cwd: input.cwd,
-          host: input.host,
-          operation: "listUnfinishedWorkflowRuns",
-          path: `repos/${owner}/${name}/actions/runs?head_sha=${encodeURIComponent(input.headSha)}&per_page=100`,
-          decode: decodeUnfinishedWorkflowRunsJson,
-        });
+        const operation = "listUnfinishedWorkflowRuns";
+        const runs: GitHubWorkflowRunApproval[] = [];
+        const seen = new Set<number>();
+        let total: number | undefined;
+        // GitHub caps filtered Actions searches at 1,000 results. Count raw rows before filtering.
+        for (let page = 1; page <= 10; page++) {
+          const read = yield* revalidatedRestRead({
+            cwd: input.cwd,
+            host: input.host,
+            operation,
+            path: `repos/${owner}/${name}/actions/runs?head_sha=${encodeURIComponent(input.headSha)}&per_page=100${page === 1 ? "" : `&page=${page}`}`,
+            decode: decodeUnfinishedWorkflowRunsJson,
+          });
+          if (page === 1) total = read.totalCount;
+          if (read.totalCount !== total || (total ?? 0) > 1_000 || read.rawCount > 100) break;
+          const before = seen.size;
+          for (const id of read.ids) seen.add(id);
+          if (seen.size !== before + read.rawCount) break;
+          runs.push(...read.runs);
+          if (total !== undefined ? seen.size === total : read.rawCount < 100) return runs;
+          if (read.rawCount !== 100) break;
+        }
+        return yield* readError(
+          input.cwd,
+          operation,
+          new Error("Incomplete GitHub workflow run list."),
+        );
       },
     ),
     readCheckLogs: Effect.fn("GitHubPullRequestApi.readCheckLogs")(function* (input) {

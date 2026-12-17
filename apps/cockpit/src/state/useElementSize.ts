@@ -49,6 +49,29 @@ export function resetElementSizeListenersForTest(): void {
   }
 }
 
+function readPixelRatio() {
+  return globalThis.devicePixelRatio ?? 1;
+}
+
+function subscribePixelRatio(notify: () => void) {
+  let query: MediaQueryList | undefined;
+  const watch = () => {
+    query?.removeEventListener("change", changed);
+    query = globalThis.matchMedia?.(`(resolution: ${readPixelRatio()}dppx)`);
+    query?.addEventListener("change", changed);
+  };
+  const changed = () => {
+    watch();
+    notify();
+  };
+  watch();
+  return () => query?.removeEventListener("change", changed);
+}
+
+export function useDevicePixelRatio() {
+  return useSyncExternalStore(subscribePixelRatio, readPixelRatio, () => 1);
+}
+
 export function useViewportWidth(): number {
   return useSyncExternalStore(subscribeWindowResize, readViewportWidth, readViewportWidth);
 }

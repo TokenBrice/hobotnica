@@ -191,7 +191,9 @@ export const makeChecksRevalidator = Effect.gen(function* () {
               : { workflowApprovalsRequired: fresh.workflowApprovalsRequired }),
           };
           entry.value =
-            fresh.workflowApprovalsRequired !== undefined && fresh.headSha === head.head.sha
+            fresh.workflowApprovalsRequired !== undefined &&
+            !fresh.checks.some((check) => check.placeholder) &&
+            fresh.headSha === head.head.sha
               ? value
               : null;
           entry.readAt = now;

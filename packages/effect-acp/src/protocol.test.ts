@@ -800,6 +800,73 @@ it.layer(NodeServices.layer)("effect-acp protocol", (it) => {
     }),
   );
 
+  it.effect("reads replies and EOF while an extension waits for a human", () =>
+    Effect.gen(function* () {
+      const { stdio, input, output } = yield* makeInMemoryStdio();
+      const started = yield* Deferred.make<void>();
+      const interrupted = yield* Deferred.make<void>();
+      const transport = yield* AcpProtocol.makeAcpPatchedProtocol({
+        stdio,
+        serverRequestMethods: new Set(),
+        onExtRequest: (method) =>
+          method === "x/question"
+            ? Deferred.succeed(started, undefined).pipe(
+                Effect.andThen(Effect.never),
+                Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined)),
+              )
+            : Effect.succeed("ok"),
+      });
+      const pending = yield* transport.request("x/test", {}).pipe(Effect.forkScoped);
+      yield* Queue.take(output);
+      yield* Queue.offer(
+        input,
+        encoder.encode('{"jsonrpc":"2.0","id":7,"method":"x/question","params":{}}\n'),
+      );
+      yield* Deferred.await(started);
+      yield* Queue.offer(
+        input,
+        encoder.encode(
+          '{"jsonrpc":"2.0","id":"7","method":"x/other","params":{}}\n' +
+            '{"jsonrpc":"2.0","id":1,"result":"ready"}\n',
+        ),
+      );
+      assert.equal(yield* Fiber.join(pending), "ready");
+      assert.deepEqual(JSON.parse(yield* Queue.take(output)), {
+        jsonrpc: "2.0",
+        id: "7",
+        result: "ok",
+      });
+      yield* Queue.end(input);
+      yield* Deferred.await(interrupted);
+    }),
+  );
+
+  it.effect("limits outstanding reverse requests without blocking the reader", () =>
+    Effect.gen(function* () {
+      const { stdio, input } = yield* makeInMemoryStdio();
+      const terminated = yield* Deferred.make<AcpError.AcpError>();
+      let started = 0;
+      yield* AcpProtocol.makeAcpPatchedProtocol({
+        stdio,
+        serverRequestMethods: new Set(),
+        onExtRequest: () => Effect.sync(() => started++).pipe(Effect.andThen(Effect.never)),
+        onTermination: (error) => Deferred.succeed(terminated, error),
+      });
+      yield* Queue.offer(
+        input,
+        encoder.encode(
+          Array.from(
+            { length: 33 },
+            (_, id) =>
+              JSON.stringify({ jsonrpc: "2.0", id, method: "x/question", params: {} }) + "\n",
+          ).join(""),
+        ),
+      );
+      assert.instanceOf(yield* Deferred.await(terminated), AcpError.AcpTransportError);
+      assert.equal(started, 32);
+    }),
+  );
+
   it.effect("preserves application error data in outgoing extension responses", () =>
     Effect.gen(function* () {
       const { stdio, input, output } = yield* makeInMemoryStdio();
@@ -1109,6 +1176,55 @@ it.layer(NodeServices.layer)("effect-acp protocol", (it) => {
     }),
   );
 
+  it.effect.each(["capacity", "stall"] as const)("fails pending writes on writer %s", (reason) =>
+    Effect.gen(function* () {
+      const { stdio } = yield* makeInMemoryStdio();
+      const started = yield* Deferred.make<void>();
+      const terminated = yield* Deferred.make<AcpError.AcpError>();
+      const transport = yield* AcpProtocol.makeAcpPatchedProtocol({
+        stdio: {
+          ...stdio,
+          stdout: () =>
+            Sink.forEach(() =>
+              Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+            ),
+        },
+        maxOutgoingBytes: 256,
+        serverRequestMethods: new Set(),
+        onTermination: (error) => Deferred.succeed(terminated, error),
+      });
+      const response = yield* transport.serverProtocol
+        .send(0, {
+          _tag: "Exit",
+          requestId: "held",
+          exit: { _tag: "Success", value: {} },
+        })
+        .pipe(Effect.exit, Effect.forkScoped);
+      yield* Deferred.await(started);
+      const queued = yield* Deferred.make<void>();
+      const pending = yield* transport
+        .request("x/test", {})
+        .pipe(
+          Effect.provideService(AcpProtocol.AcpOutgoingQueued, queued),
+          Effect.flip,
+          Effect.orDie,
+          Effect.forkScoped,
+        );
+      yield* Deferred.await(queued);
+      yield* transport.notify("x/queued", {});
+      if (reason === "capacity") {
+        yield* transport.notify("x/large", "€".repeat(45)).pipe(Effect.flip);
+      } else {
+        yield* TestClock.adjust("30 seconds");
+      }
+      const error = yield* Deferred.await(terminated);
+      assert.instanceOf(error, AcpError.AcpTransportError);
+      assert.isTrue(Exit.isFailure(yield* Fiber.join(response)));
+      assert.strictEqual(yield* Fiber.join(pending), error);
+      assert.strictEqual(yield* transport.notify("x/late", {}).pipe(Effect.flip), error);
+    }),
+  );
+
   it.effect("fails current, queued, and future responses when the stdout writer fails", () =>
     Effect.gen(function* () {
       const writeStarted = yield* Deferred.make<void>();
@@ -1311,6 +1427,34 @@ it.layer(NodeServices.layer)("effect-acp protocol", (it) => {
         },
       });
     }),
+  );
+
+  it.effect(
+    "drains final replies then settles remaining requests when a descendant holds stdout",
+    () =>
+      Effect.gen(function* () {
+        const { stdio, input, output } = yield* makeInMemoryStdio();
+        const exited = yield* Deferred.make<AcpError.AcpError>();
+        const transport = yield* AcpProtocol.makeAcpPatchedProtocol({
+          stdio,
+          terminationError: Deferred.await(exited),
+          serverRequestMethods: new Set(),
+        });
+        const first = yield* transport.request("x/first", {}).pipe(Effect.forkScoped);
+        yield* Queue.take(output);
+        const second = yield* transport
+          .request("x/second", {})
+          .pipe(Effect.flip, Effect.orDie, Effect.forkScoped);
+        yield* Queue.take(output);
+        const error = new AcpError.AcpProcessExitedError({ code: 7 });
+        yield* Deferred.succeed(exited, error);
+        yield* TestClock.adjust("100 millis");
+        yield* Queue.offer(input, encoder.encode('{"jsonrpc":"2.0","id":1,"result":"final"}\n'));
+        assert.equal(yield* Fiber.join(first), "final");
+        yield* TestClock.adjust("250 millis");
+        assert.strictEqual(yield* Fiber.join(second), error);
+        assert.strictEqual(yield* transport.notify("x/late", {}).pipe(Effect.flip), error);
+      }),
   );
 
   it.effect("fails pending requests when the exit status lookup dies", () =>

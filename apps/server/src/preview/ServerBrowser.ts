@@ -964,6 +964,8 @@ const make = Effect.gen(function* () {
     let offered: { readonly id: string; readonly fileName: string } | undefined;
     try {
       if (await download.failure()) return;
+      const artifact = await download.path();
+      if (tab.closing || (await NodeFSP.stat(artifact)).size > DOWNLOAD_MAX_BYTES) return;
       await NodeFSP.mkdir(downloadDir(tab), { recursive: true, mode: 0o700 });
       // mkdir leaves the mode of a folder that already exists, such as one an older build made.
       await NodeFSP.chmod(downloadDir(tab), 0o700);
@@ -1529,20 +1531,10 @@ const make = Effect.gen(function* () {
     return tab;
   };
 
-  const markUsed = (request: PreviewAutomationRequest) => {
-    const now = Date.now();
-    for (const tab of tabs.values()) {
-      if (
-        tab.threadId === request.threadId &&
-        (tab.control.agentId === request.agentSessionId || tab.tabId === request.tabId)
-      )
-        tab.usedAt = now;
-    }
-  };
-
   const runOperation = async (
     request: PreviewAutomationRequest,
     deadlineMs: number,
+    onTarget: (tab: ServerTab) => void,
   ): Promise<unknown> => {
     const input = request.input;
     switch (request.operation) {
@@ -1551,6 +1543,7 @@ const make = Effect.gen(function* () {
           request.tabId === undefined
             ? latestThreadTab(request.threadId, request.agentSessionId)
             : tabs.get(tabKey(request.threadId, request.tabId));
+        if (tab) onTarget(tab);
         const status = await statusWithTitle(tab, request.agentSessionId);
         const { sessions } = await runPromise(manager.list({ threadId: request.threadId }));
         const live = new Map(
@@ -1661,6 +1654,7 @@ const make = Effect.gen(function* () {
               { reclaimIdleSlot: true },
             ),
           ));
+        onTarget(tab);
         if (existing?.dialog)
           throw new BrowserControlInterrupted({
             message:
@@ -1716,6 +1710,7 @@ const make = Effect.gen(function* () {
       }
     }
     const tab = await requireTab(request);
+    onTarget(tab);
     // Closing must unblock an action waiting on a dialog, without queueing behind it.
     if (request.operation === "close") {
       if (tab.control.agentId === null)
@@ -1969,7 +1964,11 @@ const make = Effect.gen(function* () {
         );
       case "scroll":
         return recordAction(tab, "scroll", () =>
-          ServerBrowserPage.scroll(tab.page, input as PreviewAutomationScrollInput),
+          ServerBrowserPage.scroll(
+            tab.page,
+            input as PreviewAutomationScrollInput,
+            remainingMs(deadlineMs),
+          ),
         );
       case "evaluate":
         return ServerBrowserPage.evaluate(
@@ -1982,12 +1981,20 @@ const make = Effect.gen(function* () {
     }
   };
 
+  const runAndMarkUsed = async (request: PreviewAutomationRequest) => {
+    let target: ServerTab | undefined;
+    try {
+      return await runOperation(request, performance.now() + request.timeoutMs, (tab) => {
+        target = tab;
+      });
+    } finally {
+      if (target) target.usedAt = Date.now();
+    }
+  };
+
   const handleRequest = (connectionId: string, request: PreviewAutomationRequest) =>
     Effect.tryPromise({
-      try: () =>
-        runOperation(request, performance.now() + request.timeoutMs).finally(() =>
-          markUsed(request),
-        ),
+      try: () => runAndMarkUsed(request),
       catch: ServerBrowserPage.toOperationError,
     }).pipe(
       Effect.match({

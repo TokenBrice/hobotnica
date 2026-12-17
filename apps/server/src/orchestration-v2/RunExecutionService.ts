@@ -1057,6 +1057,50 @@ export const layer: Layer.Layer<
       },
     );
 
+    const persistRunFailure = Effect.fn("RunExecutionService.persistRunFailure")(function* (
+      input: Parameters<typeof writeFinalRunEvents>[0] & {
+        readonly writeIfRunCurrent: {
+          readonly activeAttemptId: RunAttemptId;
+          readonly expectedStatus: "running";
+        };
+      },
+    ) {
+      const completedAt = input.completedAt ?? (yield* DateTime.now);
+      let nextRetryWarningAt = completedAt;
+      yield* writeFinalRunEvents({ ...input, completedAt }).pipe(
+        // Storage failures can be defects; retry both failure channels.
+        Effect.catchCause((writeCause) =>
+          Effect.gen(function* () {
+            if (Cause.hasInterruptsOnly(writeCause)) {
+              return yield* Effect.failCause(writeCause);
+            }
+            const now = yield* DateTime.now;
+            if (DateTime.isGreaterThanOrEqualTo(now, nextRetryWarningAt)) {
+              yield* Effect.logWarning("orchestration V2 run failure finalization retry", {
+                runId: input.run.id,
+                attemptId: input.attempt.id,
+                cause: writeCause,
+              });
+              // Persistent storage failures must not flood the same disk.
+              nextRetryWarningAt = DateTime.add(now, { minutes: 10 });
+            }
+            return yield* Effect.fail(writeCause);
+          }),
+        ),
+        Effect.retry({
+          schedule: Schedule.exponential("1 second").pipe(
+            Schedule.modifyDelay(({ duration }) =>
+              Effect.succeed(Duration.min(duration, Duration.seconds(30))),
+            ),
+          ),
+        }),
+        // Startup may cancel the consumer and fail its own terminal
+        // write. Only service shutdown or the atomic gate ends recovery.
+        Effect.forkIn(scope),
+        Effect.flatMap(Fiber.join),
+      );
+    });
+
     const liveProviderWork = new Map<
       RunAttemptId,
       {
@@ -1130,7 +1174,7 @@ export const layer: Layer.Layer<
                 runId: input.run.id,
                 cause,
               });
-              yield* writeFinalRunEvents({
+              yield* persistRunFailure({
                 run: input.run,
                 rootNode: input.rootNode,
                 checkpointScope: input.checkpointScope,
@@ -2124,8 +2168,7 @@ export const layer: Layer.Layer<
                         ),
                       )
                     : [];
-                  let nextRetryWarningAt = completedAt;
-                  yield* writeFinalRunEvents({
+                  yield* persistRunFailure({
                     run: input.run,
                     rootNode: input.rootNode,
                     checkpointScope: input.checkpointScope,
@@ -2157,41 +2200,7 @@ export const layer: Layer.Layer<
                     },
                     failureItemPersisted: false,
                     refreshAfterTurn,
-                  }).pipe(
-                    // Storage failures can be defects; retry both failure channels.
-                    Effect.catchCause((writeCause) =>
-                      Effect.gen(function* () {
-                        if (Cause.hasInterruptsOnly(writeCause)) {
-                          return yield* Effect.failCause(writeCause);
-                        }
-                        const now = yield* DateTime.now;
-                        if (DateTime.isGreaterThanOrEqualTo(now, nextRetryWarningAt)) {
-                          yield* Effect.logWarning(
-                            "orchestration V2 run failure finalization retry",
-                            {
-                              runId: input.run.id,
-                              attemptId: input.attempt.id,
-                              cause: writeCause,
-                            },
-                          );
-                          // Persistent storage failures must not flood the same disk.
-                          nextRetryWarningAt = DateTime.add(now, { minutes: 10 });
-                        }
-                        return yield* Effect.fail(writeCause);
-                      }),
-                    ),
-                    Effect.retry({
-                      schedule: Schedule.exponential("1 second").pipe(
-                        Schedule.modifyDelay(({ duration }) =>
-                          Effect.succeed(Duration.min(duration, Duration.seconds(30))),
-                        ),
-                      ),
-                    }),
-                    // Startup may cancel the consumer and fail its own terminal
-                    // write. Only service shutdown or the atomic gate ends recovery.
-                    Effect.forkIn(scope),
-                    Effect.flatMap(Fiber.join),
-                  );
+                  });
                 }),
             ),
             Effect.ensuring(endPreviewActivity),
@@ -2316,7 +2325,7 @@ export const layer: Layer.Layer<
                   Effect.flatMap((latestItemOrdinal) =>
                     Ref.get(openRunOwnedSubagents).pipe(
                       Effect.flatMap((openSubagents) =>
-                        writeFinalRunEvents({
+                        persistRunFailure({
                           run: input.run,
                           rootNode: input.rootNode,
                           checkpointScope: input.checkpointScope,

@@ -1807,7 +1807,48 @@ function scoreLabelRect(
   return penalty;
 }
 
-/** Layer 2: constellation sightlines, orchestrator stars, orbiting satellites, de-overlapped labels, and filaments. */
+// Separating axes for a photon segment and the padded viewport, in screen coordinates.
+function visibleSegment(a: StarPoint, b: StarPoint, width: number, height: number, pad: number) {
+  if (
+    Math.max(a.x, b.x) < -pad ||
+    Math.min(a.x, b.x) > width + pad ||
+    Math.max(a.y, b.y) < -pad ||
+    Math.min(a.y, b.y) > height + pad
+  )
+    return false;
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  return (
+    Math.abs((a.x - width / 2) * dy - (a.y - height / 2) * dx) <=
+    (width / 2 + pad) * Math.abs(dy) + (height / 2 + pad) * Math.abs(dx)
+  );
+}
+
+function visibleSightline(
+  arc: RepoSightlineArc,
+  camera: StarCamera,
+  width: number,
+  height: number,
+) {
+  // With bow <= 56 and zoom <= 2.2, eight chords deviate by less than one screen pixel.
+  let from = worldToScreen(arc.start, camera);
+  for (let i = 1; i <= 8; i++) {
+    const t = i / 8;
+    const u = 1 - t;
+    const to = worldToScreen(
+      {
+        x: u * u * arc.start.x + 2 * u * t * arc.control.x + t * t * arc.end.x,
+        y: u * u * arc.start.y + 2 * u * t * arc.control.y + t * t * arc.end.y,
+      },
+      camera,
+    );
+    if (visibleSegment(from, to, width, height, 5 * camera.zoom + 1)) return true;
+    from = to;
+  }
+  return false;
+}
+
+/** Paints the live layer and reports whether a visible Overdrive effect needs frames independently of orbit motion. */
 export function paintConstellationLive(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -1815,7 +1856,8 @@ export function paintConstellationLive(
   scene: ConstellationScene,
   frame: OrbitalFrame,
   options: LivePaintOptions,
-): void {
+): boolean {
+  let visibleEffects = false;
   const {
     palette,
     rich,
@@ -1879,6 +1921,7 @@ export function paintConstellationLive(
 
     // Overdrive traveling photon pulse along cross-repo sightlines.
     if (rich) {
+      visibleEffects ||= visibleSightline(arc, camera, width, height);
       const pt = (timeSec * 0.48) % 1;
       const inv = 1 - pt;
       const px = inv * inv * arc.start.x + 2 * inv * pt * arc.control.x + pt * pt * arc.end.x;
@@ -2126,6 +2169,15 @@ export function paintConstellationLive(
       }
     }
     for (const liveSat of liveSystem.satellites) {
+      const state = liveSat.mark.state;
+      if (
+        rich &&
+        !visibleEffects &&
+        (state === "needs_you" || state === "paused" || state === "failed")
+      ) {
+        const point = worldToScreen(liveSat.point, camera);
+        visibleEffects = visibleSegment(point, point, width, height, 38 * camera.zoom);
+      }
       paintSatelliteBody(ctx, liveSat, options, dim, denseSwarm);
     }
 
@@ -2373,6 +2425,9 @@ export function paintConstellationLive(
             totalLen += len;
           }
           if (totalLen > 12) {
+            visibleEffects ||= route.points.some(
+              (point, i) => i > 0 && visibleSegment(route.points[i - 1]!, point, width, height, 5),
+            );
             let dist = ((timeSec * 0.95) % 1) * totalLen;
             for (let i = 0; i < segLens.length; i += 1) {
               const len = segLens[i]!;
@@ -2402,4 +2457,5 @@ export function paintConstellationLive(
   }
 
   ctx.restore();
+  return visibleEffects;
 }

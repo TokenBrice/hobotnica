@@ -3,7 +3,7 @@ import type {
   WireOrchestrationProjectShell,
   WireTeamRoster,
 } from "@hobotnica/contracts/cockpitWireTypes";
-import { resolveRosters } from "@hobotnica/shared/rosterMatch";
+import { matchRosters, resolveRosters } from "@hobotnica/shared/rosterMatch";
 import { GitBranch, Users, Waves } from "lucide-react";
 import { useId, useMemo, useState, type FormEvent } from "react";
 
@@ -17,6 +17,7 @@ import {
 } from "../../state/constellationSelectors.ts";
 import { selectThreadFleet } from "../../state/fleetReducer.ts";
 import { isLiveShellThread } from "../../state/shellReducer.ts";
+import { NEW_THREAD_DRAFT_KEY } from "../../state/store/pendingLaunch.ts";
 import { rosterSeatCount } from "../../state/teamRosters.ts";
 
 interface CouncilCandidate {
@@ -64,6 +65,7 @@ function ReviewWaveBuilder({
   const activeThreadId = useCockpitStore((state) => state.activeThreadId);
   const selectedProjectFilterId = useCockpitStore((state) => state.selectedProjectFilterId);
   const localRosters = useCockpitStore((state) => state.settings?.teamRosters ?? EMPTY_ROSTERS);
+  const [conflict, setConflict] = useState(false);
   const idBase = useId();
   const [projectChoice, setProjectChoice] = useState<string | null>(null);
   const [rosterChoice, setRosterChoice] = useState<string | null>(null);
@@ -110,11 +112,30 @@ function ReviewWaveBuilder({
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    openMissionDraft(useCockpitStore.getState(), {
-      projectId: project?.id ?? null,
-      rosterKeyword: roster?.keywords[0] ?? null,
-      directive: buildReviewWaveDirective({ project, branch, roster, seatCount }),
+    const state = useCockpitStore.getState();
+    const directive = buildReviewWaveDirective({ project, branch, roster, seatCount });
+    const draft = state.draftsByThreadId[NEW_THREAD_DRAFT_KEY];
+    const current = draft?.text.trimEnd() ?? "";
+    const body = current ? `${current}\n\n${directive}` : directive;
+    const rosterKeyword = roster?.keywords.find((keyword) => {
+      // openMissionDraft leaves a leading keyword in place instead of tagging it twice.
+      const tag = keyword.trim();
+      const tagged = new RegExp(`^\\s*${tag.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}\\b`, "iu");
+      const text = tagged.test(body) ? body : `${tag}: ${body.trimStart()}`;
+      const matches = matchRosters(
+        text,
+        localRosters,
+        project?.repoTeamRosters,
+        draft?.suppressedRosterIds,
+      );
+      return matches.length === 1 && matches[0] === roster;
     });
+    if (roster !== null && rosterKeyword === undefined) {
+      setConflict(true);
+      return;
+    }
+    setConflict(false);
+    openMissionDraft(state, { projectId: project?.id ?? null, rosterKeyword, directive });
   };
 
   return (
@@ -122,6 +143,7 @@ function ReviewWaveBuilder({
       aria-label={t("Prefilled review wave builder")}
       data-review-wave-builder=""
       onSubmit={handleSubmit}
+      onChange={() => setConflict(false)}
       className="syn-council-builder hud-chamfer"
     >
       <div className="syn-council-builder-head">
@@ -191,6 +213,13 @@ function ReviewWaveBuilder({
           {isRepoRoster ? <span className="syn-council-builder-note">hobotnica.json</span> : null}
         </span>
       </div>
+      {conflict ? (
+        <p role="alert">
+          {t(
+            "This draft cannot uniquely match the selected roster. Check the roster keywords and existing draft.",
+          )}
+        </p>
+      ) : null}
       <button type="submit" data-review-wave-draft="" className="syn-council-builder-cta">
         <Users className="h-3.5 w-3.5" aria-hidden="true" />
         {t("Draft {count}-seat review wave", { count: seatCount })}

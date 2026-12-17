@@ -1,10 +1,11 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off globalFetch:off globalConsole:off - standalone Node smoke script executed outside Effect.
+// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalFetch:off globalConsole:off -- standalone Node smoke script executed outside Effect.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeTimersPromises from "node:timers/promises";
 import ts from "typescript-legacy";
 import { selectCliRuntimeExternalDependencies } from "./lib/cli-external-packages.ts";
 import { readClientSourceMap, verifyClientBundleBudgets } from "./lib/cockpit-budgets.ts";
@@ -289,7 +290,21 @@ function verifyBuiltCssCompliance(assetsDir: string): number {
   return cssFiles.length;
 }
 
-function verifyClaudeHistoryWorker(stagedDist: string, stageRoot: string, tempHome: string): void {
+export function stagedEnvironment(parent: NodeJS.ProcessEnv, tempHome: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(parent)) {
+    if (!/^(?:HOBOTNICA_|VITE_|T3CODE_|T3_|OTEL_)/.test(key)) env[key] = value;
+  }
+  env.HOBOTNICA_HOME = tempHome;
+  return env;
+}
+
+function verifyClaudeHistoryWorker(
+  stagedDist: string,
+  stageRoot: string,
+  tempHome: string,
+  env: NodeJS.ProcessEnv,
+): void {
   const workerPath = NodePath.join(stagedDist, "claude-history-worker.mjs");
   assertCondition(NodeFS.existsSync(workerPath), `Missing ${workerPath}`);
 
@@ -304,7 +319,7 @@ function verifyClaudeHistoryWorker(stagedDist: string, stageRoot: string, tempHo
     {
       cwd: stageRoot,
       encoding: "utf8",
-      env: { ...process.env, HOBOTNICA_HOME: tempHome },
+      env,
       timeout: 15_000,
     },
   );
@@ -319,12 +334,17 @@ function verifyClaudeHistoryWorker(stagedDist: string, stageRoot: string, tempHo
   );
 }
 
-async function verifyProcessLauncher(stagedDist: string, stageRoot: string): Promise<void> {
+async function verifyProcessLauncher(
+  stagedDist: string,
+  stageRoot: string,
+  env: NodeJS.ProcessEnv,
+): Promise<void> {
   const launcherPath = NodePath.join(stagedDist, "process-launcher.mjs");
   assertCondition(NodeFS.existsSync(launcherPath), `Missing ${launcherPath}`);
 
   const launcher = NodeChildProcess.fork(launcherPath, [], {
     cwd: stageRoot,
+    env,
     stdio: ["ignore", "pipe", "pipe", "ipc"],
   });
 
@@ -400,50 +420,64 @@ async function verifyProcessLauncher(stagedDist: string, stageRoot: string): Pro
   }
 }
 
-async function stopChildProcess(child: NodeChildProcess.ChildProcess): Promise<void> {
+export async function stopChildProcess(child: NodeChildProcess.ChildProcess): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return;
   const closed = new Promise<void>((resolve) => {
     child.once("close", () => resolve());
   });
   child.kill("SIGTERM");
-  const timedOut = await Promise.race([
-    closed.then(() => false),
-    new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 5_000)),
-  ]);
-  if (timedOut && child.exitCode === null && child.signalCode === null) {
-    child.kill("SIGKILL");
+  const timer = setTimeout(() => {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  }, 5_000);
+  try {
     await closed;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
-async function waitForHttpReady(
+function fetchStaged(url: string, options: RequestInit = {}) {
+  return fetch(url, {
+    ...options,
+    redirect: "manual",
+    signal: options.signal ?? AbortSignal.timeout(15_000),
+  });
+}
+
+export async function waitForHttpReady(
   url: string,
   child: NodeChildProcess.ChildProcess,
   getLogs: () => string,
 ): Promise<void> {
-  const deadline = Date.now() + 20_000;
-  while (Date.now() < deadline) {
+  const signal = AbortSignal.timeout(20_000);
+  while (!signal.aborted) {
     if (child.exitCode !== null || child.signalCode !== null) {
       throw new Error(
         `Staged server exited early (code=${String(child.exitCode)}, signal=${String(child.signalCode)}):\n${getLogs()}`,
       );
     }
-    try {
-      const response = await fetch(url);
-      if (response.status === 200) {
+    const response = await fetchStaged(url, { signal }).catch(() => undefined);
+    if (response?.status === 200) {
+      try {
         await response.arrayBuffer();
         return;
+      } catch {
+        // Retry an interrupted response only within the original readiness budget.
       }
-    } catch {
-      // Server is still starting up.
+    } else if (response) {
+      await response.body?.cancel();
+      assertCondition(
+        response.status < 300 || response.status >= 400,
+        `Staged server redirected readiness request with HTTP ${response.status}`,
+      );
     }
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    await NodeTimersPromises.setTimeout(150, undefined, { signal }).catch(() => undefined);
   }
   throw new Error(`Timed out waiting for staged server at ${url}:\n${getLogs()}`);
 }
 
-async function verifyHttpEndpoint(baseUrl: string, pathname: string): Promise<number> {
-  const response = await fetch(`${baseUrl}${pathname}`);
+export async function verifyHttpEndpoint(baseUrl: string, pathname: string): Promise<number> {
+  const response = await fetchStaged(`${baseUrl}${pathname}`);
   const body = new Uint8Array(await response.arrayBuffer());
   assertCondition(
     response.status === 200,
@@ -615,6 +649,7 @@ async function main(): Promise<void> {
   const stagedBinDir = NodePath.join(stageRoot, "bin");
   const stagedHobotnicaBin = NodePath.join(stagedBinDir, "hobotnica");
   const tempHome = NodePath.join(stageRoot, "home");
+  const env = stagedEnvironment(process.env, tempHome);
 
   let serverChild: NodeChildProcess.ChildProcess | null = null;
 
@@ -645,7 +680,7 @@ async function main(): Promise<void> {
       const result = NodeChildProcess.spawnSync(process.execPath, [stagedHobotnicaBin, ...args], {
         cwd: stageRoot,
         encoding: "utf8",
-        env: { ...process.env, HOBOTNICA_HOME: tempHome },
+        env,
         timeout: 15_000,
       });
       assertCondition(
@@ -688,8 +723,8 @@ async function main(): Promise<void> {
       "Failed to resolve playwright-core from staged node_modules",
     );
 
-    verifyClaudeHistoryWorker(stagedDist, stageRoot, tempHome);
-    await verifyProcessLauncher(stagedDist, stageRoot);
+    verifyClaudeHistoryWorker(stagedDist, stageRoot, tempHome, env);
+    await verifyProcessLauncher(stagedDist, stageRoot, env);
 
     const port = await allocateFreePort();
     const baseUrl = `http://127.0.0.1:${port}`;
@@ -708,7 +743,7 @@ async function main(): Promise<void> {
       ],
       {
         cwd: stageRoot,
-        env: { ...process.env, HOBOTNICA_HOME: tempHome },
+        env,
         stdio: ["ignore", "pipe", "pipe"],
       },
     );
@@ -744,14 +779,14 @@ async function main(): Promise<void> {
     }
 
     for (const [name, expected] of icons) {
-      const shippedIcon = await fetch(`${baseUrl}/${name}`);
+      const shippedIcon = await fetchStaged(`${baseUrl}/${name}`);
       assertCondition(
-        expected.equals(Buffer.from(await shippedIcon.arrayBuffer())),
+        shippedIcon.status === 200 && expected.equals(Buffer.from(await shippedIcon.arrayBuffer())),
         `Served ${name} differs from its source icon`,
       );
     }
 
-    const sessionResponse = await fetch(`${baseUrl}/api/auth/session`);
+    const sessionResponse = await fetchStaged(`${baseUrl}/api/auth/session`);
     assertCondition(
       sessionResponse.status === 200,
       `GET /api/auth/session returned HTTP ${sessionResponse.status} (expected 200)`,
@@ -765,7 +800,7 @@ async function main(): Promise<void> {
       `Unexpected GET /api/auth/session body: ${JSON.stringify(sessionBody)}`,
     );
 
-    const protectedResponse = await fetch(`${baseUrl}/api/orchestration/shell`, {
+    const protectedResponse = await fetchStaged(`${baseUrl}/api/orchestration/shell`, {
       headers: { "x-hobotnica-orchestration-protocol": "2" },
     });
     assertCondition(

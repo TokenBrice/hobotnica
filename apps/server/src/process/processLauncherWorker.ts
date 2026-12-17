@@ -2,13 +2,17 @@
 import * as NodeChildProcess from "node:child_process";
 import type * as NodeNet from "node:net";
 
-export interface LauncherSpawnRequest {
+interface LauncherSpawnRequest {
   readonly type: "spawn";
   readonly id: number;
   readonly command: string;
   readonly args: ReadonlyArray<string>;
   readonly options: NodeChildProcess.SpawnOptions;
 }
+
+export type LauncherRequest =
+  | LauncherSpawnRequest
+  | { readonly type: "ref"; readonly id: number; readonly referenced: boolean };
 
 export interface LauncherError {
   readonly message: string;
@@ -58,12 +62,13 @@ export function runProcessLauncher(): void {
   }
   const send = (event: LauncherEvent, socket?: NodeNet.Socket) =>
     channel(event, socket, undefined, () => {});
-  const children = new Map<number, NodeChildProcess.ChildProcess>();
+  const children = new Map<number, { child: NodeChildProcess.ChildProcess; referenced: boolean }>();
 
   // Group signals target the server; this process exits when the server's channel closes.
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => {});
   process.on("disconnect", () => {
-    for (const child of children.values()) {
+    for (const { child, referenced } of children.values()) {
+      if (!referenced) continue;
       try {
         process.kill(-child.pid!, "SIGKILL");
       } catch {
@@ -73,8 +78,13 @@ export function runProcessLauncher(): void {
     process.exit(0);
   });
 
-  process.on("message", (request: LauncherSpawnRequest) => {
+  process.on("message", (request: LauncherRequest) => {
     const { id } = request;
+    if (request.type === "ref") {
+      const entry = children.get(id);
+      if (entry) entry.referenced = request.referenced;
+      return;
+    }
     let child: NodeChildProcess.ChildProcess;
     try {
       child = NodeChildProcess.spawn(request.command, [...request.args], request.options);
@@ -95,7 +105,7 @@ export function runProcessLauncher(): void {
       send({ type: "error", id, error: toLauncherError(cause) });
     });
     child.once("spawn", () => {
-      children.set(id, child);
+      children.set(id, { child, referenced: true });
       // First, so the server can kill the child if this process dies while handing over its pipes.
       send({ type: "pid", id, pid: child.pid! });
       stdio.forEach((socket, fd) => {

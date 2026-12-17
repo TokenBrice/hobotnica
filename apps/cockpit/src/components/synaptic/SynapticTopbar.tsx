@@ -1,10 +1,12 @@
+import { nativeModelUsage } from "@hobotnica/shared/usageWindows";
 import { useT } from "../../i18n/index.ts";
 import { AlertTriangle, Zap } from "lucide-react";
-import { memo, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
 import "../../styles/synaptic.css";
 import { useCockpitStore, type CockpitStoreState } from "../../state/cockpitStore.ts";
 import { selectConstellationTopbarSummary } from "../../state/constellationTopbarSummary.ts";
+import { subscribeSharedTick } from "../../state/sharedClock.ts";
 import { cancelHudImpulse, triggerHudImpulse } from "../../state/hudImpulse.ts";
 
 const LOOPBACK_IPV4_RE = /^127(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/u;
@@ -39,6 +41,7 @@ interface OverdriveFleetCounters {
   readonly liveFailed: number;
   readonly collision: number;
   readonly exhausted: number;
+  readonly resetAt: number;
 }
 
 function normalizeCollisionPath(rawPath: string): string {
@@ -48,7 +51,7 @@ function normalizeCollisionPath(rawPath: string): string {
 function computeOverdriveFleetSignal(
   telemetry: CockpitStoreState["subagentTelemetryByKey"],
   providers: CockpitStoreState["providers"],
-): string {
+) {
   let active = 0;
   let settled = 0;
   let totalFailed = 0;
@@ -115,44 +118,52 @@ function computeOverdriveFleetSignal(
   }
 
   let exhausted = 0;
+  let resetAt = Infinity;
   if (activeSeats.length > 0) {
-    const activeProviderInstanceIds = new Set<string>();
-    const activeProviderDrivers = new Set<string>();
+    const now = Date.now();
+    const activeModels = new Map<string, Set<string | undefined>>();
     for (const seat of activeSeats) {
-      if (seat.providerInstanceId !== null) {
-        activeProviderInstanceIds.add(seat.providerInstanceId);
-      } else if (seat.providerDriver !== null) {
-        activeProviderDrivers.add(seat.providerDriver);
-      }
+      const key =
+        seat.providerInstanceId !== null
+          ? `instance:${seat.providerInstanceId}`
+          : `driver:${seat.providerDriver}`;
+      const models = activeModels.get(key) ?? new Set<string | undefined>();
+      models.add(seat.model ?? undefined);
+      activeModels.set(key, models);
     }
     for (const provider of providers) {
       if (!provider.enabled || provider.status === "disabled") continue;
-      if (
-        !activeProviderInstanceIds.has(provider.instanceId) &&
-        !activeProviderDrivers.has(provider.driver)
-      ) {
-        continue;
-      }
+      const instance = activeModels.get(`instance:${provider.instanceId}`);
+      const driver = activeModels.get(`driver:${provider.driver}`);
+      if (!instance && !driver) continue;
       if (provider.driver === "deepseek") {
         if (provider.dashboardBalance !== undefined && provider.dashboardBalance.balance <= 0) {
           exhausted += 1;
         }
         continue;
       }
-      const windows = provider.usageLimits?.windows ?? [];
-      if (windows.some((window) => window.usedPercent >= 100)) {
+      for (const model of [...(instance ?? []), ...(driver ?? [])]) {
+        const usage = nativeModelUsage(provider, now, model);
+        if (usage.headroom !== "exhausted") continue;
         exhausted += 1;
+        const reset = Date.parse(usage.exhaustedWindow?.resetsAt ?? "");
+        if (Number.isFinite(reset)) resetAt = Math.min(resetAt, reset);
+        break;
       }
     }
   }
 
-  return `${active}:${settled}:${totalFailed}:${liveFailed}:${collision}:${exhausted}`;
+  return {
+    resetAt,
+    signal: `${active}:${settled}:${totalFailed}:${liveFailed}:${collision}:${exhausted}:${resetAt}`,
+  };
 }
 
 let cachedOverdriveSignal: {
   readonly telemetry: CockpitStoreState["subagentTelemetryByKey"];
   readonly providers: CockpitStoreState["providers"];
   readonly signal: string;
+  readonly resetAt: number;
 } | null = null;
 
 function selectOverdriveFleetSignal(state: CockpitStoreState): string {
@@ -160,14 +171,19 @@ function selectOverdriveFleetSignal(state: CockpitStoreState): string {
   if (
     cachedOverdriveSignal !== null &&
     cachedOverdriveSignal.telemetry === state.subagentTelemetryByKey &&
-    cachedOverdriveSignal.providers === state.providers
+    cachedOverdriveSignal.providers === state.providers &&
+    (cachedOverdriveSignal.resetAt === Infinity || cachedOverdriveSignal.resetAt > Date.now())
   ) {
     return cachedOverdriveSignal.signal;
   }
-  const signal = computeOverdriveFleetSignal(state.subagentTelemetryByKey, state.providers);
+  const { signal, resetAt } = computeOverdriveFleetSignal(
+    state.subagentTelemetryByKey,
+    state.providers,
+  );
   cachedOverdriveSignal = {
     telemetry: state.subagentTelemetryByKey,
     providers: state.providers,
+    resetAt,
     signal,
   };
   return signal;
@@ -175,7 +191,7 @@ function selectOverdriveFleetSignal(state: CockpitStoreState): string {
 
 function parseOverdriveSignal(signal: string): OverdriveFleetCounters | null {
   if (signal.length === 0) return null;
-  const [active, settled, totalFailed, liveFailed, collision, exhausted] = signal
+  const [active, settled, totalFailed, liveFailed, collision, exhausted, resetAt] = signal
     .split(":")
     .map(Number);
   return {
@@ -185,8 +201,11 @@ function parseOverdriveSignal(signal: string): OverdriveFleetCounters | null {
     liveFailed: liveFailed || 0,
     collision: collision || 0,
     exhausted: exhausted || 0,
+    resetAt: resetAt ?? Infinity,
   };
 }
+
+const noTick = () => () => {};
 
 function selectHasOverdriveRootActivity(state: CockpitStoreState): boolean {
   if (state.hudIntensity !== "overdrive") return false;
@@ -226,6 +245,13 @@ export const SynapticTopbar = memo(function SynapticTopbar({
   const overdriveSignal = useCockpitStore(selectOverdriveFleetSignal);
   const overdriveRootActive = useCockpitStore(selectHasOverdriveRootActivity);
   const overdriveCounters = useMemo(() => parseOverdriveSignal(overdriveSignal), [overdriveSignal]);
+  // Wake the cached selector at a quota reset even when no new telemetry arrives.
+  const resetAt = overdriveCounters?.resetAt ?? Infinity;
+  useSyncExternalStore(
+    Number.isFinite(resetAt) ? subscribeSharedTick : noTick,
+    () => Date.now() >= resetAt,
+    () => false,
+  );
   const isOverdrive = overdriveCounters !== null;
   const hasOverdriveActivity = isOverdrive && (overdriveCounters.active > 0 || overdriveRootActive);
   const hasOverdriveFault =

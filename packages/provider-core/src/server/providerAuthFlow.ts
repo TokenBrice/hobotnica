@@ -18,6 +18,7 @@ import * as Deferred from "effect/Deferred";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Scope from "effect/Scope";
+import * as PubSub from "effect/PubSub";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
@@ -137,6 +138,10 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
     credentialOwner: options.credentialBinding?.owner === "t3" ? "hobotnica" : "provider",
   };
   const snapshot = yield* SubscriptionRef.make({ owner: null as string | null, state: empty });
+  // Discovery and the initial subscription replay do not change credentials. A failed
+  // or cancelled login can still have written credentials before it stopped.
+  const credentialChanges = yield* Effect.acquireRelease(PubSub.sliding<void>(1), PubSub.shutdown);
+  const notifyCredentialChange = PubSub.publish(credentialChanges, undefined);
   let active: Flow | undefined;
   let operation: "idle" | "auth" | "stopping" | "closed" = "idle";
   const sessions = new Map<Scope.Closeable, Effect.Effect<void>>();
@@ -285,6 +290,7 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
             message: "This provider's shared sign-in changed.",
           },
         });
+        yield* notifyCredentialChange;
       }),
     ),
     isChangingCredentials: Effect.sync(() => operation !== "idle"),
@@ -435,6 +441,7 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
                     });
                     active = undefined;
                     operation = "idle";
+                    yield* notifyCredentialChange;
                   }),
                 );
               }),
@@ -578,6 +585,7 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
       );
       yield* interruptFlow(flow);
       yield* reopen;
+      yield* notifyCredentialChange;
       return state;
     }, Effect.uninterruptible),
     logout: Effect.fn("providerAuthFlow.logout")(function* (stopSessions) {
@@ -638,6 +646,7 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
         Effect.gen(function* () {
           yield* SubscriptionRef.set(snapshot, { owner: null, state });
           yield* reopen;
+          yield* notifyCredentialChange;
         }),
       );
       if (Exit.isFailure(result)) return yield* Effect.failCause(result.cause);
@@ -674,6 +683,7 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
   );
   return {
     ...controller,
+    credentialChanges: Stream.fromPubSub(credentialChanges),
     withAccess,
     clearStaleFailure,
     logout: options.logoutInInstanceScope

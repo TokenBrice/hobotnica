@@ -264,6 +264,7 @@ export const makeProjectionTimeline = Effect.fnUntraced(function* (ctx: Projecti
     seen: ReadonlySet<ThreadId>,
     includeAttempts?: boolean,
     countOnly?: boolean,
+    includeMessageTools?: boolean,
   ) => Effect.Effect<TimelineIndex, ProjectionStoreV2Error> = Effect.fn(
     "ProjectionStore.readTimelineIndex",
   )(
@@ -272,6 +273,7 @@ export const makeProjectionTimeline = Effect.fnUntraced(function* (ctx: Projecti
       seen: ReadonlySet<ThreadId>,
       includeAttempts = false,
       countOnly = false,
+      includeMessageTools = true,
     ) {
       const records = yield* getThreadRecords(threadId, ["runs", "attempts"]);
       const rows = yield* sql<{
@@ -292,7 +294,7 @@ export const makeProjectionTimeline = Effect.fnUntraced(function* (ctx: Projecti
         subagent_bytes: number | null;
       }>`SELECT item.turn_item_id, item.run_id, item.node_id, item.parent_item_id, item.type, item.status, item.ordinal,
           ${countOnly ? sql`0 AS payload_bytes, NULL AS subagent_bytes` : timelinePayloadSizes},
-          ${countOnly ? sql`0` : sql`CASE WHEN ${messageToolCandidate} THEN 1 ELSE 0 END`} AS message_tool_candidate,
+          ${countOnly || !includeMessageTools ? sql`0` : sql`CASE WHEN ${messageToolCandidate} THEN 1 ELSE 0 END`} AS message_tool_candidate,
           ${includeAttempts ? sql`attempt.attempt_id` : sql`NULL`} AS attempt_id,
           ${includeAttempts ? sql`attempt.status` : sql`NULL`} AS attempt_status,
           CASE WHEN item.type = 'user_message' THEN
@@ -372,6 +374,7 @@ export const makeProjectionTimeline = Effect.fnUntraced(function* (ctx: Projecti
         new Set([...seen, threadId]),
         includeAttempts,
         countOnly,
+        includeMessageTools,
       );
       const sourceRun = source.records.runs.find((run) => run.id === fork.runId);
       let inherited: Array<TimelineIndexRow> = [];
@@ -501,17 +504,11 @@ export const makeProjectionTimeline = Effect.fnUntraced(function* (ctx: Projecti
       sql.withTransaction(effect).pipe(Effect.mapError(controlReadError(threadId))),
   );
 
-  const { searchThread, searchThreadStream } = yield* makeThreadFind((threadId) =>
-    Effect.gen(function* () {
-      const { visible } = yield* readTimelineIndex(threadId, new Set());
-      return yield* Effect.forEach(visible, (row) =>
-        row.item.messageTool === true
-          ? readMessageTool(row.sourceThreadId, row.sourceItemId).pipe(
-              Effect.map((messageTool) => ({ ...row, item: { ...row.item, messageTool } })),
-            )
-          : Effect.succeed(row),
-      );
-    }),
+  const { searchThread, searchThreadStream } = yield* makeThreadFind(
+    (threadId, includeMessageTools) =>
+      readTimelineIndex(threadId, new Set(), false, false, includeMessageTools).pipe(
+        Effect.map((index) => index.visible),
+      ),
   );
 
   /**
@@ -1520,8 +1517,8 @@ export const makeProjectionTimeline = Effect.fnUntraced(function* (ctx: Projecti
       backwards: boolean,
       count: number,
     ) {
-      const matches: PositionedTimelineRow[] = [];
-      if (from >= to) return matches;
+      const matches: Key[] = [];
+      if (from >= to) return [];
       const lower = from === 0 ? undefined : yield* keyAt(from);
       const upper = to === totalItems ? undefined : yield* keyAt(to);
       const lowerBound =
@@ -1554,18 +1551,37 @@ export const makeProjectionTimeline = Effect.fnUntraced(function* (ctx: Projecti
         for (const row of batch) {
           if (row.type === "dynamic_tool" && !(yield* readMessageTool(threadId, row.turn_item_id)))
             continue;
-          matches.push({
-            sourceThreadId: threadId,
-            sourceItemId: row.turn_item_id,
-            visibility: "local",
-            position: yield* local.visibleBefore(row.ordinal, row.turn_item_id),
-          });
-          if (matches.length === count) return matches;
+          matches.push(row);
+          if (matches.length === count) break;
         }
         if (batch.length < batchSize) break;
         last = batch.at(-1);
       }
-      return matches;
+      if (matches.length === 0) return [];
+      // One prefix count, then number only the visible span between accepted keys.
+      // A lookahead for hasEarlier/hasMore needs no span scan.
+      const first = backwards ? matches.at(-1)! : matches[0]!;
+      const final = backwards ? matches[0]! : matches.at(-1)!;
+      const base = yield* local.visibleBefore(first.ordinal, first.turn_item_id);
+      const positions =
+        matches.length === 1
+          ? []
+          : yield* sql<{ turn_item_id: TurnItemId; offset: number }>`
+        SELECT turn_item_id, offset FROM (
+          SELECT item.turn_item_id, ROW_NUMBER() OVER (ORDER BY item.ordinal, item.turn_item_id) - 1 AS offset
+          FROM orchestration_v2_projection_turn_items AS item
+          WHERE item.thread_id = ${threadId} ${hidden}
+            AND (item.ordinal, item.turn_item_id) BETWEEN
+              (${first.ordinal}, ${first.turn_item_id}) AND (${final.ordinal}, ${final.turn_item_id})
+        ) WHERE turn_item_id IN (SELECT value FROM json_each(${encodeIdList(matches.map((row) => row.turn_item_id))}))
+      `;
+      const offsets = new Map(positions.map((row) => [row.turn_item_id, row.offset]));
+      return matches.map((row): PositionedTimelineRow => ({
+        sourceThreadId: threadId,
+        sourceItemId: row.turn_item_id,
+        visibility: "local",
+        position: base + (offsets.get(row.turn_item_id) ?? 0),
+      }));
     });
   };
 

@@ -56,8 +56,7 @@ export function createDraftsSlice(ctx: StoreContext) {
   const { set, get, storage } = ctx;
   let persistTimer: ReturnType<typeof setTimeout> | null = null;
   const dirtyDraftKeys = new Set<string>();
-  let uploadRunSeq = 0;
-  const uploadRunToken = new Map<string, number>();
+  const uploadRunToken = new Map<string, { draftKey: string; projectId: string | undefined }>();
 
   const flushPersistedDrafts = () => {
     if (persistTimer !== null) {
@@ -109,8 +108,15 @@ export function createDraftsSlice(ctx: StoreContext) {
 
   const runDraftUpload = (draftKey: string, threadId: string, entry: PendingDraftUpload) => {
     const epoch = ctx.runtime.epoch;
-    uploadRunSeq += 1;
-    const runToken = uploadRunSeq;
+    // Project removal may arrive after its thread rows have left the shell.
+    const { shell } = get();
+    const runToken = {
+      draftKey,
+      projectId:
+        shell.threadsById[threadId]?.projectId ??
+        shell.archivedThreadsById[threadId]?.projectId ??
+        uploadRunToken.get(entry.id)?.projectId,
+    };
     uploadRunToken.set(entry.id, runToken);
     const isCurrentRun = () =>
       epoch === ctx.runtime.epoch && uploadRunToken.get(entry.id) === runToken;
@@ -147,7 +153,6 @@ export function createDraftsSlice(ctx: StoreContext) {
       })
       .catch((error: unknown) => {
         if (!isCurrentRun()) return;
-        uploadRunToken.delete(entry.id);
         const message = errorMessageOf(error);
         set((state) => {
           const existing = state.pendingUploadsByDraftKey[draftKey];
@@ -275,14 +280,16 @@ export function createDraftsSlice(ctx: StoreContext) {
 
     clearThreadDraft: (threadId) => {
       get().setFreshContext(threadId, null);
-      set((state) =>
-        Object.hasOwn(state.draftsByThreadId, threadId)
-          ? {
-              lastDictationUndo: undoAfterEdit(state, threadId),
-              draftsByThreadId: omitKey(state.draftsByThreadId, threadId),
-            }
-          : state,
-      );
+      set((state) => {
+        const uploads = state.pendingUploadsByDraftKey[threadId];
+        if (!uploads && !Object.hasOwn(state.draftsByThreadId, threadId)) return state;
+        for (const upload of uploads ?? []) uploadRunToken.delete(upload.id);
+        return {
+          lastDictationUndo: undoAfterEdit(state, threadId),
+          draftsByThreadId: omitKey(state.draftsByThreadId, threadId),
+          pendingUploadsByDraftKey: omitKey(state.pendingUploadsByDraftKey, threadId),
+        };
+      });
       dirtyDraftKeys.add(threadId);
       flushPersistedDrafts();
     },
@@ -387,6 +394,13 @@ export function createDraftsSlice(ctx: StoreContext) {
     actions,
     flushPersistedDrafts,
     cancelPersistTimer,
+    uploadKeysForProjects: (projectIds: ReadonlySet<string>) => {
+      const keys = new Set<string>();
+      for (const { draftKey, projectId } of uploadRunToken.values()) {
+        if (projectId !== undefined && projectIds.has(projectId)) keys.add(draftKey);
+      }
+      return keys;
+    },
     /** Reset: in-flight uploads must not land in the next session's drafts. */
     forgetUploads: () => uploadRunToken.clear(),
   };

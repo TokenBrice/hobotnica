@@ -11,7 +11,9 @@ interface UiCommandSubscriber {
   readonly ownerConnection: symbol | undefined;
   visible: boolean;
   focusSeq: number;
-  readonly queue: Queue.Queue<CockpitUiCommand>;
+  readonly pending: CockpitUiCommand[];
+  readonly wake: Queue.Queue<void>;
+  insertions: number;
 }
 
 export interface CockpitUiCommandHubShape {
@@ -57,6 +59,20 @@ function isMoreRecentlyFocused(
   return candidate.id > current.id;
 }
 
+function enqueue(subscriber: UiCommandSubscriber, command: CockpitUiCommand): boolean {
+  const { pending } = subscriber;
+  if (command.type === "focus" || command.type === "voiceStateChanged") {
+    const previous = pending.findIndex((entry) => entry.type === command.type);
+    if (previous >= 0) pending.splice(previous, 1);
+  } else {
+    if (subscriber.insertions >= 16) return false;
+    subscriber.insertions++;
+  }
+  pending.push(command);
+  Queue.offerUnsafe(subscriber.wake, undefined);
+  return true;
+}
+
 export const make = Effect.sync(() => {
   let nextId = 1;
   let nextFocusSeq = 1;
@@ -64,7 +80,7 @@ export const make = Effect.sync(() => {
   const subscribers = new Map<number, UiCommandSubscriber>();
 
   const dispatch = (command: CockpitUiCommand, ownerOnly = false) =>
-    Effect.suspend(() => {
+    Effect.sync(() => {
       let target: UiCommandSubscriber | undefined;
       for (const subscriber of subscribers.values()) {
         if (ownerOnly && (subscriber.ownerConnection === undefined || !subscriber.visible))
@@ -77,7 +93,7 @@ export const make = Effect.sync(() => {
         // Focus can move between recording and delivery. Release the old window's controls and pending send.
         const previous = voiceWindowId === undefined ? undefined : subscribers.get(voiceWindowId);
         if (previous && previous !== target) {
-          Queue.offerUnsafe(previous.queue, {
+          enqueue(previous, {
             type: "voiceStateChanged",
             source: "voice_control",
             phase: "idle",
@@ -89,9 +105,9 @@ export const make = Effect.sync(() => {
           command.phase === "idle" || command.phase === "error" ? undefined : target?.id;
       }
       if (target === undefined) {
-        return Effect.succeed(false);
+        return false;
       }
-      return Queue.offer(target.queue, command);
+      return enqueue(target, command);
     });
 
   const markWindowPresence = Effect.fn("CockpitUiCommandHub.markWindowPresence")(
@@ -118,22 +134,29 @@ export const make = Effect.sync(() => {
     Stream.unwrap(
       Effect.gen(function* () {
         const id = nextId++;
-        const queue = yield* Queue.sliding<CockpitUiCommand>(16);
+        const wake = yield* Queue.sliding<void>(1);
         const subscriber: UiCommandSubscriber = {
           id,
           windowId: input?.windowId,
           ownerConnection: input?.ownerConnection,
           visible: input?.visible ?? true,
           focusSeq: input?.focused && input.visible !== false ? nextFocusSeq++ : 0,
-          queue,
+          wake,
+          pending: [],
+          insertions: 0,
         };
         subscribers.set(id, subscriber);
         yield* Effect.addFinalizer(() =>
           Effect.sync(() => {
             subscribers.delete(id);
-          }).pipe(Effect.andThen(Queue.shutdown(queue))),
+          }).pipe(Effect.andThen(Queue.shutdown(wake))),
         );
-        return Stream.fromQueue(queue);
+        return Stream.fromQueue(wake).pipe(
+          Stream.flatMap(() => {
+            subscriber.insertions = 0;
+            return Stream.fromArray(subscriber.pending.splice(0));
+          }),
+        );
       }),
     );
 

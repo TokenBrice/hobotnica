@@ -223,7 +223,9 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
   const pullRequestsRefreshStream = new ManagedRpcStream(
     "pullRequests.subscribeLinkedThreadRefreshes",
   );
-  let shellResyncInFlight: symbol | null = null;
+  let cancelShellRecovery: (() => void) | null = null;
+  let pageChanges: { threads: Map<string, number>; removedProjects: Map<string, number> } | null =
+    null;
   let knownProjectIdentitiesSequence: number | null = null;
   let rootGeneration = 0;
   let initializeInFlight: Promise<WireLocalAuthSessionState> | null = null;
@@ -300,7 +302,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
     let shellReadyForLaunch = false;
     const launches = createLaunchSlice(ctx, {
       isShellReady: () => shellReadyForLaunch,
-      subscribeWorktreeSetup: (threadId) => outputs.subscribeWorktreeSetup(threadId),
+      subscribeWorktreeSetup: outputs.subscribeWorktreeSetup,
     });
     const attention = createAttentionSlice(ctx, {
       selectThread: (threadId, workspace) =>
@@ -448,6 +450,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
     function disposeCoreStreams() {
       serverSettings.serverConfigStream.dispose();
       shellStream.dispose();
+      cancelShellRecovery?.();
       for (const stream of rootStreams.values()) stream.stream.dispose();
       inspectedThreadStream.stream.dispose();
       telemetryStream.dispose();
@@ -457,7 +460,6 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
 
     function teardownStreams(clearDesired: boolean) {
       disposeCoreStreams();
-      shellResyncInFlight = null;
       outputs.unsubscribeAllCommandOutputs(clearDesired);
       outputs.worktreeSetups.clear(clearDesired);
       projects.projectClones.clear(clearDesired);
@@ -480,17 +482,61 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       return { shell, globalNeedsYouCount };
     };
 
+    const disconnectedSessions = (state: CockpitStoreState, authLost: boolean) => {
+      const disconnected = (thread: ActiveThreadState) =>
+        authLost
+          ? {
+              ...thread,
+              synchronized: false,
+              loadingOlderHistory: false,
+              loadingDeferredWorkCursors: {},
+            }
+          : thread.synchronized
+            ? { ...thread, synchronized: false }
+            : thread;
+      return {
+        shell: {
+          ...state.shell,
+          synchronized: false,
+          ...(authLost ? { olderSettledLoading: false } : {}),
+        },
+        activeThread: disconnected(state.activeThread),
+        rootThreadsById: Object.fromEntries(
+          Object.entries(state.rootThreadsById).map(([id, session]) => [id, disconnected(session)]),
+        ),
+        inspectedChild: {
+          ...state.inspectedChild,
+          activeThread: disconnected(state.inspectedChild.activeThread),
+        },
+      };
+    };
+
     const markUnauthenticated = () => {
+      runtime.epoch += 1;
+      initializeInFlight = null;
+      pendingThreadLink = null;
+      shellReadyForLaunch = false;
+      serverSettings.resetSession();
       notifyVoiceRuntimeReset();
       syncServerTheme(null, { storage });
-      set({
+      set((state) => ({
         ...INITIAL_ATTENTION_STATE,
-        workspace: { ...get().workspace, replacement: null },
+        ...disconnectedSessions(state, true),
+        workspace: { ...state.workspace, replacement: null },
         authStatus: "unauthenticated",
         readingByThreadId: {},
         connectionState: "unauthenticated",
         serverTheme: null,
-      });
+        launchingThreadId: null,
+        resumingThreads: new Set<string>(),
+        pendingStops: new Map(),
+        pendingUploadsByDraftKey: Object.fromEntries(
+          Object.entries(state.pendingUploadsByDraftKey).map(([key, uploads]) => [
+            key,
+            uploads.map((entry) => ({ ...entry, status: "failed" as const })),
+          ]),
+        ),
+      }));
     };
 
     function handleHttpAuthError(error: unknown): boolean {
@@ -537,23 +583,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           disposeCoreStreams();
           // Keep the loaded windows and their resume cursors. Each subscription must independently
           // receive its new synchronization marker before it can report that it has caught up.
-          const disconnected = (thread: ActiveThreadState) =>
-            thread.synchronized ? { ...thread, synchronized: false } : thread;
-          set((state) => ({
-            shell: { ...state.shell, synchronized: false },
-            activeThread: disconnected(state.activeThread),
-            rootThreadsById: Object.fromEntries(
-              Object.entries(state.rootThreadsById).map(([id, session]) => [
-                id,
-                disconnected(session),
-              ]),
-            ),
-            inspectedChild: {
-              ...state.inspectedChild,
-              activeThread: disconnected(state.inspectedChild.activeThread),
-            },
-          }));
-          shellResyncInFlight = null;
+          set((state) => disconnectedSessions(state, false));
           knownProjectIdentitiesSequence = null;
           for (const pool of streamPools) pool.forgetHandles();
         },
@@ -564,35 +594,47 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       return runtime.rpcClient;
     }
 
-    const resyncShellViaHttpAndResubscribe = async () => {
-      if (shellResyncInFlight !== null) return;
-      const request = Symbol();
-      const client = runtime.rpcClient;
-      shellResyncInFlight = request;
+    const recoverShell = async (client: CockpitRpcClient) => {
+      if (cancelShellRecovery !== null) return;
+      const controller = new AbortController();
+      const cancel = () => {
+        cancelShellRecovery = null;
+        clearTimeout(timer);
+        controller.abort();
+      };
+      const fail = (error: unknown) => {
+        if (cancelShellRecovery !== cancel || runtime.rpcClient !== client) return;
+        cancel();
+        if (handleHttpAuthError(error)) return;
+        shellStreamError = errorMessageOf(error);
+        set({ lastError: shellStreamError });
+        shellStream.retryAfterBackoff(client, startShellSubscription);
+      };
+      const timer = setTimeout(() => fail(new Error("Shell snapshot timed out.")), 15_000);
+      cancelShellRecovery = cancel;
       try {
-        const response = await fetchShellSnapshotHttp(CLIENT_SHELL_OPT_INS);
-        if (shellResyncInFlight !== request || runtime.rpcClient !== client) return;
-        if (!("resumable" in response)) {
-          knownProjectIdentitiesSequence =
-            response.projectIdentities != null ? response.snapshotSequence : null;
-          shellCursor = null;
-          const before = get().shell;
-          set((state) => syncShellDerived(applyShellHttpSnapshot(state.shell, response)));
-          const { projectsById } = get().shell;
-          forgetRemovedProjects(
-            before,
-            new Set(
-              Object.keys(before.projectsById).filter((id) => !Object.hasOwn(projectsById, id)),
-            ),
-          );
-        }
+        const response = await fetchShellSnapshotHttp(CLIENT_SHELL_OPT_INS, {
+          signal: controller.signal,
+        });
+        if (cancelShellRecovery !== cancel || runtime.rpcClient !== client) return;
+        if ("resumable" in response) throw new Error("Missing shell snapshot.");
+        knownProjectIdentitiesSequence =
+          response.projectIdentities != null ? response.snapshotSequence : null;
+        shellCursor = null;
+        const before = get().shell;
+        set((state) => syncShellDerived(applyShellHttpSnapshot(state.shell, response)));
+        const { projectsById } = get().shell;
+        forgetRemovedProjects(
+          before,
+          new Set(
+            Object.keys(before.projectsById).filter((id) => !Object.hasOwn(projectsById, id)),
+          ),
+        );
+        clearTimeout(timer);
+        cancelShellRecovery = null;
         startShellSubscription();
       } catch (error) {
-        if (shellResyncInFlight !== request || runtime.rpcClient !== client) return;
-        handleHttpAuthError(error);
-        set({ lastError: errorMessageOf(error) });
-      } finally {
-        if (shellResyncInFlight === request) shellResyncInFlight = null;
+        fail(error);
       }
     };
 
@@ -601,6 +643,10 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       if (client === null) return;
       shellReadyForLaunch = false;
       const { shell } = get();
+      if (shell.snapshotRequired) {
+        void recoverShell(client);
+        return;
+      }
       const cursor = readShellCursor(shell);
       const canSendKnownProjectIdentities =
         cursor !== null &&
@@ -627,7 +673,15 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             ) {
               knownProjectIdentitiesSequence = null;
             }
-            if (item.kind === "project.removed") removedProjectIds.add(item.projectId);
+            if (item.kind === "project.removed") {
+              removedProjectIds.add(item.projectId);
+              pageChanges?.removedProjects.set(item.projectId, item.sequence);
+            } else if (item.kind === "thread.removed" || item.kind === "thread.updated") {
+              pageChanges?.threads.set(
+                item.kind === "thread.removed" ? item.threadId : item.thread.id,
+                item.sequence,
+              );
+            }
             shell = applyShellStreamItem(shell, item);
             const removedId =
               item.kind === "thread.removed" &&
@@ -666,7 +720,8 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         forgetRemovedProjects(shellBeforeFrames, removedProjectIds);
         if (frames.some((item) => item.kind === "snapshot-required")) {
           shellReadyForLaunch = false;
-          void resyncShellViaHttpAndResubscribe();
+          shellStream.dispose();
+          void recoverShell(client);
         } else if (!shellReadyForLaunch && frames.some((item) => item.kind === "synchronized")) {
           shellReadyForLaunch = true;
           void launches.replayPendingLaunches();
@@ -882,7 +937,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       if (state.selectedProjectFilterId !== null && projectIds.has(state.selectedProjectFilterId)) {
         set({ selectedProjectFilterId: null });
       }
-      const threadIds = new Set<string>();
+      const threadIds = drafts.uploadKeysForProjects(projectIds);
       for (const threads of [before.threadsById, before.archivedThreadsById]) {
         for (const thread of Object.values(threads)) {
           if (projectIds.has(thread.projectId)) threadIds.add(thread.id);
@@ -925,7 +980,11 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       )
         get().dismissReplacement();
       for (const threadId of threadIds) {
-        if (Object.hasOwn(get().draftsByThreadId, threadId)) get().clearThreadDraft(threadId);
+        if (
+          Object.hasOwn(state.draftsByThreadId, threadId) ||
+          Object.hasOwn(state.pendingUploadsByDraftKey, threadId)
+        )
+          get().clearThreadDraft(threadId);
       }
       evictThreadSubagentsFor(threadIds);
     }
@@ -961,6 +1020,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         readonly beside?: boolean;
       },
     ): void {
+      if (!options?.workspace || threadId !== get().activeThreadId) pendingThreadLink = null;
       const keepLens = options?.keepLens === true;
       const before = get();
       const previousThreadId = before.activeThreadId;
@@ -1008,6 +1068,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         if (!workspace.order.includes(id)) {
           stream.stream.dispose();
           rootStreams.delete(id);
+          outputs.releaseWorktreeSetup(id);
         }
       }
       // A fork can keep the same parent command expanded across a root switch. Each surface
@@ -1147,14 +1208,21 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       let snapshot: WireOrchestrationV2ThreadBoundedSnapshot | undefined;
       if (!get().shell.threadsById[link.threadId]) {
         resolvingThreadLink = link;
+        const client = runtime.rpcClient;
         try {
           snapshot = await fetchBoundedThreadSnapshot(link.threadId);
         } catch (error) {
-          if (pendingThreadLink === link && handleHttpAuthError(error)) return;
+          if (
+            pendingThreadLink === link &&
+            runtime.rpcClient === client &&
+            handleHttpAuthError(error)
+          )
+            return;
         } finally {
           if (resolvingThreadLink === link) resolvingThreadLink = null;
         }
-        if (pendingThreadLink !== link || !shellReadyForLaunch) return;
+        if (pendingThreadLink !== link || runtime.rpcClient !== client || !shellReadyForLaunch)
+          return;
       }
 
       pendingThreadLink = null;
@@ -1363,7 +1431,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
 
       flushUnsavedWork: () => {
         drafts.flushPersistedDrafts();
-        ui.flushPersistedBoardNotes(true);
+        ui.flushPersistedBoardNotes();
         const boards = get().boardSelectionsByKey;
         if (Object.keys(boards).length > 0) writePersistedBoardSelections(boards, storage);
       },
@@ -1428,7 +1496,9 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       },
 
       signInWithToken: async (token) => {
+        const epoch = runtime.epoch;
         const result = await signInWithTokenHttp(token);
+        if (runtime.epoch !== epoch) return;
         set({
           session: result,
           authStatus: "authenticated",
@@ -1525,6 +1595,11 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         const client = ensureRpcClient();
         const epoch = runtime.epoch;
         const startGeneration = shell.olderSettledGeneration;
+        const changes = {
+          threads: new Map<string, number>(),
+          removedProjects: new Map<string, number>(),
+        };
+        pageChanges = changes;
         set((state) => ({ shell: { ...state.shell, olderSettledLoading: true } }));
         const MAX_DEDUP_SKIP_PAGES = 4;
         try {
@@ -1542,10 +1617,17 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
                 willContinue = false;
                 return {};
               }
-              const addedNew = page.threads.some(
-                (thread) => !(thread.id in state.shell.threadsById),
+              const applied = applyOlderSettledThreadsPage(
+                state.shell,
+                page,
+                limit,
+                projectIds,
+                changes,
               );
-              const applied = applyOlderSettledThreadsPage(state.shell, page, limit, projectIds);
+              const addedNew = page.threads.some(
+                (thread) =>
+                  !(thread.id in state.shell.threadsById) && thread.id in applied.threadsById,
+              );
               nextCursor = selectOlderSettledCursorForScope(applied, projectIds);
               willContinue =
                 !addedNew &&
@@ -1573,6 +1655,8 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             );
           }
           throw error;
+        } finally {
+          if (pageChanges === changes) pageChanges = null;
         }
       },
 
@@ -1736,7 +1820,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         try {
           await uploadAttachmentFileHttp(signed.relativeUrl, file, { contentType: mimeType });
         } catch (error) {
-          if (!handleHttpAuthError(error)) {
+          if (runtime.rpcClient === client && !handleHttpAuthError(error)) {
             await client
               .callUnary("attachments.delete", { attachmentId: signed.attachmentId })
               .catch(() => undefined);

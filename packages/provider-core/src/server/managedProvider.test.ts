@@ -943,6 +943,57 @@ describe("makeManagedServerProvider", () => {
     ).pipe(Effect.provide(layerAlwaysRunTest)),
   );
 
+  it.effect("merges a concurrent session update with an exhausted weekly probe window", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const session = {
+        id: "session",
+        kind: "session",
+        label: "Session",
+        usedPercent: 20,
+      } as const;
+      const weekly = { id: "weekly", kind: "weekly", label: "Weekly", usedPercent: 30 } as const;
+      const provider = yield* makeManagedServerProvider<TestSettings>({
+        resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+        getSettings: Effect.succeed({ enabled: true }),
+        streamSettings: Stream.empty,
+        haveSettingsChanged: () => false,
+        initialSnapshot: () =>
+          Effect.succeed({
+            ...refreshedSnapshot,
+            usageLimits: { checkedAt: refreshedSnapshot.checkedAt, windows: [session, weekly] },
+          }),
+        checkProvider: Deferred.succeed(started, undefined).pipe(
+          Effect.andThen(Deferred.await(release)),
+          Effect.as({
+            ...refreshedSnapshot,
+            usageLimits: {
+              checkedAt: refreshedSnapshotSecond.checkedAt,
+              windows: [session, { ...weekly, usedPercent: 100 }],
+            },
+          }),
+        ),
+      });
+      yield* Deferred.await(started);
+      const live = { ...session, usedPercent: 80 };
+      yield* provider.applyUsageLimits({
+        checkedAt: "2026-04-10T00:00:04.000Z",
+        windows: [live],
+      });
+      const publication = yield* provider.streamChanges.pipe(
+        Stream.runHead,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(publication);
+      assert.deepStrictEqual((yield* provider.getSnapshot).usageLimits?.windows, [
+        live,
+        { ...weekly, usedPercent: 100 },
+      ]);
+    }).pipe(Effect.provide(layerAlwaysRunTest)),
+  );
+
   it.effect("drops an earlier plan override after a complete reading without a label", () =>
     Effect.scoped(
       Effect.gen(function* () {

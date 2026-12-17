@@ -151,6 +151,7 @@ interface PageInfoFields {
 }
 
 const RawWorkflowRunsSchema = Schema.Struct({
+  total_count: Schema.optional(Schema.Int),
   workflow_runs: Schema.Array(
     Schema.Struct({
       id: Schema.Int,
@@ -1294,13 +1295,20 @@ const UNFINISHED_WORKFLOW_RUN_STATUSES = new Set([
 ]);
 
 /** Workflow runs GitHub has not finished, which may have no check runs on the head yet. */
-export function decodeUnfinishedWorkflowRunsJson(
-  raw: string,
-): Result.Result<ReadonlyArray<GitHubWorkflowRunApproval>, DecodeFailure> {
+export function decodeUnfinishedWorkflowRunsJson(raw: string): Result.Result<
+  GitHubWorkflowRunPage & {
+    readonly totalCount: number | undefined;
+    readonly ids: ReadonlyArray<number>;
+  },
+  DecodeFailure
+> {
   const decoded = decodeWorkflowRuns(raw);
   if (!Result.isSuccess(decoded)) return Result.fail(decoded.failure);
-  return Result.succeed(
-    decoded.success.workflow_runs
+  return Result.succeed({
+    totalCount: decoded.success.total_count,
+    ids: decoded.success.workflow_runs.map((run) => run.id),
+    rawCount: decoded.success.workflow_runs.length,
+    runs: decoded.success.workflow_runs
       .filter((run) => UNFINISHED_WORKFLOW_RUN_STATUSES.has(run.status ?? ""))
       .map((run) => ({
         pullRequestNumbers: run.pull_requests?.map((pr) => pr.number) ?? [],
@@ -1308,7 +1316,7 @@ export function decodeUnfinishedWorkflowRunsJson(
         name: trimmed(run.name) ?? `Workflow run ${run.id}`,
         url: trimmed(run.html_url),
       })),
-  );
+  });
 }
 
 export function toPullRequestHeads(result: PullRequestHeads.Result): {

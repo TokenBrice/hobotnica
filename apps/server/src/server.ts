@@ -27,7 +27,6 @@ import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
-import * as Schedule from "effect/Schedule";
 import { FetchHttpClient, HttpRouter, HttpServer } from "effect/http";
 import { ServeError } from "effect/http/HttpServerError";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
@@ -689,7 +688,7 @@ const layerMakeServer = Layer.unwrap(
         yield* publish(buildInfo);
         yield* Stream.concat(
           Stream.succeed(buildInfo),
-          Stream.fromEffect(drain.buildInfo).pipe(Stream.repeat(Schedule.spaced("1 second"))),
+          Stream.fromEffect(drain.buildInfo.pipe(Effect.delay("1 second"))).pipe(Stream.forever),
         ).pipe(
           Stream.changesWith(
             (left, right) =>

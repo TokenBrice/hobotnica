@@ -33,6 +33,11 @@ it.effect("distinguishes pending method discovery from an agent with no sign-in 
       authenticate: () => Effect.void,
       logout: Effect.void,
     });
+    const nextChange = controller.credentialChanges.pipe(
+      Stream.runHead,
+      Effect.forkScoped({ startImmediately: true }),
+    );
+    const first = yield* nextChange;
     const pending = yield* controller
       .subscribe("owner")
       .pipe(Stream.runHead, Effect.map(Option.getOrThrow));
@@ -44,6 +49,12 @@ it.effect("distinguishes pending method discovery from an agent with no sign-in 
       Effect.map(Option.getOrThrow),
     );
     assert.deepEqual(ready.methods, []);
+    assert.isUndefined(first.pollUnsafe());
+    yield* controller.invalidate!;
+    assert.isTrue(Option.isSome(yield* Fiber.join(first)));
+    const second = yield* nextChange;
+    yield* controller.invalidate!;
+    assert.isTrue(Option.isSome(yield* Fiber.join(second)));
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 

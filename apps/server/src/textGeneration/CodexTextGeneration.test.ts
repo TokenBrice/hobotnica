@@ -73,6 +73,7 @@ const layerCodexTextGenerationTest = ServerConfig.ServerConfig.layerTest(process
 }).pipe(Layer.provideMerge(NodeServices.layer));
 
 interface FakeCodexInput {
+  padding?: number;
   output: string;
   lifecycle?: { port: number; command: "exec" | "mcp list" };
   exitCode?: number;
@@ -109,6 +110,7 @@ function makeFakeCodexBinary(dir: string, input: FakeCodexInput) {
     requireOriginator: input.requireOriginator ?? null,
     stderr: input.stderr ?? null,
     output: input.output,
+    padding: input.padding ?? 0,
     exitCode: input.exitCode ?? 0,
   });
   return Effect.gen(function* () {
@@ -224,7 +226,7 @@ function makeFakeCodexBinary(dir: string, input: FakeCodexInput) {
         '  fail("stdin contained forbidden content", 4);',
         "}",
         'if (check.stderr !== null) process.stderr.write(check.stderr + "\\n");',
-        'if (outputPath !== null) NodeFS.writeFileSync(outputPath, check.output + "\\n");',
+        'if (outputPath !== null) NodeFS.writeFileSync(outputPath, check.output + " ".repeat(check.padding) + "\\n");',
         "process.exitCode = check.exitCode;",
         "",
       ].join("\n"),
@@ -586,6 +588,41 @@ it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
             .pipe(Effect.provideService(Scope.Scope, closedScope));
 
           expect(generated.branch).toBe("feat/background-generation");
+        }),
+    ),
+  );
+
+  it.effect("rejects oversized Codex output files even when they start with valid JSON", () =>
+    withFakeCodexEnv(
+      { output: JSON.stringify({ title: "Too big" }), padding: 8 * 1024 * 1024 },
+      (generator) =>
+        Effect.gen(function* () {
+          const error = yield* generator
+            .generateThreadTitle({
+              cwd: ".",
+              message: "Fix this",
+              modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+            })
+            .pipe(Effect.flip);
+          expect(error.detail).toContain("exceeded");
+        }),
+    ),
+  );
+
+  it.effect("keeps only the end of a verbose CLI diagnostic", () =>
+    withFakeCodexEnv(
+      { output: "", exitCode: 1, stderr: "noise".repeat(5000) + "final cause" },
+      (generator) =>
+        Effect.gen(function* () {
+          const error = yield* generator
+            .generateThreadTitle({
+              cwd: ".",
+              message: "Fix this",
+              modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+            })
+            .pipe(Effect.flip);
+          expect(error.detail.length).toBeLessThan(4200);
+          expect(error.detail).toMatch(/final cause$/);
         }),
     ),
   );

@@ -103,6 +103,39 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
       }),
     );
 
+    it.effect.each(["::1", "[::1]", "[::]"])(
+      "routes both Vite proxies through IPv6 for %s",
+      (host) =>
+        Effect.gen(function* () {
+          const env = yield* createDevRunnerEnv({
+            ...devServerInput,
+            mode: "dev",
+            host,
+            baseEnv: { VITEST: "true" },
+            serverOffset: 0,
+            webOffset: 0,
+          });
+          assert.equal(env.HOBOTNICA_HOST, host === "[::]" ? "::" : "::1");
+          const result = NodeChildProcess.spawnSync(
+            yield* HostProcess.ExecutablePath,
+            [
+              "--input-type=module",
+              "--eval",
+              'import config from "./vite.config.ts"; console.log(JSON.stringify(config.server.proxy))',
+            ],
+            {
+              cwd: NodePath.resolve(import.meta.dirname, "../apps/cockpit"),
+              env,
+              encoding: "utf8",
+            },
+          );
+          assert.equal(result.status, 0, result.stderr);
+          const proxy = JSON.parse(result.stdout);
+          assert.equal(proxy["/api"].target, "http://[::1]:13873");
+          assert.equal(proxy["/ws"].target, "http://[::1]:13873");
+        }),
+    );
+
     it.effect("strips inherited service-launcher context", () =>
       Effect.gen(function* () {
         const env = yield* createDevRunnerEnv({
@@ -428,7 +461,7 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         yield* resolveModePortOffsets({
           mode: "dev",
           startOffset: 0,
-          hasExplicitServerPort: false,
+          explicitServerPort: undefined,
           hasExplicitDevUrl: false,
           checkPortAvailability: (port, role) => {
             probed.push({ port, role });
@@ -445,13 +478,33 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
   });
 
   describe("resolveModePortOffsets", () => {
+    it.effect.each(["dev", "dev:cockpit"] as const)(
+      "reserves the explicit backend port in %s",
+      (mode) =>
+        Effect.gen(function* () {
+          const probed: number[] = [];
+          const offsets = yield* resolveModePortOffsets({
+            mode,
+            startOffset: 0,
+            explicitServerPort: 5833,
+            hasExplicitDevUrl: false,
+            checkPortAvailability: (port) => {
+              probed.push(port);
+              return Effect.succeed(true);
+            },
+          });
+          assert.equal(offsets.webOffset, 1);
+          assert.deepStrictEqual(probed, [5834]);
+        }),
+    );
+
     it.effect("uses a shared fallback offset for dev mode", () =>
       Effect.gen(function* () {
         const taken = new Set([13873, 5833]);
         const offsets = yield* resolveModePortOffsets({
           mode: "dev",
           startOffset: 0,
-          hasExplicitServerPort: false,
+          explicitServerPort: undefined,
           hasExplicitDevUrl: false,
           checkPortAvailability: (port) => Effect.succeed(!taken.has(port)),
         });
@@ -466,7 +519,7 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         const offsets = yield* resolveModePortOffsets({
           mode: "dev:cockpit",
           startOffset: 0,
-          hasExplicitServerPort: false,
+          explicitServerPort: undefined,
           hasExplicitDevUrl: false,
           checkPortAvailability: (port) => Effect.succeed(!taken.has(port)),
         });
@@ -481,7 +534,7 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         const offsets = yield* resolveModePortOffsets({
           mode: "dev:server",
           startOffset: 0,
-          hasExplicitServerPort: false,
+          explicitServerPort: undefined,
           hasExplicitDevUrl: false,
           checkPortAvailability: (port) => Effect.succeed(!taken.has(port)),
         });
@@ -495,7 +548,7 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         const offsets = yield* resolveModePortOffsets({
           mode: "dev:cockpit",
           startOffset: 0,
-          hasExplicitServerPort: false,
+          explicitServerPort: undefined,
           hasExplicitDevUrl: true,
           checkPortAvailability: () => Effect.succeed(false),
         });

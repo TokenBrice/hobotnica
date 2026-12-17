@@ -124,6 +124,41 @@ function makeFakeCodexAppServers() {
   return { helpers, spawner };
 }
 
+it.effect.each(["managed", "native"])(
+  "keeps the %s environment through the Codex version fallback",
+  (mode) =>
+    Effect.gen(function* () {
+      const { helpers, spawner } = makeFakeCodexAppServers();
+      const probes: string[] = [];
+      const host = yield* HostProcess.Environment;
+      const environment =
+        mode === "managed" ? { PATH: host.PATH } : { ...host, OPENAI_API_KEY: "configured" };
+      const failingSpawner = ChildProcessSpawner.make((command) =>
+        Effect.gen(function* () {
+          if (command._tag !== "StandardCommand") return yield* Effect.die("unexpected pipeline");
+          const handle = yield* spawner.spawn(command);
+          probes.push(command.args.includes("--version") ? "version" : "app-server");
+          assert.isFalse(command.options.extendEnv);
+          assert.strictEqual(command.options.env?.PATH, host.PATH);
+          assert.strictEqual(
+            command.options.env?.OPENAI_API_KEY,
+            mode === "managed" ? undefined : "configured",
+          );
+          assert.strictEqual(command.options.env?.MISE_OFFLINE, "1");
+          yield* helpers.at(-1)!.crash;
+          return handle;
+        }),
+      );
+      yield* checkCodexProviderStatus(
+        yield* decodeCodexSettings({}),
+        undefined,
+        environment,
+        mode === "managed" ? { status: "authenticated" } : undefined,
+      ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, failingSpawner));
+      assert.deepStrictEqual(probes, ["app-server", "version"]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
 it.effect("reuses one Codex skills helper per launch until it idles out", () =>
   Effect.gen(function* () {
     const { helpers, spawner } = makeFakeCodexAppServers();

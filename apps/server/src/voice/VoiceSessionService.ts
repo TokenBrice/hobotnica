@@ -107,6 +107,7 @@ const make = Effect.gen(function* () {
     ownerConnection: symbol,
     input: VoiceCaptureSessionInput,
   ) {
+    const changes = yield* settings.subscribeChanges;
     const { voice } = yield* settings.getSettings.pipe(
       Effect.mapError(
         (cause) =>
@@ -237,7 +238,22 @@ const make = Effect.gen(function* () {
         }),
       ),
     );
-    return ready.pipe(Stream.concat(levels), Stream.concat(finish));
+    const disabled = changes.pipe(
+      Stream.filter(({ voice }) => !voice.enabled),
+      Stream.runHead,
+      Effect.flatMap((change) =>
+        Option.isNone(change) ? Effect.never : capture.cancelCapture(ownerConnection, captureId),
+      ),
+      Effect.andThen(Effect.fail("disabled" as const)),
+    );
+    return ready.pipe(
+      Stream.concat(levels),
+      Stream.concat(finish),
+      Stream.interruptWhen(disabled),
+      Stream.catch(() =>
+        Stream.succeed<VoiceCaptureSessionEvent>({ type: "cancelled", captureId }),
+      ),
+    );
   });
   const captureSession = (owner: symbol, input: VoiceCaptureSessionInput) =>
     Stream.unwrap(start(owner, input));
@@ -321,7 +337,10 @@ const make = Effect.gen(function* () {
             receivedAt: DateTime.formatIso(yield* DateTime.now),
           });
           if (delivered) yield* state("idle", null, { truncatedByCap: event.truncatedByCap });
-          else yield* state("error", captureId, { errorMessage: "No visible cockpit window." });
+          else
+            yield* state("error", captureId, {
+              errorMessage: "Could not deliver dictation to a visible cockpit window.",
+            });
           break;
         }
         case "cancelled":

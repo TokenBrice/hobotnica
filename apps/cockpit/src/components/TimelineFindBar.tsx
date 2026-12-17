@@ -120,6 +120,18 @@ function rowSearchText(row: WireOrchestrationV2ProjectedTurnItem): SearchableRow
   }
 }
 
+function createRowIndexer() {
+  const searchCache = new WeakMap<WireOrchestrationV2ProjectedTurnItem, SearchableRow>();
+  return (row: WireOrchestrationV2ProjectedTurnItem) => {
+    const cached = searchCache.get(row);
+    if (cached) return cached;
+    const metadata = rowSearchText(row);
+    const indexed = { ...metadata, text: metadata.text.toLowerCase() };
+    searchCache.set(row, indexed);
+    return indexed;
+  };
+}
+
 export const TimelineFindBar = memo(function TimelineFindBar({
   rows,
   focusNonce,
@@ -147,7 +159,8 @@ export const TimelineFindBar = memo(function TimelineFindBar({
     el.select();
   }, [focusNonce]);
 
-  const indexed = useMemo(() => rows.map(rowSearchText), [rows]);
+  const [indexRow] = useState(createRowIndexer);
+  const indexed = useMemo(() => rows.map(indexRow), [rows, indexRow]);
   const turns = useMemo(() => indexed.filter((entry) => entry.kind === "user"), [indexed]);
   const errors = useMemo(() => indexed.filter((entry) => entry.kind === "error"), [indexed]);
   const files = useMemo(() => indexed.filter((entry) => entry.kind === "file"), [indexed]);
@@ -155,21 +168,21 @@ export const TimelineFindBar = memo(function TimelineFindBar({
   const trimmedQuery = query.trim().toLowerCase();
   const matches = useMemo(() => {
     if (trimmedQuery.length === 0) return [];
-    return indexed.filter((entry) => entry.text.toLowerCase().includes(trimmedQuery));
+    return indexed.filter((entry) => entry.text.includes(trimmedQuery));
   }, [indexed, trimmedQuery]);
 
   const clampedIndex =
     matches.length > 0 ? ((matchIndex % matches.length) + matches.length) % matches.length : 0;
-  const activeMatch = matches.length > 0 ? matches[clampedIndex]! : null;
+  const activeRowKey = matches[clampedIndex]?.rowKey ?? null;
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- syncs active find match highlight and scroll reveal in parent Timeline
   useEffect(() => {
-    if (activeMatch === null) {
+    if (activeRowKey === null) {
       onActiveMatchChange(null);
       return;
     }
-    onActiveMatchChange({ rowKey: activeMatch.rowKey, query: trimmedQuery });
-  }, [activeMatch, onActiveMatchChange, trimmedQuery]);
+    onActiveMatchChange({ rowKey: activeRowKey, query: trimmedQuery });
+  }, [activeRowKey, onActiveMatchChange, trimmedQuery]);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- clears find highlights when the find bar unmounts
   useEffect(() => () => onActiveMatchChange(null), [onActiveMatchChange]);
@@ -231,7 +244,7 @@ export const TimelineFindBar = memo(function TimelineFindBar({
               setMatchIndex(0);
               const q = nextValue.trim().toLowerCase();
               if (q.length > 0) {
-                const first = indexed.find((entry) => entry.text.toLowerCase().includes(q));
+                const first = indexed.find((entry) => entry.text.includes(q));
                 if (first) onJumpToRow(first.rowKey, q);
               }
             }}

@@ -55,11 +55,6 @@ export interface KeptApprovalRequest extends T3ApprovalRequest {
   readonly approved?: boolean | undefined;
 }
 
-interface ToolResultState {
-  readonly entries: ReadonlyMap<ThreadId, ReadonlyArray<KeptToolResult>>;
-  readonly epochs: ReadonlyMap<ThreadId, number>;
-}
-
 const hashText = (text: string) => NodeCrypto.createHash("sha256").update(text).digest("hex");
 
 export const hashToolInput = (input: unknown): string => {
@@ -226,14 +221,6 @@ const matchingToolResultIndex = (
   return matches.every((index) => kept[index]!.outputJson === firstOutput) ? matches[0]! : -1;
 };
 
-const clearThreadToolResults = (state: ToolResultState, threadId: ThreadId): ToolResultState => {
-  const entries = new Map(state.entries);
-  entries.delete(threadId);
-  const epochs = new Map(state.epochs);
-  epochs.set(threadId, (state.epochs.get(threadId) ?? 0) + 1);
-  return { entries, epochs };
-};
-
 const make = Effect.gen(function* () {
   const sessions = yield* Ref.make(new Map<ThreadId, McpProviderSessionConfig>());
   const credentialWatchers = new Map<ThreadId, Set<() => void>>();
@@ -244,10 +231,14 @@ const make = Effect.gen(function* () {
     for (const invalidate of watchers) invalidate();
   };
   const htmlRenders = yield* Ref.make(new Map<ThreadId, ReadonlyArray<KeptHtmlRender>>());
-  const toolResultState = yield* Ref.make<ToolResultState>({
-    entries: new Map(),
-    epochs: new Map(),
-  });
+  const toolResults = new Map<ThreadId, ReadonlyArray<KeptToolResult>>();
+  const epochs = new Map<ThreadId, number>();
+  let nextEpoch = 1;
+  const clearThreadToolResults = (threadId: ThreadId) =>
+    Effect.sync(() => {
+      toolResults.delete(threadId);
+      epochs.delete(threadId);
+    });
   const approvalRequests = yield* Ref.make(new Map<ThreadId, ReadonlyArray<KeptApprovalRequest>>());
   const approvalRequestsShownBy = yield* Ref.make<ReadonlySet<ProviderInstanceId>>(new Set());
   const withoutThread = <A>(kept: ReadonlyMap<ThreadId, A>, threadId: ThreadId) => {
@@ -275,9 +266,7 @@ const make = Effect.gen(function* () {
           next.delete(config.threadId);
           return next;
         });
-        yield* Ref.update(toolResultState, (state) =>
-          clearThreadToolResults(state, config.threadId),
-        );
+        yield* clearThreadToolResults(config.threadId);
         yield* Ref.update(approvalRequests, (kept) => withoutThread(kept, config.threadId));
       }
       yield* Ref.update(sessions, (current) => {
@@ -304,9 +293,7 @@ const make = Effect.gen(function* () {
             return next;
           }),
         ),
-        Effect.andThen(
-          Ref.update(toolResultState, (state) => clearThreadToolResults(state, threadId)),
-        ),
+        Effect.andThen(clearThreadToolResults(threadId)),
         Effect.andThen(Ref.update(approvalRequests, (kept) => withoutThread(kept, threadId))),
       );
     }),
@@ -371,7 +358,13 @@ const make = Effect.gen(function* () {
       },
     ),
     toolResultEpoch: Effect.fn("McpProviderSessions.toolResultEpoch")(function (threadId) {
-      return Ref.get(toolResultState).pipe(Effect.map((state) => state.epochs.get(threadId) ?? 0));
+      return Effect.sync(() => {
+        const current = epochs.get(threadId);
+        if (current !== undefined) return current;
+        const epoch = nextEpoch++;
+        epochs.set(threadId, epoch);
+        return epoch;
+      });
     }),
     recordToolResult: Effect.fn("McpProviderSessions.recordToolResult")(
       function* (threadId, toolName, input, output, options) {
@@ -386,6 +379,9 @@ const make = Effect.gen(function* () {
             return;
           }
         }
+        const expectedEpoch = options?.epoch;
+        // A handler finishing after its turn closed must not populate the next turn.
+        if (expectedEpoch !== undefined && epochs.get(threadId) !== expectedEpoch) return;
         const canonicalTool = resolveHobotnicaMcpToolId(toolName) ?? toolName;
         const entry: KeptToolResult = {
           toolName: canonicalTool,
@@ -393,43 +389,33 @@ const make = Effect.gen(function* () {
           outputJson: stableStringify(output),
           output,
         };
-        const expectedEpoch = options?.epoch;
-        yield* Ref.update(toolResultState, (state) => {
-          // A handler finishing after its turn closed must not populate the next turn.
-          if (expectedEpoch !== undefined && (state.epochs.get(threadId) ?? 0) !== expectedEpoch) {
-            return state;
-          }
-          const entries = new Map(state.entries);
-          entries.set(
-            threadId,
-            [...(entries.get(threadId) ?? []), entry].slice(-MAX_KEPT_TOOL_RESULTS),
-          );
-          return { ...state, entries };
-        });
+        toolResults.set(
+          threadId,
+          [...(toolResults.get(threadId) ?? []), entry].slice(-MAX_KEPT_TOOL_RESULTS),
+        );
       },
     ),
     takeToolResult: Effect.fn("McpProviderSessions.takeToolResult")(
       function (threadId, toolName, input, reported) {
         const canonicalTool = resolveHobotnicaMcpToolId(toolName) ?? toolName;
-        return Ref.modify(toolResultState, (state) => {
-          const kept = state.entries.get(threadId) ?? [];
+        return Effect.sync(() => {
+          const kept = toolResults.get(threadId) ?? [];
           const index = matchingToolResultIndex(kept, canonicalTool, input, reported);
           if (index === -1) {
-            return [undefined, state];
+            return undefined;
           }
           const rest = kept.filter((_, keptIndex) => keptIndex !== index);
-          const entries = new Map(state.entries);
           if (rest.length === 0) {
-            entries.delete(threadId);
+            toolResults.delete(threadId);
           } else {
-            entries.set(threadId, rest);
+            toolResults.set(threadId, rest);
           }
-          return [kept[index]!.output, { ...state, entries }];
+          return kept[index]!.output;
         });
       },
     ),
     clearToolResults: Effect.fn("McpProviderSessions.clearToolResults")(function (threadId) {
-      return Ref.update(toolResultState, (state) => clearThreadToolResults(state, threadId));
+      return clearThreadToolResults(threadId);
     }),
     recordApprovalRequest: Effect.fn("McpProviderSessions.recordApprovalRequest")(
       function (threadId, request) {

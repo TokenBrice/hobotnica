@@ -339,6 +339,23 @@ export function useRosterWorkbench(scopeProjectId: string | null) {
     }
     const roster = rosterFromDraft(editing.draft);
     const latest = useCockpitStore.getState().settings?.teamRosters ?? EMPTY_ROSTERS;
+    const original = latest.find((entry) => entry.id === editing.originalId);
+    if (
+      original &&
+      JSON.stringify(draftFromRoster(original)) !== JSON.stringify(editing.initialDraft)
+    ) {
+      const t = getT("grid");
+      setSaveError(t("This roster changed elsewhere. Copy your edits before reopening it."));
+      return;
+    }
+    const error = validateRosterDraft(
+      editing.draft,
+      latest.filter((entry) => entry !== original),
+    );
+    if (error !== null) {
+      setSaveError(error);
+      return;
+    }
     const next = upsertRoster(latest, editing.originalId, roster);
     savingRef.current = true;
     setSaving(true);
@@ -1002,7 +1019,7 @@ export function RosterArchitectPanel({
               const isSelectedSlot = selectedSlotId === slot.slotId;
               const slotQuota =
                 source.provider !== null && source.provider.driver !== "deepseek"
-                  ? readQuota(source.provider, slot.seat.target?.model)
+                  ? readQuota(source.provider, slot.seat.target?.model, now)
                   : null;
               const balance =
                 source.provider?.driver === "deepseek"
@@ -1065,7 +1082,7 @@ export function RosterArchitectPanel({
                         <span className="syn-grid-flag" data-tone="cyan">
                           {formatDashboardMoney(balance.balance)}
                         </span>
-                      ) : slotQuota?.tightest !== null && slotQuota?.tightest !== undefined ? (
+                      ) : slotQuota?.state === "reported" && slotQuota.tightest !== null ? (
                         <span className="syn-grid-flag" data-tone="ok">
                           {t("{percent}% left", {
                             percent: Math.round(slotQuota.tightest.remainingPercent),

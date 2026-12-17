@@ -442,6 +442,8 @@ export const makeApiContext = Effect.gen(function* () {
       yield* Cache.set(validators, key, previous);
       return yield* decodeWith(input.cwd, input.operation, input.decode, previous.value.body);
     }
+    if (response.truncated)
+      return yield* readError(input.cwd, input.operation, new Error("Truncated GitHub response."));
     const decoded = yield* decodeWith(input.cwd, input.operation, input.decode, response.body);
     const etag = response.headers["etag"]?.trim();
     yield* etag

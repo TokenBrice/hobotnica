@@ -347,6 +347,7 @@ export const SynapticDock = memo(function SynapticDock({
       <div
         ref={anchorRef}
         className="relative z-[var(--z-popover)] flex h-full items-center"
+        data-topmost-layer={open ? "true" : undefined}
         data-fan-open={open ? "true" : undefined}
         onKeyDown={handleAnchorKeyDown}
         onBlur={handleAnchorBlur}

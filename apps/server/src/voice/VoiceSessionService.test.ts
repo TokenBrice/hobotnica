@@ -46,6 +46,20 @@ const setup = Effect.fn("VoiceTest.session")(function* (
   const calls: TranscriptCleanupInput[] = [];
   const entered = yield* Deferred.make<void>();
   const projectId = ProjectId.make("project");
+  const settings = yield* Effect.service(ServerSettings.ServerSettingsService).pipe(
+    Effect.provide(
+      ServerSettings.layerTest({
+        voice: {
+          enabled,
+          deviceId: "mic",
+          language: "sr",
+          local: { baseUrl: "http://localhost:8888", model: "whisper" },
+          ...options.voice,
+        },
+      }),
+    ),
+  );
+  const changes = yield* Queue.unbounded<Effect.Success<typeof settings.getSettings>>();
   const context = yield* Layer.build(
     VoiceSessionService.layer.pipe(
       Layer.provideMerge(
@@ -91,14 +105,9 @@ const setup = Effect.fn("VoiceTest.session")(function* (
           VoiceTranscription.layer.pipe(
             Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
           ),
-          ServerSettings.layerTest({
-            voice: {
-              enabled,
-              deviceId: "mic",
-              language: "sr",
-              local: { baseUrl: "http://localhost:8888", model: "whisper" },
-              ...options.voice,
-            },
+          Layer.succeed(ServerSettings.ServerSettingsService, {
+            ...settings,
+            subscribeChanges: Effect.succeed(Stream.fromQueue(changes)),
           }),
         ),
       ),
@@ -113,6 +122,9 @@ const setup = Effect.fn("VoiceTest.session")(function* (
     .pipe(Stream.tap((event) => Queue.offer(events, event)));
   return {
     ...recorder,
+    disable: settings
+      .updateSettings({ voice: { enabled: false } })
+      .pipe(Effect.flatMap((value) => Queue.offer(changes, value))),
     session,
     calls,
     hub,
@@ -172,6 +184,39 @@ it.effect("cancels without uploading any audio", () =>
   }),
 );
 
+it.effect("disabling voice discards a live recording and emits cancellation", () =>
+  Effect.gen(function* () {
+    const { session, disable, stream, requests, signals, next, write } = yield* setup();
+    const worker = yield* Effect.forkChild(Stream.runCollect(stream));
+    const ready = yield* next;
+    yield* write(Uint8Array.of(0, 128));
+    expect((yield* next).type).toBe("level");
+    yield* disable;
+    expect((yield* Fiber.join(worker)).at(-1)).toEqual({
+      type: "cancelled",
+      captureId: ready.captureId,
+    });
+    expect(yield* Queue.take(signals)).toBe("SIGTERM");
+    expect((yield* session.getStatus).activeCaptureId).toBeNull();
+    expect(requests).toEqual([]);
+  }),
+);
+
+it.effect("disabling voice releases the CLI recorder and clears its cockpit controls", () =>
+  Effect.gen(function* () {
+    const { session, disable, hub, requests, signals } = yield* setup();
+    const queue = yield* hub
+      .subscribe({ ownerConnection: Symbol() })
+      .pipe(Stream.toQueue({ capacity: 4 }));
+    yield* session.control({ action: "start" });
+    expect(yield* Queue.take(queue)).toMatchObject({ phase: "recording" });
+    yield* disable;
+    expect(yield* Queue.take(queue)).toMatchObject({ phase: "idle" });
+    expect(yield* Queue.take(signals)).toBe("SIGTERM");
+    expect(requests).toEqual([]);
+  }),
+);
+
 it.effect("disconnecting after ready tears down the recording", () =>
   Effect.gen(function* () {
     const { session, stream, requests, signals } = yield* setup();
@@ -221,6 +266,24 @@ const cleanup = {
   correctionCue: "исправка",
   modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "pinned" },
 };
+
+it.effect("disabling voice interrupts pending cleanup without delivering text", () =>
+  Effect.gen(function* () {
+    const { stream, owner, session, next, entered, disable } = yield* setup(true, 200, {
+      voice: { cleanup },
+      clean: () => Effect.never,
+    });
+    const worker = yield* Effect.forkChild(Stream.runCollect(stream));
+    const { captureId } = yield* next;
+    yield* session.stopCapture(owner);
+    yield* entered;
+    yield* disable;
+    const events = yield* Fiber.join(worker);
+    expect(events.at(-1)).toEqual({ type: "cancelled", captureId });
+    expect(events.some((event) => event.type === "completed")).toBe(false);
+    expect(yield* session.skipCleanup(owner)).toEqual({ skipped: false });
+  }),
+);
 
 it.effect.each(["skip", "timeout", "failure", "empty"] as const)(
   "returns raw text after cleanup %s",
@@ -335,8 +398,8 @@ it.effect("cancels a global capture without sending speech and releases the reco
       .subscribe({ ownerConnection: Symbol() })
       .pipe(Stream.toQueue({ capacity: 4 }));
     expect(yield* session.control({ action: "start" })).toMatchObject({ status: "recording" });
-    expect(yield* session.control({ action: "cancel" })).toMatchObject({ status: "cancelled" });
     expect(yield* Queue.take(queue)).toMatchObject({ phase: "recording" });
+    expect(yield* session.control({ action: "cancel" })).toMatchObject({ status: "cancelled" });
     expect(yield* Queue.take(queue)).toMatchObject({ phase: "idle" });
     expect(yield* Queue.take(signals)).toBe("SIGTERM");
     expect(requests).toEqual([]);

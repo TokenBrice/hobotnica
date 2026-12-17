@@ -1001,9 +1001,12 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
         return lastAck;
       });
 
-      const sendHeartbeat = Effect.fnUntraced(function* (nowMs: number) {
+      const sendHeartbeat = Effect.fnUntraced(function* (
+        nowMs: number,
+        entries?: ReadonlyArray<SubagentTelemetryEntry>,
+      ) {
         lastHeartbeatAtMs = nowMs;
-        const allEntries = yield* activityHub.getSnapshot();
+        const allEntries = entries ?? (yield* activityHub.getSnapshot());
         const eligible = allEntries.filter(isBridgeEligibleEntry);
         const hbAck = yield* postIngest({
           protocol: CLAUDEVILLE_PROTOCOL_VERSION,
@@ -1075,30 +1078,27 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
         }
       });
 
-      // Drop the immediate t=0 tick because subscribeBridge() already emits an initial snapshot at t=0.
+      // Merge before handling so a heartbeat cannot interleave snapshot chunks or pending hooks.
       const heartbeatStream = Stream.tick(Duration.millis(heartbeatIntervalMs)).pipe(
         Stream.drop(1),
-        Stream.mapEffect(() =>
-          Effect.gen(function* () {
+      );
+      yield* Stream.merge(activityHub.subscribeBridge(), heartbeatStream).pipe(
+        Stream.runForEach(
+          Effect.fnUntraced(function* (frame) {
             const nowMs = yield* Clock.currentTimeMillis;
+            // A failed ingest already requires a fresh snapshot on recovery.
+            if (!reachable && nowMs < nextRetryAtMs) return;
+            if (frame !== undefined) return yield* handleFrame(frame);
             const allEntries = yield* activityHub.getSnapshot();
-            if (reachable || nowMs >= nextRetryAtMs) {
-              yield* sendOperatorHooks(allEntries, { fullSnapshot: true });
-            }
+            yield* sendOperatorHooks(allEntries, { fullSnapshot: true });
             if (needsSnapshot) {
               lastHeartbeatAtMs = nowMs;
               yield* flushSnapshotIfNeeded(nowMs, allEntries);
               return;
             }
-            yield* sendHeartbeat(nowMs);
+            yield* sendHeartbeat(nowMs, allEntries);
           }),
         ),
-      );
-
-      const telemetryStream = activityHub.subscribeBridge().pipe(Stream.mapEffect(handleFrame));
-
-      yield* Stream.merge(telemetryStream, heartbeatStream).pipe(
-        Stream.runDrain,
         Effect.ignoreCause,
       );
     });

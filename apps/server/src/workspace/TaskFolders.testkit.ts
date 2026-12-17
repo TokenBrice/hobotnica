@@ -43,6 +43,7 @@ export const layerTaskFoldersWithGit = (
   options?: {
     readonly persistence?: ReturnType<typeof SqlitePersistence.layerFromPath>;
     readonly liveProjections?: boolean;
+    readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
     readonly platform?: (typeof HostProcess.Platform)["Service"];
     readonly fileSystem?: (fs: FileSystem.FileSystem) => FileSystem.FileSystem;
   },
@@ -153,7 +154,7 @@ export const layerTaskFoldersWithGit = (
               workspaceRoot === state.workspaceRoot ? Option.some(project()) : Option.none(),
             ),
         }),
-        ServerSettings.layerTest(),
+        ServerSettings.layerTest(options?.settings),
       ),
     ),
     Layer.provideMerge((options?.persistence ?? SqliteTestkit.layerMemory).pipe(Layer.orDie)),

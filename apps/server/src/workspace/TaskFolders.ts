@@ -38,7 +38,11 @@ import {
   removeEmptyDirectory,
   type RemoveEmptyDirectoryError,
 } from "../vcs/removeEmptyDirectory.ts";
-import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
+import {
+  isFilesystemRoot,
+  managedWorktreesDirectories,
+  resolveWorktreesDirectory,
+} from "../worktreesDirectory.ts";
 import { isWithinRoot } from "./KnownWorkspaces.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
 import {
@@ -284,7 +288,8 @@ const make = Effect.gen(function* () {
       .readFileString(path.join(resolved, "gitdir"))
       .pipe(Effect.orElseSucceed(() => ""))).trim();
     return registered !== "" &&
-      (yield* real(path.dirname(registered))) === (yield* real(checkout.worktreePath))
+      (yield* real(path.dirname(path.resolve(resolved, registered)))) ===
+        (yield* real(checkout.worktreePath))
       ? resolved
       : null;
   });
@@ -428,14 +433,10 @@ const make = Effect.gen(function* () {
       return true;
     });
 
-  const worktreesDirectory = Effect.fn("TaskFolders.worktreesDirectory")(function* (
-    operation?: "remove",
-  ) {
-    const { worktreesDirectory: configured } = yield* operation === undefined
-      ? settings.getSettings.pipe(Effect.orElseSucceed(() => ({ worktreesDirectory: "" })))
-      : settings.getSettings.pipe(
-          Effect.mapError(fail(operation, "Could not resolve the managed worktree directory")),
-        );
+  const worktreesDirectory = Effect.fn("TaskFolders.worktreesDirectory")(function* () {
+    const { worktreesDirectory: configured } = yield* settings.getSettings.pipe(
+      Effect.orElseSucceed(() => ({ worktreesDirectory: "" })),
+    );
     const parent = resolveWorktreesDirectory(
       configured,
       config.worktreesDir,
@@ -909,13 +910,22 @@ const make = Effect.gen(function* () {
         )
           return kept("The task folder changed.");
         const project = yield* readProject("remove", projectId);
-        const managedRoot = yield* fileSystem.realPath(yield* worktreesDirectory("remove"));
         const canonicalRoot = yield* assertNotStockT3Home(root);
-        if (
-          canonicalRoot === managedRoot ||
-          !isWithinRoot(path, canonicalRoot, managedRoot) ||
-          (folder !== null && canonicalRoot !== folder.realRoot)
-        )
+        const managed = managedWorktreesDirectories(
+          yield* settings.getSettings,
+          config.worktreesDir,
+          path,
+          yield* HostProcess.HomeDirectory,
+        );
+        let owned = false;
+        for (const directory of managed) {
+          const resolved = yield* fileSystem.realPath(directory).pipe(Effect.option);
+          if (Option.isNone(resolved) || isFilesystemRoot(resolved.value, path)) continue;
+          if (isWithinRoot(path, resolved.value, canonicalRoot))
+            return kept("The checkout contains a managed worktrees directory.");
+          if (isWithinRoot(path, canonicalRoot, resolved.value)) owned = true;
+        }
+        if (!owned || (folder !== null && canonicalRoot !== folder.realRoot))
           return kept("The checkout is outside managed worktrees.");
 
         const lstat = (target: string) =>
@@ -987,32 +997,36 @@ const make = Effect.gen(function* () {
           const pids = yield* fileSystem
             .readDirectory("/proc")
             .pipe(Effect.mapError(processInspectionFailed));
-          for (const pid of pids) {
-            if (!/^\d+$/u.test(pid)) continue;
-            const proc = path.join("/proc", pid);
-            const info = yield* skipUnavailable(fileSystem.stat(proc));
-            if (Option.isNone(info)) continue;
-            if (Option.isNone(info.value.uid))
-              return yield* refuse(
-                "Could not verify process quiescence: process UID is unavailable.",
-              );
-            if (info.value.uid.value !== uid) continue;
-            const cwd = yield* skipUnavailable(fileSystem.readLink(path.join(proc, "cwd")));
-            if (
-              Option.isSome(cwd) &&
-              isWithinRoot(path, cwd.value.replace(/ \(deleted\)$/u, ""), canonicalRoot)
-            ) {
-              const comm = (yield* fileSystem
-                .readFileString(path.join(proc, "comm"))
-                .pipe(Effect.orElseSucceed(() => "")))
-                .replace(/\s+/gu, " ")
-                .trim()
-                .slice(0, 32);
-              return yield* refuse(
-                `A process or terminal is still in the workspace: pid ${pid}${comm === "" ? "" : ` (${comm})`}.`,
-              );
-            }
-          }
+          yield* Effect.forEach(
+            pids,
+            Effect.fnUntraced(function* (pid: string) {
+              if (!/^\d+$/u.test(pid)) return;
+              const proc = path.join("/proc", pid);
+              const info = yield* skipUnavailable(fileSystem.stat(proc));
+              if (Option.isNone(info)) return;
+              if (Option.isNone(info.value.uid))
+                return yield* refuse(
+                  "Could not verify process quiescence: process UID is unavailable.",
+                );
+              if (info.value.uid.value !== uid) return;
+              const cwd = yield* skipUnavailable(fileSystem.readLink(path.join(proc, "cwd")));
+              if (
+                Option.isSome(cwd) &&
+                isWithinRoot(path, cwd.value.replace(/ \(deleted\)$/u, ""), canonicalRoot)
+              ) {
+                const comm = (yield* fileSystem
+                  .readFileString(path.join(proc, "comm"))
+                  .pipe(Effect.orElseSucceed(() => "")))
+                  .replace(/\s+/gu, " ")
+                  .trim()
+                  .slice(0, 32);
+                return yield* refuse(
+                  `A process or terminal is still in the workspace: pid ${pid}${comm === "" ? "" : ` (${comm})`}.`,
+                );
+              }
+            }),
+            { concurrency: 16, discard: true },
+          );
         });
         yield* checkBindings;
         yield* checkProcesses;
@@ -1037,8 +1051,10 @@ const make = Effect.gen(function* () {
           cwd: string,
           args: ReadonlyArray<string>,
           allowNonZeroExit = false,
+          validateStdoutRecord?: GitVcsDriver.ExecuteGitInput["validateStdoutRecord"],
         ) {
           const result = yield* gitDriver.execute({
+            ...(validateStdoutRecord ? { validateStdoutRecord } : {}),
             operation: "TaskFolders.cleanupMerged",
             cwd,
             args: [
@@ -1076,7 +1092,11 @@ const make = Effect.gen(function* () {
         const inspect = Effect.fnUntraced(function* (entry: (typeof checkoutList)[number]) {
           const { worktreePath: target, repositoryPath: source, proof } = entry;
           if (!(yield* confined(target))) return yield* refuse(`Unsafe checkout path: ${target}`);
-          const realSource = yield* fileSystem.realPath(source);
+          const topLevel = (yield* command(source, [
+            "rev-parse",
+            "--show-toplevel",
+          ])).stdout.replace(/\n$/u, "");
+          const realSource = yield* fileSystem.realPath(topLevel);
           if (
             workspaceRootsOverlap(path, [canonicalRoot], [yield* assertNotStockT3Home(realSource)])
           )
@@ -1086,7 +1106,7 @@ const make = Effect.gen(function* () {
           const registrations = stdout.split("\0\0").map((record) => record.split("\0"));
           if (
             !registrations.some(
-              ([line]) => line === `worktree ${realSource}` || line === `worktree ${source}`,
+              ([line]) => line === `worktree ${realSource}` || line === `worktree ${topLevel}`,
             )
           )
             return yield* refuse(`Git does not recognize the source checkout: ${source}`);
@@ -1149,13 +1169,11 @@ const make = Effect.gen(function* () {
               )
                 return yield* refuse(`A Git operation is in progress at ${target}.`);
             }
-            const index = yield* command(target, ["ls-files", "-v", "--stage", "-z"]);
-            if (
-              index.stdout.split("\0").some((line) => line !== "" && !/^H (?!160000 )/u.test(line))
-            )
-              return yield* refuse(
-                `The checkout has submodules, unmerged or hidden index entries: ${target}`,
-              );
+            yield* command(target, ["ls-files", "-v", "--stage", "-z"], false, (record) =>
+              /^H (?:100644|100755|120000) (?:[0-9a-f]{40}|[0-9a-f]{64}) 0\t[\s\S]/u.test(record)
+                ? null
+                : `The checkout has submodules, unmerged or hidden index entries: ${target}`,
+            );
             const status = yield* command(target, [
               "status",
               "--porcelain=v1",
@@ -1206,6 +1224,7 @@ const make = Effect.gen(function* () {
             present ||
             (oid !== undefined &&
               state.deleteBranch &&
+              proof?.deletionIntentOid === undefined &&
               state.checkoutPathsToRemove?.includes(target) === true)
           ) {
             const ref = proof?.integrationRef ?? (yield* integrationRef(source, branch));
@@ -1299,6 +1318,7 @@ const make = Effect.gen(function* () {
           else outcomes[index] = outcome;
         };
         observed = { checkouts, branches };
+        let recordedFolder = folder;
         for (const entry of inspection.success) {
           yield* authorize;
           yield* checkBindings;
@@ -1373,9 +1393,13 @@ const make = Effect.gen(function* () {
               reason,
             });
             if (!state.deleteBranch) return retain("Branch deletion was not requested.");
-            if (proof?.createdBranch?.name !== branch) return retain("No branch creation proof.");
+            if (recordedFolder === null || proof?.createdBranch?.name !== branch)
+              return retain("No branch creation proof.");
             if (!ownedRemoval) return retain("Checkout was already absent before cleanup.");
             if (oid === undefined) return { path: target, status: "already_removed" as const };
+            // Even the same OID may be a new branch after a crash between Git and the receipt.
+            if (proof.deletionIntentOid !== undefined)
+              return retain("Branch exists after an interrupted deletion attempt.");
             if (
               (yield* command(
                 source,
@@ -1394,6 +1418,12 @@ const make = Effect.gen(function* () {
               )
             )
               return retain("Another thread uses this branch name.");
+            const intent = { ...proof, deletionIntentOid: oid };
+            recordedFolder =
+              target === recordedFolder.projectPath
+                ? { ...recordedFolder, primary: intent }
+                : { ...recordedFolder, tracked: { ...recordedFolder.tracked, [source]: intent } };
+            yield* store.put(recordedFolder);
             const deleted = yield* command(
               source,
               ["update-ref", "--no-deref", "-d", branchRef, oid],

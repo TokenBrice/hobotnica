@@ -523,7 +523,11 @@ type ShellThreadsById = Readonly<Record<string, WireOrchestrationV2ThreadShell>>
 
 const childShellSignals = new WeakMap<
   ReadonlyArray<FleetAgentEntry>,
-  { readonly signature: string; readonly agents: ReadonlyArray<FleetAgentEntry> }
+  {
+    readonly shells: WeakSet<ShellThreadsById>;
+    readonly signature: string;
+    readonly agents: ReadonlyArray<FleetAgentEntry>;
+  }
 >();
 
 /**
@@ -535,6 +539,8 @@ function attachChildShellSignals(
   threadsById: ShellThreadsById | undefined,
 ): ReadonlyArray<FleetAgentEntry> {
   if (threadsById === undefined || agents.length === 0) return agents;
+  const cached = childShellSignals.get(agents);
+  if (cached?.shells.has(threadsById)) return cached.agents;
   const signals = agents.map((agent) => {
     const child = agent.childThreadId === null ? undefined : threadsById[agent.childThreadId];
     return {
@@ -543,8 +549,10 @@ function attachChildShellSignals(
     };
   });
   const signature = signals.map(({ pending, blocked }) => `${pending}${blocked ? "w" : ""}`).join();
-  const cached = childShellSignals.get(agents);
-  if (cached?.signature === signature) return cached.agents;
+  if (cached?.signature === signature) {
+    cached.shells.add(threadsById);
+    return cached.agents;
+  }
   const enriched = signals.every(({ pending, blocked }) => pending === 0 && !blocked)
     ? agents
     : agents.map((agent, index) => {
@@ -557,7 +565,11 @@ function attachChildShellSignals(
               ...(blocked ? { blockedOnThreadWait: true } : {}),
             };
       });
-  childShellSignals.set(agents, { signature, agents: enriched });
+  childShellSignals.set(agents, {
+    shells: new WeakSet([threadsById]),
+    signature,
+    agents: enriched,
+  });
   return enriched;
 }
 

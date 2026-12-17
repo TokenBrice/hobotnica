@@ -41,6 +41,7 @@ import {
   orchestrationCommandDuration,
   orchestrationCommandsTotal,
 } from "../observability/Metrics.ts";
+import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/codexIdentity.ts";
 import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -3149,5 +3150,90 @@ it.each([
 
     assert.strictEqual(turn, findsFirstLegacy ? providerTurns[size - 2] : undefined);
     assert.isAtMost(reads.count, 2 * (size + size));
+  },
+);
+
+it.effect.each(["failed preparation", "transient preflight", "transient failure read"] as const)(
+  "recovers a drain-held prompt after %s",
+  (scenario) => {
+    let failRead = false;
+    const layer = ProviderReplayHarness.layerWithRegistry(
+      { name: "drain-recovery" },
+      ProviderAdapterRegistryTestkit.layerFromAdapters([adapter]),
+      {
+        runEffectWorker: false,
+        wrapProjectionStore: (store) => ({
+          ...store,
+          getThreadRecords: (threadId, fields, filter) => {
+            if (!failRead) return store.getThreadRecords(threadId, fields, filter);
+            failRead = false;
+            return Effect.fail(new ProjectionStore.ProjectionStoreReadError({ threadId }));
+          },
+        }),
+      },
+    );
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = ThreadId.make("thread:drain-recovery");
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("create-drain-recovery"),
+          threadId,
+          projectId: ProjectId.make("project:drain-recovery"),
+          title: "Drain",
+          modelSelection,
+        }),
+      );
+      if (scenario !== "transient preflight") {
+        yield* orchestrator.dispatch(
+          commands.messageDispatch({
+            commandId: CommandId.make("prepare"),
+            threadId,
+            messageId: MessageId.make("prepare"),
+            text: "Prepare",
+            dispatchMode: {
+              type: "defer_start",
+              workspaceStrategy: { type: "worktree", baseRef: "main" },
+            },
+          }),
+        );
+      }
+      yield* sql`UPDATE server_drain_state SET draining = 1 WHERE id = 1`;
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("queued"),
+          threadId,
+          messageId: MessageId.make("queued"),
+          text: "Queued",
+          dispatchMode: { type: "queue_after_active" },
+        }),
+      );
+      const { runs } = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(runs.at(-1)?.drainHeld, true);
+      if (scenario !== "transient preflight") {
+        const fail = orchestrator.dispatch({
+          type: "prepared-run.fail",
+          commandId: CommandId.make("fail"),
+          threadId,
+          runId: runs[0]!.id,
+          failure: { class: "unknown", message: "No worktree", code: null, retryable: false },
+        });
+        if (scenario === "transient failure read") {
+          failRead = true;
+          assert.equal((yield* fail.pipe(Effect.flip))._tag, "OrchestratorProjectionError");
+        }
+        yield* fail;
+      }
+      yield* sql`UPDATE server_drain_state SET draining = 0 WHERE id = 1`;
+      failRead = scenario === "transient preflight";
+      yield* orchestrator.resumeQueuedRun(threadId);
+      const last = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1);
+      if (scenario !== "transient preflight") {
+        assert.deepInclude(last, { status: "queued", queueHeld: true, drainHeld: false });
+      } else {
+        assert.equal(last?.status, "starting");
+      }
+    }).pipe(Effect.provide(Layer.merge(layer, SqliteTestkit.layerMemory)));
   },
 );

@@ -76,3 +76,28 @@ it.effect.each([
     }
   }),
 );
+
+it.effect.each([401, 403, 429])("keeps credentials out of HTTP %i failure details", (status) =>
+  Effect.gen(function* () {
+    const apiKey = "test+/private=123";
+    const message =
+      `Invalid ${apiKey} or ${encodeURIComponent(apiKey)}. test%2b%2fprivate%3d123. bEaReR other-token, Bearer%20another-token. `.padEnd(
+        292,
+        " ",
+      ) + apiKey;
+    const client = HttpClient.make((request) =>
+      Effect.succeed(
+        HttpClientResponse.fromWeb(request, Response.json({ error: { message } }, { status })),
+      ),
+    );
+    const failure = yield* TEXT_GENERATOR_DRIVERS.anthropic
+      .generate({ baseUrl: "https://api.test", label: "Test API", apiKey }, "model", "prompt")
+      .pipe(Effect.provideService(HttpClient.HttpClient, client), Effect.flip);
+    if (status !== 429) {
+      expect(failure.detail).toBe("Test API rejected the API key.");
+    } else {
+      expect(failure.detail).toContain("Invalid [REDACTED] or [REDACTED]");
+      expect(failure.detail).not.toMatch(/test[+%]|other-token|another-token/);
+    }
+  }),
+);
