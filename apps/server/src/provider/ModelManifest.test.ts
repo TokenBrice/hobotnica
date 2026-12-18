@@ -158,8 +158,38 @@ describe("resolveProviderCatalog", () => {
     assert.include(currentAntigravity, "gemini-helium");
     assert.notInclude(currentAntigravity, "gemini-4-hydrogen");
     const helium = antigravityCatalog.models.find((model) => model.slug === "gemini-helium");
+    const carbon = antigravityCatalog.models.find((model) => model.slug === "gemini-4-carbon");
     const hydrogen = antigravityCatalog.models.find((model) => model.slug === "gemini-4-hydrogen");
+    const orchestrator = antigravityCatalog.models.find(
+      (model) => model.slug === "gemini-pro-orchestrator-neon",
+    );
     assert.deepInclude(helium, { status: "current", badge: "new" });
     assert.strictEqual(hydrogen?.status, "legacy");
+    const levelsOf = (entry: typeof helium) => {
+      const descriptor = entry?.capabilities?.optionDescriptors?.[0];
+      return descriptor?.type === "select"
+        ? {
+            id: descriptor.id,
+            currentValue: descriptor.currentValue,
+            options: descriptor.options.map((choice) => choice.id),
+          }
+        : null;
+    };
+    assert.deepStrictEqual(levelsOf(helium), {
+      id: "thought_level",
+      currentValue: "high",
+      options: ["low", "medium", "high", "xhigh"],
+    });
+    assert.deepStrictEqual(levelsOf(carbon), {
+      id: "thought_level",
+      currentValue: "high",
+      options: ["low", "medium", "high"],
+    });
+    assert.deepStrictEqual(levelsOf(hydrogen), {
+      id: "thought_level",
+      currentValue: "medium",
+      options: ["low", "medium", "high", "xhigh"],
+    });
+    assert.deepStrictEqual(orchestrator?.capabilities, { optionDescriptors: [] });
   });
 });

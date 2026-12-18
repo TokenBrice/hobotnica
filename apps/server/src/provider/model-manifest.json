@@ -902,32 +902,108 @@
       ]
     },
     "antigravity": {
-      "profiles": {},
+      "profiles": {
+        "thought-4-high": {
+          "capabilities": {
+            "optionDescriptors": [
+              {
+                "id": "thought_level",
+                "label": "Thinking Level",
+                "role": "reasoning",
+                "type": "select",
+                "currentValue": "high",
+                "options": [
+                  { "id": "low", "label": "Low" },
+                  { "id": "medium", "label": "Medium" },
+                  { "id": "high", "label": "High" },
+                  { "id": "xhigh", "label": "Extra" }
+                ]
+              }
+            ]
+          }
+        },
+        "thought-3-high": {
+          "capabilities": {
+            "optionDescriptors": [
+              {
+                "id": "thought_level",
+                "label": "Thinking Level",
+                "role": "reasoning",
+                "type": "select",
+                "currentValue": "high",
+                "options": [
+                  { "id": "low", "label": "Low" },
+                  { "id": "medium", "label": "Medium" },
+                  { "id": "high", "label": "High" }
+                ]
+              }
+            ]
+          }
+        },
+        "thought-4-medium": {
+          "capabilities": {
+            "optionDescriptors": [
+              {
+                "id": "thought_level",
+                "label": "Thinking Level",
+                "role": "reasoning",
+                "type": "select",
+                "currentValue": "medium",
+                "options": [
+                  { "id": "low", "label": "Low" },
+                  { "id": "medium", "label": "Medium" },
+                  { "id": "high", "label": "High" },
+                  { "id": "xhigh", "label": "Extra" }
+                ]
+              }
+            ]
+          }
+        },
+        "none": {
+          "capabilities": {
+            "optionDescriptors": []
+          }
+        }
+      },
       "models": [
-        { "slug": "gemini-4-neon", "name": "Gemini 4 Neon", "status": "current" },
+        {
+          "slug": "gemini-4-neon",
+          "name": "Gemini 4 Neon",
+          "status": "current",
+          "profile": "thought-4-high"
+        },
         {
           "slug": "gemini-4-carbon",
           "name": "Gemini 4 Carbon",
           "status": "current",
-          "releasedAt": "2026-11-10"
+          "releasedAt": "2026-11-10",
+          "profile": "thought-3-high"
         },
         {
           "slug": "gemini-helium",
           "name": "Gemini Helium",
           "status": "current",
-          "releasedAt": "2026-12-18"
+          "releasedAt": "2026-12-18",
+          "profile": "thought-4-high"
         },
         {
           "slug": "gemini-pro-orchestrator-neon",
           "name": "Orchestrator (Neon)",
-          "status": "current"
+          "status": "current",
+          "profile": "none"
         },
         {
           "slug": "gemini-pro-orchestrator",
           "name": "Orchestrator (Carbon)",
-          "status": "current"
+          "status": "current",
+          "profile": "none"
         },
-        { "slug": "gemini-4-hydrogen", "name": "Gemini 4 Hydrogen", "status": "legacy" },
+        {
+          "slug": "gemini-4-hydrogen",
+          "name": "Gemini 4 Hydrogen",
+          "status": "legacy",
+          "profile": "thought-4-medium"
+        },
         { "slug": "gemini-4-argon", "name": "Gemini 4 Argon", "status": "legacy" },
         { "slug": "gemini-3.8-flash", "name": "Gemini 3.8 Flash", "status": "legacy" },
         {

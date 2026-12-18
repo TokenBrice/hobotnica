@@ -81,6 +81,26 @@ export function classifyCatalogModels(
   });
 }
 
+/** Fills capabilities from the catalog only for unobserved models (`capabilities: null`). */
+export function fillCatalogCapabilities(
+  models: ReadonlyArray<ServerProviderModel>,
+  catalog: ProviderCatalog | undefined,
+  matching?: CatalogMatching,
+): ReadonlyArray<ServerProviderModel> {
+  if (catalog === undefined) return models;
+  let changed = false;
+  const next = models.map((model) => {
+    if (model.isCustom || model.capabilities !== null) return model;
+    const entry =
+      catalog.models.find((candidate) => candidate.slug === model.slug) ??
+      catalog.models.find((candidate) => candidate.slug === familyOf(matching, model.slug));
+    if (entry?.capabilities == null) return model;
+    changed = true;
+    return { ...model, capabilities: entry.capabilities };
+  });
+  return changed ? next : models;
+}
+
 export function applyCatalogDefault(
   models: ReadonlyArray<ServerProviderModel>,
   catalog: ProviderCatalog | undefined,

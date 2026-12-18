@@ -102,6 +102,63 @@ describe("classifyCatalogModels", () => {
   });
 });
 
+describe("fillCatalogCapabilities", () => {
+  const thinking = {
+    optionDescriptors: [
+      {
+        id: "thought_level",
+        label: "Thinking Level",
+        role: "reasoning" as const,
+        type: "select" as const,
+        currentValue: "high",
+        options: [
+          { id: "low", label: "Low" },
+          { id: "high", label: "High" },
+        ],
+      },
+    ],
+  };
+
+  it("fills only unobserved non-custom models without overriding probed capabilities", () => {
+    const catalog: ModelCatalog.ProviderCatalog = {
+      models: [
+        { ...catalogModel("model-a", "current"), capabilities: thinking },
+        { ...catalogModel("model-b", "current"), capabilities: thinking },
+        { ...catalogModel("model-c", "current"), capabilities: thinking },
+        { ...catalogModel("model-custom", "current"), capabilities: thinking },
+      ],
+      defaultChatModel: undefined,
+    };
+    const live = {
+      optionDescriptors: [
+        {
+          ...thinking.optionDescriptors[0]!,
+          options: [...thinking.optionDescriptors[0]!.options, { id: "xhigh", label: "Extra" }],
+        },
+      ],
+    };
+    const empty = { optionDescriptors: [] };
+    const result = ModelCatalog.fillCatalogCapabilities(
+      [
+        model({ slug: "model-a", capabilities: null }),
+        model({ slug: "model-b", capabilities: live }),
+        model({ slug: "model-c", capabilities: empty }),
+        model({ slug: "model-custom", isCustom: true, capabilities: null }),
+      ],
+      catalog,
+    );
+    assert.deepStrictEqual(
+      result.map((entry) => [entry.slug, entry.capabilities]),
+      [
+        ["model-a", thinking],
+        ["model-b", live],
+        ["model-c", empty],
+        ["model-custom", null],
+      ],
+    );
+  });
+});
+
 describe("applyCatalogDefault", () => {
   it("moves the default flag and its aliases to the catalog's chat default", () => {
     const catalog: ModelCatalog.ProviderCatalog = {

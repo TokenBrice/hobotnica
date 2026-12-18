@@ -31,6 +31,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 
 import { isExcludedDeepSeekModel } from "@hobotnica/provider-deepseek/server";
+import * as ModelCatalog from "@hobotnica/provider-core/server/ModelCatalog";
 import * as ProviderLatestVersions from "@hobotnica/provider-core/server/ProviderLatestVersions";
 import * as ModelManifest from "./ModelManifest.ts";
 import { isAntigravityGoogleModel } from "./acp/AntigravityAcpSupport.ts";
@@ -535,14 +536,25 @@ export const layer = Layer.effect(
         ),
       ),
     );
-    const classifyCompatibility = (provider: ServerProvider) =>
-      applyProviderCompatibility(
+    const antigravityDriver = ProviderDriverKind.make("antigravity");
+    const antigravityCatalog =
+      ModelManifest.resolveProviderCatalog(manifest, antigravityDriver) ?? undefined;
+    // Antigravity only probes the active session's model until an explicit refresh, so manifest
+    // profiles supply fallback options for unobserved models after cached probes are merged.
+    const classifyProvider = (provider: ServerProvider) => {
+      const compatible = applyProviderCompatibility(
         provider,
         manifest.compatibility,
         ModelManifest.BUNDLED_MODEL_MANIFEST.compatibility,
       );
+      if (compatible.driver !== antigravityDriver || compatible.models.length === 0) {
+        return compatible;
+      }
+      const models = ModelCatalog.fillCatalogCapabilities(compatible.models, antigravityCatalog);
+      return models === compatible.models ? compatible : { ...compatible, models };
+    };
     const providersRef = yield* Ref.make<ReadonlyArray<ServerProvider>>(
-      bootProviders.map(classifyCompatibility),
+      bootProviders.map(classifyProvider),
     );
     const workspaceRefreshesRef = yield* Ref.make<
       ReadonlyMap<ProviderInstance, ReadonlyMap<string, Deferred.Deferred<void>>>
@@ -634,7 +646,7 @@ export const layer = Layer.effect(
           }
 
           const providers = orderProviderSnapshots(
-            [...mergedProviders.values()].map(classifyCompatibility),
+            [...mergedProviders.values()].map(classifyProvider),
           );
           const providersToPersist = providers.filter((provider) =>
             updatedKeys.has(snapshotInstanceKey(provider)),

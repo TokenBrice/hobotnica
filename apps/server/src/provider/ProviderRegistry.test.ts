@@ -2520,6 +2520,137 @@ it.layer(
       }),
     );
 
+    it.effect(
+      "fills manifest thought_level fallbacks for unobserved Antigravity models while keeping live probes",
+      () =>
+        Effect.gen(function* () {
+          const driver = ProviderDriverKind.make("antigravity");
+          const instanceId = ProviderInstanceId.make("antigravity");
+          const snapshot = yield* Ref.make<ServerProvider>({
+            instanceId,
+            driver,
+            displayName: "Antigravity",
+            status: "ready",
+            enabled: true,
+            installed: true,
+            auth: { status: "authenticated" },
+            checkedAt: "2026-12-18T18:00:00.000Z",
+            version: "1.6.0",
+            models: [
+              {
+                slug: "gemini-4-carbon",
+                name: "Gemini 4 Carbon",
+                isCustom: false,
+                capabilities: null,
+              },
+              {
+                slug: "gemini-helium",
+                name: "Gemini Helium",
+                isCustom: false,
+                capabilities: null,
+              },
+              {
+                slug: "gemini-pro-orchestrator-neon",
+                name: "Orchestrator (Neon)",
+                isCustom: false,
+                capabilities: null,
+              },
+            ],
+            slashCommands: [],
+            skills: [],
+          });
+          const instance = makeProviderInstance(
+            instanceId,
+            driver,
+            "antigravity:antigravity",
+            Ref.get(snapshot),
+            { snapshot: { refresh: Ref.get(snapshot) } },
+          );
+          const changes = yield* PubSub.unbounded<void>();
+          const scope = yield* Scope.make();
+          yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+          const services = yield* Layer.build(
+            ProviderRegistry.layer.pipe(
+              Layer.provide(layerUnusedMutator),
+              Layer.provideMerge(
+                Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+                  getInstance: () => Effect.succeed(instance),
+                  listInstances: Effect.succeed([instance]),
+                  listUnavailable: Effect.succeed([]),
+                  streamChanges: Stream.fromPubSub(changes),
+                  subscribeChanges: PubSub.subscribe(changes),
+                }),
+              ),
+              Layer.provideMerge(configTest("t3-provider-registry-antigravity-manifest-")),
+              Layer.provideMerge(layerNodePlatform),
+            ),
+          ).pipe(Scope.provide(scope));
+          const registry = yield* ProviderRegistry.ProviderRegistry.pipe(Effect.provide(services));
+
+          const levelsOf = (providers: ReadonlyArray<ServerProvider>, slug: string) => {
+            const descriptor = providers[0]?.models.find((model) => model.slug === slug)
+              ?.capabilities?.optionDescriptors?.[0];
+            return descriptor?.type === "select"
+              ? descriptor.options.map((choice) => choice.id)
+              : [];
+          };
+
+          const initial = yield* registry.refreshInstance(instanceId);
+          assert.deepStrictEqual(levelsOf(initial, "gemini-4-carbon"), ["low", "medium", "high"]);
+          assert.deepStrictEqual(levelsOf(initial, "gemini-helium"), [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+          ]);
+          assert.deepStrictEqual(levelsOf(initial, "gemini-pro-orchestrator-neon"), []);
+
+          // A live probe overrides the manifest fallback and stays retained across unobserved snapshots.
+          const liveHelium = createModelCapabilities({
+            optionDescriptors: [
+              selectDescriptor("thought_level", "Thinking Level", [
+                { id: "minimal", label: "Minimal" },
+                { id: "low", label: "Low" },
+                { id: "medium", label: "Medium" },
+                { id: "high", label: "High", isDefault: true },
+                { id: "xhigh", label: "Extra" },
+              ]),
+            ],
+          });
+          yield* Ref.update(snapshot, (current) => ({
+            ...current,
+            checkedAt: "2026-12-18T18:01:00.000Z",
+            models: current.models.map((model) =>
+              model.slug === "gemini-helium" ? { ...model, capabilities: liveHelium } : model,
+            ),
+          }));
+          const probed = yield* registry.refreshInstance(instanceId);
+          assert.deepStrictEqual(levelsOf(probed, "gemini-helium"), [
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+          ]);
+
+          yield* Ref.update(snapshot, (current) => ({
+            ...current,
+            checkedAt: "2026-12-18T18:02:00.000Z",
+            models: current.models.map((model) =>
+              model.slug === "gemini-helium" ? { ...model, capabilities: null } : model,
+            ),
+          }));
+          const afterUnobserved = yield* registry.refreshInstance(instanceId);
+          assert.deepStrictEqual(levelsOf(afterUnobserved, "gemini-helium"), [
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+          ]);
+        }),
+    );
+
     it.effect("reports a provider's mode limits, and none where it has no say", () =>
       Effect.gen(function* () {
         const h = yield* makeWorkspaceRescanHarness;
