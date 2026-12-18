@@ -159,6 +159,13 @@ export const CodexSettings = Schema.Struct({
         "Context window in tokens for delegate_task children, from 100,000 to 1,000,000. Omit to use Codex's config.",
     }),
   ),
+  maxConcurrentDelegatedSessions: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 64 })).annotateKey({
+      title: "Max concurrent subagents",
+      description:
+        "Delegated sessions this instance runs at once, from 1 to 64. Omit to use the default of 32.",
+    }),
+  ),
   customModels: Schema.Array(CustomModelSetting).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),

@@ -2,6 +2,7 @@ import * as NodeEvents from "node:events";
 import * as NodeStream from "node:stream";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  CodexSettings,
   CommandId,
   MessageId,
   NodeId,
@@ -3509,5 +3510,57 @@ describe("CodexAdapterV2 app-server process", () => {
         assert.isFalse(rescued, "the app-server was stopped by its own kill deadline");
         assert.isFalse(yield* child.isRunning.pipe(Effect.orElseSucceed(() => true)));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+});
+
+describe("CodexAdapterV2 maxConcurrentDelegatedSessions", () => {
+  const decodeSettings = Schema.decodeUnknownExit(CodexSettings);
+
+  it("omits the override by default and enforces the 1-64 integer range", () => {
+    const base = decodeSettings({});
+    assert.isTrue(Exit.isSuccess(base));
+    if (Exit.isSuccess(base)) {
+      assert.isFalse(Object.hasOwn(base.value, "maxConcurrentDelegatedSessions"));
+    }
+    for (const valid of [1, 32, 64]) {
+      const decoded = decodeSettings({ maxConcurrentDelegatedSessions: valid });
+      assert.isTrue(Exit.isSuccess(decoded));
+      if (Exit.isSuccess(decoded)) {
+        assert.equal(decoded.value.maxConcurrentDelegatedSessions, valid);
+      }
+    }
+    for (const invalid of [0, -1, 65, 1.5]) {
+      assert.isTrue(Exit.isFailure(decodeSettings({ maxConcurrentDelegatedSessions: invalid })));
+    }
+  });
+
+  it.effect("defaults adapter admission to 32 and honors a configured override", () =>
+    Effect.gen(function* () {
+      const digest = yield* Digest.Digest;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const serverConfig = yield* ProviderReplayHarness.makeReplayServerConfig(
+        "codex-admission-limit",
+      ).pipe(Effect.orDie);
+      const makeAdapter = (maxConcurrentDelegatedSessions?: number) =>
+        CodexAdapterV2.makeCodexAdapterV2({
+          instanceId: CODEX_DEFAULT_INSTANCE_ID,
+          settings: {
+            ...DEFAULT_CODEX_SETTINGS,
+            ...(maxConcurrentDelegatedSessions === undefined
+              ? {}
+              : { maxConcurrentDelegatedSessions }),
+          },
+          environment: {},
+          clientFactory: { open: () => Effect.die("unused") },
+          digest,
+          fileSystem,
+          idAllocator,
+          serverConfig,
+        });
+
+      assert.equal((yield* makeAdapter()).maxConcurrentDelegatedSessions, 32);
+      assert.equal((yield* makeAdapter(64)).maxConcurrentDelegatedSessions, 64);
+    }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 });

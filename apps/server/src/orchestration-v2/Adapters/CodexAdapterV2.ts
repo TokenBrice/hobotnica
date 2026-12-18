@@ -89,8 +89,8 @@ import { makeCodexGoals } from "./CodexAdapterV2.goals.ts";
 import { makeCodexRuntime } from "./CodexAdapterV2.runtime.ts";
 import { makeCodexNotifications } from "./CodexAdapterV2.notifications.ts";
 
-// Each session is one native app-server process, lighter than the default agent CLI budget assumes.
-const CODEX_MAX_CONCURRENT_DELEGATED_SESSIONS = 16;
+// Threads on a Codex instance share one native app-server process.
+const CODEX_DEFAULT_MAX_CONCURRENT_DELEGATED_SESSIONS = 32;
 
 export const layerAppServerClientFactory = layerAppServerClientFactoryWithSpawn(
   (command, args, options) => {
@@ -179,7 +179,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
     instanceId: adapterOptions.instanceId,
     driver: CODEX_PROVIDER,
     checksVersionAtHandshake: adapterOptions.compatibility !== undefined,
-    maxConcurrentDelegatedSessions: CODEX_MAX_CONCURRENT_DELEGATED_SESSIONS,
+    maxConcurrentDelegatedSessions:
+      adapterOptions.settings.maxConcurrentDelegatedSessions ??
+      CODEX_DEFAULT_MAX_CONCURRENT_DELEGATED_SESSIONS,
     getCapabilities: Effect.fn("CodexAdapterV2.getCapabilities")(function () {
       return Effect.succeed(CodexProviderCapabilitiesV2);
     }),
