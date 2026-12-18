@@ -341,6 +341,7 @@ function resolvePaletteSeatWait(
     seat.pendingActions.length === 0;
   return resolveSeatWaitState(
     {
+      awaitingAdmission: seat.awaitingAdmission,
       lastTurnActivityAtMs: seat.lastTurnActivityAtMs,
       pendingBackgroundTasks: child?.pendingBackgroundTasks?.length ?? 0,
       blockedOnThreadWait: child?.blockedOnThreadWait === true,
@@ -392,6 +393,7 @@ function describeSeatStamp(
     };
   }
   if (seat.phase === "thinking") return { label: t("THINKING"), tone: "working" };
+  if (seat.awaitingAdmission === true) return { label: t("QUEUED"), tone: "muted" };
   return { label: t("STARTING"), tone: "cyan" };
 }
 

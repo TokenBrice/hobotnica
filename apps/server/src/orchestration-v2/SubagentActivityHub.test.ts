@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
+  CommandId,
   EventId,
   MessageId,
   NodeId,
@@ -23,9 +24,11 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
+import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -3140,5 +3143,124 @@ describe("SubagentActivityHub", () => {
           title: "Promoted child",
         });
       }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "marks delegated seats awaiting admission on startup and clears them once admitted",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const t0 = DateTime.makeUnsafe("2026-12-09T14:00:00.000Z");
+        const t1 = DateTime.makeUnsafe("2026-12-09T14:01:00.000Z");
+        yield* TestClock.setTime(DateTime.toEpochMillis(t0));
+
+        const projectId = ProjectId.make("proj-admission");
+        const parentId = ThreadId.make("thread-admission-parent");
+        const firstId = ThreadId.make("thread-admission-1");
+        const secondId = ThreadId.make("thread-admission-2");
+        const firstRunId = RunId.make("run-admission-1");
+        const secondRunId = RunId.make("run-admission-2");
+        const codexSelection = { instanceId: CODEX_INSTANCE, model: "gpt-6.3-astra" };
+
+        const seedSeat = (threadId: ThreadId, runId: RunId, title: string, status: string) =>
+          Effect.gen(function* () {
+            yield* sql`
+            INSERT INTO orchestration_v2_projection_runs
+              (run_id, thread_id, ordinal, provider, provider_instance_id, status, requested_at, payload_json)
+            VALUES (${runId}, ${threadId}, 1, 'codex', 'codex', ${status}, '2026-12-09T14:00:00.000Z',
+              '{"delegatedAdmissionLimit":1}')
+          `;
+            if (status === "starting") {
+              yield* outbox.enqueue([
+                {
+                  id: `start:${runId}`,
+                  commandId: CommandId.make(`cmd:start:${runId}`),
+                  threadId,
+                  request: { type: "provider-turn.start", runId },
+                },
+              ]);
+            }
+            return {
+              subagent: makeSubagentRecord({
+                id: NodeId.make(`sub:${threadId}`),
+                threadId: parentId,
+                childThreadId: threadId,
+                driver: CODEX_DRIVER,
+                providerInstanceId: CODEX_INSTANCE,
+                model: "gpt-6.3-astra",
+                modelSelection: codexSelection,
+                title,
+                status: "running",
+                startedAt: t0,
+                updatedAt: t0,
+              }),
+              childThread: threadFixture({
+                id: threadId,
+                projectId,
+                title,
+                providerInstanceId: CODEX_INSTANCE,
+                modelSelection: codexSelection,
+                lineage: {
+                  rootThreadId: parentId,
+                  parentThreadId: parentId,
+                  relationshipToParent: "subagent",
+                },
+                createdAt: t0,
+                updatedAt: t0,
+              }),
+              lastActivityAtMs: DateTime.toEpochMillis(t0),
+              toolCallCount: 0,
+              tokenUsage: null,
+            };
+          });
+
+        const first = yield* seedSeat(firstId, firstRunId, "Seat 1", "running");
+        const second = yield* seedSeat(secondId, secondRunId, "Seat 2", "starting");
+        const mockSink = Layer.mock(EventSink.EventSinkV2)({
+          latestSequence: () => Effect.succeed(1),
+          openDelegatedTasks: Effect.succeed([first, second]),
+          stream: () => Stream.empty,
+        });
+
+        const hub = yield* SubagentActivityHub.make({ cockpitThrottleMs: 0 }).pipe(
+          Effect.provide(mockSink),
+        );
+
+        // On hydration, Seat 2 is queued behind Seat 1 even though its durable subagent row says running.
+        const initial = yield* hub.getSnapshot({ parentThreadId: parentId });
+        const byKey = new Map(initial.map((entry) => [entry.key, entry]));
+        assert.isUndefined(byKey.get(firstId)?.awaitingAdmission);
+        assert.equal(byKey.get(secondId)?.phase, "starting");
+        assert.equal(byKey.get(secondId)?.awaitingAdmission, true);
+
+        const frames = yield* Queue.unbounded<OrchestrationV2SubagentTelemetryFrame>();
+        const subFiber = yield* hub.subscribe({ parentThreadId: parentId }).pipe(
+          Stream.runForEach((frame) => Queue.offer(frames, frame)),
+          Effect.forkScoped,
+        );
+        const snapshot = yield* Queue.take(frames);
+        assert.equal(snapshot.type, "snapshot");
+
+        // Completing Seat 1 frees the slot and drops awaitingAdmission on Seat 2.
+        yield* TestClock.setTime(DateTime.toEpochMillis(t1));
+        yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'completed' WHERE run_id = ${firstRunId}`;
+        yield* outbox.notifyAvailable();
+
+        let cleared = false;
+        while (!cleared) {
+          const frame = yield* Queue.take(frames);
+          if (frame.type !== "upsert") continue;
+          const updated = frame.entries.find((entry) => entry.key === secondId);
+          if (updated !== undefined && updated.awaitingAdmission === undefined) {
+            assert.equal(updated.phase, "starting");
+            cleared = true;
+          }
+        }
+        yield* Fiber.interrupt(subFiber);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(EffectOutbox.layer.pipe(Layer.provideMerge(SqliteTestkit.layerMemory))),
+      ),
   );
 });

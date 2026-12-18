@@ -111,8 +111,9 @@ function moveWaveFocus(event: KeyboardEvent<HTMLDivElement>) {
 function waveChildPriority(status: AgentStatusDescription): number {
   if (status.needsOperatorAttention) return 0;
   if (status.kind === "failed") return 1;
+  if (status.kind === "queued") return 3;
   if (status.isActive) return 2;
-  return 3;
+  return 4;
 }
 
 const FoldedDelegationToolRow = memo(function FoldedDelegationToolRow({
@@ -330,7 +331,8 @@ const SubagentChildRow = memo(function SubagentChildRow({
     status.isActive &&
     !status.needsOperatorAttention &&
     status.kind !== "asked_parent" &&
-    status.kind !== "waiting_children";
+    status.kind !== "waiting_children" &&
+    status.kind !== "queued";
   const offset = (ms: number) =>
     `min(100%, calc(100% * ${Math.max(0, ms - waveStart)} / var(--wave-duration)))`;
   const flatlined = useSeatFlatline(agent.lastTurnActivityAtMs, quietTimer);
@@ -565,7 +567,7 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
   const waveLabel = formatWaveLabel(wave);
   const showTopicLabel = displayLabel !== waveLabel;
 
-  const hasActive = waveSummary.running > 0;
+  const hasActive = waveSummary.running > 0 || waveSummary.queued > 0;
   const hasAttention = waveSummary.needsYou > 0;
   const defaultExpanded = !fleetVisible && (hasActive || hasAttention || waveSummary.failed > 0);
   const isExpanded =
@@ -669,6 +671,13 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
       t("{count} running", { count: waveSummary.running }),
     ],
     [
+      waveSummary.queued,
+      "queued",
+      "var(--ink-muted)",
+      Clock3,
+      t("{count} queued", { count: waveSummary.queued }),
+    ],
+    [
       waveSummary.stopped,
       "stopped",
       "var(--ink-muted)",
@@ -690,7 +699,7 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
 
   const waveCardRef = useRef<HTMLDivElement | null>(null);
   const prevWavePulseRef = useRef<string | null>(null);
-  const wavePulseKey = `${waveSummary.running}:${waveSummary.done}:${waveSummary.failed}:${waveSummary.needsYou}`;
+  const wavePulseKey = `${waveSummary.running}:${waveSummary.queued}:${waveSummary.done}:${waveSummary.failed}:${waveSummary.needsYou}`;
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- fires finite Overdrive WAAPI impulse on delegation wave seat state transitions
   useEffect(() => {
@@ -702,11 +711,11 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
         ? "fault"
         : waveSummary.needsYou > 0
           ? "warn"
-          : waveSummary.running > 0
+          : hasActive
             ? "cyan"
             : "success";
     triggerHudImpulse(waveCardRef.current, tone, "flash");
-  }, [wavePulseKey, waveSummary.failed, waveSummary.needsYou, waveSummary.running]);
+  }, [hasActive, wavePulseKey, waveSummary.failed, waveSummary.needsYou]);
 
   return (
     <div

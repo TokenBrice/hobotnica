@@ -81,6 +81,7 @@ export default {
   TOOL_RUN: "АЛАТ",
   THINKING: "РАЗМИШЉА",
   WAITING: "ЧЕКА",
+  QUEUED: "У_РЕДУ",
   STARTING: "ПОКРЕТАЊЕ",
   "{title} activity": "Активност: {title}",
   "Loading tool details...": "Учитавање детаља алата...",

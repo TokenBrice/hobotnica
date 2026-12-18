@@ -92,7 +92,7 @@ export const layerProjectService = ProjectService.layer.pipe(
 );
 
 const layerSubagentActivityHubProvided = SubagentActivityHub.layer.pipe(
-  Layer.provide(Layer.mergeAll(layerEventSink, ProjectStore.layer)),
+  Layer.provide(Layer.mergeAll(layerEventSink, ProjectStore.layer, EffectOutbox.layer)),
 );
 
 const layerProviderEventIngestorProvided = ProviderEventIngestor.layer.pipe(

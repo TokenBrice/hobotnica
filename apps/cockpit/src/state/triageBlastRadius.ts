@@ -217,6 +217,7 @@ export function deriveTrayProvenance(
 const FLATLINE_THRESHOLD_MS = 180_000;
 
 export interface SeatWaitSignals {
+  readonly awaitingAdmission?: boolean | undefined;
   readonly lastTurnActivityAtMs?: number | null | undefined;
   readonly pendingBackgroundTasks?: number | undefined;
   readonly blockedOnThreadWait?: boolean | undefined;
@@ -236,7 +237,7 @@ export function resolveSeatWaitState(
   running: boolean,
   nowMs: number,
 ): SeatWaitState | null {
-  if (!running) return null;
+  if (!running || seat.awaitingAdmission === true) return null;
   const background = seat.pendingBackgroundTasks ?? 0;
   if (background > 0) return { kind: "background", count: background };
   if (seat.blockedOnThreadWait === true) return { kind: "thread_wait" };
@@ -308,6 +309,7 @@ export function deriveStalledSeats(input: {
   for (const entry of Object.values(input.telemetryByKey)) {
     if (entry.origin === "root") continue;
     if (entry.completedAtMs !== null || entry.workState === "paused") continue;
+    if (entry.awaitingAdmission === true) continue;
     if (SETTLED_PHASES.has(entry.phase) || entry.pendingActions.length > 0) continue;
     const child = entry.childThreadId === null ? undefined : input.threadsById[entry.childThreadId];
     if (child !== undefined && !isLiveShellThread(child)) continue;

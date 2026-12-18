@@ -107,6 +107,7 @@ export default {
   TOOL_RUN: "АЛАТ",
   "TOOL_RUN · {tool}": "АЛАТ · {tool}",
   THINKING: "РАЗМИШЉА",
+  QUEUED: "У_РЕДУ",
   STARTING: "ПОКРЕТАЊЕ",
   CONFIRM: "ПОТВРДИ",
   TRIAGE: "ТРИЈАЖА",

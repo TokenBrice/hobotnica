@@ -286,6 +286,13 @@ export interface EffectOutboxV2Shape {
    * still preparing its checkout as joining the back of the queue.
    */
   readonly awaitsDelegatedAdmission: (runId: RunId) => Effect.Effect<boolean, EffectOutboxError>;
+  /** Threads whose pending delegated start is currently held behind capacity or a server drain. */
+  readonly listThreadsAwaitingDelegatedAdmission: Effect.Effect<
+    ReadonlySet<ThreadId>,
+    EffectOutboxError
+  >;
+  /** Registers a coalescing wakeup for changes that may alter delegated admission queuing. */
+  readonly watchAdmissionChanges: Effect.Effect<Effect.Effect<void>, never, Scope.Scope>;
   readonly hasUnclaimedProviderStart: (
     threadId: ThreadId,
     runId: RunId,
@@ -400,6 +407,14 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const available = yield* Queue.dropping<void>(64);
+    const admissionWatchers = new Set<Queue.Queue<void>>();
+    const notifyAdmissionWatchers = Effect.suspend(() =>
+      admissionWatchers.size === 0
+        ? Effect.void
+        : Effect.forEach([...admissionWatchers], (watcher) => Queue.offer(watcher, undefined), {
+            discard: true,
+          }),
+    );
     const admissionPermits = 64;
     const admission = yield* Semaphore.make(admissionPermits);
     const admissionGate = yield* Semaphore.make(1);
@@ -471,7 +486,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
       Queue.offerAll(
         available,
         Array.from({ length: Math.min(64, Math.max(0, Math.floor(count))) }, () => undefined),
-      ).pipe(Effect.asVoid);
+      ).pipe(Effect.andThen(count > 0 ? notifyAdmissionWatchers : Effect.void), Effect.asVoid);
     // A start already planned in the active projection has been admitted.
     const drainEligible = (row: "candidate" | "active") => {
       const type = sql(`${row}.effect_type`);
@@ -566,7 +581,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
     )`;
     const delegatedAdmissionState = sql`
       delegated_waiting AS MATERIALIZED (
-        SELECT start.rowid AS start_rowid, start.effect_id, run.run_id,
+        SELECT start.rowid AS start_rowid, start.effect_id, run.run_id, run.thread_id,
           run.provider_instance_id AS instance_id, ${delegatingParent} AS parent_id,
           json_extract(run.payload_json, '$.delegatedAdmissionLimit') AS admission_limit
         FROM orchestration_v2_effect_outbox AS start
@@ -599,6 +614,17 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         FROM delegated_waiting AS waiting
         LEFT JOIN delegated_parent_in_flight AS parent
           ON parent.instance_id = waiting.instance_id AND parent.parent_id = waiting.parent_id
+      )
+    `;
+    const delegatedQueueState = sql`
+      ${delegatedAdmissionState},
+      delegated_queue AS (
+        SELECT waiting.run_id, waiting.thread_id, waiting.instance_id, waiting.admission_limit,
+          ROW_NUMBER() OVER (
+            PARTITION BY waiting.instance_id ORDER BY ranked.fair_rank, waiting.start_rowid
+          ) AS queue_position
+        FROM delegated_waiting AS waiting
+        JOIN delegated_ranked AS ranked ON ranked.effect_id = waiting.effect_id
       )
     `;
     // A delegated run's first start claim is its admission; until then it waits as a pending row.
@@ -821,15 +847,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         ),
       awaitsDelegatedAdmission: (runId) =>
         sql<{ readonly queued: number }>`
-          WITH ${delegatedAdmissionState},
-          delegated_queue AS (
-            SELECT waiting.run_id, waiting.instance_id, waiting.admission_limit,
-              ROW_NUMBER() OVER (
-                PARTITION BY waiting.instance_id ORDER BY ranked.fair_rank, waiting.start_rowid
-              ) AS queue_position
-            FROM delegated_waiting AS waiting
-            JOIN delegated_ranked AS ranked ON ranked.effect_id = waiting.effect_id
-          )
+          WITH ${delegatedQueueState}
           SELECT 1 AS queued FROM delegated_queue AS queue
           LEFT JOIN delegated_in_flight AS flight ON flight.instance_id = queue.instance_id
           WHERE queue.run_id = ${runId}
@@ -851,6 +869,34 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             (cause) => new EffectOutboxError({ operation: "read-delegated-admission", cause }),
           ),
         ),
+      listThreadsAwaitingDelegatedAdmission: sql<{ readonly thread_id: string }>`
+        WITH ${delegatedQueueState}
+        SELECT DISTINCT queue.thread_id
+        FROM delegated_queue AS queue
+        LEFT JOIN delegated_in_flight AS flight ON flight.instance_id = queue.instance_id
+        WHERE queue.queue_position > queue.admission_limit - COALESCE(flight.active, 0)
+           OR EXISTS (SELECT 1 FROM server_drain_state WHERE id = 1 AND draining = 1)
+      `.pipe(
+        NodeSqliteClient.readOnly,
+        Effect.withTracerEnabled(false),
+        Effect.map(
+          (rows): ReadonlySet<ThreadId> => new Set(rows.map((r) => ThreadId.make(r.thread_id))),
+        ),
+        Effect.mapError(
+          (cause) =>
+            new EffectOutboxError({ operation: "list-delegated-admission-waiting", cause }),
+        ),
+      ),
+      watchAdmissionChanges: Effect.gen(function* () {
+        const watcher = yield* Queue.sliding<void>(1);
+        admissionWatchers.add(watcher);
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            admissionWatchers.delete(watcher);
+          }),
+        );
+        return Queue.take(watcher);
+      }),
       hasUnclaimedProviderStart: (threadId, runId) =>
         sql`
         SELECT 1 FROM orchestration_v2_effect_outbox
@@ -1092,6 +1138,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             const decoded = yield* Effect.result(rowToEffect(row));
             if (Result.isSuccess(decoded)) {
               cancellationSignals.set(row.effect_id, Deferred.makeUnsafe<void>());
+              if (row.effect_type === "provider-turn.start") yield* notifyAdmissionWatchers;
               return Option.some(decoded.success);
             }
             // Left running, an unreadable row would block every later effect on its thread.

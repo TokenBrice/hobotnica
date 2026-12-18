@@ -6476,6 +6476,7 @@ export interface WireSubagentTelemetryEntry {
   readonly rosterName?: string;
   readonly seatIndex?: number;
   readonly effort?: string | null;
+  readonly awaitingAdmission?: true;
   readonly lifecycle?: WireDelegatedTaskLifecycle;
   readonly workState?: "paused";
   readonly pause?: WireDelegatedTaskPause;
@@ -6536,6 +6537,7 @@ export interface WireOrchestrationV2SubagentSummary {
   readonly rosterName?: string;
   readonly seatIndex?: number;
   readonly effort?: string | null;
+  readonly awaitingAdmission?: true;
   readonly lifecycle?: WireDelegatedTaskLifecycle;
   readonly workState?: "paused";
   readonly pause?: WireDelegatedTaskPause;

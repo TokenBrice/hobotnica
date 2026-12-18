@@ -316,7 +316,11 @@ function resolvePhaseStamp(
     return { label: tool ? t("TOOL · {tool}", { tool }) : t("TOOL"), tone: "tool" };
   }
   if (agent.phase === "thinking") return { label: t("THINKING"), tone: "thinking" };
-  if (agent.phase === "starting") return { label: t("INIT"), tone: "tool" };
+  if (agent.phase === "starting") {
+    return agent.awaitingAdmission === true
+      ? { label: t("QUEUED"), tone: "idle" }
+      : { label: t("INIT"), tone: "tool" };
+  }
   if (agent.isStopped || agent.phase === "interrupted") return { label: t("HALTED"), tone: "idle" };
   if (status.isTerminal) return { label: t("DONE"), tone: "done" };
   return { label: status.label.toUpperCase(), tone: "idle" };

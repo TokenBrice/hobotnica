@@ -76,6 +76,7 @@ export function resolveAgentStamp(status: AgentStatusDescription, flatlined: boo
   if (status.kind === "tool") return { code: "TOOL_RUN", tone: "cyan" };
   if (status.kind === "thinking") return { code: "THINKING", tone: "brand" };
   if (status.kind === "waiting_children") return { code: "WAITING", tone: "cyan" };
+  if (status.kind === "queued") return { code: "QUEUED", tone: "muted" };
   return { code: "STARTING", tone: "muted" };
 }
 
@@ -111,6 +112,8 @@ function stampText(code: string, t: Translator): string {
       return t("THINKING");
     case "WAITING":
       return t("WAITING");
+    case "QUEUED":
+      return t("QUEUED");
     case "STARTING":
       return t("STARTING");
     default:
@@ -254,7 +257,7 @@ export function AgentRow({
   const diffStat =
     agent.workspace?.status === "ready" ? parseWorkspaceDiffStat(agent.workspace.diffStat) : null;
   const plan = agent.planProgress;
-  const active = status?.isActive ?? agent.isActive;
+  const active = (status?.isActive ?? agent.isActive) && status?.kind !== "queued";
   const stalled = flatlined || waitState?.kind === "flatline";
   const laser = hideLaser
     ? null
@@ -352,7 +355,7 @@ export function AgentRowPortrait({
       framed={true}
       dimmed={status.isTerminal}
       statusDotColorVar={status.dotColorVar}
-      statusActive={status.isActive && !status.needsOperatorAttention}
+      statusActive={status.isActive && !status.needsOperatorAttention && status.kind !== "queued"}
       statusRingClass={styles.portraitRing}
     />
   );

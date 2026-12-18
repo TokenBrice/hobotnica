@@ -502,3 +502,57 @@ it.effect(
       assert.isTrue(yield* outbox.awaitsDelegatedAdmission(RunId.make("run:preparing")));
     }).pipe(Effect.provide(EffectOutbox.layer.pipe(Layer.provideMerge(SqliteTestkit.layerMemory)))),
 );
+
+it.effect("lists threads awaiting delegated admission and notifies admission watchers", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const workerId = "admission-watch-worker";
+    const awaitChange = yield* outbox.watchAdmissionChanges;
+    const seat = (name: string) =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make(`thread:${name}`);
+        const runId = RunId.make(`run:${name}`);
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_runs
+            (run_id, thread_id, ordinal, provider, provider_instance_id, status, requested_at, payload_json)
+          VALUES (${runId}, ${threadId}, 1, 'codex', 'codex', 'starting', '2026-01-01',
+            '{"delegatedAdmissionLimit":1}')
+        `;
+        yield* outbox.enqueue([
+          {
+            id: `start-${name}`,
+            commandId: CommandId.make(`command:${name}`),
+            threadId,
+            request: { type: "provider-turn.start", runId },
+          },
+        ]);
+        return { threadId, runId };
+      });
+
+    const first = yield* seat("first");
+    assert.deepEqual([...(yield* outbox.listThreadsAwaitingDelegatedAdmission)], []);
+
+    const second = yield* seat("second");
+    assert.deepEqual([...(yield* outbox.listThreadsAwaitingDelegatedAdmission)], [second.threadId]);
+
+    // Claiming a provider-turn.start triggers the coalescing admission watcher.
+    assert.isTrue(Option.isSome(yield* outbox.claimNext({ workerId })));
+    yield* awaitChange;
+    assert.deepEqual([...(yield* outbox.listThreadsAwaitingDelegatedAdmission)], [second.threadId]);
+
+    // Completing the active seat frees the slot; draining holds the waiting seat again.
+    yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'completed' WHERE run_id = ${first.runId}`;
+    yield* outbox.notifyAvailable();
+    yield* awaitChange;
+    assert.deepEqual([...(yield* outbox.listThreadsAwaitingDelegatedAdmission)], []);
+
+    yield* sql`UPDATE server_drain_state SET draining = 1 WHERE id = 1`;
+    yield* outbox.notifyAvailable();
+    yield* awaitChange;
+    assert.deepEqual([...(yield* outbox.listThreadsAwaitingDelegatedAdmission)], [second.threadId]);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(EffectOutbox.layer.pipe(Layer.provideMerge(SqliteTestkit.layerMemory))),
+  ),
+);

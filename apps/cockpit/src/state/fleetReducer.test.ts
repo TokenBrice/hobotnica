@@ -1683,6 +1683,7 @@ describe("fleetReducer", () => {
     expect(summarizeFleet(agents)).toEqual({
       total: 8,
       running: 3,
+      queued: 0,
       needsYou: 1,
       failed: 1,
       stopped: 2,
@@ -2581,4 +2582,117 @@ it("resolveCompareCandidateKeys defaults to the latest review wave instead of mi
   expect(
     resolveCompareCandidateKeys([...helperAgents, ...reviewAgents, singleFollowUp], []),
   ).toEqual(["review-0", "review-1", "review-2"]);
+});
+
+it("maps awaitingAdmission seats to queued status and separates them from running counts", () => {
+  const base = {
+    owningThreadId: "thread-q",
+    parentThreadId: "thread-q",
+    origin: "app_owned" as const,
+    waveId: "wave-q",
+    role: "general",
+    providerDriver: "codex",
+    providerInstanceId: "codex",
+    model: "gpt-6.3-astra",
+    nativeSessionId: null,
+    cwd: null,
+    projectName: null,
+    activeToolName: null,
+    currentActivityLabel: null,
+    latestSnippet: null,
+    workingSet: [],
+    planProgress: null,
+    tokenUsage: null,
+    pendingActions: [],
+    startedAtMs: 1_000,
+    completedAtMs: null,
+  };
+  const agents = selectFleetAgentsForThread({
+    threadId: "thread-q",
+    telemetryByKey: {
+      "child-running": {
+        ...base,
+        key: "child-running",
+        subagentId: "sub-running",
+        childThreadId: "child-running",
+        title: "Running",
+        phase: "thinking",
+        updatedAtMs: 2_000,
+      },
+      "child-queued": {
+        ...base,
+        key: "child-queued",
+        subagentId: "sub-queued",
+        childThreadId: "child-queued",
+        title: "Queued",
+        phase: "starting",
+        awaitingAdmission: true,
+        updatedAtMs: 2_000,
+      },
+      "child-admitted": {
+        ...base,
+        key: "child-admitted",
+        subagentId: "sub-admitted",
+        childThreadId: "child-admitted",
+        title: "Admitted",
+        phase: "starting",
+        updatedAtMs: 3_000,
+      },
+    },
+    summaries: [
+      {
+        key: "child-admitted",
+        subagentId: "sub-admitted",
+        threadId: "thread-q",
+        runId: "run-1",
+        origin: "app_owned",
+        driver: "codex",
+        providerInstanceId: "codex",
+        childThreadId: "child-admitted",
+        waveId: "wave-q",
+        role: "general",
+        title: "Admitted",
+        model: "gpt-6.3-astra",
+        status: "running",
+        phase: "starting",
+        awaitingAdmission: true,
+        promptPreview: "",
+        resultPreview: null,
+        activeToolName: null,
+        currentActivityLabel: null,
+        latestSnippet: null,
+        planProgress: null,
+        tokenUsage: null,
+        pendingActionCount: 0,
+        startedAtMs: 1_000,
+        updatedAtMs: 2_000,
+        completedAtMs: null,
+      },
+    ],
+    projection: null,
+  });
+
+  const byKey = new Map(agents.map((agent) => [agent.key, agent]));
+  expect(describeAgentStatus(byKey.get("child-queued")!)).toMatchObject({
+    kind: "queued",
+    tone: "muted",
+    code: "QUEUED",
+    isActive: true,
+    isTerminal: false,
+  });
+  expect(byKey.get("child-admitted")?.awaitingAdmission).toBeUndefined();
+  expect(describeAgentStatus(byKey.get("child-admitted")!)).toMatchObject({
+    kind: "starting",
+    code: "STARTING",
+  });
+  expect(summarizeFleet(agents)).toEqual({
+    total: 3,
+    running: 2,
+    queued: 1,
+    needsYou: 0,
+    failed: 0,
+    stopped: 0,
+    done: 0,
+    worstTone: "working",
+  });
 });

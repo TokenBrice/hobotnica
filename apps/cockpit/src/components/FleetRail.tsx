@@ -454,7 +454,9 @@ const FleetAgentRow = memo(function FleetAgentRow({
                 <p className="min-w-0 flex-1 truncate text-xs text-[var(--ink-secondary)]">
                   {status.detail ?? status.label}
                 </p>
-                {status.kind !== "asked_parent" && status.kind !== "waiting_children" ? (
+                {status.kind !== "asked_parent" &&
+                status.kind !== "waiting_children" &&
+                status.kind !== "queued" ? (
                   <ElapsedTimer
                     startedAtMs={agent.updatedAtMs}
                     completedAtMs={null}
@@ -1186,7 +1188,9 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
                 ? t("{count} failed", { count: summary.failed })
                 : summary.running
                   ? t("{count} running", { count: summary.running })
-                  : String(summary.total).padStart(2, "0")}
+                  : summary.queued
+                    ? t("{count} queued", { count: summary.queued })
+                    : String(summary.total).padStart(2, "0")}
           </span>
         </div>
 
@@ -1304,6 +1308,7 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
               (filter !== "all" ||
                 index === 0 ||
                 counts.running > 0 ||
+                counts.queued > 0 ||
                 counts.needsYou > 0 ||
                 counts.failed > 0 ||
                 waveBlockingVerdicts > 0 ||
@@ -1438,6 +1443,9 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
                         <span className="text-[var(--status-working)]">
                           {t("{count} running", { count: counts.running })}
                         </span>
+                      ) : null}
+                      {counts.queued > 0 ? (
+                        <span>{t("{count} queued", { count: counts.queued })}</span>
                       ) : null}
                       {counts.done > 0 ? (
                         <span>{t("{count} done", { count: counts.done })}</span>

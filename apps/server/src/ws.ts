@@ -551,6 +551,14 @@ function summarizeSubagentWithOverlay(
     (subagent.status === "failed" ? (subagent.failureClass ?? null) : null);
   const planProgress = overlay?.planProgress ?? subagent.planProgress ?? null;
   const tokenUsage = overlay?.tokenUsage ?? subagent.tokenUsage ?? null;
+  const phase = isPaused
+    ? "interrupted"
+    : (overlay?.phase ?? phaseFromSubagentStatus(subagent.status, subagent.origin));
+  const awaitingAdmission =
+    !isPaused &&
+    subagent.completedAt === null &&
+    phase === "starting" &&
+    overlay?.awaitingAdmission === true;
   return {
     key:
       overlay?.key ??
@@ -577,9 +585,8 @@ function summarizeSubagentWithOverlay(
       null,
     effort,
     status: subagent.status,
-    phase: isPaused
-      ? "interrupted"
-      : (overlay?.phase ?? phaseFromSubagentStatus(subagent.status, subagent.origin)),
+    phase,
+    ...(awaitingAdmission ? { awaitingAdmission: true as const } : {}),
     ...(observation === undefined ? {} : { lifecycle: observation }),
     ...(isPaused && pause != null ? { workState: "paused" as const, pause } : {}),
     ...(cancellationReason == null ? {} : { cancellationReason }),

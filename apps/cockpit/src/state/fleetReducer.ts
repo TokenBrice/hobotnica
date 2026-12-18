@@ -53,6 +53,7 @@ export interface FleetAgentEntry {
   readonly effort: string | null;
   readonly status: WireOrchestrationV2SubagentStatus;
   readonly phase: WireSubagentActivityPhase;
+  readonly awaitingAdmission?: boolean;
   readonly isActive: boolean;
   readonly isFailed: boolean;
   readonly isStopped: boolean;
@@ -887,6 +888,13 @@ function deriveFleetAgents(
     }
     const isPaused =
       observation === null ? pause !== null : observation.lifecycle.phase === "paused";
+    const awaitingAdmission =
+      !isPaused &&
+      phase === "starting" &&
+      !isTerminalStatus(status, origin) &&
+      (telemetry !== null && (summary === null || telemetry.updatedAtMs >= summary.updatedAtMs)
+        ? telemetry.awaitingAdmission === true
+        : summary?.awaitingAdmission === true);
     const isActive =
       !isPaused &&
       (ACTIVE_PHASES.has(phase) || (!TERMINAL_PHASES.has(phase) && ACTIVE_STATUSES.has(status)));
@@ -1006,6 +1014,7 @@ function deriveFleetAgents(
       effort,
       status,
       phase,
+      ...(awaitingAdmission ? { awaitingAdmission: true } : {}),
       isActive,
       isFailed,
       isStopped,

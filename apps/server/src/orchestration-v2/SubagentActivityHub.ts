@@ -45,6 +45,7 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 
 import { withoutParentSpan } from "../serverActivation.ts";
+import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import type { HydratedDelegatedTask } from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -469,6 +470,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
 
   const eventSink = yield* Effect.serviceOption(EventSink.EventSinkV2);
   const projectStore = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
+  const effectOutbox = yield* Effect.serviceOption(EffectOutbox.EffectOutboxV2);
 
   const entries = new Map<string, SubagentTelemetryEntry>();
   const byOwnerAndSubagent = new Map<string, string>();
@@ -492,6 +494,44 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
   const runVersions = new Map<string, RunVersion>();
   const seenToolItemIdsByKey = new Map<string, Set<string>>();
   const subscribers = new Set<Subscriber>();
+  let awaitingAdmissionThreads = new Set<ThreadId>();
+  let admissionGeneration = 0;
+  let admissionRefreshPending = false;
+  const admissionWake = yield* Queue.sliding<void>(1);
+
+  const isEntryAwaitingAdmission = (entry: SubagentTelemetryEntry): boolean =>
+    entry.origin === "app_owned" &&
+    entry.childThreadId !== null &&
+    !isDelegatedTaskObservationPaused(entry) &&
+    isSubagentActivityPhaseActive(entry.phase) &&
+    entry.pendingActions.length === 0 &&
+    entry.activeToolName === null &&
+    (entry.phase === "starting" || entry.phase === "thinking") &&
+    awaitingAdmissionThreads.has(entry.childThreadId);
+
+  const applyAdmissionState = (entry: SubagentTelemetryEntry): SubagentTelemetryEntry => {
+    if (isEntryAwaitingAdmission(entry)) {
+      if (entry.awaitingAdmission === true && entry.phase === "starting") return entry;
+      return { ...entry, phase: "starting", awaitingAdmission: true };
+    }
+    if (entry.awaitingAdmission !== true) return entry;
+    const { awaitingAdmission: _removed, ...rest } = entry;
+    return rest;
+  };
+
+  const hasStartingAppOwnedEntry = () => {
+    for (const entry of entries.values()) {
+      if (entry.origin === "app_owned" && entry.phase === "starting") return true;
+    }
+    return false;
+  };
+
+  const pokeAdmissionRefresh = (force: boolean) => {
+    if (Option.isNone(effectOutbox)) return Effect.void;
+    if (force) admissionRefreshPending = true;
+    admissionGeneration += 1;
+    return Queue.offer(admissionWake, undefined).pipe(Effect.asVoid);
+  };
 
   const recordToolInvocation = (entryKey: string, itemId: string, currentCount: number): number => {
     let seen = seenToolItemIdsByKey.get(entryKey);
@@ -779,9 +819,10 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
 
   const commitEntry = Effect.fnUntraced(function* (
     previous: SubagentTelemetryEntry | undefined,
-    next: SubagentTelemetryEntry,
+    rawNext: SubagentTelemetryEntry,
     extraRemoved: ReadonlyArray<string> = [],
   ) {
+    const next = applyAdmissionState(rawNext);
     entries.set(next.key, next);
     const evicted = evictIfNeeded(next.key);
     const removed = extraRemoved.length === 0 ? evicted : [...extraRemoved, ...evicted];
@@ -1145,6 +1186,12 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       nowMs,
     });
     byProviderThread.set(providerTurn.providerThreadId, entry.key);
+    if (providerTurn.status !== "pending") {
+      const removedThread = awaitingAdmissionThreads.delete(threadId);
+      const removedChild =
+        entry.childThreadId !== null && awaitingAdmissionThreads.delete(entry.childThreadId);
+      if (removedThread || removedChild) admissionGeneration += 1;
+    }
     const usage = tokenUsageFromProviderTurn(providerTurn);
     const phase = mapProviderTurnStatusToPhase(
       providerTurn.status,
@@ -1843,11 +1890,15 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
         case "thread.deleted": {
           threadMeta.delete(event.threadId);
           checkedNonChildThreads.delete(event.threadId);
+          const removedAdmission = awaitingAdmissionThreads.delete(event.threadId);
+          if (removedAdmission) admissionGeneration += 1;
           const key = byThreadId.get(event.threadId);
-          if (key === undefined || !entries.has(key)) return Effect.void;
+          const refresh =
+            awaitingAdmissionThreads.size > 0 ? pokeAdmissionRefresh(true) : Effect.void;
+          if (key === undefined || !entries.has(key)) return refresh;
           entries.delete(key);
           purgeIndexesForKey(key);
-          return notifySubscribers([], [key], true);
+          return notifySubscribers([], [key], true).pipe(Effect.andThen(refresh));
         }
         case "run.created":
         case "run.updated": {
@@ -1883,6 +1934,21 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
               threadId: run.threadId,
               nowMs,
             });
+            if (run.status === "starting") {
+              if (run.delegatedAdmissionLimit !== undefined) {
+                yield* pokeAdmissionRefresh(true);
+              }
+            } else {
+              const removedAdmission = awaitingAdmissionThreads.delete(run.threadId);
+              if (removedAdmission) admissionGeneration += 1;
+              if (
+                run.status !== "running" &&
+                run.status !== "preparing" &&
+                awaitingAdmissionThreads.size > 0
+              ) {
+                yield* pokeAdmissionRefresh(true);
+              }
+            }
             const phase = mapRunStatusToPhase(
               run.status,
               entry.phase,
@@ -1989,6 +2055,63 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
         Stream.runForEach((stored) => ingestDomainEvent(stored.event).pipe(Effect.ignoreCause)),
         Effect.ignoreCause,
       ),
+    ).pipe(Effect.forkScoped);
+  }
+
+  if (Option.isSome(effectOutbox)) {
+    const outbox = effectOutbox.value;
+    const refreshAwaitingAdmission = Effect.gen(function* () {
+      while (true) {
+        const generation = admissionGeneration;
+        if (
+          !admissionRefreshPending &&
+          awaitingAdmissionThreads.size === 0 &&
+          !hasStartingAppOwnedEntry()
+        ) {
+          return;
+        }
+        admissionRefreshPending = false;
+        const fetched = yield* outbox.listThreadsAwaitingDelegatedAdmission.pipe(Effect.option);
+        if (Option.isNone(fetched)) return;
+        // A newer run event or deletion invalidated this read before it resolved; retry once.
+        if (admissionGeneration !== generation) continue;
+        const nextWaiting = new Set(fetched.value);
+        const changed = new Set<ThreadId>();
+        for (const threadId of awaitingAdmissionThreads) {
+          if (!nextWaiting.has(threadId)) changed.add(threadId);
+        }
+        for (const threadId of nextWaiting) {
+          if (!awaitingAdmissionThreads.has(threadId)) changed.add(threadId);
+        }
+        awaitingAdmissionThreads = nextWaiting;
+        if (changed.size === 0) return;
+        const nowMs = yield* Clock.currentTimeMillis;
+        for (const threadId of changed) {
+          const key = byThreadId.get(threadId) ?? threadId;
+          const existing = entries.get(key);
+          if (existing === undefined) continue;
+          const updated = applyAdmissionState(existing);
+          if (updated === existing) continue;
+          yield* commitEntry(existing, {
+            ...updated,
+            updatedAtMs: Math.max(nowMs, existing.updatedAtMs),
+          });
+        }
+        return;
+      }
+    });
+    if (entries.size > 0) {
+      admissionRefreshPending = true;
+      yield* refreshAwaitingAdmission;
+    }
+    const awaitOutboxChange = yield* outbox.watchAdmissionChanges;
+    yield* withoutParentSpan(
+      Effect.gen(function* () {
+        while (true) {
+          yield* Effect.raceFirst(Queue.take(admissionWake), awaitOutboxChange);
+          yield* refreshAwaitingAdmission.pipe(Effect.ignoreCause);
+        }
+      }).pipe(Effect.ignoreCause),
     ).pipe(Effect.forkScoped);
   }
 

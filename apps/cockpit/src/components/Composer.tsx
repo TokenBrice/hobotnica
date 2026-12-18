@@ -522,7 +522,7 @@ function resolveWaitingActivity(
   shellThread: WireOrchestrationV2ThreadShell | null,
   t: Translator,
 ): string {
-  const activeAgents = fleetSummary.running + fleetSummary.needsYou;
+  const activeAgents = fleetSummary.running + fleetSummary.queued + fleetSummary.needsYou;
   if (activeAgents === 0 && shellThread?.blockedOnThreadWait !== true) {
     return t("Waiting for input...");
   }

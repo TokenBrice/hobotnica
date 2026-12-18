@@ -270,6 +270,7 @@ describe("seat wait state", () => {
     expect(resolveSeatWaitState({ ...silent, blockedOnThreadWait: true }, true, NOW)).toEqual({
       kind: "thread_wait",
     });
+    expect(resolveSeatWaitState({ ...silent, awaitingAdmission: true }, true, NOW)).toBeNull();
     expect(resolveSeatWaitState(silent, true, NOW)).toEqual({
       kind: "flatline",
       flatlineMs: 9 * 60_000,

@@ -287,7 +287,7 @@ export const StreamHeader = memo(function StreamHeader({
     shellThread?.latestRunStopRequested === true ||
     (thread as { readonly latestRunStopRequested?: boolean }).latestRunStopRequested === true;
   const totalAgentCount = fleetSummary.total;
-  const activeAgentCount = fleetSummary.running + fleetSummary.needsYou;
+  const activeAgentCount = fleetSummary.running + fleetSummary.queued + fleetSummary.needsYou;
   const effectiveInspectorVisible = inspectorVisible ?? inspectedChildTarget !== null;
 
   const effectiveFleetVisible =

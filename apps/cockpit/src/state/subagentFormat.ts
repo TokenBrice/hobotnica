@@ -22,6 +22,7 @@ import {
 import { nonEmptyString } from "./valueHelpers.ts";
 
 export type CanonicalAgentStatusKind =
+  | "queued"
   | "starting"
   | "thinking"
   | "tool"
@@ -72,6 +73,7 @@ export function deriveAgentPortraitMood(
 export interface FleetSummaryCounts {
   readonly total: number;
   readonly running: number;
+  readonly queued: number;
   readonly needsYou: number;
   readonly failed: number;
   readonly stopped: number;
@@ -462,6 +464,14 @@ export function describeAgentStatus(
     );
   }
 
+  if (agent.phase === "starting" && agent.awaitingAdmission === true) {
+    return buildStatus("queued", "muted", "QUEUED", t("Queued"), normalizedActivity, {
+      isTerminal: false,
+      isActive: true,
+      needsOperatorAttention: false,
+    });
+  }
+
   if (agent.phase === "starting") {
     return buildStatus("starting", "working", "STARTING", t("Starting"), normalizedActivity, {
       isTerminal: false,
@@ -484,6 +494,7 @@ export function summarizeFleet(
   threadsById?: Readonly<Record<string, WireOrchestrationV2ThreadShell>>,
 ): FleetSummaryCounts {
   let running = 0;
+  let queued = 0;
   let needsYou = 0;
   let failed = 0;
   let stopped = 0;
@@ -503,6 +514,8 @@ export function summarizeFleet(
       stopped += 1;
     } else if (desc.kind === "done") {
       done += 1;
+    } else if (desc.kind === "queued") {
+      queued += 1;
     } else if (desc.isActive) {
       running += 1;
     }
@@ -513,7 +526,7 @@ export function summarizeFleet(
       ? "needs_you"
       : failed > 0
         ? "failed"
-        : running > 0
+        : running > 0 || queued > 0
           ? "working"
           : done > 0
             ? "success"
@@ -522,6 +535,7 @@ export function summarizeFleet(
   return {
     total,
     running,
+    queued,
     needsYou,
     failed,
     stopped,

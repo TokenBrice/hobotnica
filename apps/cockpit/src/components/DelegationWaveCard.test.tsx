@@ -888,4 +888,76 @@ describe("DelegationWaveCard HUD frame and laser bars", () => {
       "Line 2 verifies sticky code headers",
     );
   });
+
+  it("renders admission-waiting seats as QUEUED after running seats without flatlining", () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.setSystemTime(T0_MS + 60_000);
+    try {
+      const agents = selectFleetAgentsForThread({
+        threadId: "thread-queue",
+        telemetryByKey: {
+          "seat-queued": makeFleetTelemetry({
+            key: "seat-queued",
+            subagentId: "sub-queued",
+            owningThreadId: "thread-queue",
+            childThreadId: "seat-queued",
+            waveId: "run-1:wave-0",
+            seatIndex: 0,
+            title: "Queued Seat",
+            phase: "starting",
+            awaitingAdmission: true,
+            startedAtMs: T0_MS,
+            updatedAtMs: T0_MS,
+            lastTurnActivityAtMs: T0_MS,
+          }),
+          "seat-running": makeFleetTelemetry({
+            key: "seat-running",
+            subagentId: "sub-running",
+            owningThreadId: "thread-queue",
+            childThreadId: "seat-running",
+            waveId: "run-1:wave-0",
+            seatIndex: 1,
+            title: "Running Seat",
+            phase: "thinking",
+            startedAtMs: T0_MS,
+            updatedAtMs: T0_MS + 10_000,
+          }),
+        },
+        summaries: [],
+        projection: null,
+      });
+      const wave = groupFleetAgentsByWave(agents, "all")[0]!;
+
+      act(() => {
+        root.render(
+          <DelegationWaveCard threadId="thread-queue" wave={wave} fleetVisible={false} />,
+        );
+      });
+
+      const headText = container.querySelector("[data-wave-hud-head]")?.textContent ?? "";
+      expect(headText).toContain("1 running");
+      expect(headText).toContain("1 queued");
+
+      const rowKeys = [...container.querySelectorAll("[data-wave-child-key]")].map((el) =>
+        el.getAttribute("data-wave-child-key"),
+      );
+      expect(rowKeys).toEqual(["seat-running", "seat-queued"]);
+
+      const queuedStamp = container.querySelector(
+        '[data-wave-child-key="seat-queued"] [data-agent-stamp]',
+      );
+      expect(queuedStamp?.textContent).toBe("QUEUED");
+      expect(queuedStamp?.getAttribute("data-tone")).toBe("muted");
+      expect(
+        container.querySelector('[data-wave-child-key="seat-queued"] [data-agent-laser]'),
+      ).toBeNull();
+
+      act(() => {
+        vi.advanceTimersByTime(180_000);
+      });
+      expect(queuedStamp?.textContent).toBe("QUEUED");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

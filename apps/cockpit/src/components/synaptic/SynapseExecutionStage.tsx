@@ -595,6 +595,7 @@ function ThreadSynapseExecutionStage({
               {t("{count} running", { count: counts.running })}
             </span>
           ) : null}
+          {counts.queued > 0 ? <span>{t("{count} queued", { count: counts.queued })}</span> : null}
           {counts.needsYou > 0 ? (
             <span className="text-[var(--status-needs-you)]">
               {t("{count} needs you", { count: counts.needsYou })}
