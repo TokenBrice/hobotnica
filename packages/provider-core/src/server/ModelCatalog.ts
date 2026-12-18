@@ -69,10 +69,15 @@ export function classifyCatalogModels(
     const entry =
       catalog?.models.find((candidate) => candidate.slug === model.slug) ??
       catalog?.models.find((candidate) => candidate.slug === familyOf(matching, model.slug));
-    if (entry?.status === "legacy") return model.isLegacy ? model : { ...model, isLegacy: true };
-    if (!model.isLegacy) return model;
-    const { isLegacy: _isLegacy, ...rest } = model;
-    return rest;
+    const isLegacy = entry?.status === "legacy";
+    const badge = entry?.badge;
+    if (Boolean(model.isLegacy) === isLegacy && model.badge === badge) return model;
+    const { isLegacy: _isLegacy, badge: _badge, ...rest } = model;
+    return {
+      ...rest,
+      ...(isLegacy ? { isLegacy: true } : {}),
+      ...(badge === undefined ? {} : { badge }),
+    };
   });
 }
 

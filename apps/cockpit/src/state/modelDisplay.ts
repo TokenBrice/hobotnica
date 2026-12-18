@@ -21,6 +21,7 @@ const SERBIAN_MODEL_WORDS: Readonly<Record<string, string>> = {
   Carbon: "Карбон",
   Argon: "Аргон",
   Hydrogen: "Хидроген",
+  Helium: "Хелијум",
   Astra: "Астра",
   Sol: "Сол",
   Luna: "Луна",

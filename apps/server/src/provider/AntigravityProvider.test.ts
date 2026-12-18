@@ -29,6 +29,7 @@ import {
   buildAntigravityModelsFromSession,
   makeAntigravityProvider,
 } from "./AntigravityProvider.ts";
+import { invalidOptionSelections } from "./modelSupport.ts";
 import { mergeProviderSnapshot } from "./ProviderRegistry.ts";
 import { configTest, layerNodePlatform } from "../testUtils/layers.ts";
 
@@ -394,6 +395,25 @@ describe("Antigravity model catalog", () => {
     expect(levelsOf("gemini-neon")).toEqual(["low", "medium", "high", "xhigh"]);
     expect(levelsOf("gemini-carbon")).toEqual(["low", "medium", "high"]);
     expect(levelsOf("gemini-fixed")).toEqual([]);
+
+    // Probed-optionless models record [] and reject options; unobserved models stay null so
+    // callers are not blocked before an explicit refresh or live session probe.
+    const probedFixed = probed.models.find((model) => model.slug === "gemini-fixed");
+    const unobservedCarbon = restarted.models.find((model) => model.slug === "gemini-carbon");
+    expect(probedFixed?.capabilities).toEqual({ optionDescriptors: [] });
+    expect(unobservedCarbon?.capabilities).toBeNull();
+    expect(
+      invalidOptionSelections(
+        [{ id: "thought_level", value: "minimal" }],
+        probedFixed?.capabilities?.optionDescriptors,
+      ),
+    ).toEqual(["Unknown option thought_level; supported options: none."]);
+    expect(
+      invalidOptionSelections(
+        [{ id: "thought_level", value: "minimal" }],
+        unobservedCarbon?.capabilities?.optionDescriptors,
+      ),
+    ).toEqual([]);
   });
 });
 
@@ -613,7 +633,10 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
       );
       yield* harness.provider.onConfigOptionsUpdated(configOptions);
       expect((yield* nextSnapshot)[0]).toMatchObject({
-        models: buildAntigravityModelsFromSession({ configOptions }),
+        models: buildAntigravityModelsFromSession({ configOptions }, new Map(), {
+          defaultModel: "gemini-3.8-flash-high",
+          authoritative: false,
+        }),
         auth: before.auth,
         workspaceSnapshots: before.workspaceSnapshots,
         slashCommands: expectedCommands,
@@ -683,7 +706,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
           currentValue: "high",
         });
         expect(carbon?.isDefault).toBeUndefined();
-        expect(carbon?.capabilities?.optionDescriptors).toEqual([]);
+        expect(carbon?.capabilities).toBeNull();
 
         // Updating an observed model's choices keeps its recorded default while still offered,
         // and falls back if the agent removes that default.

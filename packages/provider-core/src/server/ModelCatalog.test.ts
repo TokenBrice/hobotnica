@@ -14,10 +14,12 @@ const model = (overrides: Partial<ServerProviderModel>): ServerProviderModel => 
 const catalogModel = (
   slug: string,
   status: ModelCatalog.ProviderCatalogModel["status"],
+  badge?: ModelCatalog.ProviderCatalogModel["badge"],
 ): ModelCatalog.ProviderCatalogModel => ({
   slug,
   name: slug,
   status,
+  ...(badge === undefined ? {} : { badge }),
   capabilities: null,
   adapter: undefined,
   profileAdapter: undefined,
@@ -49,6 +51,34 @@ describe("classifyCatalogModels", () => {
         ["current-b", false],
         ["old-model", true],
         ["my-own-model", true],
+      ],
+    );
+  });
+
+  it("applies new badges from the catalog, clears expired ones, and skips custom models", () => {
+    const catalog: ModelCatalog.ProviderCatalog = {
+      models: [
+        catalogModel("model-fresh", "current", "new"),
+        catalogModel("model-aged", "current"),
+      ],
+      defaultChatModel: undefined,
+    };
+    const models = [
+      model({ slug: "model-fresh" }),
+      model({ slug: "model-aged", badge: "new" }),
+      model({ slug: "model-unlisted", badge: "new" }),
+      model({ slug: "model-custom", isCustom: true, badge: "new" }),
+    ];
+    assert.deepStrictEqual(
+      ModelCatalog.classifyCatalogModels(models, catalog).map((entry) => [
+        entry.slug,
+        entry.badge ?? null,
+      ]),
+      [
+        ["model-fresh", "new"],
+        ["model-aged", null],
+        ["model-unlisted", null],
+        ["model-custom", "new"],
       ],
     );
   });

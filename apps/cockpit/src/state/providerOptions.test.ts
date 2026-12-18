@@ -141,6 +141,50 @@ describe("providerOptions", () => {
     ).toBeNull();
   });
 
+  it("shows only advertised Antigravity descriptors and labels thought_level efforts", () => {
+    const thoughtLevel: WireProviderOptionDescriptor = {
+      id: "thought_level",
+      label: "Thinking Level",
+      type: "select",
+      role: "reasoning",
+      currentValue: "high",
+      options: [
+        { id: "minimal", label: "Minimal" },
+        { id: "low", label: "Low" },
+        { id: "medium", label: "Medium" },
+        { id: "high", label: "High" },
+        { id: "xhigh", label: "Extra High" },
+      ],
+    };
+    const provider = {
+      driver: "antigravity",
+      instanceId: "antigravity",
+      models: [
+        { slug: "gemini-helium", name: "Gemini Helium", isCustom: false, capabilities: null },
+        {
+          slug: "gemini-fixed",
+          name: "Gemini Fixed",
+          isCustom: false,
+          capabilities: { optionDescriptors: [] },
+        },
+        {
+          slug: "gemini-probed",
+          name: "Gemini Probed",
+          isCustom: false,
+          capabilities: { optionDescriptors: [thoughtLevel] },
+        },
+      ],
+    };
+    expect(resolveModelOptionDescriptors(provider, "gemini-helium")).toEqual([]);
+    expect(resolveModelOptionDescriptors(provider, "gemini-fixed")).toEqual([]);
+    expect(resolveModelOptionDescriptors(provider, "gemini-probed")).toEqual([thoughtLevel]);
+    expect(
+      formatModelEffortLabel(provider, "gemini-probed", [
+        { id: "thought_level", value: "minimal" },
+      ]),
+    ).toBe("Minimal");
+  });
+
   it("shows only advertised GLM options and labels its thought_level effort", () => {
     const glm = {
       driver: "acpRegistry",

@@ -144,4 +144,22 @@ describe("resolveProviderCatalog", () => {
       "deepseek-flash",
     ]);
   });
+
+  it("lists gemini-helium as current, marks gemini-4-hydrogen legacy, and defers Antigravity default", () => {
+    const antigravityCatalog = ModelManifest.resolveProviderCatalog(
+      ModelManifest.BUNDLED_MODEL_MANIFEST,
+      ProviderDriverKind.make("antigravity"),
+      Date.parse("2026-12-18T18:00:00Z"),
+    );
+    assert.isNotNull(antigravityCatalog);
+    assert.isUndefined(antigravityCatalog.defaultChatModel);
+    const currentAntigravity = ModelManifest.BUNDLED_MODEL_MANIFEST.currentModels["antigravity"];
+    assert.isDefined(currentAntigravity);
+    assert.include(currentAntigravity, "gemini-helium");
+    assert.notInclude(currentAntigravity, "gemini-4-hydrogen");
+    const helium = antigravityCatalog.models.find((model) => model.slug === "gemini-helium");
+    const hydrogen = antigravityCatalog.models.find((model) => model.slug === "gemini-4-hydrogen");
+    assert.deepInclude(helium, { status: "current", badge: "new" });
+    assert.strictEqual(hydrogen?.status, "legacy");
+  });
 });

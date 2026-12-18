@@ -14,6 +14,7 @@ describe("model display names and option labels", () => {
     ["Claude Opus 5.5", "Клод Опус 5.5"],
     ["Claude Fable 5.2", "Клод Фејбл 5.2"],
     ["Gemini 4 Neon", "Џемини 4 Неон"],
+    ["Gemini Helium", "Џемини Хелијум"],
     ["Gemini 3.8 Flash (High)", "Џемини 3.8 Флеш (Високо)"],
     ["GPT-5.3 Codex Spark", "ГПТ-5.3 Кодекс Спарк"],
     ["DeepSeek V4 Pro", "ДипСик V4 Про"],

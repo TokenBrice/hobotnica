@@ -225,20 +225,8 @@ const DEFAULT_DESCRIPTORS_BY_PROVIDER: Readonly<
       currentValue: false,
     },
   ],
-  gemini: [
-    {
-      id: "reasoningEffort",
-      label: "Reasoning",
-      type: "select",
-      role: "reasoning",
-      currentValue: "high",
-      options: [
-        { id: "low", label: "Low" },
-        { id: "medium", label: "Medium" },
-        { id: "high", label: "High", isDefault: true },
-      ],
-    },
-  ],
+  // Antigravity advertises `thought_level` per model; the live catalog carries it.
+  gemini: [],
   // glm-acp-agent advertises `thought_level` per model; the live catalog carries it.
   glm: [],
   grok: [],
