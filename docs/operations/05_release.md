@@ -4,7 +4,7 @@ Pushing a version bump to `main` is the whole release: once CI passes on that co
 
 ## 1. Write the notes and bump
 
-Write the release notes under `## [Unreleased]` in `CHANGELOG.md`, then preview and apply the bump:
+Write the release notes under `## [Unreleased]` in `CHANGELOG.md`, then preview and apply the bump. Keep minor and patch versions to a single digit (`0`-`9`) and roll over instead of using `.10` (for example `0.4.9` -> `0.5.0`, `0.9.9` -> `1.0.0`):
 
 ```sh
 vp run release:bump X.Y.Z --dry-run
@@ -27,7 +27,7 @@ vp run desktop:build
 
 Plain `check:changed` leaves the server shards to CI; `--server-suite` also runs CI's four server shards, the transfer budgets, and (with a local Chromium) the server browser tests, so a red shard never lands on `main` with the version bump.
 
-[`check-versions.ts`](../../scripts/check-versions.ts) fails unless every manifest, the latest `CHANGELOG.md` heading, the `[X.Y.Z]` compare link, and the `[Unreleased]` compare base all name the same version and the release section has notes. The artifact smoke test uses a local Chromium when available; set `HOBOTNICA_BROWSER_EXECUTABLE` to choose one.
+[`check-versions.ts`](../../scripts/check-versions.ts) fails unless every manifest, the latest `CHANGELOG.md` heading, the `[X.Y.Z]` compare link, and the `[Unreleased]` compare base all name the same version, minor and patch are single digits (`0`-`9`), and the release section has notes. The artifact smoke test uses a local Chromium when available; set `HOBOTNICA_BROWSER_EXECUTABLE` to choose one.
 
 ## 3. Push and watch
 

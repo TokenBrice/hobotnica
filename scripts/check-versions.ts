@@ -18,11 +18,38 @@ export const readSource = (path: string) =>
 
 const semver =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+const releaseSemver =
+  /^(0|[1-9]\d*)\.([0-9])\.([0-9])(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 
 export function isSemver(version: unknown): version is string {
   if (typeof version !== "string" || version !== version.trim()) return false;
   const match = semver.exec(version);
   return match !== null && !match[4]?.split(".").some((identifier) => /^0\d+$/.test(identifier));
+}
+
+// Project release versions cap minor and patch at a single digit (0-9), rolling
+// over instead of using .10 (e.g. 0.4.9 -> 0.5.0, 0.9.9 -> 1.0.0).
+export function isReleaseVersion(version: unknown): version is string {
+  return isSemver(version) && releaseSemver.test(version);
+}
+
+export function rolloverVersion(version: string): string {
+  if (!isSemver(version)) throw new Error(`Invalid SemVer version: ${version}`);
+  const match = semver.exec(version)!;
+  let major = BigInt(match[1]!);
+  let minor = BigInt(match[2]!);
+  let patch = BigInt(match[3]!);
+  if (patch >= 10n) {
+    minor += 1n;
+    patch = 0n;
+  }
+  if (minor >= 10n) {
+    major += 1n;
+    minor = 0n;
+    patch = 0n;
+  }
+  const suffix = `${match[4] ? `-${match[4]}` : ""}${match[5] ? `+${match[5]}` : ""}`;
+  return `${major}.${minor}.${patch}${suffix}`;
 }
 
 export function changelogReleaseVersions(changelog: string) {
@@ -134,15 +161,24 @@ if (import.meta.main) {
       version: isSemver(expected) && hasReleaseNotes(changelog, expected) ? expected : undefined,
     },
   );
-  if (extra.length > 0 || !isSemver(expected) || rows.some(({ version }) => version !== expected)) {
+  if (
+    extra.length > 0 ||
+    !isReleaseVersion(expected) ||
+    rows.some(({ version }) => version !== expected)
+  ) {
     console.error(
-      `Expected every release version to match ${String(expected)}, be valid SemVer, and have release notes.`,
+      `Expected every release version to match ${String(expected)}, be a valid single-digit minor/patch SemVer, and have release notes.`,
     );
+    if (isSemver(expected) && !isReleaseVersion(expected)) {
+      console.error(
+        `Minor and patch versions must be single digits (0-9); roll over ${expected} to ${rolloverVersion(expected)}.`,
+      );
+    }
     console.table(
       rows.map(({ file, version }) => ({
         file,
         version: version ?? "(missing)",
-        matches: isSemver(version) && version === expected,
+        matches: isReleaseVersion(version) && version === expected,
       })),
     );
     process.exitCode = 1;

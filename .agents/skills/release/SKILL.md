@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 [05_release.md](../../../docs/operations/05_release.md) is the runbook and owns the full verification gate. Never push unless the developer asked for this release.
 
-1. **Bump.** Preview, then apply:
+1. **Bump.** Keep minor and patch versions to a single digit (`0`-`9`) and roll over instead of using `.10` (`0.4.9` -> `0.5.0`, `0.9.9` -> `1.0.0`). Preview, then apply:
 
    ```sh
    vp run release:bump <X.Y.Z> --dry-run

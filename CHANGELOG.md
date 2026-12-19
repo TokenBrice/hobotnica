@@ -6,11 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-## [0.4.10] - 2026-12-17
+## [0.5.0] - 2026-12-17
 
-Hobotnica 0.4.10 is a comprehensive polish, hardening, performance, and security release covering the server, orchestration engine, provider adapters, MCP tooling, Cockpit, desktop shell, and Linux packaging, alongside safer Markdown video/audio handling in WebKitGTK.
+Hobotnica 0.5.0 (previously misnumbered and tagged as `v0.4.10`) is a comprehensive polish, hardening, performance, and security release covering the server, orchestration engine, provider adapters, MCP tooling, Cockpit, desktop shell, and Linux packaging, alongside safer Markdown video/audio handling in WebKitGTK.
 
-> Upgrading from `v0.4.9` requires no SQLite schema migrations or configuration changes. On first start, extended activity search runs a one-time, metadata-gated background backfill to normalize apostrophes in indexed turn items. Re-run the Linux user-service installer if you use `systemd --user` or `hobotnica-desktop` so the desktop binary and launcher wrappers match `0.4.10`.
+> Upgrading from `v0.4.9` requires no SQLite schema migrations or configuration changes. On first start, extended activity search runs a one-time, metadata-gated background backfill to normalize apostrophes in indexed turn items. Re-run the Linux user-service installer if you use `systemd --user` or `hobotnica-desktop` so the desktop binary and launcher wrappers match `0.5.0`.
 
 ### Security
 
@@ -775,8 +775,8 @@ Hobotnica now puts approvals, failures and blocking reviews first when you retur
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.4.10...HEAD
-[0.4.10]: https://github.com/TokenBrice/hobotnica/compare/v0.4.9...v0.4.10
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/TokenBrice/hobotnica/compare/v0.4.9...v0.5.0
 [0.4.9]: https://github.com/TokenBrice/hobotnica/compare/v0.4.8...v0.4.9
 [0.4.8]: https://github.com/TokenBrice/hobotnica/compare/v0.4.7...v0.4.8
 [0.4.7]: https://github.com/TokenBrice/hobotnica/compare/v0.4.6...v0.4.7

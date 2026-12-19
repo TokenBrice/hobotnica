@@ -8,10 +8,12 @@ import {
   cargoLock,
   cargoManifest,
   hasReleaseNotes,
+  isReleaseVersion,
   jsonManifests,
   readChangelogVersion,
   releaseChangelog,
   releaseLinkVersion,
+  rolloverVersion,
   unreleasedLinkBase,
 } from "./check-versions.ts";
 
@@ -142,6 +144,30 @@ describe("changelog compare links", () => {
   });
 });
 
+describe("single-digit minor/patch rollover", () => {
+  it("accepts single-digit minor and patch versions and rejects .10+ segments", () => {
+    expect(isReleaseVersion("0.4.9")).toBe(true);
+    expect(isReleaseVersion("0.5.0")).toBe(true);
+    expect(isReleaseVersion("1.9.9")).toBe(true);
+    expect(isReleaseVersion("987.6.5-rc.1")).toBe(true);
+
+    expect(isReleaseVersion("0.4.10")).toBe(false);
+    expect(isReleaseVersion("0.10.0")).toBe(false);
+    expect(isReleaseVersion("1.2.10")).toBe(false);
+    expect(isReleaseVersion("01.2.3")).toBe(false);
+    expect(isReleaseVersion("1.2.3-012")).toBe(false);
+  });
+
+  it("rolls overflowing minor and patch segments upward", () => {
+    expect(rolloverVersion("0.4.10")).toBe("0.5.0");
+    expect(rolloverVersion("0.9.10")).toBe("1.0.0");
+    expect(rolloverVersion("0.10.0")).toBe("1.0.0");
+    expect(rolloverVersion("0.10.3")).toBe("1.0.0");
+    expect(rolloverVersion("0.5.10-rc.1")).toBe("0.6.0-rc.1");
+    expect(rolloverVersion("0.4.9")).toBe("0.4.9");
+  });
+});
+
 it("validates release tags and bumps the manifests and changelog together", () => {
   const temp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-release-test-"));
   try {
@@ -169,6 +195,12 @@ it("validates release tags and bumps the manifests and changelog together", () =
     expect(wrongTag.stdout).toContain(`CHANGELOG.md ([${next}] compare link)`);
     expect(run("scripts/release-bump.mjs", "01.2.3").status).toBe(1);
     expect(run("scripts/release-bump.mjs", "1.2.3-012").status).toBe(1);
+    const badPatch = run("scripts/release-bump.mjs", "0.4.10");
+    expect(badPatch.status).toBe(1);
+    expect(badPatch.stderr).toContain("use 0.5.0 instead of 0.4.10");
+    const badMinor = run("scripts/release-bump.mjs", "0.10.0");
+    expect(badMinor.status).toBe(1);
+    expect(badMinor.stderr).toContain("use 1.0.0 instead of 0.10.0");
     const dryRun = run("scripts/release-bump.mjs", next, "--dry-run");
     expect(dryRun.status, dryRun.stderr).toBe(0);
     expect(dryRun.stdout).toContain("Would update apps/server/package.json");
@@ -217,6 +249,13 @@ it("validates release tags and bumps the manifests and changelog together", () =
     const empty = run("scripts/release-bump.mjs", "987.6.6");
     expect(empty.status, empty.stderr).toBe(0);
     expect(empty.stdout).toContain("CHANGELOG.md has no notes under ## [987.6.6]");
+
+    const overflow = run("scripts/release-bump.mjs", "0.5.0");
+    expect(overflow.status, overflow.stderr).toBe(0);
+    NodeFS.writeFileSync(changelogPath, changelogFor("0.4.10"));
+    const overflowCheck = run("scripts/check-versions.ts", "0.4.10");
+    expect(overflowCheck.status).toBe(1);
+    expect(overflowCheck.stderr).toContain("roll over 0.4.10 to 0.5.0");
   } finally {
     NodeFS.rmSync(temp, { recursive: true, force: true });
   }

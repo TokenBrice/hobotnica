@@ -5,17 +5,25 @@ import {
   cargoManifest,
   cargoManifestVersion,
   hasReleaseNotes,
+  isReleaseVersion,
   isSemver,
   jsonManifests,
   readSource,
   releaseChangelog,
+  rolloverVersion,
 } from "./check-versions.ts";
 
 const args = process.argv.slice(2);
 const dryRun = args.includes("--dry-run");
 const [version, ...extra] = args.filter((arg) => arg !== "--dry-run");
-if (!isSemver(version) || extra.length > 0) {
-  console.error("Usage: node scripts/release-bump.mjs <semver> [--dry-run]");
+if (!isReleaseVersion(version) || extra.length > 0) {
+  if (isSemver(version) && extra.length === 0) {
+    console.error(
+      `Minor and patch versions must be single digits (0-9); use ${rolloverVersion(version)} instead of ${version}.`,
+    );
+  } else {
+    console.error("Usage: node scripts/release-bump.mjs <semver> [--dry-run]");
+  }
   process.exit(1);
 }
 
