@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-19
+
+Hobotnica 0.5.1 surfaces admission-waiting delegated seats as `QUEUED`, adds configurable Codex delegated concurrency, adopts Gemini Helium for Antigravity, and fixes unprobed Antigravity model options and effort selectors.
+
+> Upgrading from `v0.5.0` requires no SQLite schema migrations or configuration changes.
+
+### Added
+
+- **Queued admission-waiting seats:** added optional `awaitingAdmission` to `SubagentTelemetryEntry` and `OrchestrationV2SubagentSummary`, surfacing admission-waiting delegated seats as **QUEUED** (`У_РЕДУ` in `sr-Cyrl`) across `AgentRow`, `Composer`, `DelegationWaveCard`, `FleetRail`, `StreamHeader`, `paletteModes`, `SynapseExecutionStage`, `SynapticWaveGraph`, and `triageBlastRadius`.
+- **Configurable Codex delegated concurrency:** added `maxConcurrentDelegatedSessions` (`1`–`64`, default `32`) to `CodexSettings` and `CodexAdapterV2`, documented in `docs/user/providers-codex.md`. Excess seats wait durably in the outbox and show as **QUEUED** until a slot opens.
+- **Gemini Helium & updated Antigravity lineup:** added `gemini-helium` (`releasedAt` `2026-12-18`) to the bundled Antigravity manifest, marked `gemini-4-hydrogen`, `gemini-4-argon`, and `gemini-3.8-flash*` legacy, removed the stale `gemini-3.8-flash-high` chat default, propagated/cleared catalog new badges in `classifyCatalogModels`, and added `Helium` to `SERBIAN_MODEL_WORDS`.
+
+### Fixed
+
+- **Unprobed Antigravity model options:** cleared the stale `reasoningEffort` fallback in `DEFAULT_DESCRIPTORS_BY_PROVIDER.gemini` so unprobed Antigravity models do not send an option Antigravity ACP skips or rejects in rosters, and kept unobserved Antigravity models at `capabilities: null` (preserving empty `optionDescriptors` only for models probed with no thinking option) so delegation allows `thought_level` before an explicit refresh.
+- **Antigravity `thought_level` fallbacks for unobserved models:** added `agy 1.6.0`-matching `thought_level` capability profiles (`low`/`medium`/`high` for `gemini-4-carbon`, `low`/`medium`/`high`/`xhigh` for `gemini-4-neon`, `gemini-helium`, and `gemini-4-hydrogen`, none for orchestrators) to `model-manifest.json`, and applied `ModelCatalog.fillCatalogCapabilities` in `ProviderRegistry` after merging cached probes so unobserved models show their effort selector immediately on boot and session start without overriding live-probed capabilities.
+
 ## [0.5.0] - 2026-12-17
 
 Hobotnica 0.5.0 (previously misnumbered and tagged as `v0.4.10`) is a comprehensive polish, hardening, performance, and security release covering the server, orchestration engine, provider adapters, MCP tooling, Cockpit, desktop shell, and Linux packaging, alongside safer Markdown video/audio handling in WebKitGTK.
@@ -775,7 +792,8 @@ Hobotnica now puts approvals, failures and blocking reviews first when you retur
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/TokenBrice/hobotnica/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/TokenBrice/hobotnica/compare/v0.4.9...v0.5.0
 [0.4.9]: https://github.com/TokenBrice/hobotnica/compare/v0.4.8...v0.4.9
 [0.4.8]: https://github.com/TokenBrice/hobotnica/compare/v0.4.7...v0.4.8
