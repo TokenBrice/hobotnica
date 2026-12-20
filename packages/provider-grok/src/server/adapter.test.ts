@@ -9,6 +9,7 @@ import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { resolveSelfInvocation } from "@hobotnica/shared/nodeRuntime";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -411,3 +412,50 @@ it.effect("a steer reaches Grok as an interjection that carries its images", () 
     assert.strictEqual(refused._tag, "AcpRequestError");
   }),
 );
+
+describe("GrokAdapterV2 maxConcurrentDelegatedSessions", () => {
+  const decodeSettings = Schema.decodeUnknownExit(GrokSettings);
+
+  it("omits the override by default and enforces the 1-64 integer range", () => {
+    const base = decodeSettings({});
+    assert.isTrue(Exit.isSuccess(base));
+    if (Exit.isSuccess(base)) {
+      assert.isFalse(Object.hasOwn(base.value, "maxConcurrentDelegatedSessions"));
+    }
+    for (const valid of [1, 32, 64]) {
+      const decoded = decodeSettings({ maxConcurrentDelegatedSessions: valid });
+      assert.isTrue(Exit.isSuccess(decoded));
+      if (Exit.isSuccess(decoded)) {
+        assert.equal(decoded.value.maxConcurrentDelegatedSessions, valid);
+      }
+    }
+    for (const invalid of [0, -1, 65, 1.5]) {
+      assert.isTrue(Exit.isFailure(decodeSettings({ maxConcurrentDelegatedSessions: invalid })));
+    }
+  });
+
+  it.effect("defaults adapter admission to 32 and honors a configured override", () =>
+    Effect.gen(function* () {
+      const hostPlatform = yield* HostProcess.Platform;
+      const selfInvocation = yield* resolveSelfInvocation();
+      const makeAdapter = (maxConcurrentDelegatedSessions?: number) =>
+        makeGrokAdapterV2({
+          instanceId,
+          settings: {
+            ...DEFAULT_GROK_SETTINGS,
+            ...(maxConcurrentDelegatedSessions === undefined
+              ? {}
+              : { maxConcurrentDelegatedSessions }),
+          },
+          environment: {},
+          baseCwd: "/workspace",
+          hostPlatform,
+          selfInvocation,
+          makeRuntime: () => Effect.die("unused"),
+        });
+
+      assert.equal((yield* makeAdapter()).maxConcurrentDelegatedSessions, 32);
+      assert.equal((yield* makeAdapter(64)).maxConcurrentDelegatedSessions, 64);
+    }).pipe(Effect.provide(layerTest)),
+  );
+});

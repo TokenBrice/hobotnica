@@ -2883,3 +2883,61 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       }).pipe(provideAdapterTestServices),
   );
 });
+
+describe("ClaudeAdapterV2 maxConcurrentDelegatedSessions", () => {
+  const decodeSettings = Schema.decodeUnknownExit(ClaudeSettings);
+
+  it("omits the override by default and enforces the 1-64 integer range", () => {
+    const base = decodeSettings({});
+    assert.isTrue(Exit.isSuccess(base));
+    if (Exit.isSuccess(base)) {
+      assert.isFalse(Object.hasOwn(base.value, "maxConcurrentDelegatedSessions"));
+    }
+    for (const valid of [1, 32, 64]) {
+      const decoded = decodeSettings({ maxConcurrentDelegatedSessions: valid });
+      assert.isTrue(Exit.isSuccess(decoded));
+      if (Exit.isSuccess(decoded)) {
+        assert.equal(decoded.value.maxConcurrentDelegatedSessions, valid);
+      }
+    }
+    for (const invalid of [0, -1, 65, 1.5]) {
+      assert.isTrue(Exit.isFailure(decodeSettings({ maxConcurrentDelegatedSessions: invalid })));
+    }
+  });
+
+  it.effect("defaults adapter admission to 32 and honors a configured override", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const random = yield* SecureRandom.SecureRandom;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const attachmentsDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-claude-v2-admission-limit-",
+      });
+      const makeAdapter = (maxConcurrentDelegatedSessions?: number) =>
+        ClaudeAdapterV2.makeClaudeAdapterV2({
+          instanceId: CLAUDE_DEFAULT_INSTANCE_ID,
+          settings: {
+            ...DEFAULT_CLAUDE_SETTINGS,
+            ...(maxConcurrentDelegatedSessions === undefined
+              ? {}
+              : { maxConcurrentDelegatedSessions }),
+          },
+          environment: {},
+          attachmentsDir,
+          fileSystem,
+          path,
+          random,
+          idAllocator,
+          continuationRequests: { offer: () => Effect.void },
+          queryRunner: makeStubClaudeQueryRunner({
+            allocateSessionId: Effect.die("unused"),
+            open: () => Effect.die("unused"),
+          }),
+        });
+
+      assert.equal((yield* makeAdapter()).maxConcurrentDelegatedSessions, 32);
+      assert.equal((yield* makeAdapter(64)).maxConcurrentDelegatedSessions, 64);
+    }).pipe(provideAdapterTestServices),
+  );
+});

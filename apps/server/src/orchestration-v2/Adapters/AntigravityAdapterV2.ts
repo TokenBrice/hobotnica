@@ -16,6 +16,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Scope from "effect/Scope";
 import * as EffectAcpErrors from "effect-acp/errors";
 
+import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import * as ProviderHost from "@hobotnica/provider-core/server/ProviderHost";
 
 import type { AntigravityAuth } from "../../provider/AntigravityAuth.ts";
@@ -68,6 +69,7 @@ import {
 } from "@hobotnica/provider-acp/server/adapter";
 
 const ANTIGRAVITY_PROVIDER = ProviderDriverKind.make("antigravity");
+const ANTIGRAVITY_DEFAULT_MAX_CONCURRENT_DELEGATED_SESSIONS = 32;
 
 const AntigravityProviderCapabilitiesV2 = {
   ...AcpProviderCapabilitiesV2,
@@ -109,6 +111,7 @@ export interface AntigravityAdapterV2Options {
   readonly continuationRequests?: Parameters<typeof makeAcpAdapterV2>[0]["continuationRequests"];
   /** The agent's GEMINI_HOME. Its session logs show turns that ended on an upstream error. */
   readonly profileDirectory?: string;
+  readonly maxConcurrentDelegatedSessions?: number;
 }
 
 /**
@@ -372,7 +375,7 @@ export const makeAntigravityAdapterV2 = Effect.fn("makeAntigravityAdapterV2")(fu
     path: yield* Path.Path,
     host: yield* ProviderHost.ProviderHost,
   };
-  return yield* makeAcpAdapterV2({
+  const adapter = yield* makeAcpAdapterV2({
     instanceId: options.instanceId,
     flavor: makeAntigravityAcpAdapterFlavor({ ...options, ...services }),
     selfInvocation: options.selfInvocation,
@@ -380,5 +383,11 @@ export const makeAntigravityAdapterV2 = Effect.fn("makeAntigravityAdapterV2")(fu
     ...(options.continuationRequests === undefined
       ? {}
       : { continuationRequests: options.continuationRequests }),
+  });
+  return ProviderAdapter.ProviderAdapterV2.of({
+    ...adapter,
+    maxConcurrentDelegatedSessions:
+      options.maxConcurrentDelegatedSessions ??
+      ANTIGRAVITY_DEFAULT_MAX_CONCURRENT_DELEGATED_SESSIONS,
   });
 });

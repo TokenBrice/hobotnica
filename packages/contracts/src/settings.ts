@@ -93,6 +93,16 @@ export const makeBinaryPathSetting = (fallback: string) =>
     Schema.withDecodingDefault(Effect.succeed(fallback)),
   );
 
+export const makeMaxConcurrentDelegatedSessionsSetting = (
+  description = "Delegated sessions this instance runs at once, from 1 to 64. Omit to use the default of 32.",
+) =>
+  Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 64 })).annotateKey({
+      title: "Max concurrent subagents",
+      description,
+    }),
+  );
+
 export function secretSettingsFields(schema: {
   readonly fields: Readonly<Record<string, Schema.Top>>;
 }): ReadonlyArray<string> {
@@ -159,13 +169,7 @@ export const CodexSettings = Schema.Struct({
         "Context window in tokens for delegate_task children, from 100,000 to 1,000,000. Omit to use Codex's config.",
     }),
   ),
-  maxConcurrentDelegatedSessions: Schema.optionalKey(
-    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 64 })).annotateKey({
-      title: "Max concurrent subagents",
-      description:
-        "Delegated sessions this instance runs at once, from 1 to 64. Omit to use the default of 32.",
-    }),
-  ),
+  maxConcurrentDelegatedSessions: makeMaxConcurrentDelegatedSessionsSetting(),
   customModels: Schema.Array(CustomModelSetting).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
@@ -226,6 +230,7 @@ export const ClaudeSettings = Schema.Struct({
         "When to compact an idle thread over 200,000 tokens: after you return, just before its prompt cache expires, or never. Overrides the default in Providers > Advanced.",
     }),
   ),
+  maxConcurrentDelegatedSessions: makeMaxConcurrentDelegatedSessionsSetting(),
 });
 export type ClaudeSettings = typeof ClaudeSettings.Type;
 
@@ -276,6 +281,7 @@ export const AntigravitySettings = Schema.Struct({
       description: "Custom ACP executable. Leave empty to select automatically.",
     }),
   ),
+  maxConcurrentDelegatedSessions: makeMaxConcurrentDelegatedSessionsSetting(),
   customModels: Schema.Array(CustomModelSetting).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),

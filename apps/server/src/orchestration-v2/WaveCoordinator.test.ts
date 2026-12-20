@@ -165,6 +165,28 @@ const nestedAdapter = {
   instanceId: nestedInstanceId,
 } as ProviderAdapter.ProviderAdapterV2["Service"];
 
+const swarmCodexInstanceId = ProviderInstanceId.make("swarm-codex");
+const swarmClaudeInstanceId = ProviderInstanceId.make("swarm-claude");
+const swarmAntigravityInstanceId = ProviderInstanceId.make("swarm-antigravity");
+const swarmCodexAdapter = {
+  ...adapter,
+  instanceId: swarmCodexInstanceId,
+  driver: ProviderDriverKind.make("codex"),
+  maxConcurrentDelegatedSessions: 32,
+} as ProviderAdapter.ProviderAdapterV2["Service"];
+const swarmClaudeAdapter = {
+  ...adapter,
+  instanceId: swarmClaudeInstanceId,
+  driver: ProviderDriverKind.make("claudeAgent"),
+  maxConcurrentDelegatedSessions: 32,
+} as ProviderAdapter.ProviderAdapterV2["Service"];
+const swarmAntigravityAdapter = {
+  ...adapter,
+  instanceId: swarmAntigravityInstanceId,
+  driver: ProviderDriverKind.make("antigravity"),
+  maxConcurrentDelegatedSessions: 32,
+} as ProviderAdapter.ProviderAdapterV2["Service"];
+
 const database = SqliteTestkit.layerMemory;
 const settingsLayer = ServerSettings.layerTest({ continueThreadsAfterServerUpdate: false });
 const adapters = ProviderAdapterRegistryTestkit.layerFromAdapters([
@@ -173,6 +195,9 @@ const adapters = ProviderAdapterRegistryTestkit.layerFromAdapters([
   readOnlyAdapter,
   admissionAdapter,
   nestedAdapter,
+  swarmCodexAdapter,
+  swarmClaudeAdapter,
+  swarmAntigravityAdapter,
 ]);
 const harness = ProviderReplayHarness.layerWithRegistry({ name: "durable-wave" }, adapters, {
   databaseLayer: database,
@@ -6270,6 +6295,96 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         yield* finish(children[0]!, "failed");
         yield* finish(children[1]!, "cancelled");
         assert.deepEqual(yield* claimStarts, [children[limit + 1], children[limit + 2]]);
+      }),
+  );
+
+  it.effect(
+    "admits a 45-seat cross-family wave without queuing and queues only seats above a family's 32 cap",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        yield* (yield* ServerSettings.ServerSettingsService).updateSettings({
+          providerInstances: {
+            [swarmCodexInstanceId]: { driver: swarmCodexAdapter.driver, enabled: true },
+            [swarmClaudeInstanceId]: { driver: swarmClaudeAdapter.driver, enabled: true },
+            [swarmAntigravityInstanceId]: {
+              driver: swarmAntigravityAdapter.driver,
+              enabled: true,
+            },
+          },
+        });
+        const parent = yield* seed("cross-family-swarm");
+        const families = [
+          { instanceId: swarmCodexInstanceId, model: "gpt-5.4" },
+          { instanceId: swarmClaudeInstanceId, model: "claude-opus-4-6" },
+          { instanceId: swarmAntigravityInstanceId, model: "gemini-neon" },
+        ] as const;
+        const command = request(parent, "cross-family-45", "all_settled", 45);
+        const { wave } = yield* orchestrator.dispatch({
+          ...command,
+          manifest: {
+            ...command.manifest,
+            seats: command.manifest.seats.map((seat, index) => ({
+              ...seat,
+              modelSelection: families[Math.floor(index / 15)]!,
+            })),
+          },
+        });
+        const children: Array<ThreadId> = [];
+        for (let seatIndex = 0; seatIndex < 45; seatIndex++) {
+          children.push(childId(yield* launch(parent.threadId, wave!.waveId, seatIndex)));
+        }
+        const awaitingIn = (targets: ReadonlySet<ThreadId>) =>
+          outbox.listThreadsAwaitingDelegatedAdmission.pipe(
+            Effect.map((queued) => [...queued].filter((id) => targets.has(id))),
+          );
+        const firstSet = new Set(children);
+        assert.deepEqual(yield* awaitingIn(firstSet), []);
+
+        const claimStarts = (targets: ReadonlySet<ThreadId>) =>
+          Effect.gen(function* () {
+            const started: Array<ThreadId> = [];
+            while (true) {
+              const next = yield* outbox.claimNext({ workerId: "cross-family-test" });
+              if (Option.isNone(next)) return started;
+              if (
+                next.value.request.type === "provider-turn.start" &&
+                targets.has(next.value.threadId)
+              )
+                started.push(next.value.threadId);
+            }
+          });
+        assert.deepEqual([...(yield* claimStarts(firstSet))].sort(), [...children].sort());
+
+        // Overflowing one family past 32 queues only its excess seats; other families stay open.
+        const secondCommand = request(parent, "cross-family-overflow", "all_settled", 20);
+        const { wave: secondWave } = yield* orchestrator.dispatch({
+          ...secondCommand,
+          manifest: {
+            ...secondCommand.manifest,
+            seats: secondCommand.manifest.seats.map((seat, index) => ({
+              ...seat,
+              modelSelection: index < 19 ? families[1] : families[2],
+            })),
+          },
+        });
+        const secondChildren: Array<ThreadId> = [];
+        for (let seatIndex = 0; seatIndex < 20; seatIndex++) {
+          secondChildren.push(
+            childId(yield* launch(parent.threadId, secondWave!.waveId, seatIndex)),
+          );
+        }
+        const secondSet = new Set(secondChildren);
+        const secondClaude = secondChildren.slice(0, 19);
+        const secondAntigravity = secondChildren.slice(19);
+        // 15 Claude seats are already in flight, so 17 more admit (reaching 32) and 2 wait.
+        assert.deepEqual(yield* awaitingIn(secondSet), secondClaude.slice(17));
+        assert.deepEqual(
+          [...(yield* claimStarts(secondSet))].sort(),
+          [...secondClaude.slice(0, 17), ...secondAntigravity].sort(),
+        );
+        assert.deepEqual(yield* awaitingIn(secondSet), secondClaude.slice(17));
       }),
   );
 

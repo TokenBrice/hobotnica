@@ -19,6 +19,7 @@ Hobotnica runs Google's official Antigravity ACP agent (`AntigravityDriver`) on 
 - Use `/plan` for planning, `/compact` to summarize (if supported by your runtime), or `/clear` for a fresh session.
 - **Native goals**: Send `/goal <objective>` when supported by your runtime. Use `/stop` (or the stop button) to interrupt, then tell Antigravity to stop pursuing it before starting new work.
 - **Subagents**: Batched provider-native subagent activity appears read-only in the **Fleet Rail** (`Ctrl+D`).
+- **Max concurrent subagents**: Set `maxConcurrentDelegatedSessions` (`1`–`64`, default `32`) in the Antigravity instance config in `userdata/settings.json` to control how many delegated turns run at once on that instance. Excess seats wait durably in the outbox and show as **QUEUED** until a slot opens.
 - Antigravity creates empty `.gemini/skills` and `.agents/skills` directories in workspaces on start (untracked by Git).
 
 ### Skills and attachments

@@ -627,6 +627,9 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
         ),
       ),
       profileDirectory,
+      ...(settings.maxConcurrentDelegatedSessions === undefined
+        ? {}
+        : { maxConcurrentDelegatedSessions: settings.maxConcurrentDelegatedSessions }),
       onSessionStarted: (started, cwd, session) =>
         provider
           .onSessionStarted(started, cwd, session)

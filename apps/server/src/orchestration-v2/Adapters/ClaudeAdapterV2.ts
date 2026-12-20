@@ -89,6 +89,8 @@ import { resolveClaudeSdkExecutablePath } from "../../provider/Drivers/ClaudeExe
 import { expandHomePath } from "@hobotnica/provider-core/server/pathExpansion";
 import { ProviderAdapterDriverCreateError } from "@hobotnica/provider-core/server/adapterDriver";
 
+const CLAUDE_DEFAULT_MAX_CONCURRENT_DELEGATED_SESSIONS = 32;
+
 export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
   adapterOptions: ClaudeAdapterV2Options,
 ) {
@@ -96,6 +98,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
   return ProviderAdapter.ProviderAdapterV2.of({
     instanceId: adapterOptions.instanceId,
     driver: CLAUDE_PROVIDER,
+    maxConcurrentDelegatedSessions:
+      adapterOptions.settings.maxConcurrentDelegatedSessions ??
+      CLAUDE_DEFAULT_MAX_CONCURRENT_DELEGATED_SESSIONS,
     getCapabilities: Effect.fn("ClaudeAdapterV2.getCapabilities")(function () {
       return Effect.succeed(ClaudeProviderCapabilitiesV2);
     }),

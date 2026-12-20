@@ -85,6 +85,7 @@ import {
 } from "@hobotnica/provider-acp/server/adapter";
 
 const GROK_PROVIDER = grokClient.driverKind;
+const GROK_DEFAULT_MAX_CONCURRENT_DELEGATED_SESSIONS = 32;
 const DEFAULT_GROK_SETTINGS = Schema.decodeSync(GrokSettings)({});
 
 const GrokProviderCapabilitiesV2 = {
@@ -422,7 +423,7 @@ function makeGrokAcpAdapterFlavor(
 export const makeGrokAdapterV2 = Effect.fn("makeGrokAdapterV2")(function* (
   options: GrokAdapterV2Options,
 ) {
-  return yield* makeAcpAdapterV2({
+  const adapter = yield* makeAcpAdapterV2({
     instanceId: options.instanceId,
     flavor: makeGrokAcpAdapterFlavor(
       options,
@@ -434,6 +435,12 @@ export const makeGrokAdapterV2 = Effect.fn("makeGrokAdapterV2")(function* (
     ...(options.continuationRequests === undefined
       ? {}
       : { continuationRequests: options.continuationRequests }),
+  });
+  return ProviderAdapter.ProviderAdapterV2.of({
+    ...adapter,
+    maxConcurrentDelegatedSessions:
+      options.settings.maxConcurrentDelegatedSessions ??
+      GROK_DEFAULT_MAX_CONCURRENT_DELEGATED_SESSIONS,
   });
 });
 

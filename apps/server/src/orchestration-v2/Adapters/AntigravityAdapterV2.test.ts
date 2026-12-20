@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
+  AntigravitySettings,
   ChatFileAttachment,
   EnvironmentId,
   MessageId,
@@ -33,6 +34,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { ChildProcessSpawner } from "effect/process";
 import * as TestClock from "effect/testing/TestClock";
@@ -4098,6 +4100,48 @@ describe("AntigravityAdapterV2 update_steps checklist", () => {
         ["Skip c.txt", "skipped"],
         ["Check d.txt", "failed"],
       ]);
+    }).pipe(Effect.provide(layerSession)),
+  );
+});
+
+describe("AntigravityAdapterV2 maxConcurrentDelegatedSessions", () => {
+  const decodeSettings = Schema.decodeUnknownExit(AntigravitySettings);
+
+  it("omits the override by default and enforces the 1-64 integer range", () => {
+    const base = decodeSettings({});
+    assert.isTrue(Exit.isSuccess(base));
+    if (Exit.isSuccess(base)) {
+      assert.isFalse(Object.hasOwn(base.value, "maxConcurrentDelegatedSessions"));
+    }
+    for (const valid of [1, 32, 64]) {
+      const decoded = decodeSettings({ maxConcurrentDelegatedSessions: valid });
+      assert.isTrue(Exit.isSuccess(decoded));
+      if (Exit.isSuccess(decoded)) {
+        assert.equal(decoded.value.maxConcurrentDelegatedSessions, valid);
+      }
+    }
+    for (const invalid of [0, -1, 65, 1.5]) {
+      assert.isTrue(Exit.isFailure(decodeSettings({ maxConcurrentDelegatedSessions: invalid })));
+    }
+  });
+
+  it.effect("defaults adapter admission to 32 and honors a configured override", () =>
+    Effect.gen(function* () {
+      const selfInvocation = yield* resolveSelfInvocation();
+      const makeAdapter = (maxConcurrentDelegatedSessions?: number) =>
+        makeAntigravityAdapterV2({
+          instanceId: ProviderInstanceId.make("antigravity-admission-limit"),
+          selfInvocation,
+          makeRuntime: () => Effect.die("unused"),
+          withProcess: (_stop, task) => task,
+          defaultModel: Effect.undefined,
+          ...(maxConcurrentDelegatedSessions === undefined
+            ? {}
+            : { maxConcurrentDelegatedSessions }),
+        });
+
+      assert.equal((yield* makeAdapter()).maxConcurrentDelegatedSessions, 32);
+      assert.equal((yield* makeAdapter(64)).maxConcurrentDelegatedSessions, 64);
     }).pipe(Effect.provide(layerSession)),
   );
 });

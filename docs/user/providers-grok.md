@@ -22,6 +22,7 @@ Grok Build ACP sessions expose native X (Twitter) search tools when your account
 ## Capabilities and limits
 
 - Hobotnica discovers models and the reasoning effort levels (`reasoningEffort`) advertised by Grok Build.
+- **Max concurrent subagents**: Set `maxConcurrentDelegatedSessions` (`1`–`64`, default `32`) in the Grok instance config in `userdata/settings.json` to control how many delegated turns run at once on that instance. Excess seats wait durably in the outbox and show as **QUEUED** until a slot opens.
 - Grok supports **Supervised**, **Auto**, and **Full access**. **Auto-accept edits** (`auto-accept-edits`) runs as **Supervised**. [Permission modes](./permission-modes.md)
 - The **Plan** toggle is unavailable for Grok threads.
 - Background text generation, such as thread titles and commit messages, automatically falls back to another enabled provider. [Text generation models](./text-generation.md)

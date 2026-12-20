@@ -1,4 +1,8 @@
-import { CustomModelSetting, makeBinaryPathSetting } from "@hobotnica/contracts";
+import {
+  CustomModelSetting,
+  makeBinaryPathSetting,
+  makeMaxConcurrentDelegatedSessionsSetting,
+} from "@hobotnica/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -10,6 +14,7 @@ export const GrokSettings = Schema.Struct({
       description: "Path to the Grok CLI binary.",
     }),
   ),
+  maxConcurrentDelegatedSessions: makeMaxConcurrentDelegatedSessionsSetting(),
   customModels: Schema.Array(CustomModelSetting).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),

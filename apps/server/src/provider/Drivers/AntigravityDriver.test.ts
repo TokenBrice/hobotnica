@@ -1020,4 +1020,19 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         yield* h.assertClosed;
       }),
   );
+
+  it.effect("defaults delegated admission to 32 and honors maxConcurrentDelegatedSessions", () =>
+    Effect.gen(function* () {
+      const defaultHarness = yield* makeHarness({ enabled: false });
+      expect(defaultHarness.instance.orchestrationAdapter.maxConcurrentDelegatedSessions).toBe(32);
+      yield* defaultHarness.assertClosed;
+
+      const customHarness = yield* makeHarness({
+        enabled: false,
+        config: { maxConcurrentDelegatedSessions: 64 },
+      });
+      expect(customHarness.instance.orchestrationAdapter.maxConcurrentDelegatedSessions).toBe(64);
+      yield* customHarness.assertClosed;
+    }),
+  );
 });
