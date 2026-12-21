@@ -119,6 +119,54 @@ describe("compileClaudeModelSelection", () => {
     ).not.toHaveProperty("fastMode");
   });
 
+  it("compiles Claude Opus 5.6 and Sonnet 5.6 with medium default effort and model-specific flags", () => {
+    expect(compileClaudeModelSelection(selection("opus", []))).toMatchObject({
+      apiModelId: "claude-opus-5-6",
+      effort: "medium",
+      settings: { fastMode: false },
+    });
+    expect(
+      compileClaudeModelSelection(
+        selection("claude-opus-5-6", [
+          { id: "effort", value: "xhigh" },
+          { id: "ultracode", value: true },
+          { id: "fastMode", value: true },
+          { id: "thinking", value: false },
+        ]),
+      ),
+    ).toMatchObject({
+      apiModelId: "claude-opus-5-6",
+      effort: "xhigh",
+      settings: { fastMode: true, ultracode: true },
+    });
+    expect(
+      compileClaudeModelSelection(selection("claude-opus-5-6", [{ id: "thinking", value: false }]))
+        .settings,
+    ).not.toHaveProperty("alwaysThinkingEnabled");
+
+    expect(compileClaudeModelSelection(selection("sonnet", []))).toMatchObject({
+      apiModelId: "claude-sonnet-5-6",
+      effort: "medium",
+      settings: {},
+    });
+    const sonnetCompiled = compileClaudeModelSelection(
+      selection("claude-sonnet-5-6", [
+        { id: "effort", value: "ultrathink" },
+        { id: "ultracode", value: true },
+        { id: "fastMode", value: true },
+        { id: "thinking", value: false },
+      ]),
+    );
+    expect(sonnetCompiled).toMatchObject({
+      apiModelId: "claude-sonnet-5-6",
+      effort: "medium",
+      promptEffort: "ultrathink",
+      settings: { ultracode: true },
+    });
+    expect(sonnetCompiled.settings).not.toHaveProperty("fastMode");
+    expect(sonnetCompiled.settings).not.toHaveProperty("alwaysThinkingEnabled");
+  });
+
   it.each(["gateway-route", "gateway-route[1m]"])(
     "keeps explicit effort, fastMode, and thinking for %s outside the local catalog",
     (model) => {

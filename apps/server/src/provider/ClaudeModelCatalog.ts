@@ -320,13 +320,38 @@ function isVersionSupported(
   );
 }
 
+/** Used only when the catalog's default model requires a newer Claude Code CLI than installed. */
+const PREFERRED_DEFAULT_CLAUDE_MODELS: ReadonlyArray<string> = [
+  "claude-opus-5-6",
+  "claude-opus-5-5",
+  "claude-opus-5",
+  "claude-opus-4-8",
+  "claude-opus-4-7",
+  "claude-opus-4-6",
+  "claude-opus-4-5",
+];
+
 export function resolveClaudeModelsForVersion(
   catalog: ClaudeModelCatalog,
   version: string | null | undefined,
 ): ReadonlyArray<ClaudeCatalogModel["model"]> {
-  return catalog.models
+  const models = catalog.models
     .filter((entry) => isVersionSupported(entry.compatibility, version))
     .map((entry) => entry.model);
+  if (
+    models.length === 0 ||
+    !catalog.models.some((entry) => entry.model.isDefault) ||
+    models.some((model) => model.isDefault)
+  ) {
+    return models;
+  }
+  const fallbackSlug = PREFERRED_DEFAULT_CLAUDE_MODELS.find((slug) =>
+    models.some((model) => model.slug === slug),
+  );
+  if (fallbackSlug === undefined) return models;
+  return models.map((model) =>
+    model.slug === fallbackSlug ? { ...model, isDefault: true } : model,
+  );
 }
 
 export function resolveClaudeUpdateRequiredModels(

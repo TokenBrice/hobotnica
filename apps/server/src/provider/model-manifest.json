@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-18T18:00:00Z",
+  "updatedAt": "2026-12-21T20:00:00Z",
   "compatibility": [
     {
       "driver": "codex",
@@ -15,7 +15,7 @@
     {
       "driver": "claudeAgent",
       "hobotnicaRange": ">=0.0.42",
-      "recommendedRange": ">=2.1.301",
+      "recommendedRange": ">=2.1.354",
       "ranges": [
         { "range": ">=2.1.280", "status": "supported" },
         { "range": ">=2.1.111 <2.1.280", "status": "graceful" },
@@ -50,7 +50,7 @@
       "gpt-daybreak-blue-latest",
       "gpt-daybreak-red-latest"
     ],
-    "claudeAgent": ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
+    "claudeAgent": ["claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"],
     "deepseek": ["deepseek-flash"],
     "antigravity": [
       "gemini-4-neon",
@@ -135,7 +135,7 @@
     },
     "claudeAgent": {
       "defaults": {
-        "chat": "claude-opus-5-5"
+        "chat": "claude-opus-5-6"
       },
       "profiles": {
         "fable-5-2": {
@@ -245,6 +245,38 @@
                 "ultracode": "xhigh",
                 "ultrathink": null
               },
+              "fixedContextWindowTokens": 1000000
+            }
+          }
+        },
+        "opus-5-6": {
+          "capabilities": {
+            "optionDescriptors": [
+              {
+                "id": "effort",
+                "label": "Reasoning",
+                "type": "select",
+                "options": [
+                  { "id": "low", "label": "Low" },
+                  { "id": "medium", "label": "Medium", "isDefault": true },
+                  { "id": "high", "label": "High" },
+                  { "id": "xhigh", "label": "Extra High" },
+                  { "id": "max", "label": "Max" },
+                  {
+                    "id": "ultracode",
+                    "label": "Ultracode",
+                    "description": "xhigh effort plus multi-agent workflow orchestration"
+                  },
+                  { "id": "ultrathink", "label": "Ultrathink" }
+                ],
+                "promptInjectedValues": ["ultrathink"]
+              },
+              { "id": "fastMode", "label": "Fast Mode", "type": "boolean" }
+            ]
+          },
+          "adapter": {
+            "claudeCode": {
+              "effortMap": { "ultracode": "xhigh", "ultrathink": null },
               "fixedContextWindowTokens": 1000000
             }
           }
@@ -607,6 +639,37 @@
             }
           }
         },
+        "sonnet-5-6": {
+          "capabilities": {
+            "optionDescriptors": [
+              {
+                "id": "effort",
+                "label": "Reasoning",
+                "type": "select",
+                "options": [
+                  { "id": "low", "label": "Low" },
+                  { "id": "medium", "label": "Medium", "isDefault": true },
+                  { "id": "high", "label": "High" },
+                  { "id": "xhigh", "label": "Extra High" },
+                  { "id": "max", "label": "Max" },
+                  {
+                    "id": "ultracode",
+                    "label": "Ultracode",
+                    "description": "xhigh effort plus multi-agent workflow orchestration"
+                  },
+                  { "id": "ultrathink", "label": "Ultrathink" }
+                ],
+                "promptInjectedValues": ["ultrathink"]
+              }
+            ]
+          },
+          "adapter": {
+            "claudeCode": {
+              "effortMap": { "ultracode": "xhigh", "ultrathink": null },
+              "fixedContextWindowTokens": 1000000
+            }
+          }
+        },
         "sonnet-5-5": {
           "capabilities": {
             "optionDescriptors": [
@@ -774,20 +837,22 @@
       },
       "models": [
         {
-          "slug": "claude-opus-5-5",
-          "name": "Claude Opus 5.5",
-          "aliases": ["opus", "opus-5.5", "claude-opus-5.5"],
+          "slug": "claude-opus-5-6",
+          "name": "Claude Opus 5.6",
+          "aliases": ["opus", "opus-5.6", "claude-opus-5.6"],
           "status": "current",
-          "profile": "opus-5-5",
-          "adapter": { "claudeCode": { "minVersion": "2.1.280" } }
+          "releasedAt": "2026-12-21",
+          "profile": "opus-5-6",
+          "adapter": { "claudeCode": { "minVersion": "2.1.354" } }
         },
         {
-          "slug": "claude-sonnet-5-5",
-          "name": "Claude Sonnet 5.5",
-          "aliases": ["sonnet", "sonnet-5.5", "claude-sonnet-5.5"],
+          "slug": "claude-sonnet-5-6",
+          "name": "Claude Sonnet 5.6",
+          "aliases": ["sonnet", "sonnet-5.6", "claude-sonnet-5.6"],
           "status": "current",
-          "profile": "sonnet-5-5",
-          "adapter": { "claudeCode": { "minVersion": "2.1.284" } }
+          "releasedAt": "2026-12-21",
+          "profile": "sonnet-5-6",
+          "adapter": { "claudeCode": { "minVersion": "2.1.354" } }
         },
         {
           "slug": "claude-fable-5-2",
@@ -796,6 +861,31 @@
           "status": "current",
           "profile": "fable-5-2",
           "adapter": { "claudeCode": { "minVersion": "2.1.321" } }
+        },
+        {
+          "slug": "claude-haiku-5-5",
+          "name": "Claude Haiku 5.5",
+          "aliases": ["haiku", "haiku-5.5", "claude-haiku-5.5"],
+          "status": "current",
+          "releasedAt": "2026-10-07",
+          "profile": "haiku-5-5",
+          "adapter": { "claudeCode": { "minVersion": "2.1.293" } }
+        },
+        {
+          "slug": "claude-opus-5-5",
+          "name": "Claude Opus 5.5",
+          "aliases": ["opus-5.5", "claude-opus-5.5"],
+          "status": "legacy",
+          "profile": "opus-5-5",
+          "adapter": { "claudeCode": { "minVersion": "2.1.280" } }
+        },
+        {
+          "slug": "claude-sonnet-5-5",
+          "name": "Claude Sonnet 5.5",
+          "aliases": ["sonnet-5.5", "claude-sonnet-5.5"],
+          "status": "legacy",
+          "profile": "sonnet-5-5",
+          "adapter": { "claudeCode": { "minVersion": "2.1.284" } }
         },
         {
           "slug": "claude-fable-5-1",
@@ -882,15 +972,6 @@
           "aliases": ["sonnet-4.6", "claude-sonnet-4.6", "claude-sonnet-4-6-20251117"],
           "status": "legacy",
           "profile": "sonnet-4-6"
-        },
-        {
-          "slug": "claude-haiku-5-5",
-          "name": "Claude Haiku 5.5",
-          "aliases": ["haiku", "haiku-5.5", "claude-haiku-5.5"],
-          "status": "current",
-          "releasedAt": "2026-10-07",
-          "profile": "haiku-5-5",
-          "adapter": { "claudeCode": { "minVersion": "2.1.293" } }
         },
         {
           "slug": "claude-haiku-4-5",

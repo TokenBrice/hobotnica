@@ -192,4 +192,55 @@ describe("resolveProviderCatalog", () => {
     });
     assert.deepStrictEqual(orchestrator?.capabilities, { optionDescriptors: [] });
   });
+
+  it("adopts Claude Opus 5.6 and Sonnet 5.6 as current defaults and moves 5.5 to legacy", () => {
+    const claudeCatalog = ModelManifest.resolveProviderCatalog(
+      ModelManifest.BUNDLED_MODEL_MANIFEST,
+      ProviderDriverKind.make("claudeAgent"),
+      Date.parse("2026-12-21T20:00:00Z"),
+    );
+    assert.isNotNull(claudeCatalog);
+    assert.strictEqual(claudeCatalog.defaultChatModel, "claude-opus-5-6");
+    const currentClaude = ModelManifest.BUNDLED_MODEL_MANIFEST.currentModels["claudeAgent"];
+    assert.isDefined(currentClaude);
+    assert.include(currentClaude, "claude-opus-5-6");
+    assert.include(currentClaude, "claude-sonnet-5-6");
+    assert.notInclude(currentClaude, "claude-opus-5-5");
+    assert.notInclude(currentClaude, "claude-sonnet-5-5");
+
+    const opus56 = claudeCatalog.models.find((model) => model.slug === "claude-opus-5-6");
+    const sonnet56 = claudeCatalog.models.find((model) => model.slug === "claude-sonnet-5-6");
+    const opus55 = claudeCatalog.models.find((model) => model.slug === "claude-opus-5-5");
+    const sonnet55 = claudeCatalog.models.find((model) => model.slug === "claude-sonnet-5-5");
+
+    assert.deepInclude(opus56, { status: "current", badge: "new" });
+    assert.deepInclude(sonnet56, { status: "current", badge: "new" });
+    assert.include(opus56?.aliases ?? [], "opus");
+    assert.include(sonnet56?.aliases ?? [], "sonnet");
+    assert.strictEqual(opus55?.status, "legacy");
+    assert.strictEqual(sonnet55?.status, "legacy");
+    assert.notInclude(opus55?.aliases ?? [], "opus");
+    assert.notInclude(sonnet55?.aliases ?? [], "sonnet");
+
+    // Current models come before legacy models in flat model dropdowns.
+    const firstLegacyIndex = claudeCatalog.models.findIndex((model) => model.status === "legacy");
+    const lastCurrentIndex = claudeCatalog.models.findLastIndex(
+      (model) => model.status === "current",
+    );
+    assert.isAbove(firstLegacyIndex, lastCurrentIndex);
+
+    const effortDefaultOf = (entry: typeof opus56) => {
+      const effort = entry?.capabilities?.optionDescriptors?.find((d) => d.id === "effort");
+      return effort?.type === "select"
+        ? effort.options.find((choice) => choice.isDefault)?.id
+        : undefined;
+    };
+    const optionIdsOf = (entry: typeof opus56) =>
+      entry?.capabilities?.optionDescriptors?.map((descriptor) => descriptor.id) ?? [];
+
+    assert.strictEqual(effortDefaultOf(opus56), "medium");
+    assert.strictEqual(effortDefaultOf(sonnet56), "medium");
+    assert.deepStrictEqual(optionIdsOf(opus56), ["effort", "fastMode"]);
+    assert.deepStrictEqual(optionIdsOf(sonnet56), ["effort"]);
+  });
 });

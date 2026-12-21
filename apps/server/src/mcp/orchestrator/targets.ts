@@ -667,7 +667,7 @@ export const makeTargets = (
       requestedModel ??
       (instanceId === inheritedSelection.instanceId
         ? inheritedSelection.model
-        : provider.models[0]?.slug);
+        : (provider.models.find((candidate) => candidate.isDefault) ?? provider.models[0])?.slug);
     if (model === undefined) {
       return yield* failure(
         "model_unavailable",

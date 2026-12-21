@@ -169,6 +169,78 @@ describe("Claude model catalog", () => {
       ),
       "claude-fable-5-2",
     );
+
+    // Claude Opus 5.6 and Sonnet 5.6 require Claude Code 2.1.354; older CLIs fall back to Opus 5.5.
+    const pre56Models = resolveClaudeModelsForVersion(BUNDLED_CLAUDE_MODEL_CATALOG, "2.1.353");
+    assert.notInclude(
+      pre56Models.map((model) => model.slug),
+      "claude-opus-5-6",
+    );
+    assert.notInclude(
+      pre56Models.map((model) => model.slug),
+      "claude-sonnet-5-6",
+    );
+    assert.strictEqual(pre56Models.find((model) => model.isDefault)?.slug, "claude-opus-5-5");
+    assert.deepStrictEqual(
+      resolveClaudeUpdateRequiredModels(BUNDLED_CLAUDE_MODEL_CATALOG, "2.1.353").map(
+        ({ slug, minVersion }) => ({ slug, minVersion }),
+      ),
+      [
+        { slug: "claude-opus-5-6", minVersion: "2.1.354" },
+        { slug: "claude-sonnet-5-6", minVersion: "2.1.354" },
+      ],
+    );
+    assert.strictEqual(
+      formatClaudeVersionUpgradeMessage(BUNDLED_CLAUDE_MODEL_CATALOG, "2.1.353"),
+      "Claude Code v2.1.353 is too old for Claude Opus 5.6. Upgrade to v2.1.354 or newer to access it.",
+    );
+
+    const models56 = resolveClaudeModelsForVersion(BUNDLED_CLAUDE_MODEL_CATALOG, "2.1.354");
+    assert.strictEqual(models56.find((model) => model.isDefault)?.slug, "claude-opus-5-6");
+    assert.include(
+      models56.map((model) => model.slug),
+      "claude-sonnet-5-6",
+    );
+    assert.strictEqual(models56.find((model) => model.slug === "claude-opus-5-5")?.isLegacy, true);
+    assert.strictEqual(
+      models56.find((model) => model.slug === "claude-sonnet-5-5")?.isLegacy,
+      true,
+    );
+    assert.deepStrictEqual(
+      resolveClaudeUpdateRequiredModels(BUNDLED_CLAUDE_MODEL_CATALOG, "2.1.354"),
+      [],
+    );
+    assert.isUndefined(formatClaudeVersionUpgradeMessage(BUNDLED_CLAUDE_MODEL_CATALOG, "2.1.354"));
+    assert.strictEqual(
+      resolveClaudeModelSlug(BUNDLED_CLAUDE_MODEL_CATALOG, "opus"),
+      "claude-opus-5-6",
+    );
+    assert.strictEqual(
+      resolveClaudeModelSlug(BUNDLED_CLAUDE_MODEL_CATALOG, "sonnet"),
+      "claude-sonnet-5-6",
+    );
+    assert.strictEqual(
+      resolveClaudeModelSlug(BUNDLED_CLAUDE_MODEL_CATALOG, "opus-5.5"),
+      "claude-opus-5-5",
+    );
+    assert.strictEqual(
+      resolveClaudeModelSlug(BUNDLED_CLAUDE_MODEL_CATALOG, "sonnet-5.5"),
+      "claude-sonnet-5-5",
+    );
+    assert.strictEqual(
+      resolveClaudeCatalogContextWindowTokens(BUNDLED_CLAUDE_MODEL_CATALOG, {
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        model: "claude-opus-5-6",
+      }),
+      1_000_000,
+    );
+    assert.strictEqual(
+      resolveClaudeCatalogContextWindowTokens(BUNDLED_CLAUDE_MODEL_CATALOG, {
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        model: "claude-sonnet-5-6",
+      }),
+      1_000_000,
+    );
   });
 
   it("resolves aliases and declarative adapter mappings", () => {
@@ -282,15 +354,16 @@ describe("Claude model catalog", () => {
 
     // Bedrock with ANTHROPIC_DEFAULT_*_MODEL and an availableModels allowlist of their ids.
     const configuredBedrock = withClaudeCodeModelRoutes(BUNDLED_CLAUDE_MODEL_CATALOG, [
-      { value: "default", resolvedModel: "global.anthropic.claude-opus-5-5" },
-      { value: "sonnet", resolvedModel: "global.anthropic.claude-sonnet-5-5[1m]" },
-      { value: "opus", resolvedModel: "global.anthropic.claude-opus-5-5" },
+      { value: "default", resolvedModel: "global.anthropic.claude-opus-5-6" },
+      { value: "sonnet", resolvedModel: "global.anthropic.claude-sonnet-5-6[1m]" },
+      { value: "opus", resolvedModel: "global.anthropic.claude-opus-5-6" },
       { value: "haiku", resolvedModel: "global.anthropic.claude-haiku-5-5" },
     ]);
     assert.strictEqual(apiModel(configuredBedrock, "claude-haiku-5-5"), "haiku");
     assert.strictEqual(apiModel(configuredBedrock, "haiku-5.5"), "haiku");
-    assert.strictEqual(apiModel(configuredBedrock, "claude-sonnet-5-5"), "sonnet");
-    assert.strictEqual(apiModel(configuredBedrock, "claude-opus-5-5"), "opus");
+    assert.strictEqual(apiModel(configuredBedrock, "claude-sonnet-5-6"), "sonnet");
+    assert.strictEqual(apiModel(configuredBedrock, "claude-opus-5-6"), "opus");
+    assert.strictEqual(apiModel(configuredBedrock, "claude-opus-5-5"), "claude-opus-5-5");
     assert.strictEqual(apiModel(configuredBedrock, "claude-opus-5"), "claude-opus-5");
 
     // Bedrock with no model settings: Claude Code's `haiku` is Haiku 4.5 there.
