@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-21
+
+Hobotnica 0.5.2 adopts Claude Opus 5.6 and Claude Sonnet 5.6 as the default/current Claude lineup and extends configurable delegated concurrency (`maxConcurrentDelegatedSessions`) to Claude, Antigravity, and Grok.
+
+> Upgrading from `v0.5.1` requires no SQLite schema migrations or configuration changes.
+
+### Added
+
+- **Claude Opus 5.6 & Sonnet 5.6 support:** added `claude-opus-5-6` and `claude-sonnet-5-6` (`releasedAt` `2026-12-21`, requiring Claude Code `>=2.1.354`) with `medium` default effort, `ultracode` / `ultrathink`, 1M context window, and `fastMode` on Opus 5.6; promoted `claude-opus-5-6` as the default Claude chat model and moved bare `opus`/`sonnet` aliases to 5.6 while moving `claude-opus-5-5` and `claude-sonnet-5-5` to legacy.
+- **Configurable Claude, Antigravity, and Grok delegated concurrency:** added `maxConcurrentDelegatedSessions` (`1`–`64`, default `32`) to Claude, Antigravity, and Grok provider settings and adapters, documented in `docs/user/providers-claude.md`, `docs/user/providers-antigravity.md`, and `docs/user/providers-grok.md`. Excess seats wait durably in the outbox and show as **QUEUED** until a slot opens.
+
+### Changed
+
+- **Version-safe Claude default fallback & cross-provider delegation default:** `resolveClaudeModelsForVersion` falls back `isDefault` to the newest supported Opus predecessor (such as `claude-opus-5-5`) when the installed Claude Code CLI is older than `2.1.354`, and cross-provider delegation without an explicit model now prefers the target provider's `isDefault` model over its first listed entry.
+
 ## [0.5.1] - 2026-12-19
 
 Hobotnica 0.5.1 surfaces admission-waiting delegated seats as `QUEUED`, adds configurable Codex delegated concurrency, adopts Gemini Helium for Antigravity, and fixes unprobed Antigravity model options and effort selectors.
@@ -792,7 +807,8 @@ Hobotnica now puts approvals, failures and blocking reviews first when you retur
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.5.2...HEAD
+[0.5.2]: https://github.com/TokenBrice/hobotnica/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/TokenBrice/hobotnica/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/TokenBrice/hobotnica/compare/v0.4.9...v0.5.0
 [0.4.9]: https://github.com/TokenBrice/hobotnica/compare/v0.4.8...v0.4.9
