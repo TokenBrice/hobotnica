@@ -5,6 +5,7 @@ import type {
 import {
   CommandId,
   type EnvironmentId,
+  type NodeId,
   OrchestratorMcpFailure,
   type ProjectId,
   type ProviderInstanceId,
@@ -71,7 +72,7 @@ export const delegatedThreadReadCandidates = (threadId: ThreadId, environmentId:
  * only names a live thread the caller could read by its full id. Ids from another
  * machine miss here too. The link hint is static: listing links probes peers.
  */
-export const threadNotFound = Effect.fn("OrchestratorMcpService.threadNotFound")(function* (
+const threadNotFound = Effect.fn("OrchestratorMcpService.threadNotFound")(function* (
   threads: Pick<ThreadManagement.ThreadManagementService["Service"], "getThreadShell">,
   scope: McpInvocationContext.McpInvocationScope,
   threadId: ThreadId,
@@ -97,6 +98,115 @@ export const threadNotFound = Effect.fn("OrchestratorMcpService.threadNotFound")
     message: `${message}${mcpHint}`,
   });
 });
+
+type LineageThread = Pick<OrchestrationV2ThreadShell, "id" | "lineage" | "forkedFrom">;
+type LineageReads = Pick<
+  ThreadManagement.ThreadManagementService["Service"],
+  "getThreadShell" | "getThreadRecords" | "getWave"
+>;
+
+/** `WaveCoordinator` names each notice's message `message:<waveId>:<seat or final>`. */
+export const WAVE_NOTICE_MESSAGE_PREFIX = "message:";
+
+export interface SiblingSeats {
+  /** Whether the caller works for a wave seat that has siblings. */
+  readonly exist: boolean;
+  readonly threadIds: ReadonlySet<ThreadId>;
+  readonly taskIds: ReadonlySet<NodeId>;
+  readonly waveIds: ReadonlySet<string>;
+  /** Whether a thread is a sibling seat, or one of its forks and delegates. */
+  readonly isSibling: (
+    target: Pick<LineageThread, "id" | "lineage">,
+  ) => Effect.Effect<boolean, OrchestratorMcpFailure>;
+}
+
+/**
+ * Security boundary (SECURITY.md, "Delegated wave controls"): a wave seat cannot reach its
+ * sibling seats. Both sides are followed up their lineage, so a seat's own helpers stay bound by
+ * the rule and a sibling's forks and delegates stay covered by it.
+ */
+export const siblingSeats = Effect.fn("mcp.siblingSeats")(function* (
+  threads: LineageReads,
+  caller: LineageThread | undefined,
+  mapError: (error: unknown) => OrchestratorMcpFailure = unavailable,
+) {
+  const threadIds = new Set<ThreadId>();
+  const taskIds = new Set<NodeId>();
+  const waveIds = new Set<string>();
+  const parents = new Map<ThreadId, ThreadId | null>();
+  const loadShell = (threadId: ThreadId) =>
+    threads.getThreadShell(threadId).pipe(Effect.mapError(mapError));
+  let next: LineageThread | null | undefined = caller;
+  while (next != null && !parents.has(next.id)) {
+    const current: LineageThread = next;
+    const { id, lineage, forkedFrom } = current;
+    const parentId = lineage.parentThreadId;
+    parents.set(id, parentId);
+    if (parentId === null) break;
+    if (lineage.relationshipToParent === "subagent" && forkedFrom?.type === "node") {
+      const { nodeId } = forkedFrom;
+      // A dispatcher holds thousands of tasks, each with its full prompt; read only this one.
+      const { subagents } = yield* threads
+        .getThreadRecords(parentId, ["subagents"], { subagentIds: [nodeId] })
+        .pipe(Effect.mapError(mapError));
+      const waveId = subagents.find((task) => task.id === nodeId)?.waveId;
+      const wave =
+        waveId === undefined
+          ? undefined
+          : yield* threads.getWave(parentId, waveId).pipe(Effect.mapError(mapError));
+      for (const { thread_id: seat, task_id: task } of wave?.members ?? []) {
+        if (seat === id || task === nodeId) continue;
+        // A seat that has not launched has neither, but the dispatcher's timeline holds its brief.
+        if (waveId !== undefined) waveIds.add(waveId);
+        if (seat != null) threadIds.add(seat);
+        if (task != null) taskIds.add(task);
+      }
+    }
+    next = yield* loadShell(parentId);
+  }
+  const isSibling = Effect.fnUntraced(function* (target: Pick<LineageThread, "id" | "lineage">) {
+    if (threadIds.size === 0) return false;
+    parents.set(target.id, target.lineage.parentThreadId);
+    const seen = new Set<ThreadId>();
+    let threadId: ThreadId | null = target.id;
+    while (threadId !== null && !seen.has(threadId)) {
+      if (threadIds.has(threadId)) return true;
+      seen.add(threadId);
+      if (!parents.has(threadId)) {
+        const shell: OrchestrationV2ThreadShell | null = yield* loadShell(threadId);
+        parents.set(threadId, shell?.lineage.parentThreadId ?? null);
+      }
+      threadId = parents.get(threadId) ?? null;
+    }
+    return false;
+  });
+  return { exist: waveIds.size > 0, threadIds, taskIds, waveIds, isSibling } satisfies SiblingSeats;
+});
+
+/** A refused sibling reads as a thread that does not exist, near-miss suggestions included. */
+export const targetNotFound = (
+  threads: Pick<LineageReads, "getThreadShell">,
+  scope: McpInvocationContext.McpInvocationScope,
+  siblings: Pick<SiblingSeats, "isSibling">,
+  threadId: ThreadId,
+  message = "The thread was not found.",
+) =>
+  threadNotFound(
+    {
+      getThreadShell: (candidate) =>
+        threads.getThreadShell(candidate).pipe(
+          Effect.flatMap((shell) =>
+            shell === null
+              ? Effect.succeed(null)
+              : siblings.isSibling(shell).pipe(Effect.map((sibling) => (sibling ? null : shell))),
+          ),
+          Effect.orElseSucceed(() => null),
+        ),
+    },
+    scope,
+    threadId,
+    message,
+  );
 
 export const unavailable = () =>
   new OrchestratorMcpFailure({
@@ -301,13 +411,13 @@ export const readThread = Effect.fn("mcp.readThread")(function* <
   const context = yield* readCaller();
   const targetId = yield* resolveThreadId(context, threadId);
   const shell = yield* context.threads.getThreadShell(targetId).pipe(Effect.mapError(unavailable));
-  if (shell === null || shell.deletedAt !== null) {
-    return yield* threadNotFound(
-      context.threads,
-      context.scope,
-      targetId,
-      "The thread was not found.",
-    );
+  // A caller is never its own sibling.
+  const siblings = yield* siblingSeats(
+    context.threads,
+    targetId === context.caller?.id ? undefined : context.caller,
+  );
+  if (shell === null || shell.deletedAt !== null || (yield* siblings.isSibling(shell))) {
+    return yield* targetNotFound(context.threads, context.scope, siblings, targetId);
   }
   const projection = yield* context.threads
     .getProjectThreadRecords({ projectId: shell.projectId, threadId: targetId }, fields, {

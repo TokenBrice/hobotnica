@@ -159,6 +159,8 @@ function makeLink(
 
 interface HarnessOptions {
   readonly thread?: PullRequestTestThread | null;
+  /** Calls as a wave seat, with its siblings readable by the engine. */
+  readonly wave?: true;
   readonly project?: OrchestrationProjectShell | null;
   readonly reject?: (command: OrchestrationCommand) => string | null;
   readonly projects?: ReadonlyArray<OrchestrationProjectShell>;
@@ -201,6 +203,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
           ),
         ),
       dispatch,
+      ...(options.wave ? McpToolAccessTestkit.waveFixtureReads : {}),
     }),
     Layer.mock(PullRequestService.PullRequestService)({
       addressedProject: () => Effect.succeed(project ?? undefined),
@@ -236,7 +239,17 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       Effect.map(
         (chunk) => chunk.at(-1)!.result as Tool.Success<(typeof PullRequestsToolkit.tools)[Name]>,
       ),
-      Effect.provideService(McpInvocationContext.McpInvocationContext, invocation(capabilities)),
+      Effect.provideService(McpInvocationContext.McpInvocationContext, {
+        ...invocation(capabilities),
+        ...(options.wave
+          ? {
+              thread: {
+                ...invocation(capabilities).thread!,
+                threadId: McpToolAccessTestkit.waveFixture.caller.id,
+              },
+            }
+          : {}),
+      }),
       Effect.provide(layerDependencies),
     );
   return { commands, call, layerDependencies, thread };
@@ -255,6 +268,26 @@ describe("pull request toolkit handlers", () => {
         threadId: THREAD_ID,
       });
       expect(yield* Ref.get(harness.commands)).toEqual([]);
+    }),
+  );
+
+  it.effect("a wave seat reads a sibling's pull requests as a missing thread's", () =>
+    Effect.gen(function* () {
+      const { dispatcher, sibling, siblingFork } = McpToolAccessTestkit.waveFixture;
+      const harness = yield* makeHarness({ wave: true });
+      for (const threadId of [
+        sibling.id,
+        siblingFork.id,
+        ThreadId.make("wave-sibling-fork"),
+        ThreadId.make("missing"),
+      ]) {
+        const error = yield* harness
+          .call("list_thread_pull_requests", { threadId })
+          .pipe(Effect.flip);
+        expect(error).toMatchObject({ code: "thread_not_found" });
+        expect(error.message).toBe(`Thread ${threadId} was not found.`);
+      }
+      yield* harness.call("list_thread_pull_requests", { threadId: dispatcher.id });
     }),
   );
 

@@ -51,7 +51,7 @@ import {
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as McpClientInput from "./McpClientInput.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
-import { threadNotFound } from "./threadAccess.ts";
+import { siblingSeats, targetNotFound, unavailable } from "./threadAccess.ts";
 import {
   type ListThreadPullRequestsResult,
   PullRequestCursorInvalidError,
@@ -407,6 +407,17 @@ const make = Effect.gen(function* () {
       Effect.map((uuid) => CommandId.make(`server:${tag}:${threadId}:${uuid}`)),
     );
 
+  const callerSiblings = Effect.fn("PullRequestsToolkit.callerSiblings")(function* (
+    scope: McpInvocationContext.McpInvocationScope,
+    target: ThreadId,
+  ) {
+    const caller =
+      scope.thread === undefined || scope.thread.threadId === target
+        ? null
+        : yield* engine.getThreadShell(scope.thread.threadId).pipe(Effect.mapError(unavailable));
+    return yield* siblingSeats(engine, caller ?? undefined);
+  });
+
   const requireThread = Effect.fn("PullRequestsToolkit.requireThread")(function* (
     Failure:
       | typeof PullRequestLinkFailedError
@@ -424,8 +435,19 @@ const make = Effect.gen(function* () {
       Effect.map(Option.fromNullishOr),
       Effect.mapError((cause) => new Failure({ cause })),
     );
-    if (Option.isNone(thread) || thread.value.deletedAt !== null) {
-      return yield* threadNotFound(engine, scope, threadId, `Thread ${threadId} was not found.`);
+    const siblings = yield* callerSiblings(scope, threadId);
+    if (
+      Option.isNone(thread) ||
+      thread.value.deletedAt !== null ||
+      (yield* siblings.isSibling(thread.value))
+    ) {
+      return yield* targetNotFound(
+        engine,
+        scope,
+        siblings,
+        threadId,
+        `Thread ${threadId} was not found.`,
+      );
     }
     return thread.value;
   });
@@ -464,7 +486,11 @@ const make = Effect.gen(function* () {
         Effect.map((result) => ({ ...result, ...watchFeedback(result) })),
         Effect.catchTags({
           PullRequestWatchThreadNotFoundError: (error) =>
-            threadNotFound(engine, scope, error.threadId, error.message),
+            callerSiblings(scope, error.threadId).pipe(
+              Effect.flatMap((siblings) =>
+                targetNotFound(engine, scope, siblings, error.threadId, error.message),
+              ),
+            ),
         }),
       );
   });

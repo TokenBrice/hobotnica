@@ -23,6 +23,7 @@ import * as IssueService from "../../../issue/IssueService.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import { OrchestratorProjectionError } from "../../../orchestration-v2/orchestrator/errors.ts";
 import * as ThreadIssueService from "../../../orchestration-v2/ThreadIssueService.ts";
+import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import { v2PullRequestThread } from "../../../orchestration-v2/testkit/pullRequestFixtures.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -143,12 +144,14 @@ const makeHarness = Effect.fn("makeIssuesToolkitHarness")(function* (
   issues: ReadonlyArray<ThreadIssueLink> = [],
   issueLayer?: Layer.Layer<IssueService.IssueService>,
   overrides: Partial<ThreadIssueService.ThreadIssueService["Service"]> = {},
+  wave = false,
 ) {
   const links = yield* Ref.make<ReadonlyArray<ThreadIssueService.LinkThreadIssueInput>>([]);
   const layerDependencies = Layer.mergeAll(
     projectLayer,
     Layer.mock(Orchestrator.OrchestratorV2)({
       getThreadShell: (id) => Effect.succeed(id === THREAD_ID ? makeThread(issues) : null),
+      ...(wave ? McpToolAccessTestkit.waveFixtureReads : {}),
     }),
     issueLayer ??
       Layer.mock(IssueService.IssueService)({
@@ -180,7 +183,9 @@ const makeHarness = Effect.fn("makeIssuesToolkitHarness")(function* (
       linkedThreads: () => Effect.succeed({ threads: [] }),
       ...overrides,
     }),
-    McpToolAccessTestkit.liveThreadsLayer,
+    wave
+      ? Layer.mock(ThreadManagement.ThreadManagementService)(McpToolAccessTestkit.waveFixtureReads)
+      : McpToolAccessTestkit.liveThreadsLayer,
   );
   const toolkit = yield* IssuesToolkit.pipe(
     Effect.provide(
@@ -204,6 +209,14 @@ const makeHarness = Effect.fn("makeIssuesToolkitHarness")(function* (
       Effect.provideService(McpInvocationContext.McpInvocationContext, {
         ...invocation(capabilities),
         ...(external ? { thread: undefined } : {}),
+        ...(wave
+          ? {
+              thread: {
+                ...invocation(capabilities).thread!,
+                threadId: McpToolAccessTestkit.waveFixture.caller.id,
+              },
+            }
+          : {}),
       }),
       Effect.provide(layerDependencies),
     );
@@ -211,6 +224,36 @@ const makeHarness = Effect.fn("makeIssuesToolkitHarness")(function* (
 });
 
 describe("issue toolkit handlers", () => {
+  it.effect("a wave seat cannot list or find a sibling's issue links", () =>
+    Effect.gen(function* () {
+      const { caller, dispatcher, sibling, siblingFork } = McpToolAccessTestkit.waveFixture;
+      const linked = [dispatcher, siblingFork].map(({ id, projectId }) => ({
+        id,
+        projectId,
+        title: id,
+        archivedAt: null,
+        settled: false,
+      }));
+      const harness = yield* makeHarness(
+        [],
+        undefined,
+        { linkedThreads: () => Effect.succeed({ threads: linked }) },
+        true,
+      );
+      for (const threadId of [sibling.id, siblingFork.id, ThreadId.make("missing")]) {
+        expect(
+          yield* harness.call("list_thread_issues", { threadId }).pipe(Effect.flip),
+        ).toMatchObject({ _tag: "IssueThreadNotFoundError", threadId });
+      }
+      yield* harness.call("list_thread_issues", { threadId: dispatcher.id });
+      yield* harness.call("list_thread_issues", { threadId: caller.id });
+      const issue = yield* harness.call("read_issue", { url: detail.url }, [
+        "issues",
+        "orchestration",
+      ]);
+      expect(JSON.stringify(issue)).not.toContain(siblingFork.id);
+    }),
+  );
   it.effect("preserves project-only issue creation and reports a post-create link failure", () =>
     Effect.gen(function* () {
       const created = { key: "7", url: detail.url, displayKey: "#7" };

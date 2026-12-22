@@ -21,7 +21,7 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
-import { liveThreadShell } from "./McpToolAccess.testkit.ts";
+import { liveThreadShell, waveFixture, waveFixtureReads } from "./McpToolAccess.testkit.ts";
 
 const supervisedThreadId = ThreadId.make("thread:supervised");
 const planThreadId = ThreadId.make("thread:plan");
@@ -364,6 +364,26 @@ it.effect.each([
           getThreadShell: (threadId) => Effect.succeed(shells.get(threadId) ?? null),
         }),
       ),
+    ),
+  ),
+);
+
+it.effect("a sibling seat in a higher mode is refused as missing, never by its modes", () =>
+  Effect.gen(function* () {
+    const seat = threadCaller(waveFixture.caller.id);
+    for (const threadId of ["missing", waveFixture.sibling.id, waveFixture.siblingFork.id]) {
+      expect(yield* call("writes_threads", seat, { threadId }), threadId).toBe("thread_not_found");
+    }
+    for (const threadId of [waveFixture.dispatcher.id, waveFixture.caller.id]) {
+      expect(yield* call("writes_threads", seat, { threadId }), threadId).toBe("ran");
+    }
+    // Outside the wave, the same target is still refused by its modes.
+    expect(
+      yield* call("writes_threads", supervisedClient, { threadId: waveFixture.sibling.id }),
+    ).toBe("runtime_mode_escalation_denied");
+  }).pipe(
+    Effect.provide(
+      probeServer(Layer.mock(ThreadManagement.ThreadManagementService)(waveFixtureReads)),
     ),
   ),
 );

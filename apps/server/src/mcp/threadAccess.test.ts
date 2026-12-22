@@ -11,7 +11,12 @@ import * as Layer from "effect/Layer";
 
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
-import { liveThreadShell } from "./McpToolAccess.testkit.ts";
+import {
+  idleThreadProjection,
+  liveThreadShell,
+  waveFixture,
+  waveFixtureReads,
+} from "./McpToolAccess.testkit.ts";
 import {
   DispatchRejectionReason,
   OrchestratorCommandPreviouslyRejectedError,
@@ -136,6 +141,42 @@ it.effect("identifies the target and effective caller ceiling when a thread writ
       expect(error.message).toContain(`${runtimeMode}/${interactionMode}`);
       expect(error.message).not.toMatch(/child|parent mode/i);
     }
+  }),
+);
+
+it.effect("a wave seat's reads miss a sibling as they miss a thread that does not exist", () =>
+  Effect.gen(function* () {
+    const read = (threadId: ThreadId) =>
+      readThread(threadId).pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, {
+          ...client,
+          client: undefined,
+          thread: {
+            threadId: waveFixture.caller.id,
+            providerSessionId: "provider-session",
+            providerInstanceId: ProviderInstanceId.make("codex"),
+          },
+        }),
+        Effect.provide(
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            ...waveFixtureReads,
+            getProjectThreadRecords: () =>
+              Effect.succeed(idleThreadProjection(waveFixture.dispatcher)),
+          }),
+        ),
+      );
+    const missing = yield* read(ThreadId.make("missing")).pipe(Effect.flip);
+    expect(missing.code).toBe("thread_not_found");
+    for (const hidden of [
+      waveFixture.sibling.id,
+      waveFixture.siblingFork.id,
+      // Its near miss must not name the fork either.
+      ThreadId.make("wave-sibling-fork"),
+    ]) {
+      expect(yield* read(hidden).pipe(Effect.flip), hidden).toEqual(missing);
+    }
+    yield* read(waveFixture.dispatcher.id);
+    yield* read(waveFixture.caller.id);
   }),
 );
 

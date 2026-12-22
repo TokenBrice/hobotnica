@@ -3,7 +3,6 @@ import {
   MessageId,
   type NodeId,
   type OrchestrationV2ThreadProjection,
-  type OrchestrationV2ThreadShell,
   OrchestratorMcpFailure,
   type ProjectId,
   type ThreadId,
@@ -30,7 +29,9 @@ import {
   delegatedThreadReadCandidates,
   hasOrchestrationCapability,
   isLiveCallerShell,
-  threadNotFound,
+  siblingSeats as loadSiblingSeats,
+  type SiblingSeats,
+  targetNotFound as refuseTarget,
 } from "../threadAccess.ts";
 
 // Return recoverable handles before common MCP client timeouts expire.
@@ -142,11 +143,6 @@ export function stableOperationMessageId(input: {
   );
 }
 
-type LineageThread = Pick<OrchestrationV2ThreadShell, "id" | "lineage" | "forkedFrom">;
-type SiblingSeatCheck = (
-  target: Pick<LineageThread, "id" | "lineage">,
-) => Effect.Effect<boolean, OrchestratorMcpFailure>;
-
 export const makeAccess = ({
   random,
   threadManagement,
@@ -256,89 +252,27 @@ export const makeAccess = ({
   const getWave = (threadId: ThreadId, key: string | { readonly clientRequestId: string }) =>
     threadManagement.getWave(threadId, key).pipe(Effect.mapError(threadManagementFailure));
 
-  /**
-   * Security boundary (SECURITY.md, "Delegated wave controls"): a wave seat cannot reach its
-   * sibling seats. Both sides are followed up their lineage, so a seat's own helpers stay bound by
-   * the rule and a sibling's forks and delegates stay covered by it.
-   */
-  const siblingSeatCheck = Effect.fn("OrchestratorMcpService.siblingSeatCheck")(function* (
-    caller: LineageThread | undefined,
-  ) {
-    const siblings = new Set<ThreadId>();
-    const parents = new Map<ThreadId, ThreadId | null>();
-    const loadShell = (threadId: ThreadId) =>
-      threadManagement.getThreadShell(threadId).pipe(Effect.mapError(threadManagementFailure));
-    let next: LineageThread | null | undefined = caller;
-    while (next != null && !parents.has(next.id)) {
-      const current: LineageThread = next;
-      const { id, lineage, forkedFrom } = current;
-      const parentId = lineage.parentThreadId;
-      parents.set(id, parentId);
-      if (parentId === null) break;
-      if (lineage.relationshipToParent === "subagent" && forkedFrom?.type === "node") {
-        const task = (yield* loadTasks(parentId, [forkedFrom.nodeId])).find(
-          (candidate) => candidate.id === forkedFrom.nodeId,
-        );
-        const wave = task?.waveId === undefined ? undefined : yield* getWave(parentId, task.waveId);
-        for (const { thread_id: seat } of wave?.members ?? []) {
-          if (seat !== null && seat !== id) siblings.add(seat);
-        }
-      }
-      next = yield* loadShell(parentId);
-    }
-    return Effect.fnUntraced(function* (target: Pick<LineageThread, "id" | "lineage">) {
-      if (siblings.size === 0) return false;
-      parents.set(target.id, target.lineage.parentThreadId);
-      const seen = new Set<ThreadId>();
-      let threadId: ThreadId | null = target.id;
-      while (threadId !== null && !seen.has(threadId)) {
-        if (siblings.has(threadId)) return true;
-        seen.add(threadId);
-        if (!parents.has(threadId)) {
-          const shell: OrchestrationV2ThreadShell | null = yield* loadShell(threadId);
-          parents.set(threadId, shell?.lineage.parentThreadId ?? null);
-        }
-        threadId = parents.get(threadId) ?? null;
-      }
-      return false;
-    });
-  });
+  const siblingSeats = (caller: OrchestrationV2ThreadProjection["thread"] | undefined) =>
+    loadSiblingSeats(threadManagement, caller, threadManagementFailure);
 
-  /** A refused sibling reads as a thread that does not exist, near-miss suggestions included. */
   const targetNotFound = (
     scope: McpInvocationScope,
-    isSibling: SiblingSeatCheck,
+    siblings: SiblingSeats,
     threadId: ThreadId,
     message: string,
-  ) =>
-    threadNotFound(
-      {
-        getThreadShell: (candidate) =>
-          threadManagement.getThreadShell(candidate).pipe(
-            Effect.flatMap((shell) =>
-              shell === null
-                ? Effect.succeed(null)
-                : isSibling(shell).pipe(Effect.map((sibling) => (sibling ? null : shell))),
-            ),
-            Effect.orElseSucceed(() => null),
-          ),
-      },
-      scope,
-      threadId,
-      message,
-    );
+  ) => refuseTarget(threadManagement, scope, siblings, threadId, message);
 
   const loadTargetThread = Effect.fn("OrchestratorMcpService.loadTargetThread")(function* (
     scope: McpInvocationScope,
-    caller: LineageThread | undefined,
+    caller: OrchestrationV2ThreadProjection["thread"] | undefined,
     threadId: ThreadId,
   ) {
-    const isSibling = yield* siblingSeatCheck(caller);
+    const siblings = yield* siblingSeats(caller);
     const shell = yield* threadManagement
       .getThreadShell(threadId)
       .pipe(Effect.mapError(threadManagementFailure));
-    if (shell === null || shell.deletedAt !== null || (yield* isSibling(shell))) {
-      return yield* targetNotFound(scope, isSibling, threadId, `Thread ${threadId} was not found.`);
+    if (shell === null || shell.deletedAt !== null || (yield* siblings.isSibling(shell))) {
+      return yield* targetNotFound(scope, siblings, threadId, `Thread ${threadId} was not found.`);
     }
     // Keeps legacy import and project validation; callers read only the thread row.
     return yield* threadManagement
@@ -429,15 +363,15 @@ export const makeAccess = ({
         if (shell !== null) break;
       }
     }
-    const isSibling = yield* siblingSeatCheck(parent?.thread);
-    if (shell !== null && (yield* isSibling(shell))) shell = null;
+    const siblings = yield* siblingSeats(parent?.thread);
+    if (shell !== null && (yield* siblings.isSibling(shell))) shell = null;
     if (shell?.deletedAt != null) {
       return yield* failure("thread_not_found", `Thread ${threadId} is no longer available.`);
     }
     if (shell === null) {
       return yield* targetNotFound(
         scope,
-        isSibling,
+        siblings,
         threadId,
         `Thread ${threadId} is no longer available.`,
       );
@@ -463,7 +397,14 @@ export const makeAccess = ({
           { waveLedgerLimit: THREAD_READ_WAVE_LEDGER_LIMIT },
         )
         .pipe(Effect.mapError(threadManagementFailure));
-      return { parent, target, shell, threadId: shell.id, runCount: target.runs.length } as const;
+      return {
+        parent,
+        siblings,
+        target,
+        shell,
+        threadId: shell.id,
+        runCount: target.runs.length,
+      } as const;
     }
     // Long threads hold thousands of runs; the read shows only the recent and active ones.
     const [records, runCount] = yield* Effect.all([
@@ -485,7 +426,7 @@ export const makeAccess = ({
       })
       .pipe(Effect.mapError(threadManagementFailure));
     const target = { ...records, providerTurns, contextTransfers: [] };
-    return { parent, target, shell, threadId: shell.id, runCount } as const;
+    return { parent, siblings, target, shell, threadId: shell.id, runCount } as const;
   });
 
   const requestKey = (clientRequestId: string | undefined): Effect.Effect<string> =>
@@ -518,7 +459,7 @@ export const makeAccess = ({
     requireCapability,
     requireProject,
     resolveProjectTarget,
-    siblingSeatCheck,
+    siblingSeats,
     targetNotFound,
     waveNotFound,
   };

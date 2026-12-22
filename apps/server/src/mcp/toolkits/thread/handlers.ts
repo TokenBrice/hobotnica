@@ -26,7 +26,9 @@ import {
   newCommandId,
   readCaller,
   readThread,
+  siblingSeats,
   unavailable,
+  WAVE_NOTICE_MESSAGE_PREFIX,
 } from "../../threadAccess.ts";
 import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedTaskModes.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
@@ -174,9 +176,23 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         projectId: input.projectId ?? caller?.projectId,
         includeAsyncAnswers: true,
       };
+      // Extended search already stays inside the caller's own thread and its descendants.
+      const siblings = yield* siblingSeats(threads, extended ? undefined : caller);
       const result = yield* (
         input.scope === undefined || input.scope === "messages"
-          ? search.searchThreads(options)
+          ? search.searchThreads({
+              ...options,
+              ...(siblings.exist
+                ? {
+                    hidden: {
+                      threadIds: [...siblings.threadIds],
+                      messagePrefixes: [...siblings.waveIds].map(
+                        (waveId) => `${WAVE_NOTICE_MESSAGE_PREFIX}${waveId}:`,
+                      ),
+                    },
+                  }
+                : {}),
+            })
           : search.searchExtended({
               ...options,
               scope: input.scope,

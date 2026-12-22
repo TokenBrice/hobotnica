@@ -16,7 +16,7 @@ import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ThreadIssueService from "../../../orchestration-v2/ThreadIssueService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { assertSameLink } from "../../linkOrigin.ts";
-import { assertTargetWithinLimits, loadCaller } from "../../threadAccess.ts";
+import { assertTargetWithinLimits, loadCaller, siblingSeats } from "../../threadAccess.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
   IssueLinkFailedError,
@@ -82,7 +82,13 @@ const make = Effect.gen(function* () {
       Effect.map(Option.fromNullishOr),
       Effect.mapError((cause) => new IssueLinkFailedError({ cause })),
     );
-    if (Option.isNone(thread) || thread.value.deletedAt !== null) {
+    const caller = threadId === scope.thread?.threadId ? undefined : yield* callerThread();
+    const siblings = yield* siblingSeats(engine, caller);
+    if (
+      Option.isNone(thread) ||
+      thread.value.deletedAt !== null ||
+      (yield* siblings.isSibling(thread.value))
+    ) {
       return yield* new IssueThreadNotFoundError({ threadId });
     }
     return thread.value;
@@ -210,6 +216,7 @@ const make = Effect.gen(function* () {
             ? { comments: detail.comments, nextCursor: detail.commentsCursor }
             : yield* issues.comments({ ...refOf(target), cursor: input.commentsCursor });
         const context = yield* loadCaller();
+        const siblings = yield* siblingSeats(context.threads, context.caller);
         const linked = context.scope.capabilities.has("orchestration")
           ? (yield* threadIssues.linkedThreads(target)).threads
           : [];
@@ -226,7 +233,8 @@ const make = Effect.gen(function* () {
               if (
                 shell === null ||
                 shell.deletedAt !== null ||
-                shell.lineage.relationshipToParent === "subagent"
+                shell.lineage.relationshipToParent === "subagent" ||
+                (yield* siblings.isSibling(shell))
               )
                 return false;
               return yield* assertSameLink(context, shell).pipe(

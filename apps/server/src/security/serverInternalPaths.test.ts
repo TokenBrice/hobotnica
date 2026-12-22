@@ -31,6 +31,16 @@ it.effect("covers server state wherever it sits, also through a symlink", () =>
         "statev2.sqlite-shm",
         "server-owner.sqlite",
         "server-browser/profiles/default/Cookies",
+        "providers/antigravity/key/antigravity-acp/acp_token.json",
+        "providers/antigravity/key/antigravity-acp/antigravity-oauth-token",
+        "providers/antigravity/key/antigravity-acp/settings.json",
+        "providers/antigravity/key/antigravity-acp/conversations/s.db",
+        "providers/antigravity/key/antigravity-acp/brain/s/.system_generated/logs/transcript.jsonl",
+        "providers/antigravity/key/config/mcp_config.json",
+        "providers/codex/work/shadow/auth.json",
+        "providers/codex/brain/antigravity-acp/brain/s/auth.json",
+        "providers/deepseek/key/llm-deepseek/credentials.json",
+        "providers/grok/key/auth.json",
       ].map((name) => path.join(stateDir, name)),
       path.join(secretsDir, "owner-token.bin"),
       path.join(baseDir, "backups/one/userdata/settings.json"),
@@ -45,6 +55,11 @@ it.effect("covers server state wherever it sits, also through a symlink", () =>
       expect(yield* isInternal(alias), `alias of ${file}`).toBe(true);
       yield* fs.remove(alias);
     }
+    // A link out of the readable folder does not carry its exemption along.
+    const token = path.join(stateDir, "providers/antigravity/key/antigravity-acp/acp_token.json");
+    const planted = path.join(path.dirname(token), "brain/s/plan.png");
+    yield* fs.symlink(token, planted);
+    expect(yield* isInternal(planted)).toBe(true);
     // Not written yet, so there is no real path to resolve.
     expect(yield* isInternal(path.join(stateDir, "later.json"))).toBe(true);
   }).pipe(Effect.provide(layerTest)),

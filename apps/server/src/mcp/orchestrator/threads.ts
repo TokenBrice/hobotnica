@@ -3,6 +3,7 @@ import {
   MessageId,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   type OrchestrationV2ThreadShell,
+  type OrchestrationV2TurnItem,
   type OrchestratorMcpThreadInterruptResult,
   type OrchestratorMcpThreadListResult,
   type OrchestratorMcpThreadReadResult,
@@ -20,7 +21,12 @@ import { runOutcome } from "../../orchestration-v2/RestartBackgroundNote.ts";
 import type * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { userFacingDispatchErrorMessage } from "../../orchestration-v2/UserFacingErrors.ts";
 import { type McpThreadInvocationScope, threadLinkFor } from "../McpInvocationContext.ts";
-import { assertTargetWithinLimits, callerTargetRequired } from "../threadAccess.ts";
+import {
+  assertTargetWithinLimits,
+  callerTargetRequired,
+  type SiblingSeats,
+  WAVE_NOTICE_MESSAGE_PREFIX,
+} from "../threadAccess.ts";
 import {
   DEFAULT_WAIT_TIMEOUT_MS,
   MAX_WAIT_TIMEOUT_MS,
@@ -60,6 +66,159 @@ import type { makeAccess } from "./access.ts";
 import type { makeTaskResults } from "./taskResults.ts";
 import type { OrchestratorMcpServiceShape } from "../OrchestratorMcpService.ts";
 
+type ThreadReads = ThreadManagementService.ThreadManagementService["Service"];
+type SearchThread = ThreadReads["searchThread"];
+type SearchInput = Parameters<SearchThread>[0];
+type TimelinePageOptions = Parameters<ThreadReads["getTimelinePage"]>[1];
+type TimelinePage = Effect.Success<ReturnType<ThreadReads["getTimelinePage"]>>;
+
+/** `find` navigation holds at most this many entries, so a search page does too. */
+const FIND_PAGE_LIMIT = 17;
+
+const isSiblingWaveNotice = ({ waveIds }: SiblingSeats, messageId: MessageId | null) =>
+  messageId !== null &&
+  [...waveIds].some((waveId) => messageId.startsWith(`${WAVE_NOTICE_MESSAGE_PREFIX}${waveId}:`));
+
+/**
+ * The dispatcher's timeline copies its seats' briefs and results into task rows, wave notices, and
+ * the tool calls that name them.
+ */
+const holdsSiblingWork = (siblings: SiblingSeats, item: OrchestrationV2TurnItem) => {
+  switch (item.type) {
+    case "subagent":
+      return (
+        siblings.taskIds.has(item.subagentId) ||
+        (item.childThreadId !== null && siblings.threadIds.has(item.childThreadId))
+      );
+    case "user_message":
+      return isSiblingWaveNotice(siblings, item.messageId);
+    case "dynamic_tool": {
+      const call = JSON.stringify([item.input, item.output]);
+      return [...siblings.waveIds, ...siblings.taskIds, ...siblings.threadIds].some((id) =>
+        call.includes(id),
+      );
+    }
+    default:
+      return false;
+  }
+};
+
+const withoutSiblingWork = (
+  { threadIds }: SiblingSeats,
+  shell: OrchestrationV2ThreadShell,
+): OrchestrationV2ThreadShell =>
+  threadIds.size === 0 || shell.pendingBackgroundTasks === undefined
+    ? shell
+    : {
+        ...shell,
+        pendingBackgroundTasks: shell.pendingBackgroundTasks.filter(
+          (task) =>
+            task.kind !== "subagent" ||
+            task.childThreadId === undefined ||
+            !threadIds.has(task.childThreadId),
+        ),
+      };
+
+/** Reads on past hidden rows, so a page is full and says rightly whether more follows. */
+const pageWithoutSiblings = Effect.fnUntraced(function* <E, R>(
+  readPage: (options: TimelinePageOptions) => Effect.Effect<TimelinePage, E, R>,
+  siblings: SiblingSeats,
+  options: TimelinePageOptions,
+) {
+  const backwards = options.beforePosition !== undefined;
+  const first = yield* readPage(options);
+  const visible = first.items.filter(({ item }) => !holdsSiblingWork(siblings, item));
+  let page = first;
+  while (
+    options.itemId === undefined &&
+    visible.length <= options.limit &&
+    (backwards ? page.hasEarlier : page.hasMore)
+  ) {
+    const edge = page.items.at(backwards ? 0 : -1);
+    if (edge === undefined) break;
+    page = yield* readPage({
+      ...options,
+      ...(backwards ? { beforePosition: edge.position } : { afterPosition: edge.position }),
+    });
+    const more = page.items.filter(({ item }) => !holdsSiblingWork(siblings, item));
+    if (backwards) visible.unshift(...more);
+    else visible.push(...more);
+  }
+  const over = visible.length > options.limit;
+  return {
+    ...first,
+    items: backwards
+      ? visible.slice(Math.max(0, visible.length - options.limit))
+      : visible.slice(0, options.limit),
+    ...(options.itemId !== undefined ? {} : backwards ? { hasEarlier: over } : { hasMore: over }),
+  };
+});
+
+/** Counts again without the hidden messages: the totals alone would tell whether one matches. */
+const searchWithoutSiblings = Effect.fnUntraced(function* (
+  searchThread: SearchThread,
+  siblings: SiblingSeats,
+  input: SearchInput & { readonly page: NonNullable<SearchInput["page"]> },
+) {
+  const { itemId, afterPosition = -1, beforePosition, limit } = input.page;
+  const matches: Array<{
+    readonly item: NonNullable<Effect.Success<ReturnType<SearchThread>>["page"]>["items"][number];
+    readonly entry: NonNullable<Effect.Success<ReturnType<SearchThread>>["navigation"]>[number];
+  }> = [];
+  let totalMatches = 0;
+  let scanned: number | undefined;
+  let more: boolean;
+  let result: Effect.Success<ReturnType<SearchThread>>;
+  do {
+    result = yield* searchThread({
+      ...input,
+      page: {
+        ...input.page,
+        limit: FIND_PAGE_LIMIT,
+        afterPosition: scanned,
+        beforePosition: undefined,
+      },
+    });
+    for (const [index, item] of (result.page?.items ?? []).entries()) {
+      scanned = item.position;
+      const entry = result.navigation?.[index];
+      if (entry === undefined || isSiblingWaveNotice(siblings, item.messageId)) continue;
+      matches.push({ item, entry: { ...entry, startIndex: totalMatches } });
+      totalMatches += entry.count;
+    }
+    more = itemId === undefined && result.page?.hasMore === true && result.page.items.length > 0;
+  } while (more);
+  const inRange =
+    itemId !== undefined
+      ? matches
+      : matches.filter(
+          ({ item }) =>
+            item.position > afterPosition &&
+            item.position < (beforePosition ?? Number.POSITIVE_INFINITY),
+        );
+  const size = Math.min(limit, FIND_PAGE_LIMIT);
+  const shown =
+    beforePosition === undefined
+      ? inRange.slice(0, size)
+      : inRange.slice(Math.max(0, inRange.length - size));
+  const first = shown[0];
+  return {
+    ...result,
+    totalMatches,
+    activeIndex: first?.entry.startIndex ?? 0,
+    match:
+      first === undefined
+        ? null
+        : { entryId: first.entry.entryId, runId: first.entry.runId, occurrence: 0 },
+    navigation: shown.map(({ entry }) => entry),
+    page: {
+      items: shown.map(({ item }) => item),
+      hasEarlier: first !== undefined && first !== matches[0],
+      hasMore: first !== undefined && shown.at(-1) !== matches.at(-1),
+    },
+  };
+});
+
 export const makeThreads = (
   threadManagement: ThreadManagementService.ThreadManagementService["Service"],
   access: ReturnType<typeof makeAccess>,
@@ -75,7 +234,7 @@ export const makeThreads = (
     requireCapability,
     requireProject,
     resolveProjectTarget,
-    siblingSeatCheck,
+    siblingSeats,
     targetNotFound,
   } = access;
 
@@ -102,9 +261,9 @@ export const makeThreads = (
       scope.thread === undefined || scope.thread.threadId === threadId
         ? undefined
         : (yield* loadCaller(scope, [])).parent?.thread;
-    const isSibling = yield* siblingSeatCheck(caller);
-    if (shell === null || shell.deletedAt !== null || (yield* isSibling(shell))) {
-      return yield* targetNotFound(scope, isSibling, threadId, `Thread ${threadId} was not found.`);
+    const siblings = yield* siblingSeats(caller);
+    if (shell === null || shell.deletedAt !== null || (yield* siblings.isSibling(shell))) {
+      return yield* targetNotFound(scope, siblings, threadId, `Thread ${threadId} was not found.`);
     }
 
     const key = yield* requestKey(input.clientRequestId);
@@ -194,9 +353,9 @@ export const makeThreads = (
     const statuses =
       input.statuses === undefined || input.statuses.length === 0 ? null : new Set(input.statuses);
     const titleContains = input.titleContains?.toLocaleLowerCase();
-    const isSibling = yield* siblingSeatCheck(parent?.thread);
+    const siblings = yield* siblingSeats(parent?.thread);
     const candidates = (yield* Effect.filter(projectThreads, (thread) =>
-      Effect.map(isSibling(thread), (sibling) => !sibling),
+      Effect.map(siblings.isSibling(thread), (sibling) => !sibling),
     ))
       .filter(
         (thread) =>
@@ -259,7 +418,7 @@ export const makeThreads = (
     return {
       projectId,
       currentThreadId: parent?.thread.id ?? null,
-      threads: page.map((shell) => listItemFromShell(scope, shell)),
+      threads: page.map((shell) => listItemFromShell(scope, withoutSiblingWork(siblings, shell))),
       nextCursor,
       total,
     } satisfies OrchestratorMcpThreadListResult;
@@ -269,11 +428,12 @@ export const makeThreads = (
     "OrchestratorMcpService.readThread",
   )(function* (scope, input) {
     const runLimit = input.runLimit ?? DEFAULT_THREAD_RUN_LIMIT;
-    const { parent, target, shell, threadId, runCount } = yield* loadReadableThread(
+    const { parent, siblings, target, shell, threadId, runCount } = yield* loadReadableThread(
       scope,
       input.threadId,
       runLimit,
     );
+    const hidesSiblings = siblings.exist && threadId !== parent?.thread.id;
     const view = input.view ?? "messages";
     const limit = input.limit ?? DEFAULT_THREAD_READ_LIMIT;
     const maxChars = input.maxCharsPerItem ?? DEFAULT_THREAD_ITEM_MAX_CHARS;
@@ -284,7 +444,7 @@ export const makeThreads = (
         target,
         runCount,
         totalItems,
-        shell,
+        withoutSiblingWork(siblings, shell),
         input.afterPosition === undefined &&
           input.itemId === undefined &&
           (input.beforePosition === undefined || input.beforePosition >= totalItems),
@@ -310,21 +470,24 @@ export const makeThreads = (
     };
     // A search excerpt is never a delivery receipt for a child's full result.
     if (input.query !== undefined) {
-      const { page, ...find } = yield* threadManagement
-        .searchThread({
-          threadId,
-          query: input.query,
-          includeMessageTools: true,
-          page: {
-            limit,
-            maxChars,
-            itemId: input.itemId,
-            itemTypes: input.itemTypes,
-            afterPosition: input.afterPosition,
-            beforePosition: input.beforePosition,
-          },
-        })
-        .pipe(Effect.mapError(threadManagementFailure));
+      const search = {
+        threadId,
+        query: input.query,
+        includeMessageTools: true,
+        page: {
+          limit,
+          maxChars,
+          itemId: input.itemId,
+          itemTypes: input.itemTypes,
+          afterPosition: input.afterPosition,
+          beforePosition: input.beforePosition,
+        },
+      } as const;
+      const { page, ...find } = yield* (
+        hidesSiblings
+          ? searchWithoutSiblings(threadManagement.searchThread, siblings, search)
+          : threadManagement.searchThread(search)
+      ).pipe(Effect.mapError(threadManagementFailure));
       const header = headerFor(shell.visibleItemCount);
       const backwards = input.beforePosition !== undefined;
       const { items, start } = timelineItemsWithinBudget(
@@ -352,18 +515,19 @@ export const makeThreads = (
       };
     }
     const newestFirst = input.beforePosition !== undefined || input.afterPosition === undefined;
-    const timeline = yield* threadManagement
-      .getTimelinePage(threadId, {
-        ...(input.afterPosition === undefined ? {} : { afterPosition: input.afterPosition }),
-        ...(newestFirst
-          ? { beforePosition: input.beforePosition ?? Number.POSITIVE_INFINITY }
-          : {}),
-        limit,
-        view,
-        ...(input.itemTypes === undefined ? {} : { itemTypes: input.itemTypes }),
-        ...(input.itemId === undefined ? {} : { itemId: input.itemId }),
-      })
-      .pipe(Effect.mapError(threadManagementFailure));
+    const timelinePage = {
+      ...(input.afterPosition === undefined ? {} : { afterPosition: input.afterPosition }),
+      ...(newestFirst ? { beforePosition: input.beforePosition ?? Number.POSITIVE_INFINITY } : {}),
+      limit,
+      view,
+      ...(input.itemTypes === undefined ? {} : { itemTypes: input.itemTypes }),
+      ...(input.itemId === undefined ? {} : { itemId: input.itemId }),
+    };
+    const readPage = (options: TimelinePageOptions) =>
+      threadManagement.getTimelinePage(threadId, options);
+    const timeline = yield* (
+      hidesSiblings ? pageWithoutSiblings(readPage, siblings, timelinePage) : readPage(timelinePage)
+    ).pipe(Effect.mapError(threadManagementFailure));
     const messageIdsByThread = new Map<ThreadId, Array<MessageId>>();
     for (const row of timeline.items) {
       if (row.item.type !== "user_message" && row.item.type !== "assistant_message") continue;

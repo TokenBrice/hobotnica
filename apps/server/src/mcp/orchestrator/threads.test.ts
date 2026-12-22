@@ -1,9 +1,13 @@
 import { assert, it } from "@effect/vitest";
 import {
   EnvironmentId,
+  EventId,
   MessageId,
   NodeId,
+  type OrchestrationV2TurnItem,
   type OrchestratorMcpFailure,
+  ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   RunId,
   ThreadId,
@@ -11,6 +15,10 @@ import {
 } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as SqliteTestkit from "../../persistence/Sqlite.testkit.ts";
+import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
+import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import { turnItemFixture } from "../../orchestration-v2/testkit/OrchestrationBuilders.ts";
 import { idleThreadProjection } from "../McpToolAccess.testkit.ts";
 import { OrchestratorMcpService } from "../OrchestratorMcpService.ts";
@@ -219,7 +227,7 @@ const siblingSide = [seatB.shell.id, seatC.shell.id, helperOfB.shell.id, forkOfB
 const scopeOf = (threadId: ThreadId) =>
   makeScope({ ...scope, thread: { ...scope.thread!, threadId } });
 
-const layerWave = layerOrchestratorWithDefaultMocks({
+const waveReads: Parameters<typeof layerOrchestratorWithDefaultMocks>[0] = {
   getThreadShell: (id) => Effect.succeed(waveShells.find((shell) => shell.id === id) ?? null),
   getThreadRecords: (id) =>
     Effect.succeed({
@@ -242,7 +250,7 @@ const layerWave = layerOrchestratorWithDefaultMocks({
     Effect.succeed({
       members: delegated
         .filter(({ wave }) => wave === key)
-        .map(({ shell }) => ({ thread_id: shell.id })),
+        .map(({ shell, taskId }) => ({ thread_id: shell.id, task_id: taskId })),
     } as never),
   waitForThread: ({ threadId }) => Effect.succeed({ threadId, run: null, timedOut: false }),
   listProjectThreads: () => Effect.succeed(waveShells),
@@ -250,7 +258,8 @@ const layerWave = layerOrchestratorWithDefaultMocks({
     Effect.succeed({
       threads: waveShells.filter(({ id }) => input?.threadIds?.includes(id)),
     } as never),
-});
+};
+const layerWave = layerOrchestratorWithDefaultMocks(waveReads);
 
 it.effect("a wave seat cannot tell its sibling seats from threads that do not exist", () =>
   Effect.gen(function* () {
@@ -315,4 +324,227 @@ it.effect("a wave seat's thread list and total leave out its sibling seats", () 
     assert.equal(seen.total, visible.length);
     assert.equal((yield* list(parentId)).total, waveShells.length);
   }).pipe(Effect.provide(layerWave)),
+);
+
+const itemAt = DateTime.makeUnsafe(0);
+const itemBase = (id: string, ordinal: number) => ({
+  id: TurnItemId.make(id),
+  threadId: parentId,
+  runId: null,
+  nodeId: null,
+  ordinal,
+  status: "completed" as const,
+  startedAt: itemAt,
+  completedAt: itemAt,
+  updatedAt: itemAt,
+});
+const chat = (id: string, ordinal: number, messageId = `message:${id}`) =>
+  turnItemFixture({
+    ...itemBase(id, ordinal),
+    type: "user_message",
+    messageId: MessageId.make(messageId),
+    createdBy: "agent",
+    creationSource: "server",
+    inputIntent: "turn_start",
+    text: `needle ${id}`,
+    attachments: [],
+  });
+const taskRow = (id: string, ordinal: number, task: string, childThreadId: ThreadId | null) =>
+  turnItemFixture({
+    ...itemBase(id, ordinal),
+    type: "subagent",
+    subagentId: NodeId.make(task),
+    origin: "app_owned",
+    driver: ProviderDriverKind.make("codex"),
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    childThreadId,
+    prompt: "",
+    result: `needle ${id}`,
+  });
+const toolRow = (id: string, ordinal: number, input: unknown) =>
+  turnItemFixture({
+    ...itemBase(id, ordinal),
+    type: "dynamic_tool",
+    toolName: "task_status",
+    input,
+    output: `needle ${id}`,
+  });
+const dispatcherItems: ReadonlyArray<OrchestrationV2TurnItem> = [
+  chat("chat-1", 1),
+  taskRow("row-a", 2, seatA.taskId, seatA.shell.id),
+  taskRow("hidden-row-b", 3, seatB.taskId, seatB.shell.id),
+  // Known by its thread alone, and by its task alone.
+  taskRow("hidden-row-c", 4, "task:renamed", seatC.shell.id),
+  taskRow("hidden-row-c2", 5, seatC.taskId, null),
+  chat("hidden-notice", 6, `message:${waveId}:final`),
+  toolRow("hidden-tool", 7, { waveId }),
+  taskRow("row-other-wave", 8, otherWaveSeat.taskId, otherWaveSeat.shell.id),
+  chat("chat-2", 9),
+  toolRow("tool", 10, { waveId: "wave:two" }),
+  chat("hidden-notice-2", 11, `message:${waveId}:1`),
+];
+const visibleTo = (types?: ReadonlyArray<string>) =>
+  dispatcherItems
+    .filter(({ id, type }) => !id.startsWith("hidden") && (types?.includes(type) ?? true))
+    .map(({ id }) => id);
+
+const layerDispatcherTimeline = Layer.unwrap(
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const { thread } = idleThreadProjection(waveShells[0]!);
+    yield* (yield* ProjectStore.ProjectStoreV2).apply({
+      sequence: 0,
+      eventId: EventId.make("project"),
+      aggregateKind: "project",
+      aggregateId: ProjectId.make(thread.projectId),
+      occurredAt: DateTime.formatIso(itemAt),
+      commandId: null,
+      causationEventId: null,
+      correlationId: null,
+      metadata: {},
+      type: "project.created",
+      payload: {
+        projectId: thread.projectId,
+        title: "Project",
+        workspaceRoot: "/work",
+        defaultModelSelection: null,
+        scripts: [],
+        createdAt: DateTime.formatIso(itemAt),
+        updatedAt: DateTime.formatIso(itemAt),
+      },
+    });
+    yield* store.apply({
+      id: EventId.make("dispatcher"),
+      threadId: parentId,
+      type: "thread.created",
+      occurredAt: itemAt,
+      payload: thread,
+    });
+    for (const item of dispatcherItems) {
+      yield* store.apply({
+        id: EventId.make(`event:${item.id}`),
+        threadId: parentId,
+        type: "turn-item.updated",
+        occurredAt: itemAt,
+        payload: item,
+      });
+    }
+    return layerOrchestratorWithDefaultMocks({
+      ...waveReads,
+      getThreadShell: (id) =>
+        Effect.succeed(
+          id === parentId
+            ? {
+                ...waveShells[0]!,
+                pendingBackgroundTasks: [seatA, seatB].map(({ taskId, shell }) => ({
+                  taskId,
+                  kind: "subagent" as const,
+                  description: shell.id,
+                  childThreadId: shell.id,
+                })),
+              }
+            : (waveShells.find((shell) => shell.id === id) ?? null),
+        ),
+      getRunCount: () => Effect.succeed(0),
+      getTimelinePage: (id, options) => store.getTimelinePage(id, options).pipe(Effect.orDie),
+      searchThread: (input) => store.searchThread(input).pipe(Effect.orDie),
+    });
+  }),
+).pipe(
+  Layer.provide(
+    Layer.merge(ProjectionStore.layer, ProjectStore.layer).pipe(
+      Layer.provide(SqliteTestkit.layerMemory),
+    ),
+  ),
+);
+
+it.effect("a wave seat reads its dispatcher without its siblings' work", () =>
+  Effect.gen(function* () {
+    const service = yield* OrchestratorMcpService;
+    type Input = Omit<Parameters<typeof service.readThread>[1], "threadId">;
+    const read = (input: Input, caller = seatA.shell.id) =>
+      service.readThread(scopeOf(caller), { threadId: parentId, ...input });
+    const ids = (page: { readonly items: ReadonlyArray<{ readonly itemId: string }> }) =>
+      page.items.map(({ itemId }) => itemId);
+
+    for (const caller of [seatA.shell.id, helperOfA.shell.id]) {
+      const whole = yield* read({ view: "activity" }, caller);
+      assert.deepEqual(ids(whole), visibleTo());
+      assert.isFalse(whole.hasMore);
+      assert.isNull(whole.earlierPosition);
+      assert.deepEqual(
+        whole.thread?.pendingBackgroundTasks?.map(({ childThreadId }) => childThreadId),
+        [seatA.shell.id],
+      );
+      const rows = yield* read({ view: "activity", itemTypes: ["subagent"] }, caller);
+      assert.deepEqual(ids(rows), visibleTo(["subagent"]));
+      assert.deepEqual(ids(yield* read({}, caller)), visibleTo(["user_message"]));
+    }
+    // Everyone else still sees it all.
+    for (const caller of [parentId, plainChild.shell.id, otherWaveSeat.shell.id]) {
+      assert.include(ids(yield* read({ view: "activity" }, caller)), "hidden-row-b");
+    }
+    for (const { id } of dispatcherItems) {
+      const found = yield* read({ view: "activity", itemId: id });
+      assert.deepEqual(ids(found), id.startsWith("hidden") ? [] : [id], id);
+      assert.isFalse(found.hasMore);
+    }
+
+    // Pages stay full across hidden rows, and the last one says nothing follows.
+    const forward: string[] = [];
+    let after = -1;
+    for (let more = true; more;) {
+      const page = yield* read({ view: "activity", limit: 2, afterPosition: after });
+      assert.isAtLeast(page.items.length, 1);
+      forward.push(...ids(page));
+      after = page.nextPosition ?? after;
+      more = page.hasMore;
+    }
+    assert.deepEqual(forward, visibleTo());
+    const backward: string[] = [];
+    let before: number | null = Number.MAX_SAFE_INTEGER;
+    while (before !== null) {
+      const page: Effect.Success<ReturnType<typeof read>> = yield* read({
+        view: "activity",
+        limit: 2,
+        beforePosition: before,
+      });
+      assert.isAtLeast(page.items.length, 1);
+      backward.unshift(...ids(page));
+      before = page.earlierPosition ?? null;
+    }
+    assert.deepEqual(backward, visibleTo());
+  }).pipe(Effect.provide(layerDispatcherTimeline)),
+);
+
+it.effect("a wave seat's search of its dispatcher neither shows nor counts sibling results", () =>
+  Effect.gen(function* () {
+    const service = yield* OrchestratorMcpService;
+    const find = (
+      input: Omit<Parameters<typeof service.readThread>[1], "threadId">,
+      caller = seatA.shell.id,
+    ) => service.readThread(scopeOf(caller), { threadId: parentId, query: "needle", ...input });
+    const all = yield* find({});
+    assert.deepEqual(
+      all.items.map(({ itemId }) => String(itemId)),
+      ["chat-1", "chat-2"],
+    );
+    assert.equal(all.find?.totalMatches, 2);
+    assert.equal((yield* find({}, parentId)).find?.totalMatches, 4);
+    const probe = yield* find({ query: "needle hidden-notice" });
+    assert.equal(probe.find?.totalMatches, 0);
+    assert.deepEqual(probe.items, []);
+    assert.equal((yield* find({ itemId: TurnItemId.make("hidden-notice") })).find?.totalMatches, 0);
+
+    const last = yield* find({ limit: 1, beforePosition: 100 });
+    assert.deepEqual(
+      last.items.map(({ itemId }) => String(itemId)),
+      ["chat-2"],
+    );
+    assert.equal(last.find?.activeIndex, 1);
+    assert.isFalse(last.hasMore);
+    const earlier = yield* find({ limit: 1, beforePosition: last.earlierPosition! });
+    assert.equal(earlier.items[0]?.itemId, "chat-1");
+    assert.isNull(earlier.earlierPosition);
+  }).pipe(Effect.provide(layerDispatcherTimeline)),
 );

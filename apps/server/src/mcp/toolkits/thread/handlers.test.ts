@@ -20,7 +20,14 @@ import { ThreadManagementService } from "../../../orchestration-v2/ThreadManagem
 import { turnItemFixture } from "../../../orchestration-v2/testkit/OrchestrationBuilders.ts";
 import { McpInvocationContext } from "../../McpInvocationContext.ts";
 import { HandlersLayer } from "../../McpToolAccess.ts";
-import { idleThreadProjection, liveThreadShell } from "../../McpToolAccess.testkit.ts";
+import {
+  idleThreadProjection,
+  liveThreadShell,
+  waveFixture,
+  waveFixtureReads,
+} from "../../McpToolAccess.testkit.ts";
+import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
+import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import { layer } from "./handlers.ts";
 import { ThreadToolkit } from "./tools.ts";
 
@@ -204,4 +211,87 @@ it.effect(
       expect(submissions[0]).toEqual(submissions[1]);
       expect(submissions[0]).not.toEqual(submissions[2]);
     }),
+);
+
+it.effect("a wave seat cannot use, read or search its sibling seats", () =>
+  Effect.gen(function* () {
+    const dispatched: unknown[] = [];
+    const searches: Array<Parameters<ThreadSearch.ThreadSearch["Service"]["searchThreads"]>[0]> =
+      [];
+    const toolkit = yield* ThreadToolkit.pipe(Effect.provide(HandlersLayer.layer(layer)));
+    const services = Layer.mergeAll(
+      Layer.mock(ThreadManagementService)({
+        ...waveFixtureReads,
+        getProjectThreadRecords: () => Effect.succeed(idleThreadProjection(waveFixture.dispatcher)),
+        dispatch: (command) => {
+          dispatched.push(command);
+          return Effect.succeed({ sequence: 1, storedEvents: [] });
+        },
+      }),
+      Layer.mock(ThreadSearch.ThreadSearch)({
+        searchThreads: (input) => {
+          searches.push(input);
+          return Effect.succeed({ matches: [] });
+        },
+      }),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+      NodeCrypto.layer,
+    );
+    const invoke = (
+      name: keyof typeof ThreadToolkit.tools,
+      params: Schema.Json,
+      caller: ThreadId = waveFixture.caller.id,
+    ) =>
+      toolkit.handle(name, params as never).pipe(
+        Stream.unwrap,
+        Stream.runCollect,
+        Effect.map((results) => results.at(-1)!.result),
+        Effect.provideService(McpInvocationContext, {
+          environmentId: EnvironmentId.make("test"),
+          requestNamespace: "test",
+          capabilities: new Set(["orchestration"] as const),
+          issuedAt: 0,
+          client: undefined,
+          thread: {
+            threadId: caller,
+            providerSessionId: "test",
+            providerInstanceId: shell.providerInstanceId,
+          },
+        }),
+        Effect.provide(services),
+      );
+    const queuedRunId = "run:queued";
+    const calls = [
+      ["hobotnica_pending_request", { action: "list" }],
+      ["hobotnica_pending_request", { action: "read", requestId }],
+      ["hobotnica_pending_request", { action: "respond", requestId, answers: { post: "Yes" } }],
+      ["hobotnica_queue", { action: "list" }],
+      ["hobotnica_queue", { action: "read", queuedRunId }],
+      ["hobotnica_queue", { action: "edit", queuedRunId, text: "Mine" }],
+      ["hobotnica_queue", { action: "cancel", queuedRunId }],
+      ["hobotnica_thread_configure", {}],
+      ["hobotnica_thread_configure", { modelSelection: { instanceId: "codex", model: "gpt-5" } }],
+      ["hobotnica_thread_transfer", { action: "status" }],
+      ["hobotnica_thread_transfer", { action: "fork" }],
+      ["hobotnica_thread_organize", { action: "settle" }],
+    ] as const;
+    for (const [name, params] of calls) {
+      const missing = yield* invoke(name, { ...params, threadId: "missing" });
+      expect(missing, name).toMatchObject({ code: "thread_not_found" });
+      for (const hidden of [waveFixture.sibling.id, waveFixture.siblingFork.id]) {
+        expect(yield* invoke(name, { ...params, threadId: hidden }), name).toEqual(missing);
+      }
+    }
+    expect(dispatched).toEqual([]);
+
+    yield* invoke("hobotnica_thread_search", { query: "secret" });
+    yield* invoke("hobotnica_thread_search", { query: "secret", scope: "messages" });
+    const hidden = {
+      threadIds: [waveFixture.sibling.id],
+      messagePrefixes: [`message:${waveFixture.waveId}:`],
+    };
+    expect(searches).toMatchObject([{ hidden }, { hidden }]);
+    yield* invoke("hobotnica_thread_search", { query: "secret" }, waveFixture.dispatcher.id);
+    expect(searches.at(-1)).not.toHaveProperty("hidden");
+  }),
 );

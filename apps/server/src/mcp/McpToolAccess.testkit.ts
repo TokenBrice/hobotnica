@@ -1,12 +1,13 @@
 import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
+  NodeId,
   ProjectId,
   type ProviderInteractionMode,
   ProviderInstanceId,
   RunId,
   type RuntimeMode,
-  type ThreadId,
+  ThreadId,
 } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -105,3 +106,56 @@ export const layerTestSubagentActivity = Layer.effect(
   SubagentActivityHub.SubagentActivityHub,
   SubagentActivityHub.make(),
 );
+
+const dispatcherId = ThreadId.make("wave:dispatcher");
+const seatShell = (name: string) => ({
+  ...liveThreadShell(ThreadId.make(`wave:${name}`)),
+  lineage: {
+    rootThreadId: dispatcherId,
+    parentThreadId: dispatcherId,
+    relationshipToParent: "subagent" as const,
+  },
+  forkedFrom: { type: "node" as const, nodeId: NodeId.make(`task:${name}`) },
+});
+const caller = { ...seatShell("caller"), runtimeMode: "approval-required" as const };
+const sibling = seatShell("sibling");
+
+/** A dispatcher and two seats of one wave. The sibling and its fork run in higher modes than the caller. */
+export const waveFixture = {
+  waveId: "wave:fixture",
+  dispatcher: { ...liveThreadShell(dispatcherId), runtimeMode: "approval-required" as const },
+  caller,
+  sibling,
+  siblingFork: {
+    ...liveThreadShell(ThreadId.make("mcp:wave-sibling-fork")),
+    lineage: {
+      rootThreadId: dispatcherId,
+      parentThreadId: sibling.id,
+      relationshipToParent: "fork" as const,
+    },
+  },
+};
+
+export const waveFixtureReads = {
+  getThreadShell: (threadId) =>
+    Effect.succeed(
+      [
+        waveFixture.dispatcher,
+        waveFixture.caller,
+        waveFixture.sibling,
+        waveFixture.siblingFork,
+      ].find((shell) => shell.id === threadId) ?? null,
+    ),
+  getThreadRecords: (_threadId, _fields, filter) =>
+    Effect.succeed({
+      ...idleThreadProjection(waveFixture.dispatcher),
+      subagents: (filter?.subagentIds ?? []).map((id) => ({ id, waveId: waveFixture.waveId })),
+    } as never),
+  getWave: () =>
+    Effect.succeed({
+      members: [waveFixture.caller, waveFixture.sibling].map(({ id, forkedFrom }) => ({
+        thread_id: id,
+        task_id: forkedFrom.nodeId,
+      })),
+    } as never),
+} satisfies Partial<ThreadManagement.ThreadManagementService["Service"]>;

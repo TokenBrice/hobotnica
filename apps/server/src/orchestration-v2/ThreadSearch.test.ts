@@ -88,6 +88,7 @@ const thread = (
     readonly deletedAt?: DateTime.Utc;
     readonly subagentOf?: ThreadId;
     readonly sideChatOf?: ThreadId;
+    readonly forkOf?: ThreadId;
     readonly workflowStep?: boolean;
     readonly delegated?: boolean;
     readonly title?: string;
@@ -131,9 +132,9 @@ const thread = (
               sideChat: true,
             }
           : {
-              parentThreadId: null,
-              relationshipToParent: null,
-              rootThreadId: threadId,
+              parentThreadId: overrides.forkOf ?? null,
+              relationshipToParent: overrides.forkOf === undefined ? null : "fork",
+              rootThreadId: overrides.forkOf ?? threadId,
               ...(overrides.workflowStep === true ? { workflowStep: true } : {}),
             },
       ...(overrides.delegated === true
@@ -1708,6 +1709,72 @@ it.layer(layerTest)("ThreadSearch.searchThreads", (it) => {
       assert.include(
         matches.map((match) => match.threadId),
         messageOnly,
+      );
+    }),
+  );
+
+  it.effect("leaves a wave seat's siblings out before it ranks, limits and pages", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const projectId = ProjectId.make("project:wave-search");
+      yield* createProject(projectId);
+      const dispatcher = ThreadId.make("thread:wave-dispatcher");
+      const sibling = ThreadId.make("thread:wave-sibling");
+      const titledFork = ThreadId.make("thread:wave-titled-fork");
+      const messageFork = ThreadId.make("thread:wave-message-fork");
+      const others = [1, 2].map((index) => ThreadId.make(`thread:wave-other-${index}`));
+      yield* Effect.forEach(
+        [
+          thread(dispatcher, projectId, { title: "Dispatcher" }),
+          thread(sibling, projectId, { subagentOf: dispatcher }),
+          thread(titledFork, projectId, { forkOf: sibling, title: "Dunlin" }),
+          // A fork of a fork is still the sibling's work.
+          thread(messageFork, projectId, { forkOf: titledFork, title: "Fork" }),
+          ...others.flatMap((id, index) => [
+            thread(id, projectId, { title: "Unrelated" }),
+            message(id, `dunlin-other-${index}`, "user", "a dunlin note", { minute: index + 1 }),
+          ]),
+          message(messageFork, "dunlin-fork", "user", "dunlin dunlin", { minute: 8 }),
+          message(dispatcher, "message:wave:w:final", "user", "dunlin sibling result", {
+            minute: 9,
+          }),
+        ],
+        projections.apply,
+        { discard: true },
+      );
+      const request = { query: "dunlin", projectId };
+      const threadIds = (result: {
+        readonly matches: ReadonlyArray<ThreadSearch.ThreadSearchHit>;
+      }) => result.matches.map((match) => match.threadId);
+      assert.sameMembers(threadIds(yield* search.searchThreads(request)), [
+        dispatcher,
+        titledFork,
+        messageFork,
+        ...others,
+      ]);
+      const hidden = { threadIds: [sibling], messagePrefixes: ["message:wave:w:"] };
+      const all = yield* search.searchThreads({ ...request, hidden });
+      assert.sameMembers(threadIds(all), others);
+      assert.isUndefined(all.nextCursor);
+      const first = yield* search.searchThreads({ ...request, hidden, limit: 1 });
+      const second = yield* search.searchThreads({
+        ...request,
+        hidden,
+        limit: 1,
+        cursor: first.nextCursor!,
+      });
+      assert.deepEqual([...first.matches, ...second.matches], all.matches);
+      assert.isUndefined(second.nextCursor);
+      // Another wave's notice in the same thread stays visible.
+      assert.include(
+        threadIds(
+          yield* search.searchThreads({
+            ...request,
+            hidden: { threadIds: [], messagePrefixes: ["message:wave:w2:"] },
+          }),
+        ),
+        dispatcher,
       );
     }),
   );
