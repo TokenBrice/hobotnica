@@ -530,6 +530,9 @@ export const make = Effect.gen(function* () {
               ...(activity.reviewThreadsTruncated === undefined
                 ? {}
                 : { reviewThreadsTruncated: activity.reviewThreadsTruncated }),
+              ...(activity.reviewThreadsUnavailable === undefined
+                ? {}
+                : { reviewThreadsUnavailable: activity.reviewThreadsUnavailable }),
               reviewThreads: activity.reviewThreads,
               ...(activity.overviewThreads === undefined
                 ? {}

@@ -877,12 +877,18 @@ export function makeClaudeSteering(ctx: ClaudeSessionContext) {
       const releaseFailedSteer = Effect.gen(function* () {
         // Finalization settles every steer it finds registered; settling it here too would
         // report it twice, or hide it from the orchestrator's requeue after a process exit.
-        if (currentTurn.steersClosed || !currentTurn.pendingSteers.delete(steerUuid)) return;
+        // A steer already queued on the CLI still runs, so it stays registered too.
+        if (
+          offerCommitted ||
+          currentTurn.steersClosed ||
+          !currentTurn.pendingSteers.delete(steerUuid)
+        ) {
+          return;
+        }
         yield* ctx.ops.emitSteerStatus(currentTurn, messageId, "completed");
         // A result held for this steer has nothing left to wait for.
         const heldResult = currentTurn.heldResult;
         if (
-          offerCommitted ||
           heldResult === undefined ||
           currentTurn.steersClosed ||
           currentTurn.pendingSteers.size > 0

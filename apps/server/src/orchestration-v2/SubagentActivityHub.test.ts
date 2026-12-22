@@ -3379,4 +3379,98 @@ describe("SubagentActivityHub domain event stream", () => {
       assert.equal(yield* Queue.take(starts), 50);
     }).pipe(Effect.scoped),
   );
+
+  it.effect("waits between rapid failures even when each one applied an event", () =>
+    Effect.gen(function* () {
+      const starts = yield* Queue.unbounded<number>();
+      const layerSink = Layer.mock(EventSink.EventSinkV2)({
+        latestSequence: () => Effect.succeed(10),
+        openDelegatedTasks: Effect.succeed([]),
+        stream: (options) => {
+          const from = options?.afterSequence ?? 0;
+          return Stream.fromEffect(Queue.offer(starts, from)).pipe(
+            Stream.drain,
+            Stream.concat(Stream.make(stored(from + 1, task(`burst-${from + 1}`)))),
+            Stream.concat(Stream.fail(overflow)),
+          );
+        },
+      });
+      yield* SubagentActivityHub.make({ cockpitThrottleMs: 0 }).pipe(Effect.provide(layerSink));
+      // The first failure resumes at once; the next ones come too soon after it.
+      assert.equal(yield* Queue.take(starts), 10);
+      assert.equal(yield* Queue.take(starts), 11);
+      yield* TestClock.adjust("499 millis");
+      assert.equal(yield* Queue.size(starts), 0);
+      yield* TestClock.adjust("1 millis");
+      assert.equal(yield* Queue.take(starts), 12);
+      yield* TestClock.adjust("499 millis");
+      assert.equal(yield* Queue.size(starts), 0);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("drops tasks that ended in a skipped range, and skips only once it can check", () =>
+    Effect.gen(function* () {
+      const starts = yield* Queue.unbounded<number>();
+      const stillOpen = {
+        subagent: task("open"),
+        childThread: threadFixture({
+          id: ThreadId.make("child-open"),
+          projectId: ProjectId.make("project-resubscribe"),
+          title: "Open",
+          providerInstanceId: CLAUDE_INSTANCE,
+          modelSelection: { instanceId: CLAUDE_INSTANCE, model: "claude-sonnet-4-5" },
+          lineage: {
+            rootThreadId: parentId,
+            parentThreadId: parentId,
+            relationshipToParent: "subagent",
+          },
+          createdAt: task("open").updatedAt,
+          updatedAt: task("open").updatedAt,
+        }),
+        lastActivityAtMs: DateTime.toEpochMillis(task("open").updatedAt),
+        toolCallCount: 0,
+        tokenUsage: null,
+      };
+      let readable = true;
+      let latest = 10;
+      const layerSink = Layer.mock(EventSink.EventSinkV2)({
+        latestSequence: () => Effect.sync(() => latest),
+        openDelegatedTasks: Effect.suspend(() =>
+          readable
+            ? Effect.succeed([stillOpen])
+            : Effect.fail(new ProjectionStore.ProjectionStoreSetupError({ cause: "locked" })),
+        ),
+        stream: (options) =>
+          Stream.fromEffect(Queue.offer(starts, options?.afterSequence ?? 0)).pipe(
+            Stream.drain,
+            Stream.concat(options?.afterSequence === 50 ? Stream.never : Stream.fail(overflow)),
+          ),
+      });
+      const hub = yield* SubagentActivityHub.make({ cockpitThrottleMs: 0 }).pipe(
+        Effect.provide(layerSink),
+      );
+      assert.equal(yield* Queue.take(starts), 10);
+      yield* hub.ingestDomainEvent(stored(9, task("ended")).event);
+      const keys = hub
+        .getSnapshot({ parentThreadId: parentId })
+        .pipe(Effect.map((entries) => entries.map((entry) => entry.key)));
+      assert.sameMembers([...(yield* keys)], ["child-open", "child-ended"]);
+
+      latest = 50;
+      readable = false;
+      yield* TestClock.adjust("1 seconds");
+      assert.equal(yield* Queue.take(starts), 10);
+      yield* TestClock.adjust("2 seconds");
+      assert.equal(yield* Queue.take(starts), 10);
+      yield* TestClock.adjust("4 seconds");
+      // The stored tasks were unreadable, so the cursor and the entries stay.
+      assert.equal(yield* Queue.take(starts), 10);
+      assert.sameMembers([...(yield* keys)], ["child-open", "child-ended"]);
+
+      readable = true;
+      yield* TestClock.adjust("8 seconds");
+      assert.equal(yield* Queue.take(starts), 50);
+      assert.deepEqual(yield* keys, ["child-open"]);
+    }).pipe(Effect.scoped),
+  );
 });

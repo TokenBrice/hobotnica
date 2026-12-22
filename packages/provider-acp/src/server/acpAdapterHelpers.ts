@@ -270,5 +270,5 @@ export function acpSubagentStatusIsTerminal(status: OrchestrationV2Subagent["sta
 export function acpSubagentStatusBlocksTurnSettlement(
   status: OrchestrationV2Subagent["status"],
 ): boolean {
-  return status === "running" || status === "pending";
+  return status === "running" || status === "pending" || status === "waiting";
 }

@@ -24,6 +24,8 @@ const makeContext = () => {
     emit: (event: string, ...args: unknown[]) => events.emit(event, ...args),
     pages: vi.fn((): unknown[] => []),
     newPage: vi.fn(async () => ({ once: vi.fn() })),
+    cookies: vi.fn(async (): Promise<unknown[]> => []),
+    addCookies: vi.fn(async (_cookies: unknown[]) => {}),
     isClosed: () => closed,
     close: vi.fn(async () => {
       if (!closed) {
@@ -143,6 +145,36 @@ describe("ServerBrowserContexts", () => {
       expect(await reopened).toBe(second);
       await pool.close();
       expect(second.close).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("carries session cookies over an idle profile's restart, and only those", async () => {
+    vi.useFakeTimers();
+    try {
+      const profiles = [makeContext(), makeContext(), makeContext()];
+      for (const profile of profiles)
+        launches.persistent.mockResolvedValueOnce(profile as unknown as BrowserContext);
+      const [first, second, third] = profiles;
+      const session = { name: "sid", value: "s", domain: "localhost", path: "/", expires: -1 };
+      first!.cookies.mockResolvedValue([
+        session,
+        { ...session, name: "kept", expires: 1_900_000_000 },
+      ]);
+      second!.addCookies.mockRejectedValue(new Error("Invalid cookie fields"));
+      const pool = new ServerBrowserContexts({ ...options(), idleBrowserMs: 10 });
+      await pool.contextFor("work");
+      await vi.advanceTimersByTimeAsync(10);
+      expect(first!.close).toHaveBeenCalledOnce();
+
+      // A refused restore costs the sign-in, not the browser.
+      expect(await pool.contextFor("work")).toBe(second);
+      expect(second!.addCookies).toHaveBeenCalledExactlyOnceWith([session]);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(await pool.contextFor("work")).toBe(third);
+      expect(third!.addCookies).not.toHaveBeenCalled();
+      await pool.close();
     } finally {
       vi.useRealTimers();
     }

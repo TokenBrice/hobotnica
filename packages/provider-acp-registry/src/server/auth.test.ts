@@ -12,7 +12,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import type * as AcpSchema from "effect-acp/compat";
-import { AcpRequestError } from "effect-acp/errors";
+import { AcpProcessExitedError, AcpRequestError } from "effect-acp/errors";
 
 import * as PtyAdapter from "@hobotnica/shared/PtyAdapter";
 import { formatFailureDetail, makeAcpRegistryAuth } from "./auth.ts";
@@ -47,6 +47,7 @@ const catalog: AcpRegistrySupport.AcpRegistryCatalog["Service"] = {
 };
 
 const loginSecret = "1234567890abcdef.SecretPart9876";
+const loginPin = "482913";
 
 const makeHarness = (
   method: AcpSchema.AuthMethod,
@@ -54,7 +55,7 @@ const makeHarness = (
   settings = decodeSettings({ source: "registry", agentId: "test-agent" }),
   providerInstanceId = instanceId,
   authenticateError?: AcpRequestError,
-  logoutError?: AcpRequestError,
+  logoutError?: AcpRequestError | AcpProcessExitedError,
 ) =>
   Effect.gen(function* () {
     const verify = yield* Deferred.make<void>();
@@ -77,7 +78,7 @@ const makeHarness = (
       settings,
       cwd: "/workspace",
       environment: { PATH: "/tools", OVERRIDE: "base" },
-      sensitiveValues: [loginSecret],
+      sensitiveValues: [loginSecret, loginPin],
       onChanged: (value) =>
         Effect.sync(() => {
           changed.push(value);
@@ -480,6 +481,34 @@ it.effect("sends clients a sign-out error whose cause holds no secret", () =>
     assert.include(error.detail, "Could not revoke [redacted]");
     assert.instanceOf(error.cause, AcpRequestError);
     assert.notInclude(NodeUtil.inspect(error, { depth: 10 }), loginSecret);
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect.each([
+  [
+    "a request error",
+    new AcpRequestError({ code: -32000, errorMessage: `PIN ${loginPin} was rejected` }),
+    "PIN [redacted] was rejected",
+  ],
+  [
+    "a crash",
+    new AcpProcessExitedError({ code: 1, stderr: `PIN ${loginPin} was rejected` }),
+    undefined,
+  ],
+] as const)("redacts a six-digit PIN from %s", ([, agentError, detail]) =>
+  Effect.gen(function* () {
+    const h = yield* makeHarness(
+      browserMethod,
+      false,
+      decodeSettings({ source: "registry", agentId: "test-agent" }),
+      instanceId,
+      undefined,
+      agentError,
+    );
+    const error = yield* Effect.flip(h.controller.logout(Effect.void));
+    if (detail !== undefined) assert.include(error.detail, detail);
+    assert.include(String((error.cause as Error).message), "PIN [redacted] was rejected");
+    assert.notInclude(NodeUtil.inspect(error, { depth: 10 }), loginPin);
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 

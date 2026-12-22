@@ -204,6 +204,9 @@ const followUpSnapshotReserveMs = (availableMs: number) =>
 /** Playwright reads a timeout of 0 as none, so an expired deadline still gets 1ms. */
 const remainingMs = (deadlineMs: number) => Math.max(1, Math.floor(deadlineMs - performance.now()));
 
+const navigationTimeoutMs = (deadlineMs = Infinity) =>
+  Math.min(remainingMs(deadlineMs), NAVIGATION_TIMEOUT_MS);
+
 const AGENT_TAB_LIMIT = 8;
 const SERVER_TAB_LIMIT = 32;
 const AGENT_TAB_IDLE_MS = 30 * 60 * 1000;
@@ -317,7 +320,11 @@ const make = Effect.gen(function* () {
   const tabs = new Map<string, ServerTab>();
   const pendingTabs = new Map<
     string,
-    { readonly agentId: string | null; promise?: Promise<ServerTab> }
+    {
+      readonly agentId: string | null;
+      readonly deadlineMs?: number | undefined;
+      promise?: Promise<ServerTab>;
+    }
   >();
 
   const closedPendingTabs = new Set<string>();
@@ -893,13 +900,14 @@ const make = Effect.gen(function* () {
       (!adopted || isPdfAssetUrl(snapshot.navStatus.url))
     ) {
       tab.loading = true;
-      const options = { waitUntil: "commit", timeout: NAVIGATION_TIMEOUT_MS } as const;
+      const timeout = navigationTimeoutMs(pendingTabs.get(key)?.deadlineMs);
+      const options = { waitUntil: "commit", timeout } as const;
       tab.initialNavigation = (
         adopted && page.url() === snapshot.navStatus.url
           ? page.reload(options)
           : page.goto(snapshot.navStatus.url, options)
       ).then(constVoid, (cause: unknown) => {
-        throw ServerBrowserPage.toOperationError(cause, NAVIGATION_TIMEOUT_MS);
+        throw ServerBrowserPage.toOperationError(cause, timeout);
       });
 
       if (tab.control.agentId !== null) tab.control.track(tab.initialNavigation);
@@ -1123,7 +1131,11 @@ const make = Effect.gen(function* () {
         pendingTabs.delete(key);
         closedPendingTabs.delete(key);
       });
-    pendingTabs.set(key, { agentId: snapshot.automationOwner ?? null, promise: opening });
+    pendingTabs.set(key, {
+      agentId: snapshot.automationOwner ?? null,
+      deadlineMs: pending?.deadlineMs,
+      promise: opening,
+    });
     return opening;
   };
 
@@ -1187,10 +1199,13 @@ const make = Effect.gen(function* () {
   // A Playwright launch must settle before its capacity can be released.
   const openTab = Effect.fn("ServerBrowser.openTab")(function* (
     input: Parameters<typeof manager.open>[0],
-    options: { readonly reclaimIdleSlot?: boolean } = {},
+    options: { readonly reclaimIdleSlot?: boolean; readonly deadlineMs?: number } = {},
   ) {
     let key: string = NodeCrypto.randomUUID();
-    const reservation = { agentId: input.automationOwner ?? null };
+    const reservation = {
+      agentId: input.automationOwner ?? null,
+      deadlineMs: options.deadlineMs,
+    };
     return yield* Effect.acquireUseRelease(
       Effect.tryPromise({
         try: async () => {
@@ -1661,7 +1676,7 @@ const make = Effect.gen(function* () {
                 reveal: false,
                 automationOwner: request.agentSessionId,
               },
-              { reclaimIdleSlot: true },
+              { reclaimIdleSlot: true, deadlineMs },
             ),
           ));
         onTarget(tab);
@@ -1671,9 +1686,16 @@ const make = Effect.gen(function* () {
               "A browser dialog is pending. Read preview_status and use preview_dialog first.",
             reason: "dialogPending",
           });
-        return tab.control.agent(
+        // A failed open returns no tabId; a leftover hidden tab would block later reuse.
+        const closeUnreturned = async () => {
+          await runPromise(manager.close({ threadId: tab.threadId, tabId: tab.tabId }));
+          dropTab(tab, false);
+        };
+        let admitted = false;
+        const opened = tab.control.agent(
           request.agentSessionId,
           async () => {
+            admitted = true;
             if (tab.dialog)
               throw new BrowserControlInterrupted({
                 message:
@@ -1681,16 +1703,14 @@ const make = Effect.gen(function* () {
                 reason: "dialogPending",
               });
             // Time spent queued or launching counts against the caller's deadline.
-            const navigationTimeout = Math.min(remainingMs(deadlineMs), NAVIGATION_TIMEOUT_MS);
             if (existing) {
-              if (url) await navigate(tab, url, "load", navigationTimeout);
+              if (url) await navigate(tab, url, "load", navigationTimeoutMs(deadlineMs));
             } else {
-              // A failed open returns no tabId; a leftover hidden tab would block later reuse.
               await Promise.resolve(tab.initialNavigation)
                 .then(async () => {
                   if (url) {
                     await tab.page
-                      .waitForLoadState("load", { timeout: navigationTimeout })
+                      .waitForLoadState("load", { timeout: navigationTimeoutMs(deadlineMs) })
                       .catch(constVoid);
                   }
                   assertNavigationSucceeded(tab);
@@ -1700,8 +1720,7 @@ const make = Effect.gen(function* () {
                   if (cause instanceof Error && cause.message.includes("Download is starting")) {
                     throw cause;
                   }
-                  await runPromise(manager.close({ threadId: tab.threadId, tabId: tab.tabId }));
-                  dropTab(tab, false);
+                  await closeUnreturned();
                   throw cause;
                 });
             }
@@ -1719,6 +1738,11 @@ const make = Effect.gen(function* () {
           },
           deadlineMs,
         );
+        return opened.catch(async (cause: unknown) => {
+          // Control handoffs also refuse admission, but then a person is using the tab.
+          if (!existing && !admitted && cause instanceof DOMException) await closeUnreturned();
+          throw cause;
+        });
       }
     }
     const tab = await requireTab(request);

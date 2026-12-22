@@ -16,6 +16,7 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
   ProviderInstanceId,
+  resolveProjectProviderInstanceEnabled,
   resolveProviderInstanceEnabled,
   type ProviderSessionId,
   RunId,
@@ -24,8 +25,11 @@ import {
 import { modelSelectionsEqual } from "@hobotnica/shared/model";
 import { modelSwitchSince } from "../modelSwitch.ts";
 import { contextBoundaryOrdinal } from "../contextBoundary.ts";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import { resolveRuntimeCwd } from "../RuntimePolicy.ts";
@@ -72,15 +76,23 @@ type QueuedRunsDeps = OrchestratorServices &
   OrchestratorCore &
   CompletionDelivery;
 
+// Seconds between attempts, long enough to outlast a provider rebuild or a busy database.
+const QUEUED_START_RETRY_DELAYS = [1, 5, 15, 30, 60];
+
 /** True when a decision refused the start, so starting the same run again fails the same way. */
-const refusedQueuedStart = (error: unknown): boolean => {
+const refusedQueuedStart = (
+  error: unknown,
+  isConfigured: (instanceId: ProviderInstanceId) => boolean,
+): boolean => {
   let current = error;
   while (typeof current === "object" && current !== null && "_tag" in current) {
     const cause = "cause" in current ? current.cause : undefined;
     switch (current._tag) {
       case "CommandPolicyCapabilityUnsupportedError":
-      case "ProviderAdapterRegistryLookupError":
         return true;
+      // A configured instance leaves the registry while a settings change rebuilds it.
+      case "ProviderAdapterRegistryLookupError":
+        return !("instanceId" in current && isConfigured(current.instanceId as ProviderInstanceId));
       case "OrchestratorDispatchError":
         if ("reason" in current && current.reason !== undefined) return true;
         break;
@@ -117,6 +129,7 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
     readSwitchHandoffItems,
     prepareSwitchHandoff,
     runtimePolicy,
+    scope,
     serverSettings,
     sessionHasBackgroundWork,
     threadDispatch,
@@ -1290,31 +1303,156 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
         ],
       );
     },
-    (effect, threadId, selected) =>
-      effect.pipe(
+    (effect, threadId, selected) => {
+      const refused = (cause: unknown) =>
+        serverSettings.getSettings.pipe(
+          Effect.orDie,
+          Effect.map((settings) =>
+            refusedQueuedStart(cause, (instanceId) =>
+              resolveProjectProviderInstanceEnabled(
+                settings,
+                selected.projection.thread.projectId,
+                instanceId,
+              ),
+            ),
+          ),
+        );
+      return effect.pipe(
         // Like the preflight, retry without sleeping under the admission and dispatch locks.
-        Effect.retry({ times: 2, while: (cause) => !refusedQueuedStart(cause) }),
-        // After an infrastructure failure the run stays queued for the next start or recovery.
-        Effect.catchIf(refusedQueuedStart, (cause) =>
-          failQueuedRunStart(threadId, cause, selected.storedQueuedRun.id),
+        Effect.retry({
+          times: 2,
+          while: (cause) => refused(cause).pipe(Effect.map((isRefused) => !isRefused)),
+        }),
+        // After an infrastructure failure the run stays queued for the scheduled retries.
+        Effect.catch((cause) =>
+          Effect.flatMap(refused(cause), (isRefused) =>
+            isRefused
+              ? failQueuedRunStart(threadId, cause, selected.storedQueuedRun.id)
+              : Effect.fail(cause),
+          ),
+        ),
+      );
+    },
+  );
+
+  type QueuedStartOptions = Parameters<typeof selectQueuedRun>[1];
+  interface PendingQueuedStart {
+    options: QueuedStartOptions;
+    /** The run the latest attempt could not start; undefined when choosing one failed. */
+    runId: RunId | undefined;
+  }
+  const pendingQueuedStarts = new Map<ThreadId, PendingQueuedStart>();
+
+  // An idle thread gets no later event that would start its queue, so a failed start is retried
+  // here. The run stays queued meanwhile, which hands it to startup recovery after a restart.
+  const scheduleQueuedStartRetry = (
+    threadId: ThreadId,
+    options: QueuedStartOptions,
+    runId: RunId | undefined,
+  ) =>
+    Effect.suspend(() => {
+      const scheduled = pendingQueuedStarts.get(threadId);
+      if (scheduled !== undefined) {
+        scheduled.options = options;
+        scheduled.runId = runId;
+        return Effect.void;
+      }
+      const pending: PendingQueuedStart = { options, runId };
+      pendingQueuedStarts.set(threadId, pending);
+      return retryQueuedStart(threadId, pending).pipe(Effect.forkIn(scope), Effect.asVoid);
+    });
+
+  /** Starts the next queued run, or fails after scheduling a retry. */
+  const tryStartNextQueuedRun: (
+    threadId: ThreadId,
+    options?: QueuedStartOptions,
+  ) => Effect.Effect<
+    void,
+    Effect.Error<ReturnType<typeof selectQueuedRun> | ReturnType<typeof promoteQueuedRun>>
+  > = Effect.fn("Orchestrator.tryStartNextQueuedRun")(function* (threadId, options) {
+    let runId: RunId | undefined;
+    const startOnce = (options?: QueuedStartOptions) =>
+      selectQueuedRun(threadId, options).pipe(
+        Effect.flatMap((selected) => {
+          runId = selected?.storedQueuedRun.id;
+          return selected === undefined ? Effect.void : promoteQueuedRun(threadId, selected);
+        }),
+      );
+    yield* effectOutbox
+      .withAdmission(
+        // A provider failure hold leaves buffered wakes unheld, so a second pass starts the first one.
+        startOnce(options).pipe(
+          Effect.flatMap((wakeLeftUnheld) => (wakeLeftUnheld === true ? startOnce() : Effect.void)),
+        ),
+      )
+      .pipe(
+        Effect.tapCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.void
+            : scheduleQueuedStartRetry(threadId, options, runId),
+        ),
+      );
+    pendingQueuedStarts.delete(threadId);
+  });
+
+  const retryQueuedStart = Effect.fn("Orchestrator.retryQueuedStart")(
+    function* (threadId: ThreadId, pending: PendingQueuedStart) {
+      for (const [index, seconds] of QUEUED_START_RETRY_DELAYS.entries()) {
+        yield* Effect.sleep(Duration.seconds(seconds));
+        const settled = yield* threadDispatch.withLock(
+          threadId,
+          Effect.gen(function* () {
+            // Another caller started the queue since.
+            if (pendingQueuedStarts.get(threadId) !== pending) return true;
+            const exit = yield* tryStartNextQueuedRun(threadId, pending.options).pipe(Effect.exit);
+            if (Exit.isSuccess(exit)) return true;
+            if (index < QUEUED_START_RETRY_DELAYS.length - 1) return false;
+            yield* Effect.logError("Gave up starting a queued V2 run", {
+              threadId,
+              runId: pending.runId,
+              cause: exit.cause,
+            });
+            const runId =
+              pending.runId ??
+              pending.options?.queuedRunId ??
+              nextQueuedRun(
+                yield* projectionStore.getThreadRecords(threadId, ["runs", "messages"], {
+                  runStatuses: ["queued"],
+                  messageRoles: ["user"],
+                }),
+              )?.id;
+            if (runId !== undefined)
+              yield* failQueuedRunStart(threadId, Cause.squash(exit.cause), runId);
+            return true;
+          }),
+        );
+        if (settled) return;
+      }
+    },
+    (effect, threadId, pending) =>
+      effect.pipe(
+        Effect.catchCauseIf(
+          (cause) => !Cause.hasInterruptsOnly(cause),
+          (cause) => Effect.logError("Failed to retry a queued V2 run start", { threadId, cause }),
+        ),
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (pendingQueuedStarts.get(threadId) === pending) pendingQueuedStarts.delete(threadId);
+          }),
         ),
       ),
   );
 
-  const startNextQueuedRunOnce = (...args: Parameters<typeof selectQueuedRun>) =>
-    selectQueuedRun(...args).pipe(
-      Effect.flatMap((selected) =>
-        selected === undefined ? Effect.void : promoteQueuedRun(args[0], selected),
-      ),
-    );
-
-  // A provider failure hold leaves buffered wakes unheld, so a second pass starts the first one.
-  const startNextQueuedRun = (...args: Parameters<typeof startNextQueuedRunOnce>) =>
-    effectOutbox.withAdmission(
-      startNextQueuedRunOnce(...args).pipe(
-        Effect.flatMap((wakeLeftUnheld) =>
-          wakeLeftUnheld === true ? startNextQueuedRunOnce(args[0]) : Effect.void,
-        ),
+  /** Starts the next queued run without failing the caller, whose own work must still finish. */
+  const startNextQueuedRun = (threadId: ThreadId, options?: QueuedStartOptions) =>
+    tryStartNextQueuedRun(threadId, options).pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.interrupt
+          : Effect.logWarning("Failed to start the next queued V2 run; retrying", {
+              threadId,
+              cause,
+            }),
       ),
     );
 
@@ -1591,9 +1729,14 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
 
   const resumeQueuedRun = Effect.fn("Orchestrator.resumeQueuedRun")(
     function* (threadId: ThreadId) {
-      if (!(yield* projectionStore.canStartQueuedRun(threadId).pipe(Effect.retry({ times: 2 }))))
+      if (
+        !(yield* projectionStore.canStartQueuedRun(threadId).pipe(
+          Effect.retry({ times: 2 }),
+          Effect.tapError(() => scheduleQueuedStartRetry(threadId, undefined, undefined)),
+        ))
+      )
         return false;
-      yield* threadDispatch.withLock(threadId, startNextQueuedRun(threadId));
+      yield* threadDispatch.withLock(threadId, tryStartNextQueuedRun(threadId));
       return true;
     },
     (effect, threadId) =>

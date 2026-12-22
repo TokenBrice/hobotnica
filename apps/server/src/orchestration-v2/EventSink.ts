@@ -251,6 +251,8 @@ export interface EventSinkV2Shape {
       Parameters<EffectOutbox.EffectOutboxV2Shape["cancelUnsettled"]>[0],
       "threadId"
     >;
+    /** More threads whose effects this command cancels, such as a deleted thread's side chats. */
+    readonly cancelUnsettledThreadIds?: ReadonlyArray<ThreadId>;
     /** Like writeWithEffects' updateDelegatedCompletionOnly, for this run's run.updated only. */
     readonly updateDelegatedCompletionOnlyRunId?: RunId;
   }) => Effect.Effect<
@@ -990,8 +992,11 @@ const layerBase: Layer.Layer<
     const commitCommandEffect = Effect.fn("orchestrationV2.EventSink.commitCommand")(function* (
       input: Parameters<EventSinkV2Shape["commitCommand"]>[0],
     ) {
+      const cancelledThreadIds = Array.from(
+        new Set([input.threadId, ...(input.cancelUnsettledThreadIds ?? [])]),
+      );
       const result = yield* commitThenPublish(
-        [input.threadId, ...projectedThreadIds(input.events)],
+        [...cancelledThreadIds, ...projectedThreadIds(input.events)],
         Effect.gen(function* () {
           const reserved = yield* commandReceipts.insertIfAbsent({
             commandId: input.commandId,
@@ -1060,10 +1065,11 @@ const layerBase: Layer.Layer<
             commandId: input.commandId,
             events: normalized,
           });
-          // A Stop that changes nothing can still queue the stop of its delegated tasks.
+          // A Stop that changes nothing can still queue the stop of its delegated tasks, or cancel
+          // a pending restart.
           const sequence =
             storedEvents.at(-1)?.sequence ??
-            (input.effects.length === 0
+            (input.effects.length === 0 && input.cancelUnsettledEffects === undefined
               ? undefined
               : yield* eventStore.latestSequence({ threadId: input.threadId }));
           if (sequence === undefined) {
@@ -1090,13 +1096,13 @@ const layerBase: Layer.Layer<
               : {}),
           };
           yield* commandReceipts.upsert(receipt);
+          const { cancelUnsettledEffects } = input;
           const cancelledEffectIds =
-            input.cancelUnsettledEffects === undefined
+            cancelUnsettledEffects === undefined
               ? []
-              : yield* effectOutbox.cancelUnsettled({
-                  threadId: input.threadId,
-                  ...input.cancelUnsettledEffects,
-                });
+              : (yield* Effect.forEach(cancelledThreadIds, (threadId) =>
+                  effectOutbox.cancelUnsettled({ threadId, ...cancelUnsettledEffects }),
+                )).flat();
           return { receipt, storedEvents, prepared, committed: true as const, cancelledEffectIds };
         }),
         (result) =>

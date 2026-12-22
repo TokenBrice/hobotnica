@@ -1122,12 +1122,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       mapDispatchError(command),
     );
     if (command.type === "queue.resume" || command.type === "queued-run.start") {
-      yield* mapDispatchError(command)(
-        startNextQueuedRun(command.threadId, {
-          userStarted: true,
-          ...(command.type === "queued-run.start" ? { queuedRunId: command.runId } : {}),
-        }),
-      );
+      yield* startNextQueuedRun(command.threadId, {
+        userStarted: true,
+        ...(command.type === "queued-run.start" ? { queuedRunId: command.runId } : {}),
+      });
     }
     return {
       sequence: receipt.resultSequence,
@@ -1420,112 +1418,79 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         };
       }
       // A settle that ended nothing still records its receipt: a replayed Stop
-      // effect then finds it instead of settling work that appeared since.
-      const { cancelUnsettledEffects } = plan;
-      const recordReceipt = Effect.gen(function* () {
-        const sequence = yield* eventSink.latestSequence({ threadId: commandThreadId(command) });
-        const inserted = yield* commandReceipts.insertIfAbsent({
-          commandId: command.commandId,
-          threadId: commandThreadId(command),
-          commandType: command.type,
-          acceptedAt: yield* DateTime.now,
-          resultSequence: sequence,
-          status: "accepted",
-          error: null,
-        });
-        const cancelledEffectIds =
-          inserted && cancelUnsettledEffects !== undefined
-            ? yield* effectOutbox.cancelUnsettled({
-                threadId: commandThreadId(command),
-                ...cancelUnsettledEffects,
-              })
-            : [];
-        return { resultSequence: sequence, inserted, cancelledEffectIds };
-      });
-      // The receipt and its cancellations commit together, or a replay would skip the cancellations.
-      const { resultSequence, inserted, cancelledEffectIds } = yield* mapDispatchError(command)(
-        cancelUnsettledEffects === undefined
-          ? recordReceipt
-          : eventSink.withProviderBatch(recordReceipt),
-      );
-      if (cancelledEffectIds.length > 0) {
-        yield* effectOutbox.signalCancellations(cancelledEffectIds);
-      }
-      if (!inserted) {
-        const receipt = yield* mapDispatchError(command)(
-          commandReceipts.getByCommandId(command.commandId),
-        );
-        if (Option.isNone(receipt)) {
-          return yield* new OrchestratorDispatchError({
+      // effect then finds it instead of settling work that appeared since. A plan that cancels
+      // effects commits below, so its receipt and cancellations land together.
+      if (plan.cancelUnsettledEffects === undefined) {
+        const { resultSequence, inserted } = yield* Effect.gen(function* () {
+          const sequence = yield* eventSink.latestSequence({ threadId: commandThreadId(command) });
+          const inserted = yield* commandReceipts.insertIfAbsent({
             commandId: command.commandId,
+            threadId: commandThreadId(command),
             commandType: command.type,
-            cause: "Conflicting receipt is not a thread command receipt.",
+            acceptedAt: yield* DateTime.now,
+            resultSequence: sequence,
+            status: "accepted",
+            error: null,
           });
+          return { resultSequence: sequence, inserted };
+        }).pipe(mapDispatchError(command));
+        if (!inserted) {
+          const receipt = yield* mapDispatchError(command)(
+            commandReceipts.getByCommandId(command.commandId),
+          );
+          if (Option.isNone(receipt)) {
+            return yield* new OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause: "Conflicting receipt is not a thread command receipt.",
+            });
+          }
+          return yield* replayCommandReceipt(command, receipt.value);
         }
-        return yield* replayCommandReceipt(command, receipt.value);
+        return {
+          sequence: resultSequence,
+          storedEvents: [],
+        } satisfies OrchestratorV2DispatchResult;
       }
-      return {
-        sequence: resultSequence,
-        storedEvents: [],
-      } satisfies OrchestratorV2DispatchResult;
     }
     const acceptedAt = plan.events.at(-1)?.occurredAt ?? (yield* DateTime.now);
-    const { cancelUnsettledEffects } = plan;
-    const commitPlan = eventSink.commitCommand({
-      commandId: command.commandId,
-      threadId: commandThreadId(command),
-      commandType: receiptType(command),
-      acceptedAt,
-      events:
-        cancelledTask === undefined
-          ? plan.events
-          : [
-              ...plan.events,
-              yield* makeSystemEvent({
-                type: "subagent.updated",
-                threadId: cancelledTask.threadId,
-                nodeId: cancelledTask.id,
-                occurredAt: cancelledTask.updatedAt,
-                payload: cancelledTask,
-              }).pipe(mapDispatchError(command)),
-            ],
-      effects: plan.effects,
-      ...(cancelUnsettledEffects === undefined ? {} : { cancelUnsettledEffects }),
-      ...(plan.updateDelegatedCompletionOnlyRunId === undefined
-        ? {}
-        : { updateDelegatedCompletionOnlyRunId: plan.updateDelegatedCompletionOnlyRunId }),
-    });
-    const cascadeIds = command.type === "thread.delete" ? sideChatIds : [];
-    let committed: Effect.Success<typeof commitPlan>;
-    if (cancelUnsettledEffects === undefined || cascadeIds.length === 0) {
-      committed = yield* mapDispatchError(command)(commitPlan);
-    } else {
-      // The commit cancels effects of the command's own thread; a deletion also ends its side chats'.
-      const cascade = yield* mapDispatchError(command)(
-        eventSink.withProviderBatch(
-          Effect.gen(function* () {
-            const result = yield* commitPlan;
-            const cancelled = result.committed
-              ? yield* Effect.forEach(cascadeIds, (threadId) =>
-                  effectOutbox.cancelUnsettled({ threadId, ...cancelUnsettledEffects }),
-                )
-              : [];
-            return { result, cancelledEffectIds: cancelled.flat() };
-          }),
-        ),
-      );
-      committed = cascade.result;
-      yield* effectOutbox.signalCancellations(cascade.cancelledEffectIds);
-    }
+    const committed = yield* eventSink
+      .commitCommand({
+        commandId: command.commandId,
+        threadId: commandThreadId(command),
+        commandType: receiptType(command),
+        acceptedAt,
+        events:
+          cancelledTask === undefined
+            ? plan.events
+            : [
+                ...plan.events,
+                yield* makeSystemEvent({
+                  type: "subagent.updated",
+                  threadId: cancelledTask.threadId,
+                  nodeId: cancelledTask.id,
+                  occurredAt: cancelledTask.updatedAt,
+                  payload: cancelledTask,
+                }).pipe(mapDispatchError(command)),
+              ],
+        effects: plan.effects,
+        ...(plan.cancelUnsettledEffects === undefined
+          ? {}
+          : { cancelUnsettledEffects: plan.cancelUnsettledEffects }),
+        // A deletion also ends the work its side chats still owe.
+        ...(command.type === "thread.delete" ? { cancelUnsettledThreadIds: sideChatIds } : {}),
+        ...(plan.updateDelegatedCompletionOnlyRunId === undefined
+          ? {}
+          : { updateDelegatedCompletionOnlyRunId: plan.updateDelegatedCompletionOnlyRunId }),
+      })
+      .pipe(mapDispatchError(command));
 
     yield* validateAcceptedCommandReceipt(command, committed.receipt);
     if (command.type === "queue.resume" || command.type === "queued-run.start") {
-      yield* mapDispatchError(command)(
-        startNextQueuedRun(command.threadId, {
-          userStarted: true,
-          ...(command.type === "queued-run.start" ? { queuedRunId: command.runId } : {}),
-        }),
-      );
+      yield* startNextQueuedRun(command.threadId, {
+        userStarted: true,
+        ...(command.type === "queued-run.start" ? { queuedRunId: command.runId } : {}),
+      });
     }
     if (
       command.type === "notification.delivery.accept" ||
@@ -1554,9 +1519,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (command.steerFollowUpOfRunId !== undefined ||
         command.steerFollowUpAfterRunOrdinal !== undefined)
     ) {
-      yield* mapDispatchError(command)(
-        startNextQueuedRun(command.threadId, { latestRunEnded: true }),
-      );
+      yield* startNextQueuedRun(command.threadId, { latestRunEnded: true });
     }
 
     if (

@@ -14,16 +14,22 @@ import {
 } from "@hobotnica/contracts";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/codexIdentity.ts";
+import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
-import { commands } from "./testkit/OrchestrationBuilders.ts";
+import { commands, events as testEvents } from "./testkit/OrchestrationBuilders.ts";
 import { makeStubAdapter } from "../testUtils/layers.ts";
 
 const instanceId = ProviderInstanceId.make("codex");
@@ -299,62 +305,166 @@ it.effect("records an eventless refusal but accepts a repeat of the same run out
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect.each([
-  ["one failed read", 1],
-  ["a provider that stays unreadable", Number.POSITIVE_INFINITY],
-] as const)("keeps a queued run startable through %s", ([, failures]) =>
+const unreadableProvider = new ProviderAdapter.ProviderAdapterProtocolError({
+  driver: ProviderDriverKind.make("codex"),
+  detail: "capabilities unavailable",
+});
+
+/** One message queued behind a drain, whose start then meets whatever the gate is set to. */
+const queuedThread = Effect.fn("queuedThread")(function* (name: string) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const sql = yield* SqlClient.SqlClient;
+  const threadId = ThreadId.make(`thread:${name}`);
+  yield* Effect.addFinalizer(() => Effect.sync(() => (capabilityGate = undefined)));
+  yield* orchestrator.dispatch(
+    commands.threadCreate({
+      commandId: CommandId.make(`create:${name}`),
+      threadId,
+      projectId: ProjectId.make(`project:${name}`),
+      title: "Transient start",
+      modelSelection,
+    }),
+  );
+  yield* sql`UPDATE server_drain_state SET draining = 1 WHERE id = 1`;
+  yield* orchestrator.dispatch(
+    commands.messageDispatch({
+      commandId: CommandId.make(`send:${name}`),
+      threadId,
+      messageId: MessageId.make(`message:${name}`),
+      text: "Wait for the drain",
+    }),
+  );
+  yield* sql`UPDATE server_drain_state SET draining = 0 WHERE id = 1`;
+  return {
+    threadId,
+    resume: orchestrator.dispatch({
+      type: "queue.resume",
+      commandId: CommandId.make(`resume:${name}`),
+      threadId,
+    }),
+    read: orchestrator.getThreadProjection(threadId).pipe(
+      Effect.map(({ runs, turnItems }) => ({
+        status: runs[0]?.status,
+        errors: turnItems.filter((item) => item.type === "error").length,
+      })),
+    ),
+  };
+});
+
+/** Fails every start, and hands out one arrival per attempt; an attempt reads three times. */
+const failingGate = Effect.gen(function* () {
+  const arrivals = yield* Queue.unbounded<void>();
+  capabilityGate = Queue.offer(arrivals, undefined).pipe(
+    Effect.andThen(Effect.fail(unreadableProvider)),
+  );
+  return Queue.take(arrivals).pipe(Effect.repeat({ times: 2 }), Effect.asVoid);
+});
+
+/** Waits out work holding the thread's dispatch lock. */
+const afterThreadWork = Effect.fn("afterThreadWork")(function* (threadId: ThreadId, name: string) {
+  yield* (yield* Orchestrator.OrchestratorV2).dispatch({
+    type: "thread.metadata.update",
+    commandId: CommandId.make(`settle:${name}`),
+    threadId,
+    title: name,
+  });
+});
+
+it.effect("starts a queued run through one failed read", () =>
+  Effect.gen(function* () {
+    const { resume, read } = yield* queuedThread("one-failed-read");
+    let remaining = 1;
+    capabilityGate = Effect.suspend(() =>
+      remaining-- > 0 ? Effect.fail(unreadableProvider) : Effect.void,
+    );
+    yield* resume;
+    assert.deepEqual(yield* read, { status: "starting", errors: 0 });
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("retries a queued run on an idle thread once its provider reads again", () =>
+  Effect.gen(function* () {
+    const { threadId, resume, read } = yield* queuedThread("idle-retry");
+    const attempted = yield* failingGate;
+    yield* resume;
+    yield* attempted;
+    assert.deepEqual(yield* read, { status: "queued", errors: 0 });
+
+    const reached = yield* Deferred.make<void>();
+    capabilityGate = Deferred.succeed(reached, undefined).pipe(Effect.asVoid);
+    yield* TestClock.adjust("1 second");
+    yield* Deferred.await(reached);
+    yield* afterThreadWork(threadId, "retried");
+    assert.deepEqual(yield* read, { status: "starting", errors: 0 });
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("fails a queued run visibly once its start retries run out", () =>
+  Effect.gen(function* () {
+    const { threadId, resume, read } = yield* queuedThread("exhausted");
+    const attempted = yield* failingGate;
+    yield* resume;
+    yield* attempted;
+    for (const seconds of [1, 5, 15, 30, 60]) {
+      assert.deepEqual(yield* read, { status: "queued", errors: 0 });
+      yield* TestClock.adjust(`${seconds} seconds`);
+      yield* attempted;
+      yield* afterThreadWork(threadId, `after-${seconds}`);
+    }
+    assert.deepEqual(yield* read, { status: "failed", errors: 1 });
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("unparks a steer although the queue cannot start when its target run ends", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const sql = yield* SqlClient.SqlClient;
-    const threadId = ThreadId.make("thread:transient-start");
-    yield* orchestrator.dispatch(
-      commands.threadCreate({
-        commandId: CommandId.make("create:transient-start"),
-        threadId,
-        projectId: ProjectId.make("project:transient-start"),
-        title: "Transient start",
-        modelSelection,
-      }),
-    );
-    yield* sql`UPDATE server_drain_state SET draining = 1 WHERE id = 1`;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const { threadId, resume } = yield* queuedThread("unpark");
+    yield* resume;
+    const steerId = MessageId.make("message:unpark:steer");
     yield* orchestrator.dispatch(
       commands.messageDispatch({
-        commandId: CommandId.make("send:transient-start"),
+        commandId: CommandId.make("steer:unpark"),
         threadId,
-        messageId: MessageId.make("message:transient-start"),
-        text: "Wait for the drain",
+        messageId: steerId,
+        text: "Steer once it runs",
+        deliveryIntent: "steer",
+        dispatchMode: { type: "queue_after_active" },
       }),
     );
-    yield* sql`UPDATE server_drain_state SET draining = 0 WHERE id = 1`;
-    let remaining: number = failures;
-    capabilityGate = Effect.suspend(() =>
-      remaining-- > 0
-        ? Effect.fail(
-            new ProviderAdapter.ProviderAdapterProtocolError({
-              driver: ProviderDriverKind.make("codex"),
-              detail: "capabilities unavailable",
-            }),
-          )
-        : Effect.void,
-    );
-    const resumed = yield* orchestrator
-      .dispatch({
-        type: "queue.resume",
-        commandId: CommandId.make("resume:transient-start"),
-        threadId,
-      })
-      .pipe(Effect.exit, Effect.ensuring(Effect.sync(() => (capabilityGate = undefined))));
+    const { runs } = yield* orchestrator.getThreadProjection(threadId);
+    const target = runs[0]!;
+    const parked = runs.find((run) => run.userMessageId === steerId)!;
+    assert.equal(parked.steerWhenReadyRunId, target.id);
 
-    const after = yield* orchestrator.getThreadProjection(threadId);
-    assert.isEmpty(after.turnItems.filter((item) => item.type === "error"));
-    if (failures === 1) {
-      assert.isTrue(Exit.isSuccess(resumed));
-      assert.equal(after.runs[0]?.status, "starting");
-      return;
-    }
-    assert.isTrue(Exit.isFailure(resumed));
-    assert.equal(after.runs[0]?.status, "queued");
-    yield* orchestrator.resumeQueuedRuns;
-    assert.equal((yield* orchestrator.getThreadProjection(threadId)).runs[0]?.status, "starting");
+    const attempted = yield* failingGate;
+    const unparked = yield* eventSink.stream({ threadId }).pipe(
+      Stream.filter(
+        ({ event }) =>
+          event.type === "run.updated" &&
+          event.payload.id === parked.id &&
+          event.payload.steerWhenReadyRunId === undefined,
+      ),
+      Stream.runHead,
+      Effect.forkScoped({ startImmediately: true }),
+    );
+    const now = yield* DateTime.now;
+    yield* eventSink.write({
+      events: [
+        testEvents.runUpdated({
+          id: "event:unpark:completed",
+          threadId,
+          occurredAt: now,
+          payload: { ...target, status: "completed", completedAt: now },
+        }),
+      ],
+    });
+    yield* attempted;
+    yield* Fiber.join(unparked);
+    const kept = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+      (run) => run.id === parked.id,
+    );
+    assert.equal(kept?.status, "queued");
+    assert.isUndefined(kept?.steerWhenReadyRunId);
   }).pipe(Effect.provide(layerTest)),
 );

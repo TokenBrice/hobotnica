@@ -1428,6 +1428,22 @@ describe("XAiAcpExtension", () => {
     );
   });
 
+  it("redacts a short configured secret from a prompt error", () => {
+    const failure = (secrets: ReadonlyArray<string>) =>
+      grokPromptFailure(
+        new EffectAcpErrors.AcpRequestError({
+          code: -32603,
+          errorMessage: "Proxy refused PIN 482913 for key plain-482913-key",
+        }),
+        secrets,
+      ).message;
+    expect(failure(["482913"])).toBe("Proxy refused PIN [redacted] for key plain-[redacted]-key");
+    // A short secret inside a longer one, or inside the marker, leaves neither half shown.
+    expect(failure(["482913", "plain-482913-key", "red", " "])).toBe(
+      "Proxy refused PIN [redacted] for key [redacted]",
+    );
+  });
+
   it.effect("ignores a late ID-less completion after reusing the session for another prompt", () =>
     Effect.gen(function* () {
       const handlers = new Map<string, (notification: unknown) => Effect.Effect<void>>();

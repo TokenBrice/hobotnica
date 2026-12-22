@@ -31,6 +31,7 @@ import {
 } from "@hobotnica/provider-acp/server/stderr";
 
 const isAcpRequestError = Schema.is(EffectAcpErrors.AcpRequestError);
+const isAcpProcessExitedError = Schema.is(EffectAcpErrors.AcpProcessExitedError);
 
 const MAX_ERROR_MESSAGE_LENGTH = 500;
 
@@ -61,9 +62,47 @@ export const formatFailureDetail = (
     : detail;
 };
 
-/** `ProviderSetupError` sends its cause to clients, so a request error keeps only redacted text. */
-const redactFailureCause = (cause: unknown, redact: Redact): unknown =>
-  isAcpRequestError(cause)
+const REDACTED = "[redacted]";
+
+/**
+ * Redacts configured secrets of any length. The stderr excerpt keeps short ones, since they can
+ * match ordinary words in a long log, but a sign-in error can echo a PIN.
+ */
+const redactLiteralSecrets = (text: string, secrets: ReadonlyArray<string>): string =>
+  [
+    ...new Set(
+      secrets.flatMap((rawSecret) => {
+        const secret = rawSecret.trim();
+        return secret.length === 0
+          ? []
+          : [
+              secret,
+              JSON.stringify(secret).slice(1, -1),
+              ...(secret.isWellFormed() ? [encodeURIComponent(secret)] : []),
+            ];
+      }),
+    ),
+  ]
+    .toSorted((left, right) => right.length - left.length)
+    .reduce(
+      (result, secret) =>
+        result
+          .split(REDACTED)
+          .map((part) => part.split(secret).join(REDACTED))
+          .join(REDACTED),
+      text,
+    );
+
+/** `ProviderSetupError` sends its cause to clients, so agent text in it is redacted. */
+const redactFailureCause = (cause: unknown, redact: Redact): unknown => {
+  if (isAcpProcessExitedError(cause) && cause.stderr !== undefined)
+    return new EffectAcpErrors.AcpProcessExitedError({
+      ...(cause.code === undefined ? {} : { code: cause.code }),
+      ...(cause.signal === undefined ? {} : { signal: cause.signal }),
+      ...(cause.pid === undefined ? {} : { pid: cause.pid }),
+      stderr: redact(cause.stderr),
+    });
+  return isAcpRequestError(cause)
     ? new EffectAcpErrors.AcpRequestError({
         code: cause.code,
         errorMessage: redact(cause.errorMessage),
@@ -71,6 +110,7 @@ const redactFailureCause = (cause: unknown, redact: Redact): unknown =>
         ...(cause.operation === undefined ? {} : { operation: cause.operation }),
       })
     : cause;
+};
 
 const MAX_LOGIN_OUTPUT_LINES = 5;
 
@@ -115,7 +155,10 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
   const agentKey =
     options.settings.source === "local" ? `local:${options.instanceId}` : options.settings.agentId;
   const redact: Redact = (text) =>
-    sanitizeAcpStderrExcerpt(text, "", options.environment, options.sensitiveValues);
+    redactLiteralSecrets(
+      sanitizeAcpStderrExcerpt(text, "", options.environment, options.sensitiveValues),
+      options.sensitiveValues ?? [],
+    );
   const failure = (operation: string, detail: string, cause?: unknown) =>
     new ProviderSetupError({
       instanceId: options.instanceId,

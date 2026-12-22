@@ -8,7 +8,9 @@ import {
   ThreadId,
 } from "@hobotnica/contracts";
 import { assert, describe, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Ref from "effect/Ref";
 import { makeClaudeSteering } from "./ClaudeAdapterV2.turns.ts";
 import type { ClaudeSessionContext } from "./ClaudeAdapterV2.session.ts";
@@ -23,6 +25,7 @@ const makeHarness = Effect.fnUntraced(function* (input: {
   readonly onPending?: (turn: ActiveClaudeTurnContext) => void;
   readonly offer: (
     turn: ActiveClaudeTurnContext,
+    onQueued: () => void,
   ) => Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
 }) {
   const statuses: Array<string> = [];
@@ -42,10 +45,10 @@ const makeHarness = Effect.fnUntraced(function* (input: {
   const query = {
     nativeThreadId: "native-steer-race",
     query: {
-      offer: () =>
+      offer: (_message: unknown, onQueued: () => void) =>
         Effect.suspend(() => {
           offers += 1;
-          return input.offer(turn);
+          return input.offer(turn, onQueued);
         }),
     },
   };
@@ -133,6 +136,29 @@ describe("ClaudeAdapterV2 steering races", () => {
       yield* Effect.flip(harness.steer);
       assert.equal(harness.turn.pendingSteers.size, 1);
       assert.deepEqual(harness.statuses, ["pending"]);
+    }),
+  );
+
+  it.effect("keeps a queued steer registered when its offer is interrupted while logging", () =>
+    Effect.gen(function* () {
+      const logging = yield* Deferred.make<void>();
+      const harness = yield* makeHarness({
+        offer: (turn, onQueued) =>
+          Effect.sync(() => {
+            turn.heldResult = { type: "result" } as SDKResultMessage;
+            onQueued();
+          }).pipe(
+            Effect.andThen(Deferred.succeed(logging, undefined)),
+            Effect.andThen(Effect.never),
+          ),
+      });
+      const steering = yield* harness.steer.pipe(Effect.forkChild);
+      yield* Deferred.await(logging);
+      yield* Fiber.interrupt(steering);
+      // Claude still runs it, so its outcome decides the status and the held result.
+      assert.equal(harness.turn.pendingSteers.size, 1);
+      assert.deepEqual(harness.statuses, ["pending"]);
+      assert.deepEqual(harness.finalized, []);
     }),
   );
 

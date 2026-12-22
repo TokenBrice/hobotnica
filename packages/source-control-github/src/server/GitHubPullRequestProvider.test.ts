@@ -572,6 +572,65 @@ it.effect.each([
     ),
 );
 
+const wrapped = (cause: unknown) =>
+  new GitHubPullRequestReadError({ cwd: "/w", operation: "runs", cause });
+
+const readWithActionsFailures = (failures: {
+  readonly approvals: GitHubPullRequestApiError | null;
+  readonly unfinished: GitHubPullRequestApiError | null;
+}) =>
+  Effect.gen(function* () {
+    const provider = yield* make;
+    return yield* provider.getChangeRequest({
+      cwd: "/w",
+      repository: "acme/web",
+      host: "github.com",
+      number: 7,
+    });
+  }).pipe(
+    Effect.provide(
+      Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+        getPullRequestDetail: () => Effect.succeed(openDetail),
+        listWorkflowRunsRequiringApproval: () =>
+          failures.approvals === null ? Effect.succeed([]) : Effect.fail(failures.approvals),
+        listUnfinishedWorkflowRuns: () =>
+          failures.unfinished === null ? Effect.succeed([]) : Effect.fail(failures.unfinished),
+      }),
+    ),
+  );
+
+it.effect.each(["approvals", "unfinished"] as const)(
+  "reports a rate limit wrapped by the %s read instead of a placeholder check",
+  (read) =>
+    Effect.gen(function* () {
+      const retryAt = 1_900_000_000_000;
+      const limited = wrapped(
+        new GitHubRequestPolicy.GitHubApiRateLimitError({
+          host: "github.com",
+          operation: "runs",
+          retryAt,
+        }),
+      );
+      const failure = yield* Effect.flip(
+        readWithActionsFailures({ approvals: null, unfinished: null, [read]: limited }),
+      );
+      expect(failure).toMatchObject({ reason: "rate-limited", retryAt });
+    }),
+);
+
+it.effect.each([403, 404] as const)(
+  "stands on the check runs alone when a %s arrives bare from approvals or wrapped from runs",
+  (status) =>
+    Effect.gen(function* () {
+      const detail = yield* readWithActionsFailures({
+        approvals: actionsRefusal(status),
+        unfinished: wrapped(actionsRefusal(status)),
+      });
+      expect(detail.checks.filter((check) => check.placeholder === true)).toEqual([]);
+      expect(detail.workflowApprovalsRequired).toBeUndefined();
+    }),
+);
+
 it.effect("adds unstarted same-repository workflow runs as pending, not as approvals", () =>
   Effect.gen(function* () {
     const provider = yield* make;
@@ -936,7 +995,7 @@ describe("getChangeRequestActivity", () => {
   const failingThreadRead = (error: GitHubPullRequestApiError) =>
     Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
       getPullRequestActivity: () =>
-        Effect.succeed({ author: null, comments: [], truncated: false }),
+        Effect.succeed({ author: null, comments: [dismissedReview("review")], truncated: false }),
       listReviewThreadComments: () => Effect.fail(error),
     });
   const retryAt = 1_900_000_000_000;
@@ -958,6 +1017,18 @@ describe("getChangeRequestActivity", () => {
         retryAt,
       }),
     },
+    {
+      name: "rate limit inside a read error",
+      error: new GitHubPullRequestReadError({
+        cwd: "/w",
+        operation: "listReviewThreadComments",
+        cause: new GitHubRequestPolicy.GitHubApiRateLimitError({
+          host: "github.com",
+          operation: "listReviewThreadComments",
+          retryAt,
+        }),
+      }),
+    },
   ])("fails rate-limited when the review-thread read hits a $name", ({ error }) =>
     readActivity.pipe(
       Effect.flip,
@@ -966,10 +1037,18 @@ describe("getChangeRequestActivity", () => {
     ),
   );
 
-  it.effect("fails rather than reporting truncated threads when the review-thread read fails", () =>
+  it.effect("keeps the conversation and says so when the review threads cannot be read", () =>
     readActivity.pipe(
-      Effect.flip,
-      Effect.map((failure) => expect(failure).toMatchObject({ reason: "failed" })),
+      Effect.map((activity) => {
+        expect(activity.comments.map((comment) => comment.id)).toEqual(["PRR_1"]);
+        expect(activity).toMatchObject({
+          reviewThreadsUnavailable: true,
+          commentsTruncated: true,
+          reviewThreads: [],
+        });
+        // Nobody read the reviewers, so none are claimed.
+        expect(activity.reviewers).toBeUndefined();
+      }),
       Effect.provide(
         failingThreadRead(
           new GitHubRequestPolicy.GitHubApiResponseError({
@@ -979,6 +1058,13 @@ describe("getChangeRequestActivity", () => {
           }),
         ),
       ),
+    ),
+  );
+
+  it.effect("does not flag review threads it read", () =>
+    readActivity.pipe(
+      Effect.map((activity) => expect(activity.reviewThreadsUnavailable).toBeUndefined()),
+      Effect.provide(layerFor("review")),
     ),
   );
 });

@@ -231,6 +231,7 @@ const reactorWith = (options: {
   readonly watch: ThreadPullRequestWatch;
   readonly detail?: Partial<PullRequestDetail>;
   readonly discussionTruncated?: () => boolean;
+  readonly threadsUnavailable?: () => boolean;
 }) =>
   Effect.gen(function* () {
     const threadId = ThreadId.make("thread:gap");
@@ -278,23 +279,25 @@ const reactorWith = (options: {
               ),
             activity: () =>
               Effect.succeed({
-                comments: options.discussionTruncated
-                  ? [
-                      {
-                        id: "new",
-                        kind: "issue-comment" as const,
-                        author: null,
-                        body: "later",
-                        createdAt: "2026-10-03T12:00:00.000Z",
-                        url: null,
-                        path: null,
-                        reviewState: null,
-                      },
-                    ]
-                  : [],
+                comments:
+                  options.discussionTruncated || options.threadsUnavailable
+                    ? [
+                        {
+                          id: "new",
+                          kind: "issue-comment" as const,
+                          author: null,
+                          body: "later",
+                          createdAt: "2026-10-03T12:00:00.000Z",
+                          url: null,
+                          path: null,
+                          reviewState: null,
+                        },
+                      ]
+                    : [],
                 commentCount: options.discussionTruncated ? 1 : 0,
                 commentsTruncated: options.discussionTruncated?.() ?? false,
                 reviewThreadsTruncated: false,
+                ...(options.threadsUnavailable?.() ? { reviewThreadsUnavailable: true } : {}),
                 reviewThreads: [],
                 commits: [],
               }),
@@ -331,6 +334,26 @@ it.effect(
       assert.lengthOf(recorded, 2);
       assert.equal(recorded[1]?.watch?.remarksThrough, "2026-10-03T12:00:00.000Z");
     }),
+);
+
+it.effect("treats unavailable review threads as a failed read and reads them again", () =>
+  Effect.gen(function* () {
+    let unavailable = true;
+    const { reactor, syncs } = yield* reactorWith({
+      watch: { ...settledWatch, passedCheckIds: { A: "a", B: "b" }, checksPending: false },
+      threadsUnavailable: () => unavailable,
+    });
+    yield* reactor.sweep;
+    // The conversation comment is readable, but advancing past it would hide later thread remarks.
+    for (const sync of yield* Ref.get(syncs)) {
+      assert.equal(sync.watch?.remarksThrough, AT);
+      assert.isUndefined(sync.wake);
+    }
+    unavailable = false;
+    yield* TestClock.adjust("2 minutes");
+    yield* reactor.sweep;
+    assert.equal((yield* Ref.get(syncs)).at(-1)?.watch?.remarksThrough, "2026-10-03T12:00:00.000Z");
+  }),
 );
 
 it.effect(

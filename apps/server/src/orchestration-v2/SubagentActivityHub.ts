@@ -70,6 +70,9 @@ const MAX_VERSION_ENTRIES = 2048;
 const MAX_SEEN_TOOL_ITEMS_PER_ENTRY = 2048;
 const PROJECT_NAME_CACHE_TTL_MS = 60_000;
 const RESUBSCRIBE_MAX_DELAY_MS = 30_000;
+/** Failures closer together than the window wait this long even after applying an event. */
+const RESUBSCRIBE_MIN_DELAY_MS = 500;
+const RESUBSCRIBE_RAPID_WINDOW_MS = 5_000;
 /** Failures in a row at one sequence before the stream skips to the latest event. */
 const RESUBSCRIBE_STALLED_LIMIT = 3;
 
@@ -201,6 +204,12 @@ function setBoundedLru<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number):
     map.delete(oldest);
   }
 }
+
+const ignoreFailure = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(
+    Effect.asVoid,
+    Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.void)),
+  );
 
 function lastTurnActivity(entry: SubagentTelemetryEntry, occurredAtMs: number) {
   return Math.max(entry.lastTurnActivityAtMs ?? occurredAtMs, occurredAtMs);
@@ -2058,9 +2067,49 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
     });
     yield* hydrateDelegatedTasks;
 
+    // Skipped events may have ended or deleted what an active entry shows, and none will follow to
+    // say so. Drop the active entries the stored tasks do not confirm; a live thread's next event
+    // recreates its entry. A pending request stays, since nothing may follow it until it is answered.
+    const dropUnconfirmedEntries = Effect.fnUntraced(function* () {
+      if (openDelegatedTasks === undefined) return;
+      // Chosen before the read, so a task that appears during it is not mistaken for a finished one.
+      const active = [...entries.values()].filter((entry) =>
+        entry.lifecycle
+          ? entry.lifecycle.phase !== "settled"
+          : isDelegatedTaskObservationPaused(entry) || isSubagentActivityPhaseActive(entry.phase),
+      );
+      const open = new Set(
+        (yield* openDelegatedTasks).map(({ subagent }) =>
+          ownerSubagentKey(subagent.threadId, subagent.id),
+        ),
+      );
+      const dropped = active.filter(
+        (entry) =>
+          entries.has(entry.key) &&
+          !open.has(ownerSubagentKey(entry.owningThreadId, entry.subagentId)) &&
+          (entry.childThreadId !== null || entry.pendingActions.length === 0),
+      );
+      for (const entry of dropped) {
+        entries.delete(entry.key);
+        purgeIndexesForKey(entry.key);
+        if (entry.childThreadId !== null) awaitingAdmissionThreads.delete(entry.childThreadId);
+      }
+      if (dropped.length > 0) {
+        yield* notifySubscribers(
+          [],
+          dropped.map((entry) => entry.key),
+          true,
+        );
+      }
+    });
+
     let stalledFailures = 0;
+    let lastFailureAtMs = Number.NEGATIVE_INFINITY;
     const resubscribe = Effect.fnUntraced(function* (cause: Cause.Cause<unknown>, from: number) {
       stalledFailures = afterSequence > from ? 0 : stalledFailures + 1;
+      const failedAtMs = yield* Clock.currentTimeMillis;
+      const rapid = failedAtMs - lastFailureAtMs < RESUBSCRIBE_RAPID_WINDOW_MS;
+      lastFailureAtMs = failedAtMs;
       yield* Effect.logWarning("Subagent telemetry stream failed; resubscribing", {
         afterSequence,
         stalledFailures,
@@ -2068,14 +2117,27 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       });
       if (stalledFailures > 0) {
         yield* Effect.sleep(Math.min(500 * 2 ** stalledFailures, RESUBSCRIBE_MAX_DELAY_MS));
+      } else if (rapid) {
+        // A sustained burst overflows again after each event; without a wait it spins on replays.
+        yield* Effect.sleep(RESUBSCRIBE_MIN_DELAY_MS);
       }
       // Resuming after the last applied event replays tasks that settled during the gap, which
       // hydration omits. Skip ahead only when an event keeps failing to load.
       if (stalledFailures >= RESUBSCRIBE_STALLED_LIMIT) {
-        const resumeAt = afterSequence;
-        afterSequence = yield* sink.latestSequence().pipe(Effect.orElseSucceed(() => resumeAt));
+        yield* sink.latestSequence().pipe(
+          // Read before the stored tasks, so an event committed in between is still replayed.
+          Effect.tap(() => dropUnconfirmedEntries()),
+          Effect.tap((latest) =>
+            Effect.sync(() => {
+              afterSequence = latest;
+            }),
+          ),
+          Effect.catch((cause) =>
+            Effect.logWarning("Subagent telemetry could not skip ahead", { afterSequence, cause }),
+          ),
+        );
       }
-      yield* hydrateDelegatedTasks.pipe(Effect.ignoreCause);
+      yield* ignoreFailure(hydrateDelegatedTasks);
       if (entries.size > 0) yield* pokeAdmissionRefresh(true);
       return true;
     });
@@ -2083,8 +2145,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       const from = afterSequence;
       return sink.stream({ afterSequence: from, bounded: true }).pipe(
         Stream.runForEach((stored) =>
-          ingestDomainEvent(stored.event).pipe(
-            Effect.ignoreCause,
+          ignoreFailure(ingestDomainEvent(stored.event)).pipe(
             Effect.andThen(
               Effect.sync(() => {
                 afterSequence = stored.sequence;
@@ -2155,9 +2216,9 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       Effect.gen(function* () {
         while (true) {
           yield* Effect.raceFirst(Queue.take(admissionWake), awaitOutboxChange);
-          yield* refreshAwaitingAdmission.pipe(Effect.ignoreCause);
+          yield* ignoreFailure(refreshAwaitingAdmission);
         }
-      }).pipe(Effect.ignoreCause),
+      }),
     ).pipe(Effect.forkScoped);
   }
 

@@ -6,7 +6,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import type { Browser, BrowserContext, CDPSession } from "playwright-core";
+import type { Browser, BrowserContext, CDPSession, Cookie } from "playwright-core";
 
 import { ANTI_PHONE_HOME_CHROMIUM_ARGS } from "./PreviewBrowser.ts";
 import { sandboxDisabled } from "./PreviewBrowserHost.ts";
@@ -195,6 +195,8 @@ export class ServerBrowserContexts {
   private pendingSharedContexts = 0;
   private readonly profileIdleTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly retiringProfiles = new Map<string, Promise<void>>();
+  /** Chrome forgets cookies without an expiry when it exits; kept in memory, never on disk. */
+  private readonly sessionCookies = new Map<string, ReadonlyArray<Cookie>>();
 
   constructor(options: Options) {
     this.options = options;
@@ -323,13 +325,25 @@ export class ServerBrowserContexts {
       if (context.pages().length > 0) return;
       // Cleared first, so a request during the close launches a fresh browser after it.
       this.contexts.delete(key);
-      const retiring = settleWithin(context.close()).finally(() => {
+      const retiring = this.retireProfile(key, context).finally(() => {
         if (this.retiringProfiles.get(key) === retiring) this.retiringProfiles.delete(key);
       });
       this.retiringProfiles.set(key, retiring);
     }, delay);
     timer.unref();
     this.profileIdleTimers.set(key, timer);
+  }
+
+  private async retireProfile(key: string, context: BrowserContext) {
+    await settleWithin(
+      context.cookies().then((cookies) => {
+        this.sessionCookies.set(
+          key,
+          cookies.filter((cookie) => cookie.expires === -1),
+        );
+      }),
+    );
+    await settleWithin(context.close());
   }
 
   contextFor(profileId: string, isolationKey?: string): Promise<BrowserContext> {
@@ -391,6 +405,10 @@ export class ServerBrowserContexts {
       }),
     );
     stubWorkerBadges(context);
+    const cookies = this.sessionCookies.get(key);
+    // Losing a sign-in is better than leaking a running Chrome that locks the profile.
+    if (cookies?.length) await context.addCookies([...cookies]).catch(constVoid);
+    this.sessionCookies.delete(key);
     return context;
   }
 

@@ -2325,6 +2325,67 @@ it.effect.each([
   ).pipe(Effect.provide(layer)),
 );
 
+it.effect("a new tab's first navigation gets only the time its launch left, then closes", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker, tabId } = yield* ready;
+      const manager = yield* Manager.PreviewManager;
+      let now = 1_000;
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+      yield* Effect.addFinalizer(() => Effect.sync(() => clock.mockRestore()));
+      contextGate = {
+        ...Promise.withResolvers<void>(),
+        get promise() {
+          now += 9_990;
+          return Promise.resolve();
+        },
+      };
+      initialNavigation = async () => {
+        // The navigation runs out exactly when the request does, so the open is never admitted.
+        now += 10;
+        throw Object.assign(new Error("page.goto: Timeout 10ms exceeded."), {
+          name: "TimeoutError",
+        });
+      };
+      const failure = yield* broker
+        .invoke<PreviewAutomationStatus>({
+          scope,
+          operation: "open",
+          input: { url: "http://localhost:1337/", reuseExistingTab: false, show: false },
+          timeoutMs: 10_000,
+        })
+        .pipe(Effect.flip);
+
+      expect(failure._tag).toBe("PreviewAutomationTimeoutError");
+      expect(contexts[1]!.page.goto.mock.calls[0]?.[1]?.timeout).toBe(10);
+      const { sessions } = yield* manager.list({ threadId: scope.thread.threadId });
+      expect(sessions.map((session) => session.tabId)).toEqual([tabId]);
+      expect(contexts[1]!.page.close).toHaveBeenCalled();
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("a new tab waits for its load only as long as its first navigation left", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker } = yield* ready;
+      let now = 1_000;
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+      yield* Effect.addFinalizer(() => Effect.sync(() => clock.mockRestore()));
+      initialNavigation = async () => {
+        now += 9_000;
+      };
+      yield* broker.invoke<PreviewAutomationStatus>({
+        scope,
+        operation: "open",
+        input: { url: "http://localhost:1337/", reuseExistingTab: false, show: false },
+        timeoutMs: 10_000,
+      });
+      expect(contexts[1]!.page.waitForLoadState).toHaveBeenCalledWith("load", { timeout: 1_000 });
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
 it.effect("a tab that never applies its viewport does not hold up other tabs", () =>
   Effect.scoped(
     Effect.gen(function* () {

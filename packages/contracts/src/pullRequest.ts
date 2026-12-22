@@ -528,6 +528,8 @@ export const PullRequestActivity = Schema.Struct({
   commentCount: NonNegativeInt,
   commentsTruncated: Schema.Boolean,
   reviewThreadsTruncated: Schema.optional(Schema.Boolean),
+  /** The review threads could not be read, so an empty list says nothing about them. */
+  reviewThreadsUnavailable: Schema.optional(Schema.Boolean),
   reviewThreads: Schema.Array(PullRequestReviewThread),
   // Apart from reviewThreads so clients that require a thread path still decode the activity.
   overviewThreads: Schema.optional(Schema.Array(PullRequestOverviewThread)),

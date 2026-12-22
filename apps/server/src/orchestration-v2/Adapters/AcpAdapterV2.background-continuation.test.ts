@@ -295,7 +295,8 @@ describe("AcpAdapterV2", () => {
           const firstChildSessionId = "mock-child-session-finalize-window-first";
           const secondChildSessionId = "mock-child-session-finalize-window-second";
           let firstSubagentStatus: "running" | "completed" = "running";
-          let secondSubagentStatus: "waiting" | "completed" = "waiting";
+          // Neither holds the root open nor counts as ended, so the root can finalize around it.
+          let secondSubagentStatus: "rolled_back" | "completed" = "rolled_back";
           type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
           let sessionUpdateHandler:
             | Parameters<RuntimeService["handleSessionUpdate"]>[0]

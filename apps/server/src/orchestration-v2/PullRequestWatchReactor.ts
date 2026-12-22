@@ -806,9 +806,17 @@ export const make = Effect.gen(function* () {
         );
       }
     }
-    const activity = Exit.isSuccess(activityRead)
+    const read = Exit.isSuccess(activityRead)
       ? activityRead.value
       : Option.none<PullRequestActivity>();
+    // Missing threads are a failed read here: remarks in them would otherwise never wake the watch.
+    const activity = Option.filter(read, (value) => value.reviewThreadsUnavailable !== true);
+    if (Option.isSome(read) && Option.isNone(activity)) {
+      threadTails.delete(group.key);
+      yield* Effect.logWarning("pull request watch could not read review threads", {
+        pullRequest: group.key,
+      });
+    }
 
     // Never advance the remark watermark past comments an incomplete read could have missed.
     const remarks = Option.isSome(activity)

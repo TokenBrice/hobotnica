@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import {
+  CommandId,
   EventId,
   MessageId,
   type ModelSelection,
@@ -424,3 +425,80 @@ it.effect(
       }).pipe(Effect.provide(layer));
     }),
 );
+
+it.effect("an interrupted command still signals every effect its commit cancelled", () => {
+  const signalling = Deferred.makeUnsafe<void>();
+  const release = Deferred.makeUnsafe<void>();
+  const database = SqliteTestkit.layerMemory;
+  // Holds the window between the durable cancellation and telling the worker about it.
+  const outbox = Layer.effect(
+    EffectOutbox.EffectOutboxV2,
+    Effect.map(EffectOutbox.EffectOutboxV2, (delegate) => ({
+      ...delegate,
+      signalCancellations: (effectIds: ReadonlyArray<string>) =>
+        Deferred.succeed(signalling, undefined).pipe(
+          Effect.andThen(Deferred.await(release)),
+          Effect.andThen(delegate.signalCancellations(effectIds)),
+        ),
+    })),
+  ).pipe(Layer.provide(EffectOutbox.layer), Layer.provide(database));
+  const layer = EventSink.layerFromStores.pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(
+        database,
+        outbox,
+        EventStoreTestkit.layer.pipe(Layer.provide(database)),
+        ProjectionStore.layer.pipe(Layer.provide(database)),
+        CommandReceiptStore.layer.pipe(Layer.provide(database)),
+        ProjectStore.layer.pipe(Layer.provide(database)),
+        TurnItemPositionStore.layer.pipe(Layer.provide(database)),
+        ThreadViewers.layer,
+      ),
+    ),
+  );
+  return Effect.gen(function* () {
+    const eventSink = yield* EventSink.EventSinkV2;
+    const effects = yield* EffectOutbox.EffectOutboxV2;
+    const threadId = ThreadId.make("thread:cancel:parent");
+    const sideChatId = ThreadId.make("thread:cancel:side-chat");
+    const effectIds = [threadId, sideChatId].map((id) => `effect:${id}`);
+    yield* effects.enqueue(
+      [threadId, sideChatId].map((id) => ({
+        id: `effect:${id}`,
+        commandId: CommandId.make(`command:${id}`),
+        threadId: id,
+        request: { type: "provider-runtime.continue" as const, sourceRunId: RunId.make("run") },
+      })),
+    );
+    const signalled = yield* Effect.forEach(effectIds, effects.awaitCancellation, {
+      concurrency: "unbounded",
+    }).pipe(Effect.forkScoped({ startImmediately: true }));
+
+    // Records no event, like a repeated Stop.
+    const commit = yield* eventSink
+      .commitCommand({
+        commandId: CommandId.make("command:cancel"),
+        threadId,
+        commandType: "thread.stop",
+        acceptedAt: yield* DateTime.now,
+        events: [],
+        effects: [],
+        cancelUnsettledEffects: {
+          effectTypes: ["provider-runtime.continue"],
+          reason: "Stopped",
+        },
+        cancelUnsettledThreadIds: [sideChatId],
+      })
+      .pipe(Effect.forkScoped({ startImmediately: true }));
+    yield* Deferred.await(signalling);
+    const interrupted = yield* Fiber.interrupt(commit).pipe(
+      Effect.forkScoped({ startImmediately: true }),
+    );
+    yield* Deferred.succeed(release, undefined);
+    yield* Fiber.join(interrupted);
+    yield* Fiber.join(signalled);
+    for (const id of effectIds) {
+      assert.equal(Option.getOrThrow(yield* effects.get(id)).status, "cancelled");
+    }
+  }).pipe(Effect.provide(layer));
+});

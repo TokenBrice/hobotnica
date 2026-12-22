@@ -97,6 +97,29 @@ describe("CommandRowExpanded file changes", () => {
     expect(diff()).not.toBeNull();
   });
 
+  it.each([
+    ["another change", { id: "fc-2" }],
+    ["the same change id in another thread", { threadId: "thread-other" }],
+  ])("never shows the previous diff or error for %s", async (_name, identity) => {
+    const { getTurnItem, requests } = deferFetches();
+    const next = { ...omitted, ...identity };
+    await render(omitted);
+    await act(async () => requests[0]!.resolve({ item: { ...omitted, diffStr: DIFF } }));
+    expect(diff()).not.toBeNull();
+
+    // Same updatedAt, so only the identity tells the two apart.
+    await render(next);
+    expect(getTurnItem).toHaveBeenLastCalledWith(next.threadId, next.id);
+    expect(diff()).toBeNull();
+    expect(container.textContent).toContain("Loading diff...");
+    await act(async () => requests[1]!.reject(new Error("offline")));
+    expect(container.querySelector('[role="alert"]')).not.toBeNull();
+
+    await render(omitted);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.textContent).toContain("Loading diff...");
+  });
+
   it("refetches a revised change and discards the superseded response", async () => {
     const { getTurnItem, requests } = deferFetches();
     await render(omitted);

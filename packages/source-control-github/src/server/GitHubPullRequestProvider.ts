@@ -24,6 +24,7 @@ import {
 import type { GitHubCredentialSource } from "./GitHubCredentials.ts";
 import type {
   GitHubRepositoryAccess,
+  GitHubReviewThreadComments,
   GitHubViewerAccess,
   GitHubWorkflowRunApproval,
 } from "./gitHubPullRequestJson.ts";
@@ -160,6 +161,31 @@ const REPOSITORY_ACCESS_HINTS: Record<Exclude<GitHubCredentialSource, "app">, st
     "Your saved GitHub token can't see it. Give it access, or change it in Settings → Source control & issues.",
   env: "The server's environment token can't see it. Give it access, or unset it.",
   gh: "Your gh login can't see it. Give it access, or save a token in Settings → Source control & issues.",
+};
+
+const isRateLimited = Schema.is(
+  Schema.Union([
+    GitHubRequestPolicy.GitHubApiRateLimitError,
+    SourceControlRateLimit.SourceControlRateLimitPausedError,
+  ]),
+);
+
+/** Some reads wrap the host's answer in a read error, which would hide why it failed. */
+const hostCauseOf = (error: GitHubPullRequestApiError): unknown =>
+  error._tag === "GitHubPullRequestReadError" ? error.cause : error;
+
+/** Also marked truncated, so readers that only know that flag do not count zero threads. */
+const UNAVAILABLE_THREADS: GitHubReviewThreadComments & { readonly unavailable: boolean } = {
+  comments: [],
+  dismissalsByReviewId: new Map(),
+  reviewThreads: [],
+  commentCount: 0,
+  truncated: true,
+  reviewThreadsTruncated: true,
+  reviewers: [],
+  botLogins: new Set(),
+  viewer: { canUpdate: false, didAuthor: false },
+  unavailable: true,
 };
 
 const isGitHubNotFound = Schema.is(GitHubRequestPolicy.GitHubApiNotFoundError);
@@ -300,19 +326,17 @@ export const make = Effect.gen(function* () {
                 })
                 .pipe(
                   Effect.matchEffect({
-                    onFailure: (error) =>
-                      error._tag === "GitHubApiRateLimitError" ||
-                      error._tag === "SourceControlRateLimitPausedError"
-                        ? Effect.fail(error)
+                    onFailure: (error) => {
+                      const cause = hostCauseOf(error);
+                      return isRateLimited(cause)
+                        ? Effect.fail(cause)
                         : Effect.succeed({
                             runs: noRuns,
-                            // The API wraps failures of the Actions read alone in a read error.
-                            state:
-                              error._tag === "GitHubPullRequestReadError" &&
-                              isActionsDenied(error.cause)
-                                ? ("denied" as const)
-                                : ("unknown" as const),
-                          }),
+                            state: isActionsDenied(cause)
+                              ? ("denied" as const)
+                              : ("unknown" as const),
+                          });
+                    },
                     onSuccess: (runs) => Effect.succeed({ runs, state: "read" as const }),
                   }),
                 )
@@ -321,12 +345,12 @@ export const make = Effect.gen(function* () {
             pullRequest.state !== "open" || pullRequest.headSha == null
               ? Effect.succeed(noRuns)
               : cli.listUnfinishedWorkflowRuns({ ...input, headSha: pullRequest.headSha }).pipe(
-                  Effect.catchIf(
-                    (error) =>
-                      error._tag !== "GitHubApiRateLimitError" &&
-                      error._tag !== "SourceControlRateLimitPausedError",
-                    (error) => Effect.succeed(isActionsDenied(error) ? noRuns : null),
-                  ),
+                  Effect.catch((error) => {
+                    const cause = hostCauseOf(error);
+                    return isRateLimited(cause)
+                      ? Effect.fail(cause)
+                      : Effect.succeed(isActionsDenied(cause) ? noRuns : null);
+                  }),
                 ),
             { concurrent: true },
           ),
@@ -453,18 +477,29 @@ export const make = Effect.gen(function* () {
       ),
 
     getChangeRequestActivity: (input) => {
-      // A failed thread read fails the activity: reporting it as a truncated list would tell a
-      // watch there are comments it can page to, and it would reread forever without a wake.
-      return Effect.all([cli.getPullRequestActivity(input), cli.listReviewThreadComments(input)], {
-        concurrency: 2,
-      }).pipe(
+      // The conversation stays readable without its threads. A rate limit still fails the whole
+      // read, so callers learn when to retry.
+      const threads = cli.listReviewThreadComments(input).pipe(
+        Effect.map((read) => ({ ...read, unavailable: false })),
+        Effect.catch((error) => {
+          const cause = hostCauseOf(error);
+          return isRateLimited(cause)
+            ? Effect.fail(cause)
+            : Effect.logWarning("GitHub review threads could not be read", {
+                repository: input.repository,
+                number: input.number,
+                error,
+              }).pipe(Effect.as(UNAVAILABLE_THREADS));
+        }),
+      );
+      return Effect.all([cli.getPullRequestActivity(input), threads], { concurrency: 2 }).pipe(
         Effect.mapError(fail("getChangeRequestActivity")),
         Effect.map(([pullRequest, reviewThreads]): ProviderChangeRequestActivity => {
           const actor = (raw: PullRequestActor | null) =>
             withAvatar(raw, input.host, reviewThreads.botLogins);
           return {
             author: actor(pullRequest.author),
-            reviewers: reviewThreads.reviewers,
+            ...(reviewThreads.unavailable ? {} : { reviewers: reviewThreads.reviewers }),
             comments: [...pullRequest.comments, ...reviewThreads.comments]
               .map((comment) => ({
                 ...comment,
@@ -485,6 +520,7 @@ export const make = Effect.gen(function* () {
             ...(pullRequest.truncated && !reviewThreads.reviewThreadsTruncated
               ? {}
               : { reviewThreadsTruncated: reviewThreads.reviewThreadsTruncated }),
+            ...(reviewThreads.unavailable ? { reviewThreadsUnavailable: true } : {}),
             reviewThreads: reviewThreads.reviewThreads.map((thread) => ({
               ...thread,
               comments: thread.comments.map((comment) => ({

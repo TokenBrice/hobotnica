@@ -202,7 +202,15 @@ export const makeDelegatedRecovery = Effect.fnUntraced(function* (ctx: Delegated
             .withLock(
               threadId,
               (run.status === "completed"
-                ? releaseUnattendedHolds(threadId, run.id)
+                ? releaseUnattendedHolds(threadId, run.id).pipe(
+                    Effect.catch((cause) =>
+                      Effect.logWarning("Failed to release unattended queued runs", {
+                        threadId,
+                        runId: run.id,
+                        cause,
+                      }),
+                    ),
+                  )
                 : Effect.void
               ).pipe(
                 Effect.andThen(
@@ -278,7 +286,10 @@ export const makeDelegatedRecovery = Effect.fnUntraced(function* (ctx: Delegated
             )
             .pipe(
               Effect.catchCause((cause) =>
-                Effect.logWarning("Failed to start the next queued V2 run", { threadId, cause }),
+                Effect.logWarning("Failed to unpark steers after a V2 run ended", {
+                  threadId,
+                  cause,
+                }),
               ),
             );
         }

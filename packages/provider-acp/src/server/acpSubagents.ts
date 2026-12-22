@@ -1265,7 +1265,7 @@ export function makeAcpSubagentCarryoverOps(ctx: AcpSessionContext) {
       yield* projectCarryoverSubagentStatus(match, status, result);
       return true;
     }
-    if (match.task.status !== "running" && match.task.status !== "pending") {
+    if (!acpSubagentStatusBlocksTurnSettlement(match.task.status)) {
       return false;
     }
     if (!shouldProject) {
@@ -1409,8 +1409,7 @@ export function makeAcpSubagentCarryoverOps(ctx: AcpSessionContext) {
   ) {
     for (const subagent of subagents) {
       if (
-        subagent.task.status === "running" ||
-        subagent.task.status === "pending" ||
+        acpSubagentStatusBlocksTurnSettlement(subagent.task.status) ||
         subagent.terminalStatusProjected
       ) {
         continue;

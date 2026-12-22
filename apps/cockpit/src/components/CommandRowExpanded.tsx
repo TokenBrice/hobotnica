@@ -698,6 +698,8 @@ function hasDiffPayload(payload: FileDiffPayload | null): payload is FileDiffPay
 }
 
 interface FileDiffFetch {
+  readonly threadId: string;
+  readonly id: string;
   readonly updatedAt: string;
   readonly payload: FileDiffPayload | null;
   readonly error: ToolHydrateError | null;
@@ -706,15 +708,17 @@ interface FileDiffFetch {
 /** The wire projection omits the bodies of file changes, so an expanded row fetches its own. */
 function useFileDiff(item: WireOrchestrationV2FileChangeTurnItem) {
   const getTurnItem = useCockpitStore((state) => state.getTurnItem);
-  const [fetched, setFetched] = useState<FileDiffFetch | null>(null);
+  const [held, setFetched] = useState<FileDiffFetch | null>(null);
   const tokenRef = useRef(0);
   const { id, threadId, updatedAt } = item;
+  // A row can be handed another item, whose diff is not the one held here.
+  const fetched = held?.threadId === threadId && held.id === id ? held : null;
   const omitted = !hasDiffPayload(item);
 
   const request = useCallback(() => {
     const token = ++tokenRef.current;
     const settle = (payload: FileDiffPayload | null, error: ToolHydrateError | null) => {
-      if (tokenRef.current === token) setFetched({ updatedAt, payload, error });
+      if (tokenRef.current === token) setFetched({ threadId, id, updatedAt, payload, error });
     };
     void getTurnItem(threadId, id).then(
       (result) => settle(result.item?.type === "file_change" ? result.item : null, null),
