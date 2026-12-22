@@ -71,6 +71,7 @@ const queueEntry = Schema.Struct({
   queuedRunId: RunId,
   text: Schema.String,
   truncated: Schema.Boolean,
+  nextTextOffset: Schema.optionalKey(NonNegativeInt),
   attachmentCount: NonNegativeInt,
   queueHeld: Schema.Boolean,
   drainHeld: Schema.Boolean,
@@ -79,7 +80,7 @@ const QUEUE_READ_ACTIONS = ["list", "read"] as const;
 const QueueTool = Tool.make("hobotnica_queue", {
   ...commandTool,
   description:
-    "Manage queued messages. Edit keeps attachments. Reorder before beforeRunId or at end if null. promote_to_steer targets the active run. Writes require a queued run.",
+    "Queued messages. Long text: textOffset=nextTextOffset. Edit keeps attachments. Reorder before beforeRunId (null: end). promote_to_steer targets the active run.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       ...QUEUE_READ_ACTIONS,
@@ -95,6 +96,7 @@ const QueueTool = Tool.make("hobotnica_queue", {
     targetRunId: Schema.optional(RunId),
     cursor: Schema.optional(NonNegativeInt),
     limit: Schema.optional(clampedPositiveInt(100)),
+    textOffset: Schema.optional(NonNegativeInt),
   }),
   success: Schema.Union([
     Schema.Struct({ items: Schema.Array(queueEntry), nextCursor: Schema.NullOr(NonNegativeInt) }),
@@ -182,7 +184,7 @@ const ThreadConfigureTool = Tool.make("hobotnica_thread_configure", {
 const ThreadTransferTool = Tool.make("hobotnica_thread_transfer", {
   ...commandTool,
   description:
-    "Fork ONLY when the user explicitly asks to fork or branch this conversation. Default sourcePoint: latest stable run. For parallel work use `delegate_task`, never `fork`. status lists transfers.",
+    "Fork ONLY when the user explicitly asks to fork or branch. Default sourcePoint: latest stable run. Parallel work: `delegate_task`, never `fork`. status lists transfers.",
   parameters: Schema.Struct({
     action: Schema.Literals(["fork", "status"]),
     threadId: Schema.optional(ThreadId),
@@ -252,11 +254,11 @@ const ThreadSearchTool = Tool.make("hobotnica_thread_search", {
 const SubmitOutputTool = Tool.make("hobotnica_submit_output", {
   ...commandTool,
   description:
-    "Return requested structured output as `json` text matching the message schema. On rejection, fix the reported mismatch and retry.",
+    "Return requested structured output as `json` text matching the message schema. On rejection, fix the mismatch and retry.",
   // Stored on the run, which every client of the thread holds.
   parameters: Schema.Struct({
     json: Schema.String.check(Schema.isMaxLength(200000)).annotate({
-      description: `Its value is capped at ${MAX_DELEGATED_RESULT_BYTES.toLocaleString("en-US")} bytes as compact JSON.`,
+      description: `Max ${MAX_DELEGATED_RESULT_BYTES.toLocaleString("en-US")} bytes as compact JSON.`,
     }),
   }),
   success: Schema.Struct({ runId: RunId }),

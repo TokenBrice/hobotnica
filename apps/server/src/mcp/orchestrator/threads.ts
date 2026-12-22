@@ -18,7 +18,7 @@ import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
 } from "@hobotnica/provider-core/server/subagentProjection";
 import { runOutcome } from "../../orchestration-v2/RestartBackgroundNote.ts";
-import type * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { userFacingDispatchErrorMessage } from "../../orchestration-v2/UserFacingErrors.ts";
 import { type McpThreadInvocationScope, threadLinkFor } from "../McpInvocationContext.ts";
 import {
@@ -699,14 +699,22 @@ export const makeThreads = (
   const waitForThread: OrchestratorMcpServiceShape["waitForThread"] = Effect.fn(
     "OrchestratorMcpService.waitForThread",
   )(function* (scope, input) {
-    if (scope.thread?.threadId === input.threadId && input.untilDelegatedWorkSettled !== true) {
-      yield* requireCapability(scope);
-      return yield* failure(
-        "invalid_request",
-        "To wait on your own thread, pass untilDelegatedWorkSettled: true or wait on a child thread.",
-      );
+    const { parent, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
+    if (scope.thread?.threadId === input.threadId) {
+      // The caller's own run cannot end while this call holds it, whatever the wait asks for.
+      if (parent !== undefined && ThreadManagementService.latestActiveRun(parent) !== undefined) {
+        return yield* failure(
+          "invalid_request",
+          "This thread's own run is still active, so waiting on it can never finish. End your turn, or wait on a child thread.",
+        );
+      }
+      if (input.untilDelegatedWorkSettled !== true) {
+        return yield* failure(
+          "invalid_request",
+          "To wait on your own thread, pass untilDelegatedWorkSettled: true or wait on a child thread.",
+        );
+      }
     }
-    const { parent, target } = yield* loadScopedThread(scope, input.threadId, []);
     const result = yield* threadManagement
       .waitForThread({
         projectId: target.thread.projectId,

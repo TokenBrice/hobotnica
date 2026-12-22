@@ -25,6 +25,9 @@ export const DIRECT_TOOLS: ReadonlySet<string> = new Set([
 
 const MAX_RESULTS = 10;
 
+/** A match must reach this share of the best score, so one stray description word cannot load a tool. */
+const RELATIVE_SCORE_FLOOR = 0.5;
+
 interface ListedTool {
   readonly name: string;
   readonly description: string;
@@ -32,32 +35,92 @@ interface ListedTool {
 
 type SearchableTool = ListedTool & { readonly parameters: ReadonlyArray<string> };
 
+interface SearchResult {
+  readonly tools: ReadonlyArray<ListedTool>;
+  /** Every tool the query matched, when more than `tools` holds. */
+  readonly totalMatches?: number;
+}
+
 export class McpToolExposure extends Context.Service<
   McpToolExposure,
   {
     /** Finds tools for the query and stages them for listing on success. */
     readonly search: (
       query: string,
-    ) => Effect.Effect<ReadonlyArray<ListedTool>, never, McpInvocationContext.McpInvocationContext>;
+    ) => Effect.Effect<SearchResult, never, McpInvocationContext.McpInvocationContext>;
   }
 >()("hobotnica/mcp/McpToolExposure") {}
 
+const STOPWORDS: ReadonlySet<string> = new Set(
+  (
+    "a an and any are as at be by can do does for from get have how i in into is it its me my need of " +
+    "old on or our please some that the then this to tool tools up us use using want what when " +
+    "where which with you your hobotnica"
+  ).split(" "),
+);
+
+/** Folds plurals and common verb endings, the same way for queries and tool text. */
+const stem = (word: string): string => {
+  if (word === "prs") return "pr";
+  if (word.length < 5) return word;
+  if (word.endsWith("ies")) return `${word.slice(0, -3)}y`;
+  if (/(?:ss|sh|ch|x)es$/u.test(word)) return word.slice(0, -2);
+  if (/[^su]s$/u.test(word)) return word.slice(0, -1);
+  return word;
+};
+
+/** Words agents use for things the tools name otherwise. Keys and values are stems. */
+const SYNONYMS: Readonly<Record<string, ReadonlyArray<string>>> = {
+  browser: ["preview"],
+  page: ["preview"],
+  tab: ["preview"],
+  website: ["preview"],
+  screenshot: ["preview", "snapshot"],
+  click: ["preview", "act"],
+  conversation: ["thread"],
+  chat: ["thread"],
+  history: ["thread", "search"],
+  find: ["search"],
+  pr: ["pull", "request"],
+  ci: ["check"],
+  check: ["ci"],
+  git: ["worktree"],
+  checkout: ["worktree"],
+  attach: ["attachment"],
+};
+
 const termsOf = (value: string): ReadonlyArray<string> =>
-  value
-    .replace(/([a-z])([A-Z])/gu, "$1 $2")
-    .toLowerCase()
-    .match(/[a-z0-9]+/gu) ?? [];
+  (
+    value
+      .replace(/([a-z])([A-Z])/gu, "$1 $2")
+      .toLowerCase()
+      .match(/[a-z0-9]+/gu) ?? []
+  ).map(stem);
 
 const score = (tool: SearchableTool, terms: ReadonlyArray<string>) => {
-  const names = termsOf(tool.name);
-  const parameters = tool.parameters.flatMap(termsOf);
-  const description = termsOf(tool.description);
+  const names = termsOf(tool.name).filter((name) => name !== "hobotnica");
+  const parameters = new Set(tool.parameters.flatMap(termsOf));
+  const description = new Set(termsOf(tool.description));
+  // The leading name word is the tool's family, so preview_* outranks html_preview.
+  const nameScore = (term: string, matched: number) =>
+    names.includes(term) ? matched + (names[0] === term ? 1 : 0) : 0;
+  const termScore = (term: string) =>
+    names.includes(term)
+      ? nameScore(term, 8)
+      : parameters.has(term)
+        ? 4
+        : description.has(term)
+          ? 2
+          : term.length >= 3 && names.some((name) => name.startsWith(term))
+            ? 1
+            : 0;
   let total = 0;
   for (const term of terms) {
-    if (names.includes(term)) total += 8;
-    else if (parameters.includes(term)) total += 4;
-    else if (description.includes(term)) total += 2;
-    else if (term.length >= 3 && names.some((name) => name.startsWith(term))) total += 1;
+    total += termScore(term);
+    // A synonym counts for less than the word itself, and only where a tool is named for it.
+    for (const synonym of SYNONYMS[term] ?? []) {
+      if (!terms.includes(synonym)) total += nameScore(synonym, 6);
+    }
   }
   return total;
 };
@@ -90,23 +153,28 @@ export const make = (
         yield* Effect.serviceOption(McpSchema.McpRequestContext),
       );
       const normalized = query.trim().toLowerCase();
-      const terms = [...new Set(termsOf(query))];
+      const terms = [...new Set(termsOf(query))].filter((term) => !STOPWORDS.has(term));
       const candidates = tools(scope, {
         protocolVersion: request?.protocolVersion ?? "2026-07-28",
         capabilities: request?.clientCapabilities ?? new McpSchema.ClientCapabilities({}),
       }).filter((tool) => tool.name !== TOOL_SEARCH);
       const exact = candidates.find((tool) => tool.name === normalized);
-      const matches = exact
-        ? [exact]
+      const ranked = exact
+        ? [{ tool: exact, score: 1 }]
         : candidates
             .map((tool) => ({ tool, score: score(tool, terms) }))
             .filter((match) => match.score > 0)
-            .sort((a, b) => b.score - a.score)
-            .slice(0, MAX_RESULTS)
-            .map(({ tool }) => tool);
-      const found = matches.map(({ name, description }) => ({ name, description }));
+            .sort((a, b) => b.score - a.score);
+      const floor = (ranked[0]?.score ?? 0) * RELATIVE_SCORE_FLOOR;
+      const matches = ranked.filter((match) => match.score >= floor);
+      const found = matches
+        .slice(0, MAX_RESULTS)
+        .map(({ tool: { name, description } }) => ({ name, description }));
 
       scope.stageToolActivation?.(found.map(({ name }) => name));
-      return found;
+      return {
+        tools: found,
+        ...(matches.length > found.length ? { totalMatches: matches.length } : {}),
+      };
     }),
   });

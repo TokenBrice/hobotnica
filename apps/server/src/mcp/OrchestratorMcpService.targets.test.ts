@@ -991,6 +991,7 @@ describe("OrchestratorMcpService provider resolution", () => {
       const dispatched = yield* Ref.make<ReadonlyArray<unknown>>([]);
       const threadWaitBudgets = yield* Ref.make<ReadonlyArray<number | undefined>>([]);
       let checkedRejectedWake = false;
+      let parentIdle = false;
       const task: SubagentInput = {
         id: taskId,
         threadId: parentThreadId,
@@ -1015,13 +1016,16 @@ describe("OrchestratorMcpService provider resolution", () => {
           getThreadRecords: (threadId) =>
             Effect.sync(() =>
               threadId === parentThreadId
-                ? parentProjection(
-                    checkedRejectedWake
-                      ? scenario.rejectedWake === "upgraded"
-                        ? [{ ...task, completionWake: "always" }]
-                        : []
-                      : [task],
-                  )
+                ? {
+                    ...parentProjection(
+                      checkedRejectedWake
+                        ? scenario.rejectedWake === "upgraded"
+                          ? [{ ...task, completionWake: "always" }]
+                          : []
+                        : [task],
+                    ),
+                    ...(parentIdle ? { runs: [] } : {}),
+                  }
                 : childProjection,
             ),
           getThreadEventSequence: () => Effect.succeed(0),
@@ -1094,6 +1098,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           completionWake: "always",
         });
 
+        parentIdle = true;
         yield* service.waitForThread(scope, {
           threadId: parentThreadId,
           untilDelegatedWorkSettled: true,

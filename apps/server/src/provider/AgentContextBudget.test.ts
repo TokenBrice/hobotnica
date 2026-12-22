@@ -761,7 +761,11 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
         ]);
       }
       expect(listed.has("watch_pull_request")).toBe(scope.thread?.subagent !== true);
-      expect(listed.has("pull_request_read")).toBe(scope.forge !== false);
+      // They take no threadId, so a client outside a thread could only fail them.
+      for (const name of ["pull_request_read", "pull_request_list", "ci_logs"]) {
+        expect(listed.has(name), name).toBe(scope.thread !== undefined && scope.forge !== false);
+      }
+      expect(listed.has("link_pull_request")).toBe(!readOnly);
       expect(listed.has("preview_status")).toBe(
         scope.thread !== undefined && scope.capabilities.has("preview"),
       );
@@ -795,7 +799,7 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
       );
       const searched = new Set<string>();
       for (const name of toolNames) {
-        const results = yield* exposure
+        const { tools: results } = yield* exposure
           .search(name)
           .pipe(
             Effect.provideService(
@@ -818,7 +822,7 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
     expectBudgets(callerBudgetChecks);
     {
       const name = "hobotnica_worktree_cleanup";
-      const found = yield* exposure
+      const { tools: found } = yield* exposure
         .search(name)
         .pipe(Effect.provideService(McpInvocationContext, budgetScopes.deferredFirstList));
       expect(found[0]?.name).toBe(name);
@@ -829,6 +833,13 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
         });
       }
     }
+    const outsideForge = yield* request(outside, false, "tools/call", {
+      name: "pull_request_read",
+      arguments: { number: 1 },
+    });
+    expect(
+      yield* Effect.promise(() => HttpServerResponse.toWeb(outsideForge).json()),
+    ).toMatchObject({ error: { message: "Tool 'pull_request_read' not found" } });
     const deniedWrite = yield* request(readOnlyRun, false, "tools/call", {
       name: "delegate_task",
       arguments: { task: "test" },

@@ -65,6 +65,32 @@ it.effect("rejects self-waits unless waiting for delegated work to settle", () =
   ),
 );
 
+it.effect("refuses a running caller's wait on its own thread before it can time out", () => {
+  return Effect.gen(function* () {
+    const service = yield* OrchestratorMcpService;
+    for (const input of [{}, { untilDelegatedWorkSettled: true }, { untilOutput: true }]) {
+      const refused = yield* service
+        .waitForThread(scope, { threadId: parentId, ...input })
+        .pipe(Effect.flip);
+      assert.equal(refused.code, "invalid_request");
+      assert.include(refused.message, "still active");
+    }
+  }).pipe(
+    Effect.provide(
+      layerOrchestratorWithDefaultMocks({
+        getThreadRecords: () =>
+          Effect.succeed(
+            makeThreadProjection({
+              thread: { id: parentId },
+              runs: [{ id: RunId.make("run:own"), status: "running" }],
+            }),
+          ),
+        waitForThread: () => Effect.die("A self-wait must not start."),
+      }),
+    ),
+  );
+});
+
 it.effect("hydrates only the selected historical matches", () => {
   const rows = Array.from({ length: 50 }, (_, i) =>
     makeThreadShell({

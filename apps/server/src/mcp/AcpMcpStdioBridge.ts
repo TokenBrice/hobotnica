@@ -54,13 +54,51 @@ interface JsonRpcEnvelope {
 const MCP_PROTOCOL_VERSION = "2025-06-18";
 const STDIO_CLEANUP_TIMEOUT = "5 seconds";
 
+type FetchImplementation = (url: string, init?: RequestInit) => Promise<Response>;
+
+/**
+ * undici aborts a response after 300 seconds without headers or body bytes. A call can wait on a
+ * person for an hour, so its own tool decides when it ends.
+ */
+const patientFetch: Effect.Effect<FetchImplementation, never, Scope.Scope> = Effect.acquireRelease(
+  Effect.promise(async () => {
+    const { Agent } = await import("undici");
+    return new Agent({ headersTimeout: 0, bodyTimeout: 0, allowH2: false });
+  }),
+  (agent) => Effect.promise(() => agent.destroy()),
+).pipe(
+  Effect.map((agent) => {
+    // Node bundles this undici major; only the two packages' type declarations differ.
+    const dispatcher = agent as unknown as NonNullable<RequestInit["dispatcher"]>;
+    // @effect-diagnostics-next-line globalFetch:off -- the bridge reads raw MCP responses and cancels them itself.
+    return (url, init) => fetch(url, { ...init, dispatcher });
+  }),
+);
+
+/** Finalizers run this, so it stays interruptible and gives up on a server that does not answer. */
+const endSession = (
+  fetchImplementation: FetchImplementation,
+  endpoint: string,
+  headers: Record<string, string>,
+) =>
+  Effect.tryPromise({
+    try: (signal) => fetchImplementation(endpoint, { method: "DELETE", headers, signal }),
+    catch: bridgeError,
+  }).pipe(
+    Effect.flatMap(discardResponseBody),
+    Effect.ignore,
+    Effect.timeoutOption(STDIO_CLEANUP_TIMEOUT),
+    Effect.asVoid,
+    Effect.interruptible,
+  );
+
 export interface AcpMcpStdioBridgeOptions {
   readonly endpoint: string;
   readonly authorization: string;
   readonly toolExposure?: "deferred";
   readonly input: NodeJS.ReadableStream;
   readonly output: { write(chunk: string): unknown };
-  readonly fetchImplementation?: (url: string, init?: RequestInit) => Promise<Response>;
+  readonly fetchImplementation?: FetchImplementation;
 }
 
 function asEnvelope(value: unknown): JsonRpcEnvelope | null {
@@ -87,7 +125,7 @@ export interface McpToolSessionOptions {
   readonly authorization: string;
   readonly toolExposure?: "deferred";
   readonly clientName: string;
-  readonly fetchImplementation?: (url: string, init?: RequestInit) => Promise<Response>;
+  readonly fetchImplementation?: FetchImplementation;
 }
 
 export interface McpToolSession {
@@ -105,7 +143,7 @@ export interface McpToolSession {
 export const mcpToolSession = (
   options: McpToolSessionOptions,
 ): Effect.Effect<McpToolSession, AcpMcpBridgeError, Scope.Scope> => {
-  const fetchImplementation = options.fetchImplementation ?? fetch;
+  let fetchImplementation: FetchImplementation;
   let sessionId: string | null = null;
   let protocolVersion: string | null = null;
   let nextId = 0;
@@ -171,18 +209,14 @@ export const mcpToolSession = (
   });
 
   const terminate = Effect.suspend(() =>
-    sessionId === null
-      ? Effect.void
-      : Effect.tryPromise({
-          try: () =>
-            fetchImplementation(options.endpoint, { method: "DELETE", headers: headers() }),
-          catch: bridgeError,
-        }).pipe(Effect.flatMap(discardResponseBody), Effect.ignore),
+    sessionId === null ? Effect.void : endSession(fetchImplementation, options.endpoint, headers()),
   );
 
   // Registered before the handshake so a session the server opened is ended
   // even when the handshake fails, and the handshake stays interruptible.
   return Effect.gen(function* () {
+    // Acquired first, so it is released after `terminate` has used it.
+    fetchImplementation = options.fetchImplementation ?? (yield* patientFetch);
     yield* Effect.addFinalizer(() => terminate);
     yield* request("initialize", {
       protocolVersion: MCP_PROTOCOL_VERSION,
@@ -217,9 +251,9 @@ function callAcpMcpTool(options: {
   );
 }
 
-export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.Effect<void> {
-  const fetchImplementation = options.fetchImplementation ?? fetch;
-  return Effect.gen(function* () {
+export const runAcpMcpStdioBridge: (options: AcpMcpStdioBridgeOptions) => Effect.Effect<void> =
+  Effect.fn("AcpMcpStdioBridge.run")(function* (options: AcpMcpStdioBridgeOptions) {
+    const fetchImplementation = options.fetchImplementation ?? (yield* patientFetch);
     let sessionId: string | null = null;
     let protocolVersion: string | null = null;
     const running = new Set<Fiber.Fiber<void>>();
@@ -276,16 +310,7 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
       });
 
     const terminateSession = (headers: ReturnType<typeof sessionHeaders>) =>
-      Effect.tryPromise({
-        try: (signal) =>
-          fetchImplementation(options.endpoint, { method: "DELETE", headers, signal }),
-        catch: bridgeError,
-      }).pipe(
-        Effect.flatMap(discardResponseBody),
-        Effect.ignore,
-        Effect.timeoutOption(STDIO_CLEANUP_TIMEOUT),
-        Effect.interruptible,
-      );
+      endSession(fetchImplementation, options.endpoint, headers);
 
     const recover = Effect.fn("AcpMcpStdioBridge.recover")(function* (staleSessionId: string) {
       if (sessionId !== staleSessionId || initializeMessage === undefined) return;
@@ -455,8 +480,7 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
       ),
       Effect.ensuring(Fiber.interruptAll(running).pipe(Effect.andThen(terminate))),
     );
-  });
-}
+  }, Effect.scoped);
 
 async function readStdin(): Promise<string> {
   const chunks: Array<Buffer> = [];

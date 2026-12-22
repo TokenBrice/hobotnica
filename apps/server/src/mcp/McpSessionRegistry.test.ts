@@ -7,6 +7,7 @@ import * as Effect from "effect/Effect";
 import { HttpServer } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
 import * as TestClock from "effect/testing/TestClock";
+import { vi } from "vite-plus/test";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerConfig from "../config.ts";
@@ -280,6 +281,29 @@ it.effect("only a trusted touch restores an expired token with its original scop
     expect(yield* registry.resolve(token)).toEqual(scope);
     timestamp += 101;
     expect(yield* registry.resolve(token)).toBeUndefined();
+  }),
+);
+
+it.effect("resolves a token without walking the other credentials", () =>
+  Effect.gen(function* () {
+    const registry = yield* makeRegistry(() => 1_000);
+    const issued = yield* Effect.forEach(Array.from({ length: 40 }), (_, index) =>
+      registry.issue({
+        threadId: ThreadId.make(`thread-${index}`),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+      }),
+    );
+    const token = issued[7]!.config.authorizationHeader.replace(/^Bearer\s+/, "");
+    let walks = 0;
+    const iterate = Map.prototype[Symbol.iterator];
+    using _iterator = vi.spyOn(Map.prototype, Symbol.iterator).mockImplementation(function (
+      this: Map<unknown, unknown>,
+    ) {
+      if (this.size === issued.length) walks += 1;
+      return iterate.call(this);
+    });
+    expect((yield* registry.resolve(token))?.thread.threadId).toBe("thread-7");
+    expect(walks).toBe(0);
   }),
 );
 

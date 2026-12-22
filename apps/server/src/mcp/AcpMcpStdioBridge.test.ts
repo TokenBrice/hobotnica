@@ -1,13 +1,57 @@
 import { MCP_TOOL_EXPOSURE_HEADER } from "@hobotnica/shared/mcpApp";
+import * as NodeHttp from "node:http";
+import type * as NodeNet from "node:net";
 import * as NodeStream from "node:stream";
 
 import { describe, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as TestClock from "effect/testing/TestClock";
+import type * as Undici from "undici";
 import { vi } from "vite-plus/test";
 
 import { mcpToolSession, runAcpMcpCliFastPath, runAcpMcpStdioBridge } from "./AcpMcpStdioBridge.ts";
+
+const agents = vi.hoisted(() => [] as Array<{ options: unknown; agent: Undici.Agent }>);
+vi.mock("undici", async (importOriginal) => {
+  const undici = await importOriginal<typeof Undici>();
+  return {
+    ...undici,
+    Agent: class extends undici.Agent {
+      constructor(options: Undici.Agent.Options) {
+        super(options);
+        agents.push({ options, agent: this });
+      }
+    },
+  };
+});
+
+const listen = Effect.acquireRelease(
+  Effect.callback<NodeHttp.Server>((resume) => {
+    const server = NodeHttp.createServer((request, response) => {
+      if (request.method === "DELETE") return void response.writeHead(204).end();
+      let body = "";
+      request.on("data", (chunk) => (body += chunk));
+      request.on("end", () => {
+        const { id, method } = JSON.parse(body) as { id?: unknown; method: string };
+        if (id === undefined) return void response.writeHead(202).end();
+        response.writeHead(200, {
+          "content-type": "application/json",
+          "mcp-session-id": "session-42",
+        });
+        const result = method === "initialize" ? { protocolVersion: "2025-06-18" } : { ok: true };
+        response.end(JSON.stringify({ jsonrpc: "2.0", id, result }));
+      });
+    });
+    server.listen(0, "127.0.0.1", () => resume(Effect.succeed(server)));
+  }),
+  (server) =>
+    Effect.callback<void>((resume) => {
+      server.close(() => resume(Effect.void));
+      server.closeAllConnections();
+    }),
+);
 
 function makeHarness(
   responder: (request: Request) => Promise<Response> | Response,
@@ -572,6 +616,72 @@ describe("AcpMcpStdioBridge", () => {
       );
 
       expect(error.rpcError).toEqual(rpcError);
+    }),
+  );
+
+  it.effect.each(["session", "stdio"] as const)(
+    "puts no undici deadline on a %s call and closes its connections afterwards",
+    (kind) =>
+      Effect.gen(function* () {
+        agents.length = 0;
+        const server = yield* listen;
+        const connection = {
+          endpoint: `http://127.0.0.1:${(server.address() as NodeNet.AddressInfo).port}/mcp`,
+          authorization: "Bearer bridge-test",
+        };
+        if (kind === "session") {
+          const result = yield* mcpToolSession({ ...connection, clientName: "test" }).pipe(
+            Effect.flatMap((session) => session.call("request_secret", {})),
+            Effect.scoped,
+          );
+          expect(result).toEqual({ ok: true });
+        } else {
+          const written: Array<string> = [];
+          const input = new NodeStream.PassThrough();
+          input.end('{"jsonrpc":"2.0","id":1,"method":"tools/call"}\n');
+          yield* runAcpMcpStdioBridge({
+            ...connection,
+            input,
+            output: { write: (chunk) => written.push(chunk) },
+          });
+          expect(written.map((line) => JSON.parse(line))).toEqual([
+            { jsonrpc: "2.0", id: 1, result: { ok: true } },
+          ]);
+        }
+        expect(agents.map(({ options }) => options)).toEqual([
+          { headersTimeout: 0, bodyTimeout: 0, allowH2: false },
+        ]);
+        expect(agents[0]!.agent.destroyed).toBe(true);
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect("gives up ending a session the server never acknowledges", () =>
+    Effect.gen(function* () {
+      const ending = yield* Deferred.make<AbortSignal | undefined>();
+      const fiber = yield* mcpToolSession({
+        endpoint: "http://127.0.0.1:1/mcp",
+        authorization: "Bearer bridge-test",
+        clientName: "test",
+        fetchImplementation: async (url, init) => {
+          if (init?.method === "DELETE") return pendingFetch(ending)(url, init);
+          const message = JSON.parse(String(init?.body)) as { id?: unknown };
+          return message.id === undefined
+            ? new Response(null, { status: 202 })
+            : Response.json(
+                { jsonrpc: "2.0", id: message.id, result: {} },
+                { headers: { "mcp-session-id": "session-42" } },
+              );
+        },
+      }).pipe(
+        Effect.flatMap((session) => session.call("task_status", {})),
+        Effect.scoped,
+        Effect.forkChild,
+      );
+
+      const signal = yield* Deferred.await(ending);
+      yield* TestClock.adjust("5 seconds");
+      expect(yield* Fiber.join(fiber)).toEqual({});
+      expect(signal?.aborted).toBe(true);
     }),
   );
 

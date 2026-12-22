@@ -2,8 +2,10 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
+  MessageId,
   NodeId,
   ProviderSessionId,
+  RunId,
   RuntimeRequestId,
   ThreadId,
   TurnItemId,
@@ -211,6 +213,72 @@ it.effect(
       expect(submissions[0]).toEqual(submissions[1]);
       expect(submissions[0]).not.toEqual(submissions[2]);
     }),
+);
+
+it.effect("reads a queued message past the page limit through textOffset", () =>
+  Effect.gen(function* () {
+    // Astral characters count once, so no page splits one.
+    const text = `${"a".repeat(15_999)}🦑${"b".repeat(16_500)}`;
+    const queuedRunId = RunId.make("run:queued");
+    const messageId = MessageId.make("message:queued");
+    const toolkit = yield* ThreadToolkit.pipe(Effect.provide(HandlersLayer.layer(layer)));
+    const read = (textOffset?: number) =>
+      toolkit
+        .handle("hobotnica_queue", {
+          action: "read",
+          queuedRunId,
+          ...(textOffset === undefined ? {} : { textOffset }),
+        })
+        .pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.map(
+            (results) =>
+              results.at(-1)!.result as {
+                readonly text: string;
+                readonly truncated: boolean;
+                readonly nextTextOffset?: number;
+              },
+          ),
+          Effect.provideService(McpInvocationContext, {
+            environmentId: EnvironmentId.make("test"),
+            requestNamespace: "test",
+            capabilities: new Set(["orchestration"] as const),
+            issuedAt: 0,
+            client: undefined,
+            thread: {
+              threadId,
+              providerSessionId: "test",
+              providerInstanceId: shell.providerInstanceId,
+            },
+          }),
+          Effect.provide(
+            Layer.mergeAll(
+              Layer.mock(ThreadManagementService)({
+                getThreadShell: () => Effect.succeed(shell),
+                getProjectThreadRecords: () =>
+                  Effect.succeed({
+                    ...idleThreadProjection(shell),
+                    runs: [{ id: queuedRunId, status: "queued", userMessageId: messageId }],
+                  } as never),
+                getMessagesById: () =>
+                  Effect.succeed(
+                    new Map([[messageId, { id: messageId, text, attachments: [] }]]) as never,
+                  ),
+              }),
+              NodeCrypto.layer,
+            ),
+          ),
+        );
+    const first = yield* read();
+    expect(first).toMatchObject({ truncated: true, nextTextOffset: 16_000 });
+    const second = yield* read(first.nextTextOffset);
+    expect(second).toMatchObject({ truncated: true, nextTextOffset: 32_000 });
+    const last = yield* read(second.nextTextOffset);
+    expect(last.truncated).toBe(false);
+    expect(last).not.toHaveProperty("nextTextOffset");
+    expect(first.text + second.text + last.text).toBe(text);
+  }),
 );
 
 it.effect("a wave seat cannot use, read or search its sibling seats", () =>

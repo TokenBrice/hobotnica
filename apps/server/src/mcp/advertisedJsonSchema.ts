@@ -21,8 +21,9 @@ const SAFE_INTEGER_BOUNDS: Record<string, number> = {
   minimum: Number.MIN_SAFE_INTEGER,
 };
 
-// Gemini rejects function declarations whose enums hold anything but strings.
-const isNonStringEnum = (key: string, value: Json) =>
+// Gemini rejects function declarations whose enums hold anything but strings, so the description
+// carries those values instead. Decoding still refuses any other value.
+const isNonStringEnum = (key: string, value: Json): value is Array<Json> =>
   key === "enum" && Array.isArray(value) && value.some((item) => typeof item !== "string");
 
 const tagOf = (branch: JsonObject, key: string): Json => {
@@ -75,11 +76,19 @@ const compact = (schema: Json): Json => {
   if (Array.isArray(schema)) return schema.map(compact);
   if (!Predicate.isObject(schema)) return schema;
   let result: JsonObject = {};
+  let onlyValues: string | undefined;
   for (const [key, value] of Object.entries(schema)) {
     if (key === "additionalProperties" && value === true) continue;
     if (SAFE_INTEGER_BOUNDS[key] === value) continue;
-    if (isNonStringEnum(key, value)) continue;
+    if (isNonStringEnum(key, value)) {
+      onlyValues = `Only ${value.map((item) => JSON.stringify(item)).join(" or ")}.`;
+      continue;
+    }
     result[key] = compact(value);
+  }
+  if (onlyValues !== undefined) {
+    result.description =
+      typeof result.description === "string" ? `${result.description} ${onlyValues}` : onlyValues;
   }
   if (Array.isArray(result.anyOf)) {
     const branches = result.anyOf

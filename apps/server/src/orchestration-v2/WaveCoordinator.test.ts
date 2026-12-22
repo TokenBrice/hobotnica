@@ -3515,8 +3515,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
                 { task: "Review", role },
               ],
             });
-            // The default driver does not enforce read-only access, so its seats can still write.
-            assert.include(result.warnings?.[0], 'Use isolation: "worktree"');
+            assert.isUndefined(result.warnings);
             const targets = yield* Effect.forEach(
               yield* sink.waves!.memberDetails(result.waveId),
               ({ resolved_target_json }) => decodeSeatTarget(resolved_target_json),
@@ -3527,7 +3526,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
               ["read_only", "read_only"],
             );
           }
-          // A multi-seat GLM review sharing the checkout warns; an enforcing driver's does not.
+          // Review seats are briefed not to edit, whether or not their driver enforces it.
           const glmReview = yield* mcp.delegateWave(scope, {
             clientRequestId: "glm-review",
             tasks: [
@@ -3535,11 +3534,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
               { task: "Review B", role: "review", target: { providerInstanceId: glmInstanceId } },
             ],
           });
-          assert.lengthOf(glmReview.warnings ?? [], 1);
-          assert.include(
-            glmReview.warnings?.[0],
-            "2 wave seats can share this checkout concurrently (seatIndex 0, seatIndex 1).",
-          );
+          assert.isUndefined(glmReview.warnings);
           const enforcedReview = yield* mcp.delegateWave(scope, {
             clientRequestId: "enforced-review",
             tasks: [
@@ -3556,7 +3551,6 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
             ],
           });
           assert.isUndefined(enforcedReview.warnings);
-          // Only the seat that can write counts toward concurrent sharing.
           const mixedEnforced = yield* mcp.delegateWave(scope, {
             clientRequestId: "mixed-enforced-review",
             tasks: [
@@ -3569,6 +3563,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
             ],
           });
           assert.isUndefined(mixedEnforced.warnings);
+          // Only the seats that may edit count toward concurrent sharing.
           const mixedThree = yield* mcp.delegateWave(scope, {
             clientRequestId: "mixed-three-review",
             tasks: [
@@ -3577,8 +3572,8 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
                 role: "review",
                 target: { providerInstanceId: readOnlyInstanceId },
               },
-              { task: "Review B", role: "review", target: { providerInstanceId: glmInstanceId } },
-              { task: "Review C", role: "review", target: { providerInstanceId: glmInstanceId } },
+              { task: "Fix B", target: { providerInstanceId: glmInstanceId } },
+              { task: "Fix C", role: "test", target: { providerInstanceId: glmInstanceId } },
             ],
           });
           assert.lengthOf(mixedThree.warnings ?? [], 1);
@@ -3588,10 +3583,10 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           );
           assert.notInclude(mixedThree.warnings?.[0], "seatIndex 0");
           const wide = yield* mcp.delegateWave(scope, {
-            clientRequestId: "wide-research",
+            clientRequestId: "wide-implementation",
             tasks: Array.from({ length: 60 }, (_, index) => ({
-              task: `Inspect area ${index + 1}`,
-              role: "research" as const,
+              task: `Migrate area ${index + 1}`,
+              role: "implementation" as const,
             })),
           });
           assert.equal(wide.memberCount, 60);
@@ -3716,7 +3711,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
               { task: "Edit", role: "implementation" },
             ],
           });
-          assert.include(mixed.warnings?.[0], 'Use isolation: "worktree"');
+          assert.isUndefined(mixed.warnings);
           archivedBusy = true;
           const checkout = yield* mcp.delegateWave(scope, {
             clientRequestId: "one-shared-seat",

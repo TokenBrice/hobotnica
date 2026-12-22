@@ -64,20 +64,37 @@ function queueEntry(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "messages">,
   runId: RunId,
   limit: number,
+  offset = 0,
 ) {
   const run = projection.runs.find((run) => run.id === runId && run.status === "queued");
   const message = projection.messages.find((message) => message.id === run?.userMessageId);
   if (run === undefined || message === undefined) return undefined;
   const characters = Array.from(message.text);
+  const end = offset + limit;
+  const truncated = characters.length > end;
   return {
     queuedRunId: run.id,
-    text: characters.slice(0, limit).join(""),
-    truncated: characters.length > limit,
+    text: characters.slice(offset, end).join(""),
+    truncated,
     attachmentCount: message.attachments.length,
     queueHeld: run.queueHeld ?? false,
     drainHeld: run.drainHeld ?? false,
   };
 }
+
+const QUEUE_READ_CHARS = 16_000;
+
+function readQueueEntry(
+  projection: Parameters<typeof queueEntry>[0],
+  runId: RunId,
+  textOffset: number,
+) {
+  const entry = queueEntry(projection, runId, QUEUE_READ_CHARS, textOffset);
+  return entry?.truncated === true
+    ? { ...entry, nextTextOffset: textOffset + QUEUE_READ_CHARS }
+    : entry;
+}
+
 const dispatch = Effect.fn("mcp.dispatchThreadCommand")(function* (
   threadId: ThreadId | undefined,
   command: (common: { commandId: CommandId; threadId: ThreadId }) => OrchestrationV2Command,
@@ -440,7 +457,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         }
         const queuedRunId = yield* required(input.queuedRunId, "queuedRunId");
         return (
-          queueEntry(projection, queuedRunId, 16000) ??
+          readQueueEntry(projection, queuedRunId, input.textOffset ?? 0) ??
           (yield* new OrchestratorMcpFailure({
             code: "invalid_request",
             message: "The queued message was not found.",

@@ -56,6 +56,7 @@ import {
   CreatePullRequestResult,
   NO_WATCH_ARMED_NEXT,
   PullRequestsToolkit,
+  type ReadPullRequestResult,
 } from "./tools.ts";
 
 const encodeCreated = Schema.encodeSync(CreatePullRequestResult);
@@ -966,6 +967,80 @@ describe("source control tools", () => {
         .call("pull_request_read", { cursor: "not-a-cursor" })
         .pipe(Effect.flip);
       expect(invalid._tag).toBe("PullRequestCursorInvalidError");
+    }),
+  );
+
+  it.effect("keeps every conversation page under the byte cap and returns each comment once", () =>
+    Effect.gen(function* () {
+      const comment = (id: string, body: string) =>
+        ({
+          id,
+          kind: "issue-comment",
+          author: null,
+          body,
+          createdAt: "2026-11-01T00:00:00Z",
+          url: null,
+          path: null,
+          reviewState: null,
+        }) as never;
+      // Two UTF-8 bytes per character, so a character count would pass twice the cap.
+      const body = "é".repeat(5_000);
+      const replies = Array.from({ length: 9 }, (_, index) => `reply-${index}`);
+      const harness = yield* makeHarness({
+        thread: branchThread,
+        pullRequests: {
+          detail: () => Effect.succeed(detail),
+          activity: () =>
+            Effect.succeed({
+              ...activity,
+              reviewThreads: [
+                {
+                  ...reviewThread("long", false),
+                  comments: [comment("root", `root ${body}`)],
+                  nextCommentsCursor: "0",
+                },
+                { ...reviewThread("short", false), comments: [comment("short", "short")] },
+              ],
+              comments: [comment("huge", `huge ${"é".repeat(40_000)}`), comment("small", "small")],
+              commentCount: 2,
+            }),
+          threadComments: ({ cursor }) => {
+            const start = Number(cursor);
+            const end = start + 3;
+            return Effect.succeed({
+              comments: replies
+                .slice(start, end)
+                .map((reply) => comment(reply, `${reply} ${body}`)),
+              nextCursor: end < replies.length ? String(end) : null,
+            });
+          },
+        },
+      });
+      const threadBodies: Array<string> = [];
+      const commentBodies: Array<string> = [];
+      let cursor: string | null = null;
+      let pages = 0;
+      do {
+        const page: ReadPullRequestResult = yield* harness.call(
+          "pull_request_read",
+          cursor === null ? { include: ["threads", "comments"] } : { cursor },
+        );
+        const conversation = page.conversation!;
+        expect(Buffer.byteLength(JSON.stringify(conversation))).toBeLessThanOrEqual(32_768);
+        threadBodies.push(
+          ...conversation.reviewThreads!.flatMap(({ comments }) =>
+            comments.map((item) => item.body.split(" ")[0]!),
+          ),
+        );
+        commentBodies.push(...conversation.comments!.map((item) => item.body));
+        cursor = conversation.nextCursor;
+        pages += 1;
+      } while (cursor !== null && pages < 20);
+      expect(cursor).toBeNull();
+      expect(threadBodies).toEqual(["root", ...replies, "short"]);
+      expect(commentBodies).toHaveLength(2);
+      expect(commentBodies[0]).toMatch(/^huge é+\n\[Cut: /u);
+      expect(commentBodies[1]).toBe("small");
     }),
   );
 

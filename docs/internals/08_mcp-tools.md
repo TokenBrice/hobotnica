@@ -91,7 +91,9 @@ for that credential. Activation is cleared when the credential is revoked.
 - Keep a tool out of `DIRECT_TOOLS` unless almost every session needs it before searching; each
   direct tool costs every deferring session context.
 - Write descriptions and parameter names that search can match: names score highest, then parameter
-  names, then description words.
+  names, then description words. Matches under half the best score are dropped, and `totalMatches`
+  says when more than 10 remain. Add a word agents use for a tool family to `SYNONYMS` in
+  `McpToolExposure.ts`, not to a description every session pays for.
 
 Enforced by [`McpHttpServer.test.ts`](../../apps/server/src/mcp/McpHttpServer.test.ts) ("lists
 optional tools to a deferring client only after tool_search loads them") and

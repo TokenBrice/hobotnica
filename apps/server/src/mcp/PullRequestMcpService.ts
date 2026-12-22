@@ -124,6 +124,8 @@ const ReadCursor = Schema.Union([
   Schema.Struct({
     threads: Schema.NullOr(NonNegativeInt),
     comments: Schema.NullOr(NonNegativeInt),
+    /** Comments of the first thread that earlier pages returned. */
+    threadComments: Schema.optionalKey(NonNegativeInt),
     includeResolved: Schema.Boolean,
   }),
 ]);
@@ -159,56 +161,45 @@ const listCursors = {
     ),
 };
 
-/** Keeps one conversation page near the size of a capped CI log. */
-const CONVERSATION_PAGE_CHARS = 32_000;
+/** UTF-8 bytes of thread and comment JSON one conversation page holds. */
+const CONVERSATION_PAGE_BYTES = 32_000;
 const THREAD_COMMENT_PAGES = 4;
 /** Bytes of patch one pull_request_read page returns. */
 const DIFF_PAGE_BYTES = 32_768;
 /** Diff pages searched for review comment lines; a PR past this is too big to review by line. */
 const REVIEW_DIFF_PAGES = 10;
 
-function conversationPage(
-  activity: PullRequestActivity,
-  start: { readonly threads: number | null; readonly comments: number | null },
-  includeResolved: boolean,
-) {
-  // Offsets index the unfiltered lists, whose order resolving a thread does not change.
-  const { reviewThreads, comments } = activity;
-  const pageThreads: Array<PullRequestReviewThread> = [];
-  const pageComments: Array<PullRequestActivity["comments"][number]> = [];
-  let size = 0;
-  let thread = start.threads === null ? null : Math.min(start.threads, reviewThreads.length);
-  let comment = start.comments === null ? null : Math.min(start.comments, comments.length);
-  const fits = (item: unknown) => {
-    const next = size + JSON.stringify(item).length;
-    if (next > CONVERSATION_PAGE_CHARS && pageThreads.length + pageComments.length > 0) {
-      return false;
-    }
-    size = next;
-    return true;
-  };
-  // Review threads come first: they hold the feedback an agent acts on.
-  while (thread !== null && thread < reviewThreads.length) {
-    const next = reviewThreads[thread]!;
-    if (includeResolved || !next.isResolved) {
-      if (!fits(next)) break;
-      pageThreads.push(next);
-    }
-    thread += 1;
+type Conversation = NonNullable<ReadPullRequestResult["conversation"]>;
+type ConversationThread = NonNullable<Conversation["reviewThreads"]>[number];
+type ConversationComment = NonNullable<Conversation["comments"]>[number];
+
+/** One list item and its separator. */
+const itemBytes = (item: unknown) => Buffer.byteLength(JSON.stringify(item)) + 1;
+
+const CUT_BODY_NOTE = "\n[Cut: this comment is longer than one page.]";
+
+/** The item with its body cut to fit `room`, for a comment too long for a page of its own. */
+function cutToRoom<Item extends { readonly body: string }>(item: Item, room: number): Item {
+  if (itemBytes(item) <= room) return item;
+  const cut = (length: number): Item => ({
+    ...item,
+    body: item.body.slice(0, length).replace(/[\uD800-\uDBFF]$/u, "") + CUT_BODY_NOTE,
+  });
+  let fits = 0;
+  let over = item.body.length;
+  while (over - fits > 1) {
+    const middle = Math.floor((fits + over) / 2);
+    if (itemBytes(cut(middle)) <= room) fits = middle;
+    else over = middle;
   }
-  const threadsDone = thread === null || thread === reviewThreads.length;
-  if (threadsDone) {
-    while (comment !== null && comment < comments.length && fits(comments[comment])) {
-      pageComments.push(comments[comment++]!);
-    }
-  }
-  const done = threadsDone && (comment === null || comment === comments.length);
-  return {
-    threads: pageThreads,
-    comments: pageComments,
-    next: done ? null : { threads: thread, comments: comment, includeResolved },
-  };
+  return cut(fits);
 }
+
+const readCommentOf = (comment: PullRequestReviewThread["comments"][number]) => ({
+  author: comment.author?.login ?? null,
+  body: comment.body,
+  createdAt: comment.createdAt,
+});
 
 const passes = (check: PullRequestCheck) =>
   check.placeholder !== true &&
@@ -777,6 +768,101 @@ const make = Effect.gen(function* () {
     return { comments, moreComments: cursor !== undefined };
   });
 
+  const conversationPage = Effect.fn("PullRequestsToolkit.conversationPage")(function* (
+    ref: PullRequestRef,
+    activity: PullRequestActivity,
+    start: {
+      readonly threads: number | null;
+      readonly comments: number | null;
+      readonly threadComments?: number;
+    },
+    includeResolved: boolean,
+  ) {
+    // Offsets index the unfiltered lists, whose order resolving a thread does not change.
+    const { reviewThreads, comments } = activity;
+    const pageThreads: Array<ConversationThread> = [];
+    const pageComments: Array<ConversationComment> = [];
+    let room = CONVERSATION_PAGE_BYTES;
+    let thread = start.threads === null ? null : Math.min(start.threads, reviewThreads.length);
+    let threadComments = start.threadComments ?? 0;
+    let comment = start.comments === null ? null : Math.min(start.comments, comments.length);
+    // Review threads come first: they hold the feedback an agent acts on.
+    while (thread !== null && thread < reviewThreads.length) {
+      const next = reviewThreads[thread]!;
+      // A thread an earlier page began is finished even when it was resolved since.
+      if (includeResolved || !next.isResolved || threadComments > 0) {
+        const pageIsEmpty = pageThreads.length === 0;
+        const rest = yield* restOfThread(ref, next);
+        const unread = [...next.comments, ...rest.comments].slice(threadComments);
+        const entry = {
+          id: next.id,
+          path: next.path,
+          line: next.line,
+          isResolved: next.isResolved,
+          isOutdated: next.isOutdated,
+          moreComments: rest.moreComments,
+        };
+        const shown: Array<ConversationThread["comments"][number]> = [];
+        let left = room - itemBytes({ ...entry, comments: [] });
+        for (const item of unread) {
+          const read = readCommentOf(item);
+          const fitted = pageIsEmpty && shown.length === 0 ? cutToRoom(read, left) : read;
+          const bytes = itemBytes(fitted);
+          if (bytes > left) break;
+          shown.push(fitted);
+          left -= bytes;
+        }
+        const whole = shown.length === unread.length;
+        // Only a thread longer than a page is split; another starts on the next page.
+        if (!pageIsEmpty && (!whole || left < 0)) break;
+        pageThreads.push({
+          ...entry,
+          comments: shown,
+          moreComments: entry.moreComments || !whole,
+        });
+        room = left;
+        if (!whole) {
+          threadComments += shown.length;
+          break;
+        }
+      }
+      thread += 1;
+      threadComments = 0;
+    }
+    const threadsDone = thread === null || thread === reviewThreads.length;
+    const commentsEnd = threadsDone ? comments.length : 0;
+    while (comment !== null && comment < commentsEnd) {
+      const item = comments[comment]!;
+      const read: ConversationComment = {
+        ...readCommentOf(item),
+        id: item.id,
+        kind: item.kind,
+        path: item.path,
+        reviewState: item.reviewState,
+      };
+      const pageIsEmpty = pageThreads.length + pageComments.length === 0;
+      const fitted = pageIsEmpty ? cutToRoom(read, room) : read;
+      const bytes = itemBytes(fitted);
+      if (bytes > room) break;
+      pageComments.push(fitted);
+      room -= bytes;
+      comment += 1;
+    }
+    const done = threadsDone && (comment === null || comment === comments.length);
+    return {
+      threads: pageThreads,
+      comments: pageComments,
+      next: done
+        ? null
+        : {
+            threads: thread,
+            comments: comment,
+            ...(threadComments > 0 ? { threadComments } : {}),
+            includeResolved,
+          },
+    };
+  });
+
   const readSections = Effect.fn("PullRequestsToolkit.readSections")(function* (
     ref: PullRequestRef,
     sections: ReadonlyArray<PullRequestReadSection>,
@@ -856,22 +942,16 @@ const make = Effect.gen(function* () {
     const wantsThreads = wants("threads");
     const wantsComments = wants("comments");
     const page =
-      activity !== null
-        ? Option.some(
-            conversationPage(
-              activity,
-              cursor !== undefined && "threads" in cursor
-                ? cursor
-                : { threads: wantsThreads ? 0 : null, comments: wantsComments ? 0 : null },
-              includeResolved,
-            ),
-          )
-        : Option.none();
-    const threadRests = Option.isSome(page)
-      ? yield* Effect.forEach(page.value.threads, (thread) => restOfThread(ref, thread), {
-          concurrency: 4,
-        })
-      : [];
+      activity === null
+        ? undefined
+        : yield* conversationPage(
+            ref,
+            activity,
+            cursor !== undefined && "threads" in cursor
+              ? cursor
+              : { threads: wantsThreads ? 0 : null, comments: wantsComments ? 0 : null },
+            includeResolved,
+          );
     const headSha = detail.headSha ?? null;
     const baseSha = detail.baseSha ?? null;
     let pageDiff: ReadPullRequestResult["diff"];
@@ -1003,45 +1083,15 @@ const make = Effect.gen(function* () {
               : detail.checks.filter((check) => !passes(check)),
           }
         : {}),
-      ...(Option.isSome(page) && activity !== null
+      ...(page !== undefined && activity !== null
         ? {
             conversation: {
-              ...(wantsThreads
-                ? {
-                    reviewThreads: page.value.threads.map((thread, index) => ({
-                      id: thread.id,
-                      path: thread.path,
-                      line: thread.line,
-                      isResolved: thread.isResolved,
-                      isOutdated: thread.isOutdated,
-                      comments: [...thread.comments, ...threadRests[index]!.comments].map(
-                        (comment) => ({
-                          author: comment.author?.login ?? null,
-                          body: comment.body,
-                          createdAt: comment.createdAt,
-                        }),
-                      ),
-                      moreComments: threadRests[index]!.moreComments,
-                    })),
-                  }
-                : {}),
-              ...(wantsComments
-                ? {
-                    comments: page.value.comments.map((comment) => ({
-                      id: comment.id,
-                      kind: comment.kind,
-                      author: comment.author?.login ?? null,
-                      body: comment.body,
-                      createdAt: comment.createdAt,
-                      path: comment.path,
-                      reviewState: comment.reviewState,
-                    })),
-                  }
-                : {}),
+              ...(wantsThreads ? { reviewThreads: page.threads } : {}),
+              ...(wantsComments ? { comments: page.comments } : {}),
               truncated:
                 (wantsComments && activity.commentsTruncated) ||
                 (wantsThreads && activity.reviewThreadsTruncated === true),
-              nextCursor: page.value.next === null ? null : readCursors.encode(page.value.next),
+              nextCursor: page.next === null ? null : readCursors.encode(page.next),
             },
           }
         : {}),

@@ -11,6 +11,7 @@ const ToolSearchTool = Tool.make(McpToolExposure.TOOL_SEARCH, {
   parameters: Schema.Struct({ query: Schema.String.check(Schema.isMaxLength(500)) }),
   success: Schema.Struct({
     tools: Schema.Array(Schema.Struct({ name: Schema.String, description: Schema.String })),
+    totalMatches: Schema.optionalKey(Schema.Int),
   }),
   failure: OrchestratorMcpFailure,
   failureMode: "return",

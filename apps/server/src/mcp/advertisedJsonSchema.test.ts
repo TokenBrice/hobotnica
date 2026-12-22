@@ -5,6 +5,7 @@ import { Tool } from "effect/ai";
 
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
+import { PullRequestsToolkit } from "./toolkits/pullRequests/tools.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 
 it("drops JSON noise, merges tagged unions, and distinguishes explicit null from omission", () => {
@@ -64,6 +65,19 @@ it("advertises only string enum values, which Gemini requires", () => {
   collect(advertisedJsonSchema(tool));
 
   expect(enumValues.filter((value) => typeof value !== "string")).toEqual([]);
+  expect(advertisedJsonSchema(tool).properties).toMatchObject({
+    version: { type: "number", description: "Only 1." },
+  });
+});
+
+it("names the only accepted value of a boolean literal argument", () => {
+  const update = PullRequestsToolkit.tools.pull_request_update;
+  const decode = Schema.decodeUnknownSync(update.parametersSchema);
+  expect(advertisedJsonSchema(update).properties).toMatchObject({
+    updateBranch: { type: "boolean", description: "Only true." },
+  });
+  expect(decode({ updateBranch: true })).toEqual({ updateBranch: true });
+  expect(() => decode({ updateBranch: false })).toThrow();
 });
 
 const queue = ThreadToolkit.tools.hobotnica_queue;

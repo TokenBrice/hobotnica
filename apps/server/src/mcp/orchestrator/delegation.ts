@@ -631,8 +631,12 @@ export const makeDelegation = (
         `${formatSeatList(limitedSeats)}: ${usageLimitWarning(instanceId, model, limitedUntil)}`,
       );
     }
-    if (maxParallel > 1 && sharedSeats.length > 1) {
-      warnings.push(waveSeatsWarning(sharedSeats));
+    // Research and review seats are briefed not to edit, so they cannot conflict with each other.
+    const editingSeats = sharedSeats.filter(
+      ({ seatIndex }) => seats[seatIndex]!.workspaceAccess !== "read_only",
+    );
+    if (maxParallel > 1 && editingSeats.length > 1) {
+      warnings.push(waveSeatsWarning(editingSeats));
     }
     const worktreeSeats = seats.filter((seat) => seat.workspaceStrategy !== undefined).length;
     if (worktreeSeats > 0) {

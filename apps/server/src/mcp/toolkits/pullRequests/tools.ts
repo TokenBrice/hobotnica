@@ -51,6 +51,12 @@ const dependencies = [
   ProjectService.ProjectService,
 ];
 
+/** These tools take no threadId: they read the calling thread's project and branch. */
+const hiddenWithoutThreadForge = McpInvocationContext.allEnabled(
+  McpInvocationContext.hiddenFromOutsideClients,
+  McpInvocationContext.hiddenWithoutForge,
+);
+
 const forgeDependencies = [...dependencies, PullRequestService.PullRequestService];
 
 const watchDependencies = [...dependencies, PullRequestWatchService.PullRequestWatchService];
@@ -319,7 +325,7 @@ const LinkPullRequestTool = Tool.make("link_pull_request", {
 
 const UnlinkPullRequestTool = Tool.make("unlink_pull_request", {
   description:
-    "Unlink PRs by url, number, repository/number, urls, or last known states. Unknown states stay linked in state-based batches.",
+    "Unlink PRs by url, number, repository/number, urls, or last known states. Unknown states stay linked.",
   parameters: Schema.Struct({
     ...PullRequestTargetInput.fields,
     urls: Schema.optional(Schema.Array(TrimmedNonEmptyString).check(Schema.isMinLength(1))),
@@ -581,10 +587,10 @@ const ReadPullRequestTool = Tool.make("pull_request_read", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutForge);
+  .annotate(McpSchema.EnabledWhen, hiddenWithoutThreadForge);
 
 const ListPullRequestsTool = Tool.make("pull_request_list", {
-  description: "List thread repo PRs by latest update.",
+  description: "List repo PRs by latest update.",
   parameters: Schema.Struct({
     state: Schema.optional(PullRequestListState.annotate({ description: "Default: open." })),
     involvement: Schema.optional(PullRequestInvolvement),
@@ -601,7 +607,7 @@ const ListPullRequestsTool = Tool.make("pull_request_list", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutForge);
+  .annotate(McpSchema.EnabledWhen, hiddenWithoutThreadForge);
 
 const CreatePullRequestTool = Tool.make("pull_request_create", {
   description: "Push branch, open/link its PR, or return its open PR.",
@@ -612,7 +618,7 @@ const CreatePullRequestTool = Tool.make("pull_request_create", {
     watch: Schema.optionalKey(
       Schema.Literals(["checks", "merged"]).annotate({
         description:
-          "checks: follow next for current CI and wake on changes. merged: keep waking it on reviews and conflicts until the PR merges or closes. Omit: no watch.",
+          "checks: follow next for current CI and wake on changes. merged: also wake on reviews and conflicts until the PR merges or closes. Omit: no watch.",
       }),
     ),
     draft: Schema.optional(Schema.Boolean),
@@ -629,7 +635,7 @@ const CreatePullRequestTool = Tool.make("pull_request_create", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutForge);
+  .annotate(McpSchema.EnabledWhen, hiddenWithoutThreadForge);
 
 const UpdateNames = Schema.Array(TrimmedNonEmptyString).check(
   Schema.isMinLength(1),
@@ -659,7 +665,7 @@ const UpdatePullRequestTool = Tool.make("pull_request_update", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutForge);
+  .annotate(McpSchema.EnabledWhen, hiddenWithoutThreadForge);
 
 const ThreadResponse = Schema.Struct({
   reviewThreadId: TrimmedNonEmptyString,
@@ -669,7 +675,7 @@ const ThreadResponse = Schema.Struct({
 
 const RespondToPullRequestTool = Tool.make("pull_request_respond", {
   description:
-    "Reply, resolve, or reopen review threads (`responses` batches; each item reports its own `error`). Omit `reviewThreadId` for a PR comment.",
+    "Reply, resolve, or reopen review threads (`responses` batches, each with its own `error`). Omit `reviewThreadId` for a PR comment.",
   parameters: Schema.Struct({
     ...ThreadPullRequestInput.fields,
     reviewThreadId: Schema.optional(TrimmedNonEmptyString),
@@ -688,7 +694,7 @@ const RespondToPullRequestTool = Tool.make("pull_request_respond", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutForge);
+  .annotate(McpSchema.EnabledWhen, hiddenWithoutThreadForge);
 
 export const ReviewLineComment = Schema.Struct({
   path: TrimmedNonEmptyString,
@@ -722,7 +728,7 @@ const ReviewPullRequestTool = Tool.make("pull_request_review", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutForge);
+  .annotate(McpSchema.EnabledWhen, hiddenWithoutThreadForge);
 
 const MergePullRequestTool = Tool.make("pull_request_merge", {
   description: "Merge if `expectedHeadSha` from `pull_request_read.headSha` matches.",
@@ -751,7 +757,7 @@ const MergePullRequestTool = Tool.make("pull_request_merge", {
   .annotate(Tool.Destructive, true)
   .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutForge);
+  .annotate(McpSchema.EnabledWhen, hiddenWithoutThreadForge);
 
 export const CheckLogsResult = Schema.Struct({
   ...PullRequestIdentity,
@@ -806,7 +812,7 @@ const CheckLogsTool = Tool.make("ci_logs", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutForge);
+  .annotate(McpSchema.EnabledWhen, hiddenWithoutThreadForge);
 
 const RerunChecksTool = Tool.make("ci_rerun", {
   description: "Rerun failing PR checks or one named check.",
@@ -823,7 +829,7 @@ const RerunChecksTool = Tool.make("ci_rerun", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutForge);
+  .annotate(McpSchema.EnabledWhen, hiddenWithoutThreadForge);
 
 export const PullRequestsToolkit = Toolkit.make(
   LinkPullRequestTool,
