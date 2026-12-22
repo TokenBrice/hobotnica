@@ -4014,6 +4014,7 @@ export type WireOrchestrationV2DomainEvent =
         readonly status: "cancelled" | "completed" | "failed" | "interrupted";
         readonly waveId: string;
         readonly seatIndex: number;
+        readonly launchFailureReason?: string;
         readonly nextSeatIndex?: number;
         readonly earlyFailureNotified?: true;
       };

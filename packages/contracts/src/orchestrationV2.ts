@@ -2353,6 +2353,8 @@ const waveEventPayloads = {
     waveId: Schema.String,
     seatIndex: NonNegativeInt,
     status: WaveMemberOutcome,
+    /** Why a seat failed before it had a task. */
+    launchFailureReason: Schema.optional(Schema.String),
     nextSeatIndex: Schema.optional(NonNegativeInt),
     earlyFailureNotified: Schema.optional(Schema.Literal(true)),
   }),

@@ -12,6 +12,7 @@ import {
   RunId,
   ThreadId,
   TurnItemId,
+  type OrchestrationSearchThreadsInput,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2SearchThreadsInput,
   type ThreadLinkedPullRequest,
@@ -2317,6 +2318,82 @@ it.layer(layerTest)("MCP extended history search", (it) => {
         snippet: ThreadSearch.buildSearchSnippet(text, lead.length),
       });
       assert.lengthOf(result.matches, 1);
+    }),
+  );
+
+  it.effect("finds a thread's matches behind other threads' rows and its own unmatched rows", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const project = ProjectId.make("extended-window");
+      const [parent, child, sibling] = ["parent", "child", "sibling"].map((name) =>
+        ThreadId.make(`window-${name}`),
+      ) as [ThreadId, ThreadId, ThreadId];
+      yield* createProject(project);
+      yield* projections.apply(thread(parent, project));
+      yield* projections.apply(thread(child, project, { subagentOf: parent }));
+      yield* projections.apply(thread(sibling, project, { subagentOf: parent }));
+      const rows = (threadId: ThreadId, prefix: string, count: number, text: string | null) => sql`
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${count})
+        INSERT INTO orchestration_v2_projection_turn_items
+          (turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json, extended_search_text)
+        SELECT ${prefix} || printf('%05d', i), ${threadId}, i, 'file_change', 'completed',
+          '2026-09-27', '{}', ${text}
+        FROM n
+      `;
+      const find = (
+        query: string,
+        limit: number,
+        cursor?: OrchestrationSearchThreadsInput["cursor"],
+      ) =>
+        search.searchExtended({
+          environmentId: EnvironmentId.make("local"),
+          callerThreadId: child,
+          projectId: project,
+          scope: "activity",
+          query,
+          limit,
+          ...(cursor === undefined ? {} : { cursor }),
+        });
+      const ids = (matches: ReadonlyArray<object>) =>
+        matches.map((match) => ("turnItemId" in match ? String(match.turnItemId) : ""));
+
+      yield* rows(child, "old", 60, "needle 保留");
+      yield* rows(child, "own-noise", 4_500, null);
+      yield* rows(sibling, "sibling", 9_000, "needle 保留");
+      for (const query of ["needle", "保留"]) {
+        const first = yield* find(query, 7);
+        assert.lengthOf(first.matches, 7);
+        const seen = ids(first.matches);
+        let cursor = first.nextCursor;
+        // A new match and a different limit leave the remaining pages of a cursor unchanged.
+        yield* rows(child, `new-${query}`, 1, "needle 保留");
+        for (let page = 0; cursor !== undefined; page++) {
+          assert.isBelow(page, 10);
+          const next = yield* find(query, page % 2 === 0 ? 20 : 9, cursor);
+          assert.isAbove(next.matches.length, 0);
+          seen.push(...ids(next.matches));
+          cursor = next.nextCursor;
+        }
+        assert.lengthOf(new Set(seen), seen.length);
+        assert.lengthOf(
+          seen.filter((id) => id.startsWith("old")),
+          60,
+        );
+        assert.isTrue(seen.every((id) => id.startsWith("old") || id.startsWith("new")));
+      }
+      const absent = yield* find("absent", 5);
+      assert.isEmpty(absent.matches);
+      assert.isUndefined(absent.nextCursor);
+
+      // Past the work cap a page may be empty, but its cursor still reaches the older matches.
+      yield* rows(child, "deep-noise", 40_000, null);
+      yield* sql`DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id LIKE 'new-%'`;
+      const capped = yield* find("needle", 100);
+      assert.isEmpty(capped.matches);
+      assert.isDefined(capped.nextCursor);
+      assert.lengthOf((yield* find("needle", 100, capped.nextCursor)).matches, 60);
     }),
   );
 

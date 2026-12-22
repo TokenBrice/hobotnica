@@ -128,6 +128,10 @@ const MESSAGE_BATCH_ROWS = 256;
 const MESSAGE_CANDIDATE_LIMIT = 10_000;
 // Without the index, how many of the newest messages a search scans.
 const MESSAGE_SCAN_LIMIT = 20_000;
+// One extended page reads windows of MESSAGE_HIT_LIMIT rows until it holds this many hits. Both
+// numbers ignore the caller's limit, so every offset of a cursor recomputes the same window.
+const EXTENDED_PAGE_HITS = 50;
+const EXTENDED_PAGE_WINDOWS = 20;
 const NON_ASCII = /[\u0080-\uffff]/;
 
 /** SQLite's lower() folds ASCII only, so a short word is checked as each spelling it can match. */
@@ -1066,13 +1070,21 @@ export const make = Effect.gen(function* () {
               SELECT coalesce(max(rowid), 0) AS id FROM ${sql(table)}
             `)[0]!.id;
             extended[key] = through;
-            const after =
-              (yield* sql<{ id: number }>`
-              SELECT rowid AS id FROM ${sql(table)} WHERE rowid <= ${through}
-              ORDER BY rowid DESC LIMIT 1 OFFSET ${MESSAGE_HIT_LIMIT}
-            `)[0]?.id ?? 0;
-            remaining[key] = after;
-            const rows = yield* sql<{
+            // Windows count only the searched threads' rows. `+rowid` keeps SQLite on the thread
+            // index: walking the table by rowid would read every other thread's rows too.
+            const bounds = yield* sql<{ id: number }>`
+              SELECT id FROM (
+                SELECT id, row_number() OVER (ORDER BY id DESC) AS position FROM (
+                  SELECT rowid AS id FROM ${sql(table)}
+                  WHERE thread_id IN (SELECT value FROM json_each(${threadIds}))
+                    AND +rowid <= ${through}
+                  ORDER BY +rowid DESC LIMIT ${MESSAGE_HIT_LIMIT * EXTENDED_PAGE_WINDOWS + 1}
+                )
+              )
+              WHERE position > 1 AND position % ${MESSAGE_HIT_LIMIT} = 1
+              ORDER BY id DESC
+            `;
+            const windowRows = (after: number, through: number) => sql<{
               threadId: ThreadId;
               projectId: ProjectId;
               title: string;
@@ -1092,41 +1104,52 @@ export const make = Effect.gen(function* () {
                 AND (hits.run_id IS NULL OR (runs.run_id IS NOT NULL AND NOT ${hiddenSearchRun(sql)}))
                 ${activity ? sql`` : sql`AND ${undeliveredCancelledSearchMessage(sql, "hits")} IS NOT TRUE`}
                 ${match.length === 0 ? sql`` : sql`AND ${sql(index)} MATCH ${match}`}${shortConditions}
-                AND hits.rowid > ${after} AND hits.rowid <= ${through}
+                AND +hits.rowid > ${after} AND +hits.rowid <= ${through}
                 ${match.length === 0 ? sql`` : sql`AND ${sql(index)}.rowid > ${after} AND ${sql(index)}.rowid <= ${through}`}
               ORDER BY hits.updated_at DESC, id ASC
               LIMIT ${MESSAGE_HIT_LIMIT}
             `;
-            for (const { threadId, projectId, title, id, kind, text } of rows) {
-              const accepted = snippetMatch(text);
-              if (accepted === null) continue;
-              const common = {
-                threadId,
-                projectId,
-                title,
-                snippet: buildSearchSnippet(text, accepted.offset),
-              };
-              const parentThreadId = parents.get(threadId);
-              if (activity) {
-                const type = activityKind(kind);
-                if (type !== null)
+            let after = through;
+            for (
+              let window = 0;
+              after > 0 && window < EXTENDED_PAGE_WINDOWS && hits.length < EXTENDED_PAGE_HITS;
+              window++
+            ) {
+              const next = bounds[window]?.id ?? 0;
+              const rows = yield* windowRows(next, after);
+              after = next;
+              for (const { threadId, projectId, title, id, kind, text } of rows) {
+                const accepted = snippetMatch(text);
+                if (accepted === null) continue;
+                const common = {
+                  threadId,
+                  projectId,
+                  title,
+                  snippet: buildSearchSnippet(text, accepted.offset),
+                };
+                const parentThreadId = parents.get(threadId);
+                if (activity) {
+                  const type = activityKind(kind);
+                  if (type !== null)
+                    hits.push({
+                      ...common,
+                      source: "activity",
+                      activityKind: type,
+                      turnItemId: id as TurnItemId,
+                    });
+                } else if (parentThreadId != null && (kind === "user" || kind === "assistant")) {
                   hits.push({
                     ...common,
-                    source: "activity",
-                    activityKind: type,
-                    turnItemId: id as TurnItemId,
+                    source: "subagent",
+                    childThreadId: threadId,
+                    parentThreadId,
+                    messageId: id as MessageId,
+                    role: kind,
                   });
-              } else if (parentThreadId != null && (kind === "user" || kind === "assistant")) {
-                hits.push({
-                  ...common,
-                  source: "subagent",
-                  childThreadId: threadId,
-                  parentThreadId,
-                  messageId: id as MessageId,
-                  role: kind,
-                });
+                }
               }
             }
+            remaining[key] = after;
             corpora.push(hits);
           }
         }

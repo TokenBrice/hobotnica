@@ -18,6 +18,7 @@ import {
   isTemporaryWorktreeBranch,
 } from "@hobotnica/shared/git";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
+import { resolveWorktreeCleanup } from "@hobotnica/shared/projectSettings";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
@@ -413,6 +414,17 @@ const make = Effect.gen(function* () {
     }
     return undefined;
   });
+
+  /** Best effort: a stale ref only keeps a checkout longer. */
+  const refreshIntegrationRef = Effect.fn("TaskFolders.refreshIntegrationRef")(
+    function* (cwd: string) {
+      const remote = yield* git.resolvePrimaryRemoteName(cwd);
+      const remoteBranch = yield* gitDriver.resolveDefaultBranchName(cwd, remote);
+      if (remoteBranch === null) return;
+      yield* gitDriver.fetchRemoteTrackingBranch({ cwd, remoteName: remote, remoteBranch });
+    },
+    (effect) => Effect.ignore(effect),
+  );
 
   const checkoutProof = (ref: string | undefined, name: string, oid: string | undefined) => ({
     ...(ref === undefined ? {} : { integrationRef: ref }),
@@ -1112,6 +1124,85 @@ const make = Effect.gen(function* () {
         ].toSorted((a, b) => depth(b.worktreePath) - depth(a.worktreePath));
         const paths = checkoutList.map((entry) => entry.worktreePath);
         const branchRef = `refs/heads/${branch}`;
+        const { worktreeKeepWhen } = resolveWorktreeCleanup(yield* settings.getSettings, projectId);
+        const parentId = thread.lineage.parentThreadId;
+        const parent = parentId === null ? null : yield* projections.getThreadShell(parentId);
+        const parentRef =
+          parent === null || parent.branch === null || parent.projectId !== projectId
+            ? undefined
+            : `refs/heads/${parent.branch}`;
+        const refreshed = new Set<string>();
+        /**
+         * Whether `ref` holds the work at `head`: as an ancestor, commit by commit under other IDs
+         * (rebase, cherry-pick), or as one commit with the branch's whole diff (squash merge).
+         */
+        const holdsWork = Effect.fnUntraced(function* (source: string, ref: string, head: string) {
+          const resolved = yield* command(
+            source,
+            ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`],
+            true,
+          );
+          if (resolved.exitCode !== 0) return false;
+          const tip = resolved.stdout.trim();
+          const ancestor = yield* command(source, ["merge-base", "--is-ancestor", head, tip], true);
+          if (ancestor.exitCode === 0) return true;
+          const mergeBase = yield* command(source, ["merge-base", tip, head], true);
+          if (mergeBase.exitCode !== 0) return false;
+          const base = mergeBase.stdout.trim();
+          const landed = Effect.fnUntraced(function* (commit: string) {
+            const { stdout } = yield* command(source, ["cherry", tip, commit]);
+            const lines = stdout.split("\n").filter(Boolean);
+            return lines.length > 0 && lines.every((line) => line.startsWith("- "));
+          });
+          // `git cherry` skips merge commits, which can hold work of their own.
+          const merges = yield* command(source, [
+            "rev-list",
+            "--merges",
+            "--max-count=1",
+            head,
+            `^${tip}`,
+          ]);
+          if (merges.stdout.trim() === "" && (yield* landed(head))) return true;
+          const unchanged = yield* command(source, ["diff-tree", "--quiet", base, head], true);
+          if (unchanged.exitCode !== 1) return false;
+          // An unreferenced commit with the branch's combined diff, for Git to compare and later prune.
+          const squashed = yield* command(source, [
+            "-c",
+            "user.name=Hobotnica",
+            "-c",
+            "user.email=hobotnica@localhost",
+            "commit-tree",
+            `${head}^{tree}`,
+            "-p",
+            base,
+            "-m",
+            "squash probe",
+          ]);
+          return yield* landed(squashed.stdout.trim());
+        });
+        const integrationRefs = Effect.fnUntraced(function* (
+          source: string,
+          recorded: string | undefined,
+        ) {
+          const local = yield* git.currentBranch(source);
+          return [
+            ...new Set([
+              recorded,
+              yield* integrationRef(source, branch),
+              parentRef,
+              local === null ? undefined : `refs/heads/${local}`,
+            ]),
+          ].filter(
+            (ref): ref is string =>
+              ref !== undefined &&
+              ref.startsWith("refs/") &&
+              ref !== branchRef &&
+              !(
+                ref.startsWith("refs/remotes/") &&
+                ref.slice("refs/remotes/".length).replace(/^[^/]+\//u, "") === branch
+              ),
+          );
+        });
         const inspect = Effect.fnUntraced(function* (entry: (typeof checkoutList)[number]) {
           const { worktreePath: target, repositoryPath: source, proof } = entry;
           if (!(yield* confined(target))) return yield* refuse(`Unsafe checkout path: ${target}`);
@@ -1135,6 +1226,25 @@ const make = Effect.gen(function* () {
             return yield* refuse(`Git does not recognize the source checkout: ${source}`);
           const common = yield* fileSystem.realPath(yield* commonGitDir(source));
           yield* assertNotStockT3Home(common);
+          // An ignored folder can hold another worktree, whose files Git status never reports.
+          for (const [line] of registrations) {
+            const other = line?.startsWith("worktree ")
+              ? line.slice("worktree ".length)
+              : undefined;
+            if (
+              other !== undefined &&
+              other !== target &&
+              other !== expected &&
+              (isWithinRoot(path, other, expected) || isWithinRoot(path, other, target)) &&
+              !paths.some(
+                (known) =>
+                  known === other ||
+                  path.resolve(canonicalRoot, path.relative(root, known)) === other,
+              ) &&
+              Option.isSome(yield* lstat(other))
+            )
+              return yield* refuse(`The checkout contains another worktree: ${other}`);
+          }
           const registered = registrations.filter(
             ([line]) => line === `worktree ${expected}` || line === `worktree ${target}`,
           );
@@ -1209,18 +1319,29 @@ const make = Effect.gen(function* () {
                 "--no-renames",
                 "--ignore-submodules=none",
                 "--untracked-files=all",
-                // An ignored directory can contain both a managed child and unrelated files.
-                children.length === 0 ? "--ignored=matching" : "--ignored",
               ],
               false,
               (record) => {
-                if (record.startsWith("?? ") || record.startsWith("!! ")) {
+                if (record.startsWith("?? ")) {
                   const changed = path.resolve(target, record.slice(3));
                   if (children.some((child) => isWithinRoot(path, changed, child))) return null;
                 }
-                return `The checkout has local, untracked, or ignored files: ${target}`;
+                return `The checkout has local or untracked files: ${target}`;
               },
             );
+            if (worktreeKeepWhen === "any-local-files")
+              yield* command(
+                target,
+                ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"],
+                false,
+                (record) => {
+                  const ignored = path.resolve(target, record);
+                  return /(?:^|\/)node_modules\/?$/u.test(record) ||
+                    children.some((child) => isWithinRoot(path, ignored, child))
+                    ? null
+                    : `The checkout has ignored files: ${target}`;
+                },
+              );
           } else if (registered.length !== 0) {
             return yield* refuse(`The missing checkout still has a Git registration: ${target}`);
           }
@@ -1251,29 +1372,25 @@ const make = Effect.gen(function* () {
               proof?.deletionIntentOid === undefined &&
               state.checkoutPathsToRemove?.includes(target) === true)
           ) {
-            const ref = proof?.integrationRef ?? (yield* integrationRef(source, branch));
-            if (
-              ref === undefined ||
-              !ref.startsWith("refs/") ||
-              ref === branchRef ||
-              (ref.startsWith("refs/remotes/") &&
-                ref.slice("refs/remotes/".length).replace(/^[^/]+\//u, "") === branch)
-            )
+            const refs = yield* integrationRefs(source, proof?.integrationRef);
+            if (refs.length === 0)
               return yield* refuse(`No independent integration ref for ${target}.`);
-            const integrated = yield* command(source, ["rev-parse", "--verify", `${ref}^{commit}`]);
             const head = present
               ? (yield* command(target, ["rev-parse", "--verify", "HEAD^{commit}"])).stdout.trim()
               : oid;
-            if (
-              head === undefined ||
-              oid !== head ||
-              (yield* command(
-                source,
-                ["merge-base", "--is-ancestor", head, integrated.stdout.trim()],
-                true,
-              )).exitCode !== 0
-            )
+            if (head === undefined || oid !== head)
               return yield* refuse(`The checkout tip is not integrated: ${target}`);
+            const integrated = Effect.gen(function* () {
+              for (const ref of refs) if (yield* holdsWork(source, ref, head)) return true;
+              return false;
+            });
+            let merged = yield* integrated;
+            if (!merged && !refreshed.has(source)) {
+              refreshed.add(source);
+              yield* refreshIntegrationRef(source);
+              merged = yield* integrated;
+            }
+            if (!merged) return yield* refuse(`The checkout tip is not integrated: ${target}`);
           }
           return { ...entry, present, oid };
         });

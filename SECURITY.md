@@ -103,8 +103,12 @@ entry the server cannot inspect (an unreadable entry, or a same-UID entry whose 
 is unreadable: a non-dumpable daemon or privileged helper) counts as not ours, because
 every process Hobotnica spawns is a plain dumpable child whose entry and working
 directory the server can read. Every other probe error still keeps the checkout.
-It resolves each repository's independent integration ref and checks ancestry before
-any removal. Squash and rebase merges can leave the checkout in place.
+Before any removal it proves the branch's work is on an independent ref: the recorded or
+current integration ref, the parent thread's branch, or the source checkout's branch. The
+work counts by ancestry, or by patch when every commit, or the branch's combined diff, landed
+as another commit. If no local ref proves it, cleanup fetches the remote default branch once.
+Untracked files and other worktrees inside the checkout keep it. Git-ignored files are deleted
+with it unless the project's worktree rules keep any local files.
 Cleanup skips project teardown commands. Optional branch deletion requires a recorded
 creation proof and compares the inspected commit when deleting the ref.
 

@@ -5144,6 +5144,23 @@
             "updatedAt": "2026-06-20T12:05:00.000Z"
           }
         }
+      },
+      {
+        "kind": "event",
+        "sequence": 155,
+        "event": {
+          "id": "evt-155",
+          "threadId": "thread-main-1",
+          "runId": "run-2",
+          "occurredAt": "2026-06-20T12:05:00.000Z",
+          "type": "wave.member.settled",
+          "payload": {
+            "waveId": "wave:wire-schema-review",
+            "seatIndex": 1,
+            "status": "failed",
+            "launchFailureReason": "The provider for this project is disabled."
+          }
+        }
       }
     ],
     "forwardCompatibility": {

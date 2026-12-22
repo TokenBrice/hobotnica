@@ -5428,7 +5428,13 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       });
       assert.isTrue(yield* worker.runOnce());
       const replayed = yield* mcp.delegateWave(scope, input);
-      assert.deepEqual(replayed.members, [{ seatIndex: 0, label: "first", status: "failed" }]);
+      assert.deepEqual(replayed.members, [
+        {
+          seatIndex: 0,
+          label: "first: did not launch: Simulated final launch…",
+          status: "failed",
+        },
+      ]);
     }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 
@@ -7304,8 +7310,112 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           run?.delegatedCompletion?.delivery?.waveNotice?.text,
           '"label":"Reviewer 2","status":"failed"',
         );
+        const reason =
+          kind === "provider"
+            ? "The provider for this project is disabled."
+            : "A wave seat exceeds the parent thread's current mode.";
+        assert.include(run?.delegatedCompletion?.delivery?.waveNotice?.text, reason);
+        const page = yield* (yield* statusReader(orchestrator, parent.threadId))({ waveId });
+        if (!("members" in page)) throw new Error("Expected a wave page");
+        assert.deepEqual(page.members[1], {
+          seatIndex: 1,
+          label: `Reviewer 2: did not launch: ${reason}`,
+          status: "failed",
+          task: null,
+        });
       }),
   );
+
+  it.effect.each(["unavailable provider", "infrastructure failure", "no recorded reason"] as const)(
+    "wakes on the first failure with why its seat did not launch (%s)",
+    (scenario) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const sql = yield* SqlClient.SqlClient;
+        const parent = yield* seed(`launch-reason-${scenario.replaceAll(" ", "-")}`);
+        const command = request(parent, "reasons", "first_failure_or_all", 2);
+        const missing = ProviderInstanceId.make("codex_missing");
+        // Enabled in settings, but no adapter is registered for it.
+        yield* (yield* ServerSettings.ServerSettingsService).updateSettings({
+          providerInstances: {
+            [missing]: { driver: ProviderDriverKind.make("codex"), enabled: true },
+          },
+        });
+        const { wave } = yield* orchestrator.dispatch({
+          ...command,
+          manifest: {
+            ...command.manifest,
+            seats: command.manifest.seats.map((seat, index) =>
+              scenario === "unavailable provider" && index === 0
+                ? { ...seat, modelSelection: { ...seat.modelSelection, instanceId: missing } }
+                : seat,
+            ),
+          },
+        });
+        const waveId = wave!.waveId;
+        let summary = "Seat did not launch.";
+        if (scenario === "no recorded reason") {
+          // A seat settled before reasons were recorded.
+          yield* sink.write({
+            events: [
+              {
+                id: EventId.make("event:launch-reason:old"),
+                type: "wave.member.settled",
+                threadId: parent.threadId,
+                runId: parent.runId,
+                occurredAt: yield* DateTime.now,
+                payload: { waveId, seatIndex: 0, status: "failed" },
+              },
+            ],
+          });
+        } else {
+          if (scenario === "infrastructure failure") {
+            yield* sql`
+              CREATE TRIGGER fail_seat_launch BEFORE UPDATE ON orchestration_v2_projection_wave_members
+              WHEN NEW.status = 'running' BEGIN SELECT RAISE(ABORT, 'secret /path'); END
+            `;
+            assert.isTrue(Exit.isFailure(yield* Effect.exit(launch(parent.threadId, waveId, 0))));
+            yield* sql`DROP TRIGGER fail_seat_launch`;
+            yield* orchestrator.dispatch({
+              type: "wave.member.launch",
+              commandId: CommandId.make(`${WaveCoordinator.waveSeatCommandId(waveId, 0)}:failed`),
+              parentThreadId: parent.threadId,
+              waveId,
+              seatIndex: 0,
+              launchFailed: true,
+            });
+            summary = "Every launch attempt failed. The server log has the cause.";
+          } else {
+            yield* launch(parent.threadId, waveId, 0);
+            summary = "Provider codex_missing is unavailable.";
+          }
+          const { runs } = yield* orchestrator.getThreadRecords(parent.threadId, ["runs"]);
+          const notice = runs[0]?.delegatedCompletion?.delivery?.waveNotice?.text ?? "";
+          assert.include(notice, "reported its first failure");
+          assert.equal(JSON.parse(notice.split("\n")[1]!).summary, summary);
+        }
+        yield* finish(childId(yield* launch(parent.threadId, waveId, 1)));
+        const { runs } = yield* orchestrator.getThreadRecords(parent.threadId, ["runs"]);
+        const cohort = runs[0]?.delegatedCompletion;
+        const final = [cohort?.delivery?.waveNotice, ...(cohort?.pendingWaveNotices ?? [])].find(
+          (notice) => notice?.id === `${waveId}:final`,
+        );
+        const [seat] = final!.text
+          .split("\n")
+          .slice(1)
+          .map((line) => JSON.parse(line));
+        assert.deepInclude(seat, { label: "Reviewer 1", status: "failed", summary });
+      }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
+
+  it("bounds a launch failure reason to one line", () => {
+    const reason = WaveCoordinator.boundLaunchFailureReason(
+      `first\n\tsecond\u0000\u202e ${"é".repeat(300)}`,
+    );
+    assert.isTrue(reason.startsWith("first second é"));
+    assert.isAtMost(Buffer.byteLength(reason, "utf8"), 240);
+  });
 
   it.effect("settles a rejected final launch attempt before retiring its outbox effect", () =>
     Effect.gen(function* () {
@@ -7356,7 +7466,12 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           status: rejectedSeat.status,
           summary: rejectedSeat.summary,
         },
-        { seatIndex: 0, taskId: null, status: "failed", summary: "Seat did not launch." },
+        {
+          seatIndex: 0,
+          taskId: null,
+          status: "failed",
+          summary: "Simulated final launch rejection",
+        },
       );
       assert.equal((yield* sink.waves!.find(parent.threadId, { waveId }))?.settled_members, 2);
     }).pipe(Effect.provide(Layer.fresh(layerTest))),

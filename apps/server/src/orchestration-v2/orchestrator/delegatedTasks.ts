@@ -33,6 +33,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { capSubagentForStorage, capTurnItemForStorage } from "../storageCaps.ts";
 import { isActiveRun } from "../CommandPolicy.ts";
@@ -70,6 +71,7 @@ import {
 } from "@hobotnica/provider-core/server/subagentProjection";
 import {
   OrchestratorProjectionError,
+  OrchestratorDispatchError,
   OrchestratorProviderAdapterError,
   OrchestratorThreadAboveModeLimitError,
   OrchestratorV2Error,
@@ -114,6 +116,19 @@ type DelegatedTasksDeps = OrchestratorServices &
   RunControl &
   MessageDispatch &
   ThreadCommands;
+
+const WAVE_LAUNCH_EXHAUSTED = "Every launch attempt failed. The server log has the cause.";
+const isDispatchError = Schema.is(OrchestratorDispatchError);
+const isProviderAdapterError = Schema.is(OrchestratorProviderAdapterError);
+
+/** Only text written for callers: an infrastructure cause can hold SQL, paths or credentials. */
+const waveLaunchFailureReason = (error: unknown) => {
+  if (isDispatchError(error) && error.reason !== undefined && typeof error.cause === "string")
+    return error.cause;
+  return isProviderAdapterError(error)
+    ? `Provider ${error.providerInstanceId} is unavailable.`
+    : WAVE_LAUNCH_EXHAUSTED;
+};
 
 const AUTO_CONTINUATION_PROMPT =
   "You reached the request limit for one turn. Finish the remaining work with as few tool calls as you can, then reply with your final report. If you cannot finish, report what is done and what remains.";
@@ -1027,6 +1042,18 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         reason: selection.refusal,
       });
     }
+    let failureReason = selection?.refusal;
+    if (command.launchFailed === true) {
+      const receipt = yield* mapDispatchError(command)(
+        commandReceipts.getByCommandId(
+          WaveCoordinator.waveSeatCommandId(command.waveId, command.seatIndex),
+        ),
+      );
+      failureReason =
+        (Option.isSome(receipt) && receipt.value.status === "rejected"
+          ? receipt.value.error
+          : null) ?? WAVE_LAUNCH_EXHAUSTED;
+    }
     if (seat !== undefined && selection?.modelSelection !== undefined) {
       const seatEvents = yield* Ref.make<Array<OrchestrationV2DomainEvent>>([]);
       const seatEffects = yield* Ref.make<Array<PendingOrchestrationEffectV2>>([]);
@@ -1070,6 +1097,7 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         seatId: seat.seatId,
         cause: result.cause,
       });
+      failureReason = waveLaunchFailureReason(Cause.squash(result.cause));
     }
     const plan = yield* mapDispatchError(command)(
       settleWaveMember({
@@ -1079,7 +1107,18 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         status: stopping || legacySynthesis ? "cancelled" : "failed",
         now: yield* DateTime.now,
         parentRun: run,
-      }),
+      }).pipe(
+        Effect.provideService(
+          WaveCoordinator.SettlingLaunchFailure,
+          failureReason === undefined || stopping || legacySynthesis
+            ? undefined
+            : {
+                waveId: command.waveId,
+                seatIndex: command.seatIndex,
+                reason: WaveCoordinator.boundLaunchFailureReason(failureReason),
+              },
+        ),
+      ),
     );
     if (plan === undefined) return;
     for (const event of plan.events)

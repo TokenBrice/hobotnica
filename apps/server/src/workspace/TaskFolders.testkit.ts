@@ -2,6 +2,7 @@ import {
   type OrchestrationV2ThreadShell,
   ProjectId,
   type TaskFolderError,
+  ThreadId,
 } from "@hobotnica/contracts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Effect from "effect/Effect";
@@ -21,6 +22,8 @@ import * as TaskFolderStore from "./TaskFolderStore.ts";
 
 export const taskFoldersTestProjectId = ProjectId.make("project:task-folders");
 
+const parentId = ThreadId.make("thread:task-folders-parent");
+
 /** What the mocked stores answer with; a test fills it in once its folders exist. */
 export interface TaskFoldersTestState {
   workspaceRoot: string;
@@ -28,6 +31,8 @@ export interface TaskFoldersTestState {
     | (Pick<OrchestrationV2ThreadShell, "worktreePath" | "branch"> &
         Partial<Pick<OrchestrationV2ThreadShell, "worktreeCleanupState" | "activeRunId">>)
     | null;
+  /** Set to give the thread a parent on this branch. */
+  parentBranch?: string;
   /** Runs after each listing of a repository's branches, in the fiber that asked. */
   onBranchListing?: Effect.Effect<void>;
   /** Runs in place of forgetting a task folder's record. */
@@ -106,15 +111,21 @@ export const layerTaskFoldersWithGit = (
             getThreadWorktreePaths: () => Effect.succeed([]),
             getShellSnapshot: () =>
               Effect.succeed({ threads: [], archivedThreads: [], projects: [] } as never),
-            getThreadShell: () =>
-              Effect.succeed(
-                state.thread === null
+            getThreadShell: (id) =>
+              Effect.sync(() => {
+                const parentThreadId = state.parentBranch === undefined ? null : parentId;
+                const thread =
+                  id === parentThreadId
+                    ? { worktreePath: null, branch: state.parentBranch }
+                    : state.thread;
+                return thread === null
                   ? null
                   : ({
                       projectId: taskFoldersTestProjectId,
-                      ...state.thread,
-                    } as OrchestrationV2ThreadShell),
-              ),
+                      lineage: { parentThreadId: id === parentThreadId ? null : parentThreadId },
+                      ...thread,
+                    } as OrchestrationV2ThreadShell);
+              }),
           }),
     ),
     Layer.provide(

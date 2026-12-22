@@ -2361,6 +2361,23 @@ function buildCockpitWireGoldenFixtures() {
         },
       },
     },
+    {
+      kind: "event",
+      sequence: 155,
+      event: {
+        id: EventId.make("evt-155"),
+        threadId: THREAD_ID,
+        runId: RUN_2_ID,
+        occurredAt: T5,
+        type: "wave.member.settled",
+        payload: {
+          waveId: "wave:wire-schema-review",
+          seatIndex: 1,
+          status: "failed",
+          launchFailureReason: "The provider for this project is disabled.",
+        },
+      },
+    },
   ];
 
   const encodedSnapshotFull = toPlainJson(encodeThreadStreamItem(snapshotFullItem));

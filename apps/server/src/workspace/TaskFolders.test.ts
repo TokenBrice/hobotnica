@@ -413,11 +413,7 @@ it.effect.each([false, true])(
           yield* fileSystem.writeFileString(path.join(dirty, "keep-me"), "untracked");
           yield* fileSystem.writeFileString(path.join(project, ".git/info/exclude"), "services/\n");
         } else {
-          yield* fileSystem.writeFileString(
-            path.join(project, ".git/info/exclude"),
-            "node_modules/\n",
-          );
-          // Traditional --ignored with -uall expands these paths past the 1 MB output limit.
+          // These paths exceed the 1 MB output limit, so the first record has to refuse.
           const modules = path.join(dirty, ...Array<string>(8).fill("m".repeat(180)));
           yield* fileSystem.makeDirectory(modules, { recursive: true });
           yield* Effect.forEach(
@@ -459,22 +455,15 @@ it.effect.each([false, true])(
           assert.isTrue(yield* fileSystem.exists(worktreePath));
           assert.isTrue(yield* fileSystem.exists(target));
         }
+        if (!multi) yield* fileSystem.writeFileString(path.join(project, ".git/info/exclude"), "");
         const refused = yield* cleanup();
         assert.isTrue(refused.checkouts.every(({ status }) => status === "kept"));
         assert.equal(
           refused.checkouts[0]?.reason,
-          `The checkout has local, untracked, or ignored files: ${target}`,
+          `The checkout has local or untracked files: ${target}`,
         );
         assert.isFalse(fenced);
         assert.isTrue(yield* fileSystem.exists(worktreePath));
-        if (!multi) {
-          // The same files as untracked entries cannot be collapsed by --ignored=matching.
-          yield* fileSystem.writeFileString(path.join(project, ".git/info/exclude"), "");
-          assert.equal(
-            (yield* cleanup()).checkouts[0]?.reason,
-            `The checkout has local, untracked, or ignored files: ${target}`,
-          );
-        }
         yield* fileSystem.remove(dirty, { recursive: true });
         const gitDir = yield* run(target, "rev-parse", "--absolute-git-dir");
         const rerere = path.join(gitDir, "MERGE_RR");
@@ -1113,4 +1102,187 @@ it.effect(
         assert.equal(result.checkouts[0]?.status, "removed", JSON.stringify(result));
       }),
     ),
+);
+
+const landing = Effect.fnUntraced(function* (state: TaskFoldersTestState) {
+  const { fileSystem, path, repository, run } = yield* fixture;
+  const folders = yield* TaskFolders.TaskFolders;
+  const project = yield* repository("project");
+  state.workspaceRoot = project;
+  const { taskFolder, branch } = yield* create("child-work");
+  const worktreePath = taskFolder.projectPath;
+  state.thread = { worktreePath, branch };
+  const commit = Effect.fnUntraced(function* (cwd: string, name: string, text: string) {
+    yield* fileSystem.writeFileString(path.join(cwd, name), text);
+    yield* run(cwd, "add", name);
+    yield* run(cwd, "commit", "-m", `${name}: ${text}`);
+  });
+  const cleanup = folders.cleanupMerged({
+    threadId,
+    projectId,
+    worktreePath,
+    branch,
+    deleteBranch: true,
+    authorize: Effect.void,
+    record: (worktreeCleanupState) =>
+      Effect.sync(() => {
+        state.thread = { ...state.thread!, worktreeCleanupState };
+      }),
+  });
+  return { fileSystem, path, run, project, worktreePath, branch, commit, cleanup };
+});
+
+it.effect.each([
+  "ignored setup files",
+  "untracked file",
+  "modified file",
+  "ignored files kept by settings",
+  "node_modules kept by settings",
+  "worktree in an ignored folder",
+] as const)("tells setup output from work in a merged checkout (%s)", (scenario) =>
+  withState(
+    (state) =>
+      Effect.gen(function* () {
+        const { fileSystem, path, run, project, worktreePath, cleanup } = yield* landing(state);
+        yield* fileSystem.writeFileString(
+          path.join(project, ".git/info/exclude"),
+          "node_modules/\n.hobotnica/\n",
+        );
+        yield* fileSystem.makeDirectory(path.join(worktreePath, "node_modules/pkg"), {
+          recursive: true,
+        });
+        yield* fileSystem.writeFileString(path.join(worktreePath, "node_modules/pkg/i.js"), "1");
+        if (scenario !== "node_modules kept by settings") {
+          yield* fileSystem.makeDirectory(path.join(worktreePath, ".hobotnica"));
+          yield* fileSystem.writeFileString(path.join(worktreePath, ".hobotnica/setup-done"), "");
+        }
+        if (scenario === "untracked file")
+          yield* fileSystem.writeFileString(path.join(worktreePath, "notes.md"), "mine");
+        if (scenario === "modified file")
+          yield* fileSystem.writeFileString(path.join(worktreePath, "README.md"), "mine");
+        const nested = path.join(worktreePath, ".hobotnica/nested");
+        if (scenario === "worktree in an ignored folder") {
+          yield* run(project, "worktree", "add", "-q", "-b", "nested", nested, "main");
+          yield* fileSystem.writeFileString(path.join(nested, "notes.md"), "mine");
+        }
+        const [checkout] = (yield* cleanup).checkouts;
+        const reason = {
+          "ignored setup files": undefined,
+          "node_modules kept by settings": undefined,
+          "untracked file": `The checkout has local or untracked files: ${worktreePath}`,
+          "modified file": `The checkout has local or untracked files: ${worktreePath}`,
+          "ignored files kept by settings": `The checkout has ignored files: ${worktreePath}`,
+          "worktree in an ignored folder": `The checkout contains another worktree: ${nested}`,
+        }[scenario];
+        assert.deepEqual(
+          checkout,
+          reason === undefined
+            ? { path: worktreePath, status: "removed" }
+            : { path: worktreePath, status: "kept", reason },
+        );
+        assert.equal(yield* fileSystem.exists(worktreePath), reason !== undefined);
+      }),
+    scenario.endsWith("kept by settings")
+      ? { settings: { storageCleanup: { worktreeKeepWhen: "any-local-files" } } }
+      : undefined,
+  ),
+);
+
+it.effect.each([
+  ["squash", true],
+  ["squash of a branch with a merge commit", true],
+  ["rebase", true],
+  ["parent branch", true],
+  ["fetched default branch", true],
+  ["unmerged", false],
+  ["partly landed", false],
+  ["work added after the squash", false],
+  ["work only in a merge commit", false],
+  ["reverted on the branch", false],
+] as const)("removes a checkout only when its work landed (%s)", ([scenario, landed]) =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, run, project, worktreePath, branch, commit, cleanup } =
+        yield* landing(state);
+      yield* commit(worktreePath, "a.txt", "one\n");
+      if (scenario !== "partly landed") yield* commit(worktreePath, "a.txt", "one\ntwo\n");
+      const squash = Effect.gen(function* () {
+        yield* run(project, "merge", "--squash", branch);
+        yield* run(project, "commit", "-m", "squashed");
+      });
+      switch (scenario) {
+        case "squash":
+          yield* commit(project, "other.txt", "main moved\n");
+          yield* squash;
+          yield* commit(project, "a.txt", "one\ntwo\nthree\n");
+          break;
+        case "squash of a branch with a merge commit":
+          yield* commit(project, "other.txt", "main moved\n");
+          yield* run(worktreePath, "merge", "--no-edit", "main");
+          yield* squash;
+          break;
+        case "rebase":
+          yield* commit(project, "other.txt", "main moved\n");
+          yield* run(project, "cherry-pick", `main..${branch}`);
+          break;
+        case "parent branch":
+          state.parentBranch = "feature";
+          yield* run(project, "branch", "feature", branch);
+          break;
+        case "fetched default branch": {
+          const origin = path.join(path.dirname(project), "origin.git");
+          yield* run(project, "clone", "-q", "--bare", project, origin);
+          yield* run(project, "remote", "add", "origin", origin);
+          yield* run(project, "fetch", "-q", "origin");
+          yield* run(project, "remote", "set-head", "origin", "main");
+          yield* run(project, "push", "-q", "origin", `${branch}:main`);
+          // As if another clone had pushed: the tracking ref still names the old tip.
+          yield* run(project, "update-ref", "refs/remotes/origin/main", "main");
+          assert.equal(
+            yield* run(project, "rev-parse", "origin/main"),
+            yield* run(project, "rev-parse", "main"),
+          );
+          break;
+        }
+        case "unmerged":
+          break;
+        case "partly landed":
+          yield* run(project, "cherry-pick", branch);
+          yield* commit(worktreePath, "b.txt", "not landed\n");
+          break;
+        case "work added after the squash":
+          yield* squash;
+          yield* commit(worktreePath, "b.txt", "not landed\n");
+          break;
+        case "work only in a merge commit":
+          yield* commit(project, "other.txt", "main moved\n");
+          yield* run(project, "cherry-pick", `main..${branch}`);
+          yield* run(worktreePath, "merge", "--no-commit", "--no-ff", "main~2");
+          yield* fileSystem.writeFileString(path.join(worktreePath, "b.txt"), "not landed\n");
+          yield* run(worktreePath, "add", "b.txt");
+          yield* run(worktreePath, "commit", "-m", "merge with work");
+          break;
+        case "reverted on the branch":
+          yield* run(worktreePath, "rm", "-q", "a.txt");
+          yield* run(worktreePath, "commit", "-m", "drop");
+          break;
+      }
+      const result = yield* cleanup;
+      assert.equal(
+        result.checkouts[0]?.status,
+        landed ? "removed" : "kept",
+        JSON.stringify(result),
+      );
+      if (!landed)
+        assert.equal(
+          result.checkouts[0]?.reason,
+          `The checkout tip is not integrated: ${worktreePath}`,
+        );
+      assert.equal(yield* fileSystem.exists(worktreePath), !landed);
+      assert.equal(
+        yield* run(project, "branch", "--list", "--format=%(refname:short)", branch),
+        landed ? "" : branch,
+      );
+    }),
+  ),
 );
