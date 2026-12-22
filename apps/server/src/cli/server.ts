@@ -7,7 +7,6 @@ import { Command, GlobalFlag } from "effect/cli";
 import * as CliError from "effect/cli/CliError";
 
 import * as ServerConfig from "../config.ts";
-import { stopOnLauncherLoss } from "../launcherWatch.ts";
 import * as DatabaseMaintenance from "../persistence/DatabaseMaintenance.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as AutomaticPort from "./automaticPort.ts";
@@ -29,7 +28,7 @@ const runServerCommand = Effect.fnUntraced(function* (
   const logLevel = yield* GlobalFlag.LogLevel;
   const selectAutomaticPort = yield* AutomaticPort.make.pipe(Effect.provide(ProcessRunner.layer));
   const config = yield* resolveServerConfig(flags, logLevel, { ...options, selectAutomaticPort });
-  const run = runServer.pipe(
+  return yield* runServer.pipe(
     Effect.provideService(ServerConfig.ServerConfig, config),
     // Settings' Reclaim stops the server; repair once the database is closed, before the restart.
     Effect.ensuring(
@@ -38,8 +37,6 @@ const runServerCommand = Effect.fnUntraced(function* (
       ),
     ),
   );
-  if (config.mode !== "desktop" || config.desktopBootstrapToken === undefined) return yield* run;
-  return yield* stopOnLauncherLoss(run);
 });
 
 export const runDefaultServerCommand = Effect.fnUntraced(function* (flags: CliServerFlags) {

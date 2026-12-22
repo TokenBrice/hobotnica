@@ -67,8 +67,7 @@ const readonlyBrowserTool = <T extends Tool.Any>(tool: T): T =>
   safeBrowserTool(tool).annotate(Tool.Readonly, true).annotate(Tool.Idempotent, true) as T;
 
 const PreviewStatusTool = Tool.make("preview_status", {
-  description:
-    "List tabs and login profiles. Act on yours or unclaimed tabs without human control.",
+  description: "List tabs and login profiles. Act only on your own or unclaimed tabs.",
   parameters: PreviewAutomationTabTargetInput,
   success: PreviewAutomationStatus,
   failure: PreviewToolFailure,
@@ -158,7 +157,7 @@ const PreviewNavigateTool = safeBrowserTool(
 export const PreviewSnapshotTool = safeBrowserTool(
   Tool.make("preview_snapshot", {
     description:
-      "Inspect page/diagnostics, including user tabs. Default sections: accessibilityTree, consoleEntries, networkEntries (+actionTimeline on sinceLastSnapshot, +visibleText when scoped); pass sections to override. Use refs as locator='aria-ref=<ref>' (expire on navigation/snapshot/handoff). Use save=true and embed ![alt](screenshotPath).",
+      "Inspect page/diagnostics, including other agents' tabs. Default sections: accessibilityTree, consoleEntries, networkEntries (+actionTimeline on sinceLastSnapshot, +visibleText when scoped); pass sections to override. Use refs as locator='aria-ref=<ref>' (expire on navigation/snapshot). Use save=true and embed ![alt](screenshotPath).",
     parameters: Schema.Struct({
       ...PreviewAutomationTabTargetInput.fields,
       ...Struct.omit(PreviewAutomationSnapshotInput.fields, ["fullScreenshot", "pixelsRequired"]),
@@ -211,7 +210,7 @@ export const PreviewEvaluateResult = Schema.Struct({
 const PreviewEvaluateTool = browserTool(
   Tool.make("preview_evaluate", {
     description:
-      "Run JS on your/unclaimed tab, returning `{value}` up to 64 KB. Write only on request. For user-driven tabs use `preview_snapshot`. Show results via `html_render`.",
+      "Run JS on your/unclaimed tab, returning `{value}` up to 64 KB. Write only on request. For other agents' tabs use `preview_snapshot`. Show results via `html_render`.",
     parameters: PreviewAutomationEvaluateInput,
     success: PreviewEvaluateResult,
     failure: PreviewToolFailure,

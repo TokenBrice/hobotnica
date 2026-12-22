@@ -106,7 +106,7 @@ export const allocatedBytes = (fs: FileSystem.FileSystem, file: string) =>
     ),
   );
 
-export const cleanupSqlStub = (
+const cleanupSqlStub = (
   read: (strings: TemplateStringsArray) => Effect.Effect<ReadonlyArray<unknown>>,
 ) =>
   Object.assign(read, {
@@ -177,7 +177,7 @@ export const cleanupFixture = (
         ...git,
         execute: (input) =>
           Effect.gen(function* () {
-            if (input.operation !== "legacyVerificationRefs") gitInspections++;
+            gitInspections++;
             if (input.args[0] === "status") statusCommands++;
             // Before Git's own clean check: inside `git worktree remove`, or on
             // Windows the same status check the removal makes before deleting.

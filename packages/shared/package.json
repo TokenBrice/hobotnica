@@ -21,10 +21,6 @@
       "types": "./src/orchestrationV2ThreadError.ts",
       "import": "./src/orchestrationV2ThreadError.ts"
     },
-    "./socketFrameParts": {
-      "types": "./src/socketFrameParts.ts",
-      "import": "./src/socketFrameParts.ts"
-    },
     "./themePalettes": {
       "types": "./src/themePalettes.ts",
       "import": "./src/themePalettes.ts"

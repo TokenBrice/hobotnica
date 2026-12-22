@@ -5155,11 +5155,11 @@ export interface WireServerObservability {
   readonly otlpTracesUrl?: string;
   readonly otlpMetricsUrl?: string;
   readonly otlpLogsUrl?: string;
-  readonly otlpTracesSource?: "bootstrap" | "environment" | "settings";
+  readonly otlpTracesSource?: "environment" | "settings";
   readonly otlpTracesVariable?: string;
-  readonly otlpMetricsSource?: "bootstrap" | "environment" | "settings";
+  readonly otlpMetricsSource?: "environment" | "settings";
   readonly otlpMetricsVariable?: string;
-  readonly otlpLogsSource?: "bootstrap" | "environment" | "settings";
+  readonly otlpLogsSource?: "environment" | "settings";
   readonly otlpLogsVariable?: string;
   readonly otlpLogsEnabled: boolean;
 }
@@ -5950,13 +5950,6 @@ export interface WireServerConfig {
 export type WireServerConfigStreamEvent =
   | {
       readonly version: 1;
-      readonly type: "environmentThemesUpdated";
-      readonly payload: {
-        readonly themes: ReadonlyArray<WireEnvironmentTheme>;
-      };
-    }
-  | {
-      readonly version: 1;
       readonly type: "providerStatusDeltas";
       readonly payload: {
         readonly providers: ReadonlyArray<WireProviderStatusDelta>;
@@ -5980,13 +5973,6 @@ export type WireServerConfigStreamEvent =
       readonly version: 1;
       readonly type: "snapshot";
       readonly config: WireServerConfig;
-    }
-  | {
-      readonly version: 1;
-      readonly type: "usageLimitSourcesUpdated";
-      readonly payload: {
-        readonly sources: ReadonlyArray<WireUsageLimitSourceSnapshot>;
-      };
     };
 
 export type WireSecretRequestAnswer =
@@ -6044,10 +6030,6 @@ export type WireAssetResource =
       readonly cwd: string;
       readonly path: string;
       readonly disposition?: "attachment";
-    }
-  | {
-      readonly _tag: "environment-theme-background";
-      readonly themeId: string;
     }
   | {
       readonly _tag: "github-media";
@@ -7057,324 +7039,6 @@ export interface WireWsStreamRpcMap {
   };
 }
 
-/** Complete WS surface map for `@hobotnica/cockpit`. */
-export interface WireWsRpcMap {
-  readonly "projects.ensureScratch": {
-    readonly payload: {};
-    readonly response: WireProjectEnsureScratchResult;
-    readonly stream: false;
-  };
-  readonly "projects.createNew": {
-    readonly payload: WireProjectCreateNewInput;
-    readonly response: WireProjectCreateNewResult;
-    readonly stream: false;
-  };
-  readonly "projectClone.start": {
-    readonly payload: WireProjectCloneStartInput;
-    readonly response: WireProjectCloneStartResult;
-    readonly stream: false;
-  };
-  readonly "projectClone.cancel": {
-    readonly payload: WireProjectEnsureScratchResult;
-    readonly response: WireProjectCloneActionResult;
-    readonly stream: false;
-  };
-  readonly "sourceControl.lookupRepository": {
-    readonly payload: WireSourceControlRepositoryLookupInput;
-    readonly response: WireSourceControlRepositoryInfo;
-    readonly stream: false;
-  };
-  readonly "provider.auth.start": {
-    readonly payload: WireProviderAuthStartInput;
-    readonly response: WireProviderAuthState;
-    readonly stream: false;
-  };
-  readonly "provider.auth.respond": {
-    readonly payload: WireProviderAuthRespondInput;
-    readonly response: WireProviderAuthState;
-    readonly stream: false;
-  };
-  readonly "provider.auth.cancel": {
-    readonly payload: WireProviderAuthCancelInput;
-    readonly response: WireProviderAuthState;
-    readonly stream: false;
-  };
-  readonly "provider.auth.logout": {
-    readonly payload: WireProviderSetupInput;
-    readonly response: WireProviderAuthState;
-    readonly stream: false;
-  };
-  readonly "shell.openInEditor": {
-    readonly payload: WireLaunchEditorInput;
-    readonly response: void;
-    readonly stream: false;
-  };
-  readonly "shell.openExternal": {
-    readonly payload: WireOpenExternalUrlInput;
-    readonly response: void;
-    readonly stream: false;
-  };
-  readonly "filesystem.browse": {
-    readonly payload: WireFilesystemBrowseInput;
-    readonly response: WireFilesystemBrowseResult;
-    readonly stream: false;
-  };
-  readonly "assets.createMarkdownMediaUrls": {
-    readonly payload: WireAssetCreateMarkdownMediaUrlsInput;
-    readonly response: ReadonlyArray<{
-      readonly path: string;
-      readonly relativeUrl: string;
-      readonly expiresAt: number;
-    }>;
-    readonly stream: false;
-  };
-  readonly "assets.createUrl": {
-    readonly payload: WireAssetCreateUrlInput;
-    readonly response: WireAssetCreateUrlResult;
-    readonly stream: false;
-  };
-  readonly "attachments.createUploadUrl": {
-    readonly payload: WireAttachmentCreateUploadUrlInput;
-    readonly response: WireAttachmentCreateUploadUrlResult;
-    readonly stream: false;
-  };
-  readonly "attachments.delete": {
-    readonly payload: WireAttachmentDeleteInput;
-    readonly response: void;
-    readonly stream: false;
-  };
-  readonly "vcs.listRefs": {
-    readonly payload: WireVcsListRefsInput;
-    readonly response: WireVcsListRefsResult;
-    readonly stream: false;
-  };
-  readonly "server.refreshProviders": {
-    readonly payload: WireServerRefreshProvidersInput;
-    readonly response: WireServerProviderUpdatedPayload;
-    readonly stream: false;
-  };
-  readonly "secrets.answerRequest": {
-    readonly payload: WireSecretRequestAnswerInput;
-    readonly response: void;
-    readonly stream: false;
-  };
-  readonly "pullRequests.summary": {
-    readonly payload: WirePullRequestRef;
-    readonly response: WirePullRequestSummary;
-    readonly stream: false;
-  };
-  readonly "pullRequests.checks": {
-    readonly payload: WirePullRequestRef;
-    readonly response: WirePullRequestChecks | null;
-    readonly stream: false;
-  };
-  readonly "pullRequests.runAction": {
-    readonly payload: WirePullRequestActionInput;
-    readonly response: WirePullRequestSummary | null;
-    readonly stream: false;
-  };
-  readonly "orchestration.worktreeSetup.cancel": {
-    readonly payload: WireWorktreeSetupSubscribeInput;
-    readonly response: WireVoiceCancelCaptureResult;
-    readonly stream: false;
-  };
-  readonly "system.requestDrainAndRestart": {
-    readonly payload: {
-      readonly stagedRelease?: string;
-      readonly deadlineMs?: number;
-    };
-    readonly response: WireServerDrainState;
-    readonly stream: false;
-  };
-  readonly "system.cancelDrain": {
-    readonly payload: {};
-    readonly response: WireServerDrainState;
-    readonly stream: false;
-  };
-  readonly "voice.skipCleanup": {
-    readonly payload: WireVoiceSkipCleanupInput;
-    readonly response: WireVoiceSkipCleanupResult;
-    readonly stream: false;
-  };
-  readonly "voice.getStatus": {
-    readonly payload: {};
-    readonly response: WireVoiceStatusResult;
-    readonly stream: false;
-  };
-  readonly "voice.stopCapture": {
-    readonly payload: WireVoiceSkipCleanupInput;
-    readonly response: WireVoiceStopCaptureResult;
-    readonly stream: false;
-  };
-  readonly "voice.cancelCapture": {
-    readonly payload: WireVoiceSkipCleanupInput;
-    readonly response: WireVoiceCancelCaptureResult;
-    readonly stream: false;
-  };
-  readonly "voice.testEndpoint": {
-    readonly payload: WireVoiceTestEndpointInput;
-    readonly response: WireVoiceTestEndpointResult;
-    readonly stream: false;
-  };
-  readonly "claudeville.focus": {
-    readonly payload: WireClaudeVilleFocusInput;
-    readonly response: WireClaudeVilleFocusResult;
-    readonly stream: false;
-  };
-  readonly "cockpit.markWindowPresence": {
-    readonly payload: {
-      readonly windowId: string;
-      readonly visible: boolean;
-      readonly focused: boolean;
-    };
-    readonly response: boolean;
-    readonly stream: false;
-  };
-  readonly "orchestration.getQuotaSwitchOffer": {
-    readonly payload: WireWorktreeSetupSubscribeInput;
-    readonly response: {
-      readonly expectedRunId: string;
-      readonly sourceSelection: WireModelSelection;
-      readonly targets: ReadonlyArray<{
-        readonly selection: WireModelSelection;
-        readonly quota: "confirmed" | "unknown";
-      }>;
-    } | null;
-    readonly stream: false;
-  };
-  readonly "orchestration.switchQuotaAndContinue": {
-    readonly payload: {
-      readonly commandId: string;
-      readonly threadId: string;
-      readonly expectedRunId: string;
-      readonly target: WireModelSelection;
-    };
-    readonly response: {
-      readonly status: "accepted" | "stale-offer";
-    };
-    readonly stream: false;
-  };
-  readonly "orchestration.getQuotaPools": {
-    readonly payload: {};
-    readonly response: ReadonlyArray<{
-      readonly driver: string;
-      readonly reportingAccounts: ReadonlyArray<string>;
-      readonly windows: ReadonlyArray<{
-        readonly id: string;
-        readonly label: string;
-        readonly remainingPercent: number;
-        readonly nextResetAt: number | null;
-      }>;
-    }>;
-    readonly stream: false;
-  };
-  readonly "orchestration.searchThreads": {
-    readonly payload: WireOrchestrationV2SearchThreadsInput;
-    readonly response: WireOrchestrationV2SearchThreadsResult;
-    readonly stream: false;
-  };
-  readonly "orchestration.getOlderSettledThreads": {
-    readonly payload: WireOrchestrationV2GetOlderSettledThreadsInput;
-    readonly response: WireOrchestrationV2OlderSettledThreadsPage;
-    readonly stream: false;
-  };
-  readonly "orchestration.getNativeChildWork": {
-    readonly payload: WireWorktreeSetupSubscribeInput;
-    readonly response: WireOrchestrationV2GetNativeChildWorkResult;
-    readonly stream: false;
-  };
-  readonly "orchestration.forceStopThread": {
-    readonly payload: WireOrchestrationV2ForceStopThreadInput;
-    readonly response: WireOrchestrationV2ForceStopThreadResult;
-    readonly stream: false;
-  };
-  readonly "orchestration.getTurnItem": {
-    readonly payload: WireOrchestrationV2GetTurnItemInput;
-    readonly response: WireOrchestrationV2GetTurnItemResult;
-    readonly stream: false;
-  };
-  readonly "orchestration.getThreadSubagents": {
-    readonly payload: WireOrchestrationV2GetThreadSubagentsInput;
-    readonly response: WireOrchestrationV2GetThreadSubagentsResult;
-    readonly stream: false;
-  };
-  readonly "server.updateSettings": {
-    readonly payload: WireServerUpdateSettingsInput;
-    readonly response: WireServerSettings;
-    readonly stream: false;
-  };
-  readonly "projects.mutate": {
-    readonly payload: WireProjectMutation;
-    readonly response: WireProject;
-    readonly stream: false;
-  };
-  readonly "orchestration.dispatchCommand": {
-    readonly payload: WirePublicOrchestrationV2Command;
-    readonly response: WireOrchestrationV2DispatchCommandResult;
-    readonly stream: false;
-  };
-  readonly "orchestration.launchThread": {
-    readonly payload: WireOrchestrationV2ThreadLaunchInput;
-    readonly response: WireOrchestrationV2ThreadLaunchResult;
-    readonly stream: false;
-  };
-  readonly subscribeProjectClones: {
-    readonly payload: {};
-    readonly response: ReadonlyArray<WireProjectCloneSnapshot>;
-    readonly stream: true;
-  };
-  readonly "provider.auth.subscribe": {
-    readonly payload: WireProviderSetupInput;
-    readonly response: WireProviderAuthState;
-    readonly stream: true;
-  };
-  readonly "pullRequests.subscribeLinkedThreadRefreshes": {
-    readonly payload: {};
-    readonly response: number;
-    readonly stream: true;
-  };
-  readonly "orchestration.subscribeWorktreeSetup": {
-    readonly payload: WireWorktreeSetupSubscribeInput;
-    readonly response: WireWorktreeSetupSnapshot | null;
-    readonly stream: true;
-  };
-  readonly subscribeServerConfig: {
-    readonly payload: WireSubscribeServerConfigInput;
-    readonly response: WireServerConfigStreamEvent;
-    readonly stream: true;
-  };
-  readonly "voice.captureSession": {
-    readonly payload: WireVoiceCaptureSessionInput;
-    readonly response: WireVoiceCaptureSessionEvent;
-    readonly stream: true;
-  };
-  readonly "cockpit.subscribeUiCommands": {
-    readonly payload: WireCockpitSubscribeUiCommandsInput;
-    readonly response: WireCockpitUiCommandEvent;
-    readonly stream: true;
-  };
-  readonly "orchestration.subscribeShell": {
-    readonly payload: WireOrchestrationV2SubscribeShellInput;
-    readonly response: WireOrchestrationV2ShellStreamItem;
-    readonly stream: true;
-  };
-  readonly "orchestration.subscribeCommandOutput": {
-    readonly payload: WireOrchestrationV2SubscribeCommandOutputInput;
-    readonly response: WireCommandOutputFrame;
-    readonly stream: true;
-  };
-  readonly "orchestration.subscribeSubagentTelemetry": {
-    readonly payload: WireOrchestrationV2SubscribeSubagentTelemetryInput;
-    readonly response: WireOrchestrationV2SubagentTelemetryFrame;
-    readonly stream: true;
-  };
-  readonly "orchestration.subscribeThread": {
-    readonly payload: WireOrchestrationV2SubscribeThreadInput;
-    readonly response: WireOrchestrationV2RawThreadStreamItem;
-    readonly stream: true;
-  };
-}
-
 export type WireWsUnaryRpcTag =
   | "assets.createMarkdownMediaUrls"
   | "assets.createUrl"
@@ -7434,17 +7098,3 @@ export type WireWsStreamRpcTag =
   | "subscribeProjectClones"
   | "subscribeServerConfig"
   | "voice.captureSession";
-
-export type WireWsRpcTag =
-  | "cockpit.subscribeUiCommands"
-  | "orchestration.subscribeCommandOutput"
-  | "orchestration.subscribeShell"
-  | "orchestration.subscribeSubagentTelemetry"
-  | "orchestration.subscribeThread"
-  | "orchestration.subscribeWorktreeSetup"
-  | "provider.auth.subscribe"
-  | "pullRequests.subscribeLinkedThreadRefreshes"
-  | "subscribeProjectClones"
-  | "subscribeServerConfig"
-  | "voice.captureSession"
-  | WireWsUnaryRpcTag;

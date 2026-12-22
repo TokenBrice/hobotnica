@@ -66,7 +66,7 @@ type FromWorker =
 // pool's workers take this lock around spawn(); it holds the owning worker's threadId.
 const windowsSpawnLock = new Int32Array(new SharedArrayBuffer(4));
 
-// Keep the worker source inline so bundles and asar archives need no separate worker file.
+// Keep the worker source inline so bundles need no separate worker file.
 const workerSource = `
 const { parentPort, threadId, workerData } = require("node:worker_threads");
 const { spawn } = require("node:child_process");

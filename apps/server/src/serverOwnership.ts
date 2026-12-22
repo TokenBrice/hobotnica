@@ -3,7 +3,6 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
-import { SERVER_EXIT_CODE_STATE_DIR_OWNED } from "@hobotnica/contracts";
 import {
   assertNoStockSqliteHardlinkSync,
   assertNotStockT3Home,
@@ -30,8 +29,8 @@ export class ServerAlreadyRunningError extends Schema.TaggedError<ServerAlreadyR
   "ServerAlreadyRunningError",
   { stateDir: Schema.String },
 ) {
-  // Distinct exit codes let supervisors stop restarting an already-owned server.
-  override readonly [Runtime.errorExitCode] = SERVER_EXIT_CODE_STATE_DIR_OWNED;
+  // A distinct exit code lets supervisors stop restarting an already-owned server.
+  override readonly [Runtime.errorExitCode] = 78;
 
   override get message(): string {
     return `A Hobotnica server already owns ${this.stateDir}. Stop that server, or use a separate data directory, then retry. No server was stopped. server-owner.sqlite is the ownership lock; do not delete it while a server is running.`;

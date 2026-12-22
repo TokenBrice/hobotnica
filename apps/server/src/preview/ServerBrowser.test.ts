@@ -506,42 +506,6 @@ it.live("navigate fails when the page never commits within its timeout", () =>
   ).pipe(Effect.provide(layer)),
 );
 
-it.effect.each(["desktop" as const, undefined])(
-  "explicit desktop targets ($0 runtime) fail without creating a server tab",
-  (runtime) =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const { broker, tabId } = yield* ready;
-        const manager = yield* Manager.PreviewManager;
-        const desktop = yield* manager.open({
-          threadId: scope.thread.threadId,
-          url: "https://example.com/original",
-          ...(runtime === undefined ? {} : { runtime }),
-        });
-        const before = yield* manager.list({ threadId: scope.thread.threadId });
-        const error = yield* broker
-          .invoke<PreviewAutomationStatus>({
-            scope,
-            tabId: PreviewTabId.make(desktop.tabId),
-            operation: "open",
-            input: { url: "https://example.com/replacement", open: true },
-          })
-          .pipe(Effect.flip);
-        expect(error).toMatchObject({ _tag: "PreviewAutomationExecutionError" });
-        expect(error.message).toContain("desktop runtime");
-        expect(error.message).toContain("cannot control");
-        expect(yield* manager.list({ threadId: scope.thread.threadId })).toEqual(before);
-        expect(contexts).toHaveLength(1);
-        const reused = yield* broker.invoke<PreviewAutomationStatus>({
-          scope,
-          operation: "open",
-          input: { open: false },
-        });
-        expect(reused.tabId).toBe(tabId);
-      }),
-    ).pipe(Effect.provide(layer)),
-);
-
 it.effect("marks server tabs headless", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -631,7 +595,7 @@ it.effect("enforces provider ownership and explicit targets when a session has m
         reason: "unclaimedTab",
       });
       expect(closeUnclaimed.message).toBe(
-        "This tab has no agent owner. Ask the user to close it in the browser panel.",
+        "This tab has no agent owner. It closes with its thread.",
       );
       expect((yield* manager.list({ threadId: scope.thread.threadId })).sessions).toContainEqual(
         expect.objectContaining({ tabId: unclaimed.tabId }),
@@ -1899,9 +1863,8 @@ it.effect("lists manager-only tabs without booting a page", () =>
     const manager = yield* Manager.PreviewManager;
     const broker = yield* Broker.PreviewAutomationBroker;
     yield* Effect.yieldNow;
-    const desktop = yield* manager.open({
+    const listed = yield* manager.open({
       threadId: scope.thread.threadId,
-      runtime: "desktop",
       url: "http://localhost:5173",
     });
     const status = yield* broker.invoke<PreviewAutomationStatus>({
@@ -1911,8 +1874,8 @@ it.effect("lists manager-only tabs without booting a page", () =>
     });
     expect(status).toMatchObject({
       available: true,
-      tabId: desktop.tabId,
-      tabs: [{ tabId: desktop.tabId, runtime: "desktop" }],
+      tabId: listed.tabId,
+      tabs: [{ tabId: listed.tabId, runtime: "server" }],
     });
     expect(contexts).toHaveLength(0);
   }).pipe(Effect.provide(layer)),
@@ -2222,41 +2185,6 @@ it.effect("a popup opens in its opener's appearance", () =>
       let event = yield* PubSub.take(events);
       while (event.type !== "opened") event = yield* PubSub.take(events);
       expect(event.snapshot.colorScheme).toBe("dark");
-    }),
-  ).pipe(Effect.provide(layer)),
-);
-
-it.effect("an agent cannot answer a dialog while a human controls the tab", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const { broker, tabId } = yield* ready;
-      const dialog = {
-        type: () => "confirm",
-        message: () => "Delete row?",
-        defaultValue: () => "",
-        accept: vi.fn(async () => {}),
-        dismiss: vi.fn(async () => {}),
-      };
-      contexts[0]!.page.emit("dialog", dialog);
-      const controller = vi
-        .spyOn(SessionControl.prototype, "controller", "get")
-        .mockReturnValue("viewer");
-      yield* Effect.addFinalizer(() => Effect.sync(() => controller.mockRestore()));
-      const answer = broker.invoke<void>({
-        scope,
-        tabId,
-        operation: "dialog",
-        input: { accept: true },
-      });
-
-      expect(yield* answer.pipe(Effect.flip)).toMatchObject({
-        _tag: "PreviewAutomationControlInterruptedError",
-        reason: "humanControl",
-      });
-      expect(dialog.accept).not.toHaveBeenCalled();
-      controller.mockReturnValue(null);
-      yield* answer;
-      expect(dialog.accept).toHaveBeenCalledOnce();
     }),
   ).pipe(Effect.provide(layer)),
 );

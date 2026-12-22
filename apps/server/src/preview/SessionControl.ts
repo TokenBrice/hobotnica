@@ -22,18 +22,12 @@ const settle = (work: Promise<unknown>) =>
     () => undefined,
   );
 
-/** Reserves control immediately, but drains running work before the new owner can act. */
+/** Runs one agent action at a time on a tab, and only for the agent that owns it. */
 export class SessionControl {
   readonly agentId: string | null;
   private readonly onGenerationChange: () => void;
   private tail: Promise<unknown> = Promise.resolve();
-  private latestHuman: {
-    entry: { viewerId: string; key: string; input: unknown; run: (input: never) => Promise<void> };
-    result: Promise<void>;
-  } | null = null;
   private pending: Promise<void> = Promise.resolve();
-  private readonly handoff = new Set<Promise<void>>();
-  private owner: string | null = null;
   private epoch = 0;
   private closed = false;
 
@@ -42,22 +36,9 @@ export class SessionControl {
     this.onGenerationChange = onGenerationChange;
   }
 
-  get controller() {
-    return this.owner;
-  }
-
+  /** Changes when the tab closes, so work that spans an await can tell. */
   get generation() {
     return this.epoch;
-  }
-
-  private enqueue<A>(run: () => Promise<A>): Promise<A> {
-    this.latestHuman = null;
-    const result = this.tail.then(run);
-    this.tail = result.then(
-      () => this.pending,
-      () => this.pending,
-    );
-    return result;
   }
 
   /** An action can respond before its navigation commits, while later actions still wait. */
@@ -65,12 +46,16 @@ export class SessionControl {
     this.pending = Promise.all([this.pending, settle(work)]).then(() => undefined);
   }
 
-  /** Viewer input stays responsive, but control handoffs still drain its navigations. */
-  trackUntilHandoff(work: Promise<unknown>) {
-    const settled = settle(work).finally(() => {
-      this.handoff.delete(settled);
+  private enqueue<A>(run: () => Promise<A>): Promise<A> {
+    const result = this.tail.then(() => {
+      this.assertOpen();
+      return run();
     });
-    this.handoff.add(settled);
+    this.tail = result.then(
+      () => this.pending,
+      () => this.pending,
+    );
+    return result;
   }
 
   private assertOpen() {
@@ -81,21 +66,18 @@ export class SessionControl {
       });
   }
 
-  private changeOwner(owner: string | null) {
-    this.latestHuman = null;
-    this.owner = owner;
-    this.epoch++;
-    this.onGenerationChange();
+  agentMayAct(agentId: string) {
+    return this.agentId === null || this.agentId === agentId;
   }
 
-  private async action<A>(allowed: () => boolean, run: () => Promise<A>, deadlineMs?: number) {
+  async agent<A>(agentId: string, run: () => Promise<A>, deadlineMs?: number): Promise<A> {
+    if (!this.agentMayAct(agentId))
+      throw new BrowserControlInterrupted({
+        message: "This tab belongs to another agent.",
+        reason: "agentMismatch",
+      });
     this.assertOpen();
-    if (!allowed())
-      throw new BrowserControlInterrupted({ message: "You do not control this browser tab." });
-    const epoch = this.epoch;
     return this.enqueue(async () => {
-      this.assertOpen();
-      if (epoch !== this.epoch || !allowed()) throw new BrowserControlInterrupted();
       if (deadlineMs !== undefined && performance.now() >= deadlineMs) {
         throw new DOMException(
           "This browser request expired before it could start.",
@@ -106,108 +88,23 @@ export class SessionControl {
     });
   }
 
-  agentMayAct(agentId: string) {
-    return this.agentId === null || this.agentId === agentId;
+  /** Queues the server's own work, such as a viewport change, whichever agent owns the tab. */
+  async system<A>(run: () => Promise<A>): Promise<A> {
+    this.assertOpen();
+    return this.enqueue(run);
   }
 
-  agent<A>(agentId: string, run: () => Promise<A>, deadlineMs?: number) {
-    if (!this.agentMayAct(agentId))
-      return Promise.reject(
-        new BrowserControlInterrupted({
-          message: "This tab belongs to another agent.",
-          reason: "agentMismatch",
-        }),
-      );
-    if (this.owner !== null)
-      return Promise.reject(
-        new BrowserControlInterrupted({
-          message: "A human controls this tab.",
-          reason: "humanControl",
-        }),
-      );
-    return this.action(() => this.agentMayAct(agentId) && this.owner === null, run, deadlineMs);
-  }
-
-  agentCanActNow(agentId: string) {
-    return this.agentMayAct(agentId) && this.owner === null;
-  }
-
-  /** Read without control or queueing so agents can observe without delaying human input. */
+  /** Reads without queueing, so observing another agent's tab never delays its actions. */
   observe<A>(run: () => Promise<A>) {
     this.assertOpen();
     return run();
   }
 
-  system<A>(run: () => Promise<A>) {
-    this.assertOpen();
-    return this.enqueue(async () => {
-      this.assertOpen();
-      return run();
-    });
-  }
-
-  human<A>(viewerId: string, run: () => Promise<A>) {
-    return this.action(() => this.owner === viewerId, run);
-  }
-
-  /**
-   * Merge into only adjacent waiting work with the same key; the running action and
-   * intervening actions keep their order. Work sharing a key must share its input type.
-   */
-  humanLatest<A>(
-    viewerId: string,
-    key: string,
-    input: A,
-    run: (input: A) => Promise<void>,
-    merge: (waiting: A, next: A) => A = (_waiting, next) => next,
-  ): Promise<void> {
-    if (this.closed || this.owner !== viewerId) return this.human(viewerId, () => run(input));
-    const latest = this.latestHuman;
-    if (latest?.entry.viewerId === viewerId && latest.entry.key === key) {
-      latest.entry.input = merge(latest.entry.input as A, input);
-      latest.entry.run = run;
-      return latest.result;
-    }
-    const entry = { viewerId, key, input, run };
-    const result = this.human(viewerId, async () => {
-      if (this.latestHuman?.entry === entry) this.latestHuman = null;
-      await entry.run(entry.input);
-    });
-    this.latestHuman = { entry, result };
-    return result;
-  }
-
-  async take(viewerId: string) {
-    this.assertOpen();
-    if (this.owner !== null && this.owner !== viewerId) {
-      throw new BrowserControlInterrupted({ message: "Another viewer controls this browser tab." });
-    }
-    if (this.owner !== viewerId) this.changeOwner(viewerId);
-    return this.human(viewerId, async () => {});
-  }
-
-  async release(viewerId: string, afterDrain: () => Promise<void> = async () => {}) {
-    this.assertOpen();
-    if (this.owner !== viewerId) {
-      throw new BrowserControlInterrupted({
-        message: "Only the controlling viewer can release this browser tab.",
-      });
-    }
-    this.changeOwner(null);
-    await this.enqueue(async () => {
-      await Promise.all(this.handoff);
-      await afterDrain();
-    });
-  }
-
-  async disconnect(viewerId: string, afterDrain?: () => Promise<void>) {
-    if (!this.closed && this.owner === viewerId) await this.release(viewerId, afterDrain);
-  }
-
   async close() {
     if (!this.closed) {
       this.closed = true;
-      this.changeOwner(null);
+      this.epoch++;
+      this.onGenerationChange();
     }
     await this.tail;
   }

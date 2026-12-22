@@ -43,7 +43,6 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
-import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import {
   withWorkspaceCleanupReservation,
@@ -1878,7 +1877,6 @@ effectIt.effect("preserves a replacement when retrying a failed start write", ()
     const executionLayer = RunExecutionService.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
-          PreviewAgentActivity.layer,
           Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({}),
           Layer.mock(EventSink.EventSinkV2)({
             consumeProviderEvents: (source, process, after) =>

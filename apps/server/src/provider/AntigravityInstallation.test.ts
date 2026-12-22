@@ -2,11 +2,9 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import * as Scope from "effect/Scope";
 
 import * as AntigravityInstallation from "./AntigravityInstallation.ts";
 import * as ModelManifest from "./ModelManifest.ts";
@@ -135,7 +133,7 @@ it.layer(NodeServices.layer)("AntigravityInstallation (offline)", (it) => {
       }),
   );
 
-  it.effect("resolves an existing managed runtime, enforces leases, and removes cleanly", () =>
+  it.effect("resolves an existing managed runtime, locks it against the native updater", () =>
     Effect.gen(function* () {
       const { installation, fs, path, managedDirectory } = yield* makeHarness({ previous: true });
       const resolved = yield* installation.resolve();
@@ -144,38 +142,10 @@ it.layer(NodeServices.layer)("AntigravityInstallation (offline)", (it) => {
       expect(resolved.executablePath).toBe(
         path.join(managedDirectory, "versions", releaseId, executableName),
       );
-      expect((yield* installation.state).installedVersion).toBe("1.5.5");
-      expect((yield* installation.state).canRemove).toBe(true);
-
-      const leaseScope = yield* Scope.make();
-      yield* installation.acquire().pipe(Scope.provide(leaseScope));
-      const busyRemove = yield* installation.remove().pipe(Effect.flip);
-      expect(busyRemove.operation).toBe("remove");
-      yield* Scope.close(leaseScope, Exit.void);
-
-      const protectedError = yield* installation
-        .remove([resolved.executablePath])
-        .pipe(Effect.flip);
-      expect(protectedError.operation).toBe("remove");
-
-      yield* installation.remove();
-      expect(yield* fs.exists(managedDirectory)).toBe(false);
-      expect((yield* installation.state).installedVersion).toBeNull();
-      expect((yield* installation.state).canRemove).toBe(false);
-    }),
-  );
-
-  it.effect("disables online start and checkForUpdate cleanly offline", () =>
-    Effect.gen(function* () {
-      const { installation } = yield* makeHarness();
-      yield* installation.checkForUpdate;
-      const startError = yield* installation.start.pipe(Effect.flip);
-      expect(startError._tag).toBe("AntigravityInstallationError");
-      expect(startError.operation).toBe("start");
-      expect(startError.detail).toContain("disabled");
-
-      const cancelError = yield* installation.cancel("op-1").pipe(Effect.flip);
-      expect(cancelError.operation).toBe("cancel");
+      if (hostPlatform !== "win32") {
+        const release = yield* fs.stat(path.join(managedDirectory, "versions", releaseId));
+        expect(release.mode & 0o777).toBe(0o500);
+      }
     }),
   );
 

@@ -1,9 +1,5 @@
 import { expandHomePath } from "@hobotnica/provider-core/server/pathExpansion";
-import {
-  ProviderDriverKind,
-  type ProviderInstallState,
-  type ServerProviderCompatibilityAdvisory,
-} from "@hobotnica/contracts";
+import { ProviderDriverKind, type ServerProviderCompatibilityAdvisory } from "@hobotnica/contracts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { resolveCommandPath } from "@hobotnica/shared/shell";
 import * as Context from "effect/Context";
@@ -18,8 +14,6 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
-import type * as Stream from "effect/Stream";
-import * as SubscriptionRef from "effect/SubscriptionRef";
 import { lock } from "proper-lockfile";
 
 import * as ServerConfig from "../config.ts";
@@ -28,8 +22,6 @@ import * as ModelManifest from "./ModelManifest.ts";
 const DRIVER = ProviderDriverKind.make("antigravity");
 const RECORD_MAX_BYTES = 8 * 1024;
 const RELEASE_RECORD = ".install-complete.json";
-const OFFLINE_INSTALL_DETAIL =
-  "Online Antigravity runtime downloads are disabled in Hobotnica. Install the Antigravity CLI locally (agy) or configure a custom executable path.";
 
 const ReleaseId = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
 const ActiveRelease = Schema.Struct({ releaseId: ReleaseId });
@@ -75,16 +67,6 @@ interface AntigravityInstallationService {
   readonly compatibility: (
     version: string,
   ) => Effect.Effect<ServerProviderCompatibilityAdvisory | undefined>;
-  readonly start: Effect.Effect<ProviderInstallState, AntigravityInstallationError>;
-  readonly cancel: (
-    operationId: string,
-  ) => Effect.Effect<ProviderInstallState, AntigravityInstallationError>;
-  readonly state: Effect.Effect<ProviderInstallState>;
-  readonly changes: Stream.Stream<ProviderInstallState>;
-  readonly checkForUpdate: Effect.Effect<void>;
-  readonly remove: (
-    protectedBinaryPaths?: ReadonlyArray<string>,
-  ) => Effect.Effect<void, AntigravityInstallationError>;
 }
 
 export class AntigravityInstallation extends Context.Service<
@@ -152,18 +134,6 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
     );
   const gate = yield* Semaphore.make(1);
   const leases = new Map<string, number>();
-  const state = yield* SubscriptionRef.make<ProviderInstallState>({
-    driver: DRIVER,
-    operationId: null,
-    phase: "idle",
-    downloadedBytes: 0,
-    totalBytes: null,
-    version: null,
-    installedVersion: null,
-    canRemove: false,
-    message: null,
-  });
-
   const compatibility = Effect.fn("AntigravityInstallation.compatibility")((version: string) =>
     Effect.succeed(ModelManifest.providerCompatibility(manifestService.current, DRIVER, version)),
   );
@@ -235,21 +205,14 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
     },
   );
 
-  const isLockContentionError = (cause: unknown) =>
-    isInstallationError(cause) &&
-    Predicate.isObject(cause.cause) &&
-    Predicate.hasProperty(cause.cause, "code") &&
-    cause.cause.code === "ELOCKED";
-
   // Prevent the native CLI auto-updater from staging and replacing the managed binary in place.
   const lockReleaseDirectory = Effect.fn("AntigravityInstallation.lockReleaseDirectory")(function* (
     directory: string,
     executablePath: string,
-    strict: boolean,
   ) {
     if (platform === "win32") return;
     const recordPath = path.join(directory, RELEASE_RECORD);
-    const apply = Effect.gen(function* () {
+    yield* Effect.gen(function* () {
       if (
         (yield* hasSymlinkedManagedRoot) ||
         (yield* isSymlink(directory)) ||
@@ -267,12 +230,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
       yield* fs.chmod(executablePath, 0o555);
       yield* fs.chmod(recordPath, 0o400);
       yield* fs.chmod(directory, 0o500);
-    });
-    if (strict) {
-      yield* apply;
-    } else {
-      yield* apply.pipe(Effect.ignore);
-    }
+    }).pipe(Effect.ignore);
   });
 
   const unlockDirectoryTree = Effect.fn("AntigravityInstallation.unlockDirectoryTree")(function* (
@@ -311,10 +269,9 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
     },
   );
 
-  // Serialize resolve, pruning, and removal across server instances sharing managedDirectory.
-  // Locking managedDirectory places the lock directory beside it so remove() can delete managedDirectory safely.
+  // Serialize resolve and pruning across server instances sharing managedDirectory.
   const withManagedLock = <A, E, R>(
-    operation: "activate" | "remove" | "resolve",
+    operation: "activate" | "resolve",
     effect: Effect.Effect<A, E, R>,
   ): Effect.Effect<A, E | AntigravityInstallationError, R> =>
     Effect.scoped(
@@ -672,142 +629,19 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
     Effect.withSpan("AntigravityInstallation.pruneInactiveReleases"),
   );
 
-  const start: AntigravityInstallationService["start"] = Effect.fail(
-    installationError("start", OFFLINE_INSTALL_DETAIL),
-  );
-
-  const cancel = Effect.fn("AntigravityInstallation.cancel")(function* (_operationId: string) {
-    return yield* installationError(
-      "cancel",
-      "This installation is no longer current. Refresh its status before cancelling.",
-    );
-  });
-
-  const remove = Effect.fn("AntigravityInstallation.remove")(
-    function* (protectedBinaryPaths: ReadonlyArray<string> = []) {
-      yield* gate.withPermit(
-        Effect.gen(function* () {
-          if (leases.size > 0) {
-            return yield* installationError(
-              "remove",
-              "Stop Antigravity sessions and sign-in flows before removing its managed runtime.",
-            );
-          }
-          if ((yield* fs.exists(managedDirectory)) || (yield* isSymlink(managedDirectory))) {
-            const homeDirectory = yield* HostProcess.HomeDirectory;
-            yield* withManagedLock(
-              "remove",
-              Effect.gen(function* () {
-                const managedIsSymlink = yield* isSymlink(managedDirectory);
-                if (!managedIsSymlink) {
-                  const realManaged = yield* fs.realPath(managedDirectory).pipe(Effect.option);
-                  if (Option.isSome(realManaged)) {
-                    for (const binaryPath of protectedBinaryPaths) {
-                      const trimmed = binaryPath.trim();
-                      if (!trimmed) continue;
-                      const selected = yield* resolveUnlocked(trimmed).pipe(Effect.option);
-                      if (Option.isSome(selected) && selected.value.managedVersionDirectory) {
-                        return yield* installationError(
-                          "remove",
-                          "A provider instance has a custom path inside this managed runtime. Clear that path before removing it.",
-                        );
-                      }
-                      const expanded = expandHomePath(trimmed, homeDirectory);
-                      const resolved = yield* fs.realPath(expanded).pipe(Effect.option);
-                      const candidate = Option.getOrElse(resolved, () => path.resolve(expanded));
-                      if (candidate.startsWith(`${realManaged.value}${path.sep}`)) {
-                        return yield* installationError(
-                          "remove",
-                          "A provider instance has a custom path inside this managed runtime. Clear that path before removing it.",
-                        );
-                      }
-                    }
-                  }
-                  if (!(yield* isSymlink(versionsDirectory))) {
-                    yield* unlockDirectoryTree(versionsDirectory);
-                  }
-                }
-                yield* fs
-                  .remove(managedDirectory, { recursive: true, force: true })
-                  .pipe(retryWhileWindowsHoldsHandles);
-              }),
-            );
-          }
-          yield* SubscriptionRef.update(
-            state,
-            (current) =>
-              ({
-                ...current,
-                operationId: null,
-                phase: "idle",
-                downloadedBytes: 0,
-                installedVersion: null,
-                canRemove: false,
-                message: null,
-              }) satisfies ProviderInstallState,
-          );
-        }).pipe(Effect.uninterruptible),
-      );
-    },
-    Effect.mapError(
-      wrapFailure(
-        "remove",
-        "Could not remove the managed Antigravity runtime. Check for open processes and try again.",
-      ),
-    ),
-  );
-
+  // Only one server at a time touches the runtime; resolve reports anything wrong with it.
   yield* Effect.gen(function* () {
-    const canRemove = (yield* fs.exists(managedDirectory)) || (yield* isSymlink(managedDirectory));
-    yield* SubscriptionRef.update(state, (current) => ({ ...current, canRemove }));
     if (!(yield* fs.exists(activePath))) return;
-    yield* gate.withPermit(
-      withManagedLock(
-        "activate",
-        Effect.gen(function* () {
-          if (!(yield* fs.exists(activePath))) {
-            const exists =
-              (yield* fs.exists(managedDirectory)) || (yield* isSymlink(managedDirectory));
-            yield* SubscriptionRef.update(state, (current) => ({
-              ...current,
-              canRemove: exists,
-            }));
-            return;
-          }
-          yield* ensureRealManagedRoot("activate");
-          const active = yield* readRecord(activePath, ActiveRelease);
-          const installed = yield* completedRelease(active.releaseId);
-          if (installed.managedVersionDirectory !== null) {
-            yield* lockReleaseDirectory(
-              installed.managedVersionDirectory,
-              installed.executablePath,
-              false,
-            );
-          }
-          yield* SubscriptionRef.update(state, (current) => ({
-            ...current,
-            installedVersion: installed.version,
-          }));
-        }),
-      ),
+    yield* withManagedLock(
+      "activate",
+      Effect.gen(function* () {
+        yield* ensureRealManagedRoot("activate");
+        const active = yield* readRecord(activePath, ActiveRelease);
+        const installed = yield* completedRelease(active.releaseId);
+        yield* lockReleaseDirectory(installed.managedVersionDirectory, installed.executablePath);
+      }),
     );
-  }).pipe(
-    Effect.catch((cause) =>
-      isLockContentionError(cause)
-        ? Effect.void
-        : SubscriptionRef.update(
-            state,
-            (current) =>
-              ({
-                ...current,
-                phase: "failed",
-                message: isInstallationError(cause)
-                  ? cause.detail
-                  : "The managed Antigravity runtime is incomplete. Remove it or install the agy CLI locally.",
-              }) satisfies ProviderInstallState,
-          ),
-    ),
-  );
+  }).pipe(Effect.ignore);
 
   yield* pruneInactiveReleases;
 
@@ -816,11 +650,5 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
     resolve,
     acquire,
     compatibility,
-    start,
-    cancel,
-    state: SubscriptionRef.get(state),
-    changes: SubscriptionRef.changes(state),
-    checkForUpdate: Effect.void,
-    remove,
   });
 });

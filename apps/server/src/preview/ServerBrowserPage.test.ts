@@ -63,7 +63,8 @@ describe("snapshot deadline diagnostics", () => {
       const input: Parameters<typeof ServerBrowserPage.snapshot>[0] = {
         page,
         cdp,
-        renderScale: options.stalled === "metrics" ? "display" : 1,
+        renderScale: 1,
+        fullPage: options.stalled === "metrics",
         consoleEntries: [],
         networkEntries: [],
         actionTimeline: [],

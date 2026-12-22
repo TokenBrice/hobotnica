@@ -10,7 +10,6 @@ import {
   isSecretReference,
   secretSettingsFields,
 } from "@hobotnica/contracts";
-import * as Predicate from "effect/Predicate";
 import { acpRegistryClient } from "@hobotnica/provider-acp-registry/client";
 import { deepseekClient } from "@hobotnica/provider-deepseek/client";
 import { grokClient } from "@hobotnica/provider-grok/client";
@@ -296,9 +295,6 @@ const destination = (url: unknown) => {
   return parsed.href;
 };
 
-/** Per provider driver, the config field holding a secret and the one naming where it is sent. */
-const providerSecretDestinations = new Map<string, readonly [secret: string, url: string]>();
-
 /**
  * `next` with a kept secret cleared when the address it is sent to changed: a saved secret goes
  * only to the address it was saved for. A newly entered secret stays.
@@ -329,21 +325,6 @@ export function withoutRedirectedSecrets(
   };
   return {
     ...next,
-    providerInstances: Object.fromEntries(
-      Object.entries(next.providerInstances).map(([instanceId, instance]) => {
-        const fields = providerSecretDestinations.get(instance.driver);
-        const previous = current.providerInstances[instanceId as ProviderInstanceId];
-        return [
-          instanceId,
-          fields !== undefined &&
-          previous?.driver === instance.driver &&
-          Predicate.isObject(instance.config) &&
-          Predicate.isObject(previous.config)
-            ? { ...instance, config: rebound(instance.config, previous.config, ...fields) }
-            : instance,
-        ];
-      }),
-    ) as ServerSettings["providerInstances"],
     textGenerators: Object.fromEntries(
       Object.entries(next.textGenerators).map(([id, generator]) => [
         id,

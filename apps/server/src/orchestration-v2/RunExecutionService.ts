@@ -41,7 +41,6 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
-import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
@@ -686,7 +685,6 @@ export const layer: Layer.Layer<
   | IdAllocator.IdAllocatorV2
   | ProviderEventIngestor.ProviderEventIngestorV2
   | ServerSettings.ServerSettingsService
-  | PreviewAgentActivity.PreviewAgentActivity
   | TurnItemPositionStore.TurnItemPositionStoreV2
   | ThreadCommandExecutor.ThreadCommandExecutor
 > = Layer.effect(
@@ -697,7 +695,6 @@ export const layer: Layer.Layer<
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
     const providerEventIngestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
     const serverSettings = yield* ServerSettings.ServerSettingsService;
-    const previewAgentActivity = yield* PreviewAgentActivity.PreviewAgentActivity;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
     const finalizationObserver = yield* RunFinalizationService.RunFinalizationObserver;
     const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
@@ -1716,9 +1713,6 @@ export const layer: Layer.Layer<
         // Held text writes nothing, so its item would take a position only
         // when finally written, behind every item that began after it.
         const reservedHeldTurnItemIds = new Set<TurnItemId>();
-        // Ends once the root turn and the children it drives settle. Background commands such
-        // as a dev server keep this consumer alive afterwards and must not pin preview focus.
-        const endPreviewActivity = yield* previewAgentActivity.begin(input.run.threadId);
         // Per-event routing and lifecycle bookkeeping share the run's tracing boundary.
         const routeEvent = Effect.fnUntraced(function* (
           event: ProviderAdapter.ProviderAdapterV2Event,
@@ -2018,10 +2012,7 @@ export const layer: Layer.Layer<
                 : Effect.gen(function* () {
                     yield* ingestEvent(yield* routeEvent(event));
                   }),
-            Effect.gen(function* () {
-              if (yield* agentTurnsSettled) yield* endPreviewActivity;
-              return yield* shouldStopProviderEventIngestion;
-            }),
+            shouldStopProviderEventIngestion,
             Ref.get(rootTerminalSeen).pipe(Effect.map((seen) => !seen)),
             {
               threadId: input.run.threadId,
@@ -2214,7 +2205,6 @@ export const layer: Layer.Layer<
                   });
                 }),
             ),
-            Effect.ensuring(endPreviewActivity),
             Effect.ensuring(eventSubscription.close),
             (consume) =>
               Effect.sync(() => {

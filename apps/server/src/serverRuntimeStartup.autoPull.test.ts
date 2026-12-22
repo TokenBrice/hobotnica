@@ -79,7 +79,6 @@ it.effect("parks automatic pull until activation without delaying command readin
         otelEnvironment: OtelEnvironment.none,
         staticDir: undefined,
         devAllowedOrigins: [],
-        desktopBootstrapToken: undefined,
         logWebSocketEvents: false,
         mode: "desktop",
         cwd,

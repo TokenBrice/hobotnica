@@ -25,7 +25,6 @@ import {
   type ServerConfigStreamEvent,
   type ServerProvider,
 } from "@hobotnica/contracts";
-import { SOCKET_FRAME_PARTS_QUERY_PARAM } from "@hobotnica/shared/socketFrameParts";
 import * as Deferred from "effect/Deferred";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -1087,81 +1086,77 @@ const layerConfigSources = Layer.mergeAll(
 );
 
 it.live.each([
-  { subject: "local-owner", method: "bearer-access-token", framed: false },
-  { subject: "local-owner", method: "bearer-access-token", framed: true },
-  { subject: "local-browser", method: "browser-session-cookie", framed: false },
-  { subject: "local-browser", method: "browser-session-cookie", framed: true },
-] as const)(
-  "negotiates compression for $subject sessions (framed=$framed)",
-  ({ subject, method, framed }) =>
-    Effect.gen(function* () {
-      const services = Layer.mergeAll(
-        layerUnusedConfigRpcServices,
-        Layer.mock(LocalAuth.LocalAuth)({
-          authenticateWebSocket: () =>
-            Effect.succeed({
-              sessionId: AuthSessionId.make("compression-test"),
-              subject,
-              method,
-              scopes: [],
-            }),
-          awaitSessionInvalidation: () => Effect.never,
-        }),
-        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
-          namedProjectsRoot: process.cwd(),
-        }),
-        Layer.mock(ProviderRegistry.ProviderRegistry)({}),
-        Layer.mock(ExternalLauncher.ExternalLauncher)({}),
-        Layer.mock(ServerEnvironment.ServerEnvironment)({}),
-        Layer.mock(VcsProcess.VcsProcess)({
-          run: (input) =>
-            Effect.fail(
-              new VcsProcessSpawnError({
-                operation: input.operation,
-                command: input.command,
-                cwd: input.cwd,
-                cause: "No VCS commands in the compression fixture",
-              }),
-            ),
-        }),
-        FetchHttpClient.layer,
-      );
-      const context = yield* Layer.build(
-        HttpRouter.serve(Ws.layer, { disableListenLog: true }).pipe(
-          Layer.provideMerge(
-            NodeHttpServer.layer(NodeHttp.createServer, {
-              host: "127.0.0.1",
-              port: 0,
-              websocket: { perMessageDeflate: true },
+  { subject: "local-owner", method: "bearer-access-token" },
+  { subject: "local-browser", method: "browser-session-cookie" },
+] as const)("negotiates compression for $subject sessions", ({ subject, method }) =>
+  Effect.gen(function* () {
+    const services = Layer.mergeAll(
+      layerUnusedConfigRpcServices,
+      Layer.mock(LocalAuth.LocalAuth)({
+        authenticateWebSocket: () =>
+          Effect.succeed({
+            sessionId: AuthSessionId.make("compression-test"),
+            subject,
+            method,
+            scopes: [],
+          }),
+        awaitSessionInvalidation: () => Effect.never,
+      }),
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+        namedProjectsRoot: process.cwd(),
+      }),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+      Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+      Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+      Layer.mock(VcsProcess.VcsProcess)({
+        run: (input) =>
+          Effect.fail(
+            new VcsProcessSpawnError({
+              operation: input.operation,
+              command: input.command,
+              cwd: input.cwd,
+              cause: "No VCS commands in the compression fixture",
             }),
           ),
-          Layer.provide(services),
-          Layer.provide(layerConfigSources),
-        ),
-      );
-      const server = Context.get(context, HttpServer.HttpServer);
-      const origin = HttpServer.formatAddress(server.address).replace(/^http/, "ws");
-      const socket = yield* Effect.acquireRelease(
-        Effect.sync(
-          () =>
-            new WebSocket(
-              `${origin}/ws?${ORCHESTRATION_PROTOCOL_QUERY_PARAM}=${ORCHESTRATION_PROTOCOL_VERSION}${framed ? `&${SOCKET_FRAME_PARTS_QUERY_PARAM}=1` : ""}`,
-              {
-                origin: "t3code://app",
-              },
-            ),
-        ),
-        (socket) => Effect.sync(() => socket.terminate()),
-      );
-      yield* Effect.promise(
-        () =>
-          new Promise<void>((resolve, reject) => {
-            socket.once("open", resolve);
-            socket.once("error", reject);
+      }),
+      FetchHttpClient.layer,
+    );
+    const context = yield* Layer.build(
+      HttpRouter.serve(Ws.layer, { disableListenLog: true }).pipe(
+        Layer.provideMerge(
+          NodeHttpServer.layer(NodeHttp.createServer, {
+            host: "127.0.0.1",
+            port: 0,
+            websocket: { perMessageDeflate: true },
           }),
-      );
-      assert.equal(socket.extensions, "permessage-deflate");
-    }).pipe(Effect.scoped),
+        ),
+        Layer.provide(services),
+        Layer.provide(layerConfigSources),
+      ),
+    );
+    const server = Context.get(context, HttpServer.HttpServer);
+    const origin = HttpServer.formatAddress(server.address).replace(/^http/, "ws");
+    const socket = yield* Effect.acquireRelease(
+      Effect.sync(
+        () =>
+          new WebSocket(
+            `${origin}/ws?${ORCHESTRATION_PROTOCOL_QUERY_PARAM}=${ORCHESTRATION_PROTOCOL_VERSION}`,
+            {
+              origin: "t3code://app",
+            },
+          ),
+      ),
+      (socket) => Effect.sync(() => socket.terminate()),
+    );
+    yield* Effect.promise(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          socket.once("open", resolve);
+          socket.once("error", reject);
+        }),
+    );
+    assert.equal(socket.extensions, "permessage-deflate");
+  }).pipe(Effect.scoped),
 );
 
 it.effect.each([false, true])("buffers config until ACK (overflow: %s)", (overflow) =>

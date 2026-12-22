@@ -841,7 +841,6 @@ export class PreviewAutomationTimeoutError extends Schema.TaggedError<PreviewAut
 export const PreviewAutomationControlReason = Schema.Literals([
   "agentMismatch",
   "unclaimedTab",
-  "humanControl",
   "tabRequired",
   "closed",
   "interrupted",
@@ -860,11 +859,9 @@ export class PreviewAutomationControlInterruptedError extends Schema.TaggedError
 ) {
   override get message(): string {
     if (this.reason === "agentMismatch")
-      return "This browser tab belongs to another agent session or a human. Open your own tab.";
+      return "This browser tab belongs to another agent session. Open your own tab.";
     if (this.reason === "unclaimedTab")
-      return "This tab has no agent owner. Ask the user to close it in the browser panel.";
-    if (this.reason === "humanControl")
-      return "A human controls this browser tab. Wait until they release control.";
+      return "This tab has no agent owner. It closes with its thread.";
     if (this.reason === "tabRequired")
       return "Multiple browser tabs belong to this session. Pass a tabId from preview_open or from the tabs listed by preview_status.";
     if (this.reason === "dialogPending")

@@ -1444,8 +1444,5 @@ export type WireWsStreamRpcMap = {
     Tag in keyof CockpitWsRpcMap as CockpitWsRpcMap[Tag]["stream"] extends true ? Tag : never
   ]: CockpitWsRpcMap[Tag];
 };
-/** Complete WS surface map for `@hobotnica/cockpit`. */
-export type WireWsRpcMap = WireWsUnaryRpcMap & WireWsStreamRpcMap;
 export type WireWsUnaryRpcTag = keyof WireWsUnaryRpcMap;
 export type WireWsStreamRpcTag = keyof WireWsStreamRpcMap;
-export type WireWsRpcTag = keyof WireWsRpcMap;

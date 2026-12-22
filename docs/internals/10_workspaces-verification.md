@@ -82,8 +82,3 @@ Verify gates were removed. Their stored data stays readable so upgrades never fa
   Migration `009_VerificationLogs` is unchanged.
 - **Settings keep approvals.** Stored project overrides keep unknown keys, so old `verifyGates`
   approvals in `settings.json` survive later writes untouched.
-- **Old pins are pruned.** [`legacyVerificationRefs.ts`](../../apps/server/src/vcs/legacyVerificationRefs.ts)
-  removes snapshot refs under `refs/hobotnica/verify/` once they are older than seven days, in each
-  project repository, its submodules, and the private `hobotnica-verify-modules` store, during
-  storage cleanup
-  ([`storageCleanup.test.ts`](../../apps/server/src/storageCleanup.test.ts)).

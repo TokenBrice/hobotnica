@@ -16,7 +16,7 @@ Single-use headless HTML renders (`html_preview`/`html_render`) are separate and
 - **Server vs. desktop tabs.** [`Manager.ts`](../../apps/server/src/preview/Manager.ts) tracks
   `"server"` tabs (in-process Playwright Chromium, IDs suffixed `_${serverEpoch}`) alongside
   `"desktop"` client-hosted tabs. `ServerBrowser` connects as the preferred broker host
-  (`SERVER_BROWSER_AUTOMATION_CLIENT_ID`), refuses explicit requests naming a `"desktop"` tab
+  (`SERVER_BROWSER_AUTOMATION_CLIENT_ID`), refuses explicit requests naming a tab it does not host
   instead of opening a server tab, and `PreviewAutomationBroker` never records a `"desktop"` tab
   from `status` as the thread's implicit server tab. `hobotnica_preview_close` routes `"server"`
   tabs through the broker and non-server tabs through `PreviewManager.close`
@@ -33,13 +33,12 @@ Single-use headless HTML renders (`html_preview`/`html_render`) are separate and
 
 ## `SessionControl` ownership and dialog fencing
 
-- **Serialized turns with drained handoffs.** [`SessionControl.ts`](../../apps/server/src/preview/SessionControl.ts)
-  serializes mutating operations per tab and enforces owning-agent isolation (`agentMismatch`).
-  Ownership changes reserve control immediately, bump `generation`, and drain in-flight work and
-  viewer handoff navigations before the new owner acts.
-- **Observation during human control.** Read-only calls (`status`, `snapshot`, `waitFor`) run via
-  `control.observe` while a human controls the tab; `evaluate` and mutating actions require agent
-  control. Pending JS dialogs block non-dialog calls (`dialogPending`) until `preview_dialog`
+- **Serialized turns.** [`SessionControl.ts`](../../apps/server/src/preview/SessionControl.ts)
+  serializes mutating operations per tab, drains tracked navigations between them, and enforces
+  owning-agent isolation (`agentMismatch`). Closing a tab bumps `generation`.
+- **Observation of other agents' tabs.** Read-only calls (`status`, `snapshot`, `waitFor`) run via
+  `control.observe` on another agent's tab; `evaluate` and mutating actions require ownership.
+  Pending JS dialogs block non-dialog calls (`dialogPending`) until `preview_dialog`
   resolves them ([`SessionControl.test.ts`](../../apps/server/src/preview/SessionControl.test.ts),
   [`ServerBrowser.test.ts`](../../apps/server/src/preview/ServerBrowser.test.ts)).
 

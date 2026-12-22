@@ -468,7 +468,6 @@ describe("LoopbackGuard", () => {
               cwd: Option.none(),
               devUrl: Option.none(),
               noBrowser: Option.some(true),
-              bootstrapFd: Option.none(),
               autoBootstrapProjectFromCwd: Option.some(false),
               logWebSocketEvents: Option.none(),
             },

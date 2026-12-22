@@ -113,7 +113,7 @@ const makeRefAllocator = () => {
 };
 const nextRefGeneration = makeRefAllocator();
 
-/** A takeover revokes previously issued refs even when the document stays unchanged. */
+/** Revokes previously issued refs even when the document stays unchanged. */
 export const invalidateRefs = (page: Page) => {
   const state = pageRefs.get(page);
   if (state) {
@@ -580,15 +580,13 @@ export const captureViewport = async (
         reject(
           new ServerBrowserOperationError({
             tag: "PreviewAutomationExecutionError",
-            message:
-              "The browser is not producing screenshot frames. For a desktop tab, show or restore the Hobotnica window and try again.",
+            message: "The browser is not producing screenshot frames. Try the snapshot again.",
           }),
         ),
       SCREENSHOT_TIMEOUT_MS,
     );
   });
-  // Hidden native guests can leave CDP captures pending forever. This deadline also
-  // releases a viewer's still-capture lock, which an agent snapshot may be waiting for.
+  // A CDP capture can stay pending forever.
   const { data } = await Promise.race([capture, expired]).finally(() => clearTimeout(timer));
   return data;
 };
@@ -633,8 +631,7 @@ const shrinkPng = async (cdp: CDPSession, png: string, scale: number) => {
 type SnapshotInput = PreviewAutomationSnapshotInput & {
   readonly page: Page;
   readonly cdp: CDPSession;
-  /** Headless pages render at the scale the server set; a desktop page at its display's. */
-  readonly renderScale: number | "display";
+  readonly renderScale: number;
   readonly exactViewportSize?: boolean;
   readonly fullScreenshot?: boolean | undefined;
   readonly consoleEntries: ReadonlyArray<PreviewAutomationConsoleEntry>;
@@ -645,21 +642,10 @@ type SnapshotInput = PreviewAutomationSnapshotInput & {
 };
 
 /** The scale a page renders at and its viewport in device-independent pixels. */
-const renderingOf = async (input: SnapshotInput) => {
-  if (input.renderScale !== "display") {
-    const viewport = input.page.viewportSize() ?? { width: 1280, height: 800 };
-    return { renderScale: input.renderScale, viewport };
-  }
-  // The display ratio a desktop page reports includes its page zoom, and its sizes are CSS pixels.
-  const page = await readPageMetrics(input.cdp);
-  return {
-    renderScale: page.ratio / page.zoom,
-    viewport: {
-      width: Math.round(page.width * page.zoom),
-      height: Math.round(page.height * page.zoom),
-    },
-  };
-};
+const renderingOf = (input: SnapshotInput) => ({
+  renderScale: input.renderScale,
+  viewport: input.page.viewportSize() ?? { width: 1280, height: 800 },
+});
 
 const fullPageCapture = async (cdp: CDPSession) => {
   const { ratio } = await readPageMetrics(cdp);
@@ -707,14 +693,13 @@ const capture = async (
   const fullPage = input.fullPage
     ? await track("metrics", () => fullPageCapture(input.cdp))
     : undefined;
-  const rendering =
-    fullPage === undefined ? await track("metrics", () => renderingOf(input)) : undefined;
+  const rendering = fullPage === undefined ? renderingOf(input) : undefined;
   const viewportPixels = rendering && {
     width: rendering.viewport.width * rendering.renderScale,
     height: rendering.viewport.height * rendering.renderScale,
   };
   const scale = viewportPixels ? Math.min(1, MAX_SCREENSHOT_WIDTH / viewportPixels.width) : 1;
-  // A late metrics reply must not begin a capture after viewers have resumed.
+  // A late metrics reply must not begin a capture the caller no longer waits for.
   if (Date.now() >= deadline) throw snapshotTimedOut(undefined, budgetMs);
   const target = targetLocator(input.page, input);
   const state = refsFor(input.page);

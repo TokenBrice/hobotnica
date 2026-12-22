@@ -42,7 +42,6 @@ import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import * as EventStoreTestkit from "./EventStore.testkit.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
-import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
@@ -2478,7 +2477,6 @@ it.effect(
       const layerRunExecution = RunExecutionService.layer.pipe(
         Layer.provide(
           Layer.mergeAll(
-            PreviewAgentActivity.layer,
             Layer.succeed(
               TurnItemPositionStore.TurnItemPositionStoreV2,
               TurnItemPositionStore.TurnItemPositionStoreV2.of({

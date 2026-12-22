@@ -1,6 +1,5 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeEvents from "node:events";
-import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { assert, expect, it } from "@effect/vitest";
@@ -14,10 +13,6 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as TestConsole from "effect/testing/TestConsole";
 
-import {
-  DesktopBackendBootstrap,
-  type DesktopBackendBootstrap as DesktopBackendBootstrapValue,
-} from "@hobotnica/contracts";
 import * as NetService from "@hobotnica/shared/Net";
 import { DEFAULT_SIGNAL_EXPORT } from "@hobotnica/shared/observability";
 import * as OtelEnvironment from "../lib/otelEnvironment.ts";
@@ -42,27 +37,11 @@ const minimalDesktopFlags = (baseDir: string) => ({
   cwd: Option.none<string>(),
   devUrl: Option.none<URL>(),
   noBrowser: Option.none<boolean>(),
-  bootstrapFd: Option.none<number>(),
   autoBootstrapProjectFromCwd: Option.none<boolean>(),
   logWebSocketEvents: Option.none<boolean>(),
 });
 
-const encodeDesktopBootstrap = Schema.encodeEffect(Schema.fromJsonString(DesktopBackendBootstrap));
 const encodeUnknownJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
-
-const makeDesktopBootstrap = (
-  overrides: Partial<DesktopBackendBootstrapValue> = {},
-): DesktopBackendBootstrapValue => ({
-  mode: "desktop",
-  noBrowser: true,
-  port: 4888,
-  t3Home: "/tmp/t3-bootstrap-home",
-  host: "127.0.0.1",
-  desktopBootstrapToken: "desktop-bootstrap-token",
-  tailscaleServeEnabled: false,
-  tailscaleServePort: 443,
-  ...overrides,
-});
 
 const liveProcess = Effect.acquireRelease(
   Effect.promise(async () => {
@@ -89,7 +68,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
       }
       const help = (yield* TestConsole.logLines).join("\n");
       expect(help).toContain("--port");
-      expect(help).not.toMatch(/--(?:mode|dev-url|bootstrap-fd)\b/);
+      expect(help).not.toMatch(/--(?:mode|dev-url)\b/);
     }).pipe(Effect.provide(Layer.mergeAll(TestConsole.layer, NodeCrypto.layer, NetService.layer))),
   );
 
@@ -108,25 +87,6 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
     otelEnvironment: OtelEnvironment.none,
     devAllowedOrigins: [],
   } as const;
-
-  const openBootstrapFd = Effect.fn(function* (payload: DesktopBackendBootstrapValue) {
-    const fs = yield* FileSystem.FileSystem;
-    const filePath = yield* fs.makeTempFileScoped({ prefix: "t3-bootstrap-", suffix: ".ndjson" });
-    const encoded = yield* encodeDesktopBootstrap(payload);
-    yield* fs.writeFileString(filePath, `${encoded}\n`);
-    return yield* Effect.acquireRelease(
-      Effect.sync(() => NodeFS.openSync(filePath, "r")),
-      // Windows cannot reopen the fd through /proc or /dev/fd, so the reader closes it.
-      (fd) =>
-        Effect.sync(() => {
-          try {
-            NodeFS.closeSync(fd);
-          } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== "EBADF") throw error;
-          }
-        }),
-    );
-  });
 
   it.effect("keeps stale records and supervised startup out of the manual launch preflight", () =>
     Effect.gen(function* () {
@@ -335,13 +295,6 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-config-false-flags-" });
-      const fd = yield* openBootstrapFd(
-        makeDesktopBootstrap({
-          noBrowser: true,
-          tailscaleServeEnabled: false,
-          tailscaleServePort: 443,
-        }),
-      );
       const derivedPaths = yield* deriveExplicitServerPaths(
         baseDir,
         new URL("http://127.0.0.1:4173"),
@@ -356,7 +309,6 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
           cwd: Option.none(),
           devUrl: Option.some(new URL("http://127.0.0.1:4173")),
           noBrowser: Option.some(false),
-          bootstrapFd: Option.none(),
           autoBootstrapProjectFromCwd: Option.some(false),
           logWebSocketEvents: Option.some(false),
         },
@@ -367,7 +319,6 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
             ConfigProvider.layer(
               ConfigProvider.fromEnv({
                 env: {
-                  HOBOTNICA_BOOTSTRAP_FD: String(fd),
                   HOBOTNICA_NO_BROWSER: "true",
                   HOBOTNICA_AUTO_BOOTSTRAP_PROJECT_FROM_CWD: "true",
                   HOBOTNICA_LOG_WS_EVENTS: "true",
@@ -392,28 +343,16 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         devUrl: new URL("http://127.0.0.1:4173"),
         noBrowser: false,
         startupPresentation: "browser",
-        desktopBootstrapToken: "desktop-bootstrap-token",
         autoBootstrapProjectFromCwd: false,
         logWebSocketEvents: false,
       });
     }),
   );
 
-  it.effect("applies flag then env precedence over bootstrap envelope values", () =>
+  it.effect("applies flag then env precedence", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-config-env-wins-" });
-      const fd = yield* openBootstrapFd(
-        makeDesktopBootstrap({
-          port: 4888,
-          host: "127.0.0.2",
-          t3Home: "/tmp/t3-bootstrap-home",
-          noBrowser: false,
-          desktopBootstrapToken: "desktop-token",
-          tailscaleServeEnabled: false,
-          tailscaleServePort: 443,
-        }),
-      );
       const derivedPaths = yield* deriveExplicitServerPaths(
         baseDir,
         new URL("http://127.0.0.1:4173"),
@@ -428,7 +367,6 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
           cwd: Option.none(),
           devUrl: Option.some(new URL("http://127.0.0.1:4173")),
           noBrowser: Option.none(),
-          bootstrapFd: Option.none(),
           autoBootstrapProjectFromCwd: Option.none(),
           logWebSocketEvents: Option.none(),
         },
@@ -440,7 +378,6 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
               ConfigProvider.fromEnv({
                 env: {
                   HOBOTNICA_MODE: "web",
-                  HOBOTNICA_BOOTSTRAP_FD: String(fd),
                   HOBOTNICA_HOME: baseDir,
                   HOBOTNICA_NO_BROWSER: "true",
                   HOBOTNICA_AUTO_BOOTSTRAP_PROJECT_FROM_CWD: "true",
@@ -466,44 +403,8 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         devUrl: new URL("http://127.0.0.1:4173"),
         noBrowser: true,
         startupPresentation: "browser",
-        desktopBootstrapToken: "desktop-token",
         autoBootstrapProjectFromCwd: true,
         logWebSocketEvents: true,
-      });
-    }),
-  );
-
-  it.effect("reports the desktop bootstrap as the source of endpoints it supplied", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const baseDir = yield* fs.makeTempDirectoryScoped({
-        prefix: "t3-cli-config-otlp-bootstrap-",
-      });
-      const fd = yield* openBootstrapFd(
-        makeDesktopBootstrap({
-          otlpTracesUrl: "http://localhost:4318/v1/traces",
-          otlpMetricsUrl: "http://localhost:4318/v1/metrics",
-          otlpLogsUrl: "http://localhost:4318/v1/logs",
-        }),
-      );
-
-      const resolved = yield* resolveServerConfig(
-        { ...minimalDesktopFlags(baseDir), bootstrapFd: Option.some(fd) },
-        Option.none(),
-      ).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
-            NetService.layer,
-          ),
-        ),
-      );
-
-      expect(resolved).toMatchObject({
-        otlpTracesUrl: "http://localhost:4318/v1/traces",
-        otlpTracesSource: "bootstrap",
-        otlpMetricsSource: "bootstrap",
-        otlpLogsSource: "bootstrap",
       });
     }),
   );
@@ -571,7 +472,6 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
           cwd: Option.none(),
           devUrl: Option.none(),
           noBrowser: Option.none(),
-          bootstrapFd: Option.none(),
           autoBootstrapProjectFromCwd: Option.none(),
           logWebSocketEvents: Option.none(),
         },
@@ -619,7 +519,6 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
             cwd: Option.none(),
             devUrl: Option.none(),
             noBrowser: Option.none(),
-            bootstrapFd: Option.none(),
             autoBootstrapProjectFromCwd: Option.none(),
             logWebSocketEvents: Option.none(),
           },
@@ -657,7 +556,6 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
           cwd: Option.none(),
           devUrl: Option.none(),
           noBrowser: Option.none(),
-          bootstrapFd: Option.none(),
           autoBootstrapProjectFromCwd: Option.none(),
           logWebSocketEvents: Option.none(),
         },
@@ -694,7 +592,6 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         devUrl: undefined,
         noBrowser: true,
         startupPresentation: "headless",
-        desktopBootstrapToken: undefined,
         autoBootstrapProjectFromCwd: false,
         logWebSocketEvents: false,
       });
@@ -708,7 +605,6 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
           cwd: Option.none(),
           devUrl: Option.none(),
           noBrowser: Option.none(),
-          bootstrapFd: Option.none(),
           autoBootstrapProjectFromCwd: Option.none(),
           logWebSocketEvents: Option.none(),
         },
@@ -751,7 +647,6 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
           cwd: Option.none(),
           devUrl: Option.none(),
           noBrowser: Option.none(),
-          bootstrapFd: Option.none(),
           autoBootstrapProjectFromCwd: Option.none(),
           logWebSocketEvents: Option.none(),
         },
@@ -788,7 +683,6 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
     cwd: Option.none<string>(),
     devUrl: Option.none<URL>(),
     noBrowser: Option.none<boolean>(),
-    bootstrapFd: Option.none<number>(),
     autoBootstrapProjectFromCwd: Option.none<boolean>(),
     logWebSocketEvents: Option.none<boolean>(),
   });
@@ -870,7 +764,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
   );
 
   it.effect(
-    "resolves each signal's endpoint through HOBOTNICA_OTLP_*_URL, an OTEL endpoint, the bootstrap envelope, and persisted Settings, in that order",
+    "resolves each signal's endpoint through HOBOTNICA_OTLP_*_URL, an OTEL endpoint, and persisted Settings, in that order",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -885,19 +779,11 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
           `${JSON.stringify({ observability: { otlpLogsUrl: "http://settings:4318/v1/logs" } })}\n`,
         );
 
-        const fd = yield* openBootstrapFd(
-          makeDesktopBootstrap({
-            otlpMetricsUrl: "http://bootstrap:4318/v1/metrics",
-            otlpLogsUrl: "",
-          }),
-        );
-
         const resolved = yield* resolveServerConfig(
           {
             ...minimalWebFlags(baseDir),
             mode: Option.some("desktop"),
             port: Option.some(4888),
-            bootstrapFd: Option.some(fd),
           },
           Option.none(),
         ).pipe(
@@ -953,16 +839,11 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
           `${JSON.stringify({ observability: { otlpLogsUrl: "http://settings:4318/v1/logs" } })}\n`,
         );
 
-        const fd = yield* openBootstrapFd(
-          makeDesktopBootstrap({ otlpMetricsUrl: "http://bootstrap:4318/v1/metrics" }),
-        );
-
         const resolved = yield* resolveServerConfig(
           {
             ...minimalWebFlags(baseDir),
             mode: Option.some("desktop"),
             port: Option.some(4888),
-            bootstrapFd: Option.some(fd),
           },
           Option.none(),
         ).pipe(

@@ -98,8 +98,8 @@ import type {
   WireWorktreeCleanupRules,
   WireWorktreeSetupEvent,
   WireWorktreeSubmodules,
-  WireWsRpcMap,
-  WireWsRpcTag,
+  WireWsStreamRpcMap,
+  WireWsUnaryRpcMap,
   WireWsUnaryRpcTag,
   WireWsStreamRpcTag,
 } from "./cockpitWireTypes.ts";
@@ -354,6 +354,8 @@ type JsonUnaryResponse<T> = [T] extends [void]
     ? Exclude<T, undefined> | null
     : T;
 
+type WireWsRpcMap = WireWsUnaryRpcMap & WireWsStreamRpcMap;
+type WireWsRpcTag = keyof WireWsRpcMap;
 type EncodedWsRpcMap = {
   [Rpc in MountedRpc as Rpc["_tag"]]: {
     readonly payload: JsonEncoded<Rpc["payloadSchema"]>;

@@ -187,7 +187,7 @@ interface ServerDownload {
   readonly completedAt: string;
 }
 
-/** Read-only operations remain available during human control; evaluate requires control because scripts can mutate the page. */
+/** Any agent may run these on any tab; evaluate needs ownership because scripts can mutate the page. */
 const READ_OPERATIONS: ReadonlySet<PreviewAutomationRequest["operation"]> = new Set([
   "status",
   "snapshot",
@@ -1581,7 +1581,7 @@ const make = Effect.gen(function* () {
           (session) =>
             live.get(session.tabId) ?? {
               tabId: session.tabId,
-              runtime: session.runtime ?? ("desktop" as const),
+              runtime: session.runtime ?? ("server" as const),
               url: "url" in session.navStatus ? session.navStatus.url : null,
               visible: false,
               ownedByCaller:
@@ -1644,17 +1644,9 @@ const make = Effect.gen(function* () {
               )
             : undefined;
         if (reuse && request.tabIdExplicit && !found) {
-          const { sessions } = await runPromise(
-            manager.list({ threadId: ThreadId.make(request.threadId) }),
-          );
-          const desktop = sessions.some(
-            (session) => session.tabId === request.tabId && session.runtime !== "server",
-          );
           throw new ServerBrowserPage.ServerBrowserOperationError({
-            tag: desktop ? "PreviewAutomationExecutionError" : "PreviewAutomationTabNotFoundError",
-            message: desktop
-              ? "This tab belongs to the desktop runtime. This environment's server browser cannot control desktop tabs. Omit tabId to open a server tab instead."
-              : "The requested server preview tab does not exist.",
+            tag: "PreviewAutomationTabNotFoundError",
+            message: "The requested server preview tab does not exist.",
           });
         }
         // Reusing another session's tab requires explicit tabId; reading it grants no implicit takeover.
@@ -1739,7 +1731,7 @@ const make = Effect.gen(function* () {
           deadlineMs,
         );
         return opened.catch(async (cause: unknown) => {
-          // Control handoffs also refuse admission, but then a person is using the tab.
+          // Other refusals mean the tab is closed already.
           if (!existing && !admitted && cause instanceof DOMException) await closeUnreturned();
           throw cause;
         });
@@ -1751,13 +1743,8 @@ const make = Effect.gen(function* () {
     if (request.operation === "close") {
       if (tab.control.agentId === null)
         throw new BrowserControlInterrupted({
-          message: "This tab has no agent owner. Ask the user to close it in the browser panel.",
+          message: "This tab has no agent owner. It closes with its thread.",
           reason: "unclaimedTab",
-        });
-      if (tab.control.controller !== null)
-        throw new BrowserControlInterrupted({
-          message: "A human controls this tab.",
-          reason: "humanControl",
         });
       await runPromise(manager.close({ threadId: tab.threadId, tabId: tab.tabId }));
       dropTab(tab, false);
@@ -1765,21 +1752,12 @@ const make = Effect.gen(function* () {
     }
     // Resolve dialogs outside the queue, with ownership checked, to unblock waiting clicks.
     if (request.operation === "dialog") {
-      if (tab.control.controller !== null)
-        throw new BrowserControlInterrupted({
-          message: "A human controls this tab.",
-          reason: "humanControl",
-        });
       await resolveDialog(tab, input as PreviewAutomationDialogInput);
       return statusWithTitle(tab, request.agentSessionId);
     }
     const agentSessionId = request.agentSessionId!;
 
-    if (
-      READ_OPERATIONS.has(request.operation) &&
-      tab.control.agentId !== agentSessionId &&
-      !tab.control.agentCanActNow(agentSessionId)
-    ) {
+    if (READ_OPERATIONS.has(request.operation) && !tab.control.agentMayAct(agentSessionId)) {
       return tab.control.observe(async () => {
         if (tab.dialog)
           throw new BrowserControlInterrupted({

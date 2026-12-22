@@ -8,7 +8,7 @@ import {
 } from "@hobotnica/shared/observability";
 import * as OtelEnvironment from "../lib/otelEnvironment.ts";
 import { parsePersistedServerObservabilitySettings } from "@hobotnica/shared/serverSettings";
-import { DesktopBackendBootstrap, PortSchema } from "@hobotnica/contracts";
+import { PortSchema } from "@hobotnica/contracts";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -20,7 +20,6 @@ import * as Schema from "effect/Schema";
 import { Argument, Flag } from "effect/cli";
 import * as CliError from "effect/cli/CliError";
 
-import { readBootstrapEnvelope } from "../bootstrap.ts";
 import * as ServerConfig from "../config.ts";
 import { assertNotStockT3Home, expandHomePath, resolveBaseDir } from "../os-jank.ts";
 import { isProcessAlive } from "../legacyServerOwner.ts";
@@ -59,11 +58,6 @@ const noBrowserFlag = Flag.Boolean("no-browser").pipe(
   Flag.withDescription("Disable automatic browser opening."),
   Flag.optional,
 );
-const bootstrapFdFlag = Flag.Int("bootstrap-fd").pipe(
-  Flag.withSchema(Schema.Int),
-  Flag.withHidden,
-  Flag.optional,
-);
 const autoBootstrapProjectFromCwdFlag = Flag.Boolean("auto-bootstrap-project-from-cwd").pipe(
   Flag.withDescription(
     "Create a project for the current working directory on startup when missing.",
@@ -90,10 +84,6 @@ const serverLocationConfig = {
     Config.map(Option.getOrUndefined),
   ),
   devUrl: Config.URL("VITE_DEV_SERVER_URL").pipe(Config.option, Config.map(Option.getOrUndefined)),
-  bootstrapFd: Config.Int("HOBOTNICA_BOOTSTRAP_FD").pipe(
-    Config.option,
-    Config.map(Option.getOrUndefined),
-  ),
 };
 
 const EnvServerConfig = Config.all({
@@ -171,7 +161,6 @@ export interface CliServerFlags {
   readonly cwd: Option.Option<string>;
   readonly devUrl: Option.Option<URL>;
   readonly noBrowser: Option.Option<boolean>;
-  readonly bootstrapFd: Option.Option<number>;
   readonly autoBootstrapProjectFromCwd: Option.Option<boolean>;
   readonly logWebSocketEvents: Option.Option<boolean>;
 }
@@ -203,7 +192,6 @@ export const sharedServerCommandFlags = {
   ),
   devUrl: devUrlFlag,
   noBrowser: noBrowserFlag,
-  bootstrapFd: bootstrapFdFlag,
   autoBootstrapProjectFromCwd: autoBootstrapProjectFromCwdFlag,
   logWebSocketEvents: logWebSocketEventsFlag,
 } as const;
@@ -212,13 +200,9 @@ const resolveOptionPrecedence = <Value>(
   ...values: ReadonlyArray<Option.Option<Value>>
 ): Option.Option<Value> => Option.firstSomeOf(values);
 
-const readServerBootstrap = (fd: number | undefined) =>
-  fd === undefined ? Effect.succeedNone : readBootstrapEnvelope(DesktopBackendBootstrap, fd);
-
 const resolveServerLocation = Effect.fn("config.resolveServerLocation")(function* (
   flags: CliAuthLocationFlags,
   env: { readonly hobotnicaHome: string | undefined; readonly devUrl: URL | undefined },
-  bootstrapHome: string | undefined,
 ) {
   const devUrl = Option.getOrUndefined(
     resolveOptionPrecedence(flags.devUrl ?? Option.none(), Option.fromUndefinedOr(env.devUrl)),
@@ -227,11 +211,7 @@ const resolveServerLocation = Effect.fn("config.resolveServerLocation")(function
     flags.baseDir,
     Option.fromUndefinedOr(env.hobotnicaHome),
   ).pipe(Option.filter((value) => value.trim().length > 0));
-  const baseDir = yield* resolveBaseDir(
-    Option.getOrUndefined(
-      resolveOptionPrecedence(explicitBaseDir, Option.fromUndefinedOr(bootstrapHome)),
-    ),
-  );
+  const baseDir = yield* resolveBaseDir(Option.getOrUndefined(explicitBaseDir));
   const derivedPaths = yield* ServerConfig.deriveServerPaths(baseDir, devUrl, {
     baseDirIsExplicit: Option.isSome(explicitBaseDir),
   });
@@ -242,10 +222,9 @@ export const resolveDoctorPaths = Effect.fn("config.resolveDoctorPaths")(functio
   flags: CliAuthLocationFlags,
 ) {
   const env = yield* Config.all(serverLocationConfig);
-  const bootstrap = yield* readServerBootstrap(env.bootstrapFd);
   const {
     derivedPaths: { dbPath, serverRuntimeStatePath },
-  } = yield* resolveServerLocation(flags, env, Option.getOrUndefined(bootstrap)?.t3Home);
+  } = yield* resolveServerLocation(flags, env);
   for (const path of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`, serverRuntimeStatePath]) {
     yield* assertNotStockT3Home(path);
   }
@@ -291,28 +270,15 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     cwd: flags.cwd ?? Option.none(),
     devUrl: flags.devUrl ?? Option.none(),
     noBrowser: flags.noBrowser ?? Option.none(),
-    bootstrapFd: flags.bootstrapFd ?? Option.none(),
     autoBootstrapProjectFromCwd: flags.autoBootstrapProjectFromCwd ?? Option.none(),
     logWebSocketEvents: flags.logWebSocketEvents ?? Option.none(),
   } satisfies CliServerFlags;
-  const bootstrapFd = Option.getOrUndefined(normalizedFlags.bootstrapFd) ?? env.bootstrapFd;
-  const bootstrapEnvelope = yield* readServerBootstrap(bootstrapFd);
-  const bootstrap = Option.getOrUndefined(bootstrapEnvelope);
-
   const mode: ServerConfig.RuntimeMode = Option.getOrElse(
-    resolveOptionPrecedence(
-      normalizedFlags.mode,
-      Option.fromUndefinedOr(env.mode),
-      Option.fromUndefinedOr(bootstrap?.mode),
-    ),
+    resolveOptionPrecedence(normalizedFlags.mode, Option.fromUndefinedOr(env.mode)),
     () => "web",
   );
 
-  const { baseDir, devUrl, derivedPaths } = yield* resolveServerLocation(
-    normalizedFlags,
-    env,
-    bootstrap?.t3Home,
-  );
+  const { baseDir, devUrl, derivedPaths } = yield* resolveServerLocation(normalizedFlags, env);
   const rawCwd = Option.getOrElse(normalizedFlags.cwd, () => process.cwd());
   const cwd = path.resolve(yield* expandHomePath(rawCwd.trim()));
   // An interactive CLI must not start over a discovered server. Lifetime locking
@@ -357,20 +323,9 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
       isHeadlessStartup ? Option.some(true) : Option.none(),
       normalizedFlags.noBrowser,
       Option.fromUndefinedOr(env.noBrowser),
-      Option.fromUndefinedOr(bootstrap?.noBrowser),
     ),
     () => mode === "desktop",
   );
-  const desktopBootstrapToken = bootstrap?.desktopBootstrapToken;
-  const desktopBootstrapSecret = bootstrap?.desktopBootstrapSecret;
-  const desktopReadinessSecret = bootstrap?.desktopReadinessSecret;
-  const shellEnvironmentPrepared = bootstrap?.shellEnvironmentPrepared;
-  const desktopTelemetryFd = bootstrap?.desktopTelemetryFd;
-  const desktopTelemetryControlFd = bootstrap?.desktopTelemetryControlFd;
-  const desktopAppUpdate = bootstrap?.desktopAppUpdate;
-  const desktopBrowserFd = bootstrap?.desktopBrowserFd;
-  const desktopBrowserControlFd = bootstrap?.desktopBrowserControlFd;
-  const resourceMonitorPath = bootstrap?.resourceMonitorPath;
   const autoBootstrapProjectFromCwd = Option.getOrElse(
     resolveOptionPrecedence(
       Option.fromUndefinedOr(options?.forceAutoBootstrapProjectFromCwd),
@@ -391,7 +346,6 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
   const explicitHost = resolveOptionPrecedence(
     normalizedFlags.host,
     Option.fromUndefinedOr(env.host),
-    Option.fromUndefinedOr(bootstrap?.host),
   ).pipe(Option.map((host) => (isWildcardHost(host) ? normalizeHostname(host) : host)));
   const host = Option.getOrElse(explicitHost, () => "127.0.0.1");
   if (!isLoopbackHost(host) && !env.allowNonLoopback) {
@@ -400,11 +354,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     });
   }
   const port = yield* Option.match(
-    resolveOptionPrecedence(
-      normalizedFlags.port,
-      Option.fromUndefinedOr(env.port),
-      Option.fromUndefinedOr(bootstrap?.port),
-    ),
+    resolveOptionPrecedence(normalizedFlags.port, Option.fromUndefinedOr(env.port)),
     {
       onSome: (value) => Effect.succeed(value),
       onNone: () => {
@@ -428,28 +378,19 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     otel,
     "traces",
     { url: env.otlpTracesUrl, export: signalExport },
-    {
-      bootstrapUrl: bootstrap?.otlpTracesUrl,
-      settingsUrl: persistedObservabilitySettings.otlpTracesUrl,
-    },
+    persistedObservabilitySettings.otlpTracesUrl,
   );
   const metrics = OtelEnvironment.resolveSignalEndpoint(
     otel,
     "metrics",
     { url: env.otlpMetricsUrl, export: signalExport },
-    {
-      bootstrapUrl: bootstrap?.otlpMetricsUrl,
-      settingsUrl: persistedObservabilitySettings.otlpMetricsUrl,
-    },
+    persistedObservabilitySettings.otlpMetricsUrl,
   );
   const logs = OtelEnvironment.resolveSignalEndpoint(
     otel,
     "logs",
     { url: env.otlpLogsUrl, export: signalExport },
-    {
-      bootstrapUrl: bootstrap?.otlpLogsUrl,
-      settingsUrl: persistedObservabilitySettings.otlpLogsUrl,
-    },
+    persistedObservabilitySettings.otlpLogsUrl,
   );
 
   const config: ServerConfig.ServerConfig["Service"] = {
@@ -485,16 +426,6 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     noBrowser,
     startupPresentation,
     ...(env.serviceManaged ? { serviceManaged: true } : {}),
-    desktopBootstrapToken,
-    ...(desktopBootstrapSecret === undefined ? {} : { desktopBootstrapSecret }),
-    ...(desktopReadinessSecret === undefined ? {} : { desktopReadinessSecret }),
-    ...(shellEnvironmentPrepared === undefined ? {} : { shellEnvironmentPrepared }),
-    desktopTelemetryFd,
-    desktopTelemetryControlFd,
-    ...(desktopAppUpdate === undefined ? {} : { desktopAppUpdate }),
-    desktopBrowserFd,
-    desktopBrowserControlFd,
-    resourceMonitorPath,
     autoBootstrapProjectFromCwd,
     logWebSocketEvents,
   };
@@ -516,7 +447,6 @@ export const resolveCliAuthConfig = (
       cwd: Option.none(),
       devUrl: flags.devUrl ?? Option.none(),
       noBrowser: Option.none(),
-      bootstrapFd: Option.none(),
       autoBootstrapProjectFromCwd: Option.none(),
       logWebSocketEvents: Option.none(),
     },

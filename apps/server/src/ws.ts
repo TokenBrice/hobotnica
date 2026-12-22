@@ -188,10 +188,6 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReactor.ts";
 import { failEnvironmentAuthInvalid } from "./security/localAuthHttp.ts";
 import { isNetworkPath } from "@hobotnica/shared/path";
-import {
-  SOCKET_FRAME_PARTS_QUERY_PARAM,
-  splitLargeSocketFrames,
-} from "@hobotnica/shared/socketFrameParts";
 import { withUsageLimitsCommands } from "./lib/usageLimits.ts";
 import { getQuotaPoolAggregates } from "./orchestration-v2/QuotaRoutingService.ts";
 import { requestUrl } from "./requestUrl.ts";
@@ -2239,7 +2235,6 @@ export const layerWsRpc = (
               input.resource._tag === "markdown-media" ||
               input.resource._tag === "attachment" ||
               input.resource._tag === "native-app-icon" ||
-              input.resource._tag === "environment-theme-background" ||
               input.resource._tag === "tool-output-image" ||
               input.resource._tag === SOURCE_CONTROL_MEDIA_ASSET ||
               // A network path is served only from the thread's project, looked up below.
@@ -2592,7 +2587,6 @@ export const layer = Layer.unwrap(
             ),
           ),
         );
-        const splitFrames = url.value.searchParams.has(SOCKET_FRAME_PARTS_QUERY_PARAM);
         const framedRpcWebSocketHttpEffect = rpcWebSocketHttpEffect.pipe(
           Effect.provideService(
             HttpServerRequest.HttpServerRequest,
@@ -2600,9 +2594,7 @@ export const layer = Layer.unwrap(
             // wrapped through the request it reads.
             Object.create(request, {
               upgrade: {
-                value: Effect.map(request.upgrade, (socket) =>
-                  withSocketHeartbeat(splitFrames ? splitLargeSocketFrames(socket) : socket),
-                ),
+                value: Effect.map(request.upgrade, (socket) => withSocketHeartbeat(socket)),
               },
             }),
           ),

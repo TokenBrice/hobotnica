@@ -207,24 +207,6 @@ export function applyServerConfigEvent(
         config: state.config === null ? null : { ...state.config, providers },
       };
     }
-    case "environmentThemesUpdated":
-      return {
-        ...state,
-        environmentThemes: event.payload.themes,
-        config:
-          state.config === null
-            ? null
-            : { ...state.config, environmentThemes: event.payload.themes },
-      };
-    case "usageLimitSourcesUpdated":
-      return {
-        ...state,
-        usageLimitSources: event.payload.sources,
-        config:
-          state.config === null
-            ? null
-            : { ...state.config, usageLimitSources: event.payload.sources },
-      };
     default:
       // Older servers may still send events this cockpit no longer reads, such as `keybindingsUpdated`.
       return state;

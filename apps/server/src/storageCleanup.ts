@@ -58,7 +58,6 @@ import * as Settings from "./serverSettings.ts";
 import { isFilesystemRoot, managedWorktreesDirectories } from "./worktreesDirectory.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import { isNonRepositoryGitStderr, worktreeOperationMarkers } from "./vcs/GitVcsDriverCore.ts";
-import * as LegacyVerificationRefs from "./vcs/legacyVerificationRefs.ts";
 import { isLinkedWorktree, removeLinkedWorktree } from "./vcs/worktreeRemoval.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import {
@@ -341,7 +340,6 @@ export const make = Effect.gen(function* () {
     yield* Effect.serviceOption(WorktreeSetupRunner.WorktreeSetupRunner),
   );
   const git = yield* GitVcsDriver.GitVcsDriver;
-  const legacyVerificationRefs = yield* LegacyVerificationRefs.make(git);
   const gitManager = yield* GitManager.GitManager;
   const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
   const reconcileBranch = yield* WorktreeBranchSync.makeReconcile;
@@ -1897,75 +1895,6 @@ export const make = Effect.gen(function* () {
     return { waiting, kept };
   });
 
-  const cleanVerificationRefs = Effect.fn("StorageCleanup.cleanVerificationRefs")(function* (
-    now: number,
-    entries: StorageCleanupReportEntry[],
-  ) {
-    if ((yield* resolveWorktreeHobotnicaHome(config.baseDir)) === path.resolve(config.baseDir))
-      return;
-    const projects = yield* projectStore.list({ includeDeleted: true });
-    const checkouts = yield* sql<{ readonly cwd: string }>`
-      SELECT DISTINCT json_extract(payload_json, '$.worktreePath') AS cwd
-      FROM orchestration_v2_projection_threads
-      WHERE CASE WHEN json_valid(payload_json) THEN json_type(payload_json, '$.worktreePath') = 'text' END
-    `.pipe(NodeSqliteClient.readOnly);
-    const repositories = new Set<string>();
-    for (const cwd of new Set([
-      ...projects.map((project) => project.workspaceRoot),
-      ...checkouts.map((row) => row.cwd),
-    ])) {
-      for (const directory of yield* legacyVerificationRefs
-        .repositoryDirectories(cwd)
-        .pipe(Effect.orElseSucceed(() => []))) {
-        repositories.add(directory);
-      }
-    }
-    for (const directory of repositories) {
-      const removed = yield* legacyVerificationRefs.prune(directory, now).pipe(
-        Effect.catch((error) => {
-          entries.push({
-            kind: "verification-ref",
-            outcome: "failed",
-            reason: cleanupFailureReason(error),
-            path: null,
-            projectPath: directory,
-            threadId: null,
-            threadTitle: null,
-            bytes: null,
-            files: null,
-          });
-          return Effect.succeed([]);
-        }),
-      );
-      for (const ref of removed) {
-        entries.push({
-          kind: "verification-ref",
-          outcome: "removed",
-          reason: "Removed a verification pin older than seven days left by removed verify gates.",
-          path: ref,
-          projectPath: directory,
-          threadId: null,
-          threadTitle: null,
-          bytes: null,
-          files: null,
-        });
-      }
-    }
-  });
-
-  // The removed verify gates kept failure logs and private scratch folders in the server home.
-  const cleanVerificationLeftovers = Effect.fn("StorageCleanup.cleanVerificationLeftovers")(
-    function* () {
-      const home = yield* fs.realPath(config.baseDir);
-      for (const name of ["verify-tmp", "verify-runs"]) {
-        const directory = path.join(home, name);
-        const stat = yield* fs.lstat(directory).pipe(Effect.option);
-        if (Option.isNone(stat) || stat.value.type !== "Directory") continue;
-        yield* fs.remove(directory, { recursive: true });
-      }
-    },
-  );
-
   const removeRotatedLog = Effect.fn("StorageCleanup.removeRotatedLog")(
     function* (target: string, expected: FileSystem.File.Info) {
       if (Option.isNone(expected.ino) || expected.ino.value === 0n) return false;
@@ -2050,12 +1979,6 @@ export const make = Effect.gen(function* () {
     const serverSettings = yield* settingsService.getSettings;
     const settings = serverSettings.storageCleanup;
     const entries: StorageCleanupReportEntry[] = [];
-    yield* cleanVerificationRefs(now, entries).pipe(
-      Effect.catch((error) => Effect.logWarning("verification ref cleanup failed", { error })),
-    );
-    yield* cleanVerificationLeftovers().pipe(
-      Effect.catch((error) => Effect.logWarning("verification leftover cleanup failed", { error })),
-    );
     yield* retryLeftovers(entries).pipe(
       Effect.catch((error) =>
         Effect.gen(function* () {

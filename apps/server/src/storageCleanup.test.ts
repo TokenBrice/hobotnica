@@ -20,12 +20,10 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import { TestClock } from "effect/testing";
 
-import * as ServerConfig from "./config.ts";
 import { CodexProviderCapabilitiesV2 } from "./orchestration-v2/Adapters/codexIdentity.ts";
 import * as SqliteTestkit from "./persistence/Sqlite.testkit.ts";
 import {
@@ -37,7 +35,6 @@ import {
   at,
   cleanupFixture,
   cleanupFixtureGitTemplate,
-  cleanupSqlStub,
   cleanupTestLayer,
   DAY_MS,
   NOW_MS,
@@ -1134,73 +1131,3 @@ describe("deleted thread worktrees", () => {
     }).pipe(Effect.provide(cleanupTestLayer)),
   );
 });
-
-it.effect("removes verification pins left by removed verify gates once seven days old", () =>
-  runCleanupTest(
-    Effect.gen(function* () {
-      const fixture = yield* cleanupFixture();
-      fixture.disable();
-      const { service, repo, worktree, command } = fixture;
-      yield* TestClock.setTime(NOW_MS);
-      const legacyPin = Effect.fn("legacyPin")(function* (ageDays: number) {
-        const date = `${Math.floor((NOW_MS - ageDays * 24 * 60 * 60 * 1000) / 1000)} +0000`;
-        const tree = (yield* command(worktree, ["rev-parse", "HEAD^{tree}"])).stdout.trim();
-        const head = (yield* command(worktree, ["rev-parse", "HEAD"])).stdout.trim();
-        const oid = (yield* git.execute({
-          operation: "cleanup-test",
-          cwd: worktree,
-          args: ["commit-tree", tree, "-p", head, "-m", "Hobotnica verification snapshot"],
-          env: {
-            GIT_AUTHOR_NAME: "Hobotnica",
-            GIT_AUTHOR_EMAIL: "verification@hobotnica.local",
-            GIT_AUTHOR_DATE: date,
-            GIT_COMMITTER_NAME: "Hobotnica",
-            GIT_COMMITTER_EMAIL: "verification@hobotnica.local",
-            GIT_COMMITTER_DATE: date,
-          },
-        })).stdout.trim();
-        yield* command(worktree, ["update-ref", `refs/hobotnica/verify/${oid}`, oid]);
-        return oid;
-      });
-      const git = yield* GitVcsDriver.GitVcsDriver;
-      const stale = yield* legacyPin(8);
-      const recent = yield* legacyPin(1);
-      expect(
-        (yield* service.sweepNow).entries.filter((entry) => entry.kind === "verification-ref"),
-      ).toMatchObject([{ outcome: "removed", path: `refs/hobotnica/verify/${stale}` }]);
-      expect(
-        (yield* command(repo, [
-          "for-each-ref",
-          "--format=%(objectname)",
-          "refs/hobotnica/verify/",
-        ])).stdout.trim(),
-      ).toBe(recent);
-    }),
-  ),
-);
-
-it.effect("drops the logs and scratch folders left by removed verify gates", () =>
-  runCleanupTest(
-    Effect.gen(function* () {
-      const queries: string[] = [];
-      const sql = cleanupSqlStub((strings) =>
-        Effect.sync(() => {
-          queries.push(strings.join(""));
-          return [];
-        }),
-      );
-      const fixture = yield* cleanupFixture(undefined, sql);
-      fixture.disable();
-      const config = yield* ServerConfig.ServerConfig;
-      const path = yield* Path.Path;
-      const home = yield* fixture.fs.realPath(config.baseDir);
-      const run = path.join(home, "verify-runs", "run-1");
-      yield* fixture.fs.makeDirectory(run, { recursive: true });
-      yield* fixture.fs.writeFileString(path.join(run, "README.md"), "export");
-      yield* fixture.fs.makeDirectory(path.join(home, "verify-tmp"));
-      yield* fixture.service.sweepNow;
-      expect(yield* fixture.fs.exists(path.join(home, "verify-runs"))).toBe(false);
-      expect(yield* fixture.fs.exists(path.join(home, "verify-tmp"))).toBe(false);
-    }),
-  ),
-);

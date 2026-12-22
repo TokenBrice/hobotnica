@@ -61,7 +61,6 @@ import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import {
   browserApiCorsAllowedHeaders,
   browserApiCorsAllowedMethods,
-  DESKTOP_RENDERER_ORIGINS,
   MCP_HTTP_PATH,
 } from "./httpCors.ts";
 import { hasControlChars } from "./lib/text.ts";
@@ -311,7 +310,7 @@ export const layerHttpCompression = HttpRouter.middleware(HttpMiddleware.compres
 export const layerBrowserApiCors = Layer.unwrap(
   Effect.gen(function* () {
     const policy = yield* LoopbackGuard.resolveActivePolicy;
-    const allowedOriginsSet = new Set<string>(DESKTOP_RENDERER_ORIGINS);
+    const allowedOriginsSet = new Set<string>();
     const ports = [policy.port, ...(policy.allowedDevPorts ?? [])];
     for (const port of ports) {
       if (Number.isInteger(port) && port >= 1 && port <= 65535) {
@@ -530,9 +529,9 @@ const openStaticFile = Effect.fn("openStaticFile")(function* (filePath: string) 
         error.reason._tag === "NotFound" ? Effect.succeed(null) : Effect.fail(error),
     }),
   );
-  // Electron asar can stat and read files even when opening a handle returns NotFound.
-  // Refresh path metadata because the file may have been replaced since the first stat.
-  const info = yield* file === null ? fileSystem.stat(filePath) : file.stat;
+  if (file === null) return null;
+  // Read metadata from the handle: the file may have been replaced since the first stat.
+  const info = yield* file.stat;
   return info.type === "File" ? { file, info } : null;
 });
 
@@ -716,30 +715,13 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
     }
 
     const contentType = isHtml ? "text/html; charset=utf-8" : mimeType;
-    if (opened.file === null && request.method !== "HEAD") {
-      const fileSystem = yield* FileSystem.FileSystem;
-      // Complete fallback reads before success headers; stream errors arrive too late for a 500.
-      const bytes = yield* fileSystem.readFile(filePath);
-      const info = yield* fileSystem.stat(filePath);
-      return HttpServerResponse.uint8Array(bytes, {
-        headers: {
-          "Cache-Control": cacheControl,
-          ...(isHtml ? SPA_FRAME_HEADERS : {}),
-          ...validators({ ...info, size: ByteSize.bytes(bytes.byteLength) }),
-        },
-        contentType,
-      });
-    }
     // The request scope closes the handle for GET, HEAD, 304, errors, and cancellation.
     // HEAD still passes through compression, which selects headers without reading the stream.
-    return HttpServerResponse.stream(
-      opened.file === null ? Stream.empty : streamStaticFile(opened.file, fileInfo.size),
-      {
-        headers,
-        contentType,
-        contentLength: Number(fileInfo.size),
-      },
-    );
+    return HttpServerResponse.stream(streamStaticFile(opened.file, fileInfo.size), {
+      headers,
+      contentType,
+      contentLength: Number(fileInfo.size),
+    });
   },
   Effect.catchTags({
     PlatformError: () =>
