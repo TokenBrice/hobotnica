@@ -173,6 +173,8 @@ interface ResolvedCouncilSeat extends CouncilDigestSeat {
   readonly seatIndex: number | null;
   readonly status: AgentStatusDescription;
   readonly hasFullReport: boolean;
+  /** The markdown is a report prefix cut for transport. */
+  readonly isTruncated: boolean;
   readonly headings: ReadonlyArray<MarkdownHeadingAnchor>;
   readonly structuredResult: WireDelegatedStructuredResult | null;
   readonly metaFp: string;
@@ -186,16 +188,21 @@ type HydrationOutcome = "failed" | "empty";
 
 interface HydratedReport {
   readonly text: string | null;
+  readonly textTruncated?: true;
   readonly review: CouncilDigestSeat["review"];
   readonly structuredResult: WireDelegatedStructuredResult | null;
   readonly contentHash: string;
 }
 
-/** Whether the entry omits its report. App-owned runs also refetch for their structured result. */
+function lacksWholeReport(entry: FleetAgentEntry): boolean {
+  return entry.fullResult === null || entry.fullResultTruncated === true;
+}
+
+/** Whether the entry omits or cuts its report. App-owned runs also refetch for their structured result. */
 function omitsReport(entry: FleetAgentEntry, isTerminal: boolean): boolean {
   return (
     entry.turnItemId !== null &&
-    (entry.fullResult === null || (entry.origin === "app_owned" && isTerminal))
+    (lacksWholeReport(entry) || (entry.origin === "app_owned" && isTerminal))
   );
 }
 
@@ -341,9 +348,11 @@ function ReviewDetails({ seat }: { readonly seat: ResolvedCouncilSeat }) {
           ? t("Full review")
           : seat.hasFullReport
             ? t("Full report · Structured findings unavailable")
-            : review.summary
-              ? t("Summary only")
-              : t("Findings unavailable")}
+            : seat.isTruncated
+              ? t("Preview only")
+              : review.summary
+                ? t("Summary only")
+                : t("Findings unavailable")}
       </div>
       {review.findings?.length ? (
         <ul data-review-findings="true" className="divide-y divide-[var(--hairline-subtle)]">
@@ -493,7 +502,7 @@ function resolveJumpTarget(
     const awaitingStructuredFindings =
       hydrationPending &&
       seat.review?.findings == null &&
-      (seat.entry.structuredVerdict !== undefined || seat.entry.fullResult === null);
+      (seat.entry.structuredVerdict !== undefined || lacksWholeReport(seat.entry));
     if (awaitingStructuredFindings) {
       return { status: "wait" };
     }
@@ -512,7 +521,7 @@ function resolveJumpTarget(
     return { status: "wait" };
   }
 
-  if (hydrationPending && seat.entry.fullResult === null) {
+  if (hydrationPending && lacksWholeReport(seat.entry)) {
     return { status: "wait" };
   }
 
@@ -925,6 +934,8 @@ function CouncilSession({
       const review = hydrated?.review ?? readCouncilReview(entry.structuredVerdict);
       const structuredResult = hydrated?.structuredResult ?? null;
       const fullReport = hydrated?.text ?? entry.fullResult;
+      const isTruncated =
+        (hydrated?.text == null ? entry.fullResultTruncated : hydrated.textTruncated) === true;
       const markdown = fullReport ?? review?.summary ?? entry.resultPreview ?? "";
       const contentHash =
         hydrated?.contentHash ??
@@ -939,7 +950,8 @@ function CouncilSession({
         review,
         hasFullReport:
           (review !== undefined && review.findings !== null) ||
-          (fullReport !== null && fullReport.trim() !== review?.summary),
+          (fullReport !== null && !isTruncated && fullReport.trim() !== review?.summary),
+        isTruncated,
         verdict: review?.verdict ?? parseCouncilVerdict(markdown),
         headings: extractMarkdownHeadings(markdown),
         structuredResult,
@@ -1300,7 +1312,7 @@ function CouncilSession({
           savedHeading.normalizedKey,
           savedHeading.id,
         );
-        if (!expected && !(isSeatHydrationPending(seat) && seat.entry.fullResult === null)) {
+        if (!expected && !(isSeatHydrationPending(seat) && lacksWholeReport(seat.entry))) {
           restoredScrollScopeByNodeRef.current.set(containerEl, restoreKey);
           return true;
         }
@@ -1411,6 +1423,8 @@ function CouncilSession({
             if (!isCurrent()) return;
             const item = res.item?.type === "subagent" ? res.item : null;
             const resultText = !item?.resultOmitted && item?.result?.trim() ? item.result : null;
+            const textTruncated =
+              resultText !== null && item?.resultTruncated ? { textTruncated: true as const } : {};
             const review = readCouncilReview(
               item?.structuredVerdict ?? entry.structuredVerdict,
               res.structuredResult,
@@ -1447,6 +1461,7 @@ function CouncilSession({
                 turnItemId: itemId,
                 metaFp,
                 text: resultText,
+                ...textTruncated,
                 review,
                 structuredResult: res.structuredResult ?? null,
               },
@@ -1460,6 +1475,7 @@ function CouncilSession({
               ...Object.fromEntries(Object.entries(prev).filter(([key]) => liveKeys.has(key))),
               [hydrationKey]: {
                 text: resultText,
+                ...textTruncated,
                 review,
                 structuredResult: res.structuredResult ?? null,
                 contentHash,

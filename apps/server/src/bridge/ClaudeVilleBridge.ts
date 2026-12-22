@@ -75,6 +75,9 @@ const PORTRAIT_CACHE_FALLBACK_TTL_MS = 5_000;
 const MIN_BACKOFF_MS = 2_000;
 const MAX_BACKOFF_MS = 30_000;
 const HEARTBEAT_INTERVAL_MS = 5_000;
+// Undici's 4 s default would drop the verified connection between heartbeats. A shorter
+// `Keep-Alive: timeout` from the peer still wins.
+const MIN_KEEP_ALIVE_MS = 15_000;
 const TOKEN_BYTES = 32;
 
 export interface ClaudeVillePortraitStatus {
@@ -384,7 +387,11 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
     const uid = yield* HostProcess.UserId;
     if (verified === undefined || verified.uid !== uid) {
       const replaced = verified?.client;
-      verified = { uid, client: makeVerifiedLoopbackClient(baseUrl, uid, bridgeClosed) };
+      const keepAliveMs = Math.max(MIN_KEEP_ALIVE_MS, heartbeatIntervalMs * 3);
+      verified = {
+        uid,
+        client: makeVerifiedLoopbackClient(baseUrl, uid, bridgeClosed, keepAliveMs),
+      };
       if (replaced !== undefined) yield* Effect.promise(() => replaced.destroy());
     }
     return verified.client;

@@ -2021,6 +2021,7 @@ export interface WireOrchestrationV2Subagent {
   readonly workspace?: WireChildWorkspaceArtifact;
   readonly promptOmitted?: true;
   readonly resultOmitted?: true;
+  readonly resultTruncated?: true;
   readonly remoteChild?: WireOrchestrationV2RemoteTaskChild;
   readonly progress?: string;
   readonly completionWake?: "always" | "group_barrier" | "settled_only" | "wave_barrier";
@@ -3399,6 +3400,7 @@ export interface WireOrchestrationV2SubagentTurnItem {
   readonly toolSource?: WireToolActivitySource;
   readonly promptOmitted?: true;
   readonly resultOmitted?: true;
+  readonly resultTruncated?: true;
   readonly remoteChild?: WireOrchestrationV2RemoteTaskChild;
   readonly progress?: string;
   readonly structuredVerdict?: WireDelegatedVerdict;

@@ -1,4 +1,7 @@
-import type { WireOrchestrationV2FileChangeTurnItem } from "@hobotnica/contracts/cockpitWireTypes";
+import type {
+  WireOrchestrationV2FileChangeTurnItem,
+  WireOrchestrationV2SubagentTurnItem,
+} from "@hobotnica/contracts/cockpitWireTypes";
 import { act } from "react";
 import type { Root } from "react-dom/client";
 import { beforeAll, describe, expect, it, vi } from "vite-plus/test";
@@ -133,5 +136,61 @@ describe("CommandRowExpanded file changes", () => {
       requests[1]!.resolve({ item: { ...revised, diffStr: DIFF.replace("fetched", "revised") } }),
     );
     expect(diff()?.textContent).toContain("const revised = 2;");
+  });
+});
+
+describe("CommandRowExpanded subagent results", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view));
+
+  const { fileName: _file, additions: _additions, deletions: _deletions, ...base } = omitted;
+  const cut: WireOrchestrationV2SubagentTurnItem = {
+    ...base,
+    id: "sub-1",
+    type: "subagent",
+    subagentId: "node-sub",
+    origin: "provider_native",
+    driver: "codex",
+    providerInstanceId: "codex",
+    childThreadId: null,
+    prompt: "Review the patch",
+    result: "First part",
+    resultTruncated: true,
+  };
+  const render = (item: WireOrchestrationV2SubagentTurnItem) =>
+    act(async () => {
+      root.render(
+        <CommandRowExpanded
+          kind="subagent"
+          threadId="thread-source"
+          item={item}
+          projectRoot="/repo"
+          onOpenImage={() => undefined}
+        />,
+      );
+    });
+
+  it("fetches a cut result, says it is cut, and fetches again only after an update", async () => {
+    const getTurnItem = vi.fn().mockResolvedValue({ item: null });
+    useCockpitStore.setState({ getTurnItem });
+    await render(cut);
+    expect(getTurnItem).toHaveBeenCalledExactlyOnceWith("thread-source", "sub-1");
+    expect(container.textContent).toContain("Result (truncated)");
+
+    // Still cut after hydration: over the on-demand cap, so asking again would not help.
+    await render({ ...cut, result: "First part and more" });
+    expect(getTurnItem).toHaveBeenCalledTimes(1);
+    await render({ ...cut, updatedAt: T1 });
+    expect(getTurnItem).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not fetch or mark a whole result", async () => {
+    const getTurnItem = vi.fn().mockResolvedValue({ item: null });
+    useCockpitStore.setState({ getTurnItem });
+    const { resultTruncated: _cut, ...whole } = cut;
+    await render(whole);
+    expect(getTurnItem).not.toHaveBeenCalled();
+    expect(container.textContent).not.toContain("truncated");
   });
 });

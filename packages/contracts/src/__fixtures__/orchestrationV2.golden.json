@@ -504,6 +504,7 @@
                 "createdAt": "2026-06-20T12:05:00.000Z"
               }
             ],
+            "latestVisibleMessage": null,
             "latestUserMessageAt": "2026-06-20T12:01:00.000Z",
             "latestUserAuthoredMessageAt": "2026-06-20T12:01:00.000Z",
             "hasActionableProposedPlan": true,
@@ -629,6 +630,7 @@
             "pendingRuntimeRequest": null,
             "activeSubagentCount": 0,
             "pendingOperatorActionCount": 0,
+            "latestVisibleMessage": null,
             "latestUserMessageAt": "2026-06-20T12:01:00.000Z",
             "hasActionableProposedPlan": false,
             "pendingBackgroundTasks": [],
@@ -939,6 +941,7 @@
             "createdAt": "2026-06-20T12:05:00.000Z"
           }
         ],
+        "latestVisibleMessage": null,
         "latestUserMessageAt": "2026-06-20T12:01:00.000Z",
         "latestUserAuthoredMessageAt": "2026-06-20T12:01:00.000Z",
         "hasActionableProposedPlan": true,
@@ -1133,6 +1136,7 @@
               "createdAt": "2026-06-20T12:05:00.000Z"
             }
           ],
+          "latestVisibleMessage": null,
           "latestUserMessageAt": "2026-06-20T12:01:00.000Z",
           "latestUserAuthoredMessageAt": "2026-06-20T12:01:00.000Z",
           "hasActionableProposedPlan": true,
@@ -1258,6 +1262,7 @@
           "pendingRuntimeRequest": null,
           "activeSubagentCount": 0,
           "pendingOperatorActionCount": 0,
+          "latestVisibleMessage": null,
           "latestUserMessageAt": "2026-06-20T12:01:00.000Z",
           "hasActionableProposedPlan": false,
           "pendingBackgroundTasks": [],
@@ -3715,7 +3720,8 @@
             "result": "Workflow passed with zero schema mismatches.",
             "startedAt": "2026-06-20T12:02:00.000Z",
             "completedAt": "2026-06-20T12:03:00.000Z",
-            "updatedAt": "2026-06-20T12:03:00.000Z"
+            "updatedAt": "2026-06-20T12:03:00.000Z",
+            "resultTruncated": true
           }
         }
       },
@@ -4254,7 +4260,8 @@
             "providerInstanceId": "claudeAgent",
             "childThreadId": null,
             "prompt": "Run multi-phase fixture verification workflow",
-            "result": "Workflow passed with zero schema mismatches."
+            "result": "Workflow passed with zero schema mismatches.",
+            "resultTruncated": true
           }
         }
       },
@@ -7304,6 +7311,7 @@
               "createdAt": "2026-06-20T12:05:00.000Z"
             }
           ],
+          "latestVisibleMessage": null,
           "latestUserMessageAt": "2026-06-20T12:01:00.000Z",
           "latestUserAuthoredMessageAt": "2026-06-20T12:01:00.000Z",
           "hasActionableProposedPlan": true,

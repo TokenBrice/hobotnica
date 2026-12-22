@@ -1839,6 +1839,7 @@ export function shellFromState(input: {
     ...(input.state.pendingOperatorActions.length > 0
       ? { pendingOperatorActions: input.state.pendingOperatorActions }
       : {}),
+    latestVisibleMessage: null,
     latestUserMessageAt: input.state.latestUserMessageAt,
     latestUserAuthoredMessageAt: input.state.latestUserAuthoredMessageAt,
     hasActionableProposedPlan: input.state.hasActionableProposedPlan,

@@ -1079,6 +1079,12 @@ export type OrchestrationV2SubagentWorkflow = typeof OrchestrationV2SubagentWork
 const DedupedBodyMarker = Schema.optionalKey(Schema.Literal(true));
 
 /**
+ * Wire-only: `result` is a prefix cut at the transport cap. `orchestration.getTurnItem` returns
+ * more of it, still marked when it exceeds that larger cap too. Travels with a deduped body.
+ */
+const TruncatedBodyMarker = Schema.optionalKey(Schema.Literal(true));
+
+/**
  * Where an app-owned task runs when it runs in a linked environment instead
  * of in a child thread here: that environment and the ordinary thread it runs
  * as there. Such a task has no `childThreadId`.
@@ -1199,6 +1205,7 @@ export const OrchestrationV2Subagent = Schema.Struct({
   /** Same as this subagent's previous record on this stream: its snapshot or `subagent.updated`. */
   promptOmitted: DedupedBodyMarker,
   resultOmitted: DedupedBodyMarker,
+  resultTruncated: TruncatedBodyMarker,
 });
 export type OrchestrationV2Subagent = typeof OrchestrationV2Subagent.Type;
 
@@ -2239,6 +2246,7 @@ export const OrchestrationV2TurnItem = makeOrchestrationV2TurnItem(Schema.DateTi
     /** Same as the prompt and result of subagent `subagentId`. */
     promptOmitted: DedupedBodyMarker,
     resultOmitted: DedupedBodyMarker,
+    resultTruncated: TruncatedBodyMarker,
   }),
 });
 export type OrchestrationV2TurnItem = typeof OrchestrationV2TurnItem.Type;
@@ -2769,7 +2777,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
       Schema.isMaxLength(SHELL_PENDING_OPERATOR_ACTIONS_MAX_ITEMS),
     ),
   ),
-  /** Only older servers send this; current ones leave it out. */
+  /** Always null from current servers: clients that predate the optional key fail without it. */
   latestVisibleMessage: Schema.optionalKey(
     Schema.NullOr(OrchestrationV2LatestVisibleMessageSummary),
   ),

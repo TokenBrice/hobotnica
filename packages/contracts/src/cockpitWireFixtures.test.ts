@@ -575,6 +575,7 @@ function buildCockpitWireGoldenFixtures() {
         createdAt: DateTime.formatIso(T5),
       },
     ],
+    latestVisibleMessage: null,
     latestUserMessageAt: T1,
     latestUserAuthoredMessageAt: T1,
     hasActionableProposedPlan: true,
@@ -688,6 +689,7 @@ function buildCockpitWireGoldenFixtures() {
     pendingRuntimeRequest: null,
     activeSubagentCount: 0,
     pendingOperatorActionCount: 0,
+    latestVisibleMessage: null,
     latestUserMessageAt: T1,
     hasActionableProposedPlan: false,
     pendingBackgroundTasks: [],
@@ -1462,6 +1464,7 @@ function buildCockpitWireGoldenFixtures() {
       durationMs: 2_500,
     },
     result: "Workflow passed with zero schema mismatches.",
+    resultTruncated: true,
     startedAt: T2,
     completedAt: T3,
     updatedAt: T3,
@@ -1727,6 +1730,7 @@ function buildCockpitWireGoldenFixtures() {
     childThreadId: null,
     prompt: subagentProviderNative.prompt,
     result: subagentProviderNative.result,
+    resultTruncated: true,
   };
 
   const turnItemTodoList: OrchestrationV2TurnItem = {

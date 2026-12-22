@@ -131,19 +131,30 @@ export function makeVerifiedLoopbackClient(
   origin: string,
   expectedUid: number | undefined,
   signal: AbortSignal,
+  keepAliveTimeout: number,
 ) {
-  const connect = buildConnector({ signal, port: 80 });
   return new Client(origin, {
-    connect: (options, callback) =>
+    keepAliveTimeout,
+    connect: (options, callback) => {
+      // net.connect keeps its abort listener for the socket's life, so the long-lived signal is
+      // linked only until this attempt settles. The client owns the socket from then on.
+      const attempt = new AbortController();
+      const abort = () => attempt.abort(signal.reason);
+      if (signal.aborted) abort();
+      else signal.addEventListener("abort", abort, { once: true });
+      const settled = () => signal.removeEventListener("abort", abort);
+      const connect = buildConnector({ signal: attempt.signal, port: 80 });
       connect(options, (error, socket) => {
         if (error !== null) {
+          settled();
           callback(error, null);
           return;
         }
         // Undici can only write HTTP bytes after this callback receives the socket.
         void verifyLoopbackPeerUid(socket, expectedUid, (path) =>
-          NodeFS.createReadStream(path, { signal }),
+          NodeFS.createReadStream(path, { signal: attempt.signal }),
         ).then((verified) => {
+          settled();
           if (!verified || signal.aborted || socket.destroyed) {
             socket.destroy();
             callback(new Error("ClaudeVille TCP peer UID could not be verified"), null);
@@ -151,6 +162,7 @@ export function makeVerifiedLoopbackClient(
           }
           callback(null, socket);
         });
-      }),
+      });
+    },
   });
 }

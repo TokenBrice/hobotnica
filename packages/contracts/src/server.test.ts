@@ -1,5 +1,5 @@
 import * as Schema from "effect/Schema";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { ExecutionEnvironmentDescriptor } from "./environment.ts";
 import {
@@ -97,6 +97,29 @@ describe("provider status delta workspace snapshots", () => {
     );
     // Clients read an absent field as unchanged, so a removal has to be explicit.
     expect(delta(held, without)?.workspaceSnapshots).toEqual([]);
+  });
+
+  it("are compared without serializing them, and still travel when only a flag changes", () => {
+    const copy = decodeServerProvider({ ...baseProviderSnapshot, workspaceSnapshots: [snapshot] });
+    // Same lists as `held`, so any serialization seen here is of the snapshots.
+    const same = { ...held, workspaceSnapshots: copy.workspaceSnapshots! };
+    const pending = {
+      ...held,
+      workspaceSnapshots: held.workspaceSnapshots!.map((entry) => ({
+        ...entry,
+        modelsPending: true,
+      })),
+    };
+    const stringify = vi.spyOn(JSON, "stringify");
+    try {
+      const [unchanged] = serverProviderDeltas([held], [same]);
+      const [flagged] = serverProviderDeltas([held], [pending]);
+      expect(stringify).not.toHaveBeenCalled();
+      expect(unchanged).not.toHaveProperty("workspaceSnapshots");
+      expect(flagged?.workspaceSnapshots).toEqual(pending.workspaceSnapshots);
+    } finally {
+      stringify.mockRestore();
+    }
   });
 });
 

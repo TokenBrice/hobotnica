@@ -317,6 +317,7 @@ export default {
   "Copy tool output": "Копирај излаз алата",
   Brief: "Задатак",
   Result: "Резултат",
+  "Result (truncated)": "Резултат (скраћен)",
   "Diff View": "Приказ разлика",
   "Loading diff...": "Учитавање разлика...",
   "Failed to load diff": "Учитавање разлика није успело",

@@ -109,8 +109,13 @@ function subagentBodiesForWire(
   return {
     prompt: truncateDetail(subagent.prompt) ?? "",
     progress: truncateDetail(subagent.progress),
-    result: subagent.result === null ? null : (truncateDetail(subagent.result) ?? null),
+    ...subagentResultForWire(subagent.result, MAX_DETAIL_STRING_BYTES),
   };
+}
+
+function subagentResultForWire(value: string | null, maxBytes: number) {
+  const result = truncateDetail(value ?? undefined, maxBytes) ?? null;
+  return { result, ...(result === value ? {} : { resultTruncated: true as const }) };
 }
 
 export function projectTurnItemForWire(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
@@ -222,8 +227,7 @@ export function projectTurnItemForDetail(item: OrchestrationV2TurnItem): Orchest
         ...item,
         prompt: truncateDetail(item.prompt, MAX_ON_DEMAND_BYTES) ?? "",
         progress: truncateDetail(item.progress, MAX_ON_DEMAND_BYTES),
-        result:
-          item.result === null ? null : (truncateDetail(item.result, MAX_ON_DEMAND_BYTES) ?? null),
+        ...subagentResultForWire(item.result, MAX_ON_DEMAND_BYTES),
       };
     case "file_change":
       return {

@@ -22,6 +22,8 @@ export interface CachedCouncilReport {
   readonly contentHash: string;
   readonly charSize: number;
   readonly text: string | null;
+  /** `text` is still a prefix: the report exceeds even the on-demand transport cap. */
+  readonly textTruncated?: true;
   readonly review: CouncilDigestSeat["review"];
   readonly structuredResult: WireDelegatedStructuredResult | null;
 }

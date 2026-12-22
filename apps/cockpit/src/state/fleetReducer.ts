@@ -77,6 +77,8 @@ export interface FleetAgentEntry {
   readonly promptPreview: string;
   readonly resultPreview: string | null;
   readonly fullResult: string | null;
+  /** `fullResult` is a prefix cut for transport; `getTurnItem` returns more of it. */
+  readonly fullResultTruncated?: true;
   readonly structuredVerdict?: WireDelegatedVerdict;
   readonly turnItemId: string | null;
   readonly turnItemSettled?: boolean;
@@ -951,13 +953,10 @@ function deriveFleetAgents(
     const failureClass =
       nonEmptyString(telemetry?.failureClass) ?? nonEmptyString(summary?.failureClass) ?? null;
 
-    const rawFullResult =
-      (proj !== null && !proj.resultOmitted && nonEmptyString(proj.result) !== null
-        ? proj.result
-        : null) ??
-      (turnItem !== null && !turnItem.resultOmitted && nonEmptyString(turnItem.result) !== null
-        ? turnItem.result
-        : null);
+    const resultSource = [proj, turnItem].find(
+      (source) => source && !source.resultOmitted && nonEmptyString(source.result) !== null,
+    );
+    const rawFullResult = resultSource?.result ?? null;
 
     const promptPreview =
       nonEmptyString(summary?.promptPreview) ??
@@ -1046,6 +1045,7 @@ function deriveFleetAgents(
       promptPreview,
       resultPreview,
       fullResult: rawFullResult,
+      ...(resultSource?.resultTruncated ? { fullResultTruncated: true as const } : {}),
       ...(turnItem?.structuredVerdict === undefined
         ? {}
         : { structuredVerdict: turnItem.structuredVerdict }),

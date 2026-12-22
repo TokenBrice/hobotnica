@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
 import { AcpRegistryUrlAuthAction } from "./acpRegistry.ts";
 import { ExecutionEnvironmentDescriptor } from "./environment.ts";
@@ -326,6 +327,30 @@ export type ServerProviderDelta = typeof ServerProviderDelta.Type;
 const sameJson = (left: unknown, right: unknown) =>
   left === right || JSON.stringify(left) === JSON.stringify(right);
 
+type WorkspaceSnapshots = ServerProvider["workspaceSnapshots"];
+
+/**
+ * Rescans change `checkedAt`, but a pending flag can change without it, so matching metadata still
+ * needs the full comparison. `Equal` caches hashes per object, so lists kept from the last
+ * broadcast are not walked again.
+ */
+const sameWorkspaceSnapshots = (left: WorkspaceSnapshots, right: WorkspaceSnapshots) =>
+  left === right ||
+  (left !== undefined &&
+    right !== undefined &&
+    left.length === right.length &&
+    left.every((snapshot, index) => {
+      const other = right[index]!;
+      return (
+        snapshot === other ||
+        (snapshot.cwd === other.cwd &&
+          snapshot.checkedAt === other.checkedAt &&
+          snapshot.slashCommands.length === other.slashCommands.length &&
+          snapshot.skills.length === other.skills.length &&
+          Equal.equals(snapshot, other))
+      );
+    }));
+
 /**
  * Leaves each provider's models, slash commands, skills, and workspace snapshots out when
  * `previous` has the same.
@@ -345,7 +370,7 @@ export function serverProviderDeltas(
       ...(sameJson(base.slashCommands, slashCommands) ? {} : { slashCommands }),
       ...(sameJson(base.skills, skills) ? {} : { skills }),
       // Readers keep the snapshots they hold when none arrive, so removed ones travel as empty.
-      ...(sameJson(base.workspaceSnapshots, workspaceSnapshots)
+      ...(sameWorkspaceSnapshots(base.workspaceSnapshots, workspaceSnapshots)
         ? {}
         : { workspaceSnapshots: workspaceSnapshots ?? [] }),
     };

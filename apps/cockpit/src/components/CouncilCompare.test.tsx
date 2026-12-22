@@ -300,6 +300,59 @@ describe("CouncilCompare whole-round digest", () => {
     },
   );
 
+  it.each([
+    { origin: "provider_native", stillCut: false },
+    { origin: "provider_native", stillCut: true },
+    { origin: "app_owned", stillCut: false },
+    { origin: "app_owned", stillCut: true },
+  ] as const)(
+    "fetches the rest of a cut $origin report (still cut on demand: $stillCut)",
+    async ({ origin, stillCut }) => {
+      const id = SEAT_IDS[0];
+      const prefix = "## Summary\nLooks fine so far.";
+      const subagent = { ...makeSubagent(id, prefix), origin, resultTruncated: true as const };
+      const item = {
+        ...makeTurnItem(subagent),
+        status: "completed" as const,
+        completedAt: T0,
+        result: prefix,
+        resultTruncated: true as const,
+      };
+      const { resultTruncated: _cut, ...wholeItem } = item;
+      const fetched = {
+        ...(stillCut ? item : wholeItem),
+        result: `${prefix}\n\n## Blockers\n- Trailing blocker drops the queue.`,
+      };
+      const request = Promise.withResolvers<{ item: WireOrchestrationV2SubagentTurnItem }>();
+      const getTurnItem = vi.fn().mockReturnValue(request.promise);
+      useCockpitStore.setState({
+        getTurnItem,
+        activeThreadId: THREAD_ID,
+        compareOpen: true,
+        compareSeatKeysByThreadId: { [THREAD_ID]: [id] },
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId: THREAD_ID,
+          projection: { ...makeRoundProjection([subagent]), turnItems: [item] },
+        },
+      });
+      await act(async () =>
+        root.render(<CouncilCompare threadId={THREAD_ID} defaultViewMode="columns" />),
+      );
+      expect(getTurnItem).toHaveBeenCalledExactlyOnceWith(THREAD_ID, item.id);
+      expect(container.textContent).toContain("Looks fine so far.");
+      expect(container.textContent).toContain("Preview only");
+
+      await act(async () => request.resolve({ item: fetched }));
+      expect(container.textContent).toContain("Trailing blocker drops the queue.");
+      expect(container.textContent?.includes("Preview only")).toBe(stillCut);
+      expect(getTurnItem).toHaveBeenCalledTimes(1);
+      const digest = await copyWholeRoundDigest(container);
+      expect(digest).toContain(stillCut ? "0 full reports" : "1 full report");
+      expect(digest).toContain("Trailing blocker drops the queue.");
+    },
+  );
+
   it("counts an available Markdown report independently of a custom verdict-only result", async () => {
     const id = SEAT_IDS[0];
     const subagent = makeSubagent(id, "## Blockers\n- Do not drop the queued draft.");

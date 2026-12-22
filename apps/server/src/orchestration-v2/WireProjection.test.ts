@@ -13,6 +13,7 @@ import {
   TurnItemId,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2StoredEvent,
+  type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadStreamItem,
   OrchestrationV2TurnItem,
@@ -31,6 +32,7 @@ import {
   projectStoredEventForWire,
 } from "./WireProjection.ts";
 import { threadShellFromProjection } from "./testkit/threadShellOracle.ts";
+import { restoreTurnItemBodies } from "@hobotnica/shared/orchestrationV2DedupedBodies";
 import { MAX_TOOL_OUTPUT_IMAGES, toolOutputImages } from "@hobotnica/shared/toolOutput";
 import { events, messageFixture, subagentFixture } from "./testkit/OrchestrationBuilders.ts";
 
@@ -155,7 +157,7 @@ describe("orchestration V2 wire projection", () => {
 
     const shell = threadShellFromProjection(projection);
 
-    expect(shell).not.toHaveProperty("latestVisibleMessage");
+    expect(shell.latestVisibleMessage).toBeNull();
     expect(JSON.stringify(shell).length).toBeLessThan(2_000);
   });
 
@@ -539,8 +541,29 @@ describe("live body deduper", () => {
           promptOmitted: true,
           result: null,
           resultOmitted: true,
+          resultTruncated: true,
         });
       }
+      expect(payloadOf(recordItem!)).toMatchObject({ resultTruncated: true });
+      // The client copies the cut body back from the record, and the item stays marked as cut.
+      const record32k = payloadOf(recordItem!) as OrchestrationV2Subagent;
+      const restored = restoreTurnItemBodies(payloadOf(itemItem!) as OrchestrationV2TurnItem, {
+        messageText: () => undefined,
+        subagent: () => record32k,
+      });
+      expect(restored).toMatchObject({ result: record32k.result, resultTruncated: true });
+      expect(restored).not.toHaveProperty("resultOmitted");
+      // Projecting a cut body again must not drop the mark.
+      expect(projectTurnItemForWire(restored)).toMatchObject({ resultTruncated: true });
+      // On demand it is whole, and marked again only past the larger cap.
+      const detail = projectTurnItemForDetail(turnItem);
+      expect(detail).toMatchObject({ result: record.result });
+      expect(detail).not.toHaveProperty("resultTruncated");
+      expect(
+        projectTurnItemForDetail({ ...turnItem, result: "r".repeat(300_000) } as typeof turnItem),
+      ).toMatchObject({ resultTruncated: true });
+      const small = projectTurnItemForWire({ ...turnItem, result: "short" } as typeof turnItem);
+      expect(small).not.toHaveProperty("resultTruncated");
     },
   );
 });

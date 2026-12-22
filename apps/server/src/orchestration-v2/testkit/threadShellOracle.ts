@@ -268,6 +268,7 @@ export function threadShellFromProjection(
     ...(pendingOperatorActions.actions.length > 0
       ? { pendingOperatorActions: pendingOperatorActions.actions }
       : {}),
+    latestVisibleMessage: null,
     latestUserMessageAt: latestUserMessage?.updatedAt ?? null,
     latestUserAuthoredMessageAt,
     hasActionableProposedPlan: projection.plans.some(

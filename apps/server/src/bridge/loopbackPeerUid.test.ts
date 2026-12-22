@@ -1,6 +1,13 @@
-import { assert, it } from "@effect/vitest";
+import * as NodeEvents from "node:events";
+import * as NodeHttp from "node:http";
+import type * as NodeNet from "node:net";
 
-import { verifyLoopbackPeerUid } from "./loopbackPeerUid.ts";
+import { assert, it } from "@effect/vitest";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
+import * as Effect from "effect/Effect";
+import type * as Undici from "undici";
+
+import { makeVerifiedLoopbackClient, verifyLoopbackPeerUid } from "./loopbackPeerUid.ts";
 
 const uid = 1000;
 const ipv4 = "0100007F";
@@ -187,4 +194,78 @@ it("stops reading when a single TCP row exceeds the byte budget", async () => {
   );
   assert.isFalse(verified);
   assert.isFalse(reachedEnd);
+});
+
+it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+  "leaves no abort listener on the bridge signal after each reconnect",
+  () =>
+    Effect.gen(function* () {
+      const owner = yield* HostProcess.UserId;
+      let connections = 0;
+      const server = yield* Effect.acquireRelease(
+        Effect.promise(async () => {
+          const listening = NodeHttp.createServer((_request, response) => {
+            response.setHeader("connection", "close");
+            response.end("ok");
+          });
+          listening.on("connection", () => (connections += 1));
+          await new Promise<void>((resolve) => listening.listen(0, "127.0.0.1", resolve));
+          return listening;
+        }),
+        (listening) =>
+          Effect.promise(() => new Promise<void>((resolve) => listening.close(() => resolve()))),
+      );
+      const { port } = server.address() as NodeNet.AddressInfo;
+      // @effect-diagnostics-next-line abortControllerInEffect:off -- The test inspects listeners on the raw signal and aborts it by hand.
+      const closed = new AbortController();
+      const listeners = () => NodeEvents.getEventListeners(closed.signal, "abort").length;
+      const makeClient = (expected: number | undefined) =>
+        makeVerifiedLoopbackClient(`http://127.0.0.1:${port}`, expected, closed.signal, 15_000);
+      const get = (client: Undici.Client) =>
+        client.request({ method: "GET", path: "/" }).then(({ body }) => body.text());
+
+      const client = makeClient(owner);
+      const stranger = makeClient((owner ?? 0) + 1);
+      yield* Effect.promise(async () => {
+        for (let attempt = 1; attempt <= 3; attempt += 1) {
+          assert.equal(await get(client), "ok");
+          assert.equal(connections, attempt);
+          assert.equal(listeners(), 0);
+        }
+        // A rejected peer settles the attempt too.
+        assert.isTrue(
+          await get(stranger).then(
+            () => false,
+            () => true,
+          ),
+        );
+        assert.equal(listeners(), 0);
+
+        // A closed bridge still stops new connections.
+        closed.abort();
+        assert.isTrue(
+          await get(client).then(
+            () => false,
+            () => true,
+          ),
+        );
+        await Promise.all([client.destroy(), stranger.destroy()]);
+      });
+    }).pipe(Effect.scoped),
+);
+
+it("keeps an idle connection for the requested time instead of Undici's 4 s default", async () => {
+  const client = makeVerifiedLoopbackClient(
+    "http://127.0.0.1:1",
+    uid,
+    new AbortController().signal,
+    15_000,
+  );
+  // Undici exposes the resolved option only under this symbol.
+  const symbol = Object.getOwnPropertySymbols(client).find(
+    ({ description }) => description === "default keep alive timeout",
+  );
+  assert.isDefined(symbol);
+  assert.equal(Reflect.get(client, symbol!), 15_000);
+  await client.destroy();
 });

@@ -638,11 +638,13 @@ function SubagentExpanded({
   const t = useT("timeline");
   const getTurnItem = useCockpitStore((state) => state.getTurnItem);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- hydrates omitted subagent prompt/result on demand when expanded
+  const needsBodies = item.promptOmitted || item.resultOmitted || item.resultTruncated;
+  const missingRevision = needsBodies ? item.updatedAt : null;
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- hydrates omitted or cut subagent bodies on demand when expanded, again after each update
   useEffect(() => {
-    if (!item.promptOmitted && !item.resultOmitted) return;
+    if (missingRevision === null) return;
     void getTurnItem(threadId, item.id).catch(() => undefined);
-  }, [getTurnItem, item.id, item.promptOmitted, item.resultOmitted, threadId]);
+  }, [getTurnItem, item.id, missingRevision, threadId]);
 
   return (
     <div className={`${EXPANDED_PANEL_CLASS} space-y-2 text-xs`}>
@@ -675,7 +677,7 @@ function SubagentExpanded({
           }
         >
           <p className="mb-1 text-2xs font-medium tracking-wider text-[var(--ink-muted)] uppercase">
-            {t("Result")}
+            {item.resultTruncated ? t("Result (truncated)") : t("Result")}
           </p>
           <div className="bg-transparent text-xs text-[var(--ink-primary)]">
             <MarkdownContent
