@@ -591,6 +591,36 @@ it.effect("html_preview looks for read-only callers and saves only for writable 
   }).pipe(Effect.provide(layerHtmlPreviewTest)),
 );
 
+it.effect("preview_snapshot saves only for a live caller that may write", () =>
+  Effect.gen(function* () {
+    yield* serveSnapshots("mcp-snapshot-access", snapshotResult);
+    const readOnly = { ...invocation, workspaceAccess: "read_only" as const };
+    const look = yield* callTool("preview_snapshot", {}, readOnly);
+    expect(look.isError).toBe(false);
+
+    const refused = yield* callTool("preview_snapshot", { save: true }, readOnly);
+    expect(refused.isError).toBe(true);
+    expect(JSON.stringify(refused.content)).toContain("read-only workspace access");
+
+    // The thread now runs on another provider instance, so this credential is stale.
+    const stale = {
+      ...invocation,
+      thread: { ...invocation.thread, providerInstanceId: ProviderInstanceId.make("claude") },
+    };
+    const inactive = yield* callTool("preview_snapshot", { save: true }, stale);
+    expect(inactive.isError).toBe(true);
+    expect(JSON.stringify(inactive.content)).toContain("no longer owns an active thread run");
+
+    const config = yield* ServerConfig.ServerConfig;
+    const fileSystem = yield* FileSystem.FileSystem;
+    expect(yield* fileSystem.exists(config.browserArtifactsDir)).toBe(false);
+
+    const saved = yield* callTool("preview_snapshot", { save: true });
+    expect(saved.isError).toBe(false);
+    expect(saved.structuredContent).toHaveProperty("screenshotPath");
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("refuses preview tools to a client outside a thread before they run", () =>
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
@@ -2839,4 +2869,50 @@ it.effect(
         expect(launched).toHaveLength(1);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("answers 413 to an /mcp body over the limit, with or without a declared length", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const layerServer = McpHttpServer.layerMcpTransport(Layer.empty).pipe(
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(
+          Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+            resolve: (token) => Effect.succeed(token === "valid" ? invocation : undefined),
+          }),
+        ),
+      );
+      yield* HttpRouter.serve(layerServer, { disableListenLog: true, disableLogger: true }).pipe(
+        Layer.build,
+      );
+      const httpClient = yield* HttpClient.HttpClient;
+      const post = (body: HttpBody.HttpBody, token = "valid") =>
+        httpClient
+          .post("/mcp", {
+            headers: {
+              accept: "application/json, text/event-stream",
+              authorization: `Bearer ${token}`,
+            },
+            body,
+          })
+          .pipe(Effect.map(({ status }) => status));
+      const initialize = (padding: number) =>
+        `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"${"x".repeat(padding)}","version":"1.0.0"}}}`;
+      const chunked = (bytes: number) =>
+        HttpBody.stream(
+          Stream.range(1, Math.ceil(bytes / 65_536)).pipe(
+            Stream.map(() => new Uint8Array(65_536).fill(32)),
+          ),
+          "application/json",
+        );
+      const limit = McpHttpServer.MCP_MAX_BODY_BYTES;
+
+      // Larger than any valid wave: 2 MB of briefs plus escaping.
+      expect(yield* post(HttpBody.text(initialize(12_000_000), "application/json"))).toBe(200);
+      expect(yield* post(HttpBody.text(initialize(limit), "application/json"))).toBe(413);
+      expect(yield* post(chunked(limit + 1))).toBe(413);
+      // An unusable credential is refused before its body is considered.
+      expect(yield* post(HttpBody.text(initialize(limit), "application/json"), "bad")).toBe(401);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

@@ -10,9 +10,13 @@ Hobotnica enforces a local, loopback-only trust boundary by default. See
   `HOBOTNICA_ALLOW_NON_LOOPBACK=1` is explicitly set.
 - **Request-level loopback guard.** [`LoopbackGuard.ts`](../../apps/server/src/security/LoopbackGuard.ts)
   checks every HTTP and WebSocket request:
-  - Rejects non-loopback peer addresses (`403`) unless `HOBOTNICA_ALLOW_NON_LOOPBACK=1`.
+  - Rejects non-loopback peer addresses (`403`) unless `HOBOTNICA_ALLOW_NON_LOOPBACK=1`. `/mcp`,
+    `/api/cockpit/focus`, and the bridge routes reject them even then.
   - Requires a loopback `Host` header matching the server's bound port (or configured dev ports),
-    rejecting DNS-rebinding attempts with `421 Misdirected Request`.
+    rejecting DNS-rebinding attempts with `421 Misdirected Request`. The non-loopback opt-in adds
+    only the IP literal the server is bound to (for a wildcard bind, each current local interface
+    address) to the accepted `Host` and `Origin` values. Hostnames stay refused, because a rebound
+    name is exactly what a malicious page would send.
   - Validates `Origin` against allowed loopback origins (plus `HOBOTNICA_DEV_ALLOWED_ORIGINS` in
     dev), rejecting `null` origins and requiring `Origin` on cookie-authenticated WebSocket
     upgrades and mutating HTTP methods.
@@ -53,6 +57,9 @@ evaluates bearer credentials. Inside-thread agents use per-session credentials f
 visibility annotations, and exposure rules are owned by
 [Authoring MCP tools](./08_mcp-tools.md); the principals and their limits by
 [SECURITY.md](../../SECURITY.md#principals).
+
+After authentication, a `POST /mcp` body over 16 MiB gets `413`. The limit is higher than the 1 MiB
+of other API routes because a valid `delegate_wave` call carries 2 MB of briefs before JSON escaping.
 
 ## Worktree setup scripts and Git push-hook approvals
 

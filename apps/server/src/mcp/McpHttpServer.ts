@@ -1,3 +1,4 @@
+import * as ByteSize from "effect/ByteSize";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -16,7 +17,13 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import type * as Types from "effect/Types";
 import { AiError, McpProtocol, McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
-import { HttpBody, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import {
+  HttpBody,
+  HttpIncomingMessage,
+  HttpRouter,
+  HttpServerRequest,
+  HttpServerResponse,
+} from "effect/http";
 import {
   EnvironmentId,
   OrchestratorMcpFailure,
@@ -270,6 +277,27 @@ const isUndefinedNotification = Effect.fnUntraced(function* (
   );
 });
 
+// Other API routes stop at 1 MiB. A valid wave carries 2 MB of briefs, which JSON escaping can
+// grow sixfold.
+export const MCP_MAX_BODY_BYTES = 16 * 1024 * 1024;
+
+/** Reads the body, which the request caches, so an oversized one is a 413 and not a parse error. */
+const exceedsBodyLimit = (request: HttpServerRequest.HttpServerRequest) =>
+  request.method !== "POST"
+    ? Effect.succeed(false)
+    : Number(request.headers["content-length"]) > MCP_MAX_BODY_BYTES
+      ? Effect.succeed(true)
+      : request.text.pipe(
+          Effect.provideService(
+            HttpIncomingMessage.MaxBodySize,
+            ByteSize.bytes(MCP_MAX_BODY_BYTES),
+          ),
+          Effect.as(false),
+          Effect.catch(({ reason }) =>
+            Effect.succeed(reason._tag === "RequestParseError" && reason.reason === "BodyTooLarge"),
+          ),
+        );
+
 const makeMcpAuthMiddleware = Effect.gen(function* () {
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
   const localAuth = yield* Effect.serviceOption(LocalAuth.LocalAuth);
@@ -430,6 +458,15 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     }
     const admitted = yield* authenticateRequest(request);
     if (HttpServerResponse.isHttpServerResponse(admitted)) return admitted;
+    if (yield* exceedsBodyLimit(request)) {
+      return HttpServerResponse.jsonUnsafe(
+        {
+          error: "body_too_large",
+          message: `An MCP request body may hold at most ${MCP_MAX_BODY_BYTES} bytes.`,
+        },
+        { status: 413, headers: { "cache-control": "no-store" } },
+      );
+    }
     if (yield* isUndefinedNotification(request)) return HttpServerResponse.empty({ status: 202 });
     const exposureHeader = request.headers[MCP_TOOL_EXPOSURE_HEADER];
     const exposure = admitted.toolExposure;

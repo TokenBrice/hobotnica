@@ -136,6 +136,26 @@ const decodeActInput = Record.map(PreviewAutomationActInputs, (schema) =>
 const isViewportPreset = Schema.is(PreviewViewportPresetId);
 const decodeViewportResize = Schema.decodeUnknownEffect(PreviewAutomationResizeInput);
 
+const takeSnapshot = (
+  input:
+    | (PreviewAutomationSnapshotInput & {
+        readonly tabId?: PreviewTabId | undefined;
+        readonly includeImage?: boolean | undefined;
+        readonly save?: boolean | undefined;
+      })
+    | undefined,
+) => {
+  const { includeImage, save, ...operationInput } = input ?? {};
+  const sections = operationInput.sections ?? defaultSnapshotSections(operationInput);
+  // The saved file is for people, so it keeps the resolution the agent's image is capped below.
+  return invokeTargeted<PreviewAutomationSnapshot | PreviewAutomationSnapshotMetadata>("snapshot", {
+    ...operationInput,
+    sections,
+    ...(save === true ? { fullScreenshot: true } : {}),
+    ...(includeImage === true || save === true ? {} : { pixelsRequired: false }),
+  });
+};
+
 const handlers = {
   preview_dialog: McpToolAccess.actsAsCaller((input) =>
     invokeTargeted<PreviewAutomationStatus>("dialog", input),
@@ -182,20 +202,12 @@ const handlers = {
       );
     }),
   ),
-  preview_snapshot: McpToolAccess.readsAsCaller((input) => {
-    const { includeImage, save, ...operationInput } = input ?? {};
-    const sections = operationInput.sections ?? defaultSnapshotSections(operationInput);
-    // The saved file is for people, so it keeps the resolution the agent's image is capped below.
-    return invokeTargeted<PreviewAutomationSnapshot | PreviewAutomationSnapshotMetadata>(
-      "snapshot",
-      {
-        ...operationInput,
-        sections,
-        ...(save === true ? { fullScreenshot: true } : {}),
-        ...(includeImage === true || save === true ? {} : { pixelsRequired: false }),
-      },
-    );
-  }),
+  // Saving writes a file, so it needs a live caller that may write.
+  preview_snapshot: McpToolAccess.either(
+    (input) => input?.save === true,
+    McpToolAccess.actsAsCaller(takeSnapshot),
+    McpToolAccess.readsAsCaller(takeSnapshot),
+  ),
   preview_act: McpToolAccess.actsAsCaller(({ action, snapshot, ...input }) =>
     decodeActInput[action](input).pipe(
       Effect.mapError(

@@ -1,3 +1,12 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Reads the interface addresses a wildcard bind serves.
+import * as NodeNet from "node:net";
+import * as NodeOS from "node:os";
+
+import {
+  formatHostForUrl,
+  isLocalLoopbackHost,
+  isWildcardHost,
+} from "@hobotnica/shared/hostClassification";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -28,7 +37,12 @@ export interface LoopbackGuardPolicy {
   readonly port: number;
   readonly allowedDevPorts?: ReadonlyArray<number>;
   readonly allowedDevOrigins?: ReadonlyArray<string>;
+  /** Admits non-loopback peers and the `boundHosts` literals. `/mcp` stays loopback-only regardless. */
   readonly allowNonLoopback?: boolean;
+  /** IP literals this server is bound to, in Host header form. Read per check: interfaces change. */
+  readonly boundHosts?: () => ReadonlySet<string>;
+  /** The bind address as given, wildcards included. */
+  readonly bindHost?: string | undefined;
 }
 
 export interface LoopbackRequestInput {
@@ -58,8 +72,34 @@ export type LoopbackGuardResult =
       readonly message: string;
     };
 
-function parseLoopbackHostHeader(
+/** An IP literal as a browser writes it in Host and Origin; undefined for any hostname. */
+function ipLiteralHost(host: string): string | undefined {
+  const bare = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+  if (NodeNet.isIPv4(bare)) return bare;
+  // A zone ID never appears in a Host header.
+  if (!NodeNet.isIPv6(bare) || bare.includes("%")) return undefined;
+  return new URL(`http://${formatHostForUrl(bare)}`).hostname;
+}
+
+/** The literals a server bound to `host` answers for: that IP, or each local one for a wildcard. */
+export function resolveBoundHosts(
+  host: string | undefined,
+  interfaces: () => ReturnType<typeof NodeOS.networkInterfaces> = NodeOS.networkInterfaces,
+): ReadonlySet<string> {
+  if (host === undefined) return new Set();
+  const addresses = isWildcardHost(host)
+    ? Object.values(interfaces())
+        .flatMap((entries) => entries ?? [])
+        // An IPv4 wildcard does not listen on IPv6.
+        .filter(({ family }) => host !== "0.0.0.0" || family === "IPv4")
+        .map(({ address }) => address)
+    : [host];
+  return new Set(addresses.flatMap((address) => ipLiteralHost(address) ?? []));
+}
+
+function parseHostHeader(
   rawHost: string | undefined,
+  boundHosts: ReadonlySet<string>,
 ): { readonly host: string; readonly port: number } | undefined {
   if (!rawHost) return undefined;
   const trimmed = rawHost.trim().toLowerCase();
@@ -79,7 +119,8 @@ function parseLoopbackHostHeader(
     portText = trimmed.slice(colon + 1);
   }
 
-  if (!LOOPBACK_HOSTS.has(host) || !/^\d+$/.test(portText)) return undefined;
+  if (!LOOPBACK_HOSTS.has(host) && !boundHosts.has(ipLiteralHost(host) ?? "")) return undefined;
+  if (!/^\d+$/.test(portText)) return undefined;
   const port = Number(portText);
   if (!Number.isInteger(port) || port < 1 || port > 65535) return undefined;
   return { host, port };
@@ -98,12 +139,11 @@ function buildAllowedPorts(policy: LoopbackGuardPolicy): ReadonlySet<number> {
 function buildAllowedOrigins(
   policy: LoopbackGuardPolicy,
   allowedPorts: ReadonlySet<number>,
+  boundHosts: ReadonlySet<string>,
 ): ReadonlySet<string> {
   const origins = new Set<string>();
   for (const port of allowedPorts) {
-    origins.add(`http://127.0.0.1:${port}`);
-    origins.add(`http://localhost:${port}`);
-    origins.add(`http://[::1]:${port}`);
+    for (const host of [...LOOPBACK_HOSTS, ...boundHosts]) origins.add(`http://${host}:${port}`);
   }
   for (const rawOrigin of policy.allowedDevOrigins ?? []) {
     const trimmed = rawOrigin.trim().toLowerCase();
@@ -118,8 +158,10 @@ export function checkLoopbackRequest(
   input: LoopbackRequestInput,
   policy: LoopbackGuardPolicy,
 ): LoopbackGuardResult {
+  const isMcpRoute = input.pathname === "/mcp" || input.pathname.startsWith("/mcp/");
+  const allowNonLoopback = policy.allowNonLoopback === true && !isMcpRoute;
   if (
-    policy.allowNonLoopback !== true &&
+    !allowNonLoopback &&
     input.remoteAddress !== undefined &&
     !isLoopbackPeerAddress(input.remoteAddress)
   ) {
@@ -132,17 +174,22 @@ export function checkLoopbackRequest(
   }
 
   const allowedPorts = buildAllowedPorts(policy);
-  const parsedHost = parseLoopbackHostHeader(input.host);
+  // Only literals: admitting a hostname would let DNS rebinding reach this server.
+  const boundHosts: ReadonlySet<string> = allowNonLoopback
+    ? (policy.boundHosts?.() ?? new Set())
+    : new Set();
+  const parsedHost = parseHostHeader(input.host, boundHosts);
   if (parsedHost === undefined || !allowedPorts.has(parsedHost.port)) {
     return {
       ok: false,
       status: 421,
       code: "invalid_host",
-      message: "Misdirected Request: Host header must target this loopback server.",
+      message: allowNonLoopback
+        ? "Misdirected Request: Host header must be loopback or an IP address this server is bound to."
+        : "Misdirected Request: Host header must target this loopback server.",
     };
   }
 
-  const isMcpRoute = input.pathname === "/mcp" || input.pathname.startsWith("/mcp/");
   if (isMcpRoute) {
     if (input.origin !== undefined) {
       return {
@@ -173,13 +220,13 @@ export function checkLoopbackRequest(
         message: "Forbidden: null Origin is not allowed.",
       };
     }
-    const allowedOrigins = buildAllowedOrigins(policy, allowedPorts);
+    const allowedOrigins = buildAllowedOrigins(policy, allowedPorts, boundHosts);
     if (!allowedOrigins.has(normalizedOrigin)) {
       return {
         ok: false,
         status: 403,
         code: "invalid_origin",
-        message: "Forbidden: Origin is not an allowed loopback origin.",
+        message: "Forbidden: Origin is not an allowed origin for this server.",
       };
     }
     return { ok: true };
@@ -234,8 +281,9 @@ export function rejectionResponse(
 
 function resolvePolicyFromConfig(
   config: Pick<ServerConfig.ServerConfig["Service"], "port" | "devUrl" | "devAllowedOrigins">,
-  boundPort?: number,
-  allowNonLoopback?: boolean,
+  boundPort: number | undefined,
+  boundHost: string | undefined,
+  allowNonLoopback: boolean,
 ): LoopbackGuardPolicy {
   const port = boundPort ?? config.port;
   const devPorts: Array<number> = [];
@@ -257,7 +305,13 @@ function resolvePolicyFromConfig(
     port,
     ...(devPorts.length > 0 ? { allowedDevPorts: devPorts } : {}),
     ...(devOrigins.length > 0 ? { allowedDevOrigins: devOrigins } : {}),
-    ...(allowNonLoopback === true ? { allowNonLoopback: true } : {}),
+    ...(allowNonLoopback
+      ? {
+          allowNonLoopback: true,
+          bindHost: boundHost,
+          boundHosts: () => resolveBoundHosts(boundHost),
+        }
+      : {}),
   };
 }
 
@@ -270,16 +324,36 @@ export const resolveActivePolicy = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const httpServer = yield* Effect.serviceOption(HttpServer.HttpServer);
   const allowNonLoopback = yield* AllowNonLoopbackConfig.pipe(Effect.orElseSucceed(() => false));
-  const boundPort =
+  const bound =
     Option.isSome(httpServer) && NetAddress.isInetAddress(httpServer.value.address)
-      ? httpServer.value.address.port
+      ? httpServer.value.address
       : undefined;
-  return resolvePolicyFromConfig(config, boundPort, allowNonLoopback);
+  return resolvePolicyFromConfig(
+    config,
+    bound?.port,
+    bound === undefined ? config.host : NetAddress.formatIp(bound.address),
+    allowNonLoopback,
+  );
 });
+
+/** What a server reachable beyond loopback logs at startup; undefined while it is loopback-only. */
+export function nonLoopbackWarning(policy: LoopbackGuardPolicy): string | undefined {
+  const { bindHost } = policy;
+  if (policy.allowNonLoopback !== true || bindHost === undefined || isLocalLoopbackHost(bindHost))
+    return undefined;
+  const origins = [...(policy.boundHosts?.() ?? [])]
+    .filter((host) => !isLoopbackPeerAddress(host))
+    .map((host) => `http://${host}:${policy.port}`);
+  // A wildcard bind may start before the network is up, and serves the address once it appears.
+  const where = origins.length === 0 ? `${bindHost}:${policy.port}` : origins.join(", ");
+  return `HOBOTNICA_ALLOW_NON_LOOPBACK=1: this server accepts connections from other machines over unencrypted HTTP at ${where}. Anyone who obtains a launch URL or session cookie gets full access as this user. Unset it and bind to 127.0.0.1 to return to loopback only.`;
+}
 
 export const layer = Layer.unwrap(
   Effect.gen(function* () {
     const policy = yield* resolveActivePolicy;
+    const warning = nonLoopbackWarning(policy);
+    if (warning !== undefined) yield* Effect.logWarning(warning);
     return HttpRouter.middleware(
       (httpEffect) =>
         Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) => {

@@ -1,4 +1,5 @@
 import * as NodeHttp from "node:http";
+import type * as NodeOS from "node:os";
 
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { describe, expect, it } from "@effect/vitest";
@@ -9,6 +10,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Logger from "effect/Logger";
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
 
@@ -503,5 +505,130 @@ describe("LoopbackGuard", () => {
           );
         }),
       ).pipe(Effect.provide(layerNodePlatform)),
+  );
+});
+
+describe("non-loopback binding", () => {
+  const remote = "192.168.1.50";
+  const check = (
+    boundHosts: ReadonlySet<string>,
+    request: {
+      readonly host: string;
+      readonly origin?: string;
+      readonly pathname?: string;
+      readonly remoteAddress?: string;
+    },
+    allowNonLoopback = true,
+  ) =>
+    LoopbackGuard.checkLoopbackRequest(
+      {
+        method: "POST",
+        pathname: "/api/projects",
+        origin: undefined,
+        remoteAddress: remote,
+        hasSessionCookie: false,
+        hasAuthorizationBearer: true,
+        ...request,
+      },
+      { port: 3873, allowNonLoopback, boundHosts: () => boundHosts },
+    );
+  const lan = LoopbackGuard.resolveBoundHosts("192.168.1.42");
+
+  it("accepts only the bound IP literal and loopback names on the bound port", () => {
+    for (const host of ["192.168.1.42:3873", "127.0.0.1:3873", "localhost:3873"]) {
+      expect(check(lan, { host, origin: `http://${host}` }), host).toEqual({ ok: true });
+    }
+    for (const host of [
+      "evil.test:3873",
+      "192.168.1.42.evil.test:3873",
+      "hobotnica.lan:3873",
+      "192.168.1.43:3873",
+      "192.168.1.42:4000",
+      "192.168.1.42",
+      // Other spellings of 192.168.1.42.
+      "3232235818:3873",
+      "192.168.298:3873",
+      "0.0.0.0:3873",
+    ]) {
+      expect(check(lan, { host }), host).toMatchObject({ status: 421, code: "invalid_host" });
+    }
+    for (const origin of [
+      "http://evil.test:3873",
+      "http://192.168.1.43:3873",
+      "http://192.168.1.42:4000",
+      "https://192.168.1.42:3873",
+      "null",
+    ]) {
+      expect(check(lan, { host: "192.168.1.42:3873", origin }), origin).toMatchObject({
+        status: 403,
+        code: "invalid_origin",
+      });
+    }
+  });
+
+  it("ignores the bound IP without the opt-in", () => {
+    const request = { host: "192.168.1.42:3873", remoteAddress: "127.0.0.1" };
+    expect(check(lan, request, false)).toMatchObject({ status: 421 });
+    expect(check(lan, { ...request, host: "127.0.0.1:3873" }, false)).toEqual({ ok: true });
+  });
+
+  it("keeps /mcp loopback-only with the opt-in", () => {
+    const local = { host: "127.0.0.1:3873", pathname: "/mcp", remoteAddress: "127.0.0.1" };
+    expect(check(lan, local)).toEqual({ ok: true });
+    expect(check(lan, { ...local, remoteAddress: remote })).toMatchObject({
+      status: 403,
+      code: "non_loopback_peer",
+    });
+    expect(check(lan, { ...local, host: "192.168.1.42:3873" })).toMatchObject({ status: 421 });
+  });
+
+  it("serves each local interface address for a wildcard, and no hostname", () => {
+    const entry = (address: string, family: "IPv4" | "IPv6") =>
+      ({ address, family, internal: false }) as NodeOS.NetworkInterfaceInfo;
+    const interfaces = () => ({
+      eth0: [entry("192.168.1.42", "IPv4"), entry("fd00::42", "IPv6")],
+      tun0: [entry("10.8.0.2", "IPv4")],
+    });
+    expect([...LoopbackGuard.resolveBoundHosts("0.0.0.0", interfaces)]).toEqual([
+      "192.168.1.42",
+      "10.8.0.2",
+    ]);
+    const all = LoopbackGuard.resolveBoundHosts("::", interfaces);
+    expect([...all]).toEqual(["192.168.1.42", "[fd00::42]", "10.8.0.2"]);
+    expect(check(all, { host: "[fd00:0:0::42]:3873" })).toEqual({ ok: true });
+    expect(check(all, { host: "[fd00::43]:3873" })).toMatchObject({ status: 421 });
+    expect(LoopbackGuard.resolveBoundHosts("my-host.lan", interfaces).size).toBe(0);
+    expect(LoopbackGuard.resolveBoundHosts(undefined, interfaces).size).toBe(0);
+  });
+
+  it.effect.each([
+    { bind: "192.168.1.42", env: "1", warns: true },
+    { bind: "0.0.0.0", env: "1", warns: true },
+    { bind: "127.0.0.1", env: "1", warns: false },
+    { bind: "192.168.1.42", env: "0", warns: false },
+  ])("startup warning for $bind with the flag at $env: $warns", ({ bind, env, warns }) =>
+    Effect.gen(function* () {
+      const messages: Array<string> = [];
+      const logger = Logger.make(({ message }) => void messages.push(String(message)));
+      const layerDependencies = Layer.mergeAll(
+        Layer.mock(HttpServer.HttpServer)({
+          address: NetAddress.inetAddressFromIpStringUnsafe(bind, 3773),
+        }),
+        configTest("hobotnica-bind-warning-").pipe(Layer.provide(layerNodePlatform)),
+        ConfigProvider.layer(
+          ConfigProvider.fromEnv({ env: { HOBOTNICA_ALLOW_NON_LOOPBACK: env } }),
+        ),
+        Logger.layer([logger]),
+        HttpRouter.layer,
+      );
+      yield* Layer.build(LoopbackGuard.layer.pipe(Layer.provide(layerDependencies)));
+      expect(messages.length).toBe(warns ? 1 : 0);
+      if (warns) expect(messages[0]).toContain("accepts connections from other machines");
+      if (warns && bind !== "0.0.0.0") expect(messages[0]).toContain(`http://${bind}:3773`);
+      const policy = yield* LoopbackGuard.resolveActivePolicy.pipe(
+        Effect.provide(layerDependencies),
+      );
+      expect(policy.allowNonLoopback === true).toBe(env === "1");
+    }),
   );
 });

@@ -18,7 +18,7 @@ See [Install Hobotnica](./install.md) for building `apps/server/dist/bin.mjs` or
 Common server flags (also configurable via `HOBOTNICA_*` environment variables):
 
 - `--port <port>` / `HOBOTNICA_PORT` — Server port (default `3873`; automatic fallback when occupied in foreground mode).
-- `--host <host>` / `HOBOTNICA_HOST` — Bind address (default `127.0.0.1`; non-loopback requires `HOBOTNICA_ALLOW_NON_LOOPBACK=1`).
+- `--host <host>` / `HOBOTNICA_HOST` — Bind address (default `127.0.0.1`; non-loopback requires `HOBOTNICA_ALLOW_NON_LOOPBACK=1`). With that opt-in, open the Cockpit by IP address: the server answers only to the address it is bound to (any local interface address for `0.0.0.0` or `::`) and refuses hostnames other than `localhost` with `421`. Traffic is unencrypted HTTP, and the server logs a warning at startup. `/mcp` stays loopback-only, so bind to `0.0.0.0` rather than one address if agents need Hobotnica's tools.
 - `--base-dir <path>` / `HOBOTNICA_HOME` — Data directory (default `~/.local/share/hobotnica`; stock `~/.t3` is rejected).
 - `--no-browser` / `HOBOTNICA_NO_BROWSER` — Disable automatic browser opening.
 - `--auto-bootstrap-project-from-cwd` / `HOBOTNICA_AUTO_BOOTSTRAP_PROJECT_FROM_CWD` — Register `cwd` as a project on startup when missing.

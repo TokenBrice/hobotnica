@@ -20,7 +20,7 @@ import { runOutcome } from "../../orchestration-v2/RestartBackgroundNote.ts";
 import type * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { userFacingDispatchErrorMessage } from "../../orchestration-v2/UserFacingErrors.ts";
 import { type McpThreadInvocationScope, threadLinkFor } from "../McpInvocationContext.ts";
-import { assertTargetWithinLimits, callerTargetRequired, threadNotFound } from "../threadAccess.ts";
+import { assertTargetWithinLimits, callerTargetRequired } from "../threadAccess.ts";
 import {
   DEFAULT_WAIT_TIMEOUT_MS,
   MAX_WAIT_TIMEOUT_MS,
@@ -75,6 +75,8 @@ export const makeThreads = (
     requireCapability,
     requireProject,
     resolveProjectTarget,
+    siblingSeatCheck,
+    targetNotFound,
   } = access;
 
   const { readTask } = taskResults;
@@ -96,13 +98,13 @@ export const makeThreads = (
           ),
         ),
       );
-    if (shell === null || shell.deletedAt !== null) {
-      return yield* threadNotFound(
-        threadManagement,
-        scope,
-        threadId,
-        `Thread ${threadId} was not found.`,
-      );
+    const caller =
+      scope.thread === undefined || scope.thread.threadId === threadId
+        ? undefined
+        : (yield* loadCaller(scope, [])).parent?.thread;
+    const isSibling = yield* siblingSeatCheck(caller);
+    if (shell === null || shell.deletedAt !== null || (yield* isSibling(shell))) {
+      return yield* targetNotFound(scope, isSibling, threadId, `Thread ${threadId} was not found.`);
     }
 
     const key = yield* requestKey(input.clientRequestId);
@@ -192,7 +194,10 @@ export const makeThreads = (
     const statuses =
       input.statuses === undefined || input.statuses.length === 0 ? null : new Set(input.statuses);
     const titleContains = input.titleContains?.toLocaleLowerCase();
-    const candidates = projectThreads
+    const isSibling = yield* siblingSeatCheck(parent?.thread);
+    const candidates = (yield* Effect.filter(projectThreads, (thread) =>
+      Effect.map(isSibling(thread), (sibling) => !sibling),
+    ))
       .filter(
         (thread) =>
           input.settled === undefined || threadSettlement(thread).settled === input.settled,

@@ -3,6 +3,7 @@ import {
   EnvironmentId,
   MessageId,
   NodeId,
+  type OrchestratorMcpFailure,
   ProviderInstanceId,
   RunId,
   ThreadId,
@@ -11,6 +12,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { turnItemFixture } from "../../orchestration-v2/testkit/OrchestrationBuilders.ts";
+import { idleThreadProjection } from "../McpToolAccess.testkit.ts";
 import { OrchestratorMcpService } from "../OrchestratorMcpService.ts";
 import {
   layerOrchestratorWithDefaultMocks,
@@ -185,3 +187,132 @@ it.effect("acknowledges the returned report when a later queued turn finished si
     ),
   );
 });
+
+const waveId = "wave:one";
+const seat = (id: string, wave: string | undefined, parent: ThreadId = parentId) => ({
+  wave,
+  taskId: NodeId.make(`task:${id}`),
+  shell: makeThreadShell({
+    id: ThreadId.make(id),
+    lineage: { rootThreadId: parentId, parentThreadId: parent, relationshipToParent: "subagent" },
+    forkedFrom: { type: "node", nodeId: NodeId.make(`task:${id}`) },
+  }),
+});
+const seatA = seat("seat-a", waveId);
+const seatB = seat("seat-b", waveId);
+const seatC = seat("seat-c", waveId);
+const otherWaveSeat = seat("seat-other-wave", "wave:two");
+const plainChild = seat("plain-child", undefined);
+const helperOfA = seat("helper-of-a", undefined, seatA.shell.id);
+const helperOfB = seat("helper-of-b", undefined, seatB.shell.id);
+const forkOfB = makeThreadShell({
+  id: ThreadId.make("fork-of-b"),
+  lineage: { rootThreadId: parentId, parentThreadId: seatB.shell.id, relationshipToParent: "fork" },
+});
+const delegated = [seatA, seatB, seatC, otherWaveSeat, plainChild, helperOfA, helperOfB];
+const waveShells = [
+  makeThreadShell({ id: parentId }),
+  ...delegated.map(({ shell }) => shell),
+  forkOfB,
+];
+const siblingSide = [seatB.shell.id, seatC.shell.id, helperOfB.shell.id, forkOfB.id];
+const scopeOf = (threadId: ThreadId) =>
+  makeScope({ ...scope, thread: { ...scope.thread!, threadId } });
+
+const layerWave = layerOrchestratorWithDefaultMocks({
+  getThreadShell: (id) => Effect.succeed(waveShells.find((shell) => shell.id === id) ?? null),
+  getThreadRecords: (id) =>
+    Effect.succeed({
+      ...makeThreadProjection({
+        thread: { id },
+        subagents: delegated
+          .filter(({ shell }) => shell.lineage.parentThreadId === id)
+          .map(({ taskId, wave, shell }) => ({
+            id: taskId,
+            status: "running" as const,
+            childThreadId: shell.id,
+            ...(wave === undefined ? {} : { waveId: wave }),
+          })),
+      }),
+      thread: idleThreadProjection(waveShells.find((shell) => shell.id === id)!).thread,
+    }),
+  getProjectThreadRecords: ({ threadId }) =>
+    Effect.succeed(idleThreadProjection(waveShells.find((shell) => shell.id === threadId)!)),
+  getWave: (_threadId, key) =>
+    Effect.succeed({
+      members: delegated
+        .filter(({ wave }) => wave === key)
+        .map(({ shell }) => ({ thread_id: shell.id })),
+    } as never),
+  waitForThread: ({ threadId }) => Effect.succeed({ threadId, run: null, timedOut: false }),
+  listProjectThreads: () => Effect.succeed(waveShells),
+  getShellSnapshot: (input) =>
+    Effect.succeed({
+      threads: waveShells.filter(({ id }) => input?.threadIds?.includes(id)),
+    } as never),
+});
+
+it.effect("a wave seat cannot tell its sibling seats from threads that do not exist", () =>
+  Effect.gen(function* () {
+    const service = yield* OrchestratorMcpService;
+    const attempts = Effect.fnUntraced(function* (caller: ThreadId, threadId: ThreadId) {
+      const refusal = <A>(call: Effect.Effect<A, OrchestratorMcpFailure>) =>
+        call.pipe(
+          Effect.flip,
+          Effect.map(({ code, message }) => ({
+            code,
+            message: message.replaceAll(threadId, "<id>"),
+          })),
+        );
+      const from = scopeOf(caller);
+      return [
+        yield* refusal(service.readThread(from, { threadId })),
+        yield* refusal(service.readThread(from, { threadId, query: "secret" })),
+        yield* refusal(service.waitForThread(from, { threadId })),
+        yield* refusal(service.sendToThread(from, { threadId, message: "hello" })),
+        yield* refusal(service.interruptThread(from, { threadId })),
+        yield* refusal(service.updateThread(from, { threadId, action: "rename", title: "Mine" })),
+      ];
+    });
+    // A helper the seat starts is bound by the same rule.
+    for (const caller of [seatA.shell.id, helperOfA.shell.id]) {
+      const missing = yield* attempts(caller, ThreadId.make("missing"));
+      assert.isTrue(missing.every(({ code }) => code === "thread_not_found"));
+      for (const threadId of siblingSide) {
+        assert.deepEqual(yield* attempts(caller, threadId), missing, `${caller} -> ${threadId}`);
+      }
+    }
+  }).pipe(Effect.provide(layerWave)),
+);
+
+it.effect("wave isolation leaves the dispatcher and unrelated threads reachable", () =>
+  Effect.gen(function* () {
+    const service = yield* OrchestratorMcpService;
+    const reach = (caller: ThreadId, threadId: ThreadId) =>
+      service.waitForThread(scopeOf(caller), { threadId });
+    for (const threadId of [parentId, plainChild.shell.id, otherWaveSeat.shell.id]) {
+      yield* reach(seatA.shell.id, threadId);
+    }
+    yield* reach(seatA.shell.id, helperOfA.shell.id);
+    yield* reach(helperOfA.shell.id, seatA.shell.id);
+    for (const caller of [parentId, plainChild.shell.id, otherWaveSeat.shell.id]) {
+      for (const threadId of siblingSide) yield* reach(caller, threadId);
+    }
+  }).pipe(Effect.provide(layerWave)),
+);
+
+it.effect("a wave seat's thread list and total leave out its sibling seats", () =>
+  Effect.gen(function* () {
+    const service = yield* OrchestratorMcpService;
+    const list = (caller: ThreadId) =>
+      service.listThreads(scopeOf(caller), { allProjects: true, includeSubagents: true });
+    const seen = yield* list(seatA.shell.id);
+    const visible = waveShells.map(({ id }) => id).filter((id) => !siblingSide.includes(id));
+    assert.deepEqual(
+      seen.threads.map(({ threadId }) => threadId),
+      visible,
+    );
+    assert.equal(seen.total, visible.length);
+    assert.equal((yield* list(parentId)).total, waveShells.length);
+  }).pipe(Effect.provide(layerWave)),
+);
