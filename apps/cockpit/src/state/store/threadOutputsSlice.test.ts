@@ -61,6 +61,38 @@ describe("command output streams", () => {
     expect(subscribe).toHaveBeenCalledTimes(2);
   });
 
+  it.each(["ends", "fails"] as const)(
+    "publishes an empty finished tail when a stream %s before its first frame",
+    (how) => {
+      const { handlers, outputs, subscribe, tail } = setup();
+      outputs.actions.subscribeCommandOutput("thread-a", "item-1");
+      const first = handlers();
+      if (how === "ends") first.onEnd?.();
+      else first.onError?.(new CockpitRpcError({ kind: "fail", message: "Output gone" }));
+      expect(tail()).toEqual({
+        itemId: "item-1",
+        threadId: "thread-a",
+        text: "",
+        truncated: false,
+        running: false,
+      });
+
+      // Releasing it clears the way for a fresh stream.
+      outputs.actions.unsubscribeCommandOutput("thread-a", "item-1");
+      expect(tail()).toBeUndefined();
+      outputs.actions.subscribeCommandOutput("thread-a", "item-1");
+      expect(subscribe).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("leaves a pane loading when a disconnect precedes the first frame", () => {
+    const { connectionState, handlers, outputs, tail } = setup();
+    outputs.actions.subscribeCommandOutput("thread-a", "item-1");
+    connectionState.mockReturnValue("reconnecting");
+    handlers().onError?.(new CockpitRpcError({ kind: "disconnected", message: "Socket closed" }));
+    expect(tail()).toBeUndefined();
+  });
+
   it("keeps a tail running across a disconnect and ignores late frames from the dead handle", () => {
     const { connectionState, frame, handlers, outputs, store, subscribe, tail, unsubscribe } =
       setup();

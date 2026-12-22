@@ -1300,23 +1300,33 @@ export const Composer = memo(function Composer({
   }, [activeProvider, cwd]);
 
   const refreshProviders = useCockpitStore((state) => state.refreshProviders);
-  // The on-demand reply has no machine catalog; the store can only restore it for a known model list.
-  const workspaceInstanceId =
-    activeProvider?.enabled && activeProvider.models.length > 0 ? activeProvider.instanceId : null;
+  const workspaceInstanceId = activeProvider?.enabled ? activeProvider.instanceId : null;
   const hasWorkspaceSnapshot =
     activeProvider?.workspaceSnapshots?.some((entry) => entry.cwd === cwd) === true;
+  const connected = useCockpitStore((state) => state.connectionState === "connected");
+  const slashMatch = /^\/([^\s]*)$/u.exec(storedDraft.text);
+  const slashQuery = slashMatch ? (slashMatch[1] ?? "") : null;
+  const slashTyped = slashQuery !== null;
+  const workspaceScanRef = useRef<{ readonly key: string; failed: boolean } | null>(null);
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- loads the project's slash commands and skills, which the server only scans per workspace on request
   useEffect(() => {
     if (workspaceInstanceId === null || !cwd || hasWorkspaceSnapshot) return;
+    const key = JSON.stringify([workspaceInstanceId, cwd]);
+    const last = workspaceScanRef.current;
+    // A failed scan runs again on a reconnect or slash menu toggle, never in a loop of its own.
+    if (last?.key === key && !(last.failed && connected)) return;
+    const scan = { key, failed: false };
+    workspaceScanRef.current = scan;
     void refreshProviders({
       instanceId: workspaceInstanceId,
       cwd,
       workspaceSnapshotsOnDemand: true,
-    }).catch(() => undefined);
-  }, [cwd, hasWorkspaceSnapshot, refreshProviders, workspaceInstanceId]);
+    }).catch(() => {
+      scan.failed = true;
+    });
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- toggling the slash menu gives a failed scan another try
+  }, [connected, cwd, hasWorkspaceSnapshot, refreshProviders, slashTyped, workspaceInstanceId]);
 
-  const slashMatch = /^\/([^\s]*)$/u.exec(storedDraft.text);
-  const slashQuery = slashMatch ? (slashMatch[1] ?? "") : null;
   const slashCommands = useMemo(() => {
     if (slashQuery === null || dismissedSlash) return [];
     return filterSlashCommands(slashQuery, providerSlashCommands).filter((cmd) => {

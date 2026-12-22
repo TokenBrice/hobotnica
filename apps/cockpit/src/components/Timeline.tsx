@@ -790,6 +790,10 @@ function FailedToolOutputPreview({
     item.type === "command_execution" && Boolean(item.outputOmitted) && !item.output;
   const toolOmitted = item.type === "dynamic_tool" && Boolean(item.outputOmitted);
   const subscribed = commandOmitted && requested;
+  // The stream closed without any output, so the request is over and may be made again.
+  if (subscribed && liveOutput?.running === false && liveOutput.text.trim() === "") {
+    setRequested(false);
+  }
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- holds the command output subscription while a requested failure preview is mounted
   useEffect(() => {
@@ -802,7 +806,9 @@ function FailedToolOutputPreview({
 
   const request = () => {
     setRequested(true);
-    if (toolOmitted) void getTurnItem(threadId, item.id).catch(() => setRequested(false));
+    // Loaded output replaces this button; anything else must leave it ready for another try.
+    const settle = () => setRequested(false);
+    if (toolOmitted) void getTurnItem(threadId, item.id).then(settle, settle);
   };
 
   let raw = "";
@@ -813,7 +819,7 @@ function FailedToolOutputPreview({
   }
   const preview = formatFailurePreviewText(raw);
   if (preview === null) {
-    if (!toolOmitted && !(commandOmitted && liveOutput === null)) return null;
+    if (!toolOmitted && !commandOmitted) return null;
     return (
       <button
         type="button"

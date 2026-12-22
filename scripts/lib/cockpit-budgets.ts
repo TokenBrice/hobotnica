@@ -6,9 +6,12 @@ import * as NodeZlib from "node:zlib";
 export const ENTRY_JS_GZIP_BUDGET_BYTES = 175_000;
 export const ENTRY_CSS_GZIP_BUDGET_BYTES = 15_000;
 export const PIERRE_WORDS_CHUNK_GZIP_BUDGET_BYTES = 95_000;
+export const WORKSPACE_JS_GZIP_BUDGET_BYTES = 35_000;
+export const WORKSPACE_CSS_GZIP_BUDGET_BYTES = 3_000;
 const BUDGET_WARNING_RATIO = 0.9;
 
 const PIERRE_WORDS_SOURCE_PATTERN = /(?:^|[/\\])(?:@pierre[+/\\]words|pierre-words)(?=[@/\\]|$)/i;
+const WORKSPACE_ASSET_PATTERN = /^App-[\w-]+\.(js|css)$/;
 const FORBIDDEN_BAKED_ORIGIN_PATTERN = /\bVITE_(?:HTTP|WS)_URL\b/;
 const FORBIDDEN_LOOPBACK_ORIGIN_PATTERN =
   /(?:https?|wss?):\/\/(?:localhost|127\.0\.0\.1|\[::1\]):\d+/i;
@@ -23,6 +26,8 @@ export interface ClientBundleBudgetReport {
   readonly entryJsGzipBytes: number;
   readonly entryCssGzipBytes: number;
   readonly pierreWordsGzipBytes: number;
+  readonly workspaceJsGzipBytes: number;
+  readonly workspaceCssGzipBytes: number;
   readonly entryJsFiles: ReadonlyArray<string>;
   readonly entryCssFiles: ReadonlyArray<string>;
   readonly pierreWordsChunks: ReadonlyArray<string>;
@@ -382,10 +387,41 @@ export function verifyClientBundleBudgets(
     label,
   );
 
+  const measureWorkspace = (extension: "js" | "css", metric: string, budget: number) => {
+    const files = NodeFS.readdirSync(assetsDir).filter(
+      (name) => WORKSPACE_ASSET_PATTERN.exec(name)?.[1] === extension,
+    );
+    const bytes = files.reduce(
+      (sum, file) => sum + gzipSizeOfFile(NodePath.join(assetsDir, file)),
+      0,
+    );
+    warnOnBudgetHeadroom(metric, bytes, budget, options);
+    assertBudgetCondition(
+      bytes <= budget,
+      `Workspace ${extension.toUpperCase()} gzip size ${bytes}B exceeds budget ${budget}B (${files.join(", ")})`,
+      label,
+    );
+    return { files, bytes };
+  };
+  const workspaceJs = measureWorkspace("js", "workspaceJsGz", WORKSPACE_JS_GZIP_BUDGET_BYTES);
+  assertBudgetCondition(
+    workspaceJs.files.length > 0,
+    `Could not locate the workspace chunk (App-*.js) in ${assetsDir}`,
+    label,
+  );
+  assertBudgetCondition(
+    !workspaceJs.files.some((file) => entryJsSet.has(file)),
+    `Workspace chunk ${workspaceJs.files.join(", ")} must load after sign-in, not with the entry JS`,
+    label,
+  );
+  const workspaceCss = measureWorkspace("css", "workspaceCssGz", WORKSPACE_CSS_GZIP_BUDGET_BYTES);
+
   return {
     entryJsGzipBytes,
     entryCssGzipBytes,
     pierreWordsGzipBytes,
+    workspaceJsGzipBytes: workspaceJs.bytes,
+    workspaceCssGzipBytes: workspaceCss.bytes,
     entryJsFiles,
     entryCssFiles,
     pierreWordsChunks,

@@ -18,6 +18,8 @@ import {
   ENTRY_CSS_GZIP_BUDGET_BYTES,
   ENTRY_JS_GZIP_BUDGET_BYTES,
   PIERRE_WORDS_CHUNK_GZIP_BUDGET_BYTES,
+  WORKSPACE_CSS_GZIP_BUDGET_BYTES,
+  WORKSPACE_JS_GZIP_BUDGET_BYTES,
   verifyClientBundleBudgets,
 } from "./lib/cockpit-budgets.ts";
 
@@ -105,7 +107,7 @@ export const checkCockpitBudgets = Effect.fn("checkCockpitBudgets")(function* (
   );
 
   yield* Console.log(
-    `check:cockpit-budgets passed (entryJsGz=${budgets.entryJsGzipBytes}B/${ENTRY_JS_GZIP_BUDGET_BYTES}B, entryCssGz=${budgets.entryCssGzipBytes}B/${ENTRY_CSS_GZIP_BUDGET_BYTES}B, pierreWordsGz=${budgets.pierreWordsGzipBytes}B/${PIERRE_WORDS_CHUNK_GZIP_BUDGET_BYTES}B)`,
+    `check:cockpit-budgets passed (entryJsGz=${budgets.entryJsGzipBytes}B/${ENTRY_JS_GZIP_BUDGET_BYTES}B, entryCssGz=${budgets.entryCssGzipBytes}B/${ENTRY_CSS_GZIP_BUDGET_BYTES}B, pierreWordsGz=${budgets.pierreWordsGzipBytes}B/${PIERRE_WORDS_CHUNK_GZIP_BUDGET_BYTES}B, workspaceJsGz=${budgets.workspaceJsGzipBytes}B/${WORKSPACE_JS_GZIP_BUDGET_BYTES}B, workspaceCssGz=${budgets.workspaceCssGzipBytes}B/${WORKSPACE_CSS_GZIP_BUDGET_BYTES}B)`,
   );
   return budgets;
 });

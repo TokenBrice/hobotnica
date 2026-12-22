@@ -8,6 +8,8 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   ENTRY_CSS_GZIP_BUDGET_BYTES,
   ENTRY_JS_GZIP_BUDGET_BYTES,
+  WORKSPACE_CSS_GZIP_BUDGET_BYTES,
+  WORKSPACE_JS_GZIP_BUDGET_BYTES,
   analyzeEntryCssComposition,
   parseEntryAssetsFromIndexHtml,
   printEntryCssBreakdown,
@@ -175,6 +177,7 @@ describe("cockpit-budgets", () => {
         NodePath.join(assetsDir, "words-lazy.js.map"),
         JSON.stringify({ sources: ["node_modules/@pierre/words/index.js"] }),
       );
+      NodeFS.writeFileSync(NodePath.join(assetsDir, "App-1.js"), "export const App = 1;");
       // Craft an entry CSS file whose gzip size is between 90% (13,500B) and 100% (15,000B).
       const payload = makeIncompressibleText(18_200);
       const css = `@layer base{body{margin:0}}@layer utilities{.u{content:"${payload}"}}:root{--a:1}.syn-topbar{display:flex}`;
@@ -200,6 +203,46 @@ describe("cockpit-budgets", () => {
       expect(warnings.some((line) => line.trimStart().startsWith("preflight:"))).toBe(true);
       expect(warnings.some((line) => line.trimStart().startsWith("theme:"))).toBe(true);
       expect(warnings.some((line) => line.trimStart().startsWith("app:"))).toBe(true);
+    });
+  });
+
+  it("budgets the workspace chunk that loads after sign-in", () => {
+    withTempDist(({ assetsDir, indexHtml }) => {
+      const write = (name: string, content: string) =>
+        NodeFS.writeFileSync(NodePath.join(assetsDir, name), content);
+      const verify = () =>
+        verifyClientBundleBudgets(assetsDir, indexHtml, { githubActions: false, warn: () => {} });
+      const entry = `<script type="module" src="/assets/index-1.js"></script><link rel="stylesheet" href="/assets/index-1.css">`;
+      NodeFS.writeFileSync(indexHtml, entry);
+      write("index-1.js", "export const entry = 1;");
+      write("index-1.css", ".a{display:flex}");
+      write("words-lazy.js", "export const w = 1;");
+      write("words-lazy.js.map", JSON.stringify({ sources: ["node_modules/@pierre/words/i.js"] }));
+      // Only `App-<hash>` counts, not a chunk whose name merely starts alike.
+      write("AppearanceTab-1.js", makeIncompressibleText(WORKSPACE_JS_GZIP_BUDGET_BYTES * 2));
+      expect(verify).toThrow(/Could not locate the workspace chunk/u);
+
+      write("App-a_1.js", "export const App = 1;");
+      write("App-b-2.css", ".b{display:flex}");
+      const report = verify();
+      expect(report.workspaceJsGzipBytes).toBeGreaterThan(0);
+      expect(report.workspaceCssGzipBytes).toBeGreaterThan(0);
+
+      write(
+        "App-b-2.css",
+        `.b{content:"${makeIncompressibleText(2 * WORKSPACE_CSS_GZIP_BUDGET_BYTES)}"}`,
+      );
+      expect(verify).toThrow(/Workspace CSS gzip size \d+B exceeds budget 3000B \(App-b-2\.css\)/u);
+      write("App-b-2.css", ".b{display:flex}");
+      write("App-a_1.js", makeIncompressibleText(2 * WORKSPACE_JS_GZIP_BUDGET_BYTES));
+      expect(verify).toThrow(/Workspace JS gzip size \d+B exceeds budget 35000B \(App-a_1\.js\)/u);
+
+      write("App-a_1.js", "export const App = 1;");
+      NodeFS.writeFileSync(
+        indexHtml,
+        `${entry}<link rel="modulepreload" href="/assets/App-a_1.js">`,
+      );
+      expect(verify).toThrow(/must load after sign-in/u);
     });
   });
 

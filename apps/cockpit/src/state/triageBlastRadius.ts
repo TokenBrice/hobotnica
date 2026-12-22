@@ -416,6 +416,22 @@ export function isSyntheticRequestId(requestId: string): boolean {
   return requestId.length === 0 || requestId.startsWith("turn-item:");
 }
 
+/** Non-shell tools reach the wire as kind `command` with a cut `Tool: input` summary as prompt. */
+const TOOL_SUMMARY_RE = /^[A-Za-z][\w.-]*: /u;
+
+const COMMAND_CONTEXT_RE = /^([^]*\S[^]*)\ncwd \/[^\n]*(?:\nnetwork [^\n]+)?$/u;
+
+/**
+ * The command inside a prompt that states the whole execution context. Codex alone sends the full
+ * command with its working directory; other drivers send display text that may be cut, retitled or
+ * miss a directory left by an earlier `cd`, so equal prompts there prove nothing.
+ */
+function readVerifiedCommand(candidate: ApprovalStrikeCandidate): string | null {
+  const { item, request } = candidate;
+  if (request?.nativeRequestRef?.driver !== "codex" || request.kind !== "command") return null;
+  return COMMAND_CONTEXT_RE.exec(item?.prompt?.trim() ?? "")?.[1] ?? null;
+}
+
 /**
  * Whether a one-key or batch strike may answer this approval with a single-turn `accept`. Only a
  * loaded item that names the same runtime request and passes the palette's `isSafeInlineApproval`
@@ -446,6 +462,9 @@ export function classifyApprovalStrike(candidate: ApprovalStrikeCandidate): Appr
   }
   if (!isSafeInlineApproval(request, item)) return { safe: false, reason: "manual" };
   const command = item.requestKind === "command" ? (item.prompt?.trim() ?? "") : "";
+  if (TOOL_SUMMARY_RE.test(command) && readVerifiedCommand(candidate) === null) {
+    return { safe: false, reason: "manual" };
+  }
   return { safe: true, requestId, command: command.length > 0 ? command : null };
 }
 
@@ -477,13 +496,15 @@ export interface CommandApprovalStrike {
   readonly command: string;
   readonly checkout: string | null;
   readonly projectId: string | null;
+  /** The provider stated the complete command and where it runs. */
+  readonly verified: boolean;
 }
 
 export interface CommandApprovalBatch {
   readonly id: string;
   /**
-   * `identical` batches run the exact same command in the same checkout and may strike in one
-   * click; `discovery` groups only share a prefix and need each member reviewed and selected.
+   * `identical` batches run the exact same verified command in the same directory and may strike in
+   * one click; `discovery` groups only look alike and need each member reviewed and selected.
    */
   readonly kind: "identical" | "discovery";
   readonly prefix: string;
@@ -492,9 +513,9 @@ export interface CommandApprovalBatch {
 }
 
 /**
- * Groups safe command approvals by prefix. Only a group running the exact same trimmed command in
- * one checkout of one project strikes in one click; any other difference makes it a discovery group. Unsafe or
- * non-command approvals never join, and a group needs two members.
+ * Groups safe command approvals by prefix. Only a group whose every member is verified to run the
+ * exact same command in one checkout of one project strikes in one click; any other group is for
+ * discovery. Unsafe or non-command approvals never join, and a group needs two members.
  */
 export function groupCommandApprovalBatches(
   candidates: ReadonlyArray<ApprovalStrikeCandidate>,
@@ -504,7 +525,8 @@ export function groupCommandApprovalBatches(
   for (const candidate of candidates) {
     const verdict = classifyApprovalStrike(candidate);
     if (!verdict.safe || verdict.command === null) continue;
-    const prefix = normalizeCommandPrefix(verdict.command);
+    const verified = readVerifiedCommand(candidate);
+    const prefix = normalizeCommandPrefix(verified ?? verdict.command);
     if (prefix === null) continue;
     const strikes = byPrefix.get(prefix) ?? [];
     if (
@@ -522,6 +544,7 @@ export function groupCommandApprovalBatches(
       command: verdict.command,
       checkout: candidate.checkout ?? null,
       projectId: candidate.projectId ?? null,
+      verified: verified !== null,
     });
     byPrefix.set(prefix, strikes);
   }
@@ -530,7 +553,12 @@ export function groupCommandApprovalBatches(
     .map(([prefix, strikes]): CommandApprovalBatch => {
       const identities = new Set(
         strikes.map((strike) =>
-          JSON.stringify([strike.projectId, strike.checkout, strike.command]),
+          JSON.stringify([
+            strike.projectId,
+            strike.checkout,
+            strike.command,
+            strike.verified ? null : strike.key,
+          ]),
         ),
       );
       if (identities.size === 1) {

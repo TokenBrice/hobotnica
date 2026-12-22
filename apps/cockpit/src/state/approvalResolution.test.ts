@@ -2,6 +2,7 @@ import type {
   WireOrchestrationV2ApprovalRequestTurnItem,
   WireOrchestrationV2RuntimeRequest,
   WireOrchestrationV2ThreadProjection,
+  WireOrchestrationV2ThreadShell,
   WireOrchestrationV2UserInputRequestTurnItem,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { describe, expect, it } from "vite-plus/test";
@@ -9,6 +10,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { sourceText } from "../i18n/index.ts";
 import type { AttentionInboxRow } from "./attentionInbox.ts";
 import type { ChildPendingOperatorAction } from "./shellReducer.ts";
+import { makeThreadShell } from "../testUtils/cockpitFixtures.ts";
 import {
   APPROVAL_KIND_LABEL,
   buildApprovalSignature,
@@ -116,6 +118,12 @@ function makeInboxRow(overrides: Partial<AttentionInboxRow> = {}): AttentionInbo
     ...overrides,
   } as AttentionInboxRow;
 }
+
+const PENDING_SUMMARY = {
+  id: "req-1",
+  kind: "command" as const,
+  createdAt: "2026-04-01T10:00:00.000Z",
+};
 
 describe("approvalResolution", () => {
   it("finds and indexes approval items across turnItems and visibleTurnItems", () => {
@@ -319,10 +327,84 @@ describe("approvalResolution", () => {
     expect(reviewApproval(row, [reloaded], reviewed)?.item?.prompt).toBe("git push --force");
     expect(retainReviews(retained, [])).toEqual(new Map());
 
-    expect(confirmsReview(reviewed, makeApprovalItem())).toBe(true);
-    expect(confirmsReview(reviewed, makeApprovalItem({ prompt: "git push --force" }))).toBe(false);
-    expect(confirmsReview(reviewed, makeApprovalItem({ status: "completed" }))).toBe(false);
-    expect(confirmsReview(reviewed, null)).toBe(false);
+    const thread = makeThreadShell("thread-1", { pendingRuntimeRequest: PENDING_SUMMARY });
+    expect(confirmsReview(reviewed, makeApprovalItem(), thread)).toBe(true);
+    for (const fetched of [
+      makeApprovalItem({ prompt: "git push --force" }),
+      makeApprovalItem({ status: "completed" }),
+      null,
+    ]) {
+      expect(confirmsReview(reviewed, fetched, thread)).toBe(false);
+    }
+  });
+
+  it("keeps a review when a parent projection only mirrors its item", () => {
+    const row = makeInboxRow();
+    const own = makeProjection({
+      turnItems: [makeApprovalItem()],
+      runtimeRequests: [makeRuntimeRequest()],
+    });
+    const reviewed = reviewApproval(row, [own])!;
+    const parent = (overrides: Partial<WireOrchestrationV2ApprovalRequestTurnItem> = {}) =>
+      makeProjection({
+        thread: { ...own.thread, id: "parent-1" },
+        turnItems: [makeApprovalItem(overrides)],
+      });
+    expect(reviewApproval(row, [parent()], reviewed)).toBe(reviewed);
+    // Without a review the mirror carries no runtime request, so it stays unverified.
+    expect(reviewApproval(row, [parent()])?.request).toBeNull();
+    // A mirror that resolved or changed outranks the older review.
+    expect(reviewApproval(row, [parent({ status: "completed" })], reviewed)?.resolved).toBe(true);
+    expect(reviewApproval(row, [parent({ prompt: "rm -rf build" })], reviewed)).toMatchObject({
+      request: null,
+      item: { prompt: "rm -rf build" },
+    });
+  });
+
+  it("confirms an unloaded review only while the shell lists its request as pending and live", () => {
+    const review = (request = makeRuntimeRequest()) =>
+      reviewApproval(makeInboxRow(), [
+        makeProjection({ turnItems: [makeApprovalItem()], runtimeRequests: [request] }),
+      ])!;
+    const confirms = (
+      thread: Partial<WireOrchestrationV2ThreadShell> | undefined,
+      reviewed = review(),
+    ) =>
+      confirmsReview(
+        reviewed,
+        makeApprovalItem(),
+        thread === undefined ? undefined : makeThreadShell("thread-1", thread),
+      );
+    const sibling = { ...PENDING_SUMMARY, id: "req-0" };
+    const listed = {
+      kind: "approval" as const,
+      id: "req-1",
+      summary: "Run tests",
+      createdAt: PENDING_SUMMARY.createdAt,
+    };
+
+    expect(confirms({ pendingRuntimeRequest: PENDING_SUMMARY })).toBe(true);
+    expect(confirms({ pendingRuntimeRequest: sibling, pendingOperatorActions: [listed] })).toBe(
+      true,
+    );
+    expect(confirms(undefined)).toBe(false);
+    expect(confirms({ pendingRuntimeRequest: null, pendingOperatorActions: [listed] })).toBe(false);
+    expect(confirms({ pendingRuntimeRequest: sibling, pendingOperatorActions: [] })).toBe(false);
+    expect(confirms({ pendingRuntimeRequest: { ...PENDING_SUMMARY, blocking: false } })).toBe(
+      false,
+    );
+    expect(confirms({ pendingRuntimeRequest: { ...PENDING_SUMMARY, kind: "permission" } })).toBe(
+      false,
+    );
+    expect(
+      confirms({ pendingRuntimeRequest: PENDING_SUMMARY, archivedAt: PENDING_SUMMARY.createdAt }),
+    ).toBe(false);
+    for (const request of [
+      makeRuntimeRequest({ status: "resolved" }),
+      makeRuntimeRequest({ responseCapability: { type: "message" } }),
+    ]) {
+      expect(confirms({ pendingRuntimeRequest: PENDING_SUMMARY }, review(request))).toBe(false);
+    }
   });
 
   it("carries a check over to loaded details, then drops it for good once they change", () => {

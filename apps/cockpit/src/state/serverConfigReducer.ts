@@ -105,10 +105,7 @@ export function applyRefreshedProviders(
     }
     seen.add(existing.instanceId);
     // Cwd-only on-demand refreshes return empty machine catalogs so the config stream stays authoritative.
-    const isWorkspaceOnly =
-      next.workspaceSnapshots !== undefined &&
-      next.models.length === 0 &&
-      existing.models.length > 0;
+    const isWorkspaceOnly = next.workspaceSnapshots !== undefined && next.models.length === 0;
     const mergedWorkspaces =
       next.workspaceSnapshots === undefined
         ? existing.workspaceSnapshots

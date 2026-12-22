@@ -485,7 +485,9 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
   // Selecting a row in another root unloads this root's projection; its review must outlive that
   // so checks and batches can span roots.
   const [reviews, setReviews] = useState<ReadonlyMap<string, ReviewedApproval>>(() => new Map());
-  const [pendingStrikeKeys, setPendingStrikeKeys] = useState<ReadonlySet<string>>(() => new Set());
+  // Strikes read these refs: a second press can land, or an await can resume, before React commits.
+  const reviewsRef = useRef(reviews);
+  const inFlightStrikesRef = useRef<ReadonlySet<string>>(new Set());
   const [armed, setArmed] = useState<ArmedStrike | null>(null);
   const [notice, setNotice] = useState<TriageNotice | null>(null);
   const [recoveryBusy, setRecoveryBusy] = useState(false);
@@ -523,8 +525,9 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- remembers reviews before their projection unloads and forgets checks whose request changed, so an earlier check can never come back
   useEffect(() => {
-    // oxlint-disable-next-line react/set-state-in-effect -- the loaded projection is about to be the only copy of this review; both updates return the same map once settled
-    setReviews((current) => retainReviews(current, candidates));
+    reviewsRef.current = retainReviews(reviewsRef.current, candidates);
+    // The loaded projection may be the only copy of this review; both maps keep identity once settled.
+    setReviews(reviewsRef.current);
     setCheckedByKey((current) => reconcileChecks(current, candidateByKey));
   }, [candidateByKey, candidates]);
 
@@ -708,7 +711,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
     return targets.flatMap((target) => {
       if (isSyntheticRequestId(target.requestId)) return [];
       const row = liveRowsByKey.get(target.key);
-      const live = row ? reviewApproval(row, loaded, reviews.get(target.key)) : null;
+      const live = row ? reviewApproval(row, loaded, reviewsRef.current.get(target.key)) : null;
       if (!matchesReviewedTarget(target, live)) return [];
       if (decision === "accept") {
         const verdict = classifyApprovalStrike(live);
@@ -738,19 +741,22 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
     // Re-verify live eligibility against the current store right before dispatch so a stale or
     // substituted request never receives an unintended decision.
     const state = useCockpitStore.getState();
-    const nonPending = targets.filter((target) => !pendingStrikeKeys.has(target.key));
+    const nonPending = targets.filter((target) => !inFlightStrikesRef.current.has(target.key));
     if (nonPending.length === 0) return;
-    const live = verifyTargets(nonPending, decision);
+    let live = verifyTargets(nonPending, decision);
     if (live.length === 0 || (nonPending.length > 1 && live.length !== nonPending.length)) {
       refuseChangedStrike();
       return;
     }
     const keys = live.map((target) => target.key);
-    const release = () =>
-      setPendingStrikeKeys((current) => new Set([...current].filter((key) => !keys.includes(key))));
+    inFlightStrikesRef.current = new Set([...inFlightStrikesRef.current, ...keys]);
+    const release = () => {
+      inFlightStrikesRef.current = new Set(
+        [...inFlightStrikesRef.current].filter((key) => !keys.includes(key)),
+      );
+    };
     setArmed(null);
     setNotice(null);
-    setPendingStrikeKeys((current) => new Set([...current, ...keys]));
 
     // A retained review no longer streams updates, so approving on it needs a fresh read first.
     const loadedThreadIds = new Set(
@@ -764,7 +770,8 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
         await Promise.all(
           retained.map(async (review) => {
             const { item } = await state.getTurnItem(review.threadId, review.item!.id);
-            if (!confirmsReview(review, item)) outdated.add(review.key);
+            const thread = useCockpitStore.getState().shell.threadsById[review.threadId];
+            if (!confirmsReview(review, item, thread)) outdated.add(review.key);
           }),
         );
       } catch (error) {
@@ -772,12 +779,15 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
         setNotice({ error: error instanceof Error ? error.message : String(error) });
         return;
       }
-      if (outdated.size > 0 || verifyTargets(nonPending, decision).length !== live.length) {
+      const verified = verifyTargets(nonPending, decision);
+      if (outdated.size > 0 || verified.length !== live.length) {
         release();
-        setReviews((current) => new Map([...current].filter(([key]) => !outdated.has(key))));
+        reviewsRef.current = new Map([...reviewsRef.current].filter(([key]) => !outdated.has(key)));
+        setReviews(reviewsRef.current);
         refuseChangedStrike();
         return;
       }
+      live = verified;
     }
 
     const results = await Promise.allSettled(
@@ -834,7 +844,10 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
     const reviewed = candidateByKey.get(row.key);
     return (
       reviewed !== undefined &&
-      matchesReviewedTarget(reviewed, reviewApproval(row, selectLoadedProjections(state)))
+      matchesReviewedTarget(
+        reviewed,
+        reviewApproval(row, selectLoadedProjections(state), reviewsRef.current.get(row.key)),
+      )
     );
   };
 
@@ -1322,7 +1335,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
                         })}
                       </ul>
                       <p className="syn-triage-discovery-hint">
-                        {t("Commands differ. Review each, select it, then approve the selection.")}
+                        {t("These may differ. Review each, select it, then approve the selection.")}
                       </p>
                     </div>
                   );

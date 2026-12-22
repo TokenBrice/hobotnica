@@ -26,7 +26,7 @@ Hobotnica is a local-first GUI and event-sourced Node WebSocket server for orche
 ## Cockpit hard rules (`apps/cockpit`)
 
 - **Zero Effect runtime.** No runtime imports from `effect`, `@effect/*`, or `@hobotnica/*` outside the `@hobotnica/shared/*` subpaths in [cockpitAllowedShared.ts](scripts/lib/cockpitAllowedShared.ts); `import type` is fine.
-- **Gzip budgets.** Entry JS 175 KB, entry CSS 15 KB, lazy `@pierre/words` 95 KB: run `vp run check:cockpit-budgets` before pushing cockpit changes.
+- **Gzip budgets.** Entry JS 175 KB, entry CSS 15 KB, workspace chunk 35 KB JS and 3 KB CSS, lazy `@pierre/words` 95 KB: run `vp run check:cockpit-budgets` before pushing cockpit changes.
 - **CSS/HTML.** `cssAudit.test.ts` enforces the [CSS and markup rules](docs/internals/05_cockpit.md#css-and-markup-rules) (no blur, looping animation, `data:image/`, or `allow-same-origin`; textareas get `overflow-x-hidden`).
 
 ## Environment quirks

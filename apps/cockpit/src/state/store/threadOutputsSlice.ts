@@ -42,8 +42,16 @@ export function createThreadOutputsSlice(ctx: StoreContext) {
         commandOutputAttach.delete(key);
         commandOutputTrailingCr.delete(key);
         set((state) => {
-          const tail = state.commandOutputsByItemId[key];
-          if (tail === undefined || !tail.running) return state;
+          // A stream that closes before its first frame leaves an empty finished tail, so the
+          // surfaces waiting on it stop loading.
+          const tail = state.commandOutputsByItemId[key] ?? {
+            itemId,
+            threadId,
+            text: "",
+            truncated: false,
+            running: true,
+          };
+          if (!tail.running) return state;
           return {
             commandOutputsByItemId: {
               ...state.commandOutputsByItemId,

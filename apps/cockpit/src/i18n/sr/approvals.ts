@@ -217,8 +217,8 @@ export default {
   },
   "Select {command} from {seat} for review": "Изабери {command} из места {seat} за преглед",
   "main checkout": "главна радна копија",
-  "Commands differ. Review each, select it, then approve the selection.":
-    "Команде се разликују. Прегледајте сваку, изаберите је, па одобрите избор.",
+  "These may differ. Review each, select it, then approve the selection.":
+    "Могу се разликовати. Прегледајте сваку, изаберите је, па одобрите избор.",
   "▣ {count} SELECTED": "▣ ИЗАБРАНО: {count}",
   "{count} held for the deck": "задржано за панел: {count}",
   "{label}: selected approvals": "{label}: изабрана одобрења",

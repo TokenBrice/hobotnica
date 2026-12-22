@@ -88,6 +88,116 @@ describe("parseCouncilReport", () => {
     ]);
   });
 
+  const verdictOf = (...text: ReadonlyArray<string>) =>
+    parseCouncilReport(lines(...text)).verdict?.kind ?? null;
+  const countsOf = (report: ReturnType<typeof parseCouncilReport>) => [
+    report.blockersCount,
+    report.majorsCount,
+    report.minorsCount,
+  ];
+
+  it("reads a report-level recommendation after findings, but never a finding's own", () => {
+    expect(verdictOf("Tests passed", "", "- [P1] Bug", "", "## Recommendation: BLOCK")).toBe(
+      "block",
+    );
+    expect(
+      verdictOf(
+        "Tests passed",
+        "",
+        "## Findings",
+        "### [P1] Stale token accepted",
+        "Details.",
+        "## Recommendation: request changes",
+      ),
+    ).toBe("changes");
+    // The finding's own recommendation, as a bullet, a line or a deeper heading.
+    for (const own of [
+      "- Recommendation: reject stale tokens",
+      "Recommendation: reject stale tokens",
+      "#### Recommendation: reject stale tokens",
+    ]) {
+      expect(verdictOf("Tests passed", "", "### [P1] Stale token accepted", own)).toBe("approve");
+    }
+    // A tally is not a finding, so the line below it still speaks for the report.
+    expect(verdictOf("**P0: 0 | P1: 0**", "", "Recommendation: approve")).toBe("approve");
+  });
+
+  it("keeps a blocker whose defect is described as not blocking something", () => {
+    for (const defect of [
+      "Worker does not block shutdown, so in-flight writes are lost",
+      "Writer uses a non-blocking flush and drops the tail",
+      "CI does not block merge when the security scan fails",
+    ]) {
+      const report = parseCouncilReport(lines("## Blockers", `- ${defect}`));
+      expect(countsOf(report)).toEqual([1, 0, 0]);
+      expect(report.items).toMatchObject([{ severity: "blocker", explicit: true }]);
+    }
+  });
+
+  it("clears the blocker bucket only when the item says it is not a blocker", () => {
+    for (const denial of [
+      "Button label is inconsistent. This is not a blocker.",
+      "Button label is inconsistent, but it isn't a blocker",
+      "Button label is inconsistent; does not block merge",
+      "Button label is inconsistent (non-blocking)",
+      "This does not block merge.",
+      "Not a blocker",
+    ]) {
+      const report = parseCouncilReport(lines("## Blockers", `- ${denial}`));
+      expect([denial, report.blockersCount]).toEqual([denial, 0]);
+    }
+  });
+
+  it("never turns tallies and annotated clearances into findings", () => {
+    const tallies = [
+      "- **P0:** None. The seams are safe.",
+      "- P0: None (checked every caller)",
+      "**P0:** None. The seams are safe.",
+      "**P0: None. The seams are safe.**",
+      "### P0: None. The seams are safe.",
+      "**P0: 0 | P1: 2 | P2: 1**",
+      "- **P0: 0 | P1: 2 | P2: 1**",
+      "- **P0:** 0 | **P1:** 2 | **P2:** 1",
+      "### P0: 0 | P1: 2 | P2: 1",
+      "P0: 0, P1: 2 and P2: 1",
+      "- P1: 1",
+      "- **P1**: 1 finding",
+      "**P1: 1**",
+      "| Severity | Count |\n| - | - |\n| P0 | 0 |\n| P1 | 2 |",
+    ];
+    for (const section of ["## Findings", "## Summary", "### Contracts"]) {
+      for (const tally of tallies) {
+        const report = parseCouncilReport(lines(section, tally));
+        const found = report.items.filter(({ severity }) => !/^(?:pass|note)$/u.test(severity));
+        expect([section, tally, found, countsOf(report)]).toEqual([section, tally, [], [0, 0, 0]]);
+      }
+    }
+    const cleared = parseCouncilReport(
+      lines("## Findings", "- **P0:** None. The seams are safe.", "- [P1] Cache never evicts"),
+    );
+    expect(cleared.items.map(({ severity }) => severity)).toEqual(["major"]);
+    expect(cleared.bucketClearances.get("bucket:blockers")?.excerpt).toBe(
+      "None. The seams are safe.",
+    );
+  });
+
+  it("still reads findings that start with a number or qualify a clearance", () => {
+    for (const [finding, counts] of [
+      ["- P1: 2/3 of requests fail", [0, 1, 0]],
+      ["- P1: 5 retries hide the original error", [0, 1, 0]],
+      ["- P0: None of the writes are fsynced", [1, 0, 0]],
+      ["- P0: None, except that the token is logged", [1, 0, 0]],
+    ] as const) {
+      const report = parseCouncilReport(lines("## Findings", finding));
+      expect([finding, countsOf(report)]).toEqual([finding, counts]);
+    }
+    const headed = parseCouncilReport(
+      lines("## Findings", "**P0: 0**", "**P1: 2**", "- Cache never evicts", "- Retry loops"),
+    );
+    expect(countsOf(headed)).toEqual([0, 2, 0]);
+    expect(countsOf(parseCouncilReport("## Blockers\n- P0: 2"))).toEqual([2, 0, 0]);
+  });
+
   it("parses each distinct text once until the cache is cleared", () => {
     const text = "## Verdict\nBLOCK\n### [P0] Leak\n- **Impact**: Bad.";
     const first = parseCouncilReport(text);

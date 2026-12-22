@@ -233,6 +233,38 @@ describe("serverConfigReducer", () => {
     expect(state.providers[0]?.workspaceSnapshots?.[0]?.cwd).toBe("/workspace/project-a");
   });
 
+  it("keeps the machine catalog of a provider without models through a cwd-only refresh", () => {
+    const bare = makeConfigProvider({ models: [] });
+    const state = applyRefreshedProviders(
+      applyServerConfigEvent(createInitialServerConfigState(), {
+        version: 1,
+        type: "snapshot",
+        config: makeConfig([bare]),
+      }),
+      [
+        makeConfigProvider({
+          models: [],
+          slashCommands: [],
+          skills: [],
+          workspaceSnapshots: [
+            {
+              cwd: "/workspace/project-a",
+              checkedAt: "2026-11-27T10:10:00.000Z",
+              slashCommands: [{ name: "deploy" }],
+              skills: [],
+            },
+          ],
+        }),
+      ],
+    );
+    expect(state.providers[0]).toMatchObject({
+      models: [],
+      slashCommands: bare.slashCommands,
+      skills: bare.skills,
+      workspaceSnapshots: [{ cwd: "/workspace/project-a" }],
+    });
+  });
+
   it("replaces providers with empty list on authoritative snapshot or providerStatuses while applyRefreshedProviders keeps partial semantics", () => {
     const codex = makeConfigProvider();
     let state = applyServerConfigEvent(createInitialServerConfigState(), {

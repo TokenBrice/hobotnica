@@ -16,6 +16,7 @@ import {
   T0,
   T0_MS,
   findButtonByText,
+  flushMicrotasks,
   makeChildShell,
   makeProject,
   makeProjection,
@@ -35,6 +36,7 @@ const trayMode = vi.hoisted(() => ({ real: false }));
 vi.mock("../NeedsYouTray.tsx", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../NeedsYouTray.tsx")>();
   return {
+    ...actual,
     NeedsYouTray: (props: NeedsYouTrayProps) =>
       trayMode.real ? (
         <actual.NeedsYouTray {...props} />
@@ -136,6 +138,17 @@ function approvalItem(
   };
 }
 
+/** A Codex approval, whose prompt states the full command and the directory it runs in. */
+const codexItem = (
+  requestId: string,
+  command: string,
+  overrides: Partial<WireOrchestrationV2ApprovalRequestTurnItem> = {},
+) =>
+  approvalItem(requestId, `${command}\ncwd /repo`, {
+    nativeItemRef: { driver: "codex", nativeId: requestId, strength: "strong" },
+    ...overrides,
+  });
+
 async function settleDeck() {
   await act(async () => {
     await vi.dynamicImportSettled();
@@ -163,7 +176,7 @@ function approvalProjection(items: ReadonlyArray<WireOrchestrationV2ApprovalRequ
         id: item.requestId,
         nodeId: "node-1",
         providerTurnId: null,
-        nativeRequestRef: null,
+        nativeRequestRef: item.nativeItemRef,
         kind: item.requestKind,
         status: "pending" as const,
         responseCapability: { type: "live" as const, providerSessionId: "sess-1" },
@@ -613,25 +626,25 @@ describe("AttentionTriageView", () => {
 
   it("batches only identical commands for one click and lists differing ones for review", async () => {
     const { dispatchCommand, hydrate } = seedApprovals([
-      approvalItem("req-a", "vp test run"),
-      approvalItem("req-b", "vp test run"),
-      approvalItem("req-c", "vp test run"),
-      approvalItem("req-warned", "vp test run", {
+      codexItem("req-a", "vp test run"),
+      codexItem("req-b", "vp test run"),
+      codexItem("req-c", "vp test run"),
+      codexItem("req-warned", "vp test run", {
         options: [{ decision: "accept", label: "Approve", warning: "Touches main" }],
       }),
-      approvalItem("req-hooks", "vp test run", {
+      codexItem("req-hooks", "vp test run", {
         pushHooks: { branch: "main", files: [], commands: [] },
       }),
-      approvalItem("req-fix", "pnpm lint --fix"),
-      approvalItem("req-rm", "pnpm lint && rm -rf ~"),
+      codexItem("req-fix", "pnpm lint --fix"),
+      codexItem("req-rm", "pnpm lint && rm -rf ~"),
     ]);
     render();
     expect(container.querySelector('[aria-label="Batch strikes"]')).toBeNull();
 
     await hydrate();
-    const batch = container.querySelector('[data-batch-command="vp test run"]');
+    const batch = container.querySelector('[data-batch-prefix="vp test"]');
     expect(batch?.textContent).toContain("▣ 3× EXEC · IDENTICAL");
-    expect(batch?.querySelector(".syn-triage-cmd")?.textContent).toBe("vp test run");
+    expect(batch?.querySelector(".syn-triage-cmd")?.textContent).toBe("vp test run\ncwd /repo");
     expect(batch?.textContent).toContain("main checkout");
     const strike = batch?.querySelector<HTMLButtonElement>("[data-batch-strike]");
     expect(strike?.textContent).toBe("APPROVE 3");
@@ -642,7 +655,7 @@ describe("AttentionTriageView", () => {
     expect(review?.textContent).toContain("◇ 2 SIMILAR · pnpm lint … · 2 DISTINCT");
     expect(
       [...(review?.querySelectorAll(".syn-triage-cmd") ?? [])].map((cmd) => cmd.textContent),
-    ).toEqual(["pnpm lint --fix", "pnpm lint && rm -rf ~"]);
+    ).toEqual(["pnpm lint --fix\ncwd /repo", "pnpm lint && rm -rf ~\ncwd /repo"]);
     expect(review?.textContent).toContain("Ship Synaptic · main checkout");
     expect(review?.querySelector("[data-batch-strike]")).toBeNull();
     expect(container.querySelector('[data-batch-command^="pnpm lint"]')).toBeNull();
@@ -671,9 +684,26 @@ describe("AttentionTriageView", () => {
     ]);
   });
 
+  it("dispatches once when A is pressed twice before React commits", async () => {
+    const { dispatchCommand, hydrate } = seedApprovals([approvalItem("req-a", "vp test run")]);
+    render();
+    await hydrate();
+    act(() => {
+      for (let index = 0; index < 2; index += 1) {
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "a", bubbles: true, cancelable: true }),
+        );
+      }
+    });
+    await flush();
+    expect(responses(dispatchCommand)).toEqual([
+      ["runtime-request.respond", "thread-1", "req-a", "accept"],
+    ]);
+  });
+
   it("asks for a second confirmation before approving a batch larger than five", async () => {
     const { dispatchCommand, hydrate } = seedApprovals(
-      Array.from({ length: 6 }, (_, index) => approvalItem(`req-${index}`, "vp test run")),
+      Array.from({ length: 6 }, (_, index) => codexItem(`req-${index}`, "vp test run")),
     );
     render();
     await hydrate();
@@ -698,7 +728,7 @@ describe("AttentionTriageView", () => {
 
   it("binds an armed batch confirmation to the exact approvals it was armed on", async () => {
     const six = (prefix: string, command: string) =>
-      Array.from({ length: 6 }, (_, index) => approvalItem(`${prefix}-${index}`, command));
+      Array.from({ length: 6 }, (_, index) => codexItem(`${prefix}-${index}`, command));
     const { dispatchCommand, hydrate, replace } = seedApprovals(six("req", "vp test run"));
     render();
     await hydrate();
@@ -719,7 +749,7 @@ describe("AttentionTriageView", () => {
 
     // The same request ids now carry a different command under the same prefix.
     await replace(six("new", "vp test run --update"));
-    expect(strike()?.getAttribute("data-batch-strike")).toBe("vp test run --update");
+    expect(strike()?.getAttribute("data-batch-strike")).toBe("vp test run --update\ncwd /repo");
     expect(strike()?.textContent).toBe("APPROVE 6");
     act(() => strike()?.click());
     await flush();
@@ -810,6 +840,7 @@ describe("AttentionTriageView", () => {
         worktreePath: null,
         pendingOperatorActions: [pending("approval", item.requestId, item.prompt!, at(m))],
         pendingOperatorActionCount: 1,
+        pendingRuntimeRequest: { id: item.requestId, kind: "command", createdAt: T0 },
       });
     const load = async (
       threadId: string,
@@ -879,6 +910,93 @@ describe("AttentionTriageView", () => {
       expect(dispatchCommand).not.toHaveBeenCalled();
       expect(stage()?.textContent).toContain("no longer pending or changed");
       expect(checks()).toEqual(["false", "true"]);
+    });
+
+    it("approves nothing when the shell withdraws the request during the fresh read", async () => {
+      const read = Promise.withResolvers<{ item: typeof first }>();
+      const dispatchCommand = await checkBothRoots(vi.fn().mockReturnValue(read.promise));
+      act(() => findButtonByText(bar(), "APPROVE 2")?.click());
+      // The turn item still reads as waiting and the row still lists it, but nothing is pending.
+      act(() =>
+        useCockpitStore.setState(({ shell }) => ({
+          shell: {
+            ...shell,
+            threadsById: {
+              ...shell.threadsById,
+              "thread-1": { ...shell.threadsById["thread-1"]!, pendingRuntimeRequest: null },
+            },
+          },
+        })),
+      );
+      read.resolve({ item: first });
+      await flushMicrotasks();
+      expect(dispatchCommand).not.toHaveBeenCalled();
+      expect(stage()?.textContent).toContain("no longer pending or changed");
+    });
+
+    it("refuses a root whose details reloaded with another command during the fresh read", async () => {
+      const read = Promise.withResolvers<{ item: typeof first }>();
+      const dispatchCommand = await checkBothRoots(vi.fn().mockReturnValue(read.promise));
+      act(() => findButtonByText(bar(), "APPROVE 2")?.click());
+      await load("thread-1", { ...first, prompt: "rm -rf build" });
+      read.resolve({ item: first });
+      await flushMicrotasks();
+      expect(dispatchCommand).not.toHaveBeenCalled();
+      expect(stage()?.textContent).toContain("no longer pending or changed");
+    });
+
+    it("reads and dispatches once when the same strike lands twice before React commits", async () => {
+      const getTurnItem = vi.fn().mockResolvedValue({ item: first });
+      const dispatchCommand = await checkBothRoots(getTurnItem);
+      const approve = findButtonByText(bar(), "APPROVE 2")!;
+      act(() => {
+        approve.click();
+        approve.click();
+      });
+      await flushMicrotasks();
+      expect(getTurnItem).toHaveBeenCalledTimes(1);
+      expect(responses(dispatchCommand)).toEqual([
+        ["runtime-request.respond", "thread-1", "req-1", "accept"],
+        ["runtime-request.respond", "thread-2", "req-2", "accept"],
+      ]);
+    });
+
+    it("lets the deck decide a retained review that a parent projection mirrors", async () => {
+      trayMode.real = true;
+      const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 1 });
+      const child = makeChildShell("child-1", {
+        runtimeMode: "approval-required",
+        pendingOperatorActions: [pending("approval", "req-1", first.prompt!, at(0))],
+        pendingOperatorActionCount: 1,
+        pendingRuntimeRequest: { id: "req-1", kind: "command", createdAt: T0 },
+      });
+      const item = { ...first, threadId: "child-1" };
+      seedShell([makeThreadShell("thread-1", { worktreePath: null }), child]);
+      useCockpitStore.setState({
+        dispatchCommand,
+        getTurnItem: vi.fn().mockResolvedValue({ item }),
+      });
+      render();
+      await load("child-1", item);
+      // The root loads next and mirrors the child's item without its runtime request.
+      act(() => {
+        useCockpitStore.setState((state) => ({
+          activeThread: {
+            ...state.activeThread,
+            projection: makeProjection("thread-1", { turnItems: [item] }),
+          },
+        }));
+      });
+      await settleDeck();
+      const approve = container.querySelector<HTMLButtonElement>(
+        '[data-needs-you-card] [data-variant="approve"]',
+      )!;
+      act(() => approve.click());
+      await flushMicrotasks();
+      expect(container.textContent).not.toContain("no longer pending or changed");
+      expect(responses(dispatchCommand)).toEqual([
+        ["runtime-request.respond", "child-1", "req-1", "accept"],
+      ]);
     });
 
     it("approves nothing and keeps the checks when the fresh read fails", async () => {
@@ -1271,7 +1389,7 @@ describe("AttentionTriageView", () => {
   });
 
   it("disarms six identical commands when a noncurrent item's ID or options change", async () => {
-    const rows = Array.from({ length: 6 }, (_, i) => approvalItem("request-" + i, "vp test run"));
+    const rows = Array.from({ length: 6 }, (_, i) => codexItem("request-" + i, "vp test run"));
     const { dispatchCommand, hydrate, replace } = seedApprovals(rows);
     render();
     await hydrate();
@@ -1465,19 +1583,19 @@ describe("AttentionTriageView", () => {
 
   it("relabels batch strikes in Serbian while mounted without touching commands", async () => {
     const { hydrate } = seedApprovals([
-      approvalItem("req-a", "vp test run"),
-      approvalItem("req-b", "vp test run"),
-      approvalItem("req-fix", "pnpm lint --fix"),
-      approvalItem("req-rm", "pnpm lint && rm -rf ~"),
+      codexItem("req-a", "vp test run"),
+      codexItem("req-b", "vp test run"),
+      codexItem("req-fix", "pnpm lint --fix"),
+      codexItem("req-rm", "pnpm lint && rm -rf ~"),
     ]);
     render();
     await hydrate();
     const label = (selector: string) =>
       container.querySelector(`${selector} .syn-triage-batch-label`)?.textContent;
-    expect(label('[data-batch-command="vp test run"]')).toBe("▣ 2× EXEC · IDENTICAL");
+    expect(label('[data-batch-prefix="vp test"]')).toBe("▣ 2× EXEC · IDENTICAL");
 
     await act(() => setLanguage("sr-Cyrl"));
-    expect(label('[data-batch-command="vp test run"]')).toBe("▣ 2× ИЗВРШАВАЊЕ · ИДЕНТИЧНО");
+    expect(label('[data-batch-prefix="vp test"]')).toBe("▣ 2× ИЗВРШАВАЊЕ · ИДЕНТИЧНО");
     expect(label('[data-discovery-prefix="pnpm lint"]')).toBe(
       "◇ СЛИЧНО: 2 · pnpm lint … · РАЗЛИЧИТО: 2",
     );
@@ -1485,7 +1603,11 @@ describe("AttentionTriageView", () => {
       [...container.querySelectorAll(".syn-triage-batches .syn-triage-cmd")].map(
         (cmd) => cmd.textContent,
       ),
-    ).toEqual(["pnpm lint --fix", "pnpm lint && rm -rf ~", "vp test run"]);
+    ).toEqual([
+      "pnpm lint --fix\ncwd /repo",
+      "pnpm lint && rm -rf ~\ncwd /repo",
+      "vp test run\ncwd /repo",
+    ]);
 
     await act(() => setLanguage("en"));
     expect(label('[data-discovery-prefix="pnpm lint"]')).toBe(

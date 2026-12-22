@@ -45,6 +45,7 @@ import {
   T0 as FIXTURE_T0,
   T0_MS,
   findButton,
+  flushMicrotasks,
   makeLaunchShell,
   makeProject,
   makeThreadShell,
@@ -57,6 +58,7 @@ import {
   useCockpitTestRoot,
   makeProjection,
 } from "../testUtils/cockpitFixtures.ts";
+import { resetCockpitSingletonStateForTest } from "../testUtils/testResetHooks.ts";
 
 const T0 = "2026-11-27T10:00:00.000Z";
 
@@ -1313,6 +1315,113 @@ describe("NeedsYouTray card stability", () => {
     dispatchCommand.mockResolvedValue({ sequence: 2 });
     await act(async () => button("Deny").click());
     expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  const alertText = () => container.querySelector('[role="alert"]')?.textContent;
+  const failApprove = async () => {
+    const dispatchCommand = vi.fn().mockRejectedValue(new Error("Connection lost"));
+    act(() => useCockpitStore.setState({ dispatchCommand }));
+    act(() => button("Approve").click());
+    await flushMicrotasks();
+    expect(alertText()).toBe("Connection lost");
+  };
+
+  it("forgets a failed decision once a synchronized view no longer lists its request", async () => {
+    const both = [approval("req-a"), approval("req-b")];
+    show(["req-a", "req-b"], both);
+    await renderTray();
+    await failApprove();
+
+    // A reconnect proves nothing, so the failure stays.
+    act(() => useCockpitStore.setState((s) => ({ shell: { ...s.shell, synchronized: false } })));
+    act(() =>
+      useCockpitStore.setState((s) => ({ activeThread: { ...s.activeThread, projection: null } })),
+    );
+    act(() => show(["req-a", "req-b"], both));
+    act(() => button("Previous pending action")?.click());
+    expect(shown()).toBe("req-a");
+    expect(alertText()).toBe("Connection lost");
+
+    act(() => show(["req-b"], [approval("req-b")]));
+    act(() => show(["req-a", "req-b"], both));
+    act(() => button("Previous pending action").click());
+    expect(shown()).toBe("req-a");
+    expect(alertText()).toBeUndefined();
+  });
+
+  it("forgets a failure that lands after its card already left", async () => {
+    const reply = Promise.withResolvers<{ sequence: number }>();
+    useCockpitStore.setState({ dispatchCommand: vi.fn().mockReturnValue(reply.promise) });
+    show(["req-a"], [approval("req-a")]);
+    await renderTray();
+    act(() => button("Approve").click());
+    act(() => show([], []));
+    reply.reject(new Error("Connection lost"));
+    await flushMicrotasks();
+    act(() => show(["req-a"], [approval("req-a")]));
+    expect(shown()).toBe("req-a");
+    expect(alertText()).toBeUndefined();
+  });
+
+  it("keeps another root's failure while this tray shows its own cards", async () => {
+    useCockpitStore.setState((state) => ({
+      shell: {
+        ...state.shell,
+        threadsById: {
+          "thread-1": makeThreadShell("thread-1"),
+          "thread-2": makeThreadShell("thread-2"),
+        },
+      },
+    }));
+    show(["req-a"], [approval("req-a")]);
+    await renderTray();
+    await failApprove();
+    const own = useCockpitStore.getState().activeThread;
+    act(() =>
+      useCockpitStore.setState({
+        activeThreadId: "thread-2",
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId: "thread-2",
+          projection: makeProjection("thread-2"),
+        },
+      }),
+    );
+    await act(async () => root.render(<NeedsYouTray key="other" threadId="thread-2" />));
+    act(() => useCockpitStore.setState({ activeThreadId: "thread-1", activeThread: own }));
+    await renderTray();
+    expect(alertText()).toBe("Connection lost");
+  });
+
+  it("forgets failures on sign-out and drops a reply that lands afterwards", async () => {
+    useCockpitStore.setState({ authStatus: "authenticated" });
+    show(["req-a"], [approval("req-a")]);
+    await renderTray();
+    await failApprove();
+    act(() => useCockpitStore.setState({ authStatus: "unauthenticated" }));
+    expect(alertText()).toBeUndefined();
+
+    const reply = Promise.withResolvers<{ sequence: number }>();
+    act(() =>
+      useCockpitStore.setState({
+        authStatus: "authenticated",
+        dispatchCommand: vi.fn().mockReturnValue(reply.promise),
+      }),
+    );
+    act(() => button("Approve").click());
+    act(() => useCockpitStore.setState({ authStatus: "unknown" }));
+    reply.reject(new Error("Socket closed"));
+    await flushMicrotasks();
+    expect(alertText()).toBeUndefined();
+  });
+
+  it("clears failed decisions with the other cockpit singletons between tests", async () => {
+    show(["req-a"], [approval("req-a")]);
+    await renderTray();
+    await failApprove();
+    act(() => resetCockpitSingletonStateForTest());
+    act(() => show(["req-a"], [approval("req-a")]));
+    expect(alertText()).toBeUndefined();
   });
 
   it("offers the full text of a long command and keeps short ones compact", async () => {

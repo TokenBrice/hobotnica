@@ -21,6 +21,7 @@ import { SettingsModal } from "./SettingsModal.tsx";
 import {
   findButton,
   findButtonByText,
+  flushMicrotasks,
   makeActiveRun,
   makeClaudeProvider,
   makeRunningTurn,
@@ -2229,5 +2230,40 @@ describe("Composer slash commands and layout", () => {
     expect(refreshProviders).toHaveBeenCalledTimes(1);
     type("/deploy");
     expect(menu()?.textContent).toContain("/deploy-b");
+  });
+
+  it("scans the workspace for a provider that reports no models", () => {
+    const refreshProviders = vi.fn().mockResolvedValue([]);
+    useCockpitStore.setState({ refreshProviders });
+    render({ cwd: "/repo/a", providers: [{ ...provider, models: [] }] });
+    expect(refreshProviders).toHaveBeenCalledTimes(1);
+    render({ cwd: "/repo/a", providers: [{ ...provider, models: [], enabled: false }] });
+    expect(refreshProviders).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries a failed workspace scan on reconnect and when the slash menu toggles, never by itself", async () => {
+    const refreshProviders = vi.fn().mockRejectedValue(new Error("Socket closed"));
+    useCockpitStore.setState({ refreshProviders, connectionState: "reconnecting" });
+    render({ cwd: "/repo/a" });
+    await flushMicrotasks();
+    render({ cwd: "/repo/a", hasActiveRun: true });
+    type("/");
+    await flushMicrotasks();
+    expect(refreshProviders).toHaveBeenCalledTimes(1);
+
+    // Still failing after the reconnect: one more try, then it waits for the slash menu.
+    act(() => useCockpitStore.setState({ connectionState: "connected" }));
+    await flushMicrotasks();
+    render({ cwd: "/repo/a" });
+    await flushMicrotasks();
+    expect(refreshProviders).toHaveBeenCalledTimes(2);
+
+    refreshProviders.mockResolvedValue([]);
+    type("hello");
+    await flushMicrotasks();
+    expect(refreshProviders).toHaveBeenCalledTimes(3);
+    type("/");
+    await flushMicrotasks();
+    expect(refreshProviders).toHaveBeenCalledTimes(3);
   });
 });

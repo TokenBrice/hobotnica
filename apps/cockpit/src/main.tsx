@@ -16,10 +16,8 @@ import "./styles/tokens.css";
 // Apply data-theme, data-hud, and cached Caelestia tokens before the first React paint (CSP-safe).
 applyCachedThemeBeforeMount();
 
-const loadApp = () => import("./App.tsx").then((mod) => ({ default: mod.App }));
-const App = retryableLazy(loadApp);
-// Fetch the workspace while the auth session resolves, so signing in does not wait on its chunk.
-void loadApp().catch(() => undefined);
+// AuthGate renders this only once signed in, so an unauthenticated visit never fetches the workspace.
+const App = retryableLazy(() => import("./App.tsx").then((mod) => ({ default: mod.App })));
 
 const rootElement = document.getElementById("root");
 if (rootElement === null) {

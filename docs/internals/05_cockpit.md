@@ -78,12 +78,12 @@ The per-window layout stores IDs and requested width in panes. Draft content rem
 
 ## Bundle and lazy chunks
 
-- **Gzip budgets.** Entry JS stays within 175 KB, entry CSS within 15 KB, and the lazy
-  `@pierre/words` chunk within 95 KB, enforced by
-  [`smoke-installed-artifact.ts`](../../scripts/smoke-installed-artifact.ts), which also fails when
-  it cannot find `@pierre/words` as its own lazy chunk.
-- **The entry stops at the auth gate.** `main.tsx` prefetches the workspace (`App.tsx`) as its own
-  chunk, outside the entry budgets.
+- **Gzip budgets.** Entry JS stays within 175 KB, entry CSS within 15 KB, the workspace chunk
+  (`App-*`) within 35 KB JS and 3 KB CSS, and lazy `@pierre/words` within 95 KB. Enforced by
+  [`cockpit-budgets.ts`](../../scripts/lib/cockpit-budgets.ts), which also fails when either lazy
+  chunk is missing or joins the entry.
+- **The entry stops at the auth gate.** `main.tsx` loads the workspace (`App.tsx`) only after
+  `AuthGate` sees a signed-in session.
 - **Heavy surfaces load on demand.** [`App.tsx`](../../apps/cockpit/src/App.tsx) loads the stream
   column, settings, palettes, compare views, and diff modals through `retryableLazy`
   ([`PanelErrorBoundary.tsx`](../../apps/cockpit/src/components/PanelErrorBoundary.tsx)). Markdown

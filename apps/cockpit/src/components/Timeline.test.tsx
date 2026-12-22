@@ -25,6 +25,7 @@ import { Timeline } from "./Timeline.tsx";
 import { FleetRail } from "./FleetRail.tsx";
 import {
   T0 as FIXTURE_T0,
+  flushMicrotasks,
   makeProjection,
   makeProvider,
   setNativeValue,
@@ -4199,6 +4200,58 @@ describe("Timeline hierarchy, work-log summaries, failure expansion, and turn na
     expect(unsubscribeCommandOutput).toHaveBeenCalledWith(threadId, "cmd-omitted-fail");
   });
 
+  it("offers a failed command's output again when its stream closes without any", () => {
+    const threadId = "thread-omitted-empty";
+    const key = commandOutputKey(threadId, "cmd-empty");
+    const subscribeCommandOutput = vi.fn();
+    const unsubscribeCommandOutput = vi.fn(() =>
+      useCockpitStore.setState({ commandOutputsByItemId: {} }),
+    );
+    useCockpitStore.setState({
+      subscribeCommandOutput,
+      unsubscribeCommandOutput,
+      commandOutputsByItemId: {},
+      activeThreadId: threadId,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        synchronized: true,
+        projection: makeTimelineProjection(threadId, [
+          makeCmdRow(threadId, "cmd-empty", 1, "vp test run", {
+            status: "failed",
+            exitCode: 1,
+            outputOmitted: true,
+          }),
+        ]),
+      },
+    });
+    const pushTail = (text: string, running: boolean) =>
+      act(() =>
+        useCockpitStore.setState({
+          commandOutputsByItemId: {
+            [key]: { itemId: "cmd-empty", threadId, text, truncated: false, running },
+          },
+        }),
+      );
+    act(() => root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />));
+    const button = () =>
+      container.querySelector<HTMLButtonElement>('[data-failed-tool-request="true"]')!;
+
+    act(() => button().click());
+    pushTail("", true);
+    expect([button().textContent, button().disabled]).toEqual(["Loading...", true]);
+    pushTail("", false);
+    expect([button().textContent, button().disabled]).toEqual(["Show error output", false]);
+    expect(unsubscribeCommandOutput).toHaveBeenCalledTimes(1);
+
+    act(() => button().click());
+    expect(subscribeCommandOutput).toHaveBeenCalledTimes(2);
+    pushTail("AssertionError: boom", false);
+    expect(container.querySelector('[data-failed-tool-preview="true"]')?.textContent).toContain(
+      "AssertionError: boom",
+    );
+  });
+
   it("rolls completed multi-step turns into a single Finished-Turn Ledger with file chips and keeps per-run provider spines accurate", () => {
     const threadId = "thread-ledger-and-spines";
     const rows: WireOrchestrationV2ProjectedTurnItem[] = [
@@ -4752,6 +4805,67 @@ describe("Timeline hierarchy, work-log summaries, failure expansion, and turn na
     expect(cmdRowBtn.textContent).toContain("exit 1 · recovered");
     expect(cmdRowBtn.textContent).not.toContain("Fail");
   });
+
+  it.each(["omitted", "missing", "failed"] as const)(
+    "offers a failed tool's output again when the fetched item is %s",
+    async (reply) => {
+      const threadId = "thread-tool-omitted";
+      const item: Extract<WireOrchestrationV2ProjectedTurnItem["item"], { type: "dynamic_tool" }> =
+        {
+          id: "tool-omitted",
+          type: "dynamic_tool",
+          threadId,
+          runId: "run-1",
+          nodeId: "node-1",
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 0,
+          status: "failed",
+          title: "Read calendar",
+          toolName: "calendar.read",
+          input: {},
+          output: { isError: true },
+          outputOmitted: true,
+          startedAt: T0,
+          completedAt: T1,
+          updatedAt: T1,
+        };
+      const getTurnItem = vi.fn(async () => {
+        if (reply === "failed") throw new Error("Socket closed");
+        return { item: reply === "missing" ? null : item };
+      });
+      useCockpitStore.setState({
+        getTurnItem,
+        activeThreadId: threadId,
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId,
+          synchronized: true,
+          projection: makeTimelineProjection(threadId, [
+            {
+              position: 0,
+              visibility: "local",
+              sourceThreadId: threadId,
+              sourceItemId: item.id,
+              item,
+            },
+          ]),
+        },
+      });
+      act(() => root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />));
+      const button = () =>
+        container.querySelector<HTMLButtonElement>('[data-failed-tool-request="true"]')!;
+      act(() => button().click());
+      expect([button().textContent, button().disabled]).toEqual(["Loading...", true]);
+      await flushMicrotasks();
+      expect([button().textContent, button().disabled]).toEqual(["Show error output", false]);
+      act(() => button().click());
+      await flushMicrotasks();
+      expect(getTurnItem).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it("hydrates failed dynamic_tool items with compact { isError: true } output and renders their error message", async () => {
     const threadId = "thread-failed-mcp-hydrate";

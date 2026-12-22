@@ -452,6 +452,20 @@ function runtimeRequest(
   };
 }
 
+/** A Codex approval: the only driver whose prompt states the full command and where it runs. */
+function codexCandidate(
+  requestId: string,
+  command: string,
+  cwd = "/repo",
+): ApprovalStrikeCandidate {
+  return {
+    ...candidate(requestId, { prompt: `${command}\ncwd ${cwd}` }),
+    request: runtimeRequest(requestId, {
+      nativeRequestRef: { driver: "codex", nativeId: requestId, strength: "strong" },
+    }),
+  };
+}
+
 describe("approval strike safety", () => {
   it("only lets a loaded, unescalated, warning-free single-turn approval through", () => {
     expect(classifyApprovalStrike(candidate("req-1"))).toEqual({
@@ -535,7 +549,7 @@ describe("approval strike safety", () => {
 
   it("never calls the same command in two projects' main checkouts identical", () => {
     const inProject = (requestId: string, projectId: string) => ({
-      ...candidate(requestId, { prompt: "vp test run" }),
+      ...codexCandidate(requestId, "vp test run"),
       projectId,
       checkout: null,
     });
@@ -597,21 +611,22 @@ describe("approval strike safety", () => {
 
   it("batches for one click only when every member runs the exact same command in the same checkout", () => {
     const inCheckout = (requestId: string, prompt: string, checkout: string | null = null) => ({
-      ...candidate(requestId, { prompt }),
+      ...codexCandidate(requestId, prompt),
       checkout,
     });
     const identical = groupCommandApprovalBatches([
       inCheckout("req-1", "vp test run"),
-      inCheckout("req-2", "  vp test run\n"),
+      inCheckout("req-2", "vp test run"),
       inCheckout("req-3", "vp test run"),
     ]);
     expect(identical.map((batch) => [batch.kind, batch.label])).toEqual([
       ["identical", "▣ 3× EXEC · IDENTICAL"],
     ]);
+    expect(identical[0]!.prefix).toBe("vp test");
     expect(identical[0]!.strikes.map((strike) => strike.command)).toEqual([
-      "vp test run",
-      "vp test run",
-      "vp test run",
+      "vp test run\ncwd /repo",
+      "vp test run\ncwd /repo",
+      "vp test run\ncwd /repo",
     ]);
 
     // Same two-word prefix, different arguments, chained commands, spacing, env or checkout.
@@ -629,7 +644,9 @@ describe("approval strike safety", () => {
         inCheckout("req-3", variant),
       ]);
       expect(batches.map((batch) => batch.kind)).toEqual(["discovery"]);
-      expect(batches[0]!.strikes.map((strike) => strike.command)).toContain(variant);
+      expect(batches[0]!.strikes.map((strike) => strike.command)).toContain(
+        `${variant}\ncwd /repo`,
+      );
     }
     const crossCheckout = groupCommandApprovalBatches([
       inCheckout("req-1", "vp test run", "/worktrees/a"),
@@ -640,6 +657,68 @@ describe("approval strike safety", () => {
       "/worktrees/a",
       "/worktrees/b",
     ]);
+  });
+
+  it("needs the provider's full command and directory before calling prompts identical", () => {
+    const kinds = (first: ApprovalStrikeCandidate, second: ApprovalStrikeCandidate) =>
+      groupCommandApprovalBatches([first, second]).map((batch) => batch.kind);
+    const from = (driver: string, id: string, prompt: string): ApprovalStrikeCandidate => ({
+      ...candidate(id, { prompt }),
+      request: runtimeRequest(id, {
+        nativeRequestRef: { driver, nativeId: id, strength: "strong" },
+      }),
+    });
+    expect(kinds(codexCandidate("a", "vp test"), codexCandidate("b", "vp test"))).toEqual([
+      "identical",
+    ]);
+    expect(kinds(codexCandidate("a", "vp test"), codexCandidate("b", "vp test", "/tmp"))).toEqual([
+      "discovery",
+    ]);
+    // Claude's own shell may have changed directory, and other prompts are display text.
+    for (const [driver, prompt] of [
+      ["claudeAgent", "vp test run"],
+      ["claudeAgent", "vp test run\ncwd /repo"],
+      ["codex", "vp test run"],
+    ] as const) {
+      expect(kinds(from(driver, "a", prompt), from(driver, "b", prompt))).toEqual(["discovery"]);
+    }
+    expect(kinds(candidate("a"), candidate("b"))).toEqual(["discovery"]);
+    // Unproven prompts each count as distinct, however alike they read.
+    expect(groupCommandApprovalBatches([candidate("a"), candidate("b")])[0]?.label).toBe(
+      "◇ 2 SIMILAR · vp test … · 2 DISTINCT",
+    );
+  });
+
+  it("keeps two Claude WebFetch calls that share a cut 400-character prefix manual", () => {
+    // Mirrors the server's `summarizeClaudeToolRequest`, which cuts long inputs to 397 characters.
+    const base = `https://example.com/${"a".repeat(420)}`;
+    const webFetch = (threadId: string, url: string): ApprovalStrikeCandidate => {
+      const input = JSON.stringify({ url, prompt: "Summarize" });
+      const requestId = `req-${threadId}`;
+      return {
+        ...candidate(requestId, {
+          threadId,
+          prompt: `WebFetch: ${input.slice(0, 397)}...`,
+        }),
+        key: `row:${threadId}`,
+        threadId,
+        projectId: "proj-1",
+        checkout: null,
+        request: runtimeRequest(requestId, {
+          nativeRequestRef: { driver: "claudeAgent", nativeId: threadId, strength: "strong" },
+        }),
+      };
+    };
+    const calls = [
+      webFetch("root-1", `${base}/docs`),
+      webFetch("root-2", `${base}/upload?token=1`),
+    ];
+    expect(calls[0]!.item?.prompt).toBe(calls[1]!.item?.prompt);
+    expect(calls.map(classifyApprovalStrike)).toEqual([
+      { safe: false, reason: "manual" },
+      { safe: false, reason: "manual" },
+    ]);
+    expect(groupCommandApprovalBatches(calls)).toEqual([]);
   });
 
   it("fingerprints the exact approval set regardless of order", () => {
@@ -759,8 +838,8 @@ describe("Serbian triage copy", () => {
     const input = [
       candidate("req-1", { prompt: "echo {count} one" }),
       candidate("req-2", { prompt: "echo {count} two" }),
-      candidate("req-3", { prompt: "vp test run" }),
-      candidate("req-4", { prompt: "vp test run" }),
+      codexCandidate("req-3", "vp test run"),
+      codexCandidate("req-4", "vp test run"),
     ];
     const english = groupCommandApprovalBatches(input);
     await setLanguage("sr-Cyrl");

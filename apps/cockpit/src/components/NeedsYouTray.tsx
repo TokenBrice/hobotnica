@@ -74,6 +74,7 @@ import {
   type QuestionUpload,
 } from "../state/questionDrafts.ts";
 import {
+  findChildAttentionOwner,
   isLiveShellThread,
   selectChildPendingOperatorActionsForRoot,
   type ChildPendingOperatorAction,
@@ -248,17 +249,41 @@ function setSubmission(key: string, next: Submission | null): void {
 /** Runs one decision per request at a time and keeps its failure until the next attempt. */
 async function submitOnce(key: string, work: () => Promise<unknown>): Promise<void> {
   if (submissions.getState()[key]?.busy === true) return;
-  setSubmission(key, { busy: true, error: null });
+  const attempt: Submission = { busy: true, error: null };
+  // A sign-out clears the entry; a reply that lands later belongs to nobody.
+  const settle = (next: Submission | null) => {
+    if (submissions.getState()[key] === attempt) setSubmission(key, next);
+  };
+  setSubmission(key, attempt);
   try {
     await work();
-    setSubmission(key, null);
+    settle(null);
   } catch (error) {
-    setSubmission(key, {
-      busy: false,
-      error: error instanceof Error ? error.message : String(error),
-    });
+    settle({ busy: false, error: error instanceof Error ? error.message : String(error) });
   }
 }
+
+/** Forgets failures the caller proves gone. A decision in flight keeps its lock. */
+function pruneFailedSubmissions(isGone: (key: string) => boolean): void {
+  submissions.setState((state) => {
+    const entries = Object.entries(state);
+    const kept = entries.filter(([key, submission]) => submission.busy || !isGone(key));
+    return kept.length === entries.length ? state : Object.fromEntries(kept);
+  }, true);
+}
+
+export function resetNeedsYouTrayDecisions(): void {
+  submissions.setState({}, true);
+  approvalFeedbackDrafts.clear();
+}
+
+useCockpitStore.subscribe((state, previous) => {
+  const signedOut =
+    state.authStatus !== previous.authStatus && state.authStatus !== "authenticated";
+  if (signedOut || (state.session !== previous.session && previous.session !== null)) {
+    resetNeedsYouTrayDecisions();
+  }
+});
 
 const useSubmission = (key: string) => submissions((state) => state[key] ?? IDLE_SUBMISSION);
 
@@ -2016,17 +2041,41 @@ export function NeedsYouTray({
     .map(({ refKey }) => refKey)
     .join("\n");
   // A reconnect empties the projection for a moment; only a synchronized view proves a request gone.
-  const canForgetSecrets = projection !== null && shell.synchronized;
+  const provesAbsence = projection !== null && shell.synchronized;
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- drops a typed secret from memory once its request is answered or withdrawn elsewhere
   useEffect(() => {
-    if (!canForgetSecrets) return;
+    if (!provesAbsence) return;
     const pending = new Set(secretKeys.split("\n"));
     setSecretDrafts((current) => {
       const kept = Object.entries(current).filter(([key]) => pending.has(key));
       return kept.length === Object.keys(current).length ? current : Object.fromEntries(kept);
     });
-  }, [canForgetSecrets, secretKeys]);
+  }, [provesAbsence, secretKeys]);
+
+  const cardKeys = trayCards.map(({ refKey }) => refKey).join("\n");
+  const failedKeys = submissions((state) =>
+    Object.keys(state)
+      .filter((key) => state[key]!.error !== null)
+      .join("\n"),
+  );
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- drops a failed decision's error from the shared store once its request is gone, including a failure that lands after the card left
+  useEffect(() => {
+    if (!provesAbsence || failedKeys === "") return;
+    const listed = new Set(cardKeys.split("\n"));
+    const { threadsById } = useCockpitStore.getState().shell;
+    // Another root's cards are not listed here, so only this tray's own threads prove absence.
+    pruneFailedSubmissions((key) => {
+      if (listed.has(key)) return false;
+      const [, ownerId] = JSON.parse(key) as [string, string, string];
+      const owner = threadsById[ownerId];
+      return (
+        ownerId === threadId ||
+        !isLiveShellThread(owner) ||
+        findChildAttentionOwner(threadsById, owner) === threadId
+      );
+    });
+  }, [provesAbsence, cardKeys, failedKeys, threadId]);
 
   const secretDraftProps = (card: TrayCardDescriptor) => ({
     draft: secretDrafts[card.refKey] ?? EMPTY_SECRET_DRAFT,

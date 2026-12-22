@@ -3,6 +3,7 @@ import type {
   WireOrchestrationV2PendingRuntimeRequestSummary,
   WireOrchestrationV2RuntimeRequest,
   WireOrchestrationV2ThreadProjection,
+  WireOrchestrationV2ThreadShell,
   WireOrchestrationV2TurnItem,
   WireProviderApprovalDecision,
   WireProviderApprovalOption,
@@ -10,7 +11,7 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import type { Translator } from "../i18n/index.ts";
 import type { AttentionInboxRow } from "./attentionInbox.ts";
-import type { ChildPendingOperatorAction } from "./shellReducer.ts";
+import { isLiveShellThread, type ChildPendingOperatorAction } from "./shellReducer.ts";
 import type { ApprovalStrikeCandidate } from "./triageBlastRadius.ts";
 
 // Only plain command and file requests may be answered inline from the palette; everything else goes to Triage.
@@ -260,7 +261,8 @@ export function resolveInlineApproval(
 
 /**
  * Reviews a row against every loaded projection. While none covers its thread, `retained` stands in
- * as long as the shell row is unchanged, so leaving a root thread does not forget its review.
+ * as long as the shell row is unchanged, so leaving a root thread does not forget its review. A
+ * parent that mirrors the item carries no runtime request, so it may only confirm that review.
  */
 export function reviewApproval(
   row: AttentionInboxRow,
@@ -277,7 +279,14 @@ export function reviewApproval(
     for (const projection of projections) {
       item ??= findApprovalItem(projection, action.id, threadId);
     }
-    if (item === null && retained?.baseSig === baseSig) return retained;
+    if (
+      retained?.baseSig === baseSig &&
+      (item === null ||
+        (isApprovalItemOpen(item) &&
+          buildApprovalSignature(item, retained.request) === retained.approvalSig))
+    ) {
+      return retained;
+    }
   }
   const request = own?.runtimeRequests.find((candidate) => candidate.id === action.id) ?? null;
   return {
@@ -327,12 +336,36 @@ export function retainReviews(
     : next;
 }
 
-/** True when a re-fetched turn item still is the approval the operator reviewed. */
+/** Whether the shell still lists the reviewed request as pending and answerable while it runs. */
+function isRequestLive(
+  review: ReviewedApproval,
+  thread: WireOrchestrationV2ThreadShell | undefined,
+): boolean {
+  const { request } = review;
+  if (request?.status !== "pending" || request.responseCapability.type !== "live") return false;
+  if (!isLiveShellThread(thread)) return false;
+  // The shell names one pending request per thread; its siblings only appear as operator actions.
+  const pending = thread.pendingRuntimeRequest;
+  if (!pending) return false;
+  if (pending.id === review.requestId) {
+    return pending.kind === request.kind && pending.blocking !== false;
+  }
+  return (thread.pendingOperatorActions ?? []).some(
+    (action) => action.kind === "approval" && action.id === review.requestId,
+  );
+}
+
+/**
+ * True when a re-fetched turn item still is the approval the operator reviewed. Turn items can lag
+ * a withdrawn request, so the thread's current shell must also list it.
+ */
 export function confirmsReview(
   review: ReviewedApproval,
   fetched: WireOrchestrationV2TurnItem | null,
+  thread: WireOrchestrationV2ThreadShell | undefined,
 ): boolean {
   return (
+    isRequestLive(review, thread) &&
     fetched?.type === "approval_request" &&
     isApprovalItemOpen(fetched) &&
     buildApprovalSignature(fetched, review.request) === review.approvalSig

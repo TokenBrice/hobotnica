@@ -439,10 +439,24 @@ function hasNegatedCouncilApprovalOrPass(sample: string): {
   };
 }
 
-function hasNegatedBlockClause(text: string): boolean {
+const NOT_A_BLOCKER_PATTERN =
+  /(?:\bnot|n't)\s+(?:(?:really|actually|currently|strictly|necessarily)\s+)?an?\s+(?:(?:merge|release|hard|real)\s+)?blocker\b/iu;
+// "CI does not block merge when tests fail" is a defect, so the phrase must end its clause.
+const DOES_NOT_BLOCK_MERGE_PATTERN =
+  /(?:\bnot|\bnever|n't)\s+(?:(?:really|actually|currently|strictly|necessarily)\s+)?block(?:ing)?\s+(?:(?:the|this|a)\s+)?(?:merge|merging|release|releasing|shipping|landing|approval|pr)(?:\s+(?:here|for\s+now|yet))?\s*(?:$|[.;!?)\]]|,\s*(?:but|and|though)\b)/iu;
+const NON_BLOCKING_LABEL_PATTERN = /(?:^|[([]\s*)non[- ]?block(?:ing|er)\s*(?:$|[)\]:.])/iu;
+
+/**
+ * Whether the item itself says it does not hold up the merge. "Worker does not block shutdown" and
+ * "uses a non-blocking write" describe the defect, so any other negated "block" keeps the bucket.
+ */
+function deniesBlocking(text: string): boolean {
   const sample = normalizeCouncilNegationSample(text, 400);
-  NEGATED_BLOCK_PATTERN.lastIndex = 0;
-  return NEGATED_BLOCK_PATTERN.test(sample);
+  return (
+    NOT_A_BLOCKER_PATTERN.test(sample) ||
+    DOES_NOT_BLOCK_MERGE_PATTERN.test(sample) ||
+    NON_BLOCKING_LABEL_PATTERN.test(sample)
+  );
 }
 
 function matchVerdictToken(text: string): {
@@ -994,13 +1008,41 @@ function readBulletLead(raw: string, isTagged = false): BulletLead {
   };
 }
 
+const TALLY_SEVERITY =
+  "(?:p[0-3]|blockers?|blocking|critical|majors?|high|medium|low|risks?|warnings?|minors?|nits?|notes?|info)";
+const TALLY_VALUE = "(?:\\d+(?:\\s+(?:findings?|issues?|items?|open))?|none)";
+const TALLY_PAIR = `(?:${TALLY_SEVERITY}\\s*(?:[:=\\u2013\\u2014-]\\s*${TALLY_VALUE}|\\(\\d+\\))|\\d+\\s*[×x]?\\s*${TALLY_SEVERITY})`;
+const TALLY_SEPARATOR = "\\s*(?:[,;·•|/&+]|\\band\\b)\\s*";
+const COUNT_PATTERN = new RegExp(`^${TALLY_VALUE}$`, "iu");
+/** `0 | P1: 2 | P2: 1` once its first tag was peeled, or the same row with every tag in place. */
+const TALLY_ROW_PATTERN = new RegExp(
+  `^(?:${TALLY_VALUE}|${TALLY_PAIR})(?:${TALLY_SEPARATOR}${TALLY_PAIR})*[.]?$`,
+  "iu",
+);
+
+function isTallyRow(text: string): boolean {
+  return TALLY_ROW_PATTERN.test(stripInlineMarkdown(text));
+}
+
+/** True for a clearance, also when a remark follows it, as in `None. The seams are safe.` */
+function leadsWithClearance(text: string): boolean {
+  if (isClearanceClause(text)) return true;
+  const first = /^(.*?)(?:[.;!,(–—]|\s-\s)(.*)$/u.exec(text);
+  return (
+    first !== null &&
+    /[a-z]/iu.test(first[1]!) &&
+    isNonePlaceholder(first[1]!) &&
+    !/\b(?:but|however|except|although|though|unless|aside|apart|besides|other\s+than)\b/iu.test(
+      first[2]!,
+    )
+  );
+}
+
+const leadText = (lead: BulletLead) => [lead.topic, lead.rest].filter(Boolean).join(": ");
+
 /** `P1: 2` rows and `P0: none` lines tally findings; they are not findings. */
 function isTally(lead: BulletLead): boolean {
-  return (
-    lead.topic === null &&
-    (/^\d+(?:\s+(?:findings?|issues?|items?|open))?(?:\s*[,;·|/].*)?$/iu.test(lead.rest) ||
-      isClearanceClause(lead.rest))
-  );
+  return isTallyRow(leadText(lead)) || leadsWithClearance(leadText(lead));
 }
 
 interface GroupedEntries {
@@ -1128,7 +1170,7 @@ function buildFinding(draft: FindingDraft): CouncilReportItem {
       ? null
       : (peelTags(severityField).severity ??
         readSeverityValue(/[a-z0-9]+/iu.exec(severityField)?.[0])));
-  const contradictsBucket = draft.bucketSeverity === "blocker" && hasNegatedBlockClause(body);
+  const contradictsBucket = draft.bucketSeverity === "blocker" && deniesBlocking(body);
   const bucket = contradictsBucket ? null : draft.bucketSeverity;
   const cleared = stated === null && isClearanceClause(prose || body);
 
@@ -1223,10 +1265,17 @@ function readBoldHeading(
   const standalone = /^(\*\*|__)([^*]+?)\1\s*:?$/u.exec(trimmed)?.[2];
   if (standalone !== undefined) {
     const text = stripInlineMarkdown(standalone).replace(/:$/u, "");
+    const peeled = peelTags(text);
+    if (peeled.severity !== null && isTally(readBulletLead(text))) {
+      // `**P1: 2**` heads the bullets below it; a full tally or `**P0: none**` heads nothing.
+      return COUNT_PATTERN.test(peeled.rest) && !isNonePlaceholder(peeled.rest)
+        ? toHeading(text, BOLD_SECTION_LEVEL)
+        : null;
+    }
     const role = classifyHeading(text, normalizeHeadingKey(text));
     if (role.kind !== "topic" && role.kind !== "generic")
       return toHeading(text, BOLD_SECTION_LEVEL);
-    if (peelTags(text).severity !== null) return toHeading(text, BOLD_FINDING_LEVEL);
+    if (peeled.severity !== null) return toHeading(text, BOLD_FINDING_LEVEL);
     const next = lines.slice(index + 1).find((line) => line.trimmed.length > 0)?.trimmed ?? "";
     return isStrongField(LIST_MARKER.exec(next)?.[2] ?? next)
       ? toHeading(text, BOLD_FINDING_LEVEL)
@@ -1335,12 +1384,21 @@ function readItems(lines: ReadonlyArray<ScannedLine>, verdict: CouncilVerdictTok
     const body = readBody(topic.lines);
     topic = null;
     if (body.paragraphs.length === 0 && body.entries.length === 0 && isContainer) return;
-    if (severity !== null && isClearanceClause(title)) {
+    if (severity !== null && leadsWithClearance(title)) {
       clearBucket(severity, title, sourceHeadingKey);
       return;
     }
     const bucketSeverity = bucket?.severity ?? null;
-    const { own, ownCode, findings } = groupEntries(body.entries, tagged);
+    const { own, ownCode, findings: listed } = groupEntries(body.entries, tagged);
+    let cleared: string | null = null;
+    const isFinding = (raw: string) => {
+      const lead = readBulletLead(raw);
+      if (lead.severity === null || !isTally(lead)) return true;
+      if (leadsWithClearance(leadText(lead))) cleared ??= leadText(lead);
+      return false;
+    };
+    const findings = listed.filter((entry) => isFinding(entry.raw));
+    const paragraphs = body.paragraphs.filter(isFinding);
     const leads = findings.map((entry) => readBulletLead(entry.raw));
     const isOneFinding =
       severity !== null ||
@@ -1350,11 +1408,14 @@ function readItems(lines: ReadonlyArray<ScannedLine>, verdict: CouncilVerdictTok
     const nestsFindings = findings.some(
       (entry, index) => leads[index]!.tagged || entry.children.some(isStrongField),
     );
-    const prose = body.paragraphs.map(stripInlineMarkdown).join(" ");
+    const prose = paragraphs.map(stripInlineMarkdown).join(" ");
+    const onlyTallies =
+      severity === null &&
+      listed.length + body.paragraphs.length > 0 &&
+      findings.length + paragraphs.length + own.length === 0;
 
-    if (nestsFindings || !isOneFinding) {
+    if (nestsFindings || !isOneFinding || onlyTallies) {
       const before = items.length;
-      let cleared: string | null = null;
       for (const [index, entry] of findings.entries()) {
         const lead = leads[index]!;
         if (lead.rest.length === 0) continue;
@@ -1412,6 +1473,7 @@ function readItems(lines: ReadonlyArray<ScannedLine>, verdict: CouncilVerdictTok
     const findings = findingEntries(body);
     const before = items.length;
     let cleared: string | null = null;
+    let tallied = 0;
     // An intro sentence above child findings is not a finding of its own.
     const entries =
       findings.length > 0 || hasChildFindings
@@ -1420,8 +1482,17 @@ function readItems(lines: ReadonlyArray<ScannedLine>, verdict: CouncilVerdictTok
     for (const entry of entries) {
       const lead = readBulletLead(entry.raw);
       if (lead.rest.length === 0) continue;
-      if (lead.topic === null && isClearanceClause(lead.rest)) {
-        cleared ??= lead.rest;
+      if (leadsWithClearance(leadText(lead))) {
+        if (severity === null && lead.severity !== null) {
+          clearBucket(lead.severity, leadText(lead), sourceHeadingKey);
+        }
+        cleared ??= leadText(lead);
+        continue;
+      }
+      if (isTally(lead)) {
+        if (lead.severity === null || lead.severity === severity) {
+          tallied += Number.parseInt(leadText(lead), 10) || 0;
+        }
         continue;
       }
       items.push(
@@ -1445,7 +1516,7 @@ function readItems(lines: ReadonlyArray<ScannedLine>, verdict: CouncilVerdictTok
     ) {
       // `## Blockers (3)` without a readable body still reports three blockers.
       const count = Number(/\((\d{1,4})\)\s*$/u.exec(section.heading!.text)?.[1] ?? 0);
-      reportedCounts[severity] += count;
+      reportedCounts[severity] += count || tallied;
     }
   };
 
@@ -1467,9 +1538,11 @@ function readItems(lines: ReadonlyArray<ScannedLine>, verdict: CouncilVerdictTok
     if (peeled.severity !== null && role.kind !== "bucket") {
       const inner = classifyHeading(peeled.rest, normalizeHeadingKey(peeled.rest));
       role =
-        peeled.rest.length === 0 || inner.kind === "bucket"
+        peeled.rest.length === 0 || inner.kind === "bucket" || COUNT_PATTERN.test(peeled.rest)
           ? { kind: "bucket", severity: peeled.severity }
-          : { kind: "topic" };
+          : isTallyRow(peeled.rest)
+            ? { kind: "bucket", severity: null }
+            : { kind: "topic" };
     } else if (role.kind === "verdict" && bucket !== null && heading.level > bucket.level) {
       role = { kind: "topic" };
     }
@@ -1541,6 +1614,8 @@ function readVerdict(lines: ReadonlyArray<ScannedLine>): CouncilVerdictToken | n
   let awaitingBody = false;
   let nonEmptySeen = 0;
   let sawFinding = false;
+  // Heading level of the finding this line sits in; any heading ends a finding listed as a bullet.
+  let findingLevel: number | null = null;
   let fallback: CouncilVerdictToken | null = null;
   for (const { trimmed, kind, heading } of lines) {
     if (kind !== "text" || trimmed.length === 0) continue;
@@ -1551,10 +1626,17 @@ function readVerdict(lines: ReadonlyArray<ScannedLine>): CouncilVerdictToken | n
       const token = matchVerdictToken(text);
       if (token !== null) return token;
     }
+    if (heading !== null && findingLevel !== null && heading.level <= findingLevel) {
+      findingLevel = null;
+    }
+    const untitled = text.replace(/^(?:[-+]|\d+[.)])\s+/u, "");
+    if (peelTags(untitled).tagged) {
+      sawFinding = true;
+      if (!isTally(readBulletLead(untitled))) findingLevel ??= heading?.level ?? Infinity;
+    }
     // Finding prose such as "Recommendation: reject stale tokens" is not the seat's verdict.
-    sawFinding ||= peelTags(text.replace(/^(?:[-+]|\d+[.)])\s+/u, "")).tagged;
     const label = VERDICT_LABEL.exec(text);
-    if (label && !(sawFinding && label[1]!.toLowerCase() === "recommendation")) {
+    if (label && !(findingLevel !== null && label[1]!.toLowerCase() === "recommendation")) {
       const token = matchVerdictToken(label[2]!);
       if (token !== null) return token;
     }
