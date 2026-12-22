@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-22
+
+Hobotnica 0.5.3 delivers pull request watch updates mid-turn instead of queuing them behind long active runs whenever the provider supports non-interrupting steering, coalesces and prunes queued PR wakes, and tightens Cockpit queue and cancelled-notice presentation.
+
+> Upgrading from `v0.5.2` requires no SQLite schema migrations or configuration changes.
+
+### Changed
+
+- **Mid-turn and deferred pull request watch steering:** `thread.pull-request-watch.sync` now steers all PR watch updates into an active turn when the live provider session supports non-interrupting steering (`supportsActiveSteering && activeSteeringInterruptsTools !== true`, such as Antigravity, Claude, Codex, and Grok), while keeping non-steering and interrupting-steering providers (such as DeepSeek and generic ACP/GLM) safely queued without restarting turns. Updates arriving while a run is `preparing` or `starting` park (`steerWhenReadyRunId`) and promote once the turn is `running`, respecting `/compact`, Stop, drain holds, and per-PR ordering.
+- **Queued PR wake coalescing and eager pruning:** consecutive queued PR watch updates coalesce into a single bounded turn (preserving per-section staleness stamps and singular/ended closings), and watch/unlink/link/head-SHA updates eagerly cancel or trim obsolete queued wakes (including pre-delivery revalidation right before `steerTurn`).
+- **Cockpit queue tray and cancelled notification presentation:** `QueueTray` displays concise PR notice summaries (`displayWorkNotice`) with full prompt text on hover and hides server-rejected reorder, edit, steer, and idle Start buttons on automatic notice rows; `CommandRow` labels cancelled notifications with a muted `cancelled` tag.
+
+### Fixed
+
+- **Steered notification fallback and recovery:** extended `ProviderEventIngestor` (`steer.updated`), `ProviderRuntimeRecoveryService` (unclaimed outbox steers and Claude unread pending steers across restarts), `recoveryReads` (`unread-steers`), `requeueUnreadSteers`, `failQueuedRunStart`, and command projections (`core.ts` / `canonicalRecords.ts`) so steered `"notification"` turn items recover cleanly across declines, turn completions, Stops, and restarts while staying aligned across timeline, bounded-window, and shell counts.
+
 ## [0.5.2] - 2026-12-21
 
 Hobotnica 0.5.2 adopts Claude Opus 5.6 and Claude Sonnet 5.6 as the default/current Claude lineup and extends configurable delegated concurrency (`maxConcurrentDelegatedSessions`) to Claude, Antigravity, and Grok.
@@ -807,7 +823,8 @@ Hobotnica now puts approvals, failures and blocking reviews first when you retur
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.5.3...HEAD
+[0.5.3]: https://github.com/TokenBrice/hobotnica/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/TokenBrice/hobotnica/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/TokenBrice/hobotnica/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/TokenBrice/hobotnica/compare/v0.4.9...v0.5.0
