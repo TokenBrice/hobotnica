@@ -258,53 +258,132 @@ export function resolveInlineApproval(
   return { threadId: row.thread.id, requestId: action.id, payloadKey };
 }
 
+/**
+ * Reviews a row against every loaded projection. While none covers its thread, `retained` stands in
+ * as long as the shell row is unchanged, so leaving a root thread does not forget its review.
+ */
 export function reviewApproval(
   row: AttentionInboxRow,
-  projection: WireOrchestrationV2ThreadProjection | null,
+  projections: ReadonlyArray<WireOrchestrationV2ThreadProjection | null>,
+  retained?: ReviewedApproval | undefined,
 ): ReviewedApproval | null {
   const action = row.action;
   if (action?.kind !== "approval") return null;
   const threadId = row.thread.id;
-  const item = findApprovalItem(projection, action.id, threadId);
-  const runtime =
-    projection?.thread.id === threadId
-      ? projection.runtimeRequests.find((candidate) => candidate.id === action.id)
-      : undefined;
   const baseSig = inboxRowBaseSignature(row);
-  const approvalSig = buildApprovalSignature(item, runtime);
-  const resolved =
-    (runtime !== undefined &&
-      (runtime.status !== "pending" || runtime.responseCapability.type !== "live")) ||
-    (item !== null &&
-      item.status !== "waiting" &&
-      item.status !== "pending" &&
-      item.status !== "running");
+  const own = projections.find((projection) => projection?.thread.id === threadId) ?? null;
+  let item = findApprovalItem(own, action.id, threadId);
+  if (own === null) {
+    for (const projection of projections) {
+      item ??= findApprovalItem(projection, action.id, threadId);
+    }
+    if (item === null && retained?.baseSig === baseSig) return retained;
+  }
+  const request = own?.runtimeRequests.find((candidate) => candidate.id === action.id) ?? null;
   return {
     key: row.key,
     threadId,
+    projectId: row.thread.projectId,
     requestId: action.id,
     checkout: row.thread.worktreePath,
     item,
+    request,
     baseSig,
-    approvalSig,
-    resolved,
+    approvalSig: buildApprovalSignature(item, request),
+    resolved:
+      (request !== null &&
+        (request.status !== "pending" || request.responseCapability.type !== "live")) ||
+      (item !== null && !isApprovalItemOpen(item)),
   };
 }
 
-export function approvalCheckedSignature(candidate: ApprovalTargetSignature): string {
-  return JSON.stringify([candidate.baseSig, candidate.approvalSig]);
+function isApprovalItemOpen(item: WireOrchestrationV2ApprovalRequestTurnItem): boolean {
+  return item.status === "waiting" || item.status === "pending" || item.status === "running";
+}
+
+/** Reviews worth keeping once their thread unloads; returns `current` when nothing changed. */
+export function retainReviews(
+  current: ReadonlyMap<string, ReviewedApproval>,
+  candidates: ReadonlyArray<ReviewedApproval>,
+): ReadonlyMap<string, ReviewedApproval> {
+  const next = new Map(
+    candidates.flatMap((candidate) => {
+      if (candidate.approvalSig === null) return [];
+      const kept = current.get(candidate.key);
+      return [
+        [
+          candidate.key,
+          kept !== undefined &&
+          kept.resolved === candidate.resolved &&
+          isSameApproval(kept, candidate)
+            ? kept
+            : candidate,
+        ] as const,
+      ];
+    }),
+  );
+  return next.size === current.size && [...next].every(([key, value]) => current.get(key) === value)
+    ? current
+    : next;
+}
+
+/** True when a re-fetched turn item still is the approval the operator reviewed. */
+export function confirmsReview(
+  review: ReviewedApproval,
+  fetched: WireOrchestrationV2TurnItem | null,
+): boolean {
+  return (
+    fetched?.type === "approval_request" &&
+    isApprovalItemOpen(fetched) &&
+    buildApprovalSignature(fetched, review.request) === review.approvalSig
+  );
+}
+
+function isSameApproval(left: ApprovalTargetSignature, right: ApprovalTargetSignature): boolean {
+  return left.baseSig === right.baseSig && left.approvalSig === right.approvalSig;
+}
+
+/** A check made before details loaded (`approvalSig: null`) carries over to the loaded approval. */
+export function isCheckCurrent(
+  check: ApprovalTargetSignature | undefined,
+  candidate: ReviewedApproval | undefined,
+): boolean {
+  return (
+    check !== undefined &&
+    candidate !== undefined &&
+    !candidate.resolved &&
+    check.baseSig === candidate.baseSig &&
+    (check.approvalSig === null || check.approvalSig === candidate.approvalSig)
+  );
+}
+
+/** Drops stale checks and pins the rest to the loaded approval; returns `current` if unchanged. */
+export function reconcileChecks(
+  current: ReadonlyMap<string, ApprovalTargetSignature>,
+  candidates: ReadonlyMap<string, ReviewedApproval>,
+): ReadonlyMap<string, ApprovalTargetSignature> {
+  let changed = false;
+  const next = new Map<string, ApprovalTargetSignature>();
+  for (const [key, check] of current) {
+    const candidate = candidates.get(key);
+    if (candidate === undefined || !isCheckCurrent(check, candidate)) {
+      changed = true;
+      continue;
+    }
+    const pinned = isSameApproval(check, candidate)
+      ? check
+      : { baseSig: candidate.baseSig, approvalSig: candidate.approvalSig };
+    if (pinned !== check) changed = true;
+    next.set(key, pinned);
+  }
+  return changed ? next : current;
 }
 
 export function matchesReviewedTarget(
   target: ApprovalTargetSignature,
   current: ReviewedApproval | null,
 ): current is ReviewedApproval {
-  return (
-    current !== null &&
-    !current.resolved &&
-    target.baseSig === current.baseSig &&
-    target.approvalSig === current.approvalSig
-  );
+  return current !== null && !current.resolved && isSameApproval(target, current);
 }
 
 export function deriveRuntimeRequestTurnItemId(requestId: string): string {

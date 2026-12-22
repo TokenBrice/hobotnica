@@ -11,17 +11,20 @@ import type { AttentionInboxRow } from "./attentionInbox.ts";
 import type { ChildPendingOperatorAction } from "./shellReducer.ts";
 import {
   APPROVAL_KIND_LABEL,
-  approvalCheckedSignature,
   buildApprovalSignature,
+  confirmsReview,
   deriveRuntimeRequestTurnItemId,
   findApprovalItem,
   formatAttentionActionKindLabel,
   formatTrayCardKindLabel,
   indexApprovalItems,
   isSafeInlineApproval,
+  isCheckCurrent,
   matchesReviewedTarget,
+  reconcileChecks,
   resolveChildActionItemId,
   resolveInlineApproval,
+  retainReviews,
   reviewApproval,
   toCardRuntimeRequest,
   toChildCardRuntimeRequest,
@@ -272,19 +275,16 @@ describe("approvalResolution", () => {
     const projection = makeProjection({ turnItems: [item], runtimeRequests: [request] });
     const row = makeInboxRow();
 
-    const reviewed = reviewApproval(row, projection);
+    const reviewed = reviewApproval(row, [projection]);
     expect(reviewed).not.toBeNull();
     expect(reviewed?.resolved).toBe(false);
     expect(matchesReviewedTarget(reviewed!, reviewed)).toBe(true);
-    expect(approvalCheckedSignature(reviewed!)).toBe(
-      JSON.stringify([reviewed!.baseSig, reviewed!.approvalSig]),
-    );
 
     const resolvedProjection = makeProjection({
       turnItems: [makeApprovalItem({ status: "completed" })],
       runtimeRequests: [request],
     });
-    const resolvedReview = reviewApproval(row, resolvedProjection);
+    const resolvedReview = reviewApproval(row, [resolvedProjection]);
     expect(resolvedReview?.resolved).toBe(true);
     expect(matchesReviewedTarget(reviewed!, resolvedReview)).toBe(false);
 
@@ -292,8 +292,59 @@ describe("approvalResolution", () => {
       turnItems: [makeApprovalItem({ prompt: "git push --force" })],
       runtimeRequests: [request],
     });
-    const changedReview = reviewApproval(row, changedProjection);
+    const changedReview = reviewApproval(row, [changedProjection]);
     expect(matchesReviewedTarget(reviewed!, changedReview)).toBe(false);
+  });
+
+  it("keeps a review after its thread unloads, until the shell row changes or details reload", () => {
+    const request = makeRuntimeRequest();
+    const projection = makeProjection({
+      turnItems: [makeApprovalItem()],
+      runtimeRequests: [request],
+    });
+    const row = makeInboxRow();
+    const reviewed = reviewApproval(row, [null, projection])!;
+    const retained = retainReviews(new Map(), [reviewed]);
+    expect(retained.get(row.key)).toBe(reviewed);
+    expect(retainReviews(retained, [reviewApproval(row, [projection])!])).toBe(retained);
+
+    expect(reviewApproval(row, [null], reviewed)).toBe(reviewed);
+    expect(reviewApproval(row, [null])?.approvalSig).toBeNull();
+    const changedRow = makeInboxRow({ action: { ...row.action!, summary: "rm -rf /" } });
+    expect(reviewApproval(changedRow, [null], reviewed)?.approvalSig).toBeNull();
+    const reloaded = makeProjection({
+      turnItems: [makeApprovalItem({ prompt: "git push --force" })],
+      runtimeRequests: [request],
+    });
+    expect(reviewApproval(row, [reloaded], reviewed)?.item?.prompt).toBe("git push --force");
+    expect(retainReviews(retained, [])).toEqual(new Map());
+
+    expect(confirmsReview(reviewed, makeApprovalItem())).toBe(true);
+    expect(confirmsReview(reviewed, makeApprovalItem({ prompt: "git push --force" }))).toBe(false);
+    expect(confirmsReview(reviewed, makeApprovalItem({ status: "completed" }))).toBe(false);
+    expect(confirmsReview(reviewed, null)).toBe(false);
+  });
+
+  it("carries a check over to loaded details, then drops it for good once they change", () => {
+    const row = makeInboxRow();
+    const review = (prompt: string) =>
+      reviewApproval(row, [
+        makeProjection({
+          turnItems: [makeApprovalItem({ prompt })],
+          runtimeRequests: [makeRuntimeRequest()],
+        }),
+      ])!;
+    const unloaded = reviewApproval(row, [null])!;
+    const loaded = review("vp test run");
+    const checks = new Map([[row.key, { baseSig: unloaded.baseSig, approvalSig: null }]]);
+    expect(isCheckCurrent(checks.get(row.key), loaded)).toBe(true);
+
+    const pinned = reconcileChecks(checks, new Map([[row.key, loaded]]));
+    expect(pinned.get(row.key)?.approvalSig).toBe(loaded.approvalSig);
+    expect(reconcileChecks(pinned, new Map([[row.key, loaded]]))).toBe(pinned);
+    expect(isCheckCurrent(pinned.get(row.key), review("rm -rf build"))).toBe(false);
+    expect(reconcileChecks(pinned, new Map([[row.key, review("rm -rf build")]])).size).toBe(0);
+    expect(reconcileChecks(pinned, new Map()).size).toBe(0);
   });
 
   it("normalizes card and child runtime requests", () => {

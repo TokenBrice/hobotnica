@@ -1,5 +1,6 @@
 import type {
   WireOrchestrationV2ApprovalRequestTurnItem,
+  WireOrchestrationV2RuntimeRequest,
   WireOrchestrationV2ThreadShell,
   WireSubagentTelemetryEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
@@ -429,6 +430,25 @@ function candidate(
     threadId: "thread-1",
     requestId,
     item: overrides === null ? null : approvalItem(requestId, overrides),
+    request: runtimeRequest(requestId),
+  };
+}
+
+function runtimeRequest(
+  id: string,
+  overrides: Partial<WireOrchestrationV2RuntimeRequest> = {},
+): WireOrchestrationV2RuntimeRequest {
+  return {
+    id,
+    nodeId: "node-1",
+    providerTurnId: null,
+    nativeRequestRef: null,
+    kind: "command",
+    status: "pending",
+    responseCapability: { type: "live", providerSessionId: "sess-1" },
+    createdAt: T0,
+    resolvedAt: null,
+    ...overrides,
   };
 }
 
@@ -485,6 +505,46 @@ describe("approval strike safety", () => {
         }),
       ),
     ).toEqual({ safe: false, reason: "no_accept" });
+  });
+
+  it("holds back everything the palette would not approve inline", () => {
+    const withRequest = (request: WireOrchestrationV2RuntimeRequest | null) =>
+      classifyApprovalStrike({ ...candidate("req-1"), request });
+    expect(withRequest(null)).toEqual({ safe: false, reason: "unverified" });
+    expect(withRequest(runtimeRequest("req-1", { status: "resolved" }))).toEqual({
+      safe: false,
+      reason: "resolved",
+    });
+    expect(withRequest(runtimeRequest("req-1", { kind: "permission" }))).toEqual({
+      safe: false,
+      reason: "manual",
+    });
+    expect(
+      withRequest(runtimeRequest("req-1", { responseCapability: { type: "message" } })),
+    ).toEqual({ safe: false, reason: "manual" });
+    for (const overrides of [
+      { requestKind: "mcp-elicitation" as const },
+      { options: [{ decision: "accept" as const, label: "Approve" }] },
+    ]) {
+      expect(classifyApprovalStrike(candidate("req-1", overrides))).toEqual({
+        safe: false,
+        reason: "manual",
+      });
+    }
+  });
+
+  it("never calls the same command in two projects' main checkouts identical", () => {
+    const inProject = (requestId: string, projectId: string) => ({
+      ...candidate(requestId, { prompt: "vp test run" }),
+      projectId,
+      checkout: null,
+    });
+    const kinds = (second: string) =>
+      groupCommandApprovalBatches([inProject("req-1", "proj-1"), inProject("req-2", second)]).map(
+        (batch) => batch.kind,
+      );
+    expect(kinds("proj-1")).toEqual(["identical"]);
+    expect(kinds("proj-2")).toEqual(["discovery"]);
   });
 
   it("normalizes command prefixes past env assignments and a cd hop when grouping", () => {

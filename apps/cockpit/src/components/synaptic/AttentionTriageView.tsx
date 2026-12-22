@@ -20,16 +20,22 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { useShallow } from "zustand/react/shallow";
 
 import "../../styles/cyber-hud.css";
 import "../../styles/hud-rail.css";
 import "../../styles/synaptic-triage.css";
 import { useT, type Translator } from "../../i18n/index.ts";
 import {
-  approvalCheckedSignature,
+  confirmsReview,
   inboxRowBaseSignature,
+  isCheckCurrent,
   matchesReviewedTarget,
+  reconcileChecks,
+  retainReviews,
   reviewApproval,
+  type ApprovalTargetSignature,
+  type ReviewedApproval,
 } from "../../state/approvalResolution.ts";
 import { deriveAttentionInbox, type AttentionInboxRow } from "../../state/attentionInbox.ts";
 import { triggerHudImpulse } from "../../state/hudImpulse.ts";
@@ -118,6 +124,7 @@ const STRIKE_BLOCK_NOTICE: Readonly<Record<ApprovalStrikeBlock | "deck_mismatch"
   escalated: "Escalated request (full access or push hook). Decide it in the deck below.",
   warned: "An option carries a warning. Decide it in the deck below.",
   no_accept: "This request has no single-turn approve option. Decide it in the deck below.",
+  manual: "This kind of request needs a full review. Decide it in the deck below.",
   deck_mismatch:
     "A and D strike only while the deck below shows this exact request alone. Expand the deck or switch it to Single.",
 };
@@ -405,6 +412,13 @@ type DetachedSelection =
       readonly tone: Tone;
     };
 
+/** Every thread projection the cockpit holds right now: open panes and the inspected child. */
+const selectLoadedProjections = (state: CockpitStoreState) => [
+  state.activeThread.projection,
+  state.inspectedChild.activeThread.projection,
+  ...Object.values(state.rootThreadsById).map((thread) => thread.projection),
+];
+
 /** A batch confirmation is bound to the exact approval set, filter and deck it was armed on. */
 interface ArmedStrike {
   readonly id: string;
@@ -418,7 +432,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
   const shell = useCockpitStore((state) => state.shell);
   const telemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
   const neuralTapeBySeatKey = useCockpitStore((state) => state.neuralTapeBySeatKey);
-  const projection = useCockpitStore((state) => state.activeThread.projection);
+  const projections = useCockpitStore(useShallow(selectLoadedProjections));
   const activeThreadId = useCockpitStore((state) => state.activeThreadId);
   const focusTarget = useCockpitStore((state) => state.focusNeedsYouTarget);
   const setActiveLens = useCockpitStore((state) => state.setActiveLens);
@@ -465,17 +479,24 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
   const [category, setCategory] = useState<TriageCategory>("all");
   const [anchor, setAnchor] = useState<SelectionAnchor | null>(null);
   const [detached, setDetached] = useState<DetachedSelection | null>(null);
-  const [checkedByKey, setCheckedByKey] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const [checkedByKey, setCheckedByKey] = useState<ReadonlyMap<string, ApprovalTargetSignature>>(
+    () => new Map(),
+  );
+  // Selecting a row in another root unloads this root's projection; its review must outlive that
+  // so checks and batches can span roots.
+  const [reviews, setReviews] = useState<ReadonlyMap<string, ReviewedApproval>>(() => new Map());
   const [pendingStrikeKeys, setPendingStrikeKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [armed, setArmed] = useState<ArmedStrike | null>(null);
   const [notice, setNotice] = useState<TriageNotice | null>(null);
   const [recoveryBusy, setRecoveryBusy] = useState(false);
 
-  // Strike safety reads only details the hydrated projection holds; anything else stays manual.
+  // Strike safety reads only details a loaded projection proved; anything else stays manual.
   const candidates = useMemo(
     () =>
-      rows.map((row) => reviewApproval(row, projection)).filter((candidate) => candidate !== null),
-    [rows, projection],
+      rows
+        .map((row) => reviewApproval(row, projections, reviews.get(row.key)))
+        .filter((candidate) => candidate !== null),
+    [rows, projections, reviews],
   );
   const verdictByKey = useMemo(
     () =>
@@ -496,20 +517,16 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
       ),
     [candidates, t],
   );
-  const checked = candidates.filter(
-    (candidate) =>
-      !candidate.resolved &&
-      checkedByKey.get(candidate.key) === approvalCheckedSignature(candidate),
-  );
-  if (checkedByKey.size > checked.length) {
-    setCheckedByKey(
-      new Map(checked.map((candidate) => [candidate.key, approvalCheckedSignature(candidate)])),
-    );
-  }
-  const isCandidateChecked = (key: string) => {
-    const candidate = candidateByKey.get(key);
-    return candidate !== undefined && checkedByKey.get(key) === approvalCheckedSignature(candidate);
-  };
+  const isCandidateChecked = (key: string) =>
+    isCheckCurrent(checkedByKey.get(key), candidateByKey.get(key));
+  const checked = candidates.filter((candidate) => isCandidateChecked(candidate.key));
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- remembers reviews before their projection unloads and forgets checks whose request changed, so an earlier check can never come back
+  useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- the loaded projection is about to be the only copy of this review; both updates return the same map once settled
+    setReviews((current) => retainReviews(current, candidates));
+    setCheckedByKey((current) => reconcileChecks(current, candidateByKey));
+  }, [candidateByKey, candidates]);
 
   const rawTrailOf = (item: QueueItem): RawTrail => {
     if (item.type === "inbox") {
@@ -671,13 +688,46 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
   const toggleChecked = (key: string) => {
     const candidate = candidateByKey.get(key);
     if (!candidate || candidate.resolved) return;
-    const sig = approvalCheckedSignature(candidate);
     setArmed(null);
     setCheckedByKey((current) => {
       const next = new Map(current);
-      if (next.get(key) === sig) next.delete(key);
-      else next.set(key, sig);
+      if (isCheckCurrent(next.get(key), candidate)) next.delete(key);
+      else next.set(key, { baseSig: candidate.baseSig, approvalSig: candidate.approvalSig });
       return next;
+    });
+  };
+
+  /** The targets that are still exactly what the operator reviewed, per the current store. */
+  const verifyTargets = (
+    targets: ReadonlyArray<StrikeTarget>,
+    decision: WireProviderApprovalDecision,
+  ): ReadonlyArray<ReviewedApproval> => {
+    const state = useCockpitStore.getState();
+    const loaded = selectLoadedProjections(state);
+    const liveRowsByKey = new Map(deriveAttentionInbox(state.shell).map((row) => [row.key, row]));
+    return targets.flatMap((target) => {
+      if (isSyntheticRequestId(target.requestId)) return [];
+      const row = liveRowsByKey.get(target.key);
+      const live = row ? reviewApproval(row, loaded, reviews.get(target.key)) : null;
+      if (!matchesReviewedTarget(target, live)) return [];
+      if (decision === "accept") {
+        const verdict = classifyApprovalStrike(live);
+        if (
+          !verdict.safe ||
+          verdict.requestId !== target.requestId ||
+          verdict.command !== target.command
+        ) {
+          return [];
+        }
+      }
+      return [live];
+    });
+  };
+
+  const refuseChangedStrike = () => {
+    setArmed(null);
+    setNotice({
+      copy: "That request is no longer pending or changed. Review the queue before deciding.",
     });
   };
 
@@ -690,35 +740,46 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
     const state = useCockpitStore.getState();
     const nonPending = targets.filter((target) => !pendingStrikeKeys.has(target.key));
     if (nonPending.length === 0) return;
-    const liveRowsByKey = new Map(deriveAttentionInbox(state.shell).map((row) => [row.key, row]));
-    const live = nonPending.filter((target) => {
-      if (isSyntheticRequestId(target.requestId)) return false;
-      const row = liveRowsByKey.get(target.key);
-      const liveCandidate = row ? reviewApproval(row, state.activeThread.projection) : null;
-      if (!matchesReviewedTarget(target, liveCandidate)) return false;
-      if (decision === "accept") {
-        const verdict = classifyApprovalStrike(liveCandidate);
-        if (
-          !verdict.safe ||
-          verdict.requestId !== target.requestId ||
-          verdict.command !== target.command
-        ) {
-          return false;
-        }
-      }
-      return true;
-    });
+    const live = verifyTargets(nonPending, decision);
     if (live.length === 0 || (nonPending.length > 1 && live.length !== nonPending.length)) {
-      setArmed(null);
-      setNotice({
-        copy: "That request is no longer pending or changed. Review the queue before deciding.",
-      });
+      refuseChangedStrike();
       return;
     }
     const keys = live.map((target) => target.key);
+    const release = () =>
+      setPendingStrikeKeys((current) => new Set([...current].filter((key) => !keys.includes(key))));
     setArmed(null);
     setNotice(null);
     setPendingStrikeKeys((current) => new Set([...current, ...keys]));
+
+    // A retained review no longer streams updates, so approving on it needs a fresh read first.
+    const loadedThreadIds = new Set(
+      selectLoadedProjections(state).map((projection) => projection?.thread.id),
+    );
+    const retained =
+      decision === "accept" ? live.filter((target) => !loadedThreadIds.has(target.threadId)) : [];
+    if (retained.length > 0) {
+      const outdated = new Set<string>();
+      try {
+        await Promise.all(
+          retained.map(async (review) => {
+            const { item } = await state.getTurnItem(review.threadId, review.item!.id);
+            if (!confirmsReview(review, item)) outdated.add(review.key);
+          }),
+        );
+      } catch (error) {
+        release();
+        setNotice({ error: error instanceof Error ? error.message : String(error) });
+        return;
+      }
+      if (outdated.size > 0 || verifyTargets(nonPending, decision).length !== live.length) {
+        release();
+        setReviews((current) => new Map([...current].filter(([key]) => !outdated.has(key))));
+        refuseChangedStrike();
+        return;
+      }
+    }
+
     const results = await Promise.allSettled(
       live.map((target) =>
         state.dispatchCommand({
@@ -731,7 +792,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
       ),
     );
     const failed = results.filter((result) => result.status === "rejected").length;
-    setPendingStrikeKeys((current) => new Set([...current].filter((key) => !keys.includes(key))));
+    release();
     setCheckedByKey((current) => {
       const next = new Map(current);
       for (const key of keys) next.delete(key);
@@ -773,7 +834,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
     const reviewed = candidateByKey.get(row.key);
     return (
       reviewed !== undefined &&
-      matchesReviewedTarget(reviewed, reviewApproval(row, state.activeThread.projection))
+      matchesReviewedTarget(reviewed, reviewApproval(row, selectLoadedProjections(state)))
     );
   };
 

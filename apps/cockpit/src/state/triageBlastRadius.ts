@@ -1,5 +1,6 @@
 import type {
   WireOrchestrationV2ApprovalRequestTurnItem,
+  WireOrchestrationV2RuntimeRequest,
   WireOrchestrationV2ThreadShell,
   WireSubagentTelemetryEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
@@ -9,6 +10,7 @@ import {
   DEFAULT_APPROVAL_OPTIONS,
   hasApprovalOptionWarning,
   isApprovalEscalated,
+  isSafeInlineApproval,
 } from "./approvalResolution.ts";
 import type { AttentionInboxRow } from "./attentionInbox.ts";
 import { computeSeatFlatlineMs } from "./neuralTape.ts";
@@ -383,11 +385,20 @@ export interface ApprovalStrikeCandidate {
   /** The row's action id, which must match the loaded item's runtime request id. */
   readonly requestId: string;
   readonly item: WireOrchestrationV2ApprovalRequestTurnItem | null;
+  /** The live runtime request; null until the owning thread's projection has loaded. */
+  readonly request: WireOrchestrationV2RuntimeRequest | null;
+  readonly projectId?: string | undefined;
   /** Worktree path the request runs in; null is the shared main checkout. */
   readonly checkout?: string | null | undefined;
 }
 
-export type ApprovalStrikeBlock = "unverified" | "resolved" | "escalated" | "warned" | "no_accept";
+export type ApprovalStrikeBlock =
+  | "unverified"
+  | "resolved"
+  | "escalated"
+  | "warned"
+  | "no_accept"
+  | "manual";
 
 export type ApprovalStrikeVerdict =
   | { readonly safe: true; readonly requestId: string; readonly command: string | null }
@@ -407,14 +418,22 @@ export function isSyntheticRequestId(requestId: string): boolean {
 
 /**
  * Whether a one-key or batch strike may answer this approval with a single-turn `accept`. Only a
- * loaded item that names the same runtime request and carries no escalation or warning qualifies.
+ * loaded item that names the same runtime request and passes the palette's `isSafeInlineApproval`
+ * gate qualifies; the checks before it only name the reason.
  */
 export function classifyApprovalStrike(candidate: ApprovalStrikeCandidate): ApprovalStrikeVerdict {
-  const { item, requestId } = candidate;
-  if (item === null || isSyntheticRequestId(requestId) || item.requestId !== requestId) {
+  const { item, request, requestId } = candidate;
+  if (
+    item === null ||
+    request === null ||
+    isSyntheticRequestId(requestId) ||
+    item.requestId !== requestId
+  ) {
     return { safe: false, reason: "unverified" };
   }
-  if (RESOLVED_ITEM_STATUSES.has(item.status)) return { safe: false, reason: "resolved" };
+  if (RESOLVED_ITEM_STATUSES.has(item.status) || request.status !== "pending") {
+    return { safe: false, reason: "resolved" };
+  }
   if (isApprovalEscalated(item)) {
     return { safe: false, reason: "escalated" };
   }
@@ -425,6 +444,7 @@ export function classifyApprovalStrike(candidate: ApprovalStrikeCandidate): Appr
   if (!options.some((option) => option.decision === "accept")) {
     return { safe: false, reason: "no_accept" };
   }
+  if (!isSafeInlineApproval(request, item)) return { safe: false, reason: "manual" };
   const command = item.requestKind === "command" ? (item.prompt?.trim() ?? "") : "";
   return { safe: true, requestId, command: command.length > 0 ? command : null };
 }
@@ -456,6 +476,7 @@ export interface CommandApprovalStrike {
   readonly requestId: string;
   readonly command: string;
   readonly checkout: string | null;
+  readonly projectId: string | null;
 }
 
 export interface CommandApprovalBatch {
@@ -472,7 +493,7 @@ export interface CommandApprovalBatch {
 
 /**
  * Groups safe command approvals by prefix. Only a group running the exact same trimmed command in
- * one checkout strikes in one click; any other difference makes it a discovery group. Unsafe or
+ * one checkout of one project strikes in one click; any other difference makes it a discovery group. Unsafe or
  * non-command approvals never join, and a group needs two members.
  */
 export function groupCommandApprovalBatches(
@@ -500,6 +521,7 @@ export function groupCommandApprovalBatches(
       requestId: verdict.requestId,
       command: verdict.command,
       checkout: candidate.checkout ?? null,
+      projectId: candidate.projectId ?? null,
     });
     byPrefix.set(prefix, strikes);
   }
@@ -507,7 +529,9 @@ export function groupCommandApprovalBatches(
     .filter(([, strikes]) => strikes.length >= 2)
     .map(([prefix, strikes]): CommandApprovalBatch => {
       const identities = new Set(
-        strikes.map((strike) => JSON.stringify([strike.checkout, strike.command])),
+        strikes.map((strike) =>
+          JSON.stringify([strike.projectId, strike.checkout, strike.command]),
+        ),
       );
       if (identities.size === 1) {
         return {

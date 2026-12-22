@@ -464,7 +464,11 @@ export function applyShellStreamItem(
           },
         };
       }
-      const { [item.thread.id]: _fromArchive, ...archiveRest } = state.archivedThreadsById;
+      let archivedThreadsById = state.archivedThreadsById;
+      if (item.thread.id in archivedThreadsById) {
+        const { [item.thread.id]: _fromArchive, ...archiveRest } = archivedThreadsById;
+        archivedThreadsById = archiveRest;
+      }
       return {
         ...state,
         cursor: nextCursor,
@@ -472,7 +476,7 @@ export function applyShellStreamItem(
           ...state.threadsById,
           [item.thread.id]: item.thread,
         },
-        archivedThreadsById: archiveRest,
+        archivedThreadsById,
       };
     }
     case "thread.removed": {
@@ -573,6 +577,20 @@ function isRuntimeRequestExcludedByAudience(thread: WireOrchestrationV2ThreadShe
   return false;
 }
 
+/**
+ * The operator request a child's capped `pendingOperatorActions` list leaves out. The server caps
+ * the list but always reports the most urgent request in `pendingRuntimeRequest`.
+ */
+function unlistedPendingRequest(
+  thread: WireOrchestrationV2ThreadShell,
+): WireOrchestrationV2PendingRuntimeRequestSummary | null {
+  const request = thread.pendingRuntimeRequest;
+  if (request === null || isRuntimeRequestExcludedByAudience(thread)) return null;
+  return thread.pendingOperatorActions?.some((action) => action.id === request.id) === true
+    ? null
+    : request;
+}
+
 export function isLiveShellThread(
   thread: WireOrchestrationV2ThreadShell | undefined,
 ): thread is WireOrchestrationV2ThreadShell {
@@ -613,9 +631,10 @@ export function indexChildNeedsYouCounts(threadsById: ShellState["threadsById"])
     if (thread.lineage.relationshipToParent !== "subagent") continue;
     const root = findChildAttentionOwner(threadsById, thread);
     if (root === null) continue;
-    const count = Array.isArray(thread.pendingOperatorActions)
-      ? thread.pendingOperatorActions.length
-      : Number(!isRuntimeRequestExcludedByAudience(thread));
+    const count = Math.max(
+      ownPendingOperatorActionCount(thread),
+      Number(!isRuntimeRequestExcludedByAudience(thread)),
+    );
     if (count > 0) counts.set(root, (counts.get(root) ?? 0) + count);
   }
   childNeedsYouCounts.set(threadsById, counts);
@@ -632,33 +651,31 @@ export function selectChildPendingOperatorActionsForRoot(
     if (thread.lineage.relationshipToParent !== "subagent") continue;
     if (findChildAttentionOwner(state.threadsById, thread) !== rootThreadId) continue;
 
-    if (Array.isArray(thread.pendingOperatorActions)) {
-      for (const action of thread.pendingOperatorActions) {
-        if (action.kind === "paused_task") continue;
-        results.push({
-          threadId: thread.id,
-          title: thread.title,
-          kind: action.kind,
-          id: action.id,
-          summary: action.summary,
-          createdAt: action.createdAt,
-          request:
-            thread.pendingRuntimeRequest?.id === action.id ? thread.pendingRuntimeRequest : null,
-        });
-      }
-      continue;
-    }
-
-    const req = thread.pendingRuntimeRequest;
-    if (req !== null && !isRuntimeRequestExcludedByAudience(thread)) {
+    for (const action of thread.pendingOperatorActions ?? []) {
+      if (action.kind === "paused_task") continue;
       results.push({
         threadId: thread.id,
         title: thread.title,
-        kind: req.kind === "user_input" ? "question" : "approval",
-        id: req.id,
-        summary: req.kind === "user_input" ? "Question awaiting response" : "Approval required",
-        createdAt: req.createdAt,
-        request: req,
+        kind: action.kind,
+        id: action.id,
+        summary: action.summary,
+        createdAt: action.createdAt,
+        request:
+          thread.pendingRuntimeRequest?.id === action.id ? thread.pendingRuntimeRequest : null,
+      });
+    }
+
+    const unlisted = unlistedPendingRequest(thread);
+    if (unlisted !== null) {
+      const question = unlisted.kind === "user_input";
+      results.push({
+        threadId: thread.id,
+        title: thread.title,
+        kind: question ? "question" : "approval",
+        id: unlisted.id,
+        summary: question ? "Question awaiting response" : "Approval required",
+        createdAt: unlisted.createdAt,
+        request: unlisted,
       });
     }
   }
@@ -1032,6 +1049,7 @@ export function selectFlatNavThreads(
     if (pending === 0) continue;
     if (Array.isArray(thread.pendingOperatorActions) && thread.pendingOperatorActions.length > 0) {
       if (
+        unlistedPendingRequest(thread) !== null ||
         thread.pendingOperatorActions.some(
           (action) => action.kind === "approval" || action.kind === "secret",
         )

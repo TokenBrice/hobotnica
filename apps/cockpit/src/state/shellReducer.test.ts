@@ -4,6 +4,7 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { describe, expect, it } from "vite-plus/test";
 
+import { deriveAttentionInbox } from "./attentionInbox.ts";
 import {
   applyOlderSettledThreadsPage,
   applyShellHttpSnapshot,
@@ -1650,6 +1651,84 @@ describe("shellReducer", () => {
         },
       },
     ]);
+  });
+
+  it("surfaces a child request the capped action list left out", () => {
+    const listed = Array.from({ length: 8 }, (_, index) => ({
+      kind: "paused_task" as const,
+      id: `task-${index}`,
+      summary: "Delegated task paused",
+      createdAt: `2026-11-27T10:00:0${index}.000Z`,
+    }));
+    const request = {
+      id: "req-late",
+      kind: "command" as const,
+      createdAt: "2026-11-27T10:05:00.000Z",
+    };
+    const child = makeThread("child", "proj-1", {
+      title: "Worker",
+      lineage: {
+        parentThreadId: "root-1",
+        relationshipToParent: "subagent",
+        rootThreadId: "root-1",
+      },
+      pendingRuntimeRequest: request,
+      pendingOperatorActions: listed,
+      pendingOperatorActionCount: 12,
+    });
+    const shellOf = (thread: WireOrchestrationV2ThreadShell) => ({
+      ...createInitialShellState(),
+      threadsById: { "root-1": makeThread("root-1", "proj-1"), child: thread },
+    });
+    const state = shellOf(child);
+    const expected = {
+      threadId: "child",
+      title: "Worker",
+      kind: "approval",
+      id: "req-late",
+      summary: "Approval required",
+      createdAt: request.createdAt,
+      request,
+    };
+    expect(selectChildPendingOperatorActionsForRoot(state, "root-1")).toEqual([expected]);
+    expect(deriveAttentionInbox(state).filter((row) => row.action?.id === "req-late")).toHaveLength(
+      1,
+    );
+    expect(indexChildNeedsYouCounts(state.threadsById).get("root-1")).toBe(12);
+    expect(selectFlatNavThreads(state).active[0]?.childNeedsApproval).toBe(true);
+
+    // A listed request is never repeated, and a parent-audience question never surfaces.
+    const withListed = shellOf({
+      ...child,
+      pendingOperatorActions: [
+        ...listed.slice(1),
+        { ...listed[0]!, kind: "approval", id: "req-late", summary: "Run pnpm build" },
+      ],
+    });
+    expect(
+      selectChildPendingOperatorActionsForRoot(withListed, "root-1").map(({ summary }) => summary),
+    ).toEqual(["Run pnpm build"]);
+    const question = shellOf({
+      ...child,
+      pendingRuntimeRequest: { ...request, kind: "user_input" },
+    });
+    expect(selectChildPendingOperatorActionsForRoot(question, "root-1")).toEqual([]);
+  });
+
+  it("copies the archive only when an active update takes a thread out of it", () => {
+    const state = {
+      ...createInitialShellState(),
+      archivedThreadsById: { old: makeThread("old", "proj-1"), kept: makeThread("kept", "proj-1") },
+    };
+    const update = (id: string) =>
+      applyShellStreamItem(state, {
+        kind: "thread.updated",
+        sequence: 1,
+        location: "active",
+        thread: makeThread(id, "proj-1"),
+      });
+    expect(update("new").archivedThreadsById).toBe(state.archivedThreadsById);
+    expect(Object.keys(update("old").archivedThreadsById)).toEqual(["kept"]);
   });
 
   it("orders active threads by activeOrderKey and unsettledAt/createdAt without jumping on updatedAt bumps", () => {

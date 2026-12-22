@@ -11,6 +11,7 @@ import type {
   WireProviderApprovalDecision,
   WireProviderApprovalOption,
   WireProviderRequestKind,
+  WireSecretRequestAnswer,
   WireUserInputAttachments,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import {
@@ -38,6 +39,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
+import { create } from "zustand";
 
 import "../styles/cyber-hud.css";
 import "../styles/hud-rail.css";
@@ -226,6 +228,110 @@ function saveApprovalFeedback(key: string, value: string): void {
     approvalFeedbackDrafts.delete(oldest.value);
   }
 }
+
+interface Submission {
+  readonly busy: boolean;
+  readonly error: string | null;
+}
+const IDLE_SUBMISSION: Submission = { busy: false, error: null };
+// Keyed by `trayCardKey` outside the cards: stepping away unmounts a card, and coming back must
+// neither reopen a decision that is still in flight nor hide why it failed.
+const submissions = create<Readonly<Record<string, Submission>>>(() => ({}));
+
+function setSubmission(key: string, next: Submission | null): void {
+  submissions.setState((state) => {
+    const { [key]: _previous, ...rest } = state;
+    return next === null ? rest : { ...rest, [key]: next };
+  }, true);
+}
+
+/** Runs one decision per request at a time and keeps its failure until the next attempt. */
+async function submitOnce(key: string, work: () => Promise<unknown>): Promise<void> {
+  if (submissions.getState()[key]?.busy === true) return;
+  setSubmission(key, { busy: true, error: null });
+  try {
+    await work();
+    setSubmission(key, null);
+  } catch (error) {
+    setSubmission(key, {
+      busy: false,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+const useSubmission = (key: string) => submissions((state) => state[key] ?? IDLE_SUBMISSION);
+
+interface SecretDraft {
+  readonly single: string;
+  readonly fields: Readonly<Record<string, string>>;
+}
+const EMPTY_SECRET_DRAFT: SecretDraft = { single: "", fields: {} };
+
+/** The card to show once `goneId` left: the next one in the previous order, else the one before. */
+function adjacentCardIndex(
+  previousIds: ReadonlyArray<string>,
+  goneId: string,
+  cards: ReadonlyArray<TrayCardDescriptor>,
+): number {
+  const at = previousIds.indexOf(goneId);
+  if (at < 0) return 0;
+  const candidates = [...previousIds.slice(at + 1), ...previousIds.slice(0, at).reverse()];
+  for (const id of candidates) {
+    const index = cards.findIndex((card) => card.cardId === id);
+    if (index >= 0) return index;
+  }
+  return 0;
+}
+
+const DENY_SLOT_STYLE = { flex: "0 0 30%", marginInlineStart: "auto" } as const;
+const isDenyDecision = (decision: WireProviderApprovalDecision) =>
+  decision === "decline" || decision === "cancel";
+const denyRank = (decision: WireProviderApprovalDecision) =>
+  decision === "decline" ? 2 : decision === "cancel" ? 1 : 0;
+
+/** Roughly the lines the compact request box shows before it scrolls. */
+const COMPACT_REQUEST_LINES = 5;
+const COMPACT_REQUEST_COLUMNS = 60;
+
+function RequestText({ text }: { readonly text: string }) {
+  const t = useT("approvals");
+  const [expanded, setExpanded] = useState(false);
+  const lines = text
+    .split("\n")
+    .reduce(
+      (total, line) => total + Math.max(1, Math.ceil(line.length / COMPACT_REQUEST_COLUMNS)),
+      0,
+    );
+  return (
+    <div className="space-y-1">
+      <pre
+        // Focusable so the compact box scrolls from the keyboard too.
+        tabIndex={0}
+        aria-label={t("Request")}
+        className={`${expanded ? "" : "max-h-28 "}overflow-x-hidden overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-control)] bg-[var(--surface-canvas)] px-3 py-2 font-mono text-xs text-[var(--ink-primary)]`}
+      >
+        {text}
+      </pre>
+      {lines > COMPACT_REQUEST_LINES ? (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+          className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] px-2 py-0.5 text-2xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+        >
+          {expanded ? (
+            <ChevronUp className="h-3 w-3" aria-hidden="true" />
+          ) : (
+            <ChevronDown className="h-3 w-3" aria-hidden="true" />
+          )}
+          {expanded ? t("Show less") : t("Show full request")}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 const CARD_FOCUS_RING_CLASS =
   "rounded-[var(--radius-card)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--surface-canvas)]";
 
@@ -394,20 +500,20 @@ function ApprovalCard({
   const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
   const feedbackKey = approvalItemKey(threadId, request.id);
   const [feedback, setFeedback] = useState(() => approvalFeedbackDrafts.get(feedbackKey) ?? "");
-  const [busy, setBusy] = useState(false);
-  const [errorText, setErrorText] = useState<string | null>(null);
+  const submissionKey = trayCardKey({ kind: "approval", threadId, requestId: request.id });
+  const { busy, error } = useSubmission(submissionKey);
+  const [refused, setRefused] = useState(false);
+  const errorText = refused
+    ? t("That request is no longer pending or changed. Review the queue before deciding.")
+    : error;
 
   const respond = async (decision: WireProviderApprovalDecision) => {
-    if (busy) return;
     if (isCurrent && !isCurrent()) {
-      setErrorText(
-        t("That request is no longer pending or changed. Review the queue before deciding."),
-      );
+      setRefused(true);
       return;
     }
-    setBusy(true);
-    setErrorText(null);
-    try {
+    setRefused(false);
+    await submitOnce(submissionKey, async () => {
       const trimmedFeedback = feedback.trim();
       await dispatchCommand({
         type: "runtime-request.respond",
@@ -420,22 +526,29 @@ function ApprovalCard({
           : {}),
       });
       saveApprovalFeedback(feedbackKey, "");
-    } catch (error) {
-      setErrorText(error instanceof Error ? error.message : String(error));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   const options: ReadonlyArray<WireProviderApprovalOption> =
     item === null
-      ? [{ decision: "decline", label: t("Deny") }]
+      ? [
+          { decision: "accept", label: t("Approve") },
+          { decision: "decline", label: t("Deny") },
+        ]
       : (item.options ?? [
           { decision: "accept", label: t("Approve") },
           { decision: "acceptForSession", label: t("Approve Session") },
           { decision: "decline", label: t("Deny") },
         ]);
   const warnedOptions = getWarnedApprovalOptions(options);
+  // The last slot always belongs to Deny, so options that load under a resting pointer can never
+  // put an approval where Deny was.
+  const slottedOptions = options.toSorted(
+    (left, right) => denyRank(left.decision) - denyRank(right.decision),
+  );
+  const lastOption = slottedOptions.at(-1);
+  const denySlot =
+    lastOption !== undefined && isDenyDecision(lastOption.decision) ? lastOption.decision : null;
   const fullAccessBadgeLabel =
     item?.fullAccessOverride === "ask_rule"
       ? t("Ask rule triggered")
@@ -469,7 +582,7 @@ function ApprovalCard({
             className="h-3.5 w-3.5 shrink-0 text-[var(--status-needs-you)]"
             aria-hidden="true"
           />
-          <span className="truncate">
+          <span className="min-w-0 break-words">
             {item?.title ||
               fallbackSummary ||
               t("Approval required ({kind})", { kind: request.kind })}
@@ -515,11 +628,7 @@ function ApprovalCard({
         </div>
       ) : null}
 
-      {item?.prompt ? (
-        <pre className="max-h-28 overflow-x-hidden overflow-y-auto whitespace-pre-wrap break-words rounded-[var(--radius-control)] bg-[var(--surface-canvas)] px-3 py-2 font-mono text-xs text-[var(--ink-primary)]">
-          {item.prompt}
-        </pre>
-      ) : null}
+      {item?.prompt ? <RequestText text={item.prompt} /> : null}
 
       {item?.reason ? <p className="text-xs text-[var(--ink-secondary)]">{item.reason}</p> : null}
 
@@ -611,8 +720,8 @@ function ApprovalCard({
         ) : null}
 
         <div className="hud-strike-actions">
-          {options.map((option) => {
-            const isDecline = option.decision === "decline" || option.decision === "cancel";
+          {slottedOptions.map((option) => {
+            const isDecline = isDenyDecision(option.decision);
             const isPrimary = option.decision === "accept";
             const isEscalating =
               option.decision === "acceptForSession" || option.decision === "acceptAlways";
@@ -633,7 +742,8 @@ function ApprovalCard({
               <button
                 key={option.decision}
                 type="button"
-                disabled={busy}
+                disabled={busy || (item === null && !isDecline)}
+                style={option.decision === denySlot ? DENY_SLOT_STYLE : undefined}
                 aria-describedby={warningId}
                 onClick={() => void respond(option.decision)}
                 data-variant={variant}
@@ -644,6 +754,7 @@ function ApprovalCard({
               </button>
             );
           })}
+          {denySlot === null ? <span aria-hidden="true" style={DENY_SLOT_STYLE} /> : null}
         </div>
       </div>
     </div>
@@ -729,7 +840,8 @@ function QuestionCard({
   const questions = item?.questions ?? [];
   const [questionIndex, setQuestionIndex] = useState(0);
   const [validationError, setValidationError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const submissionKey = trayCardKey({ kind: "question", threadId, requestId: request.id });
+  const { busy, error: submissionError } = useSubmission(submissionKey);
 
   const safeIndex = Math.min(questionIndex, Math.max(0, questions.length - 1));
   const currentQuestion = questions[safeIndex] ?? null;
@@ -906,7 +1018,6 @@ function QuestionCard({
       setValidationError(t("Please answer all required questions before submitting."));
       return;
     }
-    setBusy(true);
     setValidationError(null);
     const answers = buildUserInputAnswersPayload(questions, drafts, {
       responseMode: isMessageMode ? "message" : "live",
@@ -919,7 +1030,7 @@ function QuestionCard({
       (draft) => ({ ...draft, attempt: { payload, commandId } }),
       draftItemId,
     );
-    try {
+    await submitOnce(submissionKey, async () => {
       await dispatchCommand({
         type: "runtime-request.respond",
         commandId,
@@ -929,18 +1040,12 @@ function QuestionCard({
         ...attachmentPayload,
       });
       clearQuestionDraft(draftKey);
-    } catch (error) {
-      setValidationError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   const handleDismiss = async () => {
-    if (busy) return;
-    setBusy(true);
     setValidationError(null);
-    try {
+    await submitOnce(submissionKey, async () => {
       await dispatchCommand({
         type: "thread.user-input.dismiss",
         commandId: newClientId("cmd"),
@@ -948,11 +1053,7 @@ function QuestionCard({
         requestId: request.id,
       });
       clearQuestionDraft(draftKey);
-    } catch (error) {
-      setValidationError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   if (currentQuestion === null) {
@@ -971,7 +1072,7 @@ function QuestionCard({
             : fallbackSummary || t("Loading question details...")}
         </p>
         <TrayResponseFooter
-          error={validationError}
+          error={validationError ?? submissionError}
           busy={busy}
           onRetry={isUnavailable ? onRetryLoad : undefined}
           onDismiss={() => void handleDismiss()}
@@ -1255,7 +1356,7 @@ function QuestionCard({
       ) : null}
 
       <TrayResponseFooter
-        error={validationError}
+        error={validationError ?? submissionError}
         busy={busy}
         onDismiss={() => void handleDismiss()}
       >
@@ -1287,6 +1388,8 @@ function QuestionCard({
 function SecretRequestCard({
   threadId,
   turnItemId,
+  draft,
+  onDraftChange,
   item,
   provenance,
   trail,
@@ -1297,6 +1400,8 @@ function SecretRequestCard({
 }: {
   readonly threadId: string;
   readonly turnItemId: string;
+  readonly draft: SecretDraft;
+  readonly onDraftChange: (update: (draft: SecretDraft) => SecretDraft) => void;
   readonly item: WireOrchestrationV2SecretRequestTurnItem | null;
   readonly provenance?: ChildSubagentProvenance | null | undefined;
   readonly trail?: TrayStrikeTrail | null | undefined;
@@ -1309,63 +1414,42 @@ function SecretRequestCard({
   const answerSecretRequest = useCockpitStore((state) => state.answerSecretRequest);
   const openExternal = useCockpitStore((state) => state.openExternal);
 
-  // Kept strictly in ephemeral React state; never written to localStorage or logged.
-  const [singleValue, setSingleValue] = useState("");
-  const [fieldValues, setFieldValues] = useState<Readonly<Record<string, string>>>({});
+  const { single: singleValue, fields: fieldValues } = draft;
   const [showSingle, setShowSingle] = useState(false);
   const [revealedFields, setRevealedFields] = useState<Readonly<Record<string, boolean>>>({});
-  const [busy, setBusy] = useState(false);
-  const [errorText, setErrorText] = useState<string | null>(null);
+  const [incomplete, setIncomplete] = useState(false);
+  const submissionKey = trayCardKey({ kind: "secret", threadId, requestId: turnItemId });
+  const { busy, error } = useSubmission(submissionKey);
+  const errorText = incomplete ? t("Please complete all required fields.") : error;
 
   const answer =
     item === null ? null : buildSecretRequestAnswerPayload(item, singleValue, fieldValues);
 
-  const handleSave = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (busy || item === null) return;
-    if (answer === null) {
-      setErrorText(t("Please complete all required fields."));
-      return;
-    }
-    setBusy(true);
-    setErrorText(null);
-    try {
-      await answerSecretRequest({
-        threadId,
-        turnItemId: item.id,
-        answer,
-      });
-      setSingleValue("");
-      setFieldValues({});
-      setShowSingle(false);
-      setRevealedFields({});
-    } catch (error) {
-      setErrorText(error instanceof Error ? error.message : String(error));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleDecline = async () => {
-    if (busy) return;
-    setBusy(true);
-    setErrorText(null);
-    try {
+  const submitAnswer = (payload: WireSecretRequestAnswer) => {
+    setIncomplete(false);
+    return submitOnce(submissionKey, async () => {
       await answerSecretRequest({
         threadId,
         turnItemId: item?.id ?? turnItemId,
-        answer: { type: "decline" },
+        answer: payload,
       });
-      setSingleValue("");
-      setFieldValues({});
+      onDraftChange(() => EMPTY_SECRET_DRAFT);
       setShowSingle(false);
       setRevealedFields({});
-    } catch (error) {
-      setErrorText(error instanceof Error ? error.message : String(error));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
+
+  const handleSave = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (item === null) return;
+    if (answer === null) {
+      setIncomplete(true);
+      return;
+    }
+    await submitAnswer(answer);
+  };
+
+  const handleDecline = () => submitAnswer({ type: "decline" });
 
   if (item === null) {
     const isUnavailable = itemLoadState === "unavailable";
@@ -1451,7 +1535,10 @@ function SecretRequestCard({
                     value={fieldValues[field.name] ?? ""}
                     onChange={(event) => {
                       const value = event.target.value;
-                      setFieldValues((prev) => ({ ...prev, [field.name]: value }));
+                      onDraftChange((prev) => ({
+                        ...prev,
+                        fields: { ...prev.fields, [field.name]: value },
+                      }));
                     }}
                     placeholder={field.placeholder ?? ""}
                     className={`w-full rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] py-1.5 pl-3 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none ${
@@ -1487,7 +1574,10 @@ function SecretRequestCard({
             autoComplete="new-password"
             spellCheck={false}
             value={singleValue}
-            onChange={(event) => setSingleValue(event.target.value)}
+            onChange={(event) => {
+              const single = event.target.value;
+              onDraftChange((prev) => ({ ...prev, single }));
+            }}
             placeholder={item.placeholder ?? t("Enter secret value")}
             aria-label={item.label}
             className="w-full rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] py-1.5 pl-3 pr-9 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
@@ -1571,7 +1661,9 @@ export function NeedsYouTray({
     readonly showAll: boolean;
     /** The controlled card Show all was toggled for; a new controlled card returns to Single. */
     readonly showAllKey?: string | null;
-  }>({ cardId: null, atFocusNonce: 0, showAll: false });
+    /** Card ids in the order last shown, to find the neighbor of a card that left. */
+    readonly order: string;
+  }>({ cardId: null, atFocusNonce: 0, showAll: false, order: "" });
   const [showAllPageState, setShowAllPageState] = useState({ page: 0, atFocusNonce: 0 });
   const [childItemsByKey, setChildItemsByKey] = useState<
     Readonly<Record<string, WireOrchestrationV2TurnItem | null>>
@@ -1579,6 +1671,8 @@ export function NeedsYouTray({
   const [fetchStatusByKey, setFetchStatusByKey] = useState<
     Readonly<Record<string, ItemFetchRecord>>
   >({});
+  // Typed secrets live in this tray's memory only: never in browser storage, logs or the store.
+  const [secretDrafts, setSecretDrafts] = useState<Readonly<Record<string, SecretDraft>>>({});
   const attemptedKeysRef = useRef<Set<string>>(new Set());
   const inFlightKeysRef = useRef<Map<string, symbol>>(new Map());
   const trayRef = useRef<HTMLElement | null>(null);
@@ -1916,6 +2010,34 @@ export function NeedsYouTray({
     return { state: "loading", error: null };
   };
 
+  const cardOrder = trayCards.map(({ cardId }) => cardId).join("\n");
+  const secretKeys = trayCards
+    .filter(({ kind }) => kind === "secret")
+    .map(({ refKey }) => refKey)
+    .join("\n");
+  // A reconnect empties the projection for a moment; only a synchronized view proves a request gone.
+  const canForgetSecrets = projection !== null && shell.synchronized;
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- drops a typed secret from memory once its request is answered or withdrawn elsewhere
+  useEffect(() => {
+    if (!canForgetSecrets) return;
+    const pending = new Set(secretKeys.split("\n"));
+    setSecretDrafts((current) => {
+      const kept = Object.entries(current).filter(([key]) => pending.has(key));
+      return kept.length === Object.keys(current).length ? current : Object.fromEntries(kept);
+    });
+  }, [canForgetSecrets, secretKeys]);
+
+  const secretDraftProps = (card: TrayCardDescriptor) => ({
+    draft: secretDrafts[card.refKey] ?? EMPTY_SECRET_DRAFT,
+    onDraftChange: (update: (draft: SecretDraft) => SecretDraft) =>
+      setSecretDrafts((current) => {
+        const { [card.refKey]: previous = EMPTY_SECRET_DRAFT, ...rest } = current;
+        const next = update(previous);
+        return next === EMPTY_SECRET_DRAFT ? rest : { ...rest, [card.refKey]: next };
+      }),
+  });
+
   const totalActions = trayCards.length;
   const prevActionCountRef = useRef(0);
 
@@ -1982,7 +2104,12 @@ export function NeedsYouTray({
   const resolvedIndex = preferredCardId
     ? trayCards.findIndex((card) => card.cardId === preferredCardId)
     : -1;
-  const activeIndex = resolvedIndex >= 0 ? resolvedIndex : 0;
+  const activeIndex =
+    resolvedIndex >= 0
+      ? resolvedIndex
+      : preferredCardId
+        ? adjacentCardIndex(stepperState.order.split("\n"), preferredCardId, trayCards)
+        : 0;
   const activeCardId = missingSelection ? null : (trayCards[activeIndex]?.cardId ?? null);
   const showAll =
     stepperState.showAll &&
@@ -1991,12 +2118,15 @@ export function NeedsYouTray({
   // Pin the displayed cardId immediately during render so newly prepended root requests never swap Approve under the pointer.
   if (
     activeCardId !== null &&
-    (stepperState.cardId !== activeCardId || stepperState.atFocusNonce !== effectiveFocusNonce)
+    (stepperState.cardId !== activeCardId ||
+      stepperState.atFocusNonce !== effectiveFocusNonce ||
+      stepperState.order !== cardOrder)
   ) {
     setStepperState({
       ...stepperState,
       cardId: activeCardId,
       atFocusNonce: effectiveFocusNonce,
+      order: cardOrder,
     });
   }
   // An approval burst can hold a card per seat: mount the selected card, or one page of cards,
@@ -2168,6 +2298,7 @@ export function NeedsYouTray({
         <SecretRequestCard
           threadId={threadId}
           turnItemId={action.turnItemId}
+          {...secretDraftProps(card)}
           item={action.item}
           trail={trailFor(
             threadId,
@@ -2192,6 +2323,7 @@ export function NeedsYouTray({
         <SecretRequestCard
           threadId={child.threadId}
           turnItemId={itemId}
+          {...secretDraftProps(card)}
           item={secretItem}
           provenance={card.provenance}
           trail={childTrail}

@@ -48,6 +48,9 @@ export default {
   "{index} of {total}": "{index} од {total}",
   Single: "Појединачно",
   "Show all": "Прикажи све",
+  Request: "Захтев",
+  "Show full request": "Прикажи цео захтев",
+  "Show less": "Прикажи мање",
   Expand: "Прошири",
   Collapse: "Скупи",
   "Pending actions": "Радње на чекању",
@@ -168,6 +171,8 @@ export default {
     "Једна опција носи упозорење. Одлучите у панелу испод.",
   "This request has no single-turn approve option. Decide it in the deck below.":
     "Овај захтев нема опцију одобрења за један потез. Одлучите у панелу испод.",
+  "This kind of request needs a full review. Decide it in the deck below.":
+    "Ова врста захтева тражи потпун преглед. Одлучите о њему у панелу испод.",
   "A and D strike only while the deck below shows this exact request alone. Expand the deck or switch it to Single.":
     "A и D делују само док панел испод приказује искључиво овај захтев. Проширите панел или га пребаците на „Појединачно”.",
   "{title} already settled. Nothing to steer.":

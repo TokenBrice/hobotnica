@@ -164,7 +164,7 @@ function approvalProjection(items: ReadonlyArray<WireOrchestrationV2ApprovalRequ
         nodeId: "node-1",
         providerTurnId: null,
         nativeRequestRef: null,
-        kind: "command" as const,
+        kind: item.requestKind,
         status: "pending" as const,
         responseCapability: { type: "live" as const, providerSessionId: "sess-1" },
         createdAt: T0,
@@ -782,6 +782,117 @@ describe("AttentionTriageView", () => {
     expect(checks().map((check) => check.getAttribute("aria-checked"))).toEqual(["false", "true"]);
   });
 
+  it("refuses A for a loaded request the palette would not approve inline", async () => {
+    const item = approvalItem("req-tool", "open calendar", { requestKind: "permission" });
+    const { dispatchCommand, hydrate } = seedApprovals([item]);
+    render();
+    await hydrate();
+    press("a");
+    await flush();
+    expect(dispatchCommand).not.toHaveBeenCalled();
+    expect(stage()?.textContent).toContain("This kind of request needs a full review");
+    press("d");
+    await flush();
+    expect(responses(dispatchCommand)).toEqual([
+      ["runtime-request.respond", "thread-1", "req-tool", "decline"],
+    ]);
+  });
+
+  describe("across root threads", () => {
+    const first = approvalItem("req-1", "vp test run");
+    const second = approvalItem("req-2", "pnpm lint", { threadId: "thread-2" });
+    const rootOf = (
+      threadId: string,
+      item: WireOrchestrationV2ApprovalRequestTurnItem,
+      m: number,
+    ) =>
+      makeThreadShell(threadId, {
+        worktreePath: null,
+        pendingOperatorActions: [pending("approval", item.requestId, item.prompt!, at(m))],
+        pendingOperatorActionCount: 1,
+      });
+    const load = async (
+      threadId: string,
+      item: WireOrchestrationV2ApprovalRequestTurnItem,
+    ): Promise<void> => {
+      const projection = approvalProjection([item]);
+      act(() => {
+        useCockpitStore.setState((state) => ({
+          activeThread: {
+            ...state.activeThread,
+            projection: { ...projection, thread: { ...projection.thread, id: threadId } },
+          },
+        }));
+      });
+      await settleDeck();
+    };
+    const checks = () =>
+      [...container.querySelectorAll('.syn-triage-list [role="checkbox"]')].map((check) =>
+        check.getAttribute("aria-checked"),
+      );
+    const bar = () => container.querySelector("[data-selection-strike]")!;
+
+    /** Checks both roots: the first before its details load, the second after. */
+    async function checkBothRoots(
+      getTurnItem: ReturnType<typeof useCockpitStore.getState>["getTurnItem"],
+    ) {
+      const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 1 });
+      seedShell([rootOf("thread-1", first, 0), rootOf("thread-2", second, 1)]);
+      useCockpitStore.setState({ dispatchCommand, getTurnItem });
+      render();
+      press("x");
+      await load("thread-1", first);
+      expect(checks()).toEqual(["true", "false"]);
+
+      press("j");
+      expect(useCockpitStore.getState().activeThread.threadId).toBe("thread-2");
+      expect(useCockpitStore.getState().activeThread.projection).toBeNull();
+      expect(checks()).toEqual(["true", "false"]);
+      await load("thread-2", second);
+      press("x");
+      expect(checks()).toEqual(["true", "true"]);
+      expect(bar().textContent).toContain("▣ 2 SELECTED");
+      expect(bar().textContent).not.toContain("held for the deck");
+      return dispatchCommand;
+    }
+
+    it("keeps checks while roots load and unload and approves them together", async () => {
+      const getTurnItem = vi.fn().mockResolvedValue({ item: first });
+      const dispatchCommand = await checkBothRoots(getTurnItem);
+      act(() => findButtonByText(bar(), "APPROVE 2")?.click());
+      await flush();
+      // Only the unloaded root needs a fresh read.
+      expect(getTurnItem.mock.calls).toEqual([["thread-1", "item-req-1"]]);
+      expect(responses(dispatchCommand)).toEqual([
+        ["runtime-request.respond", "thread-1", "req-1", "accept"],
+        ["runtime-request.respond", "thread-2", "req-2", "accept"],
+      ]);
+      expect(checks()).toEqual(["false", "false"]);
+    });
+
+    it("approves nothing when the unloaded root's request changed underneath", async () => {
+      const dispatchCommand = await checkBothRoots(
+        vi.fn().mockResolvedValue({ item: { ...first, prompt: "rm -rf build" } }),
+      );
+      act(() => findButtonByText(bar(), "APPROVE 2")?.click());
+      await flush();
+      expect(dispatchCommand).not.toHaveBeenCalled();
+      expect(stage()?.textContent).toContain("no longer pending or changed");
+      expect(checks()).toEqual(["false", "true"]);
+    });
+
+    it("approves nothing and keeps the checks when the fresh read fails", async () => {
+      const dispatchCommand = await checkBothRoots(
+        vi.fn().mockRejectedValue(new Error("Socket closed")),
+      );
+      act(() => findButtonByText(bar(), "APPROVE 2")?.click());
+      await flush();
+      expect(dispatchCommand).not.toHaveBeenCalled();
+      expect(stage()?.textContent).toContain("Socket closed");
+      expect(checks()).toEqual(["true", "true"]);
+    });
+  });
+
   it("surfaces flatlined seats as a stalled category with steer, stop and resume", async () => {
     const NOW = T0_MS + 30 * 60_000;
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -1168,7 +1279,13 @@ describe("AttentionTriageView", () => {
     act(() => batch().click());
     for (const update of [
       { id: "new-item" },
-      { id: "new-item", options: [{ decision: "accept" as const, label: "Accept once" }] },
+      {
+        id: "new-item",
+        options: [
+          { decision: "accept" as const, label: "Accept once" },
+          { decision: "decline" as const, label: "Deny" },
+        ],
+      },
     ]) {
       expect(batch().textContent).toContain("CONFIRM");
       await replace(rows.map((row, i) => (i === 4 ? { ...row, ...update } : row)));

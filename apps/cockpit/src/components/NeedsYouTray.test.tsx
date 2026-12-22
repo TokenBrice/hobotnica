@@ -1138,6 +1138,199 @@ describe("NeedsYouTray controlled card", () => {
   });
 });
 
+describe("NeedsYouTray card stability", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  useCockpitTestRoot((view) => ({ container, root } = view));
+
+  const request = (id: string) => ({ ...makeStrikeApproval("command").runtimeRequests[0]!, id });
+  const approval = (
+    id: string,
+    overrides: Partial<WireOrchestrationV2ApprovalRequestTurnItem> = {},
+  ) => ({
+    ...(makeStrikeApproval("command", overrides)
+      .turnItems[0] as WireOrchestrationV2ApprovalRequestTurnItem),
+    id: `item-${id}`,
+    requestId: id,
+  });
+  const secret = (id: string): WireOrchestrationV2SecretRequestTurnItem => ({
+    ...approval(id),
+    type: "secret_request",
+    label: "Deploy token",
+    reason: "Needed to deploy.",
+    secretStatus: "pending",
+  });
+  const show = (
+    approvals: ReadonlyArray<string>,
+    items: ReadonlyArray<WireOrchestrationV2TurnItem>,
+  ) =>
+    useCockpitStore.setState((state) => ({
+      activeThreadId: "thread-1",
+      shell: { ...state.shell, synchronized: true },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-1",
+        projection: {
+          ...makeStrikeApproval("command"),
+          runtimeRequests: approvals.map(request),
+          turnItems: [...items],
+        },
+      },
+    }));
+  const renderTray = () => act(async () => root.render(<NeedsYouTray threadId="thread-1" />));
+  const shown = () =>
+    container.querySelector("[data-needs-you-card]")?.getAttribute("data-request-id");
+  const button = (label: string) =>
+    [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (candidate) =>
+        candidate.textContent === label || candidate.getAttribute("aria-label") === label,
+    )!;
+  const actions = () => [
+    ...container.querySelectorAll<HTMLButtonElement>(".hud-strike-actions button"),
+  ];
+
+  it("keeps Deny in the same last slot while details load and whatever options arrive", async () => {
+    const details = Promise.withResolvers<{ item: WireOrchestrationV2TurnItem }>();
+    const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 1 });
+    useCockpitStore.setState({
+      dispatchCommand,
+      getTurnItem: vi.fn().mockReturnValue(details.promise),
+      shell: {
+        ...createInitialShellState(),
+        threadsById: {
+          "thread-1": makeThreadShell("thread-1"),
+          child: makeThreadShell("child", {
+            lineage: {
+              parentThreadId: "thread-1",
+              relationshipToParent: "subagent",
+              rootThreadId: "thread-1",
+            },
+            pendingRuntimeRequest: { id: "req-child", kind: "command", createdAt: T0 },
+            pendingOperatorActionCount: 1,
+          }),
+        },
+      },
+    });
+    show([], []);
+    await renderTray();
+    const slot = () => actions().at(-1)!;
+    expect(actions().map(({ textContent, disabled }) => [textContent, disabled])).toEqual([
+      ["Approve", true],
+      ["Deny", false],
+    ]);
+    const { flex, marginInlineStart } = slot().style;
+    expect(flex).toBe("0 0 30%");
+
+    await act(async () =>
+      details.resolve({
+        item: approval("req-child", {
+          threadId: "child",
+          options: [
+            { decision: "decline", label: "Reject" },
+            { decision: "accept", label: "Allow" },
+            { decision: "acceptForSession", label: "Allow for session" },
+          ],
+        }),
+      }),
+    );
+    expect(actions().map(({ textContent, disabled }) => [textContent, disabled])).toEqual([
+      ["Allow", false],
+      ["Allow for session", false],
+      ["Reject", false],
+    ]);
+    expect([slot().style.flex, slot().style.marginInlineStart]).toEqual([flex, marginInlineStart]);
+    expect(actions()[0]!.style.flex).toBe("");
+  });
+
+  it("leaves the Deny slot empty when a provider offers no way to deny", async () => {
+    show(["req-a"], [approval("req-a", { options: [{ decision: "accept", label: "Allow" }] })]);
+    await renderTray();
+    expect(actions().map(({ textContent }) => textContent)).toEqual(["Allow"]);
+    const filler = container.querySelector<HTMLElement>(".hud-strike-actions > span")!;
+    expect(filler.style.flex).toBe("0 0 30%");
+  });
+
+  it("steps to the neighbor of a resolved card instead of back to the first", async () => {
+    const all = ["req-a", "req-b", "req-c", "req-d"];
+    const pendingOf = (ids: ReadonlyArray<string>) =>
+      act(() =>
+        show(
+          ids,
+          ids.map((id) => approval(id)),
+        ),
+      );
+    pendingOf(all);
+    await renderTray();
+    act(() => button("Next pending action").click());
+    act(() => button("Next pending action").click());
+    expect(shown()).toBe("req-c");
+
+    // A new request arriving first, together with the resolution, does not shift the step.
+    pendingOf(["req-new", "req-a", "req-b", "req-d"]);
+    expect(shown()).toBe("req-d");
+    pendingOf(["req-new", "req-a", "req-b"]);
+    expect(shown()).toBe("req-b");
+  });
+
+  it("keeps a typed secret while stepping and forgets it once the request is gone", async () => {
+    show(["req-a"], [approval("req-a"), secret("sec-1")]);
+    await renderTray();
+    const input = () => container.querySelector<HTMLInputElement>('[aria-label="Deploy token"]')!;
+    act(() => button("Next pending action").click());
+    act(() => setNativeInputValue(input(), "hunter2"));
+    act(() => button("Previous pending action").click());
+    expect(input()).toBeNull();
+    act(() => button("Next pending action").click());
+    expect(input().value).toBe("hunter2");
+    expect(
+      JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage }),
+    ).not.toContain("hunter2");
+
+    act(() => show(["req-a"], [approval("req-a")]));
+    act(() => show(["req-a"], [approval("req-a"), secret("sec-1")]));
+    act(() => button("Next pending action").click());
+    expect(input().value).toBe("");
+  });
+
+  it("keeps an in-flight decision locked and its failure visible after stepping away", async () => {
+    const pendingReply = Promise.withResolvers<{ sequence: number }>();
+    const dispatchCommand = vi.fn().mockReturnValue(pendingReply.promise);
+    useCockpitStore.setState({ dispatchCommand });
+    show(["req-lock", "req-b"], [approval("req-lock"), approval("req-b")]);
+    await renderTray();
+    act(() => button("Approve").click());
+    act(() => button("Next pending action").click());
+    expect(button("Approve").disabled).toBe(false);
+    act(() => button("Previous pending action").click());
+    expect(actions().map(({ disabled }) => disabled)).toEqual([true, true, true]);
+    act(() => button("Deny").click());
+    expect(dispatchCommand).toHaveBeenCalledTimes(1);
+
+    await act(async () => pendingReply.reject(new Error("Connection lost")));
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe("Connection lost");
+    expect(actions().map(({ disabled }) => disabled)).toEqual([false, false, false]);
+    dispatchCommand.mockResolvedValue({ sequence: 2 });
+    await act(async () => button("Deny").click());
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("offers the full text of a long command and keeps short ones compact", async () => {
+    const long = `pnpm exec tool ${"--flag=value ".repeat(60)}&& rm -rf build`;
+    show(["req-long", "req-b"], [approval("req-long", { prompt: long }), approval("req-b")]);
+    await renderTray();
+    const pre = () => container.querySelector("pre")!;
+    expect(pre().textContent).toBe(long);
+    expect(pre().className).toContain("max-h-28");
+    act(() => button("Show full request").click());
+    expect(pre().className).not.toContain("max-h-28");
+    expect(button("Show less").getAttribute("aria-expanded")).toBe("true");
+    act(() => button("Next pending action").click());
+    expect(button("Show full request")).toBeUndefined();
+    expect(pre().className).toContain("max-h-28");
+  });
+});
+
 describe("NeedsYouTray hazard strike deck", () => {
   let container: HTMLDivElement;
   let root: Root;
