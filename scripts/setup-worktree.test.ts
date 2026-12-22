@@ -106,7 +106,10 @@ process.exitCode = result.status ?? 1;
     parent,
     worktree,
     lockfile,
-    run(mode: string) {
+    run(
+      mode: string,
+      path = [NodePath.join(root, "bin"), process.env.PATH].join(NodePath.delimiter),
+    ) {
       write(NodePath.join(worktree, ".hobotnica/setup-done"), "stale");
       write(NodePath.join(worktree, ".hobotnica/setup-failed"), "stale");
       const result = NodeChildProcess.spawnSync(process.execPath, ["scripts/setup-worktree.ts"], {
@@ -116,7 +119,7 @@ process.exitCode = result.status ?? 1;
         env: {
           ...env,
           HOBOTNICA_PROJECT_ROOT: parent,
-          PATH: [NodePath.join(root, "bin"), process.env.PATH].join(NodePath.delimiter),
+          PATH: path,
           FIXTURE_ORIGINAL_PATH: process.env.PATH,
           FIXTURE_MODE: mode,
         },
@@ -207,6 +210,28 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("setup-worktree
         expect(NodeFS.realpathSync(worktreeRepos)).toBe(NodeFS.realpathSync(parentRepos));
     },
   );
+
+  it("falls back to the project root's vp and links its env files", () => {
+    using temp = NodeFS.mkdtempDisposableSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-setup-"));
+    const { parent, worktree, run } = fixture(temp.path);
+    const localVp = NodePath.join(parent, "node_modules/.bin/vp");
+    NodeFS.mkdirSync(NodePath.dirname(localVp), { recursive: true });
+    NodeFS.renameSync(NodePath.join(temp.path, "bin/vp"), localVp);
+    write(NodePath.join(parent, ".env.local"), "LOCAL=1\n");
+    // Only what the setup shell and the fake vp's shebang need, and no vp.
+    const bin = NodePath.join(temp.path, "minimal-bin");
+    NodeFS.mkdirSync(bin);
+    NodeFS.symlinkSync(process.execPath, NodePath.join(bin, "node"));
+    NodeFS.symlinkSync("/usr/bin/env", NodePath.join(bin, "env"));
+
+    const result = run("matching lockfile", bin);
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.calls).toEqual([offline]);
+    expect(NodeFS.readlinkSync(NodePath.join(worktree, ".env.local"))).toBe(
+      NodePath.join(parent, ".env.local"),
+    );
+  });
 
   it.each(["cancelled", "signaled"])("aborts a %s offline attempt without falling back", (mode) => {
     using temp = NodeFS.mkdtempDisposableSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-setup-"));

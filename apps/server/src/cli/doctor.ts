@@ -3,13 +3,13 @@ import * as Clock from "effect/Clock";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import { Command, Flag, GlobalFlag, Prompt } from "effect/cli";
+import { Command, Flag, Prompt } from "effect/cli";
 
 import * as DatabaseMaintenance from "../persistence/DatabaseMaintenance.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 import { isProcessAlive } from "../legacyServerOwner.ts";
 import { readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
-import { projectLocationFlags, resolveCliAuthConfig, resolveDoctorPaths } from "./config.ts";
+import { projectLocationFlags, resolveCliPaths } from "./config.ts";
 
 // Pick the unit after rounding, so a size just under 1 GiB reads "1.00 GiB", not "1024.0 MiB".
 const formatBytes = (bytes: number) => {
@@ -171,11 +171,8 @@ export const doctorCommand = Command.make("doctor", {
   Command.withDescription("Inspect this Hobotnica data directory and repair it."),
   Command.withHandler((flags) =>
     Effect.gen(function* () {
-      const logLevel = yield* GlobalFlag.LogLevel;
-      const config = yield* flags.dryRun
-        ? resolveDoctorPaths(flags)
-        : resolveCliAuthConfig(flags, logLevel);
-      yield* runDoctor(config, { fix: flags.fix, dryRun: flags.dryRun }).pipe(
+      const paths = yield* resolveCliPaths(flags);
+      yield* runDoctor(paths, { fix: flags.fix, dryRun: flags.dryRun }).pipe(
         Effect.provide(DatabaseMaintenance.layer),
       );
     }),

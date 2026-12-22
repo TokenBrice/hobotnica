@@ -75,7 +75,9 @@ it.layer(layerNodePlatform)("ServerEnvironmentLive", (it) => {
           return yield* environment.getDescriptor;
         }).pipe(
           Effect.provide(
-            ServerEnvironment.layer.pipe(Layer.provide(ServerConfig.layer({ ...config, mode }))),
+            ServerEnvironment.layer.pipe(
+              Layer.provide(Layer.succeed(ServerConfig.ServerConfig, { ...config, mode })),
+            ),
           ),
           Effect.provideService(HostProcess.Arguments, ["node", entry]),
           Effect.provideService(HostProcess.Environment, {}),

@@ -65,6 +65,13 @@ describe("hobotnica/require-suppression-reason", () => {
   );
 
   rule.invalid(
+    "does not count a shebang line as the reason",
+    `#!/usr/bin/env node
+// oxlint-disable no-console
+console.log("hi");`,
+  );
+
+  rule.invalid(
     "reports a file-level directive without a reason",
     `/* oxlint-disable eslint/no-useless-escape */`,
   );

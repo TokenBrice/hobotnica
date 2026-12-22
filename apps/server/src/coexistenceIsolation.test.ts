@@ -426,7 +426,7 @@ describe("Stage 0.1 hard coexistence isolation", () => {
             ).pipe(Effect.flip);
             expect(ensureErr._tag).toBe("StockT3HomeForbiddenError");
 
-            const secretStoreConfig = ServerConfig.layer({
+            const secretStoreConfig = Layer.succeed(ServerConfig.ServerConfig, {
               logLevel: "Error",
               traceMinLevel: "Info",
               traceTimingEnabled: false,

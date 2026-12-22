@@ -7,7 +7,7 @@ import * as Predicate from "effect/Predicate";
 import { describe, expect, it } from "vite-plus/test";
 
 import { advertisedJsonSchema } from "../mcp/advertisedJsonSchema.ts";
-import { SERVER_MCP_TOOLKITS } from "../mcp/McpHttpServer.ts";
+import { SERVER_MCP_TOOLKITS } from "../mcp/McpHttpServer.testkit.ts";
 import { taskPrompt } from "../mcp/delegatedTaskModes.ts";
 import { OrchestratorToolkit } from "../mcp/toolkits/orchestrator/tools.ts";
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";

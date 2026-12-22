@@ -43,6 +43,7 @@ import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as SourceControlRepositoryService from "../sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
+import { layerInProcessMcpServer } from "./McpHttpServer.testkit.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
 import { commands } from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
@@ -113,7 +114,7 @@ const layerTools = Layer.mergeAll(
   McpHttpServer.layerProjectRegistration,
 ).pipe(
   Layer.provide(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),
-  Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+  Layer.provideMerge(layerInProcessMcpServer),
   Layer.provide(layerLaunches),
   Layer.provide(NodeCrypto.layer),
   Layer.provide(

@@ -15,7 +15,7 @@ import { DEFAULT_SERVER_SETTINGS, ServerSettingsError } from "@hobotnica/contrac
 import * as SourceControlHost from "@hobotnica/source-control-core/server/SourceControlHost";
 import * as SourceControlRateLimit from "@hobotnica/source-control-core/server/SourceControlRateLimit";
 import { readSourceControlHostSettings } from "@hobotnica/source-control-core/shared/definition";
-import * as FeatureFlags from "@hobotnica/shared/FeatureFlags";
+import { layerFeatureFlagsTest } from "@hobotnica/shared/testing/featureFlags";
 import { applyServerSettingsPatch } from "@hobotnica/shared/serverSettings";
 import * as TestSourceControlHost from "@hobotnica/source-control-testing/TestSourceControlHost";
 
@@ -148,7 +148,7 @@ function harness(options: {
     Layer.provideMerge(withSettingsBehavior),
     Layer.provide(NodeCrypto.layer),
     Layer.provide(
-      FeatureFlags.layerTest({
+      layerFeatureFlagsTest({
         githubAppClientId: Option.fromNullishOr(
           options.clientId === undefined ? "Iv-test-client" : options.clientId,
         ),

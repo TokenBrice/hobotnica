@@ -34,17 +34,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as ServerConfig from "../config.ts";
 import { makeStaleWhileRevalidate } from "../environment/staleWhileRevalidate.ts";
 import { WindowsVerbatimSpawn } from "./windowsVerbatimSpawn.ts";
-export {
-  ExternalLauncherError,
-  ExternalLauncherBrowserSpawnError,
-  ExternalLauncherCommandNotFoundError,
-  ExternalLauncherEditorSpawnError,
-  ExternalLauncherRevealTargetMissingError,
-  ExternalLauncherUnknownEditorError,
-  ExternalLauncherUnsupportedEditorError,
-  ExternalLauncherUnsupportedTargetError,
-  ExternalLauncherUnsupportedUrlSchemeError,
-} from "@hobotnica/contracts";
+export { ExternalLauncherError } from "@hobotnica/contracts";
 export type { LaunchEditorInput };
 interface EditorLaunch {
   readonly editor: EditorId;

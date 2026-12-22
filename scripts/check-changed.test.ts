@@ -541,6 +541,9 @@ const SERVER_AUDITS = [
   "apps/server/src/provider/AgentContextBudget.test.ts",
   "apps/server/src/provider/AgentInstructionsSmoke.test.ts",
   "apps/server/src/security/noPhoneHome.test.ts",
+  "apps/server/src/binCli.docs.test.ts",
+  "apps/server/src/provider/builtInDrivers.docs.test.ts",
+  "scripts/docs-parity.test.ts",
 ];
 const discover = (filters: ReadonlyArray<string>) =>
   Effect.succeed(
@@ -667,10 +670,9 @@ describe("planChecks test selection", () => {
       files: ["apps/server/src/security/localAuthHttp.ts"],
       tests: [
         ...broadTests.scripts,
-        ...SERVER_AUDITS.slice(0, 4),
+        ...SERVER_AUDITS,
         "apps/server/src/security/LocalAuth.test.ts",
         "apps/server/src/security/Stage1c2Integration.test.ts",
-        SERVER_AUDITS[4],
       ],
     },
     {
@@ -750,8 +752,8 @@ describe("planChecks test selection", () => {
     async (file) => {
       const args = vitestArgs(await planFor([file]));
       assert.deepStrictEqual(
-        args.filter((arg) => arg.startsWith("scripts/")),
-        broadTests.scripts,
+        args.filter((arg) => arg.startsWith("scripts/")).sort(),
+        [...broadTests.scripts, "scripts/docs-parity.test.ts"].sort(),
       );
       assert.isFalse(args.some((arg) => arg.startsWith("apps/server/scripts/")));
     },

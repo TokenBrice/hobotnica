@@ -88,6 +88,7 @@ import * as EventStore from "./EventStore.ts";
 import { markHistoricalSideChat } from "./testkit/HistoricalSideChat.ts";
 import * as ProjectionReplay from "./testkit/ProjectionReplay.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { ProjectionStoreReadError } from "./projection/errors.ts";
 import * as PullRequestWatchReactor from "./PullRequestWatchReactor.ts";
 import { PULL_REQUEST_WATCH_WAKE_LIMIT } from "./pullRequestWatch.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
@@ -2078,9 +2079,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
           using _read = vi
             .spyOn(projections, "getThread")
             .mockImplementationOnce(getThread)
-            .mockReturnValueOnce(
-              Effect.fail(new ProjectionStore.ProjectionStoreReadError({ threadId })),
-            );
+            .mockReturnValueOnce(Effect.fail(new ProjectionStoreReadError({ threadId })));
           assert.equal((yield* send.pipe(Effect.flip))._tag, "OrchestratorCommandRejectedError");
         } else {
           // Intake checks the receipt before copying. Fail the read under the dispatch lock.

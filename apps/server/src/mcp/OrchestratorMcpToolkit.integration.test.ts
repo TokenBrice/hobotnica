@@ -56,6 +56,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ServerSecretStore from "../security/ServerSecretStore.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
+import { layerInProcessMcpServer } from "./McpHttpServer.testkit.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import {
   layerOrchestratorMcpDependencies,
@@ -230,7 +231,7 @@ const readTasksWithChild = (
     Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
     Effect.provide(
       layerOrchestratorToolkit.pipe(
-        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provideMerge(layerInProcessMcpServer),
         Layer.provide(
           layerOrchestratorMcpDependencies({
             getThreadRecords: (threadId, _fields, filter) => {
@@ -415,7 +416,7 @@ describe("orchestrator MCP toolkit", () => {
         }),
       ]);
       const layerTest = layerOrchestratorToolkit.pipe(
-        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provideMerge(layerInProcessMcpServer),
         Layer.provideMerge(layerOrchestration),
         Layer.provide(
           CodexOrchestratorReplayHarness.makeProviderAdapterRegistryLayer(transcript).pipe(

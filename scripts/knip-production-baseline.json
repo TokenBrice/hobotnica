@@ -1,15 +1,6 @@
 {
   "binaries": [],
   "dependencies": [],
-  "exports": [
-    "apps/cockpit/src/state/elapsedTimer.ts:getActiveElapsedTimerCount",
-    "apps/cockpit/src/state/projectFaviconCache.ts:getProjectFaviconEntry",
-    "apps/cockpit/src/state/projectFaviconCache.ts:resetProjectFaviconCache",
-    "apps/server/src/mcp/McpHttpServer.ts:SERVER_MCP_TOOLKITS",
-    "apps/server/src/mcp/McpHttpServer.ts:layerInProcessMcpServer",
-    "packages/effect-acp/src/agent.ts:layer",
-    "packages/effect-acp/src/agent.ts:layerStdio",
-    "packages/shared/src/FeatureFlags.ts:layerTest"
-  ],
+  "exports": [],
   "files": []
 }

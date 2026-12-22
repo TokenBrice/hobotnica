@@ -3,7 +3,7 @@ import { EnvironmentId } from "@hobotnica/contracts";
 import * as Effect from "effect/Effect";
 import { Tool } from "effect/ai";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
-import { SERVER_MCP_TOOLKITS } from "./McpHttpServer.ts";
+import { SERVER_MCP_TOOLKITS } from "./McpHttpServer.testkit.ts";
 import { McpInvocationContext } from "./McpInvocationContext.ts";
 import { make } from "./McpToolExposure.ts";
 import { PreviewToolkit } from "./toolkits/preview/tools.ts";

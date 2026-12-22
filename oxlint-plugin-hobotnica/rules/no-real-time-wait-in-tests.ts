@@ -120,6 +120,31 @@ const enclosingTester = (node: ESTree.Node): Option.Option<Tester> => {
   return tester;
 };
 
+// The outermost `it.effect(...)`-style call around a node: one test, with its own TestClock.
+const enclosingTestCall = (node: ESTree.Node): ESTree.Node | undefined => {
+  let test: ESTree.Node | undefined;
+  for (let current = node.parent; current; current = current.parent) {
+    if (current.type !== "CallExpression") continue;
+    const chain = calleeChain(current.callee);
+    if (Option.isSome(chain) && Option.isSome(testerKind(chain.value))) test = current;
+  }
+  return test;
+};
+
+// The name of the top-level helper that contains a node.
+const enclosingHelperName = (node: ESTree.Node): string | undefined => {
+  let name: string | undefined;
+  for (let current: ESTree.Node | null = node; current; current = current.parent) {
+    if (
+      (current.type === "VariableDeclarator" || current.type === "FunctionDeclaration") &&
+      current.id?.type === "Identifier"
+    ) {
+      name = current.id.name;
+    }
+  }
+  return name;
+};
+
 const LOOPS = new Set([
   "DoWhileStatement",
   "ForInStatement",
@@ -166,9 +191,16 @@ export default defineRule({
   },
   create(context) {
     if (!TEST_FILE_PATTERN.test(context.filename)) return {};
-    let drivesTestClock = false;
-    // Whether the file drives the TestClock is only known after the whole file is walked.
-    const untilDrivenReports: Array<{ node: ESTree.Node; message: string }> = [];
+    // Tests that drive the TestClock themselves; `undefined` stands for a shared helper that does,
+    // which any test in the file may call.
+    const clockDrivers = new Set<ESTree.Node | undefined>();
+    // Which tests drive the TestClock is only known after the whole file is walked.
+    const untilDrivenReports: Array<{
+      node: ESTree.Node;
+      message: string;
+      test: ESTree.Node | undefined;
+    }> = [];
+    const references = new Map<string, Array<ESTree.Node>>();
     const timerPromiseLocals = new Set<string>();
     const timerPromiseNamespaces = new Set<string>();
 
@@ -209,6 +241,11 @@ export default defineRule({
           }
         }
       },
+      Identifier(node) {
+        const nodes = references.get(node.name);
+        if (nodes === undefined) references.set(node.name, [node]);
+        else nodes.push(node);
+      },
       CallExpression(node) {
         const reportFor = (message: string) => context.report({ node: node.callee, message });
 
@@ -229,7 +266,7 @@ export default defineRule({
         if (Option.isNone(name)) return;
         const [object, property] = name.value;
         if (object === "TestClock" && TEST_CLOCK_DRIVERS.has(property)) {
-          drivesTestClock = true;
+          clockDrivers.add(enclosingTestCall(node));
           return;
         }
         const isSleep = object === "Effect" && property === "sleep";
@@ -246,19 +283,37 @@ export default defineRule({
           if (isPollingLoopStep(node)) {
             reportFor(REAL_CLOCK_MESSAGE);
           } else {
-            untilDrivenReports.push({ node: node.callee, message: REAL_CLOCK_MESSAGE });
+            untilDrivenReports.push({
+              node: node.callee,
+              message: REAL_CLOCK_MESSAGE,
+              test: undefined,
+            });
           }
           return;
         }
         if (tester.value !== "effect") {
           reportFor(REAL_CLOCK_MESSAGE);
         } else if (isSleep) {
-          untilDrivenReports.push({ node: node.callee, message: UNDRIVEN_TEST_CLOCK_MESSAGE });
+          untilDrivenReports.push({
+            node: node.callee,
+            message: UNDRIVEN_TEST_CLOCK_MESSAGE,
+            test: enclosingTestCall(node),
+          });
         }
       },
       "Program:exit"() {
-        if (drivesTestClock) return;
-        for (const report of untilDrivenReports) context.report(report);
+        const runsOnRealClock = (helper: ESTree.Node) =>
+          (references.get(enclosingHelperName(helper) ?? "") ?? []).some((reference) => {
+            const tester = enclosingTester(reference);
+            return Option.isSome(tester) && tester.value !== "effect";
+          });
+        for (const { node, message, test } of untilDrivenReports) {
+          const driven =
+            test === undefined
+              ? clockDrivers.size > 0 && !runsOnRealClock(node)
+              : clockDrivers.has(undefined) || clockDrivers.has(test);
+          if (!driven) context.report({ node, message });
+        }
       },
     };
   },

@@ -13,9 +13,9 @@
       "types": "./src/client.ts",
       "import": "./src/client.ts"
     },
-    "./agent": {
-      "types": "./src/agent.ts",
-      "import": "./src/agent.ts"
+    "./testing/agent": {
+      "types": "./src/testing/agent.ts",
+      "import": "./src/testing/agent.ts"
     },
     "./schema": {
       "types": "./src/schema.ts",

@@ -3,16 +3,14 @@ import { assertNotStockT3Home } from "@hobotnica/shared/devHome";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { Argument, Command, GlobalFlag } from "effect/cli";
+import { Argument, Command } from "effect/cli";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import packageJson from "../../package.json" with { type: "json" };
-import * as ServerConfig from "../config.ts";
 import {
   findLocalCockpitLauncher,
   launchLocalCockpitThread,
@@ -20,7 +18,7 @@ import {
 import * as LocalAuth from "../security/LocalAuth.ts";
 import * as ServerSecretStore from "../security/ServerSecretStore.ts";
 import { readLiveServerRuntimeState } from "../serverRuntimeState.ts";
-import { authLocationFlags, resolveCliAuthConfig } from "./config.ts";
+import { authLocationFlags, resolveCliPaths } from "./config.ts";
 import { OpenServerNotRunningError, openCommand } from "./open.ts";
 import { requireOwnerControlSocket } from "./runningServer.ts";
 
@@ -116,8 +114,7 @@ export const focusCommand = Command.make("focus", {
   Command.withDescription("Focus a thread in the local Cockpit, opening a window if needed."),
   Command.withHandler(({ threadId, baseDir, devUrl }) =>
     Effect.gen(function* () {
-      const logLevel = yield* GlobalFlag.LogLevel;
-      const config = yield* resolveCliAuthConfig({ baseDir, devUrl }, logLevel);
+      const config = yield* resolveCliPaths({ baseDir, devUrl });
       if ((yield* HostProcess.Platform) !== "linux") {
         return yield* new FocusError({
           message: "The focus command requires Linux Unix peer credentials.",
@@ -141,7 +138,10 @@ export const focusCommand = Command.make("focus", {
         port: runtime.value.port,
         body,
       }).pipe(
-        Effect.provide(ServerSecretStore.layer.pipe(Layer.provide(ServerConfig.layer(config)))),
+        Effect.provideServiceEffect(
+          ServerSecretStore.ServerSecretStore,
+          ServerSecretStore.makeAt(config.secretsDir),
+        ),
       );
       if (status === 404)
         return yield* new FocusError({ message: `Thread ${threadId} was not found.` });

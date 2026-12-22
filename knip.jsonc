@@ -5,8 +5,6 @@
   "ignoreExportsUsedInFile": true,
   // Exported types are part of our contracts even before they have consumers.
   "rules": { "types": "off", "nsTypes": "off" },
-  // Drops unused-export issues for Effect schemas, whose type shares the value's name.
-  "preprocessor": "./scripts/knip-schemas.ts",
   // Production mode keeps the root `start` script, a dev-checkout convenience running the
   // devDependency `vp`. Not ignoreBinaries: default mode would hint it as unused.
   "ignoreIssues": { "package.json": ["binaries"] },
@@ -87,7 +85,7 @@
         "!{scripts,test}/**!",
         "!src/**/{testing,testFixtures}/**!",
       ],
-      "ignoreIssues": { "src/_generated/**": ["exports", "types"] },
+      "ignoreIssues": { "src/_generated/**": ["exports", "types", "duplicates"] },
     },
     "packages/source-control-github": {
       "entry": ["graphql.config.ts"],

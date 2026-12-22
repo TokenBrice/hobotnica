@@ -17,7 +17,7 @@ Use `<id>` for the driver kind (for example `grok`).
 ## Package
 
 - [ ] Create `packages/provider-<id>/` following [provider-grok](../../../packages/provider-grok/) or [provider-deepseek](../../../packages/provider-deepseek/): `package.json`, `tsconfig.json`, `src/client.ts`, `src/server.ts`, `src/settings.ts` and `src/server/` (driver, adapter, status, tests).
-- [ ] Add `@hobotnica/provider-<id>` to [apps/server/package.json](../../../apps/server/package.json), run `vp i`, and commit the `pnpm-lock.yaml` change. (`knip:check:exports` in root [package.json](../../../package.json) already covers every workspace automatically.)
+- [ ] Add `@hobotnica/provider-<id>` to [apps/server/package.json](../../../apps/server/package.json), run `vp i`, and commit the `pnpm-lock.yaml` change. (`knip:check:production` in root [package.json](../../../package.json) already covers every workspace automatically.)
 
 ## Contracts and server
 

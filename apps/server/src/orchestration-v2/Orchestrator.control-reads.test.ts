@@ -53,6 +53,7 @@ import {
 } from "./orchestrator/errors.ts";
 import { providerTurnForRun } from "./orchestrator/helpers.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { ProjectionStoreReadError } from "./projection/errors.ts";
 import * as ProviderAdapterRegistryTestkit from "./ProviderAdapterRegistry.testkit.ts";
 import { restartStopRequested } from "./RestartContinuation.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
@@ -916,7 +917,7 @@ it.effect("keeps the store's read failure as the cause when a command projection
     ] as const) {
       const failure = yield* orchestrator.dispatch(command).pipe(Effect.flip);
       assert.instanceOf(failure, OrchestratorProjectionError);
-      assert.instanceOf(failure.cause, ProjectionStore.ProjectionStoreReadError);
+      assert.instanceOf(failure.cause, ProjectionStoreReadError);
     }
   }).pipe(Effect.provide(layerTest)),
 );
@@ -3178,7 +3179,7 @@ it.effect.each(["failed preparation", "transient preflight", "transient failure 
           getThreadRecords: (threadId, fields, filter) => {
             if (!failRead) return store.getThreadRecords(threadId, fields, filter);
             failRead = false;
-            return Effect.fail(new ProjectionStore.ProjectionStoreReadError({ threadId }));
+            return Effect.fail(new ProjectionStoreReadError({ threadId }));
           },
         }),
       },

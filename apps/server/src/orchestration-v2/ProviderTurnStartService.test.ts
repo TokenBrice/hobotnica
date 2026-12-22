@@ -76,6 +76,7 @@ import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/codexIdentity.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { ProjectionStoreReadError } from "./projection/errors.ts";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import { ProviderSessionOpenError } from "./providerSession/sessionTypes.ts";
@@ -219,7 +220,7 @@ function startWithMissingWorktree(
             // Only the inherited background read asks for ended runs.
             return filter?.runStatuses?.includes("interrupted")
               ? Effect.fail(
-                  new ProjectionStore.ProjectionStoreReadError({
+                  new ProjectionStoreReadError({
                     threadId,
                     cause: "simulated inherited-background projection failure",
                   }),
@@ -1308,9 +1309,7 @@ function makeLocalCommandHarness(input: {
   const failReadIfRunning = Effect.suspend(() =>
     input.failReadsAfterRunning === true &&
     projection.runs.find((candidate) => candidate.id === runId)?.status === "running"
-      ? Effect.fail(
-          new ProjectionStore.ProjectionStoreReadError({ threadId, cause: "database unavailable" }),
-        )
+      ? Effect.fail(new ProjectionStoreReadError({ threadId, cause: "database unavailable" }))
       : Effect.void,
   );
   const tryHandlePromptCommand = vi.fn(() =>
@@ -1361,7 +1360,7 @@ function makeLocalCommandHarness(input: {
     (id, _fields, filter) =>
       input.recoveryReadFailure !== undefined && filter?.runStatuses?.includes("interrupted")
         ? Effect.fail(
-            new ProjectionStore.ProjectionStoreReadError({
+            new ProjectionStoreReadError({
               threadId,
               cause: input.recoveryReadFailure,
             }),
@@ -1487,7 +1486,7 @@ function makeLocalCommandHarness(input: {
             input.sideChat !== undefined || input.previousTurn !== undefined
               ? Effect.succeed([])
               : Effect.fail(
-                  new ProjectionStore.ProjectionStoreReadError({
+                  new ProjectionStoreReadError({
                     threadId,
                     cause: input.historyReadFailureAfterFallback,
                   }),

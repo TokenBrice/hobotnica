@@ -20,6 +20,7 @@ import * as ServerConfig from "../../../config.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as PreviewBrowser from "../../../preview/PreviewBrowser.ts";
 import * as McpHttpServer from "../../McpHttpServer.ts";
+import { layerInProcessMcpServer } from "../../McpHttpServer.testkit.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "../../McpToolAccess.testkit.ts";
 import { configTest, layerNodePlatform } from "../../../testUtils/layers.ts";
@@ -57,7 +58,7 @@ const browserUnavailable = new PreviewBrowser.PreviewBrowserInstallError({
 });
 const layer = McpHttpServer.layerHtmlToolkit.pipe(
   Layer.provide(ServerSettings.layerTest()),
-  Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+  Layer.provideMerge(layerInProcessMcpServer),
   Layer.provide(
     Layer.mock(PreviewBrowser.PreviewBrowser)({
       executable: Effect.fail(browserUnavailable),

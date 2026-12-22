@@ -3,6 +3,7 @@ import * as Option from "effect/Option";
 
 import { TEST_FILE_PATTERN, getPropertyName, isIdentifier, unwrapExpression } from "../utils.ts";
 
+const TESTKIT_FILE_PATTERN = /\.testkit\.ts$/u;
 const MCP_SERVER_MODULE = "effect/ai/McpServer";
 const AI_MODULES = new Set(["effect/ai", "effect/ai/index"]);
 const MODULE_REGISTRATIONS = new Set([
@@ -54,7 +55,8 @@ export default defineRule({
     },
   },
   create(context) {
-    const isTest = TEST_FILE_PATTERN.test(context.filename);
+    const isTest =
+      TEST_FILE_PATTERN.test(context.filename) || TESTKIT_FILE_PATTERN.test(context.filename);
     return {
       ImportDeclaration(node) {
         if (node.importKind === "type") return;

@@ -22,6 +22,8 @@ export default defineRule({
         const comments = sourceCode.getAllComments();
         const ownLineCommentsByEndLine = new Map<number, ESTree.Comment>();
         for (const comment of comments) {
+          // The parser lists a `#!` line as a comment, but it explains nothing.
+          if (comment.type === "Shebang") continue;
           const { line, column } = comment.loc.start;
           if ((sourceCode.lines[line - 1] ?? "").slice(0, column).trim() === "") {
             ownLineCommentsByEndLine.set(comment.loc.end.line, comment);

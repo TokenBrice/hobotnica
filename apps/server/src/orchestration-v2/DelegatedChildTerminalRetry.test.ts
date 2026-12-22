@@ -24,6 +24,7 @@ import { ClaudeProviderCapabilitiesV2 } from "./Adapters/claudeIdentity.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { ProjectionStoreReadError } from "./projection/errors.ts";
 import * as ProviderAdapterRegistryTestkit from "./ProviderAdapterRegistry.testkit.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import { commands, providerThreadFixture } from "./testkit/OrchestrationBuilders.ts";
@@ -151,7 +152,7 @@ const runDelegation = (input: {
                 (yield* input.failRead({ store, threadId, fields, filter }))
               ) {
                 armed = false;
-                return yield* new ProjectionStore.ProjectionStoreReadError({ threadId });
+                return yield* new ProjectionStoreReadError({ threadId });
               }
               return yield* store.getThreadRecords(threadId, fields, filter);
             }),
@@ -164,7 +165,7 @@ const runDelegation = (input: {
               return store.getRunMessage(threadId, runId);
             }
             armed = false;
-            return Effect.fail(new ProjectionStore.ProjectionStoreReadError({ threadId }));
+            return Effect.fail(new ProjectionStoreReadError({ threadId }));
           },
         }),
       },

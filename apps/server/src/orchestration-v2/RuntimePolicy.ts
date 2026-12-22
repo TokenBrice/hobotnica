@@ -32,9 +32,6 @@ export class RuntimePolicyResolveError extends Schema.TaggedError<RuntimePolicyR
   }
 }
 
-export const RuntimePolicyV2Error = RuntimePolicyResolveError;
-export type RuntimePolicyV2Error = RuntimePolicyResolveError;
-
 export const RuntimePolicyV2Override = Schema.Struct({
   cwd: Schema.optional(Schema.String),
   approvalPolicy: Schema.optional(Schema.Unknown),
@@ -50,10 +47,12 @@ interface RuntimePolicyInput {
 }
 
 export interface RuntimePolicyV2Shape {
-  readonly resolveCwd?: (input: RuntimePolicyInput) => Effect.Effect<string, RuntimePolicyV2Error>;
+  readonly resolveCwd?: (
+    input: RuntimePolicyInput,
+  ) => Effect.Effect<string, RuntimePolicyResolveError>;
   readonly resolve: (
     input: RuntimePolicyInput,
-  ) => Effect.Effect<ProviderAdapter.ProviderAdapterV2RuntimePolicy, RuntimePolicyV2Error>;
+  ) => Effect.Effect<ProviderAdapter.ProviderAdapterV2RuntimePolicy, RuntimePolicyResolveError>;
 }
 
 // A custom policy may override the checkout without exposing a separate directory lookup.

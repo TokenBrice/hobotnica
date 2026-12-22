@@ -21,6 +21,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import { ProjectionStoreReadError } from "../orchestration-v2/projection/errors.ts";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import { ProviderSessionReleaseError } from "../orchestration-v2/providerSession/sessionTypes.ts";
 import { AcpProviderCapabilitiesV2 } from "@hobotnica/provider-acp/server/adapter";
@@ -260,7 +261,7 @@ const makeHarness = Effect.fn("ProviderAuthService.test.makeHarness")(function* 
               yield* input.beforeListSessions ?? Effect.void;
               return yield* input.shellError
                 ? Effect.fail(
-                    new ProjectionStore.ProjectionStoreReadError({
+                    new ProjectionStoreReadError({
                       threadId: ThreadId.make("shell"),
                       cause: new Error("private database diagnostics"),
                     }),

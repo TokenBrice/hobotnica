@@ -477,7 +477,7 @@ export function refreshProjectFavicon(cwd: string, faviconPath?: string | null):
   }
 }
 
-export function getProjectFaviconEntry(
+export function getProjectFaviconEntryForTest(
   cwd: string,
   faviconPath?: string | null,
 ): ProjectFaviconEntry {
@@ -585,7 +585,7 @@ export function useProjectFaviconUrls(
   return urls;
 }
 
-export function resetProjectFaviconCache(): void {
+export function resetProjectFaviconCacheForTest(): void {
   cacheEpoch += 1;
   for (const timer of renewalTimersByKey.values()) {
     clearTimeout(timer);

@@ -24,7 +24,7 @@ import {
 import { resetFleetIndexCacheForTest } from "../state/fleetIndex.ts";
 import { resetFleetReducerCachesForTest } from "../state/fleetReducer.ts";
 import { resetPassageAnchorCachesForTest } from "../state/passageAnchor.ts";
-import { resetProjectFaviconCache } from "../state/projectFaviconCache.ts";
+import { resetProjectFaviconCacheForTest } from "../state/projectFaviconCache.ts";
 import { resetQuestionDraftsForTest } from "../state/questionDrafts.ts";
 import {
   getSharedClockListenerCountForTest,
@@ -49,7 +49,7 @@ const singletonResetHooks: ReadonlyArray<() => void> = [
   resetVoiceBridgeForTest,
   resetCouncilSessionCacheForTest,
   resetClaudeVillePortraitCacheForTest,
-  resetProjectFaviconCache,
+  resetProjectFaviconCacheForTest,
   resetI18nForTest,
   resetWordsMarkdownForTest,
   resetMarkdownContentStateForTest,

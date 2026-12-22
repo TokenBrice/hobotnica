@@ -57,7 +57,7 @@ const layerConfig = (overrides: Partial<ServerConfig.ServerConfig["Service"]>) =
       const path = yield* Path.Path;
       const baseDir = path.join(NodeOS.tmpdir(), "t3-server-logger-test");
       const derivedPaths = yield* ServerConfig.deriveServerPaths(baseDir, undefined);
-      return ServerConfig.make({
+      return ServerConfig.ServerConfig.of({
         logLevel: "Info",
         traceMinLevel: "Info",
         traceTimingEnabled: false,

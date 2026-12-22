@@ -14,7 +14,7 @@ import {
   type SettingsSecretValue,
 } from "@hobotnica/contracts";
 import { createModelSelection } from "@hobotnica/shared/model";
-import * as FeatureFlags from "@hobotnica/shared/FeatureFlags";
+import { layerFeatureFlagsTest } from "@hobotnica/shared/testing/featureFlags";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as SourceControlHost from "@hobotnica/source-control-core/server/SourceControlHost";
 import * as SourceControlRateLimit from "@hobotnica/source-control-core/server/SourceControlRateLimit";
@@ -2356,7 +2356,7 @@ it.layer(layerNodePlatform)("server settings", (it) => {
         }).pipe(
           Effect.provide(
             Layer.mergeAll(
-              FeatureFlags.layerTest({}),
+              layerFeatureFlagsTest({}),
               SourceControlRateLimit.layer,
               ServerSourceControlHost.layer.pipe(
                 Layer.provide(

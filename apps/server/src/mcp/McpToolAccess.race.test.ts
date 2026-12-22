@@ -24,6 +24,7 @@ import * as ThreadManagementServiceTestkit from "../orchestration-v2/ThreadManag
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
+import { layerInProcessMcpServer } from "./McpHttpServer.testkit.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import { commands } from "../orchestration-v2/testkit/OrchestrationBuilders.ts";
@@ -135,7 +136,7 @@ const renameRacingTheUser = (threadId: ThreadId, userRaises: boolean) =>
       Effect.provideService(McpSchema.McpServerClient, mcpClient),
       Effect.provide(
         McpHttpServer.toolkitRegistration(RenameToolkit, handlers).pipe(
-          Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+          Layer.provideMerge(layerInProcessMcpServer),
         ),
       ),
     );

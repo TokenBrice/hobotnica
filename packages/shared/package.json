@@ -217,6 +217,10 @@
       "types": "./src/HostProcess.ts",
       "import": "./src/HostProcess.ts"
     },
+    "./testing/featureFlags": {
+      "types": "./src/testing/featureFlags.ts",
+      "import": "./src/testing/featureFlags.ts"
+    },
     "./testing/gitRepositoryEnv": {
       "types": "./src/testing/gitRepositoryEnv.ts",
       "import": "./src/testing/gitRepositoryEnv.ts"

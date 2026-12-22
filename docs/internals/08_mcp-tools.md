@@ -15,7 +15,8 @@ and budgeted. Credential kinds, bearer scopes, and the threat model live in
 - Every toolkit is registered with `toolkitRegistration(Toolkit, Handlers.layer)` (or an image-tool
   registration) wired into `layerTools` in
   [`McpHttpServer.ts`](../../apps/server/src/mcp/McpHttpServer.ts) (with `layerToolSearch` merged
-  at the transport layer), listed in `SERVER_MCP_TOOLKITS`, and mirrored in `KNOWN_HOBOTNICA_TOOLS`
+  at the transport layer), listed in `SERVER_MCP_TOOLKITS` in
+  [`McpHttpServer.testkit.ts`](../../apps/server/src/mcp/McpHttpServer.testkit.ts), and mirrored in `KNOWN_HOBOTNICA_TOOLS`
   in [`mcpIdentity.ts`](../../packages/shared/src/mcpIdentity.ts). `McpHttpServer.ts` is the only
   file allowed to touch Effect's `McpServer`; the `hobotnica/no-raw-mcp-registration` rule
   ([`no-raw-mcp-registration.ts`](../../oxlint-plugin-hobotnica/rules/no-raw-mcp-registration.ts))

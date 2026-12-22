@@ -1,18 +1,16 @@
 import * as Console from "effect/Console";
 import { ThreadId } from "@hobotnica/contracts";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as References from "effect/References";
 import * as Runtime from "effect/Runtime";
 import * as Schema from "effect/Schema";
 import { Command, Flag, GlobalFlag } from "effect/cli";
 
-import * as ServerConfig from "../config.ts";
 import * as ExternalLauncher from "../process/externalLauncher.ts";
 import * as ServerSecretStore from "../security/ServerSecretStore.ts";
 import { readLiveServerRuntimeState } from "../serverRuntimeState.ts";
-import { authLocationFlags, resolveCliAuthConfig } from "./config.ts";
+import { authLocationFlags, logLevelConfig, resolveCliPaths } from "./config.ts";
 import { serverClient } from "./runningServer.ts";
 
 export class OpenServerNotRunningError extends Schema.TaggedError<OpenServerNotRunningError>()(
@@ -50,20 +48,24 @@ export const openCommand = Command.make("open", {
   ),
   Command.withHandler(({ baseDir, devUrl, print, thread }) =>
     Effect.gen(function* () {
-      const logLevel = yield* GlobalFlag.LogLevel;
-      const config = yield* resolveCliAuthConfig({ baseDir, devUrl }, logLevel, {
-        quietLogs: print,
-      });
-      const minimumLogLevel = print ? "Error" : config.logLevel;
+      const minimumLogLevel = print
+        ? "Error"
+        : (Option.getOrUndefined(yield* GlobalFlag.LogLevel) ?? (yield* logLevelConfig));
 
       return yield* Effect.gen(function* () {
+        const config = yield* resolveCliPaths({ baseDir, devUrl });
         const runtimeState = yield* readLiveServerRuntimeState(config.serverRuntimeStatePath);
         if (Option.isNone(runtimeState)) {
           return yield* new OpenServerNotRunningError({ baseDir: config.baseDir });
         }
 
         const origin = runtimeState.value.origin;
-        const client = yield* serverClient(runtimeState.value, config.serverRuntimeStatePath);
+        const client = yield* serverClient(runtimeState.value, config.serverRuntimeStatePath).pipe(
+          Effect.provideServiceEffect(
+            ServerSecretStore.ServerSecretStore,
+            ServerSecretStore.makeAt(config.secretsDir),
+          ),
+        );
         const result = yield* client.auth
           .createLaunchNonce({ headers: {} })
           .pipe(Effect.mapError((cause) => new OpenLaunchNonceError({ origin, cause })));
@@ -89,16 +91,7 @@ export const openCommand = Command.make("open", {
             );
         yield* launchBrowser.pipe(Effect.withTracerEnabled(false), Effect.ignore);
         yield* Console.log(`Launch URL: ${launchUrl}`);
-      }).pipe(
-        Effect.scoped,
-        Effect.provideService(References.MinimumLogLevel, minimumLogLevel),
-        Effect.provide(
-          ServerSecretStore.layer.pipe(
-            Layer.provide(ServerConfig.layer(config)),
-            Layer.provide(Layer.succeed(References.MinimumLogLevel, minimumLogLevel)),
-          ),
-        ),
-      );
+      }).pipe(Effect.scoped, Effect.provideService(References.MinimumLogLevel, minimumLogLevel));
     }),
   ),
 );

@@ -8,7 +8,7 @@ import {
   formatDurationMs,
   formatElapsedDuration,
   formatQuietDuration,
-  getActiveElapsedTimerCount,
+  getElapsedTimerListenerCountForTest,
   registerElapsedElement,
   registerWaveScale,
   useSharedClock,
@@ -65,7 +65,7 @@ describe("elapsedTimer", () => {
     const elInvalid = makeConnectedSpan();
     const cleanupInvalid = registerElapsedElement(elInvalid, 0, null);
     expect(elInvalid.textContent).toBe("—");
-    expect(getActiveElapsedTimerCount()).toBe(0);
+    expect(getElapsedTimerListenerCountForTest()).toBe(0);
     cleanupInvalid();
 
     expect(formatQuietDuration(0, FIXED_NOW_MS)).toBe("");
@@ -81,7 +81,7 @@ describe("elapsedTimer", () => {
     const elQuiet = makeConnectedSpan();
     const cleanupQuiet = registerElapsedElement(elQuiet, FIXED_NOW_MS - 88_000, null, "quiet");
     expect(elQuiet.textContent).toBe("");
-    expect(getActiveElapsedTimerCount()).toBe(1);
+    expect(getElapsedTimerListenerCountForTest()).toBe(1);
 
     vi.advanceTimersByTime(2_000);
     expect(elQuiet.textContent).toBe("quiet 1m");
@@ -90,7 +90,7 @@ describe("elapsedTimer", () => {
     expect(elQuiet.textContent).toBe("quiet 2m");
 
     cleanupQuiet();
-    expect(getActiveElapsedTimerCount()).toBe(0);
+    expect(getElapsedTimerListenerCountForTest()).toBe(0);
   });
 
   it("writes terminal duration immediately without starting any interval", () => {
@@ -101,13 +101,13 @@ describe("elapsedTimer", () => {
 
     const cleanup = registerElapsedElement(el, start, end);
     expect(el.textContent).toBe("1m 05s");
-    expect(getActiveElapsedTimerCount()).toBe(0);
+    expect(getElapsedTimerListenerCountForTest()).toBe(0);
     expect(setIntervalSpy).not.toHaveBeenCalled();
 
     vi.advanceTimersByTime(5_000);
     expect(el.textContent).toBe("1m 05s");
     cleanup();
-    expect(getActiveElapsedTimerCount()).toBe(0);
+    expect(getElapsedTimerListenerCountForTest()).toBe(0);
   });
 
   it("uses a single shared 1s interval for multiple active elements and clears it immediately when idle", () => {
@@ -122,7 +122,7 @@ describe("elapsedTimer", () => {
     const cleanupB = registerElapsedElement(elB, t0 - 59_000, null);
 
     expect(setIntervalSpy).toHaveBeenCalledTimes(1);
-    expect(getActiveElapsedTimerCount()).toBe(2);
+    expect(getElapsedTimerListenerCountForTest()).toBe(2);
     expect(elA.textContent).toBe("0s");
     expect(elB.textContent).toBe("59s");
 
@@ -131,7 +131,7 @@ describe("elapsedTimer", () => {
     expect(elB.textContent).toBe("1m 01s");
 
     cleanupA();
-    expect(getActiveElapsedTimerCount()).toBe(1);
+    expect(getElapsedTimerListenerCountForTest()).toBe(1);
     expect(clearIntervalSpy).not.toHaveBeenCalled();
 
     vi.advanceTimersByTime(3_000);
@@ -139,7 +139,7 @@ describe("elapsedTimer", () => {
     expect(elB.textContent).toBe("1m 04s");
 
     cleanupB();
-    expect(getActiveElapsedTimerCount()).toBe(0);
+    expect(getElapsedTimerListenerCountForTest()).toBe(0);
     expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
   });
 
@@ -161,7 +161,7 @@ describe("elapsedTimer", () => {
     expect(duration()).toBe("5900");
     stopScale();
     stopText();
-    expect(getActiveElapsedTimerCount()).toBe(0);
+    expect(getElapsedTimerListenerCountForTest()).toBe(0);
   });
 
   it("prunes disconnected elements on tick and stops the shared interval when empty", () => {
@@ -170,13 +170,13 @@ describe("elapsedTimer", () => {
     const t0 = FIXED_NOW_MS;
 
     registerElapsedElement(el, t0, null);
-    expect(getActiveElapsedTimerCount()).toBe(1);
+    expect(getElapsedTimerListenerCountForTest()).toBe(1);
 
     el.remove();
     expect(el.isConnected).toBe(false);
 
     vi.advanceTimersByTime(1_000);
-    expect(getActiveElapsedTimerCount()).toBe(0);
+    expect(getElapsedTimerListenerCountForTest()).toBe(0);
     expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
   });
 
@@ -188,17 +188,17 @@ describe("elapsedTimer", () => {
     const cleanupNew = registerElapsedElement(el, t0, null);
 
     cleanupOld();
-    expect(getActiveElapsedTimerCount()).toBe(1);
+    expect(getElapsedTimerListenerCountForTest()).toBe(1);
     vi.advanceTimersByTime(2_000);
     expect(el.textContent).toBe("2s");
 
     // Re-registering as completed immediately drops it from the active registry.
     registerElapsedElement(el, t0, t0 + 5_000);
     expect(el.textContent).toBe("5s");
-    expect(getActiveElapsedTimerCount()).toBe(0);
+    expect(getElapsedTimerListenerCountForTest()).toBe(0);
 
     cleanupNew();
-    expect(getActiveElapsedTimerCount()).toBe(0);
+    expect(getElapsedTimerListenerCountForTest()).toBe(0);
   });
 
   it("formats compact durations (<1s, <60s, <60m, >=60m) and updates ElapsedTimer in compact mode via the shared 1Hz timer", () => {
@@ -242,14 +242,14 @@ describe("elapsedTimer", () => {
       const spans = Array.from(host.querySelectorAll("span"));
       expect(spans[0]?.textContent).toBe("58s");
       expect(spans[1]?.textContent).toBe("58s");
-      expect(getActiveElapsedTimerCount()).toBe(2);
+      expect(getElapsedTimerListenerCountForTest()).toBe(2);
 
       vi.advanceTimersByTime(3_000);
       expect(spans[0]?.textContent).toBe("1m 01s");
       expect(spans[1]?.textContent).toBe("1m");
     } finally {
       unmount();
-      expect(getActiveElapsedTimerCount()).toBe(0);
+      expect(getElapsedTimerListenerCountForTest()).toBe(0);
     }
   });
 

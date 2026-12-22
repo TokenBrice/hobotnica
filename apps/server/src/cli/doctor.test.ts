@@ -72,6 +72,42 @@ it.effect("doctor --dry-run leaves missing and existing homes alone", () =>
   ),
 );
 
+it.effect.each([
+  { command: "open", argument: "--print" },
+  { command: "focus", argument: "thread" },
+  { command: "voice", argument: "toggle" },
+  { command: "doctor", argument: "--fix" },
+])("$command creates nothing in a missing home or an existing one", ({ command, argument }) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseDir = path.join(yield* fs.makeTempDirectoryScoped(), "home");
+    const stateDir = path.join(baseDir, "userdata");
+    const run = Command.runWith(cli, { version: "0.0.0" })([
+      command,
+      argument,
+      "--base-dir",
+      baseDir,
+    ]).pipe(
+      // Any port probe dies as unimplemented.
+      Effect.provide(Layer.mock(NetService.NetService)({})),
+      Effect.flip,
+    );
+    yield* run;
+    assert.isFalse(yield* fs.exists(baseDir));
+
+    yield* fs.makeDirectory(stateDir, { recursive: true });
+    yield* fs.chmod(stateDir, 0o755);
+    yield* run;
+    assert.deepEqual(yield* fs.readDirectory(baseDir), ["userdata"]);
+    assert.deepEqual(yield* fs.readDirectory(stateDir), []);
+    assert.strictEqual((yield* fs.stat(stateDir)).mode & 0o777, 0o755);
+  }).pipe(
+    Effect.provide(Layer.mergeAll(layerHost, TestConsole.layer)),
+    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({})),
+  ),
+);
+
 it.effect("doctor --dry-run reports uncheckpointed WAL and preserves the database files", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;

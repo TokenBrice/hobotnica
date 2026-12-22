@@ -2,7 +2,7 @@ import { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { setLanguage } from "../i18n/index.ts";
-import { getActiveElapsedTimerCount } from "../state/elapsedTimer.ts";
+import { getElapsedTimerListenerCountForTest } from "../state/elapsedTimer.ts";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { T0_MS, useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
 
@@ -37,7 +37,7 @@ describe("ElapsedTimer", () => {
     expect(span?.className).toContain("tabular-nums");
     expect(span?.textContent).toBe("0s");
     expect(renderCount).toBe(1);
-    expect(getActiveElapsedTimerCount()).toBe(1);
+    expect(getElapsedTimerListenerCountForTest()).toBe(1);
 
     vi.advanceTimersByTime(1_000);
     expect(span?.textContent).toBe("1s");
@@ -60,18 +60,18 @@ describe("ElapsedTimer", () => {
       );
     });
     expect(span?.textContent).toBe("1m 05s");
-    expect(getActiveElapsedTimerCount()).toBe(0);
+    expect(getElapsedTimerListenerCountForTest()).toBe(0);
 
     // Re-mounting active then unmounting must also deregister cleanly.
     act(() => {
       root.render(<ElapsedTimer startedAtMs={T0_MS} completedAtMs={null} />);
     });
-    expect(getActiveElapsedTimerCount()).toBe(1);
+    expect(getElapsedTimerListenerCountForTest()).toBe(1);
 
     act(() => {
       root.unmount();
     });
-    expect(getActiveElapsedTimerCount()).toBe(0);
+    expect(getElapsedTimerListenerCountForTest()).toBe(0);
     root = createRoot(container);
   });
 
@@ -83,7 +83,7 @@ describe("ElapsedTimer", () => {
     try {
       await act(async () => setLanguage("sr-Cyrl"));
       expect(container.textContent).toBe("1 мин 04 с");
-      expect(getActiveElapsedTimerCount()).toBe(1);
+      expect(getElapsedTimerListenerCountForTest()).toBe(1);
       vi.advanceTimersByTime(1_000);
       expect(container.textContent).toBe("1 мин 05 с");
     } finally {
@@ -130,6 +130,6 @@ describe("ElapsedTimer", () => {
       );
     });
     expect(span.textContent).toBe("");
-    expect(getActiveElapsedTimerCount()).toBe(0);
+    expect(getElapsedTimerListenerCountForTest()).toBe(0);
   });
 });

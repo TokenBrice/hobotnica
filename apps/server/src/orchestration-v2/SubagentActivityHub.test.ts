@@ -34,6 +34,7 @@ import * as EventSink from "./EventSink.ts";
 import { LiveStreamBufferError } from "./LiveStreamBudget.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { ProjectionStoreSetupError } from "./projection/errors.ts";
 import { threadShellFromProjection } from "./testkit/threadShellOracle.ts";
 import * as SubagentActivityHub from "./SubagentActivityHub.ts";
 import { planProgressFromSteps } from "./subagentDiagnostics.ts";
@@ -3438,7 +3439,7 @@ describe("SubagentActivityHub domain event stream", () => {
         openDelegatedTasks: Effect.suspend(() =>
           readable
             ? Effect.succeed([stillOpen])
-            : Effect.fail(new ProjectionStore.ProjectionStoreSetupError({ cause: "locked" })),
+            : Effect.fail(new ProjectionStoreSetupError({ cause: "locked" })),
         ),
         stream: (options) =>
           Stream.fromEffect(Queue.offer(starts, options?.afterSequence ?? 0)).pipe(

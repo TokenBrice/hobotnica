@@ -36,13 +36,7 @@ import { makeProjectionTimeline } from "./projection/ProjectionTimeline.ts";
 import { makeProjectionShell } from "./projection/ProjectionShell.ts";
 import { makeProjectionWriter } from "./projection/ProjectionWriter.ts";
 
-export {
-  ProjectionStoreApplyEventError,
-  ProjectionStoreReadError,
-  ProjectionStoreSetupError,
-  ProjectionStoreThreadNotFoundError,
-  ProjectionStoreV2Error,
-} from "./projection/errors.ts";
+export { ProjectionStoreThreadNotFoundError, ProjectionStoreV2Error } from "./projection/errors.ts";
 export {
   type ActiveShellIndexEntry,
   type ActiveThreadListEntry,

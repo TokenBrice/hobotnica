@@ -19,7 +19,6 @@
     "dev:cockpit": "node scripts/dev-runner.ts dev:cockpit",
     "migrate-dev-db": "node apps/server/scripts/migrate-dev-db.ts",
     "start": "vp run --filter hobotnica start",
-    "licenses:sync": "node scripts/sync-third-party-license-notices.ts",
     "build": "vp run --filter './apps/*' build",
     "desktop:build": "cargo build --release --locked --workspace --manifest-path apps/desktop/Cargo.toml",
     "desktop:test": "cargo test --locked --workspace --manifest-path apps/desktop/Cargo.toml",

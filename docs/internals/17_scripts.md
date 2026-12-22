@@ -27,7 +27,7 @@ reach passes. `knip:check:production`
 where `ignoreExportsUsedInFile: true` skips symbols referenced within their own file and the
 `!`-suffixed `project` negations in `knip.jsonc` drop tests, testkits, and tooling, ratcheting
 unused files, dependencies, binaries, and production exports against
-[`scripts/knip-production-baseline.json`](../../scripts/knip-production-baseline.json). Test harness
+[`scripts/knip-production-baseline.json`](../../scripts/knip-production-baseline.json), which is empty. Test harness
 exports are excluded. The check fails on new findings and stale baseline entries. Run
 `vp run knip:check:production --prune` to drop stale entries when you delete or use the orphans they
 name.

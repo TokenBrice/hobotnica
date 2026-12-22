@@ -4,7 +4,7 @@ import { PROJECT_FAVICON_FALLBACK_MARKER } from "@hobotnica/shared/wireConstants
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { useCockpitStore } from "../../../state/cockpitStore.ts";
-import { resetProjectFaviconCache } from "../../../state/projectFaviconCache.ts";
+import { resetProjectFaviconCacheForTest } from "../../../state/projectFaviconCache.ts";
 import {
   selectConstellationSystems,
   type ConstellationSourceState,
@@ -76,7 +76,7 @@ describe("ConstellationField", () => {
   useCockpitTestRoot((view) => ({ container, root } = view), { windowWidth: 1440 });
 
   afterEach(() => {
-    resetProjectFaviconCache();
+    resetProjectFaviconCacheForTest();
     vi.unstubAllGlobals();
   });
 

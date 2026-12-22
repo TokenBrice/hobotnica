@@ -11,15 +11,10 @@ import * as Scope from "effect/Scope";
 import { assert, it } from "@effect/vitest";
 
 import * as AcpAgent from "./agent.ts";
-import * as AcpSchema from "./_generated/schema.gen.ts";
-import type * as AcpProtocol from "./protocol.ts";
-import {
-  encodeJsonl,
-  jsonRpcNotification,
-  jsonRpcRequest,
-  jsonRpcResponse,
-} from "./testing/jsonRpc.ts";
-import { makeInMemoryStdio } from "./testing/stdio.ts";
+import * as AcpSchema from "../_generated/schema.gen.ts";
+import type * as AcpProtocol from "../protocol.ts";
+import { encodeJsonl, jsonRpcNotification, jsonRpcRequest, jsonRpcResponse } from "./jsonRpc.ts";
+import { makeInMemoryStdio } from "./stdio.ts";
 
 const RequestPermissionRequest = jsonRpcRequest(
   "session/request_permission",

@@ -19,7 +19,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it, assert } from "@effect/vitest";
 
-import * as AcpAgent from "./agent.ts";
+import * as AcpAgent from "./testing/agent.ts";
 import * as AcpClient from "./client.ts";
 import * as AcpSchema from "./_generated/schema.gen.ts";
 import * as AcpSchemaV1 from "./_generated/schema-v1.gen.ts";

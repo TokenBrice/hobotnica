@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics nodeBuiltinImport:off -- Runs as a standalone Node process.
 import * as NodeFS from "node:fs";
 import * as NodeReadline from "node:readline";
 

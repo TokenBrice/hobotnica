@@ -58,6 +58,7 @@ import { McpSchema, McpServer } from "effect/ai";
 
 import { McpInvocationContext, type McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
+import { layerInProcessMcpServer } from "../mcp/McpHttpServer.testkit.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import { callToolResultBytes, toolResultBytes } from "../mcp/orchestrator/resultFormat.ts";
 import { stableCommandId } from "../mcp/orchestrator/access.ts";
@@ -90,6 +91,7 @@ import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { ProjectionStoreReadError } from "./projection/errors.ts";
 import { threadShellFromProjection } from "./testkit/threadShellOracle.ts";
 import { continueRestartedRun } from "./RestartContinuation.ts";
 import * as ProviderAdapterRegistryTestkit from "./ProviderAdapterRegistry.testkit.ts";
@@ -222,7 +224,7 @@ const makeReadFault = () => {
           return store.getThreadRecords(threadId, fields, filter);
         armed = undefined;
         fired++;
-        return Effect.fail(new ProjectionStore.ProjectionStoreReadError({ threadId }));
+        return Effect.fail(new ProjectionStoreReadError({ threadId }));
       }),
   });
   return {
@@ -423,7 +425,7 @@ const statusReader = Effect.fn("WaveTest.statusReader")(function* (
   const server = yield* McpServer.McpServer.pipe(
     Effect.provide(
       McpHttpServer.toolkitRegistration(OrchestratorToolkit, OrchestratorHandlers.layer).pipe(
-        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provideMerge(layerInProcessMcpServer),
         Layer.provide(makeMcpLayer(orchestrator)),
         Layer.provide(
           Layer.mock(ThreadManagementService.ThreadManagementService)({

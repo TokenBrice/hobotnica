@@ -14,15 +14,14 @@ import {
 } from "./bundledAcpAgents.ts";
 import {
   ACP_AGENTS_PROVIDED_KEY,
-  setup,
-  teardown,
+  buildAcpAgentBundles,
   type BundledAcpAgents,
 } from "./globalSetupAcpAgents.ts";
 
 describe("bundled ACP agents", () => {
   useBundledAcpAgents();
 
-  it("receives the run-scoped bundles from Vitest global setup", () => {
+  it("receives the bundles from Vitest global setup", () => {
     const read = inject as unknown as (key: string) => unknown;
     const bundles = read(ACP_AGENTS_PROVIDED_KEY) as Partial<BundledAcpAgents> | undefined;
     assert.equal(typeof bundles, "object");
@@ -30,7 +29,7 @@ describe("bundled ACP agents", () => {
     assert.equal(typeof bundles?.replay, "string");
   });
 
-  it.effect("resolves both agents to run-scoped JS bundles", () =>
+  it.effect("resolves both agents to JS bundles", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -47,29 +46,24 @@ describe("bundled ACP agents", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
-  it.effect("global setup provides both bundles and teardown removes their directory", () =>
+  it.effect("reuses a cached build until one of its input files changes", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      let provided: BundledAcpAgents | undefined;
-      yield* Effect.promise(() =>
-        setup({
-          provide: (key, value) => {
-            assert.equal(key, ACP_AGENTS_PROVIDED_KEY);
-            provided = value as BundledAcpAgents;
-          },
-        }),
-      );
-      yield* Effect.addFinalizer(() => Effect.promise(() => teardown()));
-      if (provided === undefined) return assert.fail("global setup must provide bundles");
-      const bundles = provided;
+      const cacheRoot = yield* fs.makeTempDirectoryScoped();
+      const build = Effect.promise(() => buildAcpAgentBundles(cacheRoot));
+      const first = yield* build;
+      assert.deepEqual(yield* build, first);
 
-      assert.equal(path.basename(bundles.mock), "mock.mjs");
-      assert.equal(path.basename(bundles.replay), "replay.mjs");
-      assert.isTrue(yield* fs.exists(bundles.mock));
-      assert.isTrue(yield* fs.exists(bundles.replay));
-      yield* Effect.promise(() => teardown());
-      assert.isFalse(yield* fs.exists(bundles.directory));
+      const manifest = path.join(first.directory, "inputs.json");
+      const inputs = JSON.parse(yield* fs.readFileString(manifest)) as Record<string, string>;
+      const mockScript = Object.keys(inputs).find((file) => file.endsWith("/acp-mock-agent.ts"));
+      assert.isDefined(mockScript);
+      assert.isTrue(Object.keys(inputs).some((file) => file.endsWith("/effect-acp/src/rpc.ts")));
+      yield* fs.writeFileString(manifest, JSON.stringify({ ...inputs, [mockScript!]: "edited" }));
+      const rebuilt = yield* build;
+      assert.notEqual(rebuilt.directory, first.directory);
+      assert.isTrue(yield* fs.exists(rebuilt.mock));
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

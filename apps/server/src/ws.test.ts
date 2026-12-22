@@ -83,13 +83,14 @@ import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
 import * as ServerSecretStore from "./security/ServerSecretStore.ts";
 import * as ServerConfigModule from "./config.ts";
 import { USAGE_LIMITS_COMMAND } from "./lib/usageLimits.ts";
-import * as FeatureFlags from "@hobotnica/shared/FeatureFlags";
+import { layerFeatureFlagsTest } from "@hobotnica/shared/testing/featureFlags";
 import * as ServerSettings from "./serverSettings.ts";
 import * as VoiceSessionService from "./voice/VoiceSessionService.ts";
 
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
+import { ProjectionStoreReadError } from "./orchestration-v2/projection/errors.ts";
 import * as EventSink from "./orchestration-v2/EventSink.ts";
 import { EventStoreReadEventsError } from "./orchestration-v2/EventStore.ts";
 import * as ThreadCommandExecutor from "./orchestration-v2/ThreadCommandExecutor.ts";
@@ -256,7 +257,7 @@ it.effect("marks missing thread snapshots without marking transient failures", (
               Effect.fail(
                 new OrchestratorProjectionError({
                   threadId,
-                  cause: new ProjectionStore.ProjectionStoreReadError({ threadId, cause }),
+                  cause: new ProjectionStoreReadError({ threadId, cause }),
                 }),
               ),
           }),
@@ -1068,7 +1069,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(TaskFolders.TaskFolders)({}),
   Layer.mock(WorktreeSetupTracker.WorktreeSetupTracker)({}),
   Layer.mock(VoiceSessionService.VoiceSessionService)({}),
-  FeatureFlags.layerTest(),
+  layerFeatureFlagsTest(),
 );
 
 const layerConfigSources = Layer.mergeAll(

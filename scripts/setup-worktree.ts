@@ -4,7 +4,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-const ENV_FILES = [".env"];
+const ENV_FILES = [".env", ".env.local"];
 
 const worktree = NodePath.dirname(import.meta.dirname);
 
@@ -49,6 +49,28 @@ if (!projectRoot) {
   );
 }
 
+// Some hosts have `vp` only in a checkout's node_modules/.bin. This worktree may have none yet, so
+// fall back to the project root's copy, after everything already on PATH.
+function pathWithVp(): string {
+  const entries = (process.env.PATH ?? "").split(NodePath.delimiter).filter(Boolean);
+  const hasVp = (directory: string) => {
+    try {
+      const file = NodePath.join(directory, "vp");
+      NodeFS.accessSync(file, NodeFS.constants.X_OK);
+      return NodeFS.statSync(file).isFile();
+    } catch {
+      return false;
+    }
+  };
+  if (!entries.some(hasVp)) {
+    const fallback = [worktree, projectRoot!]
+      .map((checkout) => NodePath.join(checkout, "node_modules", ".bin"))
+      .find(hasVp);
+    if (fallback) entries.push(fallback);
+  }
+  return entries.join(NodePath.delimiter);
+}
+
 function readStoreDir(checkout: string): unknown {
   return JSON.parse(
     NodeFS.readFileSync(NodePath.join(checkout, "node_modules", ".modules.yaml"), "utf8"),
@@ -84,6 +106,7 @@ async function runInstall(command: string) {
   const invocation = process.platform === "win32" ? command : `exec ${command}`;
   const install = NodeChildProcess.spawn(invocation, {
     cwd: worktree,
+    env: { ...process.env, PATH: pathWithVp() },
     shell: true,
     stdio: ["ignore", "pipe", "pipe"],
   });

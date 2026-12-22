@@ -100,7 +100,7 @@ describe("headlessServeOutput", () => {
             Layer.effect(
               ServerConfig.ServerConfig,
               Effect.map(ServerConfig.ServerConfig, (config) =>
-                ServerConfig.make({ ...config, host }),
+                ServerConfig.ServerConfig.of({ ...config, host }),
               ),
             ).pipe(
               Layer.provide(configTest("hobotnica-startup-access-test-")),

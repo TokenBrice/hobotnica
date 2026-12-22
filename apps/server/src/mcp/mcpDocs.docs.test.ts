@@ -3,7 +3,7 @@ import * as NodePath from "node:path";
 
 import { describe, expect, it } from "vite-plus/test";
 
-import { SERVER_MCP_TOOLKITS } from "./McpHttpServer.ts";
+import { SERVER_MCP_TOOLKITS } from "./McpHttpServer.testkit.ts";
 import { DIRECT_TOOLS } from "./McpToolExposure.ts";
 
 const REPO_ROOT = NodePath.resolve(import.meta.dirname, "../../../..");

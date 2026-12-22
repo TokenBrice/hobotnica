@@ -11,11 +11,11 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import { Argument, Command, Flag, GlobalFlag } from "effect/cli";
+import { Argument, Command, Flag } from "effect/cli";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { readValidatedPrivateTokenFile } from "../security/privateTokenFile.ts";
 import { readLiveServerRuntimeState } from "../serverRuntimeState.ts";
-import { baseDirFlag, resolveCliAuthConfig } from "./config.ts";
+import { baseDirFlag, resolveCliPaths } from "./config.ts";
 import { OpenServerNotRunningError } from "./open.ts";
 
 class VoiceControlError extends Schema.TaggedError<VoiceControlError>()("VoiceControlError", {
@@ -37,9 +37,7 @@ export const voiceCommand = Command.make("voice", {
   Command.withDescription("Start, stop, toggle or cancel local voice dictation."),
   Command.withHandler(({ action, threadId, baseDir }) =>
     Effect.gen(function* () {
-      const config = yield* resolveCliAuthConfig({ baseDir }, yield* GlobalFlag.LogLevel, {
-        quietLogs: true,
-      });
+      const config = yield* resolveCliPaths({ baseDir });
       const runtime = yield* readLiveServerRuntimeState(config.serverRuntimeStatePath);
       if (Option.isNone(runtime))
         return yield* new OpenServerNotRunningError({ baseDir: config.baseDir });

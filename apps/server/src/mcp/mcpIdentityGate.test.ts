@@ -52,7 +52,7 @@ import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { VcsStatusBroadcaster } from "../vcs/VcsStatusBroadcaster.ts";
 import { TaskFolders } from "../workspace/TaskFolders.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
-import { SERVER_MCP_TOOLKITS } from "./McpHttpServer.ts";
+import { SERVER_MCP_TOOLKITS, layerInProcessMcpServer } from "./McpHttpServer.testkit.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import { layerTestSubagentActivity } from "./McpToolAccess.testkit.ts";
 import { PreviewAutomationBroker } from "./PreviewAutomationBroker.ts";
@@ -174,7 +174,7 @@ const layerLiveMcpTools = Layer.merge(McpHttpServer.layerTools, McpHttpServer.la
     Layer.sync(McpToolAccess.Discovery, (): McpToolAccess.Discovery["Service"] => new Map()),
   ),
   Layer.provide(layerTestSubagentActivity),
-  Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+  Layer.provideMerge(layerInProcessMcpServer),
   Layer.provide(toolHandlerServices),
 );
 

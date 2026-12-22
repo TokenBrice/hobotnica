@@ -10,18 +10,18 @@ import * as RpcClient from "effect/rpc/RpcClient";
 import * as RpcMessage from "effect/rpc/RpcMessage";
 import * as RpcServer from "effect/rpc/RpcServer";
 
-import * as AcpSchema from "./schema.ts";
-import { AGENT_METHODS, CLIENT_METHODS } from "./_generated/meta.gen.ts";
-import * as AcpError from "./errors.ts";
-import * as AcpProtocol from "./protocol.ts";
-import * as AcpRpcs from "./rpc.ts";
+import * as AcpSchema from "../schema.ts";
+import { AGENT_METHODS, CLIENT_METHODS } from "../_generated/meta.gen.ts";
+import * as AcpError from "../errors.ts";
+import * as AcpProtocol from "../protocol.ts";
+import * as AcpRpcs from "../rpc.ts";
 import {
   callRpc,
   decodeExtNotificationRegistration,
   decodeExtRequestRegistration,
   isolateNotificationHandler,
   runHandler,
-} from "./_internal/shared.ts";
+} from "../_internal/shared.ts";
 
 export interface AcpAgentOptions {
   readonly logIncoming?: boolean;
@@ -158,7 +158,7 @@ export class AcpAgent extends Context.Service<
       handler: (payload: A) => Effect.Effect<void, AcpError.AcpError>,
     ) => Effect.Effect<void>;
   }
->()("effect-acp/agent/AcpAgent") {}
+>()("effect-acp/testing/agent/AcpAgent") {}
 
 interface AcpCoreAgentRequestHandlers {
   initialize?: AcpRequestHandler<AcpSchema.InitializeRequest, AcpSchema.InitializeResponse>;

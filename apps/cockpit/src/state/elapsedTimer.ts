@@ -140,10 +140,6 @@ export function registerWaveScale(element: HTMLElement, start: number, end: numb
   });
 }
 
-export function getActiveElapsedTimerCount(): number {
-  return activeElements.size;
-}
-
 export function getElapsedTimerListenerCountForTest(): number {
   return activeElements.size;
 }

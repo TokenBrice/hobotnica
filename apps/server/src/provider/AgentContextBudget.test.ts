@@ -35,6 +35,7 @@ import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
 import { GitManager } from "../git/GitManager.ts";
 import { TaskFolders } from "../workspace/TaskFolders.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
+import { layerInProcessMcpServer } from "../mcp/McpHttpServer.testkit.ts";
 import {
   McpInvocationContext,
   type McpInvocationScope,
@@ -161,7 +162,7 @@ const codexAdditionalContext = (subagent = false) =>
 
 const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
   Layer.provide(layerTestSubagentActivity),
-  Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+  Layer.provideMerge(layerInProcessMcpServer),
   Layer.provide(toolHandlerServices),
 );
 

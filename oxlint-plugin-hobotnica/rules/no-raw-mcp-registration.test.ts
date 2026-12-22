@@ -6,6 +6,9 @@ const rule = createOxlintRuleHarness("hobotnica/no-raw-mcp-registration");
 const testFile = createOxlintRuleHarness("hobotnica/no-raw-mcp-registration", {
   filename: "server.test.ts",
 });
+const testkitFile = createOxlintRuleHarness("hobotnica/no-raw-mcp-registration", {
+  filename: "fixture.testkit.ts",
+});
 
 describe("hobotnica/no-raw-mcp-registration", () => {
   rule.valid(
@@ -182,6 +185,22 @@ describe("hobotnica/no-raw-mcp-registration", () => {
     `
       import { toolkit } from "effect/ai/McpServer";
       export const registration = toolkit(SomeToolkit);
+    `,
+  );
+
+  testkitFile.valid(
+    "lets testkits import McpServer to build a server",
+    `
+      import { McpServer } from "effect/ai";
+      export const layer = McpServer.McpServer.layer;
+    `,
+  );
+
+  testkitFile.invalid(
+    "reports a registration in a testkit",
+    `
+      import { McpServer } from "effect/ai";
+      export const registration = McpServer.toolkit(SomeToolkit);
     `,
   );
 });

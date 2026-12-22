@@ -150,6 +150,49 @@ describe("hobotnica/no-real-time-wait-in-tests", () => {
   );
 
   rule.invalid(
+    "reports an undriven sleep even when another test drives the TestClock",
+    `
+      import { it } from "@effect/vitest";
+      import * as Effect from "effect/Effect";
+      import * as TestClock from "effect/testing/TestClock";
+
+      it.effect("advances", () => TestClock.adjust("1 minute"));
+      it.effect("hangs", () => Effect.sleep("1 minute"));
+    `,
+    (output) => {
+      assert.match(output, UNDRIVEN);
+    },
+  );
+
+  rule.invalid(
+    "reports a helper's sleep that a live test calls in a file that drives the TestClock",
+    `
+      import { it } from "@effect/vitest";
+      import * as Effect from "effect/Effect";
+      import * as TestClock from "effect/testing/TestClock";
+
+      const pause = () => Effect.sleep("1 second");
+      it.effect("advances", () => Effect.all([pause(), TestClock.adjust("1 second")]));
+      it.live("waits", () => pause());
+    `,
+    (output) => {
+      assert.match(output, REAL_CLOCK);
+    },
+  );
+
+  rule.valid(
+    "allows a sleep when a shared helper drives the TestClock",
+    `
+      import { it } from "@effect/vitest";
+      import * as Effect from "effect/Effect";
+      import * as TestClock from "effect/testing/TestClock";
+
+      const advance = TestClock.adjust("1 minute");
+      it.effect("advances", () => Effect.all([Effect.sleep("1 minute"), advance]));
+    `,
+  );
+
+  rule.invalid(
     "reports Effect.sleep inside a predicate polling loop",
     `
       import { it } from "@effect/vitest";

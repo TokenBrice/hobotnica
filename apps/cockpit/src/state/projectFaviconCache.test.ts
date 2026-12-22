@@ -7,10 +7,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import { ProjectFavicon, type ProjectFaviconProject } from "../components/ProjectFavicon.tsx";
 import { useCockpitStore } from "./cockpitStore.ts";
 import {
-  getProjectFaviconEntry,
+  getProjectFaviconEntryForTest,
   getProjectFaviconKey,
   refreshProjectFavicon,
-  resetProjectFaviconCache,
+  resetProjectFaviconCacheForTest,
   resolveProjectFaviconKey,
   useProjectFaviconState,
   useProjectFaviconUrls,
@@ -70,11 +70,11 @@ describe("projectFaviconCache and ProjectFavicon", () => {
     vi.useFakeTimers();
     vi.setSystemTime(FIXED_NOW_MS);
     sessionStorage.clear();
-    resetProjectFaviconCache();
+    resetProjectFaviconCacheForTest();
   });
 
   afterEach(() => {
-    resetProjectFaviconCache();
+    resetProjectFaviconCacheForTest();
     sessionStorage.clear();
     vi.useRealTimers();
   });
@@ -115,7 +115,9 @@ describe("projectFaviconCache and ProjectFavicon", () => {
         path: "public/favicon.svg",
       },
     });
-    expect(getProjectFaviconEntry("/workspace/alpha", "public/favicon.svg").status).toBe("loading");
+    expect(getProjectFaviconEntryForTest("/workspace/alpha", "public/favicon.svg").status).toBe(
+      "loading",
+    );
 
     const mintedUrl = "/api/assets/tok-alpha/v1234-favicon.svg";
     await act(async () => {
@@ -129,7 +131,7 @@ describe("projectFaviconCache and ProjectFavicon", () => {
 
     const probes = Array.from(container.querySelectorAll("[data-probe-url]"));
     expect(probes.map((el) => el.getAttribute("data-probe-url"))).toEqual([mintedUrl, mintedUrl]);
-    expect(getProjectFaviconEntry("/workspace/alpha", "public/favicon.svg")).toEqual({
+    expect(getProjectFaviconEntryForTest("/workspace/alpha", "public/favicon.svg")).toEqual({
       status: "ready",
       url: mintedUrl,
       expiresAtMs: FIXED_NOW_MS + 60 * 60_000,
@@ -229,7 +231,7 @@ describe("projectFaviconCache and ProjectFavicon", () => {
     });
 
     expect(mintAssetUrl).toHaveBeenCalledTimes(1);
-    expect(getProjectFaviconEntry("/workspace/no-icon", null)).toEqual({
+    expect(getProjectFaviconEntryForTest("/workspace/no-icon", null)).toEqual({
       status: "missing",
       url: null,
       expiresAtMs: FIXED_NOW_MS + 10 * 60_000,
@@ -331,7 +333,7 @@ describe("projectFaviconCache and ProjectFavicon", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(getProjectFaviconEntry("/workspace/repo-9", null).url).toBe(
+    expect(getProjectFaviconEntryForTest("/workspace/repo-9", null).url).toBe(
       "/api/assets/t9/v1-favicon.png",
     );
   });
@@ -558,9 +560,9 @@ describe("projectFaviconCache and ProjectFavicon", () => {
     expect(mintAssetUrl).toHaveBeenCalledTimes(3);
     const probes = Array.from(container.querySelectorAll("[data-probe-url]"));
     expect(probes.map((el) => el.getAttribute("data-probe-url"))).toEqual(["", "", ""]);
-    expect(getProjectFaviconEntry("/workspace/traversal", null).status).toBe("missing");
-    expect(getProjectFaviconEntry("/workspace/encoded", null).status).toBe("missing");
-    expect(getProjectFaviconEntry("/workspace/query", null).status).toBe("missing");
+    expect(getProjectFaviconEntryForTest("/workspace/traversal", null).status).toBe("missing");
+    expect(getProjectFaviconEntryForTest("/workspace/encoded", null).status).toBe("missing");
+    expect(getProjectFaviconEntryForTest("/workspace/query", null).status).toBe("missing");
   });
 
   it("retries with a fresh <img> element when the server returns the identical 30m-bucket URL after 1 error", async () => {
@@ -731,7 +733,7 @@ describe("projectFaviconCache and ProjectFavicon", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(getProjectFaviconEntry("/workspace/post-expiry-retry", null).status).toBe("idle");
+    expect(getProjectFaviconEntryForTest("/workspace/post-expiry-retry", null).status).toBe("idle");
 
     // Advancing past the 30s error retry cooldown MUST automatically schedule and succeed with mint #3!
     await act(async () => {
@@ -740,7 +742,9 @@ describe("projectFaviconCache and ProjectFavicon", () => {
       await Promise.resolve();
     });
     expect(mintAssetUrl).toHaveBeenCalledTimes(3);
-    expect(getProjectFaviconEntry("/workspace/post-expiry-retry", null).url).toBe(recoveredUrl);
+    expect(getProjectFaviconEntryForTest("/workspace/post-expiry-retry", null).url).toBe(
+      recoveredUrl,
+    );
 
     const recoveredPreload = container.querySelector<HTMLImageElement>("img.hidden");
     expect(recoveredPreload?.getAttribute("src")).toBe(recoveredUrl);

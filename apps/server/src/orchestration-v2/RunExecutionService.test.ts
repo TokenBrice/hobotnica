@@ -54,6 +54,7 @@ import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { ProjectionStoreReadError } from "./projection/errors.ts";
 import * as ProviderCommitBatch from "./ProviderCommitBatch.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
@@ -960,7 +961,7 @@ it.effect("fails the run when its ownership check cannot be read before calling 
               calls === 0
                 ? Effect.succeed(true)
                 : Effect.fail(
-                    new ProjectionStore.ProjectionStoreReadError({
+                    new ProjectionStoreReadError({
                       threadId,
                       cause: "database unavailable",
                     }),
@@ -969,7 +970,7 @@ it.effect("fails the run when its ownership check cannot be read before calling 
           ),
         shouldFinalizeRun: () =>
           Effect.fail(
-            new ProjectionStore.ProjectionStoreReadError({
+            new ProjectionStoreReadError({
               threadId,
               cause: "database unavailable",
             }),
@@ -2787,7 +2788,7 @@ it.effect("records a finished run as failed when its ownership check cannot be r
       key: "finalize-guard-read-failure",
       shouldFinalizeRun: () =>
         Effect.fail(
-          new ProjectionStore.ProjectionStoreReadError({
+          new ProjectionStoreReadError({
             threadId: ThreadId.make("thread:finalize-guard-read-failure"),
             cause: "database unavailable",
           }),

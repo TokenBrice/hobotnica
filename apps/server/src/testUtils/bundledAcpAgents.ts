@@ -241,7 +241,7 @@ export function toMockAgentEnv(options: AcpMockAgentOptions): Record<string, str
   return env;
 }
 
-// The Vitest global setup builds both agent bundles once per run and provides their paths.
+// The Vitest global setup builds or reuses both agent bundles and provides their paths.
 // Outside that setup, the first caller builds them lazily in its own process.
 
 const isBundledAcpAgents = (value: unknown): value is BundledAcpAgents =>

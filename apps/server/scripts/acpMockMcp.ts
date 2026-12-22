@@ -10,7 +10,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
-import type { AcpAgent } from "effect-acp/agent";
+import type { AcpAgent } from "effect-acp/testing/agent";
 import { AcpRequestError } from "effect-acp/errors";
 import * as AcpSchema from "effect-acp/schema";
 import { discardResponseBody, responsePayloads } from "@hobotnica/shared/mcpResponsePayloads";

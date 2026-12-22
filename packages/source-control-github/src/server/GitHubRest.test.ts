@@ -5,7 +5,7 @@ import * as NodeHttp from "node:http";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import * as FeatureFlags from "@hobotnica/shared/FeatureFlags";
+import { layerFeatureFlagsTest } from "@hobotnica/shared/testing/featureFlags";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
@@ -416,7 +416,7 @@ describe("GitHubRest", () => {
         expect(media?.status).toBe(401);
         expect(directRequests).toEqual([mediaUrl]);
       }).pipe(
-        Effect.provide(layer.pipe(Layer.provideMerge(FeatureFlags.layerTest()))),
+        Effect.provide(layer.pipe(Layer.provideMerge(layerFeatureFlagsTest()))),
         Effect.provideService(HostProcess.Environment, {}),
       );
     }),

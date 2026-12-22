@@ -1,3 +1,10 @@
+import {
+  ExternalLauncherBrowserSpawnError,
+  ExternalLauncherCommandNotFoundError,
+  ExternalLauncherEditorSpawnError,
+  ExternalLauncherUnsupportedTargetError,
+  ExternalLauncherUnsupportedUrlSchemeError,
+} from "@hobotnica/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -201,7 +208,7 @@ it.effect.skipIf(windowsHost)("reports a Finder reveal that open -R rejects", ()
 
     assert.ok(Exit.isFailure(exit));
     const error = Cause.squash(exit.cause);
-    assert.instanceOf(error, ExternalLauncher.ExternalLauncherEditorSpawnError);
+    assert.instanceOf(error, ExternalLauncherEditorSpawnError);
     assert.include(String(error), target);
   }).pipe(Effect.provide(NodeServices.layer)),
 );
@@ -278,7 +285,7 @@ it.effect("keeps nonce fragments out of browser spawn errors", () =>
     const launcher = yield* ExternalLauncher.ExternalLauncher;
     for (const launch of [launcher.launchBrowser(target), launcher.openExternal(target)]) {
       const error = yield* Effect.flip(launch);
-      assert.instanceOf(error, ExternalLauncher.ExternalLauncherBrowserSpawnError);
+      assert.instanceOf(error, ExternalLauncherBrowserSpawnError);
       assert.notInclude(String(error), "TESTNONCE");
       assert.notInclude(JSON.stringify(error), "TESTNONCE");
     }
@@ -844,9 +851,9 @@ it.effect.each([
       assert.isTrue(Exit.isFailure(exit));
       if (Exit.isFailure(exit)) {
         const error = Cause.squash(exit.cause);
-        assert.instanceOf(error, ExternalLauncher.ExternalLauncherCommandNotFoundError);
+        assert.instanceOf(error, ExternalLauncherCommandNotFoundError);
         assert.equal(
-          (error as ExternalLauncher.ExternalLauncherCommandNotFoundError).command,
+          (error as ExternalLauncherCommandNotFoundError).command,
           "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
         );
       }
@@ -1229,10 +1236,7 @@ it.effect.skipIf(windowsHost)("does not open Zed with the OpenZFS zed daemon on 
     );
     assert.isTrue(Exit.isFailure(exit));
     if (Exit.isFailure(exit)) {
-      assert.instanceOf(
-        Cause.squash(exit.cause),
-        ExternalLauncher.ExternalLauncherCommandNotFoundError,
-      );
+      assert.instanceOf(Cause.squash(exit.cause), ExternalLauncherCommandNotFoundError);
     }
     assert.deepEqual(
       spawned.map((command) => command.args),
@@ -1665,10 +1669,7 @@ it.effect.each([
     assert.equal(spawned, undefined);
     assert.isTrue(Exit.isFailure(exit));
     if (Exit.isFailure(exit)) {
-      assert.instanceOf(
-        Cause.squash(exit.cause),
-        ExternalLauncher.ExternalLauncherUnsupportedTargetError,
-      );
+      assert.instanceOf(Cause.squash(exit.cause), ExternalLauncherUnsupportedTargetError);
     }
   }),
 );
@@ -1714,10 +1715,7 @@ it.effect.each([
     assert.deepEqual(spawned, []);
     assert.isTrue(Exit.isFailure(exit));
     if (Exit.isFailure(exit)) {
-      assert.instanceOf(
-        Cause.squash(exit.cause),
-        ExternalLauncher.ExternalLauncherUnsupportedUrlSchemeError,
-      );
+      assert.instanceOf(Cause.squash(exit.cause), ExternalLauncherUnsupportedUrlSchemeError);
     }
   }),
 );
@@ -1759,7 +1757,7 @@ it.effect("openExternal checks xdg-open exit status and fails on non-zero exit",
     assert.isTrue(Exit.isFailure(failExit));
     if (Exit.isFailure(failExit)) {
       const err = Cause.squash(failExit.cause);
-      assert.instanceOf(err, ExternalLauncher.ExternalLauncherBrowserSpawnError);
+      assert.instanceOf(err, ExternalLauncherBrowserSpawnError);
     }
   }),
 );

@@ -26,6 +26,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { ProjectionStoreReadError } from "./projection/errors.ts";
 import * as ProviderSessions from "./ProviderSessionManager.ts";
 import * as ProviderTurnControl from "./ProviderTurnControlService.ts";
 import * as ProviderTurnStart from "./ProviderTurnStartService.ts";
@@ -141,7 +142,7 @@ it.effect.each([
 ] as const)("%s", ([, finalizeFails]) => {
   const calls: string[] = [];
   const storageFailure = Effect.fail(
-    new ProjectionStore.ProjectionStoreReadError({
+    new ProjectionStoreReadError({
       threadId,
       cause: "projection storage unavailable",
     }),
@@ -194,7 +195,7 @@ it.effect("keeps a next turn started during finalization behind that finalizatio
 it.effect("re-offers work on finalizer retry exhaustion", () => {
   const calls: string[] = [];
   const failure = Effect.fail(
-    new ProjectionStore.ProjectionStoreReadError({
+    new ProjectionStoreReadError({
       threadId,
       cause: "projection storage unavailable",
     }),

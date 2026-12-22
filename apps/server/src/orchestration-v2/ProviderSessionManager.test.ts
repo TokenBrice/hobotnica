@@ -54,6 +54,7 @@ import * as EventStore from "./EventStore.ts";
 import * as EventStoreTestkit from "./EventStore.testkit.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { ProjectionStoreReadError } from "./projection/errors.ts";
 import * as ProviderAdapterRegistryTestkit from "./ProviderAdapterRegistry.testkit.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
@@ -2800,9 +2801,7 @@ it.effect.each([
           Effect.fail(new ProjectionStore.ProjectionStoreThreadNotFoundError({ threadId })),
         );
       } else if (kind === "failed lookup") {
-        getThread.mockReturnValueOnce(
-          Effect.fail(new ProjectionStore.ProjectionStoreReadError({ threadId })),
-        );
+        getThread.mockReturnValueOnce(Effect.fail(new ProjectionStoreReadError({ threadId })));
       }
       yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
 

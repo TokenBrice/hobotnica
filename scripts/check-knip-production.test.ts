@@ -197,10 +197,11 @@ effectIt.live("ratchets production exports and prunes stale entries without addi
       yield* write(
         `${dir}/${entry}`,
         `
+        import * as Schema from "effect/Schema";
         import { ${schema} } from "@hobotnica/contracts";
         export const UsedInSameFile = "local";
         console.log(${schema}, UsedInSameFile);
-        export const UnusedOutsideContracts = true;
+        export const UnusedOutsideContracts = Schema.String;
       `,
       );
     }
@@ -215,18 +216,7 @@ effectIt.live("ratchets production exports and prunes stale entries without addi
     );
 
     const repoRoot = path.join(import.meta.dirname, "..");
-    yield* fs.makeDirectory(path.join(root, "scripts"), { recursive: true });
     yield* fs.symlink(path.join(repoRoot, "knip.jsonc"), path.join(root, "knip.jsonc"));
-    yield* fs.symlink(
-      path.join(repoRoot, "scripts/knip-schemas.ts"),
-      path.join(root, "scripts/knip-schemas.ts"),
-    );
-    yield* fs.symlink(
-      path.dirname(
-        yield* path.fromFileUrl(new URL(import.meta.resolve("typescript-legacy/package.json"))),
-      ),
-      path.join(root, "node_modules/typescript-legacy"),
-    );
 
     const baselinePath = "scripts/knip-production-baseline.json";
     // Baseline contains one stale entry and misses one real unused export (apps/cockpit).

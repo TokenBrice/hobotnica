@@ -1253,25 +1253,6 @@ export const layerPullRequestsToolkit = toolkitRegistration(
 
 const layerIssuesToolkit = toolkitRegistration(IssuesToolkit, IssuesHandlers.layer);
 
-/**
- * `McpServer` for in-process calls, which provide `McpInvocationContext`
- * around `callTool` as the auth middleware does for each /mcp request.
- */
-export const layerInProcessMcpServer = McpServer.middleware<{
-  provides: McpInvocationContext.McpInvocationContext;
-}>()(
-  (effect) =>
-    Effect.flatMap(
-      Effect.serviceOption(McpInvocationContext.McpInvocationContext),
-      Option.match({
-        onNone: () => Effect.die("Provide McpInvocationContext around the in-process MCP call."),
-        onSome: (scope) =>
-          Effect.provideService(effect, McpInvocationContext.McpInvocationContext, scope),
-      }),
-    ),
-  { global: true },
-).pipe(Layer.provideMerge(McpServer.McpServer.layer));
-
 export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE, RR>) =>
   McpServer.layerHttp({
     name: MCP_SERVER_DISPLAY_NAME,
@@ -1287,23 +1268,6 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
       ),
     ),
   }).pipe(Layer.provide(layerMcpAuthMiddleware));
-
-/** Every toolkit registered on Hobotnica's MCP server (used to verify KNOWN_HOBOTNICA_TOOLS stays in sync). */
-export const SERVER_MCP_TOOLKITS = [
-  AttachmentToolkit,
-  HtmlPreviewToolkit,
-  HtmlRenderToolkit,
-  IssuesToolkit,
-  MessageToolkit,
-  OrchestratorToolkit,
-  PreviewSnapshotToolkit,
-  PreviewStandardToolkit,
-  ProjectToolkit,
-  PullRequestsToolkit,
-  ThreadToolkit,
-  ToolSearchToolkit,
-  WorktreeToolkit,
-] as const;
 
 /** Every tool the Hobotnica MCP server advertises. AgentContextBudget.test.ts measures this set. */
 export const layerTools = Layer.mergeAll(

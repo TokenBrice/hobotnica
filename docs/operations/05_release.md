@@ -42,4 +42,4 @@ Both workflows run without installing dependencies, so the scripts they call sta
 
 - Flaky CI on the release commit: `gh run rerun <run-id> --failed`. A green rerun triggers Auto Release again.
 - CI passed but Auto Release failed or did not run: `gh workflow run auto-release.yml -f sha=<release-commit-sha>`.
-- Tag exists but no release was published: `gh workflow run release.yml --ref main -f tag=vX.Y.Z`.
+- Tag exists but no release was published: rerun Auto Release with the tagged commit, `gh workflow run auto-release.yml -f sha=<tagged-commit-sha>`. It publishes the existing tag after checking **Test Desktop**. Do not dispatch `release.yml` directly: its gate checks CI but not the desktop job.

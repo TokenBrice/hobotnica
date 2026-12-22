@@ -549,6 +549,12 @@ export const DOCS_AUDITS = [
   "apps/cockpit/src/components/SettingsModal.docs.test.ts",
   "packages/contracts/src/projectFile.docs.test.ts",
 ];
+// Server-only edits can also break these: CLI flags, the driver list, and links into the code.
+const SERVER_DOCS_AUDITS = [
+  "scripts/docs-parity.test.ts",
+  "apps/server/src/provider/builtInDrivers.docs.test.ts",
+  "apps/server/src/binCli.docs.test.ts",
+];
 const DOCS = /^(docs\/|\.agents\/|\.claude\/|hobotnica\.json$)|\.md$/;
 const VERSION_MANIFESTS = new Set([
   "apps/server/package.json",
@@ -646,7 +652,7 @@ export const planChecks = Effect.fn("checkChanged.planChecks")(function* <E>(
   if (membershipChanges.some((file) => file.startsWith("apps/server/") && TEST.test(file))) {
     selected.push("apps/server/src/testUtils/serverCiJobs.test.ts");
   }
-  if (affected.includes("hobotnica")) selected.push(...SERVER_AUDITS);
+  if (affected.includes("hobotnica")) selected.push(...SERVER_AUDITS, ...SERVER_DOCS_AUDITS);
   if (affected.includes("@hobotnica/cockpit")) selected.push(...COCKPIT_AUDITS);
   if (
     affected.includes("hobotnica") ||

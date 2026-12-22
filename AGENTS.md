@@ -32,8 +32,8 @@ Hobotnica is a local-first GUI and event-sourced Node WebSocket server for orche
 ## Environment quirks
 
 - Set `TMPDIR=/tmp` for `smoke:artifact` and temp-heavy tests; add `--maxWorkers=4` on large runs.
-- Outside `vp`, prepend `PATH="$PWD/node_modules/.bin:$PATH"` and run `node -e` from the owning package (`effect` does not resolve from the root).
-- Worktree setup: if `.hobotnica/setup-running` names a live PID, wait for `.hobotnica/setup-done` or `.hobotnica/setup-failed` before `vp i`.
+- `vp` may exist only in the checkout. If it is not found, run `export PATH="$PWD/node_modules/.bin:$PATH"` from the repo root; tools outside `vp` need the same prefix. Run `node -e` from the owning package (`effect` does not resolve from the root).
+- Worktree setup: if `.hobotnica/setup-running` names a live PID, wait for `.hobotnica/setup-done` or `.hobotnica/setup-failed` before `vp i`. An agent worktree created below Full access never runs `Setup Worktree`: with no marker and no `node_modules`, run `HOBOTNICA_PROJECT_ROOT=<main checkout> node scripts/setup-worktree.ts`.
 
 ## Verifying changes
 

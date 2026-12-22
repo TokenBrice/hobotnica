@@ -15,6 +15,12 @@ vp i
 vp run dev
 ```
 
+If `vp` is installed only in the checkout (`node_modules/.bin/vp`, no global install), put it on `PATH` in each shell, from the repository root:
+
+```sh
+export PATH="$PWD/node_modules/.bin:$PATH"
+```
+
 Open the single-use `#nonce=` launch URL printed by the dev runner (the bare origin does not authenticate a new browser). Prefer a container? See [Dev container](./01_devcontainer.md).
 
 ## Running dev servers
@@ -32,7 +38,13 @@ Open the single-use `#nonce=` launch URL printed by the dev runner (the bare ori
 
 ### Worktrees
 
-A new worktree runs `node scripts/setup-worktree.ts` (the `runOnWorktreeCreate` script in [`hobotnica.json`](../../hobotnica.json)). It links `.repos` to the main checkout's copy instead of cloning it, so run `vp run sync:repos` from the main checkout. While setup runs, `.hobotnica/setup-running` names its PID; wait for `.hobotnica/setup-done` or `.hobotnica/setup-failed` before running `vp i`.
+A new worktree runs `node scripts/setup-worktree.ts` (the `runOnWorktreeCreate` script in [`hobotnica.json`](../../hobotnica.json)). It links the main checkout's `.env` and `.env.local` if they exist, uses the main checkout's `node_modules/.bin/vp` when `vp` is not on `PATH`, and links `.repos` to the main checkout's copy instead of cloning it, so run `vp run sync:repos` from the main checkout. While setup runs, `.hobotnica/setup-running` names its PID; wait for `.hobotnica/setup-done` or `.hobotnica/setup-failed` before running `vp i`.
+
+A worktree that an agent creates below Full access skips `Setup Worktree` (see [Environment auth](../internals/04_environment-auth.md)), so it has no `node_modules` and no marker. Set it up from the worktree root:
+
+```sh
+HOBOTNICA_PROJECT_ROOT=<main-checkout> node scripts/setup-worktree.ts
+```
 
 ### Replay provider
 

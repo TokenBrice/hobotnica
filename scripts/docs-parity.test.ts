@@ -13,12 +13,7 @@ const trackedMarkdown = NodeChildProcess.execFileSync("git", ["ls-files", "-z", 
   encoding: "utf8",
 })
   .split("\0")
-  .filter(
-    (file) =>
-      file !== "" &&
-      !file.startsWith("third-party-licenses/") &&
-      NodeFS.existsSync(NodePath.join(root, file)),
-  );
+  .filter((file) => file !== "" && NodeFS.existsSync(NodePath.join(root, file)));
 
 const read = (file: string) => NodeFS.readFileSync(NodePath.join(root, file), "utf8");
 

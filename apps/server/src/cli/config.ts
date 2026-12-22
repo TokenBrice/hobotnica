@@ -15,7 +15,6 @@ import * as FileSystem from "effect/FileSystem";
 import * as LogLevel from "effect/LogLevel";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as References from "effect/References";
 import * as Schema from "effect/Schema";
 import { Argument, Flag } from "effect/cli";
 import * as CliError from "effect/cli/CliError";
@@ -86,9 +85,13 @@ const serverLocationConfig = {
   devUrl: Config.URL("VITE_DEV_SERVER_URL").pipe(Config.option, Config.map(Option.getOrUndefined)),
 };
 
+export const logLevelConfig = Config.LogLevel("HOBOTNICA_LOG_LEVEL").pipe(
+  Config.withDefault("Info"),
+);
+
 const EnvServerConfig = Config.all({
   ...serverLocationConfig,
-  logLevel: Config.LogLevel("HOBOTNICA_LOG_LEVEL").pipe(Config.withDefault("Info")),
+  logLevel: logLevelConfig,
   traceMinLevel: Config.LogLevel("HOBOTNICA_TRACE_MIN_LEVEL").pipe(Config.withDefault("Info")),
   traceTimingEnabled: Config.Boolean("HOBOTNICA_TRACE_TIMING_ENABLED").pipe(
     Config.withDefault(true),
@@ -218,18 +221,26 @@ const resolveServerLocation = Effect.fn("config.resolveServerLocation")(function
   return { baseDir, devUrl, derivedPaths };
 });
 
-export const resolveDoctorPaths = Effect.fn("config.resolveDoctorPaths")(function* (
+/** Locates a data directory without creating, chmodding or probing anything, unlike `resolveServerConfig`. */
+export const resolveCliPaths = Effect.fn("config.resolveCliPaths")(function* (
   flags: CliAuthLocationFlags,
 ) {
   const env = yield* Config.all(serverLocationConfig);
   const {
-    derivedPaths: { dbPath, serverRuntimeStatePath },
+    baseDir,
+    derivedPaths: { dbPath, secretsDir, serverRuntimeStatePath },
   } = yield* resolveServerLocation(flags, env);
-  for (const path of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`, serverRuntimeStatePath]) {
+  for (const path of [
+    dbPath,
+    `${dbPath}-wal`,
+    `${dbPath}-shm`,
+    secretsDir,
+    serverRuntimeStatePath,
+  ]) {
     yield* assertNotStockT3Home(path);
   }
   yield* assertNoStockSqliteHardlink(dbPath);
-  return { dbPath, serverRuntimeStatePath };
+  return { baseDir, dbPath, secretsDir, serverRuntimeStatePath };
 });
 
 const loadPersistedObservabilitySettings = Effect.fn(function* (settingsPath: string) {
@@ -436,9 +447,8 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
 export const resolveCliAuthConfig = (
   flags: CliAuthLocationFlags,
   cliLogLevel: Option.Option<LogLevel.LogLevel>,
-  options?: { readonly quietLogs?: boolean },
-) => {
-  const resolved = resolveServerConfig(
+) =>
+  resolveServerConfig(
     {
       mode: Option.none(),
       port: Option.none(),
@@ -452,7 +462,3 @@ export const resolveCliAuthConfig = (
     },
     cliLogLevel,
   );
-  return options?.quietLogs === true
-    ? resolved.pipe(Effect.provideService(References.MinimumLogLevel, "Error"))
-    : resolved;
-};

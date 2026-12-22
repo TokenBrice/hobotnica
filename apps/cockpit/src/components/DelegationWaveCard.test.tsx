@@ -7,7 +7,7 @@ import { act, Profiler } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { setLanguage } from "../i18n/index.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
-import { getActiveElapsedTimerCount } from "../state/elapsedTimer.ts";
+import { getElapsedTimerListenerCountForTest } from "../state/elapsedTimer.ts";
 import {
   groupFleetAgentsByWave,
   selectFleetAgentsForThread,
@@ -393,7 +393,7 @@ describe("DelegationWaveCard anchors and tool details", () => {
     expect(container.querySelector('[data-wave-avatar-overflow="true"]')?.textContent).toBe("+2");
     expect(container.textContent).toContain("8 done");
     expect(container.textContent).toContain("1m 42s");
-    expect(getActiveElapsedTimerCount()).toBe(0);
+    expect(getElapsedTimerListenerCountForTest()).toBe(0);
     expect(container.textContent).not.toContain("Reviewer 1");
 
     // Expanding inline reveals rows and W4 clickable checklist preview.

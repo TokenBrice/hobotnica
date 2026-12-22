@@ -1,5 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import * as FeatureFlags from "@hobotnica/shared/FeatureFlags";
+import { layerFeatureFlagsTest } from "@hobotnica/shared/testing/featureFlags";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { ProviderDriverError } from "@hobotnica/provider-core/server/errors";
 import { describe, expect, it } from "@effect/vitest";
@@ -575,7 +575,7 @@ describe("server.refreshProviders", () => {
       Layer.mock(WorkspacePreviewRevisions.WorkspacePreviewRevisions)({}),
       Layer.mock(VoiceSessionService.VoiceSessionService)({}),
       options.serverSettings ?? ServerSettings.layerTest(),
-      FeatureFlags.layerTest(),
+      layerFeatureFlagsTest(),
       options.providerRegistry,
       options.providerInstances,
       options.providerInstanceMutator ?? Layer.empty,
