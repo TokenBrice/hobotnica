@@ -2,7 +2,6 @@ import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as ErrorReporter from "effect/ErrorReporter";
-import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -955,30 +954,9 @@ export const make = Effect.fn("effect-acp/AcpClient.make")(function* (
       return options.transformSessionUpdate?.(normalized) ?? normalized;
     },
     onNotification: dispatchNotification,
+    discardUnreadNotifications: true,
     onExtRequest: dispatchExtRequest,
   });
-
-  // The transport keeps up to 16Mi characters of unread notifications per process, so discard
-  // them while nobody reads `raw.notifications`.
-  const scope = yield* Effect.scope;
-  const discardRawNotifications = transport.incoming.pipe(Stream.runDrain, Effect.forkIn(scope));
-  let rawNotificationReaders = 0;
-  let rawNotificationDrain: Fiber.Fiber<void> | undefined = yield* discardRawNotifications;
-  const rawNotifications = Stream.unwrap(
-    Effect.acquireRelease(
-      Effect.suspend(() => {
-        rawNotificationReaders += 1;
-        const drain = rawNotificationDrain;
-        rawNotificationDrain = undefined;
-        return drain === undefined ? Effect.void : Fiber.interrupt(drain);
-      }),
-      () =>
-        Effect.gen(function* () {
-          rawNotificationReaders -= 1;
-          if (rawNotificationReaders === 0) rawNotificationDrain = yield* discardRawNotifications;
-        }),
-    ).pipe(Effect.as(transport.incoming)),
-  );
 
   const requestContext = (
     requestId: RpcMessage.RequestId,
@@ -1142,7 +1120,7 @@ export const make = Effect.fn("effect-acp/AcpClient.make")(function* (
 
   return AcpClient.of({
     raw: {
-      notifications: rawNotifications,
+      notifications: transport.incoming,
       request: transport.request,
       notify: transport.notify,
     },

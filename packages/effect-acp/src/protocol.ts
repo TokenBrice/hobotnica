@@ -121,7 +121,14 @@ export interface AcpPatchedProtocolOptions {
     error: AcpError.AcpError,
   ) => Effect.Effect<void, never>;
   readonly onOutgoingResponse?: (requestId: string) => Effect.Effect<void, never>;
+  /**
+   * Gives each `incoming` reader only what arrives while it runs, and keeps nothing between
+   * readers. By default one backlog is kept for whoever reads `incoming` next.
+   */
+  readonly discardUnreadNotifications?: boolean;
   readonly testHooks?: {
+    /** Runs inside a discarding reader's subscribe and unsubscribe steps, with the reader count. */
+    readonly onIncomingReaders?: (count: number) => Effect.Effect<void>;
     readonly onOutgoingWriteAdmitted?: () => Effect.Effect<void>;
     readonly onOutgoingWriterExit?: (input: {
       readonly intentionalEnd: boolean;
@@ -160,6 +167,13 @@ interface AcpDecodedWireMessage {
 interface AcpBufferedRawNotification {
   readonly notification: AcpIncomingNotification;
   readonly lineLength: number;
+}
+
+interface AcpRawNotificationReader {
+  readonly queue: Queue.Queue<AcpBufferedRawNotification, Cause.Done<void>>;
+  // JSON length of the notifications still in the queue. A reader takes one at a time, so a slow
+  // one holds at most one outside this budget.
+  jsonLength: number;
 }
 
 interface AcpOutgoingWrite {
@@ -360,13 +374,26 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
   const parser = makeStrictNdJsonRpcParser(options.maxIncomingLineBytes ?? MAX_INCOMING_LINE_BYTES);
   const serverQueue = yield* Queue.unbounded<RpcMessage.FromClientEncoded>();
   const clientQueue = yield* Queue.unbounded<RpcMessage.FromServerEncoded>();
-  const rawNotifications = yield* Queue.unbounded<AcpBufferedRawNotification, Cause.Done<void>>();
-  // JSON length of the notifications still in the queue. `incoming` takes one
-  // at a time, so a slow reader holds at most one outside this budget.
-  let rawNotificationsJsonLength = 0;
-  // Raw readers finish with the connection: termination ends the queue, and so
+  const makeRawNotificationReader = Effect.map(
+    Queue.unbounded<AcpBufferedRawNotification, Cause.Done<void>>(),
+    (queue): AcpRawNotificationReader => ({ queue, jsonLength: 0 }),
+  );
+  const rawNotificationBacklog =
+    options.discardUnreadNotifications === true ? undefined : yield* makeRawNotificationReader;
+  // Empty means nothing is buffered at all.
+  const rawNotificationReaders = new Set(
+    rawNotificationBacklog === undefined ? [] : [rawNotificationBacklog],
+  );
+  let rawNotificationsEnded = false;
+  const endRawNotifications = Effect.suspend(() => {
+    rawNotificationsEnded = true;
+    return Effect.forEach([...rawNotificationReaders], ({ queue }) => Queue.end(queue), {
+      discard: true,
+    });
+  });
+  // Raw readers finish with the connection: termination ends their queues, and so
   // does closing the scope, which interrupts the reader before it terminates.
-  yield* Effect.addFinalizer(() => Queue.end(rawNotifications));
+  yield* Effect.addFinalizer(() => endRawNotifications);
   const disconnects = yield* Queue.unbounded<number>();
   const outgoing = yield* Queue.dropping<AcpOutgoingWrite, Cause.Done<void>>(MAX_OUTGOING_WRITES);
   const extensions = yield* FiberSet.make();
@@ -529,18 +556,55 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
   // so readers never see more than the limits allow.
   const bufferRawNotification = (notification: AcpIncomingNotification, lineLength: number) =>
     Effect.sync(() => {
-      if (!Queue.offerUnsafe(rawNotifications, { notification, lineLength })) return;
-      rawNotificationsJsonLength += lineLength;
-      while (
-        Queue.sizeUnsafe(rawNotifications) > MAX_BUFFERED_RAW_NOTIFICATIONS ||
-        (Queue.sizeUnsafe(rawNotifications) > 1 &&
-          rawNotificationsJsonLength > MAX_BUFFERED_RAW_NOTIFICATION_JSON_LENGTH)
-      ) {
-        const dropped = Queue.takeUnsafe(rawNotifications);
-        if (dropped === undefined || Exit.isFailure(dropped)) break;
-        rawNotificationsJsonLength -= dropped.value.lineLength;
+      for (const reader of rawNotificationReaders) {
+        if (!Queue.offerUnsafe(reader.queue, { notification, lineLength })) continue;
+        reader.jsonLength += lineLength;
+        while (
+          Queue.sizeUnsafe(reader.queue) > MAX_BUFFERED_RAW_NOTIFICATIONS ||
+          (Queue.sizeUnsafe(reader.queue) > 1 &&
+            reader.jsonLength > MAX_BUFFERED_RAW_NOTIFICATION_JSON_LENGTH)
+        ) {
+          const dropped = Queue.takeUnsafe(reader.queue);
+          if (dropped === undefined || Exit.isFailure(dropped)) break;
+          reader.jsonLength -= dropped.value.lineLength;
+        }
       }
     });
+
+  const readRawNotifications = (reader: AcpRawNotificationReader) =>
+    Stream.fromPull(
+      Effect.succeed(
+        Queue.take(reader.queue).pipe(
+          Effect.map(({ notification, lineLength }) => {
+            reader.jsonLength -= lineLength;
+            return [notification] as const;
+          }),
+        ),
+      ),
+    );
+
+  const reportIncomingReaders = Effect.suspend(
+    () => options.testHooks?.onIncomingReaders?.(rawNotificationReaders.size) ?? Effect.void,
+  );
+
+  // Acquire and release are uninterruptible, so an interrupted reader is always removed again,
+  // and removing it drops what it had not read.
+  const subscribeRawNotifications = Stream.unwrap(
+    Effect.acquireRelease(
+      makeRawNotificationReader.pipe(
+        Effect.tap((reader) => {
+          rawNotificationReaders.add(reader);
+          return rawNotificationsEnded ? Queue.end(reader.queue) : Effect.void;
+        }),
+        Effect.tap(() => reportIncomingReaders),
+      ),
+      (reader) =>
+        Effect.suspend(() => {
+          rawNotificationReaders.delete(reader);
+          return reportIncomingReaders;
+        }),
+    ).pipe(Effect.map(readRawNotifications)),
+  );
 
   const dispatchNotification = (notification: AcpIncomingNotification, lineLength: number) =>
     bufferRawNotification(notification, lineLength).pipe(
@@ -573,7 +637,7 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
       return [
         Effect.gen(function* () {
           yield* Queue.offer(disconnects, 0);
-          yield* Queue.end(rawNotifications);
+          yield* endRawNotifications;
           const error = yield* classify();
           yield* Deferred.fail(terminationFailure, error);
           yield* failAllExtPending(error);
@@ -1132,18 +1196,10 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
   return {
     clientProtocol,
     serverProtocol,
-    get incoming() {
-      return Stream.fromPull(
-        Effect.succeed(
-          Queue.take(rawNotifications).pipe(
-            Effect.map(({ notification, lineLength }) => {
-              rawNotificationsJsonLength -= lineLength;
-              return [notification] as const;
-            }),
-          ),
-        ),
-      );
-    },
+    incoming:
+      rawNotificationBacklog === undefined
+        ? subscribeRawNotifications
+        : readRawNotifications(rawNotificationBacklog),
     request: sendRequest,
     notify: sendNotification,
   } satisfies AcpPatchedProtocol;

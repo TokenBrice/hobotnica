@@ -1500,30 +1500,96 @@ export function makeClaudeSettledSubagentRoute(ctx: ClaudeSessionContext) {
   return { settledTurnForSubagentFrame } satisfies Pick<ClaudeOps, "settledTurnForSubagentFrame">;
 }
 
-/**
- * The settled turn and running background subagent a permission or MCP request belongs to when no
- * turn is active. The SDK names the asking agent for tool requests, by its task id, but not for
- * elicitations. An agent this session never registered is nested under a running one.
- */
-export const settledClaudeSubagentRequester = Effect.fnUntraced(function* (
-  ctx: ClaudeSessionContext,
-  request: { readonly agentId?: string | undefined; readonly toolUseId?: string },
-) {
+/** The turn a request is answered on, and the subagent whose launching run owns it, if any. */
+export interface ClaudeRequester {
+  readonly context: ActiveClaudeTurnContext;
+  readonly subagent: ActiveClaudeSubagent | undefined;
+}
+
+const readClaudeRequesters = Effect.fnUntraced(function* (ctx: ClaudeSessionContext) {
+  const active = yield* Ref.get(ctx.state.activeTurn);
   const live = yield* Ref.get(ctx.state.queryContext);
-  const context =
+  const settled =
     live === null ? undefined : ctx.state.settledTurnByNativeThread.get(live.nativeThreadId);
-  if (context === undefined) return null;
   const registered = yield* Ref.get(ctx.state.sessionSubagentsByTaskId);
   const running = [...registered.values()].filter(({ task }) => task.status === "running");
+  return {
+    active,
+    registered,
+    running,
+    // Only this process can make a request that does not name its subagent.
+    candidates: running.filter(
+      (subagent) => live?.subagentsFromEarlierProcesses.has(subagent) !== true,
+    ),
+    requesterFor: (subagent: ActiveClaudeSubagent | undefined): ClaudeRequester | null => {
+      const context =
+        subagent === undefined || subagent.providerTurnId === active?.providerTurnId
+          ? active
+          : (settled ?? active);
+      return context === null ? null : { context, subagent };
+    },
+  };
+});
+
+/**
+ * Who asks to use a tool. The SDK names the asking agent by its task id. An agent this session
+ * never registered is nested under a running one, so it is refused when that could be several.
+ */
+export const claudeToolRequester = Effect.fnUntraced(function* (
+  ctx: ClaudeSessionContext,
+  request: { readonly agentId: string | undefined; readonly toolUseId: string },
+) {
+  const { active, registered, running, candidates, requesterFor } =
+    yield* readClaudeRequesters(ctx);
   const named = request.agentId === undefined ? undefined : registered.get(request.agentId);
-  if (named !== undefined) return running.includes(named) ? { context, subagent: named } : null;
-  const callThreadId =
-    request.toolUseId === undefined
-      ? undefined
-      : ctx.state.subagentToolCalls.get(request.toolUseId)?.threadId;
-  const subagent =
-    running.find(({ childThreadId }) => childThreadId === callThreadId) ?? running.at(-1);
-  return subagent === undefined ? null : { context, subagent };
+  if (named !== undefined) return requesterFor(running.includes(named) ? named : undefined);
+  const callThreadId = ctx.state.subagentToolCalls.get(request.toolUseId)?.threadId;
+  const caller = running.find(({ childThreadId }) => childThreadId === callThreadId);
+  if (caller !== undefined || request.agentId === undefined) return requesterFor(caller);
+  if (candidates.length === 1) return requesterFor(candidates[0]);
+  return candidates.every(({ providerTurnId }) => providerTurnId === active?.providerTurnId)
+    ? requesterFor(undefined)
+    : null;
+});
+
+const claudeMcpToolPrefix = (serverName: string) => {
+  const name = serverName.replace(/[^a-zA-Z0-9_-]/gu, "_");
+  // Claude also collapses underscores in the names of claude.ai connectors.
+  return `mcp__${
+    serverName.startsWith("claude.ai ") ? name.replace(/_+/gu, "_").replace(/^_|_$/gu, "") : name
+  }__`;
+};
+
+/**
+ * Who an MCP elicitation belongs to. The SDK names only the server, so an open call to that server
+ * decides; without one, everything still running could be asking. Null when several turns could.
+ */
+export const claudeElicitationRequester = Effect.fnUntraced(function* (
+  ctx: ClaudeSessionContext,
+  serverName: string,
+) {
+  const { active, candidates, requesterFor } = yield* readClaudeRequesters(ctx);
+  const prefix = claudeMcpToolPrefix(serverName);
+  const callingThreadIds = new Set(
+    [...ctx.state.subagentToolCalls.values()].flatMap(({ toolName, threadId }) =>
+      toolName.startsWith(prefix) ? [threadId] : [],
+    ),
+  );
+  const calling = candidates.filter(({ childThreadId }) => callingThreadIds.has(childThreadId));
+  const activeCalls =
+    active !== null &&
+    [
+      ...[...active.toolCalls.values()].map(({ toolName }) => toolName),
+      // Output held for the prompt echo has not started its tool calls yet.
+      ...active.heldRootFrames.flatMap((frame) =>
+        claudeToolUseBlocksFromAssistantMessage(frame).map(({ name }) => name),
+      ),
+    ].some((toolName) => toolName.startsWith(prefix));
+  const mapped = activeCalls || calling.length > 0;
+  const subagents = mapped ? calling : candidates;
+  const turnIds = new Set(subagents.map(({ providerTurnId }) => providerTurnId));
+  if (active !== null && (activeCalls || !mapped)) turnIds.add(active.providerTurnId);
+  return turnIds.size === 1 ? requesterFor(subagents[0]) : null;
 });
 
 export function makeClaudeSubagentBackgrounding(ctx: ClaudeSessionContext) {

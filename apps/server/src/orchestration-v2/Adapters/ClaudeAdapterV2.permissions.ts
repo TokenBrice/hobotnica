@@ -55,7 +55,7 @@ import {
   summarizeClaudeToolRequest,
 } from "./ClaudeAdapterV2.tools.ts";
 import { rememberClaudeSubagentLaunch } from "./ClaudeAdapterV2.subagent.ts";
-import { settledClaudeSubagentRequester } from "./ClaudeAdapterV2.subagents.ts";
+import { claudeElicitationRequester, claudeToolRequester } from "./ClaudeAdapterV2.subagents.ts";
 import { claudeProposedPlan } from "./ClaudeAdapterV2.tasks.ts";
 import * as NodeUtil from "node:util";
 import { CLAUDE_HOBOTNICA_MCP_SERVER } from "./ClaudeAdapterV2.mcp.ts";
@@ -395,28 +395,30 @@ export function makeClaudePermissionCallbacks(ctx: ClaudeSessionContext) {
     callbackOptions: Parameters<CanUseTool>[2],
     options?: { readonly startToolCall?: boolean },
   ) {
-    const active = yield* Ref.get(activeTurn);
-    // A background subagent keeps asking after its root turn settles.
-    const settled =
-      active !== null || callbackOptions.agentID === undefined
-        ? null
-        : yield* settledClaudeSubagentRequester(ctx, {
-            agentId: callbackOptions.agentID,
-            toolUseId: callbackOptions.toolUseID,
-          });
-    const context = active ?? settled?.context;
-    const parentToolUseId = settled?.subagent.runToolUseId ?? null;
-    if (context === undefined) {
+    // A background subagent keeps asking after its root turn settles, and while later turns run.
+    const requester = yield* claudeToolRequester(ctx, {
+      agentId: callbackOptions.agentID,
+      toolUseId: callbackOptions.toolUseID,
+    });
+    if (requester === null) {
       return {
         behavior: "deny",
-        message: "Claude V2 adapter has no active turn for this tool request.",
+        message:
+          callbackOptions.agentID === undefined
+            ? "Claude V2 adapter has no active turn for this tool request."
+            : "Claude V2 adapter could not match this tool request to a running subagent.",
         toolUseID: callbackOptions.toolUseID,
       } satisfies PermissionResult;
     }
+    const { context, subagent } = requester;
+    const parentToolUseId = subagent?.runToolUseId ?? null;
+    // The subagent runs in the live process, so the turn that process now serves sets what it may
+    // do, and the held output of that turn is what this answer blocks.
+    const liveTurn = (yield* Ref.get(activeTurn)) ?? context;
 
     const nativeRequestId = callbackOptions.toolUseID;
     const nativeToolInput = claudeNativeToolInputFromRecord(toolInput);
-    const heldForEcho = context.heldRootFrames.length > 0;
+    const heldForEcho = liveTurn.heldRootFrames.length > 0;
     const startToolCall = toolName !== "Agent" && options?.startToolCall !== false;
     if (toolName === "Agent") {
       rememberClaudeSubagentLaunch(
@@ -440,10 +442,10 @@ export function makeClaudePermissionCallbacks(ctx: ClaudeSessionContext) {
     if (
       heldForEcho &&
       toolName !== "ExitPlanMode" &&
-      (toolName === "AskUserQuestion" || requiresClaudeApproval(context))
+      (toolName === "AskUserQuestion" || requiresClaudeApproval(liveTurn))
     ) {
       // The SDK blocks prompt echoes on permission answers; release held output except for ExitPlanMode.
-      yield* ctx.ops.releaseHeldRootFrames(context);
+      yield* ctx.ops.releaseHeldRootFrames(liveTurn);
       if (startToolCall) {
         yield* ctx.ops.ensureToolCallStarted({
           context,
@@ -456,7 +458,7 @@ export function makeClaudePermissionCallbacks(ctx: ClaudeSessionContext) {
     }
 
     if (toolName === "AskUserQuestion") {
-      const policy = context.input.runtimePolicy;
+      const policy = liveTurn.input.runtimePolicy;
       const sandbox = sandboxPolicyKindForClaudeRuntimePolicy(policy);
       const questions = claudeUserInputQuestions(
         nativeToolInput,
@@ -474,7 +476,7 @@ export function makeClaudePermissionCallbacks(ctx: ClaudeSessionContext) {
           requestKind: "user_input",
           questions,
         }),
-        settled?.subagent,
+        subagent,
       );
       const answers = yield* Deferred.make<ProviderUserInputAnswers, never>();
       yield* pendingRuntimeRequests.register(String(artifacts.request.id), {
@@ -523,7 +525,7 @@ export function makeClaudePermissionCallbacks(ctx: ClaudeSessionContext) {
 
     if (toolName === "ExitPlanMode") {
       const markdown = claudeProposedPlan(nativeToolInput);
-      if (markdown !== null && ctx.ops.heldToolUseIds(context).has(nativeRequestId)) {
+      if (markdown !== null && ctx.ops.heldToolUseIds(liveTurn).has(nativeRequestId)) {
         heldProposedPlansByToolUseId.set(nativeRequestId, markdown);
       } else if (markdown !== null) {
         yield* ctx.ops.emitClaudePlanProjection({
@@ -542,8 +544,8 @@ export function makeClaudePermissionCallbacks(ctx: ClaudeSessionContext) {
     }
 
     if (
-      context.input.runtimePolicy.interactionMode === "plan" &&
-      context.input.runtimePolicy.approvalPolicy === "never"
+      liveTurn.input.runtimePolicy.interactionMode === "plan" &&
+      liveTurn.input.runtimePolicy.approvalPolicy === "never"
     ) {
       return {
         behavior: "deny",
@@ -553,7 +555,7 @@ export function makeClaudePermissionCallbacks(ctx: ClaudeSessionContext) {
       } satisfies PermissionResult;
     }
 
-    if (!requiresClaudeApproval(context)) {
+    if (!requiresClaudeApproval(liveTurn)) {
       return {
         behavior: "allow",
         updatedInput: toolInput,
@@ -562,7 +564,7 @@ export function makeClaudePermissionCallbacks(ctx: ClaudeSessionContext) {
     }
 
     const activePermissionMode =
-      (yield* Ref.get(queryContext))?.permissionMode ?? context.queryPolicy.permissionMode;
+      (yield* Ref.get(queryContext))?.permissionMode ?? liveTurn.queryPolicy.permissionMode;
     const safetyReason = NodeUtil.stripVTControlCharacters(
       callbackOptions.decisionReason ?? "",
     ).trim();
@@ -600,12 +602,12 @@ export function makeClaudePermissionCallbacks(ctx: ClaudeSessionContext) {
         requestKind,
         prompt,
         presentation: claudeApprovalPresentation({
-          permissionMode: context.queryPolicy.permissionMode,
+          permissionMode: liveTurn.queryPolicy.permissionMode,
           prompt,
           callbackOptions,
         }),
       }),
-      settled?.subagent,
+      subagent,
     );
     const decision = yield* Deferred.make<ClaudeApprovalResponse, never>();
     yield* pendingRuntimeRequests.register(String(artifacts.request.id), {
@@ -645,7 +647,7 @@ export function makeClaudePermissionCallbacks(ctx: ClaudeSessionContext) {
       ...resolvedDecision,
       toolInput,
       toolUseID: callbackOptions.toolUseID,
-      managedCeiling: context.input.runtimePolicy.maxRuntimeMode !== undefined,
+      managedCeiling: liveTurn.input.runtimePolicy.maxRuntimeMode !== undefined,
       ...(callbackOptions.suggestions === undefined
         ? {}
         : { suggestions: callbackOptions.suggestions }),
@@ -662,9 +664,8 @@ export function makeClaudePermissionCallbacks(ctx: ClaudeSessionContext) {
     if (callbackOptions.signal.aborted) return { action: "cancel" } satisfies ElicitationResult;
     const acceptance = claudeMcpElicitationAcceptance(request);
     const active = yield* Ref.get(activeTurn);
-    const settled = active === null ? yield* settledClaudeSubagentRequester(ctx, {}) : null;
-    const context = active ?? settled?.context;
-    if (acceptance === undefined || context === undefined) {
+    const requester = yield* claudeElicitationRequester(ctx, request.serverName);
+    if (acceptance === undefined || requester === null) {
       yield* Effect.logWarning("Cancelled an MCP elicitation the approval card cannot answer.", {
         serverName: request.serverName,
         mode: request.mode,
@@ -675,6 +676,7 @@ export function makeClaudePermissionCallbacks(ctx: ClaudeSessionContext) {
       // request was dismissed and may be asked another way.
       return { action: "cancel" } satisfies ElicitationResult;
     }
+    const { context, subagent } = requester;
     // Hobotnica's own tools leave what they ask with the thread's MCP session while they wait.
     // A request is Hobotnica's when it is one of those, whatever a server calls itself.
     const ownRequest =
@@ -689,8 +691,8 @@ export function makeClaudePermissionCallbacks(ctx: ClaudeSessionContext) {
     }
     // The CLI waits on this answer, so a turn held for its prompt echo
     // must show its output now, as canUseTool does.
-    if (context.heldRootFrames.length > 0) {
-      yield* ctx.ops.releaseHeldRootFrames(context);
+    if (active !== null && active.heldRootFrames.length > 0) {
+      yield* ctx.ops.releaseHeldRootFrames(active);
     }
 
     // The SDK's requestId names this control request; Hobotnica allocates its own
@@ -714,7 +716,7 @@ export function makeClaudePermissionCallbacks(ctx: ClaudeSessionContext) {
                 (option) => option.decision !== "acceptForSession",
               ),
       }),
-      settled?.subagent,
+      subagent,
     );
     const decision = yield* Deferred.make<ClaudeApprovalResponse>();
     yield* pendingRuntimeRequests.register(String(artifacts.request.id), {

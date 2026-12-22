@@ -16,7 +16,6 @@ import {
 } from "@hobotnica/contracts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
-import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -1041,15 +1040,17 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
   );
 
   it.effect.skipIf(windowsHost)(
-    "replaces the shared settings.json whole while sessions start at once",
+    "prepares the shared profile one launch at a time and replaces settings.json only when it changes",
     () =>
       Effect.gen(function* () {
-        const sessions = 32;
+        const sessions = 8;
         const fs = yield* FileSystem.FileSystem;
-        const allWritten = yield* Deferred.make<void>();
         const isSettings = (file: string) => file.endsWith("/antigravity-acp/settings.json");
         const inPlaceWrites: Array<string> = [];
-        const seen: Array<string> = [];
+        // Browser preflights started by the time each launch reaches settings.json.
+        const preflightsAtSettings: Array<number> = [];
+        const preflights = () => launches?.filter((launch) => launch.args[0] === "-e").length ?? 0;
+        let launches: Effect.Success<ReturnType<typeof makeHarness>>["launches"] | undefined;
         let replacements = 0;
         const h = yield* makeHarness().pipe(
           Effect.provideService(FileSystem.FileSystem, {
@@ -1058,46 +1059,54 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
               if (isSettings(file)) inPlaceWrites.push(file);
               return fs.writeFileString(file, contents, options);
             },
-            // Every session has written its copy before the first one replaces the file.
-            rename: (from, to) =>
-              Effect.gen(function* () {
-                if (!isSettings(to)) return yield* fs.rename(from, to);
-                replacements += 1;
-                if (replacements === sessions) yield* Deferred.succeed(allWritten, undefined);
-                yield* Deferred.await(allWritten);
-                yield* fs.rename(from, to);
-                seen.push(yield* fs.readFileString(to));
-              }),
+            readFileString: (file, encoding) => {
+              if (isSettings(file)) preflightsAtSettings.push(preflights());
+              return fs.readFileString(file, encoding);
+            },
+            rename: (from, to) => {
+              if (isSettings(to)) replacements += 1;
+              return fs.rename(from, to);
+            },
           }),
         );
+        launches = h.launches;
         const modelSelection = { instanceId: h.instance.instanceId, model: "gemini-test-low" };
+        const openSession = (index: number) =>
+          Effect.gen(function* () {
+            const threadId = ThreadId.make(`thread-antigravity-settings-${index}`);
+            const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+              runtimeMode: "approval-required",
+              interactionMode: "default",
+              cwd: yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-ag-settings-" }),
+            });
+            const session = yield* h.instance.orchestrationAdapter.openSession({
+              threadId,
+              providerSessionId: ProviderSessionId.make(`session-antigravity-settings-${index}`),
+              modelSelection,
+              runtimePolicy,
+            });
+            yield* session.ensureThread({ threadId, modelSelection, runtimePolicy });
+          }).pipe(Effect.scoped);
         yield* Effect.forEach(
           Array.from({ length: sessions }, (_, index) => index),
-          (index) =>
-            Effect.gen(function* () {
-              const threadId = ThreadId.make(`thread-antigravity-settings-${index}`);
-              const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-                runtimeMode: "approval-required",
-                interactionMode: "default",
-                cwd: yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-ag-settings-" }),
-              });
-              const session = yield* h.instance.orchestrationAdapter.openSession({
-                threadId,
-                providerSessionId: ProviderSessionId.make(`session-antigravity-settings-${index}`),
-                modelSelection,
-                runtimePolicy,
-              });
-              yield* session.ensureThread({ threadId, modelSelection, runtimePolicy });
-            }).pipe(Effect.scoped),
+          openSession,
           { concurrency: "unbounded" },
         );
 
         const acpDirectory = h.path.join(h.profileDirectory, "antigravity-acp");
-        const settings = yield* fs.readFileString(h.path.join(acpDirectory, "settings.json"));
+        const settingsPath = h.path.join(acpDirectory, "settings.json");
+        const settings = yield* fs.readFileString(settingsPath);
         expect(JSON.parse(settings)).toEqual({ auth: { type: "oauth-personal" } });
-        expect(replacements).toBe(sessions);
+        expect(preflightsAtSettings).toEqual(
+          Array.from({ length: sessions }, (_, index) => index + 1),
+        );
+        expect(replacements).toBe(1);
+
+        yield* fs.writeFileString(settingsPath, "{}");
+        yield* openSession(sessions);
+        expect(yield* fs.readFileString(settingsPath)).toBe(settings);
+        expect(replacements).toBe(2);
         expect(inPlaceWrites).toEqual([]);
-        expect(new Set(seen)).toEqual(new Set([settings]));
         expect(
           (yield* fs.readDirectory(acpDirectory)).filter((name) =>
             name.startsWith("hobotnica-write-"),

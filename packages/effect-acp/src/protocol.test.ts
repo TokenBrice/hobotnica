@@ -16,7 +16,7 @@ import * as Ref from "effect/Ref";
 import * as TestClock from "effect/testing/TestClock";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
-import { it, assert, expect } from "@effect/vitest";
+import { it, assert, describe, expect } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 
 import * as AcpSchema from "./schema.ts";
@@ -397,6 +397,134 @@ it.layer(NodeServices.layer)("effect-acp protocol", (it) => {
       );
     }),
   );
+
+  describe("with unread notifications discarded", () => {
+    const makeDiscardingTransport = Effect.fnUntraced(function* (
+      onIncomingReaders?: (count: number) => Effect.Effect<void>,
+    ) {
+      const { stdio, input } = yield* makeInMemoryStdio();
+      const handled = yield* Queue.unbounded<number>();
+      const terminated = yield* Deferred.make<void>();
+      const readerCounts: Array<number> = [];
+      const transport = yield* AcpProtocol.makeAcpPatchedProtocol({
+        stdio,
+        serverRequestMethods: new Set(),
+        discardUnreadNotifications: true,
+        onNotification: (notification) =>
+          Queue.offer(handled, decodeIndex(notification.params).index).pipe(Effect.asVoid),
+        onTermination: () => Deferred.succeed(terminated, undefined).pipe(Effect.asVoid),
+        testHooks: {
+          onIncomingReaders: (count) =>
+            Effect.sync(() => readerCounts.push(count)).pipe(
+              Effect.andThen(onIncomingReaders?.(count) ?? Effect.void),
+            ),
+        },
+      });
+      const send = Effect.fnUntraced(function* (index: number) {
+        yield* Queue.offer(input, largeNotification(index, 1));
+        assert.equal(yield* Queue.take(handled), index);
+      });
+      const indexes = transport.incoming.pipe(
+        Stream.map((notification) => decodeIndex(notification.params).index),
+      );
+      return { input, terminated, readerCounts, send, indexes };
+    });
+
+    it.effect("gives a late reader nothing from before it, even while another lags", () =>
+      Effect.gen(function* () {
+        const { send, indexes, readerCounts } = yield* makeDiscardingTransport();
+        yield* send(0);
+        const entered = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const slow = yield* indexes.pipe(
+          Stream.tap((index) =>
+            index === 1
+              ? Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release)))
+              : Effect.void,
+          ),
+          Stream.take(4),
+          Stream.runCollect,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        yield* send(1);
+        yield* Deferred.await(entered);
+        yield* send(2);
+        yield* send(3);
+        const late = yield* indexes.pipe(
+          Stream.take(1),
+          Stream.runCollect,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        yield* send(4);
+        assert.deepEqual(yield* Fiber.join(late), [4]);
+        yield* Deferred.succeed(release, undefined);
+        assert.deepEqual(yield* Fiber.join(slow), [1, 2, 3, 4]);
+        assert.deepEqual(readerCounts, [1, 2, 1, 0]);
+      }),
+    );
+
+    it.effect("removes a reader interrupted while it subscribes", () =>
+      Effect.gen(function* () {
+        const subscribing = yield* Deferred.make<void>();
+        const resume = yield* Deferred.make<void>();
+        const { send, indexes, readerCounts } = yield* makeDiscardingTransport((count) =>
+          count === 1
+            ? Deferred.succeed(subscribing, undefined).pipe(Effect.andThen(Deferred.await(resume)))
+            : Effect.void,
+        );
+        const reader = yield* indexes.pipe(Stream.runDrain, Effect.forkScoped);
+        yield* Deferred.await(subscribing);
+        const interrupting = yield* Fiber.interrupt(reader).pipe(
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        assert.deepEqual(readerCounts, [1]);
+        yield* Deferred.succeed(resume, undefined);
+        yield* Fiber.join(interrupting);
+        assert.deepEqual(readerCounts, [1, 0]);
+
+        yield* send(1);
+        const next = yield* indexes.pipe(
+          Stream.take(1),
+          Stream.runCollect,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        yield* send(2);
+        assert.deepEqual(yield* Fiber.join(next), [2]);
+        assert.deepEqual(readerCounts, [1, 0, 1, 0]);
+      }),
+    );
+
+    it.effect("gives concurrent readers every notification, whichever leaves first", () =>
+      Effect.gen(function* () {
+        const { send, indexes, readerCounts } = yield* makeDiscardingTransport();
+        const read = (count: number) =>
+          indexes.pipe(
+            Stream.take(count),
+            Stream.runCollect,
+            Effect.forkScoped({ startImmediately: true }),
+          );
+        const short = yield* read(1);
+        const long = yield* read(3);
+        const interrupted = yield* read(3);
+        yield* send(1);
+        assert.deepEqual(yield* Fiber.join(short), [1]);
+        yield* send(2);
+        yield* Fiber.interrupt(interrupted);
+        yield* send(3);
+        assert.deepEqual(yield* Fiber.join(long), [1, 2, 3]);
+        assert.deepEqual(readerCounts, [1, 2, 3, 2, 1, 0]);
+      }),
+    );
+
+    it.effect("ends a reader that starts after the connection terminated", () =>
+      Effect.gen(function* () {
+        const { input, terminated, indexes } = yield* makeDiscardingTransport();
+        yield* Queue.end(input);
+        yield* Deferred.await(terminated);
+        assert.deepEqual(yield* Stream.runCollect(indexes), []);
+      }),
+    );
+  });
 
   it.effect("hands a notification that fails to decode to its handler before the next one", () =>
     Effect.gen(function* () {

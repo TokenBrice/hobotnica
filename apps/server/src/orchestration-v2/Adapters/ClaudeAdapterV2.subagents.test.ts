@@ -55,6 +55,7 @@ import {
   makeSubagentTaskStartedFrame,
   makeSubagentNotificationFrame,
 } from "./ClaudeAdapterV2.testkit.ts";
+import type { ClaudeAgentSdkQueryOptions } from "./claudeQueryRunner.ts";
 import { provideAdapterTestServices } from "./adapterTestServices.testkit.ts";
 
 vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => {
@@ -509,6 +510,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       // The first two processes exit only when the test ends their streams.
       const closeRequested = [yield* Deferred.make<void>(), yield* Deferred.make<void>()];
       const events: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+      let openedOptions: ClaudeAgentSdkQueryOptions | undefined;
       const adapter = yield* ClaudeAdapterV2.makeClaudeAdapterV2({
         instanceId: CLAUDE_DEFAULT_INSTANCE_ID,
         settings: DEFAULT_CLAUDE_SETTINGS,
@@ -521,8 +523,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         continuationRequests: { offer: () => Effect.void },
         queryRunner: makeStubClaudeQueryRunner({
           allocateSessionId: Effect.succeed(WAKE_NATIVE_SESSION),
-          open: () =>
+          open: (input) =>
             Effect.gen(function* () {
+              openedOptions = input.options;
               const sdkMessages = yield* Queue.unbounded<SDKMessage>();
               const closeSignal = closeRequested[processQueues.length];
               processQueues.push(sdkMessages);
@@ -633,6 +636,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         providerThread,
         processQueues,
         closeRequested,
+        events,
+        getOpenedOptions: () => openedOptions,
         changes,
         terminals,
         subagentStatus,
@@ -668,6 +673,47 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         "running",
         "the replacement process still runs its own subagent",
       );
+    }).pipe(provideAdapterTestServices),
+  );
+
+  it.effect("does not count a replaced process's subagent as a possible elicitation owner", () =>
+    Effect.gen(function* () {
+      const { runtime, events, changes, subagentStatus, getOpenedOptions } =
+        yield* stopRacedByReplacementTurn("raced-stop-elicitation");
+      assert.strictEqual(subagentStatus("raced-agent"), "running");
+      const own = events.findLast(
+        (event) =>
+          event.type === "subagent.updated" &&
+          event.subagent.nativeTaskRef?.nativeId === "own-agent",
+      );
+      const answer = yield* Effect.promise(() =>
+        getOpenedOptions()!.onElicitation!(
+          {
+            serverName: "deploys",
+            message: "Deploy web to production?",
+            mode: "form",
+            requestedSchema: { type: "object", properties: {} },
+          },
+          { signal: new AbortController().signal, requestId: "elicit-replacement" },
+        ),
+      ).pipe(Effect.forkScoped);
+      const cards = () =>
+        events.flatMap((event) =>
+          event.type === "node.updated" && event.node.kind === "approval_request"
+            ? [event.node]
+            : [],
+        );
+      const requests = () =>
+        events.flatMap((event) =>
+          event.type === "runtime_request.updated" ? [event.runtimeRequest] : [],
+        );
+      yield* changes.until(() => cards().length > 0 && requests().length > 0);
+      assert.strictEqual(
+        cards()[0]?.runId,
+        own?.type === "subagent.updated" ? own.subagent.runId : undefined,
+      );
+      yield* runtime.respondToRuntimeRequest({ requestId: requests()[0]!.id, decision: "accept" });
+      assert.deepEqual(yield* Fiber.join(answer), { action: "accept", content: {} });
     }).pipe(provideAdapterTestServices),
   );
 

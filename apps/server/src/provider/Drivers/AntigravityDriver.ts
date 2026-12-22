@@ -24,6 +24,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -225,15 +226,23 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
       );
 
     // Sessions of one instance share a profile, and a starting agent reads it while the next launch
-    // rewrites it. An in-place write would let that agent see a truncated settings.json.
+    // prepares it. An in-place write would let that agent see a truncated settings.json, and Windows
+    // refuses to replace a file that agent has open, so an unchanged file is left alone.
     const profileFileSystem: FileSystem.FileSystem = {
       ...fileSystem,
       writeFileString: (filePath, contents) =>
-        writeFileStringAtomically({ filePath, contents }).pipe(
+        fileSystem.readFileString(filePath).pipe(
+          Effect.orElseSucceed(() => undefined),
+          Effect.flatMap((current) =>
+            current === contents ? Effect.void : writeFileStringAtomically({ filePath, contents }),
+          ),
           Effect.provideService(FileSystem.FileSystem, fileSystem),
           Effect.provideService(Path.Path, path),
         ),
     };
+
+    // Preparing reads and rewrites the profile's rule-copy record, so launches take turns.
+    const profileLock = yield* Semaphore.make(1);
 
     const prepareSpawn = Effect.fn("AntigravityDriver.prepareSpawn")(function* (
       cwd: string,
@@ -271,6 +280,7 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
         userHome,
         tempDirectory: directories.runtimeTemp,
       }).pipe(
+        profileLock.withPermits(1),
         Effect.provideService(FileSystem.FileSystem, profileFileSystem),
         Effect.provideService(Path.Path, path),
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),

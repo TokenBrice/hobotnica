@@ -915,10 +915,10 @@ describe("ClaudeAdapterV2 background subagent requests after the root turn settl
         uuid: uuid(103),
       }),
     );
-    const ask = (agentID: string | undefined, toolUseID: string) =>
+    const ask = (agentID: string | undefined, toolUseID: string, toolName = "Bash") =>
       Effect.promise(() =>
         harness.getOpenedOptions()!.canUseTool!(
-          "Bash",
+          toolName,
           { command: "git log" },
           {
             signal: new AbortController().signal,
@@ -940,7 +940,46 @@ describe("ClaudeAdapterV2 background subagent requests after the root turn settl
           { signal: new AbortController().signal, requestId },
         ),
       );
-    return { harness, turnInput, launch, subagent, providerTurnId, finishSubagent, ask, elicit };
+    const answer = Effect.fnUntraced(function* (
+      asking: Effect.Effect<unknown>,
+      decision: ProviderApprovalDecision = "accept",
+    ) {
+      const reply = yield* asking.pipe(Effect.forkScoped);
+      const { runtimeRequest } = yield* Queue.take(harness.runtimeRequestReceipts);
+      yield* harness.runtime.respondToRuntimeRequest({ requestId: runtimeRequest.id, decision });
+      yield* Fiber.join(reply);
+      return runtimeRequest;
+    });
+    const cards = () =>
+      harness.events.filter((event) => event.type === "runtime_request.updated").length;
+    /** Starts the second turn, which stays active, and returns its provider turn. */
+    const startSecondTurn = Effect.fnUntraced(function* () {
+      yield* harness.runtime.startTurn(yield* turnInput(2));
+      return (yield* answer(ask(undefined, "toolu-second-root"))).providerTurnId;
+    });
+    const startSecondSubagent = harness
+      .offerAndWait(
+        makeSubagentTaskStartedFrame({
+          taskId: "agent-review",
+          toolUseId: "toolu-review",
+          uuid: uuid(105),
+        }),
+      )
+      .pipe(Effect.andThen(Queue.take(harness.subagentReceipts)));
+    return {
+      harness,
+      turnInput,
+      launch,
+      subagent,
+      providerTurnId,
+      finishSubagent,
+      ask,
+      elicit,
+      answer,
+      cards,
+      startSecondTurn,
+      startSecondSubagent,
+    };
   });
 
   it.effect("asks for a running subagent's tool in its child thread and returns the answer", () =>
@@ -1030,6 +1069,115 @@ describe("ClaudeAdapterV2 background subagent requests after the root turn settl
 
       yield* finishSubagent;
       assert.deepEqual(yield* elicit("elicit-2"), { action: "cancel" });
+    }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+
+  it.effect("keeps a subagent's request on its launching run while a later turn is active", () =>
+    Effect.gen(function* () {
+      const { harness, launch, subagent, providerTurnId, ask, answer, startSecondTurn } =
+        yield* settleWithSubagent();
+      const secondTurnId = yield* startSecondTurn();
+      assert.notEqual(secondTurnId, providerTurnId);
+
+      const named = yield* answer(ask("agent-audit", "toolu-named"));
+      assert.equal(named.providerTurnId, providerTurnId);
+      // The first request started this call in the child thread, so its id alone names the caller.
+      const byToolUse = yield* answer(ask(undefined, "toolu-named"));
+      assert.equal(byToolUse.providerTurnId, providerTurnId);
+      // Only a running subagent can have launched an agent this session never registered.
+      const nested = yield* answer(ask("agent-nested", "toolu-nested"));
+      assert.equal(nested.providerTurnId, providerTurnId);
+
+      const nodes = harness.events.flatMap((event) =>
+        event.type === "node.updated" && event.node.runtimeRequestId === named.id
+          ? [event.node]
+          : [],
+      );
+      assert.isAbove(nodes.length, 0);
+      for (const node of nodes) {
+        assert.deepInclude(node, {
+          runId: launch.runId,
+          rootNodeId: launch.rootNodeId,
+          providerTurnId,
+        });
+      }
+      for (const nativeId of ["toolu-named", "toolu-nested"]) {
+        const item = harness.events.find(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === nativeId,
+        );
+        assert.equal(
+          item?.type === "turn_item.updated" ? item.turnItem.threadId : undefined,
+          subagent.childThreadId,
+        );
+      }
+      const root = yield* answer(ask(undefined, "toolu-root"));
+      assert.equal(root.providerTurnId, secondTurnId);
+    }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+
+  it.effect("gives an elicitation to the turn with an open call to its server", () =>
+    Effect.gen(function* () {
+      const { providerTurnId, ask, elicit, answer, cards, startSecondTurn } =
+        yield* settleWithSubagent();
+      const secondTurnId = yield* startSecondTurn();
+
+      // The active turn and the earlier turn's subagent could both be asking.
+      const shown = cards();
+      assert.deepEqual(yield* elicit("elicit-unowned"), { action: "cancel" });
+      assert.equal(cards(), shown);
+
+      yield* answer(ask("agent-audit", "toolu-child-deploy", "mcp__deploys__ship"));
+      const child = yield* answer(elicit("elicit-child"));
+      assert.equal(child.providerTurnId, providerTurnId);
+
+      yield* answer(ask(undefined, "toolu-root-deploy", "mcp__deploys__ship"));
+      const contested = cards();
+      assert.deepEqual(yield* elicit("elicit-contested"), { action: "cancel" });
+      assert.equal(cards(), contested);
+      assert.notEqual(secondTurnId, providerTurnId);
+    }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+
+  it.effect("gives an elicitation to the active turn when that turn has the open call", () =>
+    Effect.gen(function* () {
+      const { ask, elicit, answer, startSecondTurn } = yield* settleWithSubagent();
+      const secondTurnId = yield* startSecondTurn();
+      yield* answer(ask(undefined, "toolu-root-deploy", "mcp__deploys__ship"));
+      const root = yield* answer(elicit("elicit-root"));
+      assert.equal(root.providerTurnId, secondTurnId);
+    }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+
+  it.effect("never guesses between running subagents of different turns", () =>
+    Effect.gen(function* () {
+      const {
+        harness,
+        finishSubagent,
+        ask,
+        elicit,
+        answer,
+        cards,
+        startSecondTurn,
+        startSecondSubagent,
+      } = yield* settleWithSubagent();
+      const secondTurnId = yield* startSecondTurn();
+      yield* startSecondSubagent;
+      const shown = cards();
+      assert.equal((yield* ask("agent-nested", "toolu-nested-active"))?.behavior, "deny");
+      yield* harness.offerAndWait(makeResultFrame({ uuid: uuid(106), result: "Still working." }));
+      yield* Queue.take(harness.terminalReceipts);
+
+      assert.equal((yield* ask("agent-nested", "toolu-nested-settled"))?.behavior, "deny");
+      assert.deepEqual(yield* elicit("elicit-ambiguous"), { action: "cancel" });
+      assert.equal(cards(), shown);
+
+      yield* finishSubagent;
+      const nested = yield* answer(ask("agent-nested", "toolu-nested-unique"));
+      assert.equal(nested.providerTurnId, secondTurnId);
+      const elicited = yield* answer(elicit("elicit-unique"));
+      assert.equal(elicited.providerTurnId, secondTurnId);
     }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 });

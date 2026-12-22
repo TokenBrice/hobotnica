@@ -90,17 +90,20 @@ export const mergeClaudeProcessEnvironment = Effect.fn("mergeClaudeProcessEnviro
     : environment;
 });
 
+/** Where an administrator's managed-mcp.json lives; Claude Code fixes one path per platform. */
+export const claudeManagedMcpConfigPath = (platform: NodeJS.Platform) =>
+  platform === "darwin"
+    ? "/Library/Application Support/ClaudeCode/managed-mcp.json"
+    : platform === "win32"
+      ? "C:\\Program Files\\ClaudeCode\\managed-mcp.json"
+      : "/etc/claude-code/managed-mcp.json";
+
 /** managed-mcp.json excludes other MCP config and forbids --strict-mcp-config; omit the flag when present. */
 export const hasClaudeManagedMcpConfig = Effect.fn("hasClaudeManagedMcpConfig")(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
-  const platform = yield* HostProcess.Platform;
-  const managedMcpConfigPath =
-    platform === "darwin"
-      ? "/Library/Application Support/ClaudeCode/managed-mcp.json"
-      : platform === "win32"
-        ? "C:\\Program Files\\ClaudeCode\\managed-mcp.json"
-        : "/etc/claude-code/managed-mcp.json";
-  return yield* fileSystem.exists(managedMcpConfigPath).pipe(Effect.orElseSucceed(() => false));
+  return yield* fileSystem
+    .exists(claudeManagedMcpConfigPath(yield* HostProcess.Platform))
+    .pipe(Effect.orElseSucceed(() => false));
 });
 
 // A worktree's .git file points at <main>/.git/worktrees/<name>, whose commondir leads back to

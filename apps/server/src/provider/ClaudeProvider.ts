@@ -50,6 +50,7 @@ import {
 } from "@hobotnica/provider-core/server/snapshotProbe";
 import { resolveClaudeSdkExecutablePath } from "./Drivers/ClaudeExecutable.ts";
 import {
+  claudeManagedMcpConfigPath,
   claudeSignedOutMessage,
   hasClaudeManagedMcpConfig,
   makeClaudeEnvironment,
@@ -276,27 +277,34 @@ const decodeManagedMcpConfig = Schema.decodeEffect(
   ),
 );
 
-// The same file hasClaudeManagedMcpConfig checks for.
-const claudeManagedMcpConfigPath = (platform: NodeJS.Platform) =>
-  platform === "darwin"
-    ? "/Library/Application Support/ClaudeCode/managed-mcp.json"
-    : platform === "win32"
-      ? "C:\\Program Files\\ClaudeCode\\managed-mcp.json"
-      : "/etc/claude-code/managed-mcp.json";
+/**
+ * The servers of an existing managed-mcp.json cannot be named, so a probe could start them: Claude
+ * refuses strict mode beside that file. The file can hold credentials, so no cause is kept.
+ */
+class ClaudeManagedMcpConfigError extends Schema.TaggedError<ClaudeManagedMcpConfigError>()(
+  "ClaudeManagedMcpConfigError",
+  { reason: Schema.Literals(["unreadable", "malformed", "rejectedServerName"]) },
+) {
+  override get message(): string {
+    return "Skipped the Claude account check because the managed-mcp.json servers could not be denied.";
+  }
+}
 
 const readClaudeManagedMcpServerNames = Effect.fn("readClaudeManagedMcpServerNames")(function* () {
   if (!(yield* hasClaudeManagedMcpConfig())) return undefined;
   const fileSystem = yield* FileSystem.FileSystem;
-  return yield* fileSystem
+  const contents = yield* fileSystem
     .readFileString(claudeManagedMcpConfigPath(yield* HostProcess.Platform))
-    .pipe(
-      Effect.flatMap(decodeManagedMcpConfig),
-      // Claude rejects a denylist entry with a blank or padded name.
-      Effect.map(({ mcpServers }) =>
-        Object.keys(mcpServers).filter((name) => name !== "" && name === name.trim()),
-      ),
-      Effect.orElseSucceed((): ReadonlyArray<string> => []),
-    );
+    .pipe(Effect.mapError(() => new ClaudeManagedMcpConfigError({ reason: "unreadable" })));
+  const { mcpServers } = yield* decodeManagedMcpConfig(contents.replace(/^\uFEFF/u, "")).pipe(
+    Effect.mapError(() => new ClaudeManagedMcpConfigError({ reason: "malformed" })),
+  );
+  const names = Object.keys(mcpServers);
+  // Claude rejects a denylist entry with a blank or padded name.
+  if (names.some((name) => name === "" || name !== name.trim())) {
+    return yield* new ClaudeManagedMcpConfigError({ reason: "rejectedServerName" });
+  }
+  return names;
 });
 
 export function buildClaudeCapabilitiesProbeQueryOptions(input: {
@@ -652,7 +660,9 @@ const probeClaudeCapabilities = (
     ),
     Effect.onError(() => abortProbe),
     Effect.tapError((error) =>
-      Effect.logWarning("Claude capability probe failed.", { errorTag: error._tag }),
+      error._tag === "ClaudeManagedMcpConfigError"
+        ? Effect.logWarning(error.message, { reason: error.reason })
+        : Effect.logWarning("Claude capability probe failed.", { errorTag: error._tag }),
     ),
   );
 };
@@ -700,7 +710,11 @@ export const probeClaudeWorkspaceSnapshot = Effect.fn("probeClaudeWorkspaceSnaps
       COMPACT_SLASH_COMMAND,
       ...(capabilities?.slashCommands ?? []),
     ]),
-    slashCommandsPending: cwdExists && !capabilities,
+    // A skipped probe stays skipped until an administrator fixes managed-mcp.json.
+    slashCommandsPending:
+      probeResult !== undefined &&
+      Result.isFailure(probeResult) &&
+      probeResult.failure._tag !== "ClaudeManagedMcpConfigError",
   };
 });
 
@@ -861,7 +875,9 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
         message: probeFailure
           ? Cause.isTimeoutError(probeFailure)
             ? `Timed out after ${resolveProviderProbeTimeoutMs("claude", CAPABILITIES_PROBE_TIMEOUT_MS, resolvedEnvironment) / 1_000}s while checking Claude account status.`
-            : "Claude Agent CLI failed while checking account status."
+            : probeFailure._tag === "ClaudeManagedMcpConfigError"
+              ? probeFailure.message
+              : "Claude Agent CLI failed while checking account status."
           : "Could not verify Claude authentication status from initialization result.",
       },
     });

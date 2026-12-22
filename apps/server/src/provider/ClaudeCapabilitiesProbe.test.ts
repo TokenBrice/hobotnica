@@ -6,6 +6,9 @@ import { assert, it } from "@effect/vitest";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
+import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -48,7 +51,10 @@ it("starts no MCP server, with or without an administrator's managed-mcp.json", 
   assert.equal(managed.env?.ENABLE_CLAUDEAI_MCP_SERVERS, "false");
 });
 
-it.effect("denies the servers named in managed-mcp.json when it probes", () =>
+it.effect.each([
+  { name: "a plain file", contents: '{"mcpServers":{"corp":{"command":"corp-mcp"}}}' },
+  { name: "a byte order mark", contents: '\uFEFF{"mcpServers":{"corp":{"command":"corp-mcp"}}}' },
+])("denies the servers named in managed-mcp.json when it probes: $name", ({ contents }) =>
   Effect.gen(function* () {
     let settings: unknown;
     const query = vi.spyOn(ClaudeSdk, "query").mockImplementation(({ options }) => {
@@ -72,7 +78,7 @@ it.effect("denies the servers named in managed-mcp.json when it probes", () =>
         exists: (file) => (isManagedConfig(file) ? Effect.succeed(true) : fileSystem.exists(file)),
         readFileString: (file, encoding) =>
           isManagedConfig(file)
-            ? Effect.succeed('{"mcpServers":{"corp":{"command":"corp-mcp"}}}')
+            ? Effect.succeed(contents)
             : fileSystem.readFileString(file, encoding),
       }),
     );
@@ -81,6 +87,82 @@ it.effect("denies the servers named in managed-mcp.json when it probes", () =>
       deniedMcpServers: [{ serverName: "corp" }],
     });
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect.each([
+  { reason: "unreadable", contents: undefined },
+  { reason: "malformed", contents: '{"mcpServers":{"corp":{"command":"corp-secret"}' },
+  { reason: "malformed", contents: '{"servers":{"corp":{"command":"corp-secret"}}}' },
+  { reason: "rejectedServerName", contents: '{"mcpServers":{"corp":{}," wiki":{}}}' },
+  { reason: "rejectedServerName", contents: '{"mcpServers":{"corp":{},"":{}}}' },
+] as const)(
+  "skips the probe when managed-mcp.json is $reason: $contents",
+  ({ reason, contents }) => {
+    const warnings: Array<unknown> = [];
+    return Effect.gen(function* () {
+      const query = vi.spyOn(ClaudeSdk, "query").mockImplementation(() => {
+        throw new Error("The probe must not start Claude.");
+      });
+      query.mockClear();
+      yield* Effect.addFinalizer(() => Effect.sync(() => query.mockRestore()));
+      const fileSystem = yield* FileSystem.FileSystem;
+      const directory = yield* fileSystem.makeTempDirectoryScoped();
+      const isManagedConfig = (file: string) => file.endsWith("managed-mcp.json");
+      const settings = yield* decodeClaudeSettings({ binaryPath: "claude" });
+      const environment = {
+        PATH: (yield* HostProcess.Environment).PATH,
+        CLAUDE_CONFIG_DIR: directory,
+      };
+      const managedFileSystem: FileSystem.FileSystem = {
+        ...fileSystem,
+        exists: (file) => (isManagedConfig(file) ? Effect.succeed(true) : fileSystem.exists(file)),
+        readFileString: (file, encoding) =>
+          !isManagedConfig(file)
+            ? fileSystem.readFileString(file, encoding)
+            : contents === undefined
+              ? Effect.fail(
+                  PlatformError.systemError({
+                    _tag: "PermissionDenied",
+                    module: "FileSystem",
+                    method: "readFileString",
+                  }),
+                )
+              : Effect.succeed(contents),
+      };
+      const managed = Effect.provideService(FileSystem.FileSystem, managedFileSystem);
+
+      const failure = yield* probeClaudeCapabilities(settings, environment).pipe(
+        managed,
+        Effect.flip,
+      );
+      assert.deepInclude(failure, { _tag: "ClaudeManagedMcpConfigError", reason });
+      assert.lengthOf(warnings, 1);
+      assert.include(JSON.stringify(warnings), reason);
+      assert.notInclude(JSON.stringify(warnings), "corp-secret");
+
+      // Pending would make clients rescan until an administrator fixes the file.
+      const snapshot = yield* probeClaudeWorkspaceSnapshot(
+        settings,
+        { skills: [], slashCommands: [] } as unknown as ServerProvider,
+        directory,
+        environment,
+      ).pipe(managed);
+      assert.strictEqual(snapshot.slashCommandsPending, false);
+      assert.equal(query.mock.calls.length, 0);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.merge(
+          NodeServices.layer,
+          Logger.layer([
+            Logger.make(({ logLevel, message }) => {
+              if (logLevel === "Warn") warnings.push(message);
+            }),
+          ]),
+        ),
+      ),
+    );
+  },
 );
 
 // A shell trampoline would not do: dash drops the exported function, and the launcher exits 127.
