@@ -203,6 +203,26 @@ it("tells the user to sign in only when an ACP agent answers auth_required", () 
   assert.isUndefined(knownProviderFailureMessage(sessionOpenFailure(-32603)));
 });
 
+it("keeps a request error's JSON-RPC code, but not exit codes or its text", () => {
+  const code = (cause: unknown, explicit?: string) =>
+    makeProviderFailure({ cause, ...(explicit === undefined ? {} : { code: explicit }) }).code;
+  const rateLimited = { _tag: "AcpRequestError", code: -32003, errorMessage: "Private agent text" };
+  const wrapped = Cause.fail({ _tag: "ProviderAdapterTurnStartError", cause: rateLimited });
+
+  assert.equal(code(rateLimited), "-32003");
+  assert.equal(code(wrapped), "-32003");
+  assert.equal(code({ _tag: "CodexAppServerRequestError", code: -32600 }), "-32600");
+  assert.equal(code(rateLimited, "429"), "429");
+  assert.notInclude(makeProviderFailure({ cause: wrapped }).message, "Private agent text");
+
+  assert.isNull(code({ _tag: "AcpProcessExitedError", code: 1 }));
+  assert.isNull(code({ _tag: "AcpRequestError", code: Number.NaN }));
+  assert.isNull(code({ code: -32003 }));
+  const cyclic: { cause?: unknown } = {};
+  cyclic.cause = cyclic;
+  assert.isNull(code(cyclic));
+});
+
 it("keeps unrecognized reasons and provider text out of category messages", () => {
   for (const cause of [
     "Private launch command",

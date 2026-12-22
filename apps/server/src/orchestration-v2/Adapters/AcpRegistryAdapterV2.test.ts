@@ -2600,7 +2600,7 @@ describe("AcpRegistryAdapterV2", () => {
       }).pipe(Effect.provide(layerGlmTest), Effect.scoped),
     );
 
-    it.effect("retires a silent GLM prompt after 15 minutes, paused while a tool runs", () =>
+    it.effect("retires any agent's silent prompt after 15 minutes, paused while a tool runs", () =>
       Effect.gen(function* () {
         const glm = yield* (yield* makeGlmAdapter("glm-a")).open("a");
         yield* glm.startTurn;
@@ -2645,8 +2645,13 @@ describe("AcpRegistryAdapterV2", () => {
         const other = yield* (yield* makeGlmAdapter("other", OTHER_SETTINGS)).open("other");
         yield* other.startTurn;
         yield* other.takePromptId;
-        yield* TestClock.adjust("1 hour");
+        yield* TestClock.adjust("14 minutes");
         assert.isFalse(yield* other.pendingTerminal);
+        yield* TestClock.adjust("1 minute");
+        assert.include(
+          (yield* other.terminal).failure?.message ?? "",
+          "The agent sent nothing for 15 minutes",
+        );
       }).pipe(Effect.provide(layerGlmTest), Effect.scoped),
     );
   });

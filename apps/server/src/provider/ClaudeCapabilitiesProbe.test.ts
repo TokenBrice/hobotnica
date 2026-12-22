@@ -22,21 +22,66 @@ const hostPath = process.env.PATH;
 
 const decodeClaudeSettings = Schema.decodeEffect(ClaudeSettings);
 
-it("drops strict MCP mode, and only that, next to an administrator's managed-mcp.json", () => {
-  const options = buildClaudeCapabilitiesProbeQueryOptions({
+const probeOptions = (managedMcpServerNames: ReadonlyArray<string> | undefined) =>
+  buildClaudeCapabilitiesProbeQueryOptions({
     executablePath: "/usr/bin/claude",
     abortController: new AbortController(),
     environment: { HOME: "/home/user" },
     cwd: undefined,
-    managedMcpConfig: true,
+    managedMcpServerNames,
     spawnVia: undefined,
   });
 
+it("starts no MCP server, with or without an administrator's managed-mcp.json", () => {
+  const plain = probeOptions(undefined);
+  assert.equal(plain.strictMcpConfig, true);
+  assert.deepEqual(plain.settings, { disableAllHooks: true });
+
+  const managed = probeOptions(["corp", "wiki"]);
   // Claude exits before initializing when handed --strict-mcp-config here.
-  assert.equal(options.strictMcpConfig, undefined);
-  assert.deepEqual(options.mcpServers, {});
-  assert.equal(options.env?.ENABLE_CLAUDEAI_MCP_SERVERS, "false");
+  assert.equal(managed.strictMcpConfig, undefined);
+  assert.deepEqual(managed.settings, {
+    disableAllHooks: true,
+    deniedMcpServers: [{ serverName: "corp" }, { serverName: "wiki" }],
+  });
+  assert.deepEqual(managed.mcpServers, {});
+  assert.equal(managed.env?.ENABLE_CLAUDEAI_MCP_SERVERS, "false");
 });
+
+it.effect("denies the servers named in managed-mcp.json when it probes", () =>
+  Effect.gen(function* () {
+    let settings: unknown;
+    const query = vi.spyOn(ClaudeSdk, "query").mockImplementation(({ options }) => {
+      settings = options?.settings;
+      return {
+        initializationResult: async () => ({ account: {}, commands: [], models: [] }),
+        usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: () =>
+          new Promise((_, reject) => reject(new Error("usage unavailable"))),
+      } as unknown as ReturnType<typeof ClaudeSdk.query>;
+    });
+    yield* Effect.addFinalizer(() => Effect.sync(() => query.mockRestore()));
+    const fileSystem = yield* FileSystem.FileSystem;
+    const configDir = yield* fileSystem.makeTempDirectoryScoped();
+    const isManagedConfig = (file: string) => file.endsWith("managed-mcp.json");
+    yield* probeClaudeCapabilities(yield* decodeClaudeSettings({ binaryPath: "claude" }), {
+      PATH: (yield* HostProcess.Environment).PATH,
+      CLAUDE_CONFIG_DIR: configDir,
+    }).pipe(
+      Effect.provideService(FileSystem.FileSystem, {
+        ...fileSystem,
+        exists: (file) => (isManagedConfig(file) ? Effect.succeed(true) : fileSystem.exists(file)),
+        readFileString: (file, encoding) =>
+          isManagedConfig(file)
+            ? Effect.succeed('{"mcpServers":{"corp":{"command":"corp-mcp"}}}')
+            : fileSystem.readFileString(file, encoding),
+      }),
+    );
+    assert.deepEqual(settings, {
+      disableAllHooks: true,
+      deniedMcpServers: [{ serverName: "corp" }],
+    });
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
 
 // A shell trampoline would not do: dash drops the exported function, and the launcher exits 127.
 it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(

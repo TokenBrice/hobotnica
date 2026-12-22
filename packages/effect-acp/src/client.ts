@@ -2,6 +2,7 @@ import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as ErrorReporter from "effect/ErrorReporter";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -28,6 +29,27 @@ import {
   runHandler,
 } from "./_internal/shared.ts";
 import { makeChildStdio, makeTerminationError } from "./_internal/stdio.ts";
+
+// Sign-in can wait for the user's browser. Longer than the five minutes a sign-in flow gets.
+const AUTHENTICATE_TIMEOUT = "10 minutes";
+
+const boundAuthenticate =
+  (method: string) =>
+  <A>(effect: Effect.Effect<A, AcpError.AcpError>): Effect.Effect<A, AcpError.AcpError> =>
+    effect.pipe(
+      Effect.timeoutOrElse({
+        duration: AUTHENTICATE_TIMEOUT,
+        orElse: () =>
+          Effect.fail(
+            new AcpError.AcpTransportError({
+              operation: "call-rpc",
+              method,
+              detail: `${method} timed out waiting for RPC response`,
+              cause: undefined,
+            }),
+          ),
+      }),
+    );
 
 const decodeElicitationRequest = Schema.decodeUnknownEffect(
   Schema.Union([AcpSchemaV2.CreateElicitationRequest, AcpSchemaV1.CreateElicitationRequest]),
@@ -62,9 +84,9 @@ export interface AcpClientOptions {
 
 type AcpClientRaw = {
   /**
-   * Inbound notifications. Unread ones are kept best-effort: the newest 32 whose
-   * JSON lines fit in 16Mi characters, always including the latest. Ends with the
-   * connection.
+   * Inbound notifications from the moment this stream starts; earlier ones are dropped,
+   * not kept. While it runs, unread ones are kept best-effort: the newest 32 whose JSON
+   * lines fit in 16Mi characters, always including the latest. Ends with the connection.
    */
   readonly notifications: Stream.Stream<AcpProtocol.AcpIncomingNotification>;
   readonly request: (method: string, payload: unknown) => Effect.Effect<unknown, AcpError.AcpError>;
@@ -936,6 +958,28 @@ export const make = Effect.fn("effect-acp/AcpClient.make")(function* (
     onExtRequest: dispatchExtRequest,
   });
 
+  // The transport keeps up to 16Mi characters of unread notifications per process, so discard
+  // them while nobody reads `raw.notifications`.
+  const scope = yield* Effect.scope;
+  const discardRawNotifications = transport.incoming.pipe(Stream.runDrain, Effect.forkIn(scope));
+  let rawNotificationReaders = 0;
+  let rawNotificationDrain: Fiber.Fiber<void> | undefined = yield* discardRawNotifications;
+  const rawNotifications = Stream.unwrap(
+    Effect.acquireRelease(
+      Effect.suspend(() => {
+        rawNotificationReaders += 1;
+        const drain = rawNotificationDrain;
+        rawNotificationDrain = undefined;
+        return drain === undefined ? Effect.void : Fiber.interrupt(drain);
+      }),
+      () =>
+        Effect.gen(function* () {
+          rawNotificationReaders -= 1;
+          if (rawNotificationReaders === 0) rawNotificationDrain = yield* discardRawNotifications;
+        }),
+    ).pipe(Effect.as(transport.incoming)),
+  );
+
   const requestContext = (
     requestId: RpcMessage.RequestId,
     method: string,
@@ -1098,7 +1142,7 @@ export const make = Effect.fn("effect-acp/AcpClient.make")(function* (
 
   return AcpClient.of({
     raw: {
-      notifications: transport.incoming,
+      notifications: rawNotifications,
       request: transport.request,
       notify: transport.notify,
     },
@@ -1130,8 +1174,10 @@ export const make = Effect.fn("effect-acp/AcpClient.make")(function* (
           ? callRpc(
               AcpRpcs.V1_AGENT_METHODS.authenticate,
               rpc[AcpRpcs.V1_AGENT_METHODS.authenticate](payload),
-            )
-          : callRpc(AGENT_METHODS.auth_login, rpc[AGENT_METHODS.auth_login](payload)),
+            ).pipe(boundAuthenticate(AcpRpcs.V1_AGENT_METHODS.authenticate))
+          : callRpc(AGENT_METHODS.auth_login, rpc[AGENT_METHODS.auth_login](payload)).pipe(
+              boundAuthenticate(AGENT_METHODS.auth_login),
+            ),
       logout: (payload) =>
         negotiatedProtocolGeneration === 1
           ? callRpc(AcpRpcs.V1_AGENT_METHODS.logout, rpc[AcpRpcs.V1_AGENT_METHODS.logout](payload))

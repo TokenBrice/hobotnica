@@ -224,6 +224,17 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
         Effect.map((catalog) => stampIdentity(ModelCatalog.applyModelCatalog(draft, catalog))),
       );
 
+    // Sessions of one instance share a profile, and a starting agent reads it while the next launch
+    // rewrites it. An in-place write would let that agent see a truncated settings.json.
+    const profileFileSystem: FileSystem.FileSystem = {
+      ...fileSystem,
+      writeFileString: (filePath, contents) =>
+        writeFileStringAtomically({ filePath, contents }).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+        ),
+    };
+
     const prepareSpawn = Effect.fn("AntigravityDriver.prepareSpawn")(function* (
       cwd: string,
       baseEnv: NodeJS.ProcessEnv,
@@ -260,7 +271,7 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
         userHome,
         tempDirectory: directories.runtimeTemp,
       }).pipe(
-        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(FileSystem.FileSystem, profileFileSystem),
         Effect.provideService(Path.Path, path),
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         Effect.mapError((cause) =>

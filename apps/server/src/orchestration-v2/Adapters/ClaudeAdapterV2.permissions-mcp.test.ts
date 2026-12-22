@@ -91,6 +91,8 @@ import {
   WAKE_NATIVE_SESSION,
   claudeSdkFrame,
   makeAssistantTextFrame,
+  makeSubagentNotificationFrame,
+  makeSubagentTaskStartedFrame,
   makeResultFrame,
   makeWakeHarnessWithOptions,
   makeWakeHarness,
@@ -868,6 +870,167 @@ describe("ClaudeAdapterV2 MCP credential channel", () => {
       assert.notInclude(spawned, "--mcp-config");
       assert.notInclude(spawned, "dummy-mcp-credential");
     }),
+  );
+});
+
+describe("ClaudeAdapterV2 background subagent requests after the root turn settles", () => {
+  const uuid = (suffix: number) => `00000000-0000-4000-8000-000000009${suffix}`;
+
+  const settleWithSubagent = Effect.fn("settleWithSubagent")(function* () {
+    const harness = yield* makeWakeHarness;
+    const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      cwd: "/workspace",
+    });
+    const turnInput = Effect.fnUntraced(function* (ordinal: number) {
+      return makeClaudeTestTurnInput({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        now: yield* DateTime.now,
+        attemptId: RunAttemptId.make(`attempt-background-ask-${ordinal}`),
+        text: "Audit in the background.",
+        attachments: [],
+        runtimePolicy,
+        providerTurnOrdinal: ordinal,
+      });
+    });
+    const launch = yield* turnInput(1);
+    yield* harness.runtime.startTurn(launch);
+    yield* harness.offerAndWait(
+      makeSubagentTaskStartedFrame({
+        taskId: "agent-audit",
+        toolUseId: "toolu-audit",
+        uuid: uuid(101),
+      }),
+    );
+    const { subagent } = yield* Queue.take(harness.subagentReceipts);
+    yield* harness.offerAndWait(makeResultFrame({ uuid: uuid(102), result: "Working." }));
+    const { providerTurnId } = yield* Queue.take(harness.terminalReceipts);
+    const finishSubagent = harness.offerAndWait(
+      makeSubagentNotificationFrame({
+        taskId: "agent-audit",
+        toolUseId: "toolu-audit",
+        summary: "Audited.",
+        uuid: uuid(103),
+      }),
+    );
+    const ask = (agentID: string | undefined, toolUseID: string) =>
+      Effect.promise(() =>
+        harness.getOpenedOptions()!.canUseTool!(
+          "Bash",
+          { command: "git log" },
+          {
+            signal: new AbortController().signal,
+            toolUseID,
+            requestId: `request-${toolUseID}`,
+            ...(agentID === undefined ? {} : { agentID }),
+          },
+        ),
+      );
+    const elicit = (requestId: string) =>
+      Effect.promise(() =>
+        harness.getOpenedOptions()!.onElicitation!(
+          {
+            serverName: "deploys",
+            message: "Deploy web to production?",
+            mode: "form",
+            requestedSchema: { type: "object", properties: {} },
+          },
+          { signal: new AbortController().signal, requestId },
+        ),
+      );
+    return { harness, turnInput, launch, subagent, providerTurnId, finishSubagent, ask, elicit };
+  });
+
+  it.effect("asks for a running subagent's tool in its child thread and returns the answer", () =>
+    Effect.gen(function* () {
+      const { harness, launch, subagent, providerTurnId, ask } = yield* settleWithSubagent();
+      const answer = yield* ask("agent-audit", "toolu-child-bash").pipe(Effect.forkScoped);
+      const { runtimeRequest } = yield* Queue.take(harness.runtimeRequestReceipts);
+      assert.equal(runtimeRequest.status, "pending");
+      assert.equal(runtimeRequest.kind, "command");
+      assert.equal(runtimeRequest.providerTurnId, providerTurnId);
+      yield* harness.runtime.respondToRuntimeRequest({
+        requestId: runtimeRequest.id,
+        decision: "accept",
+      });
+      assert.equal((yield* Fiber.join(answer))?.behavior, "allow");
+
+      const items = harness.events.flatMap((event) =>
+        event.type === "turn_item.updated" ? [event.turnItem] : [],
+      );
+      assert.equal(
+        items.find((item) => item.nativeItemRef?.nativeId === "toolu-child-bash")?.threadId,
+        subagent.childThreadId,
+      );
+      assert.deepInclude(
+        items.find((item) => item.type === "approval_request"),
+        { threadId: harness.threadId, runId: launch.runId, prompt: "git log" },
+      );
+    }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+
+  it.effect("keeps a request on the launching run after a later turn settles", () =>
+    Effect.gen(function* () {
+      const { harness, turnInput, launch, providerTurnId, ask } = yield* settleWithSubagent();
+      const later = yield* turnInput(2);
+      yield* harness.runtime.startTurn(later);
+      yield* harness.offerAndWait(makeResultFrame({ uuid: uuid(104), result: "Still working." }));
+      assert.notEqual((yield* Queue.take(harness.terminalReceipts)).providerTurnId, providerTurnId);
+
+      yield* ask("agent-audit", "toolu-later-bash").pipe(Effect.forkScoped);
+      const { runtimeRequest } = yield* Queue.take(harness.runtimeRequestReceipts);
+      assert.equal(runtimeRequest.providerTurnId, providerTurnId);
+      const node = harness.events.findLast(
+        (event) => event.type === "node.updated" && event.node.kind === "approval_request",
+      );
+      assert.deepInclude(node?.type === "node.updated" ? node.node : undefined, {
+        runId: launch.runId,
+        rootNodeId: launch.rootNodeId,
+        providerTurnId,
+      });
+    }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+
+  it.effect("asks for a nested agent, and denies the root and finished subagents", () =>
+    Effect.gen(function* () {
+      const { harness, finishSubagent, ask } = yield* settleWithSubagent();
+      const nested = yield* ask("agent-nested", "toolu-nested").pipe(Effect.forkScoped);
+      const { runtimeRequest } = yield* Queue.take(harness.runtimeRequestReceipts);
+      yield* harness.runtime.respondToRuntimeRequest({
+        requestId: runtimeRequest.id,
+        decision: "decline",
+      });
+      assert.equal((yield* Fiber.join(nested))?.behavior, "deny");
+      const cards = () =>
+        harness.events.filter((event) => event.type === "runtime_request.updated").length;
+      const shown = cards();
+
+      assert.equal((yield* ask(undefined, "toolu-root"))?.behavior, "deny");
+      yield* finishSubagent;
+      assert.equal((yield* ask("agent-audit", "toolu-late"))?.behavior, "deny");
+      assert.equal((yield* ask("agent-nested", "toolu-orphan"))?.behavior, "deny");
+      assert.equal(cards(), shown);
+    }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+
+  it.effect("shows an MCP elicitation only while a subagent runs", () =>
+    Effect.gen(function* () {
+      const { harness, providerTurnId, finishSubagent, elicit } = yield* settleWithSubagent();
+      const answer = yield* elicit("elicit-1").pipe(Effect.forkScoped);
+      const { runtimeRequest } = yield* Queue.take(harness.runtimeRequestReceipts);
+      assert.equal(runtimeRequest.kind, "mcp-elicitation");
+      assert.equal(runtimeRequest.providerTurnId, providerTurnId);
+      yield* harness.runtime.respondToRuntimeRequest({
+        requestId: runtimeRequest.id,
+        decision: "accept",
+      });
+      assert.deepEqual(yield* Fiber.join(answer), { action: "accept", content: {} });
+
+      yield* finishSubagent;
+      assert.deepEqual(yield* elicit("elicit-2"), { action: "cancel" });
+    }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 });
 

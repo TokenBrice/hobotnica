@@ -27,6 +27,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Schedule from "effect/Schedule";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -54,6 +55,11 @@ import {
   ClaudeMcpRegistrationTimeoutError,
   queryRunnerError,
 } from "./claudeQueryErrors.ts";
+import {
+  customClaudeConfigDir,
+  readClaudeSessionTail,
+  readClaudeSubagentMessages,
+} from "./claudeTranscriptFiles.ts";
 import {
   spawnClaudeProcessGroup,
   parseClaudeProcessTable,
@@ -205,6 +211,8 @@ export interface ClaudeAgentSdkSubagentLookupInput {
   readonly sessionId: string;
   readonly agentId: string;
   readonly dir: string | null;
+  /** The instance's own Claude home; the SDK would read the server's. */
+  readonly configDir?: string | undefined;
   readonly threadId: ThreadId;
   readonly providerSessionId: OrchestrationV2ProviderSession["id"];
 }
@@ -497,16 +505,16 @@ const decodeClaudeHistoryFork = Schema.decodeUnknownEffect(
   ),
 );
 
+const ClaudeHistoryRows = Schema.Array(
+  Schema.Struct({
+    type: Schema.String,
+    uuid: Schema.String,
+    message: Schema.Struct({ content: Schema.Unknown, model: Schema.optional(Schema.Unknown) }),
+  }),
+);
+const decodeClaudeHistoryRows = Schema.decodeUnknownEffect(ClaudeHistoryRows);
 const decodeClaudeHistoryMessages = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(
-    Schema.Array(
-      Schema.Struct({
-        type: Schema.String,
-        uuid: Schema.String,
-        message: Schema.Struct({ content: Schema.Unknown, model: Schema.optional(Schema.Unknown) }),
-      }),
-    ),
-  ),
+  Schema.fromJsonString(ClaudeHistoryRows),
 );
 
 export interface ClaudeHistoryMessage {
@@ -660,6 +668,7 @@ export const layerQueryRunner: Layer.Layer<
   never,
   | ChildProcessSpawner.ChildProcessSpawner
   | SecureRandom.SecureRandom
+  | FileSystem.FileSystem
   | Path.Path
   | ProviderEventLoggers.ProviderEventLoggers
 > = Layer.effect(
@@ -668,6 +677,7 @@ export const layerQueryRunner: Layer.Layer<
     const random = yield* SecureRandom.SecureRandom;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const path = yield* Path.Path;
+    const fileSystem = yield* FileSystem.FileSystem;
     const { native: nativeEventLogger } = yield* ProviderEventLoggers.ProviderEventLoggers;
     const agentScope = yield* AgentScope;
     const providerProcesses = yield* ProviderProcesses.ProviderProcesses;
@@ -723,6 +733,71 @@ export const layerQueryRunner: Layer.Layer<
       return { refresh: tracker.refresh, work, idle: tracker.idle, settle: tracker.settle, stop };
     };
 
+    const readSubagentMessages = (input: ClaudeAgentSdkSubagentLookupInput, limit?: number) => {
+      const { sessionId, agentId, configDir } = input;
+      const range = limit === undefined ? {} : { limit };
+      return (
+        configDir === undefined
+          ? Effect.tryPromise({
+              try: () =>
+                getSubagentMessages(sessionId, agentId, {
+                  ...(input.dir === null ? {} : { dir: input.dir }),
+                  ...range,
+                }),
+              catch: (cause) => queryRunnerError(cause, "getSubagentMessages"),
+            })
+          : readClaudeSubagentMessages({ configDir, sessionId, agentId, ...range }).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+            )
+      ).pipe(Effect.mapError((cause) => queryRunnerError(cause, "getSubagentMessages")));
+    };
+
+    // Whether a resume needs a cut or a retry depends only on how the conversation ends, so read
+    // the transcript's tail and leave the whole history to a worker when that cannot tell.
+    const readResumeHistory = Effect.fnUntraced(function* (input: {
+      readonly sessionId: string;
+      readonly cwd: string | undefined;
+      readonly environment: NodeJS.ProcessEnv;
+      readonly resumeSessionAt: string | undefined;
+    }) {
+      const upToBoundary = (messages: ReadonlyArray<ClaudeHistoryMessage>) =>
+        input.resumeSessionAt === undefined
+          ? messages
+          : messages.slice(
+              0,
+              messages.findIndex((message) => message.uuid === input.resumeSessionAt) + 1,
+            );
+      const tail = yield* readClaudeSessionTail({
+        configDir:
+          customClaudeConfigDir(path, input.environment, input.cwd) ??
+          path.join(yield* HostProcess.HomeDirectory, ".claude"),
+        sessionId: input.sessionId,
+      }).pipe(
+        Effect.flatMap((messages) =>
+          messages === undefined ? Effect.undefined : decodeClaudeHistoryRows(messages),
+        ),
+        Effect.orElseSucceed(() => undefined),
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+      );
+      const recent = tail === undefined ? [] : upToBoundary(tail);
+      // Nothing left before the aborts means the message to resume at is outside the window.
+      if (claudeMessagesBeforeTrailingAborts(recent) > 0) return recent;
+      return yield* runClaudeWorker({
+        method: "getSessionMessages",
+        sessionId: input.sessionId,
+        options: input.cwd === undefined ? {} : { dir: input.cwd },
+        environment: input.environment,
+      }).pipe(
+        Effect.flatMap(decodeClaudeHistoryMessages),
+        Effect.map(upToBoundary),
+        Effect.mapError((cause) => queryRunnerError(cause, "getSessionMessages")),
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.provideService(Path.Path, path),
+      );
+    });
+
     // The open span below is the tracing boundary for both attempts.
     const openQuery = Effect.fnUntraced(function* (input: ClaudeAgentSdkQueryOpenInput) {
       const protocolLogger = makeClaudeAgentSdkProtocolLogger({
@@ -762,22 +837,12 @@ export const layerQueryRunner: Layer.Layer<
       let resumeSessionAt = sdkOptions.resumeSessionAt;
       let endsOnFailedRequest = false;
       if (input.resume && sdkOptions.resume !== undefined) {
-        const messages = yield* runClaudeWorker({
-          method: "getSessionMessages",
+        const history = yield* readResumeHistory({
           sessionId: sdkOptions.resume,
-          options: sdkOptions.cwd === undefined ? {} : { dir: sdkOptions.cwd },
+          cwd: sdkOptions.cwd,
           environment: sdkOptions.env ?? hostEnvironment,
-        }).pipe(
-          Effect.flatMap(decodeClaudeHistoryMessages),
-          Effect.mapError((cause) => queryRunnerError(cause, "getSessionMessages")),
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-          Effect.provideService(Path.Path, path),
-        );
-        const boundary =
-          resumeSessionAt === undefined
-            ? messages.length
-            : messages.findIndex((message) => message.uuid === resumeSessionAt) + 1;
-        const history = messages.slice(0, boundary);
+          resumeSessionAt,
+        });
         endsOnFailedRequest = claudeHistoryEndsOnFailedRequest(history);
         resumeSessionAt = claudeResumeSessionAt(history) ?? resumeSessionAt;
       }
@@ -1370,14 +1435,7 @@ export const layerQueryRunner: Layer.Layer<
               agentId: input.agentId,
             },
           });
-          const messages = yield* Effect.tryPromise({
-            try: () =>
-              getSubagentMessages(input.sessionId, input.agentId, {
-                ...(input.dir === null ? {} : { dir: input.dir }),
-                limit: 1,
-              }),
-            catch: (cause) => queryRunnerError(cause, "getSubagentMessages"),
-          });
+          const messages = yield* readSubagentMessages(input, 1);
           const toolUseId = messages[0]?.parent_tool_use_id ?? null;
           yield* logProtocolEvent({
             direction: "incoming",
@@ -1390,15 +1448,7 @@ export const layerQueryRunner: Layer.Layer<
       subagentModel: Effect.fn("ClaudeAgentSdkQueryRunner.subagentModel")(function* (
         input: ClaudeAgentSdkSubagentLookupInput,
       ) {
-        const messages = yield* Effect.tryPromise({
-          try: () =>
-            getSubagentMessages(
-              input.sessionId,
-              input.agentId,
-              input.dir === null ? {} : { dir: input.dir },
-            ),
-          catch: (cause) => queryRunnerError(cause, "getSubagentMessages"),
-        });
+        const messages = yield* readSubagentMessages(input);
         return (
           messages
             .toReversed()

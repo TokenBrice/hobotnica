@@ -51,6 +51,8 @@ The plugin reports counters and identifiers only, never prompt or response text.
 
 ## Troubleshooting
 
+- A failed turn shows DeepSeek's own reason. An empty balance or a rate limit shows as a usage limit; a rejected key, an unavailable model, and a server error each say so.
+- A prompt that sends nothing for 15 minutes, outside running tools, fails and the agent restarts.
 - **"DeepSeek CLI (dsh) was not found"**: install the CLI, or set **Binary path** or `HOBOTNICA_DSH_BINARY` to the executable, then click **Refresh**.
 - **"Set DEEPSEEK_API_KEY in this DeepSeek instance's environment"**: enter the key in DeepSeek settings. A key set only in your shell or the server environment is ignored.
 - If DeepSeek settings report that the instance ID belongs to another driver, rename or remove that instance first.

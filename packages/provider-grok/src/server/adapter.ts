@@ -398,6 +398,7 @@ function makeGrokAcpAdapterFlavor(
     approvalOptions: grokApprovalOptions,
     answerablePermissionOptions: grokAnswerablePermissionOptions,
     promptFailure: (cause) => grokPromptFailure(cause, options.sensitiveValues),
+    promptInactivityTimeout: "15 minutes",
     unfinishedStopMessage: (reason) =>
       reason === "context_window_exceeded"
         ? "Grok reached its context window limit. Compact the conversation or start a new thread, then retry."

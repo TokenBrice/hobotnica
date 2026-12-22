@@ -30,6 +30,7 @@ import {
 } from "./acpSupport.ts";
 import { deepSeekAdmission } from "./admission.ts";
 import { deepSeekPolicy, materializeDeepSeekOverlay, type DeepSeekPolicy } from "./overlays.ts";
+import { deepSeekPromptFailure } from "./promptFailure.ts";
 
 const isAcpRequestError = Schema.is(AcpRequestError);
 const isHttpMcpServer = Schema.is(AcpV1.McpServerHttp);
@@ -120,6 +121,11 @@ export const makeDeepSeekAdapter = Effect.fn("DeepSeek.makeAdapter")(function* (
     full: yield* materialize("full"),
     read_only: yield* materialize("read_only"),
   };
+  const apiKey = input.environment[DEEPSEEK_API_KEY];
+  const failureOptions = {
+    homeDirectory: yield* HostProcess.HomeDirectory,
+    sensitiveValues: apiKey === undefined ? [] : [apiKey],
+  };
   const adapter = yield* makeAcpAdapterV2({
     instanceId: input.instanceId,
     selfInvocation,
@@ -129,6 +135,8 @@ export const makeDeepSeekAdapter = Effect.fn("DeepSeek.makeAdapter")(function* (
       runtimeHarness: "DeepSeek",
       capabilities: DeepSeekProviderCapabilitiesV2,
       mcpOverHttp: true,
+      promptFailure: (cause) => deepSeekPromptFailure(cause, failureOptions),
+      promptInactivityTimeout: "15 minutes",
       sharedPool: (policy) => connections[poolPolicy(policy)],
       restartRuntimeAfterInterrupt: false,
       terminateRuntimeProcessGroupOnInterrupt: false,

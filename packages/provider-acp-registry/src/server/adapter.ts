@@ -276,17 +276,17 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
     customModels: readCustomModelEntries(options.settings.customModels).map((entry) => entry.slug),
     compactViaAdvertisedCommand: true,
     promptFailure,
+    // Longer than any known agent's own stream idle timeout (glm-acp-agent's is 300 seconds).
+    promptInactivityTimeout: "15 minutes",
+    displayName: isGlm ? "GLM" : "The agent",
     // glm-acp-agent is the one agent whose per-turn usage a live probe has verified.
     ...(isGlm
       ? {
           reportsPerTurnPromptUsage: true,
-          displayName: "GLM",
           ownedModelOptionIds: GLM_OWNED_OPTION_IDS,
           sessionModeForPolicy: () => GLM_NATIVE_PERMISSION_MODE,
           unfinishedStopMessage: glmUnfinishedStopMessage,
           unsolicitedCancelFailure: glmUnsolicitedCancelFailure,
-          // Longer than glm-acp-agent's own 300 second stream idle timeout.
-          promptInactivityTimeout: "15 minutes",
           // glm-acp-agent advertises HTTP MCP; an unreachable endpoint falls back to stdio.
           mcpOverHttp: true,
           retryWithoutHttpMcpOnStartupError: isGlmHttpMcpStartupError,

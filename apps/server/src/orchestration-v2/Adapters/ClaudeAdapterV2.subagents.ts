@@ -65,6 +65,7 @@ import {
   parentToolUseIdFromSdkMessage,
 } from "./ClaudeAdapterV2.tools.ts";
 import { mcpToolPresentation } from "@hobotnica/provider-core/server/mcpToolPresentation";
+import { customClaudeConfigDir } from "./claudeTranscriptFiles.ts";
 import { isClaudeNonSubagentTask } from "./ClaudeAdapterV2.background.ts";
 import * as Fiber from "effect/Fiber";
 import * as Clock from "effect/Clock";
@@ -135,6 +136,11 @@ export function makeClaudeSubagentProjection(ctx: ClaudeSessionContext) {
         sessionId: nativeThreadId,
         agentId: taskId,
         dir: context.input.runtimePolicy.cwd,
+        configDir: customClaudeConfigDir(
+          path,
+          adapterOptions.environment,
+          context.input.runtimePolicy.cwd,
+        ),
         threadId: context.input.threadId,
         providerSessionId: input.providerSessionId,
       })
@@ -171,6 +177,11 @@ export function makeClaudeSubagentProjection(ctx: ClaudeSessionContext) {
         sessionId: resume.nativeThreadId,
         agentId: resume.taskId,
         dir: resume.context.input.runtimePolicy.cwd,
+        configDir: customClaudeConfigDir(
+          path,
+          adapterOptions.environment,
+          resume.context.input.runtimePolicy.cwd,
+        ),
         threadId: resume.context.input.threadId,
         providerSessionId: input.providerSessionId,
       })
@@ -505,19 +516,13 @@ export function makeClaudeSubagentProjection(ctx: ClaudeSessionContext) {
         transcriptDir !== undefined &&
         agentId !== undefined
       ) {
+        const configDir = customClaudeConfigDir(path, adapterOptions.environment, session.cwd);
         const readNext = (cursor: WorkflowAgentTranscriptCursor) =>
           readWorkflowAgentTranscript({
             transcriptDir,
             agentId,
             cursor,
-            ...(adapterOptions.environment.CLAUDE_CONFIG_DIR === undefined
-              ? {}
-              : {
-                  configDir: path.resolve(
-                    session.cwd,
-                    adapterOptions.environment.CLAUDE_CONFIG_DIR,
-                  ),
-                }),
+            ...(configDir === undefined ? {} : { configDir }),
           }).pipe(Effect.option);
         const drain = Effect.fnUntraced(function* () {
           lastReadAt = yield* DateTime.now;
@@ -670,8 +675,7 @@ export function makeClaudeSubagentProjection(ctx: ClaudeSessionContext) {
   ) {
     const cwd = context.input.runtimePolicy.cwd;
     if (cwd === null) return undefined;
-    const configured = adapterOptions.environment.CLAUDE_CONFIG_DIR?.trim();
-    const configDir = configured ? path.resolve(cwd, configured) : undefined;
+    const configDir = customClaudeConfigDir(path, adapterOptions.environment, cwd);
     const projectsDir = path.join(
       configDir ?? path.join(yield* HostProcess.HomeDirectory, ".claude"),
       "projects",
@@ -1495,6 +1499,32 @@ export function makeClaudeSettledSubagentRoute(ctx: ClaudeSessionContext) {
 
   return { settledTurnForSubagentFrame } satisfies Pick<ClaudeOps, "settledTurnForSubagentFrame">;
 }
+
+/**
+ * The settled turn and running background subagent a permission or MCP request belongs to when no
+ * turn is active. The SDK names the asking agent for tool requests, by its task id, but not for
+ * elicitations. An agent this session never registered is nested under a running one.
+ */
+export const settledClaudeSubagentRequester = Effect.fnUntraced(function* (
+  ctx: ClaudeSessionContext,
+  request: { readonly agentId?: string | undefined; readonly toolUseId?: string },
+) {
+  const live = yield* Ref.get(ctx.state.queryContext);
+  const context =
+    live === null ? undefined : ctx.state.settledTurnByNativeThread.get(live.nativeThreadId);
+  if (context === undefined) return null;
+  const registered = yield* Ref.get(ctx.state.sessionSubagentsByTaskId);
+  const running = [...registered.values()].filter(({ task }) => task.status === "running");
+  const named = request.agentId === undefined ? undefined : registered.get(request.agentId);
+  if (named !== undefined) return running.includes(named) ? { context, subagent: named } : null;
+  const callThreadId =
+    request.toolUseId === undefined
+      ? undefined
+      : ctx.state.subagentToolCalls.get(request.toolUseId)?.threadId;
+  const subagent =
+    running.find(({ childThreadId }) => childThreadId === callThreadId) ?? running.at(-1);
+  return subagent === undefined ? null : { context, subagent };
+});
 
 export function makeClaudeSubagentBackgrounding(ctx: ClaudeSessionContext) {
   const {

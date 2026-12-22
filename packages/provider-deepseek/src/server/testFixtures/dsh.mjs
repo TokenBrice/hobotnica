@@ -425,6 +425,17 @@ async function run() {
         break;
       }
       case "session/prompt":
+        if (process.env.DSH_FIXTURE === "prompt-error") {
+          await send({
+            id,
+            error: {
+              code: -32603,
+              message: "Internal error",
+              data: { details: "402 Insufficient Balance for " + process.env.DEEPSEEK_API_KEY },
+            },
+          });
+          continue;
+        }
         if (process.env.DSH_FIXTURE === "usage") {
           usagePrompts.push({ id, session: sessions.get(sessionId) });
           if (usagePrompts.length < 2) continue;

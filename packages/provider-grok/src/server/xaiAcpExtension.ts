@@ -1447,6 +1447,8 @@ export const grokPromptFailure = (cause: unknown, sensitiveValues: ReadonlyArray
   });
 
 const XAI_INTERJECT_METHOD = "_x.ai/interject";
+// Grok answers once the message is queued, so a slow answer is a stuck agent; Stop queues behind it.
+const XAI_INTERJECT_TIMEOUT = "30 seconds";
 const isXAiInterjectQueued = Schema.is(
   Schema.Struct({ result: Schema.Struct({ status: Schema.Literal("queued") }) }),
 );
@@ -1461,6 +1463,18 @@ export const grokSteering: NonNullable<AcpAdapterV2Flavor["steering"]> = {
         ...(images.length === 0 ? {} : { content: images }),
       })
       .pipe(
+        Effect.timeoutOrElse({
+          duration: XAI_INTERJECT_TIMEOUT,
+          orElse: () =>
+            Effect.fail(
+              new EffectAcpErrors.AcpTransportError({
+                operation: "call-rpc",
+                method: XAI_INTERJECT_METHOD,
+                detail: `${XAI_INTERJECT_METHOD} timed out waiting for RPC response`,
+                cause: undefined,
+              }),
+            ),
+        }),
         Effect.flatMap((result) =>
           isXAiInterjectQueued(result)
             ? Effect.undefined

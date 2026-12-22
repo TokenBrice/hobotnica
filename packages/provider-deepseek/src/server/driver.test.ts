@@ -22,6 +22,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { DeepSeekDriver } from "../server.ts";
 
 const catalogLayer = Layer.succeed(ModelCatalog.ModelCatalog, {
@@ -479,6 +480,55 @@ it.live.each(["cancel", "release"] as const)(
         assert.equal(next.turnTokenUsage?.inputTokens, 33);
       }
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+const readTerminal = (runtime: ProviderAdapterV2SessionRuntime) =>
+  runtime.events.pipe(
+    Stream.filter((event) => event.type === "turn.terminal"),
+    Stream.runHead,
+    Effect.map((terminal) =>
+      terminal._tag === "Some" ? terminal.value : assert.fail("Missing terminal event"),
+    ),
+  );
+
+it.live("fails a rejected prompt with DeepSeek's own redacted reason", () =>
+  Effect.gen(function* () {
+    const { instance, cwd } = yield* makeFixture("prompt-error");
+    const input = openInput(cwd);
+    const runtime = yield* instance.orchestrationAdapter.openSession(input);
+    yield* startMockTurn(runtime, input, yield* runtime.ensureThread(input), 1);
+    const terminal = yield* readTerminal(runtime);
+    assert.equal(terminal.status, "failed");
+    assert.deepEqual(terminal.failure, {
+      class: "usage_limit",
+      message: "402 Insufficient Balance for [redacted]",
+      code: "402",
+      retryable: false,
+    });
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("retires a prompt DeepSeek leaves silent for 15 minutes", () =>
+  Effect.gen(function* () {
+    const { instance, cwd } = yield* makeFixture("usage-cancel", true);
+    const input = openInput(cwd);
+    const runtime = yield* instance.orchestrationAdapter.openSession(input);
+    yield* startMockTurn(runtime, input, yield* runtime.ensureThread(input), 1);
+    yield* runtime.events.pipe(
+      Stream.filter(
+        (event) =>
+          event.type === "turn_item.updated" && event.turnItem.type === "assistant_message",
+      ),
+      Stream.runHead,
+    );
+    const terminal = yield* readTerminal(runtime).pipe(Effect.forkChild);
+    yield* TestClock.adjust("14 minutes");
+    assert.isUndefined(terminal.pollUnsafe());
+    yield* TestClock.adjust("1 minute");
+    const { status, failure } = yield* Fiber.join(terminal);
+    assert.equal(status, "failed");
+    assert.include(failure?.message ?? "", "DeepSeek sent nothing for 15 minutes");
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
 it.live("accounts for the next prompt after cancellation before native admission", () =>

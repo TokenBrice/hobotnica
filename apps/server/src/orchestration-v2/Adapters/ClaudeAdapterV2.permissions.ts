@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import type {
+  ActiveClaudeSubagent,
   ClaudeApprovalResponse,
   ActiveClaudeTurnContext,
   ClaudeLiveQueryContext,
@@ -54,6 +55,7 @@ import {
   summarizeClaudeToolRequest,
 } from "./ClaudeAdapterV2.tools.ts";
 import { rememberClaudeSubagentLaunch } from "./ClaudeAdapterV2.subagent.ts";
+import { settledClaudeSubagentRequester } from "./ClaudeAdapterV2.subagents.ts";
 import { claudeProposedPlan } from "./ClaudeAdapterV2.tasks.ts";
 import * as NodeUtil from "node:util";
 import { CLAUDE_HOBOTNICA_MCP_SERVER } from "./ClaudeAdapterV2.mcp.ts";
@@ -357,6 +359,24 @@ export function makeClaudeRequestArtifacts(ctx: ClaudeSessionContext) {
   >;
 }
 
+/**
+ * Moves a background subagent's request to the run that launched it. Only that run still ingests
+ * the subagent's events; a later run of the thread may have settled since.
+ */
+const ownedBySubagentRun = (
+  artifacts: Effect.Success<ReturnType<ClaudeOps["buildApprovalRequestArtifacts"]>>,
+  subagent: ActiveClaudeSubagent | undefined,
+): typeof artifacts => {
+  if (subagent === undefined) return artifacts;
+  const { providerTurnId, rootNodeId } = subagent;
+  const { runId } = subagent.task;
+  return {
+    node: { ...artifacts.node, runId, rootNodeId, providerTurnId },
+    request: { ...artifacts.request, providerTurnId },
+    turnItem: { ...artifacts.turnItem, runId, providerTurnId },
+  };
+};
+
 export function makeClaudePermissionCallbacks(ctx: ClaudeSessionContext) {
   const { mcpSessions, serverSettings, adapterOptions } = ctx.adapter;
   const {
@@ -375,8 +395,18 @@ export function makeClaudePermissionCallbacks(ctx: ClaudeSessionContext) {
     callbackOptions: Parameters<CanUseTool>[2],
     options?: { readonly startToolCall?: boolean },
   ) {
-    const context = yield* Ref.get(activeTurn);
-    if (context === null) {
+    const active = yield* Ref.get(activeTurn);
+    // A background subagent keeps asking after its root turn settles.
+    const settled =
+      active !== null || callbackOptions.agentID === undefined
+        ? null
+        : yield* settledClaudeSubagentRequester(ctx, {
+            agentId: callbackOptions.agentID,
+            toolUseId: callbackOptions.toolUseID,
+          });
+    const context = active ?? settled?.context;
+    const parentToolUseId = settled?.subagent.runToolUseId ?? null;
+    if (context === undefined) {
       return {
         behavior: "deny",
         message: "Claude V2 adapter has no active turn for this tool request.",
@@ -395,7 +425,7 @@ export function makeClaudePermissionCallbacks(ctx: ClaudeSessionContext) {
         pendingSubagentLaunchesByToolUseId,
         nativeRequestId,
         nativeToolInput,
-        null,
+        parentToolUseId,
       );
     } else if (startToolCall && !heldForEcho) {
       yield* ctx.ops.ensureToolCallStarted({
@@ -403,7 +433,7 @@ export function makeClaudePermissionCallbacks(ctx: ClaudeSessionContext) {
         nativeItemId: nativeRequestId,
         toolName,
         toolInput: nativeToolInput,
-        parentToolUseId: null,
+        parentToolUseId,
       });
     }
 
@@ -420,7 +450,7 @@ export function makeClaudePermissionCallbacks(ctx: ClaudeSessionContext) {
           nativeItemId: nativeRequestId,
           toolName,
           toolInput: nativeToolInput,
-          parentToolUseId: null,
+          parentToolUseId,
         });
       }
     }
@@ -434,15 +464,18 @@ export function makeClaudePermissionCallbacks(ctx: ClaudeSessionContext) {
         sandbox !== "externalSandbox" &&
           (sandbox !== "readOnly" || readOnlyPolicyAllowsGlobalReads(policy)),
       );
-      const artifacts = yield* ctx.ops.buildApprovalRequestArtifacts({
-        context,
-        nativeItemId: nativeRequestId,
-        nativeRequestId,
-        // No tool node exists for a control request to hang under.
-        ...(options?.startToolCall === false ? { parentNodeId: context.input.rootNodeId } : {}),
-        requestKind: "user_input",
-        questions,
-      });
+      const artifacts = ownedBySubagentRun(
+        yield* ctx.ops.buildApprovalRequestArtifacts({
+          context,
+          nativeItemId: nativeRequestId,
+          nativeRequestId,
+          // No tool node exists for a control request to hang under.
+          ...(options?.startToolCall === false ? { parentNodeId: context.input.rootNodeId } : {}),
+          requestKind: "user_input",
+          questions,
+        }),
+        settled?.subagent,
+      );
       const answers = yield* Deferred.make<ProviderUserInputAnswers, never>();
       yield* pendingRuntimeRequests.register(String(artifacts.request.id), {
         type: "user_input",
@@ -559,18 +592,21 @@ export function makeClaudePermissionCallbacks(ctx: ClaudeSessionContext) {
       callbackOptions.description ??
       callbackOptions.decisionReason ??
       summarizeClaudeToolRequest(toolName, nativeToolInput);
-    const artifacts = yield* ctx.ops.buildApprovalRequestArtifacts({
-      context,
-      nativeItemId: nativeRequestId,
-      nativeRequestId,
-      requestKind,
-      prompt,
-      presentation: claudeApprovalPresentation({
-        permissionMode: context.queryPolicy.permissionMode,
+    const artifacts = ownedBySubagentRun(
+      yield* ctx.ops.buildApprovalRequestArtifacts({
+        context,
+        nativeItemId: nativeRequestId,
+        nativeRequestId,
+        requestKind,
         prompt,
-        callbackOptions,
+        presentation: claudeApprovalPresentation({
+          permissionMode: context.queryPolicy.permissionMode,
+          prompt,
+          callbackOptions,
+        }),
       }),
-    });
+      settled?.subagent,
+    );
     const decision = yield* Deferred.make<ClaudeApprovalResponse, never>();
     yield* pendingRuntimeRequests.register(String(artifacts.request.id), {
       type: "approval",
@@ -625,12 +661,14 @@ export function makeClaudePermissionCallbacks(ctx: ClaudeSessionContext) {
   ) {
     if (callbackOptions.signal.aborted) return { action: "cancel" } satisfies ElicitationResult;
     const acceptance = claudeMcpElicitationAcceptance(request);
-    const context = yield* Ref.get(activeTurn);
-    if (acceptance === undefined || context === null) {
+    const active = yield* Ref.get(activeTurn);
+    const settled = active === null ? yield* settledClaudeSubagentRequester(ctx, {}) : null;
+    const context = active ?? settled?.context;
+    if (acceptance === undefined || context === undefined) {
       yield* Effect.logWarning("Cancelled an MCP elicitation the approval card cannot answer.", {
         serverName: request.serverName,
         mode: request.mode,
-        activeTurn: context !== null,
+        activeTurn: active !== null,
       });
       // No card was shown, so the user made no choice. MCP reserves
       // "decline" for an explicit no; "cancel" tells the server the
@@ -658,23 +696,26 @@ export function makeClaudePermissionCallbacks(ctx: ClaudeSessionContext) {
     // The SDK's requestId names this control request; Hobotnica allocates its own
     // runtime request id from it.
     const nativeRequestId = `mcp-elicitation:${callbackOptions.requestId}`;
-    const artifacts = yield* ctx.ops.buildApprovalRequestArtifacts({
-      context,
-      nativeItemId: nativeRequestId,
-      nativeRequestId,
-      requestKind: "mcp-elicitation",
-      prompt: request.message,
-      // Hobotnica asking is the app itself, so there is no other app to name.
-      ...(ownRequest === undefined
-        ? { appName: request.displayName ?? request.title ?? request.serverName }
-        : { pushHooks: ownRequest.pushHooks }),
-      options:
-        ownRequest === undefined
-          ? CLAUDE_MCP_ELICITATION_OPTIONS
-          : CLAUDE_MCP_ELICITATION_OPTIONS.filter(
-              (option) => option.decision !== "acceptForSession",
-            ),
-    });
+    const artifacts = ownedBySubagentRun(
+      yield* ctx.ops.buildApprovalRequestArtifacts({
+        context,
+        nativeItemId: nativeRequestId,
+        nativeRequestId,
+        requestKind: "mcp-elicitation",
+        prompt: request.message,
+        // Hobotnica asking is the app itself, so there is no other app to name.
+        ...(ownRequest === undefined
+          ? { appName: request.displayName ?? request.title ?? request.serverName }
+          : { pushHooks: ownRequest.pushHooks }),
+        options:
+          ownRequest === undefined
+            ? CLAUDE_MCP_ELICITATION_OPTIONS
+            : CLAUDE_MCP_ELICITATION_OPTIONS.filter(
+                (option) => option.decision !== "acceptForSession",
+              ),
+      }),
+      settled?.subagent,
+    );
     const decision = yield* Deferred.make<ClaudeApprovalResponse>();
     yield* pendingRuntimeRequests.register(String(artifacts.request.id), {
       type: "approval",

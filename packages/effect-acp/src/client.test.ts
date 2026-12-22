@@ -110,6 +110,14 @@ function concatBytes(chunks: ReadonlyArray<Uint8Array>): Uint8Array {
   return batch;
 }
 
+/** Subscribes before returning, because raw notifications are dropped while nobody reads them. */
+const collectRawNotifications = (acp: AcpClient.AcpClient["Service"], count: number) =>
+  acp.raw.notifications.pipe(
+    Stream.take(count),
+    Stream.runCollect,
+    Effect.forkScoped({ startImmediately: true }),
+  );
+
 interface MockAgentOptions {
   readonly badTypedRequest?: boolean;
   readonly customAuth?: boolean;
@@ -409,6 +417,7 @@ it.layer(NodeServices.layer)("effect-acp client", (it) => {
       yield* acp.handleSessionUpdate((notification) =>
         Deferred.succeed(delivered, notification).pipe(Effect.asVoid),
       );
+      const raw = yield* collectRawNotifications(acp, 1);
 
       yield* Queue.offer(
         input,
@@ -426,14 +435,100 @@ it.layer(NodeServices.layer)("effect-acp client", (it) => {
       );
 
       assert.strictEqual(yield* Deferred.await(delivered), normalized);
-      const [retained] = yield* acp.raw.notifications.pipe(Stream.take(1), Stream.runCollect);
-      assert.deepEqual(retained, {
+      const [observed] = yield* Fiber.join(raw);
+      assert.deepEqual(observed, {
         _tag: "SessionUpdate",
         method: "session/update",
         params: normalized,
       });
       assert.equal(transformCalls, 1);
     }),
+  );
+
+  it.effect("keeps no raw notifications while nobody reads them", () =>
+    Effect.gen(function* () {
+      const { stdio, input } = yield* makeInMemoryStdio();
+      const acp = yield* AcpClient.make(stdio);
+      const handled = yield* Queue.unbounded<string>();
+      yield* acp.handleSessionUpdate(({ sessionId }) => Queue.offer(handled, sessionId));
+      const deliver = Effect.fnUntraced(function* (sessionId: string) {
+        yield* Queue.offer(
+          input,
+          yield* encodeJsonl(SessionUpdateNotification, {
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId,
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "Hi" },
+              },
+            },
+          }),
+        );
+        assert.equal(yield* Queue.take(handled), sessionId);
+      });
+      const sessionIds = (events: Iterable<AcpProtocol.AcpIncomingNotification>) =>
+        Array.from(events, (event) =>
+          event._tag === "SessionUpdate" ? event.params.sessionId : event._tag,
+        );
+
+      yield* deliver("unread-1");
+      yield* deliver("unread-2");
+      const first = yield* collectRawNotifications(acp, 2);
+      yield* deliver("read-1");
+      yield* deliver("read-2");
+      assert.deepEqual(sessionIds(yield* Fiber.join(first)), ["read-1", "read-2"]);
+
+      // The last reader leaving starts the discard again.
+      yield* deliver("unread-3");
+      yield* deliver("unread-4");
+      const second = yield* collectRawNotifications(acp, 1);
+      yield* deliver("read-3");
+      assert.deepEqual(sessionIds(yield* Fiber.join(second)), ["read-3"]);
+    }),
+  );
+
+  it.effect.each([
+    { protocolVersion: 1, method: "authenticate" },
+    { protocolVersion: 2, method: "auth/login" },
+  ] as const)(
+    "fails $method on wire v$protocolVersion when the agent never answers",
+    ({ protocolVersion, method }) =>
+      Effect.gen(function* () {
+        const { stdio, input, output } = yield* makeInMemoryStdio();
+        const acp = yield* AcpClient.make(stdio);
+        const initialize = yield* acp.agent
+          .initialize({ protocolVersion, clientCapabilities: {} })
+          .pipe(Effect.forkChild);
+        const request = yield* decodeWireResponse(yield* Queue.take(output));
+        yield* Queue.offer(
+          input,
+          yield* encodeJsonl(jsonRpcResponse(Schema.Unknown), {
+            jsonrpc: "2.0",
+            id: (request as { id: number }).id,
+            result:
+              protocolVersion === 2
+                ? { protocolVersion, info: { name: "silent", version: "1" }, capabilities: {} }
+                : { protocolVersion },
+          }),
+        );
+        yield* Fiber.join(initialize);
+
+        const login = yield* acp.agent
+          .authenticate({ methodId: "browser" })
+          .pipe(Effect.flip, Effect.forkChild);
+        assert.deepInclude(yield* decodeWireResponse(yield* Queue.take(output)), { method });
+        // Longer than the five minutes a user gets to finish signing in.
+        yield* TestClock.adjust("9 minutes");
+        assert.isUndefined(login.pollUnsafe());
+        yield* TestClock.adjust("1 minute");
+        assert.deepInclude(yield* Fiber.join(login), {
+          _tag: "AcpTransportError",
+          operation: "call-rpc",
+          method,
+        });
+      }),
   );
 
   it.effect("keeps the JSON-RPC error of a failed v2 idle", () =>
@@ -597,13 +692,14 @@ it.layer(NodeServices.layer)("effect-acp client", (it) => {
           .pipe(Effect.flip);
         assert.equal(setMode._tag === "AcpRequestError" ? setMode.code : undefined, -32601);
 
+        const raw = yield* collectRawNotifications(acp, 2);
         const prompt = yield* acp.agent.prompt({
           sessionId: session.sessionId,
           prompt: [{ type: "text", text: "hello" }],
         });
         assert.equal(prompt.stopReason, "end_turn");
 
-        const streamed = yield* Stream.runCollect(Stream.take(acp.raw.notifications, 2));
+        const streamed = yield* Fiber.join(raw);
         assert.equal(streamed.length, 2);
         assert.equal(streamed[0]?._tag, "SessionUpdate");
         assert.equal(streamed[1]?._tag, "ElicitationComplete");
@@ -1806,6 +1902,7 @@ it.layer(NodeServices.layer)("effect-acp client", (it) => {
         toolCallId: "c",
         status: "completed",
       };
+      const raw = yield* collectRawNotifications(acp, 3);
       for (const update of [notice, untitled, { ...toolUpdate, name: null }]) {
         yield* Queue.offer(
           input,
@@ -1816,7 +1913,7 @@ it.layer(NodeServices.layer)("effect-acp client", (it) => {
           }),
         );
       }
-      const received = yield* acp.raw.notifications.pipe(Stream.take(3), Stream.runCollect);
+      const received = yield* Fiber.join(raw);
       assert.deepEqual(
         Array.from(received, (event) =>
           event._tag === "SessionUpdate" ? event.params.update : undefined,

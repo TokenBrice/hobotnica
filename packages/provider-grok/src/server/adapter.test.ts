@@ -8,13 +8,16 @@ import {
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { resolveSelfInvocation } from "@hobotnica/shared/nodeRuntime";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import * as AcpErrors from "effect-acp/errors";
 
 import * as AcpSessionRuntime from "@hobotnica/provider-acp/server/AcpSessionRuntime";
@@ -194,6 +197,38 @@ it.live("fails a Grok turn when its context window is exhausted", () =>
     assert.nestedInclude(terminals[0], {
       status: "failed",
       "failure.code": "context_window_exceeded",
+    });
+  }),
+);
+
+it.effect("retires a prompt Grok leaves silent for 15 minutes", () =>
+  Effect.gen(function* () {
+    const terminals: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+    const prompted = yield* Deferred.make<void>();
+    const turn = yield* writesPerSelection(
+      [select("grok-4.6"), select("grok-4.6")],
+      { HOBOTNICA_GROK_MOCK_PROTOCOL: "1" },
+      (runtime) => ({
+        ...runtime,
+        prompt: (_payload, options) =>
+          Effect.gen(function* () {
+            if (options?.dispatched) yield* Deferred.succeed(options.dispatched, undefined);
+            yield* Deferred.succeed(prompted, undefined);
+            return yield* Effect.never;
+          }),
+      }),
+      (event) => terminals.push(event),
+    ).pipe(Effect.forkChild);
+    yield* Deferred.await(prompted);
+    yield* TestClock.adjust("14 minutes");
+    assert.lengthOf(terminals, 0);
+    yield* TestClock.adjust("1 minute");
+    yield* Fiber.join(turn);
+    assert.lengthOf(terminals, 1);
+    assert.nestedInclude(terminals[0], {
+      status: "failed",
+      "failure.message":
+        "Grok sent nothing for 15 minutes, so Hobotnica stopped the turn and restarted the agent. Send a message to continue.",
     });
   }),
 );
@@ -410,6 +445,25 @@ it.effect("a steer reaches Grok as an interjection that carries its images", () 
     reply = { result: { status: "rejected" } };
     const refused = yield* grokSteering.send(runtime, "session-1", "Late", []).pipe(Effect.flip);
     assert.strictEqual(refused._tag, "AcpRequestError");
+  }),
+);
+
+it.effect("fails a steer whose interjection Grok never answers", () =>
+  Effect.gen(function* () {
+    const runtime = {
+      request: () => Effect.never,
+    } as unknown as AcpSessionRuntime.AcpSessionRuntime["Service"];
+    const steer = yield* grokSteering
+      .send(runtime, "session-1", "Look at this", [])
+      .pipe(Effect.flip, Effect.forkChild);
+    yield* TestClock.adjust("29 seconds");
+    assert.isUndefined(steer.pollUnsafe());
+    yield* TestClock.adjust("1 second");
+    assert.deepInclude(yield* Fiber.join(steer), {
+      _tag: "AcpTransportError",
+      operation: "call-rpc",
+      method: "_x.ai/interject",
+    });
   }),
 );
 

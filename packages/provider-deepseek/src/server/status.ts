@@ -46,9 +46,20 @@ export function deepSeekLiveModels(
     configOptions: options.filter(({ id }) => id === DEEPSEEK_REASONING_EFFORT),
     modeState: undefined,
   });
+  const choices = deepSeekModelChoices(model).filter(
+    (choice) => !isExcludedDeepSeekModel(choice.model),
+  );
+  // One default, kept stable while sessions switch models: the bundled one, DSH's own default
+  // entry, the last known one, then the session's current model.
+  const defaultSlug = [
+    offline.find(({ isDefault }) => isDefault)?.slug,
+    choices.find(({ value }) => value === "")?.slug,
+    previous.find(({ isDefault }) => isDefault)?.slug,
+    choices.find(({ value }) => value === model.currentValue)?.slug,
+    choices[0]?.slug,
+  ].find((slug) => slug !== undefined && choices.some((choice) => choice.slug === slug));
   const models = new Map<string, ServerProviderModel>();
-  for (const choice of deepSeekModelChoices(model)) {
-    if (isExcludedDeepSeekModel(choice.model)) continue;
+  for (const choice of choices) {
     const bundled = offline.find(({ slug }) => slug === choice.slug);
     const known = previous.find(({ slug }) => slug === choice.slug);
     models.set(choice.slug, {
@@ -56,7 +67,7 @@ export function deepSeekLiveModels(
       name: choice.name,
       ...(choice.group === undefined ? {} : { subProvider: choice.group }),
       isCustom: false,
-      ...(bundled?.isDefault === true || choice.value === "" ? { isDefault: true } : {}),
+      ...(choice.slug === defaultSlug ? { isDefault: true } : {}),
       capabilities:
         choice.value === model.currentValue
           ? { optionDescriptors: efforts }

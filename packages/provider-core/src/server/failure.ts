@@ -265,6 +265,31 @@ function stringField(value: unknown, key: "message" | "code"): string | undefine
   }
 }
 
+const JSON_RPC_ERROR_TAGS = new Set<unknown>(["AcpRequestError", "CodexAppServerRequestError"]);
+
+/** The JSON-RPC code in a cause chain. Other numeric `code` fields, such as exit codes, are not. */
+function jsonRpcErrorCode(cause: unknown): string | undefined {
+  const seen = new Set<unknown>();
+  for (let depth = 0; depth < 16 && cause != null && !seen.has(cause); depth++) {
+    seen.add(cause);
+    try {
+      if (Cause.isCause(cause)) {
+        cause = Cause.squash(cause);
+        continue;
+      }
+      if (typeof cause !== "object") return undefined;
+      const { _tag, code, cause: inner } = cause as Record<string, unknown>;
+      if (JSON_RPC_ERROR_TAGS.has(_tag)) {
+        return typeof code === "number" && Number.isSafeInteger(code) ? String(code) : undefined;
+      }
+      cause = inner;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
 function redactUrl(match: string): string {
   const trailing = /[),.;!?]+$/u.exec(match)?.[0] ?? "";
   const candidate = trailing.length === 0 ? match : match.slice(0, -trailing.length);
@@ -355,7 +380,8 @@ export function makeProviderFailure(input: {
     ? REQUEST_TOO_LARGE_MESSAGE
     : (input.message ?? curated.known ?? curated.category ?? DEFAULT_PROVIDER_FAILURE_MESSAGE);
   const message = boundedText(rawMessage, MAX_PROVIDER_FAILURE_MESSAGE_LENGTH);
-  const rawCode = input.code ?? stringField(input.cause, "code") ?? null;
+  const rawCode =
+    input.code ?? stringField(input.cause, "code") ?? jsonRpcErrorCode(input.cause) ?? null;
   const code =
     rawCode === null ? null : boundedText(rawCode, MAX_PROVIDER_FAILURE_CODE_LENGTH) || null;
   const verificationUrl = Option.getOrUndefined(decodeVerificationUrl(input.verificationUrl));

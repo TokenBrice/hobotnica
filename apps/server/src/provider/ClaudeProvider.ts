@@ -270,12 +270,42 @@ function spawnClaudeProbeOffThread({ command, args, cwd, env, signal }: ClaudeSp
   return child;
 }
 
+const decodeManagedMcpConfig = Schema.decodeEffect(
+  Schema.fromJsonString(
+    Schema.Struct({ mcpServers: Schema.Record(Schema.String, Schema.Unknown) }),
+  ),
+);
+
+// The same file hasClaudeManagedMcpConfig checks for.
+const claudeManagedMcpConfigPath = (platform: NodeJS.Platform) =>
+  platform === "darwin"
+    ? "/Library/Application Support/ClaudeCode/managed-mcp.json"
+    : platform === "win32"
+      ? "C:\\Program Files\\ClaudeCode\\managed-mcp.json"
+      : "/etc/claude-code/managed-mcp.json";
+
+const readClaudeManagedMcpServerNames = Effect.fn("readClaudeManagedMcpServerNames")(function* () {
+  if (!(yield* hasClaudeManagedMcpConfig())) return undefined;
+  const fileSystem = yield* FileSystem.FileSystem;
+  return yield* fileSystem
+    .readFileString(claudeManagedMcpConfigPath(yield* HostProcess.Platform))
+    .pipe(
+      Effect.flatMap(decodeManagedMcpConfig),
+      // Claude rejects a denylist entry with a blank or padded name.
+      Effect.map(({ mcpServers }) =>
+        Object.keys(mcpServers).filter((name) => name !== "" && name === name.trim()),
+      ),
+      Effect.orElseSucceed((): ReadonlyArray<string> => []),
+    );
+});
+
 export function buildClaudeCapabilitiesProbeQueryOptions(input: {
   readonly executablePath: string;
   readonly abortController: AbortController;
   readonly environment: NodeJS.ProcessEnv;
   readonly cwd: string | undefined;
-  readonly managedMcpConfig: boolean;
+  /** Servers of an administrator's managed-mcp.json; undefined without that file. */
+  readonly managedMcpServerNames: ReadonlyArray<string> | undefined;
   readonly spawnVia: "env" | "launcher-thread" | undefined;
 }): ClaudeQueryOptions {
   return {
@@ -288,11 +318,19 @@ export function buildClaudeCapabilitiesProbeQueryOptions(input: {
     abortController: input.abortController,
     settingSources: [...CLAUDE_CAPABILITIES_PROBE_SETTING_SOURCES],
     // Keep settings for slash-command discovery, but disable hooks so health checks do not run SessionStart repeatedly.
-    settings: { disableAllHooks: true },
+    settings: {
+      disableAllHooks: true,
+      ...(input.managedMcpServerNames === undefined
+        ? {}
+        : {
+            deniedMcpServers: input.managedMcpServerNames.map((serverName) => ({ serverName })),
+          }),
+    },
     allowedTools: [],
-    // Exclude filesystem MCP servers; omit strict mode when managed-mcp.json already excludes them and forbids the flag.
+    // Start no MCP server. managed-mcp.json already excludes filesystem servers and makes Claude
+    // exit on strict mode, so its own servers are denied by name instead.
     mcpServers: {},
-    ...(input.managedMcpConfig ? {} : { strictMcpConfig: true }),
+    ...(input.managedMcpServerNames === undefined ? { strictMcpConfig: true } : {}),
     env: {
       ...providerProbeEnvironment(input.environment),
       // Disable claude.ai MCP separately; it is discovered outside filesystem config.
@@ -504,7 +542,7 @@ const probeClaudeCapabilities = (
       claudeSettings.binaryPath,
       claudeEnvironment,
     );
-    const managedMcpConfig = yield* hasClaudeManagedMcpConfig();
+    const managedMcpServerNames = yield* readClaudeManagedMcpServerNames();
     // Workspace probes (no usage) discard models; the machine probe refreshes the shared cache.
     const graceMs = includeStatus
       ? claudeGatewayDiscoveryGraceMs({
@@ -531,7 +569,7 @@ const probeClaudeCapabilities = (
             abortController: abort,
             environment: claudeEnvironment,
             cwd,
-            managedMcpConfig,
+            managedMcpServerNames,
             spawnVia,
           }),
         });

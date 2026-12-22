@@ -31,4 +31,6 @@ Grok Build ACP sessions expose native X (Twitter) search tools when your account
 
 ## Troubleshooting
 
+A prompt that sends nothing for 15 minutes, outside running tools, fails and the agent restarts.
+
 If a startup check times out, set `HOBOTNICA_GROK_PROBE_TIMEOUT_MS=60000` in the Hobotnica server's environment, restart the server, and refresh Grok in Settings.
