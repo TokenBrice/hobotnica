@@ -685,6 +685,54 @@ describe("AcpMcpStdioBridge", () => {
     }),
   );
 
+  it.effect.each(["session", "stdio"] as const)(
+    "still ends the server session when an interrupted %s closes",
+    (kind) =>
+      Effect.gen(function* () {
+        const calling = yield* Deferred.make<AbortSignal | undefined>();
+        const ended: Array<{ session: string | null; aborted: boolean | undefined }> = [];
+        const connection = {
+          endpoint: "http://127.0.0.1:1/mcp",
+          authorization: "Bearer bridge-test",
+          fetchImplementation: async (url: string, init?: RequestInit) => {
+            if (init?.method === "DELETE") {
+              // A real fetch rejects at once on an aborted signal and sends nothing.
+              ended.push({
+                session: new Headers(init.headers).get("mcp-session-id"),
+                aborted: init.signal?.aborted,
+              });
+              return new Response(null, { status: 204 });
+            }
+            const message = JSON.parse(String(init?.body)) as { id?: unknown; method: string };
+            if (message.method === "tools/call") return pendingFetch(calling)(url, init);
+            return message.id === undefined
+              ? new Response(null, { status: 202 })
+              : Response.json(
+                  { jsonrpc: "2.0", id: message.id, result: { protocolVersion: "2025-06-18" } },
+                  { headers: { "mcp-session-id": "session-42" } },
+                );
+          },
+        };
+        const input = new NodeStream.PassThrough();
+        const fiber = yield* (
+          kind === "session"
+            ? mcpToolSession({ ...connection, clientName: "test" }).pipe(
+                Effect.flatMap((session) => session.call("task_status", {})),
+                Effect.scoped,
+                Effect.asVoid,
+              )
+            : runAcpMcpStdioBridge({ ...connection, input, output: { write: () => undefined } })
+        ).pipe(Effect.forkChild);
+        if (kind === "stdio") {
+          input.write('{"jsonrpc":"2.0","id":1,"method":"initialize"}\n');
+          input.write('{"jsonrpc":"2.0","id":2,"method":"tools/call"}\n');
+        }
+        yield* Deferred.await(calling);
+        yield* Fiber.interrupt(fiber);
+        expect(ended).toEqual([{ session: "session-42", aborted: false }]);
+      }),
+  );
+
   it.effect("aborts the pending fetch when the stdio bridge is interrupted", () =>
     Effect.gen(function* () {
       const started = yield* Deferred.make<AbortSignal | undefined>();

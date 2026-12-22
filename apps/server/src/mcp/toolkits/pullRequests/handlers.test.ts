@@ -901,6 +901,7 @@ describe("source control tools", () => {
         comments: [comment("x".repeat(20_000))],
       });
       const listed: Array<PullRequestListInput> = [];
+      const continued: Array<string> = [];
       let firstResolved = false;
       const harness = yield* makeHarness({
         thread: branchThread,
@@ -920,11 +921,10 @@ describe("source control tools", () => {
               ],
             })),
           threadComments: (input) =>
-            Effect.succeed(
-              input.cursor === "later"
-                ? { comments: [comment("reply")], nextCursor: null }
-                : { comments: [], nextCursor: null },
-            ),
+            Effect.sync(() => {
+              continued.push(input.threadId);
+              return { comments: [comment("reply")], nextCursor: null };
+            }),
           list: (input) =>
             Effect.sync(() => listed.push(input)).pipe(
               Effect.as({
@@ -940,15 +940,21 @@ describe("source control tools", () => {
       });
       const first = yield* harness.call("pull_request_read", { include: ["threads"] });
       expect(first.conversation?.reviewThreads).toMatchObject([
-        { id: "first", moreComments: false, comments: [{}, { body: "reply" }] },
+        { id: "first", moreComments: true, comments: [{}] },
       ]);
+      // The host is asked for a thread's later comments only once a cursor continues it.
+      expect(continued).toEqual([]);
       const cursor = first.conversation?.nextCursor;
       expect(cursor).toEqual(expect.any(String));
-      // The agent resolves what it read; the next page still starts at the next thread.
+      // The agent resolves what it read; the next page still finishes that thread.
       firstResolved = true;
       const second = yield* harness.call("pull_request_read", { cursor: cursor! });
       expect(second.conversation?.comments).toBeUndefined();
-      expect(second.conversation?.reviewThreads?.map((thread) => thread.id)).toEqual(["second"]);
+      expect(second.conversation?.reviewThreads).toMatchObject([
+        { id: "first", moreComments: false, comments: [{ body: "reply" }] },
+        { id: "second", moreComments: false, comments: [{}] },
+      ]);
+      expect(continued).toEqual(["first"]);
       expect(second.conversation?.nextCursor).toBeNull();
       // A cursor past the current end finishes instead of repeating an empty page.
       const stale = Base64Url.encode(

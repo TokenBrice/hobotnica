@@ -34,7 +34,7 @@ import { EXACT_PHRASE_GAP } from "../lib/paletteSearch.ts";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
-import { runExtendedSearchBackfill } from "./extendedSearchIndex.ts";
+import { extendedSearchSources, runExtendedSearchBackfill } from "./extendedSearchIndex.ts";
 import { rebuildMessageSearch } from "./messageSearchIndex.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -2318,6 +2318,37 @@ it.layer(layerTest)("MCP extended history search", (it) => {
         snippet: ThreadSearch.buildSearchSnippet(text, lead.length),
       });
       assert.lengthOf(result.matches, 1);
+    }),
+  );
+
+  it.effect("reads only the searched threads' rows, through their index", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const planOf = (query: Statement.Statement<unknown>) =>
+        sql<{ readonly detail: string }>`EXPLAIN QUERY PLAN ${query}`.pipe(
+          Effect.map((rows) => rows.map(({ detail }) => detail)),
+        );
+      for (const { table, index } of extendedSearchSources) {
+        const candidates = yield* planOf(
+          ThreadSearch.extendedCandidatesQuery(sql, { table, threadIds: "[]", through: 50_000 }),
+        );
+        assert.isTrue(
+          candidates.some((detail) =>
+            /^SEARCH hits USING COVERING INDEX \S+ \(thread_id=\?/u.test(detail),
+          ),
+          candidates.join("\n"),
+        );
+        for (const match of ['"needle"', ""]) {
+          const window = yield* planOf(
+            sql`SELECT hits.payload_json FROM ${sql(table)} AS hits
+              WHERE ${ThreadSearch.extendedWindowCondition(sql, { index, match, ids: [9, 5] })}`,
+          );
+          assert.isTrue(
+            window.includes("SEARCH hits USING INTEGER PRIMARY KEY (rowid=?)"),
+            window.join("\n"),
+          );
+        }
+      }
     }),
   );
 

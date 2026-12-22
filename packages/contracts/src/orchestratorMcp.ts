@@ -364,12 +364,16 @@ const OrchestratorMcpWaveMemberStatus = Schema.Literals([
   "interrupted",
 ]);
 
+/** Why a seat failed before it had a task, already bounded to one short line. */
+const LaunchFailureReason = Schema.optionalKey(Schema.String);
+
 export const DelegateWaveMember = Schema.Struct({
   seatIndex: NonNegativeInt,
   label: Schema.optionalKey(Schema.String),
   status: OrchestratorMcpWaveMemberStatus,
   taskId: Schema.optionalKey(NodeId),
   childThreadId: Schema.optionalKey(ThreadId),
+  launchFailureReason: LaunchFailureReason,
 });
 export type DelegateWaveMember = typeof DelegateWaveMember.Type;
 
@@ -615,6 +619,7 @@ export const OrchestratorMcpWaveStatusResult = Schema.Struct({
       seatIndex: NonNegativeInt,
       label: Schema.NullOr(Schema.String),
       status: OrchestratorMcpWaveMemberStatus,
+      launchFailureReason: LaunchFailureReason,
       task: Schema.NullOr(
         // Full, then compact, then the handle: a truncated compact row would otherwise pass as a handle.
         Schema.Union([

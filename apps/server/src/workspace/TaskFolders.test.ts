@@ -1139,20 +1139,33 @@ it.effect.each([
   "ignored files kept by settings",
   "node_modules kept by settings",
   "worktree in an ignored folder",
+  "setup links and hook folder",
+  ".env file",
+  "ignored file in a tracked build folder",
+  "database in an ignored folder",
+  "dev state beside setup markers",
+  "regular file named node_modules",
+  "clone in an ignored folder",
+  "clone inside node_modules",
+  "clone inside node_modules kept by settings",
 ] as const)("tells setup output from work in a merged checkout (%s)", (scenario) =>
   withState(
     (state) =>
       Effect.gen(function* () {
-        const { fileSystem, path, run, project, worktreePath, cleanup } = yield* landing(state);
+        const { fileSystem, path, run, project, worktreePath, branch, commit, cleanup } =
+          yield* landing(state);
         yield* fileSystem.writeFileString(
           path.join(project, ".git/info/exclude"),
-          "node_modules/\n.hobotnica/\n",
+          "node_modules\n.hobotnica/\n.env\n.repos\n.vite-hooks/_/\ndata/\nvendor/\n",
         );
         yield* fileSystem.makeDirectory(path.join(worktreePath, "node_modules/pkg"), {
           recursive: true,
         });
         yield* fileSystem.writeFileString(path.join(worktreePath, "node_modules/pkg/i.js"), "1");
-        if (scenario !== "node_modules kept by settings") {
+        if (
+          scenario !== "node_modules kept by settings" &&
+          scenario !== "clone inside node_modules kept by settings"
+        ) {
           yield* fileSystem.makeDirectory(path.join(worktreePath, ".hobotnica"));
           yield* fileSystem.writeFileString(path.join(worktreePath, ".hobotnica/setup-done"), "");
         }
@@ -1165,14 +1178,71 @@ it.effect.each([
           yield* run(project, "worktree", "add", "-q", "-b", "nested", nested, "main");
           yield* fileSystem.writeFileString(path.join(nested, "notes.md"), "mine");
         }
+        const write = Effect.fnUntraced(function* (name: string) {
+          const target = path.join(worktreePath, name);
+          yield* fileSystem.makeDirectory(path.dirname(target), { recursive: true });
+          yield* fileSystem.writeFileString(target, "mine");
+        });
+        switch (scenario) {
+          case "setup links and hook folder":
+            yield* fileSystem.symlink(
+              path.join(project, ".repos"),
+              path.join(worktreePath, ".repos"),
+            );
+            yield* write(".vite-hooks/_/pre-push");
+            break;
+          case ".env file":
+            yield* write(".env");
+            break;
+          case "ignored file in a tracked build folder":
+            yield* commit(worktreePath, "README.md", "changed\n");
+            yield* write("build/tracked.txt");
+            yield* run(worktreePath, "add", "build/tracked.txt");
+            yield* run(worktreePath, "commit", "-m", "build");
+            yield* run(project, "merge", "--ff-only", branch);
+            yield* write("build/.env");
+            break;
+          case "database in an ignored folder":
+            yield* write("data/local.db");
+            break;
+          case "dev state beside setup markers":
+            yield* write(".hobotnica/dev/state.sqlite");
+            break;
+          case "regular file named node_modules":
+            yield* write("packages/node_modules");
+            break;
+          case "clone in an ignored folder":
+            yield* run(project, "clone", "-q", project, path.join(worktreePath, "vendor/clone"));
+            break;
+          case "clone inside node_modules":
+          case "clone inside node_modules kept by settings":
+            yield* run(
+              project,
+              "clone",
+              "-q",
+              project,
+              path.join(worktreePath, "node_modules/@scope/clone"),
+            );
+            break;
+        }
         const [checkout] = (yield* cleanup).checkouts;
+        const clone = `The checkout contains another repository: ${worktreePath}/node_modules/@scope/clone`;
         const reason = {
           "ignored setup files": undefined,
           "node_modules kept by settings": undefined,
           "untracked file": `The checkout has local or untracked files: ${worktreePath}`,
           "modified file": `The checkout has local or untracked files: ${worktreePath}`,
-          "ignored files kept by settings": `The checkout has ignored files: ${worktreePath}`,
+          "ignored files kept by settings": `The checkout has ignored files: ${worktreePath}/.hobotnica`,
           "worktree in an ignored folder": `The checkout contains another worktree: ${nested}`,
+          "setup links and hook folder": undefined,
+          ".env file": `The checkout has ignored files: ${worktreePath}/.env`,
+          "ignored file in a tracked build folder": `The checkout has ignored files: ${worktreePath}/build/.env`,
+          "database in an ignored folder": `The checkout has ignored files: ${worktreePath}/data`,
+          "dev state beside setup markers": `The checkout has ignored files: ${worktreePath}/.hobotnica/dev`,
+          "regular file named node_modules": `The checkout has ignored files: ${worktreePath}/packages/node_modules`,
+          "clone in an ignored folder": `The checkout has ignored files: ${worktreePath}/vendor`,
+          "clone inside node_modules": clone,
+          "clone inside node_modules kept by settings": clone,
         }[scenario];
         assert.deepEqual(
           checkout,
@@ -1199,6 +1269,11 @@ it.effect.each([
   ["work added after the squash", false],
   ["work only in a merge commit", false],
   ["reverted on the branch", false],
+  ["whitespace changed after the squash", false],
+  ["whitespace change hidden by a merge driver", false],
+  ["squash reverted on main", false],
+  ["cherry-pick reverted on main", false],
+  ["same lines rewritten on main after the squash", false],
 ] as const)("removes a checkout only when its work landed (%s)", ([scenario, landed]) =>
   withState((state) =>
     Effect.gen(function* () {
@@ -1214,7 +1289,30 @@ it.effect.each([
         case "squash":
           yield* commit(project, "other.txt", "main moved\n");
           yield* squash;
+          yield* commit(project, "other.txt", "main moved again\n");
+          break;
+        case "same lines rewritten on main after the squash":
+          yield* squash;
           yield* commit(project, "a.txt", "one\ntwo\nthree\n");
+          break;
+        case "whitespace changed after the squash":
+          yield* squash;
+          yield* commit(worktreePath, "a.txt", "one\n  two\n");
+          break;
+        case "whitespace change hidden by a merge driver":
+          yield* squash;
+          yield* run(project, "config", "merge.ours.driver", "true");
+          yield* commit(project, ".gitattributes", "*.txt merge=ours\n");
+          yield* commit(worktreePath, "a.txt", "one\n  two\n");
+          break;
+        case "squash reverted on main":
+          yield* squash;
+          yield* run(project, "revert", "--no-edit", "HEAD");
+          break;
+        case "cherry-pick reverted on main":
+          yield* commit(project, "other.txt", "main moved\n");
+          yield* run(project, "cherry-pick", `main..${branch}`);
+          yield* run(project, "revert", "--no-edit", "HEAD~2..HEAD");
           break;
         case "squash of a branch with a merge commit":
           yield* commit(project, "other.txt", "main moved\n");

@@ -110,6 +110,7 @@ import {
 } from "./testkit/OrchestrationBuilders.ts";
 import { makeDelegatedTaskLifecycleOracle } from "./testkit/delegatedTaskLifecycleOracle.ts";
 import { GLM_PRODUCTION_FAILURES } from "./testkit/glmFailureFixtures.ts";
+import { truncateUtf8Head } from "./storageCaps.ts";
 import { makeStubAdapter } from "../testUtils/layers.ts";
 
 const lifecycleOracle = makeDelegatedTaskLifecycleOracle();
@@ -3515,7 +3516,8 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
                 { task: "Review", role },
               ],
             });
-            assert.isUndefined(result.warnings);
+            // The default driver does not enforce read-only access, so its seats can still write.
+            assert.include(result.warnings?.[0], 'Use isolation: "worktree"');
             const targets = yield* Effect.forEach(
               yield* sink.waves!.memberDetails(result.waveId),
               ({ resolved_target_json }) => decodeSeatTarget(resolved_target_json),
@@ -3526,7 +3528,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
               ["read_only", "read_only"],
             );
           }
-          // Review seats are briefed not to edit, whether or not their driver enforces it.
+          // A multi-seat GLM review sharing the checkout warns; an enforcing driver's does not.
           const glmReview = yield* mcp.delegateWave(scope, {
             clientRequestId: "glm-review",
             tasks: [
@@ -3534,7 +3536,11 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
               { task: "Review B", role: "review", target: { providerInstanceId: glmInstanceId } },
             ],
           });
-          assert.isUndefined(glmReview.warnings);
+          assert.lengthOf(glmReview.warnings ?? [], 1);
+          assert.include(
+            glmReview.warnings?.[0],
+            "2 wave seats can share this checkout concurrently (seatIndex 0, seatIndex 1).",
+          );
           const enforcedReview = yield* mcp.delegateWave(scope, {
             clientRequestId: "enforced-review",
             tasks: [
@@ -3551,6 +3557,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
             ],
           });
           assert.isUndefined(enforcedReview.warnings);
+          // Only the seat that can write counts toward concurrent sharing.
           const mixedEnforced = yield* mcp.delegateWave(scope, {
             clientRequestId: "mixed-enforced-review",
             tasks: [
@@ -3563,7 +3570,6 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
             ],
           });
           assert.isUndefined(mixedEnforced.warnings);
-          // Only the seats that may edit count toward concurrent sharing.
           const mixedThree = yield* mcp.delegateWave(scope, {
             clientRequestId: "mixed-three-review",
             tasks: [
@@ -3572,8 +3578,8 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
                 role: "review",
                 target: { providerInstanceId: readOnlyInstanceId },
               },
-              { task: "Fix B", target: { providerInstanceId: glmInstanceId } },
-              { task: "Fix C", role: "test", target: { providerInstanceId: glmInstanceId } },
+              { task: "Review B", role: "review", target: { providerInstanceId: glmInstanceId } },
+              { task: "Review C", role: "review", target: { providerInstanceId: glmInstanceId } },
             ],
           });
           assert.lengthOf(mixedThree.warnings ?? [], 1);
@@ -3583,10 +3589,10 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           );
           assert.notInclude(mixedThree.warnings?.[0], "seatIndex 0");
           const wide = yield* mcp.delegateWave(scope, {
-            clientRequestId: "wide-implementation",
+            clientRequestId: "wide-research",
             tasks: Array.from({ length: 60 }, (_, index) => ({
-              task: `Migrate area ${index + 1}`,
-              role: "implementation" as const,
+              task: `Inspect area ${index + 1}`,
+              role: "research" as const,
             })),
           });
           assert.equal(wide.memberCount, 60);
@@ -3711,7 +3717,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
               { task: "Edit", role: "implementation" },
             ],
           });
-          assert.isUndefined(mixed.warnings);
+          assert.include(mixed.warnings?.[0], 'Use isolation: "worktree"');
           archivedBusy = true;
           const checkout = yield* mcp.delegateWave(scope, {
             clientRequestId: "one-shared-seat",
@@ -5396,7 +5402,10 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
     }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 
-  it.effect("replays a delegate_wave member whose final launch was rejected without a taskId", () =>
+  it.effect.each([
+    { error: `Simulated ${"rejection ".repeat(12)}end`, recorded: true },
+    { error: " \n\u200b ", recorded: false },
+  ])("reports why a rejected final launch has no taskId (recorded: $recorded)", (scenario) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const sink = yield* EventSink.EventSinkV2;
@@ -5409,7 +5418,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
       const scope = mcpScope(parent.threadId);
       const input = {
         clientRequestId: "rejected",
-        tasks: [{ task: "Inspect", title: "first" }],
+        tasks: [{ task: "Inspect", title: "A label past the 48 byte limit of ".repeat(4).trim() }],
       };
       const created = yield* mcp.delegateWave(scope, input);
       const launchId = `effect:${created.waveId}:seat:0`;
@@ -5424,17 +5433,34 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         threadId: parent.threadId,
         commandType: "wave.member.launch",
         rejectedAt: yield* DateTime.now,
-        error: "Simulated final launch rejection",
+        error: scenario.error,
       });
       assert.isTrue(yield* worker.runOnce());
+      const reason = scenario.recorded ? { launchFailureReason: scenario.error } : {};
+      const label = input.tasks[0]!.title;
+      const recorded = yield* orchestrator.getWave(parent.threadId, created.waveId);
+      assert.equal(recorded!.members[0]!.label, label);
       const replayed = yield* mcp.delegateWave(scope, input);
       assert.deepEqual(replayed.members, [
-        {
-          seatIndex: 0,
-          label: "first: did not launch: Simulated final launch…",
-          status: "failed",
-        },
+        { seatIndex: 0, label: truncateUtf8Head(label, 48, "…"), status: "failed", ...reason },
       ]);
+      const read = yield* statusReader(orchestrator, parent.threadId);
+      for (const detail of [false, true]) {
+        const page = yield* read({ waveId: created.waveId, detail });
+        if (!("members" in page)) throw new Error("Expected a wave page");
+        assert.deepEqual(page.members, [
+          {
+            seatIndex: 0,
+            label: truncateUtf8Head(label, 96, "…"),
+            status: "failed",
+            ...reason,
+            task: null,
+          },
+        ]);
+      }
+      const { runs } = yield* orchestrator.getThreadRecords(parent.threadId, ["runs"]);
+      const notice = runs[0]!.delegatedCompletion!.delivery!.waveNotice!.text;
+      assert.include(notice, scenario.recorded ? scenario.error : "Seat did not launch.");
     }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 
@@ -7319,8 +7345,9 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
         if (!("members" in page)) throw new Error("Expected a wave page");
         assert.deepEqual(page.members[1], {
           seatIndex: 1,
-          label: `Reviewer 2: did not launch: ${reason}`,
+          label: "Reviewer 2",
           status: "failed",
+          launchFailureReason: reason,
           task: null,
         });
       }),
@@ -7413,8 +7440,9 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
     const reason = WaveCoordinator.boundLaunchFailureReason(
       `first\n\tsecond\u0000\u202e ${"é".repeat(300)}`,
     );
-    assert.isTrue(reason.startsWith("first second é"));
-    assert.isAtMost(Buffer.byteLength(reason, "utf8"), 240);
+    assert.isTrue(reason?.startsWith("first second é"));
+    assert.isAtMost(Buffer.byteLength(reason ?? "", "utf8"), 240);
+    assert.isNull(WaveCoordinator.boundLaunchFailureReason(" \n\u0000\u200b"));
   });
 
   it.effect("settles a rejected final launch attempt before retiring its outbox effect", () =>

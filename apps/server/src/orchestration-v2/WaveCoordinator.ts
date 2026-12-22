@@ -60,8 +60,6 @@ interface MemberRow {
 }
 
 interface MemberStateRow extends MemberRow {
-  /** The label as admitted. `label` also says why an unlaunched seat failed. */
-  readonly seat_label: string | null;
   readonly launch_failure_reason: string | null;
 }
 
@@ -176,15 +174,14 @@ export function reserveNotices(
 /** The row of a seat that failed before it had a task, when no reason was recorded. */
 const WAVE_SEAT_NOT_LAUNCHED = "Seat did not launch.";
 const LAUNCH_FAILURE_REASON_BYTES = 240;
-// Wave pages cut labels to 96 bytes; a short name leaves room for the reason after it.
-const FAILED_SEAT_NAME_BYTES = 32;
 
+/** One bounded line, or null when nothing readable is left. */
 export const boundLaunchFailureReason = (reason: string) =>
   truncateUtf8Head(
     reason.replace(/[\s\p{Cc}\p{Cf}]+/gu, " ").trim(),
     LAUNCH_FAILURE_REASON_BYTES,
     "…",
-  );
+  ) || null;
 
 /** The launch failure being settled; `members` reports it before its event is stored. */
 export const SettlingLaunchFailure = Context.Reference<
@@ -192,9 +189,6 @@ export const SettlingLaunchFailure = Context.Reference<
 >("hobotnica/orchestration-v2/WaveCoordinator/SettlingLaunchFailure", {
   defaultValue: () => undefined,
 });
-
-const unlaunchedLabel = (label: string | null, reason: string) =>
-  `${label === null ? "" : `${truncateUtf8Head(label, FAILED_SEAT_NAME_BYTES, "…")}: `}did not launch: ${reason}`;
 
 export function settledMembers(
   wave: WaveRow,
@@ -221,7 +215,7 @@ export function settledMembers(
       seatIndex: member.seat_index,
       taskId: member.task_id,
       childThreadId: member.thread_id,
-      ...(member.seat_label === null ? {} : { label: member.seat_label }),
+      ...(member.label === null ? {} : { label: member.label }),
       status,
       ...(task?.cancellationReason === undefined
         ? {}
@@ -386,7 +380,7 @@ export const make = Effect.gen(function* () {
     );
   // Settlement reads every member, so it skips the stored briefs and targets.
   const members = Effect.fn("WaveCoordinator.members")(function* (waveId: string) {
-    const rows = yield* sql<Omit<MemberStateRow, "seat_label">>`
+    const rows = yield* sql<MemberStateRow>`
       SELECT seat_index, seat_id, task_id, thread_id, label, status,
         CASE WHEN status = 'failed' AND task_id IS NULL
           THEN json_extract(resolved_target_json, '$.launchFailureReason') END AS launch_failure_reason
@@ -394,18 +388,11 @@ export const make = Effect.gen(function* () {
       WHERE wave_id = ${waveId} ORDER BY seat_index
     `.pipe(NodeSqliteClient.readOnly);
     const settling = yield* SettlingLaunchFailure;
-    return rows.map((row): MemberStateRow => {
-      const reason =
-        settling?.waveId === waveId && settling.seatIndex === row.seat_index
-          ? settling.reason
-          : row.launch_failure_reason;
-      return {
-        ...row,
-        seat_label: row.label,
-        label: reason === null ? row.label : unlaunchedLabel(row.label, reason),
-        launch_failure_reason: reason,
-      };
-    });
+    return rows.map((row) =>
+      settling?.waveId === waveId && settling.seatIndex === row.seat_index
+        ? { ...row, launch_failure_reason: settling.reason }
+        : row,
+    );
   });
   const memberDetails = (waveId: string) =>
     sql<MemberDetailRow>`

@@ -255,7 +255,14 @@ export const makeTaskStatus = (
         task === undefined ? undefined : yield* prepareTaskResult(scope, task, false, wave.status);
       const repaired = prepared !== undefined && "recovered" in prepared;
       if (repaired) recovered = true;
-      const seat = { seatIndex: member.seat_index, label: member.label, status: member.status };
+      const seat = {
+        seatIndex: member.seat_index,
+        label: member.label,
+        status: member.status,
+        ...(member.launch_failure_reason === null
+          ? {}
+          : { launchFailureReason: member.launch_failure_reason }),
+      };
       if (seatIndex !== undefined) {
         // One seat returns task_status({ taskId })'s payload, uncut, so it needs no second read. It
         // leaves the completion delivery unclaimed.

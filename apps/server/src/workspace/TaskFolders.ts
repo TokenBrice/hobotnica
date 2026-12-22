@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off -- readdir reports entry types, sparing a stat per file.
+import * as NodeFSP from "node:fs/promises";
+
 import {
   linkOriginIsFenced,
   type OrchestrationV2LinkOrigin,
@@ -59,6 +62,32 @@ import { assertNotStockT3Home } from "@hobotnica/shared/devHome";
 // Bounds Git work over a legacy multi-repository folder, leaving Git's process slots to threads.
 const REPOSITORY_CONCURRENCY = 4;
 const BRANCH_NAME_ATTEMPTS = 50;
+
+// Ignored output that installs, builds and tests recreate. Any other ignored path may be the only
+// copy of something, such as an .env file or a local database, so it keeps the checkout.
+const GENERATED_DIRECTORIES: ReadonlySet<string> = new Set([
+  "node_modules",
+  ".pnpm-store",
+  "dist",
+  "build",
+  "target",
+  "coverage",
+  ".turbo",
+  ".vite",
+  ".vite-plus",
+  ".next",
+  ".nuxt",
+  ".svelte-kit",
+  ".cache",
+  ".parcel-cache",
+  "__pycache__",
+  ".pytest_cache",
+  ".mypy_cache",
+  ".ruff_cache",
+]);
+/** Generated folders whose own name says too little, by their path in the checkout. */
+const GENERATED_PATHS: ReadonlySet<string> = new Set([".vite-hooks/_", ".husky/_"]);
+const GENERATED_FILE = /^(?:\.hobotnica\/setup-[^/]+|(?:.*\/)?(?:[^/]*\.tsbuildinfo|\.DS_Store))$/u;
 
 /** What a new task folder will hold, decided before anything is created. */
 export interface TaskFolderPlan {
@@ -1133,8 +1162,43 @@ const make = Effect.gen(function* () {
             : `refs/heads/${parent.branch}`;
         const refreshed = new Set<string>();
         /**
+         * Whether merging `head` into `tip` changes nothing. Patch IDs ignore whitespace and still
+         * match a commit that was reverted later, so a patch match alone does not prove the work is
+         * there. Attributes and merge defaults are neutralized: a `merge=ours` driver would hide a
+         * difference.
+         */
+        const mergesToNothing = Effect.fnUntraced(function* (
+          source: string,
+          tip: string,
+          head: string,
+        ) {
+          const emptyTree = yield* command(source, ["hash-object", "-t", "tree", "/dev/null"]);
+          const tipTree = yield* command(source, ["rev-parse", "--verify", `${tip}^{tree}`]);
+          const merged = yield* command(
+            source,
+            [
+              `--attr-source=${emptyTree.stdout.trim()}`,
+              "-c",
+              "core.attributesFile=/dev/null",
+              "-c",
+              "merge.default=text",
+              "-c",
+              "merge.renormalize=false",
+              "merge-tree",
+              "--write-tree",
+              "--no-messages",
+              "--name-only",
+              tip,
+              head,
+            ],
+            true,
+          );
+          return merged.exitCode === 0 && merged.stdout.trim() === tipTree.stdout.trim();
+        });
+        /**
          * Whether `ref` holds the work at `head`: as an ancestor, commit by commit under other IDs
-         * (rebase, cherry-pick), or as one commit with the branch's whole diff (squash merge).
+         * (rebase, cherry-pick), or as one commit with the branch's whole diff (squash merge). Work
+         * under other IDs must also still be in the tree at `ref`.
          */
         const holdsWork = Effect.fnUntraced(function* (source: string, ref: string, head: string) {
           const resolved = yield* command(
@@ -1162,7 +1226,8 @@ const make = Effect.gen(function* () {
             head,
             `^${tip}`,
           ]);
-          if (merges.stdout.trim() === "" && (yield* landed(head))) return true;
+          if (merges.stdout.trim() === "" && (yield* landed(head)))
+            return yield* mergesToNothing(source, tip, head);
           const unchanged = yield* command(source, ["diff-tree", "--quiet", base, head], true);
           if (unchanged.exitCode !== 1) return false;
           // An unreferenced commit with the branch's combined diff, for Git to compare and later prune.
@@ -1178,7 +1243,9 @@ const make = Effect.gen(function* () {
             "-m",
             "squash probe",
           ]);
-          return yield* landed(squashed.stdout.trim());
+          return (
+            (yield* landed(squashed.stdout.trim())) && (yield* mergesToNothing(source, tip, head))
+          );
         });
         const integrationRefs = Effect.fnUntraced(function* (
           source: string,
@@ -1202,6 +1269,64 @@ const make = Effect.gen(function* () {
                 ref.slice("refs/remotes/".length).replace(/^[^/]+\//u, "") === branch
               ),
           );
+        });
+        /** Refuses a folder that holds another repository, which Git never reports when ignored. */
+        const refuseNestedRepository = Effect.fnUntraced(function* (folder: string) {
+          const queue = [folder];
+          while (queue.length > 0) {
+            const found = yield* Effect.forEach(
+              queue.splice(-16),
+              (directory) =>
+                Effect.tryPromise({
+                  try: () => NodeFSP.readdir(directory, { withFileTypes: true }),
+                  catch: fail("remove", `Could not inspect ${directory}`),
+                }).pipe(Effect.map((entries) => ({ directory, entries }))),
+              { concurrency: 16 },
+            );
+            for (const { directory, entries } of found) {
+              const names = new Set(entries.map(({ name }) => name.toLowerCase()));
+              if (
+                names.has(".git") ||
+                (names.has("head") && names.has("objects") && names.has("refs"))
+              )
+                return yield* refuse(`The checkout contains another repository: ${directory}`);
+              for (const entry of entries)
+                if (entry.isDirectory()) queue.push(path.join(directory, entry.name));
+            }
+          }
+        });
+        /** Refuses an ignored path that removal would delete, unless setup or a build makes it again. */
+        const inspectIgnored = Effect.fnUntraced(function* visit(
+          target: string,
+          ignored: string,
+          children: ReadonlyArray<string>,
+        ): Effect.fn.Return<void, TaskFolderError | PlatformError.PlatformError> {
+          if (children.some((child) => isWithinRoot(path, ignored, child))) return;
+          const info = yield* lstat(ignored);
+          if (Option.isNone(info)) return;
+          const { type } = info.value;
+          const relative = path.relative(target, ignored);
+          const name = path.basename(ignored);
+          const keepsAll = worktreeKeepWhen === "any-local-files";
+          if (
+            type === "Directory" &&
+            (children.some((child) => isWithinRoot(path, child, ignored)) ||
+              (relative === ".hobotnica" && !keepsAll))
+          ) {
+            for (const entry of yield* fileSystem.readDirectory(ignored))
+              yield* visit(target, path.join(ignored, entry), children);
+            return;
+          }
+          const generatedFolder = keepsAll
+            ? name === "node_modules"
+            : GENERATED_DIRECTORIES.has(name) || GENERATED_PATHS.has(relative);
+          if (type === "Directory" && generatedFolder)
+            return yield* refuseNestedRepository(ignored);
+          // Removing a link leaves what it points to.
+          if (type === "SymbolicLink" && (generatedFolder || (relative === ".repos" && !keepsAll)))
+            return;
+          if (type === "File" && !keepsAll && GENERATED_FILE.test(relative)) return;
+          return yield* refuse(`The checkout has ignored files: ${ignored}`);
         });
         const inspect = Effect.fnUntraced(function* (entry: (typeof checkoutList)[number]) {
           const { worktreePath: target, repositoryPath: source, proof } = entry;
@@ -1310,6 +1435,7 @@ const make = Effect.gen(function* () {
             const children = paths.filter(
               (child) => child !== target && isWithinRoot(path, child, target),
             );
+            const ignored: Array<string> = [];
             yield* command(
               target,
               [
@@ -1319,9 +1445,14 @@ const make = Effect.gen(function* () {
                 "--no-renames",
                 "--ignore-submodules=none",
                 "--untracked-files=all",
+                "--ignored=matching",
               ],
               false,
               (record) => {
+                if (record.startsWith("!! ")) {
+                  ignored.push(path.resolve(target, record.slice(3)));
+                  return null;
+                }
                 if (record.startsWith("?? ")) {
                   const changed = path.resolve(target, record.slice(3));
                   if (children.some((child) => isWithinRoot(path, changed, child))) return null;
@@ -1329,19 +1460,7 @@ const make = Effect.gen(function* () {
                 return `The checkout has local or untracked files: ${target}`;
               },
             );
-            if (worktreeKeepWhen === "any-local-files")
-              yield* command(
-                target,
-                ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"],
-                false,
-                (record) => {
-                  const ignored = path.resolve(target, record);
-                  return /(?:^|\/)node_modules\/?$/u.test(record) ||
-                    children.some((child) => isWithinRoot(path, ignored, child))
-                    ? null
-                    : `The checkout has ignored files: ${target}`;
-                },
-              );
+            for (const record of ignored) yield* inspectIgnored(target, record, children);
           } else if (registered.length !== 0) {
             return yield* refuse(`The missing checkout still has a Git registration: ${target}`);
           }

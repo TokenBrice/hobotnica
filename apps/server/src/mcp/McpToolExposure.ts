@@ -70,24 +70,26 @@ const stem = (word: string): string => {
 };
 
 /** Words agents use for things the tools name otherwise. Keys and values are stems. */
-const SYNONYMS: Readonly<Record<string, ReadonlyArray<string>>> = {
-  browser: ["preview"],
-  page: ["preview"],
-  tab: ["preview"],
-  website: ["preview"],
-  screenshot: ["preview", "snapshot"],
-  click: ["preview", "act"],
-  conversation: ["thread"],
-  chat: ["thread"],
-  history: ["thread", "search"],
-  find: ["search"],
-  pr: ["pull", "request"],
-  ci: ["check"],
-  check: ["ci"],
-  git: ["worktree"],
-  checkout: ["worktree"],
-  attach: ["attachment"],
-};
+const SYNONYMS: ReadonlyMap<string, ReadonlyArray<string>> = new Map(
+  Object.entries({
+    browser: ["preview"],
+    page: ["preview"],
+    tab: ["preview"],
+    website: ["preview"],
+    screenshot: ["preview", "snapshot"],
+    click: ["preview", "act"],
+    conversation: ["thread"],
+    chat: ["thread"],
+    history: ["thread", "search"],
+    find: ["search"],
+    pr: ["pull", "request"],
+    ci: ["check"],
+    check: ["ci"],
+    git: ["worktree"],
+    checkout: ["worktree"],
+    attach: ["attachment"],
+  }),
+);
 
 const termsOf = (value: string): ReadonlyArray<string> =>
   (
@@ -118,7 +120,7 @@ const score = (tool: SearchableTool, terms: ReadonlyArray<string>) => {
   for (const term of terms) {
     total += termScore(term);
     // A synonym counts for less than the word itself, and only where a tool is named for it.
-    for (const synonym of SYNONYMS[term] ?? []) {
+    for (const synonym of SYNONYMS.get(term) ?? []) {
       if (!terms.includes(synonym)) total += nameScore(synonym, 6);
     }
   }
@@ -152,24 +154,30 @@ export const make = (
       const request = Option.getOrUndefined(
         yield* Effect.serviceOption(McpSchema.McpRequestContext),
       );
-      const normalized = query.trim().toLowerCase();
-      const terms = [...new Set(termsOf(query))].filter((term) => !STOPWORDS.has(term));
       const candidates = tools(scope, {
         protocolVersion: request?.protocolVersion ?? "2026-07-28",
         capabilities: request?.clientCapabilities ?? new McpSchema.ClientCapabilities({}),
       }).filter((tool) => tool.name !== TOOL_SEARCH);
-      const exact = candidates.find((tool) => tool.name === normalized);
-      const ranked = exact
-        ? [{ tool: exact, score: 1 }]
-        : candidates
-            .map((tool) => ({ tool, score: score(tool, terms) }))
-            .filter((match) => match.score > 0)
-            .sort((a, b) => b.score - a.score);
+      // A query can list exact names, as in `a b`, `a,b` or `select:a,b`. Those lead in the order
+      // given and take no part in scoring; only the remaining words rank other tools.
+      const byName = new Map(candidates.map((tool) => [tool.name, tool]));
+      const words = query.replace(/^\s*select:/iu, "").split(/[\s,:]+/u);
+      const exact = new Set(words.flatMap((word) => byName.get(word.toLowerCase()) ?? []));
+      const rest = words.filter((word) => !byName.has(word.toLowerCase())).join(" ");
+      const terms = [...new Set(termsOf(rest))].filter((term) => !STOPWORDS.has(term));
+      const ranked = candidates
+        .filter((tool) => !exact.has(tool))
+        .map((tool) => ({ tool, score: score(tool, terms) }))
+        .filter((match) => match.score > 0)
+        .sort((a, b) => b.score - a.score);
       const floor = (ranked[0]?.score ?? 0) * RELATIVE_SCORE_FLOOR;
-      const matches = ranked.filter((match) => match.score >= floor);
+      const matches = [
+        ...exact,
+        ...ranked.filter((match) => match.score >= floor).map(({ tool }) => tool),
+      ];
       const found = matches
         .slice(0, MAX_RESULTS)
-        .map(({ tool: { name, description } }) => ({ name, description }));
+        .map(({ name, description }) => ({ name, description }));
 
       scope.stageToolActivation?.(found.map(({ name }) => name));
       return {

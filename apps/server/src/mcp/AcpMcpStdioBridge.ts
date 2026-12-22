@@ -75,7 +75,10 @@ const patientFetch: Effect.Effect<FetchImplementation, never, Scope.Scope> = Eff
   }),
 );
 
-/** Finalizers run this, so it stays interruptible and gives up on a server that does not answer. */
+/**
+ * Finalizers run this, so it stays masked: made interruptible, a closing fiber's pending interrupt
+ * would abort the DELETE before it is sent. The timeout still aborts an unanswered request.
+ */
 const endSession = (
   fetchImplementation: FetchImplementation,
   endpoint: string,
@@ -89,7 +92,6 @@ const endSession = (
     Effect.ignore,
     Effect.timeoutOption(STDIO_CLEANUP_TIMEOUT),
     Effect.asVoid,
-    Effect.interruptible,
   );
 
 export interface AcpMcpStdioBridgeOptions {

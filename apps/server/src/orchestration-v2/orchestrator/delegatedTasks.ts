@@ -1099,6 +1099,10 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
       });
       failureReason = waveLaunchFailureReason(Cause.squash(result.cause));
     }
+    const reason =
+      failureReason === undefined || stopping || legacySynthesis
+        ? null
+        : WaveCoordinator.boundLaunchFailureReason(failureReason);
     const plan = yield* mapDispatchError(command)(
       settleWaveMember({
         threadId: command.parentThreadId,
@@ -1110,13 +1114,9 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
       }).pipe(
         Effect.provideService(
           WaveCoordinator.SettlingLaunchFailure,
-          failureReason === undefined || stopping || legacySynthesis
+          reason === null
             ? undefined
-            : {
-                waveId: command.waveId,
-                seatIndex: command.seatIndex,
-                reason: WaveCoordinator.boundLaunchFailureReason(failureReason),
-              },
+            : { waveId: command.waveId, seatIndex: command.seatIndex, reason },
         ),
       ),
     );

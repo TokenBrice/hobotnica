@@ -88,6 +88,37 @@ it.effect("drops weak matches and stopwords, and counts what it cut", () =>
   }),
 );
 
+it.effect.each(["constructor", "toString", "__proto__"])(
+  "searches for a word that is also an object member (%s)",
+  (query) =>
+    Effect.gen(function* () {
+      expect(yield* searcher(serverTools).search(query)).toEqual({ tools: [] });
+    }),
+);
+
+it.effect("puts every exact name in a query first, ahead of the score floor and the cutoff", () =>
+  Effect.gen(function* () {
+    const { search, staged } = searcher(serverTools);
+    const names = (query: string) =>
+      search(query).pipe(Effect.map(({ tools }) => tools.map(({ name }) => name)));
+    const pair = ["hobotnica_queue", "pull_request_create"];
+    for (const query of [
+      "hobotnica_queue pull_request_create",
+      "HOBOTNICA_QUEUE, pull_request_create",
+      "select:hobotnica_queue,pull_request_create",
+    ]) {
+      staged.length = 0;
+      expect(yield* names(query), query).toEqual(pair);
+      expect(staged, query).toEqual(pair);
+    }
+    // "threads" alone matches more tools than one result holds.
+    const mixed = yield* search("threads ci_logs hobotnica_queue");
+    expect(mixed.tools).toHaveLength(10);
+    expect(mixed.tools.slice(0, 2).map(({ name }) => name)).toEqual(["ci_logs", "hobotnica_queue"]);
+    expect(mixed.totalMatches).toBeGreaterThan(10);
+  }),
+);
+
 it.effect("finds every tool by its exact name alone", () =>
   Effect.gen(function* () {
     const { search } = searcher(serverTools);

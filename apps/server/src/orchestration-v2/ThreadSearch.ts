@@ -464,6 +464,43 @@ interface OlderSettledPage {
   readonly moreTitles: boolean;
 }
 
+/**
+ * The newest rows of the searched threads, as rowids. Reading the threads first keeps SQLite on
+ * their covering index; walking the table by rowid would read every other thread's rows too.
+ */
+export const extendedCandidatesQuery = (
+  sql: SqlClient.SqlClient,
+  {
+    table,
+    threadIds,
+    through,
+  }: { readonly table: string; readonly threadIds: string; readonly through: number },
+) => sql<{ id: number }>`
+    SELECT hits.rowid AS id
+    FROM json_each(${threadIds}) AS searched
+    CROSS JOIN ${sql(table)} AS hits
+    WHERE hits.thread_id = searched.value AND hits.rowid <= ${through}
+    ORDER BY hits.rowid DESC LIMIT ${MESSAGE_HIT_LIMIT * EXTENDED_PAGE_WINDOWS + 1}
+  `;
+
+/** The rowids of one window that the index matches, so only those rows are read for their text. */
+export const extendedWindowCondition = (
+  sql: SqlClient.SqlClient,
+  {
+    index,
+    match,
+    ids,
+  }: { readonly index: string; readonly match: string; readonly ids: ReadonlyArray<number> },
+) => sql`hits.rowid IN (
+    SELECT value FROM json_each(${JSON.stringify(ids)})
+    ${
+      match.length === 0
+        ? sql``
+        : sql`INTERSECT SELECT rowid FROM ${sql(index)}
+          WHERE ${sql(index)} MATCH ${match} AND rowid >= ${ids.at(-1) ?? 0} AND rowid <= ${ids[0] ?? 0}`
+    }
+  )`;
+
 export class ThreadSearch extends Context.Service<
   ThreadSearch,
   {
@@ -1070,21 +1107,13 @@ export const make = Effect.gen(function* () {
               SELECT coalesce(max(rowid), 0) AS id FROM ${sql(table)}
             `)[0]!.id;
             extended[key] = through;
-            // Windows count only the searched threads' rows. `+rowid` keeps SQLite on the thread
-            // index: walking the table by rowid would read every other thread's rows too.
-            const bounds = yield* sql<{ id: number }>`
-              SELECT id FROM (
-                SELECT id, row_number() OVER (ORDER BY id DESC) AS position FROM (
-                  SELECT rowid AS id FROM ${sql(table)}
-                  WHERE thread_id IN (SELECT value FROM json_each(${threadIds}))
-                    AND +rowid <= ${through}
-                  ORDER BY +rowid DESC LIMIT ${MESSAGE_HIT_LIMIT * EXTENDED_PAGE_WINDOWS + 1}
-                )
-              )
-              WHERE position > 1 AND position % ${MESSAGE_HIT_LIMIT} = 1
-              ORDER BY id DESC
-            `;
-            const windowRows = (after: number, through: number) => sql<{
+            // Windows count only the searched threads' rows.
+            const candidates = (yield* extendedCandidatesQuery(sql, {
+              table,
+              threadIds,
+              through,
+            })).map(({ id }) => id);
+            const windowRows = (ids: ReadonlyArray<number>) => sql<{
               threadId: ThreadId;
               projectId: ProjectId;
               title: string;
@@ -1096,16 +1125,13 @@ export const make = Effect.gen(function* () {
                 ${idColumn} AS id,
                 ${activity ? sql`hits.type` : sql`hits.role`} AS kind, ${text} AS text
               FROM ${sql(table)} AS hits
-              ${match.length === 0 ? sql`` : sql`JOIN ${sql(index)} ON ${sql(index)}.rowid = hits.rowid`}
               JOIN orchestration_v2_projection_threads AS threads USING (thread_id)
               LEFT JOIN orchestration_v2_projection_runs AS runs ON runs.run_id = hits.run_id
-              WHERE hits.thread_id IN (SELECT value FROM json_each(${threadIds}))
+              WHERE ${extendedWindowCondition(sql, { index, match, ids })}
                 AND ${text} <> ''
                 AND (hits.run_id IS NULL OR (runs.run_id IS NOT NULL AND NOT ${hiddenSearchRun(sql)}))
                 ${activity ? sql`` : sql`AND ${undeliveredCancelledSearchMessage(sql, "hits")} IS NOT TRUE`}
-                ${match.length === 0 ? sql`` : sql`AND ${sql(index)} MATCH ${match}`}${shortConditions}
-                AND +hits.rowid > ${after} AND +hits.rowid <= ${through}
-                ${match.length === 0 ? sql`` : sql`AND ${sql(index)}.rowid > ${after} AND ${sql(index)}.rowid <= ${through}`}
+                ${shortConditions}
               ORDER BY hits.updated_at DESC, id ASC
               LIMIT ${MESSAGE_HIT_LIMIT}
             `;
@@ -1115,9 +1141,9 @@ export const make = Effect.gen(function* () {
               after > 0 && window < EXTENDED_PAGE_WINDOWS && hits.length < EXTENDED_PAGE_HITS;
               window++
             ) {
-              const next = bounds[window]?.id ?? 0;
-              const rows = yield* windowRows(next, after);
-              after = next;
+              const start = window * MESSAGE_HIT_LIMIT;
+              const rows = yield* windowRows(candidates.slice(start, start + MESSAGE_HIT_LIMIT));
+              after = candidates[start + MESSAGE_HIT_LIMIT] ?? 0;
               for (const { threadId, projectId, title, id, kind, text } of rows) {
                 const accepted = snippetMatch(text);
                 if (accepted === null) continue;

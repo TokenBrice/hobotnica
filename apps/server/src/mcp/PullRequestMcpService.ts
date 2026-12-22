@@ -792,7 +792,12 @@ const make = Effect.gen(function* () {
       // A thread an earlier page began is finished even when it was resolved since.
       if (includeResolved || !next.isResolved || threadComments > 0) {
         const pageIsEmpty = pageThreads.length === 0;
-        const rest = yield* restOfThread(ref, next);
+        // A thread's first page shows what the PR read already holds. Its cursor asks the host for
+        // the rest, so a thread that does not fit here costs no extra calls.
+        const started = threadComments > 0 || next.comments.length === 0;
+        const rest = started
+          ? yield* restOfThread(ref, next)
+          : { comments: [], moreComments: next.nextCommentsCursor !== undefined };
         const unread = [...next.comments, ...rest.comments].slice(threadComments);
         const entry = {
           id: next.id,
@@ -821,7 +826,7 @@ const make = Effect.gen(function* () {
           moreComments: entry.moreComments || !whole,
         });
         room = left;
-        if (!whole) {
+        if (!whole || (!started && rest.moreComments)) {
           threadComments += shown.length;
           break;
         }

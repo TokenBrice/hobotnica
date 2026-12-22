@@ -281,6 +281,9 @@ export const makeDelegation = (
         status: member.status,
         ...(member.task_id === null ? {} : { taskId: member.task_id }),
         ...(member.thread_id === null ? {} : { childThreadId: member.thread_id }),
+        ...(member.launch_failure_reason === null
+          ? {}
+          : { launchFailureReason: member.launch_failure_reason }),
       }));
     const members: Array<DelegateWaveMember> = [];
     for (const row of rows) {
@@ -631,12 +634,8 @@ export const makeDelegation = (
         `${formatSeatList(limitedSeats)}: ${usageLimitWarning(instanceId, model, limitedUntil)}`,
       );
     }
-    // Research and review seats are briefed not to edit, so they cannot conflict with each other.
-    const editingSeats = sharedSeats.filter(
-      ({ seatIndex }) => seats[seatIndex]!.workspaceAccess !== "read_only",
-    );
-    if (maxParallel > 1 && editingSeats.length > 1) {
-      warnings.push(waveSeatsWarning(editingSeats));
+    if (maxParallel > 1 && sharedSeats.length > 1) {
+      warnings.push(waveSeatsWarning(sharedSeats));
     }
     const worktreeSeats = seats.filter((seat) => seat.workspaceStrategy !== undefined).length;
     if (worktreeSeats > 0) {
