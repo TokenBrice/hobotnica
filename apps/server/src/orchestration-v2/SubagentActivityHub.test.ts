@@ -19,6 +19,7 @@ import {
   type OrchestrationV2SubagentTelemetryFrame,
 } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -30,6 +31,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
+import { LiveStreamBufferError } from "./LiveStreamBudget.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { threadShellFromProjection } from "./testkit/threadShellOracle.ts";
@@ -3262,5 +3264,119 @@ describe("SubagentActivityHub", () => {
         Effect.scoped,
         Effect.provide(EffectOutbox.layer.pipe(Layer.provideMerge(SqliteTestkit.layerMemory))),
       ),
+  );
+});
+
+describe("SubagentActivityHub domain event stream", () => {
+  const parentId = ThreadId.make("thread-resubscribe");
+  const overflow = new EventSink.EventSinkStreamError({
+    cause: new LiveStreamBufferError({ message: "Live stream buffer overflowed." }),
+  });
+  const task = (name: string, status: OrchestrationV2Subagent["status"] = "running") =>
+    makeSubagentRecord({
+      id: NodeId.make(`task-${name}`),
+      threadId: parentId,
+      childThreadId: ThreadId.make(`child-${name}`),
+      status,
+    });
+  const stored = (sequence: number, payload: OrchestrationV2Subagent) =>
+    ({
+      sequence,
+      commandId: null,
+      event: {
+        id: EventId.make(`event:resubscribe:${sequence}`),
+        type: "subagent.updated",
+        threadId: parentId,
+        occurredAt: payload.updatedAt,
+        payload,
+      },
+    }) as unknown as Stream.Success<ReturnType<EventSink.EventSinkV2["Service"]["stream"]>>;
+
+  it.effect("resumes after the last applied event when the live buffer overflows", () =>
+    Effect.gen(function* () {
+      const starts: Array<number> = [];
+      let hydrations = 0;
+      const subagent = task("during-gap");
+      const delegatedDuringGap = {
+        subagent,
+        childThread: threadFixture({
+          id: subagent.childThreadId!,
+          projectId: ProjectId.make("project-resubscribe"),
+          title: "During gap",
+          providerInstanceId: CLAUDE_INSTANCE,
+          modelSelection: { instanceId: CLAUDE_INSTANCE, model: "claude-sonnet-4-5" },
+          lineage: {
+            rootThreadId: parentId,
+            parentThreadId: parentId,
+            relationshipToParent: "subagent",
+          },
+          createdAt: subagent.updatedAt,
+          updatedAt: subagent.updatedAt,
+        }),
+        lastActivityAtMs: DateTime.toEpochMillis(subagent.updatedAt),
+        toolCallCount: 0,
+        tokenUsage: null,
+      };
+      const resumed = yield* Deferred.make<void>();
+      const interrupted = yield* Deferred.make<void>();
+      const layerSink = Layer.mock(EventSink.EventSinkV2)({
+        latestSequence: () => Effect.succeed(10),
+        // The second read sees a task delegated while the stream was down.
+        openDelegatedTasks: Effect.sync(() => (++hydrations === 1 ? [] : [delegatedDuringGap])),
+        stream: (options) => {
+          starts.push(options?.afterSequence ?? 0);
+          return starts.length === 1
+            ? Stream.make(stored(11, task("before"))).pipe(Stream.concat(Stream.fail(overflow)))
+            : Stream.make(stored(12, task("after"))).pipe(
+                // Pulled only once the event before it was applied.
+                Stream.concat(
+                  Stream.fromEffect(Deferred.succeed(resumed, undefined)).pipe(Stream.drain),
+                ),
+                Stream.concat(Stream.never),
+                Stream.ensuring(Deferred.succeed(interrupted, undefined)),
+              );
+        },
+      });
+
+      const keys = yield* Effect.gen(function* () {
+        const hub = yield* SubagentActivityHub.make({ cockpitThrottleMs: 0 }).pipe(
+          Effect.provide(layerSink),
+        );
+        yield* Deferred.await(resumed);
+        return (yield* hub.getSnapshot({ parentThreadId: parentId })).map((entry) => entry.key);
+      }).pipe(Effect.scoped);
+
+      assert.deepEqual(starts, [10, 11]);
+      assert.sameMembers(keys, ["child-before", "child-during-gap", "child-after"]);
+      // Closing the hub's scope ends the resumed stream.
+      yield* Deferred.await(interrupted);
+    }),
+  );
+
+  it.effect("backs off from an event that keeps failing, then skips to the latest one", () =>
+    Effect.gen(function* () {
+      const starts = yield* Queue.unbounded<number>();
+      let latest = 10;
+      const layerSink = Layer.mock(EventSink.EventSinkV2)({
+        latestSequence: () => Effect.sync(() => latest),
+        openDelegatedTasks: Effect.succeed([]),
+        stream: (options) =>
+          Stream.fromEffect(Queue.offer(starts, options?.afterSequence ?? 0)).pipe(
+            Stream.drain,
+            Stream.concat(options?.afterSequence === 50 ? Stream.never : Stream.fail(overflow)),
+          ),
+      });
+      yield* SubagentActivityHub.make({ cockpitThrottleMs: 0 }).pipe(Effect.provide(layerSink));
+      assert.equal(yield* Queue.take(starts), 10);
+      latest = 50;
+      yield* TestClock.adjust("999 millis");
+      assert.equal(yield* Queue.size(starts), 0);
+      yield* TestClock.adjust("1 millis");
+      assert.equal(yield* Queue.take(starts), 10);
+      yield* TestClock.adjust("2 seconds");
+      assert.equal(yield* Queue.take(starts), 10);
+      yield* TestClock.adjust("4 seconds");
+      assert.equal(yield* Queue.take(starts), 50);
+    }).pipe(Effect.scoped),
   );
 });

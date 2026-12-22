@@ -35,6 +35,7 @@ import {
   isDelegatedTaskObservationPaused,
   observeDelegatedTaskLifecycle,
 } from "@hobotnica/shared/delegatedTaskLifecycle";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -68,6 +69,9 @@ const MAX_PROJECT_NAMES = 512;
 const MAX_VERSION_ENTRIES = 2048;
 const MAX_SEEN_TOOL_ITEMS_PER_ENTRY = 2048;
 const PROJECT_NAME_CACHE_TTL_MS = 60_000;
+const RESUBSCRIBE_MAX_DELAY_MS = 30_000;
+/** Failures in a row at one sequence before the stream skips to the latest event. */
+const RESUBSCRIBE_STALLED_LIMIT = 3;
 
 export interface SubagentActivityHubOptions {
   readonly maxEntries?: number;
@@ -2037,24 +2041,66 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
 
   if (Option.isSome(eventSink)) {
     const sink = eventSink.value;
-    const startSequence = yield* sink.latestSequence().pipe(Effect.orElseSucceed(() => 0));
+    let afterSequence = yield* sink.latestSequence().pipe(Effect.orElseSucceed(() => 0));
     const openDelegatedTasks = readOptionalSinkField(sink, "openDelegatedTasks");
     const pausedDelegatedTasks = readOptionalSinkField(sink, "pausedDelegatedTasks");
-    if (openDelegatedTasks !== undefined) {
-      const openTasks = yield* openDelegatedTasks.pipe(Effect.orElseSucceed(() => []));
-      yield* Effect.forEach(openTasks, hydrateDelegatedTask, { discard: true });
-    } else if (pausedDelegatedTasks !== undefined) {
-      const paused = yield* pausedDelegatedTasks.pipe(Effect.orElseSucceed(() => []));
-      const now = yield* Clock.currentTimeMillis;
-      yield* Effect.forEach(paused, (task) => handleSubagentUpdated(task, now, "sink"), {
-        discard: true,
+    const hydrateDelegatedTasks = Effect.gen(function* () {
+      if (openDelegatedTasks !== undefined) {
+        const openTasks = yield* openDelegatedTasks.pipe(Effect.orElseSucceed(() => []));
+        yield* Effect.forEach(openTasks, hydrateDelegatedTask, { discard: true });
+      } else if (pausedDelegatedTasks !== undefined) {
+        const paused = yield* pausedDelegatedTasks.pipe(Effect.orElseSucceed(() => []));
+        const now = yield* Clock.currentTimeMillis;
+        yield* Effect.forEach(paused, (task) => handleSubagentUpdated(task, now, "sink"), {
+          discard: true,
+        });
+      }
+    });
+    yield* hydrateDelegatedTasks;
+
+    let stalledFailures = 0;
+    const resubscribe = Effect.fnUntraced(function* (cause: Cause.Cause<unknown>, from: number) {
+      stalledFailures = afterSequence > from ? 0 : stalledFailures + 1;
+      yield* Effect.logWarning("Subagent telemetry stream failed; resubscribing", {
+        afterSequence,
+        stalledFailures,
+        cause,
       });
-    }
+      if (stalledFailures > 0) {
+        yield* Effect.sleep(Math.min(500 * 2 ** stalledFailures, RESUBSCRIBE_MAX_DELAY_MS));
+      }
+      // Resuming after the last applied event replays tasks that settled during the gap, which
+      // hydration omits. Skip ahead only when an event keeps failing to load.
+      if (stalledFailures >= RESUBSCRIBE_STALLED_LIMIT) {
+        const resumeAt = afterSequence;
+        afterSequence = yield* sink.latestSequence().pipe(Effect.orElseSucceed(() => resumeAt));
+      }
+      yield* hydrateDelegatedTasks.pipe(Effect.ignoreCause);
+      if (entries.size > 0) yield* pokeAdmissionRefresh(true);
+      return true;
+    });
+    const streamDomainEvents = Effect.suspend(() => {
+      const from = afterSequence;
+      return sink.stream({ afterSequence: from, bounded: true }).pipe(
+        Stream.runForEach((stored) =>
+          ingestDomainEvent(stored.event).pipe(
+            Effect.ignoreCause,
+            Effect.andThen(
+              Effect.sync(() => {
+                afterSequence = stored.sequence;
+              }),
+            ),
+          ),
+        ),
+        Effect.as(false),
+        Effect.catchCauseIf(
+          (cause) => !Cause.hasInterruptsOnly(cause),
+          (cause) => resubscribe(cause, from),
+        ),
+      );
+    });
     yield* withoutParentSpan(
-      sink.stream({ afterSequence: startSequence, bounded: true }).pipe(
-        Stream.runForEach((stored) => ingestDomainEvent(stored.event).pipe(Effect.ignoreCause)),
-        Effect.ignoreCause,
-      ),
+      streamDomainEvents.pipe(Effect.repeat({ while: (failed) => failed })),
     ).pipe(Effect.forkScoped);
   }
 

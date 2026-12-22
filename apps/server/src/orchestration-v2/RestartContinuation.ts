@@ -327,12 +327,13 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
       run = projection.runs.find((candidate) => candidate.id === run?.restartContinuationOfRunId)
     ) {
       if (DateTime.toEpochMillis(run.requestedAt) < loopWindowStart) break;
-      chainLength += 1;
+      // A failed start never ran the turn, and its retries have their own limit.
+      if (!continuationFailedBeforePrompt(run, projection.providerTurns)) chainLength += 1;
     }
     if (
-      input.processLossCount === undefined
-        ? chainLength >= MAX_CONTINUATION_CHAIN
-        : input.processLossCount > MAX_CONTINUATION_CHAIN
+      // Planned restarts add no process loss, so the window also stops a turn that keeps causing them.
+      chainLength >= MAX_CONTINUATION_CHAIN ||
+      (input.processLossCount ?? 0) > MAX_CONTINUATION_CHAIN
     ) {
       yield* Effect.logWarning("Not continuing a run restarted too many times in a row", {
         threadId: input.threadId,

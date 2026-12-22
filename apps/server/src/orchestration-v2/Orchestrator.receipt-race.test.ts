@@ -4,6 +4,7 @@ import {
   CommandId,
   MessageId,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
@@ -11,6 +12,7 @@ import {
   RuntimeRequestId,
   ThreadId,
 } from "@hobotnica/contracts";
+import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -27,7 +29,7 @@ import { makeStubAdapter } from "../testUtils/layers.ts";
 const instanceId = ProviderInstanceId.make("codex");
 const modelSelection = { instanceId, model: "gpt-5.1-codex" };
 // Holds model-selection planning until both racing commands have read no receipt.
-let capabilityGate: Effect.Effect<void> | undefined;
+let capabilityGate: Effect.Effect<void, ProviderAdapter.ProviderAdapterV2Error> | undefined;
 const adapter = makeStubAdapter("No provider process needed for metadata controls", {
   getCapabilities: () =>
     (capabilityGate ?? Effect.void).pipe(Effect.as(CodexProviderCapabilitiesV2)),
@@ -294,5 +296,65 @@ it.effect("records an eventless refusal but accepts a repeat of the same run out
         .pipe(Effect.flip),
       { reason: "invalid" },
     );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each([
+  ["one failed read", 1],
+  ["a provider that stays unreadable", Number.POSITIVE_INFINITY],
+] as const)("keeps a queued run startable through %s", ([, failures]) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("thread:transient-start");
+    yield* orchestrator.dispatch(
+      commands.threadCreate({
+        commandId: CommandId.make("create:transient-start"),
+        threadId,
+        projectId: ProjectId.make("project:transient-start"),
+        title: "Transient start",
+        modelSelection,
+      }),
+    );
+    yield* sql`UPDATE server_drain_state SET draining = 1 WHERE id = 1`;
+    yield* orchestrator.dispatch(
+      commands.messageDispatch({
+        commandId: CommandId.make("send:transient-start"),
+        threadId,
+        messageId: MessageId.make("message:transient-start"),
+        text: "Wait for the drain",
+      }),
+    );
+    yield* sql`UPDATE server_drain_state SET draining = 0 WHERE id = 1`;
+    let remaining: number = failures;
+    capabilityGate = Effect.suspend(() =>
+      remaining-- > 0
+        ? Effect.fail(
+            new ProviderAdapter.ProviderAdapterProtocolError({
+              driver: ProviderDriverKind.make("codex"),
+              detail: "capabilities unavailable",
+            }),
+          )
+        : Effect.void,
+    );
+    const resumed = yield* orchestrator
+      .dispatch({
+        type: "queue.resume",
+        commandId: CommandId.make("resume:transient-start"),
+        threadId,
+      })
+      .pipe(Effect.exit, Effect.ensuring(Effect.sync(() => (capabilityGate = undefined))));
+
+    const after = yield* orchestrator.getThreadProjection(threadId);
+    assert.isEmpty(after.turnItems.filter((item) => item.type === "error"));
+    if (failures === 1) {
+      assert.isTrue(Exit.isSuccess(resumed));
+      assert.equal(after.runs[0]?.status, "starting");
+      return;
+    }
+    assert.isTrue(Exit.isFailure(resumed));
+    assert.equal(after.runs[0]?.status, "queued");
+    yield* orchestrator.resumeQueuedRuns;
+    assert.equal((yield* orchestrator.getThreadProjection(threadId)).runs[0]?.status, "starting");
   }).pipe(Effect.provide(layerTest)),
 );

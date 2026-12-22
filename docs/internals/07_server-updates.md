@@ -45,6 +45,8 @@ reconciles in-flight orchestration work on shutdown and startup:
   operator to review.
 - On activation, reconcile queued runs held by a drain even if the previous process already cleared
   the restart intent.
-- Cap consecutive crash recoveries per unfinished turn so a crashing turn cannot loop forever.
+- Cap consecutive crash recoveries per unfinished turn so a crashing turn cannot loop forever. A
+  planned restart adds no crash but carries the count forward, and continuations chained within
+  minutes of each other are capped whatever restarted the server.
 - Never auto-continue a turn that is archived, settled, user-stopped, or waiting on a
   blocking user action (approval, question, or secret).

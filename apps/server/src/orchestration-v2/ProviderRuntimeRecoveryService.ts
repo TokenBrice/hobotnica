@@ -7,6 +7,7 @@ import {
   type ProviderThreadId,
   type RunAttemptId,
   type OrchestrationV2RestartCancelledBackgroundWork,
+  type OrchestrationV2Run,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   isOrchestrationV2WorkActive,
@@ -265,6 +266,22 @@ export const make = Effect.gen(function* () {
     readonly provider_turn_id: string;
     readonly unclaimed: number;
   };
+
+  /** Crashes already charged to the unfinished turn this run continues. */
+  const priorProcessLossCount = Effect.fnUntraced(function* (run: OrchestrationV2Run) {
+    if (
+      run.restartContinuationOfRunId === undefined ||
+      run.status === "completed" ||
+      run.status === "waiting"
+    )
+      return 0;
+    const previous = yield* outbox.get(
+      `effect:restart-continuation:${run.restartContinuationOfRunId}`,
+    );
+    return Option.isSome(previous) && previous.value.request.type === "provider-runtime.continue"
+      ? (previous.value.request.processLossCount ?? 0)
+      : 0;
+  });
 
   const reconcileProjection = Effect.fn("ProviderRuntimeRecoveryService.reconcileProjection")(
     function* (
@@ -1091,28 +1108,20 @@ export const make = Effect.gen(function* () {
         continuationCandidate.usageLimitContinuationOfRunId !== undefined
           ? undefined
           : continuationCandidate;
-      let processLossCount = 1;
-      // Normal upgrades must not exhaust an unfinished turn's crash allowance.
-      if (
-        continuationRun?.restartContinuationOfRunId !== undefined &&
-        continuationRun.status !== "completed" &&
-        continuationRun.status !== "waiting"
-      ) {
-        const previous = yield* outbox
-          .get(`effect:restart-continuation:${continuationRun.restartContinuationOfRunId}`)
-          .pipe(
-            Effect.mapError(
-              (cause) =>
-                new ProviderRuntimeRecoveryError({
-                  operation: "reconcile",
-                  threadId: projection.thread.id,
-                  cause,
-                }),
-            ),
-          );
-        if (Option.isSome(previous) && previous.value.request.type === "provider-runtime.continue")
-          processLossCount += previous.value.request.processLossCount ?? 0;
-      }
+      const processLossCount =
+        continuationRun === undefined
+          ? 1
+          : 1 +
+            (yield* priorProcessLossCount(continuationRun).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProviderRuntimeRecoveryError({
+                    operation: "reconcile",
+                    threadId: projection.thread.id,
+                    cause,
+                  }),
+              ),
+            ));
       const effects: Array<EffectOutbox.PendingOrchestrationEffectV2> = continuationRun
         ? [
             {
@@ -1336,6 +1345,7 @@ export const make = Effect.gen(function* () {
           const run = restartContinuationRun(yield* rewindUnacceptedRuns(projection));
           if (!run) return;
           const commandId = CommandId.make(`command:restart-prepare:${run.id}`);
+          const processLossCount = yield* priorProcessLossCount(run);
           yield* eventSink.writeWithEffects({
             commandId,
             events: [],
@@ -1347,7 +1357,8 @@ export const make = Effect.gen(function* () {
                 request: {
                   type: "provider-runtime.continue",
                   sourceRunId: run.id,
-                  processLossCount: 0,
+                  // A planned restart is not a crash, but it must not forgive earlier ones.
+                  processLossCount,
                 },
               },
             ],

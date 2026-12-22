@@ -2756,6 +2756,7 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         count: number,
         status: EffectOutbox.OrchestrationEffectStatusV2,
         completedAgo: Duration.Duration | null,
+        effectType: EffectOutbox.OrchestrationEffectRequestV2["type"] = "preview.cleanup",
       ) => {
         const completedAt =
           completedAgo === null
@@ -2768,8 +2769,8 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
             effect_id, command_id, thread_id, effect_type, payload_json, status,
             available_at, created_at, updated_at, completed_at
           )
-          SELECT ${prefix} || i, 'command:prune', 'thread:prune', 'preview.cleanup',
-            '{"type":"preview.cleanup"}', ${status}, ${createdAt}, ${createdAt}, ${createdAt},
+          SELECT ${prefix} || i, 'command:prune', 'thread:prune', ${effectType},
+            json_object('type', ${effectType}), ${status}, ${createdAt}, ${createdAt}, ${createdAt},
             ${completedAt}
           FROM n
         `;
@@ -2779,18 +2780,21 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
       yield* insert("succeeded-old:", 1_201, "succeeded", old);
       yield* insert("cancelled-old:", 2, "cancelled", old);
       yield* insert("succeeded-recent:", 1, "succeeded", recent);
+      // Failed deletion cleanup marks an incomplete deletion; other failures only take up space.
       yield* insert("failed-old:", 1, "failed", old);
+      yield* insert("failed-turn-old:", 2, "failed", old, "provider-turn.start");
+      yield* insert("failed-turn-recent:", 1, "failed", recent, "provider-turn.start");
       yield* insert("pending:", 1, "pending", null);
       yield* insert("running:", 1, "running", null);
 
-      assert.equal(yield* outbox.pruneSettled, 1_203);
+      assert.equal(yield* outbox.pruneSettled, 1_205);
 
       const remaining = yield* sql<{ readonly effect_id: string }>`
         SELECT effect_id FROM orchestration_v2_effect_outbox ORDER BY effect_id
       `;
       assert.deepEqual(
         remaining.map((row) => row.effect_id),
-        ["failed-old:1", "pending:1", "running:1", "succeeded-recent:1"],
+        ["failed-old:1", "failed-turn-recent:1", "pending:1", "running:1", "succeeded-recent:1"],
       );
       assert.equal(yield* outbox.pruneSettled, 0);
     }).pipe(Effect.provide(layerIsolatedOutbox)),

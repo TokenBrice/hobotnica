@@ -22,10 +22,12 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 import { TestClock } from "effect/testing";
 
 import * as ServerConfig from "./config.ts";
 import { CodexProviderCapabilitiesV2 } from "./orchestration-v2/Adapters/codexIdentity.ts";
+import * as SqliteTestkit from "./persistence/Sqlite.testkit.ts";
 import {
   storageCleanupActivityAt,
   storageCleanupPullRequestMerged,
@@ -696,6 +698,8 @@ it.live("preserves late tracked edits when submodules were never initialized", (
   ),
 );
 
+const encodeJson = (value: unknown): string => JSON.stringify(value);
+
 describe("deleted thread worktrees", () => {
   const parent = (worktreePath: string) =>
     shell({ branch: "feature", worktreePath, deletedAt: at(-DAY_MS) });
@@ -978,6 +982,61 @@ describe("deleted thread worktrees", () => {
         );
         expect(reads).toBe(0);
       }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect.each([
+    ["an earlier turn that failed", "provider-turn.start", "failed", -2 * DAY_MS, true],
+    ["a later title that failed", "thread-title.generate", "failed", 0, true],
+    ["a detach that failed before the deletion", "provider-session.detach", "failed", -1, true],
+    ["a detach the deletion enqueued that failed", "provider-session.detach", "failed", 0, false],
+    ["a purge that failed", "thread-content.purge", "failed", 1, false],
+    ["a turn that is still running", "provider-turn.start", "running", -2 * DAY_MS, false],
+    ["cleanup that is still pending", "attachment.cleanup", "pending", 0, false],
+  ] as const)(
+    "decides whether %s keeps a deleted thread's worktree",
+    ([, effectType, status, offsetMs, removed]) =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const database = yield* SqlClient.SqlClient;
+        let deletedRows: ReadonlyArray<unknown> = [];
+        const stub = (strings: TemplateStringsArray, ...values: ReadonlyArray<never>) => {
+          const query = strings.join("");
+          return query.includes("SELECT status FROM orchestration_v2_effect_outbox")
+            ? database(strings, ...values)
+            : Effect.sync(() => (query.includes("t.deleted_at IS NOT NULL") ? deletedRows : []));
+        };
+        const fixture = yield* cleanupFixture(
+          {
+            ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+            worktreeAfterDays: null,
+            worktreeOnDelete: true,
+          },
+          Object.assign(stub, { in: database.in }) as unknown as SqlClient.SqlClient,
+        );
+        const deletedAtMs = -DAY_MS;
+        const owner = parent(fixture.worktree);
+        fixture.setThreads([]);
+        deletedRows = [{ payload_json: encodeJson(owner), workspaceRoot: fixture.repo }];
+        const createdAt = DateTime.formatIso(at(deletedAtMs + offsetMs));
+        yield* database`
+          INSERT INTO orchestration_v2_effect_outbox (
+            effect_id, command_id, thread_id, effect_type, payload_json, status,
+            available_at, created_at, updated_at
+          ) VALUES (
+            'effect:deleted-thread', 'command:deleted-thread', ${owner.id}, ${effectType},
+            json_object('type', ${effectType}), ${status}, ${createdAt}, ${createdAt}, ${createdAt}
+          )
+        `;
+        const report = yield* fixture.service.sweepNow;
+        expect(report.entries[0]).toMatchObject({
+          threadId: owner.id,
+          outcome: removed ? "removed" : "kept",
+        });
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(!removed);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(Layer.mergeAll(cleanupTestLayer, SqliteTestkit.layerMemory)),
+      ),
   );
 
   it.effect(

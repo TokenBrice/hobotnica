@@ -280,6 +280,78 @@ layer("OrchestrationEventStore", (it) => {
     }),
   );
 
+  it.effect("never anchors a prompt to another thread's row at a rolled-back sequence", () =>
+    Effect.gen(function* () {
+      const store = yield* OrchestrationEventStore.OrchestrationEventStore;
+      const sql = yield* SqlClient.SqlClient;
+      const now = yield* DateTime.now;
+      const prompt = "Review the shared module. ".repeat(200);
+      const subagentEvent = (name: string, revision: string) => {
+        const threadId = ThreadId.make(`thread:reused-sequence:${name}`);
+        return {
+          id: EventId.make(`event:reused-sequence:${name}:${revision}`),
+          type: "subagent.updated",
+          threadId,
+          occurredAt: now,
+          payload: subagentFixture({
+            // Both threads name the subagent alike, so only the thread tells their rows apart.
+            id: NodeId.make("node:reused-sequence"),
+            threadId,
+            runId: null,
+            parentNodeId: NodeId.make("node:reused-sequence-parent"),
+            origin: "provider_native",
+            createdBy: "agent",
+            driver: ProviderDriverKind.make("claudeAgent"),
+            providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+            prompt,
+            progress: revision,
+            title: "Review",
+            status: "running",
+            startedAt: now,
+            updatedAt: now,
+          }),
+        } satisfies OrchestrationV2DomainEvent;
+      };
+      let rolledBackSequence = 0;
+      yield* sql
+        .withTransaction(
+          store.appendAgentEvents({ events: [subagentEvent("a", "rolled back")] }).pipe(
+            Effect.tap(([entry]) =>
+              Effect.sync(() => {
+                rolledBackSequence = entry!.sequence;
+              }),
+            ),
+            Effect.andThen(Effect.fail("rollback")),
+          ),
+        )
+        .pipe(Effect.flip);
+      const [other] = yield* store.appendAgentEvents({ events: [subagentEvent("b", "first")] });
+      // Without this reuse the stale anchor would have no row to match.
+      assert.equal(other!.sequence, rolledBackSequence);
+
+      const first = subagentEvent("a", "first");
+      const appended = yield* store.appendAgentEvents({
+        events: [first, subagentEvent("a", "second")],
+      });
+      const rows = yield* sql<{
+        readonly prompt: string;
+        readonly prompt_sequence: number | null;
+      }>`
+        SELECT json_extract(payload_json, '$.prompt') AS prompt,
+          json_extract(payload_json, '$.promptSequence') AS prompt_sequence
+        FROM orchestration_events WHERE stream_id = ${first.threadId} ORDER BY sequence
+      `;
+      assert.deepEqual(rows, [
+        { prompt, prompt_sequence: null },
+        { prompt: "", prompt_sequence: appended[0]!.sequence },
+      ]);
+      const replayed = yield* store
+        .readAgentEvents({ threadId: first.threadId })
+        .pipe(Stream.runCollect);
+      assert.deepEqual(replayed, appended);
+    }),
+  );
+
   it.effect(
     "sweeps superseded streaming snapshots on final commit while preserving promptSequence anchors",
     () =>

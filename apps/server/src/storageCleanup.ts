@@ -43,6 +43,7 @@ import { isBrowserArtifactThreadDirectoryName } from "./assets/browserArtifactPa
 import * as ServerConfig from "./config.ts";
 import * as GitManager from "./git/GitManager.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
+import { DELETION_CLEANUP_EFFECT_TYPES } from "./orchestration-v2/EffectOutbox.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as WorktreeSetupRunner from "./project/WorktreeSetupRunner.ts";
 import { scratchFolderRoot } from "./project/ManagedProjectFolders.ts";
@@ -1442,9 +1443,18 @@ export const make = Effect.gen(function* () {
             )
               return "thread or cleanup settings changed since check";
             // Durable deletion cleanup must succeed or be explicitly cancelled before removing its checkout.
+            // Effects that failed before the deletion, or that it never enqueued, say nothing about it.
+            const deletedAt = thread.deletedAt === null ? "" : DateTime.formatIso(thread.deletedAt);
             const pendingCleanup = yield* sql<{ status: string }>`
               SELECT status FROM orchestration_v2_effect_outbox
-              WHERE thread_id = ${thread.id} AND status NOT IN ('succeeded', 'cancelled')
+              WHERE thread_id = ${thread.id} AND (
+                status IN ('pending', 'running')
+                OR (
+                  status = 'failed'
+                  AND created_at >= ${deletedAt}
+                  AND effect_type IN ${sql.in(DELETION_CLEANUP_EFFECT_TYPES)}
+                )
+              )
             `.pipe(NodeSqliteClient.readOnly);
             // Failed effects never retry, so only running work can finish and free the path.
             if (pendingCleanup.some((row) => row.status !== "failed"))

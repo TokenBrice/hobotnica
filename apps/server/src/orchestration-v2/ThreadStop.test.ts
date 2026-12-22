@@ -32,6 +32,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -74,6 +75,7 @@ import {
   subagentFixture,
   turnItemFixture,
 } from "./testkit/OrchestrationBuilders.ts";
+import { markHistoricalSideChat } from "./testkit/HistoricalSideChat.ts";
 import { makeDelegatedTaskLifecycleOracle } from "./testkit/delegatedTaskLifecycleOracle.ts";
 import { makeStubAdapter } from "../testUtils/layers.ts";
 
@@ -2746,4 +2748,110 @@ it.effect(
         "late child completion must not be ingested after Stop closed the subscription",
       );
     }),
+);
+
+it.effect("a repeated Stop that records nothing still cancels the pending restart", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:repeat-stop");
+    yield* createWatchingThread(threadId, 7);
+    yield* send(threadId, "work", "start_immediately");
+    const now = yield* DateTime.now;
+    const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+    assert.equal(run.status, "starting");
+    const attemptId = run.activeAttemptId!;
+    yield* projections.apply({
+      id: EventId.make("event:repeat-stop:interrupt-request"),
+      type: "turn-item.updated",
+      threadId,
+      runId: run.id,
+      occurredAt: now,
+      payload: turnItemFixture({
+        id: TurnItemId.make("turn-item:repeat-stop:interrupt-request"),
+        threadId,
+        runId: run.id,
+        nodeId: run.rootNodeId!,
+        providerThreadId: run.providerThreadId!,
+        ordinal: 1_000,
+        status: "completed",
+        title: "Interrupt requested",
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+        type: "run_interrupt_request",
+        message: "Stop",
+      }),
+    });
+    const restart = {
+      type: "provider-turn.restart",
+      providerSessionId: ProviderSessionId.make("session:repeat-stop"),
+      providerThreadId: run.providerThreadId!,
+      providerTurnId: ProviderTurnId.make("provider-turn:repeat-stop"),
+      interruptedAttemptId: RunAttemptId.make("attempt:repeat-stop:interrupted"),
+      runId: run.id,
+    } as const;
+    const enqueue = (id: string) =>
+      outbox.enqueue([
+        { id, commandId: CommandId.make(`command:${id}`), threadId, request: restart },
+      ]);
+    const status = (id: string) =>
+      outbox.get(id).pipe(Effect.map((effect) => Option.getOrThrow(effect).status));
+    const restartId = EffectOutbox.restartEffectId(attemptId);
+    yield* enqueue(restartId);
+
+    const stop = {
+      type: "run.interrupt",
+      commandId: CommandId.make("stop:repeat"),
+      threadId,
+      runId: run.id,
+    } as const;
+    const stopped = yield* orchestrator.dispatch(stop);
+    assert.isEmpty(stopped.storedEvents);
+    assert.equal(yield* status(restartId), "cancelled");
+
+    // The receipt answers a replay, which must not reach work queued since.
+    yield* enqueue("effect:repeat-stop:later");
+    assert.deepEqual(yield* orchestrator.dispatch(stop), { ...stopped, replayed: true });
+    assert.equal(yield* status("effect:repeat-stop:later"), "pending");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("deleting a thread cancels the continuations and titles its side chats still owe", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const parentId = ThreadId.make("thread:delete-parent");
+    const sideChatId = ThreadId.make("thread:delete-side-chat");
+    const unrelatedId = ThreadId.make("thread:delete-unrelated");
+    for (const [index, threadId] of [parentId, sideChatId, unrelatedId].entries()) {
+      yield* createWatchingThread(threadId, 20 + index);
+    }
+    yield* markHistoricalSideChat(sideChatId, parentId);
+    for (const threadId of [parentId, sideChatId, unrelatedId]) {
+      yield* outbox.enqueue([
+        {
+          id: `effect:continue:${threadId}`,
+          commandId: CommandId.make(`command:continue:${threadId}`),
+          threadId,
+          request: {
+            type: "provider-runtime.continue",
+            sourceRunId: RunId.make(`run:${threadId}`),
+          },
+        },
+      ]);
+    }
+    yield* orchestrator.dispatch({
+      type: "thread.delete",
+      commandId: CommandId.make("delete:with-side-chat"),
+      threadId: parentId,
+    });
+    const statuses = yield* Effect.forEach([parentId, sideChatId, unrelatedId], (threadId) =>
+      outbox
+        .get(`effect:continue:${threadId}`)
+        .pipe(Effect.map((effect) => Option.getOrThrow(effect).status)),
+    );
+    assert.deepEqual(statuses, ["cancelled", "cancelled", "pending"]);
+  }).pipe(Effect.provide(layerTest)),
 );

@@ -72,6 +72,29 @@ type QueuedRunsDeps = OrchestratorServices &
   OrchestratorCore &
   CompletionDelivery;
 
+/** True when a decision refused the start, so starting the same run again fails the same way. */
+const refusedQueuedStart = (error: unknown): boolean => {
+  let current = error;
+  while (typeof current === "object" && current !== null && "_tag" in current) {
+    const cause = "cause" in current ? current.cause : undefined;
+    switch (current._tag) {
+      case "CommandPolicyCapabilityUnsupportedError":
+      case "ProviderAdapterRegistryLookupError":
+        return true;
+      case "OrchestratorDispatchError":
+        if ("reason" in current && current.reason !== undefined) return true;
+        break;
+      // These carry a sentence when they decided, and the underlying error when a read failed.
+      case "ProviderSwitchPlanError":
+      case "RuntimePolicyResolveError":
+        if (typeof cause === "string") return true;
+        break;
+    }
+    current = cause;
+  }
+  return false;
+};
+
 /** Queued run starts, holds, resumes and steer requeues. */
 export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
   const {
@@ -701,6 +724,8 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
       const targetAdapter = yield* providerAdapters
         .get(queuedRun.providerInstanceId)
         .pipe(mapQueuedStartError);
+      // The switch plan reports a failed capability read as an unavailable provider.
+      const targetCapabilities = yield* targetAdapter.getCapabilities().pipe(mapQueuedStartError);
       const followsCurrent = followsCurrentConversation(queuedMessage);
       const freshContext = queuedRun.freshContext === true;
       // A scheduled fresh run is a side conversation, so it must not drop the fork's context.
@@ -842,7 +867,6 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
             nativeMetadata: activeProviderThread.nativeMetadata,
           }
         : queuedProviderThread;
-      const targetCapabilities = yield* targetAdapter.getCapabilities().pipe(mapQueuedStartError);
       const latestHandoffRun = projection.runs.findLast(isHandoffSourceRun);
       const targetLastCompletedRun = lastDeliveredRunForProviderThread(
         projection,
@@ -1268,7 +1292,12 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
     },
     (effect, threadId, selected) =>
       effect.pipe(
-        Effect.catch((cause) => failQueuedRunStart(threadId, cause, selected.storedQueuedRun.id)),
+        // Like the preflight, retry without sleeping under the admission and dispatch locks.
+        Effect.retry({ times: 2, while: (cause) => !refusedQueuedStart(cause) }),
+        // After an infrastructure failure the run stays queued for the next start or recovery.
+        Effect.catchIf(refusedQueuedStart, (cause) =>
+          failQueuedRunStart(threadId, cause, selected.storedQueuedRun.id),
+        ),
       ),
   );
 

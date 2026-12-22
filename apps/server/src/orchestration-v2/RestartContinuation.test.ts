@@ -920,11 +920,16 @@ it.effect("does not cancel or resume a run that completes while shutdown intent 
 const continuationDispatches = (
   projection: OrchestrationV2ThreadProjection,
   sourceRunId: RunId = runId,
+  processLossCount?: number,
 ) =>
   Effect.gen(function* () {
     const dispatches: Array<Extract<OrchestrationV2ServerCommand, { type: "message.dispatch" }>> =
       [];
-    yield* continueRestartedRun({ threadId, sourceRunId }).pipe(
+    yield* continueRestartedRun({
+      threadId,
+      sourceRunId,
+      ...(processLossCount === undefined ? {} : { processLossCount }),
+    }).pipe(
       Effect.provide(
         Layer.merge(
           Layer.mock(ThreadManagementService.ThreadManagementService)({
@@ -1008,6 +1013,93 @@ it.effect.each([
       processLossCount: status === "running" ? previousCount + 1 : 1,
     });
   }),
+);
+
+it.effect.each([
+  [2, "running", 2],
+  [undefined, "running", 0],
+  [3, "completed", 0],
+] as const)(
+  "a planned restart carries a crash count of %s forward from %s work as %s",
+  ([previousCount, status, expected]) =>
+    Effect.gen(function* () {
+      const base = makeProjection();
+      const source = RunId.make("run:previous-loss");
+      const projection = {
+        ...base,
+        runs: [{ ...base.runs[0]!, status, restartContinuationOfRunId: source }],
+        providerTurns: [{ ...base.providerTurns[0]!, status }],
+        turnItems: status === "running" ? [] : [backgroundSubagent.turnItem],
+      } as unknown as OrchestrationV2ThreadProjection;
+      const requests: Array<EffectOutbox.OrchestrationEffectRequestV2> = [];
+      const recovery = yield* makeRecovery.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true }),
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getRecoveryThreadIds: () => Effect.succeed([threadId]),
+              getRuntimeRecoveryProjection: () => Effect.succeed(projection),
+            }),
+            Layer.mock(EventSink.EventSinkV2)({
+              writeWithEffects: (input) =>
+                Effect.sync(() => {
+                  requests.push(...input.effects.map((effect) => effect.request));
+                  return [];
+                }),
+            }),
+            IdAllocator.layer,
+            Layer.mock(EffectOutbox.EffectOutboxV2)({
+              get: (id) =>
+                Effect.succeed(
+                  id === `effect:restart-continuation:${source}`
+                    ? Option.some({
+                        request: {
+                          type: "provider-runtime.continue",
+                          sourceRunId: source,
+                          ...(previousCount === undefined
+                            ? {}
+                            : { processLossCount: previousCount }),
+                        },
+                      } as EffectOutbox.OrchestrationEffectV2)
+                    : Option.none(),
+                ),
+            }),
+          ),
+        ),
+      );
+      yield* recovery.prepareForShutdown;
+      assert.deepEqual(requests, [
+        { type: "provider-runtime.continue", sourceRunId: runId, processLossCount: expected },
+      ]);
+    }),
+);
+
+it.effect.each([
+  ["three quick continuations", 1, 3, 0, 0],
+  ["two quick continuations", 1, 2, 0, 1],
+  ["three continuations spread past the loop window", 10, 3, 0, 1],
+  ["a spent crash budget", 10, 1, 4, 0],
+] as const)(
+  "a planned restart after %s respects the chain limit",
+  ([, minutesApart, continuations, processLossCount, expected]) =>
+    Effect.gen(function* () {
+      const cut = cutMidTurn();
+      const root = cut.runs[0]!;
+      const idAt = (index: number) => RunId.make(`run:chain:${index}`);
+      const runs = Array.from({ length: continuations + 1 }, (_, index) => ({
+        ...root,
+        id: idAt(index),
+        ordinal: index + 1,
+        requestedAt: DateTime.subtract(now, { minutes: (continuations - index) * minutesApart }),
+        ...(index === 0 ? {} : { restartContinuationOfRunId: idAt(index - 1) }),
+      }));
+      const dispatches = yield* continuationDispatches(
+        { ...cut, runs } as unknown as OrchestrationV2ThreadProjection,
+        idAt(continuations),
+        processLossCount,
+      );
+      assert.lengthOf(dispatches, expected);
+    }),
 );
 
 const continuationTexts = (projection: OrchestrationV2ThreadProjection) =>
