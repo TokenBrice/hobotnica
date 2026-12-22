@@ -1,6 +1,11 @@
 // @effect-diagnostics effectFnOpportunity:off -- keep the moved server callbacks untraced.
 /* oxlint-disable hobotnica/prefer-effect-fn -- keep the moved server callbacks untraced. */
-import { providerItemIds, strongNativeRef } from "@hobotnica/provider-core/server/itemEnvelope";
+import {
+  emitItemArtifacts,
+  providerItemIds,
+  runtimeRequestArtifacts,
+  strongNativeRef,
+} from "@hobotnica/provider-core/server/itemEnvelope";
 import type {
   OrchestrationV2ExecutionNode,
   OrchestrationV2RuntimeRequest,
@@ -38,6 +43,7 @@ import type { ActiveCodexTurnContext, PendingCodexRuntimeRequest } from "./Codex
 import { CODEX_APP_SERVER_REQUEST_DEADLINE } from "./CodexAdapterV2.failures.ts";
 import { CODEX_HOBOTNICA_MCP_SERVERS } from "./CodexAdapterV2.protocol.ts";
 import {
+  codexItemPlacement,
   codexNativeItemRef,
   approvalOwnerCodexTurn,
   nonEmptyText,
@@ -111,52 +117,21 @@ export const makeCodexRequests = (ctx: CodexSessionContext) => {
           `Provider thread ${owner.providerThread.id} is missing a provider session id.`,
         );
       }
-      const node: OrchestrationV2ExecutionNode = {
-        id: nodeId,
-        threadId: owner.projectionThreadId,
-        runId: owner.projectionRunId,
-        parentNodeId,
-        rootNodeId: owner.rootNodeId,
-        kind: "approval_request",
-        status: "waiting",
-        countsForRun: false,
-        providerThreadId: owner.providerThread.id,
-        providerTurnId: owner.providerTurnId,
-        nativeItemRef: codexNativeItemRef(input.nativeItemId),
-        runtimeRequestId: requestId,
-        checkpointScopeId: null,
-        startedAt: createdAt,
-        completedAt: null,
-      };
-      const request: OrchestrationV2RuntimeRequest = {
-        id: requestId,
+      const { node, request, turnItemFields } = runtimeRequestArtifacts({
+        placement: { ...codexItemPlacement(owner), parentNodeId },
+        requestId,
         nodeId,
-        providerTurnId: owner.providerTurnId,
+        turnItemId: idAllocator.derive.approvalTurnItem({ requestId }),
+        nodeKind: "approval_request",
+        requestKind: input.requestKind,
+        nativeItemRef: codexNativeItemRef(input.nativeItemId),
         nativeRequestRef: strongNativeRef(CODEX_PROVIDER, input.nativeRequestId),
-        kind: input.requestKind,
-        status: "pending",
-        responseCapability: {
-          type: "live",
-          providerSessionId,
-        },
-        createdAt,
-        resolvedAt: null,
-      };
-      const turnItem: OrchestrationV2TurnItem = {
-        id: idAllocator.derive.approvalTurnItem({ requestId }),
-        threadId: owner.projectionThreadId,
-        runId: owner.projectionRunId,
-        nodeId,
-        providerThreadId: owner.providerThread.id,
-        providerTurnId: owner.providerTurnId,
-        nativeItemRef: codexNativeItemRef(input.nativeItemId),
-        parentItemId: null,
+        responseCapability: { type: "live", providerSessionId },
         ordinal,
-        status: "waiting",
-        title: null,
-        startedAt: createdAt,
-        completedAt: null,
-        updatedAt: createdAt,
+        createdAt,
+      });
+      const turnItem: OrchestrationV2TurnItem = {
+        ...turnItemFields,
         type: "approval_request",
         requestId,
         requestKind: input.requestKind,
@@ -219,52 +194,24 @@ export const makeCodexRequests = (ctx: CodexSessionContext) => {
         nativeItemId: input.nativeItemId,
       });
       const ordinal = yield* ops.resolveItemOrdinal(input.context, input.nativeItemId);
-      const node: OrchestrationV2ExecutionNode = {
-        id: nodeId,
-        threadId: input.context.projectionThreadId,
-        runId: input.context.projectionRunId,
-        parentNodeId: input.context.itemParentNodeId,
-        rootNodeId: input.context.rootNodeId,
-        kind: "user_input_request",
-        status: "waiting",
-        countsForRun: false,
-        providerThreadId: input.context.providerThread.id,
-        providerTurnId: input.context.providerTurnId,
-        nativeItemRef: codexNativeItemRef(input.nativeItemId),
-        runtimeRequestId: requestId,
-        checkpointScopeId: null,
-        startedAt: createdAt,
-        completedAt: null,
-      };
-      const request: OrchestrationV2RuntimeRequest = {
-        id: requestId,
+      const { node, request, turnItemFields } = runtimeRequestArtifacts({
+        placement: codexItemPlacement(input.context),
+        requestId,
         nodeId,
-        providerTurnId: input.context.providerTurnId,
+        turnItemId,
+        nodeKind: "user_input_request",
+        requestKind: "user_input",
+        nativeItemRef: codexNativeItemRef(input.nativeItemId),
         nativeRequestRef: strongNativeRef(CODEX_PROVIDER, input.nativeRequestId),
-        kind: "user_input",
-        status: "pending",
         responseCapability:
           input.responseMode === "message"
             ? { type: "message" }
             : { type: "live", providerSessionId },
-        createdAt,
-        resolvedAt: null,
-      };
-      const turnItem: OrchestrationV2TurnItem = {
-        id: turnItemId,
-        threadId: input.context.projectionThreadId,
-        runId: input.context.projectionRunId,
-        nodeId,
-        providerThreadId: input.context.providerThread.id,
-        providerTurnId: input.context.providerTurnId,
-        nativeItemRef: codexNativeItemRef(input.nativeItemId),
-        parentItemId: null,
         ordinal,
-        status: "waiting",
-        title: null,
-        startedAt: createdAt,
-        completedAt: null,
-        updatedAt: createdAt,
+        createdAt,
+      });
+      const turnItem: OrchestrationV2TurnItem = {
+        ...turnItemFields,
         type: "user_input_request",
         requestId,
         questions,
@@ -288,32 +235,41 @@ export const makeCodexRequests = (ctx: CodexSessionContext) => {
     return yield* Effect.acquireUseRelease(
       pendingRuntimeRequests.register(key, pending),
       () =>
-        ops
-          .emitProviderEvent({
-            type: "node.updated",
-            driver: CODEX_PROVIDER,
-            node: artifacts.node,
-          })
-          .pipe(
-            Effect.andThen(
-              ops.emitProviderEvent({
-                type: "turn_item.updated",
-                driver: CODEX_PROVIDER,
-                turnItem: artifacts.turnItem,
-              }),
-            ),
-            Effect.andThen(
-              ops.emitProviderEvent({
-                type: "runtime_request.updated",
-                driver: CODEX_PROVIDER,
-                threadId: artifacts.node.threadId,
-                runtimeRequest: artifacts.request,
-              }),
-            ),
-            Effect.andThen(Deferred.await(answer)),
+        emitItemArtifacts(ops.emitProviderEvent, CODEX_PROVIDER, {
+          node: artifacts.node,
+          turnItem: artifacts.turnItem,
+        }).pipe(
+          Effect.andThen(
+            ops.emitProviderEvent({
+              type: "runtime_request.updated",
+              driver: CODEX_PROVIDER,
+              threadId: artifacts.node.threadId,
+              runtimeRequest: artifacts.request,
+            }),
           ),
+          Effect.andThen(Deferred.await(answer)),
+        ),
       () => pendingRuntimeRequests.unregister(key, pending),
     );
+  });
+
+  /** Shows an approval card and waits for its answer; a session answer joins `allowance`. */
+  const requestApproval = Effect.fnUntraced(function* (
+    input: Parameters<typeof buildApprovalRequestArtifacts>[0],
+    allowance?: Set<ProviderRequestKind>,
+  ) {
+    const artifacts = yield* buildApprovalRequestArtifacts(input);
+    const decision = yield* Deferred.make<ProviderApprovalDecision, never>();
+    const written = yield* Deferred.make<void, CodexErrors.CodexAppServerError>();
+    const resolved = yield* awaitRuntimeResponse(
+      artifacts,
+      { type: "approval", written, requestKind: input.requestKind, decision },
+      decision,
+    );
+    if (resolved === "acceptForSession" || resolved === "acceptAlways") {
+      allowance?.add(input.requestKind);
+    }
+    return resolved;
   });
 
   const onCommandApproval: CodexOps["onCommandApproval"] = (payload) =>
@@ -346,29 +302,17 @@ export const makeCodexRequests = (ctx: CodexSessionContext) => {
       }
 
       const nativeRequestId = payload.approvalId ?? payload.itemId;
-      const artifacts = yield* buildApprovalRequestArtifacts({
-        context,
-        nativeItemId: payload.itemId,
-        nativeRequestId,
-        requestKind: "command",
-        prompt: codexCommandApprovalPrompt(payload) ?? null,
-        reason: payload.reason,
-      });
-      const decision = yield* Deferred.make<ProviderApprovalDecision, never>();
-      const written = yield* Deferred.make<void, CodexErrors.CodexAppServerError>();
-      const resolved = yield* awaitRuntimeResponse(
-        artifacts,
+      const resolved = yield* requestApproval(
         {
-          type: "approval",
-          written,
+          context,
+          nativeItemId: payload.itemId,
+          nativeRequestId,
           requestKind: "command",
-          decision,
+          prompt: codexCommandApprovalPrompt(payload) ?? null,
+          reason: payload.reason,
         },
-        decision,
+        allowance,
       );
-      if (resolved === "acceptForSession" || resolved === "acceptAlways") {
-        allowance.add("command");
-      }
       return {
         decision: resolved === "acceptAlways" ? "acceptForSession" : resolved,
       } satisfies CodexSchema.CommandExecutionRequestApprovalResponse;
@@ -390,33 +334,21 @@ export const makeCodexRequests = (ctx: CodexSessionContext) => {
         } satisfies CodexSchema.FileChangeRequestApprovalResponse;
       }
 
-      const artifacts = yield* buildApprovalRequestArtifacts({
-        context,
-        nativeItemId: payload.itemId,
-        nativeRequestId: payload.itemId,
-        requestKind: "file-change",
-        prompt:
-          codexFileChangeApprovalPrompt({
-            ...payload,
-            fileChanges: context.fileChangeKindsByItem.get(payload.itemId) ?? {},
-          }) ?? null,
-        reason: payload.reason,
-      });
-      const decision = yield* Deferred.make<ProviderApprovalDecision, never>();
-      const written = yield* Deferred.make<void, CodexErrors.CodexAppServerError>();
-      const resolved = yield* awaitRuntimeResponse(
-        artifacts,
+      const resolved = yield* requestApproval(
         {
-          type: "approval",
-          written,
+          context,
+          nativeItemId: payload.itemId,
+          nativeRequestId: payload.itemId,
           requestKind: "file-change",
-          decision,
+          prompt:
+            codexFileChangeApprovalPrompt({
+              ...payload,
+              fileChanges: context.fileChangeKindsByItem.get(payload.itemId) ?? {},
+            }) ?? null,
+          reason: payload.reason,
         },
-        decision,
+        allowance,
       );
-      if (resolved === "acceptForSession" || resolved === "acceptAlways") {
-        allowance.add("file-change");
-      }
       return {
         decision: resolved === "acceptAlways" ? "acceptForSession" : resolved,
       } satisfies CodexSchema.FileChangeRequestApprovalResponse;
@@ -433,7 +365,7 @@ export const makeCodexRequests = (ctx: CodexSessionContext) => {
       }
 
       const requestKind = providerRequestKindFromPermissions(payload.permissions);
-      const artifacts = yield* buildApprovalRequestArtifacts({
+      const resolved = yield* requestApproval({
         context,
         nativeItemId: payload.itemId,
         nativeRequestId: payload.itemId,
@@ -441,18 +373,6 @@ export const makeCodexRequests = (ctx: CodexSessionContext) => {
         prompt: codexPermissionsApprovalPrompt(payload.permissions) ?? null,
         reason: payload.reason,
       });
-      const decision = yield* Deferred.make<ProviderApprovalDecision, never>();
-      const written = yield* Deferred.make<void, CodexErrors.CodexAppServerError>();
-      const resolved = yield* awaitRuntimeResponse(
-        artifacts,
-        {
-          type: "approval",
-          written,
-          requestKind,
-          decision,
-        },
-        decision,
-      );
       return permissionsResponseFromDecision({
         decision: resolved,
         permissions: payload.permissions,
@@ -499,7 +419,7 @@ export const makeCodexRequests = (ctx: CodexSessionContext) => {
       const nativeRequestId =
         payload.mode === "url" ? payload.elicitationId : `mcp-elicitation:${payload.serverName}`;
       const described = describeMcpElicitation(payload);
-      const artifacts = yield* buildApprovalRequestArtifacts({
+      const resolved = yield* requestApproval({
         context,
         nativeItemId: nativeRequestId,
         nativeRequestId,
@@ -511,18 +431,6 @@ export const makeCodexRequests = (ctx: CodexSessionContext) => {
           : { pushHooks: ownRequest.pushHooks }),
         options: described.options,
       });
-      const decision = yield* Deferred.make<ProviderApprovalDecision, never>();
-      const written = yield* Deferred.make<void, CodexErrors.CodexAppServerError>();
-      const resolved = yield* awaitRuntimeResponse(
-        artifacts,
-        {
-          type: "approval",
-          written,
-          requestKind: "mcp-elicitation",
-          decision,
-        },
-        decision,
-      );
       const response = toMcpElicitationResponse(payload, resolved);
       // The person's answer in the app is what Hobotnica's own request goes by, so it is
       // left with the request before Codex carries a reply back.
@@ -553,33 +461,21 @@ export const makeCodexRequests = (ctx: CodexSessionContext) => {
       }
 
       const nativeRequestId = payload.approvalId ?? payload.callId;
-      const artifacts = yield* buildApprovalRequestArtifacts({
-        context,
-        nativeItemId: payload.callId,
-        nativeRequestId,
-        requestKind: "command",
-        prompt:
-          codexCommandApprovalPrompt({
-            command: payload.command.join(" "),
-            cwd: payload.cwd,
-          }) ?? null,
-        reason: payload.reason,
-      });
-      const decision = yield* Deferred.make<ProviderApprovalDecision, never>();
-      const written = yield* Deferred.make<void, CodexErrors.CodexAppServerError>();
-      const resolved = yield* awaitRuntimeResponse(
-        artifacts,
+      const resolved = yield* requestApproval(
         {
-          type: "approval",
-          written,
+          context,
+          nativeItemId: payload.callId,
+          nativeRequestId,
           requestKind: "command",
-          decision,
+          prompt:
+            codexCommandApprovalPrompt({
+              command: payload.command.join(" "),
+              cwd: payload.cwd,
+            }) ?? null,
+          reason: payload.reason,
         },
-        decision,
+        allowance,
       );
-      if (resolved === "acceptForSession" || resolved === "acceptAlways") {
-        allowance.add("command");
-      }
       return {
         decision: approvalDecisionToLegacyReviewDecision(resolved),
       } satisfies CodexSchema.ExecCommandApprovalResponse;
@@ -601,29 +497,17 @@ export const makeCodexRequests = (ctx: CodexSessionContext) => {
         } satisfies CodexSchema.ApplyPatchApprovalResponse;
       }
 
-      const artifacts = yield* buildApprovalRequestArtifacts({
-        context,
-        nativeItemId: payload.callId,
-        nativeRequestId: payload.callId,
-        requestKind: "file-change",
-        prompt: codexFileChangeApprovalPrompt(payload) ?? null,
-        reason: payload.reason,
-      });
-      const decision = yield* Deferred.make<ProviderApprovalDecision, never>();
-      const written = yield* Deferred.make<void, CodexErrors.CodexAppServerError>();
-      const resolved = yield* awaitRuntimeResponse(
-        artifacts,
+      const resolved = yield* requestApproval(
         {
-          type: "approval",
-          written,
+          context,
+          nativeItemId: payload.callId,
+          nativeRequestId: payload.callId,
           requestKind: "file-change",
-          decision,
+          prompt: codexFileChangeApprovalPrompt(payload) ?? null,
+          reason: payload.reason,
         },
-        decision,
+        allowance,
       );
-      if (resolved === "acceptForSession" || resolved === "acceptAlways") {
-        allowance.add("file-change");
-      }
       return {
         decision: approvalDecisionToLegacyReviewDecision(resolved),
       } satisfies CodexSchema.ApplyPatchApprovalResponse;

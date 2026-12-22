@@ -331,39 +331,3 @@ export function acpMcpToolApprovalElicitationDisposition(
   // T3's authenticated MCP endpoint enforces scope; only explicit approval mode needs a user prompt.
   return acpPolicyRequiresApproval(runtimePolicy) ? "ask" : "allow";
 }
-
-export function acpClientExecuteDisposition(
-  runtimePolicy: AcpRuntimePolicy,
-): AcpPermissionDisposition {
-  return acpOperationDisposition(runtimePolicy, { kind: "execute", changedPaths: [] });
-}
-
-export interface AcpApprovalGrantInput {
-  /** The approved request's ACP tool kind, after ID-only requests take their tracked call's kind. */
-  readonly toolKind: string;
-  readonly scope: "session" | "turn";
-  readonly turnKey: string;
-}
-
-export interface AcpClientPolicyGrants {
-  readonly recordApproval: (input: AcpApprovalGrantInput) => void;
-  readonly allowsExecute: (turnKey: string | null) => boolean;
-}
-
-/** ACP cannot link commands to terminals; approved execute requests grant execution for the turn or accepted session. */
-export function makeAcpClientPolicyGrants(): AcpClientPolicyGrants {
-  let sessionExecute = false;
-  let turnExecute: string | null = null;
-  return {
-    recordApproval: (input) => {
-      // Other kinds also show as command cards, but approving them must not open terminals.
-      if (input.toolKind !== "execute") return;
-      if (input.scope === "session") {
-        sessionExecute = true;
-      } else {
-        turnExecute = input.turnKey;
-      }
-    },
-    allowsExecute: (turnKey) => sessionExecute || (turnKey !== null && turnExecute === turnKey),
-  };
-}

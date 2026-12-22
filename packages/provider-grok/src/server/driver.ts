@@ -19,7 +19,7 @@ import * as Schema from "effect/Schema";
 import { grokClient } from "../client.ts";
 import { GrokSettings } from "../settings.ts";
 import { mergeGrokInstanceEnvironment } from "./acpSupport.ts";
-import { GrokAdapterV2Driver, type GrokAdapterV2DriverEnv } from "./adapter.ts";
+import { makeGrokInstanceAdapter, type GrokAdapterV2DriverEnv } from "./adapter.ts";
 import { buildInitialGrokProviderSnapshot, checkGrokProviderStatus } from "./status.ts";
 
 const { driverKind, label } = grokClient;
@@ -62,7 +62,7 @@ export const GrokDriver: ProviderDriver<GrokSettings, GrokDriverEnv> = {
       continuationGroupKey: continuationIdentity.continuationKey,
     });
 
-    const orchestrationAdapter = yield* GrokAdapterV2Driver.create(input).pipe(
+    const orchestrationAdapter = yield* makeGrokInstanceAdapter(input).pipe(
       Effect.mapError(
         (cause) =>
           new ProviderDriverError({

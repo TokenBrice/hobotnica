@@ -1,3 +1,4 @@
+import { systemNoticeTurnItem } from "@hobotnica/provider-core/server/itemEnvelope";
 import { type ThreadId, type OrchestrationV2ProviderSession } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -5,7 +6,7 @@ import * as Queue from "effect/Queue";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import { CODEX_DRIVER_KIND as CODEX_PROVIDER } from "./codexIdentity.ts";
 import type { ActiveCodexTurnContext } from "./CodexAdapterV2.types.ts";
-import { codexNativeItemRef } from "./CodexAdapterV2.items.ts";
+import { codexItemPlacement } from "./CodexAdapterV2.items.ts";
 import type { CodexOps, CodexSessionContext } from "./CodexAdapterV2.session.ts";
 
 export const makeCodexSessionEvents = (ctx: CodexSessionContext) => {
@@ -87,27 +88,17 @@ export const makeCodexSessionEvents = (ctx: CodexSessionContext) => {
       yield* emitProviderEvent({
         type: "turn_item.updated",
         driver: CODEX_PROVIDER,
-        turnItem: {
-          id: idAllocator.derive.turnItemFromProviderItem({
-            driver: CODEX_PROVIDER,
-            nativeItemId,
-          }),
-          threadId: context.projectionThreadId,
-          runId: context.projectionRunId,
+        turnItem: systemNoticeTurnItem(idAllocator.derive, {
+          driver: CODEX_PROVIDER,
+          placement: codexItemPlacement(context),
           nodeId: context.providerNodeId,
-          providerThreadId: context.providerThread.id,
-          providerTurnId: context.providerTurnId,
-          nativeItemRef: { ...codexNativeItemRef(nativeItemId), strength: "weak" },
-          parentItemId: null,
+          nativeItemId,
+          strength: "weak",
           ordinal,
-          type: "system_notice",
-          status: "completed",
           title: `MCP server ${name} failed to start`,
           message: failure.message,
-          startedAt,
-          completedAt: startedAt,
-          updatedAt: startedAt,
-        },
+          at: startedAt,
+        }),
       });
     }
   });

@@ -1,3 +1,4 @@
+import { emitClaudeNotice } from "./ClaudeAdapterV2.notice.ts";
 import type { ClaudeSessionContext, ClaudeOps } from "./ClaudeAdapterV2.session.ts";
 import * as Effect from "effect/Effect";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
@@ -322,37 +323,11 @@ export function makeClaudeTurnControl(ctx: ClaudeSessionContext) {
             const oldest = announcedBypassDowngrades.values().next().value;
             if (oldest !== undefined) announcedBypassDowngrades.delete(oldest);
           }
-          const nativeItemId = `bypass-policy-downgrade:${context.providerTurnId}`;
-          const notice =
-            "Hobotnica could not confirm Claude bypass permissions here, so Full access is running with approval checks.";
-          yield* ctx.ops.emitProviderEvent({
-            type: "turn_item.updated",
-            driver: CLAUDE_PROVIDER,
-            turnItem: {
-              id: idAllocator.derive.turnItemFromProviderItem({
-                driver: CLAUDE_PROVIDER,
-                nativeItemId,
-              }),
-              threadId: turnInput.threadId,
-              runId: turnInput.runId,
-              nodeId: turnInput.rootNodeId,
-              providerThreadId: turnInput.providerThread.id,
-              providerTurnId: context.providerTurnId,
-              nativeItemRef: {
-                driver: CLAUDE_PROVIDER,
-                nativeId: nativeItemId,
-                strength: "weak",
-              },
-              parentItemId: null,
-              ordinal: yield* ctx.ops.resolveItemOrdinal(context, nativeItemId),
-              type: "system_notice",
-              status: "completed",
-              title: notice,
-              message: notice,
-              startedAt,
-              completedAt: startedAt,
-              updatedAt: startedAt,
-            },
+          yield* emitClaudeNotice(ctx, context, {
+            nativeItemId: `bypass-policy-downgrade:${context.providerTurnId}`,
+            title:
+              "Hobotnica could not confirm Claude bypass permissions here, so Full access is running with approval checks.",
+            at: startedAt,
           });
         }
         // An init that arrived before this turn attached, as on a reused session.

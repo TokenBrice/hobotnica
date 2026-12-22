@@ -1,3 +1,4 @@
+import { emitItemArtifacts } from "@hobotnica/provider-core/server/itemEnvelope";
 import type {
   OrchestrationV2ProviderGoal,
   OrchestrationV2GoalCommand,
@@ -141,21 +142,7 @@ export const makeCodexGoals = (ctx: CodexSessionContext) => {
         { id: nativeId, text: reply },
         true,
       );
-      yield* ops.emitProviderEvent({
-        type: "node.updated",
-        driver: CODEX_PROVIDER,
-        node: artifacts.node,
-      });
-      yield* ops.emitProviderEvent({
-        type: "message.updated",
-        driver: CODEX_PROVIDER,
-        message: artifacts.message,
-      });
-      yield* ops.emitProviderEvent({
-        type: "turn_item.updated",
-        driver: CODEX_PROVIDER,
-        turnItem: artifacts.turnItem,
-      });
+      yield* emitItemArtifacts(ops.emitProviderEvent, CODEX_PROVIDER, artifacts);
     }
     yield* ops.emitProviderEvent({
       type: "provider_turn.updated",

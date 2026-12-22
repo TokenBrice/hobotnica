@@ -48,11 +48,8 @@ import * as ProviderEventLoggers from "@hobotnica/provider-core/server/ProviderE
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import { makeProviderFailure } from "@hobotnica/provider-core/server/failure";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
-import {
-  ProviderAdapterDriverCreateError,
-  type ProviderAdapterDriver,
-  type ProviderAdapterDriverCreateInput,
-} from "@hobotnica/provider-core/server/adapterDriver";
+import { ProviderAdapterDriverCreateError } from "@hobotnica/provider-core/server/adapterDriver";
+import type { ProviderDriverCreateInput } from "@hobotnica/provider-core/server/driver";
 import {
   AcpProviderCapabilitiesV2,
   acpProcessFailure,
@@ -63,7 +60,6 @@ import {
 
 export const ACP_REGISTRY_PROVIDER = ProviderDriverKind.make("acpRegistry");
 
-const DEFAULT_ACP_REGISTRY_SETTINGS = Schema.decodeSync(AcpRegistrySettings)({});
 const isAcpRequestError = Schema.is(EffectAcpErrors.AcpRequestError);
 
 export interface AcpRegistryAdapterV2Options {
@@ -375,49 +371,41 @@ export type AcpRegistryAdapterV2DriverEnv =
   | ProviderEventLoggers.ProviderEventLoggers
   | ProviderHost.ProviderHost;
 
-export const AcpRegistryAdapterV2Driver: ProviderAdapterDriver<
-  AcpRegistrySettings,
-  AcpRegistryAdapterV2DriverEnv
-> = {
-  driverKind: ACP_REGISTRY_PROVIDER,
-  configSchema: AcpRegistrySettings,
-  defaultConfig: (): AcpRegistrySettings => DEFAULT_ACP_REGISTRY_SETTINGS,
-  create: Effect.fn("AcpRegistryAdapterV2Driver.create")(
-    function* (input: ProviderAdapterDriverCreateInput<AcpRegistrySettings>) {
-      const hostEnvironment = yield* HostProcess.Environment;
-      const selfInvocation = yield* resolveSelfInvocation();
-      const providerEventLoggers = yield* ProviderEventLoggers.ProviderEventLoggers;
-      const nativeLogging = yield* makeAcpNativeLoggerFactory(
-        ACP_REGISTRY_PROVIDER,
-        providerEventLoggers.native,
-      );
-      const settings = { ...input.config, enabled: input.enabled };
-      const { environment, sensitiveValues } = yield* resolveAcpRegistryProcessEnvironment({
-        settings,
-        instanceEnvironment: input.environment,
-        hostEnvironment,
-      });
-      return yield* makeAcpRegistryAdapterV2({
-        instanceId: input.instanceId,
-        settings,
-        environment,
-        sensitiveValues,
-        selfInvocation,
-        continuationRequests: yield* ProviderContinuationRequests.ProviderContinuationRequests,
-        nativeLogging,
-      });
-    },
-    (effect, input) =>
-      effect.pipe(
-        Effect.mapError(
-          (cause) =>
-            new ProviderAdapterDriverCreateError({
-              driver: ACP_REGISTRY_PROVIDER,
-              instanceId: input.instanceId,
-              detail: "Failed to create ACP Registry adapter.",
-              cause,
-            }),
-        ),
+export const makeAcpRegistryInstanceAdapter = Effect.fn("makeAcpRegistryInstanceAdapter")(
+  function* (input: ProviderDriverCreateInput<AcpRegistrySettings>) {
+    const hostEnvironment = yield* HostProcess.Environment;
+    const selfInvocation = yield* resolveSelfInvocation();
+    const providerEventLoggers = yield* ProviderEventLoggers.ProviderEventLoggers;
+    const nativeLogging = yield* makeAcpNativeLoggerFactory(
+      ACP_REGISTRY_PROVIDER,
+      providerEventLoggers.native,
+    );
+    const settings = { ...input.config, enabled: input.enabled };
+    const { environment, sensitiveValues } = yield* resolveAcpRegistryProcessEnvironment({
+      settings,
+      instanceEnvironment: input.environment,
+      hostEnvironment,
+    });
+    return yield* makeAcpRegistryAdapterV2({
+      instanceId: input.instanceId,
+      settings,
+      environment,
+      sensitiveValues,
+      selfInvocation,
+      continuationRequests: yield* ProviderContinuationRequests.ProviderContinuationRequests,
+      nativeLogging,
+    });
+  },
+  (effect, input) =>
+    effect.pipe(
+      Effect.mapError(
+        (cause) =>
+          new ProviderAdapterDriverCreateError({
+            driver: ACP_REGISTRY_PROVIDER,
+            instanceId: input.instanceId,
+            detail: "Failed to create ACP Registry adapter.",
+            cause,
+          }),
       ),
-  ),
-};
+    ),
+);

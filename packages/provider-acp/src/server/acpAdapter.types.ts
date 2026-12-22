@@ -511,10 +511,6 @@ export interface AcpAdapterV2Options {
   readonly instanceId: ProviderInstanceId;
   readonly flavor: AcpAdapterV2Flavor;
   readonly selfInvocation: SelfInvocation;
-  readonly clientTerminals?: {
-    readonly environment?: NodeJS.ProcessEnv;
-    readonly shellCommands?: boolean;
-  };
   readonly nativeLogging?: (threadId: ThreadId) => AcpAdapterV2NativeLogging;
   readonly continuationRequests?: {
     readonly offer: (

@@ -184,7 +184,7 @@ Search activation lives in the authenticated provider credential and is cleared 
 credential is revoked. A new credential starts with a fresh list, including after restart.
 The server checks discovery permissions on each list and checks tool permissions on each call.
 List-change notifications are sent only on the authenticated search response that grew the list.
-ACP clients default to eager discovery unless their selected transport is certified for live reload.
+ACP clients always use eager discovery.
 
 ## Full-history MCP search
 

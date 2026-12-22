@@ -24,7 +24,6 @@ import {
   type AcpToolCallState,
 } from "./runtimeModel.ts";
 import {
-  acpClientExecuteDisposition,
   acpMcpToolApprovalElicitationDisposition,
   acpPermissionDisposition,
   unknownRecord,
@@ -397,8 +396,6 @@ export function makeAcpRuntimeHandlerOps(ctx: AcpSessionContext) {
   const { flavor } = ctx.adapter;
   const {
     activeTurn,
-    clientPolicyGrants,
-    clientTerminals,
     activeSessionSetup,
     activeSelection,
     activeInteractionMode,
@@ -414,52 +411,10 @@ export function makeAcpRuntimeHandlerOps(ctx: AcpSessionContext) {
   } = ctx.state;
 
   // Post-settle background work retains the latest turn policy.
-  const clientPolicyContext = Effect.map(Ref.get(activeTurn), (context) => ({
-    policy: context?.input.runtimePolicy ?? ctx.cell.latestRuntimePolicy,
-    turnKey: context === null ? null : String(context.providerTurnId),
-  }));
-
-  const denyClientRequest = (operation: string, disposition: "ask" | "deny") =>
-    Effect.logWarning("ACP client policy denied a client-mediated operation", {
-      operation,
-      disposition,
-    }).pipe(
-      Effect.andThen(
-        Effect.fail(
-          EffectAcpErrors.AcpRequestError.internalError(
-            disposition === "ask"
-              ? `The active Hobotnica runtime policy requires approval for ${operation}. Request permission with session/request_permission before retrying.`
-              : `The active Hobotnica runtime policy does not allow ${operation}.`,
-          ),
-        ),
-      ),
-    );
-
-  const guardClientTerminalCreate = clientPolicyContext.pipe(
-    Effect.flatMap(({ policy, turnKey }) => {
-      const disposition = acpClientExecuteDisposition(policy);
-      if (
-        disposition === "allow" ||
-        (disposition === "ask" && clientPolicyGrants.allowsExecute(turnKey))
-      ) {
-        return Effect.void;
-      }
-      return denyClientRequest("terminal/create", disposition);
-    }),
+  const clientPolicy = Effect.map(
+    Ref.get(activeTurn),
+    (context) => context?.input.runtimePolicy ?? ctx.cell.latestRuntimePolicy,
   );
-
-  const wireAcpRuntimeTerminalHandlers = Effect.fnUntraced(function* (
-    targetRuntime: AcpSessionRuntime.AcpSessionRuntime["Service"],
-  ) {
-    if (clientTerminals === undefined) return;
-    yield* targetRuntime.handleCreateTerminal((request) =>
-      guardClientTerminalCreate.pipe(Effect.andThen(clientTerminals.create(request))),
-    );
-    yield* targetRuntime.handleTerminalOutput(clientTerminals.output);
-    yield* targetRuntime.handleTerminalWaitForExit(clientTerminals.waitForExit);
-    yield* targetRuntime.handleTerminalKill(clientTerminals.kill);
-    yield* targetRuntime.handleTerminalRelease(clientTerminals.release);
-  });
 
   const wireAcpRuntimeMcpHandlers = Effect.fnUntraced(function* (
     targetRuntime: AcpSessionRuntime.AcpSessionRuntime["Service"],
@@ -475,12 +430,11 @@ export function makeAcpRuntimeHandlerOps(ctx: AcpSessionContext) {
         }),
     );
     yield* targetRuntime.handleMcpConnect((request) =>
-      Effect.flatMap(targetRuntime.nativeMcpToolExposure ?? Effect.undefined, (toolExposure) =>
-        mcpBridge.connect(request, {
-          toolExposure,
+      mcpBridge
+        .connect(request, {
           notify: (message) => targetRuntime.notify("mcp/message", message),
-        }),
-      ).pipe(mapMcpBridgeError),
+        })
+        .pipe(mapMcpBridgeError),
     );
     yield* targetRuntime.handleMcpMessage((request) =>
       mcpBridge.message(request).pipe(mapMcpBridgeError),
@@ -528,7 +482,6 @@ export function makeAcpRuntimeHandlerOps(ctx: AcpSessionContext) {
     handlerGeneration: number,
     handlerOptions: {
       readonly sessionUpdates?: boolean;
-      readonly terminals?: boolean;
       readonly mcp?: boolean;
       readonly scope?: Scope.Scope;
     } = {},
@@ -576,24 +529,19 @@ export function makeAcpRuntimeHandlerOps(ctx: AcpSessionContext) {
     const clientFileSystem = flavor.clientFileSystem;
     if (clientFileSystem !== undefined) {
       yield* targetRuntime.handleReadTextFile((request) =>
-        clientPolicyContext.pipe(
-          Effect.flatMap(({ policy }) => clientFileSystem.readTextFile(request, policy.cwd)),
+        clientPolicy.pipe(
+          Effect.flatMap((policy) => clientFileSystem.readTextFile(request, policy.cwd)),
         ),
       );
       const writeTextFile = clientFileSystem.writeTextFile;
       if (writeTextFile !== undefined) {
         yield* targetRuntime.handleWriteTextFile((request) =>
-          clientPolicyContext.pipe(
-            Effect.flatMap(({ policy }) => writeTextFile(request, policy.cwd)),
-          ),
+          clientPolicy.pipe(Effect.flatMap((policy) => writeTextFile(request, policy.cwd))),
         );
       }
     }
     if (handlerOptions.mcp !== false) {
       yield* wireAcpRuntimeMcpHandlers(targetRuntime, ctx.cell.runtimeMcpBridge);
-    }
-    if (handlerOptions.terminals !== false) {
-      yield* wireAcpRuntimeTerminalHandlers(targetRuntime);
     }
     if (handlerOptions.sessionUpdates !== false) {
       yield* targetRuntime.handleSessionUpdate((rawNotification) =>
@@ -727,12 +675,10 @@ export function makeAcpRuntimeHandlerOps(ctx: AcpSessionContext) {
           return Option.isSome(checked) ? checked.value : yield* Effect.never;
         }
         const {
-          context,
           decision: pendingDecision,
           requestId,
           transportRequestId: pendingTransportRequestId,
         } = admitted.value.pending;
-        const parsedPermission = parsePermissionRequest(params);
         const answered = yield* Deferred.await(pendingDecision).pipe(
           Effect.ensuring(
             ctx.ops
@@ -753,13 +699,6 @@ export function makeAcpRuntimeHandlerOps(ctx: AcpSessionContext) {
           !offeredOptions.some((option) => option.decision === "acceptForSession")
             ? "accept"
             : answered;
-        if (decision === "accept" || decision === "acceptForSession") {
-          clientPolicyGrants.recordApproval({
-            toolKind: parsedPermission.kind,
-            scope: decision === "acceptForSession" ? "session" : "turn",
-            turnKey: String(context.providerTurnId),
-          });
-        }
         const response = (() => {
           if (decision === "cancel") {
             return { outcome: { outcome: "cancelled" } } as const;
@@ -1018,11 +957,7 @@ export function makeAcpRuntimeHandlerOps(ctx: AcpSessionContext) {
     }
   });
   return {
-    wireAcpRuntimeTerminalHandlers,
     wireAcpRuntimeMcpHandlers,
     wireAcpRuntimeHandlers,
-  } satisfies Pick<
-    AcpOps,
-    "wireAcpRuntimeTerminalHandlers" | "wireAcpRuntimeMcpHandlers" | "wireAcpRuntimeHandlers"
-  >;
+  } satisfies Pick<AcpOps, "wireAcpRuntimeMcpHandlers" | "wireAcpRuntimeHandlers">;
 }

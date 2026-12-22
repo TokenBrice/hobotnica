@@ -1,3 +1,4 @@
+import { emitClaudeNotice } from "./ClaudeAdapterV2.notice.ts";
 import type {
   McpServerStatus as ClaudeMcpServerStatus,
   Options as ClaudeQueryOptions,
@@ -14,15 +15,10 @@ import {
 import * as McpProviderSession from "@hobotnica/provider-core/server/mcpSession";
 import type { ClaudeSessionContext, ClaudeOps } from "./ClaudeAdapterV2.session.ts";
 import * as Effect from "effect/Effect";
-import { CLAUDE_PROVIDER } from "./claudeIdentity.ts";
 import type { ClaudeLiveQueryContext, ActiveClaudeTurnContext } from "./ClaudeAdapterV2.types.ts";
 import * as DateTime from "effect/DateTime";
-import * as Cause from "effect/Cause";
 
-// Captured inline, unlike Codex's shared app-server: a slow read delays only this session's stream, and only this long.
-const CLAUDE_MCP_APP_CAPTURE_TIMEOUT = "20 seconds";
-
-// Only this adapter writes app references. Claude's normalised tool names cannot tie one in raw MCP output to its server.
+// This adapter writes no app references. Claude's normalised tool names cannot tie one in raw MCP output to its server.
 export function withoutForgedMcpApp(output: ClaudeNativeToolOutput): ClaudeNativeToolOutput {
   const value = claudeNativeToolOutputValue(output);
   return compactDynamicToolOutput(value)?.[MCP_APP_OUTPUT_KEY] === undefined
@@ -92,7 +88,7 @@ export function claudeMcpQueryOverrides(input: {
 }
 
 export function makeClaudeMcpSession(ctx: ClaudeSessionContext) {
-  const { mcpSignInKey, announcedMcpSignIns, idAllocator } = ctx.adapter;
+  const { mcpSignInKey, announcedMcpSignIns } = ctx.adapter;
 
   const announceMcpSignIns = Effect.fn("ClaudeAdapterV2.announceMcpSignIns")(function* (
     liveQuery: ClaudeLiveQueryContext,
@@ -114,55 +110,14 @@ export function makeClaudeMcpSession(ctx: ClaudeSessionContext) {
       if (status.status !== "needs-auth" || status.scope === "claudeai") continue;
       if (announcedMcpSignIns.has(key)) continue;
       announcedMcpSignIns.add(key);
-      const nativeItemId = `mcp-sign-in:${context.providerTurnId}:${status.name}`;
-      const now = yield* DateTime.now;
-      yield* ctx.ops.emitProviderEvent({
-        type: "turn_item.updated",
-        driver: CLAUDE_PROVIDER,
-        turnItem: {
-          id: idAllocator.derive.turnItemFromProviderItem({
-            driver: CLAUDE_PROVIDER,
-            nativeItemId,
-          }),
-          threadId: context.input.threadId,
-          runId: context.input.runId,
-          nodeId: context.input.rootNodeId,
-          providerThreadId: context.input.providerThread.id,
-          providerTurnId: context.providerTurnId,
-          nativeItemRef: {
-            driver: CLAUDE_PROVIDER,
-            nativeId: nativeItemId,
-            strength: "weak",
-          },
-          parentItemId: null,
-          ordinal: yield* ctx.ops.resolveItemOrdinal(context, nativeItemId),
-          type: "system_notice",
-          status: "completed",
-          title: `MCP server ${status.name} needs a sign-in`,
-          message: `The ${status.name} MCP server needs a sign-in before Claude can use it.`,
-          startedAt: now,
-          completedAt: now,
-          updatedAt: now,
-        },
+      yield* emitClaudeNotice(ctx, context, {
+        nativeItemId: `mcp-sign-in:${context.providerTurnId}:${status.name}`,
+        title: `MCP server ${status.name} needs a sign-in`,
+        message: `The ${status.name} MCP server needs a sign-in before Claude can use it.`,
+        at: yield* DateTime.now,
       });
     }
   });
 
-  const captureClaudeMcpApp = Effect.fn("ClaudeAdapterV2.captureMcpApp")(
-    (_input: Parameters<ClaudeOps["captureClaudeMcpApp"]>[0]) => Effect.undefined,
-    Effect.timeout(CLAUDE_MCP_APP_CAPTURE_TIMEOUT),
-    Effect.catchCauseIf(
-      (cause) => !Cause.hasInterruptsOnly(cause),
-      (cause) =>
-        Effect.logWarning("Failed to capture an MCP app; showing a plain tool row.", {
-          cause,
-        }).pipe(Effect.as(undefined)),
-    ),
-    Effect.orDie,
-  );
-
-  return {
-    announceMcpSignIns,
-    captureClaudeMcpApp,
-  } satisfies Pick<ClaudeOps, "announceMcpSignIns" | "captureClaudeMcpApp">;
+  return { announceMcpSignIns } satisfies Pick<ClaudeOps, "announceMcpSignIns">;
 }

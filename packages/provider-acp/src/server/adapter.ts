@@ -197,16 +197,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               });
               ctx.cell.itemIdentityVersion = 2;
               yield* Ref.set(runtimeRestartRequired, false);
-              ctx.ops.prepareClaimableTerminalEnvironment(yield* readMcpContext(input.threadId));
               return yield* ctx.ops.startAcpRuntime(input.threadId);
             });
         yield* Ref.set(activeSessionId, started.sessionId);
         yield* Ref.set(loadingSessionId, null);
         yield* ctx.ops.setActiveSessionSetup(started);
-        ctx.ops.rememberTerminalEnvironment(
-          started.sessionId,
-          yield* readMcpContext(input.threadId),
-        );
         yield* ctx.cell.runtime.drainEvents;
         const negotiate = Effect.fnUntraced(function* (
           setup: AcpSessionRuntime.AcpSessionRuntimeStartResult,

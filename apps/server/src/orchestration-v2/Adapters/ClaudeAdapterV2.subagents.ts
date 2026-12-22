@@ -14,7 +14,7 @@ import {
   claudeSubagentModelSelection,
 } from "./ClaudeAdapterV2.subagent.ts";
 import * as DateTime from "effect/DateTime";
-import { strongNativeRef } from "@hobotnica/provider-core/server/itemEnvelope";
+import { emitItemArtifacts, strongNativeRef } from "@hobotnica/provider-core/server/itemEnvelope";
 import type {
   OrchestrationV2SubagentWorkflow,
   ThreadId,
@@ -293,14 +293,8 @@ export function makeClaudeSubagentProjection(ctx: ClaudeSessionContext) {
       ordinal: input.ordinal,
       now: input.now,
     });
-    yield* ctx.ops.emitProviderEvent({
-      type: "message.updated",
-      driver: CLAUDE_PROVIDER,
+    yield* emitItemArtifacts(ctx.ops.emitProviderEvent, CLAUDE_PROVIDER, {
       message: artifacts.message,
-    });
-    yield* ctx.ops.emitProviderEvent({
-      type: "turn_item.updated",
-      driver: CLAUDE_PROVIDER,
       turnItem: artifacts.turnItem,
     });
   });

@@ -50,8 +50,6 @@ import {
   type AcpAgentTerminalState,
   type AcpToolCallState,
 } from "./runtimeModel.ts";
-import { makeAcpClientPolicyGrants } from "./clientPolicy.ts";
-import { makeAcpClientTerminals, type AcpClientTerminals } from "./clientTerminals.ts";
 import type * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
 import type { HobotnicaAcpInstructionState } from "@hobotnica/provider-core/server/orchestrationInstructions";
 import type * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
@@ -331,9 +329,6 @@ export interface AcpOps {
   readonly providerTurnItemId: (nativeItemId: string) => TurnItemId;
   readonly deriveProviderTurnId: (nativeTurnId: string) => ProviderTurnId;
   readonly useProviderThreadIdentity: (thread: OrchestrationV2ProviderThread) => void;
-  readonly prepareTerminalEnvironment: (mcpContext: AcpMcpContext, sessionId?: string) => void;
-  readonly prepareClaimableTerminalEnvironment: (mcpContext: AcpMcpContext) => void;
-  readonly rememberTerminalEnvironment: (sessionId: string, mcpContext: AcpMcpContext) => void;
   readonly sessionScopedId: (sessionId: string, nativeId: string) => string;
   readonly rememberEmbeddedTerminals: (input: {
     readonly sessionId: string;
@@ -626,7 +621,6 @@ export interface AcpOps {
   readonly terminalizeCarryoverSubagents: (
     carryover: AcpCarryoverSubagents | null,
   ) => Effect.Effect<void>;
-  readonly wireAcpRuntimeTerminalHandlers: (targetRuntime: AcpRuntime) => Effect.Effect<void>;
   readonly wireAcpRuntimeMcpHandlers: (
     targetRuntime: AcpRuntime,
     mcpBridge: AcpMcpOverAcpBridge | undefined,
@@ -636,7 +630,6 @@ export interface AcpOps {
     handlerGeneration: number,
     handlerOptions?: {
       readonly sessionUpdates?: boolean;
-      readonly terminals?: boolean;
       readonly mcp?: boolean;
       readonly scope?: Scope.Scope;
     },
@@ -749,15 +742,8 @@ export interface AcpOps {
   ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
 }
 
-interface PendingTerminalEnvironment {
-  readonly environment: NodeJS.ProcessEnv | undefined;
-  readonly claimUnknownSession: boolean;
-  readonly sessionId: string | null;
-}
-
 class AcpSessionCell {
   itemIdentityVersion: 2 | undefined;
-  pendingTerminalEnvironment: PendingTerminalEnvironment | null = null;
   latestRuntimePolicy!: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
   postSettleContinuationEnabled = false;
   defersFinalizeForBackgroundWork = false;
@@ -798,48 +784,12 @@ function* allocateAcpSessionState(
   input: ProviderAdapter.ProviderAdapterV2OpenSessionInput,
   cell: AcpSessionCell,
 ) {
-  const { readMcpContext, pooled, options, childProcessSpawner, flavor } = adapter;
+  const { options, flavor } = adapter;
 
   const sessionScope = yield* Effect.scope;
   cell.itemIdentityVersion =
     input.initialProviderItemIdentityVersion ??
     (input.initialNativeThreadId === undefined ? 2 : undefined);
-  const terminalEnvironmentBySessionId = new Map<string, NodeJS.ProcessEnv>();
-  cell.pendingTerminalEnvironment = {
-    environment: (yield* readMcpContext(input.threadId)).processEnvironment,
-    claimUnknownSession: input.initialNativeThreadId === undefined,
-    sessionId: input.initialNativeThreadId ?? null,
-  };
-  const clientTerminals: AcpClientTerminals | undefined =
-    pooled || options.clientTerminals === undefined
-      ? undefined
-      : yield* makeAcpClientTerminals({
-          defaultCwd: input.runtimePolicy.cwd ?? process.cwd(),
-          environment: options.clientTerminals.environment,
-          shellCommands: options.clientTerminals.shellCommands,
-          environmentForSession: (sessionId) => {
-            const remembered = terminalEnvironmentBySessionId.get(sessionId);
-            if (remembered !== undefined) return remembered;
-            if (cell.pendingTerminalEnvironment === null) return undefined;
-            if (
-              cell.pendingTerminalEnvironment.sessionId === null &&
-              cell.pendingTerminalEnvironment.claimUnknownSession
-            ) {
-              cell.pendingTerminalEnvironment = {
-                ...cell.pendingTerminalEnvironment,
-                sessionId,
-              };
-            }
-            return cell.pendingTerminalEnvironment.sessionId === sessionId
-              ? cell.pendingTerminalEnvironment.environment
-              : undefined;
-          },
-        }).pipe(
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, childProcessSpawner),
-        );
-  if (clientTerminals !== undefined) {
-    yield* Scope.addFinalizer(sessionScope, clientTerminals.disposeAll);
-  }
   const embeddedTerminalsByToolCallId = new Map<
     string,
     {
@@ -850,8 +800,6 @@ function* allocateAcpSessionState(
   >();
   const toolCallIdsByAgentTerminalId = new Map<string, Set<string>>();
   const agentTerminalsById = new Map<string, AcpAgentTerminalState>();
-  // Client terminals run with server privileges; apply turn policy and prior user approvals.
-  const clientPolicyGrants = makeAcpClientPolicyGrants();
   cell.latestRuntimePolicy = input.runtimePolicy;
   const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
   const activeTurn = yield* Ref.make<ActiveAcpTurn | null>(null);
@@ -989,10 +937,8 @@ function* allocateAcpSessionState(
   const textEmissionPermit = yield* Semaphore.make(1);
 
   return {
-    terminalEnvironmentBySessionId,
     embeddedTerminalsByToolCallId,
     toolCallIdsByAgentTerminalId,
-    clientTerminals,
     agentTerminalsById,
     steerInjections,
     lastPublishedCatalogKey,
@@ -1043,7 +989,6 @@ function* allocateAcpSessionState(
     wakeBuffer,
     advertisedCommandNames,
     pendingRuntimeRequests,
-    clientPolicyGrants,
     activeInteractionMode,
     nativeBuildConfigurationBySessionId,
     lateSessionSetup,

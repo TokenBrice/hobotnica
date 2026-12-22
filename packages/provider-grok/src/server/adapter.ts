@@ -72,11 +72,8 @@ import * as ProviderEventLoggers from "@hobotnica/provider-core/server/ProviderE
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ProviderContinuationRequests from "@hobotnica/provider-core/server/ProviderContinuationRequests";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
-import {
-  ProviderAdapterDriverCreateError,
-  type ProviderAdapterDriver,
-  type ProviderAdapterDriverCreateInput,
-} from "@hobotnica/provider-core/server/adapterDriver";
+import { ProviderAdapterDriverCreateError } from "@hobotnica/provider-core/server/adapterDriver";
+import type { ProviderDriverCreateInput } from "@hobotnica/provider-core/server/driver";
 import {
   AcpProviderCapabilitiesV2,
   makeAcpAdapterV2,
@@ -87,7 +84,6 @@ import {
 
 const GROK_PROVIDER = grokClient.driverKind;
 const GROK_DEFAULT_MAX_CONCURRENT_DELEGATED_SESSIONS = 32;
-const DEFAULT_GROK_SETTINGS = Schema.decodeSync(GrokSettings)({});
 
 const GrokProviderCapabilitiesV2 = {
   ...AcpProviderCapabilitiesV2,
@@ -461,48 +457,43 @@ export type GrokAdapterV2DriverEnv =
   | ProviderEventLoggers.ProviderEventLoggers
   | ProviderHost.ProviderHost;
 
-export const GrokAdapterV2Driver: ProviderAdapterDriver<GrokSettings, GrokAdapterV2DriverEnv> = {
-  driverKind: GROK_PROVIDER,
-  configSchema: GrokSettings,
-  defaultConfig: (): GrokSettings => DEFAULT_GROK_SETTINGS,
-  create: Effect.fn("GrokAdapterV2Driver.create")(
-    function* (input: ProviderAdapterDriverCreateInput<GrokSettings>) {
-      const { paths } = yield* ProviderHost.ProviderHost;
-      const hostPlatform = yield* HostProcess.Platform;
-      const selfInvocation = yield* resolveSelfInvocation();
-      const providerEventLoggers = yield* ProviderEventLoggers.ProviderEventLoggers;
-      const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
-      const nativeLogging = yield* makeAcpNativeLoggerFactory(
-        GROK_PROVIDER,
-        providerEventLoggers.native,
-      );
-      const environment = yield* mergeGrokInstanceEnvironment(input.environment, {
-        instanceId: input.instanceId,
-        stateDir: paths.stateDir,
-      });
-      return yield* makeGrokAdapterV2({
-        instanceId: input.instanceId,
-        settings: { ...input.config, enabled: input.enabled },
-        environment,
-        sensitiveValues: grokSensitiveValues(input.environment, environment),
-        baseCwd: paths.cwd,
-        hostPlatform,
-        selfInvocation,
-        continuationRequests,
-        nativeLogging,
-      });
-    },
-    (effect, input) =>
-      effect.pipe(
-        Effect.mapError(
-          (cause) =>
-            new ProviderAdapterDriverCreateError({
-              driver: GROK_PROVIDER,
-              instanceId: input.instanceId,
-              detail: "Failed to create Grok ACP adapter.",
-              cause,
-            }),
-        ),
+export const makeGrokInstanceAdapter = Effect.fn("makeGrokInstanceAdapter")(
+  function* (input: ProviderDriverCreateInput<GrokSettings>) {
+    const { paths } = yield* ProviderHost.ProviderHost;
+    const hostPlatform = yield* HostProcess.Platform;
+    const selfInvocation = yield* resolveSelfInvocation();
+    const providerEventLoggers = yield* ProviderEventLoggers.ProviderEventLoggers;
+    const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+    const nativeLogging = yield* makeAcpNativeLoggerFactory(
+      GROK_PROVIDER,
+      providerEventLoggers.native,
+    );
+    const environment = yield* mergeGrokInstanceEnvironment(input.environment, {
+      instanceId: input.instanceId,
+      stateDir: paths.stateDir,
+    });
+    return yield* makeGrokAdapterV2({
+      instanceId: input.instanceId,
+      settings: { ...input.config, enabled: input.enabled },
+      environment,
+      sensitiveValues: grokSensitiveValues(input.environment, environment),
+      baseCwd: paths.cwd,
+      hostPlatform,
+      selfInvocation,
+      continuationRequests,
+      nativeLogging,
+    });
+  },
+  (effect, input) =>
+    effect.pipe(
+      Effect.mapError(
+        (cause) =>
+          new ProviderAdapterDriverCreateError({
+            driver: GROK_PROVIDER,
+            instanceId: input.instanceId,
+            detail: "Failed to create Grok ACP adapter.",
+            cause,
+          }),
       ),
-  ),
-};
+    ),
+);

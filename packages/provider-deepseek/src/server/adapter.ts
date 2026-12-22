@@ -14,13 +14,9 @@ import { acpPermissionDisposition } from "@hobotnica/provider-acp/server/clientP
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { MCP_SERVER_ID } from "@hobotnica/shared/mcpIdentity";
-import { MCP_TOOL_EXPOSURE_HEADER } from "@hobotnica/shared/mcpApp";
 import { resolveSelfInvocation } from "@hobotnica/shared/nodeRuntime";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
-import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import * as AcpV1 from "effect-acp/schema-v1";
 import { AcpRequestError } from "effect-acp/errors";
 import { deepseekClient } from "../client.ts";
 import {
@@ -33,7 +29,6 @@ import { deepSeekPolicy, materializeDeepSeekOverlay, type DeepSeekPolicy } from 
 import { deepSeekPromptFailure } from "./promptFailure.ts";
 
 const isAcpRequestError = Schema.is(AcpRequestError);
-const isHttpMcpServer = Schema.is(AcpV1.McpServerHttp);
 const isMcpStartupDetail = Schema.is(
   Schema.Struct({
     details: Schema.Literal(
@@ -64,9 +59,6 @@ function poolPolicy(policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy): Dee
     : "supervised";
 }
 
-// Add exact realpath and version pairs only after a two-session live MCP reload smoke.
-const deferredMcpCertificates: ReadonlyMap<string, ReadonlySet<string>> = new Map();
-
 export const makeDeepSeekAdapter = Effect.fn("DeepSeek.makeAdapter")(function* (input: {
   readonly instanceId: ProviderInstanceId;
   readonly command: string;
@@ -78,9 +70,6 @@ export const makeDeepSeekAdapter = Effect.fn("DeepSeek.makeAdapter")(function* (
   readonly onSessionConfigurationUpdate: NonNullable<
     AcpAdapterV2Flavor["onSessionConfigurationUpdate"]
   >;
-  readonly probedExecutable: Effect.Effect<
-    { readonly realpath: string; readonly version: string } | undefined
-  >;
   readonly contextWindow: (model: string) => number | undefined;
 }) {
   const pool = yield* AcpSharedProcessPool.make(input.instanceId, {
@@ -88,8 +77,6 @@ export const makeDeepSeekAdapter = Effect.fn("DeepSeek.makeAdapter")(function* (
     maxProcessesPerKey: MAX_PROCESSES_PER_KEY,
   });
   const location = input.location;
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
   const platform = yield* HostProcess.Platform;
   const selfInvocation = yield* resolveSelfInvocation();
   const materialize = Effect.fnUntraced(function* (policy: DeepSeekPolicy) {
@@ -170,31 +157,9 @@ export const makeDeepSeekAdapter = Effect.fn("DeepSeek.makeAdapter")(function* (
         if (sharedPool === undefined || location === undefined) {
           return yield* AcpRequestError.invalidParams("DeepSeek is disabled.");
         }
-        const verified = yield* input.probedExecutable;
-        const deferred =
-          verified !== undefined &&
-          deferredMcpCertificates.get(verified.realpath)?.has(verified.version) === true &&
-          path.isAbsolute(sharedPool.key.command) &&
-          (yield* fs
-            .realPath(sharedPool.key.command)
-            .pipe(Effect.orElseSucceed(() => undefined))) === verified.realpath;
-        const httpMcpServers = deferred
-          ? runtime.httpMcpServers?.map((server) =>
-              isHttpMcpServer(server)
-                ? {
-                    ...server,
-                    headers: [
-                      ...(server.headers ?? []),
-                      { name: MCP_TOOL_EXPOSURE_HEADER, value: "deferred" },
-                    ],
-                  }
-                : server,
-            )
-          : runtime.httpMcpServers;
         return yield* AcpSessionRuntime.make({
           ...runtime,
           sharedPool,
-          ...(httpMcpServers === undefined ? {} : { httpMcpServers }),
           processGroupPlatform: platform,
         });
       }),

@@ -1,3 +1,4 @@
+import { emitItemArtifacts } from "@hobotnica/provider-core/server/itemEnvelope";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -80,14 +81,8 @@ export const makeCodexMcpApps = (ctx: CodexSessionContext) => {
                     item.status === "failed" ? { ...item.result, isError: true } : item.result,
                 },
               };
-        yield* ops.emitProviderEvent({
-          type: "node.updated",
-          driver: CODEX_PROVIDER,
+        yield* emitItemArtifacts(ops.emitProviderEvent, CODEX_PROVIDER, {
           node: artifacts.node,
-        });
-        yield* ops.emitProviderEvent({
-          type: "turn_item.updated",
-          driver: CODEX_PROVIDER,
           turnItem,
         });
         if ((yield* Ref.get(settledTurns)).has(nativeTurnId)) {
@@ -104,16 +99,7 @@ export const makeCodexMcpApps = (ctx: CodexSessionContext) => {
         if (!(yield* takePendingMcpAppCapture(nativeTurnId, item.id))) continue;
         yield* Fiber.interrupt(fiber);
         const artifacts = yield* ops.buildDynamicToolArtifacts(context, item);
-        yield* ops.emitProviderEvent({
-          type: "node.updated",
-          driver: CODEX_PROVIDER,
-          node: artifacts.node,
-        });
-        yield* ops.emitProviderEvent({
-          type: "turn_item.updated",
-          driver: CODEX_PROVIDER,
-          turnItem: artifacts.turnItem,
-        });
+        yield* emitItemArtifacts(ops.emitProviderEvent, CODEX_PROVIDER, artifacts);
       }
     },
   );

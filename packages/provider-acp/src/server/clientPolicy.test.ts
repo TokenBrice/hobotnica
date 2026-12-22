@@ -8,10 +8,8 @@ import * as NodePath from "node:path";
 
 import {
   acpChangedPathsOfToolCall,
-  acpClientExecuteDisposition,
   acpMcpToolApprovalElicitationDisposition,
   acpPermissionDisposition,
-  makeAcpClientPolicyGrants,
   mergeAcpChangedPaths,
   type AcpRuntimePolicy,
 } from "./clientPolicy.ts";
@@ -564,62 +562,5 @@ describe("acpMcpToolApprovalElicitationDisposition", () => {
         _meta: { codex_approval_kind: "mcp_tool_call" },
       }),
     );
-  });
-});
-
-describe("client terminal disposition", () => {
-  const cwd = NodePath.resolve(process.cwd(), "acp-client-policy-workspace");
-
-  it("asks in approval-required and auto-accept-edits, allows in auto and full access", () => {
-    assert.equal(acpClientExecuteDisposition({ runtimeMode: "approval-required", cwd }), "ask");
-    assert.equal(acpClientExecuteDisposition({ runtimeMode: "auto-accept-edits", cwd }), "ask");
-    assert.equal(acpClientExecuteDisposition({ runtimeMode: "auto", cwd }), "allow");
-    assert.equal(acpClientExecuteDisposition({ runtimeMode: "full-access", cwd }), "allow");
-  });
-
-  it("denies terminals under explicit read-only and workspace-write sandboxes", () => {
-    for (const sandboxPolicy of [
-      { type: "readOnly" },
-      { type: "workspaceWrite", writableRoots: [], networkAccess: false },
-    ]) {
-      assert.equal(
-        acpClientExecuteDisposition({
-          runtimeMode: "full-access",
-          cwd,
-          approvalPolicy: "never",
-          sandboxPolicy,
-        }),
-        "deny",
-      );
-    }
-  });
-});
-
-describe("makeAcpClientPolicyGrants", () => {
-  it("grants terminals only from execute approvals, never from any other approved kind", () => {
-    const grants = makeAcpClientPolicyGrants();
-    for (const toolKind of ["read", "edit", "switch_mode", "other", "unknown", "browse"]) {
-      grants.recordApproval({ toolKind, scope: "session", turnKey: "turn-1" });
-    }
-    assert.isFalse(grants.allowsExecute("turn-1"));
-    grants.recordApproval({ toolKind: "execute", scope: "turn", turnKey: "turn-1" });
-    assert.isTrue(grants.allowsExecute("turn-1"));
-    assert.isFalse(grants.allowsExecute("turn-2"));
-    assert.isFalse(grants.allowsExecute(null));
-  });
-
-  it("keeps accept-for-session command grants across turns", () => {
-    const grants = makeAcpClientPolicyGrants();
-    grants.recordApproval({ toolKind: "execute", scope: "session", turnKey: "turn-1" });
-    assert.isTrue(grants.allowsExecute("turn-9"));
-    assert.isTrue(grants.allowsExecute(null));
-  });
-
-  it("drops a turn's command grant when a later turn approves one", () => {
-    const grants = makeAcpClientPolicyGrants();
-    grants.recordApproval({ toolKind: "execute", scope: "turn", turnKey: "turn-1" });
-    grants.recordApproval({ toolKind: "execute", scope: "turn", turnKey: "turn-2" });
-    assert.isFalse(grants.allowsExecute("turn-1"));
-    assert.isTrue(grants.allowsExecute("turn-2"));
   });
 });

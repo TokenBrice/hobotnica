@@ -167,25 +167,8 @@ Traps that have broken multiple adapters:
 - **Symlinked workspaces.** Test symlinked paths (such as `/tmp` symlinks); providers that compare
   canonical paths break if cwd handling disagrees.
 
-## Deferred MCP discovery over ACP
+## MCP discovery over ACP
 
 The adapter selects MCP transport after ACP initialize. It prefers native ACP, then HTTP
-when the flavor opts in and the agent advertises HTTP, then stdio. Deferral additionally
-requires a certification entry for the resolved executable and the selected transport.
-
-| ACP flavor or binary  | Native ACP | HTTP  | Stdio |
-| --------------------- | ---------- | ----- | ----- |
-| Antigravity           | false      | false | false |
-| OpenCode              | false      | false | false |
-| Gemini CLI            | false      | false | false |
-| Grok Build            | false      | false | false |
-| DeepSeek              | false      | false | false |
-| GLM (`glm-acp-agent`) | false      | false | false |
-| Generic ACP           | false      | false | false |
-
-All rows are pending live certification (mock coverage pins wire behavior). A live smoke requires
-an isolated checkout, provider home, and Hobotnica state: record executable, version, and transport,
-and verify initial listing omits a deferred tool, `tool_search` triggers
-`notifications/tools/list_changed` before the search result, the client relists its `inputSchema`,
-and calls it in the same session. Recertify after provider upgrades; for DeepSeek, verify activation
-stays isolated per session on a shared pooled process.
+when the flavor opts in and the agent advertises HTTP, then stdio. Every ACP flavor lists its tools
+eagerly: no agent is known to relist and call a tool that `tool_search` loads mid-session.

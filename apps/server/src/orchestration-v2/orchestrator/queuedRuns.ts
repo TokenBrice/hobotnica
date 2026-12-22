@@ -43,7 +43,6 @@ import { queuedRunsInDeliveryOrder } from "../QueuedRunOrder.ts";
 import { OrchestratorProjectionError, reject } from "./errors.ts";
 import {
   FRESH_CONTEXT_DETACH_REASON,
-  WORKSPACE_PREPARATION_INPUT,
   appendContextHandoffId,
   consumedProviderHandoffTransfer,
   contextSourcePointForRun,
@@ -67,6 +66,18 @@ import {
   wakeWorkStartedAt,
   worktreeSetupPending,
 } from "./helpers.ts";
+import { messageProvenanceFields } from "./runStart.ts";
+import {
+  type NewDomainEvent,
+  type RunEventScope,
+  handoffTurnItem,
+  serverTurnItemFields,
+  sessionDetachment,
+  threadSelectionEvent,
+  unloadedProviderThread,
+  unstartedRunEndEvents,
+  workspacePreparationTurnItem,
+} from "./runTransition.ts";
 import type { OrchestratorServices, ReceiptDispatch } from "./context.ts";
 import type { OrchestratorCore } from "./core.ts";
 import type { CompletionDelivery } from "./completionDelivery.ts";
@@ -159,6 +170,12 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
         item.runId === queuedRun.id,
     );
     const now = yield* DateTime.now;
+    const scope = {
+      threadId,
+      runId: queuedRun.id,
+      providerInstanceId: queuedRun.providerInstanceId,
+      occurredAt: now,
+    };
     const rootNode = projection.nodes.find((node) => node.id === queuedRun.rootNodeId);
     const attempt = projection.attempts.find((entry) => entry.id === queuedRun.activeAttemptId);
     const providerThread = projection.providerThreads.find(
@@ -209,82 +226,46 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
         return failedItem;
       }),
     );
+    const rootScope = rootNode === undefined ? scope : { ...scope, nodeId: rootNode.id };
     yield* writeSystemEvents([
       ...failedRetainedItems.map((payload) => ({
+        ...rootScope,
         type: "turn-item.updated" as const,
-        threadId,
-        runId: queuedRun.id,
-        ...(rootNode === undefined ? {} : { nodeId: rootNode.id }),
-        providerInstanceId: queuedRun.providerInstanceId,
-        occurredAt: now,
         payload,
       })),
-      ...(attempt !== undefined && rootNode !== undefined
-        ? [
-            {
-              type: "run-attempt.updated" as const,
-              threadId,
-              runId: queuedRun.id,
-              nodeId: rootNode.id,
-              providerInstanceId: queuedRun.providerInstanceId,
-              occurredAt: now,
-              payload: { ...attempt, status: "failed" as const, completedAt: now },
-            },
-          ]
-        : []),
       ...(rootNode === undefined
         ? []
-        : [
-            {
-              type: "node.updated" as const,
-              threadId,
-              runId: queuedRun.id,
-              nodeId: rootNode.id,
-              providerInstanceId: queuedRun.providerInstanceId,
-              occurredAt: now,
-              payload: { ...rootNode, status: "failed" as const, completedAt: now },
-            },
-          ]),
+        : unstartedRunEndEvents(
+            { ...scope, nodeId: rootNode.id },
+            { attempt, rootNode },
+            "failed",
+          )),
       ...(rootNode === undefined || providerThread === undefined
         ? []
         : [
             {
+              ...rootScope,
               type: "turn-item.updated" as const,
-              threadId,
-              runId: queuedRun.id,
-              nodeId: rootNode.id,
-              providerInstanceId: queuedRun.providerInstanceId,
-              occurredAt: now,
               payload: {
+                ...serverTurnItemFields(
+                  { ...scope, nodeId: rootNode.id, providerThreadId: providerThread.id },
+                  now,
+                ),
                 id: idAllocator.derive.turnItemFromProviderItem({
                   driver: providerThread.driver,
                   nativeItemId: `queued-start-failure:${queuedRun.id}`,
                 }),
-                threadId,
-                runId: queuedRun.id,
-                nodeId: rootNode.id,
-                providerThreadId: providerThread.id,
-                providerTurnId: null,
-                nativeItemRef: null,
-                parentItemId: null,
                 ordinal: yield* nextTurnItemOrdinal(projection),
                 status: "failed" as const,
                 title: "Queued provider could not start",
-                startedAt: now,
-                completedAt: now,
-                updatedAt: now,
                 type: "error" as const,
                 failure,
               },
             },
           ]),
       {
+        ...rootScope,
         type: "run.updated",
-        threadId,
-        runId: queuedRun.id,
-        ...(rootNode === undefined ? {} : { nodeId: rootNode.id }),
-        providerInstanceId: queuedRun.providerInstanceId,
-        occurredAt: now,
         payload: { ...queuedRun, status: "failed", queuePosition: null, completedAt: now },
       },
     ]);
@@ -550,45 +531,30 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
         if (providerThread === undefined) return;
         const now = yield* DateTime.now;
         const commandId = CommandId.make(`command:queued-workspace-preparation:${queuedRun.id}`);
+        const scope: RunEventScope = {
+          threadId,
+          runId: queuedRun.id,
+          nodeId: queuedRun.rootNodeId,
+          providerInstanceId: queuedRun.providerInstanceId,
+          occurredAt: now,
+        };
         yield* writeSystemEvents(
           [
             {
+              ...scope,
               type: "run.updated",
-              threadId,
-              runId: queuedRun.id,
-              nodeId: queuedRun.rootNodeId,
-              providerInstanceId: queuedRun.providerInstanceId,
-              occurredAt: now,
               payload: { ...queuedRun, status: "preparing", queuePosition: null },
             },
             {
+              ...scope,
               type: "turn-item.updated",
-              threadId,
-              runId: queuedRun.id,
-              nodeId: queuedRun.rootNodeId,
-              providerInstanceId: queuedRun.providerInstanceId,
-              occurredAt: now,
-              payload: {
-                id: idAllocator.derive.turnItemFromProviderItem({
-                  driver: providerThread.driver,
-                  nativeItemId: `workspace-preparation:${queuedRun.id}`,
-                }),
-                threadId,
-                runId: queuedRun.id,
-                nodeId: queuedRun.rootNodeId,
-                providerThreadId: providerThread.id,
-                providerTurnId: null,
-                nativeItemRef: null,
-                parentItemId: null,
+              payload: workspacePreparationTurnItem({
+                idAllocator,
+                driver: providerThread.driver,
+                owner: { ...scope, providerThreadId: providerThread.id },
                 ordinal: yield* nextTurnItemOrdinal(projection),
-                status: "running",
-                title: WORKSPACE_PREPARATION_INPUT,
-                startedAt: now,
-                completedAt: null,
-                updatedAt: now,
-                type: "command_execution",
-                input: WORKSPACE_PREPARATION_INPUT,
-              },
+                now,
+              }),
             },
           ],
           [
@@ -766,32 +732,24 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
               storedProviderThread.nativeThreadRef !== null)
           ? undefined
           : storedProviderThread;
-      const queuedProviderThread: OrchestrationV2ProviderThread = targetProviderThread ?? {
-        id: idAllocator.derive.providerThread({
+      const queuedProviderThread =
+        targetProviderThread ??
+        unloadedProviderThread({
+          idAllocator,
           driver: targetAdapter.driver,
           // The queue reserved `pending:<run>` for this run; another run may have taken it. An edit
           // that moved the run to another instance of the same driver must not replace that row.
-          nativeThreadId: freshContext
-            ? `pending:${queuedRun.id}:fresh`
+          reservation: freshContext
+            ? `${queuedRun.id}:fresh`
             : storedProviderThread.providerInstanceId === queuedRun.providerInstanceId
-              ? `pending:${queuedRun.id}`
-              : `pending:${queuedRun.id}:${queuedRun.providerInstanceId}`,
-        }),
-        driver: targetAdapter.driver,
-        providerInstanceId: queuedRun.providerInstanceId,
-        providerSessionId: null,
-        appThreadId: threadId,
-        ownerNodeId: null,
-        nativeThreadRef: null,
-        nativeConversationHeadRef: null,
-        status: "not_loaded",
-        firstRunOrdinal: null,
-        lastRunOrdinal: null,
-        handoffIds: [],
-        forkedFrom: null,
-        createdAt: now,
-        updatedAt: now,
-      };
+              ? queuedRun.id
+              : `${queuedRun.id}:${queuedRun.providerInstanceId}`,
+          providerInstanceId: queuedRun.providerInstanceId,
+          providerSessionId: null,
+          threadId,
+          runOrdinal: null,
+          now,
+        });
       const selectionChanged = !modelSelectionsEqual(
         projection.thread.modelSelection,
         queuedRun.modelSelection,
@@ -1027,18 +985,20 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
           queueDelivery,
         ),
       };
+      const scope: RunEventScope = {
+        threadId,
+        runId: queuedRun.id,
+        nodeId: rootNodeId,
+        providerInstanceId: queuedRun.providerInstanceId,
+        occurredAt: now,
+      };
+      const owner = { ...scope, providerThreadId: queuedProviderThread.id };
       const userTurnItem: OrchestrationV2TurnItem = {
         ...(legacyQueuedTurnItem ?? {
+          ...messageProvenanceFields(queuedMessage),
+          ...serverTurnItemFields(owner, now),
           id: idAllocator.derive.userTurnItem({ messageId: queuedMessage.id }),
-          threadId,
-          runId: queuedRun.id,
-          nodeId: rootNodeId,
-          providerThreadId: queuedProviderThread.id,
-          providerTurnId: null,
-          nativeItemRef: null,
-          parentItemId: null,
           ordinal: ordinal * 100,
-          status: "completed",
           title: null,
           type: "user_message",
           messageId: queuedMessage.id,
@@ -1048,20 +1008,6 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
           ...(queuedMessage.suppressedRosterIds === undefined
             ? {}
             : { suppressedRosterIds: queuedMessage.suppressedRosterIds }),
-          createdBy: queuedMessage.createdBy,
-          creationSource: queuedMessage.creationSource,
-          ...(queuedMessage.scheduledTaskId === undefined
-            ? {}
-            : { scheduledTaskId: queuedMessage.scheduledTaskId }),
-          ...(queuedMessage.senderThreadId === undefined
-            ? {}
-            : { senderThreadId: queuedMessage.senderThreadId }),
-          ...(queuedMessage.linkedSender === undefined
-            ? {}
-            : { linkedSender: queuedMessage.linkedSender }),
-          ...(queuedMessage.idleCompaction === undefined
-            ? {}
-            : { idleCompaction: queuedMessage.idleCompaction }),
         }),
         ...(freshContext ? { freshContext: true } : {}),
         providerThreadId: queuedProviderThread.id,
@@ -1072,68 +1018,19 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
         updatedAt: now,
         ...(handoff === null ? modelSwitchSince(projection, queuedRun.modelSelection) : {}),
       };
-      const handoffTurnItem: OrchestrationV2TurnItem | null =
-        handoff === null
-          ? null
-          : {
-              id: idAllocator.derive.runSignalTurnItem({
-                runId: queuedRun.id,
-                signal: `context-handoff:${handoff.id}`,
-              }),
-              threadId,
-              runId: queuedRun.id,
-              nodeId: rootNodeId,
-              providerThreadId: queuedProviderThread.id,
-              providerTurnId: null,
-              nativeItemRef: null,
-              parentItemId: null,
-              ordinal: ordinal * 100 - 1,
-              status: "completed",
-              title: handoff === null ? "Imported context" : "Provider handoff",
-              startedAt: now,
-              completedAt: now,
-              updatedAt: now,
-              type: "handoff",
-              contextHandoffId: handoff.id,
-              fromProviderThreadIds: handoff.fromProviderThreadIds,
-              toProviderThreadId: handoff.toProviderThreadId,
-              fromProviderInstanceIds: Array.from(
-                new Set(coveredRuns.map((run) => run.providerInstanceId)),
-              ),
-              toProviderInstanceId: queuedRun.providerInstanceId,
-              fromModelSelections: Array.from(
-                new Map(
-                  coveredRuns.map((run) => [
-                    `${run.modelSelection.instanceId}\0${run.modelSelection.model}`,
-                    run.modelSelection,
-                  ]),
-                ).values(),
-              ),
-              toModel: queuedRun.modelSelection.model,
-              strategy: handoff.strategy,
-              summary: handoff.summaryText,
-            };
-      const executionIdentityEvents: ReadonlyArray<Omit<OrchestrationV2DomainEvent, "id">> =
+      const executionIdentityEvents: ReadonlyArray<NewDomainEvent> =
         reusableCheckpointScope === undefined ||
         storedProviderThread.id !== queuedProviderThread.id ||
         attempt.providerInstanceId !== queuedRun.providerInstanceId
           ? [
               {
+                ...scope,
                 type: "checkpoint-scope.created",
-                threadId,
-                runId: queuedRun.id,
-                nodeId: rootNodeId,
-                providerInstanceId: queuedRun.providerInstanceId,
-                occurredAt: now,
                 payload: { ...checkpointScope, providerThreadId: queuedProviderThread.id },
               },
               {
+                ...scope,
                 type: "node.updated",
-                threadId,
-                runId: queuedRun.id,
-                nodeId: rootNodeId,
-                providerInstanceId: queuedRun.providerInstanceId,
-                occurredAt: now,
                 payload: {
                   ...rootNode,
                   providerThreadId: queuedProviderThread.id,
@@ -1141,12 +1038,8 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
                 },
               },
               {
+                ...scope,
                 type: "run-attempt.updated",
-                threadId,
-                runId: queuedRun.id,
-                nodeId: rootNodeId,
-                providerInstanceId: queuedRun.providerInstanceId,
-                occurredAt: now,
                 payload: {
                   ...attempt,
                   providerInstanceId: queuedRun.providerInstanceId,
@@ -1158,25 +1051,18 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
       const detachReason = freshContext
         ? FRESH_CONTEXT_DETACH_REASON
         : "Provider or model selection changed.";
+      const detachments = sessionsToDetach.map((session) =>
+        sessionDetachment({ commandId, threadId, session, reason: detachReason, now }),
+      );
       yield* writeSystemEvents(
         [
           ...(selectionChanged
             ? [
-                {
-                  type:
-                    queuedRun.providerInstanceId === projection.thread.providerInstanceId
-                      ? ("thread.model-selection-updated" as const)
-                      : ("thread.provider-switched" as const),
-                  threadId,
-                  providerInstanceId: queuedRun.providerInstanceId,
-                  occurredAt: now,
-                  payload: {
-                    ...projection.thread,
-                    providerInstanceId: queuedRun.providerInstanceId,
-                    modelSelection: queuedRun.modelSelection,
-                    updatedAt: now,
-                  },
-                },
+                threadSelectionEvent({
+                  thread: projection.thread,
+                  modelSelection: queuedRun.modelSelection,
+                  now,
+                }),
               ]
             : []),
           ...(handoff === null || transferId === null || latestHandoffRun === undefined
@@ -1226,31 +1112,25 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
                   now,
                 ),
               ]),
-          ...(handoffTurnItem === null
+          ...(handoff === null
             ? []
             : [
                 {
+                  ...scope,
                   type: "turn-item.updated" as const,
-                  threadId,
-                  runId: queuedRun.id,
-                  nodeId: rootNodeId,
-                  providerInstanceId: queuedRun.providerInstanceId,
-                  occurredAt: now,
-                  payload: handoffTurnItem,
+                  payload: handoffTurnItem({
+                    idAllocator,
+                    owner,
+                    handoff,
+                    coveredRuns,
+                    target: queuedRun.modelSelection,
+                    title: "Provider handoff",
+                    ordinal: ordinal * 100 - 1,
+                    now,
+                  }),
                 },
               ]),
-          ...sessionsToDetach.map((session) => ({
-            type: "provider-session.detached" as const,
-            threadId,
-            driver: session.driver,
-            providerInstanceId: session.providerInstanceId,
-            occurredAt: now,
-            payload: {
-              providerSessionId: session.id,
-              detachedAt: now,
-              reason: detachReason,
-            },
-          })),
+          ...detachments.map(({ event }) => event),
           ...executionIdentityEvents,
           {
             type: "provider-thread.updated",
@@ -1260,12 +1140,8 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
             payload: providerThread,
           },
           {
+            ...scope,
             type: "turn-item.updated",
-            threadId,
-            runId: queuedRun.id,
-            nodeId: rootNodeId,
-            providerInstanceId: queuedRun.providerInstanceId,
-            occurredAt: now,
             payload: notificationTurnItem(
               userTurnItem,
               queuedMessage,
@@ -1273,26 +1149,13 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
             ),
           },
           {
+            ...scope,
             type: "run.updated",
-            threadId,
-            runId: queuedRun.id,
-            nodeId: rootNodeId,
-            providerInstanceId: queuedRun.providerInstanceId,
-            occurredAt: now,
             payload: startingRun,
           },
         ],
         [
-          ...sessionsToDetach.map((session) => ({
-            id: `effect:${commandId}:provider-session.detach:${session.id}`,
-            commandId,
-            threadId,
-            request: {
-              type: "provider-session.detach" as const,
-              providerSessionId: session.id,
-              detail: detachReason,
-            },
-          })),
+          ...detachments.map(({ effect }) => effect),
           {
             // A restart can return this run to the queue after its previous start effect was cancelled.
             id: `effect:${commandId}:provider-turn.start:${queuedRun.id}:${yield* idAllocator.allocate.event({ threadId, commandId })}`,

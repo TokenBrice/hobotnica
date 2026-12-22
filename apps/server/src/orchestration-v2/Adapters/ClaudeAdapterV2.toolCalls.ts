@@ -14,7 +14,6 @@ import type {
   OrchestrationV2ExecutionNode,
   OrchestrationV2TurnItem,
   OrchestrationV2PlanStep,
-  OrchestrationV2PlanArtifact,
 } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
 import { CLAUDE_PROVIDER } from "./claudeIdentity.ts";
@@ -26,9 +25,11 @@ import type {
   ClaudeToolResultContentBlock,
 } from "./claudeToolProjection.ts";
 import {
+  emitItemArtifacts,
+  planArtifacts,
+  providerItemEnvelope,
   providerItemIds,
   strongNativeRef,
-  providerItemEnvelope,
 } from "@hobotnica/provider-core/server/itemEnvelope";
 import {
   firstStringInputField,
@@ -263,16 +264,7 @@ export function makeClaudeToolArtifacts(ctx: ClaudeSessionContext) {
     readonly node: OrchestrationV2ExecutionNode;
     readonly turnItem: OrchestrationV2TurnItem;
   }) {
-    yield* ctx.ops.emitProviderEvent({
-      type: "node.updated",
-      driver: CLAUDE_PROVIDER,
-      node: artifacts.node,
-    });
-    yield* ctx.ops.emitProviderEvent({
-      type: "turn_item.updated",
-      driver: CLAUDE_PROVIDER,
-      turnItem: artifacts.turnItem,
-    });
+    yield* emitItemArtifacts(ctx.ops.emitProviderEvent, CLAUDE_PROVIDER, artifacts);
   });
 
   return {
@@ -311,80 +303,42 @@ export function makeClaudePlanProjection(ctx: ClaudeSessionContext) {
         driver: CLAUDE_PROVIDER,
       }));
     input.context.planIds.set(projectionNativeItemId, planId);
-    const nodeId = idAllocator.derive.nodeFromProviderItem({
-      driver: CLAUDE_PROVIDER,
-      nativeItemId: projectionNativeItemId,
-    });
-    const nativeItemRef = strongNativeRef(CLAUDE_PROVIDER, input.nativeItemId);
-    const ordinal = yield* ctx.ops.resolveItemOrdinal(input.context, projectionNativeItemId);
-    const steps = [...(input.steps ?? [])];
-    const todoStatus = steps.every((step) => step.status === "completed") ? "completed" : "active";
-    const plan: OrchestrationV2PlanArtifact =
-      input.kind === "todo_list"
-        ? {
-            id: planId,
-            threadId: input.context.input.threadId,
-            runId: input.context.input.runId,
-            nodeId,
-            kind: "todo_list",
-            status: todoStatus,
-            steps,
-          }
-        : {
-            id: planId,
-            threadId: input.context.input.threadId,
-            runId: input.context.input.runId,
-            nodeId,
-            kind: "proposed_plan",
-            status: "active",
-            markdown: input.markdown ?? "",
-          };
-    const { node, turnItemFields: common } = providerItemEnvelope({
+    const steps = input.steps ?? [];
+    const { node, plan, turnItem } = planArtifacts({
       placement: claudeItemPlacement(input.context),
-      nodeId,
-      turnItemId: idAllocator.derive.turnItemFromProviderItem({
+      ids: providerItemIds(idAllocator.derive, {
         driver: CLAUDE_PROVIDER,
         nativeItemId: projectionNativeItemId,
       }),
-      kind: input.kind === "todo_list" ? "todo_list" : "plan",
-      status: "completed",
-      nativeItemRef,
-      ordinal,
+      planId,
+      planStatus:
+        input.kind === "todo_list" && steps.every((step) => step.status === "completed")
+          ? "completed"
+          : "active",
+      content:
+        input.kind === "todo_list"
+          ? { kind: "todo_list", steps }
+          : { kind: "proposed_plan", markdown: input.markdown ?? "" },
+      completed: true,
+      nativeItemRef: strongNativeRef(CLAUDE_PROVIDER, input.nativeItemId),
+      ordinal: yield* ctx.ops.resolveItemOrdinal(input.context, projectionNativeItemId),
       startedAt: updatedAt,
-      completedAt: updatedAt,
       updatedAt,
     });
-    const turnItem: OrchestrationV2TurnItem =
-      input.kind === "todo_list"
-        ? { ...common, type: "todo_list", planId, steps }
-        : {
-            ...common,
-            type: "proposed_plan",
-            planId,
-            markdown: input.markdown ?? "",
-            streaming: false,
-          };
     const latestPlanKey = `${input.context.input.threadId}:${input.kind}`;
     const previousPlan = (yield* Ref.get(latestPlanByKind)).get(latestPlanKey);
-    yield* Effect.all(
-      [
-        ...(previousPlan === undefined ||
-        previousPlan.id === plan.id ||
-        (previousPlan.kind !== "todo_list" && previousPlan.status === "completed")
-          ? []
-          : [
-              ctx.ops.emitProviderEvent({
-                type: "plan.updated" as const,
-                driver: CLAUDE_PROVIDER,
-                plan: { ...previousPlan, status: "superseded" as const },
-              }),
-            ]),
-        ctx.ops.emitProviderEvent({ type: "node.updated", driver: CLAUDE_PROVIDER, node }),
-        ctx.ops.emitProviderEvent({ type: "plan.updated", driver: CLAUDE_PROVIDER, plan }),
-        ctx.ops.emitProviderEvent({ type: "turn_item.updated", driver: CLAUDE_PROVIDER, turnItem }),
-      ],
-      { concurrency: 1 },
-    );
+    if (
+      previousPlan !== undefined &&
+      previousPlan.id !== plan.id &&
+      (previousPlan.kind === "todo_list" || previousPlan.status !== "completed")
+    ) {
+      yield* ctx.ops.emitProviderEvent({
+        type: "plan.updated",
+        driver: CLAUDE_PROVIDER,
+        plan: { ...previousPlan, status: "superseded" },
+      });
+    }
+    yield* emitItemArtifacts(ctx.ops.emitProviderEvent, CLAUDE_PROVIDER, { node, plan, turnItem });
     yield* Ref.update(latestPlanByKind, (current) => {
       const updated = new Map(current);
       updated.set(latestPlanKey, plan);

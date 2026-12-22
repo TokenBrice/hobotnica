@@ -1,3 +1,4 @@
+import { emitItemArtifacts } from "@hobotnica/provider-core/server/itemEnvelope";
 import { appendGeneratedImageEmbeds } from "@hobotnica/shared/generatedImageMarkdown";
 import type * as CodexSchema from "effect-codex-app-server/schema";
 import * as Effect from "effect/Effect";
@@ -116,21 +117,7 @@ export const makeCodexImages = (ctx: CodexSessionContext) => {
     };
     state.answer = message;
     const artifacts = yield* ops.buildAgentMessageArtifacts(context, message, true);
-    yield* ops.emitProviderEvent({
-      type: "node.updated",
-      driver: CODEX_PROVIDER,
-      node: artifacts.node,
-    });
-    yield* ops.emitProviderEvent({
-      type: "message.updated",
-      driver: CODEX_PROVIDER,
-      message: artifacts.message,
-    });
-    yield* ops.emitProviderEvent({
-      type: "turn_item.updated",
-      driver: CODEX_PROVIDER,
-      turnItem: artifacts.turnItem,
-    });
+    yield* emitItemArtifacts(ops.emitProviderEvent, CODEX_PROVIDER, artifacts);
     state.saved.clear();
   });
 

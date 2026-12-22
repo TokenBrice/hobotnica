@@ -30,16 +30,7 @@ export function makeAcpSessionOperations(
   ctx: AcpSessionContext,
 ): ProviderAdapter.ProviderAdapterV2SessionRuntime {
   const { input } = ctx;
-  const {
-    continuationRequests,
-    flavor,
-    options,
-    driver,
-    readMcpContext,
-    idAllocator,
-    host,
-    pooled,
-  } = ctx.adapter;
+  const { continuationRequests, flavor, options, driver, idAllocator, host, pooled } = ctx.adapter;
   const {
     wakeBuffer,
     midTurnUnreportedCompletedTaskIds,
@@ -145,7 +136,6 @@ export function makeAcpSessionOperations(
               yield* ctx.ops.awaitRuntimeTeardown();
               const previousItemIdentityVersion = ctx.cell.itemIdentityVersion;
               ctx.cell.itemIdentityVersion = 2;
-              ctx.ops.prepareTerminalEnvironment(yield* readMcpContext(threadInput.threadId));
               yield* ctx.ops
                 .startReplacementAcpRuntime(threadInput.threadId, (candidate) =>
                   ctx.ops.commitReplacementSession(threadInput.threadId, candidate),
@@ -776,7 +766,6 @@ export function makeAcpSessionOperations(
               });
             }
             const sourceSessionId = yield* nativeThreadId(driver, forkInput.sourceProviderThread);
-            ctx.ops.prepareTerminalEnvironment(yield* readMcpContext(forkInput.targetThreadId));
             const forked = yield* ctx.ops.withHttpMcpFallback(
               forkInput.targetThreadId,
               (mcpContext) =>
@@ -793,10 +782,6 @@ export function makeAcpSessionOperations(
               { respawnRuntime },
             );
             if (forked === null) return yield* forkRefused;
-            ctx.ops.rememberTerminalEnvironment(
-              forked.sessionId,
-              yield* readMcpContext(forkInput.targetThreadId),
-            );
             yield* Ref.set(activeSessionId, forked.sessionId);
             yield* ctx.ops.setActiveSessionSetup(forked);
             yield* Ref.set(activeSelection, null);

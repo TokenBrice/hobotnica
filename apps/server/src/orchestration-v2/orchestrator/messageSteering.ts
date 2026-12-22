@@ -6,7 +6,6 @@ import {
   type OrchestrationV2ContextTransfer,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
-  type OrchestrationV2ExecutionNode,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ModelSwitch,
   type OrchestrationV2Run,
@@ -14,7 +13,6 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
   parseGoalCommand,
-  ProviderInstanceId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type ProviderSessionId,
 } from "@hobotnica/contracts";
@@ -27,19 +25,32 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
-import { resolveRuntimeCwd } from "../RuntimePolicy.ts";
-import { makeRootRunScope } from "../RunScope.ts";
-import { pendingRootNode, pendingRunAttempt } from "./runStart.ts";
+import {
+  emitRunStart,
+  messageProvenanceFields,
+  pendingRootNode,
+  pendingRunAttempt,
+} from "./runStart.ts";
+import {
+  type RunEventScope,
+  appendEffects,
+  handoffTurnItem,
+  makeRunRootScope,
+  mapAdapterError,
+  serverTurnItemFields,
+  threadSelectionEvent,
+  unloadedProviderThread,
+} from "./runTransition.ts";
 import { isNativeMaintenanceCommand } from "../CommandPolicy.ts";
 import { notificationTurnItem } from "@hobotnica/provider-core/server/notification";
 import { restartEffectId, type PendingOrchestrationEffectV2 } from "../EffectOutbox.ts";
 import { DispatchModeLimit, exceededDispatchModeLimit } from "../DispatchModeLimit.ts";
+import { OrchestratorCommandRejectedError, reject } from "./errors.ts";
 import {
-  OrchestratorCommandRejectedError,
-  OrchestratorProviderAdapterError,
-  reject,
-} from "./errors.ts";
-import { contextSourcePointForRun, rootProviderThreadsForProvider } from "./helpers.ts";
+  consumedProviderHandoffTransfer,
+  contextSourcePointForRun,
+  rootProviderThreadsForProvider,
+} from "./helpers.ts";
 import type { OrchestratorServices } from "./context.ts";
 import type { OrchestratorCore } from "./core.ts";
 import type { CompletionDelivery } from "./completionDelivery.ts";
@@ -124,7 +135,6 @@ export const makeMessageSteering = (ctx: MessageSteeringDeps) => {
     providerSwitchService,
     readHandoffItems,
     refuseAboveDispatchModeLimit,
-    runtimePolicy,
     stopReachedRun,
   } = ctx;
 
@@ -268,46 +278,38 @@ export const makeMessageSteering = (ctx: MessageSteeringDeps) => {
                 sessionCapabilities: session.providerSession.capabilities,
               }),
             ),
-            Effect.mapError(
-              (cause) =>
-                new OrchestratorProviderAdapterError({
-                  commandId: input.command.commandId,
-                  providerInstanceId: targetRun.providerInstanceId,
-                  cause,
-                }),
-            ),
+            mapAdapterError(input.command.commandId, targetRun.providerInstanceId),
           )
         : null;
     if (selectionTransition?.type === "reject") {
       return yield* reject(input.command, "invalid", selectionTransition.reason);
     }
+    const targetScope: RunEventScope = {
+      threadId: input.command.threadId,
+      runId: targetRun.id,
+      nodeId: rootNodeId,
+      providerInstanceId: targetRun.providerInstanceId,
+      occurredAt: now,
+    };
     const appendSteeringMessage = Effect.fn("Orchestrator.appendSteeringMessage")(
       function* (messageInput: {
-        readonly runId: OrchestrationV2Run["id"];
-        readonly nodeId: OrchestrationV2ExecutionNode["id"];
+        readonly scope: RunEventScope;
         readonly providerTurnId: typeof providerTurn.id | null;
         readonly providerThreadId: OrchestrationV2ProviderThread["id"];
-        readonly providerInstanceId: ProviderInstanceId;
         readonly modelSwitch?: OrchestrationV2ModelSwitch | undefined;
         readonly ordinal?: number;
       }) {
+        const { scope } = messageInput;
         const message: OrchestrationV2ConversationMessage = {
-          createdBy: input.createdBy,
-          creationSource: input.creationSource,
+          ...messageProvenanceFields(input),
           ...(input.delegatedCompletion === undefined
             ? {}
             : { delegatedCompletion: input.delegatedCompletion }),
           ...(input.notification === undefined ? {} : { notification: input.notification }),
-          ...(input.scheduledTaskId === undefined
-            ? {}
-            : { scheduledTaskId: input.scheduledTaskId }),
-          ...(input.senderThreadId === undefined ? {} : { senderThreadId: input.senderThreadId }),
-          ...(input.linkedSender === undefined ? {} : { linkedSender: input.linkedSender }),
-          ...(input.idleCompaction === undefined ? {} : { idleCompaction: input.idleCompaction }),
           id: input.messageId,
           threadId: input.command.threadId,
-          runId: messageInput.runId,
-          nodeId: messageInput.nodeId,
+          runId: scope.runId,
+          nodeId: scope.nodeId,
           role: "user",
           text: input.text,
           attachments: input.attachments,
@@ -320,28 +322,16 @@ export const makeMessageSteering = (ctx: MessageSteeringDeps) => {
           updatedAt: now,
         };
         const turnItem: OrchestrationV2TurnItem = {
-          createdBy: input.createdBy,
-          creationSource: input.creationSource,
-          ...(input.scheduledTaskId === undefined
-            ? {}
-            : { scheduledTaskId: input.scheduledTaskId }),
-          ...(input.senderThreadId === undefined ? {} : { senderThreadId: input.senderThreadId }),
-          ...(input.linkedSender === undefined ? {} : { linkedSender: input.linkedSender }),
-          ...(input.idleCompaction === undefined ? {} : { idleCompaction: input.idleCompaction }),
+          ...messageProvenanceFields(input),
+          ...serverTurnItemFields(
+            { ...scope, providerThreadId: messageInput.providerThreadId },
+            now,
+          ),
           id: idAllocator.derive.userTurnItem({ messageId: input.messageId }),
-          threadId: input.command.threadId,
-          runId: messageInput.runId,
-          nodeId: messageInput.nodeId,
-          providerThreadId: messageInput.providerThreadId,
           providerTurnId: messageInput.providerTurnId,
-          nativeItemRef: null,
-          parentItemId: null,
           ordinal: messageInput.ordinal ?? (yield* nextTurnItemOrdinal(input.projection)),
           status: "completed",
           title: null,
-          startedAt: now,
-          completedAt: now,
-          updatedAt: now,
           type: "user_message",
           messageId: input.messageId,
           inputIntent:
@@ -355,22 +345,10 @@ export const makeMessageSteering = (ctx: MessageSteeringDeps) => {
             ? {}
             : { modelSwitch: messageInput.modelSwitch }),
         };
+        yield* emitEvent({ ...scope, type: "message.updated", payload: message });
         yield* emitEvent({
-          type: "message.updated",
-          threadId: input.command.threadId,
-          runId: messageInput.runId,
-          nodeId: messageInput.nodeId,
-          providerInstanceId: messageInput.providerInstanceId,
-          occurredAt: now,
-          payload: message,
-        });
-        yield* emitEvent({
+          ...scope,
           type: "turn-item.updated",
-          threadId: input.command.threadId,
-          runId: messageInput.runId,
-          nodeId: messageInput.nodeId,
-          providerInstanceId: messageInput.providerInstanceId,
-          occurredAt: now,
           payload: notificationTurnItem(
             turnItem,
             message,
@@ -415,45 +393,35 @@ export const makeMessageSteering = (ctx: MessageSteeringDeps) => {
         (instanceChanged ||
           !modelSelectionsEqual(input.projection.thread.modelSelection, input.modelSelection))
       ) {
-        yield* emitEvent({
-          type: instanceChanged ? "thread.provider-switched" : "thread.model-selection-updated",
-          threadId: input.command.threadId,
-          providerInstanceId: input.modelSelection.instanceId,
-          occurredAt: now,
-          payload: {
-            ...input.projection.thread,
-            providerInstanceId: input.modelSelection.instanceId,
+        yield* emitEvent(
+          threadSelectionEvent({
+            thread: input.projection.thread,
             modelSelection: input.modelSelection,
-            updatedAt: now,
-          },
-        });
+            now,
+          }),
+        );
       }
       yield* appendSteeringMessage({
-        runId: targetRun.id,
-        nodeId: rootNodeId,
+        scope: targetScope,
         providerTurnId: providerTurn.id,
         providerThreadId: providerThread.id,
-        providerInstanceId: targetRun.providerInstanceId,
       });
-      yield* Ref.update(input.effects, (existing) => [
-        ...existing,
-        {
-          id: `effect:${input.command.commandId}:provider-turn.steer:${providerTurn.id}`,
-          commandId: input.command.commandId,
-          threadId: input.command.threadId,
-          request: {
-            type: "provider-turn.steer",
-            providerSessionId,
-            providerThreadId: providerThread.id,
-            providerTurnId: providerTurn.id,
-            messageId: input.messageId,
-            ...(steerCarriesSelection ? { modelSelection: input.modelSelection } : {}),
-            steerFollowUpAfterRunOrdinal:
-              input.steerFollowUpAfterRunOrdinal ??
-              Math.max(0, ...input.projection.runs.map((run) => run.ordinal)),
-          },
-        } satisfies PendingOrchestrationEffectV2,
-      ]);
+      yield* appendEffects(input.effects, {
+        id: `effect:${input.command.commandId}:provider-turn.steer:${providerTurn.id}`,
+        commandId: input.command.commandId,
+        threadId: input.command.threadId,
+        request: {
+          type: "provider-turn.steer",
+          providerSessionId,
+          providerThreadId: providerThread.id,
+          providerTurnId: providerTurn.id,
+          messageId: input.messageId,
+          ...(steerCarriesSelection ? { modelSelection: input.modelSelection } : {}),
+          steerFollowUpAfterRunOrdinal:
+            input.steerFollowUpAfterRunOrdinal ??
+            Math.max(0, ...input.projection.runs.map((run) => run.ordinal)),
+        },
+      });
       return;
     }
 
@@ -504,26 +472,14 @@ export const makeMessageSteering = (ctx: MessageSteeringDeps) => {
     const requiresProviderSessionRestart =
       canResumeAcrossInstances || selectionTransition?.type === "restart_session";
     if (requiresProviderThreadHandoff) {
-      const targetAdapter = yield* providerAdapters.get(input.modelSelection.instanceId).pipe(
-        Effect.mapError(
-          (cause) =>
-            new OrchestratorProviderAdapterError({
-              commandId: input.command.commandId,
-              providerInstanceId: input.modelSelection.instanceId,
-              cause,
-            }),
-        ),
+      const mapTargetError = mapAdapterError(
+        input.command.commandId,
+        input.modelSelection.instanceId,
       );
-      const targetCapabilities = yield* targetAdapter.getCapabilities().pipe(
-        Effect.mapError(
-          (cause) =>
-            new OrchestratorProviderAdapterError({
-              commandId: input.command.commandId,
-              providerInstanceId: input.modelSelection.instanceId,
-              cause,
-            }),
-        ),
-      );
+      const targetAdapter = yield* providerAdapters
+        .get(input.modelSelection.instanceId)
+        .pipe(mapTargetError);
+      const targetCapabilities = yield* targetAdapter.getCapabilities().pipe(mapTargetError);
       yield* mapDispatchError(input.command)(
         commandPolicy.ensureContextHandoff({
           commandId: input.command.commandId,
@@ -548,26 +504,16 @@ export const makeMessageSteering = (ctx: MessageSteeringDeps) => {
         ));
       const targetProviderThreadBase: OrchestrationV2ProviderThread =
         existingTargetProviderThread === undefined
-          ? {
-              id: idAllocator.derive.providerThread({
-                driver: targetAdapter.driver,
-                nativeThreadId: `pending:${targetRun.id}:attempt:${attemptOrdinal}`,
-              }),
+          ? unloadedProviderThread({
+              idAllocator,
               driver: targetAdapter.driver,
+              reservation: `${targetRun.id}:attempt:${attemptOrdinal}`,
               providerInstanceId: input.modelSelection.instanceId,
               providerSessionId: targetProviderSessionId,
-              appThreadId: input.command.threadId,
-              ownerNodeId: null,
-              nativeThreadRef: null,
-              nativeConversationHeadRef: null,
-              status: "not_loaded",
-              firstRunOrdinal: targetRun.ordinal,
-              lastRunOrdinal: targetRun.ordinal,
-              handoffIds: [],
-              forkedFrom: null,
-              createdAt: now,
-              updatedAt: now,
-            }
+              threadId: input.command.threadId,
+              runOrdinal: targetRun.ordinal,
+              now,
+            })
           : {
               ...existingTargetProviderThread,
               providerSessionId: targetProviderSessionId,
@@ -611,27 +557,21 @@ export const makeMessageSteering = (ctx: MessageSteeringDeps) => {
           new Set([...targetProviderThreadBase.handoffIds, restartHandoff.id]),
         ),
       };
-      restartTransfer = {
-        id: transferId,
-        type: "provider_handoff",
-        sourceThreadId: input.command.threadId,
-        targetThreadId: input.command.threadId,
-        sourcePoint: contextSourcePointForRun(input.projection, targetRun),
-        basePoint: null,
-        sourceProviderInstanceId: targetRun.providerInstanceId,
-        targetProviderInstanceId: input.modelSelection.instanceId,
-        targetRunId: targetRun.id,
-        status: "consumed",
-        resolution: {
-          strategy: "portable_context",
-          contextHandoffId: restartHandoff.id,
+      restartTransfer = consumedProviderHandoffTransfer(
+        {
+          id: transferId,
+          sourcePoint: contextSourcePointForRun(input.projection, targetRun),
+          basePoint: null,
+          sourceProviderInstanceId: targetRun.providerInstanceId,
+          targetProviderInstanceId: input.modelSelection.instanceId,
+          targetRunId: targetRun.id,
+          createdBy: input.createdBy,
         },
-        createdBy: input.createdBy,
-        error: null,
-        createdAt: now,
-        updatedAt: now,
-        consumedAt: now,
-      };
+        input.command.threadId,
+        restartHandoff.id,
+        true,
+        now,
+      );
       restartSessionTransition = { type: "detach" };
     } else if (requiresProviderSessionRestart) {
       const nextProviderSessionId = yield* mapDispatchError(input.command)(
@@ -652,19 +592,22 @@ export const makeMessageSteering = (ctx: MessageSteeringDeps) => {
         replacementProviderSessionId: nextProviderSessionId,
       };
     }
-    const resolvedCwd = yield* resolveRuntimeCwd(runtimePolicy, {
+    const checkpointScope = yield* makeRunRootScope(ctx, {
       thread: input.projection.thread,
       modelSelection: input.modelSelection,
-    }).pipe(mapDispatchError(input.command));
-    const checkpointScope = yield* makeRootRunScope({
-      idAllocator,
-      threadId: input.command.threadId,
       runId: targetRun.id,
       rootNodeId: nextRootNodeId,
       providerThreadId: restartProviderThread.id,
-      cwd: resolvedCwd ?? input.projection.thread.worktreePath ?? session.providerSession.cwd,
-      createdAt: now,
+      fallbackCwd: input.projection.thread.worktreePath ?? session.providerSession.cwd,
+      now,
     }).pipe(mapDispatchError(input.command));
+    const restartScope: RunEventScope = {
+      threadId: input.command.threadId,
+      runId: targetRun.id,
+      nodeId: nextRootNodeId,
+      providerInstanceId: input.modelSelection.instanceId,
+      occurredAt: now,
+    };
     const restartedRun: OrchestrationV2Run = {
       ...targetRun,
       providerInstanceId: input.modelSelection.instanceId,
@@ -694,41 +637,28 @@ export const makeMessageSteering = (ctx: MessageSteeringDeps) => {
     });
     if (currentAttempt !== undefined) {
       yield* emitEvent({
+        ...targetScope,
         type: "run-attempt.updated",
-        threadId: input.command.threadId,
-        runId: targetRun.id,
-        nodeId: rootNodeId,
-        providerInstanceId: targetRun.providerInstanceId,
-        occurredAt: now,
         payload: { ...currentAttempt, status: "superseded", completedAt: now },
       });
     }
     if (currentRootNode !== undefined) {
       yield* emitEvent({
+        ...targetScope,
         type: "node.updated",
-        threadId: input.command.threadId,
-        runId: targetRun.id,
-        nodeId: rootNodeId,
-        providerInstanceId: targetRun.providerInstanceId,
-        occurredAt: now,
         payload: { ...currentRootNode, status: "interrupted", completedAt: now },
       });
     }
     if (selectionChanged) {
-      yield* emitEvent({
-        type: providerInstanceChanged
-          ? "thread.provider-switched"
-          : "thread.model-selection-updated",
-        threadId: input.command.threadId,
-        providerInstanceId: input.modelSelection.instanceId,
-        occurredAt: now,
-        payload: {
-          ...input.projection.thread,
-          providerInstanceId: input.modelSelection.instanceId,
+      yield* emitEvent(
+        threadSelectionEvent({
+          thread: input.projection.thread,
           modelSelection: input.modelSelection,
-          updatedAt: now,
-        },
-      });
+          // The picker may already have moved the thread, so compare with the running turn.
+          switched: providerInstanceChanged,
+          now,
+        }),
+      );
     }
     if (requiresProviderThreadHandoff || requiresProviderSessionRestart) {
       yield* emitEvent({
@@ -740,61 +670,27 @@ export const makeMessageSteering = (ctx: MessageSteeringDeps) => {
         payload: restartProviderThread,
       });
     }
+    const { nodeId: _, ...transferScope } = restartScope;
     if (restartHandoff !== null) {
       yield* emitEvent({
+        ...transferScope,
         type: "context-handoff.updated",
-        threadId: input.command.threadId,
-        runId: targetRun.id,
-        providerInstanceId: input.modelSelection.instanceId,
-        occurredAt: now,
         payload: restartHandoff,
       });
     }
     if (restartTransfer !== null) {
       yield* emitEvent({
+        ...transferScope,
         type: "context-transfer.created",
-        threadId: input.command.threadId,
-        runId: targetRun.id,
-        providerInstanceId: input.modelSelection.instanceId,
-        occurredAt: now,
         payload: restartTransfer,
       });
     }
-    yield* emitEvent({
-      type: "run.updated",
-      threadId: input.command.threadId,
-      runId: targetRun.id,
-      nodeId: nextRootNodeId,
-      providerInstanceId: input.modelSelection.instanceId,
-      occurredAt: now,
-      payload: restartedRun,
-    });
-    yield* emitEvent({
-      type: "run-attempt.created",
-      threadId: input.command.threadId,
-      runId: targetRun.id,
-      nodeId: nextRootNodeId,
-      providerInstanceId: input.modelSelection.instanceId,
-      occurredAt: now,
-      payload: nextAttempt,
-    });
-    yield* emitEvent({
-      type: "node.updated",
-      threadId: input.command.threadId,
-      runId: targetRun.id,
-      nodeId: nextRootNodeId,
-      providerInstanceId: input.modelSelection.instanceId,
-      occurredAt: now,
-      payload: nextRootNode,
-    });
-    yield* emitEvent({
-      type: "checkpoint-scope.created",
-      threadId: input.command.threadId,
-      runId: targetRun.id,
-      nodeId: nextRootNodeId,
-      providerInstanceId: input.modelSelection.instanceId,
-      occurredAt: now,
-      payload: checkpointScope,
+    yield* emitEvent({ ...restartScope, type: "run.updated", payload: restartedRun });
+    yield* emitRunStart(emitEvent, {
+      attempt: nextAttempt,
+      rootNode: nextRootNode,
+      checkpointScope,
+      now,
     });
     // The restart replaces the run's input, so the wake it was running can no longer be
     // settled at its terminal. Its provider turn was running, so the wake already landed.
@@ -812,58 +708,24 @@ export const makeMessageSteering = (ctx: MessageSteeringDeps) => {
         (run) => run.ordinal >= covered.from && run.ordinal <= covered.to,
       );
       yield* emitEvent({
+        ...restartScope,
         type: "turn-item.updated",
-        threadId: input.command.threadId,
-        runId: targetRun.id,
-        nodeId: nextRootNodeId,
-        providerInstanceId: input.modelSelection.instanceId,
-        occurredAt: now,
-        payload: {
-          id: idAllocator.derive.runSignalTurnItem({
-            runId: targetRun.id,
-            signal: `context-handoff:${restartHandoff.id}`,
-          }),
-          threadId: input.command.threadId,
-          runId: targetRun.id,
-          nodeId: nextRootNodeId,
-          providerThreadId: restartProviderThread.id,
-          providerTurnId: null,
-          nativeItemRef: null,
-          parentItemId: null,
-          ordinal: steeringOrdinal,
-          status: "completed",
+        payload: handoffTurnItem({
+          idAllocator,
+          owner: { ...restartScope, providerThreadId: restartProviderThread.id },
+          handoff: restartHandoff,
+          coveredRuns,
+          target: input.modelSelection,
           title: "Provider handoff",
-          startedAt: now,
-          completedAt: now,
-          updatedAt: now,
-          type: "handoff",
-          contextHandoffId: restartHandoff.id,
-          fromProviderThreadIds: restartHandoff.fromProviderThreadIds,
-          toProviderThreadId: restartHandoff.toProviderThreadId,
-          fromProviderInstanceIds: Array.from(
-            new Set(coveredRuns.map((run) => run.providerInstanceId)),
-          ),
-          toProviderInstanceId: input.modelSelection.instanceId,
-          fromModelSelections: Array.from(
-            new Map(
-              coveredRuns.map((run) => [
-                `${run.modelSelection.instanceId}\0${run.modelSelection.model}`,
-                run.modelSelection,
-              ]),
-            ).values(),
-          ),
-          toModel: input.modelSelection.model,
-          strategy: restartHandoff.strategy,
-          summary: restartHandoff.summaryText,
-        },
+          ordinal: steeringOrdinal,
+          now,
+        }),
       });
     }
     yield* appendSteeringMessage({
-      runId: targetRun.id,
-      nodeId: nextRootNodeId,
+      scope: restartScope,
       providerTurnId: null,
       providerThreadId: restartProviderThread.id,
-      providerInstanceId: input.modelSelection.instanceId,
       // Measured on the pre-restart projection, so the rewritten run is not its own baseline.
       ...(restartHandoff === null ? modelSwitchSince(input.projection, input.modelSelection) : {}),
       ordinal: restartHandoff === null ? steeringOrdinal : steeringOrdinal + 1,
@@ -876,25 +738,22 @@ export const makeMessageSteering = (ctx: MessageSteeringDeps) => {
         `Active run ${targetRun.id} has no attempt to interrupt.`,
       );
     }
-    yield* Ref.update(input.effects, (existing) => [
-      ...existing,
-      {
-        id: restartEffectId(nextAttemptId),
-        commandId: input.command.commandId,
-        threadId: input.command.threadId,
-        request: {
-          type: "provider-turn.restart",
-          providerSessionId,
-          providerThreadId: providerThread.id,
-          providerTurnId: providerTurn.id,
-          interruptedAttemptId,
-          runId: targetRun.id,
-          ...(restartSessionTransition === null
-            ? {}
-            : { sessionTransition: restartSessionTransition }),
-        },
-      } satisfies PendingOrchestrationEffectV2,
-    ]);
+    yield* appendEffects(input.effects, {
+      id: restartEffectId(nextAttemptId),
+      commandId: input.command.commandId,
+      threadId: input.command.threadId,
+      request: {
+        type: "provider-turn.restart",
+        providerSessionId,
+        providerThreadId: providerThread.id,
+        providerTurnId: providerTurn.id,
+        interruptedAttemptId,
+        runId: targetRun.id,
+        ...(restartSessionTransition === null
+          ? {}
+          : { sessionTransition: restartSessionTransition }),
+      },
+    });
   });
 
   return { dispatchSteerIntoRun };

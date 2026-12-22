@@ -40,6 +40,7 @@ import * as TestProviderHost from "@hobotnica/provider-testing/TestProviderHost"
 import * as ServerSettings from "../../serverSettings.ts";
 import type { AcpRegistryLiveConfiguration } from "@hobotnica/provider-acp-registry/testing";
 import * as AcpRegistrySupport from "@hobotnica/provider-acp-registry/server/AcpRegistrySupport";
+import { AcpRegistrySettings } from "@hobotnica/provider-acp-registry/settings";
 import * as AcpRegistryRuntimeCoordinator from "@hobotnica/provider-acp-registry/server/AcpRegistryRuntimeCoordinator";
 import { ACP_SESSION_MODE_OPTION_ID } from "@hobotnica/provider-acp/server/sessionConfig";
 import * as AcpSessionRuntime from "@hobotnica/provider-acp/server/AcpSessionRuntime";
@@ -64,7 +65,6 @@ import {
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import {
   ACP_REGISTRY_PROVIDER,
-  AcpRegistryAdapterV2Driver,
   makeAcpRegistryAdapterV2,
   acpRegistryPromptFailure,
   acpRegistryProbeResult,
@@ -74,9 +74,7 @@ import { threadFixture } from "../testkit/OrchestrationBuilders.ts";
 import { GLM_PRODUCTION_FAILURES } from "../testkit/glmFailureFixtures.ts";
 import { layerNodePlatform } from "../../testUtils/layers.ts";
 
-const decodeAcpRegistryAdapterSettings = Schema.decodeUnknownEffect(
-  AcpRegistryAdapterV2Driver.configSchema,
-);
+const decodeAcpRegistryAdapterSettings = Schema.decodeUnknownEffect(AcpRegistrySettings);
 
 const layerHost = TestProviderHost.layer().pipe(Layer.provide(layerNodePlatform));
 

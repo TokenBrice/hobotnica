@@ -39,7 +39,17 @@ type RunId = OrchestrationV2Run["id"];
 type ProviderThreadId = OrchestrationV2RunAttempt["providerThreadId"];
 
 /** Who sent the message, shared by its conversation message and its user turn item. */
-export const messageProvenanceFields = (command: RunStartCommand) => ({
+export const messageProvenanceFields = (
+  command: Pick<
+    RunStartCommand,
+    | "createdBy"
+    | "creationSource"
+    | "idleCompaction"
+    | "linkedSender"
+    | "scheduledTaskId"
+    | "senderThreadId"
+  >,
+) => ({
   createdBy: command.createdBy,
   creationSource: command.creationSource,
   ...(command.scheduledTaskId === undefined ? {} : { scheduledTaskId: command.scheduledTaskId }),

@@ -1,4 +1,4 @@
-import { strongNativeRef } from "@hobotnica/provider-core/server/itemEnvelope";
+import { emitItemArtifacts, strongNativeRef } from "@hobotnica/provider-core/server/itemEnvelope";
 import {
   isOrchestrationV2WorkActive,
   type OrchestrationV2ProviderThread,
@@ -562,14 +562,8 @@ export const makeCodexSubagents = (ctx: CodexSessionContext) => {
           ordinal: 100,
           now,
         });
-        yield* ops.emitProviderEvent({
-          type: "message.updated",
-          driver: CODEX_PROVIDER,
+        yield* emitItemArtifacts(ops.emitProviderEvent, CODEX_PROVIDER, {
           message: promptArtifacts.message,
-        });
-        yield* ops.emitProviderEvent({
-          type: "turn_item.updated",
-          driver: CODEX_PROVIDER,
           turnItem: promptArtifacts.turnItem,
         });
       }
@@ -774,14 +768,8 @@ export const makeCodexSubagents = (ctx: CodexSessionContext) => {
         ordinal,
         now: startedAt,
       });
-      yield* ops.emitProviderEvent({
-        type: "message.updated",
-        driver: CODEX_PROVIDER,
+      yield* emitItemArtifacts(ops.emitProviderEvent, CODEX_PROVIDER, {
         message: artifacts.message,
-      });
-      yield* ops.emitProviderEvent({
-        type: "turn_item.updated",
-        driver: CODEX_PROVIDER,
         turnItem: artifacts.turnItem,
       });
       return true;

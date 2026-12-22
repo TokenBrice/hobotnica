@@ -57,7 +57,6 @@
   "src/lib/otelEnvironment.test.ts": 0.01,
   "src/lib/paletteSearch.test.ts": 0.015,
   "src/lib/usageLimits.test.ts": 0.01,
-  "src/mcp/AcpDeferredTools.test.ts": 1.617,
   "src/mcp/AcpMcpStdioBridge.test.ts": 0.048,
   "src/mcp/McpHttpServer.test.ts": 0.481,
   "src/mcp/McpInvocationContext.test.ts": 0.001,

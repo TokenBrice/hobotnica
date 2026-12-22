@@ -1,3 +1,4 @@
+import { emitClaudeNotice } from "./ClaudeAdapterV2.notice.ts";
 import type {
   ClaudeMessageUsage,
   ActiveClaudeTurnContext,
@@ -242,40 +243,10 @@ export function makeClaudeFrames(ctx: ClaudeSessionContext) {
         const limitKey = `${limitType}:${rateLimitInfo.resetsAt ?? "unknown"}`;
         if (!context.announcedUsageLimits.has(limitKey)) {
           context.announcedUsageLimits.add(limitKey);
-          const nativeItemId = `usage-limit:${context.providerTurnId}:${limitKey}`;
-          const notice = describeClaudeUsageLimit(
-            rateLimitInfo,
-            DateTime.toEpochMillis(now),
-            names,
-          );
-          yield* ctx.ops.emitProviderEvent({
-            type: "turn_item.updated",
-            driver: CLAUDE_PROVIDER,
-            turnItem: {
-              id: idAllocator.derive.turnItemFromProviderItem({
-                driver: CLAUDE_PROVIDER,
-                nativeItemId,
-              }),
-              threadId: context.input.threadId,
-              runId: context.input.runId,
-              nodeId: context.input.rootNodeId,
-              providerThreadId: context.input.providerThread.id,
-              providerTurnId: context.providerTurnId,
-              nativeItemRef: {
-                driver: CLAUDE_PROVIDER,
-                nativeId: nativeItemId,
-                strength: "weak",
-              },
-              parentItemId: null,
-              ordinal: yield* ctx.ops.resolveItemOrdinal(context, nativeItemId),
-              type: "system_notice",
-              status: "completed",
-              title: notice,
-              message: notice,
-              startedAt: now,
-              completedAt: now,
-              updatedAt: now,
-            },
+          yield* emitClaudeNotice(ctx, context, {
+            nativeItemId: `usage-limit:${context.providerTurnId}:${limitKey}`,
+            title: describeClaudeUsageLimit(rateLimitInfo, DateTime.toEpochMillis(now), names),
+            at: now,
           });
         }
       }
@@ -787,32 +758,11 @@ export function makeClaudeFrames(ctx: ClaudeSessionContext) {
       ) {
         return;
       }
-      const now = yield* DateTime.now;
-      const nativeItemId = message.uuid;
-      yield* ctx.ops.emitProviderEvent({
-        type: "turn_item.updated",
-        driver: CLAUDE_PROVIDER,
-        turnItem: {
-          id: idAllocator.derive.turnItemFromProviderItem({
-            driver: CLAUDE_PROVIDER,
-            nativeItemId,
-          }),
-          threadId: context.input.threadId,
-          runId: context.input.runId,
-          nodeId: context.input.rootNodeId,
-          providerThreadId: context.input.providerThread.id,
-          providerTurnId: context.providerTurnId,
-          nativeItemRef: strongNativeRef(CLAUDE_PROVIDER, nativeItemId),
-          parentItemId: null,
-          ordinal: yield* ctx.ops.resolveItemOrdinal(context, nativeItemId),
-          type: "system_notice",
-          status: "completed",
-          title: message.content,
-          message: message.content,
-          startedAt: now,
-          completedAt: now,
-          updatedAt: now,
-        },
+      yield* emitClaudeNotice(ctx, context, {
+        nativeItemId: message.uuid,
+        strength: "strong",
+        title: message.content,
+        at: yield* DateTime.now,
       });
       return;
     }
@@ -1339,19 +1289,13 @@ export function makeClaudeFrames(ctx: ClaudeSessionContext) {
           toolInput: EMPTY_CLAUDE_NATIVE_TOOL_INPUT,
           parentToolUseId,
         }));
-      const appOutput =
-        parentToolUseId === null && toolCall.runId !== null && !isClaudeToolResultError(toolResult)
-          ? yield* ctx.ops.captureClaudeMcpApp({ liveQuery, toolCall, output })
-          : undefined;
       yield* ctx.ops.settleToolCall({
         context,
         toolCall,
         registry: ctx.ops.toolCallsFor(context, toolCall),
         message,
         toolResult,
-        output:
-          appOutput ??
-          (toolCall.toolName.startsWith("mcp__") ? withoutForgedMcpApp(output) : output),
+        output: toolCall.toolName.startsWith("mcp__") ? withoutForgedMcpApp(output) : output,
         completedAt: yield* DateTime.now,
       });
       // Subagents write to the session's shared task store, so their

@@ -236,8 +236,6 @@ export interface ClaudeLiveQueryContext {
   receivedInit: boolean;
   // Init listed a server still connecting or needing a sign-in; a result checks which it was.
   checkMcpSignIns: boolean;
-  // From system/init; feature-detects control requests such as MCP Apps.
-  capabilities: ReadonlySet<string>;
   claudeCodeVersion: string | undefined;
   permissionMode: PermissionMode;
   stopping: boolean;

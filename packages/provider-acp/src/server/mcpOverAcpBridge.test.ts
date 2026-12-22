@@ -280,7 +280,6 @@ describe("AcpMcpOverAcpBridge", () => {
             );
           }
           if (method === "tools/list") return Response.json({ id, result: { tools: [] } });
-          expect(new Headers(init?.headers).get("hobotnica-tool-exposure")).toBe("deferred");
           const body = new ReadableStream<Uint8Array>(
             {
               start(controller) {
@@ -306,7 +305,6 @@ describe("AcpMcpOverAcpBridge", () => {
         },
       });
       const transport = {
-        toolExposure: "deferred" as const,
         notify: (message: { method: string; connectionId: string }) =>
           Effect.sync(() => {
             notifications.push(message);

@@ -78,7 +78,7 @@ import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProvide
 import * as Path from "effect/Path";
 import * as ProviderInstallationGate from "../../provider/ProviderInstallationGate.ts";
 import * as ServerConfig from "../../config.ts";
-import type { ProviderAdapterDriverCreateInput } from "@hobotnica/provider-core/server/adapterDriver";
+import type { ProviderDriverCreateInput } from "@hobotnica/provider-core/server/driver";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as ProviderContinuationRequests from "@hobotnica/provider-core/server/ProviderContinuationRequests";
 import {
@@ -648,7 +648,7 @@ export type ClaudeAdapterV2DriverEnv =
 
 export const createClaudeAdapterV2 = Effect.fn("ClaudeAdapterV2Driver.create")(
   function* (
-    input: ProviderAdapterDriverCreateInput<ClaudeSettings>,
+    input: ProviderDriverCreateInput<ClaudeSettings>,
     hooks: Pick<
       ClaudeAdapterV2Options,
       "scopedLimitNames" | "onUsageLimits" | "onSessionInit" | "modelCatalog" | "routeModelCatalog"

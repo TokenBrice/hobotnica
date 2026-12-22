@@ -96,8 +96,7 @@ for that credential. Activation is cleared when the credential is revoked.
   `McpToolExposure.ts`, not to a description every session pays for.
 
 Enforced by [`McpHttpServer.test.ts`](../../apps/server/src/mcp/McpHttpServer.test.ts) ("lists
-optional tools to a deferring client only after tool_search loads them") and
-[`AcpDeferredTools.test.ts`](../../apps/server/src/mcp/AcpDeferredTools.test.ts). Trust rules:
+optional tools to a deferring client only after tool_search loads them"). Trust rules:
 [Deferred ACP MCP discovery](../../SECURITY.md#deferred-acp-mcp-discovery).
 
 ## Structured outputs (`hobotnica_submit_output`)

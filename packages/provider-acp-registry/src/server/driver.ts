@@ -24,7 +24,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ProviderHost from "@hobotnica/provider-core/server/ProviderHost";
-import { AcpRegistryAdapterV2Driver, type AcpRegistryAdapterV2DriverEnv } from "./adapter.ts";
+import { makeAcpRegistryInstanceAdapter, type AcpRegistryAdapterV2DriverEnv } from "./adapter.ts";
 import { makeAcpRegistryTextGeneration } from "./textGeneration.ts";
 import { ProviderDriverError } from "@hobotnica/provider-core/server/errors";
 import { makeManagedServerProvider } from "@hobotnica/provider-core/server/managedProvider";
@@ -668,7 +668,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
     const withFlavorSnapshot = isGlmAcpRegistrySettings(effectiveConfig)
       ? withGlmFlavorSnapshot
       : (provider: ServerProvider) => provider;
-    const orchestrationAdapter = yield* AcpRegistryAdapterV2Driver.create({
+    const orchestrationAdapter = yield* makeAcpRegistryInstanceAdapter({
       instanceId,
       displayName,
       accentColor,

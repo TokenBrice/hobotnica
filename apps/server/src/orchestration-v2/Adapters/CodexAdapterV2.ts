@@ -30,10 +30,8 @@ import {
 } from "../../provider/Drivers/CodexHomeLayout.ts";
 import { mergeProviderInstanceEnvironment } from "@hobotnica/provider-core/server/instanceEnvironment";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
-import {
-  ProviderAdapterDriverCreateError,
-  type ProviderAdapterDriverCreateInput,
-} from "@hobotnica/provider-core/server/adapterDriver";
+import { ProviderAdapterDriverCreateError } from "@hobotnica/provider-core/server/adapterDriver";
+import type { ProviderDriverCreateInput } from "@hobotnica/provider-core/server/driver";
 import * as ProviderContinuationRequests from "@hobotnica/provider-core/server/ProviderContinuationRequests";
 import { turnScopedSelectionTransition } from "@hobotnica/provider-core/server/selectionTransition";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
@@ -111,7 +109,7 @@ export type CodexAdapterV2DriverEnv =
   | ServerConfig;
 
 export const createCodexAdapterV2 = Effect.fn("CodexAdapterV2.createCodexAdapterV2")(function* (
-  { instanceId, environment, enabled, config }: ProviderAdapterDriverCreateInput<CodexSettings>,
+  { instanceId, environment, enabled, config }: ProviderDriverCreateInput<CodexSettings>,
   hooks: Pick<
     CodexAdapterV2Options,
     "onUsageLimits" | "resolveRuntime" | "compatibility" | "models"

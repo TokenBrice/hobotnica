@@ -1,13 +1,18 @@
 import type {
   OrchestrationV2ConversationMessage,
   OrchestrationV2ExecutionNode,
+  OrchestrationV2PlanArtifact,
+  OrchestrationV2PlanStep,
+  OrchestrationV2RuntimeRequest,
   OrchestrationV2TurnItem,
   OrchestrationV2TurnItemStatus,
   ProviderDriverKind,
 } from "@hobotnica/contracts";
 import type * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
 
 import type { IdAllocatorV2Derive } from "./IdAllocator.ts";
+import type { ProviderAdapterV2Event } from "./ProviderAdapter.ts";
 
 export function strongNativeRef(driver: ProviderDriverKind, nativeId: string) {
   return { driver, nativeId, strength: "strong" as const };
@@ -143,3 +148,178 @@ export function assistantMessageArtifacts(input: {
   } satisfies OrchestrationV2TurnItem;
   return { node, message, turnItem };
 }
+
+/** The waiting node, pending request, and turn item fields for a question the provider asks. */
+export function runtimeRequestArtifacts(input: {
+  readonly placement: ProviderItemPlacement;
+  readonly requestId: OrchestrationV2RuntimeRequest["id"];
+  readonly nodeId: OrchestrationV2ExecutionNode["id"];
+  readonly turnItemId: OrchestrationV2TurnItem["id"];
+  readonly nodeKind: "approval_request" | "user_input_request";
+  readonly requestKind: OrchestrationV2RuntimeRequest["kind"];
+  readonly nativeItemRef: OrchestrationV2ExecutionNode["nativeItemRef"];
+  readonly nativeRequestRef: OrchestrationV2RuntimeRequest["nativeRequestRef"];
+  readonly responseCapability: OrchestrationV2RuntimeRequest["responseCapability"];
+  readonly ordinal: number;
+  readonly createdAt: DateTime.Utc;
+}) {
+  const { node, turnItemFields } = providerItemEnvelope({
+    placement: input.placement,
+    nodeId: input.nodeId,
+    turnItemId: input.turnItemId,
+    kind: input.nodeKind,
+    status: "waiting",
+    nativeItemRef: input.nativeItemRef,
+    ordinal: input.ordinal,
+    startedAt: input.createdAt,
+    completedAt: null,
+    updatedAt: input.createdAt,
+    runtimeRequestId: input.requestId,
+  });
+  const request: OrchestrationV2RuntimeRequest = {
+    id: input.requestId,
+    nodeId: input.nodeId,
+    providerTurnId: input.placement.providerTurnId,
+    nativeRequestRef: input.nativeRequestRef,
+    kind: input.requestKind,
+    status: "pending",
+    responseCapability: input.responseCapability,
+    createdAt: input.createdAt,
+    resolvedAt: null,
+  };
+  return { node, request, turnItemFields };
+}
+
+/** A notice in a turn's transcript. It hangs under an existing node and has none of its own. */
+export function systemNoticeTurnItem(
+  derive: IdAllocatorV2Derive,
+  input: {
+    readonly driver: ProviderDriverKind;
+    readonly placement: Pick<
+      ProviderItemPlacement,
+      "threadId" | "runId" | "providerThreadId" | "providerTurnId"
+    >;
+    readonly nodeId: OrchestrationV2ExecutionNode["id"];
+    readonly nativeItemId: string;
+    /** Strong when the provider itself named the item; weak for an id this adapter made up. */
+    readonly strength: "strong" | "weak";
+    readonly ordinal: number;
+    readonly title: string;
+    readonly message: string;
+    readonly at: DateTime.Utc;
+  },
+): Extract<OrchestrationV2TurnItem, { readonly type: "system_notice" }> {
+  const { driver, nativeItemId, placement, at } = input;
+  return {
+    id: derive.turnItemFromProviderItem({ driver, nativeItemId }),
+    threadId: placement.threadId,
+    runId: placement.runId,
+    nodeId: input.nodeId,
+    providerThreadId: placement.providerThreadId,
+    providerTurnId: placement.providerTurnId,
+    nativeItemRef: { driver, nativeId: nativeItemId, strength: input.strength },
+    parentItemId: null,
+    ordinal: input.ordinal,
+    type: "system_notice",
+    status: "completed",
+    title: input.title,
+    message: input.message,
+    startedAt: at,
+    completedAt: at,
+    updatedAt: at,
+  };
+}
+
+/** A todo list's or proposed plan's node, plan artifact, and turn item. */
+export function planArtifacts(input: {
+  readonly placement: ProviderItemPlacement;
+  readonly ids: Pick<ReturnType<typeof providerItemIds>, "nodeId" | "turnItemId">;
+  readonly planId: OrchestrationV2PlanArtifact["id"];
+  readonly planStatus: OrchestrationV2PlanArtifact["status"];
+  readonly content:
+    | {
+        readonly kind: "todo_list";
+        readonly steps: ReadonlyArray<OrchestrationV2PlanStep>;
+        readonly explanation?: string | undefined;
+      }
+    | { readonly kind: "proposed_plan"; readonly markdown: string };
+  readonly completed: boolean;
+  readonly nativeItemRef: OrchestrationV2ExecutionNode["nativeItemRef"];
+  readonly ordinal: number;
+  readonly startedAt: DateTime.Utc;
+  readonly updatedAt: DateTime.Utc;
+}) {
+  const { content, planId, completed } = input;
+  const { node, turnItemFields } = providerItemEnvelope({
+    placement: input.placement,
+    nodeId: input.ids.nodeId,
+    turnItemId: input.ids.turnItemId,
+    kind: content.kind === "todo_list" ? "todo_list" : "plan",
+    status: completed ? "completed" : "running",
+    nativeItemRef: input.nativeItemRef,
+    ordinal: input.ordinal,
+    startedAt: input.startedAt,
+    completedAt: completed ? input.updatedAt : null,
+    updatedAt: input.updatedAt,
+  });
+  const planFields = {
+    id: planId,
+    threadId: input.placement.threadId,
+    runId: input.placement.runId,
+    nodeId: input.ids.nodeId,
+    status: input.planStatus,
+  };
+  if (content.kind === "proposed_plan") {
+    const { markdown } = content;
+    return {
+      node,
+      plan: {
+        ...planFields,
+        kind: "proposed_plan",
+        markdown,
+      } satisfies OrchestrationV2PlanArtifact,
+      turnItem: {
+        ...turnItemFields,
+        type: "proposed_plan",
+        planId,
+        markdown,
+        streaming: !completed,
+      } satisfies OrchestrationV2TurnItem,
+    };
+  }
+  const list = {
+    steps: [...content.steps],
+    ...(content.explanation === undefined ? {} : { explanation: content.explanation }),
+  };
+  return {
+    node,
+    plan: { ...planFields, kind: "todo_list", ...list } satisfies OrchestrationV2PlanArtifact,
+    turnItem: {
+      ...turnItemFields,
+      type: "todo_list",
+      planId,
+      ...list,
+    } satisfies OrchestrationV2TurnItem,
+  };
+}
+
+/** Emits what one provider item projects to, its node first so later rows can refer to it. */
+export const emitItemArtifacts = <E, R>(
+  emit: (event: ProviderAdapterV2Event) => Effect.Effect<void, E, R>,
+  driver: ProviderDriverKind,
+  artifacts: {
+    readonly node?: OrchestrationV2ExecutionNode;
+    readonly message?: OrchestrationV2ConversationMessage;
+    readonly plan?: OrchestrationV2PlanArtifact;
+    readonly turnItem: OrchestrationV2TurnItem;
+  },
+): Effect.Effect<void, E, R> => {
+  const { node, message, plan, turnItem } = artifacts;
+  const events: ReadonlyArray<ProviderAdapterV2Event> = [
+    ...(node === undefined ? [] : [{ type: "node.updated" as const, driver, node }]),
+    ...(message === undefined ? [] : [{ type: "message.updated" as const, driver, message }]),
+    ...(plan === undefined ? [] : [{ type: "plan.updated" as const, driver, plan }]),
+    { type: "turn_item.updated", driver, turnItem },
+  ];
+  return Effect.forEach(events, emit, { discard: true });
+};

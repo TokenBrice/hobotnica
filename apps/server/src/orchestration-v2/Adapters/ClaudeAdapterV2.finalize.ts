@@ -1,3 +1,4 @@
+import { emitClaudeNotice } from "./ClaudeAdapterV2.notice.ts";
 import type { ClaudeSessionContext, ClaudeOps } from "./ClaudeAdapterV2.session.ts";
 import * as Effect from "effect/Effect";
 import type {
@@ -689,36 +690,11 @@ export function makeClaudeTurnFinalization(ctx: ClaudeSessionContext) {
         if (liveQuery.promptEchoMode !== "early" && liveQuery.promptEchoMode !== "result_only") {
           continue;
         }
-        const nativeItemId = `unread-steer:${uuid}`;
-        const notice = `Claude did not confirm reading your steer before Stop. It may not have been delivered. Resend it if needed: "${text}"`;
-        yield* ctx.ops.emitProviderEvent({
-          type: "turn_item.updated",
-          driver: CLAUDE_PROVIDER,
-          turnItem: {
-            id: idAllocator.derive.turnItemFromProviderItem({
-              driver: CLAUDE_PROVIDER,
-              nativeItemId,
-            }),
-            threadId: input.context.input.threadId,
-            runId: input.context.input.runId,
-            nodeId: input.context.input.rootNodeId,
-            providerThreadId: input.context.input.providerThread.id,
-            providerTurnId: input.context.providerTurnId,
-            nativeItemRef: {
-              driver: CLAUDE_PROVIDER,
-              nativeId: nativeItemId,
-              strength: "weak",
-            },
-            parentItemId: null,
-            ordinal: yield* ctx.ops.resolveItemOrdinal(input.context, nativeItemId),
-            type: "system_notice",
-            status: "completed",
-            title: "Steer delivery not confirmed",
-            message: notice,
-            startedAt: input.completedAt,
-            completedAt: input.completedAt,
-            updatedAt: input.completedAt,
-          },
+        yield* emitClaudeNotice(ctx, input.context, {
+          nativeItemId: `unread-steer:${uuid}`,
+          title: "Steer delivery not confirmed",
+          message: `Claude did not confirm reading your steer before Stop. It may not have been delivered. Resend it if needed: "${text}"`,
+          at: input.completedAt,
         });
       }
     }

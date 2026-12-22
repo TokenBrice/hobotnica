@@ -5,41 +5,12 @@ import {
   MAX_AGENT_TERMINAL_OUTPUT_CHARS,
   type AcpToolCallState,
 } from "./runtimeModel.ts";
-import type { AcpMcpContext } from "./acpMcpLauncher.ts";
 import type { AcpOps, AcpSessionContext, ActiveAcpTurn } from "./acpSession.ts";
 
 export function makeAcpTerminalStateOps(ctx: AcpSessionContext) {
-  const {
-    terminalEnvironmentBySessionId,
-    embeddedTerminalsByToolCallId,
-    toolCallIdsByAgentTerminalId,
-    clientTerminals,
-    agentTerminalsById,
-  } = ctx.state;
+  const { embeddedTerminalsByToolCallId, toolCallIdsByAgentTerminalId, agentTerminalsById } =
+    ctx.state;
 
-  const prepareTerminalEnvironment = (mcpContext: AcpMcpContext, sessionId?: string): void => {
-    ctx.cell.pendingTerminalEnvironment = {
-      environment: mcpContext.processEnvironment,
-      claimUnknownSession: false,
-      sessionId: sessionId ?? null,
-    };
-  };
-  const prepareClaimableTerminalEnvironment = (mcpContext: AcpMcpContext): void => {
-    ctx.cell.pendingTerminalEnvironment = {
-      environment: mcpContext.processEnvironment,
-      claimUnknownSession: true,
-      sessionId: null,
-    };
-  };
-  const rememberTerminalEnvironment = (sessionId: string, mcpContext: AcpMcpContext): void => {
-    const environment = mcpContext.processEnvironment;
-    ctx.cell.pendingTerminalEnvironment = null;
-    if (environment === undefined) {
-      terminalEnvironmentBySessionId.delete(sessionId);
-    } else {
-      terminalEnvironmentBySessionId.set(sessionId, environment);
-    }
-  };
   const sessionScopedId = (sessionId: string, nativeId: string): string =>
     JSON.stringify([sessionId, nativeId]);
   const rememberEmbeddedTerminals = (input: {
@@ -83,26 +54,16 @@ export function makeAcpTerminalStateOps(ctx: AcpSessionContext) {
     (
       embeddedTerminalsByToolCallId.get(sessionScopedId(sessionId, toolCallId))?.terminalIds ?? []
     ).flatMap((terminalId) => {
-      const command =
-        clientTerminals?.readCommandLine(terminalId) ??
-        agentTerminalsById.get(sessionScopedId(sessionId, terminalId))?.command;
+      const command = agentTerminalsById.get(sessionScopedId(sessionId, terminalId))?.command;
       return command === undefined ? [] : [command];
     });
   return {
-    prepareTerminalEnvironment,
-    prepareClaimableTerminalEnvironment,
-    rememberTerminalEnvironment,
     sessionScopedId,
     rememberEmbeddedTerminals,
     embeddedTerminalCommands,
   } satisfies Pick<
     AcpOps,
-    | "prepareTerminalEnvironment"
-    | "prepareClaimableTerminalEnvironment"
-    | "rememberTerminalEnvironment"
-    | "sessionScopedId"
-    | "rememberEmbeddedTerminals"
-    | "embeddedTerminalCommands"
+    "sessionScopedId" | "rememberEmbeddedTerminals" | "embeddedTerminalCommands"
   >;
 }
 

@@ -120,7 +120,7 @@ export function makeAcpSessionSetupOps(ctx: AcpSessionContext) {
 }
 
 export function makeAcpSessionConfigurationOps(ctx: AcpSessionContext) {
-  const { readMcpContext, driver, pooled, flavor } = ctx.adapter;
+  const { driver, pooled, flavor } = ctx.adapter;
   const {
     initialSessionActivationFailure,
     activeSessionId,
@@ -142,7 +142,6 @@ export function makeAcpSessionConfigurationOps(ctx: AcpSessionContext) {
     if (initialFailure !== undefined) {
       return yield* initialFailure;
     }
-    ctx.ops.prepareTerminalEnvironment(yield* readMcpContext(threadId), sessionId);
     // A runtime with no active session (a restart's) has not started; its own session setup
     // attached HTTP MCP, so a stdio retry needs a fresh one.
     const respawnRuntime = (yield* Ref.get(activeSessionId)) === null;
@@ -190,7 +189,6 @@ export function makeAcpSessionConfigurationOps(ctx: AcpSessionContext) {
       Effect.onError(() => Ref.set(loadingSessionId, null)),
       Effect.ensuring(Effect.suspend(() => ctx.cell.reportStartupPhase(undefined))),
     );
-    ctx.ops.rememberTerminalEnvironment(activated.sessionId, yield* readMcpContext(threadId));
     return activated;
   });
 

@@ -172,121 +172,6 @@ describe("AcpAdapterV2", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect("does not turn an unknown permission approval into an execute grant", () =>
-    Effect.gen(function* () {
-      const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const selfInvocation = yield* resolveSelfInvocation();
-      const mockAgentPath = yield* bundledMockAgentPath;
-      type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
-      let requestPermission: Parameters<RuntimeService["handleRequestPermission"]>[0] | undefined;
-      let createTerminal: Parameters<RuntimeService["handleCreateTerminal"]>[0] | undefined;
-      let runtimeInput: AcpAdapterV2RuntimeInput | undefined;
-      const makeRuntime = makeMockRuntime({
-        childProcessSpawner,
-        mockAgentPath,
-        environment: toMockAgentEnv({ hangPromptForever: true }),
-        wrapRuntime: (runtime) => ({
-          ...runtime,
-          handleRequestPermission: (handler) =>
-            Effect.sync(() => {
-              requestPermission = handler;
-            }).pipe(Effect.andThen(runtime.handleRequestPermission(handler))),
-          handleCreateTerminal: (handler) =>
-            Effect.sync(() => {
-              createTerminal = handler;
-            }).pipe(Effect.andThen(runtime.handleCreateTerminal(handler))),
-        }),
-      });
-      const instanceId = ProviderInstanceId.make("acp-test-unknown-permission-grant");
-      const adapter = yield* makeAcpAdapterV2({
-        instanceId,
-        flavor: {
-          driver: ACP_TEST_DRIVER,
-          capabilities: AcpProviderCapabilitiesV2,
-          interruptPromptOnCancel: true,
-          makeRuntime: (input) =>
-            Effect.sync(() => {
-              runtimeInput = input;
-            }).pipe(Effect.andThen(makeRuntime(input))),
-        },
-        selfInvocation,
-        clientTerminals: {},
-      });
-      const threadId = ThreadId.make("thread-acp-unknown-permission-grant");
-      const { runtime, providerThread, runtimePolicy } = yield* openAcpTestSession(adapter, {
-        threadId,
-        providerSessionId: ProviderSessionId.make("provider-session-acp-unknown-permission-grant"),
-        runtimeMode: "approval-required",
-      });
-      const turnFiber = yield* runtime
-        .startTurn(
-          makeTurnInput({
-            threadId,
-            providerThread,
-            instanceId,
-            runtimePolicy,
-            now: yield* DateTime.now,
-          }),
-        )
-        .pipe(Effect.forkScoped);
-      if (requestPermission === undefined || createTerminal === undefined) {
-        return yield* Effect.die("ACP runtime must register permission and terminal handlers");
-      }
-
-      const permissionFiber = yield* requestPermission(
-        {
-          sessionId: "mock-session-1",
-          toolCall: {
-            toolCallId: "unknown-permission-tool",
-            title: "Unknown permission kind",
-          },
-          options: [{ optionId: "allow-once", name: "Allow once", kind: "allow_once" }],
-        },
-        { requestId: "unknown-permission-request", method: "session/request_permission" },
-      ).pipe(Effect.forkScoped);
-      const pending = Option.getOrThrow(
-        yield* runtime.events.pipe(
-          Stream.filter(
-            (event) =>
-              event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending",
-          ),
-          Stream.runHead,
-        ),
-      );
-      if (
-        pending.type !== "runtime_request.updated" ||
-        pending.runtimeRequest.providerTurnId === null
-      ) {
-        return yield* Effect.die("Expected an unknown ACP permission request");
-      }
-      const responseFiber = yield* runtime
-        .respondToRuntimeRequest({ requestId: pending.runtimeRequest.id, decision: "accept" })
-        .pipe(Effect.forkScoped);
-      assert.equal((yield* Fiber.join(permissionFiber)).outcome.outcome, "selected");
-      if (runtimeInput?.onOutgoingResponse === undefined) {
-        return yield* Effect.die("ACP runtime must expose native response acknowledgements");
-      }
-      yield* runtimeInput.onOutgoingResponse("unknown-permission-request");
-      yield* Fiber.join(responseFiber);
-
-      const terminalExit = yield* createTerminal(
-        {
-          sessionId: "mock-session-1",
-          command: process.execPath,
-          args: ["-e", "process.stdout.write('unexpected')"],
-        },
-        { requestId: "unknown-permission-terminal", method: "terminal/create" },
-      ).pipe(Effect.exit);
-      assert.isTrue(Exit.isFailure(terminalExit));
-
-      yield* runtime.interruptTurn({
-        providerThread,
-        providerTurnId: pending.runtimeRequest.providerTurnId,
-      });
-      yield* Fiber.join(turnFiber);
-    }).pipe(Effect.provide(layerTest)),
-  );
-
   it.live("Stop closes an MCP-over-ACP call stalled on its SSE response", () =>
     Effect.gen(function* () {
       const responseStarted = yield* Deferred.make<void>();
@@ -353,7 +238,6 @@ describe("AcpAdapterV2", () => {
           }),
         },
         selfInvocation: yield* resolveSelfInvocation(),
-        clientTerminals: {},
       });
       const { runtime, providerThread, runtimePolicy } = yield* openAcpTestSession(adapter, {
         threadId,
@@ -398,41 +282,35 @@ describe("AcpAdapterV2", () => {
 
   it.effect.each([
     {
-      label: "grants an ID-only execute approval its tracked command",
+      label: "shows an ID-only execute approval with its tracked command",
       kind: "execute",
-      granted: true,
     },
     {
-      label: "does not grant execution to an ID-only approval of another tool",
+      label: "shows an ID-only approval of another tool with its tracked command",
       kind: "other",
-      granted: false,
     },
     {
-      label: "grants an explicit execute approval",
+      label: "shows an explicit execute approval with its tracked command",
       kind: "execute",
       requestKind: "execute",
-      granted: true,
     },
     {
-      label: "does not grant execution to an approved mode switch",
+      label: "shows a mode switch approval with its tracked command",
       kind: "execute",
       requestKind: "switch_mode",
-      granted: false,
     },
     {
-      label: "does not grant execution to an approved explicit other tool",
+      label: "shows an explicit other tool approval with its tracked command",
       kind: "other",
       requestKind: "other",
-      granted: false,
     },
-  ] as const)("$label", ({ kind, granted, ...testCase }) =>
+  ] as const)("$label", ({ kind, ...testCase }) =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const selfInvocation = yield* resolveSelfInvocation();
       const mockAgentPath = yield* bundledMockAgentPath;
       type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
       let requestPermission: Parameters<RuntimeService["handleRequestPermission"]>[0] | undefined;
-      let createTerminal: Parameters<RuntimeService["handleCreateTerminal"]>[0] | undefined;
       let runtimeInput: AcpAdapterV2RuntimeInput | undefined;
       const makeRuntime = makeMockRuntime({
         childProcessSpawner,
@@ -444,10 +322,6 @@ describe("AcpAdapterV2", () => {
             Effect.sync(() => {
               requestPermission = handler;
             }).pipe(Effect.andThen(runtime.handleRequestPermission(handler))),
-          handleCreateTerminal: (handler) =>
-            Effect.sync(() => {
-              createTerminal = handler;
-            }).pipe(Effect.andThen(runtime.handleCreateTerminal(handler))),
         }),
       });
       const instanceId = ProviderInstanceId.make("acp-test-id-only-permission");
@@ -463,7 +337,6 @@ describe("AcpAdapterV2", () => {
             }).pipe(Effect.andThen(makeRuntime(input))),
         },
         selfInvocation,
-        clientTerminals: {},
       });
       const threadId = ThreadId.make("thread-acp-id-only-permission");
       const { runtime, providerThread, runtimePolicy } = yield* openAcpTestSession(adapter, {
@@ -482,8 +355,8 @@ describe("AcpAdapterV2", () => {
           }),
         )
         .pipe(Effect.forkScoped);
-      if (requestPermission === undefined || createTerminal === undefined) {
-        return yield* Effect.die("ACP runtime must register permission and terminal handlers");
+      if (requestPermission === undefined) {
+        return yield* Effect.die("ACP runtime must register a permission handler");
       }
       yield* runtime.events.pipe(
         Stream.filter(
@@ -533,21 +406,9 @@ describe("AcpAdapterV2", () => {
       yield* runtimeInput.onOutgoingResponse("id-only-permission-request");
       yield* Fiber.join(responseFiber);
 
-      const terminalExit = yield* createTerminal(
-        {
-          sessionId: "mock-session-1",
-          command: process.execPath,
-          args: ["-e", ""],
-        },
-        { requestId: "id-only-permission-terminal", method: "terminal/create" },
-      ).pipe(Effect.exit);
       assert.deepEqual(
-        {
-          prompt: approval.prompt,
-          requestKind: approval.requestKind,
-          terminalCreated: Exit.isSuccess(terminalExit),
-        },
-        { prompt: "git status", requestKind: "command", terminalCreated: granted },
+        { prompt: approval.prompt, requestKind: approval.requestKind },
+        { prompt: "git status", requestKind: "command" },
       );
 
       yield* runtime.interruptTurn({ providerThread, providerTurnId });
@@ -622,7 +483,6 @@ describe("AcpAdapterV2", () => {
             }).pipe(Effect.andThen(makeRuntime(input))),
         },
         selfInvocation,
-        clientTerminals: {},
       });
       const threadId = ThreadId.make("thread-acp-always-allow");
       const { runtime, providerThread, runtimePolicy } = yield* openAcpTestSession(adapter, {
@@ -737,7 +597,6 @@ describe("AcpAdapterV2", () => {
           }).pipe(Effect.andThen(makeRuntime(input))),
       },
       selfInvocation: yield* resolveSelfInvocation(),
-      clientTerminals: {},
     });
     const threadId = ThreadId.make(`thread-acp-${name}`);
     const { runtime, providerThread, runtimePolicy } = yield* openAcpTestSession(adapter, {

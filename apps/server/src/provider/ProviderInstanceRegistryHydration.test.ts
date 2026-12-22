@@ -18,7 +18,7 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import { assert, describe, expect, it } from "vite-plus/test";
-import { AcpRegistryAdapterV2Driver } from "@hobotnica/provider-acp-registry/testing";
+import { AcpRegistrySettings } from "@hobotnica/provider-acp-registry/settings";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
@@ -903,7 +903,7 @@ describe("seedLocalGlmInstance ownership", () => {
   );
 });
 
-const decodeAcpRegistryConfig = Schema.decodeUnknownSync(AcpRegistryAdapterV2Driver.configSchema);
+const decodeAcpRegistryConfig = Schema.decodeUnknownSync(AcpRegistrySettings);
 
 describe("v0.3.3 GLM upgrade", () => {
   const layerWithSecrets = ServerSettingsModule.layer.pipe(

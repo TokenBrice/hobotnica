@@ -39,8 +39,6 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
-import { resolveRuntimeCwd } from "../RuntimePolicy.ts";
-import { makeRootRunScope } from "../RunScope.ts";
 import { isActiveRun } from "../CommandPolicy.ts";
 import { isBufferedProviderNotification } from "../NotificationMailbox.ts";
 import * as WaveCoordinator from "../WaveCoordinator.ts";
@@ -60,7 +58,6 @@ import {
 } from "@hobotnica/provider-core/server/subagentProjection";
 import {
   OrchestratorProjectionError,
-  OrchestratorProviderAdapterError,
   OrchestratorThreadAboveModeLimitError,
   isOrchestratorProjectionError,
   reject,
@@ -76,6 +73,16 @@ import {
   withPullRequestWatch,
   withoutPreparationResult,
 } from "./helpers.ts";
+import {
+  type RunEventScope,
+  appendEffects,
+  makeRunRootScope,
+  mapAdapterError,
+  providerTurnInterruptEffect,
+  providerTurnStartEffect,
+  serverTurnItemFields,
+  unstartedRunEndEvents,
+} from "./runTransition.ts";
 import type { OrchestratorServices, ReceiptDispatch } from "./context.ts";
 import type { OrchestratorCore } from "./core.ts";
 import type { CompletionDelivery } from "./completionDelivery.ts";
@@ -86,6 +93,18 @@ type RunControlDeps = OrchestratorServices &
   OrchestratorCore &
   CompletionDelivery &
   QueuedRuns;
+
+const runScope = (
+  run: OrchestrationV2Run,
+  rootNode: OrchestrationV2ExecutionNode,
+  occurredAt: DateTime.Utc,
+): RunEventScope => ({
+  threadId: run.threadId,
+  runId: run.id,
+  nodeId: rootNode.id,
+  providerInstanceId: run.providerInstanceId,
+  occurredAt,
+});
 
 /** Prepared runs, interrupts, stops and background work settlement. */
 export const makeRunControl = (ctx: RunControlDeps) => {
@@ -105,7 +124,6 @@ export const makeRunControl = (ctx: RunControlDeps) => {
     planWakeGroupSettlement,
     projectionStore,
     providerSessions,
-    runtimePolicy,
     stopReachedRun,
     wakeGroups,
   } = ctx;
@@ -331,137 +349,11 @@ export const makeRunControl = (ctx: RunControlDeps) => {
     return { run, attempt, rootNode, providerThread, preparationItem } as const;
   };
 
-  const dispatchPreparedRunProgress = Effect.fn("Orchestrator.dispatchPreparedRunProgress")(
-    function* (
-      command: Extract<OrchestrationV2Command, { readonly type: "prepared-run.progress" }>,
-      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
-    ) {
-      const projection = yield* loadProjectionForCommand(
-        command,
-        ["runs", "attempts", "nodes", "providerThreads", "turnItems"],
-        { turnItemTypes: ["command_execution"], turnItemRunId: command.runId },
-      );
-      const state = preparedRunState(command, projection);
-      if (state === null) {
-        return yield* reject(
-          command,
-          "invalid",
-          `Run ${command.runId} is not awaiting workspace preparation.`,
-        );
-      }
-      const now = yield* DateTime.now;
-      yield* emit(
-        events,
-        command,
-      )({
-        type: "turn-item.updated",
-        threadId: command.threadId,
-        runId: state.run.id,
-        nodeId: state.rootNode.id,
-        providerInstanceId: state.run.providerInstanceId,
-        occurredAt: now,
-        payload: {
-          ...state.preparationItem,
-          title: command.phase === "worktree" ? "Preparing worktree" : "Starting setup script",
-          updatedAt: now,
-        },
-      });
-    },
-  );
-
-  const dispatchPreparedRunRelease = Effect.fn("Orchestrator.dispatchPreparedRunRelease")(
-    function* (
-      command: Extract<OrchestrationV2Command, { readonly type: "prepared-run.release" }>,
-      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
-      effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
-    ) {
-      const projection = yield* loadProjectionForCommand(
-        command,
-        ["runs", "attempts", "nodes", "providerThreads", "turnItems"],
-        { turnItemTypes: ["command_execution"], turnItemRunId: command.runId },
-      );
-      const state = preparedRunState(command, projection);
-      if (state === null) {
-        return yield* reject(
-          command,
-          "invalid",
-          `Run ${command.runId} is not awaiting workspace preparation.`,
-        );
-      }
-      const now = yield* DateTime.now;
-      const resolvedCwd = yield* resolveRuntimeCwd(runtimePolicy, {
-        thread: projection.thread,
-        modelSelection: state.run.modelSelection,
-      }).pipe(mapDispatchError(command));
-      const checkpointScope = yield* makeRootRunScope({
-        idAllocator,
-        threadId: command.threadId,
-        runId: state.run.id,
-        rootNodeId: state.rootNode.id,
-        providerThreadId: state.providerThread.id,
-        cwd: resolvedCwd ?? projection.thread.worktreePath ?? process.cwd(),
-        createdAt: now,
-      }).pipe(mapDispatchError(command));
-      const emitEvent = emit(events, command);
-      yield* emitEvent({
-        type: "checkpoint-scope.created",
-        threadId: command.threadId,
-        runId: state.run.id,
-        nodeId: state.rootNode.id,
-        providerInstanceId: state.run.providerInstanceId,
-        occurredAt: now,
-        payload: checkpointScope,
-      });
-      yield* emitEvent({
-        type: "node.updated",
-        threadId: command.threadId,
-        runId: state.run.id,
-        nodeId: state.rootNode.id,
-        providerInstanceId: state.run.providerInstanceId,
-        occurredAt: now,
-        payload: { ...state.rootNode, checkpointScopeId: checkpointScope.id },
-      });
-      yield* emitEvent({
-        type: "turn-item.updated",
-        threadId: command.threadId,
-        runId: state.run.id,
-        nodeId: state.rootNode.id,
-        providerInstanceId: state.run.providerInstanceId,
-        occurredAt: now,
-        payload: {
-          ...state.preparationItem,
-          status: "completed",
-          title: "Workspace ready",
-          output: "Workspace preparation completed.",
-          exitCode: 0,
-          completedAt: now,
-          updatedAt: now,
-        },
-      });
-      yield* emitEvent({
-        type: "run.updated",
-        threadId: command.threadId,
-        runId: state.run.id,
-        nodeId: state.rootNode.id,
-        providerInstanceId: state.run.providerInstanceId,
-        occurredAt: now,
-        payload: { ...state.run, status: "starting" },
-      });
-      yield* Ref.update(effects, (existing) => [
-        ...existing,
-        {
-          id: `effect:${command.commandId}:provider-turn.start:${state.run.id}`,
-          commandId: command.commandId,
-          threadId: command.threadId,
-          request: { type: "provider-turn.start", runId: state.run.id },
-        } satisfies PendingOrchestrationEffectV2,
-      ]);
-    },
-  );
-
-  const dispatchPreparedRunFail = Effect.fn("Orchestrator.dispatchPreparedRunFail")(function* (
-    command: Extract<OrchestrationV2Command, { readonly type: "prepared-run.fail" }>,
-    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  const requirePreparingRun = Effect.fnUntraced(function* (
+    command: Extract<
+      OrchestrationV2Command,
+      { readonly type: "prepared-run.progress" | "prepared-run.release" | "prepared-run.fail" }
+    >,
   ) {
     const projection = yield* loadProjectionForCommand(
       command,
@@ -477,34 +369,87 @@ export const makeRunControl = (ctx: RunControlDeps) => {
       );
     }
     const now = yield* DateTime.now;
+    return { ...state, projection, now, scope: runScope(state.run, state.rootNode, now) };
+  });
+
+  const dispatchPreparedRunProgress = Effect.fn("Orchestrator.dispatchPreparedRunProgress")(
+    function* (
+      command: Extract<OrchestrationV2Command, { readonly type: "prepared-run.progress" }>,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    ) {
+      const { preparationItem, scope, now } = yield* requirePreparingRun(command);
+      yield* emit(
+        events,
+        command,
+      )({
+        ...scope,
+        type: "turn-item.updated",
+        payload: {
+          ...preparationItem,
+          title: command.phase === "worktree" ? "Preparing worktree" : "Starting setup script",
+          updatedAt: now,
+        },
+      });
+    },
+  );
+
+  const dispatchPreparedRunRelease = Effect.fn("Orchestrator.dispatchPreparedRunRelease")(
+    function* (
+      command: Extract<OrchestrationV2Command, { readonly type: "prepared-run.release" }>,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+      effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+    ) {
+      const { run, rootNode, providerThread, preparationItem, projection, scope, now } =
+        yield* requirePreparingRun(command);
+      const checkpointScope = yield* makeRunRootScope(ctx, {
+        thread: projection.thread,
+        modelSelection: run.modelSelection,
+        runId: run.id,
+        rootNodeId: rootNode.id,
+        providerThreadId: providerThread.id,
+        fallbackCwd: projection.thread.worktreePath ?? process.cwd(),
+        now,
+      }).pipe(mapDispatchError(command));
+      const emitEvent = emit(events, command);
+      yield* emitEvent({ ...scope, type: "checkpoint-scope.created", payload: checkpointScope });
+      yield* emitEvent({
+        ...scope,
+        type: "node.updated",
+        payload: { ...rootNode, checkpointScopeId: checkpointScope.id },
+      });
+      yield* emitEvent({
+        ...scope,
+        type: "turn-item.updated",
+        payload: {
+          ...preparationItem,
+          status: "completed",
+          title: "Workspace ready",
+          output: "Workspace preparation completed.",
+          exitCode: 0,
+          completedAt: now,
+          updatedAt: now,
+        },
+      });
+      yield* emitEvent({ ...scope, type: "run.updated", payload: { ...run, status: "starting" } });
+      yield* appendEffects(effects, providerTurnStartEffect(command, run.id));
+    },
+  );
+
+  const dispatchPreparedRunFail = Effect.fn("Orchestrator.dispatchPreparedRunFail")(function* (
+    command: Extract<OrchestrationV2Command, { readonly type: "prepared-run.fail" }>,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    const { run, attempt, rootNode, providerThread, preparationItem, projection, scope, now } =
+      yield* requirePreparingRun(command);
     const emitEvent = emit(events, command);
+    for (const event of unstartedRunEndEvents(scope, { attempt, rootNode }, "failed")) {
+      yield* emitEvent(event);
+    }
     yield* emitEvent({
-      type: "run-attempt.updated",
-      threadId: command.threadId,
-      runId: state.run.id,
-      nodeId: state.rootNode.id,
-      providerInstanceId: state.run.providerInstanceId,
-      occurredAt: now,
-      payload: { ...state.attempt, status: "failed", completedAt: now },
-    });
-    yield* emitEvent({
-      type: "node.updated",
-      threadId: command.threadId,
-      runId: state.run.id,
-      nodeId: state.rootNode.id,
-      providerInstanceId: state.run.providerInstanceId,
-      occurredAt: now,
-      payload: { ...state.rootNode, status: "failed", completedAt: now },
-    });
-    yield* emitEvent({
+      ...scope,
       type: "turn-item.updated",
-      threadId: command.threadId,
-      runId: state.run.id,
-      nodeId: state.rootNode.id,
-      providerInstanceId: state.run.providerInstanceId,
-      occurredAt: now,
       payload: {
-        ...state.preparationItem,
+        ...preparationItem,
         status: "failed",
         title: "Workspace preparation failed",
         output: command.failure.message,
@@ -514,30 +459,17 @@ export const makeRunControl = (ctx: RunControlDeps) => {
       },
     });
     yield* emitEvent({
+      ...scope,
       type: "turn-item.updated",
-      threadId: command.threadId,
-      runId: state.run.id,
-      nodeId: state.rootNode.id,
-      providerInstanceId: state.run.providerInstanceId,
-      occurredAt: now,
       payload: {
+        ...serverTurnItemFields({ ...scope, providerThreadId: providerThread.id }, now),
         id: idAllocator.derive.turnItemFromProviderItem({
-          driver: state.providerThread.driver,
-          nativeItemId: `workspace-preparation-failure:${state.run.id}`,
+          driver: providerThread.driver,
+          nativeItemId: `workspace-preparation-failure:${run.id}`,
         }),
-        threadId: command.threadId,
-        runId: state.run.id,
-        nodeId: state.rootNode.id,
-        providerThreadId: state.providerThread.id,
-        providerTurnId: null,
-        nativeItemRef: null,
-        parentItemId: null,
         ordinal: yield* nextTurnItemOrdinal(projection),
         status: "failed",
         title: "Workspace preparation failed",
-        startedAt: now,
-        completedAt: now,
-        updatedAt: now,
         type: "error",
         failure: {
           ...command.failure,
@@ -546,13 +478,9 @@ export const makeRunControl = (ctx: RunControlDeps) => {
       },
     });
     yield* emitEvent({
+      ...scope,
       type: "run.updated",
-      threadId: command.threadId,
-      runId: state.run.id,
-      nodeId: state.rootNode.id,
-      providerInstanceId: state.run.providerInstanceId,
-      occurredAt: now,
-      payload: { ...state.run, status: "failed", completedAt: now },
+      payload: { ...run, status: "failed", completedAt: now },
     });
   });
 
@@ -591,13 +519,7 @@ export const makeRunControl = (ctx: RunControlDeps) => {
     }
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
-    const scope = {
-      threadId: command.threadId,
-      runId: state.run.id,
-      nodeId: state.rootNode.id,
-      providerInstanceId: state.run.providerInstanceId,
-      occurredAt: now,
-    };
+    const scope = runScope(state.run, state.rootNode, now);
     yield* emitEvent({
       ...scope,
       type: "turn-item.updated",
@@ -952,13 +874,7 @@ export const makeRunControl = (ctx: RunControlDeps) => {
     )
       return;
     const emitEvent = emit(input.events, input.command);
-    const base = {
-      threadId: input.command.threadId,
-      runId: run.id,
-      nodeId: rootNode.id,
-      providerInstanceId: run.providerInstanceId,
-      occurredAt: input.now,
-    };
+    const base = runScope(run, rootNode, input.now);
     if (input.providerTurn.status === "running") {
       yield* emitEvent({
         ...base,
@@ -1911,17 +1827,13 @@ export const makeRunControl = (ctx: RunControlDeps) => {
           .get(owner.providerSessionId)
           .pipe(Effect.orElseSucceed(() => Option.none()));
         if (Option.isNone(ownerSession)) continue;
-        otherProviderInterrupts.push({
-          id: `effect:${command.commandId}:provider-turn.interrupt:${turn.id}`,
-          commandId: command.commandId,
-          threadId: command.threadId,
-          request: {
-            type: "provider-turn.interrupt",
+        otherProviderInterrupts.push(
+          providerTurnInterruptEffect(command, {
             providerSessionId: owner.providerSessionId,
             providerThreadId: owner.id,
             providerTurnId: turn.id,
-          },
-        });
+          }),
+        );
       }
     }
 
@@ -1950,12 +1862,8 @@ export const makeRunControl = (ctx: RunControlDeps) => {
         // A repeat between the old terminal and settlement must leave the first request in charge.
         if (!stopPending) {
           yield* recordInterrupt;
-          otherProviderInterrupts.push({
-            id: `effect:${command.commandId}:provider-turn.interrupt:${restart.providerTurnId}`,
-            commandId: command.commandId,
-            threadId: command.threadId,
-            request: {
-              type: "provider-turn.interrupt",
+          otherProviderInterrupts.push(
+            providerTurnInterruptEffect(command, {
               providerSessionId: restart.providerSessionId,
               providerThreadId: restart.providerThreadId,
               providerTurnId: restart.providerTurnId,
@@ -1970,44 +1878,29 @@ export const makeRunControl = (ctx: RunControlDeps) => {
                     }
                   : {}),
               },
-            },
-          });
+            }),
+          );
         }
         yield* stopRemainingWork();
-        yield* Ref.update(effects, (existing) => [...existing, ...otherProviderInterrupts]);
+        yield* appendEffects(effects, ...otherProviderInterrupts);
         return cancellation;
       }
+      const scope = runScope(run, rootNode, now);
       const interruptResultItem: OrchestrationV2TurnItem = {
+        ...serverTurnItemFields({ ...scope, providerThreadId: providerThread.id }, now),
         id: idAllocator.derive.runSignalTurnItem({
           runId: run.id,
           signal: "interrupt-result",
         }),
-        threadId: command.threadId,
-        runId: run.id,
-        nodeId: rootNode.id,
-        providerThreadId: providerThread.id,
-        providerTurnId: null,
-        nativeItemRef: null,
         parentItemId: interruptRequestItem.id,
         ordinal: interruptRequestItem.ordinal + 1,
         status: "interrupted",
         title: "Interrupted",
-        startedAt: now,
-        completedAt: now,
-        updatedAt: now,
         type: "run_interrupt_result",
         message: "Run interrupted before provider start",
       };
       yield* recordInterrupt;
-      yield* emitEvent({
-        type: "turn-item.updated",
-        threadId: command.threadId,
-        runId: run.id,
-        nodeId: rootNode.id,
-        providerInstanceId: run.providerInstanceId,
-        occurredAt: now,
-        payload: interruptResultItem,
-      });
+      yield* emitEvent({ ...scope, type: "turn-item.updated", payload: interruptResultItem });
       const preparationItem = projection.turnItems.find(
         (
           candidate,
@@ -2019,12 +1912,8 @@ export const makeRunControl = (ctx: RunControlDeps) => {
       );
       if (preparationItem !== undefined) {
         yield* emitEvent({
+          ...scope,
           type: "turn-item.updated",
-          threadId: command.threadId,
-          runId: run.id,
-          nodeId: rootNode.id,
-          providerInstanceId: run.providerInstanceId,
-          occurredAt: now,
           payload: {
             ...preparationItem,
             status: "interrupted",
@@ -2035,35 +1924,16 @@ export const makeRunControl = (ctx: RunControlDeps) => {
           },
         });
       }
+      for (const event of unstartedRunEndEvents(scope, { attempt, rootNode }, "interrupted")) {
+        yield* emitEvent(event);
+      }
       yield* emitEvent({
-        type: "run-attempt.updated",
-        threadId: command.threadId,
-        runId: run.id,
-        nodeId: rootNode.id,
-        providerInstanceId: run.providerInstanceId,
-        occurredAt: now,
-        payload: { ...attempt, status: "interrupted", completedAt: now },
-      });
-      yield* emitEvent({
-        type: "node.updated",
-        threadId: command.threadId,
-        runId: run.id,
-        nodeId: rootNode.id,
-        providerInstanceId: run.providerInstanceId,
-        occurredAt: now,
-        payload: { ...rootNode, status: "interrupted", completedAt: now },
-      });
-      yield* emitEvent({
+        ...scope,
         type: "run.updated",
-        threadId: command.threadId,
-        runId: run.id,
-        nodeId: rootNode.id,
-        providerInstanceId: run.providerInstanceId,
-        occurredAt: now,
         payload: { ...run, status: "interrupted", completedAt: now },
       });
       yield* stopRemainingWork();
-      yield* Ref.update(effects, (existing) => [...existing, ...otherProviderInterrupts]);
+      yield* appendEffects(effects, ...otherProviderInterrupts);
       return cancellation;
     }
 
@@ -2073,16 +1943,9 @@ export const makeRunControl = (ctx: RunControlDeps) => {
     const sessionOption =
       providerThread.providerSessionId === null
         ? Option.none()
-        : yield* providerSessions.get(providerThread.providerSessionId).pipe(
-            Effect.mapError(
-              (cause) =>
-                new OrchestratorProviderAdapterError({
-                  commandId: command.commandId,
-                  providerInstanceId: run.providerInstanceId,
-                  cause,
-                }),
-            ),
-          );
+        : yield* providerSessions
+            .get(providerThread.providerSessionId)
+            .pipe(mapAdapterError(command.commandId, run.providerInstanceId));
     if (Option.isNone(sessionOption)) {
       yield* recordInterrupt;
       yield* stopRemainingWork();
@@ -2095,7 +1958,7 @@ export const makeRunControl = (ctx: RunControlDeps) => {
         throughRunOrdinal: run.ordinal,
         now,
       });
-      yield* Ref.update(effects, (existing) => [...existing, ...otherProviderInterrupts]);
+      yield* appendEffects(effects, ...otherProviderInterrupts);
       return undefined;
     }
     if (providerThread.providerSessionId === null) {
@@ -2117,21 +1980,15 @@ export const makeRunControl = (ctx: RunControlDeps) => {
 
     yield* recordInterrupt;
     yield* stopRemainingWork();
-    yield* Ref.update(effects, (existing) => [
-      ...existing,
-      {
-        id: `effect:${command.commandId}:provider-turn.interrupt:${providerTurn.id}`,
-        commandId: command.commandId,
-        threadId: command.threadId,
-        request: {
-          type: "provider-turn.interrupt",
-          providerSessionId,
-          providerThreadId: providerThread.id,
-          providerTurnId: providerTurn.id,
-        },
-      } satisfies PendingOrchestrationEffectV2,
+    yield* appendEffects(
+      effects,
+      providerTurnInterruptEffect(command, {
+        providerSessionId,
+        providerThreadId: providerThread.id,
+        providerTurnId: providerTurn.id,
+      }),
       ...otherProviderInterrupts,
-    ]);
+    );
     return undefined;
   });
 
@@ -2280,6 +2137,26 @@ export const makeRunControl = (ctx: RunControlDeps) => {
   );
 
   /** Puts a queued command first and, given a target, stops the run in its way. */
+  /** A failed interrupt may have written part of its events, so they are merged only on success. */
+  const interruptRunIsolated = Effect.fnUntraced(function* (
+    command: Parameters<typeof dispatchRunInterrupt>[0],
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+    cancelQueuedTaskIds?: Parameters<typeof dispatchRunInterrupt>[3],
+  ) {
+    const interruptEvents = yield* Ref.make<Array<OrchestrationV2DomainEvent>>([]);
+    const interruptEffects = yield* Ref.make<Array<PendingOrchestrationEffectV2>>([]);
+    const interrupted = yield* Effect.exit(
+      dispatchRunInterrupt(command, interruptEvents, interruptEffects, cancelQueuedTaskIds),
+    );
+    if (Exit.isSuccess(interrupted)) {
+      const written = yield* Ref.get(interruptEvents);
+      yield* Ref.update(events, (existing) => [...existing, ...written]);
+      yield* appendEffects(effects, ...(yield* Ref.get(interruptEffects)));
+    }
+    return interrupted;
+  });
+
   const stopRunForQueuedCommand = Effect.fn("Orchestrator.stopRunForQueuedCommand")(
     function* (input: {
       readonly command: Extract<
@@ -2315,22 +2192,17 @@ export const makeRunControl = (ctx: RunControlDeps) => {
         });
       }
       if (targetRunId === undefined) return undefined;
-      const interruptEvents = yield* Ref.make<Array<OrchestrationV2DomainEvent>>([]);
-      const interruptEffects = yield* Ref.make<Array<PendingOrchestrationEffectV2>>([]);
-      const interrupted = yield* Effect.exit(
-        dispatchRunInterrupt(
-          {
-            type: "run.interrupt",
-            commandId: command.commandId,
-            threadId: command.threadId,
-            runId: targetRunId,
-            reason: input.reason,
-          },
-          interruptEvents,
-          interruptEffects,
-        ),
+      const interrupted = yield* interruptRunIsolated(
+        {
+          type: "run.interrupt",
+          commandId: command.commandId,
+          threadId: command.threadId,
+          runId: targetRunId,
+          reason: input.reason,
+        },
+        events,
+        effects,
       );
-      // A failed interrupt may have written part of its events, so they are kept apart.
       // The queued command then waits for the turn to end.
       if (Exit.isFailure(interrupted)) {
         yield* Effect.logWarning("queued command could not stop the running turn", {
@@ -2340,10 +2212,6 @@ export const makeRunControl = (ctx: RunControlDeps) => {
         });
         return undefined;
       }
-      const written = yield* Ref.get(interruptEvents);
-      const enqueued = yield* Ref.get(interruptEffects);
-      yield* Ref.update(events, (existing) => [...existing, ...written]);
-      yield* Ref.update(effects, (existing) => [...existing, ...enqueued]);
       // Like Stop: a run stopped before its provider started also abandons that start.
       return interrupted.value;
     },
@@ -2405,29 +2273,20 @@ export const makeRunControl = (ctx: RunControlDeps) => {
         ? latestRun
         : undefined);
     if (target !== undefined) {
-      const interruptEvents = yield* Ref.make<Array<OrchestrationV2DomainEvent>>([]);
-      const interruptEffects = yield* Ref.make<Array<PendingOrchestrationEffectV2>>([]);
-      const interrupted = yield* Effect.exit(
-        dispatchRunInterrupt(
-          {
-            type: "run.interrupt",
-            commandId: command.commandId,
-            threadId: command.threadId,
-            runId: target.id,
-            holdQueue: true,
-            ...(command.reason === undefined ? {} : { reason: command.reason }),
-          },
-          interruptEvents,
-          interruptEffects,
-          command.cancelQueuedTaskIds,
-        ),
+      const interrupted = yield* interruptRunIsolated(
+        {
+          type: "run.interrupt",
+          commandId: command.commandId,
+          threadId: command.threadId,
+          runId: target.id,
+          holdQueue: true,
+          ...(command.reason === undefined ? {} : { reason: command.reason }),
+        },
+        events,
+        effects,
+        command.cancelQueuedTaskIds,
       );
-      // A failed interrupt may have written part of its events, so they are kept apart.
       if (Exit.isSuccess(interrupted)) {
-        const written = yield* Ref.get(interruptEvents);
-        const enqueued = yield* Ref.get(interruptEffects);
-        yield* Ref.update(events, (existing) => [...existing, ...written]);
-        yield* Ref.update(effects, (existing) => [...existing, ...enqueued]);
         yield* cancelIdleOrphans({ command, events, projection });
         yield* stopDelegatedTasks;
         return interrupted.value;

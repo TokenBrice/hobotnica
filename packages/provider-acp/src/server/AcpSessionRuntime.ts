@@ -1,5 +1,3 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Deferred MCP certification checks the resolved executable path.
-import * as NodePath from "node:path";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -13,7 +11,6 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
-import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
@@ -23,10 +20,6 @@ import * as EffectAcpClient from "effect-acp/client";
 import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as EffectAcpProtocol from "effect-acp/protocol";
-import * as AcpSchema from "effect-acp/schema";
-import * as AcpSchemaV1 from "effect-acp/schema-v1";
-import { MCP_TOOL_EXPOSURE_HEADER } from "@hobotnica/shared/mcpApp";
-import { ACP_MCP_TOOL_EXPOSURE_ENV, MCP_SERVER_ID } from "@hobotnica/shared/mcpIdentity";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import type { AcpSharedPoolConnection, AcpSidebandPromptUsage } from "./AcpSharedProcessPool.ts";
 import {
@@ -77,12 +70,6 @@ export {
 type AcpMcpTransport = "acp" | "http" | "stdio";
 /** How the latest session setup attached MCP servers; `none` when it passed none. */
 export type AcpSessionMcpTransport = AcpMcpTransport | "none";
-
-// Exact executable paths and transports require a successful live reload smoke.
-const certifiedDeferredMcpTransports: ReadonlyMap<string, ReadonlySet<AcpMcpTransport>> = new Map();
-
-const isStdioMcpServer = Schema.is(AcpSchema.McpServerStdio);
-const isHttpMcpServer = Schema.is(AcpSchemaV1.McpServerHttp);
 
 const MAX_SHOWN_TOOL_CALL_IDS = 256;
 
@@ -256,7 +243,6 @@ export class AcpSessionRuntime extends Context.Service<
     readonly handleMcpConnect: EffectAcpClient.AcpClient["Service"]["handleMcpConnect"];
     readonly handleMcpMessage: EffectAcpClient.AcpClient["Service"]["handleMcpMessage"];
     readonly handleMcpDisconnect: EffectAcpClient.AcpClient["Service"]["handleMcpDisconnect"];
-    readonly nativeMcpToolExposure?: Effect.Effect<"deferred" | undefined>;
     /** Absent before the first session setup and on runtimes that do not track it. */
     readonly mcpTransport?: Effect.Effect<AcpSessionMcpTransport | undefined>;
     readonly handleMcpNotification: EffectAcpClient.AcpClient["Service"]["handleMcpNotification"];
@@ -407,9 +393,8 @@ const awaitPromptQueued = (prompt: AcpActivePrompt) =>
 
 export const ACP_USAGE_PROMPT_META_KEY = "hobotnica/usagePromptId";
 
-export const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
+export const make = Effect.fn("AcpSessionRuntime.make")(function* (
   options: RuntimeOptions,
-  certifiedTransports: ReadonlyMap<string, ReadonlySet<AcpMcpTransport>>,
 ): Effect.fn.Return<
   AcpSessionRuntime["Service"],
   EffectAcpErrors.AcpError,
@@ -1402,7 +1387,6 @@ export const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
     return yield* effect;
   });
 
-  let nativeMcpToolExposure: "deferred" | undefined;
   let mcpTransport: AcpSessionMcpTransport | undefined;
   // Committed only once the session setup that attached it succeeds, so a failed load, resume,
   // or fork leaves the active session's transport as it was.
@@ -1432,41 +1416,12 @@ export const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
         : mcpCapabilities?.http === true && httpServers.length > 0
           ? "http"
           : "stdio";
-    const deferred =
-      privateProcess?.spawnCommand.shell === false &&
-      NodePath.isAbsolute(privateProcess.spawnCommand.command) &&
-      certifiedTransports.get(privateProcess.spawnCommand.command)?.has(transport) === true;
-    nativeMcpToolExposure = deferred && transport === "acp" ? "deferred" : undefined;
     if (transport === "acp") return attached("acp", acpServers);
-    const servers =
-      transport === "http"
-        ? httpServers
-        : (activationOptions?.mcpServers ?? options.mcpServers ?? []);
     return attached(
       transport,
-      servers.map((server) => {
-        if (server.name !== MCP_SERVER_ID) return server;
-        if (transport === "stdio" && isStdioMcpServer(server)) {
-          return {
-            ...server,
-            env: [
-              ...(server.env ?? []).filter(({ name }) => name !== ACP_MCP_TOOL_EXPOSURE_ENV),
-              { name: ACP_MCP_TOOL_EXPOSURE_ENV, value: deferred ? "deferred" : "eager" },
-            ],
-          };
-        }
-        return transport === "http" && isHttpMcpServer(server)
-          ? {
-              ...server,
-              headers: [
-                ...server.headers.filter(
-                  ({ name }) => name.toLowerCase() !== MCP_TOOL_EXPOSURE_HEADER,
-                ),
-                ...(deferred ? [{ name: MCP_TOOL_EXPOSURE_HEADER, value: "deferred" }] : []),
-              ],
-            }
-          : server;
-      }),
+      transport === "http"
+        ? httpServers
+        : (activationOptions?.mcpServers ?? options.mcpServers ?? []),
     );
   };
 
@@ -1783,7 +1738,6 @@ export const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
     handleMcpMessage: acp.handleMcpMessage,
     handleMcpDisconnect: acp.handleMcpDisconnect,
     handleMcpNotification: acp.handleMcpNotification,
-    nativeMcpToolExposure: Effect.sync(() => nativeMcpToolExposure),
     mcpTransport: Effect.sync(() => mcpTransport),
     handleReadTextFile: acp.handleReadTextFile,
     handleWriteTextFile: acp.handleWriteTextFile,
@@ -2183,9 +2137,6 @@ export const makeRuntime = Effect.fn("AcpSessionRuntime.make")(function* (
       ensureConnected.pipe(Effect.andThen(acp.raw.notify(method, payload))),
   } satisfies AcpSessionRuntime["Service"];
 });
-
-export const make = (options: RuntimeOptions) =>
-  makeRuntime(options, certifiedDeferredMcpTransports);
 
 export const layer = (
   options: RuntimeOptions,

@@ -523,7 +523,6 @@ export function makeClaudeQuery(ctx: ClaudeSessionContext) {
       openedPermissionModeReported: false,
       receivedInit: false,
       checkMcpSignIns: false,
-      capabilities: new Set(),
       claudeCodeVersion: undefined,
       permissionMode: queryOptions.permissionMode,
       stopping: false,
@@ -572,7 +571,6 @@ export function makeClaudeQuery(ctx: ClaudeSessionContext) {
               context.openedPermissionMode = message.permissionMode ?? context.openedPermissionMode;
               context.openedPermissionModeReported = message.permissionMode !== undefined;
               context.receivedInit = true;
-              context.capabilities = new Set(message.capabilities ?? []);
               context.claudeCodeVersion = message.claude_code_version;
             }
             if (message.type === "system" && message.subtype === "init") {

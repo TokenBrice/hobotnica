@@ -23,10 +23,8 @@ import {
   type OrchestrationV2ProviderCapabilities,
   type OrchestrationV2ProviderFailure,
 } from "@hobotnica/contracts";
-import {
-  AcpRegistryAdapterV2Driver,
-  makeAcpRegistryAdapterV2,
-} from "@hobotnica/provider-acp-registry/testing";
+import { makeAcpRegistryAdapterV2 } from "@hobotnica/provider-acp-registry/testing";
+import { AcpRegistrySettings } from "@hobotnica/provider-acp-registry/settings";
 import * as AcpRegistryRuntimeCoordinator from "@hobotnica/provider-acp-registry/server/AcpRegistryRuntimeCoordinator";
 import * as AcpRegistrySupport from "@hobotnica/provider-acp-registry/server/AcpRegistrySupport";
 import * as AcpSessionRuntime from "@hobotnica/provider-acp/server/AcpSessionRuntime";
@@ -1204,9 +1202,7 @@ const layerAcpDriverServices = Layer.mergeAll(
   TestProviderHost.layer({ runBackgroundWork: false }),
 ).pipe(Layer.provideMerge(layerNodePlatform));
 
-const decodeAcpRegistrySettings = Schema.decodeUnknownEffect(
-  AcpRegistryAdapterV2Driver.configSchema,
-);
+const decodeAcpRegistrySettings = Schema.decodeUnknownEffect(AcpRegistrySettings);
 
 /** Builds the production adapter of an ACP-family driver over the parity agent at `agentPath`. */
 const makeAcpFamilyAdapter = Effect.fnUntraced(function* (

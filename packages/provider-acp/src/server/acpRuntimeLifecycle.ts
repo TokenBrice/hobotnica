@@ -328,7 +328,6 @@ export function makeAcpRuntimeLifecycleOps(ctx: AcpSessionContext) {
             yield* ctx.ops.awaitAdmittedNativeResponses;
             yield* ctx.ops.wireAcpRuntimeHandlers(replacementRuntime, replacementGeneration, {
               sessionUpdates: false,
-              terminals: false,
               mcp: false,
               scope: replacementScope,
             });
@@ -348,8 +347,6 @@ export function makeAcpRuntimeLifecycleOps(ctx: AcpSessionContext) {
             ctx.cell.runtimeMcpBridge = replacementMcpBridge;
             ctx.cell.openAgentRequests = replacementAgentRequests;
             yield* Ref.set(runtimeCallbackGeneration, replacementGeneration);
-            ctx.ops.prepareTerminalEnvironment(yield* readMcpContext(threadId), started.sessionId);
-            yield* ctx.ops.wireAcpRuntimeTerminalHandlers(replacementRuntime);
             yield* commitSessionState(started);
             while (true) {
               const buffered = stagedSessionUpdates.splice(0, stagedSessionUpdates.length);
@@ -405,7 +402,6 @@ export function makeAcpRuntimeLifecycleOps(ctx: AcpSessionContext) {
     threadId: ThreadId | null,
     candidate: AcpSessionRuntime.AcpSessionRuntimeStartResult,
   ) {
-    ctx.ops.rememberTerminalEnvironment(candidate.sessionId, yield* readMcpContext(threadId));
     yield* Ref.set(runtimeRestartRequired, false);
     yield* Ref.set(activeSessionId, candidate.sessionId);
     yield* ctx.ops.setActiveSessionSetup(candidate);

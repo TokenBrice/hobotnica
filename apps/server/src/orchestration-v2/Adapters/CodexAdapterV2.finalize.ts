@@ -1,4 +1,4 @@
-import { strongNativeRef } from "@hobotnica/provider-core/server/itemEnvelope";
+import { emitItemArtifacts, strongNativeRef } from "@hobotnica/provider-core/server/itemEnvelope";
 import { completeCodexTurnTokenUsage } from "../../provider/CodexTurnTokenUsage.ts";
 import type { OrchestrationV2ProviderTurn } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
@@ -298,16 +298,7 @@ export const makeCodexFinalize = (ctx: CodexSessionContext) => {
             status: unfinishedToolStatus,
             updatedAt: input.completedAt,
           });
-          yield* ops.emitProviderEvent({
-            type: "node.updated",
-            driver: CODEX_PROVIDER,
-            node: artifacts.node,
-          });
-          yield* ops.emitProviderEvent({
-            type: "turn_item.updated",
-            driver: CODEX_PROVIDER,
-            turnItem: artifacts.turnItem,
-          });
+          yield* emitItemArtifacts(ops.emitProviderEvent, CODEX_PROVIDER, artifacts);
         }
         input.context.runningWebSearchItems.clear();
         yield* ops.terminalizeRunningDynamicTools(

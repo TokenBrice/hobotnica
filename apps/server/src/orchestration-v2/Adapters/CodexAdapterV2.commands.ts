@@ -1,4 +1,5 @@
 import {
+  emitItemArtifacts,
   providerItemEnvelope,
   providerItemIds,
 } from "@hobotnica/provider-core/server/itemEnvelope";
@@ -207,16 +208,7 @@ export const makeCodexCommands = (ctx: CodexSessionContext) => {
           input: tracked.command,
           ...(tracked.aggregatedOutput === undefined ? {} : { output: tracked.aggregatedOutput }),
         };
-        yield* ops.emitProviderEvent({
-          type: "node.updated",
-          driver: CODEX_PROVIDER,
-          node,
-        });
-        yield* ops.emitProviderEvent({
-          type: "turn_item.updated",
-          driver: CODEX_PROVIDER,
-          turnItem,
-        });
+        yield* emitItemArtifacts(ops.emitProviderEvent, CODEX_PROVIDER, { node, turnItem });
       }
     },
   );

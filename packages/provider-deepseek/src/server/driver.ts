@@ -18,9 +18,6 @@ import {
 } from "@hobotnica/provider-core/server/snapshotSettings";
 import { unsupportedTextGeneration } from "@hobotnica/provider-core/server/textGeneration";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
-import * as Path from "effect/Path";
-import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -56,15 +53,10 @@ const create = Effect.fn("DeepSeekDriver.create")(
     const { instanceId, displayName, accentColor, enabled } = input;
     const config = { ...input.config, enabled };
     const { paths } = yield* ProviderHost.ProviderHost;
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
     const modelCatalog = yield* ModelCatalog.ModelCatalog;
     const catalog = modelCatalog.bundled(driverKind);
     const offline = deepSeekOfflineModels(catalog);
     const live = yield* SubscriptionRef.make<ReadonlyArray<ServerProviderModel>>(offline);
-    const executable = yield* Ref.make<
-      { readonly realpath: string; readonly version: string } | undefined
-    >(undefined);
     const location = enabled
       ? yield* prepareDeepSeekHome({ ...paths, instanceId, dshHomePath: config.dshHomePath })
       : undefined;
@@ -85,7 +77,6 @@ const create = Effect.fn("DeepSeekDriver.create")(
       nativeLogging,
       onSessionConfigurationUpdate: (options) =>
         SubscriptionRef.update(live, (current) => deepSeekLiveModels(options, current, offline)),
-      probedExecutable: Ref.get(executable),
       contextWindow: (slug) => {
         const decoded = decodeContextWindow(
           catalog?.models.find((entry) => entry.slug === slug)?.profileAdapter,
@@ -109,16 +100,6 @@ const create = Effect.fn("DeepSeekDriver.create")(
         ...environment,
         DSH_HOME: location.home,
       });
-      const realpath =
-        probe.version === null || probeBinary !== command || !path.isAbsolute(probeBinary)
-          ? undefined
-          : yield* fs.realPath(probeBinary).pipe(Effect.orElseSucceed(() => undefined));
-      yield* Ref.set(
-        executable,
-        realpath === undefined || probe.version === null
-          ? undefined
-          : { realpath, version: probe.version },
-      );
       return stampIdentity(
         yield* deepSeekSnapshot(config, yield* SubscriptionRef.get(live), probe),
       );

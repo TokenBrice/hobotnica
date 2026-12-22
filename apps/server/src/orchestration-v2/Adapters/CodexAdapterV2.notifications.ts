@@ -1,6 +1,6 @@
 // @effect-diagnostics effectFnOpportunity:off -- keep the moved server callbacks untraced.
 /* oxlint-disable hobotnica/prefer-effect-fn -- keep the moved server callbacks untraced. */
-import { strongNativeRef } from "@hobotnica/provider-core/server/itemEnvelope";
+import { emitItemArtifacts, strongNativeRef } from "@hobotnica/provider-core/server/itemEnvelope";
 import { accumulateCodexTurnTokenUsage } from "../../provider/CodexTurnTokenUsage.ts";
 import { codexRateLimitsToUpdate, mergeCodexRateLimits } from "../../provider/codexUsageLimits.ts";
 import type { OrchestrationV2ProviderRetry } from "@hobotnica/contracts";
@@ -154,30 +154,14 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
         status: codexPlanStepStatus(step.status),
       }));
       const explanation = trimText(payload.explanation);
-      const artifacts = yield* ops.buildTodoListArtifacts({
+      const artifacts = yield* ops.buildPlanArtifacts({
         context,
         nativeItemId: `turn-plan:${payload.turnId}`,
-        status: "active",
         // Each update is a complete snapshot; nothing later completes the item.
         completed: true,
-        ...(explanation === undefined ? {} : { explanation }),
-        steps,
+        content: { kind: "todo_list", steps, explanation },
       });
-      yield* ops.emitProviderEvent({
-        type: "node.updated",
-        driver: CODEX_PROVIDER,
-        node: artifacts.node,
-      });
-      yield* ops.emitProviderEvent({
-        type: "plan.updated",
-        driver: CODEX_PROVIDER,
-        plan: artifacts.plan,
-      });
-      yield* ops.emitProviderEvent({
-        type: "turn_item.updated",
-        driver: CODEX_PROVIDER,
-        turnItem: artifacts.turnItem,
-      });
+      yield* emitItemArtifacts(ops.emitProviderEvent, CODEX_PROVIDER, artifacts);
     }).pipe(Effect.orDie);
 
   const onRateLimitsUpdated: CodexOps["onRateLimitsUpdated"] = (payload) =>
@@ -622,16 +606,7 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
           });
         }
         const artifacts = yield* ops.buildCommandExecutionArtifacts(context, payload.item);
-        yield* ops.emitProviderEvent({
-          type: "node.updated",
-          driver: CODEX_PROVIDER,
-          node: artifacts.node,
-        });
-        yield* ops.emitProviderEvent({
-          type: "turn_item.updated",
-          driver: CODEX_PROVIDER,
-          turnItem: artifacts.turnItem,
-        });
+        yield* emitItemArtifacts(ops.emitProviderEvent, CODEX_PROVIDER, artifacts);
         yield* ops.reportSubagentProgress(context, payload.item.command);
         return;
       }
@@ -641,16 +616,7 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
           yield* ops.trackRunningDynamicTool(payload.turnId, payload.item);
         }
         const artifacts = yield* ops.buildDynamicToolArtifacts(context, payload.item);
-        yield* ops.emitProviderEvent({
-          type: "node.updated",
-          driver: CODEX_PROVIDER,
-          node: artifacts.node,
-        });
-        yield* ops.emitProviderEvent({
-          type: "turn_item.updated",
-          driver: CODEX_PROVIDER,
-          turnItem: artifacts.turnItem,
-        });
+        yield* emitItemArtifacts(ops.emitProviderEvent, CODEX_PROVIDER, artifacts);
         if (artifacts.turnItem.type === "dynamic_tool") {
           yield* ops.reportSubagentProgress(
             context,
@@ -670,16 +636,7 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
         item: payload.item,
         status: "running",
       });
-      yield* ops.emitProviderEvent({
-        type: "node.updated",
-        driver: CODEX_PROVIDER,
-        node: artifacts.node,
-      });
-      yield* ops.emitProviderEvent({
-        type: "turn_item.updated",
-        driver: CODEX_PROVIDER,
-        turnItem: artifacts.turnItem,
-      });
+      yield* emitItemArtifacts(ops.emitProviderEvent, CODEX_PROVIDER, artifacts);
     }).pipe(Effect.orDie, withRegisteredTurn(payload.turnId));
 
   // Child lifecycle updates and commands routed after settlement carry their own target.
@@ -831,16 +788,7 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
           return;
         }
         const artifacts = yield* ops.buildDynamicToolArtifacts(context, payload.item);
-        yield* ops.emitProviderEvent({
-          type: "node.updated",
-          driver: CODEX_PROVIDER,
-          node: artifacts.node,
-        });
-        yield* ops.emitProviderEvent({
-          type: "turn_item.updated",
-          driver: CODEX_PROVIDER,
-          turnItem: artifacts.turnItem,
-        });
+        yield* emitItemArtifacts(ops.emitProviderEvent, CODEX_PROVIDER, artifacts);
         if (settled) {
           yield* ops.releaseSettledTurnIfIdle(payload.turnId);
         }
@@ -853,16 +801,7 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
         if (artifacts === null) {
           return;
         }
-        yield* ops.emitProviderEvent({
-          type: "node.updated",
-          driver: CODEX_PROVIDER,
-          node: artifacts.node,
-        });
-        yield* ops.emitProviderEvent({
-          type: "turn_item.updated",
-          driver: CODEX_PROVIDER,
-          turnItem: artifacts.turnItem,
-        });
+        yield* emitItemArtifacts(ops.emitProviderEvent, CODEX_PROVIDER, artifacts);
         return;
       }
 
@@ -873,16 +812,7 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
           item: payload.item,
           status: "completed",
         });
-        yield* ops.emitProviderEvent({
-          type: "node.updated",
-          driver: CODEX_PROVIDER,
-          node: artifacts.node,
-        });
-        yield* ops.emitProviderEvent({
-          type: "turn_item.updated",
-          driver: CODEX_PROVIDER,
-          turnItem: artifacts.turnItem,
-        });
+        yield* emitItemArtifacts(ops.emitProviderEvent, CODEX_PROVIDER, artifacts);
         return;
       }
 
@@ -975,16 +905,7 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
             options: (question.options ?? []).map((label) => ({ label, description: "" })),
           })),
         });
-        yield* ops.emitProviderEvent({
-          type: "node.updated",
-          driver: CODEX_PROVIDER,
-          node: artifacts.node,
-        });
-        yield* ops.emitProviderEvent({
-          type: "turn_item.updated",
-          driver: CODEX_PROVIDER,
-          turnItem: artifacts.turnItem,
-        });
+        yield* emitItemArtifacts(ops.emitProviderEvent, CODEX_PROVIDER, artifacts);
         yield* ops.emitProviderEvent({
           type: "runtime_request.updated",
           driver: CODEX_PROVIDER,

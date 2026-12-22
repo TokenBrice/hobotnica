@@ -1,3 +1,4 @@
+import { emitClaudeNotice } from "./ClaudeAdapterV2.notice.ts";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import type {
@@ -5,6 +6,7 @@ import type {
   ClaudeApprovalResponse,
   ActiveClaudeTurnContext,
   ClaudeLiveQueryContext,
+  PendingClaudeRuntimeRequest,
 } from "./ClaudeAdapterV2.types.ts";
 import type {
   ProviderApprovalOption,
@@ -26,6 +28,7 @@ import {
 } from "./claudeRuntimePolicy.ts";
 import * as Option from "effect/Option";
 import {
+  claudeItemPlacement,
   isClaudeProviderContinuationTurn,
   requiresClaudeApproval,
 } from "./ClaudeAdapterV2.turn.ts";
@@ -39,7 +42,10 @@ import {
   permissionResultFromDecision,
   claudeMcpElicitationAcceptance,
 } from "./claudeToolProjection.ts";
-import { strongNativeRef } from "@hobotnica/provider-core/server/itemEnvelope";
+import {
+  runtimeRequestArtifacts,
+  strongNativeRef,
+} from "@hobotnica/provider-core/server/itemEnvelope";
 import type {
   CanUseTool,
   PermissionResult,
@@ -66,19 +72,19 @@ import {
   CLAUDE_RESUME_COMPACTION_NEVER_ANSWER,
 } from "@hobotnica/shared/claudeCompaction";
 
-export const awaitClaudeApprovalDecision = Effect.fn("awaitClaudeApprovalDecision")(function* (
-  decision: Deferred.Deferred<ClaudeApprovalResponse>,
+/** The SDK aborts `signal` when Claude withdraws the request, which then settles as `onAbort`. */
+export const awaitClaudeAnswer = Effect.fn("awaitClaudeAnswer")(function* <A>(
+  answer: Deferred.Deferred<A>,
   signal: AbortSignal,
+  onAbort: A,
 ) {
-  const cancellation = Effect.callback<ClaudeApprovalResponse>((resume) => {
-    const abort = () => resume(Effect.succeed({ decision: "cancel" }));
+  const cancellation = Effect.callback<A>((resume) => {
+    const abort = () => resume(Effect.succeed(onAbort));
     signal.addEventListener("abort", abort, { once: true });
-    if (signal.aborted) {
-      abort();
-    }
+    if (signal.aborted) abort();
     return Effect.sync(() => signal.removeEventListener("abort", abort));
   });
-  return yield* Effect.raceFirst(Deferred.await(decision), cancellation);
+  return yield* Effect.raceFirst(Deferred.await(answer), cancellation);
 });
 
 // MCP servers such as Computer Use ask on every call and expect the client to
@@ -90,21 +96,8 @@ const CLAUDE_MCP_ELICITATION_OPTIONS: ReadonlyArray<ProviderApprovalOption> = [
   { decision: "accept", label: "Approve" },
 ];
 
-const awaitClaudeUserInputAnswers = Effect.fn("awaitClaudeUserInputAnswers")(function* (
-  answers: Deferred.Deferred<ProviderUserInputAnswers>,
-  signal: AbortSignal,
-) {
-  const cancellation = Effect.callback<ProviderUserInputAnswers>((resume) => {
-    const abort = () => resume(Effect.succeed({}));
-    signal.addEventListener("abort", abort, { once: true });
-    if (signal.aborted) abort();
-    return Effect.sync(() => signal.removeEventListener("abort", abort));
-  });
-  return yield* Effect.raceFirst(Deferred.await(answers), cancellation);
-});
-
 export function makeClaudePermissionPolicy(ctx: ClaudeSessionContext) {
-  const { resolveBypassAvailability, announcedAutoFallbacks, idAllocator } = ctx.adapter;
+  const { resolveBypassAvailability, announcedAutoFallbacks } = ctx.adapter;
   const { clearedNativeSessions } = ctx.state;
 
   const queryPolicyForTurn = Effect.fnUntraced(function* (
@@ -167,39 +160,10 @@ export function makeClaudePermissionPolicy(ctx: ClaudeSessionContext) {
     const availability = yield* resolveBypassAvailability(turn.input.runtimePolicy.cwd).pipe(
       Effect.option,
     );
-    const notice = claudeAutoModeUnavailableNotice(
-      Option.getOrUndefined(availability)?.autoDisabledBy,
-    );
-    const nativeItemId = `auto-mode-unavailable:${turn.providerTurnId}`;
-    const now = yield* DateTime.now;
-    yield* ctx.ops.emitProviderEvent({
-      type: "turn_item.updated",
-      driver: CLAUDE_PROVIDER,
-      turnItem: {
-        id: idAllocator.derive.turnItemFromProviderItem({
-          driver: CLAUDE_PROVIDER,
-          nativeItemId,
-        }),
-        threadId: turn.input.threadId,
-        runId: turn.input.runId,
-        nodeId: turn.input.rootNodeId,
-        providerThreadId: turn.input.providerThread.id,
-        providerTurnId: turn.providerTurnId,
-        nativeItemRef: {
-          driver: CLAUDE_PROVIDER,
-          nativeId: nativeItemId,
-          strength: "weak",
-        },
-        parentItemId: null,
-        ordinal: yield* ctx.ops.resolveItemOrdinal(turn, nativeItemId),
-        type: "system_notice",
-        status: "completed",
-        title: notice,
-        message: notice,
-        startedAt: now,
-        completedAt: now,
-        updatedAt: now,
-      },
+    yield* emitClaudeNotice(ctx, turn, {
+      nativeItemId: `auto-mode-unavailable:${turn.providerTurnId}`,
+      title: claudeAutoModeUnavailableNotice(Option.getOrUndefined(availability)?.autoDisabledBy),
+      at: yield* DateTime.now,
     });
   });
 
@@ -244,36 +208,24 @@ export function makeClaudeRequestArtifacts(ctx: ClaudeSessionContext) {
       input.context,
       `${input.nativeItemId}:approval:${input.nativeRequestId}`,
     );
-    const nativeItemRef = strongNativeRef(CLAUDE_PROVIDER, input.nativeRequestId);
-    const node: OrchestrationV2ExecutionNode = {
-      id: nodeId,
-      threadId: input.context.input.threadId,
-      runId: input.context.input.runId,
-      parentNodeId:
-        input.parentNodeId ??
-        idAllocator.derive.nodeFromProviderItem({
-          driver: CLAUDE_PROVIDER,
-          nativeItemId: input.nativeItemId,
-        }),
-      rootNodeId: input.context.input.rootNodeId,
-      kind: input.questions === undefined ? "approval_request" : "user_input_request",
-      status: "waiting",
-      countsForRun: false,
-      providerThreadId: input.context.input.providerThread.id,
-      providerTurnId: input.context.providerTurnId,
-      nativeItemRef,
-      runtimeRequestId: requestId,
-      checkpointScopeId: null,
-      startedAt: createdAt,
-      completedAt: null,
-    };
-    const request: OrchestrationV2RuntimeRequest = {
-      id: requestId,
+    const nativeRequestRef = strongNativeRef(CLAUDE_PROVIDER, input.nativeRequestId);
+    const { node, request, turnItemFields } = runtimeRequestArtifacts({
+      placement: {
+        ...claudeItemPlacement(input.context),
+        parentNodeId:
+          input.parentNodeId ??
+          idAllocator.derive.nodeFromProviderItem({
+            driver: CLAUDE_PROVIDER,
+            nativeItemId: input.nativeItemId,
+          }),
+      },
+      requestId,
       nodeId,
-      providerTurnId: input.context.providerTurnId,
-      nativeRequestRef: strongNativeRef(CLAUDE_PROVIDER, input.nativeRequestId),
-      kind: input.requestKind,
-      status: "pending",
+      turnItemId: idAllocator.derive.approvalTurnItem({ requestId }),
+      nodeKind: input.questions === undefined ? "approval_request" : "user_input_request",
+      requestKind: input.requestKind,
+      nativeItemRef: nativeRequestRef,
+      nativeRequestRef,
       responseCapability: {
         type: "live",
         providerSessionId,
@@ -281,24 +233,11 @@ export function makeClaudeRequestArtifacts(ctx: ClaudeSessionContext) {
           ? { supportsFeedback: true }
           : {}),
       },
-      createdAt,
-      resolvedAt: null,
-    };
-    const turnItem: OrchestrationV2TurnItem = {
-      id: idAllocator.derive.approvalTurnItem({ requestId }),
-      threadId: input.context.input.threadId,
-      runId: input.context.input.runId,
-      nodeId,
-      providerThreadId: input.context.input.providerThread.id,
-      providerTurnId: input.context.providerTurnId,
-      nativeItemRef,
-      parentItemId: null,
       ordinal,
-      status: "waiting",
-      title: null,
-      startedAt: createdAt,
-      completedAt: null,
-      updatedAt: createdAt,
+      createdAt,
+    });
+    const turnItem: OrchestrationV2TurnItem = {
+      ...turnItemFields,
       ...(input.questions === undefined
         ? {
             type: "approval_request" as const,
@@ -388,6 +327,36 @@ export function makeClaudePermissionCallbacks(ctx: ClaudeSessionContext) {
     runPromise,
     mcpElicitationSessionGrants,
   } = ctx.state;
+
+  /** Shows the request and waits for its answer, or for Claude to withdraw it. */
+  const awaitRequestAnswer = Effect.fnUntraced(function* <A>(
+    {
+      node,
+      request,
+      turnItem,
+    }: Effect.Success<ReturnType<ClaudeOps["buildApprovalRequestArtifacts"]>>,
+    pending: PendingClaudeRuntimeRequest,
+    answer: Deferred.Deferred<A>,
+    signal: AbortSignal,
+    onAbort: A,
+  ) {
+    const requestId = String(request.id);
+    yield* pendingRuntimeRequests.register(requestId, pending);
+    yield* ctx.ops.emitProviderEvent({ type: "node.updated", driver: CLAUDE_PROVIDER, node });
+    yield* ctx.ops.emitProviderEvent({
+      type: "runtime_request.updated",
+      driver: CLAUDE_PROVIDER,
+      runtimeRequest: request,
+    });
+    yield* ctx.ops.emitProviderEvent({
+      type: "turn_item.updated",
+      driver: CLAUDE_PROVIDER,
+      turnItem,
+    });
+    return yield* awaitClaudeAnswer(answer, signal, onAbort).pipe(
+      Effect.ensuring(pendingRuntimeRequests.unregister(requestId)),
+    );
+  });
 
   const canUseToolEffect = Effect.fn("ClaudeAdapterV2.canUseTool")(function* (
     toolName: Parameters<CanUseTool>[0],
@@ -479,34 +448,13 @@ export function makeClaudePermissionCallbacks(ctx: ClaudeSessionContext) {
         subagent,
       );
       const answers = yield* Deferred.make<ProviderUserInputAnswers, never>();
-      yield* pendingRuntimeRequests.register(String(artifacts.request.id), {
-        type: "user_input",
-        answers,
-      });
-      yield* Effect.all(
-        [
-          ctx.ops.emitProviderEvent({
-            type: "node.updated",
-            driver: CLAUDE_PROVIDER,
-            node: artifacts.node,
-          }),
-          ctx.ops.emitProviderEvent({
-            type: "runtime_request.updated",
-            driver: CLAUDE_PROVIDER,
-            runtimeRequest: artifacts.request,
-          }),
-          ctx.ops.emitProviderEvent({
-            type: "turn_item.updated",
-            driver: CLAUDE_PROVIDER,
-            turnItem: artifacts.turnItem,
-          }),
-        ],
-        { concurrency: 1 },
-      );
-      const resolvedAnswers = yield* awaitClaudeUserInputAnswers(
+      const resolvedAnswers = yield* awaitRequestAnswer(
+        artifacts,
+        { type: "user_input", answers },
         answers,
         callbackOptions.signal,
-      ).pipe(Effect.ensuring(pendingRuntimeRequests.unregister(String(artifacts.request.id))));
+        {},
+      );
       if (!(yield* Deferred.isDone(answers))) yield* ctx.ops.cancelWithdrawnRequest(artifacts);
       return callbackOptions.signal.aborted
         ? ({
@@ -610,36 +558,13 @@ export function makeClaudePermissionCallbacks(ctx: ClaudeSessionContext) {
       subagent,
     );
     const decision = yield* Deferred.make<ClaudeApprovalResponse, never>();
-    yield* pendingRuntimeRequests.register(String(artifacts.request.id), {
-      type: "approval",
-      requestKind,
-      decision,
-    });
-    yield* Effect.all(
-      [
-        ctx.ops.emitProviderEvent({
-          type: "node.updated",
-          driver: CLAUDE_PROVIDER,
-          node: artifacts.node,
-        }),
-        ctx.ops.emitProviderEvent({
-          type: "runtime_request.updated",
-          driver: CLAUDE_PROVIDER,
-          runtimeRequest: artifacts.request,
-        }),
-        ctx.ops.emitProviderEvent({
-          type: "turn_item.updated",
-          driver: CLAUDE_PROVIDER,
-          turnItem: artifacts.turnItem,
-        }),
-      ],
-      { concurrency: 1 },
-    );
-
-    const resolvedDecision = yield* awaitClaudeApprovalDecision(
+    const resolvedDecision = yield* awaitRequestAnswer(
+      artifacts,
+      { type: "approval", requestKind, decision },
       decision,
       callbackOptions.signal,
-    ).pipe(Effect.ensuring(pendingRuntimeRequests.unregister(String(artifacts.request.id))));
+      { decision: "cancel" },
+    );
     if (!(yield* Deferred.isDone(decision))) yield* ctx.ops.cancelWithdrawnRequest(artifacts);
 
     return permissionResultFromDecision({
@@ -719,38 +644,15 @@ export function makeClaudePermissionCallbacks(ctx: ClaudeSessionContext) {
       subagent,
     );
     const decision = yield* Deferred.make<ClaudeApprovalResponse>();
-    yield* pendingRuntimeRequests.register(String(artifacts.request.id), {
-      type: "approval",
-      requestKind: "mcp-elicitation",
-      decision,
-    });
-    yield* Effect.all(
-      [
-        ctx.ops.emitProviderEvent({
-          type: "node.updated",
-          driver: CLAUDE_PROVIDER,
-          node: artifacts.node,
-        }),
-        ctx.ops.emitProviderEvent({
-          type: "runtime_request.updated",
-          driver: CLAUDE_PROVIDER,
-          runtimeRequest: artifacts.request,
-        }),
-        ctx.ops.emitProviderEvent({
-          type: "turn_item.updated",
-          driver: CLAUDE_PROVIDER,
-          turnItem: artifacts.turnItem,
-        }),
-      ],
-      { concurrency: 1 },
-    );
-
     // Closing the query aborts the signal, so a stopped session settles
     // this as cancel and a late response finds no pending request.
-    const { decision: resolved } = yield* awaitClaudeApprovalDecision(
+    const { decision: resolved } = yield* awaitRequestAnswer(
+      artifacts,
+      { type: "approval", requestKind: "mcp-elicitation", decision },
       decision,
       callbackOptions.signal,
-    ).pipe(Effect.ensuring(pendingRuntimeRequests.unregister(String(artifacts.request.id))));
+      { decision: "cancel" },
+    );
     if (resolved === "cancel" && callbackOptions.signal.aborted) {
       const now = yield* DateTime.now;
       yield* ctx.ops.emitProviderEvent({

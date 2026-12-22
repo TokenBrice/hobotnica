@@ -13,7 +13,6 @@ import {
   type AcpToolCallState,
 } from "./runtimeModel.ts";
 import { acpChangedPathsOfToolCall, mergeAcpChangedPaths } from "./clientPolicy.ts";
-import { resolveEmbeddedTerminalContent } from "./clientTerminals.ts";
 import { textFromUnknown } from "./acpToolProjection.ts";
 import { appendToolContentText, acpSubagentStatusIsTerminal } from "./acpAdapterHelpers.ts";
 import {
@@ -50,7 +49,6 @@ export function makeAcpSessionUpdateOps(ctx: AcpSessionContext) {
     carryoverSubagents,
     activeSessionId,
     continuationRequested,
-    clientTerminals,
     advertisedCommandNames,
   } = ctx.state;
 
@@ -577,13 +575,9 @@ export function makeAcpSessionUpdateOps(ctx: AcpSessionContext) {
             sessionId: rawNotification.sessionId,
           });
         }
-        const notification =
-          clientTerminals === undefined
-            ? rawNotification
-            : resolveEmbeddedTerminalContent(rawNotification, clientTerminals.readOutputSnapshot);
-        if (notification.update.sessionUpdate === "available_commands_update") {
+        if (rawNotification.update.sessionUpdate === "available_commands_update") {
           const sessionId = rawNotification.sessionId;
-          const advertisedCommands = notification.update.availableCommands;
+          const advertisedCommands = rawNotification.update.availableCommands;
           yield* SubscriptionRef.update(advertisedCommandNames, (current) => {
             const updated = new Map(current);
             updated.set(
@@ -595,28 +589,28 @@ export function makeAcpSessionUpdateOps(ctx: AcpSessionContext) {
           yield* flavor.onAvailableCommandsUpdate?.(advertisedCommands) ?? Effect.void;
         }
         if (
-          notification.update.sessionUpdate === "config_option_update" ||
-          notification.update.sessionUpdate === "current_mode_update"
+          rawNotification.update.sessionUpdate === "config_option_update" ||
+          rawNotification.update.sessionUpdate === "current_mode_update"
         ) {
           yield* ctx.ops.publishSessionConfiguration(ctx.cell.runtime);
         }
         // Turn projection misses compactions that finish while idle or after settlement.
         if (
-          notification.update.sessionUpdate === "compaction_update" &&
-          notification.update.status === "completed"
+          rawNotification.update.sessionUpdate === "compaction_update" &&
+          rawNotification.update.status === "completed"
         ) {
           yield* ctx.ops.markSessionCompacted(
-            notification.sessionId,
-            notification.update.compactionId,
+            rawNotification.sessionId,
+            rawNotification.update.compactionId,
           );
         }
-        yield* handleSessionUpdate(notification);
+        yield* handleSessionUpdate(rawNotification);
         // A tool keeps the clock paused through projection of its terminal update.
         if (
-          notification.update.sessionUpdate === "tool_call" ||
-          notification.update.sessionUpdate === "tool_call_update"
+          rawNotification.update.sessionUpdate === "tool_call" ||
+          rawNotification.update.sessionUpdate === "tool_call_update"
         ) {
-          yield* ctx.ops.notePromptProgress(notification);
+          yield* ctx.ops.notePromptProgress(rawNotification);
         }
       },
       Effect.mapError(

@@ -1,3 +1,4 @@
+import type { planArtifacts } from "@hobotnica/provider-core/server/itemEnvelope";
 import type { assistantMessageArtifacts } from "@hobotnica/provider-core/server/itemEnvelope";
 import { makePendingRuntimeRequests } from "@hobotnica/provider-core/server/PendingRuntimeRequests";
 import type { CodexTurnTokenUsageState } from "../../provider/CodexTurnTokenUsage.ts";
@@ -12,7 +13,6 @@ import type {
   OrchestrationV2ProviderSession,
   OrchestrationV2ProviderThread,
   OrchestrationV2ProviderTurn,
-  OrchestrationV2PlanStep,
   OrchestrationV2RuntimeRequest,
   OrchestrationV2Subagent,
   OrchestrationV2TurnItem,
@@ -375,17 +375,12 @@ export interface CodexOps {
   ) => Effect.Effect<void>;
 
   readonly planDeltas: ProviderTextDeltaCoalescer;
-  readonly buildTodoListArtifacts: (input: {
+  readonly buildPlanArtifacts: (input: {
     readonly context: ActiveCodexTurnContext;
     readonly nativeItemId: string;
-    readonly status: OrchestrationV2PlanArtifact["status"];
-    readonly steps: ReadonlyArray<OrchestrationV2PlanStep>;
-    readonly explanation?: string;
-    readonly completed?: boolean;
-  }) => Effect.Effect<
-    ItemArtifacts<"todo_list"> & { readonly plan: OrchestrationV2PlanArtifact },
-    IdAllocator.IdAllocatorV2AllocationError
-  >;
+    readonly completed: boolean;
+    readonly content: Parameters<typeof planArtifacts>[0]["content"];
+  }) => Effect.Effect<ReturnType<typeof planArtifacts>, IdAllocator.IdAllocatorV2AllocationError>;
 
   readonly endSessionApprovalsOnModeChange: (context: ActiveCodexTurnContext) => void;
   readonly buildUserInputRequestArtifacts: (input: {

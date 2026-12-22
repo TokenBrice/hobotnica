@@ -1,13 +1,9 @@
 import { makeProviderTextDeltaCoalescer } from "@hobotnica/provider-core/server/textDeltaCoalescer";
 import {
-  providerItemEnvelope,
+  emitItemArtifacts,
+  planArtifacts,
   providerItemIds,
 } from "@hobotnica/provider-core/server/itemEnvelope";
-import type {
-  OrchestrationV2PlanArtifact,
-  OrchestrationV2PlanStep,
-  OrchestrationV2TurnItem,
-} from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
@@ -46,53 +42,27 @@ export function* makeCodexPlans(ctx: CodexSessionContext) {
     });
 
   // The plan coalescer builds these artifacts on every streamed update.
-  const buildProposedPlanArtifacts = Effect.fnUntraced(function* (input: {
+  const buildPlanArtifacts = Effect.fnUntraced(function* (input: {
     readonly context: ActiveCodexTurnContext;
     readonly nativeItemId: string;
-    readonly status: OrchestrationV2PlanArtifact["status"];
-    readonly markdown: string;
-    readonly completed?: boolean;
+    readonly completed: boolean;
+    readonly content: Parameters<typeof planArtifacts>[0]["content"];
   }) {
+    const { context, nativeItemId } = input;
     const updatedAt = yield* DateTime.now;
-    const completedAt = input.completed === true ? updatedAt : null;
-    const planId = yield* resolvePlanId(input.context, input.nativeItemId);
-    const { nodeId, turnItemId } = providerItemIds(idAllocator.derive, {
-      driver: CODEX_PROVIDER,
-      nativeItemId: input.nativeItemId,
-    });
-    const { ordinal, startedAt } = yield* ops.resolveItemPosition(
-      input.context,
-      input.nativeItemId,
-    );
-    const plan: OrchestrationV2PlanArtifact = {
-      id: planId,
-      threadId: input.context.projectionThreadId,
-      runId: input.context.projectionRunId,
-      nodeId,
-      kind: "proposed_plan",
-      status: input.status,
-      markdown: input.markdown,
-    };
-    const { node, turnItemFields } = providerItemEnvelope({
-      placement: codexItemPlacement(input.context),
-      nodeId,
-      turnItemId,
-      kind: "plan",
-      status: input.completed === true ? "completed" : "running",
-      nativeItemRef: codexNativeItemRef(input.nativeItemId),
-      ordinal,
-      startedAt,
-      completedAt,
+    const planId = yield* resolvePlanId(context, nativeItemId);
+    return planArtifacts({
+      placement: codexItemPlacement(context),
+      ids: providerItemIds(idAllocator.derive, { driver: CODEX_PROVIDER, nativeItemId }),
+      planId,
+      // A finished proposal stays active until Implement consumes it.
+      planStatus: "active",
+      content: input.content,
+      completed: input.completed,
+      nativeItemRef: codexNativeItemRef(nativeItemId),
+      ...(yield* ops.resolveItemPosition(context, nativeItemId)),
       updatedAt,
     });
-    const turnItem: OrchestrationV2TurnItem = {
-      ...turnItemFields,
-      type: "proposed_plan",
-      planId,
-      markdown: input.markdown,
-      streaming: input.completed !== true,
-    };
-    return { node, plan, turnItem };
   });
 
   const planDeltas = yield* makeProviderTextDeltaCoalescer({
@@ -105,87 +75,18 @@ export function* makeCodexPlans(ctx: CodexSessionContext) {
         const interrupted = (yield* Ref.get(terminalizedNonCompletedNativeTurns)).has(
           update.turnId,
         );
-        const artifacts = yield* buildProposedPlanArtifacts({
+        const artifacts = yield* buildPlanArtifacts({
           context: resolved.context,
           nativeItemId: update.itemId,
-          // A finished proposal stays active until Implement consumes it.
-          status: "active",
-          markdown: update.text,
           completed: update.completed && !interrupted,
+          content: { kind: "proposed_plan", markdown: update.text },
         });
-        yield* ops.emitProviderEvent({
-          type: "node.updated",
-          driver: CODEX_PROVIDER,
-          node: artifacts.node,
-        });
-        yield* ops.emitProviderEvent({
-          type: "plan.updated",
-          driver: CODEX_PROVIDER,
-          plan: artifacts.plan,
-        });
-        yield* ops.emitProviderEvent({
-          type: "turn_item.updated",
-          driver: CODEX_PROVIDER,
-          turnItem: artifacts.turnItem,
-        });
+        yield* emitItemArtifacts(ops.emitProviderEvent, CODEX_PROVIDER, artifacts);
       }, Effect.orDie),
   });
 
-  const buildTodoListArtifacts = Effect.fn("CodexAdapterV2.buildTodoListArtifacts")(
-    function* (input: {
-      readonly context: ActiveCodexTurnContext;
-      readonly nativeItemId: string;
-      readonly status: OrchestrationV2PlanArtifact["status"];
-      readonly steps: ReadonlyArray<OrchestrationV2PlanStep>;
-      readonly explanation?: string;
-      readonly completed?: boolean;
-    }) {
-      const updatedAt = yield* DateTime.now;
-      const completedAt = input.completed === true ? updatedAt : null;
-      const planId = yield* resolvePlanId(input.context, input.nativeItemId);
-      const { nodeId, turnItemId } = providerItemIds(idAllocator.derive, {
-        driver: CODEX_PROVIDER,
-        nativeItemId: input.nativeItemId,
-      });
-      const { ordinal, startedAt } = yield* ops.resolveItemPosition(
-        input.context,
-        input.nativeItemId,
-      );
-      const plan: OrchestrationV2PlanArtifact = {
-        id: planId,
-        threadId: input.context.projectionThreadId,
-        runId: input.context.projectionRunId,
-        nodeId,
-        kind: "todo_list",
-        status: input.status,
-        steps: [...input.steps],
-        ...(input.explanation === undefined ? {} : { explanation: input.explanation }),
-      };
-      const { node, turnItemFields } = providerItemEnvelope({
-        placement: codexItemPlacement(input.context),
-        nodeId,
-        turnItemId,
-        kind: "todo_list",
-        status: input.completed === true ? "completed" : "running",
-        nativeItemRef: codexNativeItemRef(input.nativeItemId),
-        ordinal,
-        startedAt,
-        completedAt,
-        updatedAt,
-      });
-      const turnItem: OrchestrationV2TurnItem = {
-        ...turnItemFields,
-        type: "todo_list",
-        planId,
-        steps: [...input.steps],
-        ...(input.explanation === undefined ? {} : { explanation: input.explanation }),
-      };
-      return { node, plan, turnItem };
-    },
-  );
-
-  return { planDeltas, buildTodoListArtifacts } satisfies Pick<
+  return { planDeltas, buildPlanArtifacts } satisfies Pick<
     CodexOps,
-    "planDeltas" | "buildTodoListArtifacts"
+    "planDeltas" | "buildPlanArtifacts"
   >;
 }

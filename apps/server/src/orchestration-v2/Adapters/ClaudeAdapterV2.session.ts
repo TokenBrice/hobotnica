@@ -487,11 +487,6 @@ export interface ClaudeOps {
     liveQuery: ClaudeLiveQueryContext,
     context: ActiveClaudeTurnContext,
   ) => Effect.Effect<void>;
-  readonly captureClaudeMcpApp: (input: {
-    readonly liveQuery: ClaudeLiveQueryContext;
-    readonly toolCall: ActiveClaudeToolCall;
-    readonly output: ClaudeNativeToolOutput;
-  }) => Effect.Effect<undefined>;
   readonly settleToolCall: (input: {
     readonly context: ActiveClaudeTurnContext | null;
     readonly toolCall: ActiveClaudeToolCall;
