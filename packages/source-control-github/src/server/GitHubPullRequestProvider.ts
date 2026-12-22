@@ -10,6 +10,7 @@ import type {
 } from "@hobotnica/contracts";
 
 import * as SourceControlRateLimit from "@hobotnica/source-control-core/server/SourceControlRateLimit";
+import { gitHubFailure, MISSING_CREDENTIAL } from "./gitHubFailures.ts";
 import * as GitHubPullRequestApi from "./GitHubPullRequestApi.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import type { GitHubPullRequestApiError } from "./gitHubPullRequestApiErrors.ts";
@@ -77,10 +78,9 @@ const CAPABILITIES: PullRequestCapabilities = {
 };
 
 const UNAVAILABLE_REQUIREMENT = {
-  missing:
-    "No GitHub credential on the server. Set GH_TOKEN, or install the GitHub CLI (https://cli.github.com/) and run `gh auth login`.",
+  missing: MISSING_CREDENTIAL,
   unauthenticated:
-    "GitHub has no working credential for this host. Run `gh auth login`, or check the account and hosts in Settings → Source control & issues.",
+    "GitHub has no working credential for this host. Check the saved token, app sign-in, account and hosts in Settings → Source control & issues, or the server's GH_TOKEN or gh login.",
 };
 
 /**
@@ -122,22 +122,17 @@ export function gitHubViewerPermissions(
 
 function gitHubProviderFailure(error: GitHubPullRequestApiError): PullRequestProviderFailure {
   switch (error._tag) {
-    case "ServerSettingsError":
-      return { reason: "failed" };
     case "GitHubCliMissingError":
-      return { reason: "missing-tool" };
     case "GitHubNotSignedInError":
     case "GitHubHostDisabledError":
     case "SettingsSecretUnresolvedError":
-    case "GitHubApiAuthenticationError":
-      return { reason: "unauthenticated" };
     case "GitHubApiRateLimitError":
-      return {
-        reason: "rate-limited",
-        ...(error.retryAt === undefined ? {} : { retryAt: error.retryAt }),
-      };
-    case "SourceControlRateLimitPausedError":
-      return { reason: "rate-limited", retryAt: error.retryAt };
+    case "SourceControlRateLimitPausedError": {
+      const { detail: _detail, ...failure } = gitHubFailure(error);
+      return failure;
+    }
+    case "GitHubApiAuthenticationError":
+      return { reason: "unauthenticated", accessHint: error.message };
     case "GitHubApiResponseError":
       return {
         reason:

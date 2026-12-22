@@ -643,6 +643,33 @@ describe("GitHubRest", () => {
     }).pipe(Effect.provide(layer));
   });
 
+  it.effect.each([
+    ["settings", "Replace or remove it in Settings"],
+    ["app", "Sign in again in Settings"],
+    ["env", "server's environment token"],
+    ["gh", "gh auth login --hostname github.com"],
+  ] as const)("names the refused %s credential and how to replace it", ([source, remedy]) => {
+    const { layer } = harness(() => new Response(null, { status: 401 }));
+    return Effect.gen(function* () {
+      const api = yield* GitHubRest.GitHubRest;
+      const error = yield* Effect.flip(
+        api.rest({ host: "github.com", operation: "user", path: "user" }),
+      ).pipe(
+        Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
+          host: "github.com",
+          token: Redacted.make("pinned"),
+          credentialFingerprint: "github.com:pinned",
+          source,
+        }),
+      );
+      expect(error).toMatchObject({ _tag: "GitHubApiAuthenticationError", credential: source });
+      expect(error.message).toContain(remedy);
+      if (source === "settings" || source === "app") {
+        expect(error.message).not.toContain("gh auth login");
+      }
+    }).pipe(Effect.provide(layer));
+  });
+
   it.effect("refuses to send a pinned credential to another host", () => {
     const { layer, requests } = harness(() => json({}));
     return Effect.gen(function* () {

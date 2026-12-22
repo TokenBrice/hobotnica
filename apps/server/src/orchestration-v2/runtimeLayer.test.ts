@@ -66,7 +66,7 @@ import {
   createPendingAttachmentId,
   resolveAttachmentPath,
 } from "../attachmentStore.ts";
-import * as GitWorkflow from "../git/GitWorkflowService.ts";
+import { mockGit } from "../testUtils/mockGit.ts";
 import * as ServerConfig from "../config.ts";
 import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
@@ -78,8 +78,6 @@ import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts
 import * as ModelManifestTestkit from "../provider/ModelManifest.testkit.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import type { ProviderInstance } from "@hobotnica/provider-core/server/driver";
-import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
-import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as EffectWorker from "./EffectWorker.ts";
@@ -138,14 +136,8 @@ const modelSelection = {
 } satisfies ModelSelection;
 const alternateInstanceId = ProviderInstanceId.make("codex_alternate");
 
-const layerVcsDriverRegistryTest = VcsDriverRegistry.layer.pipe(
-  Layer.provide(VcsProcess.layer),
-  Layer.provide(layerServerConfig),
-  Layer.provide(layerPlatformTest),
-);
-
-const layerGitWorkflowTest = Layer.merge(
-  Layer.mock(GitWorkflow.GitWorkflowService)({
+const layerGitTest = Layer.merge(
+  mockGit({
     pruneWorktrees: () => Effect.void,
     createWorktree: () => Effect.succeed({} as never),
   }),
@@ -394,11 +386,10 @@ const makeLayerTest = (
     Layer.provide(McpSessionRegistryTestkit.layer),
     Layer.provide(McpProviderSessions.layer),
     Layer.provideMerge(sqliteLayer),
-    Layer.provide(layerVcsDriverRegistryTest),
     Layer.provideMerge(layerServerConfig),
     Layer.provide(settings),
     Layer.provide(providers),
-    Layer.provide(layerGitWorkflowTest),
+    Layer.provide(layerGitTest),
     Layer.provide(layerProjectServiceTest),
     Layer.provideMerge(layerPlatformTest),
   );
@@ -444,12 +435,11 @@ const layerProjectDeletionTest = Layer.mergeAll(
   Layer.provide(McpSessionRegistryTestkit.layer),
   Layer.provide(McpProviderSessions.layer),
   Layer.provide(SqliteTestkit.layerMemory),
-  Layer.provide(layerVcsDriverRegistryTest),
   // Exposed so tests can reach the attachments directory that resource cleanup removes from.
   Layer.provideMerge(layerServerConfig),
   Layer.provide(ServerSettings.layerTest()),
   Layer.provide(layerTestProviderInstanceRegistry),
-  Layer.provide(layerGitWorkflowTest),
+  Layer.provide(layerGitTest),
   Layer.provideMerge(layerPlatformTest),
 );
 
@@ -1102,11 +1092,10 @@ const layerSharedApplicationDataPlaneTest = Layer.mergeAll(
   Layer.provide(McpSessionRegistryTestkit.layer),
   Layer.provide(McpProviderSessions.layer),
   Layer.provideMerge(SqliteTestkit.layerMemory),
-  Layer.provide(layerVcsDriverRegistryTest),
   Layer.provide(layerServerConfig),
   Layer.provide(ServerSettings.layerTest()),
   Layer.provide(layerTestProviderInstanceRegistry),
-  Layer.provide(layerGitWorkflowTest),
+  Layer.provide(layerGitTest),
   Layer.provide(layerPlatformTest),
 );
 
@@ -13670,7 +13659,6 @@ const layerQueueResumeDisabledInstanceTest = Layer.mergeAll(
   Layer.provide(McpSessionRegistryTestkit.layer),
   Layer.provide(McpProviderSessions.layer),
   Layer.provide(SqliteTestkit.layerMemory),
-  Layer.provide(layerVcsDriverRegistryTest),
   Layer.provide(layerServerConfig),
   Layer.provide(
     ServerSettings.layerTest({
@@ -13685,7 +13673,7 @@ const layerQueueResumeDisabledInstanceTest = Layer.mergeAll(
     }),
   ),
   Layer.provide(layerTestProviderInstanceRegistry),
-  Layer.provide(layerGitWorkflowTest),
+  Layer.provide(layerGitTest),
   Layer.provide(layerProjectServiceTest),
   Layer.provide(layerPlatformTest),
 );

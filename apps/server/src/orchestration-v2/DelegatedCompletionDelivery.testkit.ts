@@ -33,8 +33,6 @@ import type { ProviderInstance } from "@hobotnica/provider-core/server/driver";
 import * as ModelManifestTestkit from "../provider/ModelManifest.testkit.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
-import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -70,12 +68,6 @@ export const modelSelection = {
   instanceId: ProviderInstanceId.make("codex"),
   model: "gpt-5.4",
 } satisfies ModelSelection;
-
-const layerVcsDriverRegistryTest = VcsDriverRegistry.layer.pipe(
-  Layer.provide(VcsProcess.layer),
-  Layer.provide(layerServerConfig),
-  Layer.provide(layerPlatformTest),
-);
 
 export const driver = ProviderDriverKind.make("codex");
 const orchestrationAdapter = makeStubAdapter(
@@ -162,7 +154,6 @@ export function layerOrchestratorOverSql(
     Layer.provide(McpSessionRegistryTestkit.layer),
     Layer.provide(McpProviderSessions.layer),
     Layer.provide(layerLifecycleOracle),
-    Layer.provide(layerVcsDriverRegistryTest),
     Layer.provide(layerServerConfig),
     Layer.provide(ServerSettings.layerTest()),
     Layer.provide(layerTestProviderInstanceRegistry),

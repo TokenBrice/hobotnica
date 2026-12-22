@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Metric from "effect/Metric";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
@@ -15,7 +16,9 @@ import * as TestClock from "effect/testing/TestClock";
 import { ChildProcessSpawner } from "effect/process";
 
 import { VcsProcessExitError, VcsProcessSpawnError } from "@hobotnica/contracts";
+import { gitCommandDuration, gitCommandsTotal } from "../observability/Metrics.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import { layerNodePlatform } from "../testUtils/layers.ts";
 import * as VcsProcess from "./VcsProcess.ts";
 
 const encodeExitError = Schema.encodeEffect(Schema.fromJsonString(VcsProcessExitError));
@@ -469,3 +472,114 @@ describe("VcsProcess.run", () => {
     }).pipe(provideLive),
   );
 });
+
+const gitCommandCount = (outcome: string) =>
+  Metric.value(
+    Metric.withAttributes(gitCommandsTotal, [
+      ["operation", "other"],
+      ["outcome", outcome],
+    ]),
+  ).pipe(Effect.map((state) => state.count));
+
+const gitCommandTiming = Metric.value(
+  Metric.withAttributes(gitCommandDuration, [["operation", "other"]]),
+);
+
+// Keep VcsProcess's exit classification; replace only the subprocess and its clock.
+const makeMeteredProcess = Effect.fn("test.makeMeteredProcess")(function* (exitCode: number) {
+  return yield* VcsProcess.make.pipe(
+    Effect.provideService(ProcessRunner.ProcessRunner, {
+      run: () =>
+        TestClock.adjust("250 millis").pipe(
+          Effect.as({
+            code: ChildProcessSpawner.ExitCode(exitCode),
+            stdout: "git output",
+            stderr: exitCode === 0 ? "" : "fatal: test failure",
+            timedOut: false,
+            stdoutTruncated: false,
+            stderrTruncated: false,
+            stdoutInvalidUtf8: false,
+            stderrInvalidUtf8: false,
+          }),
+        ),
+    }),
+  );
+});
+
+it.effect("VcsProcess meters each git command once", () =>
+  Effect.gen(function* () {
+    const process = yield* makeMeteredProcess(0);
+
+    const result = yield* process.run(baseInput);
+    yield* process.run({ ...baseInput, cwd: "/another-repo" });
+
+    assert.strictEqual(result.stdout, "git output");
+    assert.strictEqual(yield* gitCommandCount("success"), 2);
+    assert.strictEqual(yield* gitCommandCount("failure"), 0);
+    const timing = yield* gitCommandTiming;
+    assert.strictEqual(timing.count, 2);
+    assert.strictEqual(timing.sum, 500);
+  }).pipe(
+    Effect.provide(layerNodePlatform),
+    Effect.provideService(Metric.MetricRegistry, new Map()),
+  ),
+);
+
+it.effect("VcsProcess counts an allowed non-zero exit as a success", () =>
+  Effect.gen(function* () {
+    const process = yield* makeMeteredProcess(1);
+
+    const result = yield* process.run({ ...baseInput, allowNonZeroExit: true });
+
+    assert.strictEqual(result.exitCode, 1);
+    assert.strictEqual(yield* gitCommandCount("success"), 1);
+    assert.strictEqual(yield* gitCommandCount("failure"), 0);
+    const timing = yield* gitCommandTiming;
+    assert.strictEqual(timing.count, 1);
+    assert.strictEqual(timing.sum, 250);
+  }).pipe(
+    Effect.provide(layerNodePlatform),
+    Effect.provideService(Metric.MetricRegistry, new Map()),
+  ),
+);
+
+it.effect("VcsProcess counts a failed git command as a failure", () =>
+  Effect.gen(function* () {
+    const process = yield* makeMeteredProcess(128);
+
+    const error = yield* process.run(baseInput).pipe(Effect.flip);
+
+    assert.strictEqual(error._tag, "VcsProcessExitError");
+    assert.strictEqual(yield* gitCommandCount("failure"), 1);
+    assert.strictEqual(yield* gitCommandCount("success"), 0);
+    const timing = yield* gitCommandTiming;
+    assert.strictEqual(timing.count, 1);
+    assert.strictEqual(timing.sum, 250);
+  }).pipe(
+    Effect.provide(layerNodePlatform),
+    Effect.provideService(Metric.MetricRegistry, new Map()),
+  ),
+);
+
+it.effect("VcsProcess meters a cancelled git command without its operation as a label", () =>
+  Effect.gen(function* () {
+    const started = yield* Deferred.make<void>();
+    const process = yield* VcsProcess.make.pipe(
+      Effect.provideService(ProcessRunner.ProcessRunner, {
+        run: () => Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+      }),
+    );
+    const fiber = yield* process.run(baseInput).pipe(Effect.forkChild);
+    yield* Deferred.await(started);
+    yield* TestClock.adjust("250 millis");
+    yield* Fiber.interrupt(fiber);
+
+    assert.strictEqual(yield* gitCommandCount("interrupt"), 1);
+    const timing = yield* gitCommandTiming;
+    assert.strictEqual(timing.count, 1);
+    assert.strictEqual(timing.sum, 250);
+  }).pipe(
+    Effect.provide(layerNodePlatform),
+    Effect.provideService(Metric.MetricRegistry, new Map()),
+  ),
+);

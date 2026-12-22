@@ -27,7 +27,6 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "./config.ts";
 import * as GitManager from "./git/GitManager.ts";
-import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import { CodexProviderCapabilitiesV2 } from "./orchestration-v2/Adapters/codexIdentity.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
@@ -272,12 +271,6 @@ export const cleanupFixture = (
             return { sequence: 0, storedEvents: [] };
           }),
       } as unknown as ThreadManagement.ThreadManagementService["Service"]),
-      Effect.provideService(GitWorkflowService.GitWorkflowService, {
-        currentBranch: (cwd: string) =>
-          command(cwd, ["branch", "--show-current"]).pipe(
-            Effect.map((result) => result.stdout.trim() || null),
-          ),
-      } as unknown as GitWorkflowService.GitWorkflowService["Service"]),
       Effect.provideService(ProviderSessionManager.ProviderSessionManagerV2, {
         isLive: () =>
           Effect.sync(() => {

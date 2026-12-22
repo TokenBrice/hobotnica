@@ -29,8 +29,7 @@ import { SpawnExecutableResolution } from "@hobotnica/shared/shell";
 
 import * as ServerSettings from "../serverSettings.ts";
 import * as ServerConfig from "../config.ts";
-import type * as VcsDriver from "../vcs/VcsDriver.ts";
-import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as SourceControlProviderRegistry from "./SourceControlProviderRegistry.ts";
 
 const TEST_EPOCH = DateTime.makeUnsafe("1970-01-01T00:00:00.000Z");
@@ -95,7 +94,7 @@ function makeRegistry(input: {
   readonly run?: SourceControlHost.SourceControlHost["Service"]["process"]["run"];
   readonly settings?: Partial<ServerSettings.ServerSettingsService["Service"]>;
 }) {
-  const driver = {
+  const layerGit = Layer.mock(GitVcsDriver.GitVcsDriver)({
     listRemotes: () =>
       Effect.succeed({
         remotes: input.remotes.map((remote) => ({
@@ -109,7 +108,7 @@ function makeRegistry(input: {
           expiresAt: Option.none(),
         },
       }),
-  } satisfies Partial<VcsDriver.VcsDriver["Service"]>;
+  });
 
   const discovery = input.discovery ?? [claimingCli("gitlab")];
   return SourceControlProviderRegistry.makeWithProviders(
@@ -132,22 +131,7 @@ function makeRegistry(input: {
   ).pipe(
     Effect.provide(
       Layer.mergeAll(
-        Layer.mock(VcsDriverRegistry.VcsDriverRegistry)({
-          resolve: () =>
-            Effect.succeed({
-              repository: {
-                kind: "git",
-                rootPath: "/repo",
-                metadataPath: null,
-                freshness: {
-                  source: "live-local" as const,
-                  observedAt: TEST_EPOCH,
-                  expiresAt: Option.none(),
-                },
-              },
-              driver: driver as unknown as VcsDriver.VcsDriver["Service"],
-            }),
-        }),
+        layerGit,
         TestSourceControlHost.layer({
           process: {
             run: input.run ?? (() => Effect.succeed(TestSourceControlHost.processOutput(""))),

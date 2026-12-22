@@ -35,18 +35,7 @@ const unexpectedGit = (operation: string) => () =>
 
 const failingGit: Git = {
   execute: unexpectedGit("execute"),
-  resolveCommit: unexpectedGit("resolveCommit"),
-  remotes: unexpectedGit("remotes"),
-  readConfigValue: unexpectedGit("readConfigValue"),
-  resolvePrimaryRemoteName: unexpectedGit("resolvePrimaryRemoteName"),
-  ensureRemote: unexpectedGit("ensureRemote"),
-  listLocalBranchNames: unexpectedGit("listLocalBranchNames"),
-  fetchRemoteBranch: unexpectedGit("fetchRemoteBranch"),
-  fetchRemoteTrackingBranch: unexpectedGit("fetchRemoteTrackingBranch"),
-  setBranchUpstream: unexpectedGit("setBranchUpstream"),
-  createBranch: unexpectedGit("createBranch"),
   writeConfigValue: unexpectedGit("writeConfigValue"),
-  switchRef: unexpectedGit("switchRef"),
 };
 
 export const layer = (

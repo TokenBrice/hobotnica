@@ -1,12 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import {
-  CommandId,
-  ProjectId,
-  ThreadId,
-  VcsProcessSpawnError,
-  VcsProcessTimeoutError,
-} from "@hobotnica/contracts";
+import { CommandId, GitCommandError, ProjectId, ThreadId } from "@hobotnica/contracts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -21,15 +15,11 @@ import { ChildProcessSpawner } from "effect/process";
 import * as Scope from "effect/Scope";
 
 import * as ServerConfig from "../config.ts";
-import * as GitManager from "../git/GitManager.ts";
-import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
 import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
-import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
 import * as ProjectFaviconResolver from "./ProjectFaviconResolver.ts";
@@ -37,12 +27,6 @@ import * as ProjectService from "./ProjectService.ts";
 import * as RepositoryIdentityResolver from "./RepositoryIdentityResolver.ts";
 import * as ManagedProjectFolders from "./ManagedProjectFolders.ts";
 import { layerNodePlatform } from "../testUtils/layers.ts";
-
-const layerGitWorkflow = (vcsProcess?: Layer.Layer<VcsProcess.VcsProcess>) =>
-  GitWorkflow.layer.pipe(
-    Layer.provide(VcsDriverRegistry.layer.pipe(Layer.provide(vcsProcess ?? VcsProcess.layer))),
-    Layer.provide(Layer.mock(GitManager.GitManager)({})),
-  );
 
 const layerEnrichment = ProjectEnrichmentService.layer.pipe(
   Layer.provide(
@@ -58,10 +42,27 @@ const layerEnrichment = ProjectEnrichmentService.layer.pipe(
   ),
 );
 
-const layerRealGit = GitVcsDriver.layer.pipe(Layer.provide(VcsProcess.layer));
+const layerRealGit = GitVcsDriver.layer;
+
+const layerMissingGit = GitVcsDriver.layer.pipe(
+  Layer.provide(
+    Layer.succeed(
+      ChildProcessSpawner.ChildProcessSpawner,
+      ChildProcessSpawner.make(() =>
+        Effect.fail(
+          PlatformError.systemError({
+            _tag: "NotFound",
+            module: "ChildProcess",
+            method: "spawn",
+            syscall: "spawn git",
+          }),
+        ),
+      ),
+    ),
+  ),
+);
 
 interface HarnessOptions {
-  readonly vcsProcess?: Layer.Layer<VcsProcess.VcsProcess>;
   readonly git?: typeof layerRealGit;
   readonly projects?: (
     real: ProjectService.ProjectService["Service"],
@@ -81,7 +82,6 @@ const layer = (baseDir: string, options?: HarnessOptions) =>
     Layer.provideMerge(RuntimeLayer.layerProjectService),
     Layer.provideMerge(layerEnrichment),
     Layer.provideMerge(WorkspacePaths.layer),
-    Layer.provideMerge(layerGitWorkflow(options?.vcsProcess)),
     Layer.provideMerge(options?.git ?? layerRealGit),
     Layer.provideMerge(SqliteTestkit.layerMemory),
     Layer.provideMerge(ServerSettings.layerTest()),
@@ -160,22 +160,7 @@ it.effect("offers a Scratch folder when Git is not installed", () =>
         assert.equal(yield* requireRoot, path.resolve(baseDir, "scratch"));
       }),
     {
-      vcsProcess: Layer.succeed(VcsProcess.VcsProcess, {
-        run: (input) =>
-          Effect.fail(
-            new VcsProcessSpawnError({
-              operation: input.operation,
-              command: input.command,
-              cwd: input.cwd,
-              cause: PlatformError.systemError({
-                _tag: "NotFound",
-                module: "ChildProcess",
-                method: "spawn",
-                syscall: `spawn ${input.command}`,
-              }),
-            }),
-          ),
-      }),
+      git: layerMissingGit,
     },
   ),
 );
@@ -190,27 +175,28 @@ it.effect("offers the Scratch folder once a Git check that timed out is asked ag
         assert.equal(yield* requireRoot, path.resolve(baseDir, "scratch"));
       }),
     {
-      vcsProcess: Layer.effect(
-        VcsProcess.VcsProcess,
-        Effect.map(VcsProcess.make, (real) => {
+      git: Layer.effect(
+        GitVcsDriver.GitVcsDriver,
+        Effect.map(GitVcsDriver.make, (real) => {
           let timedOut = false;
-          return VcsProcess.VcsProcess.of({
-            run: (input) =>
+          return GitVcsDriver.GitVcsDriver.of({
+            ...real,
+            repositoryRoot: (cwd) =>
               Effect.suspend(() => {
-                if (timedOut) return real.run(input);
+                if (timedOut) return real.repositoryRoot(cwd);
                 timedOut = true;
                 return Effect.fail(
-                  new VcsProcessTimeoutError({
-                    operation: input.operation,
-                    command: input.command,
-                    cwd: input.cwd,
-                    timeoutMs: 5_000,
+                  new GitCommandError({
+                    operation: "GitVcsDriver.detectRepository",
+                    command: "git",
+                    cwd,
+                    detail: "Git command timed out.",
                   }),
                 );
               }),
           });
         }),
-      ).pipe(Layer.provide(ProcessRunner.layer), Layer.provide(layerNodePlatform)),
+      ),
     },
   ),
 );
@@ -540,23 +526,7 @@ it.effect("says Git is not installed when a named project cannot start Git", () 
         );
       }),
     {
-      git: GitVcsDriver.layer.pipe(
-        Layer.provide(
-          Layer.succeed(
-            ChildProcessSpawner.ChildProcessSpawner,
-            ChildProcessSpawner.make(() =>
-              Effect.fail(
-                PlatformError.systemError({
-                  _tag: "NotFound",
-                  module: "ChildProcess",
-                  method: "spawn",
-                  syscall: "spawn git",
-                }),
-              ),
-            ),
-          ),
-        ),
-      ),
+      git: layerMissingGit,
     },
   ),
 );

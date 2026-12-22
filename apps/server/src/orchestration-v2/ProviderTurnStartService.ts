@@ -32,7 +32,8 @@ import {
   withFreshTurnStartReservation,
   withWorkspaceLease,
 } from "../workspace/workspaceLease.ts";
-import type * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import type * as GitManager from "../git/GitManager.ts";
+import type * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as WorktreeSetupRunner from "../project/WorktreeSetupRunner.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
@@ -123,7 +124,8 @@ export const layer: Layer.Layer<
   | Path.Path
   | ServerConfig.ServerConfig
   | ServerSettings.ServerSettingsService
-  | GitWorkflowService.GitWorkflowService
+  | GitManager.GitManager
+  | GitVcsDriver.GitVcsDriver
   | ProjectService.ProjectService
   | WorktreeSetupRunner.WorktreeSetupRunner
   | ProviderAuthService.ProviderAuthService

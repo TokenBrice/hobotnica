@@ -57,7 +57,7 @@ import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as DashboardUsageCache from "./provider/DashboardUsageCache.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as LocalAuth from "./security/LocalAuth.ts";
-import * as GitWorkflowService from "./git/GitWorkflowService.ts";
+import { mockGit } from "./testUtils/mockGit.ts";
 import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import {
@@ -1048,7 +1048,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(CommandOutputHub.CommandOutputHub)({}),
   ThreadViewers.layer,
   Layer.mock(BackgroundPolicy.BackgroundPolicy)({}),
-  Layer.mock(GitWorkflowService.GitWorkflowService)({}),
+  mockGit({}),
   Layer.mock(Orchestrator.OrchestratorV2)({}),
   Layer.mock(ProjectFaviconResolver.ProjectFaviconResolver)({}),
   Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({}),

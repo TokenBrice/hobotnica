@@ -4,7 +4,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
-import type { VcsRef } from "@hobotnica/contracts";
+import type { VcsListRefsResult, VcsRef } from "@hobotnica/contracts";
 import { dedupeRemoteBranchesWithLocalMatches } from "@hobotnica/shared/git";
 import {
   parseRemoteNames,
@@ -47,6 +47,14 @@ interface GitRefsSnapshot {
   readonly hasPrimaryRemote: boolean;
   readonly worktreeStamp: string | null;
 }
+
+export const NON_REPOSITORY_REFS: VcsListRefsResult = {
+  refs: [],
+  isRepo: false,
+  hasPrimaryRemote: false,
+  nextCursor: null,
+  totalCount: 0,
+};
 
 export const makeRefs = Effect.fnUntraced(function* ({ ctx, ops }: GitVcsDriverCoreSession) {
   const { path, fileSystem } = ctx;
@@ -380,15 +388,7 @@ export const makeRefs = Effect.fnUntraced(function* ({ ctx, ops }: GitVcsDriverC
               isMissingGitCwdError(error) ? Effect.succeed(null) : Effect.fail(error),
           }),
         );
-      if (repositoryPaths === null) {
-        return {
-          refs: [],
-          isRepo: false,
-          hasPrimaryRemote: false,
-          nextCursor: null,
-          totalCount: 0,
-        };
-      }
+      if (repositoryPaths === null) return NON_REPOSITORY_REFS;
 
       // Both caches outlive a checkout made outside Hobotnica, so this checkout's branch is read
       // on every call and replaces whatever the cached snapshot claims for it.

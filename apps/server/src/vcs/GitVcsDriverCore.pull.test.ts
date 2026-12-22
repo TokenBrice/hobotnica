@@ -83,7 +83,7 @@ describe("pullCurrentBranch", () => {
     };
   });
 
-  it.effect("bounds a non-interactive automatic fetch without blocking a branch switch", () =>
+  it.effect("bounds a non-interactive automatic fetch without blocking a branch rename", () =>
     Effect.gen(function* () {
       const { cwd, initialBranch } = yield* cloneBehindRemote;
       const oid = yield* git(cwd, ["rev-parse", "HEAD"]);
@@ -115,7 +115,8 @@ describe("pullCurrentBranch", () => {
       assert.equal(env?.GIT_TERMINAL_PROMPT, "0");
       assert.equal(env?.SSH_ASKPASS, "");
       assert.equal(env?.SSH_ASKPASS_REQUIRE, "never");
-      assert.equal((yield* driver.switchRef({ cwd, refName: "other" })).refName, "other");
+      const renamed = yield* driver.renameBranch({ cwd, oldBranch: "other", newBranch: "renamed" });
+      assert.equal(renamed.branch, "renamed");
       yield* TestClock.adjust("299 seconds");
       assert.isFalse(yield* Deferred.isDone(cancelled));
       yield* TestClock.adjust("1 second");

@@ -1,17 +1,12 @@
 import * as Context from "effect/Context";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import { ChildProcessSpawner } from "effect/process";
 
 import {
   GitCommandError,
-  VcsProcessExitError,
+  type VcsListRemotesResult,
   type ProjectFileName,
-  type VcsSwitchRefInput,
-  type VcsSwitchRefResult,
   type VcsCreateWorktreeInput,
   type VcsCreateWorktreeResult,
   type VcsListRefsInput,
@@ -21,10 +16,8 @@ import {
   type VcsStatusResult,
   type WorktreeSubmodules,
 } from "@hobotnica/contracts";
-import { isMissingExecutable } from "@hobotnica/source-control-core/server/discovery";
 import { makeGitVcsDriverCore } from "./GitVcsDriverCore.ts";
-import * as VcsDriver from "./VcsDriver.ts";
-import * as VcsProcess from "./VcsProcess.ts";
+import { NON_REPOSITORY_REFS } from "./GitVcsDriverCore.refs.ts";
 
 export { PushHooksUnapprovedError } from "./GitVcsDriverCore.failures.ts";
 export {
@@ -139,9 +132,18 @@ export interface CreateWorktreeOptions {
   readonly worktreesDirectory?: string;
 }
 
-export interface GitDeleteLocalBranchInput {
+/** `metadataPath` is the common Git directory, relative to the cwd asked about when Git says so. */
+export interface GitRepositoryLocation {
+  readonly rootPath: string;
+  readonly metadataPath: string | null;
+}
+
+export interface GitRefInput {
   readonly cwd: string;
   readonly refName: string;
+}
+
+export interface GitDeleteLocalBranchInput extends GitRefInput {
   readonly force?: boolean;
 }
 
@@ -181,19 +183,6 @@ export interface GitResolveCommitResult {
   commitSha: string;
 }
 
-export interface GitEnsureRemoteInput {
-  cwd: string;
-  preferredName: string;
-  url: string;
-}
-
-export interface GitFetchRemoteBranchInput {
-  cwd: string;
-  remoteName: string;
-  remoteBranch: string;
-  localBranch: string;
-}
-
 export interface GitFetchRemoteTrackingBranchInput {
   cwd: string;
   remoteName: string;
@@ -231,12 +220,6 @@ export interface GitFetchWorktreeBaseCommitInput {
   refName: string;
 }
 
-export interface GitCreateBranchInput {
-  readonly cwd: string;
-  readonly branch: string;
-  readonly startPoint: string;
-}
-
 export interface GitWriteConfigValueInput {
   readonly cwd: string;
   readonly key: string;
@@ -246,13 +229,6 @@ export interface GitWriteConfigValueInput {
 export interface GitWorktreeBaseRemote {
   remoteName: string;
   branchName: string;
-}
-
-export interface GitSetBranchUpstreamInput {
-  cwd: string;
-  branch: string;
-  remoteName: string;
-  remoteBranch: string;
 }
 
 export interface GitRemoteStatusOptions {
@@ -284,6 +260,20 @@ export class GitVcsDriver extends Context.Service<
   GitVcsDriver,
   {
     readonly execute: (input: ExecuteGitInput) => Effect.Effect<ExecuteGitResult, GitCommandError>;
+    /** The root of cwd's repository, cached. Null outside one and for one Git cannot read. */
+    readonly repositoryRoot: (cwd: string) => Effect.Effect<string | null, GitCommandError>;
+    /** Uncached, and fails where `repositoryRoot` reads an unreadable repository as none. */
+    readonly detectRepository: (
+      cwd: string,
+    ) => Effect.Effect<GitRepositoryLocation | null, GitCommandError>;
+    readonly listRemotes: (cwd: string) => Effect.Effect<VcsListRemotesResult, GitCommandError>;
+    /** The checkout's own HEAD file, inside a linked worktree's admin directory when there is one. */
+    readonly headPath: (cwd: string) => Effect.Effect<string | null>;
+    /** Null on a detached HEAD and outside a repository. */
+    readonly currentBranch: (cwd: string) => Effect.Effect<string | null, GitCommandError>;
+    readonly hasCommit: (input: GitRefInput) => Effect.Effect<boolean, GitCommandError>;
+    /** Whether any namespace, remotes included, has a ref of this name. */
+    readonly hasRefNamed: (input: GitRefInput) => Effect.Effect<boolean, GitCommandError>;
     readonly statusDetails: (cwd: string) => Effect.Effect<GitStatusDetails, GitCommandError>;
     readonly statusDetailsLocal: (
       cwd: string,
@@ -293,6 +283,16 @@ export class GitVcsDriver extends Context.Service<
       cwd: string,
       options?: GitRemoteStatusOptions,
     ) => Effect.Effect<GitRemoteStatusDetails, GitCommandError>;
+    /** The checked-out branch against its upstream, without fetching; null when it has none. */
+    readonly upstreamDivergence: (cwd: string) => Effect.Effect<
+      {
+        readonly refName: string;
+        readonly aheadCount: number;
+        readonly behindCount: number;
+        readonly details: GitRemoteStatusDetails;
+      } | null,
+      GitCommandError
+    >;
     /** Read the branch-picker snapshot, or just the named local branch's tip before an automatic pull. */
     readonly readStatusRefreshRefs: (
       cwd: string,
@@ -312,7 +312,6 @@ export class GitVcsDriver extends Context.Service<
     readonly pushCurrentBranch: (
       cwd: string,
       fallbackBranch: string | null,
-      options?: { readonly remoteName?: string | null },
     ) => Effect.Effect<GitPushResult, GitCommandError>;
     /** The hooks a push from `cwd` would run now; null when it would run none. */
     readonly pushHooks: (cwd: string) => Effect.Effect<PushHooks | null, GitCommandError>;
@@ -348,7 +347,6 @@ export class GitVcsDriver extends Context.Service<
     readonly resolveCommit: (
       input: GitResolveCommitInput,
     ) => Effect.Effect<GitResolveCommitResult, GitCommandError>;
-    readonly ensureRemote: (input: GitEnsureRemoteInput) => Effect.Effect<string, GitCommandError>;
     readonly resolvePrimaryRemoteName: (cwd: string) => Effect.Effect<string, GitCommandError>;
     readonly resolveDefaultBranchName: (
       cwd: string,
@@ -367,17 +365,9 @@ export class GitVcsDriver extends Context.Service<
     readonly fetchWorktreeBaseCommit: (
       input: GitFetchWorktreeBaseCommitInput & { readonly remote?: GitWorktreeBaseRemote },
     ) => Effect.Effect<GitResolveRemoteTrackingCommitResult | null, GitCommandError>;
-    readonly fetchRemoteBranch: (
-      input: GitFetchRemoteBranchInput,
-    ) => Effect.Effect<void, GitCommandError>;
     readonly fetchRemoteTrackingBranch: (
       input: GitFetchRemoteTrackingBranchInput,
     ) => Effect.Effect<void, GitCommandError>;
-    readonly setBranchUpstream: (
-      input: GitSetBranchUpstreamInput,
-    ) => Effect.Effect<void, GitCommandError>;
-    /** Tracks the start point like `git branch` does. */
-    readonly createBranch: (input: GitCreateBranchInput) => Effect.Effect<void, GitCommandError>;
     readonly writeConfigValue: (
       input: GitWriteConfigValueInput,
     ) => Effect.Effect<void, GitCommandError>;
@@ -394,252 +384,21 @@ export class GitVcsDriver extends Context.Service<
     readonly renameBranch: (
       input: GitRenameBranchInput,
     ) => Effect.Effect<GitRenameBranchResult, GitCommandError>;
-    readonly switchRef: (
-      input: VcsSwitchRefInput,
-    ) => Effect.Effect<VcsSwitchRefResult, GitCommandError>;
     /** Drops cached refs after something outside this driver changed them, such as a clone into `cwd`. */
     readonly invalidateRefs: (cwd: string) => Effect.Effect<void>;
     readonly listLocalBranchNames: (cwd: string) => Effect.Effect<string[], GitCommandError>;
   }
 >()("hobotnica/vcs/GitVcsDriver") {}
 
-const nowFreshness = Effect.fn("GitVcsDriver.nowFreshness")(function* () {
-  const now = yield* DateTime.now;
-  return {
-    source: "live-local" as const,
-    observedAt: now,
-    expiresAt: Option.none(),
-  };
-});
-
-function parseGitRemoteVerboseOutput(
-  output: string,
-): Map<string, { url?: string; pushUrl?: string }> {
-  const remotes = new Map<string, { url?: string; pushUrl?: string }>();
-  for (const line of output.split(/\r?\n/)) {
-    // Git uses a tab before the URL and one space before the direction; both can occur in URLs.
-    // Partial clones append the promisor filter, e.g. `(fetch) [blob:none]`.
-    const match = /^(\S+)\t(.+) \((fetch|push)\)(?:\s+\[[^\]]+\])?$/.exec(line);
-    if (!match) {
-      continue;
-    }
-
-    const name = match[1];
-    const url = match[2];
-    const direction = match[3];
-    if (!name || !url || !direction) {
-      continue;
-    }
-    const remote = remotes.get(name) ?? {};
-    if (direction === "fetch") {
-      remote.url = url;
-    } else {
-      remote.pushUrl = url;
-    }
-    remotes.set(name, remote);
-  }
-  return remotes;
-}
-
-// Trace output and deprecation warnings can precede Git's own message, so check every line.
-const hasStderrLine = (stderr: string, prefixes: ReadonlyArray<string>) =>
-  stderr.split("\n").some((line) => prefixes.some((prefix) => line.startsWith(prefix)));
-
-/** Operation of the error raised when Git cannot say whether a cwd is a work tree. */
-export const WORK_TREE_PROBE_OPERATION = "GitVcsDriver.probeWorkTree";
-
-const gitCommand = Effect.fn("GitVcsDriver.gitCommand")(
-  (
-    process: VcsProcess.VcsProcess["Service"],
-    operation: string,
-    cwd: string,
-    args: ReadonlyArray<string>,
-    options?: {
-      readonly stdin?: string;
-      readonly onSpawn?: () => void;
-      readonly env?: NodeJS.ProcessEnv;
-      readonly allowNonZeroExit?: boolean;
-      readonly timeoutMs?: number;
-      readonly maxOutputBytes?: number;
-      readonly outputMode?: VcsProcess.VcsProcessInput["outputMode"];
-      readonly appendTruncationMarker?: boolean;
-    },
-  ) =>
-    process.run({
-      operation,
-      command: "git",
-      args: ["-C", cwd, ...args],
-      cwd,
-      spawnCwd: globalThis.process.cwd(),
-      ...(options?.stdin !== undefined ? { stdin: options.stdin } : {}),
-      ...(options?.onSpawn !== undefined ? { onSpawn: options.onSpawn } : {}),
-      ...(options?.env !== undefined ? { env: options.env } : {}),
-      ...(options?.allowNonZeroExit !== undefined
-        ? { allowNonZeroExit: options.allowNonZeroExit }
-        : {}),
-      ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-      ...(options?.maxOutputBytes !== undefined ? { maxOutputBytes: options.maxOutputBytes } : {}),
-      ...(options?.outputMode !== undefined ? { outputMode: options.outputMode } : {}),
-      ...(options?.appendTruncationMarker !== undefined
-        ? { appendTruncationMarker: options.appendTruncationMarker }
-        : {}),
+export const make = Effect.map(makeGitVcsDriverCore(), (core) =>
+  GitVcsDriver.of({
+    ...core,
+    // Bare and unreadable repositories list no refs: the app offers only work trees.
+    listRefs: Effect.fn("GitVcsDriver.listRefs")(function* (input) {
+      if ((yield* core.repositoryRoot(input.cwd)) === null) return NON_REPOSITORY_REFS;
+      return yield* core.listRefs(input);
     }),
+  }),
 );
-
-export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* () {
-  const fileSystem = yield* FileSystem.FileSystem;
-  const vcsProcess = yield* VcsProcess.VcsProcess;
-  // Returns stdout, or null when there is no work tree. A non-repository exits 128 like a broken
-  // one, so only Git's message (pinned to the C locale) or a missing cwd tells them apart.
-  const probeWorkTree = Effect.fn("GitVcsDriver.probeWorkTree")(function* (
-    operation: string,
-    cwd: string,
-    args: ReadonlyArray<string>,
-    maxOutputBytes: number,
-  ) {
-    const result = yield* gitCommand(vcsProcess, operation, cwd, args, {
-      env: { LC_ALL: "C" },
-      allowNonZeroExit: true,
-      timeoutMs: 5_000,
-      maxOutputBytes,
-    }).pipe(Effect.catchIf(isMissingExecutable, () => Effect.succeed(null)));
-    if (result === null) return null;
-    if (result.exitCode === 0) return result.stdout;
-    // Git before 2.38 answers "false" for a bare repo, then fails on --show-toplevel.
-    // Match line prefixes only: a path inside a diagnostic may contain the same words.
-    if (
-      result.stdout.startsWith("false") ||
-      hasStderrLine(result.stderr, [
-        "fatal: not a git repository",
-        "fatal: cannot use bare repository",
-      ]) ||
-      !(yield* fileSystem.exists(cwd).pipe(Effect.orElseSucceed(() => true)))
-    ) {
-      return null;
-    }
-    return yield* new VcsProcessExitError({
-      operation: WORK_TREE_PROBE_OPERATION,
-      command: "git rev-parse",
-      cwd,
-      exitCode: result.exitCode,
-      detail: result.stderr.trim() || "git rev-parse failed",
-    });
-  });
-
-  const execute: VcsDriver.VcsDriver["Service"]["execute"] = (input) =>
-    gitCommand(vcsProcess, input.operation, input.cwd, input.args, {
-      ...(input.stdin !== undefined ? { stdin: input.stdin } : {}),
-      ...(input.onSpawn !== undefined ? { onSpawn: input.onSpawn } : {}),
-      ...(input.env !== undefined ? { env: input.env } : {}),
-      ...(input.allowNonZeroExit !== undefined ? { allowNonZeroExit: input.allowNonZeroExit } : {}),
-      ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
-      ...(input.maxOutputBytes !== undefined ? { maxOutputBytes: input.maxOutputBytes } : {}),
-      ...(input.outputMode !== undefined ? { outputMode: input.outputMode } : {}),
-      ...(input.appendTruncationMarker !== undefined
-        ? { appendTruncationMarker: input.appendTruncationMarker }
-        : {}),
-    });
-
-  const detectRepository: VcsDriver.VcsDriver["Service"]["detectRepository"] = Effect.fn(
-    "detectRepository",
-  )(function* (cwd) {
-    // One spawn answers all three; outside a work tree it exits non-zero or prints "false".
-    const stdout = yield* probeWorkTree(
-      "GitVcsDriver.detectRepository",
-      cwd,
-      ["rev-parse", "--is-inside-work-tree", "--show-toplevel", "--git-common-dir"],
-      16_384,
-    );
-    if (stdout === null) return null;
-    const lines = stdout.replace(/\n$/, "").split("\n");
-    if (lines[0]?.trim() !== "true") return null;
-    // A newline inside a path breaks the line framing; ask for each path on its own.
-    if (lines.length !== 3) {
-      const root = yield* gitCommand(vcsProcess, "GitVcsDriver.detectRepository", cwd, [
-        "rev-parse",
-        "--show-toplevel",
-      ]);
-      const gitCommonDir = yield* gitCommand(vcsProcess, "GitVcsDriver.detectRepository", cwd, [
-        "rev-parse",
-        "--git-common-dir",
-      ]).pipe(Effect.orElseSucceed(() => null));
-      return {
-        kind: "git" as const,
-        rootPath: root.stdout.replace(/\n$/, ""),
-        metadataPath: gitCommonDir?.stdout.replace(/\n$/, "") || null,
-        freshness: yield* nowFreshness(),
-      };
-    }
-
-    return {
-      kind: "git" as const,
-      rootPath: lines[1]!,
-      metadataPath: lines[2] || null,
-      freshness: yield* nowFreshness(),
-    };
-  });
-
-  const listRemotes: VcsDriver.VcsDriver["Service"]["listRemotes"] = Effect.fn("listRemotes")(
-    function* (cwd) {
-      const result = yield* gitCommand(
-        vcsProcess,
-        "GitVcsDriver.listRemotes",
-        cwd,
-        ["remote", "-v"],
-        {
-          allowNonZeroExit: true,
-          timeoutMs: 5_000,
-          maxOutputBytes: 64 * 1024,
-        },
-      );
-
-      if (result.exitCode !== 0) {
-        return yield* new VcsProcessExitError({
-          operation: "GitVcsDriver.listRemotes",
-          command: "git remote -v",
-          cwd,
-          exitCode: result.exitCode,
-          detail: result.stderr.trim() || "git remote -v failed",
-        });
-      }
-
-      const parsed = parseGitRemoteVerboseOutput(result.stdout);
-      const remotes = Array.from(parsed.entries()).flatMap(([name, remote]) => {
-        if (!remote.url) {
-          return [];
-        }
-        return [
-          {
-            name,
-            url: remote.url,
-            pushUrl: remote.pushUrl ? Option.some(remote.pushUrl) : Option.none(),
-            isPrimary: name === "origin",
-          },
-        ];
-      });
-
-      return {
-        remotes,
-        freshness: yield* nowFreshness(),
-      };
-    },
-  );
-
-  return {
-    execute,
-    detectRepository,
-    listRemotes,
-  };
-});
-
-export const makeVcsDriver = Effect.gen(function* () {
-  const driver = yield* makeVcsDriverShape();
-  return VcsDriver.VcsDriver.of(driver);
-});
-
-export const make = Effect.gen(function* () {
-  const git = yield* makeGitVcsDriverCore();
-  return GitVcsDriver.of(git);
-});
 
 export const layer = Layer.effect(GitVcsDriver, make);

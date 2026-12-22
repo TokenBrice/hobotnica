@@ -76,9 +76,6 @@ export const Background = Context.Reference<boolean>("t3/vcs/VcsProcess/Backgrou
 export const GIT_INDEX_LOCKED_DETAIL =
   "Git's index is locked. Wait for other Git operations to finish, then try again.";
 
-// Caller operations are diagnostic strings; only known labels may become metric attributes.
-const gitMetricOperations = new Set(["GitVcsDriver.detectRepository", "GitVcsDriver.listRemotes"]);
-
 /**
  * Append after inherited entries without changing argv or the user's config.
  * Windows env keys ignore case: read the last spelling of the count so command overrides win,
@@ -279,9 +276,8 @@ export const make = Effect.gen(function* () {
           withMetrics({
             counter: gitCommandsTotal,
             timer: gitCommandDuration,
-            attributes: {
-              operation: gitMetricOperations.has(input.operation) ? input.operation : "other",
-            },
+            // Caller operations are diagnostic strings, unfit for a metric label.
+            attributes: { operation: "other" },
             outcomeAttributes: (outcome) => ({
               outcome: outcome === "success" && failedExit ? "failure" : outcome,
             }),

@@ -37,7 +37,7 @@ import { PullRequestService } from "../pullRequest/PullRequestService.ts";
 import { SourceControlProviderRegistry } from "../sourceControl/SourceControlProviderRegistry.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
-import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import { mockGit, type MockedGit } from "../testUtils/mockGit.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { OrchestratorDispatchError } from "../orchestration-v2/Orchestrator.ts";
 import { OrchestratorProjectionError } from "../orchestration-v2/orchestrator/errors.ts";
@@ -135,7 +135,7 @@ const project: Project = {
 
 interface HarnessOptions {
   readonly checkoutGit?: Partial<GitVcsDriver.GitVcsDriver["Service"]>;
-  readonly git?: Partial<GitWorkflowService.GitWorkflowService["Service"]>;
+  readonly git?: Partial<MockedGit>;
   readonly thread?: ThreadFixture | null;
   readonly threadReadError?: "projection" | "dispatch";
   readonly capabilities?: ReadonlySet<McpInvocationContext.McpCapability>;
@@ -487,15 +487,13 @@ const makeHarness = (options: HarnessOptions = {}) => {
             },
           }),
     }),
-    Layer.mock(GitVcsDriver.GitVcsDriver)({
+    mockGit({
       resolvePrimaryRemoteName: () => Effect.succeed("origin"),
       resolveDefaultBranchName: () => Effect.succeed("main"),
       resolveCommit: () => Effect.succeed({ commitSha: "initial" }),
       execute: () => Effect.succeed({ stdout: "", stdoutTruncated: false } as never),
       invalidateRefs: () => Effect.void,
       ...options.checkoutGit,
-    }),
-    Layer.mock(GitWorkflowService.GitWorkflowService)({
       listRefs,
       listLocalBranchNames,
       localStatus,
@@ -504,7 +502,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
       removeWorktree,
       deleteLocalBranch,
       ...options.git,
-    } satisfies Partial<GitWorkflowService.GitWorkflowService["Service"]>),
+    }),
     Layer.mock(WorktreeSetupRunner.WorktreeSetupRunner)({
       runForThread,
       cancel: cancelSetup,
@@ -2545,8 +2543,7 @@ it.live(
         }),
         Layer.mock(ProjectService.ProjectService)({}),
         ServerSettings.layerTest(),
-        Layer.mock(GitVcsDriver.GitVcsDriver)({}),
-        Layer.mock(GitWorkflowService.GitWorkflowService)({}),
+        mockGit({}),
         Layer.mock(WorktreeSetupRunner.WorktreeSetupRunner)({
           isActive: () => Effect.succeed(false),
         }),

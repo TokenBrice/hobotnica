@@ -6,15 +6,12 @@ import {
   parseRemoteNamesInGitOrder,
   parseRemoteRefWithRemoteNames,
 } from "../git/remoteRefs.ts";
-import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
 import { gitCommandContext } from "./GitVcsDriverCore.failures.ts";
 import {
   parseDefaultBranchFromRemoteHeadRef,
-  parseRemoteFetchUrls,
   parseUpstreamRefByFirstSeparator,
   parseUpstreamRefWithRemoteNames,
-  sanitizeRemoteName,
 } from "./GitVcsDriverCore.parsing.ts";
 import type { GitVcsDriverCoreOps, GitVcsDriverCoreSession } from "./GitVcsDriverCore.session.ts";
 
@@ -269,98 +266,6 @@ export function makeRemotes({ ops }: GitVcsDriverCoreSession) {
     Effect.orElseSucceed(() => false),
   );
 
-  const ensureRemote: GitVcsDriver.GitVcsDriver["Service"]["ensureRemote"] = Effect.fn(
-    "ensureRemote",
-  )(function* (input) {
-    const preferredName = sanitizeRemoteName(input.preferredName);
-    const normalizedTargetUrl = sourceControlDefinitions.repositoryKeyFromRemote(input.url);
-    const listRemoteFetchUrls = ops
-      .runGitStdout("GitVcsDriver.ensureRemote.listRemoteUrls", input.cwd, ["remote", "-v"])
-      .pipe(Effect.map((stdout) => parseRemoteFetchUrls(stdout)));
-    const findMatchingRemote = (remoteFetchUrls: Map<string, string>) =>
-      Array.from(remoteFetchUrls.entries()).find(
-        ([, remoteUrl]) =>
-          sourceControlDefinitions.repositoryKeyFromRemote(remoteUrl) === normalizedTargetUrl,
-      )?.[0];
-
-    const remoteFetchUrls = yield* listRemoteFetchUrls;
-    const existing = findMatchingRemote(remoteFetchUrls);
-    if (existing !== undefined) return existing;
-
-    let remoteName = preferredName;
-    let suffix = 1;
-    while (remoteFetchUrls.has(remoteName)) {
-      remoteName = `${preferredName}-${suffix}`;
-      suffix += 1;
-    }
-
-    return yield* ops
-      .executeGitWithStableDiagnostics(
-        "GitVcsDriver.ensureRemote.add",
-        input.cwd,
-        ["remote", "add", "--", remoteName, input.url],
-        { writesSharedConfig: true },
-      )
-      .pipe(
-        ops.retryWhileConfigLocked,
-        Effect.as(remoteName),
-        // A parallel launch for the same fork may have added it since the listing above.
-        Effect.catch((error) =>
-          listRemoteFetchUrls.pipe(
-            Effect.flatMap((current) => {
-              const added = findMatchingRemote(current);
-              return added === undefined ? Effect.fail(error) : Effect.succeed(added);
-            }),
-          ),
-        ),
-      );
-  });
-
-  const setBranchUpstream: GitVcsDriver.GitVcsDriver["Service"]["setBranchUpstream"] = Effect.fn(
-    "setBranchUpstream",
-  )(
-    function* (input) {
-      const args = [
-        "branch",
-        "--set-upstream-to",
-        `refs/remotes/${input.remoteName}/${input.remoteBranch}`,
-        "--",
-        input.branch,
-      ];
-      const result = yield* ops.executeGitWithStableDiagnostics(
-        "GitVcsDriver.setBranchUpstream",
-        input.cwd,
-        args,
-        { allowNonZeroExit: true },
-      );
-      if (result.exitCode === 0) return;
-      // Git requires a configured fetch mapping even when the tracking ref already exists. The
-      // mapping is a glob because an exact source fails every later fetch once the branch is deleted.
-      if (
-        /^fatal: cannot set up tracking information; starting point '.+' is not a branch$/m.test(
-          result.stderr,
-        )
-      ) {
-        yield* ops
-          .executeGitWithStableDiagnostics(
-            "GitVcsDriver.setBranchUpstream.addFetchMapping",
-            input.cwd,
-            [
-              "config",
-              "--add",
-              `remote.${input.remoteName}.fetch`,
-              `+refs/heads/${input.remoteBranch}*:refs/remotes/${input.remoteName}/${input.remoteBranch}*`,
-            ],
-          )
-          .pipe(ops.retryWhileConfigLocked);
-      }
-      yield* ops
-        .executeGitWithStableDiagnostics("GitVcsDriver.setBranchUpstream", input.cwd, args)
-        .pipe(ops.retryWhileConfigLocked);
-    },
-    // Keep mapping detection and both writes under the same lock across sibling worktrees.
-    (effect, input) => ops.withSharedConfigLock(input.cwd, effect),
-  );
   return {
     readCurrentUpstreamRef,
     resolveCurrentUpstream,
@@ -376,8 +281,6 @@ export function makeRemotes({ ops }: GitVcsDriverCoreSession) {
     resolvePushRemoteName,
     remoteRefContainsHead,
     pushesOnlyToFetchUrl,
-    ensureRemote,
-    setBranchUpstream,
   } satisfies Pick<
     GitVcsDriverCoreOps,
     | "readCurrentUpstreamRef"
@@ -394,7 +297,5 @@ export function makeRemotes({ ops }: GitVcsDriverCoreSession) {
     | "resolvePushRemoteName"
     | "remoteRefContainsHead"
     | "pushesOnlyToFetchUrl"
-    | "ensureRemote"
-    | "setBranchUpstream"
   >;
 }

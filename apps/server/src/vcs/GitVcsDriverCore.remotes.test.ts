@@ -3,7 +3,6 @@ import * as NodePath from "node:path";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { assert, it, describe } from "@effect/vitest";
 import * as Clock from "effect/Clock";
-import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
@@ -22,7 +21,6 @@ import {
   layerServerConfig,
   makeLayerTest,
   makeNonRepositoryHandle,
-  makeSuccessfulHandle,
   makeDriverReleasingLock,
   makeTmpDir,
   writeTextFile,
@@ -97,118 +95,6 @@ it.effect.each([
 
 it.layer(layerTest)("GitVcsDriver core integration", (it) => {
   describe("remote operations", () => {
-    it.effect("ensureRemote reuses a partial clone remote and avoids its name", () =>
-      Effect.gen(function* () {
-        const cwd = yield* makeTmpDir();
-        yield* git(cwd, ["init"]);
-        yield* git(cwd, ["remote", "add", "origin", "https://github.com/pingdotgg/t3code.git"]);
-        yield* git(cwd, ["config", "remote.origin.promisor", "true"]);
-        yield* git(cwd, ["config", "remote.origin.partialclonefilter", "blob:none"]);
-        const driver = yield* GitVcsDriver.GitVcsDriver;
-
-        const reused = yield* driver.ensureRemote({
-          cwd,
-          preferredName: "origin",
-          url: "git@github.com:pingdotgg/t3code.git",
-        });
-        assert.equal(reused, "origin");
-        const added = yield* driver.ensureRemote({
-          cwd,
-          preferredName: "origin",
-          url: "https://github.com/another-owner/t3code.git",
-        });
-        assert.equal(added, "origin-1");
-      }),
-    );
-
-    it.effect.each(["\n", "\r\n"])(
-      "ensureRemote preserves spaces in fetch URLs and reserves their names (%j)",
-      (lineEnding) =>
-        Effect.gen(function* () {
-          const cwd = yield* makeTmpDir();
-          const fetchUrl = " ../team repos/shared (fetch) [blob:none].git ";
-          const pushUrl = "../team repos/push (push).git";
-          yield* git(cwd, ["init"]);
-          yield* git(cwd, ["remote", "add", "origin", fetchUrl]);
-          yield* git(cwd, ["remote", "set-url", "--push", "origin", pushUrl]);
-          yield* git(cwd, ["config", "remote.origin.promisor", "true"]);
-          yield* git(cwd, ["config", "remote.origin.partialclonefilter", "blob:none"]);
-          const liveDriver = yield* GitVcsDriver.GitVcsDriver;
-          const listing = yield* liveDriver.execute({
-            cwd,
-            args: ["remote", "-v"],
-            operation: "test",
-          });
-          const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
-          const spawner = ChildProcessSpawner.make((command) =>
-            ChildProcess.isStandardCommand(command) &&
-            command.args[0] === "remote" &&
-            command.args[1] === "-v"
-              ? Effect.succeed(makeSuccessfulHandle(listing.stdout.replace(/\r?\n/g, lineEnding)))
-              : delegate.spawn(command),
-          );
-          const driver = yield* makeGitVcsDriverCore().pipe(
-            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-            Effect.provide(layerServerConfig),
-          );
-
-          assert.equal(
-            yield* driver.ensureRemote({ cwd, preferredName: "origin", url: fetchUrl }),
-            "origin",
-          );
-          assert.equal(
-            yield* driver.ensureRemote({ cwd, preferredName: "origin", url: pushUrl }),
-            "origin-1",
-          );
-          const fetch = yield* liveDriver.execute({
-            cwd,
-            args: ["config", "--get", "remote.origin.url"],
-            operation: "test",
-          });
-          const push = yield* liveDriver.execute({
-            cwd,
-            args: ["config", "--get", "remote.origin.pushurl"],
-            operation: "test",
-          });
-          assert.equal(fetch.stdout, `${fetchUrl}\n`);
-          assert.equal(push.stdout, `${pushUrl}\n`);
-          assert.equal(yield* git(cwd, ["config", "--get", "remote.origin-1.url"]), pushUrl);
-        }),
-    );
-
-    it.effect("ensureRemote returns the remote a parallel call added for the same URL", () =>
-      Effect.gen(function* () {
-        const cwd = yield* makeTmpDir();
-        yield* git(cwd, ["init"]);
-        // Hold the first add until both calls have listed remotes, so both decide to add.
-        let listings = 0;
-        const bothListed = yield* Deferred.make<void>();
-        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
-        const spawner = ChildProcessSpawner.make((command) =>
-          Effect.gen(function* () {
-            const args = ChildProcess.isStandardCommand(command) ? command.args.map(String) : [];
-            if (args[0] === "remote" && args[1] === "-v") {
-              listings += 1;
-              if (listings === 2) yield* Deferred.succeed(bothListed, undefined);
-            }
-            if (args[0] === "remote" && args[1] === "add") yield* Deferred.await(bothListed);
-            return yield* delegate.spawn(command);
-          }),
-        );
-        const driver = yield* makeGitVcsDriverCore().pipe(
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-          Effect.provide(layerServerConfig),
-        );
-        const input = { cwd, preferredName: "fork", url: "https://github.com/fork/t3code.git" };
-
-        const names = yield* Effect.all([driver.ensureRemote(input), driver.ensureRemote(input)], {
-          concurrency: "unbounded",
-        });
-
-        assert.deepEqual(names, ["fork", "fork"]);
-      }),
-    );
-
     it.effect("retries a config write while another process holds the config lock", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
@@ -232,101 +118,39 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
-    it.effect.each(["createWorktree", "switchRef"] as const)(
-      "tracks a remote start point once another process releases the config lock: %s",
-      (operation) =>
-        Effect.gen(function* () {
-          const cwd = yield* makeTmpDir();
-          const { initialBranch } = yield* initRepoWithCommit(cwd);
-          const remote = yield* makeTmpDir("git-remote-");
-          yield* git(remote, ["init", "--bare"]);
-          yield* git(cwd, ["remote", "add", "origin", remote]);
-          yield* git(cwd, ["push", "origin", `${initialBranch}:refs/heads/feature/tracked`]);
-          yield* git(cwd, ["fetch", "origin"]);
-          const fileSystem = yield* FileSystem.FileSystem;
-          const path = yield* Path.Path;
-          const lockPath = path.join(cwd, ".git", "config.lock");
-          yield* fileSystem.writeFileString(lockPath, "");
-          const { driver, failures } = yield* makeDriverReleasingLock(
-            (args) => args.some((arg) => arg.startsWith("--set-upstream-to")),
-            lockPath,
-          );
-
-          // The upstream retry waits on the real clock; the lock is already gone by then.
-          if (operation === "createWorktree") {
-            yield* TestClock.withLive(
-              driver.createWorktree({
-                cwd,
-                path: path.join(yield* makeTmpDir("git-worktrees-"), "tracked"),
-                refName: "origin/feature/tracked",
-                newRefName: "feature/tracked",
-              }),
-            );
-          } else {
-            const switched = yield* TestClock.withLive(
-              driver.switchRef({ cwd, refName: "origin/feature/tracked" }),
-            );
-            assert.equal(switched.refName, "feature/tracked");
-          }
-
-          assert.equal(yield* Ref.get(failures), 1);
-          assert.equal(
-            yield* git(cwd, ["rev-parse", "--abbrev-ref", "feature/tracked@{upstream}"]),
-            "origin/feature/tracked",
-          );
-        }),
-    );
-
-    it.effect("ensureRemote reuses an existing remote across ssh/https transport variants", () =>
+    it.effect("tracks a remote start point once another process releases the config lock", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
-        yield* initRepoWithCommit(cwd);
-        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        const remote = yield* makeTmpDir("git-remote-");
+        yield* git(remote, ["init", "--bare"]);
+        yield* git(cwd, ["remote", "add", "origin", remote]);
+        yield* git(cwd, ["push", "origin", `${initialBranch}:refs/heads/feature/tracked`]);
+        yield* git(cwd, ["fetch", "origin"]);
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const lockPath = path.join(cwd, ".git", "config.lock");
+        yield* fileSystem.writeFileString(lockPath, "");
+        const { driver, failures } = yield* makeDriverReleasingLock(
+          (args) => args.some((arg) => arg.startsWith("--set-upstream-to")),
+          lockPath,
+        );
 
-        yield* git(cwd, ["remote", "add", "origin", "https://github.com/pingdotgg/t3code.git"]);
+        // The upstream retry waits on the real clock; the lock is already gone by then.
+        yield* TestClock.withLive(
+          driver.createWorktree({
+            cwd,
+            path: path.join(yield* makeTmpDir("git-worktrees-"), "tracked"),
+            refName: "origin/feature/tracked",
+            newRefName: "feature/tracked",
+          }),
+        );
 
-        const reusedForSsh = yield* driver.ensureRemote({
-          cwd,
-          preferredName: "pingdotgg",
-          url: "git@github.com:pingdotgg/t3code.git",
-        });
-        assert.equal(reusedForSsh, "origin");
-
-        const reusedForSshScheme = yield* driver.ensureRemote({
-          cwd,
-          preferredName: "pingdotgg",
-          url: "ssh://git@github.com/pingdotgg/t3code",
-        });
-        assert.equal(reusedForSshScheme, "origin");
-
-        const reusedForBareSshScheme = yield* driver.ensureRemote({
-          cwd,
-          preferredName: "pingdotgg",
-          url: "ssh://github.com/pingdotgg/t3code",
-        });
-        assert.equal(reusedForBareSshScheme, "origin");
-
-        const reusedForSshPort = yield* driver.ensureRemote({
-          cwd,
-          preferredName: "pingdotgg",
-          url: "ssh://git@github.com:22/pingdotgg/t3code",
-        });
-        assert.equal(reusedForSshPort, "origin");
-
-        const reusedForSshWithPort = yield* driver.ensureRemote({
-          cwd,
-          preferredName: "pingdotgg",
-          url: "ssh://git@github.com:22/pingdotgg/t3code.git",
-        });
-        assert.equal(reusedForSshWithPort, "origin");
-
-        const addedForFork = yield* driver.ensureRemote({
-          cwd,
-          preferredName: "octocat",
-          url: "git@github.com:octocat/t3code.git",
-        });
-        assert.equal(addedForFork, "octocat");
-        assert.equal(yield* git(cwd, ["remote"]), "octocat\norigin");
+        assert.equal(yield* Ref.get(failures), 1);
+        assert.equal(
+          yield* git(cwd, ["rev-parse", "--abbrev-ref", "feature/tracked@{upstream}"]),
+          "origin/feature/tracked",
+        );
       }),
     );
   });
@@ -345,10 +169,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           yield* git(remote, ["init", "--bare"]);
           yield* git(cwd, ["remote", "add", "origin", remote]);
           yield* git(cwd, ["branch", "feature/push"]);
-          yield* (yield* GitVcsDriver.GitVcsDriver).switchRef({
-            cwd,
-            refName: "feature/push",
-          });
+          yield* git(cwd, ["checkout", "-q", "feature/push"]);
           yield* writeTextFile(cwd, "feature.txt", "feature\n");
           yield* git(cwd, ["add", "-A"]);
           yield* commitAll(cwd, "Add feature");
@@ -411,7 +232,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const { commitSha } = yield* commitAll(cwd, "Add feature");
         yield* git(cwd, ["config", "branch.autoSetupMerge", "always"]);
         yield* git(cwd, ["branch", "feature/push"]);
-        yield* driver.switchRef({ cwd, refName: "feature/push" });
+        yield* git(cwd, ["checkout", "-q", "feature/push"]);
         assert.equal(
           yield* git(cwd, ["rev-parse", "--symbolic-full-name", "@{upstream}"]),
           `refs/heads/${initialBranch}`,
@@ -443,10 +264,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         yield* git(remote, ["init", "--bare"]);
         yield* git(cwd, ["remote", "add", "origin", remote]);
         yield* git(cwd, ["branch", "feature/push"]);
-        yield* (yield* GitVcsDriver.GitVcsDriver).switchRef({
-          cwd,
-          refName: "feature/push",
-        });
+        yield* git(cwd, ["checkout", "-q", "feature/push"]);
         yield* writeTextFile(cwd, "feature.txt", "feature\n");
         yield* git(cwd, ["add", "-A"]);
         yield* commitAll(cwd, "Add feature");
@@ -1449,42 +1267,6 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         assert.notEqual(current?.digest, approved?.digest);
         assert.deepInclude(yield* push(current!.digest), { status: "pushed" });
         assert.equal(repo.hooksRun(), "edited first origin\n");
-      }),
-    );
-
-    it.effect("pushes to the requested remote instead of the primary remote", () =>
-      Effect.gen(function* () {
-        const cwd = yield* makeTmpDir();
-        const originRemote = yield* makeTmpDir("git-origin-remote-");
-        const publishRemote = yield* makeTmpDir("git-publish-remote-");
-        yield* initRepoWithCommit(cwd);
-        const driver = yield* GitVcsDriver.GitVcsDriver;
-        yield* git(cwd, ["branch", "-M", "main"]);
-        yield* git(originRemote, ["init", "--bare"]);
-        yield* git(publishRemote, ["init", "--bare"]);
-        yield* git(cwd, ["remote", "add", "origin", originRemote]);
-        yield* git(cwd, ["remote", "add", "origin-1", publishRemote]);
-
-        const pushed = yield* driver.pushCurrentBranch(cwd, null, { remoteName: "origin-1" });
-
-        assert.deepInclude(pushed, {
-          status: "pushed",
-          branch: "main",
-          upstreamBranch: "origin-1/main",
-          setUpstream: true,
-        });
-        assert.equal(
-          yield* git(publishRemote, ["--git-dir=.", "log", "-1", "--pretty=%s", "main"]),
-          "initial commit",
-        );
-        const originMain = yield* driver.execute({
-          operation: "GitVcsDriver.test.originMainMissing",
-          cwd: originRemote,
-          args: ["--git-dir=.", "show-ref", "--verify", "--quiet", "refs/heads/main"],
-          allowNonZeroExit: true,
-          timeoutMs: 10_000,
-        });
-        assert.notEqual(originMain.exitCode, 0);
       }),
     );
 

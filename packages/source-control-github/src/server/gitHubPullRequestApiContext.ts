@@ -153,11 +153,19 @@ export const makeApiContext = Effect.gen(function* () {
       const unavailable = () => new GitHubViewerLoginUnavailableError({ cwd: input.cwd });
       const host = input.host.toLowerCase();
       // A pinned credential is never handed on to another, so pick one that reaches the repository.
-      const { token, fingerprint: key } =
-        input.repository === undefined
-          ? yield* api.credential(host)
-          : yield* appAccess.credentialFor(host, input.repository);
-      const credential = { host, token, credentialFingerprint: key };
+      const {
+        token,
+        fingerprint: key,
+        source,
+      } = input.repository === undefined
+        ? yield* api.credential(host)
+        : yield* appAccess.credentialFor(host, input.repository);
+      const credential = {
+        host,
+        token,
+        credentialFingerprint: key,
+        ...(source === undefined ? {} : { source }),
+      };
       return yield* Effect.acquireUseRelease(
         Effect.sync(() => {
           const lock = identityLocks.get(key) ?? { gate: Semaphore.makeUnsafe(1), users: 0 };
@@ -222,14 +230,17 @@ export const makeApiContext = Effect.gen(function* () {
     use,
   ) =>
     captureVerifiedCredential(input).pipe(
-      Effect.flatMap(({ host, token, accountId, viewer, credentialFingerprint }) =>
-        use({ accountId, viewer, credentialFingerprint }).pipe(
-          Effect.provideService(SourceControlRateLimit.CredentialScope, credentialFingerprint),
-          Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
-            host,
-            token,
-            credentialFingerprint,
-          }),
+      Effect.flatMap(({ accountId, viewer, ...credential }) =>
+        use({
+          accountId,
+          viewer,
+          credentialFingerprint: credential.credentialFingerprint,
+        }).pipe(
+          Effect.provideService(
+            SourceControlRateLimit.CredentialScope,
+            credential.credentialFingerprint,
+          ),
+          Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, credential),
         ),
       ),
     );

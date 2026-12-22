@@ -34,7 +34,7 @@ import type * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../config.ts";
-import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import * as GitManager from "../git/GitManager.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -254,8 +254,8 @@ const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const settings = yield* ServerSettings.ServerSettingsService;
   const projects = yield* ProjectStore.ProjectStoreV2;
-  const git = yield* GitWorkflowService.GitWorkflowService;
-  const gitDriver = yield* GitVcsDriver.GitVcsDriver;
+  const gitManager = yield* GitManager.GitManager;
+  const git = yield* GitVcsDriver.GitVcsDriver;
   const store = yield* TaskFolderStore.TaskFolderStore;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const hostPlatform = yield* HostProcess.Platform;
@@ -300,7 +300,7 @@ const make = Effect.gen(function* () {
     if (gitDir === null) {
       const dotGit = path.join(repositoryPath, ".git");
       if (yield* exists(dotGit)) return dotGit;
-      return yield* gitDriver
+      return yield* git
         .execute({
           operation: "TaskFolders.commonGitDir",
           cwd: repositoryPath,
@@ -379,7 +379,7 @@ const make = Effect.gen(function* () {
     const projectRoot = path.resolve(project.workspaceRoot);
     const projectIsRepository =
       (yield* isRepository(projectRoot)) ||
-      (yield* gitDriver
+      (yield* git
         .execute({
           operation: "TaskFolders.plan",
           cwd: projectRoot,
@@ -426,8 +426,7 @@ const make = Effect.gen(function* () {
     branch: string,
   ) {
     const remote = yield* git.resolvePrimaryRemoteName(cwd).pipe(Effect.orElseSucceed(() => null));
-    const remoteDefault =
-      remote === null ? null : yield* gitDriver.resolveDefaultBranchName(cwd, remote);
+    const remoteDefault = remote === null ? null : yield* git.resolveDefaultBranchName(cwd, remote);
     const local = yield* git.currentBranch(cwd);
     for (const ref of [
       remoteDefault === null ? null : `refs/remotes/${remote}/${remoteDefault}`,
@@ -448,9 +447,9 @@ const make = Effect.gen(function* () {
   const refreshIntegrationRef = Effect.fn("TaskFolders.refreshIntegrationRef")(
     function* (cwd: string) {
       const remote = yield* git.resolvePrimaryRemoteName(cwd);
-      const remoteBranch = yield* gitDriver.resolveDefaultBranchName(cwd, remote);
+      const remoteBranch = yield* git.resolveDefaultBranchName(cwd, remote);
       if (remoteBranch === null) return;
-      yield* gitDriver.fetchRemoteTrackingBranch({ cwd, remoteName: remote, remoteBranch });
+      yield* git.fetchRemoteTrackingBranch({ cwd, remoteName: remote, remoteBranch });
     },
     (effect) => Effect.ignore(effect),
   );
@@ -574,18 +573,18 @@ const make = Effect.gen(function* () {
     expectedCommit: string,
   ) {
     const ref = `refs/heads/${branch}`;
-    const worktrees = yield* gitDriver.execute({
+    const worktrees = yield* git.execute({
       operation: "TaskFolders.deleteOwnedBranch.listWorktrees",
       cwd,
       args: ["worktree", "list", "--porcelain", "-z"],
     });
     if (worktrees.stdoutTruncated || worktrees.stdout.split("\0").includes(`branch ${ref}`)) return;
-    yield* gitDriver.execute({
+    yield* git.execute({
       operation: "TaskFolders.deleteOwnedBranch",
       cwd,
       args: ["update-ref", "--no-deref", "-d", ref, expectedCommit],
     });
-    yield* gitDriver.invalidateRefs(cwd);
+    yield* git.invalidateRefs(cwd);
   });
 
   const removeLocked = Effect.fn("TaskFolders.remove")(function* (
@@ -731,7 +730,7 @@ const make = Effect.gen(function* () {
     progress?: GitVcsDriver.CreateWorktreeProgress,
     resumeReservedBranch = false,
   ) {
-    return yield* git.createWorktree(input, {
+    return yield* gitManager.createWorktree(input, {
       resumeReservedBranch,
       progress: {
         ...progress,
@@ -829,7 +828,7 @@ const make = Effect.gen(function* () {
             return true;
           }));
         if (recoveredProject && input.projectStart.pinnedCommit !== undefined) {
-          const { commitSha } = yield* gitDriver.resolveCommit({
+          const { commitSha } = yield* git.resolveCommit({
             cwd: empty.projectPath,
             revision: "HEAD",
           });
@@ -1117,7 +1116,7 @@ const make = Effect.gen(function* () {
           allowNonZeroExit = false,
           validateStdoutRecord?: GitVcsDriver.ExecuteGitInput["validateStdoutRecord"],
         ) {
-          const result = yield* gitDriver.execute({
+          const result = yield* git.execute({
             ...(validateStdoutRecord ? { validateStdoutRecord } : {}),
             operation: "TaskFolders.cleanupMerged",
             cwd,
@@ -1693,7 +1692,7 @@ const make = Effect.gen(function* () {
               return retain(
                 `Git update-ref compare-and-delete failed for ${branchRef}: ${deleted.stderr.trim() || deleted.exitCode}`,
               );
-            yield* gitDriver.invalidateRefs(source);
+            yield* git.invalidateRefs(source);
             return { path: target, status: "removed" as const };
           }).pipe(
             Effect.catch((cause) =>

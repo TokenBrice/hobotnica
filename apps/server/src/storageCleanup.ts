@@ -42,7 +42,6 @@ import { parse as parseYaml } from "yaml";
 import { isBrowserArtifactThreadDirectoryName } from "./assets/browserArtifactPaths.ts";
 import * as ServerConfig from "./config.ts";
 import * as GitManager from "./git/GitManager.ts";
-import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import { DELETION_CLEANUP_EFFECT_TYPES } from "./orchestration-v2/EffectOutbox.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as WorktreeSetupRunner from "./project/WorktreeSetupRunner.ts";
@@ -341,7 +340,6 @@ export const make = Effect.gen(function* () {
   );
   const git = yield* GitVcsDriver.GitVcsDriver;
   const gitManager = yield* GitManager.GitManager;
-  const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
   const reconcileBranch = yield* WorktreeBranchSync.makeReconcile;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -642,7 +640,7 @@ export const make = Effect.gen(function* () {
   const followBranch = Effect.fn("StorageCleanup.followBranch")(
     function* (worktreePath: string) {
       const cwd = yield* fs.realPath(worktreePath);
-      yield* reconcileBranch({ cwd, refName: yield* gitWorkflow.currentBranch(cwd) });
+      yield* reconcileBranch({ cwd, refName: yield* git.currentBranch(cwd) });
     },
     (effect, worktreePath) =>
       effect.pipe(

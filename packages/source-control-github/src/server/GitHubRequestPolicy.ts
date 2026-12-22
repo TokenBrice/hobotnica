@@ -44,10 +44,26 @@ export class GitHubApiRequestError extends Schema.TaggedError<GitHubApiRequestEr
 
 export class GitHubApiAuthenticationError extends Schema.TaggedError<GitHubApiAuthenticationError>()(
   "GitHubApiAuthenticationError",
-  { host: Schema.String, operation: Schema.String },
+  {
+    host: Schema.String,
+    operation: Schema.String,
+    /** The source of the credential GitHub refused, when known. */
+    credential: Schema.optionalKey(GitHubCredentials.GitHubCredentialSource),
+  },
 ) {
   override get message(): string {
-    return `GitHub refused the credential for ${this.host}. Run \`gh auth login --hostname ${this.host}\` and retry.`;
+    switch (this.credential) {
+      case "settings":
+        return `GitHub refused the token saved in Settings for ${this.host}. Replace or remove it in Settings → Source control & issues.`;
+      case "app":
+        return `GitHub refused the app sign-in for ${this.host}. Sign in again in Settings → Source control & issues.`;
+      case "env":
+        return `GitHub refused the server's environment token for ${this.host}. Replace it, or unset it to use \`gh auth login\`.`;
+      case "gh":
+        return `GitHub refused the gh login for ${this.host}. Run \`gh auth login --hostname ${this.host}\` and retry.`;
+      default:
+        return `GitHub refused the credential for ${this.host}. Check it in Settings → Source control & issues.`;
+    }
   }
 }
 
@@ -382,6 +398,7 @@ export const make = Effect.gen(function* () {
         ...(answer.status === undefined ? {} : { "http.response.status_code": answer.status }),
         ...rateLimitAttributes(answer.headers),
       });
+      const credential = held.source === undefined ? {} : { credential: held.source };
       switch (answer._tag) {
         case "Ok":
           yield* limits.recordSuccess({ ...key, lease });
@@ -402,12 +419,9 @@ export const make = Effect.gen(function* () {
           // The source may hold a newer token than the one that was refused.
           yield* appSignIn.invalidate(host, Redacted.value(held.token));
           yield* credentials.invalidate(host);
-          return yield* new GitHubApiAuthenticationError(context);
+          return yield* new GitHubApiAuthenticationError({ ...context, ...credential });
         case "NotFound":
-          return yield* new GitHubApiNotFoundError({
-            ...context,
-            ...(held.source === undefined ? {} : { credential: held.source }),
-          });
+          return yield* new GitHubApiNotFoundError({ ...context, ...credential });
         case "Failed":
           return yield* new GitHubApiResponseError({
             ...context,

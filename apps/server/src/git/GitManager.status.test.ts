@@ -13,9 +13,6 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { expect } from "vite-plus/test";
-import * as VcsProcess from "../vcs/VcsProcess.ts";
-import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
-import * as GitWorkflowService from "./GitWorkflowService.ts";
 import * as GitManager from "./GitManager.ts";
 import {
   type FakeChangeRequest,
@@ -60,12 +57,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         const { manager } = yield* makeManager({ providerScenario });
         const context = yield* Layer.build(
           VcsStatusBroadcaster.layer.pipe(
-            Layer.provide(
-              GitWorkflowService.layer.pipe(
-                Layer.provide(Layer.succeed(GitManager.GitManager, manager)),
-                Layer.provide(VcsDriverRegistry.layer.pipe(Layer.provide(VcsProcess.layer))),
-              ),
-            ),
+            Layer.provide(Layer.succeed(GitManager.GitManager, manager)),
             Layer.provide(
               Layer.mock(BackgroundPolicy.BackgroundPolicy)({
                 shouldRunScopeWork: () => Effect.succeed(true),

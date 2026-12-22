@@ -10,7 +10,7 @@ export interface GitHubRepositoryLocator {
   readonly name: string;
 }
 
-export function parseFetchRemotes(
+function parseFetchRemotes(
   remotes: string,
 ): ReadonlyArray<{ readonly name: string; readonly url: string }> {
   // Partial clones append the promisor filter, e.g. `(fetch) [blob:none]`.

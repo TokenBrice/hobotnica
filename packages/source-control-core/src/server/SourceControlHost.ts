@@ -4,10 +4,7 @@ import type {
   ServerSettingsError,
   ServerSettingsPatch,
   VcsError,
-  VcsListRemotesResult,
   VcsProcessExitFailureKind,
-  VcsSwitchRefInput,
-  VcsSwitchRefResult,
 } from "@hobotnica/contracts";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
@@ -56,12 +53,6 @@ export type SourceControlGitOutput = Omit<
   "stdoutInvalidUtf8" | "stderrInvalidUtf8"
 >;
 
-export interface SourceControlGitRemoteBranch {
-  readonly cwd: string;
-  readonly remoteName: string;
-  readonly remoteBranch: string;
-}
-
 export class SourceControlHost extends Context.Service<
   SourceControlHost,
   {
@@ -93,54 +84,20 @@ export class SourceControlHost extends Context.Service<
         readonly operation: string;
         readonly cwd: string;
         readonly args: ReadonlyArray<string>;
+        readonly allowNonZeroExit?: boolean;
+        readonly timeoutMs?: number;
         readonly maxOutputBytes?: number;
         readonly appendTruncationMarker?: boolean;
       }) => Effect.Effect<SourceControlGitOutput, GitCommandError>;
-      readonly resolveCommit: (input: {
-        readonly cwd: string;
-        readonly revision: string;
-      }) => Effect.Effect<{ readonly commitSha: string }, GitCommandError>;
-      /** The outer effect resolves the repository; the inner effect lists its remotes. */
-      readonly remotes: (
-        cwd: string,
-      ) => Effect.Effect<Effect.Effect<VcsListRemotesResult, VcsError>, VcsError>;
-      readonly readConfigValue: (
-        cwd: string,
-        key: string,
-      ) => Effect.Effect<string | null, GitCommandError>;
-      readonly resolvePrimaryRemoteName: (cwd: string) => Effect.Effect<string, GitCommandError>;
-      readonly ensureRemote: (input: {
-        readonly cwd: string;
-        readonly preferredName: string;
-        readonly url: string;
-      }) => Effect.Effect<string, GitCommandError>;
-      readonly listLocalBranchNames: (cwd: string) => Effect.Effect<string[], GitCommandError>;
-      readonly fetchRemoteBranch: (
-        input: SourceControlGitRemoteBranch & { readonly localBranch: string },
-      ) => Effect.Effect<void, GitCommandError>;
-      readonly fetchRemoteTrackingBranch: (
-        input: SourceControlGitRemoteBranch,
-      ) => Effect.Effect<void, GitCommandError>;
-      readonly setBranchUpstream: (
-        input: SourceControlGitRemoteBranch & { readonly branch: string },
-      ) => Effect.Effect<void, GitCommandError>;
       /**
        * Writes to .git/config, which every worktree shares, go through these rather than
        * `execute`: the host serializes them per repository.
        */
-      readonly createBranch: (input: {
-        readonly cwd: string;
-        readonly branch: string;
-        readonly startPoint: string;
-      }) => Effect.Effect<void, GitCommandError>;
       readonly writeConfigValue: (input: {
         readonly cwd: string;
         readonly key: string;
         readonly value: string;
       }) => Effect.Effect<void, GitCommandError>;
-      readonly switchRef: (
-        input: VcsSwitchRefInput,
-      ) => Effect.Effect<VcsSwitchRefResult, GitCommandError>;
     };
   }
 >()("@hobotnica/source-control-core/server/SourceControlHost") {}

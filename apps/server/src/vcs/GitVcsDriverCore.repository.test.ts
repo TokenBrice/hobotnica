@@ -20,7 +20,7 @@ import {
 const layerTest = makeLayerTest();
 
 it.effect.each(["origin", "github"] as const)(
-  "recognizes %s as the primary remote after a driver mutation",
+  "recognizes %s as the primary remote once the caches are dropped",
   (remoteName) =>
     Effect.gen(function* () {
       const driver = yield* GitVcsDriver.GitVcsDriver;
@@ -32,7 +32,8 @@ it.effect.each(["origin", "github"] as const)(
       assert.equal((yield* driver.statusDetailsLocal(cwd)).hasOriginRemote, false);
       assert.equal((yield* driver.listRefs({ cwd })).hasPrimaryRemote, false);
 
-      yield* driver.ensureRemote({ cwd, preferredName: remoteName, url: remote });
+      yield* git(cwd, ["remote", "add", remoteName, remote]);
+      yield* driver.invalidateRefs(cwd);
 
       assert.equal((yield* driver.statusDetailsLocal(cwd)).hasOriginRemote, true);
       assert.equal((yield* driver.listRefs({ cwd })).hasPrimaryRemote, true);
@@ -50,7 +51,8 @@ it.effect(
       yield* git(cwd, ["init"]);
 
       assert.isFalse((yield* driver.statusDetailsLocal(cwd)).hasOriginRemote);
-      yield* driver.ensureRemote({ cwd, preferredName: "origin", url: cwd });
+      yield* git(cwd, ["remote", "add", "origin", cwd]);
+      yield* driver.invalidateRefs(cwd);
       assert.isTrue((yield* driver.statusDetailsLocal(cwd)).hasOriginRemote);
     }).pipe(Effect.provide(layerTest)),
 );

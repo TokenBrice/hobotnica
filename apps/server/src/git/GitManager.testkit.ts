@@ -1,6 +1,5 @@
 import { SourceControlProviderKind } from "@hobotnica/contracts";
 import * as NodePath from "node:path";
-import * as NodeChildProcess from "node:child_process";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
@@ -69,8 +68,6 @@ export interface FakeProviderScenario {
   failWith?: string;
   failCause?: unknown;
   failAfterCalls?: number;
-  /** Check out the pull request head from its pull ref: fast-forward only unless forced. */
-  syncCheckoutWithPullHead?: boolean;
   /**
    * The host's `headBranchProbe`. By default the fake probes bare branch names, a hundred at a
    * time, or only the owner-qualified default branch, as GitHub does, so tests see GitManager
@@ -95,11 +92,6 @@ type FakeProviderCall =
       readonly draft: unknown;
     }
   | { readonly operation: "getChangeRequest"; readonly reference: string }
-  | {
-      readonly operation: "checkoutChangeRequest";
-      readonly reference: string;
-      readonly force: boolean;
-    }
   | { readonly operation: "getRepositoryCloneUrls"; readonly repository: string }
   | { readonly operation: "getDefaultBranch" };
 
@@ -118,18 +110,6 @@ export const created = (calls: ReadonlyArray<FakeProviderCall>) =>
 
 type FakeGitTextGeneration = TextGeneration.TextGeneration["Service"];
 
-function runGitSyncForFakeCheckout(cwd: string, args: readonly string[]): void {
-  const result = NodeChildProcess.spawnSync("git", args, {
-    cwd,
-    encoding: "utf8",
-  });
-  if (result.status === 0) {
-    return;
-  }
-  throw new Error(
-    `Failed to simulate a host checkout with git ${args.join(" ")}: ${result.stderr?.trim() || "unknown error"}`,
-  );
-}
 export function makeTempDir(
   prefix: string,
 ): Effect.Effect<string, PlatformError.PlatformError, FileSystem.FileSystem | Scope.Scope> {
@@ -400,36 +380,6 @@ export function createFakeSourceControlProvider(scenario: FakeProviderScenario =
       state: "open",
     };
 
-  const checkout = (cwd: string, force: boolean) => {
-    const headBranch = scenario.pullRequest?.headRefName;
-    if (!headBranch) return;
-    const existingBranch = NodeChildProcess.spawnSync(
-      "git",
-      ["show-ref", "--verify", "--quiet", `refs/heads/${headBranch}`],
-      { cwd },
-    );
-    if (scenario.syncCheckoutWithPullHead) {
-      runGitSyncForFakeCheckout(cwd, [
-        "fetch",
-        "origin",
-        `refs/pull/${scenario.pullRequest?.number}/head`,
-      ]);
-      if (existingBranch.status === 0) {
-        runGitSyncForFakeCheckout(cwd, ["checkout", headBranch]);
-        runGitSyncForFakeCheckout(
-          cwd,
-          force ? ["reset", "--hard", "FETCH_HEAD"] : ["merge", "--ff-only", "FETCH_HEAD"],
-        );
-      } else {
-        runGitSyncForFakeCheckout(cwd, ["checkout", "-b", headBranch, "FETCH_HEAD"]);
-      }
-    } else if (existingBranch.status === 0) {
-      runGitSyncForFakeCheckout(cwd, ["checkout", headBranch]);
-    } else {
-      runGitSyncForFakeCheckout(cwd, ["checkout", "-b", headBranch]);
-    }
-  };
-
   const headBranchProbe =
     scenario.headBranchProbe === null
       ? {}
@@ -532,35 +482,6 @@ export function createFakeSourceControlProvider(scenario: FakeProviderScenario =
                   }),
                 );
           }),
-        ),
-      createRepository: (input) =>
-        Effect.fail(
-          new SourceControlProviderFailure({
-            provider: kind,
-            operation: "createRepository",
-            cwd: input.cwd,
-            detail: `Unexpected repository create: ${input.repository}`,
-          }),
-        ),
-      checkoutChangeRequest: (input) =>
-        record(input.cwd, {
-          operation: "checkoutChangeRequest",
-          reference: input.reference,
-          force: input.force ?? false,
-        }).pipe(
-          Effect.flatMap(() =>
-            Effect.try({
-              try: () => checkout(input.cwd, input.force ?? false),
-              catch: (cause) =>
-                new SourceControlProviderFailure({
-                  provider: kind,
-                  operation: "checkoutChangeRequest",
-                  cwd: input.cwd,
-                  detail: "Host checkout failed.",
-                  cause,
-                }),
-            }),
-          ),
         ),
     },
     calls,

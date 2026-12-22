@@ -947,7 +947,22 @@ export const makeStatus = Effect.fnUntraced(function* ({ ctx, ops }: GitVcsDrive
         options?.includeAheadOfDefault !== false,
       );
     });
+  const upstreamDivergence: GitVcsDriver.GitVcsDriver["Service"]["upstreamDivergence"] = Effect.fn(
+    "GitVcsDriver.upstreamDivergence",
+  )(function* (cwd) {
+    const details = yield* statusDetailsRemote(cwd, { refreshUpstream: false });
+    return details.hasUpstream && details.branch !== null
+      ? {
+          refName: details.branch,
+          aheadCount: details.aheadCount,
+          behindCount: details.behindCount,
+          details,
+        }
+      : null;
+  });
+
   return {
+    upstreamDivergence,
     primaryRemoteExistsCache,
     invalidateStatusStaticCaches,
     readStatusDetailsRemote,
@@ -958,6 +973,7 @@ export const makeStatus = Effect.fnUntraced(function* ({ ctx, ops }: GitVcsDrive
     statusDetailsRemote,
   } satisfies Pick<
     GitVcsDriverCoreOps,
+    | "upstreamDivergence"
     | "primaryRemoteExistsCache"
     | "invalidateStatusStaticCaches"
     | "readStatusDetailsRemote"

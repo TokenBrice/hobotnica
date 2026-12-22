@@ -10,7 +10,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
-import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import * as GitManager from "../git/GitManager.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -40,8 +40,7 @@ export interface TaskFoldersTestState {
 }
 
 /**
- * The real service and record over real Git, for tests that create and remove worktrees. The
- * workflow service only adds settings lookups on top of the driver, so the driver stands in.
+ * The real service and record over real Git, for tests that create and remove worktrees.
  */
 export const layerTaskFoldersWithGit = (
   state: TaskFoldersTestState,
@@ -53,31 +52,20 @@ export const layerTaskFoldersWithGit = (
     readonly fileSystem?: (fs: FileSystem.FileSystem) => FileSystem.FileSystem;
   },
 ) => {
-  const layerWorkflow = Layer.unwrap(
+  // The manager only adds settings lookups on top of the driver, so the driver stands in.
+  const layerGit = Layer.unwrap(
     Effect.gen(function* () {
       const git = yield* GitVcsDriver.GitVcsDriver;
-      const succeeds = (cwd: string, args: ReadonlyArray<string>) =>
-        git
-          .execute({ operation: "task-folders-test", cwd, args, allowNonZeroExit: true })
-          .pipe(Effect.map((result) => (result.exitCode === 0 ? result.stdout.trim() : null)));
-      return Layer.mock(GitWorkflowService.GitWorkflowService)({
-        createWorktree: git.createWorktree,
-        removeWorktree: git.removeWorktree,
-        deleteLocalBranch: git.deleteLocalBranch,
-        listLocalBranchNames: (cwd) =>
-          git
-            .listLocalBranchNames(cwd)
-            .pipe(Effect.tap(() => Effect.suspend(() => state.onBranchListing ?? Effect.void))),
-        pruneWorktrees: git.pruneWorktrees,
-        renameBranch: git.renameBranch,
-        fetchWorktreeBaseCommit: git.fetchWorktreeBaseCommit,
-        resolvePrimaryRemoteName: git.resolvePrimaryRemoteName,
-        hasCommit: ({ cwd, refName }) =>
-          succeeds(cwd, ["rev-parse", "--verify", "--quiet", `${refName}^{commit}`]).pipe(
-            Effect.map((commit) => commit !== null),
-          ),
-        currentBranch: (cwd) => succeeds(cwd, ["symbolic-ref", "--short", "--quiet", "HEAD"]),
-      });
+      return Layer.merge(
+        Layer.succeed(GitVcsDriver.GitVcsDriver, {
+          ...git,
+          listLocalBranchNames: (cwd) =>
+            git
+              .listLocalBranchNames(cwd)
+              .pipe(Effect.tap(() => Effect.suspend(() => state.onBranchListing ?? Effect.void))),
+        }),
+        Layer.mock(GitManager.GitManager)({ createWorktree: git.createWorktree }),
+      );
     }),
   );
   const project = () => ({
@@ -154,7 +142,7 @@ export const layerTaskFoldersWithGit = (
         ),
       ).pipe(Layer.provide(TaskFolderStore.layer)),
     ),
-    Layer.provide(layerWorkflow),
+    Layer.provide(layerGit),
     Layer.provide(
       Layer.mergeAll(
         Layer.mock(ProjectStore.ProjectStoreV2)({

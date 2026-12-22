@@ -9,7 +9,6 @@ import type {
   SourceControlProviderInfo,
   SourceControlProviderKind,
   SourceControlRepositoryCloneUrls,
-  SourceControlRepositoryVisibility,
 } from "@hobotnica/contracts";
 
 export interface SourceControlLinkSubject {
@@ -190,20 +189,9 @@ export class SourceControlProvider extends Context.Service<
       /** The host the repository is on. Without it, the checkout's host. */
       readonly host?: string;
     }) => Effect.Effect<SourceControlRepositoryCloneUrls, SourceControlProviderError>;
-    readonly createRepository: (input: {
-      readonly cwd: string;
-      readonly repository: string;
-      readonly visibility: SourceControlRepositoryVisibility;
-    }) => Effect.Effect<SourceControlRepositoryCloneUrls, SourceControlProviderError>;
     readonly getDefaultBranch: (input: {
       readonly cwd: string;
       readonly context?: SourceControlProviderContext;
     }) => Effect.Effect<string | null, SourceControlProviderError>;
-    readonly checkoutChangeRequest: (input: {
-      readonly cwd: string;
-      readonly context?: SourceControlProviderContext;
-      readonly reference: string;
-      readonly force?: boolean;
-    }) => Effect.Effect<void, SourceControlProviderError>;
   }
 >()("@hobotnica/source-control-core/server/SourceControlProvider") {}

@@ -43,6 +43,8 @@ export type StatusFetchState = {
 type DriverService = GitVcsDriver.GitVcsDriver["Service"];
 
 export interface GitVcsDriverCoreOps extends Omit<DriverService, "readStatusRefreshRefs"> {
+  /** Fails when `.hobotnica/vcs.json` at or above cwd selects a VCS other than Git. */
+  readonly refuseOtherVcs: (operation: string, cwd: string) => Effect.Effect<void, GitCommandError>;
   readonly waitForStatusFetchBeforePull: (
     cwd: string,
     remote: string,
@@ -198,9 +200,8 @@ export interface GitVcsDriverCoreOps extends Omit<DriverService, "readStatusRefr
   ) => Effect.Effect<A, GitCommandError>;
   readonly createBranchAt: (
     operation: string,
-    input: GitVcsDriver.GitCreateBranchInput,
-    fallbackErrorDetail: string,
-    onCreated?: ((commit: string) => void) | undefined,
+    input: { readonly cwd: string; readonly branch: string; readonly startPoint: string },
+    onCreated: (commit: string) => void,
   ) => Effect.Effect<void, GitCommandError>;
   readonly resolveBranchBase: (
     cwd: string,

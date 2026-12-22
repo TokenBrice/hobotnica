@@ -158,7 +158,7 @@ export function makePushPull(
 
   const pushCurrentBranch: GitVcsDriver.GitVcsDriver["Service"]["pushCurrentBranch"] = Effect.fn(
     "pushCurrentBranch",
-  )(function* (cwd, fallbackBranch, options) {
+  )(function* (cwd, fallbackBranch) {
     // Refresh first so the branch, upstream and divergence reads below stay close together.
     yield* ops.refreshStatusUpstream(cwd);
     const details = yield* ops.readStatusDetailsRemote(cwd, false, false);
@@ -181,22 +181,6 @@ export function makePushPull(
         ["push", "--", remoteName, `HEAD:refs/heads/${remoteBranch}`],
         { timeoutMs: null, pushes: true },
       );
-    const requestedRemoteName = options?.remoteName?.trim() || null;
-    if (requestedRemoteName) {
-      const publishBranch = ops.resolvePublishBranchName(branch, requestedRemoteName);
-      yield* push(
-        "GitVcsDriver.pushCurrentBranch.pushWithRequestedRemote",
-        requestedRemoteName,
-        publishBranch,
-      );
-      return {
-        status: "pushed" as const,
-        branch,
-        upstreamBranch: `${requestedRemoteName}/${publishBranch}`,
-        setUpstream: yield* recordPushedUpstream(cwd, branch, requestedRemoteName, publishBranch),
-      };
-    }
-
     const hasNoLocalDelta = details.aheadCount === 0 && details.behindCount === 0;
     const destination = yield* resolvePushDestination(cwd, branch, details.hasUpstream);
     if (hasNoLocalDelta && details.hasUpstream) {

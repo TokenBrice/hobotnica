@@ -13,13 +13,10 @@ import {
   GitCommandError,
   SourceControlProviderError,
   SourceControlRepositoryError,
-  type GitCommandFailureReason,
   type SourceControlCloneRepositoryInput,
   type SourceControlCloneRepositoryResult,
   type SourceControlCloneProtocol,
   SourceControlProviderKind,
-  type SourceControlPublishRepositoryInput,
-  type SourceControlPublishRepositoryResult,
   type SourceControlRepositoryCloneUrls,
   type SourceControlRepositoryInfo,
   type SourceControlRepositoryLookupInput,
@@ -59,9 +56,6 @@ export class SourceControlRepositoryService extends Context.Service<
     readonly discardClone: (
       destinationPath: string,
     ) => Effect.Effect<void, SourceControlRepositoryError>;
-    readonly publishRepository: (
-      input: SourceControlPublishRepositoryInput,
-    ) => Effect.Effect<SourceControlPublishRepositoryResult, SourceControlRepositoryError>;
   }
 >()("hobotnica/sourceControl/SourceControlRepositoryService") {}
 
@@ -146,29 +140,6 @@ function redactUrlCredentials(text: string): string {
     .replace(QUOTED_URL_QUERY, "$1$2$1")
     .replace(URL_QUERY, "$1")
     .replace(URL_WITH_USERINFO, "$1");
-}
-
-// The remote already exists after push failure; advise fixing access and pushing.
-// Use fixed text and provider URLs because git stderr can expose credentials.
-function publishPushFailureDetail(input: {
-  readonly urls: SourceControlRepositoryCloneUrls;
-  readonly remoteName: string;
-  readonly remoteUrl: string;
-  readonly reason: GitCommandFailureReason | undefined;
-}): string {
-  const created = `Created ${input.urls.nameWithOwner} and added it as remote "${input.remoteName}", but the push failed`;
-  const switchToHttps = `git remote set-url ${input.remoteName} ${input.urls.url}`;
-  const usesSsh = input.remoteUrl === input.urls.sshUrl;
-  switch (input.reason) {
-    case "authentication_failed":
-      return usesSsh
-        ? `${created} because SSH authentication was rejected. Add an SSH key to your account, or switch the remote to HTTPS with "${switchToHttps}", then push again.`
-        : `${created} because Git could not authenticate. Check your Git credentials, then push again.`;
-    case "host_key_unverified":
-      return `${created} because the host's SSH key is not trusted yet. Verify it by connecting once with ssh, or switch the remote to HTTPS with "${switchToHttps}", then push again.`;
-    default:
-      return `${created}. Fix the problem, then push again.`;
-  }
 }
 
 /**
@@ -572,96 +543,6 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  const publishRepository = Effect.fn("SourceControlRepositoryService.publishRepository")(
-    function* (input: SourceControlPublishRepositoryInput) {
-      const providerKind = yield* ensureConcreteProvider({
-        operation: "publishRepository",
-        provider: input.provider,
-      });
-      const provider = yield* providers.get(providerKind);
-      const urls = yield* provider.createRepository({
-        cwd: input.cwd,
-        repository: input.repository.trim(),
-        visibility: input.visibility,
-      });
-      const remoteUrl = selectRemoteUrl(urls, input.protocol);
-      const remoteName = yield* git.ensureRemote({
-        cwd: input.cwd,
-        preferredName: input.remoteName?.trim() || "origin",
-        url: remoteUrl,
-      });
-
-      // Empty repos cannot push HEAD; report partial success because the remote already exists.
-      const hasCommits = yield* git
-        .execute({
-          operation: "SourceControlRepositoryService.publishRepository.headCheck",
-          cwd: input.cwd,
-          args: ["rev-parse", "--verify", "HEAD"],
-        })
-        .pipe(
-          Effect.as(true),
-          Effect.orElseSucceed(() => false),
-        );
-      if (!hasCommits) {
-        const details = yield* git.statusDetails(input.cwd).pipe(Effect.orElseSucceed(() => null));
-        return {
-          repository: toRepositoryInfo(providerKind, urls),
-          remoteName,
-          remoteUrl,
-          branch: details?.branch ?? "main",
-          status: "remote_added" as const,
-        };
-      }
-
-      const push = (pushUrl: string) =>
-        git.pushCurrentBranch(input.cwd, null, { remoteName }).pipe(
-          Effect.map((result) => ({ branch: result.branch, remoteUrl: pushUrl })),
-          Effect.mapError(
-            (cause) =>
-              new SourceControlRepositoryError({
-                operation: "publishRepository",
-                provider: providerKind,
-                detail: publishPushFailureDetail({
-                  urls,
-                  remoteName,
-                  remoteUrl: pushUrl,
-                  reason: cause.reason,
-                }),
-                cause,
-              }),
-          ),
-        );
-
-      // Like clone, an auto-selected SSH remote switches to HTTPS when SSH is refused;
-      // otherwise the remote keeps failing every later fetch and push.
-      const canSwitchToHttps = input.protocol !== "ssh" && remoteUrl === urls.sshUrl;
-      const pushed = yield* push(remoteUrl).pipe(
-        Effect.catchIf(
-          (error) => canSwitchToHttps && isSshRejection(error),
-          (sshError) =>
-            git
-              .execute({
-                operation: "SourceControlRepositoryService.publishRepository.switchToHttps",
-                cwd: input.cwd,
-                args: ["remote", "set-url", remoteName, urls.url],
-              })
-              .pipe(
-                Effect.mapError(() => sshError),
-                Effect.andThen(push(urls.url)),
-              ),
-        ),
-      );
-
-      return {
-        repository: toRepositoryInfo(providerKind, urls),
-        remoteName,
-        remoteUrl: pushed.remoteUrl,
-        branch: pushed.branch,
-        status: "pushed" as const,
-      };
-    },
-  );
-
   // Forwarders retain the underlying operation spans.
   return SourceControlRepositoryService.of({
     lookupRepository: Effect.fnUntraced(function* (input) {
@@ -688,11 +569,6 @@ export const make = Effect.gen(function* () {
     discardClone: Effect.fnUntraced(function* (destinationPath) {
       return yield* discardClone(destinationPath).pipe(
         mapRepositoryError("discardClone", SourceControlProviderKind.make("unknown")),
-      );
-    }),
-    publishRepository: Effect.fnUntraced(function* (input) {
-      return yield* publishRepository(input).pipe(
-        mapRepositoryError("publishRepository", input.provider),
       );
     }),
   });

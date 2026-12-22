@@ -35,7 +35,7 @@ import type * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import * as GitManager from "../git/GitManager.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { truncateUtf8Head } from "../orchestration-v2/storageCaps.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -150,7 +150,7 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const git = yield* GitVcsDriver.GitVcsDriver;
-  const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
+  const gitManager = yield* GitManager.GitManager;
   const setupScriptRunner = yield* WorktreeSetupRunner.WorktreeSetupRunner;
   const setupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
   const vcsStatusBroadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
@@ -256,7 +256,7 @@ const make = Effect.gen(function* () {
 
     const project = yield* loadProject(scope, projection.thread.projectId);
     const projectCwd = project.workspaceRoot;
-    const localStatus = yield* gitWorkflow
+    const localStatus = yield* gitManager
       .localStatus({ cwd: projectCwd }, { fresh: true, includeBranchChanges: false })
       .pipe(asOperationFailed("Unable to read git status"));
     if (!localStatus.isRepo) {
@@ -273,11 +273,11 @@ const make = Effect.gen(function* () {
       );
     }
 
-    const localBranchNames = yield* gitWorkflow
+    const localBranchNames = yield* git
       .listLocalBranchNames(projectCwd)
       .pipe(asOperationFailed("Unable to list branches"));
     if (localBranchNames.includes(input.branch)) {
-      const existingRef = yield* gitWorkflow
+      const existingRef = yield* git
         .listRefs({ cwd: projectCwd, query: input.branch, refKind: "local" })
         .pipe(
           Effect.map((result) =>
@@ -314,7 +314,7 @@ const make = Effect.gen(function* () {
     let baseRefName = baseRef;
     let startedFromOrigin = false;
     if (startFromOrigin) {
-      const resolvedRemoteBase = yield* gitWorkflow
+      const resolvedRemoteBase = yield* git
         .fetchWorktreeBaseCommit({ cwd: projectCwd, refName: baseRef })
         .pipe(asOperationFailed(`Unable to fetch the remote base of '${baseRef}'`));
       if (resolvedRemoteBase !== null) {
@@ -330,7 +330,7 @@ const make = Effect.gen(function* () {
     return yield* Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         const worktree = yield* restore(
-          gitWorkflow
+          gitManager
             .createWorktree({
               cwd: projectCwd,
               refName: worktreeBaseRef,
@@ -358,11 +358,11 @@ const make = Effect.gen(function* () {
           });
 
         const removeCreatedWorktreeRaw = Effect.suspend(() =>
-          gitWorkflow.removeWorktree({ cwd: projectCwd, path: worktreePath, force: true }),
+          git.removeWorktree({ cwd: projectCwd, path: worktreePath, force: true }),
         ).pipe(
           Effect.andThen(
             Effect.suspend(() =>
-              gitWorkflow.deleteLocalBranch({
+              git.deleteLocalBranch({
                 cwd: projectCwd,
                 refName: worktree.refName,
                 force: true,
@@ -441,7 +441,7 @@ const make = Effect.gen(function* () {
           const initial = tips[0];
           if (initial === undefined)
             return yield* failure("operation_failed", "No starting branch tip was recorded.");
-          yield* gitWorkflow.removeWorktree({ cwd: projectCwd, path: worktreePath, force: false });
+          yield* git.removeWorktree({ cwd: projectCwd, path: worktreePath, force: false });
           const attached = yield* git.execute({
             operation: "WorktreeMcpService.setupRollback.listWorktrees",
             cwd: projectCwd,
@@ -753,7 +753,7 @@ const make = Effect.gen(function* () {
       worktreePath !== null && (yield* fileSystem.exists(worktreePath))
         ? worktreePath
         : workspaceRoot;
-    return yield* gitWorkflow.listRefs({ ...refs, cwd });
+    return yield* git.listRefs({ ...refs, cwd });
   });
 
   const requireWrite = Effect.fn("WorktreeMcpService.requireWrite")(function* (
@@ -1172,7 +1172,7 @@ export const layer: Layer.Layer<
   | ProjectService.ProjectService
   | ServerSettings.ServerSettingsService
   | GitVcsDriver.GitVcsDriver
-  | GitWorkflowService.GitWorkflowService
+  | GitManager.GitManager
   | WorktreeSetupRunner.WorktreeSetupRunner
   | VcsStatusBroadcaster.VcsStatusBroadcaster
   | TaskFolders.TaskFolders

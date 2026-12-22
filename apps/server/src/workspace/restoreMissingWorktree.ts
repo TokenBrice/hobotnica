@@ -18,7 +18,8 @@ import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../config.ts";
-import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import * as GitManager from "../git/GitManager.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { scratchFolderRoot } from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
@@ -79,7 +80,8 @@ interface WorktreeThread {
 export const makeRestoreMissingWorktree = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
+  const gitManager = yield* GitManager.GitManager;
+  const git = yield* GitVcsDriver.GitVcsDriver;
   const projects = yield* ProjectService.ProjectService;
   const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
   const serverConfig = yield* ServerConfig.ServerConfig;
@@ -171,15 +173,15 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
     remoteName: string | null,
   ) {
     // Recovery can follow an external checkout, before the status cache expires.
-    yield* gitWorkflow.invalidateLocalStatus(cwd);
-    const { refName: currentBranch } = yield* gitWorkflow.localStatus({ cwd });
+    yield* gitManager.invalidateLocalStatus(cwd);
+    const { refName: currentBranch } = yield* gitManager.localStatus({ cwd });
     if (currentBranch !== null) {
       const refName = `refs/heads/${currentBranch}`;
       return { refName, baseRefName: refName };
     }
     const remoteHead = `refs/remotes/${remoteName}/HEAD`;
-    if (remoteName !== null && (yield* gitWorkflow.hasCommit({ cwd, refName: remoteHead }))) {
-      const { commitSha } = yield* gitWorkflow.resolveRemoteTrackingCommit({
+    if (remoteName !== null && (yield* git.hasCommit({ cwd, refName: remoteHead }))) {
+      const { commitSha } = yield* git.resolveRemoteTrackingCommit({
         cwd,
         refName: "HEAD",
         fallbackRemoteName: remoteName,
@@ -187,7 +189,7 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
       // Start from the commit so the thread branch does not track the default branch.
       return { refName: commitSha, baseRefName: remoteHead };
     }
-    if (yield* gitWorkflow.hasCommit({ cwd, refName: "HEAD" })) {
+    if (yield* git.hasCommit({ cwd, refName: "HEAD" })) {
       return { refName: "HEAD", baseRefName: undefined };
     }
     return null;
@@ -199,19 +201,19 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
     readonly branch: string;
   }) {
     const { cwd, worktreePath, branch } = input;
-    yield* gitWorkflow.pruneWorktrees({ cwd });
-    const localBranchNames = yield* gitWorkflow.listLocalBranchNames(cwd);
+    yield* git.pruneWorktrees({ cwd });
+    const localBranchNames = yield* git.listLocalBranchNames(cwd);
     if (localBranchNames.includes(branch)) {
-      yield* gitWorkflow.createWorktree({ cwd, refName: branch, path: worktreePath });
+      yield* gitManager.createWorktree({ cwd, refName: branch, path: worktreePath });
       return;
     }
-    const remoteName = yield* gitWorkflow
+    const remoteName = yield* git
       .resolvePrimaryRemoteName(cwd)
       .pipe(Effect.orElseSucceed(() => null));
     // Push keeps the tracking ref current, so recovery reads it without fetching.
     const pushedRef = remoteName === null ? null : `refs/remotes/${remoteName}/${branch}`;
-    if (pushedRef !== null && (yield* gitWorkflow.hasCommit({ cwd, refName: pushedRef }))) {
-      yield* gitWorkflow.createWorktree({
+    if (pushedRef !== null && (yield* git.hasCommit({ cwd, refName: pushedRef }))) {
+      yield* gitManager.createWorktree({
         cwd,
         refName: pushedRef,
         newRefName: branch,
@@ -223,7 +225,7 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
     if (base === null) {
       return yield* new WorktreeRecreateNoBaseError({ worktreePath, branch });
     }
-    yield* gitWorkflow.createWorktree({
+    yield* gitManager.createWorktree({
       cwd,
       refName: base.refName,
       newRefName: branch,

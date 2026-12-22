@@ -480,35 +480,6 @@ export const makeFetch = Effect.fnUntraced(function* ({
       return resolved.exitCode === 0 ? { commitSha: resolved.stdout.trim(), remoteRefName } : null;
     });
 
-  const fetchRemoteBranch: GitVcsDriver.GitVcsDriver["Service"]["fetchRemoteBranch"] = Effect.fn(
-    "fetchRemoteBranch",
-  )(function* (input) {
-    yield* ops.runGit("GitVcsDriver.fetchRemoteBranch.fetch", input.cwd, [
-      "fetch",
-      "--quiet",
-      "--no-tags",
-      "--",
-      input.remoteName,
-      `+refs/heads/${input.remoteBranch}:refs/remotes/${input.remoteName}/${input.remoteBranch}`,
-    ]);
-
-    const localBranchAlreadyExists = yield* ops.branchExists(input.cwd, input.localBranch);
-    const targetRef = `${input.remoteName}/${input.remoteBranch}`;
-    if (!localBranchAlreadyExists) {
-      return yield* ops.createBranchAt(
-        "GitVcsDriver.fetchRemoteBranch.materialize",
-        { cwd: input.cwd, branch: input.localBranch, startPoint: targetRef },
-        "git branch create failed",
-      );
-    }
-    yield* ops.runGit(
-      "GitVcsDriver.fetchRemoteBranch.materialize",
-      input.cwd,
-      ["branch", "--force", "--", input.localBranch, targetRef],
-      { writesSharedConfig: true },
-    );
-  });
-
   const fetchRemoteTrackingBranch: GitVcsDriver.GitVcsDriver["Service"]["fetchRemoteTrackingBranch"] =
     Effect.fn("fetchRemoteTrackingBranch")(function* (input) {
       // Storage cleanup runs this every sweep, and a killed fetch strands a `tmp_pack_*`.
@@ -576,7 +547,6 @@ export const makeFetch = Effect.fnUntraced(function* ({
     resolveRemoteTrackingCommit,
     resolveWorktreeBaseRemote,
     fetchWorktreeBaseCommit,
-    fetchRemoteBranch,
     fetchRemoteTrackingBranch,
   } satisfies Pick<
     GitVcsDriverCoreOps,
@@ -585,7 +555,6 @@ export const makeFetch = Effect.fnUntraced(function* ({
     | "resolveRemoteTrackingCommit"
     | "resolveWorktreeBaseRemote"
     | "fetchWorktreeBaseCommit"
-    | "fetchRemoteBranch"
     | "fetchRemoteTrackingBranch"
   >;
 });

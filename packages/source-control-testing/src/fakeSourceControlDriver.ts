@@ -83,9 +83,7 @@ export function fakeSourceControlProvider(
     getChangeRequest: unexpected(kind, "getChangeRequest"),
     createChangeRequest: unexpected(kind, "createChangeRequest"),
     getRepositoryCloneUrls: unexpected(kind, "getRepositoryCloneUrls"),
-    createRepository: unexpected(kind, "createRepository"),
     getDefaultBranch: unexpected(kind, "getDefaultBranch"),
-    checkoutChangeRequest: unexpected(kind, "checkoutChangeRequest"),
     ...overrides,
   };
 }

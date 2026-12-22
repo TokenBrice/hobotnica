@@ -52,9 +52,8 @@ import {
   isTemporaryWorktreeBranch,
 } from "@hobotnica/shared/git";
 
-import * as GitWorkflow from "../git/GitWorkflowService.ts";
-import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
-import type * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as GitManager from "../git/GitManager.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { parseGitCloneProgressLine } from "../project/gitCloneProgress.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as WorktreeSetupRunner from "../project/WorktreeSetupRunner.ts";
@@ -326,8 +325,8 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const setupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
   const cloneTracker = yield* ProjectCloneTracker.ProjectCloneTracker;
-  const git = yield* GitWorkflow.GitWorkflowService;
-  const vcsRegistry = yield* VcsDriverRegistry.VcsDriverRegistry;
+  const git = yield* GitVcsDriver.GitVcsDriver;
+  const gitManager = yield* GitManager.GitManager;
   const setupScripts = yield* WorktreeSetupRunner.WorktreeSetupRunner;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
@@ -612,7 +611,7 @@ const make = Effect.gen(function* () {
     if (Option.isNone(project)) return false;
     // Unlike `git.repositoryRoot`, this fails on a repository Git cannot read, which is not "no repository".
     return yield* isGitRepository(project.value.workspaceRoot).pipe(
-      Effect.provideService(VcsDriverRegistry.VcsDriverRegistry, vcsRegistry),
+      Effect.provideService(GitVcsDriver.GitVcsDriver, git),
       Effect.map((isRepository) => !isRepository),
       Effect.orElseSucceed(() => false),
     );
@@ -978,7 +977,7 @@ const make = Effect.gen(function* () {
         };
         const worktree =
           taskPlan === null
-            ? (yield* git
+            ? (yield* gitManager
                 .createWorktree(
                   {
                     cwd: project.workspaceRoot,

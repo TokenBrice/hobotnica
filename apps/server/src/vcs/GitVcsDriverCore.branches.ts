@@ -1,20 +1,12 @@
 import * as Effect from "effect/Effect";
 import { GitCommandError, trimAsciiWhitespace } from "@hobotnica/contracts";
-import { parseRemoteNames, parseRemoteRefWithRemoteNames } from "../git/remoteRefs.ts";
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
-import {
-  checkoutFailureDetail,
-  classifyGitFailure,
-  gitCommandContext,
-  refuseOptionLikeRefName,
-} from "./GitVcsDriverCore.failures.ts";
-import {
-  deriveLocalBranchNameFromRemoteRef,
-  parseTrackingBranchByUpstreamRef,
-} from "./GitVcsDriverCore.parsing.ts";
+import { gitCommandContext } from "./GitVcsDriverCore.failures.ts";
 import type { GitVcsDriverCoreOps, GitVcsDriverCoreSession } from "./GitVcsDriverCore.session.ts";
 
-export function makeBranches({ ops }: GitVcsDriverCoreSession) {
+type DriverService = GitVcsDriver.GitVcsDriver["Service"];
+
+export function makeBranches({ ctx, ops }: GitVcsDriverCoreSession) {
   const branchExists = (cwd: string, refName: string): Effect.Effect<boolean, GitCommandError> =>
     ops
       .executeGit(
@@ -27,6 +19,76 @@ export function makeBranches({ ops }: GitVcsDriverCoreSession) {
         },
       )
       .pipe(Effect.map((result) => result.exitCode === 0));
+
+  const currentBranch: DriverService["currentBranch"] = Effect.fn("GitVcsDriver.currentBranch")(
+    function* (cwd) {
+      if ((yield* ops.repositoryRoot(cwd)) === null) return null;
+      const args = ["symbolic-ref", "--quiet", "HEAD"];
+      const result = yield* ops.executeGit("GitVcsDriver.currentBranch", cwd, args, {
+        allowNonZeroExit: true,
+        timeoutMs: 5_000,
+      });
+      if (result.exitCode === 0) {
+        return trimAsciiWhitespace(result.stdout).replace(/^refs\/heads\//, "") || null;
+      }
+      if (result.exitCode === 1) return null;
+      return yield* new GitCommandError({
+        ...gitCommandContext({ operation: "GitVcsDriver.currentBranch", cwd, args }),
+        exitCode: result.exitCode,
+        stdoutLength: result.stdout.length,
+        stderrLength: result.stderr.length,
+        detail: "Failed to read the checked-out branch.",
+      });
+    },
+  );
+
+  const hasCommit: DriverService["hasCommit"] = Effect.fn("GitVcsDriver.hasCommit")(function* ({
+    cwd,
+    refName,
+  }) {
+    const args = ["rev-parse", "--verify", `${refName}^{commit}`];
+    const { exitCode } = yield* ops.executeGit("GitVcsDriver.hasCommit", cwd, args, {
+      allowNonZeroExit: true,
+    });
+    if (exitCode === 0) return true;
+    // Git exits 128 for a missing commit and a missing repository alike.
+    if ((yield* ops.repositoryRoot(cwd)) !== null) return false;
+    return yield* new GitCommandError({
+      ...gitCommandContext({ operation: "GitVcsDriver.hasCommit", cwd, args }),
+      exitCode,
+      detail: `No git repository was detected at ${cwd}.`,
+    });
+  });
+
+  const hasRefNamed: DriverService["hasRefNamed"] = Effect.fn("GitVcsDriver.hasRefNamed")(
+    function* ({ cwd, refName }) {
+      // Pattern characters would widen the ref match.
+      if (/[*?[\\]/.test(refName)) return false;
+      const { stdout } = yield* ops.executeGit("GitVcsDriver.hasRefNamed", cwd, [
+        "for-each-ref",
+        "--count=1",
+        "--format=%(refname)",
+        `refs/**/${refName}`,
+      ]);
+      return stdout.trim().length > 0;
+    },
+  );
+
+  const headPath: DriverService["headPath"] = Effect.fn("GitVcsDriver.headPath")(function* (cwd) {
+    // Clients keep watching threads whose worktree was removed; spawning there fails noisily.
+    if (!(yield* ctx.fileSystem.exists(cwd).pipe(Effect.orElseSucceed(() => true)))) return null;
+    return yield* ops
+      .runGitStdout("GitVcsDriver.headPath", cwd, [
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-path",
+        "HEAD",
+      ])
+      .pipe(
+        Effect.map((stdout) => stdout.trim() || null),
+        Effect.orElseSucceed(() => null),
+      );
+  });
 
   const resolveAvailableBranchName = Effect.fn("resolveAvailableBranchName")(function* (
     cwd: string,
@@ -78,22 +140,11 @@ export function makeBranches({ ops }: GitVcsDriverCoreSession) {
 
   // `git branch` writes a remote start point's upstream itself and fails outright if the
   // config is locked, so tracking is recorded afterwards by a write that retries.
-  const createBranchAt = Effect.fn("createBranchAt")(function* (
-    operation: string,
-    input: GitVcsDriver.GitCreateBranchInput,
-    fallbackErrorDetail: string,
-    onCreated?: (commit: string) => void,
-  ) {
-    // `git branch` does not read a lone - as the previous checkout.
-    const startPoint = input.startPoint === "-" ? "@{-1}" : input.startPoint;
-    const create = (revision: string) =>
-      ops.executeGitWithStableDiagnostics(
-        operation,
-        input.cwd,
-        ["branch", "--no-track", "--", input.branch, revision],
-        { fallbackErrorDetail },
-      );
-    if (onCreated) {
+  const createBranchAt: GitVcsDriverCoreOps["createBranchAt"] = Effect.fn("createBranchAt")(
+    function* (operation, input, onCreated) {
+      // `git branch` does not read a lone - as the previous checkout.
+      const startPoint = input.startPoint === "-" ? "@{-1}" : input.startPoint;
+      const fallbackErrorDetail = "git branch failed";
       // A :/ search already resolves to a commit and treats a suffix as part of its pattern.
       const revision = startPoint.startsWith(":/") ? startPoint : `${startPoint}^{commit}`;
       const commit = (yield* ops.executeGitWithStableDiagnostics(
@@ -104,43 +155,41 @@ export function makeBranches({ ops }: GitVcsDriverCoreSession) {
       )).stdout.trim();
       // Pin the OID used by the branch command and record ownership before cancellation can land.
       yield* Effect.uninterruptible(
-        create(commit).pipe(Effect.tap(() => Effect.sync(() => onCreated(commit)))),
+        ops
+          .executeGitWithStableDiagnostics(
+            operation,
+            input.cwd,
+            ["branch", "--no-track", "--", input.branch, commit],
+            { fallbackErrorDetail },
+          )
+          .pipe(Effect.tap(() => Effect.sync(() => onCreated(commit)))),
       );
-    } else {
-      yield* create(startPoint);
-    }
-    const startRef = yield* ops
-      .executeGit(
-        `${operation}.resolveStartPoint`,
-        input.cwd,
-        ["rev-parse", "--symbolic-full-name", startPoint],
-        { allowNonZeroExit: true },
-      )
-      .pipe(
-        Effect.map((result) => (result.exitCode === 0 ? trimAsciiWhitespace(result.stdout) : "")),
-      );
-    if (!startRef.startsWith("refs/remotes/")) return;
-    yield* ops
-      .executeGitWithStableDiagnostics(
-        `${operation}.track`,
-        input.cwd,
-        ["branch", `--set-upstream-to=${startRef}`, "--", input.branch],
-        { writesSharedConfig: true },
-      )
-      .pipe(
-        ops.retryWhileConfigLocked,
-        Effect.catch((cause) =>
-          Effect.logWarning("created the branch without tracking its start point", { cause }),
-        ),
-      );
-  });
-
-  const createBranch: GitVcsDriver.GitVcsDriver["Service"]["createBranch"] = Effect.fn(
-    "createBranch",
-  )(function* (input) {
-    yield* refuseOptionLikeRefName("GitVcsDriver.createBranch", input.cwd, input.startPoint);
-    yield* createBranchAt("GitVcsDriver.createBranch", input, "git branch create failed");
-  });
+      const startRef = yield* ops
+        .executeGit(
+          `${operation}.resolveStartPoint`,
+          input.cwd,
+          ["rev-parse", "--symbolic-full-name", startPoint],
+          { allowNonZeroExit: true },
+        )
+        .pipe(
+          Effect.map((result) => (result.exitCode === 0 ? trimAsciiWhitespace(result.stdout) : "")),
+        );
+      if (!startRef.startsWith("refs/remotes/")) return;
+      yield* ops
+        .executeGitWithStableDiagnostics(
+          `${operation}.track`,
+          input.cwd,
+          ["branch", `--set-upstream-to=${startRef}`, "--", input.branch],
+          { writesSharedConfig: true },
+        )
+        .pipe(
+          ops.retryWhileConfigLocked,
+          Effect.catch((cause) =>
+            Effect.logWarning("created the branch without tracking its start point", { cause }),
+          ),
+        );
+    },
+  );
 
   const resolveBranchName = Effect.fn("GitVcsDriver.resolveBranchName")(function* (
     cwd: string,
@@ -215,189 +264,6 @@ export function makeBranches({ ops }: GitVcsDriverCoreSession) {
     );
   });
 
-  const switchRef: GitVcsDriver.GitVcsDriver["Service"]["switchRef"] = Effect.fn("switchRef")(
-    function* (input) {
-      const [localInputExists, remoteExists] = yield* Effect.all(
-        [
-          ops
-            .executeGit(
-              "GitVcsDriver.switchRef.localInputExists",
-              input.cwd,
-              ["show-ref", "--verify", "--quiet", `refs/heads/${input.refName}`],
-              {
-                timeoutMs: 5_000,
-                allowNonZeroExit: true,
-              },
-            )
-            .pipe(Effect.map((result) => result.exitCode === 0)),
-          ops
-            .executeGit(
-              "GitVcsDriver.switchRef.remoteExists",
-              input.cwd,
-              ["show-ref", "--verify", "--quiet", `refs/remotes/${input.refName}`],
-              {
-                timeoutMs: 5_000,
-                allowNonZeroExit: true,
-              },
-            )
-            .pipe(Effect.map((result) => result.exitCode === 0)),
-        ],
-        { concurrency: "unbounded" },
-      );
-
-      const localTrackingBranch =
-        remoteExists && !localInputExists
-          ? yield* ops
-              .executeGit(
-                "GitVcsDriver.switchRef.localTrackingBranch",
-                input.cwd,
-                // `:short` prefixes a name a tag shares with `heads/`, so names are unambiguous here.
-                ["for-each-ref", "--format=%(refname:lstrip=2)\t%(upstream)", "refs/heads"],
-                {
-                  timeoutMs: 5_000,
-                  allowNonZeroExit: true,
-                },
-              )
-              .pipe(
-                Effect.map((result) =>
-                  result.exitCode === 0
-                    ? parseTrackingBranchByUpstreamRef(
-                        result.stdout,
-                        `refs/remotes/${input.refName}`,
-                      )
-                    : null,
-                ),
-              )
-          : null;
-
-      const localTrackedBranchCandidate =
-        remoteExists && !localInputExists && !localTrackingBranch
-          ? yield* ops
-              .executeGit("GitVcsDriver.switchRef.remoteNames", input.cwd, ["remote"], {
-                timeoutMs: 5_000,
-                allowNonZeroExit: true,
-              })
-              .pipe(
-                Effect.map((result) => {
-                  const remoteNames = result.exitCode === 0 ? parseRemoteNames(result.stdout) : [];
-                  return (
-                    parseRemoteRefWithRemoteNames(input.refName, remoteNames)?.branchName ??
-                    deriveLocalBranchNameFromRemoteRef(input.refName)
-                  );
-                }),
-              )
-          : null;
-      const localTrackedBranchTargetExists =
-        localTrackedBranchCandidate !== null
-          ? yield* ops
-              .executeGit(
-                "GitVcsDriver.switchRef.localTrackedBranchTargetExists",
-                input.cwd,
-                ["show-ref", "--verify", "--quiet", `refs/heads/${localTrackedBranchCandidate}`],
-                {
-                  timeoutMs: 5_000,
-                  allowNonZeroExit: true,
-                },
-              )
-              .pipe(Effect.map((result) => result.exitCode === 0))
-          : false;
-
-      const newTrackingBranch =
-        localTrackedBranchCandidate !== null && !localTrackedBranchTargetExists
-          ? localTrackedBranchCandidate
-          : null;
-
-      const checkoutArgs = localInputExists
-        ? ["checkout", input.refName]
-        : newTrackingBranch
-          ? ["checkout", newTrackingBranch]
-          : remoteExists && !localTrackingBranch
-            ? localTrackedBranchCandidate
-              ? [
-                  "checkout",
-                  "--track",
-                  "-b",
-                  localTrackedBranchCandidate,
-                  `refs/remotes/${input.refName}`,
-                ]
-              : ["checkout", "--track", input.refName]
-            : remoteExists && localTrackingBranch
-              ? ["checkout", localTrackingBranch]
-              : ["checkout", input.refName];
-
-      yield* refuseOptionLikeRefName("GitVcsDriver.switchRef", input.cwd, checkoutArgs.at(-1));
-
-      // Created before the checkout so the shared-config lock is not held while files are written.
-      // Not rolled back on failure: Git may already have switched HEAD to it (post-checkout hooks).
-      if (newTrackingBranch) {
-        const startRef = `refs/remotes/${input.refName}`;
-        yield* ops.executeGitWithStableDiagnostics(
-          "GitVcsDriver.switchRef.createTrackingBranch",
-          input.cwd,
-          ["branch", "--no-track", "--", newTrackingBranch, startRef],
-          { fallbackErrorDetail: "git branch create failed" },
-        );
-        // An untracked branch of this name would make every later switch to the remote detach.
-        yield* ops
-          .executeGitWithStableDiagnostics(
-            "GitVcsDriver.switchRef.trackRemote",
-            input.cwd,
-            ["branch", `--set-upstream-to=${startRef}`, "--", newTrackingBranch],
-            { writesSharedConfig: true },
-          )
-          .pipe(
-            ops.retryWhileConfigLocked,
-            Effect.tapError(() =>
-              ops.executeGit(
-                "GitVcsDriver.switchRef.removeUntrackedBranch",
-                input.cwd,
-                ["update-ref", "-d", `refs/heads/${newTrackingBranch}`, startRef],
-                { allowNonZeroExit: true },
-              ),
-            ),
-          );
-      }
-
-      // A stale ref must not turn into a path checkout that discards local edits.
-      const checkoutResult = yield* ops.executeGitWithStableDiagnostics(
-        "GitVcsDriver.switchRef.checkout",
-        input.cwd,
-        [...checkoutArgs, "--"],
-        {
-          // Killing a checkout midway (large or LFS repos) leaves a half-updated working tree.
-          timeoutMs: null,
-          allowNonZeroExit: true,
-          // Creating a branch writes its upstream; Git also guesses a remote branch for a missing name.
-          writesSharedConfig: checkoutArgs[1] === "--track" || (!localInputExists && !remoteExists),
-        },
-      );
-      if (checkoutResult.exitCode !== 0) {
-        const reason = classifyGitFailure(checkoutResult.stderr);
-        return yield* new GitCommandError({
-          ...gitCommandContext({
-            operation: "GitVcsDriver.switchRef.checkout",
-            cwd: input.cwd,
-            args: [...checkoutArgs, "--"],
-          }),
-          ...(reason === null ? {} : { reason }),
-          detail: checkoutFailureDetail(checkoutResult.stderr),
-          ...(checkoutResult.exitCode === null ? {} : { exitCode: checkoutResult.exitCode }),
-          stdoutLength: checkoutResult.stdout.length,
-          stderrLength: checkoutResult.stderr.length,
-        });
-      }
-
-      const refName = yield* ops
-        .runGitStdout("GitVcsDriver.switchRef.currentBranch", input.cwd, [
-          "branch",
-          "--show-current",
-        ])
-        .pipe(Effect.map((stdout) => trimAsciiWhitespace(stdout) || null));
-
-      return { refName };
-    },
-  );
-
   const listLocalBranchNames: GitVcsDriver.GitVcsDriver["Service"]["listLocalBranchNames"] = (
     cwd,
   ) =>
@@ -422,22 +288,26 @@ export function makeBranches({ ops }: GitVcsDriverCoreSession) {
       );
   return {
     branchExists,
+    currentBranch,
+    hasCommit,
+    hasRefNamed,
+    headPath,
     createBranchAt,
-    createBranch,
     resolveBranchName,
     deleteLocalBranch,
     renameBranch,
-    switchRef,
     listLocalBranchNames,
   } satisfies Pick<
     GitVcsDriverCoreOps,
     | "branchExists"
+    | "currentBranch"
+    | "hasCommit"
+    | "hasRefNamed"
+    | "headPath"
     | "createBranchAt"
-    | "createBranch"
     | "resolveBranchName"
     | "deleteLocalBranch"
     | "renameBranch"
-    | "switchRef"
     | "listLocalBranchNames"
   >;
 }

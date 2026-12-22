@@ -9,7 +9,6 @@ import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
-import * as TestClock from "effect/testing/TestClock";
 import { ChildProcess, ChildProcessSpawner, CommandLine } from "effect/process";
 import { isNonRepositoryGitStderr, makeGitVcsDriverCore } from "./GitVcsDriverCore.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
@@ -422,7 +421,6 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
     it.effect.each([
       { action: "worktree add", detail: "git worktree add failed" },
       { action: "worktree add -b", detail: "git branch failed" },
-      { action: "switch", detail: "git checkout failed" },
     ])(
       "reports a missing ref during $action with stable, redacted diagnostics",
       ({ action, detail }) =>
@@ -439,7 +437,6 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
               !command.args.includes("-h") &&
               (command.args.includes("worktree") ||
                 command.args[0] === "branch" ||
-                command.args[0] === "checkout" ||
                 command.args.includes(`${refName}^{commit}`))
             ) {
               locales.push(command.options.env?.LANGUAGE);
@@ -450,17 +447,14 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
             Effect.provide(layerServerConfig),
           );
-          const error =
-            action === "switch"
-              ? yield* driver.switchRef({ cwd, refName }).pipe(Effect.flip)
-              : yield* driver
-                  .createWorktree({
-                    cwd,
-                    refName,
-                    ...(action === "worktree add -b" ? { newRefName: "t3/new-thread" } : {}),
-                    path: path.join(cwd, "worktree"),
-                  })
-                  .pipe(Effect.flip);
+          const error = yield* driver
+            .createWorktree({
+              cwd,
+              refName,
+              ...(action === "worktree add -b" ? { newRefName: "t3/new-thread" } : {}),
+              path: path.join(cwd, "worktree"),
+            })
+            .pipe(Effect.flip);
 
           assert.deepInclude(error, { _tag: "GitCommandError", detail, reason: "ref_not_found" });
           assert.include(error.message, `${detail} (ref_not_found)`);
@@ -519,79 +513,6 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         assert.isNotEmpty(locales);
         for (const locale of locales) assert.equal(locale, "C");
       }),
-    );
-
-    it.effect("lets a slow remote branch checkout finish without blocking config writes", () =>
-      Effect.gen(function* () {
-        const cwd = yield* makeTmpDir();
-        yield* initRepoWithCommit(cwd);
-        const remote = yield* makeTmpDir("git-remote-");
-        yield* git(remote, ["init", "--bare"]);
-        yield* git(cwd, ["remote", "add", "origin", remote]);
-        yield* git(cwd, ["push", "origin", "HEAD:refs/heads/feature"]);
-        yield* git(cwd, ["fetch", "origin"]);
-        const checkoutStarted = yield* Deferred.make<void>();
-        const releaseCheckout = yield* Deferred.make<void>();
-        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
-        // Holds the real checkout open like a slow LFS smudge filter would.
-        const spawner = ChildProcessSpawner.make((command) =>
-          Effect.gen(function* () {
-            const handle = yield* delegate.spawn(command);
-            if (!ChildProcess.isStandardCommand(command) || command.args[0] !== "checkout") {
-              return handle;
-            }
-            yield* Deferred.succeed(checkoutStarted, undefined);
-            return ChildProcessSpawner.makeHandle({
-              ...handle,
-              exitCode: Deferred.await(releaseCheckout).pipe(Effect.andThen(handle.exitCode)),
-            });
-          }),
-        );
-        const driver = yield* makeGitVcsDriverCore().pipe(
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-          Effect.provide(layerServerConfig),
-        );
-
-        const switching = yield* driver
-          .switchRef({ cwd, refName: "origin/feature" })
-          .pipe(Effect.forkChild({ startImmediately: true }));
-        yield* Deferred.await(checkoutStarted);
-        yield* TestClock.adjust("60 seconds");
-        yield* driver.createBranch({ cwd, branch: "other", startPoint: "HEAD" });
-        yield* Deferred.succeed(releaseCheckout, undefined);
-
-        const result = yield* Fiber.join(switching);
-        assert.equal(result.refName, "feature");
-        assert.equal(
-          yield* git(cwd, ["rev-parse", "--abbrev-ref", "feature@{upstream}"]),
-          "origin/feature",
-        );
-      }),
-    );
-
-    it.effect(
-      "switches a remote ref to its tracking branch when a tag shares the branch name",
-      () =>
-        Effect.gen(function* () {
-          const cwd = yield* makeTmpDir();
-          const { initialBranch } = yield* initRepoWithCommit(cwd);
-          const remote = yield* makeTmpDir("git-remote-");
-          yield* git(remote, ["init", "--bare"]);
-          yield* git(cwd, ["remote", "add", "origin", remote]);
-          yield* git(cwd, ["push", "origin", "HEAD:refs/heads/v1.2"]);
-          yield* git(cwd, ["fetch", "origin"]);
-          yield* git(cwd, ["branch", "--track", "v1.2", "origin/v1.2"]);
-          yield* git(cwd, ["tag", "v1.2"]);
-          assert.equal(yield* git(cwd, ["branch", "--show-current"]), initialBranch);
-
-          const result = yield* (yield* GitVcsDriver.GitVcsDriver).switchRef({
-            cwd,
-            refName: "origin/v1.2",
-          });
-
-          assert.equal(result.refName, "v1.2");
-          assert.equal(yield* git(cwd, ["symbolic-ref", "HEAD"]), "refs/heads/v1.2");
-        }),
     );
 
     it.effect.each([

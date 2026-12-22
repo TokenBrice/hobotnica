@@ -301,7 +301,8 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           insertions: 4,
           deletions: 0,
         });
-        yield* driver.ensureRemote({ cwd: alias, preferredName: "origin", url: cwd });
+        yield* git(cwd, ["remote", "add", "origin", cwd]);
+        yield* driver.invalidateRefs(alias);
         assert.isTrue((yield* driver.statusDetailsLocal(alias)).hasOriginRemote);
         assert.isUndefined((yield* driver.statusDetailsLocal(cwd)).branchChanges);
       }),

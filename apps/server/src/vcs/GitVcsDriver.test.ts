@@ -1,36 +1,26 @@
 import * as Exit from "effect/Exit";
-import * as Deferred from "effect/Deferred";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
-import * as TestClock from "effect/testing/TestClock";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import { ChildProcessSpawner } from "effect/process";
-import * as Metric from "effect/Metric";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
 import { assert, it } from "@effect/vitest";
 
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as ServerConfig from "../config.ts";
-import { gitCommandDuration, gitCommandsTotal } from "../observability/Metrics.ts";
 import * as ProcessLauncher from "../process/ProcessLauncher.ts";
-import * as ProcessRunner from "../processRunner.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
-import * as VcsDriver from "./VcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
 import { layerNodePlatform } from "../testUtils/layers.ts";
 
 const layerServerConfig = ServerConfig.layerTest(process.cwd(), {
   prefix: "t3-git-vcs-contract-",
 });
-const layerGitContract = Layer.mergeAll(
-  Layer.effect(VcsDriver.VcsDriver, GitVcsDriver.makeVcsDriver),
-  GitVcsDriver.layer,
-).pipe(
-  Layer.provide(layerServerConfig),
-  Layer.provideMerge(VcsProcess.layer),
+const layerGitContract = GitVcsDriver.layer.pipe(
+  Layer.provideMerge(layerServerConfig),
   Layer.provideMerge(layerNodePlatform),
 );
 
@@ -49,7 +39,7 @@ it.effect("GitVcsDriver detects no repository outside one", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "hobotnica-git-detect-" });
-    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const driver = yield* GitVcsDriver.GitVcsDriver;
 
     assert.equal(yield* driver.detectRepository(cwd), null);
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
@@ -60,16 +50,12 @@ it.effect("GitVcsDriver detects repository identity inside a repository and nest
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "hobotnica-git-detect-" });
-    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const driver = yield* GitVcsDriver.GitVcsDriver;
     yield* runGit(cwd, ["init"]);
     yield* fileSystem.makeDirectory(path.join(cwd, "src"));
 
     const identity = yield* driver.detectRepository(cwd);
-    assert.equal(identity?.kind, "git");
     assert.equal(identity?.rootPath, yield* fileSystem.realPath(cwd));
-    assert.equal(identity?.freshness.source, "live-local");
-    assert.isTrue(DateTime.isDateTime(identity?.freshness.observedAt));
-    assert.isTrue(Option.isNone(identity?.freshness.expiresAt ?? Option.none()));
     const nested = yield* driver.detectRepository(path.join(cwd, "src"));
     assert.equal(nested?.rootPath, identity?.rootPath);
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
@@ -95,26 +81,23 @@ it.effect.each([
       const cwd = yield* fileSystem.makeTempDirectoryScoped({
         prefix: "t3-partial-clone-remotes-",
       });
-      const process = yield* VcsProcess.VcsProcess;
-      const driver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
-        Effect.provideService(VcsProcess.VcsProcess, {
-          run: (input) =>
-            process
-              .run({
-                ...input,
-                env: {
-                  ...input.env,
-                  GIT_CONFIG_GLOBAL: "/dev/null",
-                  GIT_CONFIG_NOSYSTEM: "1",
-                },
-              })
-              .pipe(
-                Effect.map((result) => ({
-                  ...result,
-                  stdout: result.stdout.replace(/\r?\n/g, lineEnding),
-                })),
-              ),
-        }),
+      const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const driver = yield* GitVcsDriver.make.pipe(
+        Effect.provideService(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make((command) =>
+            Effect.map(delegate.spawn(command), (handle) =>
+              ChildProcessSpawner.makeHandle({
+                ...handle,
+                stdout: handle.stdout.pipe(
+                  Stream.decodeText(),
+                  Stream.map((text) => text.replace(/\r?\n/g, lineEnding)),
+                  Stream.encodeText,
+                ),
+              }),
+            ),
+          ),
+        ),
       );
       yield* runGit(cwd, ["init"]);
       yield* runGit(cwd, ["remote", "add", "origin", fetchUrl]);
@@ -122,7 +105,13 @@ it.effect.each([
       yield* runGit(cwd, ["config", "remote.origin.promisor", "true"]);
       yield* runGit(cwd, ["config", "remote.origin.partialclonefilter", "blob:none"]);
 
-      const result = yield* driver.listRemotes(cwd);
+      const result = yield* driver.listRemotes(cwd).pipe(
+        Effect.updateService(HostProcess.Environment, (env) => ({
+          ...env,
+          GIT_CONFIG_GLOBAL: "/dev/null",
+          GIT_CONFIG_NOSYSTEM: "1",
+        })),
+      );
       assert.deepEqual(result.remotes, [
         {
           name: "origin",
@@ -161,26 +150,19 @@ it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
     ),
 );
 
-// The real VCS process, spawning `command` wherever the driver runs git.
-const vcsProcessSpawning = (command: string) =>
-  Layer.effect(
-    VcsProcess.VcsProcess,
-    Effect.map(VcsProcess.make, (vcsProcess) =>
-      VcsProcess.VcsProcess.of({ run: (input) => vcsProcess.run({ ...input, command }) }),
-    ),
-  ).pipe(Layer.provide(ProcessRunner.layer), Layer.provideMerge(layerNodePlatform));
-
 it.effect("GitVcsDriver treats a missing git executable as outside any repository", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
     const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-missing-git-" });
-    const driver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
-      Effect.provide(vcsProcessSpawning(path.join(cwd, "git"))),
-    );
+    const driver = yield* GitVcsDriver.GitVcsDriver;
 
-    assert.strictEqual(yield* driver.detectRepository(cwd), null);
-  }).pipe(Effect.scoped, Effect.provide(layerNodePlatform)),
+    assert.strictEqual(
+      yield* driver
+        .detectRepository(cwd)
+        .pipe(Effect.provideService(HostProcess.Environment, { PATH: cwd })),
+      null,
+    );
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
 it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
@@ -193,7 +175,7 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       const cwd = path.join(parent, "multi\nline");
       yield* fileSystem.makeDirectory(cwd);
       yield* runGit(cwd, ["init"]);
-      const driver = yield* GitVcsDriver.makeVcsDriverShape();
+      const driver = yield* GitVcsDriver.GitVcsDriver;
 
       const repository = yield* driver.detectRepository(cwd);
       assert.strictEqual(repository?.rootPath, yield* fileSystem.realPath(cwd));
@@ -208,7 +190,7 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const parent = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-edge-space-repo-" });
-      const driver = yield* GitVcsDriver.makeVcsDriverShape();
+      const driver = yield* GitVcsDriver.GitVcsDriver;
       // The newline name takes the per-path fallback; the others take the one-spawn answer.
       for (const name of ["repo ", "repo\r", "multi\nline "]) {
         const cwd = path.join(parent, name);
@@ -228,15 +210,17 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
   () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const bin = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-git-" });
       // A file without the execute bit fails to spawn with a permission error.
-      const notExecutable = yield* fileSystem.makeTempFileScoped({ prefix: "t3-git-" });
-      const driver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
-        Effect.provide(vcsProcessSpawning(notExecutable)),
-      );
+      yield* fileSystem.writeFileString(path.join(bin, "git"), "");
+      const driver = yield* GitVcsDriver.GitVcsDriver;
 
-      const detectionError = yield* driver.detectRepository(process.cwd()).pipe(Effect.flip);
-      assert.strictEqual(detectionError._tag, "VcsProcessSpawnError");
-    }).pipe(Effect.scoped, Effect.provide(layerNodePlatform)),
+      const detectionError = yield* driver
+        .detectRepository(bin)
+        .pipe(Effect.provideService(HostProcess.Environment, { PATH: bin }), Effect.flip);
+      assert.strictEqual(detectionError.detail, "Failed to spawn Git process.");
+    }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
 it.effect("GitVcsDriver fails repository probes when git cannot read the repository config", () =>
@@ -252,7 +236,7 @@ it.effect("GitVcsDriver fails repository probes when git cannot read the reposit
       direct: "invalid config\n",
       included: `[include]\n\tpath = ${path.join(includeDir, "included")}\n`,
     };
-    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const driver = yield* GitVcsDriver.GitVcsDriver;
 
     for (const [name, config] of Object.entries(configs)) {
       const cwd = path.join(root, name);
@@ -275,7 +259,7 @@ it.effect("GitVcsDriver reports no repository for a deleted cwd or a bare reposi
     const bare = path.join(root, "bare.git");
     yield* fileSystem.makeDirectory(bare);
     yield* runGit(bare, ["init", "--bare"]);
-    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const driver = yield* GitVcsDriver.GitVcsDriver;
 
     for (const cwd of [path.join(root, "deleted"), bare]) {
       assert.equal(yield* driver.detectRepository(cwd), null, cwd);
@@ -283,170 +267,82 @@ it.effect("GitVcsDriver reports no repository for a deleted cwd or a bare reposi
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
-// Git outputs CI's Git version cannot produce with a real repository.
-const makeStubbedDriver = Effect.fn("test.makeStubbedDriver")(function* (output: {
-  readonly code: number;
-  readonly stdout: string;
-  readonly stderr: string;
-}) {
-  const process = yield* VcsProcess.make.pipe(
-    Effect.provideService(ProcessRunner.ProcessRunner, {
-      run: () =>
-        Effect.succeed({
-          ...output,
-          code: ChildProcessSpawner.ExitCode(output.code),
-          timedOut: false,
-          stdoutTruncated: false,
-          stderrTruncated: false,
-          stdoutInvalidUtf8: false,
-          stderrInvalidUtf8: false,
-        }),
-    }),
-  );
-  return yield* GitVcsDriver.makeVcsDriverShape().pipe(
-    Effect.provideService(VcsProcess.VcsProcess, process),
-  );
-});
-
 it.effect("GitVcsDriver reports no repository when old Git answers false before failing", () =>
   Effect.gen(function* () {
     // Git before 2.38 ignores safe.bareRepository, so a bare repo prints "false" and exits 128.
-    const driver = yield* makeStubbedDriver({
-      code: 128,
-      stdout: "false\n",
-      stderr: "fatal: this operation must be run in a work tree\n",
-    });
-
-    assert.equal(yield* driver.detectRepository(globalThis.process.cwd()), null);
-  }).pipe(Effect.provide(layerNodePlatform)),
-);
-
-const gitCommandCount = (operation: string, outcome: string) =>
-  Metric.value(
-    Metric.withAttributes(gitCommandsTotal, [
-      ["operation", operation],
-      ["outcome", outcome],
-    ]),
-  ).pipe(Effect.map((state) => state.count));
-
-const gitCommandTiming = (operation: string) =>
-  Metric.value(Metric.withAttributes(gitCommandDuration, [["operation", operation]]));
-
-// Keep VcsProcess's exit classification; replace only the subprocess and its clock.
-const makeMeteredDriver = Effect.fn("test.makeMeteredDriver")(function* (exitCode: number) {
-  const process = yield* VcsProcess.make.pipe(
-    Effect.provideService(ProcessRunner.ProcessRunner, {
-      run: () =>
-        TestClock.adjust("250 millis").pipe(
-          Effect.as({
-            code: ChildProcessSpawner.ExitCode(exitCode),
-            stdout: "git output",
-            stderr: exitCode === 0 ? "" : "fatal: test failure",
-            timedOut: false,
-            stdoutTruncated: false,
-            stderrTruncated: false,
-            stdoutInvalidUtf8: false,
-            stderrInvalidUtf8: false,
-          }),
+    const driver = yield* GitVcsDriver.make.pipe(
+      Effect.provideService(
+        ChildProcessSpawner.ChildProcessSpawner,
+        ChildProcessSpawner.make(() =>
+          Effect.succeed(
+            ChildProcessSpawner.makeHandle({
+              pid: ChildProcessSpawner.ProcessId(1),
+              isRunning: Effect.succeed(false),
+              kill: () => Effect.void,
+              unref: Effect.succeed(Effect.void),
+              stdin: Sink.drain,
+              stdout: Stream.encodeText(Stream.make("false\n")),
+              all: Stream.empty,
+              getInputFd: () => Sink.drain,
+              getOutputFd: () => Stream.empty,
+              exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(128)),
+              stderr: Stream.encodeText(
+                Stream.make("fatal: this operation must be run in a work tree\n"),
+              ),
+            }),
+          ),
         ),
-    }),
-  );
-  return yield* GitVcsDriver.makeVcsDriverShape().pipe(
-    Effect.provideService(VcsProcess.VcsProcess, process),
-  );
-});
-
-it.effect("GitVcsDriver meters each git command once under its operation", () =>
-  Effect.gen(function* () {
-    const operation = "GitVcsDriver.detectRepository";
-    const driver = yield* makeMeteredDriver(0);
-
-    const result = yield* driver.execute({ operation, cwd: "/repo", args: ["rev-parse", "HEAD"] });
-    yield* driver.execute({ operation, cwd: "/another-repo", args: ["rev-parse", "other-ref"] });
-
-    assert.strictEqual(result.stdout, "git output");
-    assert.strictEqual(yield* gitCommandCount(operation, "success"), 2);
-    assert.strictEqual(yield* gitCommandCount(operation, "failure"), 0);
-    const timing = yield* gitCommandTiming(operation);
-    assert.strictEqual(timing.count, 2);
-    assert.strictEqual(timing.sum, 500);
-  }).pipe(
-    Effect.provide(layerNodePlatform),
-    Effect.provideService(Metric.MetricRegistry, new Map()),
-  ),
-);
-
-it.effect("GitVcsDriver counts an allowed non-zero exit as a success", () =>
-  Effect.gen(function* () {
-    const operation = "GitVcsDriver.listRemotes";
-    const driver = yield* makeMeteredDriver(1);
-
-    const result = yield* driver.execute({
-      operation,
-      cwd: "/repo",
-      args: ["rev-parse", "--verify", "HEAD"],
-      allowNonZeroExit: true,
-    });
-
-    assert.strictEqual(result.exitCode, 1);
-    assert.strictEqual(yield* gitCommandCount(operation, "success"), 1);
-    assert.strictEqual(yield* gitCommandCount(operation, "failure"), 0);
-    const timing = yield* gitCommandTiming(operation);
-    assert.strictEqual(timing.count, 1);
-    assert.strictEqual(timing.sum, 250);
-  }).pipe(
-    Effect.provide(layerNodePlatform),
-    Effect.provideService(Metric.MetricRegistry, new Map()),
-  ),
-);
-
-it.effect("GitVcsDriver counts a failed git command as a failure", () =>
-  Effect.gen(function* () {
-    const operation = "GitVcsDriver.detectRepository";
-    const driver = yield* makeMeteredDriver(128);
-
-    const error = yield* driver
-      .execute({ operation, cwd: "/repo", args: ["rev-parse", "HEAD"] })
-      .pipe(Effect.flip);
-
-    assert.strictEqual(error._tag, "VcsProcessExitError");
-    assert.strictEqual(yield* gitCommandCount(operation, "failure"), 1);
-    assert.strictEqual(yield* gitCommandCount(operation, "success"), 0);
-    const timing = yield* gitCommandTiming(operation);
-    assert.strictEqual(timing.count, 1);
-    assert.strictEqual(timing.sum, 250);
-  }).pipe(
-    Effect.provide(layerNodePlatform),
-    Effect.provideService(Metric.MetricRegistry, new Map()),
-  ),
-);
-
-it.effect("git metrics finalize cancellation without exposing arbitrary operation labels", () =>
-  Effect.gen(function* () {
-    const started = yield* Deferred.make<void>();
-    const process = yield* VcsProcess.make.pipe(
-      Effect.provideService(ProcessRunner.ProcessRunner, {
-        run: () => Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
-      }),
+      ),
     );
-    const driver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
-      Effect.provideService(VcsProcess.VcsProcess, process),
-    );
-    const operation = "arbitrary operation /private/path";
-    const fiber = yield* driver
-      .execute({ operation, cwd: "/repo", args: ["rev-parse", "HEAD"] })
-      .pipe(Effect.forkChild);
-    yield* Deferred.await(started);
-    yield* TestClock.adjust("250 millis");
-    yield* Fiber.interrupt(fiber);
 
-    assert.strictEqual(yield* gitCommandCount("other", "interrupt"), 1);
-    assert.strictEqual(yield* gitCommandCount(operation, "interrupt"), 0);
-    const timing = yield* gitCommandTiming("other");
-    assert.strictEqual(timing.count, 1);
-    assert.strictEqual(timing.sum, 250);
-  }).pipe(
-    Effect.provide(layerNodePlatform),
-    Effect.provideService(Metric.MetricRegistry, new Map()),
-  ),
+    assert.equal(yield* driver.detectRepository(process.cwd()), null);
+  }).pipe(Effect.provide(layerGitContract)),
+);
+
+it.effect("finds a name among the refs of every namespace", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-ref-named-" });
+    const driver = yield* GitVcsDriver.GitVcsDriver;
+    for (const args of [
+      ["init", "-b", "main"],
+      ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty", "-m", "init"],
+      ["update-ref", "refs/remotes/upstream/feature/topic", "HEAD"],
+      ["symbolic-ref", "refs/remotes/origin/alias", "refs/heads/main"],
+      ["update-ref", "refs/mirror/origin/mirrored", "HEAD"],
+    ]) {
+      yield* driver.execute({ operation: "test.setupRepo", cwd, args });
+    }
+    const found = yield* Effect.forEach(
+      ["main", "feature/topic", "alias", "mirrored", "t3/renamed", "feature/*"],
+      (refName) => driver.hasRefNamed({ cwd, refName }),
+    );
+    assert.deepEqual(found, [true, true, true, true, false, false]);
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.effect("reads no HEAD path from a removed worktree without spawning Git", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const parent = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-removed-wt-" });
+    const driver = yield* GitVcsDriver.make.pipe(
+      Effect.provideService(
+        ChildProcessSpawner.ChildProcessSpawner,
+        ChildProcessSpawner.make(() => Effect.die("spawned Git")),
+      ),
+    );
+    assert.strictEqual(yield* driver.headPath(`${parent}/removed`), null);
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.effect("tells a missing commit from a missing repository", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "hobotnica-has-commit-" });
+    const driver = yield* GitVcsDriver.GitVcsDriver;
+    const failure = yield* driver.hasCommit({ cwd, refName: "HEAD" }).pipe(Effect.flip);
+    assert.include(failure.detail, "No git repository was detected");
+    yield* runGit(cwd, ["init"]);
+    assert.isFalse(yield* driver.hasCommit({ cwd, refName: "HEAD" }));
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );

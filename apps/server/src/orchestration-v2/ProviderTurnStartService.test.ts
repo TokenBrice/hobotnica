@@ -48,7 +48,8 @@ import {
   withWorkspaceCleanupReservation,
   withWorkspaceLease,
 } from "../workspace/workspaceLease.ts";
-import * as GitWorkflow from "../git/GitWorkflowService.ts";
+import * as GitManager from "../git/GitManager.ts";
+import { mockGit, type MockedGit } from "../testUtils/mockGit.ts";
 import {
   layerThreadWorktreeRestore,
   ThreadWorktreeRestore,
@@ -202,7 +203,7 @@ function startWithMissingWorktree(
         } as never),
         layerWorktreeLocation(),
         layerNoTaskFolders,
-        Layer.mock(GitWorkflow.GitWorkflowService)({
+        mockGit({
           pruneWorktrees,
           createWorktree,
           listLocalBranchNames,
@@ -328,7 +329,7 @@ const layerRestoreLeaseTest = layerThreadWorktreeRestore.pipe(
         realPath: (target: string) => Effect.succeed(normalize(target)),
       } as never),
       layerWorktreeLocation(),
-      Layer.mock(GitWorkflow.GitWorkflowService)({
+      mockGit({
         pruneWorktrees: () => Effect.void,
         createWorktree: restoreLeaseCreateWorktree,
         listLocalBranchNames: () => Effect.succeed(["feature/restore"]),
@@ -462,7 +463,7 @@ effectIt.effect("restores into a leftover worktree folder that cannot itself be 
               remove,
             } as never),
             layerWorktreeLocation(),
-            Layer.mock(GitWorkflow.GitWorkflowService)({
+            mockGit({
               pruneWorktrees: () => Effect.void,
               createWorktree,
               listLocalBranchNames: () => Effect.succeed(["feature/restore"]),
@@ -514,7 +515,7 @@ it.each([
               worktreesDir: managedWorktreesDir,
             } as ServerConfig.ServerConfig["Service"]),
             ServerSettings.layerTest(),
-            Layer.mock(GitWorkflow.GitWorkflowService)({}),
+            mockGit({}),
             Layer.mock(ProjectService.ProjectService)({
               getById: () =>
                 Effect.succeedSome({
@@ -543,7 +544,7 @@ function makeLocalCommandHarness(input: {
   readonly worktreePath?: string;
   readonly worktreesDir?: string;
   readonly workspaceRoot?: string;
-  readonly gitWorkflow?: GitWorkflow.GitWorkflowService["Service"];
+  readonly git?: Layer.Layer<GitVcsDriver.GitVcsDriver | GitManager.GitManager>;
   readonly fileSystem?: FileSystem.FileSystem;
   readonly runSetup?: WorktreeSetupRunner.WorktreeSetupRunner["Service"]["runForThread"];
   readonly isActive?: WorktreeSetupRunner.WorktreeSetupRunner["Service"]["isActive"];
@@ -1355,9 +1356,7 @@ function makeLocalCommandHarness(input: {
         runtimeMode: thread.runtimeMode,
       } as never),
   );
-  const createWorktree = vi.fn<GitWorkflow.GitWorkflowService["Service"]["createWorktree"]>(() =>
-    Effect.succeed({} as never),
-  );
+  const createWorktree = vi.fn<MockedGit["createWorktree"]>(() => Effect.succeed({} as never));
   const getThreadRecords = vi.fn<ProjectionStore.ProjectionStoreV2Shape["getThreadRecords"]>(
     (id, _fields, filter) =>
       input.recoveryReadFailure !== undefined && filter?.runStatuses?.includes("interrupted")
@@ -1456,13 +1455,13 @@ function makeLocalCommandHarness(input: {
         input.fileSystem === undefined
           ? FileSystem.layerNoop({ exists: () => Effect.succeed(true) })
           : Layer.succeed(FileSystem.FileSystem, input.fileSystem),
-        input.gitWorkflow === undefined
-          ? Layer.mock(GitWorkflow.GitWorkflowService)({
+        input.git === undefined
+          ? mockGit({
               pruneWorktrees: () => Effect.void,
               listLocalBranchNames: () => Effect.succeed(["feature/restore"]),
               createWorktree,
             })
-          : Layer.succeed(GitWorkflow.GitWorkflowService, input.gitWorkflow),
+          : input.git,
         Layer.mock(ProjectService.ProjectService)({
           getById: () =>
             Effect.succeedSome({
@@ -2016,7 +2015,7 @@ effectIt.effect(
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const gitWorkflow = yield* GitWorkflow.GitWorkflowService;
+      const manager = yield* GitManager.GitManager;
       const driver = yield* GitVcsDriver.GitVcsDriver;
       const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-recreate-repo-" });
       const workspaceRoot = path.join(root, "project");
@@ -2123,7 +2122,10 @@ effectIt.effect(
           worktreePath,
           worktreesDir,
           fileSystem,
-          gitWorkflow,
+          git: Layer.merge(
+            Layer.succeed(GitVcsDriver.GitVcsDriver, driver),
+            Layer.succeed(GitManager.GitManager, manager),
+          ),
           failReadsAfterRunning: true,
         });
         const open = harness.open.getMockImplementation()!;

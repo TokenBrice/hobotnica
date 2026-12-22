@@ -34,11 +34,11 @@ import * as KeyedLock from "../lib/KeyedLock.ts";
 import { resolveProjectSettings } from "@hobotnica/shared/projectSettings";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
-import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import * as GitManager from "../git/GitManager.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { AutomaticPullTarget } from "./GitVcsDriverCore.process.ts";
-import type * as GitVcsDriver from "./GitVcsDriver.ts";
+import * as GitVcsDriver from "./GitVcsDriver.ts";
 import { VcsAutomaticFetchInterval } from "./VcsAutomaticFetchInterval.ts";
 
 const VCS_STATUS_REFRESH_FAILURE_BASE_DELAY = Duration.seconds(30);
@@ -261,7 +261,8 @@ const normalizeCwd = (cwd: string) =>
 export const make = Effect.gen(function* () {
   const automaticFetchInterval = yield* VcsAutomaticFetchInterval;
   const autoPullPolicy = yield* VcsAutoPullPolicy;
-  const workflow = yield* GitWorkflowService.GitWorkflowService;
+  const git = yield* GitVcsDriver.GitVcsDriver;
+  const gitManager = yield* GitManager.GitManager;
   const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -413,11 +414,11 @@ export const make = Effect.gen(function* () {
     cwd: string,
   ) {
     const includeBranchChanges = wantsBranchChanges(cwd);
-    const local = yield* workflow.localStatus({ cwd }, { includeBranchChanges });
+    const local = yield* gitManager.localStatus({ cwd }, { includeBranchChanges });
     // A subscriber that shows totals arrived during the read and must not receive it without them.
     if (!includeBranchChanges && wantsBranchChanges(cwd)) {
       return {
-        local: yield* workflow.localStatus({ cwd }, { includeBranchChanges: true }),
+        local: yield* gitManager.localStatus({ cwd }, { includeBranchChanges: true }),
         includesBranchChanges: true,
       };
     }
@@ -524,10 +525,10 @@ export const make = Effect.gen(function* () {
           if (watch !== undefined && branchConfirmedUnder.get(cwd) === watch) {
             return cached.local.value;
           }
-          const branch = yield* workflow.currentBranch(cwd);
+          const branch = yield* git.currentBranch(cwd);
           if (branch === cached.local.value.refName) return confirm(cached.local.value);
         }
-        yield* workflow.invalidateLocalStatus(cwd);
+        yield* gitManager.invalidateLocalStatus(cwd);
         return confirm(yield* loadLocalStatus(cwd, { publish: true }));
       }
       return confirm(yield* loadLocalStatus(cwd));
@@ -585,7 +586,7 @@ export const make = Effect.gen(function* () {
             return shared.local;
           }
           const startedAt = localRefreshRequests;
-          yield* workflow.invalidateLocalStatus(cwd);
+          yield* gitManager.invalidateLocalStatus(cwd);
           const observation = ++branchObservation;
           const read = yield* readLocalStatus(cwd);
           localRefreshResults.set(cwd, { startedAt, ...read });
@@ -604,7 +605,7 @@ export const make = Effect.gen(function* () {
     const cached = yield* getCachedStatus(cwd);
     // Divergence is local Git data; a slow forge lookup must not delay turn-end updates.
     if (cached?.remote?.value?.hasUpstream) {
-      const divergence = yield* workflow.upstreamDivergence(cwd);
+      const divergence = yield* git.upstreamDivergence(cwd);
       const latest = yield* getCachedStatus(cwd);
       if (divergence && latest?.remote?.value && latest.remote.branch === divergence.refName) {
         const value = {
@@ -629,19 +630,19 @@ export const make = Effect.gen(function* () {
 
   const readRemoteStatus = Effect.fn("VcsStatusBroadcaster.readRemoteStatus")(function* (
     cwd: string,
-    options?: Parameters<GitWorkflowService.GitWorkflowService["Service"]["remoteStatus"]>[1],
+    options?: GitManager.GitRemoteStatusOptions,
     readPollInputs = false,
   ) {
-    const branch = yield* workflow.currentBranch(cwd);
+    const branch = yield* git.currentBranch(cwd);
     // GitManager's remote TTL cache is keyed by cwd, not the checked-out branch.
-    yield* workflow.invalidateRemoteStatus(cwd);
+    yield* gitManager.invalidateRemoteStatus(cwd);
     const previousRemote = (yield* getCachedStatus(cwd))?.remote;
     const { statusDetails, ...remoteOptions } = options ?? {};
     const poll = readPollInputs
-      ? yield* workflow.readStatusPoll(cwd, branch, remoteOptions.refreshUpstream !== false)
+      ? yield* git.readStatusPoll(cwd, branch, remoteOptions.refreshUpstream !== false)
       : null;
     const details = poll?.details ?? statusDetails;
-    const remote = yield* workflow.remoteStatus(
+    const remote = yield* gitManager.remoteStatus(
       { cwd },
       {
         ...remoteOptions,
@@ -653,13 +654,13 @@ export const make = Effect.gen(function* () {
     // An overlapping turn refresh and fetch can both move divergence during the forge lookup.
     const refreshed =
       remote?.hasUpstream && latest?.remote !== previousRemote && latest?.remote?.branch === branch
-        ? yield* workflow.upstreamDivergence(cwd)
+        ? yield* git.upstreamDivergence(cwd)
         : null;
     const value =
       remote && refreshed?.refName === branch
         ? { ...remote, aheadCount: refreshed.aheadCount, behindCount: refreshed.behindCount }
         : remote;
-    const currentBranch = yield* workflow.currentBranch(cwd);
+    const currentBranch = yield* git.currentBranch(cwd);
     const cached = yield* getCachedStatus(cwd);
     const refreshedLocal =
       branch !== currentBranch || cached?.local?.value.refName !== currentBranch;
@@ -701,10 +702,10 @@ export const make = Effect.gen(function* () {
 
       const branch = remoteRead?.branch;
       if (!branch) return null;
-      const oid = yield* workflow.readStatusRefreshRefs(cwd, { branch });
+      const oid = yield* git.readStatusRefreshRefs(cwd, { branch });
       if (!oid) return null;
-      yield* workflow.invalidateLocalStatus(cwd);
-      const local = yield* workflow.localStatus({ cwd });
+      yield* gitManager.invalidateLocalStatus(cwd);
+      const local = yield* gitManager.localStatus({ cwd });
       if (
         !local.isRepo ||
         !local.isDefaultRef ||
@@ -714,10 +715,10 @@ export const make = Effect.gen(function* () {
         return null;
 
       pullAttempted = true;
-      yield* workflow
+      yield* git
         .pullCurrentBranch(cwd)
         .pipe(Effect.provideService(AutomaticPullTarget, { branch, oid }));
-      yield* workflow.invalidateStatus(cwd);
+      yield* gitManager.invalidateStatus(cwd);
       yield* refreshLocalStatusCore(cwd);
       const { remote: refreshedRemote } = yield* readRemoteStatus(cwd, { refreshUpstream: false });
       yield* updateCachedRemoteStatus(cwd, refreshedRemote, { publish: true });
@@ -786,7 +787,7 @@ export const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const refreshUpstream = !Duration.isZero(yield* automaticFetchInterval);
           // Bump the PR lookup epoch after earlier remote writers have finished.
-          yield* workflow.invalidateStatus(cwd);
+          yield* gitManager.invalidateStatus(cwd);
           const { remote: remoteRead } = yield* readRemoteStatus(cwd, { refreshUpstream });
           // Without a fetch, the cached behind count cannot justify an automatic pull.
           const pulled = refreshUpstream
@@ -797,8 +798,7 @@ export const make = Effect.gen(function* () {
           }
           yield* updateCachedRemoteStatus(cwd, remoteRead, { publish: true });
           // A fetch, ours or not, can move the base used for local Changes totals.
-          const refs =
-            refsBeforeLocalRead === null ? null : yield* workflow.readStatusRefreshRefs(cwd);
+          const refs = refsBeforeLocalRead === null ? null : yield* git.readStatusRefreshRefs(cwd);
           if (refs === null || refs !== refsBeforeLocalRead) {
             yield* refreshLocalStatusCore(cwd);
           }
@@ -823,21 +823,17 @@ export const make = Effect.gen(function* () {
             refsDigest: NodeCrypto.createHash("sha256").update(refs).digest("hex").slice(0, 32),
           };
     if (options?.localOnly) {
-      const [refs] = yield* Effect.all(
-        [workflow.readRefSnapshot(cwd), refreshLocalStatusCore(cwd)],
-        { concurrency: "unbounded" },
-      );
+      const [refs] = yield* Effect.all([git.readRefSnapshot(cwd), refreshLocalStatusCore(cwd)], {
+        concurrency: "unbounded",
+      });
       // Never cache a remote here: readers take `value: null` as "read and found no PR".
       const parts = yield* getStatusParts(cwd);
       return withRefsDigest(mergeGitStatusParts(parts.local, parts.remote), refs);
     }
-    const refsBeforeLocalRead = yield* workflow.readStatusRefreshRefs(cwd);
+    const refsBeforeLocalRead = yield* git.readStatusRefreshRefs(cwd);
     yield* refreshLocalStatusCore(cwd);
     const { status, refs } = yield* refreshRemoteAndLocalTotals(cwd, rawCwd, refsBeforeLocalRead);
-    return withRefsDigest(
-      status,
-      refs === null ? null : yield* workflow.readRefSnapshot(cwd, refs),
-    );
+    return withRefsDigest(status, refs === null ? null : yield* git.readRefSnapshot(cwd, refs));
   }, Effect.scoped);
 
   const refreshAfterCheckout: VcsStatusBroadcaster["Service"]["refreshAfterCheckout"] = Effect.fn(
@@ -1098,9 +1094,9 @@ export const make = Effect.gen(function* () {
 
   const readHeadBranch = Effect.fn("VcsStatusBroadcaster.readHeadBranch")(function* (cwd: string) {
     const observation = ++branchObservation;
-    const refName = yield* workflow.currentBranch(cwd);
+    const refName = yield* git.currentBranch(cwd);
     // A null branch is a detached HEAD or a checkout that is gone, such as a removed worktree.
-    const isRepo = refName !== null || (yield* workflow.repositoryRoot(cwd)) !== null;
+    const isRepo = refName !== null || (yield* git.repositoryRoot(cwd)) !== null;
     return { observation, refName, isRepo };
   });
 
@@ -1119,7 +1115,7 @@ export const make = Effect.gen(function* () {
           const { observation, refName, isRepo } = yield* readHeadBranch(cwd);
           // HEAD cannot certify working-tree totals, even when it has not moved.
           localRefreshResults.delete(cwd);
-          yield* workflow.invalidateLocalStatus(cwd);
+          yield* gitManager.invalidateLocalStatus(cwd);
           yield* Ref.update(cacheRef, (cache) => {
             const previous = cache.get(cwd);
             return previous ? new Map(cache).set(cwd, { ...previous, local: null }) : cache;
@@ -1170,7 +1166,7 @@ export const make = Effect.gen(function* () {
 
   // Runs for the subscription lifetime, so tracing would leave a span open indefinitely.
   const watchHead = Effect.fnUntraced(function* (cwd: string, ready: Deferred.Deferred<void>) {
-    const headPath = yield* workflow.headPath(cwd);
+    const headPath = yield* git.headPath(cwd);
     if (headPath === null) return;
     const headDirectory = path.dirname(headPath);
     // Git replaces HEAD by renaming HEAD.lock, which a watch on the file itself would lose.

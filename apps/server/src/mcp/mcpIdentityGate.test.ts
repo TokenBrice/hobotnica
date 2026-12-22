@@ -20,7 +20,6 @@ import { McpServer } from "effect/ai";
 
 import { AssetSigner } from "../assets/AssetSigner.ts";
 import { GitManager } from "../git/GitManager.ts";
-import { GitWorkflowService } from "../git/GitWorkflowService.ts";
 import { IssueService } from "../issue/IssueService.ts";
 import * as NodeSqliteClient from "../lib/nodeSqliteClient.ts";
 import {
@@ -137,7 +136,6 @@ const toolHandlerServices = Layer.mergeAll(
   Layer.mock(AssetSigner)({}),
   Layer.mock(DocumentText)({}),
   Layer.mock(GitVcsDriver)({}),
-  Layer.mock(GitWorkflowService)({}),
   Layer.mock(TaskFolders)({}),
   Layer.mock(IssueService)({}),
   Layer.mock(ManagedProjectFolders)({ namedProjectsRoot: "" }),

@@ -31,7 +31,7 @@ import { AutomaticPullTarget } from "./GitVcsDriverCore.process.ts";
 import * as VcsAutomaticFetchInterval from "./VcsAutomaticFetchInterval.ts";
 import * as VcsStatusBroadcaster from "./VcsStatusBroadcaster.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
-import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import { mockGit, type MockedGit } from "../testUtils/mockGit.ts";
 import { symlinksSupported } from "@hobotnica/shared/testing/symlinks";
 
 const baseLocalStatus: VcsStatusLocalResult = {
@@ -91,7 +91,7 @@ function layerTestFor(state: {
   beforeInvalidate?: Effect.Effect<void>;
   branchRead?: () => Effect.Effect<string | null, GitCommandError>;
   fileSystem?: FileSystem.FileSystem;
-  pullCurrentBranch?: GitWorkflowService.GitWorkflowService["Service"]["pullCurrentBranch"];
+  pullCurrentBranch?: MockedGit["pullCurrentBranch"];
   headPath?: string;
   headPathCalls?: number;
   failLocalStatus?: boolean;
@@ -111,7 +111,7 @@ function layerTestFor(state: {
       ),
     ),
     Layer.provide(
-      Layer.mock(GitWorkflowService.GitWorkflowService)({
+      mockGit({
         localStatus: (_input, options) =>
           Effect.suspend(() => {
             state.localStatusCalls += 1;
@@ -1010,7 +1010,7 @@ describe("VcsStatusBroadcaster", () => {
           }),
         ),
         Layer.provide(
-          Layer.mock(GitWorkflowService.GitWorkflowService)({
+          mockGit({
             localStatus: () => Effect.succeed(localStatus),
             currentBranch: () => Effect.succeed(localStatus.refName),
             readStatusRefreshRefs: (_cwd, options) =>
@@ -1111,7 +1111,7 @@ describe("VcsStatusBroadcaster", () => {
       Layer.provideMerge(NodeServices.layer),
       Layer.provide(layerBackgroundPolicy(() => true)),
       Layer.provide(
-        Layer.mock(GitWorkflowService.GitWorkflowService)({
+        mockGit({
           localStatus: () => Effect.succeed(baseLocalStatus),
           currentBranch: () => Effect.succeed(baseLocalStatus.refName),
           readStatusRefreshRefs: () => Effect.succeed("refs"),
@@ -1160,7 +1160,7 @@ describe("VcsStatusBroadcaster", () => {
       Layer.provideMerge(NodeServices.layer),
       Layer.provide(layerBackgroundPolicy(() => true)),
       Layer.provide(
-        Layer.mock(GitWorkflowService.GitWorkflowService)({
+        mockGit({
           localStatus: () => Effect.succeed(baseLocalStatus),
           currentBranch: () => Effect.succeed(baseLocalStatus.refName),
           readStatusRefreshRefs: () => Effect.succeed("refs"),
@@ -1212,7 +1212,7 @@ describe("VcsStatusBroadcaster", () => {
       Layer.provideMerge(NodeServices.layer),
       Layer.provide(layerBackgroundPolicy(() => true)),
       Layer.provide(
-        Layer.mock(GitWorkflowService.GitWorkflowService)({
+        mockGit({
           localStatus: () =>
             Effect.sync(() => {
               state.localStatusCalls += 1;
@@ -1298,7 +1298,7 @@ describe("VcsStatusBroadcaster", () => {
         Layer.provideMerge(NodeServices.layer),
         Layer.provide(layerBackgroundPolicy(() => true)),
         Layer.provide(
-          Layer.mock(GitWorkflowService.GitWorkflowService)({
+          mockGit({
             localStatus: (input) =>
               Effect.sync(() => {
                 seenCwds.push(input.cwd);
@@ -1320,7 +1320,7 @@ describe("VcsStatusBroadcaster", () => {
               Effect.sync(() => {
                 state.remoteInvalidationCalls += 1;
               }),
-          } satisfies Partial<GitWorkflowService.GitWorkflowService["Service"]>),
+          } satisfies Partial<MockedGit>),
         ),
       );
 
@@ -1622,7 +1622,7 @@ describe("VcsStatusBroadcaster", () => {
         Layer.provideMerge(NodeServices.layer),
         Layer.provide(layerBackgroundPolicy(() => true)),
         Layer.provide(
-          Layer.mock(GitWorkflowService.GitWorkflowService)({
+          mockGit({
             localStatus: readLocalStatus,
             invalidateStatus: () =>
               Effect.sync(() => {
@@ -2573,7 +2573,7 @@ describe("VcsStatusBroadcaster", () => {
       Layer.provideMerge(NodeServices.layer),
       Layer.provide(layerBackgroundPolicy(() => true)),
       Layer.provide(
-        Layer.mock(GitWorkflowService.GitWorkflowService)({
+        mockGit({
           localStatus: () =>
             Effect.sync(() => {
               state.localStatusCalls += 1;
@@ -2605,7 +2605,7 @@ describe("VcsStatusBroadcaster", () => {
             Effect.sync(() => {
               state.remoteInvalidationCalls += 1;
             }),
-        } satisfies Partial<GitWorkflowService.GitWorkflowService["Service"]>),
+        } satisfies Partial<MockedGit>),
       ),
     );
 

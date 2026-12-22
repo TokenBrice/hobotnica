@@ -27,7 +27,7 @@ import * as SourceControlHost from "@hobotnica/source-control-core/server/Source
 
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 
 const PROVIDER_DETECTION_CACHE_CAPACITY = 2_048;
 const PROVIDER_DETECTION_CACHE_TTL = Duration.seconds(5);
@@ -104,27 +104,11 @@ function unsupportedProvider(
         repository: SourceControlProvider.transportSafeSourceControlErrorValue(input.repository),
         detail: `No ${kind} source control provider is registered.`,
       }),
-    createRepository: (input) =>
-      new SourceControlProviderError({
-        provider: kind,
-        operation: "createRepository",
-        cwd: input.cwd,
-        repository: SourceControlProvider.transportSafeSourceControlErrorValue(input.repository),
-        detail: `No ${kind} source control provider is registered.`,
-      }),
     getDefaultBranch: (input) =>
       new SourceControlProviderError({
         provider: kind,
         operation: "getDefaultBranch",
         cwd: input.cwd,
-        detail: `No ${kind} source control provider is registered.`,
-      }),
-    checkoutChangeRequest: (input) =>
-      new SourceControlProviderError({
-        provider: kind,
-        operation: "checkoutChangeRequest",
-        cwd: input.cwd,
-        reference: SourceControlProvider.transportSafeSourceControlErrorValue(input.reference),
         detail: `No ${kind} source control provider is registered.`,
       }),
   });
@@ -228,17 +212,8 @@ function bindProviderContext(
         context: input.context ?? context,
       });
     }),
-    createRepository: Effect.fnUntraced(function* (input) {
-      return yield* provider.createRepository(input);
-    }),
     getDefaultBranch: Effect.fnUntraced(function* (input) {
       return yield* provider.getDefaultBranch({
-        ...input,
-        context: input.context ?? context,
-      });
-    }),
-    checkoutChangeRequest: Effect.fnUntraced(function* (input) {
-      return yield* provider.checkoutChangeRequest({
         ...input,
         context: input.context ?? context,
       });
@@ -252,7 +227,7 @@ export const makeWithProviders = Effect.fn("makeSourceControlProviderRegistryWit
     const config = yield* ServerConfig.ServerConfig;
     const serverSettings = yield* ServerSettings.ServerSettingsService;
     const { process } = yield* SourceControlHost.SourceControlHost;
-    const vcsRegistry = yield* VcsDriverRegistry.VcsDriverRegistry;
+    const git = yield* GitVcsDriver.GitVcsDriver;
     const providers = new Map<
       SourceControlProviderKind,
       SourceControlProvider.SourceControlProvider["Service"]
@@ -293,19 +268,7 @@ export const makeWithProviders = Effect.fn("makeSourceControlProviderRegistryWit
 
     const detectProviderContext = Effect.fn("SourceControlProviderRegistry.detectProviderContext")(
       function* (cwd: string) {
-        const handle = yield* vcsRegistry.resolve({ cwd }).pipe(
-          Effect.mapError(
-            (error) =>
-              new SourceControlProviderError({
-                provider: SourceControlProviderKind.make("unknown"),
-                operation: "detectProvider",
-                cwd,
-                detail: "Failed to detect source control provider.",
-                cause: error,
-              }),
-          ),
-        );
-        const remotes = yield* handle.driver.listRemotes(cwd).pipe(
+        const remotes = yield* git.listRemotes(cwd).pipe(
           Effect.mapError(
             (error) =>
               new SourceControlProviderError({

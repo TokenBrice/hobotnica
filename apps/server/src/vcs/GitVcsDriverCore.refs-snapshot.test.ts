@@ -195,7 +195,7 @@ it.effect(
           .pipe(Effect.forkChild({ startImmediately: true }));
         yield* Effect.gen(function* () {
           yield* Deferred.await(discoveryComplete);
-          yield* driver.switchRef({ cwd, refName: commit });
+          yield* git(cwd, ["checkout", "--detach", commit]);
         }).pipe(Effect.ensuring(Deferred.succeed(releaseDiscovery, undefined)));
         const created = yield* Fiber.join(creation);
         assert.equal(created.worktree.path, worktreePath);
@@ -280,7 +280,7 @@ it.effect("invalidates cached metadata after interrupted worktree creation", () 
   ).pipe(Effect.provide(layerTest)),
 );
 
-it.effect.each(["a T3 branch creation", "an external worktree addition"] as const)(
+it.effect.each(["a T3 branch rename", "an external worktree addition"] as const)(
   "refreshes an in-flight ref snapshot after %s",
   (mutation) =>
     Effect.scoped(
@@ -300,7 +300,7 @@ it.effect.each(["a T3 branch creation", "an external worktree addition"] as cons
               command.args.includes("for-each-ref") &&
               command.args.includes("refs/heads") &&
               command.args.includes("refs/remotes");
-            if (!isRefScan && (!isWorktreeScan || mutation === "a T3 branch creation")) {
+            if (!isRefScan && (!isWorktreeScan || mutation === "a T3 branch rename")) {
               return yield* delegate.spawn(command);
             }
             if (!(yield* Ref.getAndSet(firstScan, false))) {
@@ -329,12 +329,15 @@ it.effect.each(["a T3 branch creation", "an external worktree addition"] as cons
         yield* initRepoWithCommit(cwd).pipe(
           Effect.provideService(GitVcsDriver.GitVcsDriver, driver),
         );
+        yield* git(cwd, ["branch", "before-refresh"]).pipe(
+          Effect.provideService(GitVcsDriver.GitVcsDriver, driver),
+        );
         const list = driver.listRefs({ cwd, refresh: true, query: refName });
         const inFlight = yield* list.pipe(Effect.forkChild({ startImmediately: true }));
         yield* Deferred.await(firstScanCompleted);
 
-        if (mutation === "a T3 branch creation") {
-          yield* driver.createBranch({ cwd, branch: refName, startPoint: "HEAD" });
+        if (mutation === "a T3 branch rename") {
+          yield* driver.renameBranch({ cwd, oldBranch: "before-refresh", newBranch: refName });
           yield* Deferred.succeed(releaseOtherScans, undefined);
           assert.equal((yield* Fiber.join(inFlight)).refs[0]?.name, refName);
         } else {
@@ -473,7 +476,7 @@ it.effect("invalidates a ref snapshot when a mutation fails after changing Git",
           if (!ChildProcess.isStandardCommand(command)) {
             return yield* Effect.die("expected a standard Git command");
           }
-          if (command.args[0] === "branch" && command.args.includes("feature/partial-failure")) {
+          if (command.args[0] === "branch" && command.args.includes("-d")) {
             const handle = yield* delegate.spawn(command);
             yield* handle.exitCode;
             return makeNonRepositoryHandle();
@@ -486,14 +489,17 @@ it.effect("invalidates a ref snapshot when a mutation fails after changing Git",
       );
       const cwd = yield* makeTmpDir();
       yield* initRepoWithCommit(cwd).pipe(Effect.provideService(GitVcsDriver.GitVcsDriver, driver));
+      yield* git(cwd, ["branch", "feature/partial-failure"]).pipe(
+        Effect.provideService(GitVcsDriver.GitVcsDriver, driver),
+      );
       yield* driver.listRefs({ cwd, refresh: true });
 
       yield* driver
-        .createBranch({ cwd, branch: "feature/partial-failure", startPoint: "HEAD" })
+        .deleteLocalBranch({ cwd, refName: "feature/partial-failure" })
         .pipe(Effect.flip);
 
       const refs = yield* driver.listRefs({ cwd });
-      assert.isTrue(refs.refs.some((ref) => ref.name === "feature/partial-failure"));
+      assert.isFalse(refs.refs.some((ref) => ref.name === "feature/partial-failure"));
     }),
   ).pipe(Effect.provide(layerServerConfig.pipe(Layer.provideMerge(layerNodePlatform)))),
 );

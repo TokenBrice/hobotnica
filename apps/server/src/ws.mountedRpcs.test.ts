@@ -45,7 +45,7 @@ import * as Stream from "effect/Stream";
 import * as AssetSigner from "./assets/AssetSigner.ts";
 import * as WorkspacePreviewRevisions from "./assets/WorkspacePreviewRevisions.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
-import * as GitWorkflowService from "./git/GitWorkflowService.ts";
+import { mockGit } from "./testUtils/mockGit.ts";
 import { RPC_AGGREGATES } from "./observability/RpcInstrumentation.ts";
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
@@ -546,7 +546,7 @@ describe("server.refreshProviders", () => {
       Layer.mock(CommandOutputHub.CommandOutputHub)({}),
       ThreadViewers.layer,
       options.backgroundPolicy ?? Layer.mock(BackgroundPolicy.BackgroundPolicy)({}),
-      Layer.mock(GitWorkflowService.GitWorkflowService)({}),
+      mockGit({}),
       Layer.mock(Orchestrator.OrchestratorV2)({}),
       Layer.mock(ProjectFaviconResolver.ProjectFaviconResolver)({}),
       Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({}),

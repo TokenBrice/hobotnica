@@ -286,151 +286,6 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         }),
     );
 
-    it.effect.each(["untracked", "other-remote"] as const)(
-      "refuses a remote switch that collides with a local branch (%s)",
-      (tracking) =>
-        Effect.gen(function* () {
-          const cwd = yield* makeTmpDir();
-          const { initialBranch } = yield* initRepoWithCommit(cwd);
-          const remote = yield* makeTmpDir("git-remote-");
-          yield* git(remote, ["init", "--bare"]);
-          yield* git(cwd, ["remote", "add", "upstream", remote]);
-          yield* git(cwd, ["push", "upstream", "HEAD:refs/heads/feature"]);
-          yield* git(cwd, ["fetch", "upstream"]);
-          yield* git(cwd, ["checkout", "--no-track", "-b", "feature"]);
-          yield* git(cwd, ["commit", "--allow-empty", "-m", "Local work"]);
-          if (tracking === "other-remote") {
-            yield* git(cwd, ["remote", "add", "origin", remote]);
-            yield* git(cwd, ["fetch", "origin"]);
-            yield* git(cwd, ["branch", "--set-upstream-to=origin/feature", "feature"]);
-          }
-          const featureHead = yield* git(cwd, ["rev-parse", "feature"]);
-          const upstream = yield* git(cwd, [
-            "for-each-ref",
-            "--format=%(upstream)",
-            "refs/heads/feature",
-          ]);
-          yield* git(cwd, ["checkout", initialBranch]);
-          const head = yield* git(cwd, ["rev-parse", "HEAD"]);
-          yield* writeTextFile(cwd, "README.md", "Uncommitted work\n");
-          const driver = yield* GitVcsDriver.GitVcsDriver;
-
-          const result = yield* driver
-            .switchRef({ cwd, refName: "upstream/feature" })
-            .pipe(Effect.result);
-          assert.isTrue(Result.isFailure(result));
-          assert.equal(yield* git(cwd, ["branch", "--show-current"]), initialBranch);
-          assert.equal(yield* git(cwd, ["rev-parse", "HEAD"]), head);
-          assert.equal(yield* git(cwd, ["rev-parse", "feature"]), featureHead);
-          assert.equal(
-            yield* git(cwd, ["for-each-ref", "--format=%(upstream)", "refs/heads/feature"]),
-            upstream,
-          );
-          assert.equal(
-            yield* (yield* FileSystem.FileSystem).readFileString(
-              (yield* Path.Path).join(cwd, "README.md"),
-            ),
-            "Uncommitted work\n",
-          );
-          // Selecting the existing local branch remains an explicit, attached checkout.
-          assert.equal((yield* driver.switchRef({ cwd, refName: "feature" })).refName, "feature");
-          assert.equal(yield* git(cwd, ["symbolic-ref", "HEAD"]), "refs/heads/feature");
-        }),
-    );
-
-    it.effect(
-      "tracks the real branch name and refuses local collisions for remotes containing slashes",
-      () =>
-        Effect.gen(function* () {
-          const cwd = yield* makeTmpDir();
-          const { initialBranch } = yield* initRepoWithCommit(cwd);
-          const slashedRemote = yield* makeTmpDir("git-remote-slashed-");
-          yield* git(slashedRemote, ["init", "--bare"]);
-          yield* git(cwd, ["remote", "add", "team/origin", slashedRemote]);
-          yield* git(cwd, ["push", "team/origin", "HEAD:refs/heads/feature/demo"]);
-          yield* git(cwd, ["push", "team/origin", "HEAD:refs/heads/conflict"]);
-          yield* git(cwd, ["fetch", "team/origin"]);
-
-          const driver = yield* GitVcsDriver.GitVcsDriver;
-          const switched = yield* driver.switchRef({ cwd, refName: "team/origin/feature/demo" });
-
-          assert.equal(switched.refName, "feature/demo");
-          assert.equal(yield* git(cwd, ["branch", "--show-current"]), "feature/demo");
-          assert.equal(
-            yield* git(cwd, ["for-each-ref", "--format=%(upstream)", "refs/heads/feature/demo"]),
-            "refs/remotes/team/origin/feature/demo",
-          );
-          assert.equal(
-            yield* git(cwd, ["for-each-ref", "--format=%(refname)", "refs/heads/origin"]),
-            "",
-          );
-
-          yield* git(cwd, ["checkout", "--no-track", "-b", "conflict"]);
-          yield* git(cwd, ["commit", "--allow-empty", "-m", "Local conflict work"]);
-          yield* git(cwd, ["checkout", initialBranch]);
-
-          const conflicted = yield* driver
-            .switchRef({ cwd, refName: "team/origin/conflict" })
-            .pipe(Effect.flip);
-
-          assert.equal(conflicted.reason, "branch_already_exists");
-          assert.equal(yield* git(cwd, ["branch", "--show-current"]), initialBranch);
-          assert.equal(
-            yield* git(cwd, ["for-each-ref", "--format=%(refname)", "refs/heads/origin"]),
-            "",
-          );
-        }),
-    );
-
-    it.effect("rejects a missing branch without restoring a matching dirty file", () =>
-      Effect.gen(function* () {
-        const cwd = yield* makeTmpDir();
-        const { initialBranch } = yield* initRepoWithCommit(cwd);
-        const driver = yield* GitVcsDriver.GitVcsDriver;
-        yield* writeTextFile(cwd, "obsolete-branch", "original\n");
-        yield* git(cwd, ["add", "obsolete-branch"]);
-        yield* git(cwd, ["commit", "-m", "tracked file"]);
-        yield* git(cwd, ["branch", "obsolete-branch"]);
-        yield* git(cwd, ["branch", "-D", "obsolete-branch"]);
-        yield* writeTextFile(cwd, "obsolete-branch", "uncommitted work\n");
-
-        const result = yield* driver
-          .switchRef({ cwd, refName: "obsolete-branch" })
-          .pipe(Effect.result);
-
-        assert.equal(result._tag, "Failure");
-        const fileSystem = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        assert.equal(
-          yield* fileSystem.readFileString(path.join(cwd, "obsolete-branch")),
-          "uncommitted work\n",
-        );
-        assert.equal(yield* git(cwd, ["branch", "--show-current"]), initialBranch);
-      }),
-    );
-
-    it.effect("explains how to proceed when local changes block a branch switch", () =>
-      Effect.gen(function* () {
-        const cwd = yield* makeTmpDir();
-        const { initialBranch } = yield* initRepoWithCommit(cwd);
-        const driver = yield* GitVcsDriver.GitVcsDriver;
-        yield* writeTextFile(cwd, "example.txt", "main\n");
-        yield* git(cwd, ["add", "example.txt"]);
-        yield* git(cwd, ["commit", "-m", "main example"]);
-        yield* git(cwd, ["checkout", "-q", "-b", "feature"]);
-        yield* writeTextFile(cwd, "example.txt", "feature\n");
-        yield* git(cwd, ["commit", "-am", "feature example"]);
-        yield* git(cwd, ["checkout", "-q", initialBranch]);
-        yield* writeTextFile(cwd, "example.txt", "uncommitted work\n");
-
-        const error = yield* driver.switchRef({ cwd, refName: "feature" }).pipe(Effect.flip);
-
-        assert.match(error.detail, /local changes/i);
-        assert.match(error.detail, /commit|stash|discard/i);
-        assert.equal(yield* git(cwd, ["branch", "--show-current"]), initialBranch);
-      }),
-    );
-
     it.effect("treats ref names that look like options as ref names", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
@@ -451,9 +306,6 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const branches = yield* driver.listLocalBranchNames(cwd);
         const worktrees = yield* makeTmpDir("git-worktrees-");
 
-        yield* driver.switchRef({ cwd, refName: "-f" }).pipe(Effect.flip);
-        yield* driver.switchRef({ cwd, refName: "origin/feature" }).pipe(Effect.flip);
-        yield* driver.createBranch({ cwd, branch: "--list", startPoint: "HEAD" }).pipe(Effect.flip);
         for (const [refName, newRefName] of [
           ["--detach", undefined],
           ["-M", undefined],
@@ -481,8 +333,6 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         assert.isFalse(yield* fileSystem.exists(pathService.join(worktrees, "wt")));
 
         yield* git(cwd, ["checkout", "-q", "keep"]);
-        yield* git(cwd, ["checkout", "-q", initialBranch]);
-        assert.equal((yield* driver.switchRef({ cwd, refName: "-" })).refName, "keep");
         const previous = yield* driver.createWorktree({
           cwd,
           path: pathService.join(worktrees, "previous"),
@@ -503,42 +353,6 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           yield* git(cwd, ["rev-parse", initialBranch]),
         );
       }),
-    );
-  });
-
-  describe("remote operations", () => {
-    it.effect(
-      "leaves no untracked branch behind when the config stays locked during a switch",
-      () =>
-        Effect.gen(function* () {
-          const cwd = yield* makeTmpDir();
-          const { initialBranch } = yield* initRepoWithCommit(cwd);
-          const remote = yield* makeTmpDir("git-remote-");
-          yield* git(remote, ["init", "--bare"]);
-          yield* git(cwd, ["remote", "add", "upstream", remote]);
-          yield* git(cwd, ["push", "upstream", `${initialBranch}:refs/heads/feature`]);
-          yield* git(cwd, ["fetch", "upstream"]);
-          const fileSystem = yield* FileSystem.FileSystem;
-          const lockPath = (yield* Path.Path).join(cwd, ".git", "config.lock");
-          yield* fileSystem.writeFileString(lockPath, "");
-          // One real Git attempt classifies the lock; the fallback runs without burning retries.
-          const driver = yield* makeGitVcsDriverCore({ configLockRetryTimes: 0 }).pipe(
-            Effect.provide(layerServerConfig),
-          );
-
-          const error = yield* Effect.flip(driver.switchRef({ cwd, refName: "upstream/feature" }));
-          assert.equal(error.reason, "config_locked");
-          assert.equal(yield* git(cwd, ["branch", "--show-current"]), initialBranch);
-          assert.equal(yield* git(cwd, ["branch", "--list", "feature"]), "");
-
-          yield* fileSystem.remove(lockPath);
-          const switched = yield* driver.switchRef({ cwd, refName: "upstream/feature" });
-          assert.equal(switched.refName, "feature");
-          assert.equal(
-            yield* git(cwd, ["rev-parse", "--abbrev-ref", "feature@{upstream}"]),
-            "upstream/feature",
-          );
-        }),
     );
   });
 });

@@ -18,6 +18,7 @@ import {
 } from "@hobotnica/source-control-core/server/IssueTracker";
 
 import * as GitHubRest from "./GitHubRest.ts";
+import { gitHubFailure } from "./gitHubFailures.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import * as GitHubGraphQlClient from "./gitHubGraphQlClient.ts";
 import { IssuesGraphQLGroup } from "./issues.graphql.ts";
@@ -101,35 +102,22 @@ function searchQuery(
   ].join(" ");
 }
 
-function reasonFor(
+function issueFailure(
   error: GitHubRequestPolicy.GitHubApiError | GraphQLClientError.GraphQLClientError,
-): IssueTrackerError["reason"] {
-  switch (error._tag) {
-    case "ServerSettingsError":
-      return "failed";
-    case "GitHubCliMissingError":
-      return "missing-tool";
-    case "GitHubNotSignedInError":
-    case "GitHubHostDisabledError":
-    case "GitHubApiAuthenticationError":
-      return "unauthenticated";
-    case "GitHubApiRateLimitError":
-    case "SourceControlRateLimitPausedError":
-      return "rate-limited";
-    case "GitHubApiNotFoundError":
-      return "not-found";
-    default:
-      return "failed";
+  operation: string,
+): Pick<IssueTrackerError, "reason" | "detail"> & { readonly retryAt?: number | undefined } {
+  if (GraphQLClientError.isGraphQLClientError(error)) {
+    return { reason: "failed", detail: `GitHub returned an unreadable ${operation} response.` };
   }
+  const failure = gitHubFailure(error);
+  if (failure.reason === "not-found") return { ...failure, detail: ISSUE_NOT_FOUND };
+  // GitHub's own words for other refusals stay in the cause.
+  return failure.reason === "failed" && error._tag !== "ServerSettingsError"
+    ? { ...failure, detail: "The GitHub issue request failed." }
+    : failure;
 }
 
-const FAILURE_DETAIL: Record<IssueTrackerError["reason"], string> = {
-  "missing-tool": "GitHub CLI is not installed.",
-  unauthenticated: "GitHub authentication is unavailable. Sign in and retry.",
-  "rate-limited": "GitHub API rate limit exceeded.",
-  "not-found": "GitHub could not find the requested issue.",
-  failed: "The GitHub issue request failed.",
-};
+const ISSUE_NOT_FOUND = "GitHub could not find the requested issue.";
 
 const group = IssuesGraphQLGroup.middleware(GitHubGraphQlClient.GitHubGraphQlAuth);
 
@@ -143,21 +131,14 @@ export const make = Effect.gen(function* () {
       new IssueTrackerError({
         tracker: KIND,
         operation,
-        reason: reasonFor(error),
-        detail: GraphQLClientError.isGraphQLClientError(error)
-          ? `GitHub returned an unreadable ${operation} response.`
-          : error._tag === "ServerSettingsError"
-            ? error.message
-            : FAILURE_DETAIL[reasonFor(error)],
-        ...("retryAt" in error && error.retryAt !== undefined ? { retryAt: error.retryAt } : {}),
+        ...issueFailure(error, operation),
         cause: error,
       });
 
   const invalid = (operation: string, detail: string, reason: "failed" | "not-found" = "failed") =>
     new IssueTrackerError({ tracker: KIND, operation, reason, detail });
 
-  const notFound = (operation: string) =>
-    invalid(operation, "GitHub could not find the requested issue.", "not-found");
+  const notFound = (operation: string) => invalid(operation, ISSUE_NOT_FOUND, "not-found");
 
   const repository = Effect.fn("GitHubIssueTracker.repository")(function* (
     scope: string,

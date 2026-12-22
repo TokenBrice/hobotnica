@@ -17,7 +17,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 
-import * as GitWorkflowService from "../../../git/GitWorkflowService.ts";
+import * as GitManager from "../../../git/GitManager.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as WorktreeSetupRunner from "../../../project/WorktreeSetupRunner.ts";
@@ -118,7 +118,7 @@ const handoffFrom = <A, E>(
         Layer.unwrap(
           Effect.gen(function* () {
             const driver = yield* GitVcsDriver.GitVcsDriver;
-            return Layer.mock(GitWorkflowService.GitWorkflowService)({
+            return Layer.mock(GitManager.GitManager)({
               localStatus: () =>
                 Effect.succeed({
                   isRepo: true,
@@ -128,7 +128,6 @@ const handoffFrom = <A, E>(
                   hasWorkingTreeChanges: false,
                   workingTree: { files: [], insertions: 0, deletions: 0 },
                 }),
-              listLocalBranchNames: driver.listLocalBranchNames,
               createWorktree: driver.createWorktree,
             });
           }),

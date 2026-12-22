@@ -23,11 +23,11 @@ import {
 import { normalizeGitRemoteUrl } from "@hobotnica/shared/git";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { decodeJsonResult } from "@hobotnica/shared/schemaJson";
-import { isSshRemoteUrl } from "@hobotnica/shared/sourceControl";
 
 import { GH_PROCESS_CONCURRENCY } from "./GitHubCredentials.ts";
 import * as GitHubAppSignIn from "./GitHubAppSignIn.ts";
 import * as GitHubRest from "./GitHubRest.ts";
+import { gitHubFailure } from "./gitHubFailures.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import * as GitHubChangeRequestTemplate from "./gitHubChangeRequestTemplate.ts";
 import * as GitHubGraphQlClient from "./gitHubGraphQlClient.ts";
@@ -37,7 +37,6 @@ import {
 } from "./gitHubPullRequests.ts";
 import {
   gitHubApiHostForRemote,
-  parseFetchRemotes,
   parseGitHubRepositorySelector,
   parsePullRequestReference,
   resolveGitHubRepository,
@@ -399,37 +398,10 @@ function fromGitHubApiError(
   error: GitHubRequestPolicy.GitHubApiError,
   notFound = PULL_REQUEST_NOT_FOUND,
 ): GitHubFailure {
-  switch (error._tag) {
-    case "GitHubCliMissingError":
-      return failure(
-        "No GitHub credential on the server. Set GH_TOKEN, or install the GitHub CLI and run `gh auth login`.",
-        error,
-      );
-    case "GitHubNotSignedInError":
-    case "GitHubHostDisabledError":
-    case "SettingsSecretUnresolvedError":
-    case "ServerSettingsError":
-      return failure(error.message, error);
-    case "GitHubApiAuthenticationError":
-      return failure(
-        "GitHub is not authenticated. Run `gh auth login` (or set GH_TOKEN) and retry.",
-        error,
-      );
-    case "GitHubApiRateLimitError":
-    case "SourceControlRateLimitPausedError":
-      return failure(
-        "GitHub API rate limit exceeded. Requests resume when the limit resets.",
-        error,
-      );
-    case "GitHubApiNotFoundError":
-      return failure(notFound, error);
-    case "GitHubCliFailedError":
-    case "GitHubCliTimeoutError":
-    case "GitHubAppSessionError":
-    case "GitHubApiResponseError":
-    case "GitHubApiRequestError":
-      return failure(error.message.trim() || "GitHub request failed.", error);
-  }
+  return failure(
+    error._tag === "GitHubApiNotFoundError" ? notFound : gitHubFailure(error).detail,
+    error,
+  );
 }
 
 const notFound = (cause: string) => failure(PULL_REQUEST_NOT_FOUND, new Error(cause));
@@ -556,35 +528,19 @@ function toPullRequestRecord(node: PullRequestNode): NormalizedGitHubPullRequest
   });
 }
 
-export function pullRequestCheckoutBranchName(input: {
-  readonly headRefName: string;
-  readonly headOwner: string | null;
-  readonly isCrossRepository: boolean;
-  readonly defaultBranch: string | null;
-}): string {
-  return input.isCrossRepository &&
-    input.headOwner !== null &&
-    input.defaultBranch !== null &&
-    input.headRefName === input.defaultBranch
-    ? `${input.headOwner}/${input.headRefName}`
-    : input.headRefName;
-}
-
 const contextHost = (context: SourceControlProvider.SourceControlProviderContext | undefined) =>
   context === undefined ? undefined : new URL(context.provider.baseUrl).host;
 
 export const make = Effect.gen(function* () {
   const api = yield* GitHubRest.GitHubRest;
   const sourceControlHost = yield* SourceControlHost.SourceControlHost;
-  const process = sourceControlHost.process;
   const environment = yield* HostProcess.Environment;
   const git = sourceControlHost.git;
   const fileSystem = yield* FileSystem.FileSystem;
 
   const gitRead = (cwd: string, args: ReadonlyArray<string>) =>
-    process.run({
+    git.execute({
       operation: "GitHubSourceControlProvider.resolveRepository",
-      command: "git",
       args,
       cwd,
       allowNonZeroExit: true,
@@ -825,146 +781,6 @@ export const make = Effect.gen(function* () {
     }
     return decoded.success.login;
   });
-
-  // Keep paths, argv and stderr in cause; expose only a fixed checkout error to clients.
-  const gitFailure = (cause: unknown) =>
-    failure("The pull request could not be checked out with git.", cause);
-
-  const runGit = (cwd: string, operation: string, args: ReadonlyArray<string>) =>
-    git.execute({
-      operation: `GitHubSourceControlProvider.checkoutPullRequest.${operation}`,
-      cwd,
-      args,
-    });
-
-  const checkoutPullRequest = Effect.fn("GitHubSourceControlProvider.checkoutPullRequest")(
-    function* (input: {
-      readonly cwd: string;
-      readonly reference: string;
-      readonly force?: boolean;
-      readonly context?: SourceControlProvider.SourceControlProviderContext;
-    }) {
-      const reference = parsePullRequestReference(input.reference);
-      const pullRequest = yield* readPullRequest(input);
-      const base = reference.kind === "url" ? reference.locator : yield* resolveRepository(input);
-      const baseNameWithOwner = `${base.owner}/${base.name}`.toLowerCase();
-      const headNameWithOwner = pullRequest.headRepositoryNameWithOwner ?? null;
-      const isCrossRepository =
-        pullRequest.isCrossRepository ??
-        (headNameWithOwner !== null && headNameWithOwner.toLowerCase() !== baseNameWithOwner);
-      const headOwner =
-        pullRequest.headRepositoryOwnerLogin ?? headNameWithOwner?.split("/")[0] ?? null;
-
-      const remotes = yield* gitRead(input.cwd, ["remote", "-v"]).pipe(
-        Effect.map((result) => (result.exitCode === 0 ? result.stdout : "")),
-        Effect.mapError(gitFailure),
-      );
-      const remoteFor = (nameWithOwner: string) =>
-        parseFetchRemotes(remotes).find(
-          (remote) =>
-            (gitHubApiHostForRemote(remote.url) ??
-              normalizeGitRemoteUrl(remote.url).split("/")[0]) === base.host &&
-            normalizeGitRemoteUrl(remote.url).split("/").slice(1).join("/") ===
-              nameWithOwner.toLowerCase(),
-        )?.name ?? null;
-      const baseRemote = Effect.suspend(() => {
-        const known = remoteFor(baseNameWithOwner);
-        return known === null ? git.resolvePrimaryRemoteName(input.cwd) : Effect.succeed(known);
-      });
-      // Avoid resetting the default branch; prefix colliding forks and fail if it is unknown.
-      const defaultBranch = isCrossRepository
-        ? yield* readRepository(base).pipe(
-            Effect.map((repository) => repository.default_branch ?? null),
-          )
-        : null;
-      const localBranch = pullRequestCheckoutBranchName({
-        headRefName: pullRequest.headRefName,
-        headOwner,
-        isCrossRepository,
-        defaultBranch,
-      });
-
-      const headRemote = Effect.gen(function* () {
-        if (!isCrossRepository) return yield* baseRemote;
-        if (headNameWithOwner === null) return yield* failure("The fork is gone.");
-        const known = remoteFor(headNameWithOwner);
-        if (known !== null) return known;
-        const [owner, name] = headNameWithOwner.split("/");
-        const fork = yield* readRepository({ host: base.host, owner: owner!, name: name! });
-        // Git fetches from a remote's first URL; `config --get` returns the last of several, and
-        // `git remote -v` applies `insteadOf` rewrites.
-        const originUrl = yield* runGit(input.cwd, "readOriginUrl", [
-          "config",
-          "--get-all",
-          "remote.origin.url",
-        ]).pipe(
-          Effect.map((result) => result.stdout.split("\n", 1)[0]?.trim() || null),
-          Effect.orElseSucceed(() => null),
-        );
-        return yield* git.ensureRemote({
-          cwd: input.cwd,
-          preferredName: headOwner ?? "fork",
-          url: originUrl !== null && isSshRemoteUrl(originUrl) ? fork.ssh_url : fork.html_url,
-        });
-      });
-
-      const exists = (yield* git
-        .listLocalBranchNames(input.cwd)
-        .pipe(Effect.mapError(gitFailure))).includes(localBranch);
-
-      const target = yield* Effect.gen(function* () {
-        const remoteName = yield* headRemote;
-        yield* git.fetchRemoteTrackingBranch({
-          cwd: input.cwd,
-          remoteName,
-          remoteBranch: pullRequest.headRefName,
-        });
-        return {
-          ref: `refs/remotes/${remoteName}/${pullRequest.headRefName}`,
-          upstream: { remoteName, remoteBranch: pullRequest.headRefName },
-        };
-      }).pipe(
-        Effect.catch(() =>
-          Effect.gen(function* () {
-            yield* runGit(input.cwd, "fetchPullRef", [
-              "fetch",
-              "--quiet",
-              "--no-tags",
-              "--",
-              yield* baseRemote,
-              `refs/pull/${pullRequest.number}/head`,
-            ]);
-            const { commitSha } = yield* git.resolveCommit({
-              cwd: input.cwd,
-              revision: "FETCH_HEAD",
-            });
-            return { ref: commitSha, upstream: null };
-          }),
-        ),
-        Effect.mapError(gitFailure),
-      );
-
-      yield* Effect.gen(function* () {
-        if (!exists) {
-          yield* git.createBranch({ cwd: input.cwd, branch: localBranch, startPoint: target.ref });
-        }
-        yield* Effect.scoped(git.switchRef({ cwd: input.cwd, refName: localBranch }));
-        if (exists) {
-          yield* runGit(
-            input.cwd,
-            "sync",
-            input.force === true
-              ? ["reset", "--hard", "--quiet", target.ref]
-              : ["merge", "--ff-only", "--quiet", target.ref],
-          );
-        }
-        // Set tracking after sync succeeds so a failed checkout preserves the existing upstream.
-        if (target.upstream !== null) {
-          yield* git.setBranchUpstream({ cwd: input.cwd, branch: localBranch, ...target.upstream });
-        }
-      }).pipe(Effect.mapError(gitFailure));
-    },
-  );
 
   const providerError =
     (
@@ -1230,42 +1046,6 @@ export const make = Effect.gen(function* () {
           ),
         ),
     ),
-    createRepository: Effect.fn("GitHubSourceControlProvider.createRepository")(
-      function* (input) {
-        const locator = parseGitHubRepositorySelector(
-          input.repository,
-          (environment.GH_HOST ?? "github.com").toLowerCase(),
-        );
-        const viewer = locator === null ? null : yield* readViewerLogin(locator.host);
-        const owner = locator?.owner ?? viewer;
-        const name = locator?.name ?? input.repository.trim();
-        const host = locator?.host ?? (environment.GH_HOST?.trim().toLowerCase() || "github.com");
-        const isViewer = viewer !== null && owner?.toLowerCase() === viewer.toLowerCase();
-        const response = yield* rest(
-          {
-            host,
-            operation: "createRepository",
-            method: "POST",
-            allowReserve: true,
-            path:
-              isViewer || owner === null ? "user/repos" : `orgs/${encodeURIComponent(owner)}/repos`,
-            body: { name, private: input.visibility === "private" },
-          },
-          `No organization named ${owner ?? "that"} that this account can create repositories in.`,
-        );
-        const decoded = decodeRawRepository(response.body);
-        if (Result.isFailure(decoded)) {
-          return yield* failure("GitHub returned an invalid repository.", decoded.failure);
-        }
-        return repositoryCloneUrls(decoded.success);
-      },
-      (effect, input) =>
-        effect.pipe(
-          Effect.mapError(
-            providerError("createRepository", input.cwd, { repository: input.repository }),
-          ),
-        ),
-    ),
     getDefaultBranch: Effect.fn("GitHubSourceControlProvider.getDefaultBranch")(
       function* (input) {
         const locator = yield* resolveRepository({
@@ -1278,15 +1058,6 @@ export const make = Effect.gen(function* () {
         return branch.length > 0 ? branch : null;
       },
       (effect, input) => effect.pipe(Effect.mapError(providerError("getDefaultBranch", input.cwd))),
-    ),
-    checkoutChangeRequest: Effect.fn("GitHubSourceControlProvider.checkoutChangeRequest")(
-      function (input) {
-        return checkoutPullRequest(input).pipe(
-          Effect.mapError(
-            providerError("checkoutChangeRequest", input.cwd, { reference: input.reference }),
-          ),
-        );
-      },
     ),
   });
 });

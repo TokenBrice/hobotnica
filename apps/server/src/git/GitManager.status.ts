@@ -39,6 +39,14 @@ export const makeStatus = Effect.fnUntraced(function* ({ ctx, state, ops }: GitM
     behindCount: 0,
     aheadOfDefaultCount: 0,
   };
+  const nonRepositoryLocalStatus: VcsStatusLocalResult = {
+    isRepo: false,
+    hasPrimaryRemote: false,
+    isDefaultRef: false,
+    refName: null,
+    hasWorkingTreeChanges: false,
+    workingTree: nonRepositoryStatusDetails.workingTree,
+  };
   const readLocalStatus = Effect.fn("readLocalStatus")(function* (
     cwd: string,
     includeBranchChanges: boolean,
@@ -148,6 +156,7 @@ export const makeStatus = Effect.fnUntraced(function* ({ ctx, state, ops }: GitM
 
   const localStatus: GitManager["Service"]["localStatus"] = Effect.fn("localStatus")(
     function* (input, options) {
+      if ((yield* gitCore.repositoryRoot(input.cwd)) === null) return nonRepositoryLocalStatus;
       const cacheKey = yield* normalizeStatusCacheKey(input.cwd);
       if (options?.fresh)
         return yield* readLocalStatus(cacheKey, options.includeBranchChanges !== false);
@@ -161,6 +170,7 @@ export const makeStatus = Effect.fnUntraced(function* ({ ctx, state, ops }: GitM
   );
   const remoteStatus: GitManager["Service"]["remoteStatus"] = Effect.fn("remoteStatus")(
     function* (input, options) {
+      if ((yield* gitCore.repositoryRoot(input.cwd)) === null) return null;
       const cacheKey = yield* normalizeStatusCacheKey(input.cwd);
       if (options?.refreshUpstream === false || options?.refreshMissingPullRequest) {
         return yield* readRemoteStatus(cacheKey, options);

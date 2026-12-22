@@ -101,6 +101,7 @@ export const make = Effect.gen(function* () {
         host,
         token: app.value.token,
         credentialFingerprint: app.value.fingerprint,
+        source: "app",
       }),
     );
     return Option.some(yield* Schema.decodeEffect(schema)(response.body));
@@ -197,6 +198,7 @@ export const make = Effect.gen(function* () {
         return yield* new GitHubRequestPolicy.GitHubApiAuthenticationError({
           host,
           operation: "appViewer",
+          credential: "app",
         });
       }
       return login.value.login;

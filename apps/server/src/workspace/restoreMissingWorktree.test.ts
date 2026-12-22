@@ -5,7 +5,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as ServerConfig from "../config.ts";
-import * as GitWorkflow from "../git/GitWorkflowService.ts";
+import { mockGit } from "../testUtils/mockGit.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { layerNodePlatform } from "../testUtils/layers.ts";
@@ -30,7 +30,7 @@ it.effect.each(["new file", "replacement directory", "replacement leftover"])(
             ServerConfig.layerTest(tmp, tmp),
             ServerSettings.layerTest(),
             Layer.mock(TaskFolders.TaskFolders)({ find: () => Effect.succeed(null) }),
-            Layer.mock(GitWorkflow.GitWorkflowService)({
+            mockGit({
               pruneWorktrees: () => Effect.die("must refuse before pruning"),
             }),
             Layer.mock(ProjectService.ProjectService)({
@@ -109,7 +109,7 @@ it.effect.each(["primary", "child", "present"] as const)(
                       missing === "primary" ? { worktreePath, repositoryPath: projectRoot } : child,
                     ),
             }),
-            Layer.mock(GitWorkflow.GitWorkflowService)({
+            mockGit({
               pruneWorktrees: () => Effect.void,
               listLocalBranchNames: () => Effect.succeed(["branch"]),
               createWorktree: () => Effect.succeed({} as never),

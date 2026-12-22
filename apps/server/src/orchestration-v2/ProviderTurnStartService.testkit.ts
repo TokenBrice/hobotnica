@@ -9,7 +9,6 @@ import {
 import type * as DateTime from "effect/DateTime";
 import * as GitManager from "../git/GitManager.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorktreeSetupRunner from "../project/WorktreeSetupRunner.ts";
@@ -22,7 +21,7 @@ import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
-import * as GitWorkflow from "../git/GitWorkflowService.ts";
+import { mockGit } from "../testUtils/mockGit.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import { configTest, layerNodePlatform } from "../testUtils/layers.ts";
@@ -40,7 +39,7 @@ export const layer = Layer.mergeAll(
     isActive: () => Effect.succeed(false),
   }),
   layerNoTaskFolders,
-  Layer.mock(GitWorkflow.GitWorkflowService)({
+  mockGit({
     pruneWorktrees: () => Effect.void,
     createWorktree: () => Effect.succeed({} as never),
   }),
@@ -49,9 +48,8 @@ export const layer = Layer.mergeAll(
   }),
 );
 
-// Keep repository detection, branch selection and worktree creation on the real Git path.
-export const layerRealGit = GitWorkflow.layer.pipe(
-  Layer.provide(GitManager.layer),
+// Keeps repository detection, branch selection and worktree creation on the real Git path.
+export const layerRealGit = GitManager.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
       Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
@@ -77,7 +75,6 @@ export const layerRealGit = GitWorkflow.layer.pipe(
       ServerSettings.layerTest(),
     ),
   ),
-  Layer.provide(VcsDriverRegistry.layer),
   Layer.provideMerge(GitVcsDriver.layer),
   Layer.provideMerge(VcsProcess.layer),
   Layer.provideMerge(configTest("t3-recreate-")),

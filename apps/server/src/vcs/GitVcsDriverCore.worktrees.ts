@@ -517,7 +517,6 @@ export const makeWorktrees = Effect.fnUntraced(function* ({
         yield* ops.createBranchAt(
           "GitVcsDriver.createWorktree.createBranch",
           { cwd: input.cwd, branch: newRefName, startPoint: input.refName },
-          "git branch failed",
           (commit) => {
             expectedCommit = commit;
             createdBranch = true;

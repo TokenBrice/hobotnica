@@ -1,8 +1,6 @@
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
-import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
-import type * as VcsDriver from "../vcs/VcsDriver.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as FileSystem from "effect/FileSystem";
 import * as ServerConfig from "../config.ts";
@@ -31,7 +29,6 @@ import {
   ThreadId,
   TextGenerationError,
   ServerSettingsError,
-  VcsProcessExitError,
 } from "@hobotnica/contracts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -48,7 +45,7 @@ import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
-import * as GitWorkflow from "../git/GitWorkflowService.ts";
+import { mockGit, type MockedGit } from "../testUtils/mockGit.ts";
 import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -133,10 +130,10 @@ interface HarnessOptions {
   readonly managedFolders?: Layer.Layer<ManagedProjectFolders.ManagedProjectFolders>;
   /** Defaults to a project that tracks no repository, so worktrees are single checkouts. */
   readonly taskFolders?: Layer.Layer<TaskFolders.TaskFolders>;
-  readonly createWorktree?: GitWorkflow.GitWorkflowService["Service"]["createWorktree"];
-  readonly fetchWorktreeBaseCommit?: GitWorkflow.GitWorkflowService["Service"]["fetchWorktreeBaseCommit"];
-  readonly hasCommit?: GitWorkflow.GitWorkflowService["Service"]["hasCommit"];
-  readonly renameBranch?: GitWorkflow.GitWorkflowService["Service"]["renameBranch"];
+  readonly createWorktree?: MockedGit["createWorktree"];
+  readonly fetchWorktreeBaseCommit?: MockedGit["fetchWorktreeBaseCommit"];
+  readonly hasCommit?: MockedGit["hasCommit"];
+  readonly renameBranch?: MockedGit["renameBranch"];
   readonly runSetup?: WorktreeSetupRunner.WorktreeSetupRunner["Service"]["runForThread"];
   readonly generateTitle?: TextGeneration.TextGeneration["Service"]["generateThreadTitle"];
   readonly generateBranchName?: TextGeneration.TextGeneration["Service"]["generateBranchName"];
@@ -144,18 +141,13 @@ interface HarnessOptions {
   readonly getLaunchSettings?: ServerSettings.ServerSettingsService["Service"]["getSettings"];
   readonly providers?: ReadonlyArray<ServerProvider>;
   readonly runtimeModeLimits?: ProviderRegistry["Service"]["runtimeModeLimits"];
-  readonly git?: Partial<GitWorkflow.GitWorkflowService["Service"]>;
+  readonly git?: Partial<MockedGit>;
   readonly failSchedulingRead?: boolean;
   readonly dispatch?: (
     command: Parameters<ThreadManagement.ThreadManagementService["Service"]["dispatch"]>[0],
     dispatch: ThreadManagement.ThreadManagementService["Service"]["dispatch"],
   ) => ReturnType<ThreadManagement.ThreadManagementService["Service"]["dispatch"]>;
-  readonly isGitRepository?: (
-    cwd: string,
-  ) => Effect.Effect<
-    boolean,
-    Effect.Error<ReturnType<VcsDriver.VcsDriver["Service"]["detectRepository"]>>
-  >;
+  readonly isGitRepository?: (cwd: string) => Effect.Effect<boolean, GitCommandError>;
 }
 
 function makeHarness(options: HarnessOptions = {}) {
@@ -186,13 +178,9 @@ function makeHarness(options: HarnessOptions = {}) {
   const renameBranch = vi.fn(
     options.renameBranch ?? ((input) => Effect.succeed({ branch: input.newBranch })),
   );
-  const removeWorktree = vi.fn(
-    (_input: Parameters<GitWorkflow.GitWorkflowService["Service"]["removeWorktree"]>[0]) =>
-      Effect.void,
-  );
+  const removeWorktree = vi.fn((_input: Parameters<MockedGit["removeWorktree"]>[0]) => Effect.void);
   const deleteLocalBranch = vi.fn(
-    (_input: Parameters<GitWorkflow.GitWorkflowService["Service"]["deleteLocalBranch"]>[0]) =>
-      Effect.void,
+    (_input: Parameters<MockedGit["deleteLocalBranch"]>[0]) => Effect.void,
   );
   const runSetup = vi.fn(
     options.runSetup ?? (() => Effect.succeed({ status: "no-script" as const })),
@@ -207,13 +195,6 @@ function makeHarness(options: HarnessOptions = {}) {
   const layerExternalServices = Layer.mergeAll(
     WorktreeSetupTracker.layer,
     Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({ get: () => Effect.succeed(null) }),
-    Layer.mock(VcsDriverRegistry.VcsDriverRegistry)({
-      detect: () => Effect.succeed(null),
-      detectRepository: (cwd: string) =>
-        (options.isGitRepository ?? (() => Effect.succeed(true)))(cwd).pipe(
-          Effect.map((isRepo) => (isRepo ? ({} as never) : null)),
-        ),
-    }),
     Layer.succeed(ProjectService.ProjectService, {
       create: () => Effect.die("unused"),
       bootstrap: () => Effect.die("unused"),
@@ -234,8 +215,12 @@ function makeHarness(options: HarnessOptions = {}) {
       getShell: () => Effect.die("unused"),
       listShells: () => Effect.die("unused"),
     }),
-    Layer.mock(GitWorkflow.GitWorkflowService)({
+    mockGit({
       repositoryRoot: () => Effect.succeed(project.workspaceRoot),
+      detectRepository: (cwd) =>
+        (options.isGitRepository ?? (() => Effect.succeed(true)))(cwd).pipe(
+          Effect.map((isRepo) => (isRepo ? { rootPath: cwd, metadataPath: ".git" } : null)),
+        ),
       createWorktree,
       renameBranch,
       fetchWorktreeBaseCommit:
@@ -993,7 +978,7 @@ function scratchHarness({ scratch = true }: { readonly scratch?: boolean } = {})
       cwd === scratchRoot
         ? Effect.succeed(false)
         : Effect.fail(
-            new VcsProcessExitError({
+            new GitCommandError({
               operation: "GitVcsDriver.probeWorkTree",
               command: "git rev-parse",
               cwd,
@@ -1003,7 +988,7 @@ function scratchHarness({ scratch = true }: { readonly scratch?: boolean } = {})
           ),
     createWorktree: (input) =>
       input.cwd === scratchRoot
-        ? Effect.fail(notARepository("GitWorkflowService.createWorktree", input.cwd))
+        ? Effect.fail(notARepository("GitVcsDriver.createWorktree", input.cwd))
         : Effect.succeed({
             worktree: {
               path: "/other-repo-worktrees/feature",
@@ -3461,11 +3446,7 @@ it.effect("reports submodule downloads as their own setup step", () =>
   Effect.gen(function* () {
     const progressReady =
       yield* Deferred.make<
-        NonNullable<
-          NonNullable<
-            Parameters<GitWorkflow.GitWorkflowService["Service"]["createWorktree"]>[1]
-          >["progress"]
-        >
+        NonNullable<NonNullable<Parameters<MockedGit["createWorktree"]>[1]>["progress"]>
       >();
     const release = yield* Deferred.make<void>();
     const harness = makeHarness({

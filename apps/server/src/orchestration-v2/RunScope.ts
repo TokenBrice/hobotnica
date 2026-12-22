@@ -10,7 +10,7 @@ import type * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 
 const ROOT_RUN_SCOPE_NAME = "root";
 
@@ -66,9 +66,9 @@ export const makeRootRunScope = Effect.fn("RunScope.makeRootRunScope")(function*
   } satisfies OrchestrationV2CheckpointScope;
 });
 
-// The registry reads an unreadable repository as none; ask Git again so that fails here.
+// `repositoryRoot` reads an unreadable repository as none; ask Git again so that fails here.
 export const isGitRepository = Effect.fn("RunScope.isGitRepository")(function* (cwd: string) {
-  const vcsRegistry = yield* VcsDriverRegistry.VcsDriverRegistry;
-  if ((yield* vcsRegistry.detect({ cwd })) !== null) return true;
-  return (yield* vcsRegistry.detectRepository(cwd)) !== null;
+  const git = yield* GitVcsDriver.GitVcsDriver;
+  if ((yield* git.repositoryRoot(cwd)) !== null) return true;
+  return (yield* git.detectRepository(cwd)) !== null;
 });

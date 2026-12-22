@@ -3,6 +3,7 @@ import * as KeyedLock from "../lib/KeyedLock.ts";
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
 import { makeBaseBranch } from "./GitVcsDriverCore.baseBranch.ts";
 import { makeBranches } from "./GitVcsDriverCore.branches.ts";
+import { makeDetection } from "./GitVcsDriverCore.detection.ts";
 import { type MakeExecuteOptions, makeExecute } from "./GitVcsDriverCore.execute.ts";
 import { makeFetch } from "./GitVcsDriverCore.fetch.ts";
 import { makePushPull } from "./GitVcsDriverCore.pushPull.ts";
@@ -26,6 +27,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const ops = {} as GitVcsDriverCoreOps;
   const session = { ...(yield* makeGitVcsDriverCoreSession), ops };
   Object.assign(ops, makeExecute(session, options));
+  Object.assign(ops, yield* makeDetection(session));
   Object.assign(ops, yield* makeRepository(session));
   Object.assign(ops, makeRemotes(session));
   Object.assign(ops, makeBranches(session));
@@ -51,6 +53,15 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   Object.assign(ops, makePushPull(session, mutateCheckout));
 
   const {
+    refuseOtherVcs,
+    repositoryRoot,
+    detectRepository,
+    listRemotes,
+    headPath,
+    currentBranch,
+    hasCommit,
+    hasRefNamed,
+    upstreamDivergence,
     execute,
     statusDetails,
     statusDetailsLocal,
@@ -70,22 +81,17 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     createWorktree,
     invalidateWorktreeCreationCaches,
     resolveCommit,
-    ensureRemote,
     resolvePrimaryRemoteName,
     resolveDefaultBranchName,
     resolveRemoteTrackingCommit,
     resolveWorktreeBaseRemote,
     fetchWorktreeBaseCommit,
-    fetchRemoteBranch,
     fetchRemoteTrackingBranch,
-    setBranchUpstream,
-    createBranch,
     writeConfigValue,
     removeWorktree,
     pruneWorktrees,
     deleteLocalBranch,
     renameBranch,
-    switchRef,
     invalidateRefs,
     listLocalBranchNames,
     listWorktreePaths,
@@ -94,6 +100,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   // Forwarders retain the underlying Git operation spans.
   const driver: GitVcsDriver.GitVcsDriver["Service"] = {
     execute,
+    repositoryRoot,
+    detectRepository,
+    listRemotes,
+    headPath,
+    currentBranch,
+    hasCommit,
+    hasRefNamed,
+    upstreamDivergence,
     statusDetails,
     statusDetailsLocal,
     statusDetailsRemote,
@@ -108,10 +122,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     readRefSnapshot,
     pushHooks,
     resolvePushTarget,
-    pushCurrentBranch: Effect.fnUntraced(function* (cwd, fallbackBranch, options) {
-      return yield* withListRefsInvalidation(cwd, pushCurrentBranch(cwd, fallbackBranch, options));
+    pushCurrentBranch: Effect.fnUntraced(function* (cwd, fallbackBranch) {
+      return yield* withListRefsInvalidation(cwd, pushCurrentBranch(cwd, fallbackBranch));
     }),
     pullCurrentBranch: Effect.fnUntraced(function* (cwd) {
+      yield* refuseOtherVcs("GitVcsDriver.pullCurrentBranch", cwd);
       return yield* withListRefsInvalidation(cwd, pullCurrentBranch(cwd));
     }),
     readConfigValue,
@@ -119,14 +134,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     resolveBranchName,
     listRefs,
     createWorktree: Effect.fnUntraced(function* (input, options) {
+      yield* refuseOtherVcs("GitVcsDriver.createWorktree", input.cwd);
       return yield* createWorktree(input, options).pipe(
         Effect.ensuring(invalidateWorktreeCreationCaches(input.cwd)),
       );
     }),
     resolveCommit,
-    ensureRemote: Effect.fnUntraced(function* (input) {
-      return yield* withListRefsInvalidation(input.cwd, ensureRemote(input));
-    }),
     resolvePrimaryRemoteName,
     resolveDefaultBranchName,
     resolveRemoteTrackingCommit,
@@ -134,17 +147,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     fetchWorktreeBaseCommit: Effect.fnUntraced(function* (input) {
       return yield* withListRefsInvalidation(input.cwd, fetchWorktreeBaseCommit(input));
     }),
-    fetchRemoteBranch: Effect.fnUntraced(function* (input) {
-      return yield* withListRefsInvalidation(input.cwd, fetchRemoteBranch(input));
-    }),
     fetchRemoteTrackingBranch: Effect.fnUntraced(function* (input) {
       return yield* withListRefsInvalidation(input.cwd, fetchRemoteTrackingBranch(input));
-    }),
-    setBranchUpstream: Effect.fnUntraced(function* (input) {
-      return yield* withListRefsInvalidation(input.cwd, setBranchUpstream(input));
-    }),
-    createBranch: Effect.fnUntraced(function* (input) {
-      return yield* withListRefsInvalidation(input.cwd, createBranch(input));
     }),
     writeConfigValue,
     removeWorktree: Effect.fnUntraced(function* (input) {
@@ -160,12 +164,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       return yield* withListRefsInvalidation(
         input.cwd,
         mutateCheckout(input.cwd, renameBranch(input)),
-      );
-    }),
-    switchRef: Effect.fnUntraced(function* (input) {
-      return yield* withListRefsInvalidation(
-        input.cwd,
-        mutateCheckout(input.cwd, switchRef(input)),
       );
     }),
     invalidateRefs,

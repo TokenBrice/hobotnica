@@ -151,6 +151,15 @@ export function isMissingGitCwdError(error: GitCommandError): boolean {
   );
 }
 
+/** The spawner checks cwd first, so ChildProcess NotFound identifies the executable. */
+export function isMissingGitExecutableError(error: GitCommandError): boolean {
+  return (
+    error.cause instanceof PlatformError.PlatformError &&
+    error.cause.reason._tag === "NotFound" &&
+    error.cause.reason.module === "ChildProcess"
+  );
+}
+
 // Git 2.56+ reports a `.git` gitfile pointing nowhere as "gitfile does not point to a valid
 // repository"; older releases said "not a git repository". Both mean the cwd is not a repository.
 const NON_REPOSITORY_STDERR_PHRASES = [
@@ -189,17 +198,6 @@ export function isMissingWorktreeStderr(stderr: string): boolean {
     normalized.includes("is not a working tree") ||
     normalized.includes("cannot remove working tree")
   );
-}
-
-// Checkout stderr lists the blocking file paths, so only this fixed diagnosis
-// may replace the generic failure message.
-const CHECKOUT_LOCAL_CHANGES_PATTERN =
-  /^error: Your local changes to the following files would be overwritten by checkout:/m;
-
-export function checkoutFailureDetail(stderr: string): string {
-  return CHECKOUT_LOCAL_CHANGES_PATTERN.test(stderr)
-    ? "Your local changes would be overwritten by switching branches. Commit, stash, or discard them, then switch again."
-    : "git checkout failed";
 }
 
 // Fetch stderr can carry credentials; persist only fixed diagnoses or generic failures.

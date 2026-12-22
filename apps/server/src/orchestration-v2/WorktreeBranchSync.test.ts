@@ -10,7 +10,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 
-import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import { mockGit } from "../testUtils/mockGit.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -81,7 +81,7 @@ it.effect.each([false, true])(
               Stream.ensuring(Deferred.succeed(reconciled, undefined)),
             ),
           }),
-          Layer.mock(GitWorkflowService.GitWorkflowService)({
+          mockGit({
             currentBranch: () => Effect.succeed("union"),
           }),
           Layer.mock(ThreadManagement.ThreadManagementService)({

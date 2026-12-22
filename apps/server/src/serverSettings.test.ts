@@ -40,7 +40,6 @@ import * as ServerSecretStore from "./security/ServerSecretStore.ts";
 import { sourceControlHostSecretName } from "./sourceControl/sourceControlHostSecrets.ts";
 import * as ServerSourceControlHost from "./sourceControl/ServerSourceControlHost.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
-import * as VcsDriverRegistry from "./vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "./vcs/VcsProcess.ts";
 import * as ServerConfig from "./config.ts";
 import * as SqliteTestkit from "./persistence/Sqlite.testkit.ts";
@@ -2363,7 +2362,6 @@ it.layer(layerNodePlatform)("server settings", (it) => {
                 Layer.provide(
                   Layer.mergeAll(
                     Layer.mock(GitVcsDriver.GitVcsDriver)({}),
-                    Layer.mock(VcsDriverRegistry.VcsDriverRegistry)({}),
                     Layer.mock(VcsProcess.VcsProcess)({
                       run: () =>
                         Effect.sync(() => {
