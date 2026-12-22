@@ -236,11 +236,32 @@ ${failReadiness ? "process.exit(30);" : serveFixture("candidate-booted")}
         NodeFS.symlinkSync(oldSha, NodePath.join(releases, "current"));
       });
       const env = yield* HostProcess.Environment;
-      const fixtureEnv = Effect.provideService(HostProcess.Environment, {
-        ...env,
-        PATH: tools + ":" + (env.PATH ?? ""),
-        HOBOTNICA_HOME: home,
-      });
+      const nativeSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const servers: ChildProcessSpawner.ChildProcessHandle[] = [];
+      // Verified servers outlive the command, so the test stops the ones it started.
+      yield* Effect.addFinalizer(() =>
+        Effect.forEach(servers, (server) => server.kill().pipe(Effect.ignore), { discard: true }),
+      );
+      const node = yield* HostProcess.ExecutablePath;
+      const spawner = ChildProcessSpawner.make((command) =>
+        nativeSpawner.spawn(command).pipe(
+          Effect.tap((handle) =>
+            Effect.sync(() => {
+              if (ChildProcess.isStandardCommand(command) && command.command === node)
+                servers.push(handle);
+            }),
+          ),
+        ),
+      );
+      const fixtureEnv = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        effect.pipe(
+          Effect.provideService(HostProcess.Environment, {
+            ...env,
+            PATH: tools + ":" + (env.PATH ?? ""),
+            HOBOTNICA_HOME: home,
+          }),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        );
       if (failReadiness) {
         const failure = yield* activate(newSha).pipe(fixtureEnv, Effect.flip);
         assert.include(failure.message, "previous release selection and database were restored");
@@ -248,8 +269,13 @@ ${failReadiness ? "process.exit(30);" : serveFixture("candidate-booted")}
         yield* activate(newSha).pipe(fixtureEnv);
         assert.equal(yield* fs.readFileString(NodePath.join(home, "candidate-booted")), "yes");
         assert.equal(NodeFS.readlinkSync(NodePath.join(releases, "current")), newSha);
+        const verified = servers.at(-1);
+        if (verified === undefined) return assert.fail("Expected a started server");
+        assert.isTrue(yield* verified.isRunning);
+        yield* verified.kill();
         yield* rollback().pipe(fixtureEnv);
       }
+      assert.isTrue(yield* servers.at(-1)!.isRunning);
       assert.equal(yield* fs.readFileString(NodePath.join(home, "prior-booted")), "yes");
       assert.equal(yield* fs.readFileString(NodePath.join(home, "migration-committed")), "yes");
       assert.equal(NodeFS.readlinkSync(NodePath.join(releases, "current")), oldSha);
@@ -298,6 +324,41 @@ const seedRelease = (releases: string, sha: string, version: number, bin = "expo
     JSON.stringify(metadata(sha, version)),
   );
 };
+
+it.effect("stops a started server that never became ready", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const home = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-unready-release-" });
+    yield* Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const releases = NodePath.join(home, "releases");
+      seedRelease(releases, oldSha, 5);
+      seedRelease(releases, newSha, 5);
+      seedSchema(config.dbPath, 5);
+      NodeFS.symlinkSync(oldSha, NodePath.join(releases, "current"));
+      const started = yield* Deferred.make<void>();
+      const stopped = yield* Deferred.make<void>();
+      const spawner = ChildProcessSpawner.make((command) =>
+        ChildProcess.isStandardCommand(command) && command.command === "systemctl"
+          ? Effect.succeed(makeHandle({}))
+          : Effect.acquireRelease(
+              Deferred.succeed(started, undefined).pipe(
+                Effect.as(makeHandle({ exitCode: Effect.never })),
+              ),
+              () => Deferred.succeed(stopped, undefined),
+            ),
+      );
+      const activation = yield* activate(newSha).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.forkScoped,
+      );
+      yield* Effect.raceFirst(Deferred.await(started), Fiber.join(activation));
+      assert.isFalse(yield* Deferred.isDone(stopped));
+      yield* Fiber.interrupt(activation);
+      assert.isTrue(yield* Deferred.isDone(stopped));
+    }).pipe(Effect.provide(ServerConfig.layerTest(home, home)));
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
 
 const seedSchema = (file: string, version: number) => {
   using db = new NodeSqlite.DatabaseSync(file);

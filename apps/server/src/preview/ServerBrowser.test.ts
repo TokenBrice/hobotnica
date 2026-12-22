@@ -2225,3 +2225,135 @@ it.effect("a popup opens in its opener's appearance", () =>
     }),
   ).pipe(Effect.provide(layer)),
 );
+
+it.effect("an agent cannot answer a dialog while a human controls the tab", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker, tabId } = yield* ready;
+      const dialog = {
+        type: () => "confirm",
+        message: () => "Delete row?",
+        defaultValue: () => "",
+        accept: vi.fn(async () => {}),
+        dismiss: vi.fn(async () => {}),
+      };
+      contexts[0]!.page.emit("dialog", dialog);
+      const controller = vi
+        .spyOn(SessionControl.prototype, "controller", "get")
+        .mockReturnValue("viewer");
+      yield* Effect.addFinalizer(() => Effect.sync(() => controller.mockRestore()));
+      const answer = broker.invoke<void>({
+        scope,
+        tabId,
+        operation: "dialog",
+        input: { accept: true },
+      });
+
+      expect(yield* answer.pipe(Effect.flip)).toMatchObject({
+        _tag: "PreviewAutomationControlInterruptedError",
+        reason: "humanControl",
+      });
+      expect(dialog.accept).not.toHaveBeenCalled();
+      controller.mockReturnValue(null);
+      yield* answer;
+      expect(dialog.accept).toHaveBeenCalledOnce();
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect.each([
+  { operation: "navigate" as const, input: { url: "http://localhost:5173/next" } },
+  { operation: "evaluate" as const, input: { expression: "queued" } },
+  { operation: "waitFor" as const, input: { urlIncludes: "never" } },
+  { operation: "press" as const, input: { key: "Enter" } },
+])("a queued $operation gets only the time its request has left", ({ operation, input }) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker, tabId } = yield* ready;
+      const { page, sessions } = contexts[0]!;
+      let now = 1_000;
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+      yield* Effect.addFinalizer(() => Effect.sync(() => clock.mockRestore()));
+      const release = Promise.withResolvers<Record<string, unknown>>();
+      yield* Effect.addFinalizer(() => Effect.sync(() => release.resolve({ result: {} })));
+      const blocked = Promise.withResolvers<void>();
+      const send = sessions[0]!.send.getMockImplementation()!;
+      sessions[0]!.send.mockImplementation((method, params) => {
+        const expression = (params as { expression?: string } | undefined)?.expression;
+        if (expression === "blocker") {
+          blocked.resolve();
+          return release.promise;
+        }
+        return expression === "queued" ? new Promise(() => {}) : send(method, params);
+      });
+      Object.assign(page, { keyboard: { press: () => new Promise(() => {}) } });
+      page.goto.mockImplementation(async (_url, options) => {
+        throw Object.assign(new Error(`page.goto: Timeout ${options?.timeout}ms exceeded.`), {
+          name: "TimeoutError",
+        });
+      });
+      const blocker = yield* broker
+        .invoke({ scope, tabId, operation: "evaluate", input: { expression: "blocker" } })
+        .pipe(Effect.forkScoped);
+      yield* Effect.promise(() => blocked.promise);
+
+      const queued = Promise.withResolvers<void>();
+      const agent = SessionControl.prototype.agent;
+      const spy = vi.spyOn(SessionControl.prototype, "agent").mockImplementation(function (
+        this: SessionControl,
+        ...args
+      ) {
+        const result = agent.apply(this, args);
+        queued.resolve();
+        return result;
+      } as typeof agent);
+      yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+      const waiting = yield* broker
+        .invoke<void>({ scope, tabId, operation, input, timeoutMs: 10_000 })
+        .pipe(Effect.flip, Effect.forkScoped);
+      yield* Effect.promise(() => queued.promise);
+      now += 9_990;
+      release.resolve({ result: { value: "done" } });
+      yield* Fiber.join(blocker);
+
+      const failure = yield* Fiber.join(waiting);
+      expect(failure._tag).toBe("PreviewAutomationTimeoutError");
+      if (operation === "navigate")
+        expect(page.goto.mock.calls[0]?.[1]?.timeout).toBeLessThanOrEqual(10);
+      else expect(JSON.stringify(failure)).toMatch(/\b10(?:ms|\b)/);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("a tab that never applies its viewport does not hold up other tabs", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker, tabId } = yield* ready;
+      const manager = yield* Manager.PreviewManager;
+      const other = yield* broker.invoke<PreviewAutomationStatus>({
+        scope,
+        operation: "open",
+        input: { reuseExistingTab: false, show: false },
+      });
+      const wedged = Promise.withResolvers<void>();
+      const resized = Promise.withResolvers<unknown>();
+      contexts[0]!.page.setViewportSize.mockImplementation(() => {
+        wedged.resolve();
+        return new Promise(() => {});
+      });
+      contexts[1]!.page.setViewportSize.mockImplementation(async (size) => resized.resolve(size));
+      const { threadId } = scope.thread;
+      const viewport = { _tag: "freeform", width: 900, height: 700 } as const;
+      yield* manager.resize({ threadId, tabId, viewport });
+      yield* Effect.promise(() => wedged.promise);
+      yield* manager.resize({ threadId, tabId: PreviewTabId.make(other.tabId!), viewport });
+      expect(yield* Effect.promise(() => resized.promise)).toEqual({ width: 900, height: 700 });
+
+      // Closing the wedged tab does not wait for its resize either.
+      const closed = Promise.withResolvers<void>();
+      contexts[0]!.page.on("close", () => closed.resolve());
+      yield* manager.close({ threadId, tabId });
+      yield* Effect.promise(() => closed.promise);
+    }),
+  ).pipe(Effect.provide(layer)),
+);

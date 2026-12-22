@@ -1,6 +1,7 @@
 import { characterEntities } from "character-entities";
 import type { ThreadId } from "@hobotnica/contracts";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
+import { assertNotStockT3Home } from "@hobotnica/shared/devHome";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { isNetworkPath } from "@hobotnica/shared/path";
 import {
@@ -350,6 +351,8 @@ const inlineLocalImages = Effect.fn("HtmlRender.inlineLocalImages")(function* (
           !isWithinRoot(platformPath, requested, root)
         )
           return yield* denied;
+        const allowed = yield* assertNotStockT3Home(requested).pipe(Effect.option);
+        if (Option.isNone(allowed)) return { path };
         const resolved = yield* fileSystem.realPath(requested).pipe(Effect.option);
         if (Option.isNone(resolved)) return { path };
         const canonical = resolved.value;
@@ -480,6 +483,8 @@ const make = Effect.gen(function* () {
   const pool = yield* WarmChromePool.make();
   // Keep Chrome sandboxed unless explicitly disabled; root must opt out to run.
   const noSandbox = PreviewBrowserHost.sandboxDisabled(yield* HostProcess.Environment);
+  // ServerBrowser clears this directory at startup, before any render can use it.
+  const launchersDir = path.join(config.stateDir, "server-browser", "launchers");
   const { diagnose } = yield* PreviewBrowserHost.makeLaunchDiagnosis(config.baseDir);
 
   const launching = <A>(
@@ -533,9 +538,10 @@ const make = Effect.gen(function* () {
       )
         return yield* denied;
     }
-    const realPath = yield* fileSystem
-      .realPath(filePath)
-      .pipe(Effect.mapError((cause) => new HtmlRenderFileError({ path: filePath, cause })));
+    const realPath = yield* assertNotStockT3Home(filePath).pipe(
+      Effect.andThen(fileSystem.realPath(filePath)),
+      Effect.mapError((cause) => new HtmlRenderFileError({ path: filePath, cause })),
+    );
     if (
       root !== null &&
       (!isWithinRoot(path, realPath, root) || (yield* worktreeExclusion)(realPath, root))
@@ -621,6 +627,9 @@ const make = Effect.gen(function* () {
     if (attachmentId === null || filePath === null) {
       return yield* new HtmlRenderStoreError({ cause: new Error("Invalid thread id.") });
     }
+    yield* assertNotStockT3Home(filePath).pipe(
+      Effect.mapError((cause) => new HtmlRenderStoreError({ cause })),
+    );
     const baseReference: HtmlRenderReference = {
       attachmentId,
       title: input.title.trim().slice(0, HTML_RENDER_MAX_TITLE_LENGTH) || "HTML",
@@ -682,9 +691,18 @@ const make = Effect.gen(function* () {
       appearance,
       HTML_RENDER_MEASURE_FONTS,
     );
+    yield* assertNotStockT3Home(launchersDir).pipe(
+      Effect.mapError(
+        (cause) =>
+          new HeadlessChrome.HtmlRenderBrowserError({
+            reason: "its launcher directory is not allowed",
+            cause,
+          }),
+      ),
+    );
     const screenshot = yield* launching(
       executable,
-      pool.withBrowser({ executable, noSandbox }, (browser) =>
+      pool.withBrowser({ executable, noSandbox, launchersDir }, (browser) =>
         browser.capture({
           html: inlined.html,
           width,

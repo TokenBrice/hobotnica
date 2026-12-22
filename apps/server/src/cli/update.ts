@@ -1135,6 +1135,8 @@ const waitForRelease = Effect.fn("ReleaseUpdate.waitForRelease")(function* (
       ),
     ),
   );
+  // Closing the scope kills a child it still references, so release the verified server first.
+  yield* Effect.asVoid(child.unref);
 }, Effect.scoped);
 
 const installedUnitMatches = (dir: string) =>

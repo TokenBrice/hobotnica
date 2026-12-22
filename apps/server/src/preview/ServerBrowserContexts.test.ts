@@ -21,7 +21,8 @@ const makeContext = () => {
   let closed = false;
   return {
     on: vi.fn((event: string, listener: () => void) => events.on(event, listener)),
-    pages: vi.fn(() => []),
+    emit: (event: string, ...args: unknown[]) => events.emit(event, ...args),
+    pages: vi.fn((): unknown[] => []),
     newPage: vi.fn(async () => ({ once: vi.fn() })),
     isClosed: () => closed,
     close: vi.fn(async () => {
@@ -103,6 +104,71 @@ describe("ServerBrowserContexts", () => {
       expect(launches.launch).toHaveBeenCalledTimes(2);
       expect(second.newContext).toHaveBeenCalledOnce();
       await pool.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("closes an unused profile and reopens it only after its Chrome has exited", async () => {
+    vi.useFakeTimers();
+    try {
+      const first = makeContext();
+      const second = makeContext();
+      launches.persistent
+        .mockResolvedValueOnce(first as unknown as BrowserContext)
+        .mockResolvedValueOnce(second as unknown as BrowserContext);
+      const pool = new ServerBrowserContexts({ ...options(), idleBrowserMs: 10 });
+      await pool.contextFor("work");
+      const page = new NodeEvents.EventEmitter();
+      first.pages.mockReturnValue([page]);
+      first.emit("page", page);
+      await vi.advanceTimersByTimeAsync(20);
+      expect(first.close).not.toHaveBeenCalled();
+
+      first.pages.mockReturnValue([]);
+      page.emit("close");
+      await vi.advanceTimersByTimeAsync(9);
+      expect(await pool.contextFor("work")).toBe(first);
+      await vi.advanceTimersByTimeAsync(9);
+      expect(first.close).not.toHaveBeenCalled();
+      const exited = Promise.withResolvers<void>();
+      first.close.mockImplementation(() => exited.promise);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(first.close).toHaveBeenCalledOnce();
+
+      const reopened = pool.contextFor("work");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(launches.persistent).toHaveBeenCalledTimes(1);
+      exited.resolve();
+      expect(await reopened).toBe(second);
+      await pool.close();
+      expect(second.close).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shuts down although a context and the shared browser never finish closing", async () => {
+    vi.useFakeTimers();
+    try {
+      const browser = makeBrowser();
+      const profile = makeContext();
+      profile.close.mockImplementation(() => new Promise(() => {}));
+      browser.close.mockImplementation(() => new Promise(() => {}));
+      launches.launch.mockResolvedValue(browser as unknown as Browser);
+      launches.persistent.mockResolvedValue(profile as unknown as BrowserContext);
+      const pool = new ServerBrowserContexts(options());
+      await pool.contextFor("work");
+      await pool.contextFor("work", "agent");
+      let closed = false;
+      const closing = pool.close().then(() => {
+        closed = true;
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(browser.close).toHaveBeenCalledOnce();
+      expect(closed).toBe(false);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await closing;
     } finally {
       vi.useRealTimers();
     }

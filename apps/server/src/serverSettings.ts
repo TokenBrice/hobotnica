@@ -794,6 +794,14 @@ const make = Effect.gen(function* () {
     },
   );
 
+  // A later edit that does not parse keeps these, for every reader and not only for subscribers.
+  let lastValid:
+    | {
+        readonly settings: ServerSettings;
+        readonly legacyGitHubMigrationError: ServerSettingsError | undefined;
+      }
+    | undefined;
+
   const loadSettingsFromDisk = Effect.gen(function* () {
     let settings = DEFAULT_SERVER_SETTINGS;
     let legacyProviders: Readonly<Record<string, unknown>> | undefined;
@@ -803,6 +811,14 @@ const make = Effect.gen(function* () {
 
     if (yield* readConfigExists) {
       const file = decodeSettingsFile(yield* readRawConfig);
+      if (file.failure !== undefined && lastValid !== undefined) {
+        yield* Effect.logWarning("failed to parse settings.json, keeping the last valid settings", {
+          path: settingsPath,
+          issues: Cause.pretty(file.failure),
+          cause: file.failure,
+        });
+        return { ...lastValid, parseFailure: Option.some<unknown>(Cause.squash(file.failure)) };
+      }
       if (file.legacy !== undefined) {
         legacyProviders = file.legacy.providers;
         legacySourceControl = { bitbucket: file.legacy.bitbucket, github: file.legacy.github };
@@ -901,6 +917,7 @@ const make = Effect.gen(function* () {
         yield* secretStore.remove(move.from).pipe(Effect.ignore);
       }
     }
+    if (settingsFileTrusted) lastValid = { settings: migrated, legacyGitHubMigrationError };
     return { settings: migrated, parseFailure, legacyGitHubMigrationError };
   });
 
@@ -1229,11 +1246,8 @@ const make = Effect.gen(function* () {
             return materializedExit.value;
           }).pipe(Effect.ensuring(invalidateMaterialized)),
         );
-        yield* Cache.set(settingsCache, cacheKey, {
-          settings: next,
-          parseFailure: Option.none(),
-          legacyGitHubMigrationError: undefined,
-        });
+        lastValid = { settings: next, legacyGitHubMigrationError: undefined };
+        yield* Cache.set(settingsCache, cacheKey, { ...lastValid, parseFailure: Option.none() });
         const resolved = toEffective(materializedNext);
         materialized = { source: next, value: resolved };
         yield* emitChange(resolved);
@@ -1251,7 +1265,10 @@ const make = Effect.gen(function* () {
       const revision = savedRevision;
       savedRevision = undefined;
       if (revision !== undefined && (yield* fileRevision) === revision) return;
-      const { settings } = yield* reloadSettings;
+      const { settings, parseFailure, legacyGitHubMigrationError } = yield* reloadSettings;
+      // An unreadable file changes nothing: defaults would tear down custom provider instances.
+      // A failed secret copy also sets parseFailure, but its settings did decode.
+      if (Option.isSome(parseFailure) && legacyGitHubMigrationError === undefined) return;
       const resolved = yield* getMaterializedSettings().pipe(
         Effect.catch((error) =>
           Effect.logWarning("failed to materialize settings secrets", {

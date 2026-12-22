@@ -258,6 +258,7 @@ describe("HtmlRender in a real browser", () => {
         const browser = yield* launchBrowser({
           executable,
           noSandbox: PreviewBrowserHost.sandboxDisabled(yield* HostProcess.Environment),
+          launchersDir: "/unused",
         });
         expect(listen).not.toHaveBeenCalled();
         const screenshot = yield* browser.capture({

@@ -1647,7 +1647,6 @@ const make = Effect.gen(function* () {
           found && (request.tabIdExplicit || found.control.agentId === request.agentSessionId)
             ? found
             : undefined;
-        const navigationTimeout = Math.min(request.timeoutMs, NAVIGATION_TIMEOUT_MS);
         const profileId = existing ? undefined : resolveOpenProfile(open.profileId);
         if (!existing) closeIdleAgentTabs();
         const tab =
@@ -1681,6 +1680,8 @@ const make = Effect.gen(function* () {
                   "A browser dialog is pending. Read preview_status and use preview_dialog first.",
                 reason: "dialogPending",
               });
+            // Time spent queued or launching counts against the caller's deadline.
+            const navigationTimeout = Math.min(remainingMs(deadlineMs), NAVIGATION_TIMEOUT_MS);
             if (existing) {
               if (url) await navigate(tab, url, "load", navigationTimeout);
             } else {
@@ -1740,6 +1741,11 @@ const make = Effect.gen(function* () {
     }
     // Resolve dialogs outside the queue, with ownership checked, to unblock waiting clicks.
     if (request.operation === "dialog") {
+      if (tab.control.controller !== null)
+        throw new BrowserControlInterrupted({
+          message: "A human controls this tab.",
+          reason: "humanControl",
+        });
       await resolveDialog(tab, input as PreviewAutomationDialogInput);
       return statusWithTitle(tab, request.agentSessionId);
     }
@@ -1847,7 +1853,7 @@ const make = Effect.gen(function* () {
             tab,
             resolveNavigationUrl(navigateInput),
             navigateInput.readiness ?? "load",
-            navigateInput.timeoutMs ?? request.timeoutMs,
+            Math.min(navigateInput.timeoutMs ?? Infinity, remainingMs(deadlineMs)),
           ),
         );
         return statusWithTitle(tab, request.agentSessionId);
@@ -1968,7 +1974,11 @@ const make = Effect.gen(function* () {
       }
       case "press":
         return recordAction(tab, "press", () =>
-          ServerBrowserPage.press(tab.page, input as PreviewAutomationPressInput),
+          ServerBrowserPage.press(
+            tab.page,
+            input as PreviewAutomationPressInput,
+            remainingMs(deadlineMs),
+          ),
         );
       case "scroll":
         return recordAction(tab, "scroll", () =>
@@ -1982,10 +1992,15 @@ const make = Effect.gen(function* () {
         return ServerBrowserPage.evaluate(
           tab.cdp,
           input as PreviewAutomationEvaluateInput,
-          request.timeoutMs,
+          remainingMs(deadlineMs),
         );
-      case "waitFor":
-        return ServerBrowserPage.waitFor(tab.page, input as PreviewAutomationWaitForInput);
+      case "waitFor": {
+        const waitInput = input as PreviewAutomationWaitForInput;
+        return ServerBrowserPage.waitFor(tab.page, {
+          ...waitInput,
+          timeoutMs: Math.min(waitInput.timeoutMs ?? Infinity, remainingMs(deadlineMs)),
+        });
+      }
     }
   };
 
@@ -2027,43 +2042,61 @@ const make = Effect.gen(function* () {
       Effect.ignore,
     );
 
+  const applyManagerEvent = async (event: PreviewEvent) => {
+    if (event.type === "opened" && event.snapshot.runtime === "server") {
+      const key = tabKey(event.snapshot.threadId, event.snapshot.tabId);
+      if (event.snapshot.automationOwner === undefined || pendingTabs.has(key) || tabs.has(key))
+        await ensureTab(event.snapshot).catch(constVoid);
+      return;
+    }
+    const key = tabKey(event.threadId, event.tabId);
+    const tab = tabs.get(key);
+    if (event.type === "closed" && !tab && pendingTabs.has(key)) closedPendingTabs.add(key);
+    if (!tab) return;
+    if (event.type === "closed") {
+      dropTab(tab, false);
+      return;
+    }
+    if (event.type === "resized") {
+      await tab.control
+        .system(async () => {
+          if (
+            !viewportSettingsEqual(event.snapshot.viewport ?? FILL_PREVIEW_VIEWPORT, tab.setting)
+          ) {
+            await applySetting(tab, event.snapshot.viewport ?? FILL_PREVIEW_VIEWPORT);
+          }
+          await applyRendering(tab, event.snapshot);
+          const request = event.request;
+          if (request?.clear === "cookies") await tab.cdp.send("Network.clearBrowserCookies");
+          if (request?.clear === "cache") await tab.cdp.send("Network.clearBrowserCache");
+          if (request?.hardReload) {
+            await leaveBusyPage(tab, tab.cdp);
+            await tab.cdp.send("Page.reload", { ignoreCache: true });
+          }
+        })
+        .catch((cause: unknown) =>
+          runFork(Effect.logWarning("server preview could not apply a tab setting", { cause })),
+        );
+    }
+  };
+
+  // Events apply in order per tab, so a wedged tab delays only its own. A close skips the wait:
+  // dropping the tab is what ends the work that wedged it.
+  const mirroring = new Map<string, Promise<void>>();
   const mirrorManagerEvent = (event: PreviewEvent) =>
-    Effect.promise(async () => {
-      if (event.type === "opened" && event.snapshot.runtime === "server") {
-        const key = tabKey(event.snapshot.threadId, event.snapshot.tabId);
-        if (event.snapshot.automationOwner === undefined || pendingTabs.has(key) || tabs.has(key))
-          await ensureTab(event.snapshot).catch(constVoid);
-        return;
-      }
+    Effect.sync(() => {
       const key = tabKey(event.threadId, event.tabId);
-      const tab = tabs.get(key);
-      if (event.type === "closed" && !tab && pendingTabs.has(key)) closedPendingTabs.add(key);
-      if (!tab) return;
-      if (event.type === "closed") {
-        dropTab(tab, false);
-        return;
-      }
-      if (event.type === "resized") {
-        await tab.control
-          .system(async () => {
-            if (
-              !viewportSettingsEqual(event.snapshot.viewport ?? FILL_PREVIEW_VIEWPORT, tab.setting)
-            ) {
-              await applySetting(tab, event.snapshot.viewport ?? FILL_PREVIEW_VIEWPORT);
-            }
-            await applyRendering(tab, event.snapshot);
-            const request = event.request;
-            if (request?.clear === "cookies") await tab.cdp.send("Network.clearBrowserCookies");
-            if (request?.clear === "cache") await tab.cdp.send("Network.clearBrowserCache");
-            if (request?.hardReload) {
-              await leaveBusyPage(tab, tab.cdp);
-              await tab.cdp.send("Page.reload", { ignoreCache: true });
-            }
-          })
-          .catch((cause: unknown) =>
-            runFork(Effect.logWarning("server preview could not apply a tab setting", { cause })),
-          );
-      }
+      const previous = event.type === "closed" ? undefined : mirroring.get(key);
+      const applied = (
+        previous ? previous.then(() => applyManagerEvent(event)) : applyManagerEvent(event)
+      )
+        .catch((cause: unknown) =>
+          runFork(Effect.logWarning("server preview could not follow a tab event", { cause })),
+        )
+        .then(() => {
+          if (mirroring.get(key) === applied) mirroring.delete(key);
+        });
+      if (event.type !== "closed") mirroring.set(key, applied);
     });
 
   // Subscribe before forking: a forked stream subscribes only once it runs, so a tab opened

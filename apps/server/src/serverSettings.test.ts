@@ -3267,3 +3267,64 @@ it.effect("persists and reloads all voice settings including custom shortcuts at
     assert.deepEqual(afterReset.voice.shortcut, DEFAULT_SERVER_SETTINGS.voice.shortcut);
   }).pipe(Effect.provide(layerServerSettings().pipe(Layer.provideMerge(layerNodePlatform)))),
 );
+
+it.effect("keeps the last valid settings when an edit does not parse", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const events = yield* Queue.unbounded<FileSystem.WatchEvent>();
+    const watched = FileSystem.FileSystem.of({
+      ...fs,
+      watch: (_, options) =>
+        Stream.suspend(() => {
+          options?.onReady?.();
+          return Stream.fromQueue(events);
+        }),
+    });
+    yield* Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const { settingsPath } = yield* ServerConfig.ServerConfig;
+      const id = ProviderInstanceId.make("codex_personal");
+      const edit = Effect.fnUntraced(function* (contents: string) {
+        yield* fs.writeFileString(settingsPath, contents);
+        yield* Queue.offer(events, { _tag: "Update", path: path.basename(settingsPath) }).pipe(
+          Effect.delay(1),
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        yield* TestClock.adjust("1 second");
+        yield* service.withSettingsSnapshot(() => Effect.void);
+      });
+      yield* service.start;
+      yield* service.updateSettings({
+        providerInstances: {
+          [id]: {
+            driver: ProviderDriverKind.make("codex"),
+            environment: [{ name: "FOO", value: "secret", sensitive: true }],
+            config: {},
+          },
+        },
+      });
+      const saved = yield* fs.readFileString(settingsPath);
+      const changes = yield* service.subscribeChanges;
+
+      yield* edit(saved.slice(0, -5));
+      const kept = (yield* service.getSettings).providerInstances[id];
+      assert.equal(kept?.environment?.[0]?.value, "secret");
+      const refused = yield* service.updateSettings({ defaultAutoPull: true }).pipe(Effect.flip);
+      assert.equal(refused.operation, "read-file");
+      assert.isDefined((yield* service.getSettings).providerInstances[id]);
+
+      yield* edit(saved.replace("{", '{ "defaultAutoPull": true,'));
+      // The first change published after the save is the repaired file, never the defaults.
+      const next = yield* changes.pipe(Stream.runHead);
+      assert.isTrue(Option.getOrThrow(next).defaultAutoPull);
+      assert.isDefined(Option.getOrThrow(next).providerInstances[id]);
+    }).pipe(
+      Effect.provide(
+        layerServerSettingsWithSecrets().pipe(
+          Layer.provide(Layer.succeed(FileSystem.FileSystem, watched)),
+        ),
+      ),
+    );
+  }).pipe(Effect.provide(layerNodePlatform)),
+);

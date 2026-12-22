@@ -21,6 +21,8 @@ Environment="HOBOTNICA_CLAUDEVILLE_BRIDGE=0"
 Environment="HOBOTNICA_CLAUDEVILLE_URL=http://127.0.0.1:4000"
 Environment="HOBOTNICA_HYPRLAND_FOCUS=1"
 Environment="PATH=@EXTRA_PATH@:/usr/local/bin:/usr/bin:/bin"
+# An OOM-killed helper process must not stop the server and every running agent with it.
+OOMPolicy=continue
 Restart=on-failure
 RestartSec=2
 TimeoutStopSec=15s

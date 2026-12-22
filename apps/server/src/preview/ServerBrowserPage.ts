@@ -1224,8 +1224,12 @@ export const setInputFiles = async (
   return true;
 };
 
-export const press = async (page: Page, input: PreviewAutomationPressInput) => {
-  await page.keyboard.press([...(input.modifiers ?? []), input.key].join("+"));
+export const press = async (page: Page, input: PreviewAutomationPressInput, timeout: number) => {
+  await pageAnswer(
+    page.keyboard.press([...(input.modifiers ?? []), input.key].join("+")),
+    timeout,
+    ", but the key may have been pressed",
+  );
 };
 
 export const scroll = async (page: Page, input: PreviewAutomationScrollInput, timeout: number) => {

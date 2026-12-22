@@ -626,126 +626,133 @@ const prepareControlSocketPath = Effect.fn("Server.prepareControlSocketPath")(fu
   return socketPath;
 });
 
-const layerMakeServer = Layer.unwrap(
-  Effect.gen(function* () {
-    const initialConfig = yield* ServerConfig.ServerConfig;
-    const fs = yield* FileSystem.FileSystem;
-    const staticDir =
-      initialConfig.staticDir === undefined
-        ? undefined
-        : yield* fs.realPath(initialConfig.staticDir);
-    const config = { ...initialConfig, staticDir };
-    // Before anything opens the database: one server per Hobotnica home.
-    const ownership = yield* ServerOwnership.acquireServerOwnership(config.serverRuntimeStatePath);
-    yield* ServerSecretStore.recoverRequestTemps(config.secretsDir);
-    const controlSocketPath = yield* prepareControlSocketPath(config.stateDir);
-    const activation = yield* Deferred.make<void>();
-    const awaitActivation = Deferred.await(activation);
-    const layerActivation = Layer.succeed(ServerActivation.ServerActivation, awaitActivation);
-    const runtimeStateParked = yield* Deferred.make<void>();
-    const routesReady = yield* Deferred.make<void>();
+const layerMakeServer = (
+  abortLaunch: (error: ServerRuntimeStartup.ServerRuntimeStartupError) => Effect.Effect<void>,
+) =>
+  Layer.unwrap(
+    Effect.gen(function* () {
+      const initialConfig = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const staticDir =
+        initialConfig.staticDir === undefined
+          ? undefined
+          : yield* fs.realPath(initialConfig.staticDir);
+      const config = { ...initialConfig, staticDir };
+      // Before anything opens the database: one server per Hobotnica home.
+      const ownership = yield* ServerOwnership.acquireServerOwnership(
+        config.serverRuntimeStatePath,
+      );
+      yield* ServerSecretStore.recoverRequestTemps(config.secretsDir);
+      const controlSocketPath = yield* prepareControlSocketPath(config.stateDir);
+      const activation = yield* Deferred.make<void>();
+      const awaitActivation = Deferred.await(activation);
+      const layerActivation = Layer.succeed(ServerActivation.ServerActivation, awaitActivation);
+      const runtimeStateParked = yield* Deferred.make<void>();
+      const routesReady = yield* Deferred.make<void>();
 
-    yield* fixPath({ shellEnvironmentPrepared: config.shellEnvironmentPrepared });
+      yield* fixPath({ shellEnvironmentPrepared: config.shellEnvironmentPrepared });
 
-    const layerHttpListening = Layer.effectDiscard(
-      Effect.gen(function* () {
-        yield* HttpServer.HttpServer;
-        const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
-        yield* startup.markHttpListening;
-      }),
-    );
-    const layerRuntimeState = Layer.effectDiscard(
-      Effect.gen(function* () {
-        yield* awaitActivation.pipe(
-          Effect.andThen(runExtendedSearchBackfill()),
-          Effect.catch((cause) => Effect.logWarning("Extended search backfill stopped", { cause })),
-          Effect.forkScoped,
-        );
-        yield* Deferred.succeed(runtimeStateParked, undefined).pipe(Effect.orDie);
-        yield* awaitActivation;
-        const server = yield* HttpServer.HttpServer;
-        const address = server.address;
-        if (typeof address === "string" || !("port" in address)) {
-          return;
-        }
+      const layerHttpListening = Layer.effectDiscard(
+        Effect.gen(function* () {
+          yield* HttpServer.HttpServer;
+          const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
+          yield* startup.markHttpListening;
+        }),
+      );
+      const layerRuntimeState = Layer.effectDiscard(
+        Effect.gen(function* () {
+          yield* awaitActivation.pipe(
+            Effect.andThen(runExtendedSearchBackfill()),
+            Effect.catch((cause) =>
+              Effect.logWarning("Extended search backfill stopped", { cause }),
+            ),
+            Effect.forkScoped,
+          );
+          yield* Deferred.succeed(runtimeStateParked, undefined).pipe(Effect.orDie);
+          yield* awaitActivation;
+          const server = yield* HttpServer.HttpServer;
+          const address = server.address;
+          if (typeof address === "string" || !("port" in address)) {
+            return;
+          }
 
-        const drain = yield* DrainService.DrainService;
-        const buildInfo = yield* drain.buildInfo;
-        const state = yield* makePersistedServerRuntimeState({
-          config,
-          port: address.port,
-          serviceManaged: buildInfo.serviceManaged,
-          buildInfo,
-        });
-        const publish = (info: typeof buildInfo) =>
-          ownership
-            .publish({ ...state, controlSocketPath, buildInfo: info })
-            .pipe(
-              Effect.catchCause((cause) =>
-                Effect.logWarning("Failed to persist server runtime state", { cause }),
-              ),
-            );
-        yield* publish(buildInfo);
-        yield* Stream.concat(
-          Stream.succeed(buildInfo),
-          Stream.fromEffect(drain.buildInfo.pipe(Effect.delay("1 second"))).pipe(Stream.forever),
-        ).pipe(
-          Stream.changesWith(
-            (left, right) =>
-              left.stagedArtifactId === right.stagedArtifactId &&
-              left.stagedCommitSha === right.stagedCommitSha,
-          ),
-          Stream.drop(1),
-          Stream.runForEach(publish),
-          Effect.forkScoped({ startImmediately: true }),
-        );
-      }),
-    );
+          const drain = yield* DrainService.DrainService;
+          const buildInfo = yield* drain.buildInfo;
+          const state = yield* makePersistedServerRuntimeState({
+            config,
+            port: address.port,
+            serviceManaged: buildInfo.serviceManaged,
+            buildInfo,
+          });
+          const publish = (info: typeof buildInfo) =>
+            ownership
+              .publish({ ...state, controlSocketPath, buildInfo: info })
+              .pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("Failed to persist server runtime state", { cause }),
+                ),
+              );
+          yield* publish(buildInfo);
+          yield* Stream.concat(
+            Stream.succeed(buildInfo),
+            Stream.fromEffect(drain.buildInfo.pipe(Effect.delay("1 second"))).pipe(Stream.forever),
+          ).pipe(
+            Stream.changesWith(
+              (left, right) =>
+                left.stagedArtifactId === right.stagedArtifactId &&
+                left.stagedCommitSha === right.stagedCommitSha,
+            ),
+            Stream.drop(1),
+            Stream.runForEach(publish),
+            Effect.forkScoped({ startImmediately: true }),
+          );
+        }),
+      );
 
-    const layerRuntimeServices = ServerRuntimeStartup.layerWithOptions({
-      activate: Deferred.succeed(activation, undefined).pipe(Effect.asVoid),
-      abort: (error) => Deferred.die(activation, error).pipe(Effect.asVoid),
-      awaitAuxiliaryParked: Effect.all(
-        [Deferred.await(runtimeStateParked), Deferred.await(routesReady)],
-        { concurrency: "unbounded" },
-      ).pipe(Effect.asVoid),
-    }).pipe(Layer.provideMerge(layerRuntimeDependencies));
+      const layerRuntimeServices = ServerRuntimeStartup.layerWithOptions({
+        activate: Deferred.succeed(activation, undefined).pipe(Effect.asVoid),
+        abort: (error) => Deferred.die(activation, error).pipe(Effect.andThen(abortLaunch(error))),
+        awaitAuxiliaryParked: Effect.all(
+          [Deferred.await(runtimeStateParked), Deferred.await(routesReady)],
+          { concurrency: "unbounded" },
+        ).pipe(Effect.asVoid),
+      }).pipe(Layer.provideMerge(layerRuntimeDependencies));
 
-    const layerRoutes = HttpRouter.serve(layerMakeRoutes, {
-      disableLogger: !config.logWebSocketEvents,
-      routerConfig: HTTP_ROUTER_CONFIG,
-    }).pipe(
-      withRootRequestSpans,
-      Layer.tap(() => Deferred.succeed(routesReady, undefined).pipe(Effect.orDie)),
-    );
-    const layerServerApplication = Layer.mergeAll(
-      layerRoutes,
-      layerHttpListening,
-      layerRuntimeState,
-      HeapSnapshot.layer,
-      Layer.effectDiscard(startPendingAttachmentSweep(config.attachmentsDir)),
-    );
+      const layerRoutes = HttpRouter.serve(layerMakeRoutes, {
+        disableLogger: !config.logWebSocketEvents,
+        routerConfig: HTTP_ROUTER_CONFIG,
+      }).pipe(
+        withRootRequestSpans,
+        Layer.tap(() => Deferred.succeed(routesReady, undefined).pipe(Effect.orDie)),
+      );
+      const layerServerApplication = Layer.mergeAll(
+        layerRoutes,
+        layerHttpListening,
+        layerRuntimeState,
+        HeapSnapshot.layer,
+        Layer.effectDiscard(startPendingAttachmentSweep(config.attachmentsDir)),
+      );
 
-    return layerServerApplication.pipe(
-      Layer.provideMerge(layerRuntimeServices),
-      Layer.provideMerge(McpSessionRegistry.layer.pipe(Layer.provide(ServerEnvironment.layer))),
-      Layer.provide(layerActivation),
-      Layer.provideMerge(layerHttpServer(controlSocketPath)),
-      Layer.provide(DatabaseMigrationProgress.layer),
-      Layer.provide(layerApplicationObservability),
-      Layer.provideMerge(FetchHttpClient.layer),
-      Layer.provide(VcsProcess.layer),
-      Layer.provideMerge(AgentScopeLive.layer),
-      Layer.provideMerge(layerPlatformServices),
-      Layer.provideMerge(FeatureFlags.layer),
-      Layer.provide(Layer.succeed(ServerConfig.ServerConfig, config)),
-    );
-  }),
-).pipe(Layer.provide(ProcessRunner.layer));
+      return layerServerApplication.pipe(
+        Layer.provideMerge(layerRuntimeServices),
+        Layer.provideMerge(McpSessionRegistry.layer.pipe(Layer.provide(ServerEnvironment.layer))),
+        Layer.provide(layerActivation),
+        Layer.provideMerge(layerHttpServer(controlSocketPath)),
+        Layer.provide(DatabaseMigrationProgress.layer),
+        Layer.provide(layerApplicationObservability),
+        Layer.provideMerge(FetchHttpClient.layer),
+        Layer.provide(VcsProcess.layer),
+        Layer.provideMerge(AgentScopeLive.layer),
+        Layer.provideMerge(layerPlatformServices),
+        Layer.provideMerge(FeatureFlags.layer),
+        Layer.provide(Layer.succeed(ServerConfig.ServerConfig, config)),
+      );
+    }),
+  ).pipe(Layer.provide(ProcessRunner.layer));
 
-export const runServer = Layer.launch(
+export const runServer = ServerRuntimeStartup.launch((abortLaunch) =>
   // For the layers above whose spawner requirement is not met by one of them.
-  layerMakeServer.pipe(
+  layerMakeServer(abortLaunch).pipe(
     Layer.provide(ProcessLauncher.layerServer.pipe(Layer.provide(layerSpawner))),
   ),
 );

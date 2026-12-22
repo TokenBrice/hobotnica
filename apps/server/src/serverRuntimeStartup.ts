@@ -508,5 +508,19 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
   } satisfies ServerRuntimeStartup["Service"];
 });
 
+/**
+ * Runs the server layer until it stops or `abort` ends it. Startup runs in a background fiber, so
+ * its failure must close the layer's scope or the process keeps the ownership lock and port.
+ */
+export const launch = Effect.fnUntraced(function* <A, E, R>(
+  makeLayer: (abort: NonNullable<StartupOptions["abort"]>) => Layer.Layer<A, E, R>,
+) {
+  const failed = yield* Deferred.make<never, ServerRuntimeStartupError>();
+  return yield* Effect.raceFirst(
+    Layer.launch(makeLayer((error) => Deferred.fail(failed, error).pipe(Effect.asVoid))),
+    Deferred.await(failed),
+  );
+});
+
 export const layerWithOptions = (options?: StartupOptions) =>
   Layer.effect(ServerRuntimeStartup, make(options));

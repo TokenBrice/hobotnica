@@ -485,3 +485,55 @@ it.effect.each([false, true] as const)(
       );
     }),
 );
+
+it.effect.each(["before", "after"] as const)(
+  "a startup failure %s activation ends the launch and releases what the server holds",
+  (when) =>
+    Effect.gen(function* () {
+      const dependencies = yield* headlessDependencies({
+        serviceManaged: true,
+        ...(when === "before" ? { recover: Effect.die("recovery failed") } : {}),
+      });
+      let held = false;
+      const ownership = Layer.effectDiscard(
+        Effect.acquireRelease(
+          Effect.sync(() => {
+            held = true;
+          }),
+          () =>
+            Effect.yieldNow.pipe(
+              Effect.andThen(
+                Effect.sync(() => {
+                  held = false;
+                }),
+              ),
+            ),
+        ),
+      );
+      const listening = Layer.effectDiscard(
+        Effect.flatMap(
+          ServerRuntimeStartup.ServerRuntimeStartup,
+          (startup) => startup.markHttpListening,
+        ),
+      );
+
+      const error = yield* ServerRuntimeStartup.launch((abort) =>
+        listening.pipe(
+          Layer.provide(
+            ServerRuntimeStartup.layerWithOptions({
+              // Stands for any step that dies once the runtime state layer is already built.
+              activate: Effect.sync(() => assert.isTrue(held)).pipe(
+                Effect.andThen(Effect.die("activation failed")),
+              ),
+              abort,
+            }),
+          ),
+          Layer.provide(dependencies),
+          Layer.provideMerge(ownership),
+        ),
+      ).pipe(Effect.flip);
+
+      assert.equal(error._tag, "ServerRuntimeStartupError");
+      assert.isFalse(held);
+    }).pipe(Effect.provideService(ServerActivation, Effect.never)),
+);

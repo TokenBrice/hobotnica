@@ -1,6 +1,8 @@
 import { HTML_RENDER_MAX_FIT_HEIGHT } from "@hobotnica/shared/htmlRender";
+import { AgentScope, agentScopeLauncherScript } from "@hobotnica/shared/AgentScope";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import type { ThemeAppearance } from "@hobotnica/shared/themePalettes";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import type * as Duration from "effect/Duration";
@@ -61,6 +63,8 @@ export interface HeadlessBrowser {
 export interface LaunchInput {
   readonly executable: string;
   readonly noSandbox: boolean;
+  /** Holds the short-lived scripts that start Chrome in its own cgroup; must allow execution. */
+  readonly launchersDir: string;
 }
 
 const MAX_CONSOLE_MESSAGES = 20;
@@ -70,6 +74,7 @@ const LAUNCH_TIMEOUT_MS = 20_000;
 const CAPTURE_TIMEOUT = "20 seconds";
 const COMMAND_TIMEOUT = "5 seconds";
 const CLOSE_TIMEOUT = "2 seconds";
+const PROCESS_GROUP_EXIT_TIMEOUT_MS = 5_000;
 const PROXY_BYPASS_LIST = "<-loopback>";
 // Chrome blocks file access; images arrive inlined. Browser-only .localhost permits secure contexts and HTTP resources.
 // publicProxy blocks local networks; intercepting main-frame navigations and forbidding popups keeps captures isolated.
@@ -210,13 +215,22 @@ const killProcessGroup = (pgid: number) =>
     }
   });
 
-/** The group can outlive its leader; hold the caller until no live non-zombie member remains. */
+/**
+ * The group can outlive its leader; hold the caller until no live non-zombie member remains.
+ * A process stuck in the kernel ignores SIGKILL, so give up at a deadline instead of holding the
+ * caller's browser slot and server shutdown forever.
+ */
 export const awaitProcessGroupExit = Effect.fn("headlessChrome.awaitProcessGroupExit")(function* (
   pgid: number,
   kill: Effect.Effect<void>,
 ) {
   const isProcessGroupAlive = yield* ProcessGroupAlive;
+  const deadline = (yield* Clock.currentTimeMillis) + PROCESS_GROUP_EXIT_TIMEOUT_MS;
   while (yield* isProcessGroupAlive(pgid)) {
+    if ((yield* Clock.currentTimeMillis) >= deadline) {
+      yield* Effect.logWarning("headless Chrome processes survived SIGKILL", { pgid });
+      return;
+    }
     yield* kill;
     yield* Effect.sleep("50 millis");
   }
@@ -295,8 +309,8 @@ const scratchDirectory = Effect.gen(function* () {
 });
 
 /** Attach scoped retirement, process-group tracking, and capture handling to a launched browser. */
-export const attachBrowser = Effect.fn("headlessChrome.attachBrowser")(function* (
-  acquireBrowser: Effect.Effect<Browser, HtmlRenderBrowserError>,
+export const attachBrowser = Effect.fn("headlessChrome.attachBrowser")(function* <R>(
+  acquireBrowser: Effect.Effect<Browser, HtmlRenderBrowserError, R>,
 ) {
   let verifiedLeader: number | undefined;
   // The launch settles before release, so its process tree is never orphaned mid-start.
@@ -334,6 +348,38 @@ export const attachBrowser = Effect.fn("headlessChrome.attachBrowser")(function*
   } satisfies HeadlessBrowser;
 });
 
+/**
+ * An OOM-killed renderer in the server's own cgroup would count against the server's unit, so
+ * Chrome starts in an agent scope. Playwright takes a path, not a command line.
+ */
+const scopedExecutable = Effect.fn("headlessChrome.scopedExecutable")(function* (
+  input: LaunchInput,
+) {
+  const agentScope = yield* AgentScope;
+  const launch = yield* agentScope.wrap({
+    command: input.executable,
+    args: [],
+    name: "html-preview",
+  });
+  if (launch.command === input.executable) return input.executable;
+  const fileSystem = yield* FileSystem.FileSystem;
+  return yield* Effect.gen(function* () {
+    yield* fileSystem.makeDirectory(input.launchersDir, { recursive: true });
+    const launcher = yield* fileSystem.makeTempFileScoped({
+      directory: input.launchersDir,
+      prefix: "html-preview-",
+    });
+    yield* fileSystem.writeFileString(launcher, agentScopeLauncherScript(launch));
+    yield* fileSystem.chmod(launcher, 0o700);
+    return launcher;
+  }).pipe(
+    Effect.mapError(
+      (cause) =>
+        new HtmlRenderBrowserError({ reason: "the browser launcher could not be written", cause }),
+    ),
+  );
+});
+
 /** A single-use browser, separate from the interactive preview browser, under a dead proxy. */
 export const launchBrowser = Effect.fn("headlessChrome.launchBrowser")(function* (
   input: LaunchInput,
@@ -341,39 +387,43 @@ export const launchBrowser = Effect.fn("headlessChrome.launchBrowser")(function*
   const path = yield* Path.Path;
   const directory = yield* scratchDirectory;
   return yield* attachBrowser(
-    Effect.tryPromise({
-      try: async () => {
-        // The persistent default context opens about:blank, starting a renderer before any capture.
-        const defaultContext = await loadPlaywright().chromium.launchPersistentContext(
-          path.join(directory, "profile"),
-          {
-            executablePath: input.executable,
-            headless: true,
-            chromiumSandbox: !input.noSandbox,
-            artifactsDir: directory,
-            acceptDownloads: false,
-            // The server's own shutdown closes the browser through this scope.
-            handleSIGINT: false,
-            handleSIGTERM: false,
-            handleSIGHUP: false,
-            timeout: LAUNCH_TIMEOUT_MS,
-            ignoreDefaultArgs: ["--disable-popup-blocking"],
-            args: [
-              ...ANTI_PHONE_HOME_CHROMIUM_ARGS,
-              "--disable-gpu",
-              "--block-new-web-contents",
-              "--proxy-server=socks5://127.0.0.1:0",
-              // Loopback would otherwise skip the proxy.
-              `--proxy-bypass-list=${PROXY_BYPASS_LIST}`,
-              // WebRTC would otherwise send UDP, which no proxy carries.
-              "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-            ],
-          },
-        );
-        return defaultContext.browser()!;
-      },
-      catch: launchFailure,
-    }),
+    // The launcher outlives the whole launch call, since Playwright can retry the same path.
+    Effect.gen(function* () {
+      const executablePath = yield* scopedExecutable(input);
+      return yield* Effect.tryPromise({
+        try: async () => {
+          // The persistent default context opens about:blank, starting a renderer before any capture.
+          const defaultContext = await loadPlaywright().chromium.launchPersistentContext(
+            path.join(directory, "profile"),
+            {
+              executablePath,
+              headless: true,
+              chromiumSandbox: !input.noSandbox,
+              artifactsDir: directory,
+              acceptDownloads: false,
+              // The server's own shutdown closes the browser through this scope.
+              handleSIGINT: false,
+              handleSIGTERM: false,
+              handleSIGHUP: false,
+              timeout: LAUNCH_TIMEOUT_MS,
+              ignoreDefaultArgs: ["--disable-popup-blocking"],
+              args: [
+                ...ANTI_PHONE_HOME_CHROMIUM_ARGS,
+                "--disable-gpu",
+                "--block-new-web-contents",
+                "--proxy-server=socks5://127.0.0.1:0",
+                // Loopback would otherwise skip the proxy.
+                `--proxy-bypass-list=${PROXY_BYPASS_LIST}`,
+                // WebRTC would otherwise send UDP, which no proxy carries.
+                "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+              ],
+            },
+          );
+          return defaultContext.browser()!;
+        },
+        catch: launchFailure,
+      });
+    }).pipe(Effect.scoped),
   );
 });
 

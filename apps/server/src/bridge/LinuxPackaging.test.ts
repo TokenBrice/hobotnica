@@ -220,6 +220,7 @@ describe("Linux production cutover packaging", () => {
         expect(serviceText).toContain(`Environment="HOBOTNICA_HOME=${customDataHome}"`);
         expect(serviceText).toContain('Environment="PATH=');
         expect(serviceText).not.toContain("TimeoutStartSec=");
+        expect(serviceText).toContain("\nOOMPolicy=continue\n");
         expect(desktopText).toContain(`Exec="${openBinPath}" --desktop-entry %u\n`);
         expect(desktopText).toContain("MimeType=x-scheme-handler/hobotnica;");
         expect(desktopText).toContain("Actions=OpenCockpit;OpenOldestNeedsYou;");

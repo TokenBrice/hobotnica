@@ -1,7 +1,10 @@
+import * as NodeFS from "node:fs";
+
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, expect, it } from "@effect/vitest";
 import { EnvironmentId, ProviderInstanceId, ThreadId } from "@hobotnica/contracts";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
+import { AgentScope } from "@hobotnica/shared/AgentScope";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { symlinksSupported } from "@hobotnica/shared/testing/symlinks";
 import * as Clock from "effect/Clock";
@@ -23,7 +26,7 @@ import * as MediaFile from "../assets/MediaFile.ts";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
-import type { Browser, BrowserContext } from "playwright-core";
+import { chromium, type Browser, type BrowserContext } from "playwright-core";
 
 import { resolveAttachmentPathById } from "../attachmentStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -36,6 +39,7 @@ import {
   BrowserLauncher,
   hasLiveLinuxProcessGroupMember,
   HtmlRenderBrowserError,
+  launchBrowser,
   type LaunchBrowser,
   ProcessGroupAlive,
   withCaptureTimeout,
@@ -185,10 +189,12 @@ const createTestPool = Effect.fn("HtmlRender.test.createPool")(function* (
     }),
     Scope.provide(scope),
   );
-  const preview = pool.withBrowser({ executable: "fake-chromium", noSandbox: false }, (browser) =>
-    browser
-      .capture({ html: "<p>Hi</p>", width: 728, appearance: "dark", urlFragment: "" })
-      .pipe(Effect.as(browser.pid)),
+  const preview = pool.withBrowser(
+    { executable: "fake-chromium", noSandbox: false, launchersDir: "/unused" },
+    (browser) =>
+      browser
+        .capture({ html: "<p>Hi</p>", width: 728, appearance: "dark", urlFragment: "" })
+        .pipe(Effect.as(browser.pid)),
   );
   const next = Queue.take(chrome.spawned);
   const spare = Effect.gen(function* () {
@@ -1261,5 +1267,94 @@ describe("HtmlRender", () => {
         }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
       );
     },
+  );
+});
+
+describe("HTML preview browser safety", () => {
+  it.effect("gives up on a process group that survives SIGKILL", () =>
+    Effect.gen(function* () {
+      let kills = 0;
+      const waiting = yield* awaitProcessGroupExit(
+        4242,
+        Effect.sync(() => {
+          kills += 1;
+        }),
+      ).pipe(
+        Effect.provideService(ProcessGroupAlive, () => Effect.succeed(true)),
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* TestClock.adjust("4 seconds");
+      expect(waiting.pollUnsafe()).toBeUndefined();
+      yield* TestClock.adjust("1 second");
+      yield* Fiber.join(waiting);
+      expect(kills).toBe(100);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("launches Chrome in an agent scope and removes the launcher afterwards", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-launchers-" });
+      const launched = yield* Deferred.make<{ readonly path: string; readonly script: string }>();
+      const launch = vi
+        .spyOn(chromium, "launchPersistentContext")
+        .mockImplementation(async (_profile, options) => {
+          const path = options?.executablePath ?? "";
+          Deferred.doneUnsafe(
+            launched,
+            Effect.succeed({ path, script: NodeFS.readFileSync(path, "utf8") }),
+          );
+          throw new Error("no browser");
+        });
+      yield* Effect.addFinalizer(() => Effect.sync(() => launch.mockRestore()));
+      const agentScope = yield* AgentScope;
+      const names: Array<string> = [];
+      yield* launchBrowser({
+        executable: "/opt/chrome",
+        noSandbox: false,
+        launchersDir: directory,
+      }).pipe(
+        Effect.provideService(AgentScope, {
+          ...agentScope,
+          wrap: ({ command, args, name }) => {
+            names.push(name);
+            return Effect.succeed({ command: "systemd-run", args: ["--scope", command, ...args] });
+          },
+        }),
+        Effect.flip,
+      );
+      const { path, script } = yield* Deferred.await(launched);
+      expect(names).toEqual(["html-preview"]);
+      expect(path.startsWith(directory)).toBe(true);
+      expect(script).toContain("'systemd-run' '--scope' '/opt/chrome'");
+      expect(yield* fs.exists(path)).toBe(false);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("never reads pages or images from the stock T3 home", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const htmlRender = yield* HtmlRender.HtmlRender;
+      const homeDir = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-stock-home-" });
+      const stock = path.join(homeDir, ".t3");
+      yield* fs.makeDirectory(stock);
+      const page = path.join(stock, "page.html");
+      const image = path.join(stock, "image.png");
+      yield* fs.writeFileString(page, "<!doctype html><p>stock</p>");
+      yield* fs.writeFile(image, PNG_BYTES);
+      const guarded = Effect.provideService(HostProcess.HomeDirectory, homeDir);
+
+      const pageError = yield* htmlRender
+        .publish({ threadId: ThreadId.make("thread-stock"), path: page, title: "X", height: 200 })
+        .pipe(guarded, Effect.flip);
+      expect(pageError).toBeInstanceOf(HtmlRender.HtmlRenderFileError);
+      const imageError = yield* htmlRender
+        .prepare(`<img src="${image}">`)
+        .pipe(guarded, Effect.flip);
+      expect(imageError).toBeInstanceOf(HtmlRender.HtmlRenderImagesNotFoundError);
+      // The same files are fine under any other home.
+      yield* htmlRender.prepare(`<img src="${image}">`);
+    }).pipe(Effect.provide(layerTest)),
   );
 });
