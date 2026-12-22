@@ -105,10 +105,11 @@ every process Hobotnica spawns is a plain dumpable child whose entry and working
 directory the server can read. Every other probe error still keeps the checkout.
 Before any removal it proves the branch's work is on an independent ref: the recorded or
 current integration ref, the parent thread's branch, or the source checkout's branch. The
-work counts by ancestry, or by patch when every commit, or the branch's combined diff, landed
-as another commit. If no local ref proves it, cleanup fetches the remote default branch once.
-Untracked files and other worktrees inside the checkout keep it. Git-ignored files are deleted
-with it unless the project's worktree rules keep any local files.
+work counts by ancestry, or by patch plus an exact tree-equivalence merge check against the
+target tip so whitespace changes and reverted landings still refuse. If no local ref proves it,
+cleanup fetches the remote default branch once. Untracked files, nested repositories or
+worktrees, and unknown git-ignored files keep the checkout; only known generated dependency or
+setup artifacts are removed unless the project's worktree rules keep any local files.
 Cleanup skips project teardown commands. Optional branch deletion requires a recorded
 creation proof and compares the inspected commit when deleting the ref.
 

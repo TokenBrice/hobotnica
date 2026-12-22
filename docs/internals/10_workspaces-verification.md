@@ -44,9 +44,11 @@ serializes work on a checkout:
   outside clients ([`toolkits/worktree/tools.ts`](../../apps/server/src/mcp/toolkits/worktree/tools.ts)).
 - Cleanup ([`WorktreeMcpService.ts`](../../apps/server/src/mcp/WorktreeMcpService.ts),
   `cleanupMerged` in `TaskFolders.ts`) proves each checkout before removing it and keeps the checkout
-  whenever a proof is unavailable. Landed work is proven by ancestry or by patch, because squash and
-  rebase merges leave the branch's own commits unreachable; a branch with merge commits counts only by
-  its combined diff, since `git cherry` skips merges ("removes a checkout only when its work landed").
+  whenever a proof is unavailable. Landed work is proven by ancestry, or by patch combined with an
+  exact `git merge-tree --write-tree` no-op check against the target tip (with `.gitattributes`
+  neutralized) so whitespace-only deltas and reverted squash/cherry-pick landings still refuse.
+  Nested `.git` entries and unknown ignored files also keep the checkout; only known generated setup
+  and dependency artifacts are cleared.
   An unreadable `/proc` entry is not a missing proof: a same-UID
   non-dumpable daemon (readable `/proc/<pid>`, `EACCES` on `cwd`) and an entry hidden from the
   server are skipped as not ours, and a real match names the PID. A request ID binds one cleanup: a
