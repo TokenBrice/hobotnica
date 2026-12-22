@@ -2769,7 +2769,10 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
       Schema.isMaxLength(SHELL_PENDING_OPERATOR_ACTIONS_MAX_ITEMS),
     ),
   ),
-  latestVisibleMessage: Schema.NullOr(OrchestrationV2LatestVisibleMessageSummary),
+  /** Only older servers send this; current ones leave it out. */
+  latestVisibleMessage: Schema.optionalKey(
+    Schema.NullOr(OrchestrationV2LatestVisibleMessageSummary),
+  ),
   latestUserMessageAt: Schema.NullOr(Schema.DateTimeUtc),
   /** Excludes wakes and agent messages that advance latestUserMessageAt through the user role. */
   latestUserAuthoredMessageAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),

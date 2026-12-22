@@ -2596,7 +2596,7 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           0,
         );
 
-        const initialLedgerSent = yield* Deferred.make<void>();
+        const snapshotSent = yield* Deferred.make<void>();
         const lateLedger = yield* subscribeOrchestrationV2Thread({
           threadId: parent.threadId,
           acceptRunLedgerUpdates: true,
@@ -2614,15 +2614,17 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
           ),
           Effect.flatMap((stream) =>
             stream.pipe(
+              Stream.tap((item) =>
+                item.kind === "snapshot" ? Deferred.succeed(snapshotSent, undefined) : Effect.void,
+              ),
+              // The snapshot carried the ledger, so the first item is the next change to it.
               Stream.filter((item) => item.kind === "run-ledger"),
-              Stream.tap(() => Deferred.succeed(initialLedgerSent, undefined)),
-              Stream.filter((item) => item.waveRunLedgers[waveId]?.outputTokens === 42),
               Stream.runHead,
             ),
           ),
           Effect.forkScoped,
         );
-        yield* Deferred.await(initialLedgerSent);
+        yield* Deferred.await(snapshotSent);
         const now = yield* DateTime.now;
         const providerTurnId = ProviderTurnId.make("turn:late-capped-seat-accounting");
         yield* sink.write({

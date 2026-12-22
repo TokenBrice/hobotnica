@@ -214,9 +214,17 @@ function startWithMissingWorktree(
         }),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
           getForkSourceRunIds: () => Effect.succeed(projection.runs.map((run) => run.id)),
-          getThreadRecords: () => {
+          getThreadRecords: (_threadId, _fields, filter) => {
             projectionReadCount += 1;
-            return Effect.succeed(projection);
+            // Only the inherited background read asks for ended runs.
+            return filter?.runStatuses?.includes("interrupted")
+              ? Effect.fail(
+                  new ProjectionStore.ProjectionStoreReadError({
+                    threadId,
+                    cause: "simulated inherited-background projection failure",
+                  }),
+                )
+              : Effect.succeed(projection);
           },
           getTurnStartContext: () => {
             projectionReadCount += 1;
@@ -228,15 +236,6 @@ function startWithMissingWorktree(
                   (m.text.trim().toLowerCase() !== "/compact" || m.attachments.length > 0),
               ),
             });
-          },
-          getRuntimeRecoveryProjection: () => {
-            projectionReadCount += 1;
-            return Effect.fail(
-              new ProjectionStore.ProjectionStoreReadError({
-                threadId,
-                cause: "simulated inherited-background projection failure",
-              }),
-            );
           },
         }),
         Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({}),
@@ -1360,8 +1359,16 @@ function makeLocalCommandHarness(input: {
   const createWorktree = vi.fn<GitWorkflow.GitWorkflowService["Service"]["createWorktree"]>(() =>
     Effect.succeed({} as never),
   );
-  const getThreadRecords = vi.fn<ProjectionStore.ProjectionStoreV2Shape["getThreadRecords"]>((id) =>
-    Effect.succeed(id === parentThreadId ? parentRecords : projection),
+  const getThreadRecords = vi.fn<ProjectionStore.ProjectionStoreV2Shape["getThreadRecords"]>(
+    (id, _fields, filter) =>
+      input.recoveryReadFailure !== undefined && filter?.runStatuses?.includes("interrupted")
+        ? Effect.fail(
+            new ProjectionStore.ProjectionStoreReadError({
+              threadId,
+              cause: input.recoveryReadFailure,
+            }),
+          )
+        : Effect.succeed(id === parentThreadId ? parentRecords : projection),
   );
   const getDelegatedForkHistory = vi.fn<
     ProjectionStore.ProjectionStoreV2Shape["getDelegatedForkHistory"]
@@ -1400,23 +1407,7 @@ function makeLocalCommandHarness(input: {
   );
   const getRuntimeRecoveryProjection = vi.fn<
     ProjectionStore.ProjectionStoreV2Shape["getRuntimeRecoveryProjection"]
-  >(() =>
-    input.recoveryReadFailure !== undefined
-      ? Effect.fail(
-          new ProjectionStore.ProjectionStoreReadError({
-            threadId,
-            cause: input.recoveryReadFailure,
-          }),
-        )
-      : Effect.as(failReadIfRunning, {
-          ...projection,
-          hasConversation: projection.messages.some(
-            (m) =>
-              m.role === "user" &&
-              (m.text.trim().toLowerCase() !== "/compact" || m.attachments.length > 0),
-          ),
-        }),
-  );
+  >(() => Effect.die("a turn start must not read the recovery projection"));
   const getRun = vi.fn<ProjectionStore.ProjectionStoreV2Shape["getRun"]>((_threadId, id) =>
     Effect.as(
       failReadIfRunning,
@@ -1844,9 +1835,6 @@ effectIt.effect("preserves a replacement committed after the final pre-running s
 effectIt.effect("preserves a replacement when retrying a failed start write", () =>
   Effect.gen(function* () {
     const harness = makeLocalCommandHarness({ text: "Continue", failReadsAfterRunning: true });
-    harness.getRuntimeRecoveryProjection.mockImplementation(() =>
-      Effect.succeed(harness.projection()),
-    );
     harness.getRun.mockImplementation((_threadId, id) =>
       Effect.succeed(harness.projection().runs.find((candidate) => candidate.id === id)),
     );
@@ -3213,6 +3201,7 @@ effectIt.effect.each(["cleanup-first", "startup-first"])(
       yield* fileSystem.makeDirectory(path.join(worktreePath, ".git"), { recursive: true });
       const release = yield* Deferred.make<void>();
       const openEntered = yield* Deferred.make<void>();
+      const cleanupHolds = yield* Deferred.make<void>();
       const harness = makeLocalCommandHarness({
         text: "Continue",
         worktreePath,
@@ -3235,10 +3224,12 @@ effectIt.effect.each(["cleanup-first", "startup-first"])(
         }),
       );
       let cleanupEntered = false;
-      const cleanupEffect = withWorkspaceLease(
+      // Storage cleanup reserves the workspace and then takes its lease.
+      const removeWorktree = withWorkspaceLease(
         worktreePath,
         Effect.gen(function* () {
           cleanupEntered = true;
+          yield* Deferred.succeed(cleanupHolds, undefined);
           if (order === "cleanup-first") yield* Deferred.await(release);
           else {
             expect(harness.projection().providerSessions).toHaveLength(1);
@@ -3247,10 +3238,17 @@ effectIt.effect.each(["cleanup-first", "startup-first"])(
           yield* fileSystem.remove(worktreePath, { recursive: true, force: true });
         }),
       );
+      const cleanupEffect = withWorkspaceCleanupReservation(
+        fileSystem,
+        path,
+        worktreePath,
+        removeWorktree,
+      );
       const cleanup =
         order === "cleanup-first"
           ? yield* cleanupEffect.pipe(Effect.forkChild({ startImmediately: true }))
           : undefined;
+      if (order === "cleanup-first") yield* Deferred.await(cleanupHolds);
       const startup = yield* harness.start.pipe(Effect.forkChild({ startImmediately: true }));
       if (order === "cleanup-first") expect(harness.open).not.toHaveBeenCalled();
       if (order === "startup-first") yield* Deferred.await(openEntered);
@@ -3374,25 +3372,53 @@ effectIt.effect.each([
     }).pipe(Effect.provide(Path.layer)),
 );
 
-effectIt.effect("reads current startup state after waiting for the workspace lease", () =>
+effectIt.effect("starts turns sharing a worktree while another one is still opening", () =>
+  Effect.gen(function* () {
+    const worktreePath = "/tmp/provider-start-shared-worktree";
+    const opening = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const seat = () =>
+      makeLocalCommandHarness({ text: "Continue", worktreePath, failReadsAfterRunning: true });
+    const slow = seat();
+    const open = slow.open.getMockImplementation()!;
+    slow.open.mockImplementation(() =>
+      Deferred.succeed(opening, undefined).pipe(
+        Effect.andThen(Deferred.await(release)),
+        Effect.andThen(open()),
+      ),
+    );
+    const slowStart = yield* slow.start.pipe(Effect.forkChild({ startImmediately: true }));
+    yield* Deferred.await(opening);
+
+    const quick = seat();
+    yield* quick.start;
+    expect(quick.startRootRun).toHaveBeenCalledOnce();
+    expect(slow.startRootRun).not.toHaveBeenCalled();
+
+    yield* Deferred.succeed(release, undefined);
+    yield* Fiber.join(slowStart);
+    expect(slow.startRootRun).toHaveBeenCalledOnce();
+  }),
+);
+
+effectIt.effect("rechecks the run after waiting for the workspace lease", () =>
   Effect.gen(function* () {
     const worktreePath = "/tmp/provider-start-fresh-state";
     const release = yield* Deferred.make<void>();
-    const readEntered = yield* Deferred.make<void>();
+    const contextRead = yield* Deferred.make<void>();
     const harness = makeLocalCommandHarness({
       text: "Continue",
       worktreePath,
-      failReadsAfterRunning: true,
     });
-    harness.getThreadRecords.mockImplementationOnce(() =>
-      Deferred.succeed(readEntered, undefined).pipe(Effect.as(harness.projection())),
+    const readContext = harness.getTurnStartContext.getMockImplementation()!;
+    harness.getTurnStartContext.mockImplementation(() =>
+      Deferred.succeed(contextRead, undefined).pipe(Effect.andThen(readContext())),
     );
     const holder = yield* withWorkspaceLease(worktreePath, Deferred.await(release)).pipe(
       Effect.forkChild({ startImmediately: true }),
     );
     const startup = yield* harness.start.pipe(Effect.forkChild({ startImmediately: true }));
-    yield* Deferred.await(readEntered);
-    expect(harness.getTurnStartContext).not.toHaveBeenCalled();
+    yield* Deferred.await(contextRead);
     const projection = harness.projection();
     harness.setProjection({
       ...projection,
@@ -3679,11 +3705,10 @@ effectIt.effect("checks the run's status without loading the thread's history", 
     expect(yield* controls.shouldStartProviderTurn!()).toBe(true);
     expect(yield* controls.shouldFinalizeRun!()).toBe(true);
     // Each check needs one run row; the recovery projection reads every run and open turn item.
-    // The one read left is the start's inherited background items snapshot, not a status check.
-    expect(
-      harness.getRuntimeRecoveryProjection.mock.calls.length,
-      "recovery projection reads beyond the inherited background items snapshot",
-    ).toBe(1);
+    expect(yield* controls.hasWorkspaceMoved!()).toBe(false);
+    // @effect-diagnostics-next-line anyUnknownInErrorContext:off -- The run execution contract types this error as unknown.
+    expect(yield* controls.loadInheritedBackgroundTurnItems!()).toEqual([]);
+    expect(harness.getRuntimeRecoveryProjection).not.toHaveBeenCalled();
   }),
 );
 

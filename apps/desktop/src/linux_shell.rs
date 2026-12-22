@@ -519,7 +519,7 @@ impl Shell {
             let summary = tauri::async_runtime::spawn_blocking(move || {
                 recovery
                     .config
-                    .presence_status(&recovery.env)
+                    .presence_status(&recovery.env, &recovery.presence)
                     .map(|status| PresenceSummary {
                         needs_you_count: status.needs_you_count,
                         failed_count: status.failed_count,

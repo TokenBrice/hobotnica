@@ -2356,7 +2356,7 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
             limitRecovery: arm.limitRecovery,
           });
           if (parentState === "settled before arming") {
-            assert.isNull((yield* childShell)?.limitRecovery);
+            assert.isUndefined((yield* childShell)?.limitRecovery);
             return;
           }
           yield* TestClock.adjust("1 minute");

@@ -2395,10 +2395,9 @@ it.effect("explicit settle commits atomically and stays idempotent", () =>
         reason: "user",
         restoreUnsettledAt,
       });
-      assert.deepInclude(yield* projections.getThreadShell(threadId), {
-        ...active,
-        unsettledAt: restoreUnsettledAt === null ? null : now,
-      });
+      const { unsettledAt, ...restored } = (yield* projections.getThreadShell(threadId))!;
+      assert.deepInclude(restored, active);
+      assert.deepEqual(unsettledAt ?? null, restoreUnsettledAt === null ? null : now);
     }
   }).pipe(Effect.provide(layerTest)),
 );

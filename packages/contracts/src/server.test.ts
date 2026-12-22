@@ -73,6 +73,33 @@ describe("provider status deltas", () => {
   });
 });
 
+describe("provider status delta workspace snapshots", () => {
+  const snapshot = {
+    cwd: "/repo",
+    checkedAt: "2026-04-10T00:00:00.000Z",
+    slashCommands: [{ name: "compact" }],
+    skills: [],
+  };
+  const held = decodeServerProvider({ ...baseProviderSnapshot, workspaceSnapshots: [snapshot] });
+
+  it("travel only when they change, and as an empty list once they are gone", () => {
+    const { workspaceSnapshots: _removed, ...without } = held;
+    const rescanned = [{ ...snapshot, checkedAt: "2026-04-10T00:05:00.000Z" }];
+    const delta = (previous: ServerProvider, next: ServerProvider) =>
+      serverProviderDeltas([previous], [next])[0];
+
+    expect(delta(held, { ...held, message: "Checked" })).not.toHaveProperty("workspaceSnapshots");
+    expect(delta(without, { ...without, message: "Checked" })).not.toHaveProperty(
+      "workspaceSnapshots",
+    );
+    expect(delta(held, { ...held, workspaceSnapshots: rescanned })?.workspaceSnapshots).toEqual(
+      rescanned,
+    );
+    // Clients read an absent field as unchanged, so a removal has to be explicit.
+    expect(delta(held, without)?.workspaceSnapshots).toEqual([]);
+  });
+});
+
 describe("server config forward compatibility", () => {
   it("drops providers this build cannot decode instead of failing the whole array", () => {
     const decodedBase = decodeServerProvider(baseProviderSnapshot);

@@ -2162,7 +2162,7 @@ it.effect("shells flag a latest run triggered by a provider background wake", ()
         threadShellFromProjection(yield* store.getThreadProjection(threadId)),
       ];
       assert.deepEqual(
-        shells.map((shell) => shell?.latestRunBackgroundWake),
+        shells.map((shell) => shell?.latestRunBackgroundWake ?? false),
         [expected, expected],
         id,
       );
@@ -7705,7 +7705,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       yield* applyProviderThread("first", goal, 0);
       assert.deepEqual(yield* shellGoal, goal);
       yield* applyProviderThread("second", null, 1);
-      assert.isNull(yield* shellGoal);
+      assert.isUndefined(yield* shellGoal);
     }),
   );
 
@@ -7945,7 +7945,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const activeRunLookups = plan.filter(
         (detail) => detail.startsWith("SEARCH r ") && detail.includes("(thread_id=?"),
       );
-      assert.lengthOf(activeRunLookups, 4);
+      assert.lengthOf(activeRunLookups, 3);
       for (const lookup of activeRunLookups) {
         assert.include(lookup, "orchestration_v2_projection_runs_thread_status_idx");
       }
@@ -9431,7 +9431,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             lastErrorClass === "usage_limit" ? "2099-01-01T00:00:00.000Z" : null,
           );
         }
-        assert.isNull(shells.threads.find((row) => row.id === otherThreadId)!.lastErrorClass);
+        assert.isUndefined(shells.threads.find((row) => row.id === otherThreadId)!.lastErrorClass);
         const candidates = yield* store.getLimitRecoveryCandidates({
           now,
           autoResume: true,
@@ -9449,7 +9449,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             archivedAt: sqlShell.archivedAt,
             settledOverride: sqlShell.settledOverride,
             pendingRuntimeRequest: null,
-            limitRecovery: sqlShell.limitRecovery,
+            limitRecovery: sqlShell.limitRecovery ?? null,
           });
         } else assert.isUndefined(candidate);
         assert.isUndefined(candidates.find((row) => row.id === otherThreadId));
@@ -11059,7 +11059,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const shell = yield* projectionStore.getShellSnapshot();
       const rolledBackShellThread = shell.threads.find((entry) => entry.id === threadId);
       assert.isDefined(rolledBackShellThread);
-      assert.isNull(rolledBackShellThread.latestVisibleMessage);
+      assert.notProperty(rolledBackShellThread, "latestVisibleMessage");
       assert.deepEqual(rolledBackShellThread?.pendingBackgroundTasks ?? [], []);
     }),
   );

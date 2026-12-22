@@ -57,6 +57,7 @@ import {
   type OrchestrationV2SubagentSummary,
   type OrchestrationV2SubscribeShellInput,
   type OrchestrationV2SubscribeThreadInput,
+  type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadStreamItem,
   type SubagentActivityPhase,
   type SubagentTelemetryEntry,
@@ -822,23 +823,30 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
             })();
         return rpcInitialItems([snapshotItem]).pipe(
           Stream.concat(completionMarker),
-          Stream.concat(liveWithSnapshotRecovery(snapshotSequence)),
+          Stream.concat(
+            liveWithSnapshotRecovery(snapshotSequence, runLedgerItem(snapshot.projection)),
+          ),
         );
       },
     );
 
-    const ledgerUpdates =
+    const runLedgerItem = ({
+      runLedger,
+      waveRunLedgers,
+    }: Pick<Partial<OrchestrationV2ThreadProjection>, "runLedger" | "waveRunLedgers">) =>
+      runLedger === undefined || waveRunLedgers === undefined
+        ? undefined
+        : { kind: "run-ledger" as const, runLedger, waveRunLedgers };
+
+    // `held` is the ledger the snapshot delivered; a resumed client's is unknown, so it gets one.
+    const ledgerUpdates = (held: ReturnType<typeof runLedgerItem>) =>
       input.acceptRunLedgerUpdates === true
         ? threadManagement.streamRunLedgerChanges(input.threadId).pipe(
             Stream.mapEffect(() =>
               threadManagement
                 .getThreadRecords(input.threadId, ["runLedger", "waveRunLedgers"])
                 .pipe(
-                  Effect.map(({ runLedger, waveRunLedgers }) =>
-                    runLedger === undefined || waveRunLedgers === undefined
-                      ? undefined
-                      : { kind: "run-ledger" as const, runLedger, waveRunLedgers },
-                  ),
+                  Effect.map(runLedgerItem),
                   Effect.catch((cause) =>
                     Effect.logWarning("Unable to refresh thread run ledger", {
                       threadId: input.threadId,
@@ -848,14 +856,21 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
                 ),
             ),
             Stream.filter((item) => item !== undefined),
+            (updates) => (held === undefined ? updates : Stream.concat(Stream.make(held), updates)),
             Stream.changesWith((left, right) => JSON.stringify(left) === JSON.stringify(right)),
+            Stream.drop(held === undefined ? 0 : 1),
           )
         : Stream.empty;
 
-    const liveWithSnapshotRecovery = (afterSequence: number) =>
+    const liveWithSnapshotRecovery = (
+      afterSequence: number,
+      heldLedger?: ReturnType<typeof runLedgerItem>,
+    ) =>
       threadEventsFrom(afterSequence).pipe(
         (live) =>
-          input.acceptRunLedgerUpdates === true ? Stream.merge(live, ledgerUpdates) : live,
+          input.acceptRunLedgerUpdates === true
+            ? Stream.merge(live, ledgerUpdates(heldLedger))
+            : live,
         Stream.catch((cause) => {
           const decodeError = findErrorCause(cause, isPersistenceDecodeError);
           if (decodeError === undefined) {

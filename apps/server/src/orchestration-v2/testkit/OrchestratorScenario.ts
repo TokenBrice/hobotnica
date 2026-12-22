@@ -212,8 +212,16 @@ function scenarioCommands(scenario: OrchestratorV2Scenario): ReadonlyArray<Orche
   );
 }
 
+// Adapters commit a question's request before its turn item, and an answer needs both.
 const findPendingRuntimeRequest = (projection: OrchestrationV2ThreadProjection) =>
-  projection.runtimeRequests.find((request) => request.status === "pending");
+  projection.runtimeRequests.find(
+    (request) =>
+      request.status === "pending" &&
+      (request.kind !== "user_input" ||
+        projection.turnItems.some(
+          (item) => item.type === "user_input_request" && item.requestId === request.id,
+        )),
+  );
 
 const hasActiveRun = (projection: OrchestrationV2ThreadProjection) =>
   projection.runs.some((run) =>

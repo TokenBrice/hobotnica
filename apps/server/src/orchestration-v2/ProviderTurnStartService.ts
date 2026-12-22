@@ -155,12 +155,13 @@ export const layer: Layer.Layer<
     const restoreMissingWorktree = yield* makeRestoreMissingWorktree;
     const worktreeRestore = yield* ThreadWorktreeRestore;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
-    const { makeRunControls, settleRunBeforeStart, makeSettleStartFailure, restartStopGuard } =
-      makeAttempt({
-        eventSink,
-        idAllocator,
-        projectionStore,
-      });
+    const {
+      makeRunControls,
+      readInheritedBackgroundTurnItems,
+      settleRunBeforeStart,
+      makeSettleStartFailure,
+      restartStopGuard,
+    } = makeAttempt({ eventSink, idAllocator, projectionStore });
 
     const start = Effect.fn("orchestrationV2.providerTurnStart.start")(function* (
       input: {
@@ -378,22 +379,30 @@ export const layer: Layer.Layer<
           return;
         }
       }
-      const recreateResult = yield* Effect.result(
-        restoreMissingWorktree(
-          projection.thread,
-          false,
-          projectionStore.getThreadRecords(projection.thread.id, []).pipe(
-            Effect.map(({ thread }) => thread),
-            Effect.mapError(
-              (cause) =>
-                new WorktreeRecreateError({
-                  worktreePath: projection.thread.worktreePath ?? "",
-                  branch: projection.thread.branch ?? "",
-                  cause,
-                }),
-            ),
+      const { worktreePath: checkout } = projection.thread;
+      const restoreCheckout = restoreMissingWorktree(
+        projection.thread,
+        false,
+        projectionStore.getThreadRecords(projection.thread.id, []).pipe(
+          Effect.map(({ thread }) => thread),
+          Effect.mapError(
+            (cause) =>
+              new WorktreeRecreateError({
+                worktreePath: projection.thread.worktreePath ?? "",
+                branch: projection.thread.branch ?? "",
+                cause,
+              }),
           ),
         ),
+      );
+      // Only recreating the checkout needs the exclusive lease. Opening or resuming a provider
+      // session can take minutes, and seats sharing this worktree must not queue behind it.
+      const recreateResult = yield* Effect.result(
+        checkout === null
+          ? restoreCheckout
+          : canonicalWorkspacePath(fileSystem, path, path.resolve(checkout)).pipe(
+              Effect.flatMap((cwd) => withWorkspaceLease(cwd, restoreCheckout)),
+            ),
       );
       if (recreateResult._tag === "Failure") {
         if (input.willRetry === true) return yield* recreateResult.failure;
@@ -453,33 +462,27 @@ export const layer: Layer.Layer<
               });
               return;
             }
-            yield* startWithWorkspaceLease(input);
+            yield* startWithWorkspaceReservation(input);
           }),
         };
       }
-      const selectInheritedBackgroundItems = (
-        current: ProjectionStore.ProjectionRuntimeRecoveryState,
-      ): ReturnType<typeof RunExecutionService.selectInheritedBackgroundTurnItems> =>
-        RunExecutionService.selectInheritedBackgroundTurnItems({
-          threadId: current.thread.id,
-          currentProviderThreadId: providerThread.id,
-          currentRunOrdinal: run.ordinal,
-          runs: current.runs,
-          turnItems: current.turnItems,
-        });
-      const recoveryResult = yield* Effect.result(
-        projectionStore.getRuntimeRecoveryProjection(projection.thread.id),
+      const inheritedResult = yield* Effect.result(
+        readInheritedBackgroundTurnItems({
+          threadId: projection.thread.id,
+          providerThreadId: providerThread.id,
+          runOrdinal: run.ordinal,
+        }),
       );
-      if (recoveryResult._tag === "Failure") {
-        if (input.willRetry === true) return yield* recoveryResult.failure;
+      if (inheritedResult._tag === "Failure") {
+        if (input.willRetry === true) return yield* inheritedResult.failure;
         yield* settleStartFailure({
           signal: "runtime-recovery-read-failure",
           title: "Couldn't read thread state",
-          error: recoveryResult.failure,
+          error: inheritedResult.failure,
         });
         return;
       }
-      const inheritedBackgroundTurnItems = selectInheritedBackgroundItems(recoveryResult.success);
+      const inheritedBackgroundTurnItems = inheritedResult.success;
       const providerSessionId = providerThread.providerSessionId;
       const runControls = makeRunControls({
         rootNodeId: rootNode.id,
@@ -903,7 +906,7 @@ export const layer: Layer.Layer<
       });
     });
 
-    const startWithWorkspaceLease: ProviderTurnStartServiceV2Shape["start"] = Effect.fn(
+    const startWithWorkspaceReservation: ProviderTurnStartServiceV2Shape["start"] = Effect.fn(
       "ProviderTurnStartService.start",
     )(
       function* (input) {
@@ -912,8 +915,9 @@ export const layer: Layer.Layer<
           startingRun = run;
         };
         return yield* Effect.gen(function* () {
-          // Storage cleanup removes worktrees under the same lease. Only startup
-          // holds it; the provider turn runs after it is released.
+          // Storage cleanup and layout changes reserve the same roots, so none can rewrite
+          // them during startup; the provider turn runs after the reservation is released.
+          // Startups do not exclude each other: seats sharing a worktree open concurrently.
           const readWorkspace = Effect.gen(function* () {
             const { thread } = yield* projectionStore.getThreadRecords(input.threadId, []);
             const project =
@@ -950,12 +954,7 @@ export const layer: Layer.Layer<
             fileSystem,
             path,
             readWorkspace,
-            ({ thread }) =>
-              thread.worktreePath === null
-                ? startSettled
-                : canonicalWorkspacePath(fileSystem, path, path.resolve(thread.worktreePath)).pipe(
-                    Effect.flatMap((cwd) => withWorkspaceLease(cwd, startSettled)),
-                  ),
+            () => startSettled,
           );
           if (providerTurn !== undefined && "worktreeSetup" in providerTurn) {
             yield* providerTurn.worktreeSetup;
@@ -1003,7 +1002,7 @@ export const layer: Layer.Layer<
         ),
     );
     return ProviderTurnStartServiceV2.of({
-      start: startWithWorkspaceLease,
+      start: startWithWorkspaceReservation,
       failStartingRun: Effect.fn("ProviderTurnStartService.failStartingRun")(
         function* ({ threadId, runId, attemptId, rootNodeId }) {
           const projection = yield* projectionStore.getTurnStartContext(threadId, runId);

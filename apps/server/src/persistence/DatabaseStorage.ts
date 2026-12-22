@@ -13,8 +13,9 @@ import * as ServerConfig from "../config.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 import { forkParked } from "../serverActivation.ts";
 
-// Reclaim ~32 MiB/pass on 4 KiB pages while yielding between pages.
+// Reclaim ~32 MiB/pass on 4 KiB pages while yielding between ~1 MiB transactions.
 const RECLAIM_PAGES_PER_PASS = 8192;
+const RECLAIM_PAGES_PER_TRANSACTION = 256;
 const COMPACTION_INTERVAL = Duration.minutes(30);
 
 export class DatabaseStorage extends Context.Service<
@@ -45,13 +46,25 @@ const make = Effect.gen(function* () {
   ).pipe(NodeSqliteClient.readOnly);
   const reclaim = Effect.suspend(() => {
     let page = 0;
+    // The driver steps once per statement and incremental_vacuum frees one page per step, so a
+    // transaction is what spares each page its own commit.
+    const reclaimBatch = Effect.gen(function* () {
+      const free = yield* sql<{ readonly freelist_count: number }>`PRAGMA freelist_count`;
+      const pages = Math.min(
+        free[0]?.freelist_count ?? 0,
+        RECLAIM_PAGES_PER_TRANSACTION,
+        RECLAIM_PAGES_PER_PASS - page,
+      );
+      for (let step = 0; step < pages; step++) yield* sql`PRAGMA incremental_vacuum(1)`;
+      return pages;
+    });
     return Effect.gen(function* () {
       if (!(yield* readIncrementalVacuum)) return;
-      // The driver steps once per statement; incremental_vacuum frees one page per step. Yield between pages.
-      for (; page < RECLAIM_PAGES_PER_PASS; page++) {
-        const free = yield* sql<{ readonly freelist_count: number }>`PRAGMA freelist_count`;
-        if ((free[0]?.freelist_count ?? 0) === 0) break;
-        yield* sql`PRAGMA incremental_vacuum(1)`;
+      while (page < RECLAIM_PAGES_PER_PASS) {
+        const pages = yield* sql.withTransaction(reclaimBatch);
+        if (pages === 0) break;
+        page += pages;
+        // Other writers take the connection between batches.
         yield* Effect.yieldNow;
       }
     }).pipe(

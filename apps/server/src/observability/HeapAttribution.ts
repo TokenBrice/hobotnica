@@ -40,6 +40,8 @@ export const make = (tracer: Tracer.Tracer, heapUsed: () => number = readHeapUse
       ...(tracer.context === undefined ? {} : { context: tracer.context }),
       span(options) {
         const span = tracer.span(options);
+        // An unsampled span is never exported, so nothing would read its heap growth.
+        if (!span.sampled) return span;
         const startHeap = heapUsed();
         open.set(span, { name: options.name, startHeap, startTick: tick });
         const end = span.end.bind(span);

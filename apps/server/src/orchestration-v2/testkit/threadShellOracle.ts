@@ -28,6 +28,7 @@ import {
   defaultOperatorActionSummary,
   linkCardStillAsks,
   operatorActionSummaryForTurnItem,
+  recordedShellFields,
   pendingRuntimeRequestSummary,
   providerInstanceHistoryForShell,
   recordedWorktreeCleanup,
@@ -225,23 +226,38 @@ export function threadShellFromProjection(
     latestRunRequestedAt: latestRun?.requestedAt ?? null,
     latestRunStartedAt: latestRun?.startedAt ?? null,
     latestRunCompletedAt: latestRun?.completedAt ?? null,
-    latestRunStopRequested:
-      latestRun != null &&
-      projection.turnItems.some(
-        (item) => item.runId === latestRun.id && item.type === "run_interrupt_request",
-      ),
-    latestRunBackgroundWake:
-      latestRun != null && isBackgroundWakeRunForShell(latestRun, projection),
     activeRunId: activeRun?.id ?? null,
-    blockedOnThreadWait: deriveBlockedOnThreadWait({ activeRun, turnItems: projection.turnItems }),
     activityRunStatus: activityRun?.status ?? null,
     activityRunStartedAt:
       activityRun === null ? null : orchestrationV2RunWorkStartedAt(activityRun),
     status: latestRun?.status ?? "idle",
-    ...threadErrorSummary(
-      latestRootProviderFailure(latestRun, projection.turnItems),
-      providerSession?.lastError ?? null,
-    ),
+    ...recordedShellFields({
+      latestRunStopRequested:
+        latestRun != null &&
+        projection.turnItems.some(
+          (item) => item.runId === latestRun.id && item.type === "run_interrupt_request",
+        ),
+      latestRunBackgroundWake:
+        latestRun != null && isBackgroundWakeRunForShell(latestRun, projection),
+      blockedOnThreadWait: deriveBlockedOnThreadWait({
+        activeRun,
+        turnItems: projection.turnItems,
+      }),
+      ...threadErrorSummary(
+        latestRootProviderFailure(latestRun, projection.turnItems),
+        providerSession?.lastError ?? null,
+      ),
+      goal: activeProviderGoalForShell(
+        projection.providerThreads,
+        projection.thread.activeProviderThreadId,
+      ),
+      unsettledAt: projection.thread.unsettledAt,
+      autoSettleDisabledAt: projection.thread.autoSettleDisabledAt,
+      opens: projection.thread.opens,
+      titleRegeneration: projection.thread.titleRegeneration,
+      lastTitleRegeneration: projection.thread.lastTitleRegeneration,
+      limitRecovery: projection.thread.limitRecovery,
+    }),
     pendingRuntimeRequest,
     activeSubagentCount: projection.subagents.filter(
       (subagent) =>
@@ -252,9 +268,6 @@ export function threadShellFromProjection(
     ...(pendingOperatorActions.actions.length > 0
       ? { pendingOperatorActions: pendingOperatorActions.actions }
       : {}),
-    // Thread detail owns message bodies. Keeping them out of shell rows makes
-    // initial hydration and streaming updates independent of transcript size.
-    latestVisibleMessage: null,
     latestUserMessageAt: latestUserMessage?.updatedAt ?? null,
     latestUserAuthoredMessageAt,
     hasActionableProposedPlan: projection.plans.some(
@@ -265,10 +278,6 @@ export function threadShellFromProjection(
       threadId: projection.thread.id,
       providerThreads: projection.providerThreads,
     }),
-    goal: activeProviderGoalForShell(
-      projection.providerThreads,
-      projection.thread.activeProviderThreadId,
-    ),
     itemCount: activeLocalTurnItems(projection).length,
     visibleItemCount: projection.visibleTurnItems.length,
     createdAt: projection.thread.createdAt,
@@ -276,14 +285,8 @@ export function threadShellFromProjection(
     archivedAt: projection.thread.archivedAt,
     settledOverride: projection.thread.settledOverride,
     settledAt: projection.thread.settledAt,
-    unsettledAt: projection.thread.unsettledAt ?? null,
-    autoSettleDisabledAt: projection.thread.autoSettleDisabledAt ?? null,
     ...(projection.thread.tags?.length ? { tags: projection.thread.tags } : {}),
     lastVisitedAt: projection.thread.lastVisitedAt,
-    opens: projection.thread.opens ?? null,
-    titleRegeneration: projection.thread.titleRegeneration ?? null,
-    lastTitleRegeneration: projection.thread.lastTitleRegeneration ?? null,
-    limitRecovery: projection.thread.limitRecovery ?? null,
     ...recordedWorktreeCleanup(projection.thread),
     deletedAt: projection.thread.deletedAt,
   };

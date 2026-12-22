@@ -1438,7 +1438,6 @@ export interface WireOrchestrationV2ThreadShell {
   readonly latestRunId: string | null;
   readonly activeRunId: string | null;
   readonly pendingRuntimeRequest: WireOrchestrationV2PendingRuntimeRequestSummary | null;
-  readonly latestVisibleMessage: WireOrchestrationV2LatestVisibleMessageSummary | null;
   readonly latestUserMessageAt: string | null;
   readonly hasActionableProposedPlan: boolean;
   readonly itemCount: number;
@@ -1485,6 +1484,7 @@ export interface WireOrchestrationV2ThreadShell {
     readonly summary: string;
     readonly createdAt: string;
   }>;
+  readonly latestVisibleMessage?: WireOrchestrationV2LatestVisibleMessageSummary | null;
   readonly latestUserAuthoredMessageAt?: string | null;
   readonly pendingBackgroundTasks?: ReadonlyArray<WireOrchestrationV2PendingBackgroundTask>;
   readonly providerInstanceHistory?: ReadonlyArray<string>;

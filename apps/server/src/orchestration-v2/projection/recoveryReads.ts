@@ -281,12 +281,16 @@ export const makeRecoveryReads = (ctx: Deps) => {
         readonly exclude?: ReadonlyArray<string>;
       },
     ) {
+      // The planner uses the partial recovery index only where a query repeats its own WHERE.
+      const IN_RUNS_RECOVERY_INDEX = sql.literal(
+        "status IN ('queued', 'preparing', 'starting', 'running', 'waiting')",
+      );
       const candidates = (() => {
         switch (kind) {
           case "queued-runs":
             return sql`
                 SELECT thread_id FROM orchestration_v2_projection_runs
-                WHERE status = 'queued'
+                WHERE status = 'queued' AND ${IN_RUNS_RECOVERY_INDEX}
                   AND NOT EXISTS (
                     SELECT 1 FROM orchestration_v2_projection_runs AS active
                     WHERE active.thread_id = orchestration_v2_projection_runs.thread_id
@@ -296,7 +300,7 @@ export const makeRecoveryReads = (ctx: Deps) => {
           case "queued-pause-wakes":
             return sql`
                 SELECT thread_id FROM orchestration_v2_projection_runs
-                WHERE status = 'queued'
+                WHERE status = 'queued' AND ${IN_RUNS_RECOVERY_INDEX}
                   AND CASE WHEN json_valid(payload_json)
                     THEN json_extract(payload_json, '$.userMessageId') GLOB 'message:delegated-task-pause:*'
                     ELSE 0 END
@@ -306,6 +310,8 @@ export const makeRecoveryReads = (ctx: Deps) => {
                 SELECT item.thread_id FROM orchestration_v2_projection_turn_items AS item
                 JOIN orchestration_v2_projection_runs AS run ON run.run_id = item.run_id
                 WHERE item.status = 'pending'
+                  -- Spelled as the partial index's own WHERE, which the planner requires.
+                  AND item.status IN ('pending', 'running', 'waiting')
                   AND run.status IN ('completed', 'interrupted', 'failed', 'cancelled')
                   AND (
                     (item.type = 'user_message'
@@ -391,7 +397,7 @@ export const makeRecoveryReads = (ctx: Deps) => {
                 )
                 UNION
                 SELECT thread_id FROM orchestration_v2_projection_runs
-                WHERE status = 'starting'
+                WHERE status = 'starting' AND ${IN_RUNS_RECOVERY_INDEX}
                   AND CASE WHEN json_valid(payload_json)
                     THEN json_extract(payload_json, '$.restartContinuationOfRunId') IS NOT NULL
                     ELSE 0 END
@@ -408,11 +414,12 @@ export const makeRecoveryReads = (ctx: Deps) => {
                 )
                 SELECT thread_id FROM orchestration_v2_projection_runs
                 WHERE status IN ('preparing', 'starting', 'running', 'waiting')
+                  AND ${IN_RUNS_RECOVERY_INDEX}
                 UNION
                 -- A held queue already went through recovery; rereading it on
                 -- every boot costs a projection read per held thread.
                 SELECT thread_id FROM orchestration_v2_projection_runs
-                WHERE status = 'queued'
+                WHERE status = 'queued' AND ${IN_RUNS_RECOVERY_INDEX}
                   AND CASE WHEN json_valid(payload_json)
                     THEN json_extract(payload_json, '$.queueHeld') IS NOT 1
                     ELSE 1 END

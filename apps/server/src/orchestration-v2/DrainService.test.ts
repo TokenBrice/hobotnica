@@ -10,6 +10,7 @@ import {
   ServerDrainError,
   ThreadId,
 } from "@hobotnica/contracts";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -20,7 +21,7 @@ import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import * as TestClock from "effect/testing/TestClock";
-import type * as Tracer from "effect/Tracer";
+import * as Tracer from "effect/Tracer";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
@@ -30,7 +31,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistryTestkit from "./ProviderAdapterRegistry.testkit.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import { commands } from "./testkit/OrchestrationBuilders.ts";
-import { makeStubAdapter } from "../testUtils/layers.ts";
+import { configTest, makeStubAdapter } from "../testUtils/layers.ts";
 
 const database = SqliteTestkit.layerMemory;
 const outbox = EffectOutbox.layer.pipe(Layer.provideMerge(database));
@@ -547,4 +548,45 @@ it.effect("routes drain snapshots to the reader while a writer holds the databas
       assert.isTrue(snapshotSpans.every((span) => connectionOf(span) === "reader"));
     }).pipe(Effect.provide(fileOutbox));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("traces a tick only while a drain is requested, and never the staged-release poll", () =>
+  Effect.gen(function* () {
+    const spans: Array<string> = [];
+    const tracer = Tracer.make({
+      span(options) {
+        spans.push(options.name);
+        return new Tracer.NativeSpan(options);
+      },
+    });
+    const traced = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      effect.pipe(Effect.withTracer(tracer), Effect.withTracerEnabled(true));
+    const { service, tick } = yield* DrainService.make({
+      liveProviderWork: Effect.succeed([]),
+      resumeQueuedRuns: Effect.void,
+      resumeQueuedRun: () => Effect.void,
+      validateRelease: () => Effect.void,
+      restart: () => Effect.fail(new ServerDrainError({ message: "fixture refused restart" })),
+      buildInfo,
+    });
+    yield* traced(tick());
+    assert.deepEqual(spans, []);
+    yield* service.request({});
+    yield* traced(tick());
+    assert.include(spans, "DrainService.tick");
+
+    const polledBuildInfo = yield* DrainService.makeBuildInfo();
+    spans.length = 0;
+    assert.isFalse((yield* traced(polledBuildInfo)).serviceManaged);
+    assert.deepEqual(spans, []);
+  }).pipe(
+    Effect.provideService(HostProcess.Environment, {}),
+    Effect.provide(
+      Layer.mergeAll(
+        outbox,
+        NodeServices.layer,
+        configTest("drain-idle-spans-").pipe(Layer.provide(NodeServices.layer)),
+      ),
+    ),
+  ),
 );

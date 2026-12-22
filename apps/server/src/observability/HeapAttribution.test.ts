@@ -1,7 +1,8 @@
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import * as Context from "effect/Context";
+import * as Exit from "effect/Exit";
+import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 
@@ -65,5 +66,36 @@ it.effect("names the span that grew the heap in a spike, not an older open or en
     assert.equal(big.attributes.get("memory.heap_growth_bytes"), 200 * MB);
     assert.isUndefined(small.attributes.get("memory.heap_growth_bytes"));
     assert.equal(old.attributes.get("memory.heap_growth_bytes"), 160 * MB);
+  }),
+);
+
+it.effect("reads the heap only for sampled spans", () =>
+  Effect.gen(function* () {
+    let reads = 0;
+    const { tracer } = yield* HeapAttribution.make(
+      Tracer.make({ span: (options) => new Tracer.NativeSpan(options) }),
+      () => {
+        reads += 1;
+        return 0;
+      },
+    );
+    for (const [sampled, expected] of [
+      [false, 0],
+      [true, 2],
+    ] as const) {
+      tracer
+        .span({
+          name: "ProjectionStore.getThreadShell",
+          parent: Option.none(),
+          annotations: Context.empty(),
+          links: [],
+          startTime: 0n,
+          kind: "internal",
+          root: false,
+          sampled,
+        })
+        .end(1n, Exit.void);
+      assert.equal(reads, expected);
+    }
   }),
 );

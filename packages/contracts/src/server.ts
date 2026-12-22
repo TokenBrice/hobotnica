@@ -326,7 +326,10 @@ export type ServerProviderDelta = typeof ServerProviderDelta.Type;
 const sameJson = (left: unknown, right: unknown) =>
   left === right || JSON.stringify(left) === JSON.stringify(right);
 
-/** Leaves each provider's models, slash commands, and skills out when `previous` has the same. */
+/**
+ * Leaves each provider's models, slash commands, skills, and workspace snapshots out when
+ * `previous` has the same.
+ */
 export function serverProviderDeltas(
   previous: ReadonlyArray<ServerProvider>,
   next: ReadonlyArray<ServerProvider>,
@@ -335,12 +338,16 @@ export function serverProviderDeltas(
   return next.map((provider) => {
     const base = held.get(provider.instanceId);
     if (base === undefined) return provider;
-    const { models, slashCommands, skills, ...rest } = provider;
+    const { models, slashCommands, skills, workspaceSnapshots, ...rest } = provider;
     return {
       ...rest,
       ...(sameJson(base.models, models) ? {} : { models }),
       ...(sameJson(base.slashCommands, slashCommands) ? {} : { slashCommands }),
       ...(sameJson(base.skills, skills) ? {} : { skills }),
+      // Readers keep the snapshots they hold when none arrive, so removed ones travel as empty.
+      ...(sameJson(base.workspaceSnapshots, workspaceSnapshots)
+        ? {}
+        : { workspaceSnapshots: workspaceSnapshots ?? [] }),
     };
   });
 }

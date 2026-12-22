@@ -504,12 +504,6 @@
                 "createdAt": "2026-06-20T12:05:00.000Z"
               }
             ],
-            "latestVisibleMessage": {
-              "id": "msg-assistant-1",
-              "role": "assistant",
-              "text": "Generating deterministic wire fixtures...",
-              "updatedAt": "2026-06-20T12:01:00.000Z"
-            },
             "latestUserMessageAt": "2026-06-20T12:01:00.000Z",
             "latestUserAuthoredMessageAt": "2026-06-20T12:01:00.000Z",
             "hasActionableProposedPlan": true,
@@ -635,7 +629,6 @@
             "pendingRuntimeRequest": null,
             "activeSubagentCount": 0,
             "pendingOperatorActionCount": 0,
-            "latestVisibleMessage": null,
             "latestUserMessageAt": "2026-06-20T12:01:00.000Z",
             "hasActionableProposedPlan": false,
             "pendingBackgroundTasks": [],
@@ -946,12 +939,6 @@
             "createdAt": "2026-06-20T12:05:00.000Z"
           }
         ],
-        "latestVisibleMessage": {
-          "id": "msg-assistant-1",
-          "role": "assistant",
-          "text": "Generating deterministic wire fixtures...",
-          "updatedAt": "2026-06-20T12:01:00.000Z"
-        },
         "latestUserMessageAt": "2026-06-20T12:01:00.000Z",
         "latestUserAuthoredMessageAt": "2026-06-20T12:01:00.000Z",
         "hasActionableProposedPlan": true,
@@ -1146,12 +1133,6 @@
               "createdAt": "2026-06-20T12:05:00.000Z"
             }
           ],
-          "latestVisibleMessage": {
-            "id": "msg-assistant-1",
-            "role": "assistant",
-            "text": "Generating deterministic wire fixtures...",
-            "updatedAt": "2026-06-20T12:01:00.000Z"
-          },
           "latestUserMessageAt": "2026-06-20T12:01:00.000Z",
           "latestUserAuthoredMessageAt": "2026-06-20T12:01:00.000Z",
           "hasActionableProposedPlan": true,
@@ -1277,7 +1258,6 @@
           "pendingRuntimeRequest": null,
           "activeSubagentCount": 0,
           "pendingOperatorActionCount": 0,
-          "latestVisibleMessage": null,
           "latestUserMessageAt": "2026-06-20T12:01:00.000Z",
           "hasActionableProposedPlan": false,
           "pendingBackgroundTasks": [],
@@ -7324,12 +7304,6 @@
               "createdAt": "2026-06-20T12:05:00.000Z"
             }
           ],
-          "latestVisibleMessage": {
-            "id": "msg-assistant-1",
-            "role": "assistant",
-            "text": "Generating deterministic wire fixtures...",
-            "updatedAt": "2026-06-20T12:01:00.000Z"
-          },
           "latestUserMessageAt": "2026-06-20T12:01:00.000Z",
           "latestUserAuthoredMessageAt": "2026-06-20T12:01:00.000Z",
           "hasActionableProposedPlan": true,

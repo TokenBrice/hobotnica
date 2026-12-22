@@ -466,6 +466,7 @@ fn install_load_tracking(webview: &WebView, handles: Handles) {
         else {
             return false;
         };
+        failure.recovery.keep_unopened_target(&failed);
         let resume = encode_uri_component(recovery_target(base, Some(&failed)).as_str());
         wv.load_uri(&format!(
             "tauri://localhost/index.html?target={fallback_target}&resume={resume}"

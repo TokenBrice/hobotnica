@@ -366,6 +366,30 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
   );
   const scopedHttpClient = HttpClient.withScope(httpClient);
 
+  // Checking the peer reads /proc/net/tcp to its end, so POSTs share a connection and each
+  // connection is checked once. The client only reaches HTTP through a checked socket.
+  const bridgeClosed = yield* Effect.abortSignal;
+  let verified:
+    | {
+        readonly uid: number | undefined;
+        readonly client: ReturnType<typeof makeVerifiedLoopbackClient>;
+      }
+    | undefined;
+  yield* Effect.addFinalizer(() =>
+    Effect.promise(async () => {
+      await verified?.client.destroy();
+    }),
+  );
+  const verifiedClient = Effect.fnUntraced(function* () {
+    const uid = yield* HostProcess.UserId;
+    if (verified === undefined || verified.uid !== uid) {
+      const replaced = verified?.client;
+      verified = { uid, client: makeVerifiedLoopbackClient(baseUrl, uid, bridgeClosed) };
+      if (replaced !== undefined) yield* Effect.promise(() => replaced.destroy());
+    }
+    return verified.client;
+  });
+
   const postJson = Effect.fnUntraced(function* (
     pathname: string,
     payload: unknown,
@@ -387,17 +411,7 @@ export const make = Effect.fn("ClaudeVilleBridge.make")(function* (
       const prepared = yield* HttpClientRequest.bodyJson(request, payload);
       const platform = yield* HostProcess.Platform;
       if (platform !== "linux") yield* warnUnverifiedPeerUid;
-      const dispatcher =
-        platform === "linux"
-          ? yield* Effect.gen(function* () {
-              const uid = yield* HostProcess.UserId;
-              const signal = yield* Effect.abortSignal;
-              return yield* Effect.acquireRelease(
-                Effect.sync(() => makeVerifiedLoopbackClient(baseUrl, uid, signal)),
-                (client) => Effect.promise(() => client.destroy()),
-              );
-            })
-          : undefined;
+      const dispatcher = platform === "linux" ? yield* verifiedClient() : undefined;
       const init: RequestInit = { redirect: "error" };
       if (dispatcher !== undefined) {
         // Node fetch and the installed Undici share the dispatcher protocol.

@@ -1752,6 +1752,18 @@ export function visibleItemCountForShell(input: {
   );
 }
 
+/** For optional shell fields whose readers treat absence like null or false. */
+export function recordedShellFields<Fields extends Partial<OrchestrationV2ThreadShell>>(
+  fields: Fields,
+): Partial<Fields> {
+  const recorded: Partial<Fields> = {};
+  for (const key in fields) {
+    const value = fields[key];
+    if (value !== null && value !== undefined && value !== false) recorded[key] = value;
+  }
+  return recorded;
+}
+
 export function shellFromState(input: {
   readonly state: ShellThreadState;
   readonly visibleItemCount: number;
@@ -1801,30 +1813,37 @@ export function shellFromState(input: {
     latestRunRequestedAt: input.state.latestRunRequestedAt,
     latestRunStartedAt: input.state.latestRunStartedAt,
     latestRunCompletedAt: input.state.latestRunCompletedAt,
-    latestRunStopRequested: input.state.latestRunStopRequested,
-    latestRunBackgroundWake: input.state.latestRunBackgroundWake,
     activeRunId: input.state.activeRunId,
-    blockedOnThreadWait: input.state.blockedOnThreadWait,
     activityRunStatus: input.state.activityRunStatus,
     activityRunStartedAt: input.state.activityRunStartedAt,
     status: input.state.latestRunStatus,
-    lastError: input.state.lastError,
-    lastErrorClass: input.state.lastErrorClass,
-    lastErrorCode: input.state.lastErrorCode,
-    usageLimitResetAt: input.state.usageLimitResetAt,
+    ...recordedShellFields({
+      latestRunStopRequested: input.state.latestRunStopRequested,
+      latestRunBackgroundWake: input.state.latestRunBackgroundWake,
+      blockedOnThreadWait: input.state.blockedOnThreadWait,
+      lastError: input.state.lastError,
+      lastErrorClass: input.state.lastErrorClass,
+      lastErrorCode: input.state.lastErrorCode,
+      usageLimitResetAt: input.state.usageLimitResetAt,
+      goal: input.state.goal,
+      unsettledAt: input.state.thread.unsettledAt,
+      autoSettleDisabledAt: input.state.thread.autoSettleDisabledAt,
+      opens: input.state.thread.opens,
+      titleRegeneration: input.state.thread.titleRegeneration,
+      lastTitleRegeneration: input.state.thread.lastTitleRegeneration,
+      limitRecovery: input.state.thread.limitRecovery,
+    }),
     pendingRuntimeRequest: input.state.pendingRuntimeRequest,
     activeSubagentCount: input.state.activeSubagentCount,
     pendingOperatorActionCount: input.state.pendingOperatorActionCount,
     ...(input.state.pendingOperatorActions.length > 0
       ? { pendingOperatorActions: input.state.pendingOperatorActions }
       : {}),
-    latestVisibleMessage: null,
     latestUserMessageAt: input.state.latestUserMessageAt,
     latestUserAuthoredMessageAt: input.state.latestUserAuthoredMessageAt,
     hasActionableProposedPlan: input.state.hasActionableProposedPlan,
     pendingBackgroundTasks: input.state.pendingBackgroundTasks,
     providerInstanceHistory: input.state.providerInstanceHistory,
-    goal: input.state.goal,
     itemCount: input.state.itemCount,
     visibleItemCount: input.visibleItemCount,
     createdAt: input.state.thread.createdAt,
@@ -1832,14 +1851,8 @@ export function shellFromState(input: {
     archivedAt: input.state.thread.archivedAt,
     settledOverride: input.state.thread.settledOverride,
     settledAt: input.state.thread.settledAt,
-    unsettledAt: input.state.thread.unsettledAt ?? null,
-    autoSettleDisabledAt: input.state.thread.autoSettleDisabledAt ?? null,
     ...(input.state.thread.tags?.length ? { tags: input.state.thread.tags } : {}),
     lastVisitedAt: input.state.thread.lastVisitedAt,
-    opens: input.state.thread.opens ?? null,
-    titleRegeneration: input.state.thread.titleRegeneration ?? null,
-    lastTitleRegeneration: input.state.thread.lastTitleRegeneration ?? null,
-    limitRecovery: input.state.thread.limitRecovery ?? null,
     ...recordedWorktreeCleanup(input.state.thread),
     deletedAt: input.state.thread.deletedAt,
   };

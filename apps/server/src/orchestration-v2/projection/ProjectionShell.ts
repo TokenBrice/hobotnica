@@ -143,32 +143,12 @@ export const makeProjectionShell = (ctx: ProjectionShellDeps) => {
                 OR (active.run_id IS NOT NULL AND NOT json_valid(active.payload_json))
                 OR (blocked.run_id IS NOT NULL AND NOT json_valid(blocked.payload_json))
               ) AS invalid_current_run_payload,
-              (
-                SELECT r.status
-                -- Read active runs by status. Walking the ordinal index to skip this sort
-                -- reads every run of a thread with none active.
-                FROM orchestration_v2_projection_runs r
-                  INDEXED BY orchestration_v2_projection_runs_thread_status_idx
-                WHERE r.thread_id = t.thread_id
-                  AND r.status IN ('preparing', 'starting', 'running', 'waiting')
-                  AND NOT ${isSilentShellRun("r")}
-                ORDER BY r.ordinal DESC, r.run_id DESC
-                LIMIT 1
-              ) AS activity_run_status,
-              (
-                -- Mirrors orchestrationV2RunWorkStartedAt.
-                SELECT COALESCE(
-                  ${displayJsonField("r.payload_json", "$.workStartedAt")},
-                  ${displayJsonField("r.payload_json", "$.startedAt")},
-                  r.requested_at
-                )
-                FROM orchestration_v2_projection_runs r
-                  INDEXED BY orchestration_v2_projection_runs_thread_status_idx
-                WHERE r.thread_id = t.thread_id
-                  AND r.status IN ('preparing', 'starting', 'running', 'waiting')
-                  AND NOT ${isSilentShellRun("r")}
-                ORDER BY r.ordinal DESC, r.run_id DESC
-                LIMIT 1
+              activity.status AS activity_run_status,
+              -- Mirrors orchestrationV2RunWorkStartedAt.
+              COALESCE(
+                ${displayJsonField("activity.payload_json", "$.workStartedAt")},
+                ${displayJsonField("activity.payload_json", "$.startedAt")},
+                activity.requested_at
               ) AS activity_run_started_at,
               (
                 SELECT ${displayJsonField("session.payload_json", "$.lastError")}
@@ -281,6 +261,18 @@ export const makeProjectionShell = (ctx: ProjectionShellDeps) => {
               ORDER BY r.ordinal DESC, r.run_id DESC
               LIMIT 1
             )
+            LEFT JOIN orchestration_v2_projection_runs activity ON activity.run_id = (
+              SELECT r.run_id
+              -- Read active runs by status. Walking the ordinal index to skip this sort
+              -- reads every run of a thread with none active.
+              FROM orchestration_v2_projection_runs r
+                INDEXED BY orchestration_v2_projection_runs_thread_status_idx
+              WHERE r.thread_id = t.thread_id
+                AND r.status IN ('preparing', 'starting', 'running', 'waiting')
+                AND NOT ${isSilentShellRun("r")}
+              ORDER BY r.ordinal DESC, r.run_id DESC
+              LIMIT 1
+            )
             LEFT JOIN orchestration_v2_projection_runs presented
               ON presented.run_id = ${presentedShellRunId(sql.literal("t.thread_id"))}
             LEFT JOIN orchestration_v2_projection_runs blocked ON blocked.run_id = (
@@ -292,10 +284,6 @@ export const makeProjectionShell = (ctx: ProjectionShellDeps) => {
                 AND candidate.status <> 'rolled_back'
                 -- SQLite satisfies this exact predicate from the forced index.
                 AND NOT (candidate.status = 'cancelled' AND json_extract(candidate.payload_json, '$.startedAt') IS NULL)
-                AND NOT (
-                  candidate.status = 'cancelled'
-                  AND ${displayJsonField("candidate.payload_json", "$.startedAt")} IS NULL
-                )
               -- latestExecutedRun: the run that ended last (runRanAfter).
               ORDER BY candidate.completed_at IS NULL DESC, candidate.completed_at DESC,
                 candidate.ordinal DESC, candidate.run_id DESC
@@ -1081,20 +1069,22 @@ export const makeProjectionShell = (ctx: ProjectionShellDeps) => {
     const rowsByThreadId = new Map(
       targetThreadRows.map((row) => [ThreadId.make(row.thread_id), row] as const),
     );
-    const pendingSourceIds = targetThreadRows.flatMap((row) =>
-      isThreadId(row.forked_from_run_source_thread_id)
-        ? [row.forked_from_run_source_thread_id]
-        : [],
-    );
-    while (pendingSourceIds.length > 0) {
-      const sourceId = pendingSourceIds.pop();
-      if (sourceId === undefined || rowsByThreadId.has(sourceId)) continue;
-      const source = (yield* selectShellThreadRows(sourceId, { includeDeleted: true }))[0];
-      if (source === undefined) continue;
-      rowsByThreadId.set(sourceId, source);
-      if (isThreadId(source.forked_from_run_source_thread_id)) {
-        pendingSourceIds.push(source.forked_from_run_source_thread_id);
-      }
+    const missingSourceIds = (rows: ReadonlyArray<ShellThreadRow>) => [
+      ...new Set(
+        rows.flatMap(({ forked_from_run_source_thread_id: sourceId }) =>
+          isThreadId(sourceId) && !rowsByThreadId.has(sourceId) ? [sourceId] : [],
+        ),
+      ),
+    ];
+    // One read per fork generation, however many threads were forked.
+    let sourceIds = missingSourceIds(targetThreadRows);
+    while (sourceIds.length > 0) {
+      const sources = yield* selectShellThreadRows(undefined, {
+        threadIds: sourceIds,
+        includeDeleted: true,
+      });
+      for (const source of sources) rowsByThreadId.set(ThreadId.make(source.thread_id), source);
+      sourceIds = missingSourceIds(sources);
     }
     const threadRows = [...rowsByThreadId.values()];
     const threadIds = [...rowsByThreadId.keys()];

@@ -8,6 +8,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  RunId,
   ThreadId,
   TurnItemId,
   type OrchestrationV2DomainEvent,
@@ -31,7 +32,7 @@ import {
 } from "./WireProjection.ts";
 import { threadShellFromProjection } from "./testkit/threadShellOracle.ts";
 import { MAX_TOOL_OUTPUT_IMAGES, toolOutputImages } from "@hobotnica/shared/toolOutput";
-import { events, messageFixture } from "./testkit/OrchestrationBuilders.ts";
+import { events, messageFixture, subagentFixture } from "./testkit/OrchestrationBuilders.ts";
 
 const decodeTurnItem = Schema.decodeUnknownSync(OrchestrationV2TurnItem);
 const encodeTurnItemJson = Schema.encodeSync(OrchestrationV2TurnItemJson);
@@ -154,7 +155,7 @@ describe("orchestration V2 wire projection", () => {
 
     const shell = threadShellFromProjection(projection);
 
-    expect(shell.latestVisibleMessage).toBeNull();
+    expect(shell).not.toHaveProperty("latestVisibleMessage");
     expect(JSON.stringify(shell).length).toBeLessThan(2_000);
   });
 
@@ -486,4 +487,60 @@ describe("live body deduper", () => {
     const first = reply(1, "a");
     expect([first, message(2, "a")].map(makeLiveBodyDeduper())[0]).toBe(first);
   });
+
+  it.each(["subagent.updated", "delegated_task.paused"] as const)(
+    "caps a large %s like its turn item, so the bodies travel once",
+    (type) => {
+      const record = subagentFixture({
+        id: NodeId.make("node-large"),
+        threadId: base.threadId,
+        runId: null,
+        parentNodeId: NodeId.make("node-parent"),
+        origin: "app_owned",
+        createdBy: "agent",
+        driver: ProviderDriverKind.make("codex"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        status: "completed",
+        updatedAt: at,
+        prompt: "p".repeat(100_000),
+        progress: "g".repeat(100_000),
+        result: "r".repeat(100_000),
+        structuredResult: {
+          status: "accepted",
+          sourceRunId: RunId.make("run-large"),
+          value: "s".repeat(100_000),
+        },
+      });
+      const { id: subagentId, structuredResult: _structuredResult, ...shared } = record;
+      const turnItem = decodeTurnItem({
+        ...base,
+        ...shared,
+        id: TurnItemId.make("item-large"),
+        type: "subagent",
+        subagentId,
+      });
+      const project = (item: ReturnType<typeof event>) => ({
+        ...item,
+        event: projectDomainEventForWire(item.event),
+      });
+      const [recordItem, repeated, itemItem] = [
+        event(1, { type, payload: record }),
+        event(2, { type, payload: { ...record, status: "running" } }),
+        event(3, { type: "turn-item.updated", payload: turnItem }),
+      ]
+        .map(project)
+        .map(makeLiveBodyDeduper());
+      expect(payloadOf(recordItem!)).not.toHaveProperty("structuredResult");
+      // Three bodies of at most 32 KiB each, where the raw record holds four of 100 KB.
+      expect(JSON.stringify(payloadOf(recordItem!)).length).toBeLessThan(3 * 32_768 + 1_000);
+      for (const item of [repeated!, itemItem!]) {
+        expect(payloadOf(item)).toMatchObject({
+          prompt: "",
+          promptOmitted: true,
+          result: null,
+          resultOmitted: true,
+        });
+      }
+    },
+  );
 });

@@ -30,7 +30,9 @@ serializes work on a checkout:
   fails fast with `WorkspaceBusyError`.
 - **Reservations** (`cleanup`, `layout`, `turn-start`) exclude each other across overlapping
   roots, including symlink aliases, parents, and children (`workspaceRootsOverlap`). They are kept
-  apart from leases because cleanup calls Git work that itself leases the project root.
+  apart from leases because cleanup calls Git work that itself leases the project root. Two
+  `turn-start` reservations do not conflict: provider startup takes the lease only to recreate a
+  missing checkout, so seats sharing a worktree open their sessions concurrently.
 - **Durable fences outlive the process.** Worktree cleanup records a pending fence before touching
   disk, and send, provider startup, and launch preparation read it under their reservation before
   recreating anything.

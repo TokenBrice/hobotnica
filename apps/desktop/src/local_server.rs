@@ -11,6 +11,7 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use url::{Host, Url};
 
@@ -117,6 +118,22 @@ pub struct PresenceStatus {
     pub failed_count: u32,
     #[serde(default)]
     pub status_class: String,
+}
+
+/// The process and socket file whose peer credentials a control connection already proved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ControlPeer {
+    boot: (u32, String),
+    process_start: u64,
+    socket: PathBuf,
+    socket_id: (u64, u64),
+}
+
+/// Remembers the verified control peer, so presence polls connect once per server boot:
+/// every connection wakes the server.
+#[derive(Default)]
+pub struct PresenceReader {
+    verified: Mutex<Option<ControlPeer>>,
 }
 
 fn is_private_directory(path: &Path, uid: u32) -> bool {
@@ -243,8 +260,11 @@ impl DesktopConfig {
         self.socket_launch(runtime?, supplied, read_owner_token)
     }
 
-    /// Connects to the recorded owner-private socket after checking its path, modes, and peer.
-    fn verified_control_stream(&self, runtime: &LocalRuntime) -> Option<UnixStream> {
+    /// Checks the recorded owner-private socket's path and modes; returns its device and inode.
+    fn private_control_socket<'a>(
+        &self,
+        runtime: &'a LocalRuntime,
+    ) -> Option<(&'a Path, (u64, u64))> {
         let LocalRuntime { state_dir, record } = runtime;
         record.owner_id.as_deref().filter(|id| !id.is_empty())?;
         let socket = record.control_socket_path.as_ref()?;
@@ -268,12 +288,33 @@ impl DesktopConfig {
         {
             return None;
         }
+        Some((socket, (info.dev(), info.ino())))
+    }
+
+    /// Connects to the recorded owner-private socket after checking its path, modes, and peer.
+    fn verified_control_stream(&self, runtime: &LocalRuntime) -> Option<UnixStream> {
+        let (socket, _) = self.private_control_socket(runtime)?;
         let stream = UnixStream::connect(socket).ok()?;
-        matches_socket_peer(&stream, record.pid, uid).then_some(stream)
+        let uid = unsafe { libc::geteuid() };
+        matches_socket_peer(&stream, runtime.record.pid, uid).then_some(stream)
+    }
+
+    fn control_peer(&self, runtime: &LocalRuntime) -> Option<ControlPeer> {
+        let (socket, socket_id) = self.private_control_socket(runtime)?;
+        Some(ControlPeer {
+            boot: runtime.boot(),
+            process_start: crate::live_process_starttime(runtime.record.pid)?,
+            socket: socket.to_owned(),
+            socket_id,
+        })
     }
 
     /// Reads the verified instance's private presence file for the tray and title.
-    pub fn presence_status(&self, env: &EnvSnapshot) -> Option<PresenceStatus> {
+    pub fn presence_status(
+        &self,
+        env: &EnvSnapshot,
+        reader: &PresenceReader,
+    ) -> Option<PresenceStatus> {
         let runtime_dir = env
             .runtime_dir
             .as_deref()
@@ -288,7 +329,13 @@ impl DesktopConfig {
         let state_dir = fs::canonicalize(&runtime.state_dir).ok()?;
         let instance_id = presence_instance_id(&state_dir)?;
         let status = read_presence_status(&directory, &instance_id, uid)?;
-        self.verified_control_stream(&runtime)?;
+        let peer = self.control_peer(&runtime)?;
+        let mut verified = reader.verified.lock().unwrap();
+        if verified.as_ref() != Some(&peer) {
+            *verified = None;
+            self.verified_control_stream(&runtime)?;
+            *verified = Some(peer);
+        }
         Some(status)
     }
 
@@ -447,16 +494,24 @@ mod tests {
         let other = directory.join("other.json");
         write_profile_file(&directory, "other.json", status_json(&id).as_bytes());
         symlink(&other, directory.join("status.json")).unwrap();
-        assert!(config.presence_status(&env).is_none());
+        assert!(config
+            .presence_status(&env, &PresenceReader::default())
+            .is_none());
         symlink(&other, &path).unwrap();
-        assert!(config.presence_status(&env).is_none());
+        assert!(config
+            .presence_status(&env, &PresenceReader::default())
+            .is_none());
         fs::remove_file(&path).unwrap();
         fs::hard_link(&other, &path).unwrap();
-        assert!(config.presence_status(&env).is_none());
+        assert!(config
+            .presence_status(&env, &PresenceReader::default())
+            .is_none());
         fs::remove_file(&path).unwrap();
         let fifo = CString::new(path.as_os_str().as_bytes()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-        assert!(config.presence_status(&env).is_none());
+        assert!(config
+            .presence_status(&env, &PresenceReader::default())
+            .is_none());
         fs::remove_file(&path).unwrap();
 
         write_profile_file(
@@ -464,18 +519,26 @@ mod tests {
             path.file_name().unwrap().to_str().unwrap(),
             status_json("other-instance").as_bytes(),
         );
-        assert!(config.presence_status(&env).is_none());
+        assert!(config
+            .presence_status(&env, &PresenceReader::default())
+            .is_none());
         fs::write(&path, status_json(&id)).unwrap();
         let uid = unsafe { libc::geteuid() };
         assert!(read_presence_status(&directory, &id, uid.wrapping_add(1)).is_none());
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(config.presence_status(&env).is_none());
+        assert!(config
+            .presence_status(&env, &PresenceReader::default())
+            .is_none());
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         fs::set_permissions(&runtime, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(config.presence_status(&env).is_none());
+        assert!(config
+            .presence_status(&env, &PresenceReader::default())
+            .is_none());
         fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
 
-        let status = config.presence_status(&env).unwrap();
+        let status = config
+            .presence_status(&env, &PresenceReader::default())
+            .unwrap();
         assert_eq!(status.needs_you_count, 2);
         assert_eq!(status.failed_count, 0);
         assert_eq!(status.status_class, "");
@@ -489,13 +552,79 @@ mod tests {
         })
         .to_string();
         fs::write(&path, failed_json).unwrap();
-        let failed_status = config.presence_status(&env).unwrap();
+        let failed_status = config
+            .presence_status(&env, &PresenceReader::default())
+            .unwrap();
         assert_eq!(failed_status.needs_you_count, 1);
         assert_eq!(failed_status.failed_count, 3);
         assert_eq!(failed_status.status_class, "failed");
 
         fs::write(&path, " ".repeat(64 * 1024 + 1)).unwrap();
-        assert!(config.presence_status(&env).is_none());
+        assert!(config
+            .presence_status(&env, &PresenceReader::default())
+            .is_none());
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn presence_polls_connect_once_per_server_boot() {
+        use std::os::unix::net::UnixListener;
+
+        let (home, mut env, config, state) = socket_fixture("polls");
+        let runtime = home.join("runtime");
+        let directory = runtime.join("hobotnica");
+        fs::create_dir_all(&directory).unwrap();
+        for dir in [&runtime, &directory] {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        env.runtime_dir = Some(runtime);
+        let id = presence_instance_id(&state).unwrap();
+        let body =
+            serde_json::json!({ "version": 1, "instanceId": id, "needsYouCount": 2 }).to_string();
+        write_profile_file(&directory, &format!("status-{id}.json"), body.as_bytes());
+        let socket = state.join("local-control.sock");
+        let bind = || {
+            let listener = UnixListener::bind(&socket).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+            listener
+        };
+        let dev = Some("http://localhost:5833");
+        write_runtime(&state, &socket, std::process::id(), 13873, dev);
+        let accepted =
+            |listener: &UnixListener| std::iter::from_fn(|| listener.accept().ok()).count();
+        let reader = PresenceReader::default();
+        let polls = |count: usize| {
+            (0..count)
+                .filter(|_| config.presence_status(&env, &reader).is_some())
+                .count()
+        };
+
+        let listener = bind();
+        assert_eq!(polls(5), 5);
+        assert_eq!(accepted(&listener), 1);
+
+        // Looser modes still refuse a peer that was verified before.
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o666)).unwrap();
+        assert_eq!(polls(1), 0);
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+
+        // A replaced socket file is a peer nobody verified. Keep the old one open, so its
+        // inode number cannot be reused.
+        fs::remove_file(&socket).unwrap();
+        let replaced = bind();
+        assert_eq!(polls(3), 3);
+        assert_eq!(accepted(&listener), 0);
+        assert_eq!(accepted(&replaced), 1);
+
+        // So is another boot on the same socket.
+        let record = state.join("server-runtime.json");
+        let rebooted = fs::read_to_string(&record)
+            .unwrap()
+            .replace("2026-11-30T15:00:00Z", "2026-11-30T16:00:00Z");
+        fs::write(&record, rebooted).unwrap();
+        assert_eq!(polls(3), 3);
+        assert_eq!(accepted(&replaced), 1);
         fs::remove_dir_all(home).unwrap();
     }
 

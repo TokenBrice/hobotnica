@@ -606,6 +606,8 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         FROM orchestration_v2_projection_runs AS run
         LEFT JOIN orchestration_v2_projection_threads AS thread ON thread.thread_id = run.thread_id
         WHERE run.status IN ('starting', 'running')
+          -- Spelled as the partial recovery index's own WHERE, which the planner requires.
+          AND run.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
           AND json_type(run.payload_json, '$.delegatedAdmissionLimit') = 'integer'
           AND run.run_id NOT IN (SELECT run_id FROM delegated_waiting)
         GROUP BY 1, 2

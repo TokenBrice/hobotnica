@@ -184,8 +184,7 @@ export const make = Effect.fn("DrainService.make")(function* (options: {
     return state;
   });
 
-  const tick = Effect.fn("DrainService.tick")(function* () {
-    if (!(yield* outbox.draining.pipe(mapError))) return;
+  const checkDrain = Effect.fn("DrainService.tick")(function* () {
     return yield* outbox.withDrainFence(
       Effect.gen(function* () {
         const state = yield* snapshot();
@@ -215,6 +214,12 @@ export const make = Effect.fn("DrainService.make")(function* (options: {
     );
   });
 
+  // Runs twice a second for the life of the server: only a tick that finds a drain is traced.
+  const tick = Effect.fnUntraced(function* () {
+    const draining = yield* outbox.draining.pipe(mapError, Effect.withTracerEnabled(false));
+    if (draining) yield* checkDrain();
+  });
+
   const reconcileDrainHeld = Effect.fn("DrainService.reconcileDrainHeld")(function* () {
     if (yield* outbox.draining.pipe(mapError)) return;
     const rows = yield* sql<{ readonly thread_id: string }>`
@@ -236,7 +241,7 @@ export const make = Effect.fn("DrainService.make")(function* (options: {
   };
 });
 
-const buildInfo = Effect.fn("DrainService.buildInfo")(function* () {
+export const makeBuildInfo = Effect.fn("DrainService.makeBuildInfo")(function* () {
   const running = yield* ReleaseUpdate.runningBuildMetadata;
   const serviceManaged = yield* ReleaseUpdate.assertManagedRestart().pipe(Effect.isSuccess);
   return yield* Effect.cachedWithTTL(
@@ -254,7 +259,8 @@ const buildInfo = Effect.fn("DrainService.buildInfo")(function* () {
             }),
         serviceManaged,
       } satisfies ServerBuildInfo;
-    }),
+      // The server polls this every second to notice a staged release.
+    }).pipe(Effect.withTracerEnabled(false)),
     "1 second",
   );
 });
@@ -279,7 +285,7 @@ export const layer = Layer.effect(
         ReleaseUpdate.validateStagedRelease(sha).pipe(mapError, Effect.provideContext(context)),
       restart: (sha) =>
         ReleaseUpdate.restartAfterDrain(sha).pipe(mapError, Effect.provideContext(context)),
-      buildInfo: (yield* buildInfo()).pipe(Effect.provideContext(context)),
+      buildInfo: (yield* makeBuildInfo()).pipe(Effect.provideContext(context)),
     });
     yield* forkParked(
       outbox.withDrainFence(clearRestartIntent).pipe(

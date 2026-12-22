@@ -286,14 +286,15 @@ const subscribe = Effect.fn("transfer.subscribe")(function* (
   );
   return queue;
 });
+const synchronizedItems = (queue: Queue.Queue<StreamItem>) =>
+  collectUntil(queue, (item) => item.kind === "synchronized");
+const syncMode = (items: ReadonlyArray<StreamItem>) =>
+  items.some((item) => item.kind === "snapshot") ? ("snapshot" as const) : ("replay" as const);
 const synchronized = (queue: Queue.Queue<StreamItem>) =>
-  collectUntil(queue, (item) => item.kind === "synchronized").pipe(
-    Effect.map((items) =>
-      items.some((item) => item.kind === "snapshot") ? ("snapshot" as const) : ("replay" as const),
-    ),
-  );
+  synchronizedItems(queue).pipe(Effect.map(syncMode));
 
-// The ledger stream emits its current value after synchronization, then only changes.
+// A resumed stream emits its current ledger after synchronization, then only changes. A stream
+// that opened with a snapshot already carried it.
 const takeLedger = Effect.fn("transfer.takeLedger")(function* (
   queue: Queue.Queue<StreamItem>,
   runs: number,
@@ -451,9 +452,17 @@ it.live("reports V2 thread HTTP and WebSocket transfer budgets", () =>
           const resumedShell = yield* openMeasuredWsClient({ url, cookie: "" });
           const rq = yield* subscribe(resumedThread, { thread: THREAD_ID, ...fromSnapshot });
           const rsq = yield* subscribe(resumedShell, { shell: true, ...fromSnapshot });
-          const threadMode = yield* synchronized(rq);
+          const threadItems = yield* synchronizedItems(rq);
+          const threadMode = syncMode(threadItems);
           const shellMode = yield* synchronized(rsq);
-          yield* takeLedger(rq, TRANSFER_HISTORY_TURN_COUNT + 1);
+          assert.deepEqual(
+            threadItems.flatMap((item) =>
+              item.kind === "snapshot" && "projection" in item
+                ? [item.projection.runLedger?.runs]
+                : [],
+            ),
+            [TRANSFER_HISTORY_TURN_COUNT + 1],
+          );
           const reconnectThread = { ...resumedThread.recorder.totals(), mode: threadMode };
           const reconnectShell = { ...resumedShell.recorder.totals(), mode: shellMode };
           const reconnectSqlStatements = counter.count() - reconnectSqlStart;

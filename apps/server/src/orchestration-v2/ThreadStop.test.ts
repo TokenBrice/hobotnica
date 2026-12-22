@@ -734,7 +734,7 @@ it.effect(
       assert.isEmpty(
         idleProjection.turnItems.filter((item) => item.type === "run_interrupt_request"),
       );
-      assert.isFalse((yield* projections.getThreadShell(idleChildId))?.latestRunStopRequested);
+      assert.isUndefined((yield* projections.getThreadShell(idleChildId))?.latestRunStopRequested);
 
       const intermediateProjection = yield* orchestrator.getThreadProjection(intermediateChildId);
       assert.isEmpty(
@@ -1073,7 +1073,7 @@ it.effect.each([false, true])(
         occurredAt: now,
         payload: completedRun,
       });
-      assert.isFalse((yield* projections.getThreadShell(threadId))?.latestRunStopRequested);
+      assert.isUndefined((yield* projections.getThreadShell(threadId))?.latestRunStopRequested);
 
       yield* orchestrator.dispatch(
         stopped
@@ -1096,11 +1096,11 @@ it.effect.each([false, true])(
       for (const result of [shell, snapshot, memoryShell]) {
         assert.equal(result?.status, "completed");
         assert.isEmpty(result?.pendingBackgroundTasks ?? []);
-        assert.equal(result?.latestRunStopRequested, stopped);
+        assert.equal(result?.latestRunStopRequested ?? false, stopped);
       }
 
       yield* send(threadId, "next", "start_immediately");
-      assert.isFalse((yield* projections.getThreadShell(threadId))?.latestRunStopRequested);
+      assert.isUndefined((yield* projections.getThreadShell(threadId))?.latestRunStopRequested);
     }).pipe(Effect.provide(layerTest)),
 );
 

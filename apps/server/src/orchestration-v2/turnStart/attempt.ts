@@ -76,6 +76,30 @@ export const makeAttempt = ({
           },
         };
 
+  /** The open work earlier runs left on this provider thread, from the few rows that can hold it. */
+  const readInheritedBackgroundTurnItems = (input: {
+    readonly threadId: ThreadId;
+    readonly providerThreadId: OrchestrationV2ProviderThread["id"];
+    readonly runOrdinal: number;
+  }) =>
+    projectionStore
+      .getThreadRecords(input.threadId, ["runs", "turnItems"], {
+        runStatuses: ["interrupted", "failed", "cancelled"],
+        turnItemTypes: ["command_execution", "dynamic_tool", "subagent"],
+        turnItemStatuses: ["pending", "running", "waiting"],
+      })
+      .pipe(
+        Effect.map(({ runs, turnItems }) =>
+          RunExecutionService.selectInheritedBackgroundTurnItems({
+            threadId: input.threadId,
+            currentProviderThreadId: input.providerThreadId,
+            currentRunOrdinal: input.runOrdinal,
+            runs,
+            turnItems,
+          }),
+        ),
+      );
+
   // Build draining callbacks outside startup scope so they cannot retain full thread history.
   const makeRunControls = (input: {
     readonly threadId: ThreadId;
@@ -102,16 +126,7 @@ export const makeAttempt = ({
     return {
       isCurrentAttemptInStatus,
       loadInheritedBackgroundTurnItems: () =>
-        projectionStore.getRuntimeRecoveryProjection(input.threadId).pipe(
-          Effect.map((current) =>
-            RunExecutionService.selectInheritedBackgroundTurnItems({
-              threadId: input.threadId,
-              currentProviderThreadId: input.providerThreadId,
-              currentRunOrdinal: input.runOrdinal,
-              runs: current.runs,
-              turnItems: current.turnItems,
-            }),
-          ),
+        readInheritedBackgroundTurnItems(input).pipe(
           Effect.catchCause(() => Effect.succeed(input.inheritedBackgroundTurnItems)),
         ),
       shouldStartProviderTurn: () => isCurrentAttemptInStatus("running"),
@@ -133,7 +148,7 @@ export const makeAttempt = ({
           )
           .pipe(Effect.catchCause(() => Effect.succeed(false))),
       hasWorkspaceMoved: () =>
-        projectionStore.getRuntimeRecoveryProjection(input.threadId).pipe(
+        projectionStore.getThreadRecords(input.threadId, []).pipe(
           Effect.map((current) => current.thread.worktreePath !== input.worktreePath),
           Effect.catchCause(() => Effect.succeed(false)),
         ),
@@ -294,5 +309,11 @@ export const makeAttempt = ({
       });
     });
 
-  return { makeRunControls, settleRunBeforeStart, makeSettleStartFailure, restartStopGuard };
+  return {
+    makeRunControls,
+    readInheritedBackgroundTurnItems,
+    settleRunBeforeStart,
+    makeSettleStartFailure,
+    restartStopGuard,
+  };
 };

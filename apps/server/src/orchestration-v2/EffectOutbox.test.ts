@@ -15,6 +15,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
 
 import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -417,6 +418,36 @@ it.effect("keeps unrelated effects claimable when a delegated thread row is malf
       claimed.add(Option.getOrThrow(yield* outbox.claimNext({ workerId })).id);
     }
     assert.deepEqual([...claimed].toSorted(), ["start-malformed", "unrelated"]);
+  }).pipe(Effect.provide(EffectOutbox.layer.pipe(Layer.provideMerge(SqliteTestkit.layerMemory)))),
+);
+
+it.effect("counts in-flight delegated runs through the recovery index on every claim", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const statements: Array<ReturnType<Statement.Statement<unknown>["compile"]>> = [];
+    yield* outbox.claimNext({ workerId: "plan-worker" }).pipe(
+      Effect.provideService(Statement.CurrentTransformer, (statement) => {
+        statements.push(statement.compile());
+        return Effect.succeed(statement);
+      }),
+    );
+    const claims = statements.filter(([query]) => query.includes("delegated_parent_in_flight"));
+    assert.isNotEmpty(claims);
+    for (const [query, params] of claims) {
+      const plan = (yield* sql.unsafe<{ detail: string }>(
+        `EXPLAIN QUERY PLAN ${query}`,
+        params,
+      )).map((row) => row.detail);
+      assert.isTrue(
+        plan.some((detail) => /^SEARCH run .*projection_runs_recovery_idx/.test(detail)),
+        JSON.stringify(plan),
+      );
+      assert.isFalse(
+        plan.some((detail) => /^SCAN run\b/.test(detail)),
+        JSON.stringify(plan),
+      );
+    }
   }).pipe(Effect.provide(EffectOutbox.layer.pipe(Layer.provideMerge(SqliteTestkit.layerMemory)))),
 );
 

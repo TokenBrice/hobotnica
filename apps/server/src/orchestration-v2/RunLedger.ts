@@ -107,12 +107,39 @@ export const upsertRunLedger = (sql: Sql, runId?: RunId) => sql`
     output_tokens = excluded.output_tokens, is_ack_run = excluded.is_ack_run
 `;
 
+/** Messages and tool items feed only `is_ack_run`, which stays 0 until the run completes. */
+const completedRuns = (sql: Sql, runIds: ReadonlySet<RunId>) => sql<{
+  readonly run_id: RunId;
+  readonly thread_id: ThreadId;
+}>`
+  SELECT run_id, thread_id FROM orchestration_v2_projection_runs
+  WHERE run_id IN ${sql.in([...runIds])} AND status = 'completed'
+`;
+
+/** The run whose acknowledgement this event can still change, if it has completed. */
+const contentRunId = (event: OrchestrationV2DomainEvent): RunId | null => {
+  switch (event.type) {
+    case "message.updated":
+      return event.payload.streaming ? null : event.payload.runId;
+    case "turn-item.updated":
+      return event.payload.completedAt !== null &&
+        RUN_TOOL_ITEM_TYPES.some((type) => type === event.payload.type)
+        ? event.payload.runId
+        : null;
+    default:
+      return null;
+  }
+};
+
 export const projectRunLedger = Effect.fn("RunLedger.project")(function* (
   sql: Sql,
   events: ReadonlyArray<OrchestrationV2DomainEvent>,
 ) {
   const runs = new Set<RunId>();
+  const contentRuns = new Set<RunId>();
   for (const event of events) {
+    const contentRun = contentRunId(event);
+    if (contentRun !== null) contentRuns.add(contentRun);
     switch (event.type) {
       case "thread.deleted":
         yield* sql`DELETE FROM orchestration_v2_run_ledger WHERE thread_id = ${event.threadId}`;
@@ -136,18 +163,11 @@ export const projectRunLedger = Effect.fn("RunLedger.project")(function* (
       case "run-attempt.updated":
         runs.add(event.payload.runId);
         break;
-      case "message.updated":
-        if (!event.payload.streaming && event.payload.runId !== null) runs.add(event.payload.runId);
-        break;
-      case "turn-item.updated":
-        if (
-          event.payload.runId !== null &&
-          event.payload.completedAt !== null &&
-          RUN_TOOL_ITEM_TYPES.some((type) => type === event.payload.type)
-        )
-          runs.add(event.payload.runId);
-        break;
     }
+  }
+  for (const runId of runs) contentRuns.delete(runId);
+  if (contentRuns.size > 0) {
+    for (const { run_id } of yield* completedRuns(sql, contentRuns)) runs.add(run_id);
   }
   for (const runId of runs) yield* upsertRunLedger(sql, runId);
 });
@@ -158,7 +178,10 @@ export const runLedgerChangedThreads = Effect.fnUntraced(function* (
 ) {
   const changed = new Set<ThreadId>();
   const mayHaveParent = new Set<ThreadId>();
+  const contentRuns = new Set<RunId>();
   for (const event of events) {
+    const contentRun = contentRunId(event);
+    if (contentRun !== null) contentRuns.add(contentRun);
     switch (event.type) {
       case "run.created":
       case "run.updated":
@@ -166,18 +189,6 @@ export const runLedgerChangedThreads = Effect.fnUntraced(function* (
       case "provider-turn.updated":
       case "thread.deleted":
         mayHaveParent.add(event.threadId);
-        break;
-      case "message.updated":
-        if (!event.payload.streaming && event.payload.runId !== null)
-          mayHaveParent.add(event.threadId);
-        break;
-      case "turn-item.updated":
-        if (
-          event.payload.runId !== null &&
-          event.payload.completedAt !== null &&
-          RUN_TOOL_ITEM_TYPES.some((type) => type === event.payload.type)
-        )
-          mayHaveParent.add(event.threadId);
         break;
       case "delegated_task.paused":
       case "subagent.updated":
@@ -188,6 +199,10 @@ export const runLedgerChangedThreads = Effect.fnUntraced(function* (
       default:
         if (event.type.startsWith("wave.")) changed.add(event.threadId);
     }
+  }
+  if (contentRuns.size > 0) {
+    for (const { thread_id } of yield* completedRuns(sql, contentRuns))
+      mayHaveParent.add(thread_id);
   }
   if (mayHaveParent.size > 0) {
     const parents = yield* sql<{ readonly parent_thread_id: string | null }>`

@@ -558,6 +558,56 @@ describe("ClaudeVilleBridge & CockpitUiCommandHub", () => {
   );
 
   it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+    "reuses one verified connection for consecutive POSTs and closes it with the bridge",
+    () =>
+      Effect.gen(function* () {
+        const closed = Promise.withResolvers<void>();
+        let connections = 0;
+        const server = yield* Effect.acquireRelease(
+          Effect.promise(() =>
+            listenLoopback(
+              (request, response) => {
+                request.resume();
+                request.on("end", () => response.end(JSON.stringify({ focused: true })));
+              },
+              (socket) => {
+                connections += 1;
+                socket.once("close", () => closed.resolve());
+              },
+            ),
+          ),
+          (server) => Effect.promise(() => server.close()),
+        );
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const bridge = yield* ClaudeVilleBridge.make({
+              baseUrl: server.url,
+              pushEnabled: false,
+            });
+            for (const id of ["first", "second", "third"]) {
+              assert.deepEqual(yield* bridge.focus({ threadId: ThreadId.make(id) }), {
+                ok: true,
+                status: "focused",
+              });
+            }
+          }),
+        );
+        assert.equal(connections, 1);
+        yield* Effect.promise(() => closed.promise);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            FetchHttpClient.layer,
+            configTest("hobotnica-bridge-reuse-").pipe(Layer.provide(NodeServices.layer)),
+          ),
+        ),
+      ),
+  );
+
+  it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
     "sends zero HTTP bytes when asynchronous verification rejects the connected TCP peer",
     () =>
       Effect.gen(function* () {

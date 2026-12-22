@@ -102,6 +102,17 @@ function summarizeDynamicValue(value: unknown): unknown {
   };
 }
 
+/** Records and turn items share this cap, so a turn item's body still equals its record's. */
+function subagentBodiesForWire(
+  subagent: Pick<OrchestrationV2Subagent, "prompt" | "progress" | "result">,
+) {
+  return {
+    prompt: truncateDetail(subagent.prompt) ?? "",
+    progress: truncateDetail(subagent.progress),
+    result: subagent.result === null ? null : (truncateDetail(subagent.result) ?? null),
+  };
+}
+
 export function projectTurnItemForWire(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
   switch (item.type) {
     case "handoff": {
@@ -126,12 +137,7 @@ export function projectTurnItemForWire(item: OrchestrationV2TurnItem): Orchestra
         : projected;
     }
     case "subagent":
-      return {
-        ...item,
-        prompt: truncateDetail(item.prompt) ?? "",
-        progress: truncateDetail(item.progress),
-        result: item.result === null ? null : (truncateDetail(item.result) ?? null),
-      };
+      return { ...item, ...subagentBodiesForWire(item) };
     case "dynamic_tool": {
       const { output: rawOutput, ...projected } = item;
       const output = compactDynamicToolOutput(rawOutput);
@@ -246,10 +252,18 @@ export function projectContextHandoffForWire(
   return { ...projected, summaryText: "" };
 }
 
-function omitStructuredResult(subagent: OrchestrationV2Subagent): OrchestrationV2Subagent {
-  if (subagent.structuredResult === undefined) return subagent;
+function projectSubagentForWire(subagent: OrchestrationV2Subagent): OrchestrationV2Subagent {
+  const bodies = subagentBodiesForWire(subagent);
+  if (
+    subagent.structuredResult === undefined &&
+    bodies.prompt === subagent.prompt &&
+    bodies.progress === subagent.progress &&
+    bodies.result === subagent.result
+  ) {
+    return subagent;
+  }
   const { structuredResult: _structuredResult, ...rest } = subagent;
-  return rest;
+  return { ...rest, ...bodies };
 }
 
 export function projectThreadProjectionForWire(
@@ -267,7 +281,7 @@ export function projectThreadProjectionForWire(
   return {
     ...projection,
     contextHandoffs: projection.contextHandoffs.map(projectContextHandoffForWire),
-    subagents: projection.subagents.map(omitStructuredResult),
+    subagents: projection.subagents.map(projectSubagentForWire),
     turnItems: projection.turnItems.map(project),
     visibleTurnItems: projection.visibleTurnItems.map((row) => ({
       ...row,
@@ -279,8 +293,9 @@ export function projectThreadProjectionForWire(
 export function projectDomainEventForWire(
   event: OrchestrationV2DomainEvent,
 ): OrchestrationV2DomainEvent {
-  if (event.type === "subagent.updated" && event.payload.structuredResult !== undefined) {
-    return { ...event, payload: omitStructuredResult(event.payload) };
+  if (event.type === "subagent.updated" || event.type === "delegated_task.paused") {
+    const payload = projectSubagentForWire(event.payload);
+    return payload === event.payload ? event : { ...event, payload };
   }
   return event.type === "turn-item.updated"
     ? { ...event, payload: projectTurnItemForWire(event.payload) }

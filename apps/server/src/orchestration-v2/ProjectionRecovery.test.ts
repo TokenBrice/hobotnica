@@ -517,6 +517,82 @@ it.effect("selects unfinished recovery work without reading settled thread histo
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("finds recovery candidates through partial indexes instead of scanning run history", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    for (const [kind, index] of [
+      ["queued-runs", "projection_runs_recovery_idx"],
+      ["queued-pause-wakes", "projection_runs_recovery_idx"],
+      ["unread-steers", "projection_turn_items_active_run_idx"],
+      ["restart-continuations", "projection_runs_recovery_idx"],
+      ["runtime", "projection_runs_recovery_idx"],
+    ] as const) {
+      const statements: Array<ReturnType<Statement.Statement<unknown>["compile"]>> = [];
+      yield* projections.getRecoveryThreadIds(kind).pipe(
+        Effect.provideService(Statement.CurrentTransformer, (statement) => {
+          statements.push(statement.compile());
+          return Effect.succeed(statement);
+        }),
+      );
+      const [query, params] = statements[0]!;
+      const plan = (yield* sql.unsafe<{ detail: string }>(
+        `EXPLAIN QUERY PLAN ${query}`,
+        params,
+      )).map((row) => row.detail);
+      assert.isTrue(
+        plan.some((detail) => detail.includes(index)),
+        `${kind}: ${JSON.stringify(plan)}`,
+      );
+      assert.isFalse(
+        plan.some(
+          (detail) =>
+            /^SCAN (orchestration_v2_projection_runs|run|item)\b/.test(detail) &&
+            !/_(recovery|active_run)_idx/.test(detail),
+        ),
+        `${kind}: ${JSON.stringify(plan)}`,
+      );
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("reads every fork source of a generation in one query", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const now = yield* DateTime.now;
+    const forkOf = (name: string, source: ThreadId, archived: boolean) =>
+      createThread(name, {
+        lineage: { parentThreadId: source, relationshipToParent: "fork", rootThreadId: source },
+        forkedFrom: { type: "run", threadId: source, runId: RunId.make(`run:${source}:1`) },
+        archivedAt: archived ? now : null,
+      });
+    const addFork = Effect.fn(function* (name: string) {
+      const root = yield* createThread(`${name}-root`, { archivedAt: now });
+      yield* createRun(root, "completed");
+      const middle = yield* forkOf(`${name}-middle`, root, true);
+      yield* createRun(middle, "completed");
+      return yield* forkOf(`${name}-fork`, middle, false);
+    });
+    const readActive = Effect.gen(function* () {
+      let statements = 0;
+      const { threads } = yield* projections.getShellSnapshot({ location: "active" }).pipe(
+        Effect.provideService(Statement.CurrentTransformer, (statement) => {
+          statements += 1;
+          return Effect.succeed(statement);
+        }),
+      );
+      return { ids: new Set(threads.map((thread) => thread.id)), statements };
+    });
+    const first = yield* addFork("one");
+    const single = yield* readActive;
+    assert.deepEqual(single.ids, new Set([first]));
+    const more = [yield* addFork("two"), yield* addFork("three")];
+    const several = yield* readActive;
+    assert.deepEqual(several.ids, new Set([first, ...more]));
+    assert.equal(several.statements, single.statements);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("maintains delegated candidate indexes across legacy rows and payload transitions", () =>
   Effect.gen(function* () {
     const projections = yield* ProjectionStore.ProjectionStoreV2;

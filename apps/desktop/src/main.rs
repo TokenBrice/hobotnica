@@ -343,6 +343,7 @@ struct LaunchRecovery {
     pending_target: Arc<Mutex<LaunchTarget>>,
     verified_origin: Mutex<Option<url::Origin>>,
     server: Mutex<ServerRecovery>,
+    presence: local_server::PresenceReader,
     pending: AtomicBool,
     replacement: Arc<Mutex<Option<Command>>>,
 }
@@ -355,6 +356,20 @@ enum LaunchTarget {
 }
 
 impl LaunchTarget {
+    /// The target a server URL still carries. Cockpit removes it from the URL once it opens it.
+    fn from_fragment(url: &Url) -> Self {
+        let pairs = || url::form_urlencoded::parse(url.fragment().unwrap_or("").as_bytes());
+        if let Some((_, thread)) =
+            pairs().find(|(key, id)| key == "thread" && navigation::valid_thread_id(id))
+        {
+            return Self::Thread(thread.into_owned());
+        }
+        if pairs().any(|(key, value)| key == "attention" && value == "oldest") {
+            return Self::NeedsYou;
+        }
+        Self::Cockpit
+    }
+
     fn with_fragment(&self, mut url: Url, preserve_fragment: bool) -> Url {
         let (key, value) = match self {
             Self::Cockpit => return url,
@@ -467,6 +482,14 @@ impl LaunchRecovery {
             && self.verified_origin.lock().unwrap().as_ref() == Some(&current.origin())
             && navigation::launch_nonce(&current).is_none())
         .then(|| target.with_fragment(current, false))
+    }
+
+    /// Keeps a deep link whose page never opened it for the next launch. A newer one wins.
+    fn keep_unopened_target(&self, url: &Url) {
+        let mut pending = self.pending_target.lock().unwrap();
+        if *pending == LaunchTarget::Cockpit && self.is_on_server(Some(url)) {
+            *pending = LaunchTarget::from_fragment(url);
+        }
     }
 
     fn open_needs_you(self: &Arc<Self>, window: &tauri::WebviewWindow) {
@@ -611,6 +634,9 @@ impl LaunchRecovery {
             }
             return false;
         };
+        if let Some(url) = &current {
+            self.keep_unopened_target(url);
+        }
         let resume = current
             .as_ref()
             .filter(|url| is_local_fallback(url))
@@ -720,6 +746,7 @@ fn main() {
                 pending_target,
                 verified_origin: Mutex::new(None),
                 server: Mutex::new(ServerRecovery::default()),
+                presence: local_server::PresenceReader::default(),
                 pending: AtomicBool::new(false),
                 replacement: setup_replacement,
                 config,
@@ -1040,6 +1067,7 @@ mod tests {
             pending_target: Arc::new(Mutex::new(LaunchTarget::Cockpit)),
             verified_origin: Mutex::new(None),
             server: Mutex::new(ServerRecovery::default()),
+            presence: local_server::PresenceReader::default(),
             pending: AtomicBool::new(false),
             replacement: Arc::new(Mutex::new(None)),
         };
@@ -1067,6 +1095,60 @@ mod tests {
         assert!(recovery
             .warm_target(with_nonce, &LaunchTarget::NeedsYou)
             .is_none());
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn keeps_a_deep_link_whose_page_never_opened_for_the_next_launch() {
+        let home = test_dir();
+        let base = Url::parse("http://127.0.0.1:3873/").unwrap();
+        let env = EnvSnapshot {
+            home: Some(home.as_os_str().to_owned()),
+            hobotnica_url: Some(base.to_string()),
+            ..EnvSnapshot::default()
+        };
+        let recovery = LaunchRecovery {
+            config: DesktopConfig::from_snapshot(&env).unwrap(),
+            env,
+            initial_launch: Mutex::new(None),
+            pending_target: Arc::new(Mutex::new(LaunchTarget::Cockpit)),
+            verified_origin: Mutex::new(None),
+            server: Mutex::new(ServerRecovery::default()),
+            presence: local_server::PresenceReader::default(),
+            pending: AtomicBool::new(false),
+            replacement: Arc::new(Mutex::new(None)),
+        };
+        let keep = |url: Url| {
+            recovery.keep_unopened_target(&url);
+            std::mem::replace(
+                &mut *recovery.pending_target.lock().unwrap(),
+                LaunchTarget::Cockpit,
+            )
+        };
+        let launch = |target: &LaunchTarget| {
+            target.with_fragment(base.join("#nonce=once&section").unwrap(), true)
+        };
+        for target in [
+            LaunchTarget::Thread("delegate:parent%3Achild + detail".into()),
+            LaunchTarget::NeedsYou,
+            LaunchTarget::Cockpit,
+        ] {
+            assert_eq!(keep(launch(&target)), target);
+        }
+        // The resume route still drops the target, so it opens once.
+        let demo = launch(&LaunchTarget::Thread("demo".into()));
+        assert_eq!(
+            recovery_target(&base, Some(&demo)).fragment(),
+            Some("section")
+        );
+        for ignored in [
+            base.join("#thread=-bad").unwrap(),
+            Url::parse("http://127.0.0.1:9999/#thread=demo").unwrap(),
+        ] {
+            assert_eq!(keep(ignored), LaunchTarget::Cockpit);
+        }
+        *recovery.pending_target.lock().unwrap() = LaunchTarget::NeedsYou;
+        assert_eq!(keep(demo), LaunchTarget::NeedsYou);
         fs::remove_dir_all(home).unwrap();
     }
 

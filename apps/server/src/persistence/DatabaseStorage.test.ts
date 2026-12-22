@@ -71,6 +71,49 @@ it.effect("a new database returns freed pages online without losing data", () =>
   }).pipe(Effect.provide(storageLayer(testConfig))),
 );
 
+it.effect("commits freed pages in batches instead of one transaction per page", () => {
+  let transactions = 0;
+  const countedDatabase = Layer.effect(
+    SqlClient.SqlClient,
+    Effect.map(
+      SqlClient.SqlClient,
+      (sql) =>
+        new Proxy(sql, {
+          get(target, property, receiver) {
+            if (property !== "withTransaction") return Reflect.get(target, property, receiver);
+            return ((effect) => {
+              transactions += 1;
+              return target.withTransaction(effect);
+            }) satisfies SqlClient.SqlClient["withTransaction"];
+          },
+        }),
+    ),
+  ).pipe(Layer.provide(SqliteTestkit.layerMemoryFreshMigrations));
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const storage = yield* DatabaseStorage.DatabaseStorage;
+    yield* sql`CREATE TABLE discarded (value BLOB)`;
+    yield* sql`INSERT INTO discarded VALUES (zeroblob(4194304))`;
+    yield* sql`DROP TABLE discarded`;
+    const before = yield* freePages;
+    assert.isAbove(before, 1_000);
+    transactions = 0;
+    yield* storage.reclaim;
+    assert.equal(yield* freePages, 0);
+    // One more finds the free list empty and ends the pass.
+    assert.equal(transactions, Math.ceil(before / 256) + 1);
+  }).pipe(
+    Effect.provide(
+      DatabaseStorage.layer.pipe(
+        Layer.provide(ProjectionMaintenance.layer),
+        Layer.provideMerge(countedDatabase),
+        Layer.provideMerge(testConfig),
+        Layer.provide(NodeServices.layer),
+      ),
+    ),
+  );
+});
+
 const compactionLayer = (
   pruneEventStore: ProjectionMaintenance.ProjectionMaintenanceV2["Service"]["pruneEventStore"],
 ) =>
@@ -140,6 +183,7 @@ it.effect("remembers completion only after the paced pass finishes", () =>
 it.effect("runs periodic compaction every 30 minutes", () =>
   Effect.gen(function* () {
     yield* TestClock.setTime(startupTime);
+    const fs = yield* FileSystem.FileSystem;
     let runs = 0;
     const compact = () =>
       Effect.sync(() => {
@@ -154,7 +198,11 @@ it.effect("runs periodic compaction every 30 minutes", () =>
       assert.equal(runs, 1);
       yield* TestClock.adjust(minute);
       assert.equal(runs, 2);
-    }).pipe(Effect.provide(compactionLayer(compact)));
+    }).pipe(
+      Effect.provide(compactionLayer(compact)),
+      // The next pass is scheduled once the stamp is written; real I/O could land after the clock moves.
+      Effect.provideService(FileSystem.FileSystem, { ...fs, writeFileString: () => Effect.void }),
+    );
   }).pipe(Effect.provide(testConfig.pipe(Layer.provideMerge(NodeServices.layer)))),
 );
 
