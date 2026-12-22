@@ -178,41 +178,13 @@
   --syn-tone: var(--syn-cyan);
 }
 
-/* Multi-round R1 -> R2 progression bar */
-
-.syn-council-rounds {
-  display: flex;
-  flex-shrink: 0;
-  flex-direction: column;
-  gap: 6px;
-  padding: 7px 16px;
-  border-bottom: 1px solid var(--hairline-subtle);
-  background-color: color-mix(in oklab, var(--surface-canvas) 82%, transparent);
-}
-
-.syn-council-rounds-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 12px;
-}
+/* Rounds, deltas and resolved topics */
 
 .syn-council-round-pills {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;
-}
-
-.syn-council-round-step {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.syn-council-round-arrow {
-  color: var(--ink-faint);
 }
 
 .syn-council-round-pill {
@@ -283,13 +255,6 @@
   color: color-mix(in oklab, var(--status-failed) 76%, var(--ink-primary));
   border-color: color-mix(in oklab, var(--status-failed) 42%, transparent);
   background-color: color-mix(in oklab, var(--status-failed) 12%, transparent);
-}
-
-.syn-council-resolved-strip {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
 }
 
 .syn-council-resolved-label {
@@ -1382,96 +1347,6 @@
   background-color: color-mix(in oklab, var(--surface-canvas) 92%, var(--surface-panel));
 }
 
-.syn-matrix-inline-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.syn-matrix-inline-item {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 8px 10px;
-  border: 1px solid var(--hairline-subtle);
-  border-left: 3px solid var(--syn-seat-color, var(--ink-muted));
-  border-radius: var(--radius-control);
-  background-color: var(--surface-panel);
-  cursor: pointer;
-}
-
-.syn-matrix-inline-item[data-focused-passage="true"] {
-  border-color: var(--syn-cyan-border);
-  background-color: color-mix(in oklab, var(--syn-cyan) 6%, var(--surface-panel));
-}
-
-.syn-matrix-inline-item[data-lone-blocker="true"] {
-  border-left-color: var(--status-failed);
-}
-
-.syn-matrix-inline-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-}
-
-.syn-matrix-inline-seat {
-  font-weight: 600;
-  color: var(--ink-primary);
-}
-
-.syn-matrix-inline-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin-left: auto;
-}
-
-.syn-matrix-inline-meta {
-  font-size: 11.5px;
-  color: var(--ink-muted);
-}
-
-.syn-matrix-inline-foot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding-top: 4px;
-  border-top: 1px solid color-mix(in oklab, var(--hairline-subtle) 70%, transparent);
-}
-
-.syn-matrix-inline-silent {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.syn-matrix-inline-silent-names {
-  padding-left: 19px;
-  font-size: 11px;
-  color: var(--ink-muted);
-}
-
-.syn-matrix-inline-foot-right {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-}
-
-.syn-matrix-inline-delta {
-  color: var(--ink-muted);
-}
-
-.syn-matrix-raw-cta {
-  color: var(--syn-cyan);
-  font-weight: 600;
-}
-
 .syn-council-matrix-tail {
   position: sticky;
   left: 0;
@@ -1715,6 +1590,7 @@
   border-top: 2px solid var(--syn-seat-color, var(--ink-muted));
   border-radius: var(--radius-card);
   background-color: var(--surface-popover);
+  cursor: pointer;
 }
 
 .syn-council-evidence[data-evidence-stance="explicit_pass"] {
@@ -2399,8 +2275,21 @@
     border-bottom: 1px solid var(--hairline-subtle);
   }
 
-  .syn-council-desk {
-    min-height: 320px;
+  /* Stacked panes scroll as one page, so the board and desk give up their own scrollers. */
+  .syn-council-body {
+    padding-inline: 10px;
+  }
+
+  .syn-council-obs-layout {
+    flex: none;
+    grid-template-rows: auto;
+  }
+
+  .syn-council-obs-layout .syn-council-panel,
+  .syn-obs-board-scroll,
+  .syn-council-desk-body {
+    flex: none;
+    overflow: visible;
   }
 }
 

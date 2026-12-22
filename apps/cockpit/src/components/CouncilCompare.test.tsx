@@ -6,13 +6,14 @@ import type {
   WireOrchestrationV2ThreadShell,
   WireSubagentTelemetryEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
-import { act } from "react";
+import { act, Profiler } from "react";
 import type { Root } from "react-dom/client";
 import { beforeAll, describe, expect, it, vi } from "vite-plus/test";
 
 import { setLanguage } from "../i18n/index.ts";
 import { loadWordsMarkdown } from "../markdown/wordsBridge.ts";
 import { useCockpitStore, createCockpitStore } from "../state/cockpitStore.ts";
+import { subscribeCouncilScopeMemory } from "../state/councilSessionCache.ts";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
 import { resolveCompareCandidateKeys } from "../state/fleetReducer.ts";
 import { CouncilCompare } from "./CouncilCompare.tsx";
@@ -28,6 +29,7 @@ import {
   makeChildShell,
   makeCodexProjection,
   makeFleetTelemetry,
+  makeNavThread,
   makeSubagentRecord,
   makeSubagentSummary,
   useCockpitTestRoot,
@@ -662,6 +664,153 @@ describe("CouncilCompare matrix hydration and scope", () => {
       items.map((item) => item.id).toSorted(),
     );
     expect(container.querySelector("[data-compare-scope]")?.textContent).toBe("Wave 1 · 10 seats");
+  });
+
+  it("shows failed reports as uncounted previews and loads them on Retry", async () => {
+    const ids = ["seat-a", "seat-b"];
+    const subagents = ids.map((id) => ({
+      ...makeSubagent(id, null),
+      resultOmitted: true as const,
+    }));
+    const items = subagents.map((subagent) => ({
+      ...makeTurnItem(subagent),
+      id: `report-${subagent.id}`,
+      status: "completed" as const,
+      resultOmitted: true as const,
+    }));
+    let online = false;
+    const getTurnItem = vi.fn(async (_threadId: string, itemId: string) => {
+      if (!online) throw new Error("Request timed out");
+      const { resultOmitted: _omitted, ...item } = items.find(({ id }) => id === itemId)!;
+      return { item: { ...item, result: "## Verdict\nAPPROVE\n## Summary\nClean." } };
+    });
+    useCockpitStore.setState({
+      getTurnItem,
+      connectionState: "connected",
+      activeThreadId: THREAD_ID,
+      compareOpen: true,
+      compareSeatKeysByThreadId: { [THREAD_ID]: ids },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: THREAD_ID,
+        projection: { ...makeRoundProjection(subagents), turnItems: items },
+      },
+    });
+    await act(async () =>
+      root.render(<CouncilCompare threadId={THREAD_ID} defaultViewMode="matrix" />),
+    );
+    const strip = () => container.querySelector("[data-council-hydration-failed]");
+    expect(strip()?.textContent).toContain("2 reports could not be loaded");
+    expect(container.querySelector("[data-council-hero-ratio]")?.textContent).toContain(
+      "0/2 REPORTED",
+    );
+    expect(getTurnItem).toHaveBeenCalledTimes(2);
+
+    online = true;
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>("[data-council-retry-reports]")!.click(),
+    );
+    expect(getTurnItem).toHaveBeenCalledTimes(4);
+    expect(strip()).toBeNull();
+    expect(container.querySelector("[data-council-hero-ratio]")?.textContent).toContain(
+      "2/2 REPORTED",
+    );
+  });
+
+  it("ignores shell and telemetry updates from unrelated threads", async () => {
+    const report = "## Verdict\nBLOCK\n### [P0] Token is logged\n- **Impact**: Leak.";
+    const subagents = ["seat-a", "seat-b"].map((id) => makeSubagent(id, report));
+    useCockpitStore.setState({
+      activeThreadId: THREAD_ID,
+      compareOpen: true,
+      compareSeatKeysByThreadId: { [THREAD_ID]: ["seat-a", "seat-b"] },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: THREAD_ID,
+        projection: makeRoundProjection(subagents),
+      },
+    });
+    const onRender = vi.fn();
+    await act(async () =>
+      root.render(
+        <Profiler id="council" onRender={onRender}>
+          <CouncilCompare threadId={THREAD_ID} defaultViewMode="matrix" />
+        </Profiler>,
+      ),
+    );
+    expect(container.querySelectorAll("[data-matrix-row]").length).toBeGreaterThan(0);
+    onRender.mockClear();
+
+    await act(async () => {
+      const { shell } = useCockpitStore.getState();
+      useCockpitStore.setState({
+        shell: {
+          ...shell,
+          threadsById: { ...shell.threadsById, other: makeNavThread("other", "project-other") },
+        },
+      });
+    });
+    await act(async () =>
+      useCockpitStore.setState({
+        subagentTelemetryByKey: {
+          other: makeFleetTelemetry({
+            key: "other",
+            subagentId: "other",
+            owningThreadId: "thread-other",
+            updatedAtMs: T0_MS + 99_000,
+          }),
+        },
+      }),
+    );
+    expect(onRender).not.toHaveBeenCalled();
+  });
+
+  it("saves column scroll once it settles, and before the columns go away", async () => {
+    const subagents = ["seat-a", "seat-b"].map((id) => makeSubagent(id, "## Notes\nLong."));
+    useCockpitStore.setState({
+      activeThreadId: THREAD_ID,
+      compareOpen: true,
+      compareSeatKeysByThreadId: { [THREAD_ID]: ["seat-a", "seat-b"] },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: THREAD_ID,
+        projection: makeRoundProjection(subagents),
+      },
+    });
+    await act(async () =>
+      root.render(<CouncilCompare threadId={THREAD_ID} defaultViewMode="columns" />),
+    );
+    await flushMarkdownRender();
+    const column = () =>
+      container.querySelector<HTMLDivElement>('[data-compare-scroll-key="seat-a"]')!;
+    const scrollTo = (top: number) =>
+      act(() => {
+        column().scrollTop = top;
+        column().dispatchEvent(new Event("scroll", { bubbles: true }));
+      });
+    vi.useFakeTimers();
+    const saved = vi.fn();
+    const unsubscribe = subscribeCouncilScopeMemory(saved);
+    try {
+      scrollTo(10);
+      saved.mockClear();
+      for (let top = 11; top <= 60; top += 1) scrollTo(top);
+      expect(saved).not.toHaveBeenCalled();
+      act(() => vi.runAllTimers());
+      expect(saved).toHaveBeenCalledTimes(1);
+
+      scrollTo(75);
+      act(() => root.render(<div />));
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      unsubscribe();
+      vi.useRealTimers();
+    }
+    await act(async () =>
+      root.render(<CouncilCompare threadId={THREAD_ID} defaultViewMode="columns" />),
+    );
+    await flushMarkdownRender();
+    expect(column().scrollTop).toBe(75);
   });
 
   it("labels a pinned scope and discloses missing seats", async () => {
@@ -2392,9 +2541,11 @@ describe("CouncilCompare cache, continuity, 40-seat blockers, and draft handoff 
     const bar = container.querySelector('[data-council-rounds-bar="true"]')!;
     expect(bar).not.toBeNull();
     expect(bar.querySelector('[data-round-number="2"]')?.getAttribute("aria-pressed")).toBe("true");
-    expect(bar.querySelector('[data-delta-kind="resolved"]')?.textContent).toBe("1 RESOLVED");
-    expect(bar.querySelector('[data-delta-kind="persistent"]')?.textContent).toBe("1 PERSISTENT");
-    expect(bar.querySelector('[data-delta-kind="new"]')?.textContent).toBe("1 NEW");
+    expect(container.querySelector('[data-delta-kind="resolved"]')?.textContent).toBe("1 RESOLVED");
+    expect(container.querySelector('[data-delta-kind="persistent"]')?.textContent).toBe(
+      "1 PERSISTENT",
+    );
+    expect(container.querySelector('[data-delta-kind="new"]')?.textContent).toBe("1 NEW");
 
     // Clicking the resolved topic chip switches to R1 and focuses "SQL injection".
     await act(async () => {
@@ -3057,7 +3208,7 @@ describe("CouncilCompare cache, continuity, 40-seat blockers, and draft handoff 
     expect(calledIds[0]).toBe("item-r2-a");
     expect(calledIds).toContain("item-r1-a");
 
-    // Resolve R2 first -> while R1 structured finding is still pending, R2 finding looks NEW.
+    // Resolve R2 first -> while R1 is still loading, nothing can be called NEW yet.
     const { resultOmitted: _r2Omitted, ...r2Base } = r2Item;
     await act(async () => {
       r2Deferred.resolve({
@@ -3069,7 +3220,7 @@ describe("CouncilCompare cache, continuity, 40-seat blockers, and draft handoff 
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(container.querySelector('[data-delta-kind="new"]')?.textContent).toBe("1 NEW");
+    expect(container.querySelector('[data-delta-kind="new"]')?.textContent).toBe("0 NEW");
 
     // Resolve R1 structured-only finding -> roundDelta recomputes and reclassifies as 1 PERSISTENT, 0 NEW!
     const { resultOmitted: _r1Omitted, ...r1Base } = r1Item;

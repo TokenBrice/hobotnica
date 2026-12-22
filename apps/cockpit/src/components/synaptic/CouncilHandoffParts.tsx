@@ -1,4 +1,5 @@
-import { ArrowRight, X } from "lucide-react";
+import { AlertTriangle, ArrowRight, X } from "lucide-react";
+import type { ReactNode } from "react";
 
 import { useT, type Translator } from "../../i18n/index.ts";
 import type {
@@ -16,6 +17,19 @@ import { truncatePreview } from "../../state/valueHelpers.ts";
 
 export type CouncilVisualStateKind = "blocking" | "failed" | "approval" | "pending" | "completed";
 
+const STATE_SHAPES: Readonly<
+  Record<
+    CouncilVisualStateKind,
+    { readonly shape: string; readonly width: number; readonly path: string }
+  >
+> = {
+  blocking: { shape: "chevron", width: 1.9, path: "M2 8.5L6 4L10 8.5" },
+  failed: { shape: "cross", width: 1.8, path: "M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5" },
+  approval: { shape: "diamond", width: 1.5, path: "M6 1.4L10.6 6L6 10.6L1.4 6ZM5.2 6H6.8" },
+  pending: { shape: "hollow", width: 1.4, path: "M2.2 2.2H9.8V9.8H2.2Z" },
+  completed: { shape: "tick", width: 5.6, path: "M6 2V10" },
+};
+
 /** Distinct non-color shape per state so blocking verdicts, failed runs and approvals never merge. */
 export function CouncilStateGlyph({
   kind,
@@ -24,105 +38,20 @@ export function CouncilStateGlyph({
   readonly kind: CouncilVisualStateKind;
   readonly className?: string | undefined;
 }) {
-  switch (kind) {
-    case "blocking":
-      return (
-        <svg
-          viewBox="0 0 12 12"
-          width={11}
-          height={11}
-          aria-hidden="true"
-          focusable="false"
-          data-state-shape="chevron"
-          className={className}
-        >
-          <path
-            d="M2 8.5L6 4L10 8.5"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth={1.9}
-            strokeLinecap="square"
-            strokeLinejoin="miter"
-          />
-        </svg>
-      );
-    case "failed":
-      return (
-        <svg
-          viewBox="0 0 12 12"
-          width={11}
-          height={11}
-          aria-hidden="true"
-          focusable="false"
-          data-state-shape="cross"
-          className={className}
-        >
-          <path
-            d="M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth={1.8}
-            strokeLinecap="square"
-          />
-        </svg>
-      );
-    case "approval":
-      return (
-        <svg
-          viewBox="0 0 12 12"
-          width={11}
-          height={11}
-          aria-hidden="true"
-          focusable="false"
-          data-state-shape="diamond"
-          className={className}
-        >
-          <path
-            d="M6 1.4L10.6 6L6 10.6L1.4 6Z"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth={1.5}
-          />
-          <circle cx={6} cy={6} r={1.3} fill="currentColor" />
-        </svg>
-      );
-    case "pending":
-      return (
-        <svg
-          viewBox="0 0 12 12"
-          width={11}
-          height={11}
-          aria-hidden="true"
-          focusable="false"
-          data-state-shape="hollow"
-          className={className}
-        >
-          <rect
-            x={2.2}
-            y={2.2}
-            width={7.6}
-            height={7.6}
-            fill="none"
-            stroke="currentColor"
-            strokeWidth={1.4}
-          />
-        </svg>
-      );
-    case "completed":
-      return (
-        <svg
-          viewBox="0 0 12 12"
-          width={11}
-          height={11}
-          aria-hidden="true"
-          focusable="false"
-          data-state-shape="tick"
-          className={className}
-        >
-          <rect x={3.2} y={2} width={5.6} height={8} fill="currentColor" />
-        </svg>
-      );
-  }
+  const { shape, width, path } = STATE_SHAPES[kind];
+  return (
+    <svg
+      viewBox="0 0 12 12"
+      width={11}
+      height={11}
+      aria-hidden="true"
+      focusable="false"
+      data-state-shape={shape}
+      className={className}
+    >
+      <path d={path} fill="none" stroke="currentColor" strokeWidth={width} />
+    </svg>
+  );
 }
 
 export interface CouncilOverviewMarkSeat {
@@ -144,58 +73,81 @@ export interface CouncilBlockerJumpItem {
 
 const MAX_INDIVIDUAL_OVERVIEW_MARKS = 64;
 
-/**
- * Header overview: one small non-interactive mark per seat where it fits, paired with
- * Next blocker and named blocking findings as the real interactive controls.
- */
-export function CouncilOverviewBar({
-  marks,
-  blockers,
-  failedCount,
-  approvalCount,
-  activeBlockerIndex,
-  onNextBlocker,
-  onSelectBlocker,
-  compact = false,
-  showNextBlocker = true,
-  hideMarks = false,
+/** Cycles through blocking verdicts; the label carries the position. */
+export function NextBlockerButton({
+  activeIndex,
+  total,
+  onNext,
 }: {
-  readonly marks: ReadonlyArray<CouncilOverviewMarkSeat>;
-  readonly blockers: ReadonlyArray<CouncilBlockerJumpItem>;
-  readonly failedCount: number;
-  readonly approvalCount: number;
-  readonly activeBlockerIndex: number;
-  readonly onNextBlocker: () => void;
-  readonly onSelectBlocker: (seatKey: string) => void;
-  readonly compact?: boolean | undefined;
-  readonly showNextBlocker?: boolean | undefined;
-  readonly hideMarks?: boolean | undefined;
+  readonly activeIndex: number;
+  readonly total: number;
+  readonly onNext: () => void;
 }) {
   const t = useT("council");
-  if (marks.length === 0) return null;
-  if (hideMarks && blockers.length === 0 && failedCount === 0 && approvalCount === 0) {
-    return null;
-  }
+  if (total === 0) return null;
+  return (
+    <button
+      type="button"
+      className="syn-council-next-blocker"
+      data-council-next-blocker="true"
+      data-council-focus="next"
+      onClick={onNext}
+    >
+      <span>{t("Next blocker")}</span>
+      <span className="syn-council-next-blocker-pos">
+        {activeIndex >= 0 ? `${activeIndex + 1}/${total}` : String(total)}
+      </span>
+      <ArrowRight size={13} aria-hidden="true" />
+    </button>
+  );
+}
+
+function OverviewStat({
+  kind,
+  label,
+}: {
+  readonly kind: "blocking" | "failed" | "approval";
+  readonly label: string;
+}) {
+  return (
+    <span className="syn-council-state-chip" data-overview-stat={kind}>
+      <CouncilStateGlyph kind={kind} />
+      <span>{label}</span>
+    </span>
+  );
+}
+
+/** Exception counts and named blocking findings; Raw Columns also shows one mark per seat. */
+export function CouncilOverviewBar({
+  marks,
+  showMarks,
+  blockers,
+  onSelectBlocker,
+}: {
+  readonly marks: ReadonlyArray<CouncilOverviewMarkSeat>;
+  readonly showMarks: boolean;
+  readonly blockers: ReadonlyArray<CouncilBlockerJumpItem>;
+  readonly onSelectBlocker: (seatKey: string) => void;
+}) {
+  const t = useT("council");
+  const failedCount = marks.filter((mark) => mark.kind === "failed").length;
+  const approvalCount = marks.filter((mark) => mark.kind === "approval").length;
+  const hasExceptions = blockers.length + failedCount + approvalCount > 0;
+  if (marks.length === 0 || (!showMarks && !hasExceptions)) return null;
 
   const aggregated = marks.length > MAX_INDIVIDUAL_OVERVIEW_MARKS;
   const visibleMarks = aggregated
-    ? marks.filter(
-        (mark) =>
-          mark.kind === "blocking" ||
-          mark.kind === "failed" ||
-          mark.kind === "approval" ||
-          mark.selected,
-      )
+    ? marks.filter(({ kind, selected }) => selected || (kind !== "pending" && kind !== "completed"))
     : marks;
   const remainingCount = marks.length - visibleMarks.length;
 
   return (
     <div
-      className={`syn-council-overview${compact ? " syn-council-overview-compact" : ""}`}
+      className={`syn-council-overview${showMarks ? " syn-council-overview-compact" : ""}`}
       data-council-overview="true"
     >
       <div className="syn-council-overview-top">
-        {hideMarks ? null : (
+        {showMarks ? (
           <div
             className="syn-council-marks"
             aria-hidden="true"
@@ -218,59 +170,38 @@ export function CouncilOverviewBar({
                 ) : null}
               </span>
             ))}
-            {aggregated && remainingCount > 0 ? (
+            {remainingCount > 0 ? (
               <span className="syn-council-mark-rest">+{remainingCount}</span>
             ) : null}
           </div>
-        )}
+        ) : null}
 
         <div className="syn-council-overview-controls">
           {blockers.length > 0 ? (
-            <span className="syn-council-state-chip" data-overview-stat="blocking">
-              <CouncilStateGlyph kind="blocking" />
-              <span>
-                {blockers.length === 1
+            <OverviewStat
+              kind="blocking"
+              label={
+                blockers.length === 1
                   ? t("{count} blocking verdict", { count: 1 })
-                  : t("{count} blocking verdicts", { count: blockers.length })}
-              </span>
-            </span>
+                  : t("{count} blocking verdicts", { count: blockers.length })
+              }
+            />
           ) : null}
           {failedCount > 0 ? (
-            <span className="syn-council-state-chip" data-overview-stat="failed">
-              <CouncilStateGlyph kind="failed" />
-              <span>
-                {failedCount === 1
+            <OverviewStat
+              kind="failed"
+              label={
+                failedCount === 1
                   ? t("{count} failed run", { count: 1 })
-                  : t("{count} failed runs", { count: failedCount })}
-              </span>
-            </span>
+                  : t("{count} failed runs", { count: failedCount })
+              }
+            />
           ) : null}
           {approvalCount > 0 ? (
-            <span className="syn-council-state-chip" data-overview-stat="approval">
-              <CouncilStateGlyph kind="approval" />
-              <span>
-                {approvalCount === 1
-                  ? t("{count} awaiting approval", { count: 1 })
-                  : t("{count} awaiting approval", { count: approvalCount })}
-              </span>
-            </span>
-          ) : null}
-          {showNextBlocker && blockers.length > 0 ? (
-            <button
-              type="button"
-              className="syn-council-next-blocker"
-              data-council-next-blocker="true"
-              data-council-focus="next"
-              onClick={onNextBlocker}
-            >
-              <span>{t("Next blocker")}</span>
-              <span className="syn-council-next-blocker-pos">
-                {activeBlockerIndex >= 0
-                  ? `${activeBlockerIndex + 1}/${blockers.length}`
-                  : String(blockers.length)}
-              </span>
-              <ArrowRight size={13} aria-hidden="true" />
-            </button>
+            <OverviewStat
+              kind="approval"
+              label={t("{count} awaiting approval", { count: approvalCount })}
+            />
           ) : null}
         </div>
       </div>
@@ -394,25 +325,17 @@ function formatConsensusLabel(state: CouncilConsensusState, t: Translator): stri
   }
 }
 
-/** Hero round verdict bar using display typography, honest consensus status, and blocker jump. */
+/** Round verdict with honest consensus status, reported coverage, and blocker jump. */
 export function CouncilHeroHeader({
-  roundSummary,
-  activeBlockerIndex,
-  totalBlockerTargets,
-  onNextBlocker,
+  roundSummary: { counts, outcome, consensusState },
   inline = false,
+  children,
 }: {
-  readonly threadTitle?: string | null | undefined;
   readonly roundSummary: CouncilRoundSummary;
-  readonly activeBlockerIndex: number;
-  readonly totalBlockerTargets: number;
-  readonly onNextBlocker?: (() => void) | undefined;
   readonly inline?: boolean | undefined;
+  readonly children?: ReactNode;
 }) {
   const t = useT("council");
-  const { counts, outcome, consensusState } = roundSummary;
-  const changesAndCaution = counts.caution + counts.changes;
-
   return (
     <div
       className={inline ? "syn-council-hero syn-council-hero-inline" : "syn-council-hero"}
@@ -437,7 +360,7 @@ export function CouncilHeroHeader({
           {t("{count} APPROVE", { count: counts.approve })}
         </span>
         <span className="syn-council-ratio-pill" data-ratio-tone="changes">
-          {t("{count} CHANGES", { count: changesAndCaution })}
+          {t("{count} CHANGES", { count: counts.caution + counts.changes })}
         </span>
         <span className="syn-council-ratio-pill" data-ratio-tone="block">
           {t("{count} BLOCK", { count: counts.block })}
@@ -455,23 +378,7 @@ export function CouncilHeroHeader({
         <span className="syn-council-ratio-pill" data-ratio-tone="reported">
           {t("{ready}/{total} REPORTED", { ready: counts.ready, total: counts.total })}
         </span>
-        {totalBlockerTargets > 0 && onNextBlocker ? (
-          <button
-            type="button"
-            className="syn-council-next-blocker"
-            data-council-next-blocker="true"
-            data-council-focus="next"
-            onClick={onNextBlocker}
-          >
-            <span>{t("Next blocker")}</span>
-            <span className="syn-council-next-blocker-pos">
-              {activeBlockerIndex >= 0
-                ? `${activeBlockerIndex + 1}/${totalBlockerTargets}`
-                : String(totalBlockerTargets)}
-            </span>
-            <ArrowRight size={13} aria-hidden="true" />
-          </button>
-        ) : null}
+        {children}
       </div>
     </div>
   );
@@ -485,107 +392,139 @@ export interface CouncilRoundTabItem {
   readonly active: boolean;
 }
 
-/** Multi-round R1 -> R2 progression bar with resolved / persistent / new delta summary. */
-export function CouncilRoundProgressionBar({
+/** Round switcher; `children` adds wave-merge actions beside the pills. */
+export function CouncilRoundPills({
   rounds,
-  roundDelta,
-  previousRoundNumber,
   onSelectRound,
-  onSelectResolvedTopic,
+  children,
 }: {
   readonly rounds: ReadonlyArray<CouncilRoundTabItem>;
-  readonly roundDelta: CouncilRoundDelta | null;
-  readonly previousRoundNumber: number | null;
   readonly onSelectRound: (waveId: string) => void;
-  readonly onSelectResolvedTopic?: ((topicKey: string) => void) | undefined;
+  readonly children?: ReactNode;
 }) {
   const t = useT("council");
   if (rounds.length < 2) return null;
-
   return (
     <div
-      className="syn-council-rounds"
-      role="region"
-      aria-label={t("Council rounds progression")}
+      className="syn-council-round-pills"
+      role="group"
+      aria-label={t("Select council round")}
       data-council-rounds-bar="true"
     >
-      <div className="syn-council-rounds-row">
-        <div
-          className="syn-council-round-pills"
-          role="group"
-          aria-label={t("Select council round")}
+      {rounds.map((round) => (
+        <button
+          key={round.waveId}
+          type="button"
+          className="syn-council-round-pill"
+          aria-pressed={round.active}
+          data-council-round-pill={round.waveId}
+          data-round-number={String(round.roundNumber)}
+          title={round.label}
+          onClick={() => onSelectRound(round.waveId)}
         >
-          {rounds.map((round, index) => (
-            <span key={round.waveId} className="syn-council-round-step">
-              {index > 0 ? (
-                <ArrowRight size={12} aria-hidden="true" className="syn-council-round-arrow" />
-              ) : null}
-              <button
-                type="button"
-                className="syn-council-round-pill"
-                aria-pressed={round.active}
-                data-council-round-pill={round.waveId}
-                data-round-number={String(round.roundNumber)}
-                title={round.label}
-                onClick={() => onSelectRound(round.waveId)}
-              >
-                <span className="syn-council-round-code">
-                  {t("R{round}", { round: round.roundNumber })}
-                </span>
-                <span className="syn-council-round-seats">
-                  {round.seatCount === 1
-                    ? t("{count} seat", { count: 1 })
-                    : t("{count} seats", { count: round.seatCount })}
-                </span>
-              </button>
-            </span>
-          ))}
-        </div>
-
-        {roundDelta !== null ? (
-          <div
-            className="syn-council-delta-pills"
-            data-council-round-delta="true"
-            data-resolved-deferred={roundDelta.resolvedDeferred ? "true" : undefined}
-          >
-            <span className="syn-council-delta-pill" data-delta-kind="resolved">
-              {t("{count} RESOLVED", { count: roundDelta.counts.resolved })}
-            </span>
-            <span className="syn-council-delta-pill" data-delta-kind="persistent">
-              {t("{count} PERSISTENT", { count: roundDelta.counts.persistent })}
-            </span>
-            <span className="syn-council-delta-pill" data-delta-kind="new">
-              {t("{count} NEW", { count: roundDelta.counts.newCount })}
-            </span>
-          </div>
-        ) : null}
-      </div>
-
-      {roundDelta !== null && roundDelta.resolvedTopics.length > 0 ? (
-        <div
-          className="syn-council-resolved-strip"
-          data-council-resolved-strip="true"
-          role="group"
-          aria-label={t("Resolved topics from previous round")}
-        >
-          <span className="syn-council-mono syn-council-resolved-label">
-            {previousRoundNumber !== null
-              ? t("Resolved since R{round}:", { round: previousRoundNumber })
-              : t("Resolved:")}
+          <span className="syn-council-round-code">
+            {t("R{round}", { round: round.roundNumber })}
           </span>
-          {roundDelta.resolvedTopics.map((topic) => (
-            <button
-              key={`${topic.topicKey}:${topic.topicLabel}`}
-              type="button"
-              className="syn-council-resolved-chip"
-              data-resolved-topic-key={topic.topicKey}
-              onClick={() => onSelectResolvedTopic?.(topic.topicKey)}
-            >
-              {topic.topicLabel}
-            </button>
-          ))}
-        </div>
-      ) : null}
+          <span className="syn-council-round-seats">{round.seatCount}</span>
+        </button>
+      ))}
+      {children}
+    </div>
+  );
+}
+
+export function CouncilDeltaPills({
+  roundDelta,
+}: {
+  readonly roundDelta: CouncilRoundDelta | null;
+}) {
+  const t = useT("council");
+  if (roundDelta === null) return null;
+  const { counts, resolvedDeferred } = roundDelta;
+  return (
+    <div
+      className="syn-council-delta-pills"
+      data-council-round-delta="true"
+      data-resolved-deferred={resolvedDeferred ? "true" : undefined}
+    >
+      <span className="syn-council-delta-pill" data-delta-kind="resolved">
+        {t("{count} RESOLVED", { count: counts.resolved })}
+      </span>
+      <span className="syn-council-delta-pill" data-delta-kind="persistent">
+        {t("{count} PERSISTENT", { count: counts.persistent })}
+      </span>
+      <span className="syn-council-delta-pill" data-delta-kind="new">
+        {t("{count} NEW", { count: counts.newCount })}
+      </span>
+    </div>
+  );
+}
+
+export function CouncilResolvedTopics({
+  roundDelta,
+  previousRoundNumber,
+  onSelect,
+}: {
+  readonly roundDelta: CouncilRoundDelta | null;
+  readonly previousRoundNumber: number | null;
+  readonly onSelect?: ((topicKey: string) => void) | undefined;
+}) {
+  const t = useT("council");
+  if (roundDelta === null || roundDelta.resolvedTopics.length === 0) return null;
+  return (
+    <div
+      className="syn-council-resolved-bar"
+      data-council-resolved-strip="true"
+      role="group"
+      aria-label={t("Resolved topics from previous round")}
+    >
+      <span className="syn-council-mono syn-council-resolved-label">
+        {previousRoundNumber !== null
+          ? t("Resolved since R{round}:", { round: previousRoundNumber })
+          : t("Resolved:")}
+      </span>
+      {roundDelta.resolvedTopics.map((topic) => (
+        <button
+          key={`${topic.topicKey}:${topic.topicLabel}`}
+          type="button"
+          className="syn-council-resolved-chip"
+          data-resolved-topic-key={topic.topicKey}
+          onClick={() => onSelect?.(topic.topicKey)}
+        >
+          {topic.topicLabel}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export interface CouncilWorkingSetCollision {
+  readonly path: string;
+  readonly seatTitles: ReadonlyArray<string>;
+}
+
+export function CouncilOverlaps({
+  collisions,
+}: {
+  readonly collisions: ReadonlyArray<CouncilWorkingSetCollision>;
+}) {
+  const t = useT("council");
+  if (collisions.length === 0) return null;
+  return (
+    <div
+      className="syn-council-overlaps"
+      data-compare-working-set-collisions="true"
+      aria-label={t("Working-set overlaps")}
+    >
+      <span className="syn-council-overlaps-label syn-council-mono">
+        <AlertTriangle size={12} aria-hidden="true" />
+        {t("Shared edits:")}
+      </span>
+      {collisions.map(({ path, seatTitles }) => (
+        <span key={path} className="syn-council-overlap-chip" data-compare-collision-path={path}>
+          {path} · {seatTitles.join(", ")}
+        </span>
+      ))}
     </div>
   );
 }

@@ -5,6 +5,7 @@ import { setLanguage } from "../i18n/index.ts";
 import {
   buildCouncilMatrix,
   computeCouncilRoundDelta,
+  createCouncilMatrixBuilder,
   councilSeverityPips,
   formatCouncilCellLabel,
   formatCouncilSeverityLabel,
@@ -160,7 +161,6 @@ describe("buildCouncilMatrix", () => {
       providerKey: "claude",
       providerColorVar: "var(--provider-claude)",
       modelLabel: "claude-opus-5-5 · high",
-      tokenCount: 1_500,
     });
     expect(matrix.seats[0]!.verdict).toMatchObject({ kind: "block", blockersCount: 1 });
     expect(matrix.seats[1]!.verdict.kind).toBe("approve");
@@ -1182,5 +1182,119 @@ describe("prose finding extraction, silent-vs-pass consensus, focus and R1->R2 d
     expect(redundancyRows).toHaveLength(1);
     expect(redundancyRows[0]!.topicLabel).not.toMatch(/^3\./);
     expect(redundancyRows[0]!.raisedCount).toBe(2);
+  });
+});
+
+describe("structured and incomplete council reports", () => {
+  const finding = (tag: string, title: string, location: string) =>
+    [
+      `### [${tag}] [BUG] ${title}`,
+      `- **Location**: \`${location}\``,
+      "- **Evidence**: The guard runs after the write.",
+      "- **Impact**: Operators read stale state.",
+      "- **Concrete Fix**: Move the guard up.",
+    ].join("\n");
+  const report = (verdict: string, ...findings: ReadonlyArray<string>) =>
+    [`## Verdict\n${verdict}`, ...findings].join("\n\n");
+  const preview = (key: string, text: string, overrides: Partial<CouncilMatrixInput> = {}) => ({
+    ...seat({ key }, text),
+    hasFullReport: false,
+    ...overrides,
+  });
+
+  it("aligns tagged findings by title and never merges them on their shared tags", () => {
+    const matrix = buildCouncilMatrix([
+      seat(
+        { key: "a" },
+        report(
+          "CHANGES REQUESTED",
+          finding("P1", "Session cache never evicts closed threads", "src/cache.ts:42"),
+          finding("P3", "Tooltip copy is ambiguous", "src/tooltip.tsx:7"),
+        ),
+      ),
+      seat(
+        { key: "b" },
+        report(
+          "CHANGES REQUESTED",
+          finding("P1", "Closed threads are never evicted from session cache", "src/cache.ts:44"),
+        ),
+      ),
+      seat(
+        { key: "c" },
+        report(
+          "CHANGES REQUESTED",
+          finding("P1", "Webhook signature is not verified", "src/hook.ts:9"),
+        ),
+      ),
+    ]);
+    expect(
+      matrix.rows.map((row) => [row.topicLabel, row.highestSeverity, row.raisedCount]).toSorted(),
+    ).toEqual([
+      ["Session cache never evicts closed threads", "major", 2],
+      ["Tooltip copy is ambiguous", "note", 1],
+      ["Webhook signature is not verified", "major", 1],
+    ]);
+    expect(matrix.seats.map((entry) => entry.verdict.majorsCount)).toEqual([1, 1, 1]);
+    expect(matrix.blockerCount).toBe(0);
+  });
+
+  it("treats preview-only seats as partial, never as agreement or silence", () => {
+    const matrix = buildCouncilMatrix([
+      seat({ key: "a" }, report("APPROVE")),
+      seat({ key: "b" }, report("APPROVE")),
+      preview("c", "## Verdict\nAPPROVE\n\nThe change looks good and"),
+    ]);
+    expect(matrix.seats[2]).toMatchObject({ reportState: "partial", verdict: { kind: "neutral" } });
+    expect(matrix.roundSummary.counts).toMatchObject({ approve: 2, ready: 2, total: 3 });
+    expect(matrix.roundSummary.outcome).not.toBe("approve");
+    expect(matrix.roundSummary.consensusState).not.toBe("full_consensus");
+    for (const row of matrix.rows)
+      expect(row.cellsBySeatKey["c"]?.stance).not.toBe("explicit_pass");
+  });
+
+  it("holds the round on a block stated in a preview", () => {
+    const matrix = buildCouncilMatrix([
+      seat({ key: "a" }, report("APPROVE")),
+      preview("b", "## Verdict\nBLOCK\n\nThe refresh token"),
+    ]);
+    expect(matrix.roundSummary.outcome).toBe("hold");
+    expect(matrix.roundSummary.counts).toMatchObject({ block: 1, ready: 1 });
+  });
+
+  it("counts a typed verdict but keeps the round pending while its report loads", () => {
+    const structuredVerdict = { verdict: "approve" as const, summary: "Fine", blockersCount: 0 };
+    const loading = {
+      ...seat({ key: "b", structuredVerdict }, "Fine"),
+      hasFullReport: false,
+      isLoading: true,
+    };
+    const matrix = buildCouncilMatrix([
+      seat({ key: "a" }, report("APPROVE")),
+      loading,
+      preview("c", "Cut off", { isLoading: true }),
+    ]);
+    expect(matrix.seats.map((entry) => entry.reportState)).toEqual(["ready", "partial", "pending"]);
+    expect(matrix.roundSummary.counts).toMatchObject({ approve: 2, pending: 2, ready: 1 });
+    expect(matrix.roundSummary.outcome).toBe("pending");
+  });
+
+  it("never calls a finding resolved, or new, on the strength of a preview", () => {
+    const leak = report("BLOCK", finding("P0", "Refresh token is logged", "src/auth.ts:12"));
+    const full = buildCouncilMatrix([seat({ key: "a" }, leak)]);
+    expect(selectCouncilBlockerTargets(full)[0]?.findingLabel).toBe("Refresh token is logged");
+    const cutOff = buildCouncilMatrix([preview("a", "## Verdict\nAPPROVE\n\nThe change")]);
+    expect(computeCouncilRoundDelta(full, cutOff)?.counts.resolved ?? 0).toBe(0);
+    expect(computeCouncilRoundDelta(cutOff, full)?.counts.newCount ?? 0).toBe(0);
+    expect(
+      computeCouncilRoundDelta(buildCouncilMatrix([seat({ key: "a" }, report("APPROVE"))]), full),
+    ).toMatchObject({ counts: { newCount: 1 } });
+  });
+
+  it("returns the same matrix when a rebuild changes nothing visible", () => {
+    const build = createCouncilMatrixBuilder();
+    const text = report("BLOCK", finding("P0", "Refresh token is logged", "src/auth.ts:12"));
+    const first = build([seat({ key: "a" }, text)]);
+    expect(build([seat({ key: "a", toolCount: 9, latestSnippet: "tick" }, text)])).toBe(first);
+    expect(build([seat({ key: "a" }, report("APPROVE"))])).not.toBe(first);
   });
 });

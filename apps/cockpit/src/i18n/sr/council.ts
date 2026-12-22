@@ -163,11 +163,11 @@ export default {
   "Lone high-criticality · 1 seat ≥ major/risk": "Усамљени критични · 1 место ≥ крупно/ризик",
   "No lone blockers, majors, or risks raised.": "Нема усамљених блокера, крупних налаза ни ризика.",
   "Low-signal findings": "Налази нижег приоритета",
-  "1 low-signal single-seat note collapsed": "1 напомена једног места сакривена",
-  "{count} low-signal single-seat notes collapsed": {
-    one: "{count} напомена једног места сакривена",
-    few: "{count} напомене једног места сакривене",
-    other: "{count} напомена једног места сакривено",
+  "1 low-signal single-seat note": "1 напомена једног места",
+  "{count} low-signal single-seat notes": {
+    one: "{count} напомена једног места",
+    few: "{count} напомене једног места",
+    other: "{count} напомена једног места",
   },
   "Show all": "Прикажи све",
   "from {section}": "из {section}",
@@ -201,7 +201,6 @@ export default {
   "{count} PENDING": "{count} НА ЧЕКАЊУ",
   "{count} FAILED": "{count} НЕУСПЕШНО",
   "{ready}/{total} REPORTED": "{ready}/{total} ИЗВЕШТАЈА",
-  "Council rounds progression": "Напредак рунди већа",
   "Select council round": "Изаберите рунду већа",
   "R{round}": "Р{round}",
   "{count} RESOLVED": "{count} РЕШЕНО",
@@ -252,8 +251,6 @@ export default {
   },
   "No findings to align yet.": "Још нема налаза за усклађивање.",
   "Multi-seat reading desk": "Читаоница више места",
-  "Select a topic or seat to inspect findings.": "Изаберите тему или место за преглед налаза.",
-  "Objections and findings": "Примедбе и налази",
   "Objections & findings": "Примедбе и налази",
   "Explicit clearances": "Изричите потврде",
   "Not reported": "Без извештаја",
@@ -298,6 +295,13 @@ export default {
   "Report changed for {seat}. Review the updated evidence.":
     "Извештај је измењен за {seat}. Прегледајте ажуриране доказе.",
   "Dismiss report notice": "Склони обавештење о извештају",
+  "1 report could not be loaded. Its findings are not counted.":
+    "1 извештај није учитан. Његови налази нису урачунати.",
+  "{count} reports could not be loaded. Their findings are not counted.": {
+    one: "{count} извештај није учитан. Његови налази нису урачунати.",
+    few: "{count} извештаја нису учитана. Њихови налази нису урачунати.",
+    other: "{count} извештаја није учитано. Њихови налази нису урачунати.",
+  },
   "Show all {count} seats": {
     one: "Прикажи {count} место",
     few: "Прикажи сва {count} места",

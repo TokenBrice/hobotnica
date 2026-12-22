@@ -4,9 +4,16 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { setLanguage } from "../../i18n/index.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
-import { buildCouncilMatrix, computeCouncilRoundDelta } from "../../state/councilMatrix.ts";
 import {
+  buildCouncilMatrix,
+  computeCouncilRoundDelta,
+  type CouncilMatrixInput,
+} from "../../state/councilMatrix.ts";
+import {
+  computeReportContentHash,
+  computeSeatMetaFingerprint,
   readCouncilScopeMemory,
+  resolveCouncilScopeKey,
   subscribeCouncilScopeMemory,
 } from "../../state/councilSessionCache.ts";
 import type { FleetAgentEntry } from "../../state/fleetReducer.ts";
@@ -19,11 +26,8 @@ import {
   useCockpitTestRoot,
 } from "../../testUtils/cockpitFixtures.ts";
 import { CouncilLensPicker } from "./CouncilLensPicker.tsx";
-import {
-  CouncilVerdictMatrix,
-  type CouncilVerdictMatrixProps,
-  type CouncilVerdictMatrixSeatInput,
-} from "./CouncilVerdictMatrix.tsx";
+import { CouncilHeroHeader } from "./CouncilHandoffParts.tsx";
+import { CouncilVerdictMatrix, type CouncilVerdictMatrixProps } from "./CouncilVerdictMatrix.tsx";
 
 const T0_MS = Date.parse("2026-12-01T10:00:00.000Z");
 
@@ -132,7 +136,7 @@ const RUNNING_AGENT = makeAgent({
   phase: "thinking",
 });
 
-const SEATS: ReadonlyArray<CouncilVerdictMatrixSeatInput> = [
+const SEATS: ReadonlyArray<CouncilMatrixInput> = [
   { agent: CLAUDE_AGENT, reportMarkdown: CLAUDE_REPORT, structuredResult: null },
   { agent: CODEX_AGENT, reportMarkdown: CODEX_REPORT, structuredResult: null },
   { agent: GEMINI_AGENT, reportMarkdown: GEMINI_SILENT_ON_AUTH_REPORT, structuredResult: null },
@@ -152,15 +156,51 @@ describe("CouncilVerdictMatrix (View-Only V2 Observatory & Compact Matrix)", () 
       onOpenRawReport: vi.fn(),
       onCompareTopicInRaw: vi.fn(),
     };
+    const seats = overrides.seats ?? SEATS;
+    const agents = seats.map(({ agent }) => agent);
+    const matrix = overrides.matrix ?? buildCouncilMatrix(seats);
+    const scope = resolveCouncilScopeKey({
+      threadId: overrides.threadId ?? "thread-council",
+      candidateEntries: agents,
+      allAgents: agents,
+    });
+    const props: CouncilVerdictMatrixProps = {
+      threadId: "thread-council",
+      seats,
+      matrix,
+      viewMode: "observatory",
+      scopeKey: scope?.key ?? null,
+      seatVersionsByKey: new Map(
+        seats.map(({ agent, reportMarkdown, structuredResult }) => [
+          agent.key,
+          {
+            metaFp: computeSeatMetaFingerprint(agent),
+            contentHash: computeReportContentHash(reportMarkdown, undefined, structuredResult),
+          },
+        ]),
+      ),
+      rounds: [],
+      waveRoundByWaveId: new Map(),
+      isMixedWave: false,
+      allWavesSeatCount: seats.length,
+      followUpWave: null,
+      roundDelta: null,
+      currentRoundNumber: null,
+      previousRoundNumber: null,
+      workingSetCollisions: [],
+      onSelectRound: () => {},
+      onSelectAllWaves: () => {},
+      onMergeFollowUpWave: () => {},
+      onSelectResolvedTopic: () => {},
+      ...handlers,
+      ...overrides,
+    };
     act(() =>
       root.render(
-        <CouncilVerdictMatrix
-          threadId="thread-council"
-          threadTitle="Harden auth refresh"
-          seats={SEATS}
-          {...handlers}
-          {...overrides}
-        />,
+        <>
+          <CouncilHeroHeader roundSummary={matrix.roundSummary} />
+          <CouncilVerdictMatrix {...props} />
+        </>,
       ),
     );
     return handlers;
@@ -355,7 +395,7 @@ describe("CouncilVerdictMatrix (View-Only V2 Observatory & Compact Matrix)", () 
   });
 
   it("renders Full-Width Findings Matrix with inline evidence expansion, silent-helper disclosure, and SILENT ≠ PASS titles", () => {
-    const helperSeat: CouncilVerdictMatrixSeatInput = {
+    const helperSeat: CouncilMatrixInput = {
       agent: makeAgent({
         key: "seat-helper",
         subagentId: "seat-helper",
@@ -437,7 +477,7 @@ describe("CouncilVerdictMatrix (View-Only V2 Observatory & Compact Matrix)", () 
   });
 
   it("renders R1 -> R2 progression bar with resolved, persistent, and new delta pills and clickable resolved strip", () => {
-    const r1Seats: ReadonlyArray<CouncilVerdictMatrixSeatInput> = [
+    const r1Seats: ReadonlyArray<CouncilMatrixInput> = [
       {
         agent: makeAgent({ key: "r1-a", waveId: "wave-1", title: "R1 Claude" }),
         reportMarkdown:
@@ -451,7 +491,7 @@ describe("CouncilVerdictMatrix (View-Only V2 Observatory & Compact Matrix)", () 
         structuredResult: null,
       },
     ];
-    const r2Seats: ReadonlyArray<CouncilVerdictMatrixSeatInput> = [
+    const r2Seats: ReadonlyArray<CouncilMatrixInput> = [
       {
         agent: makeAgent({ key: "r2-a", waveId: "wave-2", title: "R2 Claude" }),
         reportMarkdown:
@@ -473,7 +513,7 @@ describe("CouncilVerdictMatrix (View-Only V2 Observatory & Compact Matrix)", () 
 
     render({
       seats: r2Seats,
-      precomputedMatrix: r2Matrix,
+      matrix: r2Matrix,
       rounds: [
         { waveId: "wave-1", roundNumber: 1, label: "Wave 1", seatCount: 2, active: false },
         { waveId: "wave-2", roundNumber: 2, label: "Wave 2", seatCount: 2, active: true },
@@ -594,8 +634,8 @@ describe("CouncilVerdictMatrix (View-Only V2 Observatory & Compact Matrix)", () 
     const buildFortySeats = (overrides?: {
       readonly mutate22?: boolean;
       readonly drop22?: boolean;
-    }): ReadonlyArray<CouncilVerdictMatrixSeatInput> =>
-      Array.from({ length: 40 }, (_, index): CouncilVerdictMatrixSeatInput | null => {
+    }): ReadonlyArray<CouncilMatrixInput> =>
+      Array.from({ length: 40 }, (_, index): CouncilMatrixInput | null => {
         const num = index + 1;
         const isPending = num === 40;
         if (overrides?.drop22 && num === 22) return null;
@@ -633,7 +673,7 @@ describe("CouncilVerdictMatrix (View-Only V2 Observatory & Compact Matrix)", () 
           reportMarkdown: report,
           structuredResult: null,
         };
-      }).filter((entry): entry is CouncilVerdictMatrixSeatInput => entry !== null);
+      }).filter((entry): entry is CouncilMatrixInput => entry !== null);
 
     const seats40 = buildFortySeats();
     render({ viewMode: "observatory", seats: seats40 });
@@ -704,7 +744,7 @@ describe("CouncilVerdictMatrix (View-Only V2 Observatory & Compact Matrix)", () 
   });
 
   it("isolates per-wave and cross-wave coordinates on the same thread", () => {
-    const wave1Seats: ReadonlyArray<CouncilVerdictMatrixSeatInput> = [
+    const wave1Seats: ReadonlyArray<CouncilMatrixInput> = [
       {
         agent: makeAgent({ key: "w1-a", subagentId: "w1-a", waveId: "wave-1", title: "W1 A" }),
         reportMarkdown: CLAUDE_REPORT,
@@ -716,7 +756,7 @@ describe("CouncilVerdictMatrix (View-Only V2 Observatory & Compact Matrix)", () 
         structuredResult: null,
       },
     ];
-    const wave2Seats: ReadonlyArray<CouncilVerdictMatrixSeatInput> = [
+    const wave2Seats: ReadonlyArray<CouncilMatrixInput> = [
       {
         agent: makeAgent({ key: "w2-a", subagentId: "w2-a", waveId: "wave-2", title: "W2 A" }),
         reportMarkdown: CLAUDE_REPORT,
@@ -824,8 +864,20 @@ describe("CouncilVerdictMatrix (View-Only V2 Observatory & Compact Matrix)", () 
 
     // Low-signal single-seat minors and clearances fold cleanly into the collapsed tail.
     expect(container.querySelector('[data-observatory-tail="true"]')?.textContent).toContain(
-      "4 low-signal single-seat notes collapsed",
+      "4 low-signal single-seat notes",
     );
+
+    // The tail toggle works under both filters: closed by default in Signal, open in All.
+    const tailToggle = () =>
+      container.querySelector('[data-observatory-tail="true"] .syn-obs-tail-toggle');
+    const tailRows = () => container.querySelectorAll(".syn-obs-tail-row").length;
+    expect([tailToggle()?.getAttribute("aria-expanded"), tailRows()]).toEqual(["false", 0]);
+    click(container.querySelector('[data-council-signal-filter="all"]'));
+    expect([tailToggle()?.getAttribute("aria-expanded"), tailRows()]).toEqual(["true", 4]);
+    click(tailToggle());
+    expect([tailToggle()?.getAttribute("aria-expanded"), tailRows()]).toEqual(["false", 0]);
+    click(tailToggle());
+    expect(tailRows()).toBe(4);
 
     // Failed seat chip uses '!' glyph while blocking seat chip uses '✕'.
     const failChip = container.querySelector('[data-observatory-seat-chip="seat-fail"]')!;
@@ -835,7 +887,7 @@ describe("CouncilVerdictMatrix (View-Only V2 Observatory & Compact Matrix)", () 
   });
 
   it("renders pure Serbian Cyrillic round codes (Р1/Р2) without Latin R in R1->R2 progression and Reading Desk", async () => {
-    const r1Seats: ReadonlyArray<CouncilVerdictMatrixSeatInput> = [
+    const r1Seats: ReadonlyArray<CouncilMatrixInput> = [
       {
         agent: makeAgent({ key: "r1-a", waveId: "wave-1", title: "R1 A" }),
         reportMarkdown: "## Verdict\nBLOCK\n## Blockers\n### SQL injection\nRaw query.",
@@ -847,7 +899,7 @@ describe("CouncilVerdictMatrix (View-Only V2 Observatory & Compact Matrix)", () 
         structuredResult: null,
       },
     ];
-    const r2Seats: ReadonlyArray<CouncilVerdictMatrixSeatInput> = [
+    const r2Seats: ReadonlyArray<CouncilMatrixInput> = [
       {
         agent: makeAgent({ key: "r2-a", waveId: "wave-2", title: "R2 A" }),
         reportMarkdown: "## Verdict\nBLOCK\n## Blockers\n### Auth leak\nToken logged.",
@@ -892,7 +944,7 @@ describe("CouncilVerdictMatrix (View-Only V2 Observatory & Compact Matrix)", () 
   });
 
   it("places a converging finding with a single blocker escalator in both Observatory lanes and launches multi-seat Raw Columns", () => {
-    const escalatedSeats: ReadonlyArray<CouncilVerdictMatrixSeatInput> = [
+    const escalatedSeats: ReadonlyArray<CouncilMatrixInput> = [
       {
         agent: makeAgent({ key: "s0", seatIndex: 0, title: "Opus Reviewer" }),
         reportMarkdown:

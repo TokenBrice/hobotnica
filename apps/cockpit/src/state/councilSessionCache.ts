@@ -3,6 +3,7 @@ import type { WireDelegatedStructuredResult } from "@hobotnica/contracts/cockpit
 import type { Translator } from "../i18n/index.ts";
 import { useCockpitStore } from "./cockpitStore.ts";
 import type { CouncilDigestSeat } from "./councilCompareHelpers.ts";
+import { clearParsedCouncilReports } from "./councilReport.ts";
 import type { FleetAgentEntry } from "./fleetReducer.ts";
 import { nonEmptyString } from "./valueHelpers.ts";
 
@@ -282,6 +283,7 @@ export function subscribeCouncilScopeMemory(listener: () => void): () => void {
 function resetCouncilSessionCache(): void {
   reportCache.clear();
   scopeCache.clear();
+  clearParsedCouncilReports();
   totalReportChars = 0;
   cacheGeneration += 1;
   emitScopeChange();
@@ -290,6 +292,7 @@ function resetCouncilSessionCache(): void {
 export function resetCouncilSessionCacheForTest(): void {
   reportCache.clear();
   scopeCache.clear();
+  clearParsedCouncilReports();
   totalReportChars = 0;
   cacheGeneration += 1;
   scopeListeners.clear();

@@ -2,29 +2,35 @@ import type { WireDelegatedStructuredResult } from "@hobotnica/contracts/cockpit
 
 import { getT, type Translator } from "../i18n/index.ts";
 import {
-  extractMarkdownHeadings,
-  findMatchingHeadingKey,
   formatCouncilVerdictLabel,
-  hasNegatedBlockClause,
-  hasNegatedCouncilApprovalOrPass,
-  hasSplitVerdicts,
-  isClearanceClause,
-  isNonePlaceholder,
-  normalizeCouncilNegationSample,
   parseCouncilVerdict,
   readCouncilReview,
-  stripNegatedCouncilIssues,
-  stripNegatedCouncilPositives,
   type CouncilVerdictSummary,
-  type MarkdownHeadingAnchor,
 } from "./councilCompareHelpers.ts";
+import {
+  clipWordSafe,
+  councilBucketFor,
+  firstSentence,
+  inferCouncilSeverity,
+  isPathLike,
+  normalizeHeadingKey,
+  parseCouncilReport,
+  readSeverityValue,
+  stripInlineMarkdown,
+  stripOrdinalPrefix,
+  toFileAnchor,
+  type CouncilBucketClearance,
+  type CouncilBucketKey,
+  type CouncilCellSeverity,
+  type CouncilReportItem,
+  type ParsedFileAnchor,
+} from "./councilReport.ts";
 import { resolveRecordedSeatIndex } from "./councilSessionCache.ts";
 import type { FleetAgentEntry } from "./fleetReducer.ts";
 import { resolveProviderIdentityKey, resolveProviderIdentityMeta } from "./providerOptions.ts";
-import { resolveTotalTokens } from "./subagentFormat.ts";
 import { nonEmptyString, truncatePreview } from "./valueHelpers.ts";
 
-export type CouncilCellSeverity = "blocker" | "major" | "risk" | "minor" | "note" | "pass" | "na";
+export type { CouncilCellSeverity } from "./councilReport.ts";
 export type CouncilCellStance = "raised" | "explicit_pass" | "silent";
 export type CouncilSignalKind = "converging" | "lone_high" | "lone_low" | "clearance";
 
@@ -59,7 +65,8 @@ export interface CouncilMatrixTopicRow {
 }
 
 export type CouncilSeatExceptionKind = "blocking" | "failed" | "approval" | "attention" | "none";
-export type CouncilSeatReportState = "pending" | "missing" | "ready" | "failed";
+/** `partial` seats sent only a preview or a bare verdict, so their silence says nothing. */
+export type CouncilSeatReportState = "pending" | "missing" | "partial" | "ready" | "failed";
 
 export interface CouncilMatrixSeat {
   readonly key: string;
@@ -71,10 +78,11 @@ export interface CouncilMatrixSeat {
   readonly providerColorVar: string;
   readonly modelLabel: string | null;
   readonly verdict: CouncilVerdictSummary;
-  readonly tokenCount: number | null;
   readonly exceptionKind: CouncilSeatExceptionKind;
   readonly attentionLabel: "Needs input" | "Needs secret" | "Needs You" | "Paused" | null;
   readonly reportState: CouncilSeatReportState;
+  /** The report is on its way, so the round is not settled yet even if the verdict is known. */
+  readonly isLoadingReport: boolean;
   readonly hasSubstantiveFinding: boolean;
 }
 
@@ -152,6 +160,8 @@ export interface CouncilMatrixInput {
   readonly agent: FleetAgentEntry;
   readonly reportMarkdown: string;
   readonly structuredResult: WireDelegatedStructuredResult | null;
+  /** False when `reportMarkdown` is only the truncated result preview. */
+  readonly hasFullReport?: boolean | undefined;
   readonly isLoading?: boolean | undefined;
   readonly needsOperatorAttention?: boolean | undefined;
   readonly statusCode?: string | undefined;
@@ -228,6 +238,8 @@ export function formatCouncilCellLabel(
         return t("Loading report");
       case "Seat failed":
         return t("Seat failed");
+      case "Preview only":
+        return t("Preview only");
       case "No report":
         return t("No report");
       case "Not raised":
@@ -269,39 +281,20 @@ const SEVERITY_TIER: Readonly<Record<CouncilCellSeverity, number>> = {
 const LABEL_MAX_CHARS = 96;
 const EXCERPT_MAX_CHARS = 360;
 const ITEM_MAX_CHARS = 160;
-const SNIPPET_MAX_LINES = 14;
 const MAX_ITEMS_PER_CELL = 4;
 
-interface ParsedFileAnchor {
-  readonly label: string;
-  readonly file: string;
-  readonly line: number | null;
-}
-
-interface SeatItem {
-  readonly topicLabel: string | null;
-  readonly sectionLabel?: string | null | undefined;
-  readonly fileAnchor?: ParsedFileAnchor | null | undefined;
-  readonly severity: CouncilCellSeverity;
-  readonly headline: string;
-  readonly detail: string | null;
-  readonly codeSnippet: string | null;
-  readonly sourceHeadingKey: string | null;
-}
-
-interface BucketClearance {
-  readonly label: string;
-  readonly excerpt: string;
-  readonly sourceHeadingKey: string | null;
+/** What one seat contributed, read once per distinct report. */
+interface SeatContent {
+  readonly items: ReadonlyArray<CouncilReportItem>;
+  readonly bucketClearances: ReadonlyMap<CouncilBucketKey, CouncilBucketClearance>;
+  readonly summary: string | null;
 }
 
 interface SeatAnalysis {
   readonly seat: CouncilMatrixSeat;
-  readonly agent: FleetAgentEntry;
-  readonly isPending: boolean;
-  readonly hasReport: boolean;
-  readonly items: ReadonlyArray<SeatItem>;
-  readonly bucketClearances: ReadonlyMap<BucketKey, BucketClearance>;
+  /** Why the seat cannot answer for a topic; null once its whole report was read. */
+  readonly unavailable: string | null;
+  readonly content: SeatContent | null;
   readonly summary: string | null;
 }
 
@@ -313,712 +306,47 @@ function readString(record: Readonly<Record<string, unknown>>, keys: ReadonlyArr
   for (const key of keys) {
     const value = record[key];
     if (typeof value === "string") {
-      const text = nonEmptyString(value);
-      if (text !== null) return text;
+      const trimmed = nonEmptyString(value);
+      if (trimmed !== null) return trimmed;
     }
   }
   return null;
-}
-
-function stripInline(raw: string): string {
-  return raw
-    .replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1")
-    .replace(/[*_`~]/gu, "")
-    .replace(/\s+/gu, " ")
-    .trim();
 }
 
 function clip(text: string, maxChars: number): string {
   return truncatePreview(text, maxChars) ?? "";
 }
 
-/** Word-safe clip that preserves line breaks and avoids slicing words in half. */
-function clipWordSafe(text: string, maxChars: number): string {
-  const trimmed = text.trim();
-  if (trimmed.length <= maxChars) return trimmed;
-  const budget = Math.max(1, maxChars - 1);
-  const candidate = trimmed.slice(0, budget);
-  const lastSpace = Math.max(candidate.lastIndexOf(" "), candidate.lastIndexOf("\n"));
-  const cut = lastSpace >= Math.floor(budget * 0.65) ? candidate.slice(0, lastSpace) : candidate;
-  return `${cut.replace(/[\s,;:-]+$/u, "")}…`;
-}
-
-/** Strips leading outline prefixes like "1. ", "2.1) ", or "3 - " for clean display titles. */
-function stripOrdinalPrefix(raw: string): string {
-  const cleaned = stripInline(raw);
-  const stripped = cleaned.replace(/^\d+(?:\.\d+)*[.):-]\s+/u, "").trim();
-  return stripped.length > 0 ? stripped : cleaned;
-}
-
-const FILE_ANCHOR_PATTERN =
-  /\b([A-Za-z0-9_@./-]+\.(?:tsx?|jsx?|css|scss|rs|py|go|sql|json|toml|ya?ml|md|html|sh|vue|svelte|c|cpp|h|hpp|java|rb))(?:[:#L](\d+))?/u;
-
-function extractFileAnchor(text: string): ParsedFileAnchor | null {
-  const match = FILE_ANCHOR_PATTERN.exec(text);
-  if (!match?.[1]) return null;
-  const rawPath = match[1].replace(/^\.\/+/u, "");
-  const line = match[2] ? Number(match[2]) : null;
-  const validLine = line !== null && Number.isSafeInteger(line) && line > 0 ? line : null;
-  const basename = rawPath.split("/").pop() ?? rawPath;
-  return {
-    label: validLine === null ? basename : `${basename}:${validLine}`,
-    file: basename.toLowerCase(),
-    line: validLine,
-  };
-}
-
 export function isHighCriticalitySeverity(severity: CouncilCellSeverity): boolean {
   return severity === "blocker" || severity === "major" || severity === "risk";
 }
 
-function firstSentence(text: string): string {
-  const match = /^(.+?[.!?])(?:\s|$)/u.exec(text);
-  return match?.[1] ?? text;
-}
+const structuredContents = new WeakMap<WireDelegatedStructuredResult, SeatContent>();
 
-function readSeverityValue(value: unknown): CouncilCellSeverity | null {
-  if (typeof value !== "string") return null;
-  switch (value.trim().toLowerCase()) {
-    case "blocker":
-    case "blocking":
-    case "critical":
-    case "p0":
-      return "blocker";
-    case "major":
-    case "high":
-    case "p1":
-      return "major";
-    case "risk":
-    case "warning":
-    case "medium":
-      return "risk";
-    case "minor":
-    case "nit":
-    case "low":
-    case "p2":
-      return "minor";
-    case "note":
-    case "info":
-    case "suggestion":
-      return "note";
-    case "pass":
-    case "ok":
-    case "approve":
-      return "pass";
-    default:
-      return null;
-  }
-}
-
-const NON_BLOCKING_PATTERN = /\bnon[- ]?block(?:ing|er|ers)?\b/gu;
-
-function inferCouncilSeverity(text: string): CouncilCellSeverity {
-  const sample = normalizeCouncilNegationSample(text, 600).toLowerCase();
-  const leadTag =
-    /^\W*(blocker|blocking|critical|major|risk|warning|minor|nit|note|info|pass)\b/u.exec(
-      sample,
-    )?.[1];
-  const tagged = readSeverityValue(leadTag);
-  if (tagged !== null) return tagged;
-  const cleanedNegated = stripNegatedCouncilIssues(sample);
-  const cleaned = cleanedNegated.replace(NON_BLOCKING_PATTERN, " ");
-  const negation = hasNegatedCouncilApprovalOrPass(cleaned);
-  if (negation.disapproval || negation.negatedPass) return "blocker";
-  if (/\b(?:blockers?|blocking|critical|must[- ]fix|p0|severe)\b/u.test(cleaned)) return "blocker";
-  if (
-    /\b(?:major|p1|high[- ](?:priority|severity)|significant|incorrect|broken|regression)\b/u.test(
-      cleaned,
-    )
-  ) {
-    return "major";
-  }
-  if (
-    /\b(?:risks?|risky|fragile|race condition|unsafe|data loss|memory leak|regression risk)\b/u.test(
-      cleaned,
-    )
-  ) {
-    return "risk";
-  }
-  if (/\b(?:minor|nits?|nitpick|p2|low[- ]priority|typo|cosmetic)\b/u.test(cleaned)) return "minor";
-  const positiveCleaned = stripNegatedCouncilPositives(cleaned);
-  if (
-    (cleanedNegated !== sample && positiveCleaned === cleaned) ||
-    /\b(?:lgtm|looks good|looks correct|all good|no action|passes|passed|verified)\b/u.test(
-      positiveCleaned,
-    )
-  ) {
-    return "pass";
-  }
-  return "note";
-}
-
-type HeadingRole =
-  | { readonly kind: "verdict" }
-  | { readonly kind: "summary" }
-  | { readonly kind: "generic" }
-  | { readonly kind: "bucket"; readonly severity: CouncilCellSeverity | null }
-  | { readonly kind: "topic" };
-
-const VERDICT_LEAD_WORDS = new Set(["verdict", "decision", "status"]);
-const SUMMARY_KEYS = new Set([
-  "summary",
-  "overview",
-  "tl dr",
-  "tldr",
-  "executive summary",
-  "context",
-  "scope",
-  "conclusion",
-  "assessment",
-  "overall assessment",
-  "recommendation",
-]);
-const GENERIC_SUBHEADING_KEYS = new Set([
-  "evidence",
-  "fix",
-  "suggested fix",
-  "proposed fix",
-  "details",
-  "detail",
-  "rationale",
-  "impact",
-  "reproduction",
-  "repro",
-  "example",
-  "code",
-  "why",
-]);
-const BUCKET_WORDS: Readonly<Record<string, CouncilCellSeverity>> = {
-  blocker: "blocker",
-  blockers: "blocker",
-  blocking: "blocker",
-  critical: "blocker",
-  p0: "blocker",
-  major: "major",
-  majors: "major",
-  p1: "major",
-  significant: "major",
-  risk: "risk",
-  risks: "risk",
-  concern: "risk",
-  concerns: "risk",
-  warning: "risk",
-  warnings: "risk",
-  minor: "minor",
-  minors: "minor",
-  nit: "minor",
-  nits: "minor",
-  nitpick: "minor",
-  nitpicks: "minor",
-  p2: "minor",
-  note: "note",
-  notes: "note",
-  observations: "note",
-  suggestions: "note",
-  recommendations: "note",
-  strengths: "pass",
-  positives: "pass",
-};
-const BUCKET_FILLER_WORDS = new Set([
-  "findings",
-  "finding",
-  "issues",
-  "issue",
-  "items",
-  "comments",
-  "problems",
-  "and",
-  "other",
-  "open",
-  "severity",
-  "priority",
-  "high",
-  "low",
-]);
-const NEUTRAL_BUCKET_HEAD_WORDS = new Set(["findings", "finding", "issues", "issue", "problems"]);
-
-function classifyHeading(normalizedKey: string): HeadingRole {
-  if (normalizedKey.length === 0) return { kind: "generic" };
-  const words = normalizedKey.split(" ");
-  if (VERDICT_LEAD_WORDS.has(words[0]!) || words.includes("verdict")) return { kind: "verdict" };
-  if (SUMMARY_KEYS.has(normalizedKey)) return { kind: "summary" };
-  if (GENERIC_SUBHEADING_KEYS.has(normalizedKey)) return { kind: "generic" };
-  if (normalizedKey === "high priority") return { kind: "bucket", severity: "major" };
-  if (normalizedKey === "low priority") return { kind: "bucket", severity: "minor" };
-  if (words.length <= 4) {
-    let severity: CouncilCellSeverity | null = null;
-    let allBucketWords = true;
-    let hasNeutralHead = false;
-    for (const word of words) {
-      const mapped = BUCKET_WORDS[word];
-      if (mapped !== undefined) {
-        severity ??= mapped;
-      } else if (BUCKET_FILLER_WORDS.has(word)) {
-        if (NEUTRAL_BUCKET_HEAD_WORDS.has(word)) hasNeutralHead = true;
-      } else {
-        allBucketWords = false;
-        break;
-      }
-    }
-    if (allBucketWords && (severity !== null || hasNeutralHead)) {
-      return { kind: "bucket", severity };
-    }
-  }
-  return { kind: "topic" };
-}
-
-interface FenceMarker {
-  readonly char: string;
-  readonly length: number;
-}
-
-function readFenceMarker(trimmed: string): FenceMarker | null {
-  const match = /^(`{3,}|~{3,})/u.exec(trimmed);
-  return match?.[1] ? { char: match[1][0]!, length: match[1].length } : null;
-}
-
-interface MarkdownSection {
-  readonly heading: MarkdownHeadingAnchor | null;
-  readonly lines: string[];
-}
-
-function splitMarkdownSections(markdown: string): ReadonlyArray<MarkdownSection> {
-  const sections: MarkdownSection[] = [{ heading: null, lines: [] }];
-  let fence: FenceMarker | null = null;
-  for (const line of markdown.split(/\r?\n/u)) {
-    const trimmed = line.trim();
-    const marker = readFenceMarker(trimmed);
-    const current = sections[sections.length - 1]!;
-    if (fence !== null) {
-      current.lines.push(line);
-      if (
-        marker !== null &&
-        marker.char === fence.char &&
-        marker.length >= fence.length &&
-        trimmed.slice(marker.length).trim().length === 0
-      ) {
-        fence = null;
-      }
-      continue;
-    }
-    if (marker !== null) {
-      fence = marker;
-      current.lines.push(line);
-      continue;
-    }
-    const heading = extractMarkdownHeadings(line)[0];
-    if (heading !== undefined) {
-      sections.push({ heading, lines: [] });
-    } else {
-      current.lines.push(line);
-    }
-  }
-  return sections;
-}
-
-interface SectionBody {
-  readonly prose: string;
-  readonly rawProseParagraphs: ReadonlyArray<string>;
-  readonly listItems: ReadonlyArray<string>;
-  readonly rawListItems: ReadonlyArray<string>;
-  readonly codeSnippet: string | null;
-}
-
-function readListItem(line: string): string | null {
-  if (line.length - line.trimStart().length > 2) return null;
-  const trimmed = line.trimStart();
-  const bullet = /^[-*+]\s+(.+)$/u.exec(trimmed);
-  if (bullet?.[1]) return bullet[1].trim();
-  return /^\d+[.)]\s+(.+)$/u.exec(trimmed)?.[1]?.trim() ?? null;
-}
-
-function readTableRow(trimmed: string): string | null {
-  if (!trimmed.startsWith("|")) return null;
-  const cells = trimmed
-    .slice(1, trimmed.endsWith("|") ? -1 : undefined)
-    .split("|")
-    .map((cell) => stripInline(cell))
-    .filter((cell) => cell.length > 0);
-  if (cells.every((cell) => /^:?-{2,}:?$/u.test(cell))) return null;
-  return cells.join(": ");
-}
-
-function readSectionBody(lines: ReadonlyArray<string>): SectionBody {
-  const prose: string[] = [];
-  const rawProseParagraphs: string[] = [];
-  let currentRawParagraph: string[] = [];
-  const listItems: string[] = [];
-  const rawListItems: string[] = [];
-  let codeSnippet: string | null = null;
-  let codeLines: string[] | null = null;
-  let fence: FenceMarker | null = null;
-  let tableRowIndex = 0;
-
-  const flushRawParagraph = () => {
-    if (currentRawParagraph.length === 0) return;
-    const joined = currentRawParagraph.join(" ").replace(/\s+/gu, " ").trim();
-    currentRawParagraph = [];
-    if (joined.length > 0) rawProseParagraphs.push(joined);
-  };
-
-  for (const line of lines) {
-    const trimmed = line.trim();
-    const marker = readFenceMarker(trimmed);
-    if (fence !== null) {
-      if (
-        marker !== null &&
-        marker.char === fence.char &&
-        marker.length >= fence.length &&
-        trimmed.slice(marker.length).trim().length === 0
-      ) {
-        fence = null;
-        if (codeSnippet === null && codeLines !== null && codeLines.length > 0) {
-          const clipped = codeLines.slice(0, SNIPPET_MAX_LINES);
-          if (codeLines.length > SNIPPET_MAX_LINES) clipped.push("…");
-          codeSnippet = clipped.join("\n");
-        }
-        codeLines = null;
-      } else {
-        codeLines?.push(line);
-      }
-      continue;
-    }
-    if (marker !== null) {
-      flushRawParagraph();
-      fence = marker;
-      codeLines = codeSnippet === null ? [] : null;
-      continue;
-    }
-    if (trimmed.length === 0 || /^[-*_]{3,}$/u.test(trimmed)) {
-      flushRawParagraph();
-      continue;
-    }
-    if (trimmed.startsWith("|")) {
-      flushRawParagraph();
-      tableRowIndex += 1;
-      const row = readTableRow(trimmed);
-      if (row !== null && tableRowIndex > 1) {
-        listItems.push(row);
-        rawListItems.push(row);
-      }
-      continue;
-    }
-    tableRowIndex = 0;
-    const item = readListItem(line);
-    if (item !== null) {
-      flushRawParagraph();
-      rawListItems.push(item);
-      listItems.push(stripInline(item));
-      continue;
-    }
-    if (/^\s{3,}(?:[-*+]|\d+[.)])\s/u.test(line)) continue;
-    const unquoted = trimmed.replace(/^>\s?/u, "");
-    currentRawParagraph.push(unquoted);
-    prose.push(stripInline(unquoted));
-  }
-  flushRawParagraph();
-
-  return {
-    prose: prose.join(" ").replace(/\s+/gu, " ").trim(),
-    rawProseParagraphs,
-    listItems,
-    rawListItems,
-    codeSnippet,
-  };
-}
-
-function distillExcerpt(body: SectionBody): string {
-  const parts: string[] = [];
-  if (body.prose.length > 0) parts.push(clipWordSafe(body.prose, 220));
-  for (const item of body.listItems.slice(0, 3))
-    parts.push(`- ${clipWordSafe(item, ITEM_MAX_CHARS)}`);
-  if (body.listItems.length > 3) parts.push(`+${body.listItems.length - 3} more`);
-  return clipWordSafe(parts.join("\n"), EXCERPT_MAX_CHARS);
-}
-
-function isPathLike(label: string): boolean {
-  return !/\s/u.test(label) && (/[/\\]/u.test(label) || /\.[a-z0-9]{1,6}$/iu.test(label));
-}
-
-// `**Topic**: issue`, `` `src/file.ts`: issue `` or `src/file.ts:12 - issue` leads become a topic.
-function readBulletLead(rawItem: string): {
-  readonly topic: string | null;
-  readonly severity: CouncilCellSeverity | null;
-  readonly rest: string;
-} {
-  const boldMatch = /^\*\*([^*]{2,80}?)(:?)\*\*\s*([:\-·]?)\s*(.*)$/u.exec(rawItem);
-  const bold =
-    boldMatch && (boldMatch[2] || boldMatch[3] || /^\[.+\]$/u.test(boldMatch[1] ?? ""))
-      ? [boldMatch[0], boldMatch[1], boldMatch[4]]
-      : null;
-  const code = /^`([^`]{2,120})`\s*[:\-·]\s*(.*)$/u.exec(rawItem);
-  const path = /^([\w@./-]+\.[a-z][a-z0-9]{0,5})(?::\d+)?\s*[:\-·]\s+(.*)$/iu.exec(rawItem);
-  const match = bold ?? code ?? path;
-  if (!match?.[1]) return { topic: null, severity: null, rest: stripInline(rawItem) };
-  const lead = stripInline(match[1])
-    .replace(/^\[|\]$/gu, "")
-    .replace(/:$/u, "")
-    .trim();
-  const rest = stripInline(match[2] ?? "");
-  const leadSeverity = readSeverityValue(lead);
-  if (leadSeverity !== null) return { topic: null, severity: leadSeverity, rest };
-  if (rest.length === 0) return { topic: null, severity: null, rest: lead };
-  const topic = code || path ? lead.replace(/:\d+(?::\d+)?$/u, "") : lead;
-  return { topic, severity: null, rest };
-}
-
-function readMarkdownItems(markdown: string): {
-  readonly items: ReadonlyArray<SeatItem>;
-  readonly bucketClearances: ReadonlyMap<BucketKey, BucketClearance>;
-  readonly summary: string | null;
-} {
-  const sections = splitMarkdownSections(markdown);
-  const headingCount = sections.filter((section) => section.heading !== null).length;
-  const items: SeatItem[] = [];
-  const bucketClearances = new Map<BucketKey, BucketClearance>();
-  let summary: string | null = null;
-  let bucket: {
-    readonly severity: CouncilCellSeverity | null;
-    readonly level: number;
-    readonly headingKey: string;
-  } | null = null;
-  let topic: {
-    readonly label: string;
-    readonly headingKey: string;
-    readonly level: number;
-    lines: string[];
-  } | null = null;
-  let seenHeading = false;
-
-  const flushTopic = () => {
-    if (topic === null) return;
-    const body = readSectionBody(topic.lines);
-    const cleanSectionLabel = stripOrdinalPrefix(topic.label);
-
-    // Split multi-bullet topic sections into individual findings while retaining section provenance.
-    if (body.rawListItems.length >= 2) {
-      let emittedCount = 0;
-      let sawClearanceBullet = false;
-      for (const rawItem of body.rawListItems) {
-        const lead = readBulletLead(rawItem);
-        const plain = stripInline(rawItem);
-        if (plain.length === 0) continue;
-        if (isClearanceClause(lead.rest || plain)) {
-          sawClearanceBullet = true;
-          continue;
-        }
-        const findingTitle =
-          lead.topic !== null
-            ? stripOrdinalPrefix(lead.topic)
-            : clipWordSafe(stripOrdinalPrefix(firstSentence(lead.rest || plain)), LABEL_MAX_CHARS);
-        if (findingTitle.length === 0) continue;
-        const bulletText =
-          lead.topic !== null ? `${findingTitle}: ${lead.rest}` : lead.rest || plain;
-        const severity =
-          lead.severity ??
-          (bucket?.severity === "blocker" && hasNegatedBlockClause(bulletText)
-            ? inferCouncilSeverity(bulletText)
-            : (bucket?.severity ?? inferCouncilSeverity(bulletText)));
-        const anchor = extractFileAnchor(rawItem) ?? extractFileAnchor(topic.label);
-        const headlineText = lead.rest.length > 0 ? firstSentence(lead.rest) : findingTitle;
-        items.push({
-          topicLabel: findingTitle,
-          sectionLabel: cleanSectionLabel,
-          fileAnchor: anchor,
-          severity,
-          headline: clipWordSafe(headlineText, LABEL_MAX_CHARS),
-          detail: clipWordSafe(lead.rest.length > 0 ? lead.rest : plain, EXCERPT_MAX_CHARS),
-          codeSnippet: emittedCount === 0 ? body.codeSnippet : null,
-          sourceHeadingKey: topic.headingKey || null,
-        });
-        emittedCount += 1;
-      }
-      if (emittedCount > 0) {
-        topic = null;
-        return;
-      }
-      if (sawClearanceBullet) {
-        items.push({
-          topicLabel: cleanSectionLabel,
-          fileAnchor: extractFileAnchor(topic.label),
-          severity: "pass",
-          headline: clipWordSafe(body.listItems[0] ?? cleanSectionLabel, LABEL_MAX_CHARS),
-          detail: distillExcerpt(body) || null,
-          codeSnippet: body.codeSnippet,
-          sourceHeadingKey: topic.headingKey || null,
-        });
-        topic = null;
-        return;
-      }
-    }
-
-    const lead = body.prose.length > 0 ? firstSentence(body.prose) : (body.listItems[0] ?? "");
-    const bodyText = [body.prose, ...body.listItems].filter((part) => part.length > 0).join(" ");
-    const severity =
-      bodyText.length > 0 && isClearanceClause(bodyText)
-        ? "pass"
-        : bucket?.severity === "blocker" && bodyText.length > 0 && hasNegatedBlockClause(bodyText)
-          ? inferCouncilSeverity(`${cleanSectionLabel} ${bodyText}`)
-          : (bucket?.severity ?? inferCouncilSeverity(`${cleanSectionLabel} ${bodyText}`));
-    items.push({
-      topicLabel: cleanSectionLabel,
-      fileAnchor: extractFileAnchor(`${topic.label} ${bodyText}`),
-      severity,
-      headline: clipWordSafe(lead.length > 0 ? lead : cleanSectionLabel, LABEL_MAX_CHARS),
-      detail: distillExcerpt(body) || null,
-      codeSnippet: body.codeSnippet,
-      sourceHeadingKey: topic.headingKey || null,
-    });
-    topic = null;
-  };
-
-  for (let sectionIndex = 0; sectionIndex < sections.length; sectionIndex += 1) {
-    const section = sections[sectionIndex]!;
-    const nextSection = sections[sectionIndex + 1];
-    const { heading } = section;
-    if (heading === null) {
-      const body = readSectionBody(section.lines);
-      if (body.prose.length > 0) summary = body.prose;
-      continue;
-    }
-    const isTitle = !seenHeading && heading.level === 1 && headingCount > 1;
-    seenHeading = true;
-    const role = classifyHeading(heading.normalizedKey);
-
-    if (topic !== null && heading.level > topic.level && role.kind === "generic") {
-      topic.lines.push(...section.lines);
-      continue;
-    }
-    flushTopic();
-    if (bucket !== null && heading.level <= bucket.level) bucket = null;
-
-    if (isTitle) {
-      const body = readSectionBody(section.lines);
-      if (body.prose.length > 0) summary ??= body.prose;
-      continue;
-    }
-    switch (role.kind) {
-      case "verdict":
-        continue;
-      case "summary": {
-        const body = readSectionBody(section.lines);
-        const text = body.prose || body.listItems.join(" · ");
-        if (text.length > 0) summary = text;
-        continue;
-      }
-      case "bucket": {
-        bucket = {
-          severity: role.severity,
-          level: heading.level,
-          headingKey: heading.normalizedKey,
-        };
-        const targetBucket = role.severity !== null ? bucketKeyFor(role.severity) : null;
-        const body = readSectionBody(section.lines);
-        const hasChildSubheading =
-          nextSection !== undefined &&
-          nextSection.heading !== null &&
-          nextSection.heading.level > heading.level;
-        const rawEntries =
-          body.rawListItems.length > 0 ? body.rawListItems : body.rawProseParagraphs;
-        let clearanceText: string | null = null;
-        let pushedBucketItem = false;
-        for (const rawItem of rawEntries) {
-          const lead = readBulletLead(rawItem);
-          if (lead.rest.length === 0) continue;
-          if (isClearanceClause(lead.rest)) {
-            if (lead.topic !== null) {
-              items.push({
-                topicLabel: lead.topic,
-                severity: "pass",
-                headline: clip(firstSentence(lead.rest), LABEL_MAX_CHARS),
-                detail:
-                  lead.rest.length > LABEL_MAX_CHARS ? clip(lead.rest, ITEM_MAX_CHARS * 2) : null,
-                codeSnippet: null,
-                sourceHeadingKey: heading.normalizedKey || null,
-              });
-            } else {
-              clearanceText ??= lead.rest;
-            }
-            continue;
-          }
-          if (body.rawListItems.length === 0 && hasChildSubheading && lead.rest.endsWith(":")) {
-            continue;
-          }
-          const severity =
-            lead.severity ??
-            (role.severity === "blocker" && hasNegatedBlockClause(lead.rest)
-              ? inferCouncilSeverity(lead.rest)
-              : (role.severity ?? inferCouncilSeverity(lead.rest)));
-          items.push({
-            topicLabel: lead.topic,
-            severity,
-            headline: clip(firstSentence(lead.rest), LABEL_MAX_CHARS),
-            detail: lead.rest.length > LABEL_MAX_CHARS ? clip(lead.rest, ITEM_MAX_CHARS * 2) : null,
-            codeSnippet: null,
-            sourceHeadingKey: heading.normalizedKey || null,
-          });
-          pushedBucketItem = true;
-        }
-        if (
-          clearanceText !== null &&
-          !pushedBucketItem &&
-          targetBucket !== null &&
-          !bucketClearances.has(targetBucket)
-        ) {
-          if (isNonePlaceholder(clearanceText)) {
-            bucketClearances.set(targetBucket, {
-              label: "None found",
-              excerpt: "",
-              sourceHeadingKey: heading.normalizedKey || null,
-            });
-          } else {
-            const label = clip(firstSentence(clearanceText), LABEL_MAX_CHARS);
-            bucketClearances.set(targetBucket, {
-              label,
-              excerpt:
-                clearanceText.length > LABEL_MAX_CHARS
-                  ? clip(clearanceText, EXCERPT_MAX_CHARS)
-                  : label,
-              sourceHeadingKey: heading.normalizedKey || null,
-            });
-          }
-        }
-        if (body.codeSnippet !== null && items.length > 0) {
-          const last = items[items.length - 1]!;
-          if (last.codeSnippet === null) {
-            items[items.length - 1] = { ...last, codeSnippet: body.codeSnippet };
-          }
-        }
-        continue;
-      }
-      case "generic":
-      case "topic":
-        topic = {
-          label: heading.text,
-          headingKey: heading.normalizedKey,
-          level: heading.level,
-          lines: [...section.lines],
-        };
-        continue;
-    }
-  }
-  flushTopic();
-  return { items, bucketClearances, summary };
-}
-
-function readStructuredItems(result: WireDelegatedStructuredResult | null): {
-  readonly items: ReadonlyArray<SeatItem>;
-  readonly bucketClearances: ReadonlyMap<BucketKey, BucketClearance>;
-  readonly summary: string | null;
-} | null {
+function readStructuredContent(result: WireDelegatedStructuredResult | null): SeatContent | null {
   if (result?.status !== "accepted" || !isRecord(result.value)) return null;
-  const value = result.value;
-  const findings = Array.isArray(value.findings) ? value.findings : null;
-  const sections = Array.isArray(value.sections) ? value.sections : null;
-  if (findings === null && sections === null) return null;
-  const items: SeatItem[] = [];
+  const cached = structuredContents.get(result);
+  if (cached !== undefined) return cached;
+  const { findings, sections, summary } = result.value;
+  if (!Array.isArray(findings) && !Array.isArray(sections)) return null;
+  const items: CouncilReportItem[] = [];
+  const push = (
+    raw: Readonly<Record<string, unknown>>,
+    item: Pick<
+      CouncilReportItem,
+      "topicLabel" | "fileAnchor" | "severity" | "headline" | "detail" | "text"
+    >,
+  ) =>
+    items.push({
+      ...item,
+      sectionLabel: null,
+      explicit: true,
+      structured: false,
+      codeSnippet: readString(raw, ["snippet", "codeSnippet", "code"]),
+      sourceHeadingKey: null,
+    });
 
-  for (const raw of findings ?? []) {
+  for (const raw of Array.isArray(findings) ? findings : []) {
     if (!isRecord(raw)) continue;
     const severity = readSeverityValue(raw.priority) ?? readSeverityValue(raw.severity);
     const issue = readString(raw, ["issue", "title", "summary", "message"]);
@@ -1029,64 +357,62 @@ function readStructuredItems(result: WireDelegatedStructuredResult | null): {
         ? raw.line
         : null;
     const fix = readString(raw, ["fix", "suggestion", "recommendation"]);
-    const source = file === null ? null : line === null ? file : `${file}:${line}`;
+    const source = file === null || line === null ? file : `${file}:${line}`;
     const detail = [source, fix === null ? null : `Fix: ${fix}`].filter(Boolean).join(" · ");
-    const anchor: ParsedFileAnchor | null =
-      file === null
-        ? null
-        : {
-            label: source!,
-            file: (file.split("/").pop() ?? file).toLowerCase(),
-            line,
-          };
-    items.push({
+    push(raw, {
       topicLabel: readString(raw, ["topic", "category", "area", "section", "component"]) ?? file,
-      fileAnchor: anchor,
+      fileAnchor: file === null ? null : { ...toFileAnchor(file, line), label: source! },
       severity,
       headline: clipWordSafe(issue, LABEL_MAX_CHARS),
       detail: detail.length > 0 ? clipWordSafe(`${issue} · ${detail}`, EXCERPT_MAX_CHARS) : null,
-      codeSnippet: readString(raw, ["snippet", "codeSnippet", "code"]),
-      sourceHeadingKey: null,
+      text: issue,
     });
   }
 
-  for (const raw of sections ?? []) {
+  for (const raw of Array.isArray(sections) ? sections : []) {
     if (!isRecord(raw)) continue;
     const label = readString(raw, ["title", "heading", "topic", "name"]);
     const body = readString(raw, ["body", "summary", "content", "text"]);
     if (label === null || body === null) continue;
-    const severity =
-      readSeverityValue(raw.severity) ??
-      readSeverityValue(raw.priority) ??
-      readSeverityValue(raw.verdict) ??
-      inferCouncilSeverity(`${label} ${body}`);
-    items.push({
+    const text = stripInlineMarkdown(body);
+    push(raw, {
       topicLabel: label,
-      severity,
-      headline: clip(firstSentence(stripInline(body)), LABEL_MAX_CHARS),
-      detail: clip(stripInline(body), EXCERPT_MAX_CHARS),
-      codeSnippet: readString(raw, ["snippet", "codeSnippet", "code"]),
-      sourceHeadingKey: null,
+      fileAnchor: null,
+      severity:
+        readSeverityValue(raw.severity) ??
+        readSeverityValue(raw.priority) ??
+        readSeverityValue(raw.verdict) ??
+        inferCouncilSeverity(`${label} ${body}`),
+      headline: clip(firstSentence(text), LABEL_MAX_CHARS),
+      detail: clip(text, EXCERPT_MAX_CHARS),
+      text,
     });
   }
 
-  const summary = typeof value.summary === "string" ? nonEmptyString(value.summary) : null;
-  return { items, bucketClearances: new Map(), summary };
-}
-
-function formatModelLabel(agent: FleetAgentEntry): string | null {
-  const parts = [agent.model, agent.effort].filter(
-    (part): part is string => typeof part === "string" && part.length > 0,
-  );
-  return parts.length > 0 ? parts.join(" · ") : null;
+  const content: SeatContent = {
+    items,
+    bucketClearances: new Map(),
+    summary: typeof summary === "string" ? nonEmptyString(summary) : null,
+  };
+  structuredContents.set(result, content);
+  return content;
 }
 
 function analyzeSeat(input: CouncilMatrixInput): SeatAnalysis {
-  const { agent, reportMarkdown, structuredResult } = input;
+  const { agent, structuredResult } = input;
   const review = readCouncilReview(agent.structuredVerdict, structuredResult ?? undefined);
-  const markdown = nonEmptyString(reportMarkdown);
-  const verdict = review?.verdict ?? parseCouncilVerdict(markdown);
-  const providerMeta = resolveProviderIdentityMeta(agent.providerDriver, agent.providerInstanceId);
+  const markdown = nonEmptyString(input.reportMarkdown);
+  const structured = readStructuredContent(structuredResult);
+  const isPartial =
+    input.hasFullReport === false &&
+    structured === null &&
+    (markdown !== null || review !== undefined);
+  const stated = review?.verdict ?? parseCouncilVerdict(markdown);
+  // A preview can prove a hold, but an approval read from one may hide the findings below it.
+  const verdict =
+    review === undefined && isPartial && stated.kind !== "block" && stated.kind !== "changes"
+      ? parseCouncilVerdict(null)
+      : stated;
   const attentionLabel =
     input.statusCode === "PAUSED" || agent.isPaused
       ? "Paused"
@@ -1108,17 +434,13 @@ function analyzeSeat(input: CouncilMatrixInput): SeatAnalysis {
       agent.operatorPendingActions.length > 0
         ? "Needs You"
         : null));
+  // A typed verdict stands while its report loads; text read from a preview does not.
+  const isLoadingReport = input.isLoading === true && !agent.isFailed;
   const isPending =
-    agent.isActive || input.isLoading === true || needsApproval || otherAttention !== null;
-  const structured = readStructuredItems(structuredResult);
-  const parsed =
-    structured !== null && structured.items.length > 0
-      ? structured
-      : markdown !== null
-        ? readMarkdownItems(markdown)
-        : null;
-  const hasReport =
-    !isPending && (markdown !== null || review !== undefined || structured !== null);
+    agent.isActive ||
+    needsApproval ||
+    otherAttention !== null ||
+    (isLoadingReport && review === undefined);
   const exceptionKind: CouncilSeatExceptionKind = needsApproval
     ? "approval"
     : otherAttention !== null
@@ -1132,35 +454,55 @@ function analyzeSeat(input: CouncilMatrixInput): SeatAnalysis {
     ? "failed"
     : isPending
       ? "pending"
-      : hasReport
-        ? "ready"
-        : "missing";
-  const seat: CouncilMatrixSeat = {
-    key: agent.key,
-    subagentId: agent.subagentId,
-    waveId: agent.waveId,
-    seatIndex: resolveRecordedSeatIndex(agent),
-    title: agent.title,
-    providerKey: resolveProviderIdentityKey(agent.providerDriver, agent.providerInstanceId),
-    providerColorVar: providerMeta.colorVar,
-    modelLabel: formatModelLabel(agent),
-    verdict,
-    tokenCount: resolveTotalTokens(agent.tokenUsage),
-    exceptionKind,
-    attentionLabel: otherAttention,
-    reportState,
-    hasSubstantiveFinding: exceptionKind !== "none" || reportState !== "ready",
-  };
-  const isReady = reportState === "ready";
-  const summary = review?.summary ?? structured?.summary ?? parsed?.summary ?? null;
+      : isPartial
+        ? "partial"
+        : markdown !== null || review !== undefined || structured !== null
+          ? "ready"
+          : "missing";
+  const unavailable =
+    reportState === "ready"
+      ? null
+      : needsApproval
+        ? "Needs approval"
+        : (otherAttention ??
+          (reportState === "failed"
+            ? "Seat failed"
+            : agent.isActive
+              ? "Still running"
+              : isLoadingReport
+                ? "Loading report"
+                : isPartial
+                  ? "Preview only"
+                  : "No report"));
+  const content =
+    reportState !== "ready"
+      ? null
+      : structured !== null && structured.items.length > 0
+        ? structured
+        : markdown !== null
+          ? parseCouncilReport(markdown)
+          : null;
   return {
-    seat,
-    agent,
-    isPending,
-    hasReport,
-    items: isReady ? (parsed?.items ?? []) : [],
-    bucketClearances: isReady ? (parsed?.bucketClearances ?? new Map()) : new Map(),
-    summary,
+    seat: {
+      key: agent.key,
+      subagentId: agent.subagentId,
+      waveId: agent.waveId,
+      seatIndex: resolveRecordedSeatIndex(agent),
+      title: agent.title,
+      providerKey: resolveProviderIdentityKey(agent.providerDriver, agent.providerInstanceId),
+      providerColorVar: resolveProviderIdentityMeta(agent.providerDriver, agent.providerInstanceId)
+        .colorVar,
+      modelLabel: [agent.model, agent.effort].filter(Boolean).join(" · ") || null,
+      verdict,
+      exceptionKind,
+      attentionLabel: otherAttention,
+      reportState,
+      isLoadingReport,
+      hasSubstantiveFinding: exceptionKind !== "none" || reportState !== "ready",
+    },
+    unavailable,
+    content,
+    summary: review?.summary ?? structured?.summary ?? content?.summary ?? null,
   };
 }
 
@@ -1168,160 +510,153 @@ function stemWord(word: string): string {
   return word.length > 3 && word.endsWith("s") && !word.endsWith("ss") ? word.slice(0, -1) : word;
 }
 
-// findMatchingHeadingKey also accepts a shared first word; demand real overlap before merging rows.
-function isConfidentAlignment(left: string, right: string): boolean {
-  if (left === right || left.startsWith(right) || right.startsWith(left)) return true;
-  const leftStems = left.split(" ").map(stemWord);
-  const rightStems = new Set(right.split(" ").map(stemWord));
-  const shared = leftStems.filter((stem) => rightStems.has(stem)).length;
-  if (shared >= Math.min(2, leftStems.length, rightStems.size)) return true;
-  const overlap = tokenSetOverlap(tokenizeDeltaText(left), tokenizeDeltaText(right));
-  return overlap.jaccard >= 0.5 || (overlap.intersection >= 2 && overlap.overlapCoeff >= 0.5);
-}
-
-interface RowAccumulator {
+interface TopicRow {
   readonly key: string;
   readonly label: string;
   sectionLabel: string | null;
   fileAnchor: ParsedFileAnchor | null;
   readonly tokens: ReadonlySet<string>;
-  readonly order: number;
-  readonly itemsBySeat: Map<string, SeatItem[]>;
+  readonly itemsBySeat: Map<string, CouncilReportItem[]>;
 }
 
 const FILE_LINE_PROXIMITY_THRESHOLD = 25;
 
-function anchorsMatchConservatively(
-  left: ParsedFileAnchor | null | undefined,
-  right: ParsedFileAnchor | null | undefined,
-  leftTokens: ReadonlySet<string>,
-  rightTokens: ReadonlySet<string>,
-): boolean {
-  if (!left || !right || left.file !== right.file) return false;
-  if (
-    left.line !== null &&
-    right.line !== null &&
-    Math.abs(left.line - right.line) <= FILE_LINE_PROXIMITY_THRESHOLD
-  ) {
-    return true;
-  }
-  return tokenSetOverlap(leftTokens, rightTokens).intersection >= 1;
-}
-
+/**
+ * Aligns findings across seats. Rows are indexed by file and by title token, so an item is only
+ * compared with rows it shares evidence with instead of with every row in the round.
+ */
 class TopicAligner {
-  readonly anchors: MarkdownHeadingAnchor[] = [];
-  readonly rows = new Map<string, RowAccumulator>();
+  readonly rows = new Map<string, TopicRow>();
+  private readonly rowsByFile = new Map<string, Set<TopicRow>>();
+  private readonly rowsByToken = new Map<string, TopicRow[]>();
 
-  add(seatKey: string, label: string, item: SeatItem): void {
-    const cleanLabel = stripOrdinalPrefix(label) || label;
-    const itemTokens = tokenizeDeltaText(`${cleanLabel} ${item.headline}`);
-    const key = this.resolveKey(seatKey, cleanLabel, item.fileAnchor ?? null, itemTokens);
-    const row = this.rows.get(key)!;
-    if (
-      row.sectionLabel === null &&
-      item.sectionLabel &&
-      item.sectionLabel.toLowerCase() !== row.label.toLowerCase()
-    ) {
-      row.sectionLabel = item.sectionLabel;
+  add(seatKey: string, rawLabel: string, item: CouncilReportItem): void {
+    const label = stripOrdinalPrefix(rawLabel) || rawLabel;
+    const row = this.resolveRow(seatKey, label, item);
+    if (item.sectionLabel && item.sectionLabel.toLowerCase() !== row.label.toLowerCase()) {
+      row.sectionLabel ??= item.sectionLabel;
     }
-    if (row.fileAnchor === null && item.fileAnchor) {
-      row.fileAnchor = item.fileAnchor;
-    } else if (
-      row.fileAnchor !== null &&
-      row.fileAnchor.line === null &&
-      item.fileAnchor?.line !== null &&
-      item.fileAnchor?.file === row.fileAnchor.file
+    const { fileAnchor } = item;
+    if (
+      fileAnchor !== null &&
+      (row.fileAnchor === null ||
+        (row.fileAnchor.line === null && row.fileAnchor.file === fileAnchor.file))
     ) {
-      row.fileAnchor = item.fileAnchor;
+      row.fileAnchor = fileAnchor;
+      const inFile = this.rowsByFile.get(fileAnchor.file);
+      if (inFile) inFile.add(row);
+      else this.rowsByFile.set(fileAnchor.file, new Set([row]));
     }
     const existing = row.itemsBySeat.get(seatKey);
     if (existing) existing.push(item);
     else row.itemsBySeat.set(seatKey, [item]);
   }
 
-  private resolveKey(
+  private resolveRow(seatKey: string, label: string, item: CouncilReportItem): TopicRow {
+    const itemTokens = tokenizeDeltaText(`${label} ${item.headline}`);
+    const normalized = isPathLike(label) ? "" : normalizeHeadingKey(label);
+    if (normalized.length === 0) {
+      const key = `${isPathLike(label) ? "file" : "topic"}:${label.toLowerCase()}`;
+      return this.rows.get(key) ?? this.createRow(key, label, itemTokens);
+    }
+    const labelTokens = tokenizeDeltaText(normalized);
+    return (
+      this.rows.get(normalized) ??
+      this.findByTitle(seatKey, normalized, labelTokens, item.fileAnchor, true) ??
+      this.findByFile(seatKey, item.fileAnchor, itemTokens) ??
+      this.findByTitle(seatKey, normalized, labelTokens, item.fileAnchor, false) ??
+      this.createRow(normalized, label, labelTokens)
+    );
+  }
+
+  /** A seat's own findings stay apart: only an identical title merges them. */
+  private findByTitle(
     seatKey: string,
-    label: string,
-    fileAnchor: ParsedFileAnchor | null,
-    itemTokens: ReadonlySet<string>,
-  ): string {
-    if (isPathLike(label)) {
-      const key = `file:${label.toLowerCase()}`;
-      this.ensureRow(key, label, fileAnchor, itemTokens);
-      return key;
-    }
-    const parsed = extractMarkdownHeadings(`## ${label}`)[0];
-    if (parsed === undefined || parsed.normalizedKey.length === 0) {
-      const key = `topic:${label.toLowerCase()}`;
-      this.ensureRow(key, label, fileAnchor, itemTokens);
-      return key;
-    }
-    for (const anchor of this.anchors) {
-      const matched = findMatchingHeadingKey([anchor], parsed.normalizedKey);
-      if (matched !== null && isConfidentAlignment(matched, parsed.normalizedKey)) return matched;
-    }
-    // Cross-seat clustering: prefer file:line anchor overlap, then conservative token overlap.
-    const labelTokens = tokenizeDeltaText(parsed.normalizedKey);
-    let bestKey: string | null = null;
-    let bestScore = 0;
-    for (const row of this.rows.values()) {
-      if (row.itemsBySeat.has(seatKey)) continue;
-      if (anchorsMatchConservatively(fileAnchor, row.fileAnchor, itemTokens, row.tokens)) {
-        return row.key;
-      }
-      const titleScore = findingMatchScore(labelTokens, row.tokens);
-      if (titleScore >= 0.5 && titleScore > bestScore) {
-        bestScore = titleScore;
-        bestKey = row.key;
-      }
-    }
-    if (bestKey !== null) return bestKey;
-
-    const displayLabel = stripOrdinalPrefix(parsed.text);
-    this.anchors.push(parsed);
-    this.ensureRow(parsed.normalizedKey, displayLabel, fileAnchor, labelTokens);
-    return parsed.normalizedKey;
-  }
-
-  private ensureRow(
     key: string,
-    label: string,
-    fileAnchor: ParsedFileAnchor | null,
     tokens: ReadonlySet<string>,
-  ): void {
-    if (!this.rows.has(key)) {
-      this.rows.set(key, {
-        key,
-        label,
-        sectionLabel: null,
-        fileAnchor,
-        tokens,
-        order: this.rows.size,
-        itemsBySeat: new Map(),
-      });
+    anchor: ParsedFileAnchor | null,
+    confidentOnly: boolean,
+  ): TopicRow | null {
+    const sharedByRow = new Map<TopicRow, number>();
+    for (const token of tokens) {
+      for (const row of this.rowsByToken.get(token) ?? []) {
+        if (!row.itemsBySeat.has(seatKey)) sharedByRow.set(row, (sharedByRow.get(row) ?? 0) + 1);
+      }
     }
+    let best: TopicRow | null = null;
+    let bestScore = 0;
+    for (const [row, shared] of sharedByRow) {
+      const jaccard = shared / (tokens.size + row.tokens.size - shared);
+      const containment = shared / Math.min(tokens.size, row.tokens.size);
+      const isElsewhere =
+        anchor !== null && row.fileAnchor !== null && anchor.file !== row.fileAnchor.file;
+      const matches = isElsewhere
+        ? jaccard >= 0.6
+        : jaccard >= 0.5 ||
+          row.key.startsWith(`${key} `) ||
+          key.startsWith(`${row.key} `) ||
+          (!confidentOnly && shared >= 2 && containment >= 0.5);
+      const score = Math.max(jaccard, confidentOnly ? 0 : containment);
+      if (matches && score > bestScore) {
+        best = row;
+        bestScore = score;
+      }
+    }
+    return best;
+  }
+
+  private findByFile(
+    seatKey: string,
+    anchor: ParsedFileAnchor | null,
+    tokens: ReadonlySet<string>,
+  ): TopicRow | null {
+    if (anchor === null) return null;
+    let best: TopicRow | null = null;
+    let bestScore = 0;
+    for (const row of this.rowsByFile.get(anchor.file) ?? []) {
+      if (row.itemsBySeat.has(seatKey)) continue;
+      const { intersection } = tokenSetOverlap(tokens, row.tokens);
+      const distance =
+        anchor.line === null || row.fileAnchor!.line === null
+          ? null
+          : Math.abs(anchor.line - row.fileAnchor!.line);
+      const isNear = distance !== null && distance <= FILE_LINE_PROXIMITY_THRESHOLD;
+      // Known lines far apart are usually different findings, so ask for more shared wording.
+      if (!isNear && intersection < (distance === null ? 1 : 2)) continue;
+      const score = intersection + (isNear ? 2 - distance / FILE_LINE_PROXIMITY_THRESHOLD : 0);
+      if (score > bestScore) {
+        best = row;
+        bestScore = score;
+      }
+    }
+    return best;
+  }
+
+  private createRow(key: string, label: string, tokens: ReadonlySet<string>): TopicRow {
+    const row: TopicRow = {
+      key,
+      label,
+      sectionLabel: null,
+      fileAnchor: null,
+      tokens,
+      itemsBySeat: new Map(),
+    };
+    this.rows.set(key, row);
+    for (const token of tokens) {
+      const rows = this.rowsByToken.get(token);
+      if (rows) rows.push(row);
+      else this.rowsByToken.set(token, [row]);
+    }
+    return row;
   }
 }
 
-const BUCKET_ROWS = [
-  { key: "bucket:blockers", label: "Blockers", severities: ["blocker"] },
-  { key: "bucket:majors", label: "Major Findings", severities: ["major"] },
-  { key: "bucket:minor-risks", label: "Minor & Risks", severities: ["risk", "minor", "note"] },
-  { key: "bucket:summary", label: "Summary", severities: ["pass"] },
-] as const satisfies ReadonlyArray<{
-  readonly key: string;
-  readonly label: string;
-  readonly severities: ReadonlyArray<CouncilCellSeverity>;
-}>;
-
-type BucketKey = (typeof BUCKET_ROWS)[number]["key"];
-
-function bucketKeyFor(severity: CouncilCellSeverity): BucketKey {
-  return (
-    BUCKET_ROWS.find((row) => (row.severities as ReadonlyArray<string>).includes(severity))?.key ??
-    "bucket:minor-risks"
-  );
-}
+const BUCKET_ROWS: ReadonlyArray<{ readonly key: CouncilBucketKey; readonly label: string }> = [
+  { key: "bucket:blockers", label: "Blockers" },
+  { key: "bucket:majors", label: "Major Findings" },
+  { key: "bucket:minor-risks", label: "Minor & Risks" },
+  { key: "bucket:summary", label: "Summary" },
+];
 
 function verdictSeverity(verdict: CouncilVerdictSummary): CouncilCellSeverity {
   switch (verdict.kind) {
@@ -1338,55 +673,45 @@ function verdictSeverity(verdict: CouncilVerdictSummary): CouncilCellSeverity {
   }
 }
 
-function strongestItem(items: ReadonlyArray<SeatItem>): SeatItem {
-  return items.reduce((best, item) =>
-    councilSeverityRank(item.severity) < councilSeverityRank(best.severity) ? item : best,
-  );
-}
-
 function buildCellFromItems(
   seatKey: string,
   rowKey: string,
-  items: ReadonlyArray<SeatItem>,
+  items: ReadonlyArray<CouncilReportItem>,
   prefixTopic: boolean,
 ): CouncilMatrixCell {
   const ordered = items.toSorted(
     (left, right) => councilSeverityRank(left.severity) - councilSeverityRank(right.severity),
   );
-  const top = strongestItem(ordered);
-  const describe = (item: SeatItem) =>
-    prefixTopic && item.topicLabel !== null
-      ? `${item.topicLabel}: ${item.headline}`
-      : item.headline;
-  const excerpt =
-    ordered.length === 1
-      ? (top.detail ?? describe(top))
-      : [
-          ...ordered
-            .slice(0, MAX_ITEMS_PER_CELL)
-            .map((item) => `- ${clip(describe(item), ITEM_MAX_CHARS)}`),
-          ...(ordered.length > MAX_ITEMS_PER_CELL
-            ? [`+${ordered.length - MAX_ITEMS_PER_CELL} more`]
-            : []),
-        ].join("\n");
+  const top = ordered[0]!;
+  const describe = ({ topicLabel, headline }: CouncilReportItem) =>
+    prefixTopic && topicLabel !== null && topicLabel !== headline
+      ? `${topicLabel}: ${headline}`
+      : headline;
+  const listed = ordered
+    .slice(0, MAX_ITEMS_PER_CELL)
+    .map((item) => `- ${clip(describe(item), ITEM_MAX_CHARS)}`);
+  if (ordered.length > MAX_ITEMS_PER_CELL) {
+    listed.push(`+${ordered.length - MAX_ITEMS_PER_CELL} more`);
+  }
   return {
     seatKey,
     severity: top.severity,
     stance: stanceForSeverity(top.severity),
     label: clipWordSafe(describe(top), LABEL_MAX_CHARS),
-    excerpt: clipWordSafe(excerpt, EXCERPT_MAX_CHARS),
+    excerpt:
+      ordered.length === 1
+        ? (top.detail ?? describe(top))
+        : clipWordSafe(listed.join("\n"), EXCERPT_MAX_CHARS),
     codeSnippet: ordered.find((item) => item.codeSnippet !== null)?.codeSnippet ?? null,
     findingId: `${seatKey}::${rowKey}`,
     sourceHeadingKey:
-      top.sourceHeadingKey ??
-      ordered.find((item) => item.sourceHeadingKey !== null)?.sourceHeadingKey ??
-      null,
-    findingLabels: ordered.map((item) => describe(item)),
+      ordered.find((item) => item.sourceHeadingKey !== null)?.sourceHeadingKey ?? null,
+    findingLabels: ordered.map(describe),
   };
 }
 
-function buildEmptyCell(
-  analysis: SeatAnalysis,
+function buildPlainCell(
+  seatKey: string,
   rowKey: string,
   severity: CouncilCellSeverity,
   label: string,
@@ -1394,25 +719,15 @@ function buildEmptyCell(
   sourceHeadingKey: string | null = null,
 ): CouncilMatrixCell {
   return {
-    seatKey: analysis.seat.key,
+    seatKey,
     severity,
     stance: stanceForSeverity(severity),
     label,
     excerpt,
     codeSnippet: null,
-    findingId: `${analysis.seat.key}::${rowKey}`,
+    findingId: `${seatKey}::${rowKey}`,
     sourceHeadingKey,
   };
-}
-
-function unavailableLabel(analysis: SeatAnalysis): string | null {
-  if (analysis.seat.reportState === "ready") return null;
-  if (analysis.seat.exceptionKind === "approval") return "Needs approval";
-  if (analysis.seat.attentionLabel) return analysis.seat.attentionLabel;
-  if (analysis.seat.reportState === "failed") return "Seat failed";
-  if (analysis.agent.isActive) return "Still running";
-  if (analysis.isPending) return "Loading report";
-  return "No report";
 }
 
 function finalizeRow(
@@ -1508,207 +823,190 @@ export function buildCouncilMatrix(
   inputs: ReadonlyArray<CouncilMatrixInput>,
   options?: BuildCouncilMatrixOptions,
 ): CouncilMatrixData {
-  const analyses = inputs.map(analyzeSeat);
-  const seats = analyses.map((analysis) => analysis.seat);
-  const reporting = analyses.filter((analysis) => analysis.seat.reportState === "ready");
+  return createCouncilMatrixBuilder()(inputs, options);
+}
+
+/**
+ * Returns a builder that hands back the previous matrix, by identity, until something the matrix
+ * shows changes. Token, duration and phase ticks therefore cost one comparison per seat.
+ */
+export function createCouncilMatrixBuilder(): typeof buildCouncilMatrix {
+  let analyses: ReadonlyArray<SeatAnalysis> = [];
+  let signatures: ReadonlyArray<string> = [];
+  let matrix: CouncilMatrixData | null = null;
+  let unresolvedSeatCount = 0;
+  return (inputs, options) => {
+    const nextUnresolved = Math.max(0, Math.trunc(options?.unresolvedSeatCount ?? 0));
+    const next = inputs.map(analyzeSeat);
+    const nextSignatures = next.map(({ seat, unavailable, summary }) =>
+      JSON.stringify([seat, unavailable, summary]),
+    );
+    if (
+      matrix !== null &&
+      nextUnresolved === unresolvedSeatCount &&
+      next.length === analyses.length &&
+      next.every(
+        (analysis, index) =>
+          analysis.content === analyses[index]!.content &&
+          nextSignatures[index] === signatures[index],
+      )
+    ) {
+      return matrix;
+    }
+    analyses = next;
+    signatures = nextSignatures;
+    unresolvedSeatCount = nextUnresolved;
+    matrix = assembleMatrix(next, nextUnresolved);
+    return matrix;
+  };
+}
+
+function assembleMatrix(
+  analyses: ReadonlyArray<SeatAnalysis>,
+  unresolvedSeatCount: number,
+): CouncilMatrixData {
+  const reporting = analyses.filter((analysis) => analysis.unavailable === null);
   const reportingSeatKeys = new Set(reporting.map((analysis) => analysis.seat.key));
-  const unresolvedSeatCount = Math.max(0, Math.trunc(options?.unresolvedSeatCount ?? 0));
 
   const aligner = new TopicAligner();
-  for (const analysis of reporting) {
-    for (const item of analysis.items) {
-      if (item.topicLabel !== null) aligner.add(analysis.seat.key, item.topicLabel, item);
+  for (const { seat, content } of reporting) {
+    for (const item of content?.items ?? []) {
+      if (item.topicLabel !== null) aligner.add(seat.key, item.topicLabel, item);
     }
   }
   const topicRows = [...aligner.rows.values()];
-  const anyShared = topicRows.some((row) => row.itemsBySeat.size >= 2);
-  const bucketMode = topicRows.length === 0 || (reporting.length >= 2 && !anyShared);
+  // Generic section titles that no two seats share say less than severity buckets do, but folding
+  // named findings into a bucket would fake agreement between unrelated issues.
+  const bucketMode =
+    topicRows.length === 0 ||
+    (reporting.length >= 2 &&
+      !topicRows.some((row) => row.itemsBySeat.size >= 2) &&
+      !reporting.some(({ content }) => content?.items.some((item) => item.structured)));
 
-  type FinalRow = ReturnType<typeof finalizeRow>;
-  const finalRows: FinalRow[] = [];
-
+  const finalRows: Array<ReturnType<typeof finalizeRow>> = [];
   if (!bucketMode) {
-    const built = topicRows.map((row) => {
-      const cells = analyses.map((analysis) => {
-        const unavailable = unavailableLabel(analysis);
-        if (unavailable !== null) return buildEmptyCell(analysis, row.key, "na", unavailable);
-        const items = row.itemsBySeat.get(analysis.seat.key);
+    for (const row of topicRows) {
+      const cells = analyses.map(({ seat, unavailable }) => {
+        const items = row.itemsBySeat.get(seat.key);
         return items
-          ? buildCellFromItems(analysis.seat.key, row.key, items, false)
-          : buildEmptyCell(analysis, row.key, "na", "Not raised");
+          ? buildCellFromItems(seat.key, row.key, items, false)
+          : buildPlainCell(seat.key, row.key, "na", unavailable ?? "Not raised");
       });
-      return {
-        row,
-        final: finalizeRow(row.key, row.label, cells, reportingSeatKeys, {
+      finalRows.push(
+        finalizeRow(row.key, row.label, cells, reportingSeatKeys, {
           sectionLabel: row.sectionLabel,
           fileAnchor: row.fileAnchor?.label ?? null,
         }),
-      };
-    });
-    built.sort(
-      (left, right) =>
-        councilSeverityRank(left.final.highestSeverity) -
-          councilSeverityRank(right.final.highestSeverity) ||
-        Number(right.final.hasDivergence) - Number(left.final.hasDivergence) ||
-        right.final.coverage - left.final.coverage ||
-        left.row.order - right.row.order,
-    );
-    finalRows.push(...built.map(({ final }) => final));
-  }
-
-  const bucketItems = new Map<string, Map<BucketKey, SeatItem[]>>();
-  for (const analysis of reporting) {
-    const byBucket = new Map<BucketKey, SeatItem[]>();
-    for (const item of analysis.items) {
-      if (!bucketMode && item.topicLabel !== null) continue;
-      const key = bucketKeyFor(item.severity);
-      const list = byBucket.get(key);
-      if (list) list.push(item);
-      else byBucket.set(key, [item]);
+      );
     }
-    bucketItems.set(analysis.seat.key, byBucket);
+    finalRows.sort(
+      (left, right) =>
+        councilSeverityRank(left.highestSeverity) - councilSeverityRank(right.highestSeverity) ||
+        Number(right.hasDivergence) - Number(left.hasDivergence) ||
+        right.coverage - left.coverage,
+    );
   }
 
+  const itemsInBucket = (content: SeatContent | null, bucket: CouncilBucketKey) =>
+    (content?.items ?? []).filter(
+      (item) =>
+        (bucketMode || item.topicLabel === null) && councilBucketFor(item.severity) === bucket,
+    );
   for (const bucket of BUCKET_ROWS) {
     const isSummary = bucket.key === "bucket:summary";
-    const hasContent = reporting.some(
-      (analysis) => (bucketItems.get(analysis.seat.key)?.get(bucket.key)?.length ?? 0) > 0,
-    );
-    const include = bucketMode ? reporting.length > 0 : hasContent && !isSummary;
+    const include = bucketMode
+      ? reporting.length > 0
+      : !isSummary &&
+        reporting.some(({ content }) => itemsInBucket(content, bucket.key).length > 0);
     if (!include) continue;
-    const cells = analyses.map((analysis) => {
-      const unavailable = unavailableLabel(analysis);
-      if (unavailable !== null) return buildEmptyCell(analysis, bucket.key, "na", unavailable);
-      const items = bucketItems.get(analysis.seat.key)?.get(bucket.key) ?? [];
-      if (isSummary) {
-        const severity = verdictSeverity(analysis.seat.verdict);
-        const text = analysis.summary ?? items.map((item) => item.headline).join(" · ");
-        return {
-          seatKey: analysis.seat.key,
-          severity,
-          stance: stanceForSeverity(severity),
-          label: analysis.seat.verdict.label,
-          excerpt: clip(text, EXCERPT_MAX_CHARS),
-          codeSnippet: null,
-          findingId: `${analysis.seat.key}::${bucket.key}`,
-        };
-      }
-      if (items.length > 0) {
-        return buildCellFromItems(analysis.seat.key, bucket.key, items, true);
-      }
-      const clearance = bucketMode ? analysis.bucketClearances.get(bucket.key) : undefined;
-      if (clearance !== undefined) {
-        return buildEmptyCell(
-          analysis,
+    const cells = analyses.map(({ seat, unavailable, content, summary }) => {
+      const items = itemsInBucket(content, bucket.key);
+      const hasVerdict =
+        unavailable === null || (seat.reportState === "partial" && seat.verdict.kind !== "neutral");
+      if (isSummary && hasVerdict) {
+        const text = summary ?? items.map((item) => item.headline).join(" · ");
+        return buildPlainCell(
+          seat.key,
           bucket.key,
-          "pass",
-          clearance.label,
-          clearance.excerpt,
-          clearance.sourceHeadingKey,
+          verdictSeverity(seat.verdict),
+          seat.verdict.label,
+          clip(text, EXCERPT_MAX_CHARS),
         );
       }
-      return buildEmptyCell(analysis, bucket.key, "na", "Not raised");
+      if (items.length > 0) return buildCellFromItems(seat.key, bucket.key, items, true);
+      const clearance = bucketMode ? content?.bucketClearances.get(bucket.key) : undefined;
+      return clearance === undefined
+        ? buildPlainCell(seat.key, bucket.key, "na", unavailable ?? "Not raised")
+        : buildPlainCell(
+            seat.key,
+            bucket.key,
+            "pass",
+            clearance.label,
+            clearance.excerpt,
+            clearance.sourceHeadingKey,
+          );
     });
     finalRows.push(finalizeRow(bucket.key, bucket.label, cells, reportingSeatKeys));
   }
 
-  const digestSeats = reporting.map((analysis) => ({
-    entry: analysis.agent,
-    verdict: analysis.seat.verdict,
-    markdown: "",
-  }));
-  const judged = reporting.filter((analysis) => analysis.seat.verdict.kind !== "neutral");
   const scoredRows = finalRows.filter((row) => row.coverage > 0);
   let alignedPercent = 0;
-  if (reporting.length >= 2) {
-    if (scoredRows.length > 0) {
-      const mean = scoredRows.reduce((sum, row) => sum + row.agreement, 0) / scoredRows.length;
-      alignedPercent = Math.round(mean * 100);
-    } else if (judged.length >= 2) {
-      const counts = new Map<string, number>();
-      for (const analysis of judged) {
-        counts.set(analysis.seat.verdict.kind, (counts.get(analysis.seat.verdict.kind) ?? 0) + 1);
-      }
-      alignedPercent = Math.round((Math.max(...counts.values()) / reporting.length) * 100);
-    }
+  if (reporting.length >= 2 && scoredRows.length > 0) {
+    const mean = scoredRows.reduce((sum, row) => sum + row.agreement, 0) / scoredRows.length;
+    alignedPercent = Math.min(100, Math.max(0, Math.round(mean * 100)));
   }
 
   const substantiveSeatKeys = new Set<string>();
   for (const row of finalRows) {
-    if (row.topicKey === "bucket:summary") continue;
-    for (const [seatKey, cell] of Object.entries(row.cellsBySeatKey)) {
-      if (cell.stance !== "silent") substantiveSeatKeys.add(seatKey);
+    if (row.topicKey === "bucket:summary" || row.coverage === 0) continue;
+    for (const { key } of reporting.map(({ seat }) => seat)) {
+      if (row.cellsBySeatKey[key]!.stance !== "silent") substantiveSeatKeys.add(key);
     }
   }
-  const resolvedSeats: CouncilMatrixSeat[] = seats.map((seat) => ({
-    ...seat,
-    hasSubstantiveFinding: seat.hasSubstantiveFinding || substantiveSeatKeys.has(seat.key),
-  }));
-  const activeReadySeatCount =
-    resolvedSeats.filter((seat) => seat.reportState === "ready" && seat.hasSubstantiveFinding)
-      .length || reportingSeatKeys.size;
-
-  const rows: CouncilMatrixTopicRow[] = finalRows.map(
-    ({
-      topicKey,
-      topicLabel,
-      sectionLabel,
-      fileAnchor,
-      hasDivergence,
-      highestSeverity,
-      raisedCount,
-      explicitPassCount,
-      silentCount,
-      signalKind,
-      isLoneHighCrit,
-      uniqueEscalationSeatKey,
-      hasSeveritySplit,
-      cellsBySeatKey,
-    }) => ({
-      topicKey,
-      topicLabel,
-      sectionLabel,
-      fileAnchor,
-      hasDivergence,
-      highestSeverity,
-      raisedCount,
-      explicitPassCount,
-      silentCount,
-      activeSeatCount: activeReadySeatCount,
-      signalKind,
-      isLoneHighCrit,
-      uniqueEscalationSeatKey,
-      hasSeveritySplit,
-      cellsBySeatKey,
+  const seats = analyses.map(({ seat }) =>
+    substantiveSeatKeys.has(seat.key) ? { ...seat, hasSubstantiveFinding: true } : seat,
+  );
+  const activeSeatCount =
+    seats.filter((seat) => seat.reportState === "ready" && seat.hasSubstantiveFinding).length ||
+    reportingSeatKeys.size;
+  const rows = finalRows.map(
+    ({ agreement: _agreement, coverage: _coverage, ...row }): CouncilMatrixTopicRow => ({
+      ...row,
+      activeSeatCount,
     }),
   );
 
-  const clampedAlignedPercent = Math.min(100, Math.max(0, alignedPercent));
-  const splitVerdict = hasSplitVerdicts(digestSeats);
+  const splitVerdict =
+    seats.some((seat) => hasCountedVerdict(seat) && seat.verdict.kind === "approve") &&
+    seats.some((seat) => hasCountedVerdict(seat) && /^(?:block|changes)$/u.test(seat.verdict.kind));
   const blockerCount = rows.filter(
     (row) => row.topicKey !== "bucket:summary" && row.highestSeverity === "blocker",
   ).length;
   const divergenceCount = rows.filter((row) => row.hasDivergence).length;
   const roundSummary = buildCouncilRoundSummary({
-    seats: resolvedSeats,
+    seats,
     rows,
     reportingSeatKeys,
-    alignedPercent: clampedAlignedPercent,
+    alignedPercent,
     splitVerdict,
     blockerCount,
     divergenceCount,
     unresolvedSeatCount,
   });
-
   return {
-    seats: resolvedSeats,
+    seats,
     rows,
-    alignedPercent: clampedAlignedPercent,
+    alignedPercent,
     splitVerdict,
     blockerCount,
     divergenceCount,
     roundSummary,
   };
+}
+
+/** Partial seats still vote: analyzeSeat already dropped any approval read from a preview. */
+function hasCountedVerdict(seat: CouncilMatrixSeat): boolean {
+  return seat.reportState === "ready" || seat.reportState === "partial";
 }
 
 function buildCouncilRoundSummary(input: {
@@ -1750,11 +1048,10 @@ function buildCouncilRoundSummary(input: {
       failed += 1;
       continue;
     }
-    if (seat.reportState === "missing") {
-      missing += 1;
-      continue;
-    }
-    ready += 1;
+    if (seat.reportState === "ready") ready += 1;
+    else if (seat.isLoadingReport) pending += 1;
+    else missing += 1;
+    if (!hasCountedVerdict(seat)) continue;
     switch (seat.verdict.kind) {
       case "approve":
         approve += 1;
@@ -1789,7 +1086,7 @@ function buildCouncilRoundSummary(input: {
   if (ready >= 2) {
     const blockingReadySeats = seats.filter(
       (seat) =>
-        seat.reportState === "ready" &&
+        hasCountedVerdict(seat) &&
         (seat.verdict.kind === "block" ||
           seat.verdict.blockersCount > 0 ||
           seat.exceptionKind === "blocking"),
@@ -2191,10 +1488,24 @@ export function computeCouncilRoundDelta(
     readonly score: number;
   }> = [];
 
+  const prevByToken = new Map<string, number[]>();
+  prevFindings.forEach((item, prevIndex) => {
+    if (matchedPrev.has(prevIndex)) return;
+    for (const token of new Set([...item.topicTokens, ...item.contentTokens])) {
+      const list = prevByToken.get(token);
+      if (list) list.push(prevIndex);
+      else prevByToken.set(token, [prevIndex]);
+    }
+  });
   currFindings.forEach((currItem, currIndex) => {
     if (matchedCurr.has(currIndex)) return;
-    prevFindings.forEach((prevItem, prevIndex) => {
-      if (matchedPrev.has(prevIndex)) return;
+    const related = new Set(
+      [...currItem.topicTokens, ...currItem.contentTokens].flatMap(
+        (token) => prevByToken.get(token) ?? [],
+      ),
+    );
+    related.forEach((prevIndex) => {
+      const prevItem = prevFindings[prevIndex]!;
       let score = 0;
       if (!currItem.isBucket && !prevItem.isBucket) {
         const { jaccard } = tokenSetOverlap(currItem.topicTokens, prevItem.topicTokens);
@@ -2220,6 +1531,10 @@ export function computeCouncilRoundDelta(
     matchedCurr.add(candidate.currIndex);
   }
 
+  // A previous seat we only partly read may already have raised an unmatched finding.
+  const isNewUnknown = previous.seats.some(
+    (seat) => seat.reportState === "partial" || seat.reportState === "pending",
+  );
   const statusByTopicKey: Record<string, "persistent" | "new"> = {};
   let persistent = 0;
   let newCount = 0;
@@ -2227,7 +1542,7 @@ export function computeCouncilRoundDelta(
     if (matchedCurr.has(currIndex)) {
       persistent += 1;
       statusByTopicKey[currItem.rowKey] ??= "persistent";
-    } else {
+    } else if (!isNewUnknown) {
       newCount += 1;
       statusByTopicKey[currItem.rowKey] = "new";
     }
@@ -2235,8 +1550,7 @@ export function computeCouncilRoundDelta(
 
   const resolvedDeferred =
     current.roundSummary.counts.total === 0 ||
-    current.roundSummary.counts.ready < current.roundSummary.counts.total ||
-    current.seats.some((seat) => seat.reportState !== "ready");
+    current.roundSummary.counts.ready < current.roundSummary.counts.total;
 
   const resolvedTopics = resolvedDeferred
     ? []
@@ -2293,7 +1607,11 @@ export function selectCouncilBlockerTargets(
       seatTitle: seat.title,
       topicKey: fallbackRow?.topicKey ?? null,
       topicLabel: fallbackRow?.topicLabel ?? null,
-      findingLabel: bestCell?.label ?? seat.verdict.label,
+      // Buckets have generic titles, so only there does the cell's own text name the finding.
+      findingLabel:
+        bestRow !== null && !bestRow.topicKey.startsWith("bucket:")
+          ? bestRow.topicLabel
+          : (bestCell?.label ?? seat.verdict.label),
       blockersCount: Math.max(1, seat.verdict.blockersCount),
     });
   }
