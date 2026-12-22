@@ -9,6 +9,7 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   PULL_REQUEST_WATCH_WAKE_LIMIT,
   beginAgentPullRequestEnd,
+  combinePullRequestWatchWakes,
   hasPendingAgentPullRequestEnd,
   evaluatePullRequestWatch as evaluate,
   pullRequestWatchEndMessage,
@@ -2424,5 +2425,51 @@ describe("pullRequestWatchEndMessage", () => {
       `Pull request #7 (${url}) was closed without merging, so Hobotnica stopped watching it. If it is reopened, call watch_pull_request to watch it again.`,
     );
     assert.equal(closed.notification.summary, "#7: closed, stopped watching");
+  });
+});
+
+describe("combinePullRequestWatchWakes", () => {
+  const url = "https://github.com/acme/repo/pull/7";
+  const makeUpdate = (kind: "checks-passed" | "conflicting") =>
+    pullRequestWatchMessage({
+      number: 7,
+      url,
+      baseBranch: "main",
+      headSha: "abc1234",
+      report: {
+        changes: [
+          kind === "checks-passed"
+            ? { kind: "checks-passed", count: 1, required: true }
+            : { kind: "conflicting" },
+        ],
+        next: watch(),
+        exhausted: false,
+      },
+    });
+
+  it("keeps singular closing for one PR and omits it when the watch ended", () => {
+    const first = makeUpdate("checks-passed");
+    const second = makeUpdate("conflicting");
+    const samePr = combinePullRequestWatchWakes([first, second], {
+      singlePullRequest: true,
+      stillWatching: true,
+    });
+    assert.include(samePr.text, "This PR stays linked and watched");
+    assert.notInclude(samePr.text, "Each PR Hobotnica still watches");
+    assert.equal(samePr.notification.summary, "#7: checks passed; #7: merge conflict");
+    assert.equal(samePr.notification.outcome, "failed");
+
+    const ended = pullRequestWatchEndMessage({
+      number: 7,
+      url,
+      detail: { state: "merged", baseBranch: "main" },
+    });
+    const combinedEnded = combinePullRequestWatchWakes([first, ended], {
+      singlePullRequest: true,
+      stillWatching: false,
+    });
+    assert.notInclude(combinedEnded.text, "This PR stays linked and watched");
+    assert.notInclude(combinedEnded.text, "Each PR Hobotnica still watches");
+    assert.include(combinedEnded.text, "so Hobotnica stopped watching it.");
   });
 });

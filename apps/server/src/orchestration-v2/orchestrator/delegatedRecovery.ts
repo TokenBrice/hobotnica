@@ -32,7 +32,12 @@ import {
 import { DispatchModeLimit } from "../DispatchModeLimit.ts";
 import { delegatedTaskProgress } from "@hobotnica/provider-core/server/subagentProjection";
 import { OrchestratorProjectionError } from "./errors.ts";
-import { commandThreadId, delegatedTaskTerminalStatus, isLiveRun } from "./helpers.ts";
+import {
+  DEFERRED_STEER_COMMAND_PREFIX,
+  commandThreadId,
+  delegatedTaskTerminalStatus,
+  isLiveRun,
+} from "./helpers.ts";
 import type { OrchestratorServices, ReceiptDispatch } from "./context.ts";
 import type { OrchestratorCore } from "./core.ts";
 import type { CompletionDelivery } from "./completionDelivery.ts";
@@ -241,6 +246,34 @@ export const makeDelegatedRecovery = Effect.fnUntraced(function* (ctx: Delegated
                     ...(run.status === "failed" ? { failedRunId: run.id } : {}),
                   }),
                 ),
+                Effect.andThen(
+                  Effect.gen(function* () {
+                    const { runs: queuedRuns } = yield* projectionStore.getThreadRecords(
+                      threadId,
+                      ["runs"],
+                      { runStatuses: ["queued"] },
+                    );
+                    const parked = queuedRuns.filter(
+                      (queued) => queued.steerWhenReadyRunId === run.id,
+                    );
+                    if (parked.length === 0) return;
+                    const now = yield* DateTime.now;
+                    yield* writeSystemEvents(
+                      parked.map((queued) => {
+                        const { steerWhenReadyRunId: _, ...unparked } = queued;
+                        return {
+                          type: "run.updated" as const,
+                          threadId,
+                          runId: queued.id,
+                          ...(queued.rootNodeId === null ? {} : { nodeId: queued.rootNodeId }),
+                          providerInstanceId: queued.providerInstanceId,
+                          occurredAt: now,
+                          payload: unparked,
+                        };
+                      }),
+                    );
+                  }),
+                ),
               ),
             )
             .pipe(
@@ -331,7 +364,7 @@ export const makeDelegatedRecovery = Effect.fnUntraced(function* (ctx: Delegated
               yield* dispatchWithReceiptEffect({
                 type: "queued-message.promote-to-steer",
                 commandId: CommandId.make(
-                  `command:deferred-steer:${queued.id}:${run.id}:${turn.runAttemptId}`,
+                  `${DEFERRED_STEER_COMMAND_PREFIX}${queued.id}:${run.id}:${turn.runAttemptId}`,
                 ),
                 threadId,
                 queuedRunId: queued.id,

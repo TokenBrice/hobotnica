@@ -12,6 +12,7 @@ import {
 } from "@hobotnica/shared/orchestrationV2ThreadError";
 import { threadPullRequestsOf } from "../../sourceControl/threadPullRequests.ts";
 import {
+  threadPullRequestKeyOf,
   threadPullRequestKeysEqual,
   legacyThreadPullRequestKey,
 } from "../../sourceControl/threadPullRequests.ts";
@@ -650,6 +651,7 @@ export function monitorPullRequestStamps(
 function isStalePullRequestWatchStamp(
   projection: Pick<OrchestrationV2ThreadProjection, "thread" | "messages">,
   stamp: MonitorPullRequestStamp,
+  incomingStamps?: ReadonlyArray<MonitorPullRequestStamp>,
 ): boolean {
   const link = threadPullRequestsOf(projection.thread).find(
     (candidate) =>
@@ -663,14 +665,15 @@ function isStalePullRequestWatchStamp(
   }
   if (link.watch === undefined) {
     // A watch the server ended with a final notice still owes the wakes it queued before it.
-    const endedWithNotice = projection.messages.some((message) =>
-      monitorPullRequestStamps(message.notification?.source).some(
-        (ending) =>
-          ending.watchEnded === true &&
-          ending.watchStartedAt === stamp.watchStartedAt &&
-          threadPullRequestKeysEqual(ending, stamp),
-      ),
-    );
+    const matchesEnding = (ending: MonitorPullRequestStamp) =>
+      ending.watchEnded === true &&
+      ending.watchStartedAt === stamp.watchStartedAt &&
+      threadPullRequestKeysEqual(ending, stamp);
+    const endedWithNotice =
+      (incomingStamps?.some(matchesEnding) ?? false) ||
+      projection.messages.some((message) =>
+        monitorPullRequestStamps(message.notification?.source).some(matchesEnding),
+      );
     return (
       !endedWithNotice ||
       link.endedWatch?.startedAt !== stamp.watchStartedAt ||
@@ -684,30 +687,83 @@ function isStalePullRequestWatchStamp(
   );
 }
 
+export const DEFERRED_STEER_COMMAND_PREFIX = "command:deferred-steer:";
+
+const MAX_COALESCED_PR_WATCH_SECTIONS = 20;
+const MAX_COALESCED_PR_WATCH_CHARS = 32_000;
+
+export function isPullRequestWatchNotice(
+  message: Pick<OrchestrationV2ConversationMessage, "creationSource" | "notification"> | undefined,
+): boolean {
+  return (
+    message?.creationSource === "server" &&
+    monitorPullRequestStamps(message.notification?.source).length > 0
+  );
+}
+
+export function pullRequestWatchStampsOverlap(
+  left: ReadonlyArray<MonitorPullRequestStamp>,
+  right: ReadonlyArray<MonitorPullRequestStamp>,
+): boolean {
+  if (left.length === 0 || right.length === 0) return false;
+  const keys = new Set(left.map(threadPullRequestKeyOf));
+  return right.some((stamp) => keys.has(threadPullRequestKeyOf(stamp)));
+}
+
+export function currentMonitorPullRequestStamps(
+  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "messages">,
+  message: Pick<OrchestrationV2ConversationMessage, "notification"> | undefined,
+  incomingStamps?: ReadonlyArray<MonitorPullRequestStamp>,
+): ReadonlyArray<MonitorPullRequestStamp> {
+  return monitorPullRequestStamps(message?.notification?.source).filter(
+    (stamp) => !isStalePullRequestWatchStamp(projection, stamp, incomingStamps),
+  );
+}
+
+function stampsStillWatching(stamps: ReadonlyArray<MonitorPullRequestStamp>): boolean {
+  const latestByPr = new Map<string, MonitorPullRequestStamp>();
+  for (const stamp of stamps) latestByPr.set(threadPullRequestKeyOf(stamp), stamp);
+  return [...latestByPr.values()].some((stamp) => stamp.watchEnded !== true);
+}
+
+export function isStalePullRequestWatchMessage(
+  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "messages">,
+  message: Pick<OrchestrationV2ConversationMessage, "notification"> | undefined,
+  incomingStamps?: ReadonlyArray<MonitorPullRequestStamp>,
+): boolean {
+  const stamps = monitorPullRequestStamps(message?.notification?.source);
+  return (
+    stamps.length > 0 &&
+    stamps.every((stamp) => isStalePullRequestWatchStamp(projection, stamp, incomingStamps))
+  );
+}
+
 export function isStalePullRequestWatchWake(
   projection: Pick<OrchestrationV2ThreadProjection, "thread" | "messages">,
   run: OrchestrationV2Run,
+  incomingStamps?: ReadonlyArray<MonitorPullRequestStamp>,
 ): boolean {
-  const stamps = monitorPullRequestStamps(
-    projection.messages.find((message) => message.id === run.userMessageId)?.notification?.source,
-  );
-  return (
-    stamps.length > 0 && stamps.every((stamp) => isStalePullRequestWatchStamp(projection, stamp))
+  return isStalePullRequestWatchMessage(
+    projection,
+    projection.messages.find((message) => message.id === run.userMessageId),
+    incomingStamps,
   );
 }
 
 /**
- * A queued wake covering several pull requests, rebuilt from the ones still current, or
- * undefined when it needs no change.
+ * Rebuilds a wake covering several sections from the ones still current, or undefined when it
+ * needs no change.
  */
-export function currentPullRequestWatchWake(
+export function currentPullRequestWatchWakeMessage(
   projection: Pick<OrchestrationV2ThreadProjection, "thread" | "messages">,
-  run: OrchestrationV2Run,
-): OrchestrationV2ConversationMessage | undefined {
-  const message = projection.messages.find((candidate) => candidate.id === run.userMessageId);
+  message: Pick<OrchestrationV2ConversationMessage, "text" | "notification"> | undefined,
+  incomingStamps?: ReadonlyArray<MonitorPullRequestStamp>,
+): { readonly text: string; readonly notification: OrchestrationV2Notification } | undefined {
   const stamps = monitorPullRequestStamps(message?.notification?.source);
   if (message === undefined || stamps.length < 2) return undefined;
-  const current = stamps.filter((stamp) => !isStalePullRequestWatchStamp(projection, stamp));
+  const current = stamps.filter(
+    (stamp) => !isStalePullRequestWatchStamp(projection, stamp, incomingStamps),
+  );
   const [first, ...rest] = current;
   if (first === undefined || rest.length === stamps.length - 1) return undefined;
   const sections = current.flatMap(({ section }) => (section === undefined ? [] : [section]));
@@ -717,15 +773,98 @@ export function currentPullRequestWatchWake(
       text,
       notification: { source: { kind: "monitor" }, outcome, summary },
     })) as [PullRequestWatchWake, ...Array<PullRequestWatchWake>],
+    {
+      singlePullRequest: new Set(current.map(threadPullRequestKeyOf)).size === 1,
+      stillWatching: stampsStillWatching(current),
+    },
   );
   return {
-    ...message,
     text: wake.text,
     notification: {
       ...wake.notification,
       source: {
         kind: "monitor",
         pullRequest: rest.length === 0 ? withoutSection(first) : first,
+        ...(rest.length === 0 ? {} : { otherPullRequests: rest }),
+      },
+    },
+  };
+}
+
+/**
+ * A queued wake covering several pull requests, rebuilt from the ones still current, or
+ * undefined when it needs no change.
+ */
+export function currentPullRequestWatchWake(
+  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "messages">,
+  run: OrchestrationV2Run,
+  incomingStamps?: ReadonlyArray<MonitorPullRequestStamp>,
+): OrchestrationV2ConversationMessage | undefined {
+  const message = projection.messages.find((candidate) => candidate.id === run.userMessageId);
+  const rebuilt = currentPullRequestWatchWakeMessage(projection, message, incomingStamps);
+  return message === undefined || rebuilt === undefined ? undefined : { ...message, ...rebuilt };
+}
+
+type StampedPullRequestSection = MonitorPullRequestStamp & {
+  readonly section: NonNullable<MonitorPullRequestStamp["section"]>;
+};
+
+function stampsWithSections(
+  message: Pick<OrchestrationV2ConversationMessage, "text" | "notification">,
+): ReadonlyArray<StampedPullRequestSection> | undefined {
+  const notification = message.notification;
+  if (notification === undefined) return undefined;
+  const stamps = monitorPullRequestStamps(notification.source);
+  if (stamps.length === 0) return undefined;
+  if (stamps.length === 1 && stamps[0]!.section === undefined) {
+    return [
+      {
+        ...stamps[0]!,
+        section: {
+          text: message.text,
+          outcome: notification.outcome,
+          summary: notification.summary,
+        },
+      },
+    ];
+  }
+  if (stamps.some((stamp) => stamp.section === undefined)) return undefined;
+  return stamps as ReadonlyArray<StampedPullRequestSection>;
+}
+
+/** Merges two queued pull request watch wakes while preserving per-section staleness stamps. */
+export function coalescePullRequestWatchWakes(
+  existing: Pick<OrchestrationV2ConversationMessage, "text" | "notification">,
+  incoming: Pick<OrchestrationV2ConversationMessage, "text" | "notification">,
+): { readonly text: string; readonly notification: OrchestrationV2Notification } | undefined {
+  const left = stampsWithSections(existing);
+  const right = stampsWithSections(incoming);
+  if (left === undefined || right === undefined) return undefined;
+  const combined = [...left, ...right];
+  if (combined.length > MAX_COALESCED_PR_WATCH_SECTIONS) return undefined;
+  const wake = combinePullRequestWatchWakes(
+    combined.map(({ section }) => ({
+      text: section.text,
+      notification: {
+        source: { kind: "monitor" },
+        outcome: section.outcome,
+        summary: section.summary,
+      },
+    })) as [PullRequestWatchWake, ...Array<PullRequestWatchWake>],
+    {
+      singlePullRequest: new Set(combined.map(threadPullRequestKeyOf)).size === 1,
+      stillWatching: stampsStillWatching(combined),
+    },
+  );
+  if (wake.text.length > MAX_COALESCED_PR_WATCH_CHARS) return undefined;
+  const [first, ...rest] = combined;
+  return {
+    text: wake.text,
+    notification: {
+      ...wake.notification,
+      source: {
+        kind: "monitor",
+        pullRequest: first!,
         ...(rest.length === 0 ? {} : { otherPullRequests: rest }),
       },
     },

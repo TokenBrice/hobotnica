@@ -380,11 +380,21 @@ export const make = Effect.gen(function* () {
                 }),
             ),
           );
+        const itemRun =
+          item?.runId === null || item?.runId === undefined
+            ? undefined
+            : projection.runs.find((candidate) => candidate.id === item.runId);
+        const isUserSteer =
+          item?.type === "user_message" &&
+          (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer");
+        const isSteeredNotification =
+          item?.type === "notification" &&
+          itemRun !== undefined &&
+          itemRun.userMessageId !== steer.message_id;
         if (
-          item?.type !== "user_message" ||
+          (!isUserSteer && !isSteeredNotification) ||
           item.runId === null ||
           item.providerTurnId !== steer.provider_turn_id ||
-          (item.inputIntent !== "steer" && item.inputIntent !== "promoted_queued_to_steer") ||
           (item.status !== "completed" && item.status !== "pending")
         )
           continue;
@@ -402,7 +412,7 @@ export const make = Effect.gen(function* () {
             ? { ...item, status: "pending", startedAt: null, completedAt: null, updatedAt: now }
             : cancelledItem(item, now),
         });
-        if (steer.unclaimed) continue;
+        if (steer.unclaimed || item.type !== "user_message") continue;
         const preview = truncateBoundedText(item.text, 160) ?? "Attachment";
         events.push({
           ...event,
@@ -843,10 +853,12 @@ export const make = Effect.gen(function* () {
             candidate.type !== "feedback_request" &&
             // The orchestrator queues a steer the provider never reported reading.
             !(
-              candidate.type === "user_message" &&
               candidate.status === "pending" &&
-              (candidate.inputIntent === "steer" ||
-                candidate.inputIntent === "promoted_queued_to_steer")
+              ((candidate.type === "user_message" &&
+                (candidate.inputIntent === "steer" ||
+                  candidate.inputIntent === "promoted_queued_to_steer")) ||
+                (candidate.type === "notification" &&
+                  candidate.id !== ids.derive.userTurnItem({ messageId: run.userMessageId })))
             ) &&
             (candidate.status === "pending" ||
               candidate.status === "running" ||

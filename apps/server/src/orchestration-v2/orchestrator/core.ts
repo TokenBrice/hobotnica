@@ -253,7 +253,7 @@ export const makeOrchestratorCore = (ctx: CoreDeps) => {
           "contextTransfers",
         ],
         {
-          turnItemTypes: ["user_message", "error"],
+          turnItemTypes: ["user_message", "notification", "error"],
           messageRoles: ["user"],
           omitSettledLeafNodes: true,
           // Commands here read only undelivered or active tasks; a dispatcher thread keeps

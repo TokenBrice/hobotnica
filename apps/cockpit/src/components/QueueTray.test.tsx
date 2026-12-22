@@ -506,4 +506,125 @@ describe("QueueTray", () => {
     expect(editTextarea.className).toContain("overflow-y-auto");
     expect(editTextarea.className).toContain("break-words");
   });
+
+  it("renders concise notification summary and hides reorder, edit, and steer actions for automatic PR notices", async () => {
+    const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 4 });
+    const active = makeRunningTurn({
+      ...makeActiveRun("thread-pr-q", "run-active"),
+      providerInstanceId: "claudeAgent",
+      modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+    });
+    const fullText =
+      "Update on pull request #2775 (https://github.com/acme/repo/pull/2775), which Hobotnica is watching for you:\n- Checks failed on abc1234";
+    const projection: WireOrchestrationV2ThreadProjection = {
+      ...makeBaseProjection("thread-pr-q"),
+      ...active,
+      runs: [
+        ...active.runs,
+        {
+          id: "run-pr-notice",
+          threadId: "thread-pr-q",
+          ordinal: 2,
+          providerInstanceId: "claudeAgent",
+          modelSelection: { instanceId: "claudeAgent", model: "claude-opus-4-6" },
+          providerThreadId: null,
+          userMessageId: "msg-pr-notice",
+          rootNodeId: null,
+          activeAttemptId: null,
+          status: "queued",
+          queuePosition: 1,
+          requestedAt: T0,
+          startedAt: null,
+          completedAt: null,
+          contextHandoffId: null,
+        },
+      ],
+      messages: [
+        {
+          id: "msg-pr-notice",
+          threadId: "thread-pr-q",
+          runId: "run-pr-notice",
+          nodeId: null,
+          createdBy: "agent",
+          creationSource: "server",
+          role: "user",
+          text: fullText,
+          notification: {
+            source: {
+              kind: "monitor",
+              pullRequest: {
+                host: "github.com",
+                repository: "acme/repo",
+                number: 2775,
+                watchStartedAt: T0,
+                headSha: "abc1234",
+              },
+            },
+            outcome: "failed",
+            summary: "#2775: checks failed",
+          },
+          attachments: [],
+          streaming: false,
+          createdAt: T0,
+          updatedAt: T0,
+        },
+      ],
+    };
+
+    useCockpitStore.setState({
+      activeThreadId: "thread-pr-q",
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-pr-q",
+        projection,
+      },
+      dispatchCommand,
+    });
+
+    act(() => {
+      root.render(<QueueTray threadId="thread-pr-q" />);
+    });
+
+    expect(container.textContent).toContain("#2775: checks failed");
+    expect(container.textContent).not.toContain("Update on pull request #2775");
+    expect(container.querySelector(`span[title]`)?.getAttribute("title")).toBe(fullText);
+    expect(container.querySelector('button[aria-label="Move queued message up"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="Move queued message down"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="Edit queued message"]')).toBeNull();
+    expect(
+      container.querySelector('button[aria-label="Promote queued message to steer"]'),
+    ).toBeNull();
+
+    const cancelBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Cancel queued message"]',
+    );
+    expect(cancelBtn).not.toBeNull();
+    await act(async () => {
+      cancelBtn!.click();
+      await Promise.resolve();
+    });
+    expect(dispatchCommand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "queued-run.cancel",
+        threadId: "thread-pr-q",
+        runId: "run-pr-notice",
+      }),
+    );
+
+    // When no run is active (e.g. held queue after failure), Start is still hidden for automatic notices.
+    act(() =>
+      useCockpitStore.setState((state) => ({
+        activeThread: {
+          ...state.activeThread,
+          projection: {
+            ...projection,
+            runs: [projection.runs[1]!],
+            providerTurns: [],
+          },
+        },
+      })),
+    );
+    expect(container.querySelector('button[aria-label="Start queued message now"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="Cancel queued message"]')).not.toBeNull();
+  });
 });

@@ -591,7 +591,9 @@ export const layerExecutor: Layer.Layer<
                   Effect.gen(function* () {
                     if (
                       !isProviderTurnControlError(error) ||
-                      (!error.turnCompleted && !error.steerDeclined) ||
+                      (!error.turnCompleted &&
+                        !error.steerDeclined &&
+                        !error.stalePullRequestWatch) ||
                       effect.request.type !== "provider-turn.steer"
                     ) {
                       return yield* error;
@@ -623,7 +625,9 @@ export const layerExecutor: Layer.Layer<
                               steerFollowUpAfterRunOrdinal:
                                 effect.request.steerFollowUpAfterRunOrdinal,
                             }
-                          : {}),
+                          : error.stalePullRequestWatch
+                            ? { steerFollowUpAfterRunOrdinal: run.ordinal }
+                            : {}),
                         text: message.text,
                         ...(message.suppressedRosterIds === undefined
                           ? {}

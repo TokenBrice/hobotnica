@@ -1171,7 +1171,11 @@ export const CommandRow = memo(function CommandRow({
         )}
         <span className="min-w-0 flex-1 truncate">{compactText}</span>
         <ItemDurationMeta item={item} running={running} />
-        {failed ? <HudTag tone="fail">{translateTurnItemStatus(item.status, t)}</HudTag> : null}
+        {failed ? (
+          <HudTag tone="fail">{translateTurnItemStatus(item.status, t)}</HudTag>
+        ) : item.status === "cancelled" ? (
+          <HudTag tone="muted">{translateTurnItemStatus(item.status, t)}</HudTag>
+        ) : null}
       </div>
       {questionAttachments.length > 0 ? (
         <MessageAttachments

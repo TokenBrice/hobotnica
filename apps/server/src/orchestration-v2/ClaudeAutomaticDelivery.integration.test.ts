@@ -35,6 +35,7 @@ import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProvide
 import * as ProviderContinuationRequests from "@hobotnica/provider-core/server/ProviderContinuationRequests";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistryTestkit from "./ProviderAdapterRegistry.testkit.ts";
+import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import { checkpointWorkspace } from "@hobotnica/provider-testing/replayWorkspace";
@@ -1246,6 +1247,245 @@ it.effect.each([
       Effect.provide(
         ProviderReplayHarness.layerWithRegistry(
           { name: "claude-unread-steer" },
+          ProviderAdapterRegistryTestkit.layerSingle(adapter),
+          { runEffectWorker: false },
+        ),
+      ),
+    );
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        IdAllocator.layer,
+        McpProviderSessions.layer,
+        NodeServices.layer,
+        NodeCrypto.layer,
+      ),
+    ),
+  ),
+);
+
+it.effect.each([
+  "Claude cancels it",
+  "Claude cancels it and the user stops",
+  "the server restarts",
+  "the server restarts before delivery",
+] as const)("handles an unread steered pull-request watch notification when %s", (outcome) =>
+  Effect.gen(function* () {
+    const cwd = yield* checkpointWorkspace("claude-unread-pr-notice");
+    const sdkMessages = yield* Queue.unbounded<SDKMessage>();
+    const offers: SDKUserMessage[] = [];
+    const adapter = yield* ClaudeAdapterV2.makeClaudeAdapterV2({
+      instanceId: modelSelection.instanceId,
+      settings,
+      environment: {},
+      attachmentsDir: cwd,
+      fileSystem: yield* FileSystem.FileSystem,
+      path: yield* Path.Path,
+      random: yield* SecureRandom.SecureRandom,
+      idAllocator: yield* IdAllocator.IdAllocatorV2,
+      queryRunner: {
+        allocateSessionId: Effect.succeed(sessionId),
+        open: () =>
+          Effect.succeed({
+            messages: Stream.fromQueue(sdkMessages),
+            offer: (message) => Effect.sync(() => void offers.push(message)),
+            setModel: () => Effect.void,
+            applyFlagSettings: () => Effect.void,
+            setPermissionMode: () => Effect.void,
+            renameSession: () => Effect.void,
+            backgroundTasks: () => Effect.succeed(false),
+            mcpServerStatus: Effect.succeed([]),
+            readMcpResource: () => Effect.die("unexpected MCP resource read"),
+            callMcpTool: () => Effect.die("unexpected MCP tool call"),
+            mcpAuthenticate: () => Effect.die("unexpected MCP sign-in"),
+            mcpSubmitOAuthCallbackUrl: () => Effect.die("unexpected MCP sign-in"),
+            reconnectMcpServer: () => Effect.die("unexpected MCP reconnect"),
+            listPermissionRules: Effect.die("unexpected permission rules read"),
+            stopTask: () => Effect.void,
+            interrupt: Queue.shutdown(sdkMessages),
+            close: Effect.void,
+          }),
+        forkSession: () => Effect.die("unused"),
+        subagentLaunchToolUseId: () => Effect.succeed(null),
+        subagentModel: () => Effect.succeed(null),
+        assertComplete: Effect.void,
+      },
+    });
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = ThreadId.make("thread:unread-pr-notice");
+      const key = { host: "github.com", repository: "acme/repo", number: 2775 };
+      const wakeId = MessageId.make("message:unread-pr-wake");
+      const watch = (predicate: (event: OrchestrationV2DomainEvent) => boolean) =>
+        orchestrator.streamDomainEvents.pipe(
+          Stream.filter(predicate),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped,
+        );
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("create"),
+          threadId,
+          projectId: ProjectId.make("project:unread-pr-notice"),
+          title: "Unread PR notice",
+          modelSelection,
+          worktreePath: cwd,
+        }),
+      );
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.watch",
+        commandId: CommandId.make("watch"),
+        threadId,
+        ...key,
+        watching: true,
+        link: { url: "https://github.com/acme/repo/pull/2775", source: "agent" },
+      });
+      const initialWatch = (yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.watch;
+      assert.isDefined(initialWatch);
+
+      const running = yield* watch(
+        (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+      );
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("first"),
+          threadId,
+          messageId: MessageId.make("first"),
+          text: "working on PR",
+          modelSelection,
+        }),
+      );
+      yield* worker.drain();
+      yield* Fiber.join(running);
+      const parent = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+
+      const pending =
+        outcome === "the server restarts before delivery"
+          ? null
+          : yield* watch(
+              (event) =>
+                event.type === "turn-item.updated" &&
+                event.payload.type === "notification" &&
+                event.payload.status === "pending",
+            );
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request-watch.sync",
+        commandId: CommandId.make("wake"),
+        threadId,
+        ...key,
+        startedAt: initialWatch.startedAt,
+        watch: { ...initialWatch, headSha: "head-a", wakes: 1 },
+        wake: {
+          messageId: wakeId,
+          text: "Update on pull request #2775: checks failed",
+          notification: {
+            source: { kind: "monitor" },
+            outcome: "failed",
+            summary: "#2775: checks failed",
+          },
+        },
+      });
+      if (outcome === "the server restarts before delivery") {
+        // Server restarts while the provider-turn.steer effect is still unclaimed in the outbox.
+        yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).reconcile("startup");
+        yield* orchestrator.recoverDelegatedTasks;
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        const requeued = after.runs.find(
+          (run) => run.status === "queued" && run.userMessageId === wakeId,
+        );
+        assert.isDefined(requeued);
+        assert.isTrue(requeued.queueHeld);
+        return;
+      }
+      yield* worker.drain();
+      yield* Fiber.join(pending!);
+      assert.equal(offers.length, 2);
+
+      if (outcome === "the server restarts") {
+        // Server restarts while Claude still holds the unread notification steer pending.
+        yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).reconcile("startup");
+        yield* orchestrator.recoverDelegatedTasks;
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        const requeued = after.runs.find(
+          (run) => run.status === "queued" && run.userMessageId === wakeId,
+        );
+        assert.isDefined(requeued);
+        assert.isTrue(requeued.queueHeld);
+        return;
+      }
+
+      yield* Queue.offer(
+        sdkMessages,
+        frame({
+          type: "command_lifecycle",
+          command_uuid: offers[1]!.uuid,
+          state: "cancelled",
+          uuid: `cancelled-${offers[1]!.uuid}`,
+          session_id: sessionId,
+        }),
+      );
+
+      if (outcome === "Claude cancels it and the user stops") {
+        const cancelled = yield* watch(
+          (event) =>
+            event.type === "turn-item.updated" &&
+            event.payload.type === "notification" &&
+            event.payload.status === "cancelled",
+        );
+        yield* orchestrator.dispatch({
+          type: "run.interrupt",
+          commandId: CommandId.make("stop"),
+          threadId,
+          runId: parent.id,
+          holdQueue: true,
+        });
+        yield* worker.drain();
+        yield* Fiber.join(cancelled);
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        assert.isFalse(
+          after.turnItems.some(
+            (item) =>
+              item.type === "system_notice" &&
+              item.message?.includes("did not confirm reading your steer"),
+          ),
+        );
+        return;
+      }
+
+      const completed = yield* watch(
+        (event) =>
+          event.type === "run.updated" &&
+          event.payload.id === parent.id &&
+          event.payload.status === "completed",
+      );
+      const followUpRunning = yield* watch(
+        (event) =>
+          event.type === "run.updated" &&
+          event.payload.userMessageId === wakeId &&
+          event.payload.status === "starting",
+      );
+      yield* Queue.offer(
+        sdkMessages,
+        frame({
+          ...(result(`result-${offers[0]!.uuid}`, false) as object),
+          user_message_uuid: offers[0]!.uuid,
+        }),
+      );
+      yield* Fiber.join(completed);
+      yield* worker.drain();
+      yield* Fiber.join(followUpRunning);
+      yield* worker.drain();
+      assert.equal(offers.length, 3);
+      assert.include(
+        JSON.stringify(offers[2]?.message.content ?? null),
+        "Update on pull request #2775: checks failed",
+      );
+    }).pipe(
+      Effect.provide(
+        ProviderReplayHarness.layerWithRegistry(
+          { name: `claude-unread-pr-notice-${outcome}` },
           ProviderAdapterRegistryTestkit.layerSingle(adapter),
           { runEffectWorker: false },
         ),

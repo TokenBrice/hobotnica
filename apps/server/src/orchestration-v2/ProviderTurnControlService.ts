@@ -24,6 +24,11 @@ import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { makeMatchedRosterContext } from "./MatchedRosterContext.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import {
+  currentPullRequestWatchWakeMessage,
+  isPullRequestWatchNotice,
+  isStalePullRequestWatchMessage,
+} from "./orchestrator/helpers.ts";
 
 export class ProviderTurnControlError extends Schema.TaggedError<ProviderTurnControlError>()(
   "ProviderTurnControlError",
@@ -34,6 +39,7 @@ export class ProviderTurnControlError extends Schema.TaggedError<ProviderTurnCon
     turnCompleted: Schema.optional(Schema.Boolean),
     turnEnded: Schema.optional(Schema.Boolean),
     steerDeclined: Schema.optional(Schema.Boolean),
+    stalePullRequestWatch: Schema.optional(Schema.Boolean),
     /** The provider never confirmed the stop; Force stop is the way out. */
     unresponsive: Schema.optional(Schema.Boolean),
     cause: Schema.optional(Schema.Defect()),
@@ -502,6 +508,25 @@ export const layer: Layer.Layer<
             )
               return;
           }
+          let pullRequestText: string | undefined;
+          if (isPullRequestWatchNotice(context.message)) {
+            const prProjection = yield* projections.getThreadRecords(input.threadId, ["messages"], {
+              messageRoles: ["user"],
+            });
+            if (isStalePullRequestWatchMessage(prProjection, context.message)) {
+              return yield* new ProviderTurnControlError({
+                threadId: input.threadId,
+                operation: "steer",
+                providerTurnId: input.providerTurnId,
+                stalePullRequestWatch: true,
+                cause: "Pull request watch update is no longer current.",
+              });
+            }
+            pullRequestText = currentPullRequestWatchWakeMessage(
+              prProjection,
+              context.message,
+            )?.text;
+          }
           const loaded = yield* load({ ...input, operation: "steer" });
           if (Option.isNone(loaded.session)) return;
           const { message, run } = loaded.context;
@@ -532,7 +557,7 @@ export const layer: Layer.Layer<
                   withMessageSenderNote(
                     message,
                     projectComposerContextForProvider({
-                      text: message.text,
+                      text: pullRequestText ?? message.text,
                       records: message.context?.records ?? [],
                     }),
                   ) + rosterHint,

@@ -753,17 +753,21 @@ export interface PullRequestWatchWake {
 /** One wake for news on several pull requests, with the closing instructions said once. */
 export function combinePullRequestWatchWakes(
   wakes: readonly [PullRequestWatchWake, ...ReadonlyArray<PullRequestWatchWake>],
+  options?: { readonly singlePullRequest?: boolean; readonly stillWatching?: boolean },
 ): PullRequestWatchWake {
   if (wakes.length === 1) return wakes[0];
   const closing = `\n\n${WATCHING_CLOSING}`;
-  const watching = wakes.some((wake) => wake.text.endsWith(closing));
+  const watching =
+    options?.stillWatching !== false && wakes.some((wake) => wake.text.endsWith(closing));
   const outcomes = wakes.map((wake) => wake.notification.outcome);
   return {
     text: [
       ...wakes.map((wake) =>
         wake.text.endsWith(closing) ? wake.text.slice(0, -closing.length) : wake.text,
       ),
-      ...(watching ? [WATCHING_CLOSING_PLURAL] : []),
+      ...(watching
+        ? [options?.singlePullRequest === true ? WATCHING_CLOSING : WATCHING_CLOSING_PLURAL]
+        : []),
     ].join("\n\n"),
     notification: {
       source: { kind: "monitor" },

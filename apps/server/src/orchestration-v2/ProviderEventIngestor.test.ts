@@ -1422,6 +1422,52 @@ layer("ProviderEventIngestorV2", (it) => {
       assert.deepInclude(yield* projected, { status: "pending", completedAt: null });
       yield* steerUpdated("completed");
       assert.equal((yield* projected)?.status, "completed");
+
+      const noticeMessageId = MessageId.make("steer-notice-status");
+      const notice = turnItemFixture({
+        id: idAllocator.derive.userTurnItem({ messageId: noticeMessageId }),
+        threadId: threadEvent.threadId,
+        runId,
+        nodeId: null,
+        ordinal: 2,
+        status: "completed",
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+        type: "notification",
+        source: { kind: "monitor" },
+        outcome: "failed",
+        summary: "#2775: checks failed",
+      });
+      yield* ingest({ type: "turn_item.updated", driver: CODEX_DRIVER, turnItem: notice });
+      yield* ingest({
+        type: "steer.updated",
+        driver: CODEX_DRIVER,
+        threadId: threadEvent.threadId,
+        runId,
+        messageId: noticeMessageId,
+        status: "pending",
+      });
+      const projectedNotice = yield* projectionStore.getTurnItem({
+        threadId: threadEvent.threadId,
+        itemId: notice.id,
+      });
+      assert.deepInclude(projectedNotice, { status: "pending", completedAt: null });
+      yield* ingest({
+        type: "steer.updated",
+        driver: CODEX_DRIVER,
+        threadId: threadEvent.threadId,
+        runId,
+        messageId: noticeMessageId,
+        status: "completed",
+      });
+      assert.equal(
+        (yield* projectionStore.getTurnItem({
+          threadId: threadEvent.threadId,
+          itemId: notice.id,
+        }))?.status,
+        "completed",
+      );
     }),
   );
 

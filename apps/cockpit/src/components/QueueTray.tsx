@@ -1,6 +1,7 @@
 import { rootSession } from "../state/chatWorkspace.ts";
 import type {
   WireChatAttachment,
+  WireOrchestrationV2Notification,
   WireOrchestrationV2Run,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import {
@@ -22,6 +23,7 @@ import { isImeKeyEvent, newClientId } from "../state/cockpitHelpers.ts";
 import { ACTION_LABEL, activeMessageAction, stopStatus } from "../state/composerDispatch.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { selectActiveRun, selectQueuedRuns } from "../state/threadSync.ts";
+import { displayWorkNotice } from "./workNotice.ts";
 
 const COLLAPSED_VISIBLE_QUEUE_COUNT = 2;
 
@@ -31,6 +33,7 @@ export interface QueueTrayProps {
 
 interface ResolvedQueuedMessage {
   readonly text: string;
+  readonly notification?: WireOrchestrationV2Notification | undefined;
   readonly automatic?: boolean;
   readonly followsThreadSelection?: boolean | undefined;
   readonly attachments: ReadonlyArray<WireChatAttachment>;
@@ -61,6 +64,7 @@ function formatDispatchError(error: unknown): string {
 
 export function QueueTray({ threadId }: QueueTrayProps) {
   const t = useT("composer");
+  const tTimeline = useT("timeline");
   const projection = useCockpitStore((state) => rootSession(state, threadId).projection);
   const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
 
@@ -95,6 +99,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
     if (msg) {
       return {
         text: msg.text,
+        notification: msg.notification,
         automatic: msg.notification !== undefined || msg.delegatedCompletion !== undefined,
         followsThreadSelection: msg.followsThreadSelection,
         attachments: msg.attachments,
@@ -296,10 +301,13 @@ export function QueueTray({ threadId }: QueueTrayProps) {
                   });
             const attachmentCount = queued.attachments.length;
             const trimmedText = queued.text.trim();
-            const isBlankText = trimmedText.length === 0;
-            const displayText = isBlankText
-              ? formatBlankQueuedMessageLabel(queued.attachments, t)
-              : queued.text;
+            const noticeLabel = queued.notification
+              ? displayWorkNotice(queued.notification, tTimeline)
+              : null;
+            const isBlankText = noticeLabel === null && trimmedText.length === 0;
+            const displayText =
+              noticeLabel ??
+              (isBlankText ? formatBlankQueuedMessageLabel(queued.attachments, t) : queued.text);
             const isEditing = edit?.runId === run.id;
             const isBusy = busyRunId === run.id;
             const prevRun = index > 0 ? queuedRuns[index - 1] : null;
@@ -373,6 +381,9 @@ export function QueueTray({ threadId }: QueueTrayProps) {
                         </span>
                       ) : null}
                       <span
+                        title={
+                          noticeLabel !== null && trimmedText.length > 0 ? queued.text : undefined
+                        }
                         className={`truncate ${
                           isBlankText
                             ? "text-[var(--ink-muted)]"
@@ -384,37 +395,41 @@ export function QueueTray({ threadId }: QueueTrayProps) {
                     </div>
 
                     <div className="hud-queue-actions flex shrink-0 items-stretch">
-                      <button
-                        type="button"
-                        disabled={isBusy || prevRun === null}
-                        onClick={() => prevRun && handleReorder(run.id, prevRun.id)}
-                        aria-label={t("Move queued message up")}
-                        className="hud-queue-blade"
-                      >
-                        <ArrowUp className="h-3 w-3" aria-hidden="true" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isBusy || index >= queuedRuns.length - 1}
-                        onClick={() =>
-                          handleReorder(run.id, nextAfterNextRun ? nextAfterNextRun.id : null)
-                        }
-                        aria-label={t("Move queued message down")}
-                        className="hud-queue-blade"
-                      >
-                        <ArrowDown className="h-3 w-3" aria-hidden="true" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => {
-                          setEdit({ runId: run.id, text: queued.text });
-                        }}
-                        aria-label={t("Edit queued message")}
-                        className="hud-queue-blade"
-                      >
-                        <Pencil className="h-3 w-3" aria-hidden="true" />
-                      </button>
+                      {queued.automatic ? null : (
+                        <>
+                          <button
+                            type="button"
+                            disabled={isBusy || prevRun === null}
+                            onClick={() => prevRun && handleReorder(run.id, prevRun.id)}
+                            aria-label={t("Move queued message up")}
+                            className="hud-queue-blade"
+                          >
+                            <ArrowUp className="h-3 w-3" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy || index >= queuedRuns.length - 1}
+                            onClick={() =>
+                              handleReorder(run.id, nextAfterNextRun ? nextAfterNextRun.id : null)
+                            }
+                            aria-label={t("Move queued message down")}
+                            className="hud-queue-blade"
+                          >
+                            <ArrowDown className="h-3 w-3" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => {
+                              setEdit({ runId: run.id, text: queued.text });
+                            }}
+                            aria-label={t("Edit queued message")}
+                            className="hud-queue-blade"
+                          >
+                            <Pencil className="h-3 w-3" aria-hidden="true" />
+                          </button>
+                        </>
+                      )}
                       {activeRun ? (
                         promotion === "queue" ? null : (
                           <button
@@ -432,7 +447,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
                             {t(ACTION_LABEL[promotion])}
                           </button>
                         )
-                      ) : (
+                      ) : queued.automatic ? null : (
                         <button
                           type="button"
                           disabled={isBusy}

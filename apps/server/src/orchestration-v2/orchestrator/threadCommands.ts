@@ -58,7 +58,9 @@ import {
   RUNTIME_REQUEST_DELIVERY_FAILED_MESSAGE,
   type RuntimeResponseCommand,
   contextSourcePointForRun,
+  currentPullRequestWatchWake,
   INVALID_USER_INPUT_ANSWERS_MESSAGE,
+  isStalePullRequestWatchWake,
   normalizeUserInputAnswers,
   isMessageQuestionAnswer,
   legacyPullRequestLink,
@@ -67,6 +69,7 @@ import {
   providerThreadForRun,
   providerTurnForRun,
   pullRequestSnapshotEndsWatch,
+  queuedRunCancellationEvents,
   runForSourcePoint,
   syncedPullRequestWatch,
   threadHasUnfinishedWork,
@@ -152,6 +155,7 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
     emit,
     eventSink,
     findThread,
+    getProjectionWithPendingEvents,
     idAllocator,
     loadProjectionForCommand,
     mapDispatchError,
@@ -321,6 +325,58 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
     });
   });
 
+  /** Cancels or trims queued PR watch wakes made stale by a watch/link mutation. */
+  const pruneStaleQueuedPullRequestWakes = Effect.fn(
+    "orchestrationV2.pruneStaleQueuedPullRequestWakes",
+  )(function* (
+    command: Extract<
+      OrchestrationV2ServerCommand,
+      {
+        readonly type:
+          | "thread.pull-request.watch"
+          | "thread.pull-request.unlink"
+          | "thread.pull-request-link.sync"
+          | "thread.pull-request-watch.sync";
+      }
+    >,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    incomingStamps?: Parameters<typeof isStalePullRequestWatchWake>[2],
+  ) {
+    const { runs: storedQueued } = yield* projectionStore
+      .getThreadRecords(command.threadId, ["runs"], { runStatuses: ["queued"] })
+      .pipe(mapDispatchError(command));
+    const pendingEvents = yield* Ref.get(events);
+    const hasPendingQueuedRun = pendingEvents.some(
+      (event) => event.type === "run.created" && event.payload.status === "queued",
+    );
+    if (storedQueued.length === 0 && !hasPendingQueuedRun) return;
+    const projection = yield* getProjectionWithPendingEvents(command.threadId, events);
+    const queuedRuns = projection.runs.filter((run) => run.status === "queued");
+    if (queuedRuns.length === 0) return;
+    const now = yield* DateTime.now;
+    const emitEvent = emit(events, command);
+    for (const run of queuedRuns) {
+      if (isStalePullRequestWatchWake(projection, run, incomingStamps)) {
+        for (const event of queuedRunCancellationEvents(projection, run, now)) {
+          yield* emitEvent(event);
+        }
+        continue;
+      }
+      const current = currentPullRequestWatchWake(projection, run, incomingStamps);
+      if (current !== undefined) {
+        yield* emitEvent({
+          type: "message.updated",
+          threadId: command.threadId,
+          runId: run.id,
+          ...(run.rootNodeId === null ? {} : { nodeId: run.rootNodeId }),
+          providerInstanceId: run.providerInstanceId,
+          occurredAt: now,
+          payload: { ...current, updatedAt: now },
+        });
+      }
+    }
+  });
+
   // Recheck under the lock after reading the host. Record the watch first so wake events carry it.
   const dispatchPullRequestWatchSync = Effect.fn("orchestrationV2.dispatch.pullRequestWatchSync")(
     function* (
@@ -385,9 +441,14 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
       }
       for (const { entry } of entries) {
         const { includesRemarks: _, ...mutation } = entry;
-        yield* dispatchThreadMutation(mutation, events, effects);
+        yield* dispatchThreadMutation(mutation, events, effects, {
+          pruneQueuedPullRequestWakes: false,
+        });
       }
-      if (wake === undefined || outdated[0]) return;
+      if (wake === undefined || outdated[0]) {
+        yield* pruneStaleQueuedPullRequestWakes(command, events);
+        return;
+      }
       const { sections, ...wakeMessage } = wake;
       const stamps = entries.map(({ entry, key }, index) => ({
         ...key,
@@ -398,6 +459,9 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
           ? { section: sections[index] }
           : {}),
       }));
+      // Prune outdated queued wakes before dispatch, passing the upcoming stamps so final
+      // notices (watchEnded) keep valid pre-end wakes while merged/closed snapshots still prune.
+      yield* pruneStaleQueuedPullRequestWakes(command, events, stamps);
       yield* dispatchMessage(
         {
           type: "message.dispatch",
@@ -456,6 +520,7 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
     >,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+    options?: { readonly pruneQueuedPullRequestWakes?: boolean },
   ) {
     const thread = yield* projectionStore.getThread(command.threadId).pipe(
       Effect.mapError(
@@ -1314,6 +1379,9 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
         occurredAt: now,
         payload: link,
       });
+      if (options?.pruneQueuedPullRequestWakes !== false) {
+        yield* pruneStaleQueuedPullRequestWakes(command, events);
+      }
       return;
     }
     const eventType = (() => {
@@ -1361,6 +1429,13 @@ export const makeThreadCommands = (ctx: ThreadCommandsDeps) => {
       occurredAt: now,
       payload: updatedThread,
     });
+    if (
+      options?.pruneQueuedPullRequestWakes !== false &&
+      (command.type === "thread.pull-request.watch" ||
+        command.type === "thread.pull-request.unlink")
+    ) {
+      yield* pruneStaleQueuedPullRequestWakes(command, events);
+    }
 
     if (
       command.type === "thread.model-selection.set" &&

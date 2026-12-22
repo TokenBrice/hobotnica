@@ -190,7 +190,7 @@ export const makeCanonicalRecords = (ctx: Deps) => {
           SELECT payload_json
           FROM orchestration_v2_projection_turn_items
             INDEXED BY orchestration_v2_projection_turn_items_thread_run_idx
-          WHERE thread_id = ${threadId} AND type = 'user_message'
+          WHERE thread_id = ${threadId} AND type IN ('user_message', 'notification')
             AND run_id IN (SELECT value FROM json_each(${encodeIdList(runIds)}))
         `.pipe(Effect.flatMap(decodeRows(decodeTurnItemPayload, threadId)));
     const read = new Set<string>(recentRunIds);

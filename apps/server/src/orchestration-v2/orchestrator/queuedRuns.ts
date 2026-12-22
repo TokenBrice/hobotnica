@@ -108,17 +108,19 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
     const projection = yield* projectionStore.getThreadRecords(
       threadId,
       ["runs", "nodes", "attempts", "providerThreads", "turnItems", "messages"],
-      { turnItemTypes: ["user_message"], messageRoles: ["user"] },
+      { turnItemTypes: ["user_message", "notification"], messageRoles: ["user"] },
     );
     const queuedRun = projection.runs.find(
       (run) => run.id === queuedRunId && run.status === "queued",
     );
     if (queuedRun === undefined) return;
-    // A steer that fell back to the queue keeps its user item, hidden while the
+    // A steer that fell back to the queue keeps its user/notification item, hidden while the
     // run is queued. Republish it before the failure so clients whose bounded
     // snapshot omitted it can show the prompt beside the error.
     const retainedUserItems = projection.turnItems.filter(
-      (item) => item.type === "user_message" && item.runId === queuedRun.id,
+      (item) =>
+        (item.type === "user_message" || item.type === "notification") &&
+        item.runId === queuedRun.id,
     );
     const now = yield* DateTime.now;
     const rootNode = projection.nodes.find((node) => node.id === queuedRun.rootNodeId);
@@ -144,15 +146,42 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
       code: handoffUnsupported ? "context_handoff_unsupported" : "queued_start_failed",
       class: handoffUnsupported ? "validation_error" : "unknown",
     });
+    const queuedMessage = projection.messages.find(
+      (message) => message.id === queuedRun.userMessageId,
+    );
+    const failedRetainedItems = yield* Effect.forEach(retainedUserItems, (item) =>
+      Effect.gen(function* () {
+        const failedItem = {
+          ...item,
+          status: "failed" as const,
+          completedAt: now,
+          updatedAt: now,
+        };
+        if (
+          failedItem.type === "user_message" &&
+          failedItem.messageId === queuedRun.userMessageId &&
+          queuedMessage !== undefined &&
+          (queuedMessage.notification !== undefined ||
+            queuedMessage.delegatedCompletion !== undefined)
+        ) {
+          return notificationTurnItem(
+            failedItem,
+            queuedMessage,
+            yield* notificationTasks(threadId, queuedMessage, []),
+          );
+        }
+        return failedItem;
+      }),
+    );
     yield* writeSystemEvents([
-      ...retainedUserItems.map((item) => ({
+      ...failedRetainedItems.map((payload) => ({
         type: "turn-item.updated" as const,
         threadId,
         runId: queuedRun.id,
         ...(rootNode === undefined ? {} : { nodeId: rootNode.id }),
         providerInstanceId: queuedRun.providerInstanceId,
         occurredAt: now,
-        payload: { ...item, status: "failed" as const, completedAt: now, updatedAt: now },
+        payload,
       })),
       ...(attempt !== undefined && rootNode !== undefined
         ? [
@@ -587,14 +616,21 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
         yield* writeSystemEvents(
           projection.runs
             .filter((run) => run.status === "queued" && !wakes.some((wake) => wake.id === run.id))
-            .map((run) => ({
-              type: "run.updated" as const,
-              threadId,
-              runId: run.id,
-              providerInstanceId: run.providerInstanceId,
-              occurredAt: now,
-              payload: { ...run, queueHeld: true, ...(run.drainHeld ? { drainHeld: false } : {}) },
-            })),
+            .map((run) => {
+              const { steerWhenReadyRunId: _, ...rest } = run;
+              return {
+                type: "run.updated" as const,
+                threadId,
+                runId: run.id,
+                providerInstanceId: run.providerInstanceId,
+                occurredAt: now,
+                payload: {
+                  ...rest,
+                  queueHeld: true,
+                  ...(run.drainHeld ? { drainHeld: false } : {}),
+                },
+              };
+            }),
         );
         return wakes.length > 0;
       }
@@ -624,14 +660,17 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
       }
 
       const attempt = projection.attempts.find((candidate) => candidate.id === attemptId);
-      const legacyQueuedTurnItem = projection.turnItems.find(
-        (
-          candidate,
-        ): candidate is Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }> =>
-          candidate.type === "user_message" &&
-          candidate.runId === queuedRun.id &&
-          candidate.messageId === queuedRun.userMessageId,
-      );
+      const legacyQueuedTurnItem =
+        queuedMessage?.notification !== undefined
+          ? undefined
+          : projection.turnItems.find(
+              (
+                candidate,
+              ): candidate is Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }> =>
+                candidate.type === "user_message" &&
+                candidate.runId === queuedRun.id &&
+                candidate.messageId === queuedRun.userMessageId,
+            );
       const storedProviderThread = projection.providerThreads.find(
         (candidate) => candidate.id === providerThreadId,
       );
@@ -929,8 +968,9 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
           ))
           ? "explicit-queue"
           : "automatic-queue";
+      const { steerWhenReadyRunId: _, ...queuedRunWithoutPark } = queuedRun;
       const startingRun: OrchestrationV2Run = {
-        ...queuedRun,
+        ...queuedRunWithoutPark,
         providerThreadId: queuedProviderThread.id,
         ordinal,
         status: "starting",
@@ -1346,29 +1386,36 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
     runIds?: ReadonlyArray<RunId>,
   ) {
     const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
-      turnItemTypes: ["user_message"],
+      turnItemTypes: ["user_message", "notification"],
       turnItemStatuses: ["pending"],
       ...(runIds === undefined ? {} : { turnItemRunIds: runIds }),
     });
     const unread = turnItems.filter(
       (item) =>
-        item.type === "user_message" &&
-        (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer"),
+        (item.type === "user_message" &&
+          (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer")) ||
+        (item.type === "notification" && item.runId !== null),
     );
     if (unread.length === 0) return;
+    const unreadRunIds = [
+      ...new Set(unread.flatMap((item) => (item.runId === null ? [] : [item.runId]))),
+    ];
     const projection = yield* projectionStore.getThreadRecords(threadId, ["runs", "messages"], {
-      messageIds: unread.flatMap((item) => (item.type === "user_message" ? [item.messageId] : [])),
+      messageRunIds: unreadRunIds,
     });
     const placed = [];
     for (const item of unread) {
       const run = projection.runs.find((candidate) => candidate.id === item.runId);
-      const message = projection.messages.find(
-        (candidate) =>
-          item.type === "user_message" &&
-          candidate.id === item.messageId &&
-          candidate.runId === item.runId,
+      const message = projection.messages.find((candidate) =>
+        item.type === "user_message"
+          ? candidate.id === item.messageId && candidate.runId === item.runId
+          : candidate.runId === item.runId &&
+            idAllocator.derive.userTurnItem({ messageId: candidate.id }) === item.id,
       );
       if (run === undefined || message === undefined || isActiveRun(run)) {
+        continue;
+      }
+      if (item.type === "notification" && run.userMessageId === message.id) {
         continue;
       }
       // Stop drops a steer it reached; say so, as the adapter does for steers it still held.
@@ -1384,37 +1431,70 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
             occurredAt: now,
             payload: { ...item, status: "cancelled" as const, completedAt: now, updatedAt: now },
           },
-          {
-            type: "turn-item.updated",
-            threadId,
-            runId: run.id,
-            ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
-            providerInstanceId: run.providerInstanceId,
-            occurredAt: now,
-            payload: {
-              id: idAllocator.derive.runSignalTurnItem({
-                runId: run.id,
-                signal: `unread-steer:${message.id}`,
-              }),
-              threadId,
-              runId: run.id,
-              nodeId: item.nodeId,
-              providerThreadId: item.providerThreadId ?? null,
-              providerTurnId: item.providerTurnId ?? null,
-              nativeItemRef: null,
-              parentItemId: null,
-              ordinal: item.ordinal,
-              type: "system_notice" as const,
-              status: "completed" as const,
-              title: "Steer delivery not confirmed",
-              message: `The agent did not confirm reading your steer before Stop. It may not have been delivered. Resend it if needed: "${message.text}"`,
-              startedAt: now,
-              completedAt: now,
-              updatedAt: now,
-            },
-          },
+          ...(item.type === "user_message"
+            ? [
+                {
+                  type: "turn-item.updated" as const,
+                  threadId,
+                  runId: run.id,
+                  ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+                  providerInstanceId: run.providerInstanceId,
+                  occurredAt: now,
+                  payload: {
+                    id: idAllocator.derive.runSignalTurnItem({
+                      runId: run.id,
+                      signal: `unread-steer:${message.id}`,
+                    }),
+                    threadId,
+                    runId: run.id,
+                    nodeId: item.nodeId,
+                    providerThreadId: item.providerThreadId ?? null,
+                    providerTurnId: item.providerTurnId ?? null,
+                    nativeItemRef: null,
+                    parentItemId: null,
+                    ordinal: item.ordinal,
+                    type: "system_notice" as const,
+                    status: "completed" as const,
+                    title: "Steer delivery not confirmed",
+                    message: `The agent did not confirm reading your steer before Stop. It may not have been delivered. Resend it if needed: "${message.text}"`,
+                    startedAt: now,
+                    completedAt: now,
+                    updatedAt: now,
+                  },
+                },
+              ]
+            : []),
         ]);
         continue;
+      }
+      // Delegated completion cohorts own their own acceptance/re-offer lifecycle; if already
+      // accepted or disposed, settle the pending notification item instead of failing dispatch.
+      if (item.type === "notification" && message.delegatedCompletion !== undefined) {
+        const parentRun = projection.runs.find(
+          (candidate) => candidate.id === message.delegatedCompletion?.parentRunId,
+        );
+        const delivery = parentRun?.delegatedCompletion?.delivery;
+        const stillOpen =
+          parentRun?.delegatedCompletion?.disposition === "open" &&
+          delivery !== null &&
+          delivery !== undefined &&
+          delivery.generation === message.delegatedCompletion.generation &&
+          delivery.messageId === message.id;
+        if (!stillOpen) {
+          const now = yield* DateTime.now;
+          yield* writeSystemEvents([
+            {
+              type: "turn-item.updated",
+              threadId,
+              runId: run.id,
+              ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+              providerInstanceId: run.providerInstanceId,
+              occurredAt: now,
+              payload: { ...item, status: "cancelled" as const, completedAt: now, updatedAt: now },
+            },
+          ]);
+          continue;
+        }
       }
       // The message's first steer effect recorded which runs were queued before it was sent; a
       // queued message that was promoted also stays behind only the runs queued before its own.
@@ -1447,7 +1527,7 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
         messageId: message.id,
         steerFollowUpOfRunId: run.id,
         steerFollowUpAfterRunOrdinal: afterRunOrdinal,
-        ...(message.followsThreadSelection === true
+        ...(message.followsThreadSelection === true || followsCurrentConversation(message)
           ? {}
           : { modelSelection: steer?.modelSelection ?? run.modelSelection }),
         text: message.text,

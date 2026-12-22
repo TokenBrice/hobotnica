@@ -163,6 +163,7 @@ export const makeMessageSteering = (ctx: MessageSteeringDeps) => {
     readonly idleCompaction?: OrchestrationV2ConversationMessage["idleCompaction"];
     readonly delegatedCompletion?: OrchestrationV2ConversationMessage["delegatedCompletion"];
     readonly notification?: OrchestrationV2ConversationMessage["notification"];
+    readonly steerFollowUpAfterRunOrdinal?: number;
     readonly forceRestart: boolean;
   }) {
     const targetRun = input.projection.runs.find((candidate) => candidate.id === input.targetRunId);
@@ -447,10 +448,9 @@ export const makeMessageSteering = (ctx: MessageSteeringDeps) => {
             providerTurnId: providerTurn.id,
             messageId: input.messageId,
             ...(steerCarriesSelection ? { modelSelection: input.modelSelection } : {}),
-            steerFollowUpAfterRunOrdinal: Math.max(
-              0,
-              ...input.projection.runs.map((run) => run.ordinal),
-            ),
+            steerFollowUpAfterRunOrdinal:
+              input.steerFollowUpAfterRunOrdinal ??
+              Math.max(0, ...input.projection.runs.map((run) => run.ordinal)),
           },
         } satisfies PendingOrchestrationEffectV2,
       ]);

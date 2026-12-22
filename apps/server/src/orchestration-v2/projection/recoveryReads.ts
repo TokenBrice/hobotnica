@@ -305,11 +305,18 @@ export const makeRecoveryReads = (ctx: Deps) => {
             return sql`
                 SELECT item.thread_id FROM orchestration_v2_projection_turn_items AS item
                 JOIN orchestration_v2_projection_runs AS run ON run.run_id = item.run_id
-                WHERE item.type = 'user_message' AND item.status = 'pending'
+                WHERE item.status = 'pending'
                   AND run.status IN ('completed', 'interrupted', 'failed', 'cancelled')
-                  AND CASE WHEN json_valid(item.payload_json)
-                    THEN json_extract(item.payload_json, '$.inputIntent') IN ('steer', 'promoted_queued_to_steer')
-                    ELSE 0 END
+                  AND (
+                    (item.type = 'user_message'
+                      AND CASE WHEN json_valid(item.payload_json)
+                        THEN json_extract(item.payload_json, '$.inputIntent') IN ('steer', 'promoted_queued_to_steer')
+                        ELSE 0 END)
+                    OR (item.type = 'notification'
+                      AND CASE WHEN json_valid(run.payload_json)
+                        THEN json_extract(run.payload_json, '$.startedAt') IS NOT NULL
+                        ELSE 0 END)
+                  )
               `;
           case "delegated-completions":
             return sql`

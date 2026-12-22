@@ -8,13 +8,25 @@ import { outputRequestProblem } from "../runOutput.ts";
 import { isSlashCommand } from "@hobotnica/shared/composerTrigger";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import { goalCommandStopsActiveRun, isNativeMaintenanceCommand } from "../CommandPolicy.ts";
 import { withoutGuestAttribution } from "../guestAttribution.ts";
 import type { PendingOrchestrationEffectV2 } from "../EffectOutbox.ts";
 import { isAutomaticCompletionRun, queuedRunsInDeliveryOrder } from "../QueuedRunOrder.ts";
 import { reject } from "./errors.ts";
-import { isLiveRun, queuedRunModelSelection } from "./helpers.ts";
+import {
+  DEFERRED_STEER_COMMAND_PREFIX,
+  currentMonitorPullRequestStamps,
+  currentPullRequestWatchWake,
+  isLiveRun,
+  isPullRequestWatchNotice,
+  isStalePullRequestWatchWake,
+  monitorPullRequestStamps,
+  pullRequestWatchStampsOverlap,
+  queuedRunCancellationEvents,
+  queuedRunModelSelection,
+} from "./helpers.ts";
 import type { OrchestratorServices } from "./context.ts";
 import type { OrchestratorCore } from "./core.ts";
 import type { QueuedRuns } from "./queuedRuns.ts";
@@ -39,6 +51,7 @@ export const makeQueuedMessageCommands = (
     loadProjectionForCommand,
     mapDispatchError,
     providerAdapters,
+    providerSessions,
     rebindQueuedRun,
     stopReachedRun,
     stopRunForQueuedCommand,
@@ -97,9 +110,15 @@ export const makeQueuedMessageCommands = (
         `Queued run ${queuedRun.id} is missing message or execution state.`,
       );
     }
+    const isDeferredPullRequestSteer =
+      command.commandId.startsWith(DEFERRED_STEER_COMMAND_PREFIX) &&
+      queuedRun.steerWhenReadyRunId === command.targetRunId &&
+      queuedMessage.delegatedCompletion === undefined &&
+      isPullRequestWatchNotice(queuedMessage);
     if (
-      queuedMessage.delegatedCompletion !== undefined ||
-      queuedMessage.notification !== undefined
+      (queuedMessage.delegatedCompletion !== undefined ||
+        queuedMessage.notification !== undefined) &&
+      !isDeferredPullRequestSteer
     ) {
       return yield* reject(
         command,
@@ -110,6 +129,131 @@ export const makeQueuedMessageCommands = (
 
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
+    if (isDeferredPullRequestSteer) {
+      if (isStalePullRequestWatchWake(projection, queuedRun)) {
+        for (const event of queuedRunCancellationEvents(projection, queuedRun, now)) {
+          yield* emitEvent(event);
+        }
+        return;
+      }
+      const rebuilt = currentPullRequestWatchWake(projection, queuedRun);
+      const effectiveMessage = rebuilt ?? queuedMessage;
+      const target = projection.runs.find((run) => run.id === command.targetRunId);
+      const targetMessage = projection.messages.find(
+        (message) => message.id === target?.userMessageId,
+      );
+      const providerThread = projection.providerThreads.find(
+        (candidate) => candidate.id === target?.providerThreadId,
+      );
+      const runningTurn = projection.providerTurns.find(
+        (turn) => turn.runAttemptId === target?.activeAttemptId && turn.status === "running",
+      );
+      const liveSession =
+        providerThread?.providerSessionId == null
+          ? Option.none()
+          : yield* providerSessions
+              .get(providerThread.providerSessionId)
+              .pipe(Effect.orElseSucceed(() => Option.none()));
+      const effectiveStamps = monitorPullRequestStamps(effectiveMessage.notification?.source);
+      const orderedQueued = queuedRunsInDeliveryOrder(projection);
+      const queuedIndex = orderedQueued.findIndex((candidate) => candidate.id === queuedRun.id);
+      const blockedByEarlierQueuedWake =
+        queuedIndex > 0 &&
+        orderedQueued.slice(0, queuedIndex).some((earlier) => {
+          const earlierMessage = projection.messages.find(
+            (candidate) => candidate.id === earlier.userMessageId,
+          );
+          return pullRequestWatchStampsOverlap(
+            effectiveStamps,
+            currentMonitorPullRequestStamps(projection, earlierMessage),
+          );
+        });
+      const canSteerWithoutInterrupt =
+        queuedRun.queueHeld !== true &&
+        !blockedByEarlierQueuedWake &&
+        target?.status === "running" &&
+        runningTurn !== undefined &&
+        (targetMessage === undefined || !isNativeMaintenanceCommand(targetMessage)) &&
+        Option.isSome(liveSession) &&
+        liveSession.value.providerSession.capabilities.turns.supportsActiveSteering &&
+        liveSession.value.providerSession.capabilities.turns.activeSteeringInterruptsTools !==
+          true &&
+        !(yield* stopReachedRun(command, command.threadId, target.id));
+      if (!canSteerWithoutInterrupt) {
+        const { steerWhenReadyRunId: _, ...unparked } = queuedRun;
+        yield* emitEvent({
+          type: "run.updated",
+          threadId: command.threadId,
+          runId: queuedRun.id,
+          nodeId: queuedRootNode.id,
+          providerInstanceId: queuedRun.providerInstanceId,
+          occurredAt: now,
+          payload: unparked,
+        });
+        if (rebuilt !== undefined) {
+          yield* emitEvent({
+            type: "message.updated",
+            threadId: command.threadId,
+            runId: queuedRun.id,
+            nodeId: queuedRootNode.id,
+            providerInstanceId: queuedRun.providerInstanceId,
+            occurredAt: now,
+            payload: { ...rebuilt, updatedAt: now },
+          });
+        }
+        return;
+      }
+      for (const event of queuedRunCancellationEvents(projection, queuedRun, now)) {
+        yield* emitEvent(event);
+      }
+      const queuedPos = queuedRun.queuePosition ?? queuedRun.ordinal;
+      const steerFollowUpAfterRunOrdinal = Math.max(
+        0,
+        ...projection.runs
+          .filter(
+            (candidate) =>
+              candidate.id !== queuedRun.id &&
+              (candidate.status !== "queued" ||
+                (candidate.queuePosition ?? candidate.ordinal) < queuedPos),
+          )
+          .map((candidate) => candidate.ordinal),
+      );
+      yield* dispatchSteerIntoRun({
+        command,
+        events,
+        effects,
+        projection,
+        modelSelection: target.modelSelection,
+        targetRunId: command.targetRunId,
+        messageId: effectiveMessage.id,
+        text: effectiveMessage.text,
+        attachments: effectiveMessage.attachments,
+        ...(effectiveMessage.context ? { context: effectiveMessage.context } : {}),
+        ...(effectiveMessage.suppressedRosterIds === undefined
+          ? {}
+          : { suppressedRosterIds: effectiveMessage.suppressedRosterIds }),
+        createdBy: effectiveMessage.createdBy,
+        creationSource: effectiveMessage.creationSource,
+        ...(effectiveMessage.notification === undefined
+          ? {}
+          : { notification: effectiveMessage.notification }),
+        ...(effectiveMessage.scheduledTaskId === undefined
+          ? {}
+          : { scheduledTaskId: effectiveMessage.scheduledTaskId }),
+        ...(effectiveMessage.senderThreadId === undefined
+          ? {}
+          : { senderThreadId: effectiveMessage.senderThreadId }),
+        ...(effectiveMessage.linkedSender === undefined
+          ? {}
+          : { linkedSender: effectiveMessage.linkedSender }),
+        ...(effectiveMessage.idleCompaction === undefined
+          ? {}
+          : { idleCompaction: effectiveMessage.idleCompaction }),
+        steerFollowUpAfterRunOrdinal,
+        forceRestart: false,
+      });
+      return;
+    }
     // A scheduled delivery steers on the thread's current pick, so /goal must suit that provider.
     const modelSelection = queuedRunModelSelection(projection, queuedRun);
     const parsedGoalCommand = parseGoalCommand(queuedMessage);

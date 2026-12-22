@@ -52,22 +52,29 @@ import { idleCompactionWindow } from "../IdleCompaction.ts";
 import { reject } from "./errors.ts";
 import {
   type OrchestratorDispatchCommand,
+  coalescePullRequestWatchWakes,
+  currentMonitorPullRequestStamps,
+  currentPullRequestWatchWakeMessage,
   delegatedCompletionWakeDetail,
   dispatchProviderThread,
   followsCurrentConversation,
   hasTitleSetBeforeFirstMessage,
   isLiveRun,
+  isPullRequestWatchNotice,
+  isStalePullRequestWatchMessage,
   delegatedTaskOwnsRun,
   monitorPullRequestStamps,
   nextQueuedRun,
   nextRunOrdinal,
   pendingMergeBackTransfersForThread,
   pendingThreadTitleGenerationEffect,
+  pullRequestWatchStampsOverlap,
   queueTailModelSelection,
   rootProviderThreadsForProvider,
   usageLimitHoldsQueue,
   worktreeSetupPending,
 } from "./helpers.ts";
+import { queuedRunsInDeliveryOrder } from "../QueuedRunOrder.ts";
 import type { OrchestratorServices, ReceiptDispatch } from "./context.ts";
 import type { OrchestratorCore } from "./core.ts";
 import type { CompletionDelivery } from "./completionDelivery.ts";
@@ -221,14 +228,64 @@ export const makeMessageDispatch = (ctx: MessageDispatchDeps) => {
         return;
       }
     }
+    const cancelStaleSteeredNotification = (now: DateTime.Utc) => {
+      const existingTurnItemId = idAllocator.derive.userTurnItem({ messageId: command.messageId });
+      const existingNotice = projection.turnItems.find(
+        (item) =>
+          item.type === "notification" &&
+          item.id === existingTurnItemId &&
+          (item.status === "pending" || item.status === "completed"),
+      );
+      if (existingNotice === undefined) return Effect.void;
+      return emit(
+        events,
+        command,
+      )({
+        type: "turn-item.updated",
+        threadId: command.threadId,
+        ...(existingNotice.runId === null ? {} : { runId: existingNotice.runId }),
+        ...(existingNotice.nodeId === null ? {} : { nodeId: existingNotice.nodeId }),
+        providerInstanceId: projection.thread.providerInstanceId,
+        occurredAt: now,
+        payload: { ...existingNotice, status: "cancelled", completedAt: now, updatedAt: now },
+      }).pipe(Effect.asVoid);
+    };
     if (yield* isStaleTaskWake(projection, command.messageId, command.notification)) {
+      const now = yield* DateTime.now;
+      if (
+        command.steerFollowUpOfRunId !== undefined ||
+        command.steerFollowUpAfterRunOrdinal !== undefined
+      ) {
+        yield* cancelStaleSteeredNotification(now);
+      }
       yield* emit(
         events,
         command,
       )({
         type: "thread.metadata-updated",
         threadId: command.threadId,
-        occurredAt: yield* DateTime.now,
+        occurredAt: now,
+        payload: projection.thread,
+      });
+      return;
+    }
+    const pullRequestWatchNotice = isPullRequestWatchNotice(command);
+    // A steered PR watch wake that fell back to follow-up dispatch may have gone stale while
+    // the turn was ending; drop it instead of waking the thread with outdated news.
+    if (
+      pullRequestWatchNotice &&
+      command.steerFollowUpAfterRunOrdinal !== undefined &&
+      isStalePullRequestWatchMessage(projection, command)
+    ) {
+      const now = yield* DateTime.now;
+      yield* cancelStaleSteeredNotification(now);
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "thread.metadata-updated",
+        threadId: command.threadId,
+        occurredAt: now,
         payload: projection.thread,
       });
       return;
@@ -871,11 +928,25 @@ export const makeMessageDispatch = (ctx: MessageDispatchDeps) => {
         dispatchMode = { type: "queue_after_active" };
       }
     }
-    // Steer mailbox deliveries, delegated task questions, and command notices
-    // into an active goal under the thread lock: queued behind a long turn or a
-    // goal run, they are never seen. Never interrupt/restart a turn for one.
+    // Steer mailbox deliveries, delegated task questions, PR watch updates, and command notices
+    // into an active turn under the thread lock: queued behind a long turn or a
+    // goal run, they arrive too late. Never interrupt/restart a turn for one.
     const noticeKind = command.notification?.source.kind;
     const commandNotice = noticeKind === "command" && command.creationSource === "server";
+    const incomingPullRequestStamps = pullRequestWatchNotice
+      ? monitorPullRequestStamps(command.notification?.source)
+      : [];
+    const hasEarlierQueuedPullRequestWake =
+      incomingPullRequestStamps.length > 0 &&
+      projection.runs.some((run) => {
+        if (run.status !== "queued") return false;
+        const queuedMessage = projection.messages.find((item) => item.id === run.userMessageId);
+        return pullRequestWatchStampsOverlap(
+          incomingPullRequestStamps,
+          currentMonitorPullRequestStamps(projection, queuedMessage, incomingPullRequestStamps),
+        );
+      });
+    let parkedPullRequestSteerRunId: RunId | undefined;
     if (
       !freshContext &&
       // A steer follow-up was declined by the active turn; steering it again loses it.
@@ -888,7 +959,9 @@ export const makeMessageDispatch = (ctx: MessageDispatchDeps) => {
             (id) =>
               projection.subagents.find((task) => task.id === id)?.completionWake === "always",
           )
-        : noticeKind === "delegated_task" || commandNotice)
+        : noticeKind === "delegated_task" ||
+          commandNotice ||
+          (!drainHeld && pullRequestWatchNotice && !hasEarlierQueuedPullRequestWake))
     ) {
       const active = projection.runs.find((run) => run.status === "running");
       const providerThread = projection.providerThreads.find(
@@ -918,11 +991,50 @@ export const makeMessageDispatch = (ctx: MessageDispatchDeps) => {
         ) {
           dispatchMode = { type: "steer_active", targetRunId: active.id };
         }
+      } else if (!drainHeld && pullRequestWatchNotice) {
+        // Park a PR watch wake arriving while the run is still starting so it steers as soon as
+        // the provider turn becomes running (if the live session supports non-interrupting steer).
+        const starting = projection.runs.find(isLiveRun);
+        const startingMessage = projection.messages.find(
+          (message) => message.id === starting?.userMessageId,
+        );
+        if (
+          starting !== undefined &&
+          (starting.status === "preparing" ||
+            starting.status === "starting" ||
+            (starting.status === "running" && activeTurn === undefined)) &&
+          (startingMessage === undefined || !isNativeMaintenanceCommand(startingMessage)) &&
+          !(yield* stopReachedRun(command, command.threadId, starting.id))
+        ) {
+          const startingProviderThread = projection.providerThreads.find(
+            (row) => row.id === starting.providerThreadId,
+          );
+          // Consult only the live session: ACP drivers (e.g. Antigravity) negotiate active
+          // steering dynamically during openSession, while static capabilities start false.
+          const liveSession =
+            startingProviderThread?.providerSessionId == null
+              ? Option.none()
+              : yield* providerSessions
+                  .get(startingProviderThread.providerSessionId)
+                  .pipe(Effect.orElseSucceed(() => Option.none()));
+          const knownUnsupportable =
+            Option.isSome(liveSession) &&
+            (!liveSession.value.providerSession.capabilities.turns.supportsActiveSteering ||
+              liveSession.value.providerSession.capabilities.turns.activeSteeringInterruptsTools ===
+                true);
+          if (!knownUnsupportable) {
+            parkedPullRequestSteerRunId = starting.id;
+          }
+        }
       }
     }
+    const rebuiltPullRequestWake =
+      pullRequestWatchNotice && command.steerFollowUpAfterRunOrdinal !== undefined
+        ? currentPullRequestWatchWakeMessage(projection, command)
+        : undefined;
     const notification =
       command.manualContinuationOfRunId === undefined
-        ? command.notification
+        ? (rebuiltPullRequestWake?.notification ?? command.notification)
         : {
             source: { kind: "system" as const },
             outcome: "updated" as const,
@@ -932,7 +1044,7 @@ export const makeMessageDispatch = (ctx: MessageDispatchDeps) => {
       command.manualContinuationOfRunId !== undefined
         ? ""
         : delegatedCompletion === undefined
-          ? command.text
+          ? (rebuiltPullRequestWake?.text ?? command.text)
           : (waveNoticeText ??
             delegatedCompletionWakeDetail(delegatedCompletion.taskIds, projection.subagents));
     const sourcePlanProjection =
@@ -1302,18 +1414,32 @@ export const makeMessageDispatch = (ctx: MessageDispatchDeps) => {
         command.createdBy === "agent" &&
         command.creationSource === "provider" &&
         !(yield* stopReachedRun(command, command.threadId, activeRun.id));
+      const existingTurnItemId = idAllocator.derive.userTurnItem({ messageId: command.messageId });
       const existingItem = projection.turnItems.find(
-        (item) => item.type === "user_message" && item.messageId === command.messageId,
+        (item) =>
+          (item.type === "user_message" && item.messageId === command.messageId) ||
+          (item.type === "notification" && item.id === existingTurnItemId),
       );
       let steerFollowUpQueuePosition: number | undefined;
       if (command.steerFollowUpAfterRunOrdinal !== undefined) {
         const afterRunOrdinal = command.steerFollowUpAfterRunOrdinal;
         const steerOrdinal = existingItem?.ordinal ?? -1;
+        const notificationMessageIdsByItemId = new Map(
+          projection.messages.map(
+            (item) => [idAllocator.derive.userTurnItem({ messageId: item.id }), item.id] as const,
+          ),
+        );
         // Earlier declined steers have newer runs but retain their original turn-item ordinals.
         const earlierSteerMessageIds = new Set(
-          projection.turnItems.flatMap((item) =>
-            item.type === "user_message" && item.ordinal < steerOrdinal ? [item.messageId] : [],
-          ),
+          projection.turnItems.flatMap((item) => {
+            if (item.ordinal >= steerOrdinal) return [];
+            if (item.type === "user_message") return [item.messageId];
+            if (item.type === "notification") {
+              const messageId = notificationMessageIdsByItemId.get(item.id);
+              return messageId === undefined ? [] : [messageId];
+            }
+            return [];
+          }),
         );
         steerFollowUpQueuePosition =
           Math.max(
@@ -1337,6 +1463,62 @@ export const makeMessageDispatch = (ctx: MessageDispatchDeps) => {
           queueIsHeld &&
           !wakeSkipsHold &&
           queuedRunStop?.skipsHeldQueue !== true);
+      const effectiveSteerWhenReadyRunId =
+        steerWhenReadyRunId ??
+        (!ordinarilyHeld && !drainHeld ? parkedPullRequestSteerRunId : undefined);
+      // Merge consecutive queued PR watch wakes into the trailing queued wake so queue-only
+      // providers (or starting/compacting runs) receive one combined update instead of N turns.
+      if (
+        pullRequestWatchNotice &&
+        !drainHeld &&
+        command.steerFollowUpOfRunId === undefined &&
+        command.steerFollowUpAfterRunOrdinal === undefined &&
+        queuedRunStop === undefined &&
+        existingItem === undefined
+      ) {
+        const tailQueuedRun = queuedRunsInDeliveryOrder(projection).at(-1);
+        const tailMessage =
+          tailQueuedRun === undefined
+            ? undefined
+            : projection.messages.find((item) => item.id === tailQueuedRun.userMessageId);
+        if (
+          tailQueuedRun !== undefined &&
+          tailQueuedRun.status === "queued" &&
+          (tailQueuedRun.queueHeld === true) === ordinarilyHeld &&
+          (effectiveSteerWhenReadyRunId === undefined ||
+            tailQueuedRun.steerWhenReadyRunId === effectiveSteerWhenReadyRunId) &&
+          tailQueuedRun.drainHeld !== true &&
+          tailQueuedRun.freshContext !== true &&
+          tailQueuedRun.outputSchema === undefined &&
+          isPullRequestWatchNotice(tailMessage) &&
+          !isStalePullRequestWatchMessage(projection, tailMessage, incomingPullRequestStamps)
+        ) {
+          const coalesced = coalescePullRequestWatchWakes(tailMessage!, {
+            text: dispatchText,
+            notification,
+          });
+          if (coalesced !== undefined) {
+            yield* emit(
+              events,
+              command,
+            )({
+              type: "message.updated",
+              threadId: command.threadId,
+              runId: tailQueuedRun.id,
+              ...(tailQueuedRun.rootNodeId === null ? {} : { nodeId: tailQueuedRun.rootNodeId }),
+              providerInstanceId: tailQueuedRun.providerInstanceId,
+              occurredAt: now,
+              payload: {
+                ...tailMessage!,
+                text: coalesced.text,
+                notification: coalesced.notification,
+                updatedAt: now,
+              },
+            });
+            return;
+          }
+        }
+      }
       const run: OrchestrationV2Run = {
         id: runId,
         threadId: command.threadId,
@@ -1349,7 +1531,9 @@ export const makeMessageDispatch = (ctx: MessageDispatchDeps) => {
         activeAttemptId: attemptId,
         status: "queued",
         ...(command.explicitQueue === true ? { explicitQueue: true as const } : {}),
-        ...(steerWhenReadyRunId === undefined ? {} : { steerWhenReadyRunId }),
+        ...(effectiveSteerWhenReadyRunId === undefined
+          ? {}
+          : { steerWhenReadyRunId: effectiveSteerWhenReadyRunId }),
         ...(ordinarilyHeld || drainHeld ? { queueHeld: true } : {}),
         ...(!ordinarilyHeld && drainHeld ? { drainHeld: true } : {}),
         ...(workspacePreparation === undefined ? {} : { workspacePreparation }),
@@ -1460,6 +1644,52 @@ export const makeMessageDispatch = (ctx: MessageDispatchDeps) => {
             startedAt: null,
             completedAt: null,
             updatedAt: now,
+          },
+        });
+      } else if (existingItem?.type === "notification") {
+        // Hold the fallback row as a pending queued user_message so all timeline, window, and
+        // shell SQL filters hide it through queued_input_idx; promoteQueuedRun/failQueuedRunStart
+        // rebuild the notification card from the current message when it runs or fails.
+        yield* emitEvent({
+          type: "turn-item.updated",
+          threadId: command.threadId,
+          runId,
+          nodeId: rootNodeId,
+          providerInstanceId: modelSelection.instanceId,
+          occurredAt: now,
+          payload: {
+            id: existingItem.id,
+            threadId: command.threadId,
+            runId,
+            nodeId: rootNodeId,
+            providerThreadId: queuedProviderThread.id,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: existingItem.ordinal,
+            status: "pending",
+            title: null,
+            startedAt: null,
+            completedAt: null,
+            updatedAt: now,
+            type: "user_message",
+            createdBy: command.createdBy,
+            creationSource: command.creationSource,
+            ...(command.scheduledTaskId === undefined
+              ? {}
+              : { scheduledTaskId: command.scheduledTaskId }),
+            ...(command.senderThreadId === undefined
+              ? {}
+              : { senderThreadId: command.senderThreadId }),
+            ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
+            ...(command.idleCompaction === undefined
+              ? {}
+              : { idleCompaction: command.idleCompaction }),
+            messageId: command.messageId,
+            inputIntent: "queued_turn",
+            text: dispatchText,
+            attachments: command.attachments,
+            ...(command.context ? { context: command.context } : {}),
           },
         });
       }
