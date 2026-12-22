@@ -14,6 +14,7 @@ import { isImeKeyEvent } from "../state/cockpitHelpers.ts";
 import { pushEscapeLayer } from "../state/escapeLayers.ts";
 import {
   closeContextMenu,
+  useContextMenuPayload,
   type ContextMenuItem,
   type ContextMenuState,
   type ContextMenuSubmenuItem,
@@ -31,8 +32,6 @@ export interface ContextMenuProps {
 
 interface SubmenuPlacement {
   readonly id: string;
-  readonly items: ReadonlyArray<ContextMenuItem>;
-  readonly label: string;
   readonly left: number;
   readonly top: number;
   readonly anchorRect: {
@@ -122,10 +121,9 @@ function handleVerticalMenuKeyDown(
 
 export function ContextMenu({ menu }: ContextMenuProps) {
   const t = useT("palette");
-  const { label, items } = useMemo(
-    () => resolveContextMenuContent(menu.payload, t),
-    [menu.payload, t],
-  );
+  const payload = useContextMenuPayload(menu);
+  const { label, items } = useMemo(() => resolveContextMenuContent(payload, t), [payload, t]);
+  const { anchorElement } = menu;
   const rootRef = useRef<HTMLDivElement | null>(null);
   const primaryMenuRef = useRef<HTMLDivElement | null>(null);
   const submenuRef = useRef<HTMLDivElement | null>(null);
@@ -176,6 +174,16 @@ export function ContextMenu({ menu }: ContextMenuProps) {
     }
   }, [openSubmenu]);
 
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- a live item update can remove or disable the focused item, which would strand keyboard navigation outside the menu
+  useLayoutEffect(() => {
+    const active = globalThis.document?.activeElement ?? null;
+    const focusLost =
+      active === null ||
+      active === globalThis.document?.body ||
+      (rootRef.current?.contains(active) === true && active.matches(":disabled"));
+    if (focusLost) primaryMenuRef.current?.focus({ preventScroll: true });
+  });
+
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- registers the open menu with the shared Escape layer stack and closes it on outside interaction
   useEffect(() => {
     const handlePointerDown = (event: MouseEvent) => {
@@ -191,8 +199,10 @@ export function ContextMenu({ menu }: ContextMenuProps) {
       }
     };
     const handleScroll = (event: Event) => {
-      const target = event.target as Node | null;
+      const target = event.target instanceof Node ? event.target : null;
       if (target && rootRef.current?.contains(target)) return;
+      // Streaming output auto-scrolls the timeline, which does not move an anchored menu's trigger.
+      if (target && anchorElement && !target.contains(anchorElement)) return;
       closeContextMenu();
     };
     const handleDismiss = () => {
@@ -213,7 +223,7 @@ export function ContextMenu({ menu }: ContextMenuProps) {
       globalThis.window?.removeEventListener("resize", handleDismiss);
       globalThis.window?.removeEventListener("blur", handleDismiss);
     };
-  }, []);
+  }, [anchorElement]);
 
   const triggerSubmenu = useCallback(
     (item: ContextMenuSubmenuItem, buttonEl: HTMLButtonElement | null, focusInside: boolean) => {
@@ -232,8 +242,6 @@ export function ContextMenu({ menu }: ContextMenuProps) {
       focusSubmenuOnOpenRef.current = focusInside;
       setOpenSubmenu({
         id: item.id,
-        items: item.items,
-        label: item.label,
         left: initial.left,
         top: initial.top,
         anchorRect,
@@ -348,14 +356,14 @@ export function ContextMenu({ menu }: ContextMenuProps) {
 
   if (items.length === 0) return null;
 
-  // An open submenu follows the rebuilt items, so a language switch also relabels it.
+  // An open submenu follows the rebuilt items: relabelled on a language switch, gone with its item.
   const liveSubmenu =
     openSubmenu === null
-      ? null
-      : (items.find(
+      ? undefined
+      : items.find(
           (item): item is ContextMenuSubmenuItem =>
-            item.kind === "submenu" && item.id === openSubmenu.id,
-        ) ?? openSubmenu);
+            item.kind === "submenu" && item.id === openSubmenu.id && !item.disabled,
+        );
 
   return (
     <div
@@ -380,7 +388,7 @@ export function ContextMenu({ menu }: ContextMenuProps) {
         {renderMenuItems(items, false)}
       </div>
 
-      {openSubmenu !== null && liveSubmenu !== null ? (
+      {openSubmenu !== null && liveSubmenu !== undefined ? (
         <div
           ref={submenuRef}
           role="menu"

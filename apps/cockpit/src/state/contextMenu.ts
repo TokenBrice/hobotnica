@@ -71,15 +71,22 @@ export interface ContextMenuState {
   readonly x: number;
   readonly y: number;
   readonly align: "start" | "end";
+  /** The payload the menu opened with, which identifies its opener. Render `useContextMenuPayload`. */
   readonly payload: ContextMenuPayload;
+  readonly anchorElement: HTMLElement | null;
 }
 
 export interface OpenContextMenuOptions {
   readonly returnFocusTo?: HTMLElement | null;
   readonly align?: "start" | "end";
+  /** The trigger the menu hangs from: only scrolling one of its ancestors dismisses the menu. */
+  readonly anchorElement?: HTMLElement;
 }
 
 let currentMenu: ContextMenuState | null = null;
+// Held apart from currentMenu so an update re-renders only the menu, not the App hosting it: an
+// opener that rebuilds its items on every App render would otherwise loop.
+let livePayload: ContextMenuPayload | null = null;
 let returnFocusTarget: HTMLElement | null = null;
 let nextMenuId = 1;
 const { subscribe, notify } = createExternalStoreCache();
@@ -101,7 +108,22 @@ export function openContextMenu(
     // Re-opening over a live menu keeps the original trigger; focus is inside the old menu.
     returnFocusTarget = readFocusedElement();
   }
-  currentMenu = { id: nextMenuId++, x, y, align: options?.align ?? "start", payload };
+  currentMenu = {
+    id: nextMenuId++,
+    x,
+    y,
+    align: options?.align ?? "start",
+    payload,
+    anchorElement: options?.anchorElement ?? null,
+  };
+  livePayload = payload;
+  notify();
+}
+
+/** Replaces the content of the menu opened with `opened`, keeping its position and focus. */
+export function updateContextMenu(opened: ContextMenuPayload, next: ContextMenuPayload): void {
+  if (currentMenu?.payload !== opened) return;
+  livePayload = next;
   notify();
 }
 
@@ -109,6 +131,7 @@ export function closeContextMenu(options?: { readonly restoreFocus?: boolean }):
   if (currentMenu === null) return;
   const focusTarget = returnFocusTarget;
   currentMenu = null;
+  livePayload = null;
   returnFocusTarget = null;
   notify();
   if (options?.restoreFocus === true && focusTarget?.isConnected) {
@@ -123,6 +146,7 @@ export function getContextMenuState(): ContextMenuState | null {
 export function resetContextMenuForTest(): void {
   const wasOpen = currentMenu !== null;
   currentMenu = null;
+  livePayload = null;
   returnFocusTarget = null;
   nextMenuId = 1;
   lastPointerPress = null;
@@ -131,6 +155,11 @@ export function resetContextMenuForTest(): void {
 
 export function useContextMenuState(): ContextMenuState | null {
   return useSyncExternalStore(subscribe, getContextMenuState, getContextMenuState);
+}
+
+export function useContextMenuPayload(menu: ContextMenuState): ContextMenuPayload {
+  const read = () => (currentMenu === menu && livePayload !== null ? livePayload : menu.payload);
+  return useSyncExternalStore(subscribe, read, read);
 }
 
 export function useIsContextMenuOpen(matches: (payload: ContextMenuPayload) => boolean): boolean {

@@ -1,8 +1,11 @@
 import { MoreHorizontal } from "lucide-react";
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 import {
+  closeContextMenu,
+  getContextMenuState,
   openContextMenu,
+  updateContextMenu,
   useIsContextMenuOpen,
   type ContextMenuItem,
   type ContextMenuPayload,
@@ -24,6 +27,19 @@ export function OverflowMenuButton({
   const open = useIsContextMenuOpen((current) => current === payload);
   const wasOpenOnPressRef = useRef(false);
 
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- pushes live items into the open menu, which renders outside this tree
+  useLayoutEffect(() => {
+    if (open && payload) updateContextMenu(payload, { kind: "custom", label: menuLabel, items });
+  }, [open, payload, menuLabel, items]);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- closes this trigger's menu on unmount so it cannot act on a removed row
+  useLayoutEffect(
+    () => () => {
+      if (payload && getContextMenuState()?.payload === payload) closeContextMenu();
+    },
+    [payload],
+  );
+
   return (
     <button
       type="button"
@@ -40,8 +56,12 @@ export function OverflowMenuButton({
         event.stopPropagation();
         const wasOpenOnPress = wasOpenOnPressRef.current;
         wasOpenOnPressRef.current = false;
+        // Keyboard activation has no outside press to close the menu first, so it toggles here.
+        if (open) {
+          closeContextMenu({ restoreFocus: true });
+          return;
+        }
         // The menu's outside-press handler already closed it; a second press must not reopen.
-        // Keyboard activation (detail 0) never follows that press, so it always opens.
         if (event.detail !== 0 && wasOpenOnPress) return;
         const rect = event.currentTarget.getBoundingClientRect();
         const next: ContextMenuPayload = { kind: "custom", label: menuLabel, items };
@@ -49,6 +69,7 @@ export function OverflowMenuButton({
         openContextMenu(rect.right, rect.bottom + 4, next, {
           returnFocusTo: event.currentTarget,
           align: "end",
+          anchorElement: event.currentTarget,
         });
       }}
       className={`inline-flex shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] hover:text-[var(--ink-primary)] ${className} ${

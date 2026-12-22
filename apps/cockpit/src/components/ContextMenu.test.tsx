@@ -12,8 +12,10 @@ import {
   getContextMenuState,
   isNativeEditableContextTarget,
   openContextMenu,
+  updateContextMenu,
   useContextMenuState,
   type ContextMenuItem,
+  type ContextMenuPayload,
 } from "../state/contextMenu.ts";
 import { ContextMenu } from "./ContextMenu.tsx";
 import { normalizeContextMenuItems, resolveContextMenuContent } from "./contextMenuBuilders.ts";
@@ -127,6 +129,12 @@ describe("contextMenu helpers", () => {
     useCockpitStore.setState({ activeThread: prevActiveThread });
   });
 });
+
+// jsdom blurs the window when focus moves on from a removed element; browsers do not, and a real
+// window blur never names a related target.
+const ignoreJsdomWindowBlur = (event: FocusEvent) => {
+  if (event.relatedTarget !== null) event.stopImmediatePropagation();
+};
 
 describe("ContextMenu component", () => {
   let container: HTMLDivElement;
@@ -435,5 +443,57 @@ describe("ContextMenu component", () => {
     const menu = container.querySelector<HTMLElement>('[data-context-menu="primary"]')!;
     expect(Number.parseFloat(menu.style.left)).toBeLessThan(600);
     expect(Number.parseFloat(menu.style.left)).toBeGreaterThanOrEqual(8);
+  });
+
+  it("dismisses on any outside scroll without an anchor, and on document or window scroll with one", () => {
+    const items: ReadonlyArray<ContextMenuItem> = [
+      { kind: "action", id: "a", label: "Action", onSelect: vi.fn() },
+    ];
+    const unrelated = document.createElement("div");
+    const anchorElement = document.createElement("button");
+    document.body.append(unrelated, anchorElement);
+    const scrollCloses = (target: EventTarget, anchored: boolean) => {
+      act(() =>
+        openContextMenu(
+          10,
+          10,
+          { kind: "custom", label: "Menu", items },
+          anchored ? { anchorElement } : undefined,
+        ),
+      );
+      act(() => void target.dispatchEvent(new Event("scroll")));
+      return getContextMenuState() === null;
+    };
+    try {
+      act(() => root.render(<ContextMenuHost />));
+      expect(scrollCloses(unrelated, false)).toBe(true);
+      expect(scrollCloses(unrelated, true)).toBe(false);
+      expect(scrollCloses(document, true)).toBe(true);
+      expect(scrollCloses(window, true)).toBe(true);
+    } finally {
+      unrelated.remove();
+      anchorElement.remove();
+    }
+  });
+
+  it("hides an open submenu once a live update removes its item", () => {
+    window.addEventListener("blur", ignoreJsdomWindowBlur, true);
+    const action: ContextMenuItem = { kind: "action", id: "a", label: "Action", onSelect: vi.fn() };
+    const opened: ContextMenuPayload = {
+      kind: "custom",
+      label: "Menu",
+      items: [action, { kind: "submenu", id: "sub", label: "More", items: [action] }],
+    };
+    act(() => {
+      root.render(<ContextMenuHost />);
+      openContextMenu(10, 10, opened);
+    });
+    act(() => container.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!.click());
+    expect(container.querySelector('[data-context-menu="submenu"]')).not.toBeNull();
+    act(() => updateContextMenu(opened, { kind: "custom", label: "Menu", items: [action] }));
+    window.removeEventListener("blur", ignoreJsdomWindowBlur, true);
+    expect(container.querySelector('[data-context-menu="primary"]')).not.toBeNull();
+    expect(container.querySelector('[data-context-menu="submenu"]')).toBeNull();
+    expect(document.activeElement).toBe(container.querySelector('[data-context-menu="primary"]'));
   });
 });
