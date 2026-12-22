@@ -103,7 +103,8 @@ const requestFocus = Effect.fn("Focus.request")(function* (input: {
   }).pipe(
     Effect.scoped,
     Effect.timeout("5 seconds"),
-    Effect.mapError(() => unconfirmed),
+    // An unreadable owner token means nothing was sent, so do not report an unconfirmed focus.
+    Effect.mapError((error) => (error._tag === "SecretStoreReadError" ? error : unconfirmed)),
   );
 });
 
@@ -140,7 +141,7 @@ export const focusCommand = Command.make("focus", {
       }).pipe(
         Effect.provideServiceEffect(
           ServerSecretStore.ServerSecretStore,
-          ServerSecretStore.makeAt(config.secretsDir),
+          ServerSecretStore.makeReadOnlyAt(config.secretsDir),
         ),
       );
       if (status === 404)

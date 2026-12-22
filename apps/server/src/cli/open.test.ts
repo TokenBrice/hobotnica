@@ -170,6 +170,35 @@ describe("hobotnica open", () => {
             },
           });
 
+          // With a live server, an unusable token fails before any request and is not replaced.
+          const secretsDir = path.join(stateDir, "secrets");
+          const tokenPath = path.join(secretsDir, "owner-token.bin");
+          const openPrint = Command.runWith(openCommand, { version: "0.0.0" })([
+            "--print",
+            "--base-dir",
+            baseDir,
+          ]).pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                NodeServices.layer,
+                NodeCrypto.layer,
+                NetService.layer,
+                ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+              ),
+            ),
+          );
+          const token = yield* fs.readFile(tokenPath);
+          yield* fs.chmod(secretsDir, 0o750);
+          yield* fs.remove(tokenPath);
+          expect(String(yield* Effect.flip(openPrint))).toContain("(missing)");
+          expect(yield* fs.exists(tokenPath)).toBe(false);
+          yield* fs.writeFile(tokenPath, new Uint8Array(), { mode: 0o600 });
+          expect(String(yield* Effect.flip(openPrint))).toContain("(not exactly 32 bytes long)");
+          expect((yield* fs.readFile(tokenPath)).byteLength).toBe(0);
+          yield* fs.writeFile(tokenPath, token);
+          yield* openPrint;
+          expect((yield* fs.stat(secretsDir)).mode & 0o777).toBe(0o750);
+
           const threadId = "delegated:" + "parent:wave:child%3A".repeat(20);
           yield* Command.runWith(openCommand, { version: "0.0.0" })([
             "--print",

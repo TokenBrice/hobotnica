@@ -1,3 +1,6 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect FileSystem does not expose O_NOFOLLOW.
+import * as NodeFS from "node:fs";
+
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -11,6 +14,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
 import { assertNotStockT3Home } from "@hobotnica/shared/devHome";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as ServerConfig from "../config.ts";
 import { routineSpan } from "@hobotnica/shared/observability";
 
@@ -416,6 +420,79 @@ export const makeAt = Effect.fn("ServerSecretStore.makeAt")(function* (secretsDi
     create,
     getOrCreateRandom,
     remove,
+  });
+});
+
+const readExistingSecretFile = async (
+  secretPath: string,
+  bytes: number,
+  uid: number | undefined,
+): Promise<Uint8Array> => {
+  // Windows lacks O_NOFOLLOW, and lstat names the problem better than ELOOP does.
+  if (!(await NodeFS.promises.lstat(secretPath)).isFile()) throw new Error("not a regular file");
+  const file = await NodeFS.promises.open(
+    secretPath,
+    NodeFS.constants.O_RDONLY |
+      (NodeFS.constants.O_NOFOLLOW ?? 0) |
+      (NodeFS.constants.O_NONBLOCK ?? 0),
+  );
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile()) throw new Error("not a regular file");
+    if (uid !== undefined && stat.uid !== uid) throw new Error("not owned by the current user");
+    if (uid !== undefined && (stat.mode & 0o077) !== 0) {
+      throw new Error("accessible to other users");
+    }
+    // One spare byte shows a file that grew after the stat.
+    const buffer = new Uint8Array(bytes + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const { bytesRead } = await file.read(buffer, length, buffer.length - length, null);
+      if (bytesRead === 0) break;
+      length += bytesRead;
+    }
+    if (length !== bytes) throw new Error(`not exactly ${bytes} bytes long`);
+    return buffer.slice(0, bytes);
+  } finally {
+    await file.close();
+  }
+};
+
+/**
+ * A store for clients of a running server. It reads secrets the server already created and never
+ * changes the disk: a secret made here would differ from the one the server holds in memory.
+ */
+export const makeReadOnlyAt = Effect.fn("ServerSecretStore.makeReadOnlyAt")(function* (
+  secretsDir: string,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const uid = yield* HostProcess.UserId;
+  const readOnly = () => Effect.die(new Error("This secret store only reads existing secrets."));
+
+  return ServerSecretStore.of({
+    directory: secretsDir,
+    get: readOnly,
+    set: readOnly,
+    create: readOnly,
+    remove: readOnly,
+    getOrCreateRandom: Effect.fn("ServerSecretStore.readExisting")(function* (name, bytes) {
+      const secretPath = path.join(secretsDir, `${name}.bin`);
+      const readError = (reason: string, cause: unknown) =>
+        new SecretStoreReadError({ resource: `${secretPath} (${reason})`, cause });
+      yield* assertNotStockT3Home(secretsDir).pipe(
+        Effect.andThen(assertDirectSecretsDirectory(secretsDir, { allowMissing: true })),
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.mapError((cause) => readError("unsafe secrets directory", cause)),
+      );
+      return yield* Effect.tryPromise({
+        try: () => readExistingSecretFile(secretPath, bytes, uid),
+        catch: (cause) =>
+          Predicate.hasProperty(cause, "code") && cause.code === "ENOENT"
+            ? readError("missing", cause)
+            : readError(cause instanceof Error ? cause.message : "unreadable", cause),
+      });
+    }),
   });
 });
 

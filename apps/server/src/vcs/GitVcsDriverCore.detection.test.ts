@@ -5,7 +5,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
-import { VcsUnsupportedOperationError } from "@hobotnica/contracts";
+import { type GitCommandError, VcsUnsupportedOperationError } from "@hobotnica/contracts";
 
 import * as GitVcsDriver from "./GitVcsDriver.ts";
 import {
@@ -178,15 +178,58 @@ describe("Git repository detection", () => {
           path.join(repoDir, ".hobotnica", "vcs.json"),
           JSON.stringify({ vcs: { kind: "jj" } }),
         );
-        for (const refused of [
-          Effect.asVoid(driver.repositoryRoot(subDir)),
-          Effect.asVoid(driver.listRemotes(subDir)),
-          Effect.asVoid(driver.pullCurrentBranch(subDir)),
-          Effect.asVoid(driver.createWorktree({ cwd: subDir, refName: "main", path: null })),
-        ]) {
-          const failure = yield* Effect.flip(refused);
-          assert.instanceOf(failure.cause, VcsUnsupportedOperationError);
+        const target = { cwd: subDir, refName: "main" };
+        const operations: Record<string, Effect.Effect<unknown, GitCommandError>> = {
+          repositoryRoot: driver.repositoryRoot(subDir),
+          listRemotes: driver.listRemotes(subDir),
+          currentBranch: driver.currentBranch(subDir),
+          hasCommit: driver.hasCommit(target),
+          hasRefNamed: driver.hasRefNamed(target),
+          upstreamDivergence: driver.upstreamDivergence(subDir),
+          listRefs: driver.listRefs({ cwd: subDir }),
+          listLocalBranchNames: driver.listLocalBranchNames(subDir),
+          resolvePrimaryRemoteName: driver.resolvePrimaryRemoteName(subDir),
+          resolveDefaultBranchName: driver.resolveDefaultBranchName(subDir, "origin"),
+          resolveRemoteTrackingCommit: driver.resolveRemoteTrackingCommit({
+            ...target,
+            fallbackRemoteName: "origin",
+          }),
+          resolveWorktreeBaseRemote: driver.resolveWorktreeBaseRemote(target),
+          fetchWorktreeBaseCommit: driver.fetchWorktreeBaseCommit(target),
+          fetchRemoteTrackingBranch: driver.fetchRemoteTrackingBranch({
+            cwd: subDir,
+            remoteName: "origin",
+            remoteBranch: "main",
+          }),
+          pullCurrentBranch: driver.pullCurrentBranch(subDir),
+          pushCurrentBranch: driver.pushCurrentBranch(subDir, null),
+          createWorktree: driver.createWorktree({ ...target, path: null }),
+          removeWorktree: driver.removeWorktree({ cwd: subDir, path: path.join(rootDir, "wt") }),
+          pruneWorktrees: driver.pruneWorktrees({ cwd: subDir }),
+          deleteLocalBranch: driver.deleteLocalBranch(target),
+          renameBranch: driver.renameBranch({
+            cwd: subDir,
+            oldBranch: "main",
+            newBranch: "trunk",
+          }),
+          writeConfigValue: driver.writeConfigValue({ cwd: subDir, key: "a.b", value: "c" }),
+        };
+        calls.length = 0;
+        for (const [name, operation] of Object.entries(operations)) {
+          const failure = yield* Effect.flip(Effect.asVoid(operation));
+          assert.instanceOf(failure.cause, VcsUnsupportedOperationError, name);
         }
+        const statusReads: Record<string, Effect.Effect<unknown>> = {
+          headPath: driver.headPath(subDir),
+          readStatusRefreshRefs: driver.readStatusRefreshRefs(subDir),
+          readBranchTip: driver.readStatusRefreshRefs(subDir, { branch: "main" }),
+          readStatusPoll: driver.readStatusPoll(subDir, "main", true),
+          readRefSnapshot: driver.readRefSnapshot(subDir),
+        };
+        for (const [name, read] of Object.entries(statusReads)) {
+          assert.isNull(yield* read, name);
+        }
+        assert.deepEqual(calls, []);
 
         // Explicit git config remains accepted.
         yield* fs.writeFileString(

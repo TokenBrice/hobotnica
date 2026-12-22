@@ -140,6 +140,17 @@ it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
             );
           }),
         );
+      const secretsDir = `${stateDir}/secrets`;
+      const missingToken = yield* run(["focus", "visible"]);
+      assert.notStrictEqual(Number(missingToken.exitCode), 0);
+      assert.include(missingToken.stdout + missingToken.stderr, "owner-token.bin (missing)");
+      assert.isFalse(yield* fs.exists(secretsDir));
+      assert.deepEqual(requests, []);
+
+      const token = new Uint8Array(32).fill(7);
+      yield* fs.makeDirectory(secretsDir);
+      yield* fs.chmod(secretsDir, 0o750);
+      yield* fs.writeFile(`${secretsDir}/owner-token.bin`, token, { mode: 0o600 });
       const visible = yield* run(["focus", "visible"]);
       assert.strictEqual(Number(visible.exitCode), 0, visible.stderr);
       const ambiguous = yield* run(["focus", "ambiguous"]);
@@ -160,5 +171,6 @@ it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
       for (const request of requests) {
         assert.match(request.authorization ?? "", /^Bearer [A-Za-z0-9_-]{43}$/);
       }
+      assert.strictEqual((yield* fs.stat(secretsDir)).mode & 0o777, 0o750);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

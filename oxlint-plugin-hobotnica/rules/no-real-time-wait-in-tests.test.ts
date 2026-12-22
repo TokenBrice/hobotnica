@@ -193,6 +193,64 @@ describe("hobotnica/no-real-time-wait-in-tests", () => {
   );
 
   rule.invalid(
+    "reports only the test that never calls the shared driver helper",
+    `
+      import { it } from "@effect/vitest";
+      import * as Effect from "effect/Effect";
+      import * as TestClock from "effect/testing/TestClock";
+
+      const advance = () => TestClock.adjust("1 minute");
+      it.effect("advances", () => Effect.all([Effect.sleep("1 minute"), advance()]));
+      it.effect("hangs", () => Effect.sleep("2 minutes"));
+    `,
+    (output) => {
+      assert.match(output, UNDRIVEN);
+      assert.match(output, /fixture\.test\.ts:8:/);
+    },
+  );
+
+  rule.valid(
+    "allows sleeps driven through a chain of helpers",
+    `
+      import { describe, it } from "@effect/vitest";
+      import * as Effect from "effect/Effect";
+      import * as TestClock from "effect/testing/TestClock";
+
+      function advance() {
+        return TestClock.adjust("1 minute");
+      }
+      const settle = (work: Effect.Effect<void>) => Effect.all([work, advance()]);
+      it.effect("settles", () => settle(Effect.sleep("1 minute")));
+
+      const suite = () =>
+        describe("suite", () => {
+          const tick = TestClock.setTime(60_000);
+          it.effect("ticks", () => Effect.all([Effect.sleep("1 minute"), tick]));
+        });
+      suite();
+    `,
+  );
+
+  rule.invalid(
+    "does not take a property of the same name for a driver helper",
+    `
+      import { it } from "@effect/vitest";
+      import * as Effect from "effect/Effect";
+      import * as TestClock from "effect/testing/TestClock";
+
+      const advance = () => TestClock.adjust("1 minute");
+      it.effect("advances", () => advance());
+      it.effect("hangs", () => {
+        const cursor = { advance: Effect.void };
+        return Effect.all([Effect.sleep("1 minute"), cursor.advance]);
+      });
+    `,
+    (output) => {
+      assert.match(output, UNDRIVEN);
+    },
+  );
+
+  rule.invalid(
     "reports Effect.sleep inside a predicate polling loop",
     `
       import { it } from "@effect/vitest";

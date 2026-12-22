@@ -131,10 +131,15 @@ const enclosingTestCall = (node: ESTree.Node): ESTree.Node | undefined => {
   return test;
 };
 
-// The name of the top-level helper that contains a node.
-const enclosingHelperName = (node: ESTree.Node): string | undefined => {
+// The name of the outermost helper that contains a node. A declaration that holds tests of its
+// own is a suite, so a helper inside it keeps its own name.
+const enclosingHelperName = (
+  node: ESTree.Node,
+  suites: ReadonlySet<ESTree.Node>,
+): string | undefined => {
   let name: string | undefined;
   for (let current: ESTree.Node | null = node; current; current = current.parent) {
+    if (suites.has(current)) break;
     if (
       (current.type === "VariableDeclarator" || current.type === "FunctionDeclaration") &&
       current.id?.type === "Identifier"
@@ -143,6 +148,15 @@ const enclosingHelperName = (node: ESTree.Node): string | undefined => {
     }
   }
   return name;
+};
+
+// `foo.name` and `{ name: ... }` do not refer to a declaration called `name`.
+const isPropertyKey = (node: ESTree.Node): boolean => {
+  const { parent } = node;
+  if (parent?.type === "MemberExpression") return parent.property === node && !parent.computed;
+  return (
+    parent?.type === "Property" && parent.key === node && !parent.computed && !parent.shorthand
+  );
 };
 
 const LOOPS = new Set([
@@ -191,9 +205,9 @@ export default defineRule({
   },
   create(context) {
     if (!TEST_FILE_PATTERN.test(context.filename)) return {};
-    // Tests that drive the TestClock themselves; `undefined` stands for a shared helper that does,
-    // which any test in the file may call.
-    const clockDrivers = new Set<ESTree.Node | undefined>();
+    const clockDrivers: Array<ESTree.Node> = [];
+    // Every node that contains a test.
+    const suites = new Set<ESTree.Node>();
     // Which tests drive the TestClock is only known after the whole file is walked.
     const untilDrivenReports: Array<{
       node: ESTree.Node;
@@ -242,11 +256,19 @@ export default defineRule({
         }
       },
       Identifier(node) {
+        if (isPropertyKey(node)) return;
         const nodes = references.get(node.name);
         if (nodes === undefined) references.set(node.name, [node]);
         else nodes.push(node);
       },
       CallExpression(node) {
+        const chain = calleeChain(node.callee);
+        if (Option.isSome(chain) && Option.isSome(testerKind(chain.value))) {
+          for (let current: ESTree.Node | null = node.parent; current; current = current.parent) {
+            suites.add(current);
+          }
+        }
+
         const reportFor = (message: string) => context.report({ node: node.callee, message });
 
         if (
@@ -266,7 +288,7 @@ export default defineRule({
         if (Option.isNone(name)) return;
         const [object, property] = name.value;
         if (object === "TestClock" && TEST_CLOCK_DRIVERS.has(property)) {
-          clockDrivers.add(enclosingTestCall(node));
+          clockDrivers.push(node);
           return;
         }
         const isSleep = object === "Effect" && property === "sleep";
@@ -302,16 +324,33 @@ export default defineRule({
         }
       },
       "Program:exit"() {
+        const helperReferences = (name: string | undefined) =>
+          name === undefined ? [] : (references.get(name) ?? []);
+        // Tests that drive the TestClock, themselves or through the helpers they use.
+        const drivenTests = new Set<ESTree.Node>();
+        const drivingHelpers = new Set<string>();
+        const pending = [...clockDrivers];
+        for (let node = pending.pop(); node; node = pending.pop()) {
+          const test = enclosingTestCall(node);
+          if (test !== undefined) {
+            drivenTests.add(test);
+            continue;
+          }
+          const helper = enclosingHelperName(node, suites);
+          if (helper === undefined || drivingHelpers.has(helper)) continue;
+          drivingHelpers.add(helper);
+          pending.push(...helperReferences(helper));
+        }
         const runsOnRealClock = (helper: ESTree.Node) =>
-          (references.get(enclosingHelperName(helper) ?? "") ?? []).some((reference) => {
+          helperReferences(enclosingHelperName(helper, suites)).some((reference) => {
             const tester = enclosingTester(reference);
             return Option.isSome(tester) && tester.value !== "effect";
           });
         for (const { node, message, test } of untilDrivenReports) {
           const driven =
             test === undefined
-              ? clockDrivers.size > 0 && !runsOnRealClock(node)
-              : clockDrivers.has(undefined) || clockDrivers.has(test);
+              ? clockDrivers.length > 0 && !runsOnRealClock(node)
+              : drivenTests.has(test);
           if (!driven) context.report({ node, message });
         }
       },

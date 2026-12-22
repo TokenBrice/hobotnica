@@ -63,7 +63,7 @@ export const openCommand = Command.make("open", {
         const client = yield* serverClient(runtimeState.value, config.serverRuntimeStatePath).pipe(
           Effect.provideServiceEffect(
             ServerSecretStore.ServerSecretStore,
-            ServerSecretStore.makeAt(config.secretsDir),
+            ServerSecretStore.makeReadOnlyAt(config.secretsDir),
           ),
         );
         const result = yield* client.auth

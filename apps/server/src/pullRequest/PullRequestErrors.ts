@@ -22,6 +22,7 @@ function unavailableRequirement(
   requirementOf: UnavailableRequirementOf,
   error: PullRequestProviderError,
 ): string | undefined {
+  if (error.reason === "unauthenticated" && error.accessHint) return error.accessHint;
   const requirement = requirementOf(error.provider);
   if (requirement === undefined) return undefined;
   return error.reason === "missing-tool" ? requirement.missing : requirement.unauthenticated;

@@ -1,4 +1,5 @@
 import { assert, it } from "@effect/vitest";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -294,6 +295,64 @@ it.layer(layerNodePlatform)("ServerSecretStore.layer", (it) => {
           Effect.flip,
         );
         assert.instanceOf(initError, ServerSecretStore.SecretStoreSecureError);
+      }),
+  );
+
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "reads only a safe existing secret for clients and leaves the disk unchanged",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.makeTempDirectoryScoped({ prefix: "secret-read-only-" });
+        const secretsDir = path.join(home, "secrets");
+        const tokenPath = path.join(secretsDir, "owner-token.bin");
+        const token = new Uint8Array(32).fill(7);
+        const read = ServerSecretStore.makeReadOnlyAt(secretsDir).pipe(
+          Effect.flatMap((store) => store.getOrCreateRandom("owner-token", 32)),
+          Effect.provideService(HostProcess.HomeDirectory, home),
+        );
+        const refusal = Effect.map(Effect.flip(read), (error) => error.message);
+
+        assert.include(yield* refusal, "(missing)");
+        assert.isFalse(yield* fs.exists(secretsDir));
+
+        // makeAt would tighten this mode.
+        yield* fs.makeDirectory(secretsDir);
+        yield* fs.chmod(secretsDir, 0o750);
+        assert.include(yield* refusal, "(missing)");
+        assert.deepEqual(yield* fs.readDirectory(secretsDir), []);
+
+        for (const size of [0, 31, 33]) {
+          yield* fs.writeFile(tokenPath, new Uint8Array(size), { mode: 0o600 });
+          assert.include(yield* refusal, "(not exactly 32 bytes long)");
+          assert.equal((yield* fs.readFile(tokenPath)).byteLength, size);
+        }
+
+        yield* fs.writeFile(tokenPath, token);
+        assert.deepEqual(yield* read, token);
+
+        yield* fs.chmod(tokenPath, 0o640);
+        assert.include(yield* refusal, "(accessible to other users)");
+        yield* fs.chmod(tokenPath, 0o600);
+        const otherUser = yield* read.pipe(
+          Effect.provideService(HostProcess.UserId, 4_294_967_294),
+          Effect.flip,
+        );
+        assert.include(otherUser.message, "(not owned by the current user)");
+
+        // A stock ~/.t3 token must not be read through a link, whether to the file or its directory.
+        const stockSecrets = path.join(home, ".t3", "secrets");
+        yield* fs.makeDirectory(stockSecrets, { recursive: true });
+        yield* fs.writeFile(path.join(stockSecrets, "owner-token.bin"), token, { mode: 0o600 });
+        yield* fs.remove(tokenPath);
+        yield* fs.symlink(path.join(stockSecrets, "owner-token.bin"), tokenPath);
+        assert.include(yield* refusal, "(not a regular file)");
+        assert.equal((yield* fs.stat(secretsDir)).mode & 0o777, 0o750);
+
+        yield* fs.remove(secretsDir, { recursive: true });
+        yield* fs.symlink(stockSecrets, secretsDir);
+        assert.include(yield* refusal, "(unsafe secrets directory)");
       }),
   );
 });

@@ -37,7 +37,7 @@ Agents running inside a thread can read, open, update, comment on, review, and m
 
 ## Troubleshooting
 
-- **Not authenticated**: Run `gh auth status` in the same shell environment as the server (or check `GH_TOKEN` in your systemd unit) and restart or refresh.
+- **Not authenticated**: The message names the credential GitHub refused. Replace a saved token or sign in to the GitHub App again in **Settings → Source control & issues**. For an environment token, check `GH_TOKEN` in your systemd unit and restart the server. For a `gh` login, run `gh auth status` in the same shell environment as the server, then refresh.
 - **GitHub verification fails**: Upgrade `gh` to 2.81.0+ or configure a token in `userdata/settings.json`.
 - **Push fails**: Check Git SSH/HTTPS credentials separately from GitHub API auth.
 - **Fork PR badge missing**: Set upstream with `git branch --set-upstream-to=<remote>/<branch>`.

@@ -825,6 +825,49 @@ it.effect("reports an unusable host over a merely failing one", () =>
   }),
 );
 
+it.effect("names the refused credential instead of the generic sign-in requirement", () =>
+  Effect.gen(function* () {
+    const github = SourceControlProviderKind.make("github");
+    const listWith = (failure: { readonly accessHint?: string }) =>
+      makeService({
+        projects: [
+          project({ id: "p1", title: "t3code", workspaceRoot: "/a", repository: "acme/web" }),
+        ],
+        providers: [
+          fakePullRequestProvider(github, {
+            unavailableRequirement: {
+              missing: "Install gh.",
+              unauthenticated: "Run gh auth login.",
+            },
+            getViewer: () =>
+              Effect.fail(
+                new PullRequestProviderError({
+                  provider: github,
+                  operation: "getViewer",
+                  reason: "unauthenticated",
+                  detail: "HTTP 401",
+                  ...failure,
+                }),
+              ),
+          }),
+        ],
+      }).pipe(
+        Effect.flatMap((service) => service.list({ state: "open" })),
+        Effect.flip,
+      );
+
+    const accessHint = "GitHub refused the token saved in Settings for github.com.";
+    const refused = yield* listWith({ accessHint });
+    assert.strictEqual(refused.message, accessHint);
+    assert.strictEqual(
+      refused._tag === "PullRequestUnavailableError" ? refused.requirement : null,
+      accessHint,
+    );
+    assert.strictEqual(refused.listResult?.providers[0]?.detail, accessHint);
+    assert.strictEqual((yield* listWith({})).message, "Run gh auth login.");
+  }),
+);
+
 it.effect("tells two hosts of one kind apart in the switcher and the filter", () =>
   Effect.gen(function* () {
     const service = yield* makeService({
