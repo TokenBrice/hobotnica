@@ -82,6 +82,8 @@ The per-window layout stores IDs and requested width in panes. Draft content rem
   `@pierre/words` chunk within 95 KB, enforced by
   [`smoke-installed-artifact.ts`](../../scripts/smoke-installed-artifact.ts), which also fails when
   it cannot find `@pierre/words` as its own lazy chunk.
+- **The entry stops at the auth gate.** `main.tsx` prefetches the workspace (`App.tsx`) as its own
+  chunk, outside the entry budgets.
 - **Heavy surfaces load on demand.** [`App.tsx`](../../apps/cockpit/src/App.tsx) loads the stream
   column, settings, palettes, compare views, and diff modals through `retryableLazy`
   ([`PanelErrorBoundary.tsx`](../../apps/cockpit/src/components/PanelErrorBoundary.tsx)). Markdown

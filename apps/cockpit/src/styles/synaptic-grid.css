@@ -4,7 +4,6 @@
 
 .syn-grid-root {
   --grid-line: color-mix(in oklab, var(--hairline-strong) 72%, var(--syn-cyan) 10%);
-  --grid-raised: color-mix(in oklab, var(--surface-panel) 84%, var(--surface-canvas));
   --grid-well: color-mix(in oklab, var(--surface-code) 86%, var(--surface-rail));
   min-height: 100%;
   padding: 14px 16px;

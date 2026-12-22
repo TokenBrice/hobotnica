@@ -4,13 +4,11 @@ import type {
   WireOrchestrationV2ThreadShell,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import {
-  AlertTriangle,
   Archive,
   ArchiveRestore,
   ChevronDown,
   ChevronRight,
   Columns2,
-  Command,
   Folder,
   GitBranch,
   Layers,
@@ -18,7 +16,6 @@ import {
   PanelLeftOpen,
   Plus,
   Search,
-  Settings,
   SquarePen,
   Trash2,
   X,
@@ -202,7 +199,6 @@ export interface NavRailProps {
   readonly onStartDraft: (projectId?: string | null) => void;
   readonly isOverlay?: boolean;
   readonly onCloseOverlay?: () => void;
-  readonly compactShellHeader?: boolean | undefined;
   /** Opens the thread in a pane beside the current work instead of replacing it. */
   readonly onOpenBeside?: ((threadId: string) => void) | undefined;
 }
@@ -991,7 +987,6 @@ export const NavRail = memo(function NavRail({
   onStartDraft,
   isOverlay = false,
   onCloseOverlay,
-  compactShellHeader = false,
   choosingPane = false,
   onOpenBeside,
 }: NavRailProps) {
@@ -1001,7 +996,6 @@ export const NavRail = memo(function NavRail({
   const providers = useCockpitStore((state) => state.providers);
   const workspaceOrder = useCockpitStore((state) => state.workspace.order);
   const paneChoice = useCockpitStore((state) => (choosingPane ? state.workspace : null));
-  const globalNeedsYouCount = useCockpitStore((state) => state.globalNeedsYouCount);
   const activeThreadId = useCockpitStore((state) => state.activeThreadId);
   const activeProjectionThread = useCockpitStore((state) => {
     const thread = state.activeThread.projection?.thread;
@@ -1014,11 +1008,6 @@ export const NavRail = memo(function NavRail({
   const settledShelfExpanded = useCockpitStore(
     (state) => state.uiPrefs.settledShelfExpanded === true,
   );
-  const serverVersion = useCockpitStore((state) => state.environment?.serverVersion ?? null);
-  const appVersionLabel =
-    serverVersion && serverVersion.trim().length > 0
-      ? `v${serverVersion.trim().replace(/^v/i, "")}`
-      : null;
   const showClaudeVillePortraits = useCockpitStore(
     (state) => state.uiPrefs.showClaudeVillePortraits !== false,
   );
@@ -1029,12 +1018,9 @@ export const NavRail = memo(function NavRail({
   const setSidebarCollapsed = useCockpitStore((state) => state.setSidebarCollapsed);
   const toggleSidebarCollapsed = useCockpitStore((state) => state.toggleSidebarCollapsed);
   const setNavOverlayOpen = useCockpitStore((state) => state.setNavOverlayOpen);
-  const setCommandPaletteOpen = useCockpitStore((state) => state.setCommandPaletteOpen);
   const setSelectedProjectFilterId = useCockpitStore((state) => state.setSelectedProjectFilterId);
   const openAddProjectModal = useCockpitStore((state) => state.openAddProjectModal);
-  const openSettingsModal = useCockpitStore((state) => state.openSettingsModal);
   const selectThread = useCockpitStore((state) => state.selectThread);
-  const setActiveLens = useCockpitStore((state) => state.setActiveLens);
   const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
   const loadOlderSettledThreads = useCockpitStore((state) => state.loadOlderSettledThreads);
 
@@ -1290,15 +1276,6 @@ export const NavRail = memo(function NavRail({
 
   const providerDriverByInstanceId = useMemo(
     () => buildProviderDriverByInstanceId(providers),
-    [providers],
-  );
-
-  const hasProviderWarning = useMemo(
-    () =>
-      providers.some(
-        (provider) =>
-          provider.enabled && (provider.status === "warning" || provider.status === "error"),
-      ),
     [providers],
   );
 
@@ -2204,156 +2181,65 @@ export const NavRail = memo(function NavRail({
           : "border-[var(--hairline-subtle)]"
       }`}
     >
-      {compactShellHeader ? (
-        <div className="nav-library-head">
-          <span className="nav-library-name">
-            {paneChoice ? (
-              <span role="status" className="text-[var(--syn-cyan)]">
-                {t("Choose pane {current} of {total}", {
-                  current: Math.min(paneChoice.order.length + 1, paneChoice.count),
-                  total: paneChoice.count,
-                })}
-              </span>
-            ) : (
-              t("Threads")
-            )}
-          </span>
-          {paneChoice ? null : (
-            <>
-              <span className="nav-library-count" title={t("Active threads in this view")}>
-                {String(flatThreads.active.length + remoteActiveSearchRows.length).padStart(2, "0")}
-              </span>
-              <svg
-                className="nav-library-traces"
-                viewBox="0 0 86 24"
-                fill="none"
-                stroke="currentColor"
-                aria-hidden="true"
-              >
-                <path d="M0 7H24L35 18H62L78 2" opacity=".42" />
-                <path d="M4 12H23L32 21H66L81 6" />
-                <path d="M23 3H41L48 10H61L65 6" stroke="var(--accent-brand)" />
-                <path d="M8 4h7m35 10h12m5 6 12-12" strokeWidth="2.5" opacity=".4" />
-                <circle cx="4" cy="12" r="2.5" fill="currentColor" />
-                <circle cx="65" cy="6" r="2.5" fill="var(--accent-brand)" stroke="none" />
-              </svg>
-            </>
-          )}
-          {isOverlay && onCloseOverlay ? (
-            <button
-              type="button"
-              onClick={onCloseOverlay}
-              aria-label={t("Close navigation")}
-              className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
+      <div className="nav-library-head">
+        <span className="nav-library-name">
+          {paneChoice ? (
+            <span role="status" className="text-[var(--syn-cyan)]">
+              {t("Choose pane {current} of {total}", {
+                current: Math.min(paneChoice.order.length + 1, paneChoice.count),
+                total: paneChoice.count,
+              })}
+            </span>
           ) : (
-            <button
-              ref={railCollapseRef}
-              type="button"
-              onClick={() => {
-                pendingToggleFocusRef.current = "expand";
-                setNavOverlayOpen(false);
-                toggleSidebarCollapsed();
-              }}
-              aria-label={t("Collapse sidebar")}
-              className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-            >
-              <PanelLeftClose className="h-3.5 w-3.5" />
-            </button>
+            t("Threads")
           )}
-        </div>
-      ) : (
-        <div className="shrink-0 px-2 pt-2 pb-1.5">
-          <div
-            data-slot="sidebar-brand-banner"
-            className="cockpit-brand-banner relative flex items-center justify-between gap-2 overflow-hidden px-2 py-2 pl-2.5"
-          >
-            <div className="flex min-w-0 flex-1 items-center gap-2.5">
-              <img
-                src="/favicon.svg"
-                alt=""
-                className="h-10 w-10 shrink-0 rounded-[9px] shadow-[0_2px_10px_rgba(0,0,0,0.55)]"
-              />
-              <div className="flex min-w-0 flex-col gap-1">
-                <span className="cockpit-brand-wordmark truncate text-base leading-[1.05] font-bold tracking-[-0.025em]">
-                  Хоботница
-                </span>
-                <div className="flex min-w-0 items-center gap-1.5">
-                  <span
-                    className="inline-flex shrink-0 items-center gap-[2.5px]"
-                    aria-hidden="true"
-                  >
-                    <span className="h-1 w-1 rounded-[1px] bg-[var(--provider-claude)]" />
-                    <span className="h-1 w-1 rounded-[1px] bg-[var(--provider-gemini)]" />
-                    <span className="h-1 w-1 rounded-[1px] bg-[var(--provider-codex)]" />
-                    <span className="h-1 w-1 rounded-[1px] bg-[var(--provider-glm)]" />
-                    <span className="h-1 w-1 rounded-[1px] bg-[var(--status-success)]" />
-                  </span>
-                  <span className="truncate font-mono text-[10px] font-medium tracking-wider text-[var(--ink-muted)] uppercase">
-                    {t("cockpit")}
-                  </span>
-                  {appVersionLabel ? (
-                    <span
-                      data-slot="sidebar-app-version"
-                      className="shrink-0 font-mono text-[10px] font-medium tracking-normal text-[var(--accent-brand)] tabular-nums"
-                    >
-                      {appVersionLabel}
-                    </span>
-                  ) : null}
-                </div>
-              </div>
-            </div>
-
-            <div
-              className={`flex shrink-0 flex-col items-end ${
-                globalNeedsYouCount > 0 ? "justify-between gap-1 self-stretch" : "justify-center"
-              }`}
+        </span>
+        {paneChoice ? null : (
+          <>
+            <span className="nav-library-count" title={t("Active threads in this view")}>
+              {String(flatThreads.active.length + remoteActiveSearchRows.length).padStart(2, "0")}
+            </span>
+            <svg
+              className="nav-library-traces"
+              viewBox="0 0 86 24"
+              fill="none"
+              stroke="currentColor"
+              aria-hidden="true"
             >
-              {isOverlay && onCloseOverlay ? (
-                <button
-                  type="button"
-                  onClick={onCloseOverlay}
-                  aria-label={t("Close navigation")}
-                  className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              ) : (
-                <button
-                  ref={railCollapseRef}
-                  type="button"
-                  onClick={() => {
-                    pendingToggleFocusRef.current = "expand";
-                    setNavOverlayOpen(false);
-                    toggleSidebarCollapsed();
-                  }}
-                  aria-label={t("Collapse sidebar")}
-                  className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                >
-                  <PanelLeftClose className="h-3.5 w-3.5" />
-                </button>
-              )}
-
-              {globalNeedsYouCount > 0 ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveLens("triage");
-                    if (isOverlay) onCloseOverlay?.();
-                  }}
-                  aria-label={t("Open Attention Inbox ({count})", { count: globalNeedsYouCount })}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[var(--status-needs-you-surface)] px-1.5 py-0.5 text-[10px] leading-none font-semibold text-[var(--status-needs-you)] tabular-nums hover:brightness-110"
-                >
-                  <AlertTriangle className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-                  <span>{globalNeedsYouCount}</span>
-                </button>
-              ) : null}
-            </div>
-          </div>
-        </div>
-      )}
+              <path d="M0 7H24L35 18H62L78 2" opacity=".42" />
+              <path d="M4 12H23L32 21H66L81 6" />
+              <path d="M23 3H41L48 10H61L65 6" stroke="var(--accent-brand)" />
+              <path d="M8 4h7m35 10h12m5 6 12-12" strokeWidth="2.5" opacity=".4" />
+              <circle cx="4" cy="12" r="2.5" fill="currentColor" />
+              <circle cx="65" cy="6" r="2.5" fill="var(--accent-brand)" stroke="none" />
+            </svg>
+          </>
+        )}
+        {isOverlay && onCloseOverlay ? (
+          <button
+            type="button"
+            onClick={onCloseOverlay}
+            aria-label={t("Close navigation")}
+            className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        ) : (
+          <button
+            ref={railCollapseRef}
+            type="button"
+            onClick={() => {
+              pendingToggleFocusRef.current = "expand";
+              setNavOverlayOpen(false);
+              toggleSidebarCollapsed();
+            }}
+            aria-label={t("Collapse sidebar")}
+            className="inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+          >
+            <PanelLeftClose className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </div>
 
       <div className="nav-library-tools flex shrink-0 items-center px-2 pb-1.5">
         <div className="nav-library-tools-bar flex min-w-0 flex-1 items-stretch">
@@ -2680,51 +2566,6 @@ export const NavRail = memo(function NavRail({
             />
           </span>
         </button>
-
-        {compactShellHeader ? null : (
-          <div className="mt-0.5 flex items-center justify-between">
-            <button
-              type="button"
-              onClick={() => {
-                openSettingsModal(hasProviderWarning ? "providers" : "general");
-                if (isOverlay) onCloseOverlay?.();
-              }}
-              aria-label={
-                hasProviderWarning
-                  ? t("Open settings, provider needs attention")
-                  : t("Open settings")
-              }
-              title={
-                hasProviderWarning
-                  ? t("Settings ({keys}) · provider needs attention", { keys: SHORTCUT.settings })
-                  : t("Settings ({keys})", { keys: SHORTCUT.settings })
-              }
-              className="relative inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-            >
-              <Settings className="h-3.5 w-3.5" />
-              {hasProviderWarning ? (
-                <span
-                  data-provider-health-dot="warning"
-                  aria-hidden="true"
-                  className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-[var(--status-needs-you)]"
-                />
-              ) : null}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setCommandPaletteOpen(true);
-                if (isOverlay) onCloseOverlay?.();
-              }}
-              aria-label={t("Open command palette")}
-              title={t("Command palette ({keys})", { keys: SHORTCUT.palette })}
-              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] border border-transparent text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-            >
-              <Command className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        )}
       </div>
       {removeProjectTarget !== null ? (
         <PanelErrorBoundary panelName={t("Remove project")} inline={true}>

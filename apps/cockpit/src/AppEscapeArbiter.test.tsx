@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 import { registerVoiceBridge, setVoiceShortcutRecorderActive } from "./state/voiceBridge.ts";
 import { App } from "./App.tsx";
+import { AuthGate } from "./components/AuthGate.tsx";
 import { buildMessageDispatch } from "./state/cockpitHelpers.ts";
 import { beginDraftSubmission, endDraftSubmission } from "./state/boardFeedbackRouting.ts";
 import { useCockpitStore } from "./state/cockpitStore.ts";
@@ -173,7 +174,13 @@ describe("App topmost-layer Escape arbiter", () => {
     const latestId = "thread-2";
     try {
       window.history.replaceState(null, "", "#thread=thread-1");
-      act(() => root.render(<App />));
+      act(() =>
+        root.render(
+          <AuthGate>
+            <App />
+          </AuthGate>,
+        ),
+      );
       expect(fetchAuth).toHaveBeenCalledWith("/api/auth/session", expect.anything());
       act(() => {
         window.history.replaceState(null, "", `#thread=${latestId}`);

@@ -40,7 +40,6 @@ import {
 } from "react";
 
 import { AppStatusBanner } from "./components/AppStatusBanner.tsx";
-import { AuthGate } from "./components/AuthGate.tsx";
 import { SynapticDock } from "./components/synaptic/SynapticDock.tsx";
 import { SynapticTopbar } from "./components/synaptic/SynapticTopbar.tsx";
 import {
@@ -1566,7 +1565,6 @@ function CockpitWorkspace() {
                       onOpenBeside={openBeside}
                       searchInputRef={navSearchRef}
                       onStartDraft={handleStartDraft}
-                      compactShellHeader={true}
                     />
                   </Suspense>
                 </PanelErrorBoundary>
@@ -1886,7 +1884,6 @@ function CockpitWorkspace() {
                 }
                 isOverlay={true}
                 onCloseOverlay={handleCloseNav}
-                compactShellHeader={true}
               />
             </Suspense>
           </PanelErrorBoundary>
@@ -2114,9 +2111,7 @@ const handleAppReload = () => useCockpitStore.getState().reloadUi();
 export function App() {
   return (
     <PanelErrorReloadContext.Provider value={handleAppReload}>
-      <AuthGate>
-        <CockpitWorkspace />
-      </AuthGate>
+      <CockpitWorkspace />
     </PanelErrorReloadContext.Provider>
   );
 }

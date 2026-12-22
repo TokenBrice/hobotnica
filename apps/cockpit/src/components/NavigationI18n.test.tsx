@@ -97,8 +97,6 @@ describe("Navigation Serbian Cyrillic localization", () => {
     expect(container.querySelector('[data-thread-attention=""]')?.getAttribute("aria-label")).toBe(
       "Review Approval for Fix Settings crash",
     );
-    expect(container.querySelector('[title="Settings (Ctrl+S)"]')).not.toBeNull();
-    expect(container.querySelector('[title="Command palette (Ctrl+E)"]')).not.toBeNull();
     expect(container.querySelector('[aria-label="2 active subagents"]')).not.toBeNull();
     expect(container.querySelector('[aria-label="5 active subagents"]')).not.toBeNull();
 
@@ -123,8 +121,6 @@ describe("Navigation Serbian Cyrillic localization", () => {
     );
     expect(container.querySelector('[aria-label="2 активна подагента"]')).not.toBeNull();
     expect(container.querySelector('[aria-label="5 активних подагената"]')).not.toBeNull();
-    expect(container.querySelector('[title="Подешавања (Ctrl+S)"]')).not.toBeNull();
-    expect(container.querySelector('[title="Палета команди (Ctrl+E)"]')).not.toBeNull();
 
     // User and repository data remain untouched.
     expect(container.textContent).toContain("Acme Repo");

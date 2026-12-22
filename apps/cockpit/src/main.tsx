@@ -1,9 +1,13 @@
-import { StrictMode } from "react";
+import { StrictMode, Suspense } from "react";
 import { createRoot, type RootOptions } from "react-dom/client";
 
 import { restoreLanguage } from "./i18n/index.ts";
-import { App } from "./App.tsx";
-import { PanelErrorBoundary, PanelErrorReloadContext } from "./components/PanelErrorBoundary.tsx";
+import { AuthGate } from "./components/AuthGate.tsx";
+import {
+  PanelErrorBoundary,
+  PanelErrorReloadContext,
+  retryableLazy,
+} from "./components/PanelErrorBoundary.tsx";
 import { installChunkReloadGuard } from "./state/chunkReloadGuard.ts";
 import { useCockpitStore } from "./state/cockpitStore.ts";
 import { applyCachedThemeBeforeMount, loadObsidianStylesheet } from "./state/themeSync.ts";
@@ -11,6 +15,11 @@ import "./styles/tokens.css";
 
 // Apply data-theme, data-hud, and cached Caelestia tokens before the first React paint (CSP-safe).
 applyCachedThemeBeforeMount();
+
+const loadApp = () => import("./App.tsx").then((mod) => ({ default: mod.App }));
+const App = retryableLazy(loadApp);
+// Fetch the workspace while the auth session resolves, so signing in does not wait on its chunk.
+void loadApp().catch(() => undefined);
 
 const rootElement = document.getElementById("root");
 if (rootElement === null) {
@@ -56,7 +65,15 @@ const mount = () =>
     <StrictMode>
       <PanelErrorReloadContext.Provider value={handleReloadApp}>
         <PanelErrorBoundary panelName="Cockpit" placement="main" onReloadApp={handleReloadApp}>
-          <App />
+          <AuthGate>
+            <Suspense
+              fallback={
+                <div className="h-full w-full bg-[var(--surface-canvas)]" aria-busy="true" />
+              }
+            >
+              <App />
+            </Suspense>
+          </AuthGate>
         </PanelErrorBoundary>
       </PanelErrorReloadContext.Provider>
     </StrictMode>,

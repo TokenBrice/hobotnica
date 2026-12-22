@@ -402,7 +402,6 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
 
     useCockpitStore.setState({
       shell,
-      globalNeedsYouCount: 4,
       subagentTelemetryByKey: telemetry,
     });
 
@@ -410,15 +409,6 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     act(() => {
       root.render(<NavRail searchInputRef={searchRef} onStartDraft={vi.fn()} />);
     });
-
-    // Top chrome Needs You pill visible when > 0.
-    const needsYouPill = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Open Attention Inbox (4)"]',
-    );
-    expect(needsYouPill).not.toBeNull();
-    expect(needsYouPill?.className).toContain("bg-[var(--status-needs-you-surface)]");
-    act(() => needsYouPill?.click());
-    expect(useCockpitStore.getState().activeLens).toBe("triage");
 
     const goalCard = container.querySelector<HTMLElement>('[data-thread-card="t-goal"]')!;
     expect(goalCard.textContent).toContain("Goal");
@@ -902,9 +892,7 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     );
   });
 
-  it("wires borderless footer dock buttons and sidebar collapse / overlay close controls", () => {
-    const openSettingsModal = vi.fn();
-    const setCommandPaletteOpen = vi.fn();
+  it("keeps one header control and leaves brand, settings and palette to the shell chrome", () => {
     const toggleSidebarCollapsed = vi.fn();
     const onCloseOverlay = vi.fn();
 
@@ -917,21 +905,6 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
 
     useCockpitStore.setState({
       shell,
-      environment: {
-        environmentId: "env-local",
-        label: "local",
-        platform: { os: "linux", arch: "x64" },
-        serverVersion: "0.1.2",
-        capabilities: {},
-      },
-      providers: [
-        makeRailProvider("codex", "codex", "Codex", "ready"),
-        makeRailProvider("claudeAgent", "claudeAgent", "Claude", "ready"),
-        makeRailProvider("antigravity", "antigravity", "Antigravity", "warning"),
-        makeRailProvider("glm-acp", "acpRegistry", "GLM", "disabled", false),
-      ],
-      openSettingsModal,
-      setCommandPaletteOpen,
       toggleSidebarCollapsed,
     });
 
@@ -940,14 +913,10 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       root.render(<NavRail searchInputRef={searchRef} onStartDraft={vi.fn()} />);
     });
 
-    // Sidebar brand banner renders enlarged logo + stylized Cyrillic wordmark + live app version.
-    const brandBanner = container.querySelector('[data-slot="sidebar-brand-banner"]');
-    expect(brandBanner).not.toBeNull();
-    expect(brandBanner?.querySelector('img[src="/favicon.svg"]')).not.toBeNull();
-    expect(brandBanner?.textContent).toContain("Хоботница");
-    expect(brandBanner?.querySelector('[data-slot="sidebar-app-version"]')?.textContent).toBe(
-      "v0.1.2",
-    );
+    expect(container.querySelector(".nav-library-head")?.textContent).toContain("Threads");
+    expect(container.querySelector(".cockpit-brand-wordmark")).toBeNull();
+    expect(container.querySelector('button[aria-label^="Open settings"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="Open command palette"]')).toBeNull();
 
     // Inline desktop collapse button.
     const collapseBtn = container.querySelector<HTMLButtonElement>(
@@ -958,47 +927,6 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
       collapseBtn!.click();
     });
     expect(toggleSidebarCollapsed).toHaveBeenCalledTimes(1);
-
-    // Brand micro-labels are legible at 10px and use the standard overline tracking.
-    expect(brandBanner?.innerHTML).not.toContain("text-[9px]");
-    expect(brandBanner?.querySelector('[data-slot="sidebar-app-version"]')?.className).toContain(
-      "text-[10px]",
-    );
-
-    // Slim 2-button footer: Settings (carrying the provider warning dot) + Command Palette.
-    expect(container.querySelector('button[aria-label^="Providers"]')).toBeNull();
-    expect(container.querySelector('button[aria-label="Keyboard shortcuts"]')).toBeNull();
-    const settingsBtn = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Open settings, provider needs attention"]',
-    )!;
-    const paletteBtn = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Open command palette"]',
-    )!;
-    expect(settingsBtn.parentElement?.querySelectorAll("button")).toHaveLength(2);
-    expect(settingsBtn.querySelector('[data-provider-health-dot="warning"]')).not.toBeNull();
-
-    act(() => {
-      settingsBtn.click();
-      paletteBtn.click();
-    });
-
-    // A provider warning routes Settings straight to the Providers tab.
-    expect(openSettingsModal).toHaveBeenNthCalledWith(1, "providers");
-    expect(setCommandPaletteOpen).toHaveBeenCalledWith(true);
-
-    act(() => {
-      useCockpitStore.setState({
-        providers: [makeRailProvider("codex", "codex", "Codex", "ready")],
-      });
-    });
-    const healthySettingsBtn = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Open settings"]',
-    )!;
-    expect(healthySettingsBtn.querySelector("[data-provider-health-dot]")).toBeNull();
-    act(() => {
-      healthySettingsBtn.click();
-    });
-    expect(openSettingsModal).toHaveBeenNthCalledWith(2, "general");
 
     // Overlay mode renders Close navigation button instead of Collapse sidebar.
     act(() => {
@@ -3056,11 +2984,10 @@ describe("NavRail ArmMeter, ProjectSwitcher, and Needs You badge", () => {
     expect(container.textContent).toContain("Approve build step");
   });
 
-  it("NavRail renders ProjectSwitcher filter, ProjectMonogram headers, ProviderIcon rows, and compact 2-button Footer Dock", async () => {
+  it("NavRail renders ProjectSwitcher filter, ProjectMonogram headers and ProviderIcon rows", async () => {
     await import("./ProjectSwitcher.tsx");
     const onStartDraft = vi.fn();
     const openAddProjectModal = vi.fn();
-    const openSettingsModal = vi.fn();
 
     const fixtureMakeProvider = (
       instanceId: string,
@@ -3121,7 +3048,6 @@ describe("NavRail ArmMeter, ProjectSwitcher, and Needs You badge", () => {
         fixtureMakeProvider("glm-acp", "acpRegistry", "GLM", "disabled", false),
       ],
       openAddProjectModal,
-      openSettingsModal,
     });
 
     const searchRef = createRef<HTMLInputElement>();
@@ -3182,16 +3108,6 @@ describe("NavRail ArmMeter, ProjectSwitcher, and Needs You badge", () => {
     });
     expect(useCockpitStore.getState().selectedProjectFilterId).toBe("proj-alpha");
     expect(container.textContent).toContain("Alpha Settled");
-
-    // Slimmer 2-button footer dock: Settings opens Providers when a provider needs attention (and shows the warning dot).
-    const settingsBtn = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Open settings, provider needs attention"]',
-    );
-    expect(settingsBtn).not.toBeNull();
-    act(() => {
-      settingsBtn!.click();
-    });
-    expect(openSettingsModal).toHaveBeenCalledWith("providers");
   });
 
   it("NavRail keeps Needs You badge clear of bottom-right hover actions and preserves focus when toggling Delete confirmation", () => {
