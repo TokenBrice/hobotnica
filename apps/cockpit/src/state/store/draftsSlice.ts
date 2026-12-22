@@ -383,7 +383,9 @@ export function createDraftsSlice(ctx: StoreContext) {
 
     setThreadScrollPosition: (threadId, position) => {
       set((state) => {
-        const scrollByThreadId = { ...state.scrollByThreadId, [threadId]: position };
+        // Re-insert last: persistence evicts from the front once the map is full.
+        const { [threadId]: _previous, ...others } = state.scrollByThreadId;
+        const scrollByThreadId = { ...others, [threadId]: position };
         writePersistedScrollPositions(scrollByThreadId, storage);
         return { scrollByThreadId };
       });

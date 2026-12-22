@@ -391,6 +391,8 @@ export default {
   "{action} active run ({shortcut})": "{action} активно покретање ({shortcut})",
   "Queue message (Enter or {shortcut})": "Стави поруку у ред (Enter или {shortcut})",
   "Queue message (Enter)": "Стави поруку у ред (Enter)",
+  "/{command} does not take a message. Remove the text after it to run it.":
+    "/{command} не прима поруку. Уклоните текст иза команде да бисте је покренули.",
   "Send message (Enter)": "Пошаљи поруку (Enter)",
   Transmit: "Пошаљи",
 } satisfies Messages;

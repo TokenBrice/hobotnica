@@ -4,6 +4,8 @@ import type { WireOrchestrationV2ThreadShell } from "@hobotnica/contracts/cockpi
 import { ArrowRight, Pin, Square, X } from "lucide-react";
 import { memo, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 
+import { create } from "zustand";
+
 import { getT, useT, type Translator } from "../../i18n/index.ts";
 import { formatCompactTokens } from "../../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../../state/cockpitStore.ts";
@@ -60,6 +62,14 @@ import {
 } from "./waveSeatHelpers.ts";
 
 type SynapticGraphFilter = "all" | "active" | "attention";
+
+/**
+ * Seat the last blocker jump landed on. The graph and the report take turns on screen, so the
+ * cursor lives outside both; seat IDs carry their thread and wave, so one slot serves every wave.
+ */
+export const useBlockerCursor = create<{ readonly seatId: string | null }>(() => ({
+  seatId: null,
+}));
 
 export interface SynapticWaveGraphProps {
   readonly threadId: string;
@@ -527,6 +537,7 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
 }: SynapticWaveGraphProps) {
   const t = useT("fleet");
   const threadsById = useCockpitStore((state) => state.shell.threadsById);
+  const blockerCursorId = useBlockerCursor((state) => state.seatId);
   const pinnedKeys = usePinnedSeatKeys(threadId);
   const togglePinForCompare = useCockpitStore((state) => state.togglePinForCompare);
   const stopSubagentWave = useCockpitStore((state) => state.stopSubagentWave);
@@ -584,7 +595,7 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
     wave.agents.find((agent) => matchesInspectedSeat(agent, inspectedSeatId, inspectedKey)) ?? null;
   const nextBlocker = resolveNextBlocker(
     waveBlockers,
-    activeInspectedAgent === null ? null : stableSeatId(activeInspectedAgent),
+    activeInspectedAgent === null ? blockerCursorId : stableSeatId(activeInspectedAgent),
   );
   const nextBlockerException =
     nextBlocker === null
@@ -614,6 +625,7 @@ export const SynapticWaveGraph = memo(function SynapticWaveGraph({
       if (current.includes(targetId)) return prev;
       return { ...prev, [wave.waveId]: [...current, targetId] };
     });
+    useBlockerCursor.setState({ seatId: targetId });
     onSelectSeat(nextBlocker.target);
   };
 

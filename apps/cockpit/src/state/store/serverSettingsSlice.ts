@@ -1,5 +1,7 @@
 import type {
   WireProviderAuthState,
+  WireProviderStatus,
+  WireServerRefreshProvidersInput,
   WireServerSettings,
   WireServerTheme,
 } from "@hobotnica/contracts/cockpitWireTypes";
@@ -47,6 +49,8 @@ export function createServerSettingsSlice(ctx: StoreContext) {
   const pendingFavoritesByKey = new Map<string, PendingFavorite>();
   const pendingFavoriteChains = new Map<string, Promise<unknown>>();
   const providerAuthWriteSeq = new Map<string, number>();
+
+  const pendingWorkspaceScans = new Map<string, Promise<ReadonlyArray<WireProviderStatus>>>();
 
   const writeProviderAuth = (instanceId: string, authState: WireProviderAuthState) => {
     set((state) => ({
@@ -153,24 +157,40 @@ export function createServerSettingsSlice(ctx: StoreContext) {
     );
   };
 
+  const refreshProviders = async (input: WireServerRefreshProvidersInput) => {
+    const epoch = ctx.runtime.epoch;
+    const response = await ctx.call("server.refreshProviders", input);
+    if (epoch !== ctx.runtime.epoch) return get().providers;
+    set((state) => {
+      const serverConfig = applyRefreshedProviders(state.serverConfig, response.providers);
+      if (input.refreshModels !== true) {
+        return { serverConfig, providers: serverConfig.providers };
+      }
+      const modelRefreshErrors: Record<string, string> =
+        input.instanceId === undefined ? {} : { ...state.modelRefreshErrors };
+      if (input.instanceId !== undefined) delete modelRefreshErrors[input.instanceId];
+      return {
+        serverConfig,
+        providers: serverConfig.providers,
+        modelRefreshErrors: { ...modelRefreshErrors, ...response.modelRefreshErrors },
+      };
+    });
+    return get().providers;
+  };
+
   const actions: Pick<CockpitStoreState, ServerSettingsActionKeys> = {
-    refreshProviders: async (input = {}) => {
-      const response = await ctx.call("server.refreshProviders", input);
-      set((state) => {
-        const serverConfig = applyRefreshedProviders(state.serverConfig, response.providers);
-        if (input.refreshModels !== true) {
-          return { serverConfig, providers: serverConfig.providers };
-        }
-        const modelRefreshErrors: Record<string, string> =
-          input.instanceId === undefined ? {} : { ...state.modelRefreshErrors };
-        if (input.instanceId !== undefined) delete modelRefreshErrors[input.instanceId];
-        return {
-          serverConfig,
-          providers: serverConfig.providers,
-          modelRefreshErrors: { ...modelRefreshErrors, ...response.modelRefreshErrors },
-        };
+    refreshProviders: (input = {}) => {
+      const { instanceId, cwd } = input;
+      if (!instanceId || !cwd || input.fresh || input.refreshModels) return refreshProviders(input);
+      // Several panes can ask for the same workspace before the first scan answers.
+      const key = `${instanceId}\0${cwd}`;
+      const pending = pendingWorkspaceScans.get(key);
+      if (pending !== undefined) return pending;
+      const scan = refreshProviders(input).finally(() => {
+        if (pendingWorkspaceScans.get(key) === scan) pendingWorkspaceScans.delete(key);
       });
-      return get().providers;
+      pendingWorkspaceScans.set(key, scan);
+      return scan;
     },
 
     updateSettings: async (input) => {
@@ -282,6 +302,7 @@ export function createServerSettingsSlice(ctx: StoreContext) {
       providerAuthWriteSeq.clear();
       pendingFavoritesByKey.clear();
       pendingFavoriteChains.clear();
+      pendingWorkspaceScans.clear();
     },
   };
 }

@@ -3,6 +3,7 @@ import { resetMarkdownContentStateForTest } from "../components/MarkdownContent.
 import { resetLocalMediaEmbedCacheForTest } from "../components/LocalMediaEmbed.tsx";
 import { resetConstellationPainterCachesForTest } from "../components/synaptic/constellation/constellationPainter.ts";
 import { resetConstellationSceneCacheForTest } from "../components/synaptic/constellation/constellationScene.ts";
+import { useBlockerCursor } from "../components/synaptic/SynapticWaveGraph.tsx";
 import { resetI18nForTest } from "../i18n/index.ts";
 import { resetHighlightsBridgeForTest } from "../markdown/highlightBridgeCore.ts";
 import { resetMarkdownSanitizerForTest } from "../markdown/sanitizeBridge.ts";
@@ -68,6 +69,7 @@ const singletonResetHooks: ReadonlyArray<() => void> = [
   resetProviderSettingsTargetForTest,
   resetConstellationPainterCachesForTest,
   resetConstellationSceneCacheForTest,
+  () => useBlockerCursor.setState({ seatId: null }),
 ];
 
 export function resetCockpitSingletonStateForTest(): void {

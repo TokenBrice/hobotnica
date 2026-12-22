@@ -11,6 +11,7 @@ import type { FleetAgentEntry, FleetWaveGroup } from "../../state/fleetReducer.t
 import { formatWaveLabel } from "../../state/fleetWaveLabel.ts";
 import { describeAgentStatus, type AgentStatusDescription } from "../../state/subagentFormat.ts";
 import { SeatExceptionGlyph } from "./SeatExceptionGlyph.tsx";
+import { useBlockerCursor } from "./SynapticWaveGraph.tsx";
 import {
   exceptionDataValue,
   formatBlockerJumpAriaLabel,
@@ -389,7 +390,7 @@ export function StageWaveReport({
   const [showFoldedHealthy, setShowFoldedHealthy] = useState(false);
   const [revealedIds, setRevealedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [focusedSeatId, setFocusedSeatId] = useState<string | null>(null);
-  const [blockerCursorId, setBlockerCursorId] = useState<string | null>(null);
+  const blockerCursorId = useBlockerCursor((state) => state.seatId);
 
   const visibleScope = report.fileScope.slice(0, SCOPE_PATH_LIMIT);
   const waveLabel = formatWaveLabel(wave);
@@ -451,7 +452,7 @@ export function StageWaveReport({
   const handleJumpBlocker = () => {
     if (nextBlocker === null) return;
     const targetIdentity = resolveSeatIdentity(nextBlocker.target);
-    setBlockerCursorId(targetIdentity.id);
+    useBlockerCursor.setState({ seatId: targetIdentity.id });
     setRevealedIds((prev) => {
       if (prev.has(targetIdentity.id)) return prev;
       const next = new Set(prev);

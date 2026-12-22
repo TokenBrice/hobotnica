@@ -68,7 +68,9 @@ Type `/` at the start of the composer to filter built-in Cockpit commands and pr
 | `/settle`     | Move this thread to the **Settled** list.                                 |
 | `/ultrathink` | Enable one-shot high-reasoning ("Ultrathink") mode for the next message.  |
 
-Provider-specific slash commands (such as `/compact` or Claude/Antigravity skills) also appear in the `/` menu when advertised by the active provider.
+Text after `/clear`, `/plan`, `/default`, or `/ultrathink` stays in the composer to send under the new setting. `/stop`, `/fork`, and `/settle` do not take a message.
+
+Provider-specific slash commands (such as `/compact` or Claude/Antigravity skills) also appear in the `/` menu when advertised by the active provider, including commands defined in the current project.
 
 > `/clear` resets provider conversation context and preserves repository files. Use `/fork` to continue from the latest stable run in a new thread.
 

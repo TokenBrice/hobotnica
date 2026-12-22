@@ -1,5 +1,5 @@
 import type { WireSubagentWorkingSetOp } from "@hobotnica/contracts/cockpitWireTypes";
-import { memo, useMemo, type CSSProperties } from "react";
+import { memo, useMemo, useState, type CSSProperties } from "react";
 
 import { useT, type Translator } from "../../i18n/index.ts";
 import type { FleetAgentEntry } from "../../state/fleetReducer.ts";
@@ -321,16 +321,20 @@ export const WorkingSetMatrix = memo(function WorkingSetMatrix({
   onSelectSeat,
 }: WorkingSetMatrixProps) {
   const t = useT("fleet");
+  const [expanded, setExpanded] = useState(false);
   const model = useMemo(
     () =>
       buildWorkingSetMatrix(
         agents,
         detectWorkingSetCollisions(agents, { includeCompleted: false }),
+        expanded ? Number.POSITIVE_INFINITY : MATRIX_FILE_LIMIT,
       ),
-    [agents],
+    [agents, expanded],
   );
   const agentsByKey = useMemo(() => new Map(agents.map((agent) => [agent.key, agent])), [agents]);
   const hiddenFiles = model.totalFiles - model.rows.length;
+  const hiddenCollisions =
+    model.collisionCount - model.rows.filter((row) => row.collidingKeys.length > 0).length;
 
   const selectNextColliding = (row: WorkingSetMatrixRow) => {
     const index = inspectedKey === null ? -1 : row.collidingKeys.indexOf(inspectedKey);
@@ -497,12 +501,28 @@ export const WorkingSetMatrix = memo(function WorkingSetMatrix({
             </table>
           </div>
           <div className="syn-matrix-legend">
-            {hiddenFiles > 0 ? (
-              <span data-matrix-more="" className="font-medium text-[var(--ink-secondary)]">
-                {hiddenFiles === 1
-                  ? t("+{count} more file", { count: hiddenFiles })
-                  : t("+{count} more files", { count: hiddenFiles })}
-              </span>
+            {model.totalFiles > MATRIX_FILE_LIMIT ? (
+              <button
+                type="button"
+                data-matrix-more=""
+                aria-expanded={expanded}
+                onClick={() => setExpanded((prev) => !prev)}
+                className="cursor-pointer font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+              >
+                {expanded
+                  ? t("Show fewer")
+                  : hiddenFiles === 1
+                    ? t("+{count} more file", { count: hiddenFiles })
+                    : t("+{count} more files", { count: hiddenFiles })}
+                {hiddenCollisions > 0 ? (
+                  <span data-matrix-more-collisions="" className="text-[var(--status-failed)]">
+                    {" · "}
+                    {hiddenCollisions === 1
+                      ? t("{count} collision", { count: hiddenCollisions })
+                      : t("{count} collisions", { count: hiddenCollisions })}
+                  </span>
+                ) : null}
+              </button>
             ) : null}
             <span>{t("◆ live write")}</span>
             <span>{t("◇ earlier write")}</span>

@@ -9,11 +9,11 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { setLanguage } from "../i18n/index.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
-import { Composer, type ComposerSubmitPayload } from "./Composer.tsx";
+import { Composer, type ComposerProps, type ComposerSubmitPayload } from "./Composer.tsx";
 import { createInitialShellState } from "../state/shellReducer.ts";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
 import { NewThreadDraft } from "./NewThreadDraft.tsx";
@@ -2107,5 +2107,127 @@ describe("Composer upload guards, status instruments, and draft races", () => {
     expect(useCockpitStore.getState().draftsByThreadId["thread-1"]?.text).toBe(
       "Next follow-up typed mid-send",
     );
+  });
+});
+
+describe("Composer slash commands and layout", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view));
+
+  const onSubmitMessage = vi.fn().mockResolvedValue(undefined);
+  const onStopActiveRun = vi.fn();
+  const onChangeInteractionMode = vi.fn();
+  const render = (props: Partial<ComposerProps> = {}) => {
+    act(() =>
+      root.render(
+        <Composer
+          draftKey="slash"
+          threadId="slash"
+          providers={[provider]}
+          modelSelection={{ instanceId: "claudeAgent", model: "claude-opus-4-6" }}
+          interactionMode="default"
+          hasActiveRun={false}
+          textareaRef={textareaRef}
+          onChangeModelSelection={vi.fn()}
+          onChangeInteractionMode={onChangeInteractionMode}
+          onSubmitMessage={onSubmitMessage}
+          onStopActiveRun={onStopActiveRun}
+          {...props}
+        />,
+      ),
+    );
+  };
+  const textareaRef = createRef<HTMLTextAreaElement>();
+  const type = (text: string) => act(() => setNativeValue(textareaRef.current!, text));
+  const press = async (init: KeyboardEventInit) => {
+    const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+    await act(async () => {
+      textareaRef.current!.dispatchEvent(event);
+      await Promise.resolve();
+    });
+    return event;
+  };
+  const draftText = () => useCockpitStore.getState().draftsByThreadId.slash?.text;
+  const menu = () => container.querySelector('[role="listbox"]');
+
+  beforeEach(() => {
+    onSubmitMessage.mockClear();
+    onStopActiveRun.mockClear();
+    onChangeInteractionMode.mockClear();
+  });
+
+  it("applies a mode command and keeps its text, and refuses text after /stop", async () => {
+    render();
+    type("/plan build the cockpit");
+    await press({ key: "Enter" });
+    expect(onChangeInteractionMode).toHaveBeenCalledWith("plan");
+    expect(draftText()).toBe("build the cockpit");
+
+    type("/stop right now");
+    await press({ key: "Enter" });
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      "/stop does not take a message",
+    );
+    expect(draftText()).toBe("/stop right now");
+    expect(onStopActiveRun).not.toHaveBeenCalled();
+    expect(onSubmitMessage).not.toHaveBeenCalled();
+  });
+
+  it("leaves Shift+Enter to the textarea while the slash menu is open", async () => {
+    render();
+    type("/stop");
+    expect(menu()).not.toBeNull();
+    expect((await press({ key: "Enter", shiftKey: true })).defaultPrevented).toBe(false);
+    expect(onStopActiveRun).not.toHaveBeenCalled();
+    await press({ key: "Enter" });
+    expect(onStopActiveRun).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes the slash menu on an outside press but not on one in the textarea", () => {
+    render();
+    type("/");
+    const pressOn = (target: EventTarget) =>
+      act(() => void target.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+    pressOn(textareaRef.current!);
+    expect(menu()).not.toBeNull();
+    pressOn(document.body);
+    expect(menu()).toBeNull();
+    expect(draftText()).toBe("/");
+  });
+
+  it("measures its layout for draft changes, not for unrelated renders", () => {
+    render();
+    const measure = vi.spyOn(HTMLTextAreaElement.prototype, "offsetWidth", "get");
+    try {
+      render({ onSubmitMessage: vi.fn() });
+      expect(measure).not.toHaveBeenCalled();
+      type("/plan ");
+      expect(measure).toHaveBeenCalled();
+    } finally {
+      measure.mockRestore();
+    }
+  });
+
+  it("requests the workspace's commands once per cwd and lists them", () => {
+    const refreshProviders = vi.fn().mockResolvedValue([]);
+    useCockpitStore.setState({ refreshProviders });
+    render({ cwd: "/repo/a" });
+    render({ cwd: "/repo/a", hasActiveRun: false });
+    expect(refreshProviders).toHaveBeenCalledExactlyOnceWith({
+      instanceId: "claudeAgent",
+      cwd: "/repo/a",
+      workspaceSnapshotsOnDemand: true,
+    });
+    const scanned: WireProviderStatus = {
+      ...provider,
+      workspaceSnapshots: [
+        { cwd: "/repo/b", checkedAt: T0, slashCommands: [{ name: "deploy-b" }], skills: [] },
+      ],
+    };
+    render({ cwd: "/repo/b", providers: [scanned] });
+    expect(refreshProviders).toHaveBeenCalledTimes(1);
+    type("/deploy");
+    expect(menu()?.textContent).toContain("/deploy-b");
   });
 });

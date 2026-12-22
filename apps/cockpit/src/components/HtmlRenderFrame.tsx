@@ -236,6 +236,8 @@ function buildSafeHtmlFileName(title: string): string {
   return `${clampedBase}${HTML_EXTENSION}`;
 }
 
+const LAZY_MOUNT_MARGIN = "1500px 0px";
+
 export interface HtmlRenderFrameProps {
   readonly meta: HtmlRenderMetadata;
   readonly producingThreadId?: string | null | undefined;
@@ -275,6 +277,8 @@ export function HtmlRenderFrame({
   );
   const routing = useBoardFeedbackRouting(producingThreadId);
 
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const [mounted, setMounted] = useState(() => typeof IntersectionObserver === "undefined");
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const mintTokenRef = useRef(0);
   const mountedRef = useRef(true);
@@ -362,13 +366,30 @@ export function HtmlRenderFrame({
     [mintAssetUrl],
   );
 
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- mounts the iframe once the frame first comes near the viewport
+  useEffect(() => {
+    const el = rootRef.current;
+    if (mounted || el === null) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) setMounted(true);
+      },
+      // The margin only grows an explicit root: the page viewport is clipped by the scroller first.
+      { root: el.closest(".timeline-scroller"), rootMargin: LAZY_MOUNT_MARGIN },
+    );
+    // A skipped content-visibility row has no inner layout, so watch the row itself.
+    observer.observe(el.closest(".timeline-item") ?? el);
+    return () => observer.disconnect();
+  }, [mounted]);
+
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- mints a short-lived signed asset URL for the sandboxed iframe
   useEffect(() => {
+    if (!mounted) return;
     mintFrameUrl(meta.attachmentId, meta.title);
     return () => {
       mintTokenRef.current += 1;
     };
-  }, [meta.attachmentId, meta.title, mintFrameUrl]);
+  }, [meta.attachmentId, meta.title, mintFrameUrl, mounted]);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- re-enables feedback actions once the post-change clickjack guard elapses
   useEffect(() => {
@@ -626,6 +647,10 @@ export function HtmlRenderFrame({
   };
 
   const handleReload = () => {
+    if (!mounted) {
+      setMounted(true);
+      return;
+    }
     setLoadError(null);
     setPendingExternalLink(null);
     mintFrameUrl(meta.attachmentId, meta.title);
@@ -670,7 +695,10 @@ export function HtmlRenderFrame({
     : undefined;
 
   return (
-    <div className="my-2 overflow-hidden rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] shadow-[var(--edge-light)]">
+    <div
+      ref={rootRef}
+      className="my-2 overflow-hidden rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-canvas)] shadow-[var(--edge-light)]"
+    >
       <div
         className={`flex items-center justify-between gap-2 bg-[var(--surface-panel)] px-3 py-1.5 text-[11px] text-[var(--ink-secondary)] ${
           collapsed ? "" : "border-b border-[var(--hairline-subtle)]"
@@ -875,7 +903,7 @@ export function HtmlRenderFrame({
         collapsed ? null : (
           <div
             className="flex items-center justify-center text-xs text-[var(--ink-muted)]"
-            style={{ height: Math.min(frameHeight, 160) }}
+            style={{ height: frameHeight }}
           >
             {t("Preparing sandboxed render...")}
           </div>

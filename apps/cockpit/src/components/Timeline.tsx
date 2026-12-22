@@ -776,41 +776,56 @@ function FailedToolOutputPreview({
   readonly threadId: string;
   readonly item: WireOrchestrationV2TurnItem;
 }) {
+  const t = useT("timeline");
   const subscribeCommandOutput = useCockpitStore((state) => state.subscribeCommandOutput);
   const unsubscribeCommandOutput = useCockpitStore((state) => state.unsubscribeCommandOutput);
   const getTurnItem = useCockpitStore((state) => state.getTurnItem);
+  const [requested, setRequested] = useState(false);
   const liveOutput = useCockpitStore((state) =>
     item.type === "command_execution"
       ? (state.commandOutputsByItemId[commandOutputKey(threadId, item.id)] ?? null)
       : null,
   );
-  const needsCommandSubscribe =
+  const commandOmitted =
     item.type === "command_execution" && Boolean(item.outputOmitted) && !item.output;
-  const needsToolHydrate = item.type === "dynamic_tool" && Boolean(item.outputOmitted);
+  const toolOmitted = item.type === "dynamic_tool" && Boolean(item.outputOmitted);
+  const subscribed = commandOmitted && requested;
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- hydrates omitted output for failed command/tool rows so their failure preview renders without manual expansion
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- holds the command output subscription while a requested failure preview is mounted
   useEffect(() => {
-    if (!needsCommandSubscribe) return;
+    if (!subscribed) return;
     subscribeCommandOutput(threadId, item.id);
     return () => {
       unsubscribeCommandOutput(threadId, item.id);
     };
-  }, [item.id, needsCommandSubscribe, subscribeCommandOutput, threadId, unsubscribeCommandOutput]);
+  }, [item.id, subscribeCommandOutput, subscribed, threadId, unsubscribeCommandOutput]);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- loads omitted dynamic tool output once for failed rows so error text surfaces immediately
-  useEffect(() => {
-    if (!needsToolHydrate) return;
-    void getTurnItem(threadId, item.id).catch(() => undefined);
-  }, [getTurnItem, item.id, needsToolHydrate, threadId]);
+  const request = () => {
+    setRequested(true);
+    if (toolOmitted) void getTurnItem(threadId, item.id).catch(() => setRequested(false));
+  };
 
   let raw = "";
   if (item.type === "command_execution") {
     raw = liveOutput?.text ?? item.output ?? "";
   } else if (item.type === "dynamic_tool") {
-    raw = extractFailedDynamicToolText(item.output, needsToolHydrate);
+    raw = extractFailedDynamicToolText(item.output, toolOmitted);
   }
   const preview = formatFailurePreviewText(raw);
-  if (preview === null) return null;
+  if (preview === null) {
+    if (!toolOmitted && !(commandOmitted && liveOutput === null)) return null;
+    return (
+      <button
+        type="button"
+        data-failed-tool-request="true"
+        disabled={requested}
+        onClick={request}
+        className="ml-6 cursor-pointer text-2xs text-[var(--ink-muted)] hover:text-[var(--ink-primary)] disabled:cursor-default"
+      >
+        {requested ? t("Loading...") : t("Show error output")}
+      </button>
+    );
+  }
   return (
     <pre data-failed-tool-preview="true" className="timeline-failed-output">
       {preview}
@@ -1004,14 +1019,15 @@ function computeRecoveredFailureKeys(
   return recovered;
 }
 
+type ToolGroupKind = "command" | "file_search" | "file_change" | "web_search" | "mixed";
+
 function summarizeToolGroup(
   rows: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>,
   t: Translator,
   recoveredFailureKeys?: ReadonlySet<string>,
 ): {
   readonly label: string;
-  readonly actionCountLabel: string | null;
-  readonly kind: "command" | "file_search" | "file_change" | "web_search" | "mixed";
+  readonly kind: ToolGroupKind;
   readonly hasFailure: boolean;
   readonly recoveredFailureCount: number;
   readonly editedFileCount: number;
@@ -1134,78 +1150,52 @@ function summarizeToolGroup(
       : null;
   const withNotes = (base: string) => (noteSuffix !== null ? `${base} · ${noteSuffix}` : base);
 
+  const summarize = (kind: ToolGroupKind, label: string) => ({
+    label,
+    kind,
+    hasFailure,
+    recoveredFailureCount,
+    editedFileCount,
+    editedFileChips,
+    additions,
+    deletions,
+    durationMs,
+    actionCount: count,
+    spineColors,
+  });
+
   if (homogeneous && firstType === "command_execution") {
-    return {
-      label: withNotes(t(count === 1 ? "Ran {count} command" : "Ran {count} commands", { count })),
-      actionCountLabel: null,
-      kind: "command",
-      hasFailure,
-      recoveredFailureCount,
-      editedFileCount,
-      editedFileChips,
-      additions,
-      deletions,
-      durationMs,
-      actionCount: count,
-      spineColors,
-    };
+    return summarize(
+      "command",
+      withNotes(t(count === 1 ? "Ran {count} command" : "Ran {count} commands", { count })),
+    );
   }
   if (homogeneous && firstType === "file_search") {
-    return {
-      label: withNotes(
+    return summarize(
+      "file_search",
+      withNotes(
         t(count === 1 ? "Ran {count} file search" : "Ran {count} file searches", { count }),
       ),
-      actionCountLabel: null,
-      kind: "file_search",
-      hasFailure,
-      recoveredFailureCount,
-      editedFileCount,
-      editedFileChips,
-      additions,
-      deletions,
-      durationMs,
-      actionCount: count,
-      spineColors,
-    };
+    );
   }
   if (homogeneous && firstType === "file_change") {
     const fileLabelCount = editedFileCount > 0 ? editedFileCount : count;
-    return {
-      label: withNotes(
+    return summarize(
+      "file_change",
+      withNotes(
         t(fileLabelCount === 1 ? "Edited {count} file" : "Edited {count} files", {
           count: fileLabelCount,
         }),
       ),
-      actionCountLabel: null,
-      kind: "file_change",
-      hasFailure,
-      recoveredFailureCount,
-      editedFileCount,
-      editedFileChips,
-      additions,
-      deletions,
-      durationMs,
-      actionCount: count,
-      spineColors,
-    };
+    );
   }
   if (homogeneous && firstType === "web_search") {
-    return {
-      label: withNotes(
+    return summarize(
+      "web_search",
+      withNotes(
         count === 1 ? t("Searched the web once") : t("Searched the web {count} times", { count }),
       ),
-      actionCountLabel: null,
-      kind: "web_search",
-      hasFailure,
-      recoveredFailureCount,
-      editedFileCount,
-      editedFileChips,
-      additions,
-      deletions,
-      durationMs,
-      actionCount: count,
-      spineColors,
-    };
+    );
   }
 
   // Outcome-first ordering: edits and commands lead ahead of reads and searches.
@@ -1235,50 +1225,19 @@ function summarizeToolGroup(
       t(thoughtCount === 1 ? "{count} thought" : "{count} thoughts", { count: thoughtCount }),
     );
   }
-  const hasSpecializedCategory = parts.length > 0;
-  if (otherToolCount > 0 && hasSpecializedCategory) {
+  if (parts.length === 0) {
+    return summarize(
+      "mixed",
+      withNotes(t(count === 1 ? "Ran {count} action" : "Ran {count} actions", { count })),
+    );
+  }
+  if (otherToolCount > 0) {
     parts.push(
       t(otherToolCount === 1 ? "{count} tool" : "{count} tools", { count: otherToolCount }),
     );
   }
-  if (noteSuffix !== null && hasSpecializedCategory) {
-    parts.push(noteSuffix);
-  }
-
-  const fallbackActionLabel = t(count === 1 ? "Ran {count} action" : "Ran {count} actions", {
-    count,
-  });
-  if (!hasSpecializedCategory) {
-    return {
-      label: withNotes(fallbackActionLabel),
-      actionCountLabel: null,
-      kind: "mixed",
-      hasFailure,
-      recoveredFailureCount,
-      editedFileCount,
-      editedFileChips,
-      additions,
-      deletions,
-      durationMs,
-      actionCount: count,
-      spineColors,
-    };
-  }
-
-  return {
-    label: parts.join(" · "),
-    actionCountLabel: null,
-    kind: "mixed",
-    hasFailure,
-    recoveredFailureCount,
-    editedFileCount,
-    editedFileChips,
-    additions,
-    deletions,
-    durationMs,
-    actionCount: count,
-    spineColors,
-  };
+  if (noteSuffix !== null) parts.push(noteSuffix);
+  return summarize("mixed", parts.join(" · "));
 }
 
 const WorkLogGroupRow = memo(function WorkLogGroupRow({
@@ -2102,6 +2061,18 @@ function consumeTimelineRestore(restore: AttentionScrollRestore): void {
   useCockpitStore.getState().consumeAttentionScrollRestore("timeline", restore);
 }
 
+const paneFindRanges = new Map<Element, ReadonlyArray<Range>>();
+
+/** The highlight registry is document-wide, so every pane's ranges share one entry. */
+function publishPaneFindRanges(pane: Element, ranges: ReadonlyArray<Range>): void {
+  if (ranges.length === 0) paneFindRanges.delete(pane);
+  else paneFindRanges.set(pane, ranges);
+  if (typeof Highlight === "undefined" || !globalThis.CSS?.highlights) return;
+  const all = [...paneFindRanges.values()].flat();
+  if (all.length === 0) CSS.highlights.delete("pane-find");
+  else CSS.highlights.set("pane-find", new Highlight(...all));
+}
+
 export const Timeline = memo(function Timeline({
   threadId,
   fleetVisible = false,
@@ -2550,6 +2521,15 @@ export const Timeline = memo(function Timeline({
     onReachTop: handleReachTop,
   });
 
+  const { jumpToLatest } = follow;
+  const readingFollow = {
+    ...follow,
+    jumpToLatest: () => {
+      jumpToLatest();
+      setVisibleLimit(LIVE_ROW_LIMIT);
+    },
+  };
+
   // Sliding the live window while reading can evict the anchor before scroll compensation runs.
   const [readingStart, setReadingStart] = useState<number | null>(null);
   const heldStart = follow.showJumpLatest
@@ -2824,22 +2804,7 @@ export const Timeline = memo(function Timeline({
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- applies non-invasive CSS Custom Highlight API + row outline attribute for active in-pane Find match without re-rendering settled batches
   useLayoutEffect(() => {
     const container = contentRef.current;
-    const cssHighlights = (
-      globalThis.CSS as unknown as {
-        readonly highlights?: {
-          set: (name: string, highlight: unknown) => void;
-          delete: (name: string) => void;
-        };
-      }
-    )?.highlights;
-    const HighlightCtor = (
-      globalThis as unknown as { readonly Highlight?: new (...ranges: Range[]) => unknown }
-    ).Highlight;
-
-    if (!container || activeFindMatch === null) {
-      cssHighlights?.delete("pane-find");
-      return;
-    }
+    if (!container || activeFindMatch === null) return;
 
     const containing = displayEntries.find((entry) =>
       entryContainsRowKey(entry, activeFindMatch.rowKey),
@@ -2847,14 +2812,11 @@ export const Timeline = memo(function Timeline({
     const rowEl =
       findAnchorElement(container, activeFindMatch.rowKey) ??
       (containing ? findAnchorElement(container, containing.key) : null);
-    if (!rowEl) {
-      cssHighlights?.delete("pane-find");
-      return;
-    }
+    if (!rowEl) return;
 
     rowEl.setAttribute("data-find-active", "true");
 
-    if (cssHighlights && HighlightCtor && activeFindMatch.query.length > 0) {
+    if (activeFindMatch.query.length > 0) {
       const needle = activeFindMatch.query.toLowerCase();
       const ranges: Range[] = [];
       const walker = document.createTreeWalker(rowEl, NodeFilter.SHOW_TEXT);
@@ -2885,16 +2847,12 @@ export const Timeline = memo(function Timeline({
         }
         node = walker.nextNode();
       }
-      if (ranges.length > 0) {
-        cssHighlights.set("pane-find", new HighlightCtor(...ranges));
-      } else {
-        cssHighlights.delete("pane-find");
-      }
+      publishPaneFindRanges(container, ranges);
     }
 
     return () => {
       rowEl.removeAttribute("data-find-active");
-      cssHighlights?.delete("pane-find");
+      publishPaneFindRanges(container, []);
     };
   }, [activeFindMatch, contentRef, displayEntries]);
 
@@ -3091,7 +3049,7 @@ export const Timeline = memo(function Timeline({
         </div>
 
         {projection !== null && !waitingForAnchor ? (
-          <ReadingControls changes={marker ? changes : null} follow={follow} />
+          <ReadingControls changes={marker ? changes : null} follow={readingFollow} />
         ) : null}
       </div>
     </QuoteIntoContext.Provider>

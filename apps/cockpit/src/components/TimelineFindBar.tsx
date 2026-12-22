@@ -44,6 +44,16 @@ interface SearchableRow {
   readonly timeMs: number | undefined;
 }
 
+function toolOutputText(output: unknown): string {
+  if (output == null) return "";
+  if (typeof output === "string") return output;
+  if (Array.isArray(output)) return output.map(toolOutputText).join(" ");
+  // Search the values, so a query never matches JSON keys or escapes.
+  return typeof output === "object"
+    ? Object.values(output).map(toolOutputText).join(" ")
+    : String(output);
+}
+
 function rowSearchText(row: WireOrchestrationV2ProjectedTurnItem): SearchableRow {
   const { item } = row;
   const rowKey = `${row.sourceThreadId}:${row.sourceItemId}`;
@@ -74,7 +84,7 @@ function rowSearchText(row: WireOrchestrationV2ProjectedTurnItem): SearchableRow
         (item.exitCode !== undefined && item.exitCode !== 0);
       return {
         rowKey,
-        text: [item.title ?? "", item.input].filter(Boolean).join(" "),
+        text: [item.title, item.input, item.output].filter(Boolean).join(" "),
         kind: failed ? "error" : "other",
         preview: (item.title || item.input).trim().slice(0, 72),
         timeMs,
@@ -104,12 +114,20 @@ function rowSearchText(row: WireOrchestrationV2ProjectedTurnItem): SearchableRow
       const failed = item.status === "failed";
       return {
         rowKey,
-        text: [item.toolName ?? "", item.title ?? ""].filter(Boolean).join(" "),
+        text: [item.toolName, item.title, toolOutputText(item.output)].filter(Boolean).join(" "),
         kind: failed ? "error" : "other",
         preview: (item.title || item.toolName || "").trim().slice(0, 72),
         timeMs,
       };
     }
+    case "reasoning":
+      return {
+        rowKey,
+        text: item.text,
+        kind: "other",
+        preview: item.text.trim().replace(/\s+/gu, " ").slice(0, 76),
+        timeMs,
+      };
     default:
       return {
         rowKey,

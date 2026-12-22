@@ -19,6 +19,7 @@ import {
   makeTelemetryEntry,
   makeThreadShell,
 } from "../testUtils/cockpitDataFixtures.ts";
+import { selectConstellationTopbarSummary } from "./constellationTopbarSummary.ts";
 import { selectConstellationSystems } from "./constellationSelectors.ts";
 import {
   attributeProvider,
@@ -425,6 +426,63 @@ describe("fleet index shared edit paths", () => {
     expect(rest).toEqual([]);
     expect(group!.editors).toHaveLength(300);
     expect(group!.editors[0]).toBe(editors[0]);
+  });
+});
+
+describe("streaming deltas", () => {
+  it("keeps the index and topbar summary until the streaming thread's fleet changes", () => {
+    const root = makeNavThread("root", "proj-a");
+    const other = makeNavThread("other", "proj-a");
+    const session = (threadId: string, seatId: string): ActiveThreadState => ({
+      ...createInitialActiveThreadState(),
+      threadId,
+      projection: makeProjection(threadId, {
+        turnItems: [],
+        visibleTurnItems: [],
+        subagents: [makeSubagentRecord({ id: seatId, threadId, status: "running" })],
+      }),
+    });
+    const delta = (state: ActiveThreadState): ActiveThreadState => ({
+      ...state,
+      lastSequence: (state.lastSequence ?? 0) + 1,
+      projection: { ...state.projection!, turnItems: [], visibleTurnItems: [] },
+    });
+    const source: FleetIndexSourceState = {
+      ...buildSource({
+        threads: [root, other],
+        rootThreadsById: { other: session("other", "mounted") },
+      }),
+      activeThread: session("root", "seat"),
+    };
+    const index = selectFleetIndex(source);
+    expect(selectConstellationTopbarSummary(source)).toBe("2:2");
+
+    const streamed = {
+      ...source,
+      activeThread: delta(source.activeThread),
+      rootThreadsById: { other: delta(source.rootThreadsById!.other!) },
+    };
+    expect(selectFleetIndex(streamed)).toBe(index);
+    // An in-place shell edit is invisible to the memo, so a recomputation would read zero roots.
+    const { threadsById } = source.shell;
+    selectConstellationTopbarSummary(streamed);
+    (source.shell as { threadsById: typeof threadsById }).threadsById = { ...threadsById };
+    delete (source.shell.threadsById as Record<string, unknown>).other;
+    expect(
+      selectConstellationTopbarSummary({ ...streamed, activeThread: delta(streamed.activeThread) }),
+    ).toBe("2:2");
+    (source.shell as { threadsById: typeof threadsById }).threadsById = threadsById;
+
+    const settled = { ...streamed, activeThread: { ...session("root", "seat") } };
+    const changed = {
+      ...settled,
+      activeThread: {
+        ...settled.activeThread,
+        projection: { ...settled.activeThread.projection!, subagents: [] },
+      },
+    };
+    expect(selectFleetIndex(changed).rootsById.get("root")!.tasks).toEqual([]);
+    expect(selectConstellationTopbarSummary(changed)).toBe("2:1");
   });
 });
 

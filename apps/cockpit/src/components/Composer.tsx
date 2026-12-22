@@ -414,7 +414,10 @@ const EMPTY_PENDING_UPLOADS: ReadonlyArray<PendingDraftUpload> = [];
 const EMPTY_ROSTERS: ReadonlyArray<WireTeamRoster> = [];
 const EMPTY_IDS: ReadonlyArray<string> = [];
 
+const MESSAGELESS_SLASH_COMMANDS: ReadonlySet<string> = new Set(["stop", "fork", "settle"]);
+
 type ComposerErrorState =
+  | { readonly kind: "slash_message"; readonly command: string }
   | { readonly kind: "skipped_entries" }
   | { readonly kind: "raw"; readonly message: string };
 
@@ -1296,6 +1299,22 @@ export const Composer = memo(function Composer({
     return ws?.slashCommands.length ? ws.slashCommands : activeProvider.slashCommands;
   }, [activeProvider, cwd]);
 
+  const refreshProviders = useCockpitStore((state) => state.refreshProviders);
+  // The on-demand reply has no machine catalog; the store can only restore it for a known model list.
+  const workspaceInstanceId =
+    activeProvider?.enabled && activeProvider.models.length > 0 ? activeProvider.instanceId : null;
+  const hasWorkspaceSnapshot =
+    activeProvider?.workspaceSnapshots?.some((entry) => entry.cwd === cwd) === true;
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- loads the project's slash commands and skills, which the server only scans per workspace on request
+  useEffect(() => {
+    if (workspaceInstanceId === null || !cwd || hasWorkspaceSnapshot) return;
+    void refreshProviders({
+      instanceId: workspaceInstanceId,
+      cwd,
+      workspaceSnapshotsOnDemand: true,
+    }).catch(() => undefined);
+  }, [cwd, hasWorkspaceSnapshot, refreshProviders, workspaceInstanceId]);
+
   const slashMatch = /^\/([^\s]*)$/u.exec(storedDraft.text);
   const slashQuery = slashMatch ? (slashMatch[1] ?? "") : null;
   const slashCommands = useMemo(() => {
@@ -1376,6 +1395,20 @@ export const Composer = memo(function Composer({
     innerRef,
     rosterPopoverOpen && !showSlashMenu && !showRosterMenu ? "seats" : null,
   );
+  const menuOpen = showSlashMenu || showRosterMenu;
+  // A manual popover has no light dismiss.
+  useEffect(() => {
+    if (!menuOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (!(event.target instanceof Node)) return;
+      if (slashMenuRef.current?.contains(event.target)) return;
+      if (textareaRef.current?.contains(event.target)) return;
+      setDismissedSlash(true);
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    return () => document.removeEventListener("mousedown", handlePointerDown);
+  }, [menuOpen, textareaRef]);
+
   const menuLength = showSlashMenu ? slashCommands.length : rosterOptions.length;
   const clampedSlashIndex = Math.min(slashIndex, Math.max(0, menuLength - 1));
 
@@ -1396,7 +1429,23 @@ export const Composer = memo(function Composer({
       textareaRef.current,
     );
     syncHighlightMirror(textareaRef.current, highlightMirrorRef.current);
-  });
+  }, [
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- everything that adds or removes a row beside the textarea changes its height budget
+    canUndoDictation,
+    composerError,
+    draftKey,
+    hasActiveRun,
+    isComposing,
+    isDragOver,
+    matchedRosters,
+    pendingFreshContext,
+    pendingUploads,
+    recipient,
+    serverDraining,
+    storedDraft.attachments,
+    storedDraft.text,
+    textareaRef,
+  ]);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- re-measures composer height budget when pane height, bar height, textarea width, or sibling trays change
   useEffect(() => {
@@ -1698,8 +1747,14 @@ export const Composer = memo(function Composer({
     if (trimmed.length === 0 && submittedAttachments.length === 0) return;
 
     const builtin = parseBuiltinSlashCommand(trimmed);
-    if (builtin !== null && builtin.remainder.length === 0 && submittedAttachments.length === 0) {
-      if (executeBuiltinSlash(builtin.command, "")) return;
+    if (builtin !== null) {
+      if (builtin.remainder.length > 0 && MESSAGELESS_SLASH_COMMANDS.has(builtin.command)) {
+        setComposerError({ kind: "slash_message", command: builtin.command });
+        return;
+      }
+      setComposerError(null);
+      // Any text after the command stays in the draft, to send under the new setting.
+      if (executeBuiltinSlash(builtin.command, builtin.remainder)) return;
     }
 
     const liveState = useCockpitStore.getState();
@@ -1792,7 +1847,7 @@ export const Composer = memo(function Composer({
         setDismissedSlash(true);
         return;
       }
-      if (event.key === "Enter" || event.key === "Tab") {
+      if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") {
         const pickedCommand = showSlashMenu ? slashCommands[clampedSlashIndex] : undefined;
         const pickedRoster = showSlashMenu ? undefined : rosterOptions[clampedSlashIndex];
         if (pickedCommand) {
@@ -1923,9 +1978,13 @@ export const Composer = memo(function Composer({
       ? null
       : composerError.kind === "skipped_entries"
         ? t("Skipped folders or empty files with no file type.")
-        : KNOWN_COMPOSER_ERRORS.has(composerError.message)
-          ? t(composerError.message)
-          : composerError.message;
+        : composerError.kind === "slash_message"
+          ? t("/{command} does not take a message. Remove the text after it to run it.", {
+              command: composerError.command,
+            })
+          : KNOWN_COMPOSER_ERRORS.has(composerError.message)
+            ? t(composerError.message)
+            : composerError.message;
 
   return (
     <div

@@ -126,6 +126,7 @@ export default {
   Message: "Порука",
   "Thread history": "Историја нити",
   "Loading earlier history...": "Учитавање раније историје...",
+  "Show error output": "Прикажи излаз грешке",
   "Load earlier history": "Учитај ранију историју",
   "Show earlier {count} item": "Прикажи претходну {count} ставку",
   "Show earlier {count} items": {

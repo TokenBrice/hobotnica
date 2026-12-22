@@ -3,7 +3,14 @@ import type {
   WireProviderStatus,
 } from "@hobotnica/contracts/cockpitWireTypes";
 
+import { shallow } from "zustand/shallow";
+
 import type { CockpitStoreState } from "./cockpitStore.ts";
+import {
+  collectFleetOwners,
+  fleetSourceInputs,
+  resolveOwnerRoot,
+} from "./constellationTopbarSummary.ts";
 import { selectThreadFleet, type FleetAgentEntry } from "./fleetReducer.ts";
 import {
   backgroundUserActions,
@@ -206,46 +213,8 @@ function indexChildAttention(shell: ShellState): ReadonlyMap<string, FleetChildA
   return result;
 }
 
-type OwnerResolution =
-  | { readonly kind: "root"; readonly rootThreadId: string; readonly depth: number }
-  | { readonly kind: "hidden" }
-  | { readonly kind: "unknown" };
-
-/** Follows subagent lineage to a listed root; a missing link is unknown, never a guessed root. */
-function resolveOwnerRoot(threadsById: ThreadsById, threadId: string): OwnerResolution {
-  const seen = new Set<string>();
-  let id = threadId;
-  let depth = 0;
-  for (;;) {
-    const thread = threadsById[id];
-    if (thread === undefined) return { kind: "unknown" };
-    if (!isLiveShellThread(thread)) return { kind: "hidden" };
-    if (isListedOrchestratorThread(thread)) return { kind: "root", rootThreadId: id, depth };
-    if (thread.lineage.relationshipToParent !== "subagent") return { kind: "hidden" };
-    seen.add(id);
-    const next =
-      thread.lineage.parentThreadId ??
-      (thread.lineage.rootThreadId === id ? null : thread.lineage.rootThreadId);
-    if (next === null || seen.has(next)) return { kind: "unknown" };
-    id = next;
-    depth += 1;
-  }
-}
-
 function isLiveTask(agent: FleetAgentEntry): boolean {
   return agent.isActive || agent.isPaused;
-}
-
-function collectFleetOwners(state: FleetIndexSourceState): ReadonlySet<string> {
-  const owners = new Set<string>(Object.keys(state.threadSubagentsByThreadId));
-  for (const entry of Object.values(state.subagentTelemetryByKey)) {
-    if (entry.origin === "root") continue;
-    owners.add(entry.owningThreadId);
-    if (entry.parentThreadId !== null) owners.add(entry.parentThreadId);
-  }
-  for (const id of Object.keys(state.rootThreadsById ?? {})) owners.add(id);
-  if (state.activeThread.threadId !== null) owners.add(state.activeThread.threadId);
-  return owners;
 }
 
 function ownRequestCount(thread: WireOrchestrationV2ThreadShell): number {
@@ -411,15 +380,8 @@ export function resetFleetIndexCacheForTest(): void {
 
 /** Reconciles every root once per source change; repeated calls with the same inputs share it. */
 export function selectFleetIndex(state: FleetIndexSourceState): FleetIndex {
-  const inputs = [
-    state.shell,
-    state.activeThread,
-    state.subagentTelemetryByKey,
-    state.threadSubagentsByThreadId,
-    state.providers,
-    state.rootThreadsById,
-  ];
-  if (lastIndex !== null && lastIndex.inputs.every((input, index) => input === inputs[index])) {
+  const inputs = [state.providers, ...fleetSourceInputs(state)];
+  if (lastIndex !== null && shallow(lastIndex.inputs, inputs)) {
     return lastIndex.index;
   }
   const index = buildFleetIndex(state);

@@ -16,6 +16,7 @@ import { copyWithFeedback, useCopyFeedback, useTimedFeedback } from "./useTimedF
 import { useT, type Translator } from "../i18n/index.ts";
 
 import type { HighlightsEngine } from "../markdown/highlightBridge.ts";
+import { splitMarkdownBlocks } from "../markdown/markdownBlocks.ts";
 import { createMarkdownSegmentCache } from "../markdown/markdownSegmentCache.ts";
 import {
   escapeHtmlText,
@@ -707,6 +708,29 @@ function parseMarkdownSegments(rawHtml: string, allowLocalMedia: boolean) {
     : splitSanitizedHtmlSegments(wrapper.innerHTML);
 }
 
+/** Parses block by block and reuses each unchanged block, so a streamed answer only re-parses its tail. */
+function createBlockParser() {
+  let previous: ReadonlyArray<{
+    readonly source: string;
+    readonly segments: ReadonlyArray<MarkdownSegment>;
+  }> = [];
+  let previousDeps: ReadonlyArray<unknown> = [];
+  return (engine: WordsMarkdownEngine, markdown: string, allowLocalMedia: boolean) => {
+    const deps = [engine, getCachedMarkdownSanitizer(), allowLocalMedia];
+    const reusable = deps.every((dep, index) => dep === previousDeps[index]) ? previous : [];
+    previousDeps = deps;
+    previous = splitMarkdownBlocks(markdown).map((source, index) => {
+      const held = reusable[index];
+      if (held?.source === source) return held;
+      const segments = parseMarkdownSegments(engine.renderHtml(source), allowLocalMedia).map(
+        (segment) => ({ ...segment, key: `${index}-${segment.key}` }),
+      );
+      return { source, segments };
+    });
+    return previous.flatMap((block) => block.segments);
+  };
+}
+
 function splitHighlightedCodeLines(sanitizedPreHtml: string): ReadonlyArray<string> | null {
   if (typeof globalThis.DOMParser === "undefined") return null;
   const doc = new globalThis.DOMParser().parseFromString(sanitizedPreHtml, "text/html");
@@ -1340,10 +1364,11 @@ const MarkdownBody = memo(function MarkdownBody({
 
   const activeEngine = wordsEngine ?? getCachedWordsMarkdown();
 
+  const [parseBlocks] = useState(createBlockParser);
   const segments = useMemo(() => {
     if (activeEngine === null) return null;
     try {
-      const parse = () => parseMarkdownSegments(activeEngine.renderHtml(markdown), allowLocalMedia);
+      const parse = () => parseBlocks(activeEngine, markdown, allowLocalMedia);
       if (getCachedMarkdownSanitizer() === null) return parse();
       // Rendering and sanitization are page-wide. Project roots only resolve links on click.
       return cacheMarkdownSegments(
@@ -1356,7 +1381,7 @@ const MarkdownBody = memo(function MarkdownBody({
     } catch {
       return null;
     }
-  }, [activeEngine, markdown, streaming, allowLocalMedia]);
+  }, [activeEngine, markdown, parseBlocks, streaming, allowLocalMedia]);
 
   const identity = allowLocalMedia && threadId && messageId ? { threadId, messageId } : undefined;
   const codeBlockScope = threadId && messageId ? `${threadId}\0${messageId}` : undefined;

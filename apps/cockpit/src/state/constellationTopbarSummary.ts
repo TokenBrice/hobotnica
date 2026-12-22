@@ -1,3 +1,5 @@
+import { shallow } from "zustand/shallow";
+
 import type { CockpitStoreState } from "./cockpitStore.ts";
 import { selectThreadFleet, type FleetAgentEntry } from "./fleetReducer.ts";
 import {
@@ -18,7 +20,7 @@ export type ConstellationTopbarSummarySourceState = Pick<
 type ThreadsById = ShellState["threadsById"];
 
 type OwnerResolution =
-  | { readonly kind: "root"; readonly rootThreadId: string }
+  | { readonly kind: "root"; readonly rootThreadId: string; readonly depth: number }
   | { readonly kind: "hidden" }
   | { readonly kind: "unknown" };
 
@@ -29,14 +31,16 @@ function isProjectActive(
   return projectId === null || projectsById[projectId]?.archivedAt == null;
 }
 
-function resolveOwnerRoot(threadsById: ThreadsById, threadId: string): OwnerResolution {
+/** Follows subagent lineage to a listed root; a missing link is unknown, never a guessed root. */
+export function resolveOwnerRoot(threadsById: ThreadsById, threadId: string): OwnerResolution {
   const seen = new Set<string>();
   let id = threadId;
+  let depth = 0;
   for (;;) {
     const thread = threadsById[id];
     if (thread === undefined) return { kind: "unknown" };
     if (!isLiveShellThread(thread)) return { kind: "hidden" };
-    if (isListedOrchestratorThread(thread)) return { kind: "root", rootThreadId: id };
+    if (isListedOrchestratorThread(thread)) return { kind: "root", rootThreadId: id, depth };
     if (thread.lineage.relationshipToParent !== "subagent") return { kind: "hidden" };
     seen.add(id);
     const next =
@@ -44,10 +48,13 @@ function resolveOwnerRoot(threadsById: ThreadsById, threadId: string): OwnerReso
       (thread.lineage.rootThreadId === id ? null : thread.lineage.rootThreadId);
     if (next === null || seen.has(next)) return { kind: "unknown" };
     id = next;
+    depth += 1;
   }
 }
 
-function collectFleetOwners(state: ConstellationTopbarSummarySourceState): ReadonlySet<string> {
+export function collectFleetOwners(
+  state: ConstellationTopbarSummarySourceState,
+): ReadonlySet<string> {
   const owners = new Set<string>(Object.keys(state.threadSubagentsByThreadId));
   for (const entry of Object.values(state.subagentTelemetryByKey)) {
     if (entry.origin === "root") continue;
@@ -57,6 +64,28 @@ function collectFleetOwners(state: ConstellationTopbarSummarySourceState): Reado
   for (const id of Object.keys(state.rootThreadsById ?? {})) owners.add(id);
   if (state.activeThread.threadId !== null) owners.add(state.activeThread.threadId);
   return owners;
+}
+
+/**
+ * Memo key for everything derived from the fleet. Sessions contribute their fleet, whose identity
+ * survives text deltas, instead of the session object that every delta replaces.
+ */
+export function fleetSourceInputs(
+  state: ConstellationTopbarSummarySourceState,
+): ReadonlyArray<unknown> {
+  const { activeThread, rootThreadsById = {} } = state;
+  const sessionIds = new Set([
+    activeThread.threadId,
+    activeThread.projection?.thread.id ?? null,
+    ...Object.keys(rootThreadsById),
+  ]);
+  return [
+    state.shell,
+    state.subagentTelemetryByKey,
+    state.threadSubagentsByThreadId,
+    activeThread.threadId,
+    ...[...sessionIds].flatMap((id) => [id, selectThreadFleet(state, id)]),
+  ];
 }
 
 function resolveUnownedProjectId(
@@ -148,14 +177,8 @@ export function resetConstellationTopbarSummaryCacheForTest(): void {
 export function selectConstellationTopbarSummary(
   state: ConstellationTopbarSummarySourceState,
 ): string {
-  const inputs = [
-    state.shell,
-    state.activeThread,
-    state.subagentTelemetryByKey,
-    state.threadSubagentsByThreadId,
-    state.rootThreadsById,
-  ];
-  if (lastSummary !== null && lastSummary.inputs.every((input, index) => input === inputs[index])) {
+  const inputs = fleetSourceInputs(state);
+  if (lastSummary !== null && shallow(lastSummary.inputs, inputs)) {
     return lastSummary.summary;
   }
   const summary = computeConstellationTopbarSummary(state);

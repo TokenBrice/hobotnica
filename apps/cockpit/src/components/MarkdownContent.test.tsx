@@ -130,6 +130,7 @@ describe("MarkdownContent XSS and link hardening", () => {
       "```ts\nconst cache = true;\n```",
     ].join("\n\n");
 
+    let initialCalls = 0;
     for (const key of ["initial", "remount"]) {
       act(() =>
         root.render(<MarkdownContent key={key} markdown={markdown} projectRoot={`/${key}`} />),
@@ -137,8 +138,38 @@ describe("MarkdownContent XSS and link hardening", () => {
       expect(container.querySelector('img[src="/api/assets/cache/safe.png"]')).not.toBeNull();
       expect(container.querySelector('img[src^="https:"], [onerror], [onload]')).toBeNull();
       expect(container.textContent).toContain("Cache sanitization check");
+      if (key === "initial") initialCalls = renderHtml.mock.calls.length;
     }
-    expect(renderHtml).toHaveBeenCalledTimes(1);
+    expect(renderHtml).toHaveBeenCalledTimes(initialCalls);
+  });
+
+  it("re-parses only the streaming tail and keeps settled nodes and the selection", async () => {
+    const engine = await loadWordsMarkdown();
+    const renderHtml = vi.spyOn(engine, "renderHtml");
+    const settled = Array.from({ length: 40 }, (_, index) => `Settled paragraph ${index}.\n\n`);
+    const render = (tail: string, streaming = true) =>
+      act(() =>
+        root.render(<MarkdownContent markdown={settled.join("") + tail} streaming={streaming} />),
+      );
+    vi.useFakeTimers();
+    try {
+      render("Tail");
+      const paragraph = container.querySelector("p")!;
+      document.getSelection()!.selectAllChildren(paragraph);
+      renderHtml.mockClear();
+
+      render("Tail grows");
+      act(() => vi.advanceTimersByTime(80));
+      expect(container.textContent).toContain("Tail grows");
+      expect(renderHtml.mock.calls).toEqual([["Tail grows"]]);
+      render("Tail grows.\n\nNext", false);
+      expect(renderHtml.mock.calls.slice(1)).toEqual([["Tail grows.\n\n"], ["Next"]]);
+
+      expect(container.querySelector("p")).toBe(paragraph);
+      expect(document.getSelection()!.toString()).toBe("Settled paragraph 0.");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([true, false])(

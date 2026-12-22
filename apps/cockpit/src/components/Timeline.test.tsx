@@ -342,7 +342,7 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     },
   );
 
-  it("reveals a large live timeline in chunks and keeps those rows mounted at the bottom", () => {
+  it("reveals a large live timeline in chunks and drops them again on Jump to latest", () => {
     const threadId = "thread-live-cap";
     const rows = [
       ...Array.from({ length: 1299 }, (_, index) =>
@@ -393,13 +393,15 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     const revealedRow = container.querySelector('[data-message-item-id="user-100"]');
     expect(revealedRow).not.toBeNull();
     act(() => container.querySelector<HTMLButtonElement>("[data-jump-latest]")!.click());
-    expect(renderedRows()).toBe(1200);
-    expect(scroller.scrollTop).toBe(2200);
+    expect(renderedRows()).toBe(600);
+    expect(revealedRow!.isConnected).toBe(false);
+    expect(scroller.scrollTop).toBe(1000);
+    expect(container.querySelector("[data-jump-latest]")).toBeNull();
 
     scrollTo(0);
+    expect(renderedRows()).toBe(1200);
+    scrollTo(0);
     expect(renderedRows()).toBe(rows.length);
-    expect(scroller.scrollTop).toBe(200);
-    expect(container.querySelector('[data-message-item-id="user-100"]')).toBe(revealedRow);
     expect(button("Load earlier history")).toBeDefined();
     expect(useCockpitStore.getState().activeThread.projection?.visibleTurnItems).toBe(rows);
   });
@@ -4165,6 +4167,11 @@ describe("Timeline hierarchy, work-log summaries, failure expansion, and turn na
     act(() => {
       root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />);
     });
+    // A collapsed row never fetches on its own.
+    expect(subscribeCommandOutput).not.toHaveBeenCalled();
+    act(() =>
+      container.querySelector<HTMLButtonElement>('[data-failed-tool-request="true"]')!.click(),
+    );
     expect(subscribeCommandOutput).toHaveBeenCalledWith(threadId, "cmd-omitted-fail");
     expect(container.querySelector('[data-failed-tool-preview="true"]')).toBeNull();
 
@@ -4422,6 +4429,95 @@ describe("Timeline hierarchy, work-log summaries, failure expansion, and turn na
     render("token two");
     expect(read).not.toHaveBeenCalled();
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("finds reasoning text and tool output", async () => {
+    const { TimelineFindBar } = await import("./TimelineFindBar.tsx");
+    const thought = makeAssistantRow("thread", "thought", 0, { text: "weigh the tradeoff" });
+    const rows = [
+      { ...thought, item: { ...thought.item, type: "reasoning" } },
+      makeCmdRow("thread", "cmd", 1, "ls", { output: "zebra.txt" }),
+      {
+        ...thought,
+        sourceItemId: "tool",
+        item: {
+          ...thought.item,
+          type: "dynamic_tool",
+          toolName: "lookup",
+          output: [{ type: "text", text: 'quoted "giraffe"' }],
+        },
+      },
+    ] as ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>;
+    const onJumpToRow = vi.fn();
+    act(() =>
+      root.render(
+        <TimelineFindBar
+          rows={rows}
+          focusNonce={0}
+          hasMoreHistory={false}
+          loadingOlderHistory={false}
+          onLoadOlderHistory={vi.fn()}
+          onJumpToRow={onJumpToRow}
+          onClose={vi.fn()}
+          onActiveMatchChange={vi.fn()}
+        />,
+      ),
+    );
+    for (const [query, key] of [
+      ["tradeoff", "thread:thought"],
+      ["zebra", "thread:cmd"],
+      ['"giraffe"', "thread:tool"],
+    ] as const) {
+      act(() => setNativeValue(container.querySelector("input")!, query));
+      expect(onJumpToRow).toHaveBeenLastCalledWith(key, query);
+    }
+  });
+
+  it("keeps one pane's find highlight when another pane's find closes", async () => {
+    await import("./TimelineFindBar.tsx");
+    const session = (threadId: string, text: string) => ({
+      ...createInitialActiveThreadState(),
+      threadId,
+      projection: makeTimelineProjection(threadId, [makeUserRow(threadId, "u", 0, text)]),
+    });
+    useCockpitStore.setState({
+      activeThreadId: "left",
+      activeThread: session("left", "left needle"),
+      rootThreadsById: { right: session("right", "right needle") },
+    });
+    const highlights = new Map<string, Range[]>();
+    vi.stubGlobal("CSS", { ...globalThis.CSS, highlights });
+    vi.stubGlobal("Highlight", class extends Array<Range> {});
+    const render = (rightOpen: boolean) =>
+      act(async () => {
+        root.render(
+          ["left", "right"].map((threadId) => (
+            <Timeline
+              key={threadId}
+              threadId={threadId}
+              onOpenImage={vi.fn()}
+              findOpen={threadId === "left" || rightOpen}
+              onCloseFind={vi.fn()}
+            />
+          )),
+        );
+        await Promise.resolve();
+      });
+    const marked = () =>
+      highlights.get("pane-find")?.map((range) => range.startContainer.textContent);
+    try {
+      await render(true);
+      for (const input of container.querySelectorAll<HTMLInputElement>('input[type="search"]')) {
+        act(() => setNativeValue(input, "needle"));
+      }
+      expect(marked()).toEqual(["left needle", "right needle"]);
+      await render(false);
+      expect(marked()).toEqual(["left needle"]);
+      act(() => root.render(null));
+      expect(highlights.has("pane-find")).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("supports pane-local Find bar matching, turn outline, and Escape close", async () => {
@@ -4736,7 +4832,12 @@ describe("Timeline hierarchy, work-log summaries, failure expansion, and turn na
       await Promise.resolve();
     });
 
-    expect(getTurnItem).toHaveBeenCalledWith(threadId, itemId);
+    expect(getTurnItem).not.toHaveBeenCalled();
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-failed-tool-request="true"]')!.click();
+      await Promise.resolve();
+    });
+    expect(getTurnItem).toHaveBeenCalledExactlyOnceWith(threadId, itemId);
     const preview = container.querySelector('[data-failed-tool-preview="true"]');
     expect(preview?.textContent).toContain("Invalid answers: map question.id to string.");
     expect(preview?.textContent).not.toContain('"isError"');

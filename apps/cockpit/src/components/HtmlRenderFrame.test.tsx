@@ -135,6 +135,52 @@ describe("HtmlRenderFrame interactive boards", () => {
   const button = (label: string) =>
     Array.from(container.querySelectorAll("button")).find((b) => b.textContent === label);
 
+  it("mints and mounts the iframe only once the frame nears the viewport", async () => {
+    let notify: (isIntersecting: boolean) => void = () => undefined;
+    const disconnect = vi.fn();
+    const options: IntersectionObserverInit[] = [];
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(callback: IntersectionObserverCallback, init: IntersectionObserverInit) {
+          options.push(init);
+          notify = (isIntersecting) =>
+            callback([{ isIntersecting } as IntersectionObserverEntry], this as never);
+        }
+        observe() {}
+        disconnect = disconnect;
+      },
+    );
+    try {
+      const { mintAssetUrl } = useCockpitStore.getState();
+      await act(async () => {
+        root.render(
+          <div className="timeline-scroller">
+            <HtmlRenderFrame meta={META} onOpenImage={vi.fn()} />
+          </div>,
+        );
+        await flush();
+      });
+      expect(options[0]!.root).toBe(container.querySelector(".timeline-scroller"));
+      await act(async () => {
+        notify(false);
+        await flush();
+      });
+      expect(mintAssetUrl).not.toHaveBeenCalled();
+      expect(container.querySelector("iframe")).toBeNull();
+
+      await act(async () => {
+        notify(true);
+        await flush();
+      });
+      expect(mintAssetUrl).toHaveBeenCalledTimes(1);
+      expect(container.querySelector("iframe")).not.toBeNull();
+      expect(disconnect).toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("shows no strip for pre-v0.2 pages and only after board-ready from the bound document", async () => {
     useCockpitStore.getState().setBoardSelection(BOARD_KEY, [
       { id: "a", state: "pick", label: "A" },

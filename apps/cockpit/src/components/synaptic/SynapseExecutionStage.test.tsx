@@ -562,6 +562,19 @@ describe("WorkingSetMatrix", () => {
   let root: Root;
   useCockpitTestRoot((view) => ({ container, root } = view), { hidePortraits: true });
 
+  it("counts collisions past the file cap and expands to show them", () => {
+    const shared = Array.from({ length: 10 }, (_, index) => edit(`src/shared-${index}.ts`));
+    seedStore([seat("alpha", { workingSet: shared }), seat("beta", { workingSet: shared })]);
+    act(() =>
+      root.render(<WorkingSetMatrix agents={fleet()} inspectedKey={null} onSelectSeat={vi.fn()} />),
+    );
+    const more = container.querySelector<HTMLButtonElement>("[data-matrix-more]")!;
+    expect(more.textContent).toBe("+2 more files · 2 collisions");
+    act(() => more.click());
+    expect(container.querySelectorAll('tr[data-collision="true"]')).toHaveLength(10);
+    expect(more.textContent).toBe("Show fewer");
+  });
+
   it("flags live write collisions, caps files to eight and selects seats from dots and files", () => {
     const extraFiles = Array.from({ length: 9 }, (_, index) => read(`docs/note-${index}.md`));
     seedStore([
@@ -593,6 +606,11 @@ describe("WorkingSetMatrix", () => {
     expect(rows[1]!.dataset.matrixFile).toBe("src/alpha.ts");
     expect(rows[1]!.dataset.collision).toBeUndefined();
     expect(container.querySelector("[data-matrix-more]")?.textContent).toBe("+3 more files");
+
+    act(() => container.querySelector<HTMLButtonElement>("[data-matrix-more]")!.click());
+    expect(container.querySelectorAll("tr[data-matrix-file]")).toHaveLength(11);
+    act(() => container.querySelector<HTMLButtonElement>("[data-matrix-more]")!.click());
+    expect(container.querySelectorAll("tr[data-matrix-file]")).toHaveLength(8);
 
     const collidingDots = rows[0]!.querySelectorAll<HTMLElement>('[data-collision="true"]');
     expect(Array.from(collidingDots).map((dot) => dot.dataset.matrixDot)).toEqual([
@@ -1618,6 +1636,19 @@ describe("SynapseExecutionStage", () => {
     await act(async () => graphBlockerBtn().click());
     await flushMicrotasks();
     expect(useCockpitStore.getState().inspectedChild.target?.key).toBe("seat-38");
+
+    // Back on the report, both buttons continue from the last jump: 38 wraps to 22.
+    await act(async () => useCockpitStore.getState().inspectSubagent(null));
+    const labels = ["[data-report-next-blocker]", "[data-graph-next-blocker]"].map((selector) =>
+      stage.querySelector(selector)!.getAttribute("aria-label"),
+    );
+    expect(labels[0]).toBe(labels[1]);
+    expect(labels[0]).toContain("Seat 22");
+    await act(async () =>
+      stage.querySelector<HTMLButtonElement>("[data-report-next-blocker]")!.click(),
+    );
+    await flushMicrotasks();
+    expect(useCockpitStore.getState().inspectedChild.target?.key).toBe("seat-22");
 
     // Serbian Cyrillic translates blocker labels while preserving dynamic reviewer titles verbatim.
     try {
