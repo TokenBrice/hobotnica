@@ -1,0 +1,155 @@
+import type { SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
+import {
+  MessageId,
+  type OrchestrationV2ProviderThread,
+  ProviderThreadId,
+  ProviderTurnId,
+  RunId,
+  ThreadId,
+} from "@hobotnica/contracts";
+import { assert, describe, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Ref from "effect/Ref";
+import { makeClaudeSteering } from "./ClaudeAdapterV2.turns.ts";
+import type { ClaudeSessionContext } from "./ClaudeAdapterV2.session.ts";
+import type { ActiveClaudeTurnContext } from "./ClaudeAdapterV2.types.ts";
+import { ClaudeAgentSdkQueryRunnerError } from "./claudeQueryErrors.ts";
+import { BUNDLED_CLAUDE_MODEL_CATALOG } from "../../provider/ClaudeModelCatalog.ts";
+
+const threadId = ThreadId.make("thread-steer-race");
+const providerTurnId = ProviderTurnId.make("provider-turn-steer-race");
+
+const makeHarness = Effect.fnUntraced(function* (input: {
+  readonly onPending?: (turn: ActiveClaudeTurnContext) => void;
+  readonly offer: (
+    turn: ActiveClaudeTurnContext,
+  ) => Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
+}) {
+  const statuses: Array<string> = [];
+  const finalized: Array<SDKResultMessage | undefined> = [];
+  let offers = 0;
+  const turn = {
+    providerTurnId,
+    steersClosed: false,
+    steerUuids: new Set(),
+    pendingSteers: new Map(),
+    heldResult: undefined,
+    input: {
+      modelSelection: { instanceId: "claude", model: "claude-opus-5-6" },
+      runtimePolicy: { cwd: null },
+    },
+  } as unknown as ActiveClaudeTurnContext;
+  const query = {
+    nativeThreadId: "native-steer-race",
+    query: {
+      offer: () =>
+        Effect.suspend(() => {
+          offers += 1;
+          return input.offer(turn);
+        }),
+    },
+  };
+  const ctx = {
+    adapter: {
+      loadModelCatalog: Effect.succeed(BUNDLED_CLAUDE_MODEL_CATALOG),
+      random: { uuidV4: () => Effect.succeed("00000000-0000-4000-8000-000000000001") },
+      userInvocableSkills: () => Effect.succeed([]),
+      reportedContextWindows: new Map(),
+      spawner: {},
+      path: {},
+      fileSystem: {},
+      attachmentsDir: "/unused",
+    },
+    state: {
+      queryContext: yield* Ref.make(query),
+      activeTurn: yield* Ref.make(turn),
+      steeredTurns: yield* Ref.make(new Set()),
+      pdfBudgets: new Map(),
+      deliveredAppContext: new Map(),
+    },
+    ops: {
+      persistAttachmentBudget: () => Effect.void,
+      backgroundForegroundSubagents: () => Effect.void,
+      emitSteerStatus: (_turn: unknown, _messageId: unknown, status: string) =>
+        Effect.sync(() => {
+          statuses.push(status);
+          if (status === "pending") input.onPending?.(turn);
+        }),
+      finalizeActiveTurn: (requested: { readonly result?: SDKResultMessage }) =>
+        Effect.sync(() => void finalized.push(requested.result)),
+    },
+  } as unknown as ClaudeSessionContext;
+  const steer = makeClaudeSteering(ctx).steerTurn({
+    threadId,
+    runId: RunId.make("run-steer-race"),
+    providerThread: {
+      id: ProviderThreadId.make("provider-thread-steer-race"),
+    } as OrchestrationV2ProviderThread,
+    providerTurnId,
+    message: {
+      createdBy: "user",
+      creationSource: "web",
+      messageId: MessageId.make("message-steer-race"),
+      text: "Steer",
+      attachments: [],
+    },
+  });
+  return { turn, steer, statuses, finalized, offers: () => offers };
+});
+
+const offerFailure = new ClaudeAgentSdkQueryRunnerError({
+  method: "offer",
+  cause: new Error("closed"),
+});
+
+describe("ClaudeAdapterV2 steering races", () => {
+  it.effect("never offers a steer whose turn started finalizing while it was announced", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        // finalizeActiveTurn closes steering before it flushes text and drains pendingSteers.
+        onPending: (turn) => {
+          turn.steersClosed = true;
+        },
+        offer: () => Effect.void,
+      });
+      const error = yield* Effect.flip(harness.steer);
+      assert.include(String(error.cause), "ended before the steer was sent");
+      assert.equal(harness.offers(), 0);
+      // Finalization still finds the steer and settles it exactly once.
+      assert.equal(harness.turn.pendingSteers.size, 1);
+      assert.deepEqual(harness.statuses, ["pending"]);
+    }),
+  );
+
+  it.effect("leaves a failed offer's steer to a finalization already under way", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        offer: (turn) =>
+          Effect.suspend(() => {
+            turn.steersClosed = true;
+            return Effect.fail(offerFailure);
+          }),
+      });
+      yield* Effect.flip(harness.steer);
+      assert.equal(harness.turn.pendingSteers.size, 1);
+      assert.deepEqual(harness.statuses, ["pending"]);
+    }),
+  );
+
+  it.effect("ends the turn on the result held for a steer whose offer fails", () =>
+    Effect.gen(function* () {
+      const held = { type: "result" } as SDKResultMessage;
+      const harness = yield* makeHarness({
+        offer: (turn) =>
+          Effect.suspend(() => {
+            turn.heldResult = held;
+            return Effect.fail(offerFailure);
+          }),
+      });
+      yield* Effect.flip(harness.steer);
+      assert.equal(harness.turn.pendingSteers.size, 0);
+      assert.deepEqual(harness.statuses, ["pending", "completed"]);
+      assert.deepEqual(harness.finalized, [held]);
+    }),
+  );
+});

@@ -436,9 +436,11 @@ export const makeProviderInstanceRegistry = Effect.fn(
     instanceIds,
   ) =>
     semaphore.withPermits(1)(
-      Ref.get(configMapRef).pipe(
-        Effect.flatMap((configMap) => reconcileWithR(configMap, new Set(instanceIds))),
-        Effect.provideContext(driverContext),
+      Effect.uninterruptible(
+        Ref.get(configMapRef).pipe(
+          Effect.flatMap((configMap) => reconcileWithR(configMap, new Set(instanceIds))),
+          Effect.provideContext(driverContext),
+        ),
       ),
     );
   yield* semaphore.withPermits(1)(

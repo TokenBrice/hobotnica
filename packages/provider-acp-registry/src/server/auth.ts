@@ -45,10 +45,32 @@ const appendDetail = (detail: string, reason: string): string => {
   return `${prefix}${message}`;
 };
 
-export const formatFailureDetail = (detail: string, cause?: unknown): string => {
+type Redact = (text: string) => string;
+
+// Agents can echo a rejected key, so token shapes are redacted even without known secrets.
+const redactSecretShapes: Redact = (text) => sanitizeAcpStderrExcerpt(text, "", {});
+
+export const formatFailureDetail = (
+  detail: string,
+  cause?: unknown,
+  redact: Redact = redactSecretShapes,
+): string => {
   const unwrapped = Cause.isCause(cause) ? Cause.squash(cause) : cause;
-  return isAcpRequestError(unwrapped) ? appendDetail(detail, unwrapped.errorMessage) : detail;
+  return isAcpRequestError(unwrapped)
+    ? appendDetail(detail, redact(unwrapped.errorMessage))
+    : detail;
 };
+
+/** `ProviderSetupError` sends its cause to clients, so a request error keeps only redacted text. */
+const redactFailureCause = (cause: unknown, redact: Redact): unknown =>
+  isAcpRequestError(cause)
+    ? new EffectAcpErrors.AcpRequestError({
+        code: cause.code,
+        errorMessage: redact(cause.errorMessage),
+        ...(cause.method === undefined ? {} : { method: cause.method }),
+        ...(cause.operation === undefined ? {} : { operation: cause.operation }),
+      })
+    : cause;
 
 const MAX_LOGIN_OUTPUT_LINES = 5;
 
@@ -76,7 +98,7 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
   readonly settings: AcpRegistrySettings;
   readonly cwd: string;
   readonly environment: NodeJS.ProcessEnv;
-  /** Literal secrets redacted from the login command's output. */
+  /** Literal secrets redacted from the login command's output and the agent's errors. */
   readonly sensitiveValues?: ReadonlyArray<string>;
   readonly onChanged: (authenticated: boolean) => Effect.Effect<void>;
   readonly makeRuntime?: (
@@ -92,12 +114,14 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
   );
   const agentKey =
     options.settings.source === "local" ? `local:${options.instanceId}` : options.settings.agentId;
+  const redact: Redact = (text) =>
+    sanitizeAcpStderrExcerpt(text, "", options.environment, options.sensitiveValues);
   const failure = (operation: string, detail: string, cause?: unknown) =>
     new ProviderSetupError({
       instanceId: options.instanceId,
       operation,
-      detail: formatFailureDetail(detail, cause),
-      cause,
+      detail: formatFailureDetail(detail, cause, redact),
+      cause: redactFailureCause(cause, redact),
     });
   const resolve = catalog
     .resolve(options.settings, options.cwd, options.environment)
@@ -284,9 +308,7 @@ export const makeAcpRegistryAuth = Effect.fn("makeAcpRegistryAuth")(function* (o
         operation: "start",
         detail: appendDetail(
           "The provider login command did not finish successfully.",
-          lastPrintedLines(
-            sanitizeAcpStderrExcerpt(printed, "", options.environment, options.sensitiveValues),
-          ),
+          lastPrintedLines(redact(printed)),
         ),
       });
   });

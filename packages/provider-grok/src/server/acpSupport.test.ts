@@ -15,6 +15,7 @@ import {
   grokAcpSpawnArgs,
   grokAnswerablePermissionOptions,
   grokApprovalOptions,
+  grokSensitiveValues,
   makeGrokAcpRuntime,
   mergeGrokInstanceEnvironment,
   resolveGrokAcpBaseModelId,
@@ -154,6 +155,49 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         expect.objectContaining({ method: "authenticate", params: { methodId: "xai.api_key" } }),
         expect.objectContaining({ method: "session/new" }),
       ]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(Layer.merge(NodeServices.layer, SecureRandom.layerWebCrypto)),
+    ),
+);
+
+it.effect("collects sensitive instance variables and the API key as literal secrets", () =>
+  Effect.sync(() => {
+    expect(
+      grokSensitiveValues(
+        [
+          { name: "PROXY_PASSWORD", value: "proxy-secret", sensitive: true },
+          { name: "GROK_HOME", value: "/srv/grok", sensitive: false },
+        ],
+        { XAI_API_KEY: "plain-shaped-key", PATH: "/usr/bin" },
+      ),
+    ).toEqual(["proxy-secret", "plain-shaped-key"]);
+  }),
+);
+
+it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "redacts the API key from a crashed agent's stderr",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const cwd = yield* fs.makeTempDirectoryScoped();
+      const binaryPath = writeFakeCli({
+        directory: cwd,
+        name: "grok",
+        source:
+          "process.stdin.once('data', () => process.stderr.write(`401 Unauthorized: key ${process.env.XAI_API_KEY}\\n`, () => process.exit(1)));",
+      });
+      const runtime = yield* makeGrokAcpRuntime({
+        grokSettings: { binaryPath, customModels: [] },
+        cwd,
+        clientInfo: { name: "grok-test", version: "0.0.0" },
+        environment: { HOME: cwd, GROK_HOME: cwd, XAI_API_KEY: "plain-shaped-key" },
+      });
+      const error = yield* Effect.flip(runtime.start());
+      expect(error).toMatchObject({
+        _tag: "AcpProcessExitedError",
+        stderr: "401 Unauthorized: key [redacted]",
+      });
     }).pipe(
       Effect.scoped,
       Effect.provide(Layer.merge(NodeServices.layer, SecureRandom.layerWebCrypto)),

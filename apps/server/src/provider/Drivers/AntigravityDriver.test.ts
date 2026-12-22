@@ -566,6 +566,24 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
       }),
   );
 
+  it.effect.skipIf(windowsHost)(
+    "redacts the configured API key from a crashed agent's stderr",
+    () =>
+      Effect.gen(function* () {
+        const apiKey = "plain-shaped-key";
+        const h = yield* makeHarness({ config: { authMethod: "gemini-api-key", apiKey } });
+        yield* h.fs.writeFileString(
+          h.first.executablePath,
+          '#!/bin/sh\nread -r request\necho "401 Unauthorized: key $GEMINI_API_KEY" >&2\nexit 1\n',
+        );
+        const error = yield* Effect.flip(h.refresh());
+        expect(error.cause).toMatchObject({
+          _tag: "AcpProcessExitedError",
+          stderr: "401 Unauthorized: key [redacted]",
+        });
+      }),
+  );
+
   for (const [agentVersion, expected] of [
     ["1.4.5", "does not work with this Hobotnica release"],
     // 1.5.0 offers Claude and GPT only to allowlisted editors such as Zed.

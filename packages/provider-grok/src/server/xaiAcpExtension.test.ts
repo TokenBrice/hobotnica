@@ -1418,6 +1418,16 @@ describe("XAiAcpExtension", () => {
     expect(grokPromptFailure(exited).class).toBe("transport_error");
   });
 
+  it("redacts literal secrets from a prompt error", () => {
+    const error = new EffectAcpErrors.AcpRequestError({
+      code: -32603,
+      errorMessage: "Incorrect API key provided: plain-shaped-key",
+    });
+    expect(grokPromptFailure(error, ["plain-shaped-key"]).message).toBe(
+      "Incorrect API key provided: [redacted]",
+    );
+  });
+
   it.effect("ignores a late ID-less completion after reusing the session for another prompt", () =>
     Effect.gen(function* () {
       const handlers = new Map<string, (notification: unknown) => Effect.Effect<void>>();

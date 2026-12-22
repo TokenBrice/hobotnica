@@ -985,3 +985,47 @@ describe("ProviderInstanceRegistry legacy secret references", () => {
     });
   });
 });
+
+describe("ProviderInstanceRegistry rebuild", () => {
+  it.effect("finishes replacing an instance after the caller is interrupted", () =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("fake_main");
+      const driverKind = ProviderDriverKind.make("fake");
+      const rebuilding = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      let creations = 0;
+      const driver: AnyProviderDriver = {
+        driverKind,
+        metadata: { displayName: "Fake" },
+        configSchema: Schema.Unknown,
+        defaultConfig: () => ({}),
+        create: (input) =>
+          Effect.gen(function* () {
+            creations += 1;
+            if (creations === 2) {
+              yield* Deferred.succeed(rebuilding, undefined);
+              yield* Deferred.await(release);
+            }
+            return { instanceId: input.instanceId, enabled: input.enabled } as ProviderInstance;
+          }),
+      };
+      const { registry, mutator } = yield* makeProviderInstanceRegistry({
+        drivers: [driver],
+        configMap: { [instanceId]: { driver: driverKind, config: {} } },
+      });
+      const before = yield* registry.getInstance(instanceId);
+
+      const caller = yield* Effect.forkChild(mutator.rebuild([instanceId]));
+      yield* Deferred.await(rebuilding);
+      const interruption = yield* Fiber.interrupt(caller).pipe(
+        Effect.forkChild({ startImmediately: true }),
+      );
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(interruption);
+
+      const after = yield* registry.getInstance(instanceId);
+      expect(after).toBeDefined();
+      expect(after).not.toBe(before);
+    }),
+  );
+});

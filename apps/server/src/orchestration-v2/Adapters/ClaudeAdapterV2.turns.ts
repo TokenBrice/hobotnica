@@ -833,47 +833,71 @@ export function makeClaudeSteering(ctx: ClaudeSessionContext) {
       if (liveSteerSelection !== undefined) {
         yield* ctx.ops.applySelectionLive(existing, liveSteerSelection);
       }
-      // The turn can end while the moves or the selection change are answered.
-      // A steer offered then would start a new turn the orchestrator never
-      // asked for, so the steer fails and the orchestrator starts the follow-up turn.
-      if (
-        (yield* Ref.get(activeTurn))?.providerTurnId !== turnInput.providerTurnId ||
-        (yield* Ref.get(queryContext)) !== existing ||
-        // No yield between this check and the set below.
-        currentTurn.steersClosed
-      ) {
-        return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+      const messageId = turnInput.message.messageId;
+      const endedBeforeOffer = () =>
+        new ProviderAdapter.ProviderAdapterProtocolError({
           driver: CLAUDE_PROVIDER,
           detail: `Claude provider turn ${turnInput.providerTurnId} ended before the steer was sent.`,
         });
-      }
-      // Register before offering: Claude can start the steer and end the turn before offer returns.
-      const messageId = turnInput.message.messageId;
-      currentTurn.steerUuids.add(steerUuid);
-      currentTurn.pendingSteers.set(steerUuid, {
-        messageId,
-        text: turnInput.message.text,
-        liveQuery: existing,
-        pdfReservation,
-        appContextOffered,
-        appContextBefore,
+      const offerSteer = Effect.fnUntraced(function* (
+        restore: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>,
+      ) {
+        // The turn can end while the moves or the selection change are answered.
+        // A steer offered then would start a new turn the orchestrator never
+        // asked for, so the steer fails and the orchestrator starts the follow-up turn.
+        if (
+          (yield* Ref.get(activeTurn))?.providerTurnId !== turnInput.providerTurnId ||
+          (yield* Ref.get(queryContext)) !== existing ||
+          // No yield between this check and the set below.
+          currentTurn.steersClosed
+        ) {
+          return yield* endedBeforeOffer();
+        }
+        // Register before offering: Claude can start the steer and end the turn before offer returns.
+        currentTurn.steerUuids.add(steerUuid);
+        currentTurn.pendingSteers.set(steerUuid, {
+          messageId,
+          text: turnInput.message.text,
+          liveQuery: existing,
+          pdfReservation,
+          appContextOffered,
+          appContextBefore,
+        });
+        yield* Ref.update(steeredTurns, (current) => {
+          const next = new Set(current);
+          next.add(turnInput.providerTurnId);
+          return next;
+        });
+        yield* ctx.ops.emitSteerStatus(currentTurn, messageId, "pending");
+        // Finalization can start while the status is emitted, so check again next to the offer.
+        if (currentTurn.steersClosed) return yield* endedBeforeOffer();
+        yield* restore(existing.query.offer(userMessage, commitOffer));
+        commitOffer();
       });
-      yield* Ref.update(steeredTurns, (current) => {
-        const next = new Set(current);
-        next.add(turnInput.providerTurnId);
-        return next;
+      const releaseFailedSteer = Effect.gen(function* () {
+        // Finalization settles every steer it finds registered; settling it here too would
+        // report it twice, or hide it from the orchestrator's requeue after a process exit.
+        if (currentTurn.steersClosed || !currentTurn.pendingSteers.delete(steerUuid)) return;
+        yield* ctx.ops.emitSteerStatus(currentTurn, messageId, "completed");
+        // A result held for this steer has nothing left to wait for.
+        const heldResult = currentTurn.heldResult;
+        if (
+          offerCommitted ||
+          heldResult === undefined ||
+          currentTurn.steersClosed ||
+          currentTurn.pendingSteers.size > 0
+        ) {
+          return;
+        }
+        yield* ctx.ops.finalizeActiveTurn({
+          context: currentTurn,
+          status: "completed",
+          completedAt: yield* DateTime.now,
+          result: heldResult,
+        });
       });
-      yield* ctx.ops.emitSteerStatus(currentTurn, messageId, "pending");
       yield* Effect.uninterruptibleMask((restore) =>
-        restore(existing.query.offer(userMessage, commitOffer)).pipe(
-          Effect.tap(() => Effect.sync(commitOffer)),
-        ),
-      ).pipe(
-        Effect.onError(() =>
-          currentTurn.pendingSteers.delete(steerUuid)
-            ? ctx.ops.emitSteerStatus(currentTurn, messageId, "completed")
-            : Effect.void,
-        ),
+        offerSteer(restore).pipe(Effect.onError(() => releaseFailedSteer)),
       );
     },
     (effect, turnInput) =>

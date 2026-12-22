@@ -157,6 +157,13 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
     };
     const authConfigIssue = antigravityAuthConfigIssue(auth);
     const processEnvironment = yield* mergeProviderInstanceEnvironment(environment);
+    // Literal secrets the agent's stderr must never echo back to the user.
+    const sensitiveValues = [
+      auth.apiKey,
+      ...environment.flatMap(({ sensitive, value }) =>
+        sensitive && typeof value === "string" ? [value] : [],
+      ),
+    ].filter((value) => value.trim().length > 0);
     const userHome = resolveAntigravityUserHome(
       yield* HostProcess.Platform,
       processEnvironment,
@@ -328,6 +335,7 @@ export const AntigravityDriver: ProviderDriver<AntigravitySettings, AntigravityD
         ...runtimeInput,
         authMethod: auth.authMethod,
         childProcessSpawner: spawner,
+        sensitiveValues,
         spawn,
       }).pipe(Effect.provideService(SecureRandom.SecureRandom, random));
       // A custom or PATH executable has no version until it answers initialize.

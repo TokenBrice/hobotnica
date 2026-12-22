@@ -73,6 +73,22 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
   } = ctx.state;
   const { ops } = ctx;
 
+  // Registering a turn needs the terminalization permit, so item handlers wait for the turn
+  // before taking it and only look it up while holding it.
+  const withRegisteredTurn =
+    (nativeTurnId: string) =>
+    <A, E, R>(handle: Effect.Effect<A, E, R>) =>
+      ops
+        .resolveItemEventContext(nativeTurnId)
+        .pipe(Effect.andThen(turnTerminalizationPermit.withPermits(1)(handle)));
+
+  const lookupItemEventContext = Effect.fnUntraced(function* (nativeTurnId: string) {
+    const settled = (yield* Ref.get(settledTurns)).get(nativeTurnId);
+    if (settled !== undefined) return { context: settled, settled: true };
+    const context = (yield* Ref.get(activeTurns)).get(nativeTurnId);
+    return context === undefined ? undefined : { context, settled: false };
+  });
+
   const onAgentMessageDelta: CodexOps["onAgentMessageDelta"] = (payload) =>
     Effect.gen(function* () {
       const context = (yield* Ref.get(activeTurns)).get(payload.turnId);
@@ -509,7 +525,7 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
 
   const onItemStarted: CodexOps["onItemStarted"] = (payload) =>
     Effect.gen(function* () {
-      const context = yield* ops.awaitActiveTurn(payload.turnId);
+      const context = (yield* Ref.get(activeTurns)).get(payload.turnId);
       if (context === undefined) {
         return;
       }
@@ -664,7 +680,17 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
         driver: CODEX_PROVIDER,
         turnItem: artifacts.turnItem,
       });
-    }).pipe(Effect.orDie, turnTerminalizationPermit.withPermits(1));
+    }).pipe(Effect.orDie, withRegisteredTurn(payload.turnId));
+
+  // Child lifecycle updates and commands routed after settlement carry their own target.
+  const itemCompletionNeedsTurn = ({
+    item,
+    turnId,
+  }: Parameters<CodexOps["onItemCompleted"]>[0]): boolean => {
+    if (item.type === "subAgentActivity") return item.kind === "started";
+    if (item.type === "collabAgentToolCall") return item.tool === "spawnAgent";
+    return unknownOutcomeCommandItemsByTurn.get(turnId)?.has(item.id) !== true;
+  };
 
   const onItemCompleted: CodexOps["onItemCompleted"] = (payload) =>
     Effect.gen(function* () {
@@ -692,7 +718,7 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
         if (route && route.nativeThreadId !== payload.threadId) return;
         const resolved = route
           ? { context: route, settled: true }
-          : yield* ops.resolveItemEventContext(payload.turnId);
+          : yield* lookupItemEventContext(payload.turnId);
         if (resolved === undefined) return;
         const { context, settled } = resolved;
         if ("closedCommandItemIds" in context && context.closedCommandItemIds?.has(payload.item.id))
@@ -769,7 +795,7 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
         return;
       }
 
-      const resolved = yield* ops.resolveItemEventContext(payload.turnId);
+      const resolved = yield* lookupItemEventContext(payload.turnId);
       if (resolved === undefined) {
         return;
       }
@@ -1026,7 +1052,11 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
           result: text,
         });
       }
-    }).pipe(Effect.orDie, turnTerminalizationPermit.withPermits(1));
+    }).pipe(Effect.orDie, (handle) =>
+      itemCompletionNeedsTurn(payload)
+        ? withRegisteredTurn(payload.turnId)(handle)
+        : turnTerminalizationPermit.withPermits(1)(handle),
+    );
 
   const onTurnCompleted: CodexOps["onTurnCompleted"] = (payload) =>
     Effect.gen(function* () {

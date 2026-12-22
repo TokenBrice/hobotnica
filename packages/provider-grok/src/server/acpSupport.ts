@@ -148,6 +148,20 @@ export function usesGrokApiKey(environment: NodeJS.ProcessEnv): boolean {
   return Boolean(environment[GROK_API_KEY_ENV]?.trim());
 }
 
+/** Literal secrets Grok's output must never echo: sensitive instance variables and the API key. */
+export function grokSensitiveValues(
+  instanceEnvironment: ProviderInstanceEnvironment,
+  environment: NodeJS.ProcessEnv,
+): ReadonlyArray<string> {
+  const values = instanceEnvironment.flatMap(({ sensitive, value }) =>
+    sensitive && typeof value === "string" ? [value] : [],
+  );
+  const apiKeys = Object.entries(environment).flatMap(([name, value]) =>
+    value !== undefined && name.toUpperCase() === GROK_API_KEY_ENV ? [value] : [],
+  );
+  return [...new Set([...values, ...apiKeys])].filter((value) => value.trim().length > 0);
+}
+
 // Grok Ctrl+C blocks stale background wakes until the next genuine user turn.
 const GROK_ACP_CANCEL_META = { cancelTrigger: "ctrl_c" } as const;
 
@@ -201,6 +215,7 @@ export const makeGrokAcpRuntime = Effect.fn("GrokAcpSupport.makeGrokAcpRuntime")
   const acpContext = yield* Layer.build(
     AcpSessionRuntime.layer({
       ...input,
+      sensitiveValues: input.sensitiveValues ?? grokSensitiveValues([], input.environment),
       spawn: {
         command,
         args: [...grokAcpSpawnArgs(input.runtimeMode)],

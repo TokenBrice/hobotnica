@@ -13,6 +13,7 @@ import type * as AcpSessionRuntime from "@hobotnica/provider-acp/server/AcpSessi
 import { acpProcessFailure, type AcpAdapterV2Flavor } from "@hobotnica/provider-acp/server/adapter";
 import { makeProviderFailure } from "@hobotnica/provider-core/server/failure";
 import type { AcpToolCallState } from "@hobotnica/provider-acp/server/runtimeModel";
+import { sanitizeAcpStderrExcerpt } from "@hobotnica/provider-acp/server/stderr";
 
 const xAiRateLimitedErrorCode = -32003;
 const completedXAiPromptIdLimit = 128;
@@ -1393,13 +1394,18 @@ class XAiPromptFailureText extends Schema.TaggedError<XAiPromptFailureText>()(
 const isXAiPromptFailureText = Schema.is(XAiPromptFailureText);
 const isAcpRequestError = Schema.is(EffectAcpErrors.AcpRequestError);
 
-export const grokPromptFailure = (cause: unknown) =>
+export const grokPromptFailure = (cause: unknown, sensitiveValues: ReadonlyArray<string> = []) =>
   acpProcessFailure(cause) ??
   makeProviderFailure({
     cause,
     ...(isAcpRequestError(cause)
       ? {
-          message: isXAiPromptFailureText(cause.cause) ? cause.cause.message : cause.errorMessage,
+          message: sanitizeAcpStderrExcerpt(
+            isXAiPromptFailureText(cause.cause) ? cause.cause.message : cause.errorMessage,
+            "",
+            {},
+            sensitiveValues,
+          ),
           code: String(cause.code),
           class: cause.code === xAiRateLimitedErrorCode ? "usage_limit" : "provider_error",
         }

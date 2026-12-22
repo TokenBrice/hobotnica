@@ -15,6 +15,7 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 import * as ServerSecretStore from "../security/ServerSecretStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -1656,6 +1657,37 @@ it.effect("server-owned renewal persists rotated credentials after the helper di
       assert.equal(persisted.refreshToken, "rotated-refresh");
       assert.equal((yield* h.auth.access).accessToken, "renewed-access");
       assert.deepEqual(h.refreshTokens, ["single-use-refresh"]);
+    }),
+  ),
+);
+
+it.effect("a caller interrupted mid-renewal still leaves the rotated credentials saved", () =>
+  provideBroker(
+    Effect.gen(function* () {
+      const h = yield* makeRenewalBroker;
+      h.pause();
+      const caller = yield* Effect.forkChild(h.auth.access);
+      yield* Deferred.await(h.oauthEntered);
+      const interruption = yield* Fiber.interrupt(caller).pipe(
+        Effect.forkChild({ startImmediately: true }),
+      );
+      yield* Deferred.succeed(h.oauthRelease, undefined);
+      yield* Fiber.join(interruption);
+      assert.equal(Option.getOrThrow(yield* h.auth.read).refreshToken, "rotated-refresh");
+      assert.deepEqual(h.refreshTokens, ["single-use-refresh"]);
+    }),
+  ),
+);
+
+it.effect("a renewal the server never answers still ends at its deadline", () =>
+  provideBroker(
+    Effect.gen(function* () {
+      const h = yield* makeRenewalBroker;
+      h.pause();
+      const caller = yield* Effect.forkChild(Effect.flip(h.auth.access));
+      yield* Deferred.await(h.oauthEntered);
+      yield* TestClock.adjust("20 seconds");
+      assert.equal((yield* Fiber.join(caller)).operation, "refresh");
     }),
   ),
 );

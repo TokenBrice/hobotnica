@@ -22,6 +22,7 @@ export const makeCodexTurnRegistry = (ctx: CodexSessionContext) => {
     continuedRuns,
     limitedTurnItems,
     settledTurns,
+    terminalizedNonCompletedNativeTurns,
     nextProviderTurnOrdinals,
     pendingRootTurns,
   } = ctx.state;
@@ -146,19 +147,33 @@ export const makeCodexTurnRegistry = (ctx: CodexSessionContext) => {
     return yield* awaitRegisteredTurn(lookup, attemptsRemaining - 1);
   });
 
-  // Streaming updates repeatedly await this context; avoid a span for each update.
-  const awaitActiveTurn = (nativeTurnId: string) =>
-    awaitRegisteredTurn(Ref.get(activeTurns).pipe(Effect.map((turns) => turns.get(nativeTurnId))));
-
   const resolveItemEventContext =
     /* Provider events include streaming deltas; avoid a span for each update. */
     Effect.fnUntraced(function* (nativeTurnId: string) {
-      const settled = (yield* Ref.get(settledTurns)).get(nativeTurnId);
-      if (settled !== undefined) {
-        return { context: settled, settled: true } as const;
-      }
-      const context = yield* awaitActiveTurn(nativeTurnId);
-      return context === undefined ? undefined : ({ context, settled: false } as const);
+      const settledTurn = Ref.get(settledTurns).pipe(
+        Effect.map((turns) => turns.get(nativeTurnId)),
+      );
+      const known = Effect.gen(function* () {
+        return (yield* settledTurn) ?? (yield* Ref.get(activeTurns)).get(nativeTurnId);
+      });
+      const ended =
+        (yield* known) === undefined &&
+        (yield* Ref.get(terminalizedNonCompletedNativeTurns)).has(nativeTurnId);
+      // An ended turn never registers again, so only an unseen one is worth waiting for.
+      const context = ended ? undefined : yield* awaitRegisteredTurn(known);
+      if (context === undefined) return undefined;
+      return (yield* settledTurn) === context
+        ? ({ context, settled: true } as const)
+        : ({ context, settled: false } as const);
+    });
+
+  // Returns at once for a settled turn: callers holding the terminalization permit would
+  // otherwise block the registration they wait for.
+  const awaitActiveTurn =
+    /* Streaming updates repeatedly await this context; avoid a span for each update. */
+    Effect.fnUntraced(function* (nativeTurnId: string) {
+      const resolved = yield* resolveItemEventContext(nativeTurnId);
+      return resolved?.settled === false ? resolved.context : undefined;
     });
 
   const resolveItemPosition =

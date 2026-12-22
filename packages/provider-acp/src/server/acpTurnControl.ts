@@ -946,7 +946,7 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
       text,
       turnInput.message.attachments,
     );
-    const [dispatched, dispatchFailed, context] = yield* runtimeTransitionPermit.withPermit(
+    const [dispatched, dispatchFailed, context, fiber] = yield* runtimeTransitionPermit.withPermit(
       Effect.gen(function* () {
         const context = yield* Ref.get(activeTurn);
         if (
@@ -973,7 +973,7 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
         const steered = yield* ctx.ops.runRuntimeCallbackAtGeneration(
           generation,
           Effect.gen(function* () {
-            if (context.finalized || context.interrupted) return false;
+            if (context.finalized || context.interrupted) return undefined;
             const compactionMarker = (yield* Ref.get(compactionMarkers)).get(
               context.nativeThreadId,
             );
@@ -1038,7 +1038,7 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
                 .pipe(Effect.forkIn(sessionScope));
             }
             const releasedForSteer = context.foregroundIdle;
-            yield* followPrompt(
+            const fiber = yield* followPrompt(
               context,
               (superseded) =>
                 sendPromptWhenIdle(
@@ -1069,19 +1069,36 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
               },
             ).pipe(Effect.forkIn(sessionScope));
             yield* Deferred.succeed(released, undefined);
-            return true;
+            return fiber;
           }),
         );
-        if (!Option.contains(steered, true)) {
+        if (Option.isNone(steered) || steered.value === undefined) {
           return yield* new ProviderAdapter.ProviderAdapterProtocolError({
             driver,
             detail: `Provider turn ${turnInput.providerTurnId} ended before it could be steered.`,
           });
         }
-        return [dispatched, dispatchFailed, context] as const;
+        return [dispatched, dispatchFailed, context, steered.value] as const;
       }),
     );
-    yield* Effect.raceFirst(Deferred.await(dispatched), Deferred.await(dispatchFailed));
+    // The prompt can end unsent: a dead transport, a defect, or a closing session.
+    const endedUnsent = Fiber.await(fiber).pipe(
+      Effect.andThen(Deferred.isDone(dispatched)),
+      Effect.flatMap((sent) =>
+        sent
+          ? Effect.void
+          : Effect.fail(
+              new ProviderAdapter.ProviderAdapterProtocolError({
+                driver,
+                detail: `Provider turn ${turnInput.providerTurnId} ended before the steer was sent.`,
+              }),
+            ),
+      ),
+    );
+    yield* Effect.raceFirst(
+      Effect.raceFirst(Deferred.await(dispatched), Deferred.await(dispatchFailed)),
+      endedUnsent,
+    );
     // A wake run sent no prompt, so its inactivity watchdog waits for this one.
     yield* Deferred.succeed(context.promptDispatched, undefined);
   });

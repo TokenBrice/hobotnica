@@ -555,6 +555,83 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.live("fails a steer whose prompt dies before it is sent", () =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("acp-test-steer-unsent");
+      const threadId = ThreadId.make("thread-acp-steer-unsent");
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      let prompts = 0;
+      const adapter = yield* makeAcpAdapterV2({
+        instanceId,
+        selfInvocation: yield* resolveSelfInvocation(),
+        flavor: {
+          driver: ACP_TEST_DRIVER,
+          capabilities: AcpProviderCapabilitiesV2,
+          steersWithPrompt: () => true,
+          makeRuntime: makeMockRuntime({
+            childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
+            mockAgentPath: yield* bundledMockAgentPath,
+            wrapRuntime: (runtime) => ({
+              ...runtime,
+              prompt: (_payload, promptOptions) =>
+                Effect.suspend(() => {
+                  prompts += 1;
+                  return prompts === 1
+                    ? Deferred.succeed(promptOptions!.dispatched!, undefined).pipe(
+                        Effect.andThen(Effect.never),
+                      )
+                    : Effect.fail(
+                        new EffectAcpErrors.AcpTransportError({
+                          detail: "The agent pipe closed",
+                          cause: "test",
+                        }),
+                      );
+                }),
+            }),
+          }),
+        },
+      });
+      const { runtime, providerThread, runtimePolicy } = yield* openAcpTestSession(adapter, {
+        threadId,
+      });
+      const turnInput = makeTurnInput({
+        threadId,
+        providerThread,
+        instanceId,
+        runtimePolicy,
+        now: yield* DateTime.now,
+      });
+      yield* runtime.startTurn(turnInput);
+      const steer = yield* runtime
+        .steerTurn({
+          threadId,
+          runId: turnInput.runId,
+          providerThread,
+          providerTurnId: idAllocator.derive.providerTurn({
+            driver: ACP_TEST_DRIVER,
+            nativeTurnId: acpScopedNativeId(
+              instanceId,
+              `${providerThread.nativeThreadRef?.nativeId}:turn:1`,
+            ),
+          }),
+          message: { ...turnInput.message, text: "Steer" },
+        })
+        .pipe(Effect.flip);
+      assert.include(String(steer.cause), "ended before the steer was sent");
+      const terminal = yield* runtime.events.pipe(
+        Stream.filter((event) => event.type === "turn.terminal"),
+        Stream.runHead,
+      );
+      assert.equal(
+        Option.match(terminal, {
+          onNone: () => null,
+          onSome: (event) => (event.type === "turn.terminal" ? event.status : null),
+        }),
+        "failed",
+      );
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.live("drops a late prompt response that lands after the turn finalized", () =>
     Effect.gen(function* () {
       const instanceId = ProviderInstanceId.make("acp-test-prompt-usage-late");

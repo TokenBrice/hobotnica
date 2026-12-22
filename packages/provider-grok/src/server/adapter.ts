@@ -29,6 +29,7 @@ import {
   currentGrokModelIdFromSessionSetup,
   grokApprovalOptions,
   grokAnswerablePermissionOptions,
+  grokSensitiveValues,
   grokTargetModelId,
   makeGrokAcpRuntime,
   mergeGrokInstanceEnvironment,
@@ -114,6 +115,8 @@ interface GrokAdapterV2Options {
   readonly instanceId: Parameters<typeof makeAcpAdapterV2>[0]["instanceId"];
   readonly settings: GrokSettings;
   readonly environment: NodeJS.ProcessEnv;
+  /** Literal secrets redacted from Grok's stderr and prompt errors. */
+  readonly sensitiveValues?: ReadonlyArray<string>;
   readonly baseCwd: string;
   readonly hostPlatform: NodeJS.Platform;
   readonly selfInvocation: SelfInvocation;
@@ -383,6 +386,9 @@ function makeGrokAcpAdapterFlavor(
           interruptPromptOnCancel: input.interruptPromptOnCancel ?? false,
           grokSettings: options.settings,
           environment: { ...options.environment, ...processEnvironment },
+          ...(options.sensitiveValues === undefined
+            ? {}
+            : { sensitiveValues: options.sensitiveValues }),
           baseCwd: options.baseCwd,
           runtimeMode: grokLaunchRuntimeMode(runtimePolicy),
         }).pipe(Effect.provide(binaryResolutionContext))),
@@ -391,7 +397,7 @@ function makeGrokAcpAdapterFlavor(
       grokLaunchRuntimeMode(policy) === "auto" ? "ask" : acpPermissionDisposition(policy, request),
     approvalOptions: grokApprovalOptions,
     answerablePermissionOptions: grokAnswerablePermissionOptions,
-    promptFailure: grokPromptFailure,
+    promptFailure: (cause) => grokPromptFailure(cause, options.sensitiveValues),
     unfinishedStopMessage: (reason) =>
       reason === "context_window_exceeded"
         ? "Grok reached its context window limit. Compact the conversation or start a new thread, then retry."
@@ -469,13 +475,15 @@ export const GrokAdapterV2Driver: ProviderAdapterDriver<GrokSettings, GrokAdapte
         GROK_PROVIDER,
         providerEventLoggers.native,
       );
+      const environment = yield* mergeGrokInstanceEnvironment(input.environment, {
+        instanceId: input.instanceId,
+        stateDir: paths.stateDir,
+      });
       return yield* makeGrokAdapterV2({
         instanceId: input.instanceId,
         settings: { ...input.config, enabled: input.enabled },
-        environment: yield* mergeGrokInstanceEnvironment(input.environment, {
-          instanceId: input.instanceId,
-          stateDir: paths.stateDir,
-        }),
+        environment,
+        sensitiveValues: grokSensitiveValues(input.environment, environment),
         baseCwd: paths.cwd,
         hostPlatform,
         selfInvocation,

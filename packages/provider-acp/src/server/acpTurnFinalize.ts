@@ -405,7 +405,24 @@ export function makeAcpTurnFinalizeOps(ctx: AcpSessionContext) {
 
 export function makeAcpDeferredFinalizeOps(ctx: AcpSessionContext) {
   const { flavor, options } = ctx.adapter;
-  const { sessionScope } = ctx.state;
+  const { sessionScope, runtimeCallbackPermit } = ctx.state;
+
+  // Checks and claims the turn while no native callback is mid-projection. It publishes after
+  // releasing the permit, since a child's terminal can still join a turn being finalized.
+  const finalizeBetweenCallbacks = Effect.fnUntraced(function* (
+    context: ActiveAcpTurn,
+    shouldFinalize: Effect.Effect<boolean>,
+  ) {
+    const finalizing = yield* runtimeCallbackPermit.withPermit(
+      Effect.gen(function* () {
+        if (!(yield* shouldFinalize)) return undefined;
+        return yield* ctx.ops
+          .finalizeTurn(context, context.promptSettledStatus ?? "completed")
+          .pipe(Effect.forkChild({ startImmediately: true }));
+      }),
+    );
+    if (finalizing !== undefined) yield* Fiber.join(finalizing);
+  });
 
   const scheduleDeferredFinalize = Effect.fn("scheduleDeferredFinalize")(function* (
     context: ActiveAcpTurn,
@@ -419,24 +436,28 @@ export function makeAcpDeferredFinalizeOps(ctx: AcpSessionContext) {
     const debounce = replyOpen ? ACP_OPEN_REPLY_QUIET_LIMIT : ACP_DEFERRED_FINALIZE_DEBOUNCE;
     yield* Effect.gen(function* () {
       yield* Effect.sleep(debounce);
-      const stillCurrent = () =>
-        !context.finalized &&
-        !context.interrupted &&
-        context.backgroundFinalizeGeneration === generation &&
-        !ctx.ops.hasDeferredBackgroundWork(context);
-      if (!stillCurrent()) return;
-      const pendingReply =
-        !replyOpen && flavor.hasPendingReply !== undefined
-          ? yield* flavor.hasPendingReply(context.nativeThreadId)
-          : false;
-      if (!stillCurrent()) return;
-      if (pendingReply) {
-        context.replyOpen = true;
-        yield* ctx.cell.scheduleDeferredFinalize(context);
-        return;
-      }
-      const status = context.promptSettledStatus ?? "completed";
-      yield* ctx.ops.finalizeTurn(context, status);
+      yield* finalizeBetweenCallbacks(
+        context,
+        Effect.gen(function* () {
+          const stillCurrent = () =>
+            !context.finalized &&
+            !context.interrupted &&
+            context.backgroundFinalizeGeneration === generation &&
+            !ctx.ops.hasDeferredBackgroundWork(context);
+          if (!stillCurrent()) return false;
+          const pendingReply =
+            !replyOpen && flavor.hasPendingReply !== undefined
+              ? yield* flavor.hasPendingReply(context.nativeThreadId)
+              : false;
+          if (!stillCurrent()) return false;
+          if (pendingReply) {
+            context.replyOpen = true;
+            yield* ctx.cell.scheduleDeferredFinalize(context);
+            return false;
+          }
+          return true;
+        }),
+      );
     }).pipe(Effect.forkIn(sessionScope), Effect.asVoid);
     yield* options.testHooks?.onDeferredFinalizeScheduled?.(debounce) ?? Effect.void;
   });
@@ -460,13 +481,17 @@ export function makeAcpDeferredFinalizeOps(ctx: AcpSessionContext) {
             yield* Effect.sleep(Duration.millis(remaining));
             continue;
           }
-          if (
-            context.tools.values().some(isRunningCommand) &&
-            !ctx.ops.hasDeferredBackgroundWork(context, isRunningCommand)
-          ) {
-            yield* ctx.ops.finalizeTurn(context, context.promptSettledStatus ?? "completed");
-            return;
-          }
+          yield* finalizeBetweenCallbacks(
+            context,
+            Effect.sync(
+              () =>
+                // A callback that ran while this waited for the permit may have reported progress.
+                !context.finalized &&
+                context.lastProgressAt <= quietSince &&
+                context.tools.values().some(isRunningCommand) &&
+                !ctx.ops.hasDeferredBackgroundWork(context, isRunningCommand),
+            ),
+          );
           // Something else still holds the turn; count silence again once it clears.
           quietSince = now;
         }

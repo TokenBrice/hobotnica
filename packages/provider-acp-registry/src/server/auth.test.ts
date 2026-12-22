@@ -1,3 +1,4 @@
+import * as NodeUtil from "node:util";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
@@ -53,6 +54,7 @@ const makeHarness = (
   settings = decodeSettings({ source: "registry", agentId: "test-agent" }),
   providerInstanceId = instanceId,
   authenticateError?: AcpRequestError,
+  logoutError?: AcpRequestError,
 ) =>
   Effect.gen(function* () {
     const verify = yield* Deferred.make<void>();
@@ -137,7 +139,7 @@ const makeHarness = (
                   modelConfigId: undefined,
                 };
               }),
-            logout: Effect.succeed({}),
+            logout: logoutError === undefined ? Effect.succeed({}) : Effect.fail(logoutError),
           };
         }),
     }).pipe(
@@ -433,6 +435,51 @@ it.effect("surfaces the agent error message when authenticate fails with AcpRequ
       "The ACP agent could not complete sign-in. Connect to the VPN, then sign in again.",
     );
     assert.deepEqual(h.changed, []);
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("redacts secrets an agent echoes in its sign-in error", () =>
+  Effect.gen(function* () {
+    const h = yield* makeHarness(
+      browserMethod,
+      false,
+      decodeSettings({ source: "registry", agentId: "test-agent" }),
+      instanceId,
+      new AcpRequestError({
+        method: "authenticate",
+        code: -32000,
+        errorMessage: `Rejected key ${loginSecret} with Authorization: Bearer abc.def-123`,
+        data: { key: loginSecret },
+      }),
+    );
+    yield* h.controller.start("owner", Effect.void, "browser");
+    const failed = yield* h.phase("failed");
+    assert.strictEqual(
+      failed.message,
+      "The ACP agent could not complete sign-in. Rejected key [redacted] with Authorization: Bearer [redacted]",
+    );
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("sends clients a sign-out error whose cause holds no secret", () =>
+  Effect.gen(function* () {
+    const h = yield* makeHarness(
+      browserMethod,
+      false,
+      decodeSettings({ source: "registry", agentId: "test-agent" }),
+      instanceId,
+      undefined,
+      new AcpRequestError({
+        method: "logout",
+        code: -32603,
+        errorMessage: `Could not revoke ${loginSecret}`,
+        data: { key: loginSecret },
+      }),
+    );
+    const error = yield* Effect.flip(h.controller.logout(Effect.void));
+    assert.include(error.detail, "Could not revoke [redacted]");
+    assert.instanceOf(error.cause, AcpRequestError);
+    assert.notInclude(NodeUtil.inspect(error, { depth: 10 }), loginSecret);
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
