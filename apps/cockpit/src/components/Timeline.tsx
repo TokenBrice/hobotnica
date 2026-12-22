@@ -2787,12 +2787,24 @@ export const Timeline = memo(function Timeline({
           return containing ? findAnchorElement(container, containing.key) : null;
         })();
       if (!targetEl) return;
-      targetEl.scrollIntoView({ block: "center" });
+      targetEl.scrollIntoView?.({ block: "center" });
       if (focusRow && targetEl instanceof HTMLElement) {
         targetEl.focus({ preventScroll: true });
       }
     },
     [contentRef, displayEntries],
+  );
+
+  const findJumpRafRef = useRef<number | null>(null);
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- cancels a pending browser requestAnimationFrame handle on unmount
+  useEffect(
+    () => () => {
+      if (findJumpRafRef.current !== null) {
+        cancelAnimationFrame(findJumpRafRef.current);
+        findJumpRafRef.current = null;
+      }
+    },
+    [],
   );
 
   const handleFindJumpToRow = useCallback(
@@ -2802,7 +2814,13 @@ export const Timeline = memo(function Timeline({
         setVisibleLimit(displayEntries.length - entryIndex);
       }
       setJumpRowKey(rowKey);
-      requestAnimationFrame(() => scrollToRowKey(rowKey, false));
+      if (findJumpRafRef.current !== null) {
+        cancelAnimationFrame(findJumpRafRef.current);
+      }
+      findJumpRafRef.current = requestAnimationFrame(() => {
+        findJumpRafRef.current = null;
+        scrollToRowKey(rowKey, false);
+      });
     },
     [displayEntries, scrollToRowKey, visibleLimit],
   );
