@@ -1,9 +1,13 @@
 import { Check, Copy, WrapText } from "lucide-react";
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { useCopyFeedback } from "./useTimedFeedback.ts";
 import { useT } from "../i18n/index.ts";
 import type { HighlightsEngine } from "../markdown/highlightBridge.ts";
-import { escapeHtmlText, getCachedMarkdownSanitizer } from "../markdown/sanitizeBridge.ts";
+import {
+  sanitizeHtmlFailClosed,
+  splitHighlightedCodeLines,
+  useHighlightsEngine,
+} from "../markdown/highlightedCode.ts";
 
 import "../styles/diff.css";
 
@@ -167,41 +171,6 @@ const DIFF_BASENAME_LANGS: ReadonlyMap<string, string> = new Map([
   [".env", "dotenv"],
 ]);
 
-type HighlightBridgeModule = typeof import("../markdown/highlightBridge.ts");
-
-let cachedHighlightBridge: HighlightBridgeModule | null = null;
-let pendingHighlightEngine: Promise<HighlightsEngine> | null = null;
-
-function getLoadedHighlightsEngine(): HighlightsEngine | null {
-  return cachedHighlightBridge?.getCachedHighlightsEngine() ?? null;
-}
-
-function loadLazyHighlightsEngine(): Promise<HighlightsEngine> {
-  const existing = getLoadedHighlightsEngine();
-  if (existing !== null) {
-    return Promise.resolve(existing);
-  }
-  if (pendingHighlightEngine !== null) {
-    return pendingHighlightEngine;
-  }
-  const loading = (
-    cachedHighlightBridge !== null
-      ? Promise.resolve(cachedHighlightBridge)
-      : import("../markdown/highlightBridge.ts").then((mod) => {
-          cachedHighlightBridge = mod;
-          return mod;
-        })
-  )
-    .then((mod) => mod.loadHighlightsEngine())
-    .finally(() => {
-      if (pendingHighlightEngine === loading) {
-        pendingHighlightEngine = null;
-      }
-    });
-  pendingHighlightEngine = loading;
-  return loading;
-}
-
 function inferDiffLanguage(fileName: string | null | undefined): string | null {
   if (!fileName) return null;
   const trimmed = fileName.trim();
@@ -223,61 +192,6 @@ function inferDiffLanguage(fileName: string | null | undefined): string | null {
   return DIFF_EXT_ALIASES.get(ext) ?? ext;
 }
 
-function sanitizeDiffHighlightHtml(rawHtml: string): string {
-  const sanitize = getCachedMarkdownSanitizer();
-  return sanitize !== null ? sanitize(rawHtml) : escapeHtmlText(rawHtml);
-}
-
-function splitHighlightedDiffLines(
-  sanitizedPreHtml: string,
-  expectedSource: string,
-): ReadonlyArray<string> | null {
-  if (typeof globalThis.DOMParser === "undefined") return null;
-  const doc = new globalThis.DOMParser().parseFromString(sanitizedPreHtml, "text/html");
-  const codeEl = doc.body.querySelector("code");
-  if (!codeEl) return null;
-  // Reject highlights if the grammar stripped characters (for example ANSI escape sequences).
-  if ((codeEl.textContent ?? "") !== expectedSource) return null;
-
-  const lines: string[] = [""];
-  const appendNode = (node: Node) => {
-    if (node.nodeType === 3) {
-      const parts = (node.textContent ?? "").split("\n");
-      for (let idx = 0; idx < parts.length; idx += 1) {
-        if (idx > 0) lines.push("");
-        lines[lines.length - 1] =
-          `${lines[lines.length - 1] ?? ""}${escapeHtmlText(parts[idx] ?? "")}`;
-      }
-      return;
-    }
-    if (node.nodeType === 1) {
-      const el = node as Element;
-      if (el.tagName.toLowerCase() === "span") {
-        const style = el.getAttribute("style");
-        const openTag = style ? `<span style="${escapeHtmlText(style)}">` : "<span>";
-        const parts = (el.textContent ?? "").split("\n");
-        for (let idx = 0; idx < parts.length; idx += 1) {
-          if (idx > 0) lines.push("");
-          const chunk = parts[idx] ?? "";
-          if (chunk.length > 0) {
-            lines[lines.length - 1] =
-              `${lines[lines.length - 1] ?? ""}${openTag}${escapeHtmlText(chunk)}</span>`;
-          }
-        }
-        return;
-      }
-      for (const child of Array.from(el.childNodes)) {
-        appendNode(child);
-      }
-    }
-  };
-
-  for (const child of Array.from(codeEl.childNodes)) {
-    appendNode(child);
-  }
-  return lines;
-}
-
 function highlightDiffStream(
   lines: ReadonlyArray<ParsedDiffLine>,
   indices: ReadonlyArray<number>,
@@ -287,8 +201,8 @@ function highlightDiffStream(
   if (indices.length === 0) return null;
   const source = indices.map((idx) => lines[idx]?.text ?? "").join("\n");
   try {
-    const safeHtml = sanitizeDiffHighlightHtml(engine.highlightCodeToHtml(source, lang));
-    const slices = splitHighlightedDiffLines(safeHtml, source);
+    const safeHtml = sanitizeHtmlFailClosed(engine.highlightCodeToHtml(source, lang));
+    const slices = splitHighlightedCodeLines(safeHtml, source);
     if (slices === null || slices.length !== indices.length) return null;
     return slices;
   } catch {
@@ -641,9 +555,6 @@ export const UnifiedDiffView = memo(function UnifiedDiffView({
   const wrapAuto = wrappedOverride === null;
   const { copied, copy } = useCopyFeedback(1_600);
   const [showFull, setShowFull] = useState(false);
-  const [highlightsEngine, setHighlightsEngine] = useState<HighlightsEngine | null>(() =>
-    getLoadedHighlightsEngine(),
-  );
 
   const parsedLines = useMemo(
     () => parseUnifiedDiffLines({ diffStr, oldStr, newStr }),
@@ -726,26 +637,12 @@ export const UnifiedDiffView = memo(function UnifiedDiffView({
     return codeLineCount > 0;
   }, [inferredLang, parsedLines.length, visibleLines]);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- lazily loads highlightBridge and the WASM syntax highlighter for diff code lines on cold first mount
-  useEffect(() => {
-    if (!shouldHighlight || highlightsEngine !== null) return;
-    let cancelled = false;
-    void loadLazyHighlightsEngine()
-      .then((engine) => {
-        if (!cancelled) setHighlightsEngine(engine);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [highlightsEngine, shouldHighlight]);
-
-  const activeEngine = highlightsEngine ?? getLoadedHighlightsEngine();
+  const activeEngine = useHighlightsEngine(shouldHighlight);
   const highlightedLineMap = useMemo(() => {
-    if (!shouldHighlight || inferredLang === null || activeEngine === null) return null;
+    if (inferredLang === null || activeEngine === null) return null;
     if (!activeEngine.isSupportedLanguage(inferredLang)) return null;
     return highlightDiffLines(visibleLines, inferredLang, activeEngine);
-  }, [activeEngine, inferredLang, shouldHighlight, visibleLines]);
+  }, [activeEngine, inferredLang, visibleLines]);
 
   if (parsedLines.length === 0) {
     return null;

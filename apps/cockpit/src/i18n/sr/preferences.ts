@@ -2,11 +2,6 @@ import type { Messages } from "../index.ts";
 
 const MODELS = { one: "{count} модел", few: "{count} модела", other: "{count} модела" };
 const ROSTERS = { one: "састав", few: "састава", other: "састава" };
-const ROSTER_SEATS = {
-  one: "{name} · {count} место",
-  few: "{name} · {count} места",
-  other: "{name} · {count} места",
-};
 
 export default {
   Voice: "Глас",
@@ -63,7 +58,6 @@ export default {
     "Диктирајте текст поруке и прегледајте га пре слања.",
   "PipeWire and pw-record": "PipeWire и pw-record",
   "PipeWire: {socket} · pw-record: {recorder}": "PipeWire: {socket} · pw-record: {recorder}",
-  Refresh: "Освежи",
   "Microphone input": "Микрофонски улаз",
   "System default": "Системски подразумеван",
   "Maximum duration": "Најдуже трајање снимка",
@@ -87,7 +81,6 @@ export default {
   Russian: "Руски",
   // Settings console chrome
   "Unsaved edits": "Несачуване измене",
-  ready: "спремно",
   roster: ROSTERS,
   rosters: ROSTERS,
   "Settings sections": "Одељци подешавања",
@@ -95,22 +88,16 @@ export default {
   "Settings tabs": "Картице подешавања",
   switch: "промени",
   close: "затвори",
-  "Refreshing...": "Освежавање...",
-  "Refresh All": "Освежи све",
   "Close settings": "Затвори подешавања",
   "General sections": "Одељци општих подешавања",
   "Providers & Auth sections": "Одељци провајдера и пријаве",
   "Discard unsaved edits": "Одбаци несачуване измене",
   "Discard unsaved edits?": "Одбацити несачуване измене?",
-  "Keep editing": "Настави уређивање",
-  Discard: "Одбаци",
-  Manual: "Ручно",
   "Same driver": "Исти драјвер",
   "Cross-provider": "Међу провајдерима",
   On: "Укључено",
   Off: "Искључено",
   Saved: "Сачувано",
-  "Saving...": "Чување...",
   Unsaved: "Несачувано",
 
   // Tabs and sections
@@ -130,7 +117,6 @@ export default {
   Defaults: "Подразумевано",
   "The model, permissions, and workspace every new thread starts with.":
     "Модел, дозволе и радни простор са којима почиње свака нова нит.",
-  Projects: "Пројекти",
   "Where projects live, which are registered, and when threads settle.":
     "Где се пројекти налазе, који су регистровани и када се нити завршавају.",
   Integrations: "Интеграције",
@@ -142,7 +128,6 @@ export default {
   Connections: "Везе",
   "Binaries, sign-in, and per-provider configuration.":
     "Програми, пријава и конфигурација појединачних провајдера.",
-  "Limits & routing": "Ограничења и усмеравање",
   "Quota failover policy, the fallback chain, and quota reports.":
     "Правило резервног пребацивања, резервни ланац и извештаји о квоти.",
 
@@ -152,7 +137,6 @@ export default {
   Shortcut: "Пречица",
   Action: "Радња",
   "Open Command Palette": "Отвори палету команди",
-  "Open Settings": "Отвори подешавања",
   "Show or hide Threads": "Прикажи или сакриј нити",
   "Open Model Picker": "Отвори избор модела",
   "Select numbered visible model in Model Picker":
@@ -166,7 +150,6 @@ export default {
   "Toggle Fleet for the selected chat": "Прикажи или сакриј Флоту за изабрани разговор",
   "Focus or toggle Live Child Inspector": "Фокусирај, прикажи или сакриј праћење подагента уживо",
   "Toggle Focus for the selected chat": "Укључи или искључи фокус за изабрани разговор",
-  "Open Constellation": "Отвори Сазвежђе",
   "Return to the conversation workspace": "Врати се у радни простор разговора",
   "Open Neural Grid": "Отвори Неуронску мрежу",
   "Open Triage": "Отвори Тријажу",
@@ -175,8 +158,6 @@ export default {
   "Open Council or compare the selected seats": "Отвори Веће или упореди изабрана места",
   "Pin active subagent to Compare": "Закачи активног подагента у Упореди",
   "Jump to oldest Needs You item": "Иди на најстарији захтев који чека на вас",
-  "Open Attention Inbox": "Отвори сандуче пажње",
-  "Return to Interrupted Work": "Врати се на прекинути рад",
   "Send message (or Queue while active)": "Пошаљи поруку (или стави у ред док ради)",
   "Steer, Interrupt & restart, or Queue as shown (Send when idle)":
     "Усмери, прекини и поново покрени или стави у ред, како је приказано (пошаљи када мирује)",
@@ -221,25 +202,12 @@ export default {
 
   // General > Defaults
   "Local root": "Локални корен",
-  "New worktree": "Ново радно стабло",
-  Plan: "План",
   "Model & permissions": "Модел и дозволе",
   "What a new thread runs and how much it may do without asking.":
     "Шта нова нит покреће и колико сме да ради без питања.",
-  "Default model": "Подразумевани модел",
   "Automatic uses the first ready provider.": "Аутоматски избор користи први спреман провајдер.",
   "Automatic (first ready provider)": "Аутоматски (први спреман провајдер)",
   "Default permissions": "Подразумеване дозволе",
-  "Accept Edits": "Прихвати измене",
-  "Ask Always": "Увек питај",
-  "Run commands and edit files without approval prompts.":
-    "Покреће команде и уређује датотеке без упита за одобрење.",
-  "Approve routine edits and safe commands automatically.":
-    "Аутоматски одобрава рутинске измене и безбедне команде.",
-  "Auto-approve file edits while prompting before shell commands.":
-    "Аутоматски одобрава измене датотека. За команде у терминалу тражи потврду.",
-  "Require explicit approval before commands and file changes.":
-    "Захтева изричито одобрење пре команди и измена датотека.",
   "Workspace & mode": "Радни простор и режим",
   "Where new threads start and how they begin.": "Где нове нити почињу и како започињу.",
   "Default workspace mode": "Подразумевани режим радног простора",
@@ -262,7 +230,6 @@ export default {
   "Where the Clone and Add Project dialogs start.":
     "Одакле почињу дијалози за клонирање и додавање пројекта.",
   "New projects root": "Корен нових пројеката",
-  "Not configured": "Није подешено",
   "Worktrees directory": "Директоријум радних стабала",
   "Registered projects": "Регистровани пројекти",
   "Removing a project unregisters it. Its folder on disk is kept.":
@@ -272,7 +239,6 @@ export default {
     "Уграђени привремени радни простор не може да се уклони",
   "Projects can be removed once server settings load":
     "Пројекти могу да се уклоне када се учитају подешавања сервера",
-  "Remove project {title}": "Уклони пројекат {title}",
   "Remove project (files on disk are kept)": "Уклони пројекат (датотеке на диску остају)",
   "Thread lifecycle": "Животни циклус нити",
   "When threads move to Settled on their own.": "Када нити саме прелазе у завршене.",
@@ -291,7 +257,6 @@ export default {
   "Bridge rejected request: {detail}": "Мост је одбио захтев: {detail}",
   "Bridge rejected request.": "Мост је одбио захтев.",
   "Loopback URL": "Loopback адреса",
-  Protocol: "Протокол",
   "Token path": "Путања токена",
   "Eligible subagents": "Подобни подагенти",
   "(excludes provider-native, {total} total tracked)":
@@ -320,7 +285,6 @@ export default {
   "Connection check": "Провера везе",
   "Ping ClaudeVille on loopback and raise its window if running.":
     "Пингује ClaudeVille на loopback-у и подиже његов прозор ако ради.",
-  "Testing...": "Тестирање...",
   "Test Connection / Focus ClaudeVille": "Тестирај везу / Фокусирај ClaudeVille",
   "Connection details": "Детаљи везе",
 
@@ -333,7 +297,6 @@ export default {
 
   // Providers & Auth > Connections
   "Not installed": "Није инсталирано",
-  Warning: "Упозорење",
   Error: "Грешка",
   Installed: "Инсталирано",
   "Not found": "Није пронађено",
@@ -343,7 +306,6 @@ export default {
   Account: "Налог",
   Models: "Модели",
   "{count} model": MODELS,
-  "{count} models": MODELS,
   "Catalog empty": "Каталог је празан",
   "Binary path": "Путања програма",
   "API key, executable, limits": "API кључ, извршни програм, ограничења",
@@ -354,7 +316,6 @@ export default {
   Disable: "Искључи",
   "Sign in from a terminal:": "Пријавите се из терминала:",
   "Copy {name} login command": "Копирај команду за пријаву за {name}",
-  "Copy command": "Копирај команду",
   Configuration: "Конфигурација",
   "the provider CLI": "CLI провајдера",
   "Check that {binary} exists and is executable, or set the binary path above or add it to PATH, then refresh.":
@@ -401,9 +362,7 @@ export default {
     "Када тренутни модел достигне ограничење квоте, ови модели се пробају редом (највише {max} нивоа).",
   "Current model": "Тренутни модел",
   "The model a thread runs when it is limited.": "Модел који нит користи када је ограничена.",
-  Effort: "Напор",
   "Fallback {index}": "Резерва {index}",
-  Unavailable: "Недоступно",
   "Set fallback {index} first.": "Прво подесите резерву {index}.",
   "Optional. Pick a provider to add it.": "Опционо. Изаберите провајдера да бисте је додали.",
   "Fallback {index} provider": "Провајдер резерве {index}",
@@ -418,16 +377,12 @@ export default {
   "No accounts are reporting quota.": "Ниједан налог не пријављује квоту.",
 
   // Teams & Rosters
-  "{name} · {count} seats": ROSTER_SEATS,
   "Use up to 64 lowercase letters or digits with single hyphens between groups.":
     "Унесите до 64 мала латинична слова или цифре са по једном цртицом између група.",
   "Use up to 100 characters for the roster name.": "Назив састава може имати до 100 знакова.",
-  "New roster": "Нови састав",
   "Edit roster": "Уреди састав",
   "Seats expand into delegated agents when a message mentions a keyword.":
     "Места се претварају у делегиране агенте када порука помене кључну реч.",
-  "Save roster": "Сачувај састав",
-  Rosters: "Састави",
   "A roster defines a named set of agent models and efforts. When a message mentions one of its keywords, the orchestrating agent can delegate across those seats.":
     "Састав дефинише именовани скуп модела агената и нивоа напора. Када порука помене неку од његових кључних речи, оркестрирајући агент може да делегира међу тим местима.",
   "No rosters yet.": "Још нема састава.",
@@ -443,7 +398,6 @@ export default {
   "Defined in hobotnica.json": "Дефинисан у hobotnica.json",
   "Overridden locally": "Замењен локално",
   "Override {name} locally": "Замени {name} локално",
-  "Override locally": "Замени локално",
   "Delegation guidance": "Смернице за делегирање",
   "Operator rules the orchestrating agent reads before it delegates.":
     "Правила оператора која оркестрирајући агент чита пре делегирања.",

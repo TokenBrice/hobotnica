@@ -1,10 +1,7 @@
 import type { Messages } from "../index.ts";
 
 export default {
-  "Needs You": "Чека на вас",
   WORKING: "РАДИ",
-  STOPPED: "ЗАУСТАВЉЕНО",
-  DONE: "ГОТОВО",
   PENDING: "НА ЧЕКАЊУ",
   HOLD: "ЗАДРЖИ",
   CAUTION: "ОПРЕЗ",
@@ -17,7 +14,6 @@ export default {
   WARNING: "УПОЗОРЕЊЕ",
   FAIL: "ПАД",
   PASS: "ПРОЛАЗИ",
-  READY: "СПРЕМНО",
   NEUTRAL: "НЕУТРАЛНО",
   BLOCKER: "БЛОКЕР",
   MAJOR: "КРУПНО",
@@ -95,8 +91,6 @@ export default {
     other: "Упореди {count} места у изворним колонама",
   },
   "Close reading desk": "Затвори читаоницу",
-  "Unpin {title} from compare": "Откачи {title} из поређења",
-  "Pin {title} for compare": "Закачи {title} за поређење",
   "Hide {title} column": "Сакриј колону {title}",
   "{tokens} tok": "{tokens} ток.",
   "Sync all": "Усклади све",
@@ -110,7 +104,6 @@ export default {
   "Findings unavailable": "Налази нису доступни",
   "Fix: {fix}": "Исправка: {fix}",
   "Running...": "У току...",
-  "Paused · {reason}": "Паузирано · {reason}",
   "Failed.": "Неуспешно.",
   "This draft cannot uniquely match the selected roster. Check the roster keywords and existing draft.":
     "Овај нацрт не може једнозначно да одреди изабрани састав. Проверите кључне речи састава и постојећи нацрт.",
@@ -121,12 +114,6 @@ export default {
   Roster: "Састав",
   "No saved rosters": "Нема сачуваних састава",
   "No roster": "Без састава",
-  "{name} · {count} seats": {
-    one: "{name} · {count} место",
-    few: "{name} · {count} места",
-    other: "{name} · {count} места",
-  },
-  Seats: "Места",
   "Draft {count}-seat review wave": {
     one: "Нацрт таласа прегледа са {count} местом",
     few: "Нацрт таласа прегледа са {count} места",
@@ -138,12 +125,6 @@ export default {
   "Council candidates": "Кандидати за Веће",
   "Untitled mission": "Неименована мисија",
   "{count} seat": "{count} место",
-  "{count} seats": {
-    one: "{count} место",
-    few: "{count} места",
-    other: "{count} места",
-  },
-  "Open Constellation": "Отвори Сазвежђе",
   "Return to Synapse": "Назад у Синапсу",
   "Council observatory": "Опсерваторија већа",
   "Council verdict matrix": "Матрица одлука већа",
@@ -169,7 +150,6 @@ export default {
     few: "{count} напомене једног места",
     other: "{count} напомена једног места",
   },
-  "Show all": "Прикажи све",
   "from {section}": "из {section}",
   "{raised} of {total} seats raised · {silent} silent (SILENT ≠ PASS)":
     "{raised} од {total} места пријавило · {silent} без коментара (ТИШИНА ≠ ПРОЛАЗ)",
@@ -184,7 +164,6 @@ export default {
     few: "+још {count} места",
     other: "+још {count} места",
   },
-  "No report yet": "Још нема извештаја",
   "FULL CONSENSUS": "ПУН КОНСЕНЗУС",
   "LONE BLOCKER": "УСАМЉЕНИ БЛОКЕР",
   "LONE MAJOR": "УСАМЉЕНИ КРУПНИ",
@@ -265,10 +244,7 @@ export default {
   },
   "{seat} on {topic}": "{seat} о теми {topic}",
   "Open {seat} report": "Отвори извештај: {seat}",
-  "Seat {index}": "Место {index}",
-  "Needs input": "Потребан унос",
   "Needs secret": "Потребан тајни податак",
-  "Needs approval": "Потребно одобрење",
   "Failed run": "Пад извршења",
   "{count} blocking verdict": "{count} блокирајућа одлука",
   "{count} blocking verdicts": {
@@ -301,11 +277,6 @@ export default {
     one: "{count} извештај није учитан. Његови налази нису урачунати.",
     few: "{count} извештаја нису учитана. Њихови налази нису урачунати.",
     other: "{count} извештаја није учитано. Њихови налази нису урачунати.",
-  },
-  "Show all {count} seats": {
-    one: "Прикажи {count} место",
-    few: "Прикажи сва {count} места",
-    other: "Прикажи свих {count} места",
   },
   "Show exceptions & top {count}": "Прикажи изузетке и првих {count}",
 } satisfies Messages;

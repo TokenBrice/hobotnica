@@ -16,19 +16,15 @@ const backgroundTaskCount = {
 
 export default {
   // Attention inbox rows
-  "ACTION NEEDED": "ПОТРЕБНА ЈЕ ВАША РАДЊА",
-  "Open thread": "Отвори нит",
   "Open the thread to see what the background task needs from you.":
     "Отворите нит да видите шта је потребно да урадите за позадински задатак.",
   "Approval required": "Потребно одобрење",
   "Question awaiting response": "Питање чека одговор",
   "{count} more in this thread": "Још {count} у овој нити",
-  Approval: "Одобрење",
   Question: "Питање",
   Secret: "Тајна",
 
   // Needs You tray
-  "Needs You": "Чека на вас",
   "Needs You action tray": "Радње које чекају на вас",
   Root: "Корен",
   "{count} approval": approvalCount,
@@ -47,12 +43,8 @@ export default {
   "Next pending action": "Следећа радња на чекању",
   "{index} of {total}": "{index} од {total}",
   Single: "Појединачно",
-  "Show all": "Прикажи све",
   Request: "Захтев",
   "Show full request": "Прикажи цео захтев",
-  "Show less": "Прикажи мање",
-  Expand: "Прошири",
-  Collapse: "Скупи",
   "Pending actions": "Радње на чекању",
   "Pending action pages": "Странице радњи на чекању",
   "Previous page": "Претходна страница",
@@ -62,7 +54,6 @@ export default {
   "FULL ACCESS": "ПУН ПРИСТУП",
   "PUSH HOOK": "PUSH ХУК",
   "ESCALATION WARNING": "УПОЗОРЕЊЕ О ЕСКАЛАЦИЈИ",
-  Subagent: "Подагент",
   "Inspect ↗": "Прегледај ↗",
   "▲ PAUSED // SEAT LIMIT": "▲ ПАУЗИРАНО // ОГРАНИЧЕЊЕ МЕСТА",
 
@@ -75,7 +66,6 @@ export default {
   PERMISSION: "ДОЗВОЛА",
   Approve: "Одобри",
   "Approve Session": "Одобри за сесију",
-  Deny: "Одбиј",
   Decline: "Одбиј",
   "Ask rule triggered": "Активирано правило „питај”",
   "Safety check required": "Потребна безбедносна провера",
@@ -108,7 +98,6 @@ export default {
   "Drop files or choose files": "Превуците фајлове или их изаберите",
   "Uploading…": "Отпремање…",
   "Remove {name}": "Уклони {name}",
-  "Sending...": "Слање...",
   "Send Answer": "Пошаљи одговор",
 
   // Secret card
@@ -121,7 +110,6 @@ export default {
   "Show secret": "Прикажи тајну",
   "Kept in memory only · never saved to browser storage":
     "Чува се само у меморији · никад се не уписује у складиште прегледача",
-  "Saving...": "Чување...",
 
   // Paused task continue
   "Optional follow-up": "Додатно упутство (опционо)",
@@ -129,22 +117,17 @@ export default {
   "Continue in its original session ({count} left)":
     "Настави у првобитној сесији (преостало: {count})",
   "Continuing...": "Наставља се...",
-  "Stopping...": "Заустављање...",
 
   // Quota limit strip
   Confirmed: "Потврђено",
   "Available fallbacks": "Доступне резерве",
-  "Resets now": "Ресетује се сада",
   "Resets in {countdown}": "Ресетује се за {countdown}",
   "Switch options changed. Review the latest options.":
     "Опције за пребацивање су се промениле. Прегледајте најновије опције.",
   "Could not switch providers. Try again.": "Пребацивање провајдера није успело. Покушајте поново.",
   "Thread quota limit": "Ограничење квоте нити",
-  Limited: "Ограничено",
-  Exhausted: "Исцрпљено",
   "Switching…": "Пребацивање…",
   "Switch & Continue with {target}": "Пребаци и настави са {target}",
-  "Quota unknown": "Квота непозната",
   "Could not load switch options.": "Учитавање опција за пребацивање није успело.",
 
   // Triage
@@ -202,7 +185,6 @@ export default {
   "CONFIRM APPROVE {count}": "ПОТВРДИ ОДОБРЕЊЕ {count}",
   "APPROVE {count}": "ОДОБРИ {count}",
   "Priority queue": "Ред приоритета",
-  pending: "на чекању",
   "across {count} projects": {
     one: "у {count} пројекту",
     few: "у {count} пројекта",
@@ -227,7 +209,6 @@ export default {
   "Attention items": "Ставке које траже пажњу",
   "Nothing pending in this filter.": "У овом филтеру ништа не чека.",
   "Select {label} for a batch strike": "Изабери {label} за групну радњу",
-  Current: "Тренутно",
   "J/K Navigate · 1-9 Jump · Esc Return": "J/K Кретање · 1-9 Скок · Esc Назад",
   "A Approve · D Deny · X Select · ⇧S Steer · ⇧K Stop · ⇧R Resume":
     "A Одобри · D Одбиј · X Изабери · ⇧S Усмери · ⇧K Заустави · ⇧R Настави рад",
@@ -237,7 +218,6 @@ export default {
   "Blast radius": "Радијус утицаја",
   Scope: "Опсег",
   Origin: "Извор",
-  Policy: "Политика",
   "Zero-leak secret vault": "Сеф тајни без цурења",
   "ZERO-LEAK SECRET VAULT": "СЕФ ТАЈНИ БЕЗ ЦУРЕЊА",
   "Sealed below, the value is written to an owner-only file for the requesting thread and redacted from transcripts and events.":

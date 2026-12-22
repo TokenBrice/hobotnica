@@ -1,10 +1,5 @@
 import type { Messages } from "../index.ts";
 
-const SEAT_COUNT = {
-  one: "{count} место",
-  few: "{count} места",
-  other: "{count} места",
-};
 const EDITOR_COUNT = {
   one: "{count} агент",
   few: "{count} агента",
@@ -41,7 +36,6 @@ export default {
   // Modes, scopes, toolbar, and wave review
   "Star map": "Звездана мапа",
   Cards: "Картице",
-  Live: "Уживо",
   "Constellation mission control": "Контрола мисија Сазвежђа",
   "Constellation controls": "Контроле Сазвежђа",
   "Constellation view": "Приказ Сазвежђа",
@@ -49,7 +43,6 @@ export default {
   "Review wave": "Преглед таласа",
   "Review wave ×": "Преглед таласа ×",
   "Review wave, select to leave review": "Преглед таласа, изаберите да напустите преглед",
-  "Wave {number}": "Талас {number}",
   "Loading older threads…": "Учитавање старијих нити…",
   "Load older threads": "Учитај старије нити",
   "This wave is not loaded": "Овај талас није учитан",
@@ -68,15 +61,10 @@ export default {
   // Star-chart field, legend, and floating inspector
   "shared edit": "заједничка измена",
   "NEEDS YOU": "ЧЕКА НА ВАС",
-  PAUSED: "ПАУЗИРАНО",
-  FAILED: "НЕУСПЕХ",
-  Orchestrator: "Оркестратор",
   "Active (orbiting)": "Активан (у орбити)",
-  "Needs you": "Чека на вас",
   "Same repo": "Исти репо",
   "Ownership unresolved · {count}": "Неразрешено власништво · {count}",
   "Reset view": "Ресетуј приказ",
-  "Close inspector": "Затвори инспектор",
   "Additional subagents": "Додатни подагенти",
   "+{count} more subagents": {
     one: "+још {count} подагент",
@@ -111,18 +99,8 @@ export default {
   "Review completed wave": "Прегледај завршени талас",
 
   // Status labels (thread, seat, PR, working-set ops)
-  Approval: "Одобрење",
   Input: "Унос",
-  Preparing: "Припрема",
-  Goal: "Циљ",
-  Waiting: "Чека",
-  Limited: "Ограничено",
-  Thinking: "Размишља",
-  Stopped: "Заустављено",
-  draft: "нацрт",
-  open: "отворен",
   closed: "затворен",
-  merged: "спојен",
   edit: "измена",
   write: "упис",
   read: "читање",
@@ -165,15 +143,8 @@ export default {
     "Нит непосредног власника није учитана. Путања није нацртана.",
   "Seats without a known owner": "Места без познатог власника",
   "Owner unknown": "Непознат власник",
-  "{count} not loaded": {
-    one: "{count} није учитано",
-    few: "{count} нису учитана",
-    other: "{count} није учитано",
-  },
 
   // Star-map screen-reader labels
-  "{count} seat": SEAT_COUNT,
-  "{count} seats": SEAT_COUNT,
   "{seat}, {state}, in {thread}": "{seat}, {state}, у нити {thread}",
   "{count} editor": EDITOR_COUNT,
   "{count} editors": EDITOR_COUNT,
@@ -185,17 +156,11 @@ export default {
   "These paths involve subagents omitted from the map. Select a path to inspect every editor.":
     "Ове путање укључују подагенте изостављене са мапе. Изаберите путању да прегледате све агенте.",
   "Tokens not reported": "Токени нису пријављени",
-  Seats: "Места",
   "Shared edit path": "Заједничка путања измене",
 
   // Floating inspector panels
   "Selection details": "Детаљи избора",
   "Show first {count}": "Прикажи првих {count}",
-  "Show all {count} seats": {
-    one: "Прикажи {count} место",
-    few: "Прикажи сва {count} места",
-    other: "Прикажи свих {count} места",
-  },
   "{label} · instance unknown": "{label} · непозната инстанца",
   "Open {label} in Neural Grid": "Отвори {label} у Неуронској мрежи",
   "Same working directory": "Исти радни директоријум",
@@ -205,7 +170,6 @@ export default {
   "Review request": "Прегледај захтев",
   "Thread actions": "Радње нити",
   "No wave is loaded for this thread": "Ниједан талас није учитан за ову нит",
-  "Locate wave": "Пронађи талас",
   Owner: "Власник",
   "Delegate thread": "Делегирана нит",
   "nested delegate": "угнежђени делегат",
@@ -214,20 +178,17 @@ export default {
     few: "угнежђени делегат, {count} нивоа дубоко",
     other: "угнежђени делегат, {count} нивоа дубоко",
   },
-  inferred: "претпостављено",
   Activity: "Активност",
   "No activity reported": "Нема пријављене активности",
   "Not running": "Није покренуто",
   Elapsed: "Протекло",
   Path: "Путања",
   "Working directory not reported": "Радни директоријум није пријављен",
-  "Working set": "Радни скуп",
   "{title} recorded activity": "{title}: забележена активност",
   "{count} recorded sample": RECORDED_SAMPLE_COUNT,
   "{count} recorded samples": RECORDED_SAMPLE_COUNT,
   "No recorded activity samples.": "Нема забележених узорака активности.",
   "Seat actions": "Радње места",
-  Inspect: "Прегледај",
   "Pinned for Compare": "Закачено за Упореди",
   "Pin for Compare": "Закачи за Упореди",
   "Open owner": "Отвори власника",
@@ -238,7 +199,6 @@ export default {
     SHARED_PATH_DESC,
   "op unknown": "непозната радња",
   "directory unknown": "непознат директоријум",
-  "Project root": "Корен пројекта",
   "Seats not drawn": "Места која нису нацртана",
   "No branch": "Без гране",
   "The map counts some seats in a +N mark. Select one to place it on the map.":

@@ -7,13 +7,10 @@ import type {
 import {
   AlertTriangle,
   ArrowRight,
-  ArrowUpRight,
   Check,
   ChevronDown,
   ChevronRight,
   Columns2,
-  ExternalLink,
-  MoreHorizontal,
   Pin,
   Square,
   X,
@@ -36,7 +33,8 @@ import "../styles/cyber-hud.css";
 import "../styles/hud-rail.css";
 import "../styles/wave-seat.css";
 import { useT } from "../i18n/index.ts";
-import { pushEscapeLayer } from "../state/escapeLayers.ts";
+import type { ContextMenuItem } from "../state/contextMenu.ts";
+import { OverflowMenuButton } from "./OverflowMenuButton.tsx";
 import { reviewFleetAgent } from "../state/attentionInbox.ts";
 
 import {
@@ -288,29 +286,6 @@ const FleetAgentRow = memo(function FleetAgentRow({
   const [cvBusy, setCvBusy] = useState(false);
   const { feedback: cvFeedback, showFeedback: showCvFeedback } =
     useTimedFeedback<WireClaudeVilleFocusStatus>(CV_FEEDBACK_DURATION_MS);
-  const [menuOpen, setMenuOpen] = useState(false);
-  const menuContainerRef = useRef<HTMLDivElement | null>(null);
-  const menuTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const menuListRef = useRef<HTMLDivElement | null>(null);
-
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- registers the open popover with the shared Escape layer stack and closes it on outside presses
-  useEffect(() => {
-    if (!menuOpen) return;
-    const handlePointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null;
-      if (target && menuContainerRef.current?.contains(target)) return;
-      setMenuOpen(false);
-    };
-    const popEscapeLayer = pushEscapeLayer(() => {
-      setMenuOpen(false);
-      menuTriggerRef.current?.focus();
-    });
-    globalThis.document?.addEventListener("pointerdown", handlePointerDown);
-    return () => {
-      globalThis.document?.removeEventListener("pointerdown", handlePointerDown);
-      popEscapeLayer();
-    };
-  }, [menuOpen]);
 
   const identity = resolveSeatIdentity(agent);
   const status = describeAgentStatus(agent, childShell);
@@ -367,28 +342,43 @@ const FleetAgentRow = memo(function FleetAgentRow({
     }
   };
 
-  const handleMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const items = Array.from(
-      menuListRef.current?.querySelectorAll<HTMLButtonElement>(
-        'button[role="menuitem"]:not(:disabled)',
-      ) ?? [],
-    );
-    if (items.length === 0) return;
-    const currentIdx = items.findIndex((item) => item === globalThis.document?.activeElement);
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      items[(currentIdx + 1 + items.length) % items.length]?.focus();
-    } else if (event.key === "ArrowUp") {
-      event.preventDefault();
-      items[(currentIdx - 1 + items.length) % items.length]?.focus();
-    } else if (event.key === "Home") {
-      event.preventDefault();
-      items[0]?.focus();
-    } else if (event.key === "End") {
-      event.preventDefault();
-      items[items.length - 1]?.focus();
-    }
-  };
+  const menuItems: ReadonlyArray<ContextMenuItem> = [
+    ...(agent.childThreadId !== null
+      ? [
+          {
+            kind: "action" as const,
+            id: "open-thread",
+            label: t("Open as full thread"),
+            onSelect: () => onOpenFullThread(agent.childThreadId!),
+          },
+        ]
+      : []),
+    {
+      kind: "action",
+      id: "toggle-pin",
+      label: isPinned ? t("Unpin from compare") : t("Pin for compare"),
+      onSelect: () => onTogglePin(agent.key),
+    },
+    {
+      kind: "action",
+      id: "open-claudeville",
+      label: t("Open in ClaudeVille"),
+      disabled: cvBusy,
+      onSelect: () => void handleFocusClaudeVille(),
+    },
+    ...(agent.isActive || agent.isPaused
+      ? [
+          {
+            kind: "action" as const,
+            id: "stop",
+            label: stopping ? t("Stopping...") : t("Stop agent"),
+            danger: true,
+            disabled: stopping,
+            onSelect: () => void handleStop(),
+          },
+        ]
+      : []),
+  ];
 
   const exceptionAttr = exceptionDataValue(exception);
   const blockingVerdictSummary =
@@ -606,98 +596,12 @@ const FleetAgentRow = memo(function FleetAgentRow({
             </button>
           ) : null}
 
-          <div ref={menuContainerRef} className="relative shrink-0">
-            <button
-              ref={menuTriggerRef}
-              type="button"
-              aria-label={t("Card actions for {title}", { title: agent.title })}
-              aria-haspopup="menu"
-              aria-expanded={menuOpen}
-              onClick={(event) => {
-                event.stopPropagation();
-                setMenuOpen((prev) => !prev);
-              }}
-              className={`inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--radius-control)] hover:bg-[var(--surface-active)] hover:text-[var(--ink-primary)] ${
-                menuOpen
-                  ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
-                  : "text-[var(--ink-muted)]"
-              }`}
-            >
-              <MoreHorizontal className="h-3.5 w-3.5" />
-            </button>
-
-            {menuOpen ? (
-              <div
-                ref={menuListRef}
-                role="menu"
-                aria-label={t("{title} actions", { title: agent.title })}
-                onKeyDown={handleMenuKeyDown}
-                className="absolute top-full right-0 z-30 mt-1 min-w-[188px] rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 shadow-[var(--shadow-popover)]"
-              >
-                {agent.childThreadId !== null ? (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      setMenuOpen(false);
-                      onOpenFullThread(agent.childThreadId!);
-                    }}
-                    className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-2xs text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] focus:bg-[var(--surface-hover)]"
-                  >
-                    <ArrowUpRight className="h-3 w-3 shrink-0 text-[var(--ink-secondary)]" />
-                    <span>{t("Open as full thread")}</span>
-                  </button>
-                ) : null}
-
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onTogglePin(agent.key);
-                    setMenuOpen(false);
-                  }}
-                  className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-2xs text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] focus:bg-[var(--surface-hover)]"
-                >
-                  <Pin className="h-3 w-3 shrink-0 text-[var(--ink-secondary)]" />
-                  <span>{isPinned ? t("Unpin from compare") : t("Pin for compare")}</span>
-                </button>
-
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={cvBusy}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    setMenuOpen(false);
-                    void handleFocusClaudeVille();
-                  }}
-                  className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-2xs text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] focus:bg-[var(--surface-hover)] disabled:opacity-50"
-                >
-                  <ExternalLink className="h-3 w-3 shrink-0 text-[var(--ink-secondary)]" />
-                  <span>{t("Open in ClaudeVille")}</span>
-                </button>
-
-                {agent.isActive || agent.isPaused ? (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    disabled={stopping}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      setMenuOpen(false);
-                      void handleStop();
-                    }}
-                    className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-card)] px-2.5 py-1.5 text-left text-2xs text-[var(--status-failed)] hover:bg-[var(--status-failed-surface)] focus:bg-[var(--status-failed-surface)] disabled:opacity-50"
-                  >
-                    <Square className="h-3 w-3 shrink-0" />
-                    <span>{stopping ? t("Stopping...") : t("Stop agent")}</span>
-                  </button>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
+          <OverflowMenuButton
+            label={t("Card actions for {title}", { title: agent.title })}
+            menuLabel={t("{title} actions", { title: agent.title })}
+            items={menuItems}
+            className="size-6 hover:bg-[var(--surface-active)]"
+          />
         </div>
       </div>
 
@@ -1029,7 +933,6 @@ function ThreadFleetRail({ threadId, railRef }: FleetRailProps) {
   const handleRailKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if (isImeOrEditableKeyEvent(event)) return;
-    if (event.target instanceof Element && event.target.closest('[role="menu"]') !== null) return;
 
     if (event.key === "Escape" && confirmWaveId !== null) {
       event.preventDefault();

@@ -21,6 +21,8 @@ export function providerInstanceWriteOperation(existing: WireProviderInstanceCon
     : { operation: "create" as const };
 }
 
+type InstanceEnvironment = NonNullable<WireProviderInstanceConfig["environment"]>;
+
 type FeedbackRenderer = (t: Translator) => string;
 
 interface ConfigFeedback {
@@ -135,6 +137,65 @@ function useProviderInstanceSave() {
   return { saving, feedback, setFeedback, save };
 }
 
+/** Saves a provider card's config and environment, then drops the drafts the save covered. */
+function useProviderConfigPersist({
+  instanceId,
+  existingInstance,
+  defaults,
+  onPendingChange,
+  resetDrafts,
+}: {
+  readonly instanceId: string;
+  readonly existingInstance: WireProviderInstanceConfig | undefined;
+  /** Used for the fields no saved instance provides yet. */
+  readonly defaults: Required<
+    Pick<WireProviderInstanceConfig, "driver" | "displayName" | "enabled">
+  >;
+  readonly onPendingChange: (pending: boolean) => void;
+  readonly resetDrafts: (scope: "all" | "apiKey") => void;
+}) {
+  const { saving, feedback, setFeedback, save } = useProviderInstanceSave();
+
+  const persist = async (
+    config: Readonly<Record<string, unknown>>,
+    environment: InstanceEnvironment | undefined,
+    okRender: FeedbackRenderer,
+    scope: "all" | "apiKey",
+  ) => {
+    onPendingChange(true);
+    const savedOk = await save(
+      {
+        ...providerInstanceWriteOperation(existingInstance),
+        instanceId,
+        instance: {
+          ...existingInstance,
+          driver: existingInstance?.driver ?? defaults.driver,
+          displayName: existingInstance?.displayName ?? defaults.displayName,
+          enabled: existingInstance?.enabled ?? defaults.enabled,
+          config,
+          ...(environment === undefined ? {} : { environment }),
+        },
+      },
+      okRender,
+      { skipCheckOnWarningOrError: scope === "apiKey" },
+    );
+    onPendingChange(false);
+    if (savedOk) resetDrafts(scope);
+  };
+
+  const fail = (field: NonNullable<ConfigFeedback["field"]>, render: FeedbackRenderer) =>
+    setFeedback({ kind: "error", field, render });
+  /** Feedback wiring of one input: its invalid state, and clearing its error on edit. */
+  const fieldProps = (field: NonNullable<ConfigFeedback["field"]>) => ({
+    invalid: feedback?.field === field,
+    onEdit: () => {
+      if (feedback?.field === field) setFeedback(null);
+    },
+  });
+
+  return { saving, feedback, persist, fail, fieldProps };
+}
+
 /** The config block under a provider card, ending in its save or sign-in feedback. */
 function ProviderInstanceConfigForm({
   feedback,
@@ -200,6 +261,155 @@ const SETTINGS_FIELD_LABEL_CLASS =
 
 const SETTINGS_BUTTON_CLASS =
   "cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-2xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:cursor-not-allowed disabled:opacity-50";
+
+function SettingsTextField({
+  label,
+  ariaLabel,
+  value,
+  onChange,
+  onEdit,
+  placeholder,
+  disabled,
+  invalid = false,
+  inputMode,
+  hint,
+  className = "min-w-0",
+}: {
+  readonly label: string;
+  readonly ariaLabel: string;
+  readonly value: string;
+  readonly onChange: (value: string) => void;
+  readonly onEdit?: () => void;
+  readonly placeholder: string;
+  readonly disabled: boolean;
+  readonly invalid?: boolean;
+  readonly inputMode?: "numeric";
+  readonly hint?: string;
+  readonly className?: string;
+}) {
+  return (
+    <label className={`flex flex-col gap-1 ${className}`}>
+      <span className={SETTINGS_FIELD_LABEL_CLASS}>{label}</span>
+      <input
+        type="text"
+        inputMode={inputMode}
+        disabled={disabled}
+        value={value}
+        onChange={(event) => {
+          onChange(event.target.value);
+          onEdit?.();
+        }}
+        placeholder={placeholder}
+        aria-label={ariaLabel}
+        aria-invalid={invalid || undefined}
+        className={SETTINGS_INPUT_CLASS}
+      />
+      {hint !== undefined ? <span className="text-2xs text-[var(--ink-muted)]">{hint}</span> : null}
+    </label>
+  );
+}
+
+/** A write-only API key: the saved value is never shown, only replaced or removed. */
+function ApiKeyField({
+  envName,
+  ariaLabel,
+  value,
+  onChange,
+  onEdit,
+  placeholder,
+  disabled,
+  invalid,
+  hasSavedKey,
+  onRemove,
+}: {
+  readonly envName: string;
+  readonly ariaLabel: string;
+  readonly value: string;
+  readonly onChange: (value: string) => void;
+  readonly onEdit: () => void;
+  readonly placeholder: string;
+  readonly disabled: boolean;
+  readonly invalid: boolean;
+  readonly hasSavedKey: boolean;
+  readonly onRemove: () => void;
+}) {
+  const t = useT("projects");
+  return (
+    <div className="flex items-end gap-2">
+      <label className="flex min-w-0 flex-1 flex-col gap-1">
+        <span className={SETTINGS_FIELD_LABEL_CLASS}>{envName}</span>
+        <input
+          type="password"
+          disabled={disabled}
+          autoComplete="off"
+          spellCheck={false}
+          value={value}
+          onChange={(event) => {
+            onChange(event.target.value);
+            onEdit();
+          }}
+          placeholder={hasSavedKey ? t("Saved; enter a new key to replace") : placeholder}
+          aria-label={ariaLabel}
+          aria-invalid={invalid || undefined}
+          className={SETTINGS_INPUT_CLASS}
+        />
+      </label>
+      {hasSavedKey ? (
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={onRemove}
+          className={SETTINGS_BUTTON_CLASS}
+        >
+          {t("Remove key")}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+/** `message` carries the \u0001 and \u0002 slots for the instance ID and its current driver. */
+function DriverConflictAlert({
+  provider,
+  message,
+  instanceId,
+  driver,
+}: {
+  readonly provider: "glm" | "deepseek";
+  readonly message: string;
+  readonly instanceId: string;
+  readonly driver: string;
+}) {
+  return (
+    <p
+      role="alert"
+      {...{ [`data-${provider}-conflict`]: "true" }}
+      className="rounded-[var(--radius-control)] bg-[var(--status-needs-you-surface)] px-2.5 py-1.5 text-2xs text-[var(--status-needs-you)]"
+    >
+      {renderWithTwoSlots(
+        message,
+        <code className="font-mono">{instanceId}</code>,
+        <code className="font-mono">{driver}</code>,
+      )}
+    </p>
+  );
+}
+
+function SettingsHint({ children }: { readonly children: ReactNode }) {
+  return (
+    <p className="rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-subtle)] px-2.5 py-1.5 text-2xs text-[var(--ink-secondary)]">
+      {children}
+    </p>
+  );
+}
+
+function hasStoredValue(variable: InstanceEnvironment[number]): boolean {
+  return (
+    variable.valueRedacted === true ||
+    variable.secret !== undefined ||
+    (variable.value ?? "").length > 0
+  );
+}
 
 function isSafeHttpsAuthUrl(raw: string): boolean {
   try {
@@ -629,8 +839,7 @@ export function AntigravityAuthControls({
   );
 }
 
-interface GlmConfigControlsProps {
-  readonly glmId: string;
+interface ProviderConfigControlsProps {
   readonly provider: WireProviderStatus | null;
   readonly existingInstance: WireProviderInstanceConfig | undefined;
   readonly settingsLoaded: boolean;
@@ -638,8 +847,6 @@ interface GlmConfigControlsProps {
   readonly pending: boolean;
   readonly onPendingChange: (pending: boolean) => void;
 }
-
-type InstanceEnvironment = NonNullable<WireProviderInstanceConfig["environment"]>;
 
 /** Matches either GLM API key name in any case, as the server's key bridge reads both. */
 function isGlmApiKeyVariable(variable: { readonly name: string }): boolean {
@@ -675,8 +882,6 @@ function parseBoundedInteger(
   return value >= minimum && value <= maximum ? value : undefined;
 }
 
-const GLM_FIELD_HINT_CLASS = "text-2xs text-[var(--ink-muted)]";
-
 export function GlmConfigControls({
   glmId,
   provider,
@@ -685,17 +890,12 @@ export function GlmConfigControls({
   conflictDriver,
   pending,
   onPendingChange,
-}: GlmConfigControlsProps) {
+}: ProviderConfigControlsProps & { readonly glmId: string }) {
   const t = useT("projects");
-  const { saving, feedback, setFeedback, save } = useProviderInstanceSave();
   const saved = extractLocalAcpConfig(existingInstance);
   const environment = existingInstance?.environment ?? [];
   const hasSavedKey = environment.some(
-    (variable) =>
-      isGlmApiKeyVariable(variable) &&
-      (variable.valueRedacted === true ||
-        variable.secret !== undefined ||
-        (variable.value ?? "").length > 0),
+    (variable) => isGlmApiKeyVariable(variable) && hasStoredValue(variable),
   );
   const savedCommandPath =
     typeof saved.rawConfig.commandPath === "string" ? saved.rawConfig.commandPath.trim() : "";
@@ -722,6 +922,25 @@ export function GlmConfigControls({
   const concurrencyValue = concurrencyDraft ?? savedConcurrency;
   const commandPathValue = pathDraft ?? (runsRegistryAgent ? "" : saved.commandPath);
   const commandArgsValue = argsDraft ?? saved.commandArgsText;
+  const { saving, feedback, persist, fail, fieldProps } = useProviderConfigPersist({
+    instanceId: glmId,
+    existingInstance,
+    defaults: {
+      driver: "acpRegistry",
+      displayName: provider?.displayName ?? "GLM",
+      enabled: provider?.enabled ?? true,
+    },
+    onPendingChange,
+    resetDrafts: (scope) => {
+      setApiKeyDraft("");
+      if (scope === "apiKey") return;
+      setMaxTokensDraft(null);
+      setMaxTurnsDraft(null);
+      setConcurrencyDraft(null);
+      setPathDraft(null);
+      setArgsDraft(null);
+    },
+  });
   const blocked = saving || pending || !settingsLoaded || conflictDriver !== null;
 
   useSettingsDraft(
@@ -733,52 +952,9 @@ export function GlmConfigControls({
       commandArgsValue !== saved.commandArgsText,
   );
 
-  const clearFieldError = (field: NonNullable<ConfigFeedback["field"]>) => {
-    if (feedback?.field === field) setFeedback(null);
-  };
-
-  const persist = async (
-    config: Readonly<Record<string, unknown>>,
-    nextEnvironment: InstanceEnvironment,
-    okRender: FeedbackRenderer,
-    resetDrafts: "all" | "apiKey",
-  ) => {
-    onPendingChange(true);
-    const savedOk = await save(
-      {
-        ...providerInstanceWriteOperation(existingInstance),
-        instanceId: glmId,
-        instance: {
-          ...existingInstance,
-          driver: existingInstance?.driver ?? "acpRegistry",
-          displayName: existingInstance?.displayName ?? provider?.displayName ?? "GLM",
-          enabled: existingInstance?.enabled ?? provider?.enabled ?? true,
-          config,
-          ...(existingInstance?.environment === undefined && nextEnvironment.length === 0
-            ? {}
-            : { environment: nextEnvironment }),
-        },
-      },
-      okRender,
-      { skipCheckOnWarningOrError: resetDrafts === "apiKey" },
-    );
-    onPendingChange(false);
-    if (!savedOk) return;
-    setApiKeyDraft("");
-    if (resetDrafts === "all") {
-      setMaxTokensDraft(null);
-      setMaxTurnsDraft(null);
-      setConcurrencyDraft(null);
-      setPathDraft(null);
-      setArgsDraft(null);
-    }
-  };
-
   const handleSaveAndTest = async (event: FormEvent) => {
     event.preventDefault();
     if (blocked) return;
-    const fail = (field: NonNullable<ConfigFeedback["field"]>, render: FeedbackRenderer) =>
-      setFeedback({ kind: "error", field, render });
     const trimmedPath = commandPathValue.trim();
     if (trimmedPath.length === 0 && !runsRegistryAgent) {
       return fail("path", (translate) => translate("Executable path is required."));
@@ -863,7 +1039,9 @@ export function GlmConfigControls({
     }
     await persist(
       config,
-      nextEnvironment,
+      existingInstance?.environment === undefined && nextEnvironment.length === 0
+        ? undefined
+        : nextEnvironment,
       (translate) => translate("Configuration saved and provider check started."),
       "all",
     );
@@ -882,131 +1060,76 @@ export function GlmConfigControls({
   return (
     <ProviderInstanceConfigForm feedback={feedback}>
       <form noValidate onSubmit={(event) => void handleSaveAndTest(event)} className="space-y-2">
-        <div className="flex items-end gap-2">
-          <label className="flex min-w-0 flex-1 flex-col gap-1">
-            <span className={SETTINGS_FIELD_LABEL_CLASS}>{GLM_API_KEY_ENV}</span>
-            <input
-              type="password"
-              disabled={blocked}
-              autoComplete="off"
-              spellCheck={false}
-              value={apiKeyDraft}
-              onChange={(event) => {
-                setApiKeyDraft(event.target.value);
-                clearFieldError("apiKey");
-              }}
-              placeholder={hasSavedKey ? t("Saved; enter a new key to replace") : t("Z.AI API key")}
-              aria-label={t("GLM API key")}
-              aria-invalid={feedback?.field === "apiKey" || undefined}
-              className={SETTINGS_INPUT_CLASS}
-            />
-          </label>
-          {hasSavedKey ? (
-            <button
-              type="button"
-              disabled={blocked}
-              onClick={handleRemoveKey}
-              className={SETTINGS_BUTTON_CLASS}
-            >
-              {t("Remove key")}
-            </button>
-          ) : null}
-        </div>
+        <ApiKeyField
+          envName={GLM_API_KEY_ENV}
+          ariaLabel={t("GLM API key")}
+          value={apiKeyDraft}
+          onChange={setApiKeyDraft}
+          placeholder={t("Z.AI API key")}
+          disabled={blocked}
+          hasSavedKey={hasSavedKey}
+          onRemove={handleRemoveKey}
+          {...fieldProps("apiKey")}
+        />
 
         <div className="grid grid-cols-3 gap-2">
-          <label className="flex min-w-0 flex-col gap-1">
-            <span className={SETTINGS_FIELD_LABEL_CLASS}>{t("Max output tokens")}</span>
-            <input
-              type="text"
-              inputMode="numeric"
-              disabled={blocked}
-              value={maxTokensValue}
-              onChange={(event) => {
-                setMaxTokensDraft(event.target.value);
-                clearFieldError("maxTokens");
-              }}
-              placeholder="32768"
-              aria-label={t("GLM max output tokens")}
-              aria-invalid={feedback?.field === "maxTokens" || undefined}
-              className={SETTINGS_INPUT_CLASS}
-            />
-            <span className={GLM_FIELD_HINT_CLASS}>
-              {t(
-                "65536-98304 recommended for GLM-5.3/5.4; keep 32768 for glm-5-turbo (128K context).",
-              )}
-            </span>
-          </label>
-          <label className="flex min-w-0 flex-col gap-1">
-            <span className={SETTINGS_FIELD_LABEL_CLASS}>{t("Max turns per prompt")}</span>
-            <input
-              type="text"
-              inputMode="numeric"
-              disabled={blocked}
-              value={maxTurnsValue}
-              onChange={(event) => {
-                setMaxTurnsDraft(event.target.value);
-                clearFieldError("maxTurns");
-              }}
-              placeholder="100"
-              aria-label={t("GLM max turns per prompt")}
-              aria-invalid={feedback?.field === "maxTurns" || undefined}
-              className={SETTINGS_INPUT_CLASS}
-            />
-            <span className={GLM_FIELD_HINT_CLASS}>{t("250 recommended for deep tasks.")}</span>
-          </label>
-          <label className="flex min-w-0 flex-col gap-1">
-            <span className={SETTINGS_FIELD_LABEL_CLASS}>{t("Max concurrent subagents")}</span>
-            <input
-              type="text"
-              inputMode="numeric"
-              disabled={blocked}
-              value={concurrencyValue}
-              onChange={(event) => {
-                setConcurrencyDraft(event.target.value);
-                clearFieldError("concurrency");
-              }}
-              placeholder="3"
-              aria-label={t("GLM max concurrent subagents")}
-              aria-invalid={feedback?.field === "concurrency" || undefined}
-              className={SETTINGS_INPUT_CLASS}
-            />
-            <span className={GLM_FIELD_HINT_CLASS}>
-              {t("Default 3; adjust to match your GLM Coding Plan concurrency (for example 3-6).")}
-            </span>
-          </label>
+          <SettingsTextField
+            label={t("Max output tokens")}
+            ariaLabel={t("GLM max output tokens")}
+            inputMode="numeric"
+            disabled={blocked}
+            value={maxTokensValue}
+            onChange={setMaxTokensDraft}
+            placeholder="32768"
+            hint={t(
+              "65536-98304 recommended for GLM-5.3/5.4; keep 32768 for glm-5-turbo (128K context).",
+            )}
+            {...fieldProps("maxTokens")}
+          />
+          <SettingsTextField
+            label={t("Max turns per prompt")}
+            ariaLabel={t("GLM max turns per prompt")}
+            inputMode="numeric"
+            disabled={blocked}
+            value={maxTurnsValue}
+            onChange={setMaxTurnsDraft}
+            placeholder="100"
+            hint={t("250 recommended for deep tasks.")}
+            {...fieldProps("maxTurns")}
+          />
+          <SettingsTextField
+            label={t("Max concurrent subagents")}
+            ariaLabel={t("GLM max concurrent subagents")}
+            inputMode="numeric"
+            disabled={blocked}
+            value={concurrencyValue}
+            onChange={setConcurrencyDraft}
+            placeholder="3"
+            hint={t(
+              "Default 3; adjust to match your GLM Coding Plan concurrency (for example 3-6).",
+            )}
+            {...fieldProps("concurrency")}
+          />
         </div>
 
         <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,180px)_auto] items-end gap-2">
-          <label className="flex min-w-0 flex-col gap-1">
-            <span className={SETTINGS_FIELD_LABEL_CLASS}>{t("Executable path")}</span>
-            <input
-              type="text"
-              disabled={blocked}
-              value={commandPathValue}
-              onChange={(event) => {
-                setPathDraft(event.target.value);
-                clearFieldError("path");
-              }}
-              placeholder={runsRegistryAgent ? t("ACP Registry agent") : DEFAULT_GLM_COMMAND_PATH}
-              aria-label={t("GLM executable path")}
-              aria-invalid={feedback?.field === "path" || undefined}
-              className={SETTINGS_INPUT_CLASS}
-            />
-          </label>
-
-          <label className="flex min-w-0 flex-col gap-1">
-            <span className={SETTINGS_FIELD_LABEL_CLASS}>{t("Extra args (optional)")}</span>
-            <input
-              type="text"
-              disabled={blocked}
-              value={commandArgsValue}
-              onChange={(event) => setArgsDraft(event.target.value)}
-              placeholder="--max-turns 250"
-              aria-label={t("GLM extra args")}
-              className={SETTINGS_INPUT_CLASS}
-            />
-          </label>
-
+          <SettingsTextField
+            label={t("Executable path")}
+            ariaLabel={t("GLM executable path")}
+            disabled={blocked}
+            value={commandPathValue}
+            onChange={setPathDraft}
+            placeholder={runsRegistryAgent ? t("ACP Registry agent") : DEFAULT_GLM_COMMAND_PATH}
+            {...fieldProps("path")}
+          />
+          <SettingsTextField
+            label={t("Extra args (optional)")}
+            ariaLabel={t("GLM extra args")}
+            disabled={blocked}
+            value={commandArgsValue}
+            onChange={setArgsDraft}
+            placeholder="--max-turns 250"
+          />
           <button type="submit" disabled={blocked} className={SETTINGS_BUTTON_CLASS}>
             {saving ? t("Testing...") : t("Save & Test")}
           </button>
@@ -1014,41 +1137,26 @@ export function GlmConfigControls({
       </form>
 
       {conflictDriver !== null ? (
-        <p
-          role="alert"
-          data-glm-conflict="true"
-          className="rounded-[var(--radius-control)] bg-[var(--status-needs-you-surface)] px-2.5 py-1.5 text-2xs text-[var(--status-needs-you)]"
-        >
-          {renderWithTwoSlots(
-            t(
-              "Instance ID {id} already belongs to the {driver} driver. Rename or remove that instance to configure GLM here.",
-              { id: "\u0001", driver: "\u0002" },
-            ),
-            <code className="font-mono">{glmId}</code>,
-            <code className="font-mono">{conflictDriver}</code>,
+        <DriverConflictAlert
+          provider="glm"
+          message={t(
+            "Instance ID {id} already belongs to the {driver} driver. Rename or remove that instance to configure GLM here.",
+            { id: "\u0001", driver: "\u0002" },
           )}
-        </p>
+          instanceId={glmId}
+          driver={conflictDriver}
+        />
       ) : null}
 
       {!hasSavedKey && conflictDriver === null && shouldShowGlmApiKeyHint(provider) ? (
-        <p className="rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-subtle)] px-2.5 py-1.5 text-2xs text-[var(--ink-secondary)]">
+        <SettingsHint>
           {t(
             "Paste Z_AI_API_KEY above, or set Z_AI_API_KEY (or ZAI_API_KEY) in the Hobotnica systemd user environment.",
           )}
-        </p>
+        </SettingsHint>
       ) : null}
     </ProviderInstanceConfigForm>
   );
-}
-
-interface DeepSeekConfigControlsProps {
-  readonly deepseekId: string;
-  readonly provider: WireProviderStatus | null;
-  readonly existingInstance: WireProviderInstanceConfig | undefined;
-  readonly settingsLoaded: boolean;
-  readonly conflictDriver: string | null;
-  readonly pending: boolean;
-  readonly onPendingChange: (pending: boolean) => void;
 }
 
 function isDeepSeekApiKeyVariable(variable: { readonly name: string }): boolean {
@@ -1063,9 +1171,8 @@ export function DeepSeekConfigControls({
   conflictDriver,
   pending,
   onPendingChange,
-}: DeepSeekConfigControlsProps) {
+}: ProviderConfigControlsProps & { readonly deepseekId: string }) {
   const t = useT("projects");
-  const { saving, feedback, setFeedback, save } = useProviderInstanceSave();
   const rawConfig = readProviderConfig(existingInstance?.config);
   const savedString = (key: string) => {
     const value = rawConfig[key];
@@ -1079,12 +1186,9 @@ export function DeepSeekConfigControls({
       : "";
   const savedUsagePatch = rawConfig.enableUsagePatchPlugin === true;
   const environment = existingInstance?.environment ?? [];
-  const savedKey = environment.find(isDeepSeekApiKeyVariable);
-  const hasSavedKey =
-    savedKey !== undefined &&
-    (savedKey.valueRedacted === true ||
-      savedKey.secret !== undefined ||
-      (savedKey.value ?? "").length > 0);
+  const hasSavedKey = environment.some(
+    (variable) => isDeepSeekApiKeyVariable(variable) && hasStoredValue(variable),
+  );
 
   const [apiKeyDraft, setApiKeyDraft] = useState("");
   const [binaryPathDraft, setBinaryPathDraft] = useState<string | null>(null);
@@ -1104,67 +1208,40 @@ export function DeepSeekConfigControls({
       usagePatchValue !== savedUsagePatch,
   );
   const showInstallHint = conflictDriver === null && (provider === null || !provider.installed);
-  const blocked = saving || pending || !settingsLoaded || conflictDriver !== null;
-
-  const persist = async (
-    config: Readonly<Record<string, unknown>>,
-    nextEnvironment: NonNullable<WireProviderInstanceConfig["environment"]>,
-    okRender: FeedbackRenderer,
-    resetDrafts: "all" | "apiKey",
-  ) => {
-    onPendingChange(true);
-    const savedOk = await save(
-      {
-        ...providerInstanceWriteOperation(existingInstance),
-        instanceId: deepseekId,
-        instance: {
-          ...existingInstance,
-          driver: existingInstance?.driver ?? provider?.driver ?? "deepseek",
-          displayName: existingInstance?.displayName ?? provider?.displayName ?? "DeepSeek",
-          enabled: existingInstance?.enabled ?? false,
-          config,
-          environment: nextEnvironment,
-        },
-      },
-      okRender,
-      { skipCheckOnWarningOrError: resetDrafts === "apiKey" },
-    );
-    onPendingChange(false);
-    if (!savedOk) return;
-    setApiKeyDraft("");
-    if (resetDrafts === "all") {
+  const { saving, feedback, persist, fail, fieldProps } = useProviderConfigPersist({
+    instanceId: deepseekId,
+    existingInstance,
+    defaults: {
+      driver: provider?.driver ?? "deepseek",
+      displayName: provider?.displayName ?? "DeepSeek",
+      enabled: false,
+    },
+    onPendingChange,
+    resetDrafts: (scope) => {
+      setApiKeyDraft("");
+      if (scope === "apiKey") return;
       setBinaryPathDraft(null);
       setHomePathDraft(null);
       setMaxSessionsDraft(null);
       setUsagePatchDraft(null);
-    }
-  };
+    },
+  });
+  const blocked = saving || pending || !settingsLoaded || conflictDriver !== null;
 
   const handleSave = async (event: FormEvent) => {
     event.preventDefault();
     if (blocked) return;
-    const maxSessionsText = maxSessionsValue.trim();
-    const maxSessions = maxSessionsText.length === 0 ? null : Number(maxSessionsText);
-    if (
-      maxSessions !== null &&
-      (!/^\d+$/.test(maxSessionsText) || maxSessions < 1 || maxSessions > 128)
-    ) {
-      setFeedback({
-        kind: "error",
-        field: "sessions",
-        render: (translate) => translate("Sessions per process must be a whole number 1-128."),
-      });
-      return;
+    const maxSessions = parseBoundedInteger(maxSessionsValue, 1, 128);
+    if (maxSessions === undefined) {
+      return fail("sessions", (translate) =>
+        translate("Sessions per process must be a whole number 1-128."),
+      );
     }
     const apiKey = apiKeyDraft.trim();
     if (REDACTED_SECRET_MARKER.test(apiKey)) {
-      setFeedback({
-        kind: "error",
-        field: "apiKey",
-        render: (translate) =>
-          translate("Paste the actual API key, not the saved key placeholder."),
-      });
-      return;
+      return fail("apiKey", (translate) =>
+        translate("Paste the actual API key, not the saved key placeholder."),
+      );
     }
     const config: Record<string, unknown> = { ...rawConfig };
     const setOrOmit = (key: string, value: string | number | boolean | null) => {
@@ -1203,78 +1280,47 @@ export function DeepSeekConfigControls({
   return (
     <ProviderInstanceConfigForm feedback={feedback}>
       <form noValidate onSubmit={(event) => void handleSave(event)} className="space-y-2">
-        <div className="flex items-end gap-2">
-          <label className="flex min-w-0 flex-1 flex-col gap-1">
-            <span className={SETTINGS_FIELD_LABEL_CLASS}>{DEEPSEEK_API_KEY_ENV}</span>
-            <input
-              type="password"
-              disabled={blocked}
-              autoComplete="off"
-              spellCheck={false}
-              value={apiKeyDraft}
-              onChange={(event) => {
-                setApiKeyDraft(event.target.value);
-                if (feedback?.field === "apiKey") setFeedback(null);
-              }}
-              placeholder={hasSavedKey ? t("Saved; enter a new key to replace") : "sk-..."}
-              aria-label={t("DeepSeek API key")}
-              aria-invalid={feedback?.field === "apiKey" || undefined}
-              className={SETTINGS_INPUT_CLASS}
-            />
-          </label>
-          {hasSavedKey ? (
-            <button
-              type="button"
-              disabled={blocked}
-              onClick={handleRemoveKey}
-              className={SETTINGS_BUTTON_CLASS}
-            >
-              {t("Remove key")}
-            </button>
-          ) : null}
-        </div>
+        <ApiKeyField
+          envName={DEEPSEEK_API_KEY_ENV}
+          ariaLabel={t("DeepSeek API key")}
+          value={apiKeyDraft}
+          onChange={setApiKeyDraft}
+          placeholder="sk-..."
+          disabled={blocked}
+          hasSavedKey={hasSavedKey}
+          onRemove={handleRemoveKey}
+          {...fieldProps("apiKey")}
+        />
         <div className="flex flex-wrap items-end gap-2">
-          <label className="flex min-w-0 flex-1 flex-col gap-1">
-            <span className={SETTINGS_FIELD_LABEL_CLASS}>{t("Binary path")}</span>
-            <input
-              type="text"
-              disabled={blocked}
-              value={binaryPathValue}
-              onChange={(event) => setBinaryPathDraft(event.target.value)}
-              placeholder={DEFAULT_PROVIDER_BINARY.deepseek}
-              aria-label={t("DeepSeek binary path")}
-              className={SETTINGS_INPUT_CLASS}
-            />
-          </label>
-          <label className="flex min-w-0 flex-1 flex-col gap-1">
-            <span className={SETTINGS_FIELD_LABEL_CLASS}>{t("DeepSeek home (optional)")}</span>
-            <input
-              type="text"
-              disabled={blocked}
-              value={homePathValue}
-              onChange={(event) => setHomePathDraft(event.target.value)}
-              placeholder={t("Private per-instance default")}
-              aria-label={t("DeepSeek home directory")}
-              className={SETTINGS_INPUT_CLASS}
-            />
-          </label>
-          <label className="flex w-24 flex-col gap-1">
-            <span className={SETTINGS_FIELD_LABEL_CLASS}>{t("Sessions/proc")}</span>
-            <input
-              type="text"
-              disabled={blocked}
-              inputMode="numeric"
-              value={maxSessionsValue}
-              onChange={(event) => {
-                setMaxSessionsDraft(event.target.value);
-                if (feedback?.field === "sessions") setFeedback(null);
-              }}
-              placeholder={String(DEEPSEEK_DEFAULT_MAX_SESSIONS)}
-              aria-label={t("DeepSeek sessions per process")}
-              aria-invalid={feedback?.field === "sessions" || undefined}
-              className={SETTINGS_INPUT_CLASS}
-            />
-          </label>
+          <SettingsTextField
+            className="min-w-0 flex-1"
+            label={t("Binary path")}
+            ariaLabel={t("DeepSeek binary path")}
+            disabled={blocked}
+            value={binaryPathValue}
+            onChange={setBinaryPathDraft}
+            placeholder={DEFAULT_PROVIDER_BINARY.deepseek}
+          />
+          <SettingsTextField
+            className="min-w-0 flex-1"
+            label={t("DeepSeek home (optional)")}
+            ariaLabel={t("DeepSeek home directory")}
+            disabled={blocked}
+            value={homePathValue}
+            onChange={setHomePathDraft}
+            placeholder={t("Private per-instance default")}
+          />
+          <SettingsTextField
+            className="w-24"
+            label={t("Sessions/proc")}
+            ariaLabel={t("DeepSeek sessions per process")}
+            inputMode="numeric"
+            disabled={blocked}
+            value={maxSessionsValue}
+            onChange={setMaxSessionsDraft}
+            placeholder={String(DEEPSEEK_DEFAULT_MAX_SESSIONS)}
+            {...fieldProps("sessions")}
+          />
         </div>
         <div className="flex items-center justify-between gap-2">
           <label className="flex min-w-0 cursor-pointer items-center gap-2 text-2xs text-[var(--ink-secondary)]">
@@ -1295,29 +1341,24 @@ export function DeepSeekConfigControls({
       </form>
 
       {conflictDriver !== null ? (
-        <p
-          role="alert"
-          data-deepseek-conflict="true"
-          className="rounded-[var(--radius-control)] bg-[var(--status-needs-you-surface)] px-2.5 py-1.5 text-2xs text-[var(--status-needs-you)]"
-        >
-          {renderWithTwoSlots(
-            t(
-              "Instance ID {id} already belongs to the {driver} driver. Rename or remove that instance to configure DeepSeek here.",
-              { id: "\u0001", driver: "\u0002" },
-            ),
-            <code className="font-mono">{deepseekId}</code>,
-            <code className="font-mono">{conflictDriver}</code>,
+        <DriverConflictAlert
+          provider="deepseek"
+          message={t(
+            "Instance ID {id} already belongs to the {driver} driver. Rename or remove that instance to configure DeepSeek here.",
+            { id: "\u0001", driver: "\u0002" },
           )}
-        </p>
+          instanceId={deepseekId}
+          driver={conflictDriver}
+        />
       ) : null}
 
       {showInstallHint ? (
-        <p className="rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-subtle)] px-2.5 py-1.5 text-2xs text-[var(--ink-secondary)]">
+        <SettingsHint>
           {renderWithSlot(
             t("Install the DeepSeek CLI: {command}", { command: "\0" }),
             <code className="font-mono text-[var(--ink-primary)]">{DEEPSEEK_INSTALL_COMMAND}</code>,
           )}
-        </p>
+        </SettingsHint>
       ) : null}
     </ProviderInstanceConfigForm>
   );

@@ -18,12 +18,6 @@ const BLOCKED_SLOT_COUNT = {
   other: "{count} слотова блокирано",
 };
 
-const SEAT_COUNT = {
-  one: "{count} место",
-  few: "{count} места",
-  other: "{count} места",
-};
-
 const ROOT_COUNT = {
   one: "{count} корен",
   few: "{count} корена",
@@ -93,7 +87,6 @@ const UNREPORTED_LIVE_SEAT = {
 export default {
   // Capacity posture, active-row scales, prepaid states, and next steps
   "{connected}/{total}": "{connected}/{total}",
-  "Resets now": "Ресетује се сада",
   "Resets in {time}": "Ресетује се за {time}",
   stale: "застарело",
   "USD balance": "USD стање",
@@ -115,7 +108,6 @@ export default {
     "Драјвер {driver} има {count} подешених инстанци; изаберите ID инстанце да избегнете нејасноћу.",
   "Next step": "Следећи корак",
   "Applicable allowance": "Примењива квота",
-  "Show all projects": "Прикажи све пројекте",
   "{provider} has a zero spending cap": "Ограничење потрошње за {provider} је нула",
   "{provider} {window} allowance is exhausted": "Квота за {provider} ({window}) је исцрпљена",
   "{provider} quota refresh failed": "Освежавање квоте за {provider} није успело",
@@ -162,9 +154,7 @@ export default {
   "Owner not loaded": "Власник није учитан",
   "Owner not resolved": "Власник није разрешен",
   Reported: "Пријављено",
-  Limited: "Ограничено",
   limited: "ограничено",
-  "Quota unknown": "Квота непозната",
   "Not authenticated": "Није пријављено",
   "Refresh failed": "Освежавање неуспешно",
   "Not reported by this CLI": "Овај CLI не пријављује квоту",
@@ -206,19 +196,13 @@ export default {
   // Health, failover, connection, and quota readout copy
   "CLI OK": "CLI у реду",
   "Needs Auth": "Потребна пријава",
-  Unavailable: "Недоступно",
   "Manual failover": "Ручно пребацивање",
   "Same-driver failover": "Пребацивање истог драјвера",
   "Cross-provider failover": "Пребацивање између провајдера",
-  Manual: "Ручно",
   "Same-driver": "Исти драјвер",
   "Cross-provider": "Између провајдера",
-  Live: "Уживо",
-  Connecting: "Повезивање",
   Reconnecting: "Поновно повезивање",
   "Signed out": "Одјављено",
-  Offline: "Ван мреже",
-  ready: "спремно",
   auth: "пријава",
   off: "искљ.",
   "{window} remaining": "Преостало за {window}",
@@ -234,8 +218,6 @@ export default {
   auto: "аутоматски",
   "auto accept edits": "аутоматско прихватање измена",
   "approval required": "потребно одобрење",
-  "Seat {index}": "Место {index}",
-  "Default model": "Подразумевани модел",
   "{slot} inherits the launching thread's provider": "{slot} наслеђује провајдера покретачке нити",
   "{slot} targets {provider}, which is not configured": "{slot} циља {provider}, који није подешен",
   "{slot} names driver {driver} without a single matching instance":
@@ -255,7 +237,6 @@ export default {
 
   // Grid header, capacity matrix, failover strip, routing matrix, and totals
   "Project scope": "Опсег пројекта",
-  Refresh: "Освежи",
   "Providers ready": "Провајдери спремни",
   "Active load": "Активно оптерећење",
   "Active seats": "Активна места",
@@ -290,15 +271,10 @@ export default {
   "+{count} idle provider": IDLE_PROVIDER_COUNT,
   "+{count} idle providers": IDLE_PROVIDER_COUNT,
   "Hide idle providers": "Сакриј неактивне провајдере",
-  draft: "нацрт",
   "{count} request in other projects · show all": REQUEST_ELSEWHERE,
   "{count} requests in other projects · show all": REQUEST_ELSEWHERE,
-  Seats: "Места",
-  Checks: "Провере",
   "Planned roster distribution": "Планирана расподела састава",
-  Projects: "Пројекти",
   Inspector: "Инспектор",
-  "Close inspector": "Затвори инспектор",
 
   // Empty and idle states
   "No provider CLIs reported": "Ниједан CLI провајдера није пријављен",
@@ -312,8 +288,6 @@ export default {
   "Add a seat to route it to a provider.": "Додајте место да бисте га усмерили на провајдера.",
 
   // Ports, statuses, and counts
-  "{count} seat": SEAT_COUNT,
-  "{count} seats": SEAT_COUNT,
   "{count} root": ROOT_COUNT,
   "{count} roots": ROOT_COUNT,
   "{count} thread": THREAD_COUNT,
@@ -333,11 +307,6 @@ export default {
     few: "{count} паузирана",
     other: "{count} паузираних",
   },
-  "{count} not loaded": {
-    one: "{count} није учитано",
-    few: "{count} нису учитана",
-    other: "{count} није учитано",
-  },
   "{count} pending": "{count} на чекању",
   "{count} limited": {
     one: "{count} ограничен",
@@ -347,18 +316,15 @@ export default {
   "{source}, {status}, {load}": "{source}, {status}, {load}",
   "not configured": "није подешено",
   "attribution unknown": "приписивање непознато",
-  "Not configured": "Није подешено",
   "Attribution unknown": "Приписивање непознато",
   "{mode} · hand off on HTTP 429 quota exhaustion":
     "{mode} · пребацивање при исцрпљивању квоте (HTTP 429)",
   "Model refresh failed: {reason}": "Освежавање модела није успело: {reason}",
-  Worktree: "Радно стабло",
   "Own worktree": "Сопствено радно стабло",
   "Shared checkout": "Заједничка радна копија",
   "Default isolation": "Подразумевана изолација",
   check: "провера",
   paused: "паузирано",
-  inferred: "претпостављено",
   "{title} · owner not loaded, so it cannot be opened":
     "{title} · власник није учитан, па се не може отворити",
   "Open {title} in Synapse": "Отвори {title} у Синапси",
@@ -396,7 +362,6 @@ export default {
   "Reported by a thread whose root is not loaded. It is not attached to a guessed root.":
     "Пријављено из нити чији корен није учитан. Није везано за претпостављени корен.",
   Recovery: "Опоравак",
-  "Quota limit": "Ограничење квоте",
   "Loading switch options": "Учитавање опција за пребацивање",
   "All live threads · {count}": "Све активне нити · {count}",
   "Role · {access}": "Улога · {access}",
@@ -447,7 +412,6 @@ export default {
   "Edit Roster": "Уреди састав",
   "Copy into a local roster with the same ID, which then overrides this one":
     "Копирај у локални састав са истим ID-јем, који затим замењује овај",
-  "Override locally": "Замени локално",
   "Roster workbench": "Радна табла састава",
   "{count} slot blocked": BLOCKED_SLOT_COUNT,
   "{count} slots blocked": BLOCKED_SLOT_COUNT,
@@ -464,22 +428,16 @@ export default {
   "A roster names a set of provider seats. Mention one of its keywords and the orchestrating agent can fan a wave out across them.":
     "Састав дефинише скуп места по провајдерима. Помените једну од његових кључних речи и оркестрациони агент може да покрене талас преко њих.",
   "Create First Roster": "Направи први састав",
-  "New roster": "Нови састав",
   "New roster · {name}": "Нови састав · {name}",
   "Editing {name}": "Уређивање: {name}",
-  "Saving...": "Чување...",
-  "Save roster": "Сачувај састав",
   "Local draft. The route preview shows it; nothing is saved or launched until you save.":
     "Локални нацрт. Преглед рута га приказује; ништа се не чува нити покреће док не сачувате.",
   "Discard unsaved roster edits": "Одбаци несачуване измене састава",
   "Discard unsaved roster edits?": "Одбацити несачуване измене састава?",
-  "Keep editing": "Настави уређивање",
-  Discard: "Одбаци",
 
   // Diagnostics drawer
   Diagnostics: "Дијагностика",
   "Show Diagnostics for {instance}": "Прикажи дијагностику за {instance}",
-  "Limits & routing": "Ограничења и усмеравање",
   "No reported issues": "Нема пријављених проблема",
   "{count} issue": ISSUE_COUNT,
   "{count} issues": ISSUE_COUNT,
@@ -487,9 +445,6 @@ export default {
   "Provider runtimes": "Извршавање провајдера",
   "{count} model refresh failed": MODEL_REFRESH_FAILED,
   "{count} model refreshes failed": MODEL_REFRESH_FAILED,
-  "Refreshing...": "Освежавање...",
-  "Refresh All": "Освежи све",
-  "Configure Providers": "Подеси провајдере",
   "Local runtime guard": "Заштита локалног окружења",
   "LOCAL RUNTIME GUARD": "ЗАШТИТА ЛОКАЛНОГ ОКРУЖЕЊА",
   ENDPOINT: "КРАЈЊА ТАЧКА",
@@ -527,7 +482,6 @@ export default {
   "systemd --user service": "systemd --user сервис",
   "Manual or dev run": "Ручно или развојно покретање",
   Measured: "Мерено",
-  Policy: "Политика",
   "Live probes": "Мерења уживо",
   "Enforced policies": "Примењене политике",
   "Cockpit build": "Интерфејс",
@@ -564,12 +518,10 @@ export default {
   "Planned seat to compare": "Планирано место за поређење",
   "Selected seat is no longer in this roster.": "Изабрано место више није у овом саставу.",
   "Current assignment": "Тренутна додела",
-  Current: "Тренутно",
   "Eligible alternatives": "Погодне алтернативе",
   "No eligible providers connected right now.": "Тренутно нема повезаних погодних провајдера.",
   "Unavailable providers": "Недоступни провајдери",
   "Connected · {ready}/{total}": "Повезано · {ready}/{total}",
-  Exhausted: "Исцрпљено",
   Stale: "Застарело",
   "Quota refresh failed": "Освежавање квоте неуспешно",
   "Zero balance": "Нулто стање",

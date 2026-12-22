@@ -15,7 +15,11 @@ import {
 import { copyWithFeedback, useCopyFeedback, useTimedFeedback } from "./useTimedFeedback.ts";
 import { useT, type Translator } from "../i18n/index.ts";
 
-import type { HighlightsEngine } from "../markdown/highlightBridge.ts";
+import {
+  sanitizeHtmlFailClosed,
+  splitHighlightedCodeLines,
+  useHighlightsEngine,
+} from "../markdown/highlightedCode.ts";
 import { splitMarkdownBlocks } from "../markdown/markdownBlocks.ts";
 import { createMarkdownSegmentCache } from "../markdown/markdownSegmentCache.ts";
 import {
@@ -409,11 +413,6 @@ function extractPreSegment(
   };
 }
 
-function sanitizeHtmlFailClosed(rawHtml: string): string {
-  const sanitize = getCachedMarkdownSanitizer();
-  return sanitize !== null ? sanitize(rawHtml) : escapeHtmlText(rawHtml);
-}
-
 function resanitizeSliceForParent(rawHtml: string, parentTag: string): string {
   // Re-sanitize each reassembled HTML slice as defense-in-depth against parser differentials.
   if (parentTag === "li" && typeof globalThis.DOMParser !== "undefined") {
@@ -731,86 +730,6 @@ function createBlockParser() {
   };
 }
 
-function splitHighlightedCodeLines(sanitizedPreHtml: string): ReadonlyArray<string> | null {
-  if (typeof globalThis.DOMParser === "undefined") return null;
-  const doc = new globalThis.DOMParser().parseFromString(sanitizedPreHtml, "text/html");
-  const codeEl = doc.body.querySelector("code");
-  if (!codeEl) return null;
-
-  const lines: string[] = [""];
-  const appendNode = (node: Node) => {
-    if (node.nodeType === 3) {
-      const parts = (node.textContent ?? "").split("\n");
-      for (let idx = 0; idx < parts.length; idx += 1) {
-        if (idx > 0) lines.push("");
-        lines[lines.length - 1] =
-          `${lines[lines.length - 1] ?? ""}${escapeHtmlText(parts[idx] ?? "")}`;
-      }
-      return;
-    }
-    if (node.nodeType === 1) {
-      const el = node as Element;
-      if (el.tagName.toLowerCase() === "span") {
-        const style = el.getAttribute("style");
-        const openTag = style ? `<span style="${escapeHtmlText(style)}">` : "<span>";
-        const parts = (el.textContent ?? "").split("\n");
-        for (let idx = 0; idx < parts.length; idx += 1) {
-          if (idx > 0) lines.push("");
-          const chunk = parts[idx] ?? "";
-          if (chunk.length > 0) {
-            lines[lines.length - 1] =
-              `${lines[lines.length - 1] ?? ""}${openTag}${escapeHtmlText(chunk)}</span>`;
-          }
-        }
-        return;
-      }
-      for (const child of Array.from(el.childNodes)) {
-        appendNode(child);
-      }
-    }
-  };
-
-  for (const child of Array.from(codeEl.childNodes)) {
-    appendNode(child);
-  }
-  return lines;
-}
-
-type HighlightBridgeModule = typeof import("../markdown/highlightBridge.ts");
-
-let cachedHighlightBridge: HighlightBridgeModule | null = null;
-let pendingHighlightEngine: Promise<HighlightsEngine> | null = null;
-
-function getLoadedHighlightsEngine(): HighlightsEngine | null {
-  return cachedHighlightBridge?.getCachedHighlightsEngine() ?? null;
-}
-
-function loadLazyHighlightsEngine(): Promise<HighlightsEngine> {
-  const existing = getLoadedHighlightsEngine();
-  if (existing !== null) {
-    return Promise.resolve(existing);
-  }
-  if (pendingHighlightEngine !== null) {
-    return pendingHighlightEngine;
-  }
-  const loading = (
-    cachedHighlightBridge !== null
-      ? Promise.resolve(cachedHighlightBridge)
-      : import("../markdown/highlightBridge.ts").then((mod) => {
-          cachedHighlightBridge = mod;
-          return mod;
-        })
-  )
-    .then((mod) => mod.loadHighlightsEngine())
-    .finally(() => {
-      if (pendingHighlightEngine === loading) {
-        pendingHighlightEngine = null;
-      }
-    });
-  pendingHighlightEngine = loading;
-  return loading;
-}
-
 function alignedTableText(table: HTMLTableElement): string {
   const widths: number[] = [];
   const rows = Array.from(table.rows, (row) =>
@@ -914,9 +833,7 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
 }) {
   const t = useT("timeline");
   const blockRef = useRef<HTMLDivElement | null>(null);
-  const [highlightsEngine, setHighlightsEngine] = useState<HighlightsEngine | null>(() =>
-    getLoadedHighlightsEngine(),
-  );
+  const activeEngine = useHighlightsEngine(!deferHighlight);
   const { copied, copy } = useCopyFeedback(1_600);
   const normalizedLang = language.trim().toLowerCase();
   const canPreview =
@@ -930,20 +847,6 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
   const [expanded, setExpanded] = useState(
     () => persistenceKey !== undefined && expandedCodeBlocks.has(persistenceKey),
   );
-
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- lazily loads highlightBridge and the WASM syntax highlighter for fenced code blocks on cold first mount
-  useEffect(() => {
-    if (deferHighlight || highlightsEngine !== null) return;
-    let cancelled = false;
-    void loadLazyHighlightsEngine()
-      .then((engine) => {
-        if (!cancelled) setHighlightsEngine(engine);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [deferHighlight, highlightsEngine]);
 
   const displayCode = useMemo(() => code.replace(/\n$/u, ""), [code]);
   const allLines = useMemo(() => displayCode.split("\n"), [displayCode]);
@@ -969,7 +872,6 @@ const HighlightedCodeBlock = memo(function HighlightedCodeBlock({
     [displayCode, isFolded, visibleLines],
   );
 
-  const activeEngine = deferHighlight ? null : (highlightsEngine ?? getLoadedHighlightsEngine());
   const highlightedHtml = useMemo(() => {
     if (activeEngine === null) return null;
     try {

@@ -16,19 +16,16 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
-  ArrowUpRight,
   Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   Copy,
   CornerDownRight,
-  ExternalLink,
   FileCode2,
   History,
   Layers,
   ListPlus,
-  MoreHorizontal,
   PanelLeft,
   Pin,
   RefreshCw,
@@ -48,7 +45,8 @@ import {
 } from "react";
 import { copyWithFeedback, useCopyFeedback, useTimedFeedback } from "./useTimedFeedback.ts";
 import { useT } from "../i18n/index.ts";
-import { pushEscapeLayer } from "../state/escapeLayers.ts";
+import type { ContextMenuItem } from "../state/contextMenu.ts";
+import { OverflowMenuButton } from "./OverflowMenuButton.tsx";
 
 import "../styles/cyber-hud.css";
 import "../styles/hud-rail.css";
@@ -144,8 +142,6 @@ const OP_GLYPH: Readonly<Record<WireSubagentWorkingSetEntry["op"], string>> = {
   search: "S",
 };
 const NOOP_OPEN_IMAGE = (_images: ReadonlyArray<LightboxImage>, _index: number) => undefined;
-const MENU_ITEM_CLASS =
-  "flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-control)] px-2.5 py-1.5 text-left text-2xs text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] focus:bg-[var(--surface-hover)]";
 const SEND_CTA_CLASS =
   "inline-flex h-7 min-w-7 gap-1 px-2 cursor-pointer items-center justify-center rounded-full bg-[var(--accent-primary)] text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:cursor-not-allowed disabled:bg-[var(--surface-active)] disabled:text-[var(--ink-muted)] disabled:shadow-none";
 
@@ -491,7 +487,6 @@ function LiveChildInspectorBody({
   const [promptExpanded, setPromptExpanded] = useState(false);
   const [planExpanded, setPlanExpanded] = useState(false);
   const [workingSetExpanded, setWorkingSetExpanded] = useState(false);
-  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [sentMessage, setSentMessage] = useState<{ threadId: string; messageId: string } | null>(
     null,
   );
@@ -507,9 +502,6 @@ function LiveChildInspectorBody({
     WireClaudeVilleFocusStatus | "copied_id" | "copied_diff"
   >(CV_FEEDBACK_DURATION_MS);
 
-  const moreMenuContainerRef = useRef<HTMLDivElement | null>(null);
-  const moreMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const moreMenuListRef = useRef<HTMLDivElement | null>(null);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const tape = useCockpitStore((state) => {
     const key = state.inspectedChild.target?.key;
@@ -523,25 +515,6 @@ function LiveChildInspectorBody({
     pendingSiblingFocusRef.current = false;
     inspectorRef?.current?.focus();
   }, [inspectorRef, pendingSiblingFocusRef]);
-
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- registers the open popover with the shared Escape layer stack and closes it on outside presses
-  useEffect(() => {
-    if (!moreMenuOpen) return;
-    const handlePointerDown = (event: PointerEvent) => {
-      const node = event.target as Node | null;
-      if (node && moreMenuContainerRef.current?.contains(node)) return;
-      setMoreMenuOpen(false);
-    };
-    const popEscapeLayer = pushEscapeLayer(() => {
-      setMoreMenuOpen(false);
-      moreMenuTriggerRef.current?.focus();
-    });
-    globalThis.document?.addEventListener("pointerdown", handlePointerDown);
-    return () => {
-      globalThis.document?.removeEventListener("pointerdown", handlePointerDown);
-      popEscapeLayer();
-    };
-  }, [moreMenuOpen]);
 
   const currentSiblingIndex = useMemo(() => {
     if (target === null) return -1;
@@ -1050,33 +1023,35 @@ function LiveChildInspectorBody({
     }
   };
 
-  const handleMoreMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const items = Array.from(
-      moreMenuListRef.current?.querySelectorAll<HTMLButtonElement>(
-        'button[role="menuitem"]:not(:disabled)',
-      ) ?? [],
-    );
-    if (items.length === 0) return;
-    const currentIdx = items.findIndex((item) => item === globalThis.document?.activeElement);
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      items[(currentIdx + 1 + items.length) % items.length]?.focus();
-    } else if (event.key === "ArrowUp") {
-      event.preventDefault();
-      items[(currentIdx - 1 + items.length) % items.length]?.focus();
-    } else if (event.key === "Home") {
-      event.preventDefault();
-      items[0]?.focus();
-    } else if (event.key === "End") {
-      event.preventDefault();
-      items[items.length - 1]?.focus();
-    }
-  };
+  const moreMenuItems: ReadonlyArray<ContextMenuItem> = [
+    ...(target.childThreadId !== null
+      ? [
+          {
+            kind: "action" as const,
+            id: "open-thread",
+            label: t("Open as full thread"),
+            onSelect: () => selectThread(target.childThreadId!),
+          },
+        ]
+      : []),
+    {
+      kind: "action",
+      id: "open-claudeville",
+      label: t("Open in ClaudeVille"),
+      disabled: cvBusy,
+      onSelect: () => void handleFocusClaudeVille(),
+    },
+    {
+      kind: "action",
+      id: "copy-subagent-id",
+      label: t("Copy subagent ID"),
+      onSelect: handleCopySubagentId,
+    },
+  ];
 
   const handleAsideKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if (isImeOrEditableKeyEvent(event)) return;
-    if (event.target instanceof Element && event.target.closest('[role="menu"]') !== null) return;
     if (siblingEntries.length < 2) return;
 
     if (event.key === "j") {
@@ -1238,73 +1213,12 @@ function LiveChildInspectorBody({
               </button>
             ) : null}
 
-            <div ref={moreMenuContainerRef} className="relative shrink-0">
-              <button
-                ref={moreMenuTriggerRef}
-                type="button"
-                aria-label={t("Inspector actions")}
-                aria-haspopup="menu"
-                aria-expanded={moreMenuOpen}
-                onClick={() => setMoreMenuOpen((prev) => !prev)}
-                className={`inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-control)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] ${
-                  moreMenuOpen
-                    ? "bg-[var(--surface-active)] text-[var(--ink-primary)]"
-                    : "text-[var(--ink-muted)]"
-                }`}
-              >
-                <MoreHorizontal className="h-3.5 w-3.5" />
-              </button>
-
-              {moreMenuOpen ? (
-                <div
-                  ref={moreMenuListRef}
-                  role="menu"
-                  aria-label={t("Subagent actions")}
-                  onKeyDown={handleMoreMenuKeyDown}
-                  className="absolute top-full right-0 z-30 mt-1 min-w-[188px] rounded-[var(--radius-card)] border border-[var(--hairline-strong)] bg-[var(--surface-popover)] p-1 shadow-[var(--shadow-popover)]"
-                >
-                  {target.childThreadId !== null ? (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setMoreMenuOpen(false);
-                        selectThread(target.childThreadId!);
-                      }}
-                      className={MENU_ITEM_CLASS}
-                    >
-                      <ArrowUpRight className="h-3 w-3 shrink-0 text-[var(--ink-secondary)]" />
-                      <span>{t("Open as full thread")}</span>
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    role="menuitem"
-                    disabled={cvBusy}
-                    onClick={() => {
-                      setMoreMenuOpen(false);
-                      void handleFocusClaudeVille();
-                    }}
-                    className={`${MENU_ITEM_CLASS} disabled:opacity-50`}
-                  >
-                    <ExternalLink className="h-3 w-3 shrink-0 text-[var(--ink-secondary)]" />
-                    <span>{t("Open in ClaudeVille")}</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMoreMenuOpen(false);
-                      handleCopySubagentId();
-                    }}
-                    className={MENU_ITEM_CLASS}
-                  >
-                    <Copy className="h-3 w-3 shrink-0 text-[var(--ink-secondary)]" />
-                    <span>{t("Copy subagent ID")}</span>
-                  </button>
-                </div>
-              ) : null}
-            </div>
+            <OverflowMenuButton
+              label={t("Inspector actions")}
+              menuLabel={t("Subagent actions")}
+              items={moreMenuItems}
+              className="size-7 hover:bg-[var(--surface-hover)]"
+            />
 
             <button
               type="button"

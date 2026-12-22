@@ -17,7 +17,6 @@ export default {
   "Cleaning transcript...": "Сређивање транскрипта...",
   "Recording limit reached": "Достигнуто је ограничење трајања снимка",
   "Dictated text inserted": "Диктирани текст је уметнут",
-  Undo: "Опозови",
   // ModelPicker
   "Select model": "Изабери модел",
   "Select provider and model": "Изабери провајдера и модел",
@@ -30,7 +29,6 @@ export default {
   High: "Високо",
   "Extra High": "Врло високо",
   Max: "Макс.",
-  Reasoning: "Расуђивање",
   "Service Tier": "Ниво услуге",
   "Fast Mode": "Брзи режим",
   Standard: "Стандардно",
@@ -45,7 +43,6 @@ export default {
   Ultrafast: "Ултрабрзо",
   Priority: "Приоритетно",
   "Reasoning effort": "Ниво расуђивања",
-  Effort: "Напор",
   "Thinking (option)": "Размишљање",
   "Thinking level": "Ниво размишљања",
   "Context Window": "Прозор контекста",
@@ -56,9 +53,7 @@ export default {
   // ModelPickerPopover
   "{label}: Disabled": "{label}: Искључено",
   "CLI not installed": "CLI није инсталиран",
-  Unavailable: "Недоступно",
   "Authentication required": "Потребна је пријава",
-  Warning: "Упозорење",
   "{provider} is disabled": "Провајдер {provider} је искључен",
   "Enable {provider} in Provider Settings to select models from this provider.":
     "Укључите {provider} у Подешавањима провајдера да бисте бирали моделе овог провајдера.",
@@ -79,7 +74,6 @@ export default {
   "Favorites ({count})": "Омиљени ({count})",
   "Search models...": "Претражи моделе...",
   "Search models": "Претражи моделе",
-  "Clear search": "Обриши претрагу",
   "Available models": "Доступни модели",
   "Open Provider Settings": "Отвори Подешавања провајдера",
   "No favorite models yet": "Још нема омиљених модела",
@@ -93,16 +87,10 @@ export default {
   Off: "Искљ.",
   "No configurable options for this model.": "Нема подесивих опција за овај модел.",
   "Interaction mode": "Режим рада",
-  Plan: "План",
   "Provider default": "Подразумевани модел провајдера",
   Active: "Активан",
   "Search results": "Резултати претраге",
   "{count} model": "{count} модел",
-  "{count} models": {
-    one: "{count} модел",
-    few: "{count} модела",
-    other: "{count} модела",
-  },
   "Usage limits": "Ограничења коришћења",
 
   // ContextBreakdownPopover
@@ -115,7 +103,6 @@ export default {
   Used: "Искоришћено",
   Input: "Улаз",
   Cached: "Кеширано",
-  Output: "Излаз",
   "Auto-compact": "Ауто-сажимање",
   "Last turn": "Последњи потез",
   "Cache read": "Читање кеша",
@@ -125,11 +112,6 @@ export default {
   "CACHE HOT · {countdown}": "ТОПАО КЕШ · {countdown}",
   "CACHE COLD": "ХЛАДАН КЕШ",
   "{count} run": "{count} покретање",
-  "{count} runs": {
-    one: "{count} покретање",
-    few: "{count} покретања",
-    other: "{count} покретања",
-  },
   "{tokens} tok": "{tokens} ток.",
   "{tokens} tok (partial)": "{tokens} ток. (делимично)",
   "{count} paused": {
@@ -205,11 +187,9 @@ export default {
   "Select a configured provider and model first.": "Прво изаберите подешеног провајдера и модел.",
   "Select an existing worktree or switch workspace strategy.":
     "Изаберите постојеће радно стабло или промените стратегију радног простора.",
-  "Project root": "Корен пројекта",
   "Worktree · {target}": "Радно стабло · {target}",
   "new branch": "нова грана",
   existing: "постојеће",
-  "Open navigation": "Отвори навигацију",
   "Open Attention Inbox ({count})": "Отвори сандуче за пажњу ({count})",
   "NEW MISSION": "НОВА МИСИЈА",
   "SCRATCH WORKSPACE": "ПРИВРЕМЕНИ ПРОСТОР",
@@ -229,7 +209,6 @@ export default {
   "Ask anything · / commands · paste or drop files":
     "Питајте било шта · / команде · налепите или превуците датотеке",
   "Workspace strategy": "Стратегија радног простора",
-  "New worktree": "Ново радно стабло",
   Existing: "Постојеће",
   "Base branch / ref": "Основна грана / референца",
   "(loading...)": "(учитавање...)",
@@ -242,12 +221,6 @@ export default {
   "Runs directly in": "Покреће се директно у",
   "project root": "корену пројекта",
   "Recent in {project}": "Недавно у {project}",
-  "Untitled thread": "Нит без наслова",
-  "Open {title} beside": "Отвори {title} поред",
-  Approval: "Одобрење",
-  Preparing: "Припрема",
-  Goal: "Циљ",
-  Limited: "Ограничено",
 
   // Composer
   "{provider} default": "Подразумевано за {provider}",
@@ -275,16 +248,6 @@ export default {
   "Working...": "Ради...",
 
   // Runtime modes & permissions pill
-  "Accept Edits": "Прихвати измене",
-  "Ask Always": "Увек питај",
-  "Run commands and edit files without approval prompts.":
-    "Покреће команде и уређује датотеке без упита за одобрење.",
-  "Approve routine edits and safe commands automatically.":
-    "Аутоматски одобрава рутинске измене и безбедне команде.",
-  "Auto-approve file edits while prompting before shell commands.":
-    "Аутоматски одобрава измене датотека. За команде у терминалу тражи потврду.",
-  "Require explicit approval before commands and file changes.":
-    "Захтева изричито одобрење пре команди и измена датотека.",
   Elevated: "Виша овлашћења",
   Balanced: "Уравнотежено",
   Scoped: "Ограничено",
@@ -300,11 +263,8 @@ export default {
   "Permissions mode": "Режим дозвола",
 
   // Composer dispatch actions, stop statuses & delivery receipts
-  Steer: "Усмери",
   Restart: "Рестарт",
   "Interrupt & restart": "Прекини и поново покрени",
-  Queue: "У ред",
-  "Stopping...": "Заустављање...",
   "Stop unconfirmed. Provider has not responded.":
     "Заустављање није потврђено. Провајдер није одговорио.",
   "Stopping... Waiting for provider.": "Заустављање... Чека се провајдер.",
@@ -345,11 +305,6 @@ export default {
   builtin: "уграђено",
   provider: "провајдер",
   "Team rosters": "Тимски састави",
-  "{count} seats": {
-    one: "{count} место",
-    few: "{count} места",
-    other: "{count} места",
-  },
   "{name} seats": "Места у саставу {name}",
   "Server is draining for restart. Messages you send now are queued for after restart.":
     "Сервер се припрема за поновно покретање. Поруке које сада пошаљете биће стављене на чекање.",
@@ -387,7 +342,6 @@ export default {
     few: "{count} места састава се шаљу уз ову поруку",
     other: "{count} места састава се шаље уз ову поруку",
   },
-  ROSTER: "САСТАВ",
   "{action} active run ({shortcut})": "{action} активно покретање ({shortcut})",
   "Queue message (Enter or {shortcut})": "Стави поруку у ред (Enter или {shortcut})",
   "Queue message (Enter)": "Стави поруку у ред (Enter)",

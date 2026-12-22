@@ -39,7 +39,6 @@ export default {
   "Failed to remove project.": "Уклањање пројекта није успело.",
   "All threads in this project (including archived and older threads) will be deleted and any running work will stop. Your project folder on disk is kept (clean thread worktrees may be cleaned up if worktree cleanup on delete is enabled).":
     "Све нити у овом пројекту (укључујући архивиране и старије нити) биће обрисане, а сваки активни рад биће заустављен. Фасцикла пројекта на диску остаје сачувана (чиста радна стабла нити могу бити уклоњена ако је укључено чишћење радних стабала при брисању).",
-  "Remove project {title}": "Уклони пројекат {title}",
   "Remove {title} from Hobotnica?": "Уклонити {title} из Хоботнице?",
   "Only the registration is removed from Hobotnica ({path}).":
     "Из Хоботнице се уклања само регистрација ({path}).",
@@ -47,7 +46,6 @@ export default {
   "Your project folder on disk is kept.": "Фасцикла пројекта на диску остаје сачувана.",
   "Removing...": "Уклањање...",
   "Remove project and threads": "Уклони пројекат и нити",
-  "Remove project": "Уклони пројекат",
 
   // GitHobotnicaDraftUI
   "Draft snippets from GitHobotnica": "Исечци нацрта из GitHobotnica",
@@ -58,7 +56,6 @@ export default {
   "Choose thread for GitHobotnica draft": "Изаберите нит за GitHobotnica нацрт",
   "Choose a thread to receive this draft:": "Изаберите нит за овај нацрт:",
   "From GitHobotnica: {title} ready in {thread}": "Из GitHobotnica: {title} спремно у {thread}",
-  "Open thread": "Отвори нит",
 
   // PanelErrorBoundary
   "{panelName} error": "Грешка: {panelName}",
@@ -71,24 +68,15 @@ export default {
   // PullRequestPill & PullRequestPopover
   Checkout: "Радна копија",
   Setup: "Припрема",
-  Checks: "Провере",
   Review: "Преглед",
   Merge: "Спајање",
-  failed: "неуспешно",
   "checking out": "преузимање",
   drifted: "одступило",
   "on branch": "на грани",
   "done with warnings": "завршено са упозорењима",
-  ready: "спремно",
-  running: "у току",
-  cancelled: "отказано",
   failing: "неуспешне",
-  pending: "на чекању",
   passing: "пролазе",
   "not reported": "нису пријављене",
-  merged: "спојен",
-  draft: "нацрт",
-  open: "отворен",
   closed: "затворен",
   approved: "одобрено",
   "changes requested": "тражене измене",
@@ -130,7 +118,6 @@ export default {
   required: "обавезно",
   "Open check {name}": "Отвори проверу {name}",
   "No checks reported.": "Нема пријављених провера.",
-  "Open in GitHobotnica": "Отвори у GitHobotnica",
   "Marking ready...": "Означавање спремним...",
   "Mark ready": "Означи као спремно",
   "Updating...": "Ажурирање...",
@@ -207,7 +194,6 @@ export default {
   "GLM executable path": "Путања извршне датотеке за GLM",
   "Extra args (optional)": "Додатни аргументи (опционо)",
   "GLM extra args": "Додатни аргументи за GLM",
-  "Testing...": "Тестирање...",
   "Save & Test": "Сачувај и тестирај",
   "Instance ID {id} already belongs to the {driver} driver. Rename or remove that instance to configure GLM here.":
     "ID инстанце {id} већ припада драјверу {driver}. Преименујте или уклоните ту инстанцу да бисте овде конфигурисали GLM.",
@@ -229,7 +215,6 @@ export default {
   "Enable DeepSeek usage patch plugin": "Укључи DeepSeek додатак за праћење потрошње",
   "Usage patch plugin (opt-in exact token accounting)":
     "Додатак за потрошњу (опционо прецизно бројање токена)",
-  "Saving...": "Чување...",
   "Instance ID {id} already belongs to the {driver} driver. Rename or remove that instance to configure DeepSeek here.":
     "ID инстанце {id} већ припада драјверу {driver}. Преименујте или уклоните ту инстанцу да бисте овде конфигурисали DeepSeek.",
   "Install the DeepSeek CLI: {command}": "Инсталирајте DeepSeek CLI: {command}",
@@ -237,13 +222,10 @@ export default {
   // AddProjectModal
   "Local folder": "Локална фасцикла",
   "GitHub repository": "GitHub репозиторијум",
-  Connecting: "Повезивање",
   "Counting objects": "Бројање објеката",
   "Receiving objects": "Пријем објеката",
   "Resolving deltas": "Разрешавање разлика",
   "Checking out files": "Преузимање датотека",
-  done: "готово",
-  completed: "завршено",
   "New project": "Нови пројекат",
   "Start a new Git repository from a name": "Покрените нови Git репозиторијум из назива",
   "Browse a folder on disk": "Прегледајте фасциклу на диску",
@@ -261,14 +243,11 @@ export default {
     "Затварањем се ово клонирање наставља у позадини.",
   "Clone failed.": "Клонирање није успело.",
   "Clone cancelled.": "Клонирање је отказано.",
-  Protocol: "Протокол",
-  Navigate: "Кретање",
   Select: "Изабери",
   Up: "Горе",
   Create: "Направи",
   "Look up": "Пронађи",
   Clone: "Клонирај",
-  "Add project": "Додај пројекат",
   "Cloning {repo} ({stage})": "Клонирање {repo} ({stage})",
   "Filter sources or paste path / URL / owner/repo...":
     "Филтрирајте изворе или налепите путању / URL / owner/repo...",

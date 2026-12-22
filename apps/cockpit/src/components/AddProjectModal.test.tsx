@@ -1301,4 +1301,68 @@ describe("AddProjectModal", () => {
     });
     expect(unsubscribeProjectClones).toHaveBeenCalledTimes(1);
   });
+
+  it("releases the clone stream when closed mid-clone and reacquires it on reopen", async () => {
+    const subscribeProjectClones = vi.fn();
+    const unsubscribeProjectClones = vi.fn();
+    const cancelProjectClone = vi.fn();
+    const pendingStart = createDeferred<never>();
+    const running: WireProjectCloneSnapshot = {
+      projectId: "proj-running",
+      remoteUrl: "https://github.com/acme/demo.git",
+      destinationPath: "/home/dev/projects/demo",
+      repository: null,
+      phase: "running",
+      stage: "receiving",
+      percent: 42,
+      detail: null,
+      error: null,
+      startedAt: T0,
+      endedAt: null,
+      sequence: 1,
+    };
+    useCockpitStore.setState({
+      subscribeProjectClones,
+      unsubscribeProjectClones,
+      cancelProjectClone,
+      startProjectClone: vi.fn().mockReturnValue(pendingStart.promise),
+    });
+
+    act(() => {
+      root.render(<AddProjectModal open onClose={vi.fn()} />);
+    });
+    act(() => {
+      Array.from(container.querySelectorAll<HTMLButtonElement>('[role="option"]'))
+        .find((btn) => btn.textContent?.includes("Git URL"))!
+        .click();
+    });
+    act(() => {
+      setInputValue(
+        container.querySelector<HTMLInputElement>("#add-project-git-url")!,
+        running.remoteUrl,
+      );
+    });
+    act(() => {
+      Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
+        .find((btn) => btn.textContent === "Clone")!
+        .click();
+    });
+    act(() => {
+      useCockpitStore.setState({ projectClonesById: { [running.projectId]: running } });
+    });
+
+    // Both the start request and the clone itself are still in flight.
+    act(() => {
+      root.render(<AddProjectModal open={false} onClose={vi.fn()} />);
+    });
+    expect(subscribeProjectClones).toHaveBeenCalledTimes(1);
+    expect(unsubscribeProjectClones).toHaveBeenCalledTimes(1);
+    expect(cancelProjectClone).not.toHaveBeenCalled();
+
+    act(() => {
+      root.render(<AddProjectModal open onClose={vi.fn()} />);
+    });
+    expect(subscribeProjectClones).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('[role="status"]')?.textContent).toContain(running.remoteUrl);
+  });
 });

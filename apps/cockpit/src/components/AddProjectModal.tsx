@@ -26,6 +26,7 @@ import {
   type FormEvent,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 
 import "../styles/kbd.css";
@@ -424,6 +425,83 @@ function AddProjectStepActions({
   );
 }
 
+function AddProjectStepError({ message }: { readonly message: string | null }) {
+  if (!message) return null;
+  return (
+    <p
+      role="alert"
+      className="rounded-[var(--radius-control)] border border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-3 py-1.5 text-xs text-[var(--status-failed)]"
+    >
+      {message}
+    </p>
+  );
+}
+
+/** A labelled text input of a step form; children sit to the right of the input. */
+function AddProjectField({
+  id,
+  label,
+  value,
+  onChange,
+  placeholder,
+  inputRef,
+  mono = true,
+  children,
+}: {
+  readonly id: string;
+  readonly label: string;
+  readonly value: string;
+  readonly onChange: (value: string) => void;
+  readonly placeholder: string;
+  readonly inputRef?: RefObject<HTMLInputElement | null>;
+  readonly mono?: boolean;
+  readonly children?: ReactNode;
+}) {
+  return (
+    <div className="space-y-1">
+      <label
+        htmlFor={id}
+        className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
+      >
+        {label}
+      </label>
+      <div className="flex items-center gap-2">
+        <input
+          id={id}
+          ref={inputRef}
+          type="text"
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          placeholder={placeholder}
+          className={`${mono ? "font-mono " : ""}min-w-0 flex-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none`}
+        />
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/** Ctrl/Cmd+Enter submits a step; Backspace outside a control goes back. */
+function handleStepKeyDown(
+  event: KeyboardEvent<HTMLDivElement>,
+  onSubmit: () => void,
+  onBack: () => void,
+): void {
+  if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+    event.preventDefault();
+    onSubmit();
+    return;
+  }
+  if (
+    event.key === "Backspace" &&
+    event.target instanceof HTMLElement &&
+    !event.target.closest("button, a, input, textarea, select")
+  ) {
+    event.preventDefault();
+    onBack();
+  }
+}
+
 function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDialogProps) {
   const t = useT("projects");
   const serverConfig = useCockpitStore((state) => state.serverConfig.config);
@@ -499,13 +577,11 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
   const requestSeqRef = useRef(0);
   const lookupSeqRef = useRef(0);
   const latestGithubInputRef = useRef("");
-  const subscribedClonesRef = useRef(false);
-  const startingCloneRef = useRef(false);
   const completedCloneHandledRef = useRef<string | null>(null);
 
   useRestoreFocus(true, sourcesInputRef);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- traps Tab, binds capture-phase Escape, and cleans up idle clone subscriptions on unmount
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- traps Tab, binds capture-phase Escape, and drops pending GitHub lookups on unmount
   useEffect(() => {
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
       if (isUnclaimedEscape(event)) {
@@ -520,17 +596,16 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
     return () => {
       globalThis.window?.removeEventListener("keydown", handleKeyDown, true);
       lookupSeqRef.current += 1;
-      if (subscribedClonesRef.current) {
-        subscribedClonesRef.current = false;
-        const clones = Object.values(useCockpitStore.getState().projectClonesById);
-        const anyRunning =
-          startingCloneRef.current || clones.some((snapshot) => snapshot.phase === "running");
-        if (!anyRunning) {
-          unsubscribeProjectClones();
-        }
-      }
     };
-  }, [onClose, unsubscribeProjectClones]);
+  }, [onClose]);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- holds the clone progress stream exactly while the dialog is mounted
+  useEffect(() => {
+    // Clones outlive the dialog on the server, and each subscription starts with a full snapshot,
+    // so a reopened dialog still shows the ones left running.
+    subscribeProjectClones();
+    return () => unsubscribeProjectClones();
+  }, [subscribeProjectClones, unsubscribeProjectClones]);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- focuses primary input whenever modal switches views
   useEffect(() => {
@@ -928,11 +1003,25 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
     }
   };
 
+  const inferCloneDest = (source: string) => {
+    if (cloneDestEdited) return;
+    const inferred = inferRepoNameFromRemote(source);
+    setCloneDestInput(inferred.length > 0 ? deriveDestinationForRepo(inferred) : "");
+  };
+
+  const leaveCloneStep = () => {
+    lookupSeqRef.current += 1;
+    setActiveCloneId(null);
+    setView("sources");
+  };
+
   const trimmedGithubInput = githubRepoInput.trim();
   const activeResolvedRepo =
     resolvedRepo !== null && resolvedRepo.forInput === trimmedGithubInput
       ? resolvedRepo.repo
       : null;
+  // A GitHub shorthand must resolve before it can be cloned; a raw URL needs no lookup.
+  const cloneSourceReady = view === "git-url" || activeResolvedRepo !== null;
 
   const handleLookupGithub = async () => {
     const trimmedRepo = githubRepoInput.trim();
@@ -980,38 +1069,29 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
       setCloneError({ kind: "missing-url" });
       return;
     }
-    const matchedGithubRepo =
-      resolvedRepo !== null && resolvedRepo.forInput === githubRepoInput.trim()
-        ? resolvedRepo.repo
-        : null;
-    if (mode === "github" && matchedGithubRepo === null) {
+    if (mode === "github" && activeResolvedRepo === null) {
       await handleLookupGithub();
       return;
     }
 
-    startingCloneRef.current = true;
     setStartingClone(true);
     setCloneError(null);
     completedCloneHandledRef.current = null;
-    if (!subscribedClonesRef.current) {
-      subscribedClonesRef.current = true;
-      subscribeProjectClones();
-    }
 
     const projectId = newClientId("proj");
     const createdAt = new Date().toISOString();
 
     try {
       const result =
-        mode === "github" && matchedGithubRepo !== null
+        mode === "github" && activeResolvedRepo !== null
           ? await startProjectClone({
               projectId,
               title:
-                inferRepoNameFromRemote(matchedGithubRepo.nameWithOwner) ||
+                inferRepoNameFromRemote(activeResolvedRepo.nameWithOwner) ||
                 inferFolderBasename(trimmedDest),
               createdAt,
               provider: "github",
-              repository: matchedGithubRepo.nameWithOwner,
+              repository: activeResolvedRepo.nameWithOwner,
               destinationPath: trimmedDest,
               protocol: cloneProtocol,
             })
@@ -1028,9 +1108,14 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
     } catch (error: unknown) {
       setCloneError({ kind: "external", message: errorMessageOf(error) });
     } finally {
-      startingCloneRef.current = false;
       setStartingClone(false);
     }
+  };
+
+  const submitCloneStep = (mode: "git-url" | "github") => {
+    void (mode === "github" && activeResolvedRepo === null
+      ? handleLookupGithub()
+      : handleStartClone(mode));
   };
 
   const handleCancelClone = async (cloneIdOverride?: string) => {
@@ -1069,6 +1154,25 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
       void handleStartClone(view);
     }
   };
+
+  const renderCloneRetryActions = () => (
+    <div className="flex items-center justify-end gap-2">
+      <button
+        type="button"
+        onClick={() => setActiveCloneId(null)}
+        className="cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+      >
+        {t("Edit")}
+      </button>
+      <button
+        type="button"
+        onClick={handleRetryClone}
+        className="cursor-pointer rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3 py-1 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)]"
+      >
+        {t("Retry")}
+      </button>
+    </div>
+  );
 
   const renderCloneProgress = (snapshot: WireProjectCloneSnapshot) => {
     const isRunning = snapshot.phase === "running";
@@ -1152,44 +1256,14 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                 <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 <span>{snapshot.error || t("Clone failed.")}</span>
               </div>
-              <div className="flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setActiveCloneId(null)}
-                  className="cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                >
-                  {t("Edit")}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleRetryClone}
-                  className="cursor-pointer rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3 py-1 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)]"
-                >
-                  {t("Retry")}
-                </button>
-              </div>
+              {renderCloneRetryActions()}
             </div>
           ) : null}
 
           {isCancelled ? (
             <div className="mt-3 flex items-center justify-between gap-2 text-xs text-[var(--ink-secondary)]">
               <span>{t("Clone cancelled.")}</span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setActiveCloneId(null)}
-                  className="cursor-pointer rounded-[var(--radius-control)] px-2.5 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                >
-                  {t("Edit")}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleRetryClone}
-                  className="cursor-pointer rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3 py-1 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)]"
-                >
-                  {t("Retry")}
-                </button>
-              </div>
+              {renderCloneRetryActions()}
             </div>
           ) : null}
         </div>
@@ -1398,21 +1472,13 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
       {view === "new" ? (
         <div
           className="flex min-h-0 flex-1 flex-col"
-          onKeyDown={(event) => {
-            if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
-              event.preventDefault();
-              void submitNewProject();
-              return;
-            }
-            if (
-              event.key === "Backspace" &&
-              event.target instanceof HTMLElement &&
-              !event.target.closest("button, a, input, textarea, select")
-            ) {
-              event.preventDefault();
-              setView("sources");
-            }
-          }}
+          onKeyDown={(event) =>
+            handleStepKeyDown(
+              event,
+              () => void submitNewProject(),
+              () => setView("sources"),
+            )
+          }
         >
           <AddProjectStepHeader onBack={() => setView("sources")} onClose={onClose}>
             <span className="text-sm font-semibold text-[var(--ink-primary)]">
@@ -1450,7 +1516,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                     onProjectCreated?.(newProjectWarning.projectId);
                     onClose();
                   }}
-                  className="cursor-pointer rounded-[var(--radius-control)] bg-[var(--accent-primary)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-primary-foreground)] shadow-[var(--shadow-cta)] transition-colors hover:bg-[var(--accent-primary-hover)]"
+                  className={STEP_CTA_CLASS}
                 >
                   {t("Done")}
                 </button>
@@ -1461,40 +1527,22 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
               onSubmit={handleNewProjectSubmit}
               className="min-h-0 flex-1 space-y-3.5 overflow-x-hidden overflow-y-auto p-4"
             >
-              <div className="space-y-1">
-                <label
-                  htmlFor="add-project-new-name"
-                  className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
-                >
-                  {t("Project name")}
-                </label>
-                <input
-                  id="add-project-new-name"
-                  ref={newNameInputRef}
-                  type="text"
-                  value={newProjectName}
-                  onChange={(event) => setNewProjectName(event.target.value)}
-                  placeholder="my-new-app"
-                  className="w-full rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label
-                  htmlFor="add-project-new-parent"
-                  className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
-                >
-                  {t("Parent directory")}
-                </label>
-                <input
-                  id="add-project-new-parent"
-                  type="text"
-                  value={newProjectParent}
-                  onChange={(event) => setNewProjectParent(event.target.value)}
-                  placeholder={defaultNewParent || "~/Projects"}
-                  className="w-full rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
-                />
-              </div>
+              <AddProjectField
+                id="add-project-new-name"
+                label={t("Project name")}
+                inputRef={newNameInputRef}
+                mono={false}
+                value={newProjectName}
+                onChange={setNewProjectName}
+                placeholder="my-new-app"
+              />
+              <AddProjectField
+                id="add-project-new-parent"
+                label={t("Parent directory")}
+                value={newProjectParent}
+                onChange={setNewProjectParent}
+                placeholder={defaultNewParent || "~/Projects"}
+              />
 
               <p className="rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3 py-2 text-2xs text-[var(--ink-secondary)]">
                 {renderWithSlot(
@@ -1505,14 +1553,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
                 )}
               </p>
 
-              {newProjectError ? (
-                <p
-                  role="alert"
-                  className="rounded-[var(--radius-control)] border border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-3 py-1.5 text-xs text-[var(--status-failed)]"
-                >
-                  {newProjectError}
-                </p>
-              ) : null}
+              <AddProjectStepError message={newProjectError} />
 
               <AddProjectStepActions onBack={() => setView("sources")}>
                 <button
@@ -1704,163 +1745,20 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
         </div>
       ) : null}
 
-      {view === "git-url" ? (
+      {view === "git-url" || view === "github" ? (
         <div
           className="flex min-h-0 flex-1 flex-col"
           onKeyDown={(event) => {
-            if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
-              event.preventDefault();
-              if (activeCloneSnapshot === null) {
-                void handleStartClone("git-url");
-              }
-              return;
-            }
-            if (
-              event.key === "Backspace" &&
-              event.target instanceof HTMLElement &&
-              !event.target.closest("button, a, input, textarea, select")
-            ) {
-              event.preventDefault();
-              setActiveCloneId(null);
-              setView("sources");
-            }
+            const submit = () => {
+              if (activeCloneSnapshot === null) submitCloneStep(view);
+            };
+            handleStepKeyDown(event, submit, leaveCloneStep);
           }}
         >
-          <AddProjectStepHeader
-            onBack={() => {
-              setActiveCloneId(null);
-              setView("sources");
-            }}
-            onClose={onClose}
-          >
-            <GitLogoIcon size={14} />
-            <span className="text-sm font-semibold text-[var(--ink-primary)]">Git URL</span>
-          </AddProjectStepHeader>
-
-          {activeCloneSnapshot !== null ? (
-            renderCloneProgress(activeCloneSnapshot)
-          ) : (
-            <form
-              onSubmit={(event) => {
-                event.preventDefault();
-                void handleStartClone("git-url");
-              }}
-              className="min-h-0 flex-1 space-y-3.5 overflow-x-hidden overflow-y-auto p-4"
-            >
-              <div className="space-y-1">
-                <label
-                  htmlFor="add-project-git-url"
-                  className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
-                >
-                  {t("Remote URL")}
-                </label>
-                <input
-                  id="add-project-git-url"
-                  ref={gitUrlInputRef}
-                  type="text"
-                  value={remoteUrlInput}
-                  onChange={(event) => {
-                    const nextUrl = event.target.value;
-                    setRemoteUrlInput(nextUrl);
-                    if (!cloneDestEdited) {
-                      const inferred = inferRepoNameFromRemote(nextUrl);
-                      setCloneDestInput(
-                        inferred.length > 0 ? deriveDestinationForRepo(inferred) : "",
-                      );
-                    }
-                  }}
-                  placeholder={t("https://github.com/org/repo.git or git@github.com:org/repo.git")}
-                  className="w-full rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label
-                  htmlFor="add-project-git-dest"
-                  className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
-                >
-                  {t("Destination directory")}
-                </label>
-                <input
-                  id="add-project-git-dest"
-                  type="text"
-                  value={cloneDestInput}
-                  onChange={(event) => {
-                    setCloneDestInput(event.target.value);
-                    setCloneDestEdited(true);
-                  }}
-                  placeholder={joinPathDisplay(defaultCloneBase, "repo")}
-                  className="w-full rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
-                />
-              </div>
-
-              {renderProtocolToggle()}
-
-              {cloneErrorMessage ? (
-                <p
-                  role="alert"
-                  className="rounded-[var(--radius-control)] border border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-3 py-1.5 text-xs text-[var(--status-failed)]"
-                >
-                  {cloneErrorMessage}
-                </p>
-              ) : null}
-
-              <AddProjectStepActions onBack={() => setView("sources")}>
-                <button
-                  type="submit"
-                  disabled={
-                    startingClone ||
-                    remoteUrlInput.trim().length === 0 ||
-                    cloneDestInput.trim().length === 0
-                  }
-                  className={STEP_CTA_CLASS}
-                >
-                  {startingClone ? t("Starting clone...") : t("Clone")}
-                </button>
-              </AddProjectStepActions>
-            </form>
-          )}
-        </div>
-      ) : null}
-
-      {view === "github" ? (
-        <div
-          className="flex min-h-0 flex-1 flex-col"
-          onKeyDown={(event) => {
-            if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
-              event.preventDefault();
-              if (activeCloneSnapshot === null) {
-                if (activeResolvedRepo === null) {
-                  void handleLookupGithub();
-                } else {
-                  void handleStartClone("github");
-                }
-              }
-              return;
-            }
-            if (
-              event.key === "Backspace" &&
-              event.target instanceof HTMLElement &&
-              !event.target.closest("button, a, input, textarea, select")
-            ) {
-              event.preventDefault();
-              lookupSeqRef.current += 1;
-              setActiveCloneId(null);
-              setView("sources");
-            }
-          }}
-        >
-          <AddProjectStepHeader
-            onBack={() => {
-              lookupSeqRef.current += 1;
-              setActiveCloneId(null);
-              setView("sources");
-            }}
-            onClose={onClose}
-          >
-            <GitHubLogoIcon size={14} colored />
+          <AddProjectStepHeader onBack={leaveCloneStep} onClose={onClose}>
+            {view === "github" ? <GitHubLogoIcon size={14} colored /> : <GitLogoIcon size={14} />}
             <span className="text-sm font-semibold text-[var(--ink-primary)]">
-              {t("GitHub repository")}
+              {view === "github" ? t("GitHub repository") : "Git URL"}
             </span>
           </AddProjectStepHeader>
 
@@ -1870,118 +1768,96 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
             <form
               onSubmit={(event) => {
                 event.preventDefault();
-                if (activeResolvedRepo === null) {
-                  void handleLookupGithub();
-                } else {
-                  void handleStartClone("github");
-                }
+                submitCloneStep(view);
               }}
               className="min-h-0 flex-1 space-y-3.5 overflow-x-hidden overflow-y-auto p-4"
             >
-              <div className="space-y-1">
-                <label
-                  htmlFor="add-project-github-repo"
-                  className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
+              {view === "github" ? (
+                <AddProjectField
+                  id="add-project-github-repo"
+                  label={t("Repository")}
+                  inputRef={githubInputRef}
+                  value={githubRepoInput}
+                  onChange={(nextRepo) => {
+                    latestGithubInputRef.current = nextRepo;
+                    lookupSeqRef.current += 1;
+                    setGithubRepoInput(nextRepo);
+                    setResolvedRepo(null);
+                    setLookingUpRepo(false);
+                    setCloneError(null);
+                    inferCloneDest(nextRepo);
+                  }}
+                  placeholder="owner/repo"
                 >
-                  {t("Repository")}
-                </label>
-                <div className="flex items-center gap-2">
-                  <input
-                    id="add-project-github-repo"
-                    ref={githubInputRef}
-                    type="text"
-                    value={githubRepoInput}
-                    onChange={(event) => {
-                      const nextRepo = event.target.value;
-                      latestGithubInputRef.current = nextRepo;
-                      lookupSeqRef.current += 1;
-                      setGithubRepoInput(nextRepo);
-                      setResolvedRepo(null);
-                      setLookingUpRepo(false);
-                      setCloneError(null);
-                      if (!cloneDestEdited) {
-                        const inferred = inferRepoNameFromRemote(nextRepo);
-                        setCloneDestInput(
-                          inferred.length > 0 ? deriveDestinationForRepo(inferred) : "",
-                        );
-                      }
-                    }}
-                    placeholder="owner/repo"
-                    className="min-w-0 flex-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
-                  />
                   <button
                     type="button"
-                    disabled={lookingUpRepo || githubRepoInput.trim().length === 0}
+                    disabled={lookingUpRepo || trimmedGithubInput.length === 0}
                     onClick={() => void handleLookupGithub()}
                     className="shrink-0 cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-secondary)] disabled:opacity-40"
                   >
                     {lookingUpRepo ? t("Looking up...") : t("Look up")}
                   </button>
-                </div>
-              </div>
+                </AddProjectField>
+              ) : (
+                <AddProjectField
+                  id="add-project-git-url"
+                  label={t("Remote URL")}
+                  inputRef={gitUrlInputRef}
+                  value={remoteUrlInput}
+                  onChange={(nextUrl) => {
+                    setRemoteUrlInput(nextUrl);
+                    inferCloneDest(nextUrl);
+                  }}
+                  placeholder={t("https://github.com/org/repo.git or git@github.com:org/repo.git")}
+                />
+              )}
 
-              {activeResolvedRepo !== null ? (
-                <div className="space-y-3">
-                  <div className="rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3 text-xs shadow-[var(--edge-light)]">
-                    <div className="flex items-center gap-2 font-semibold text-[var(--ink-primary)]">
-                      <GitHubLogoIcon size={14} colored />
-                      <span>{activeResolvedRepo.nameWithOwner}</span>
+              {view === "github" && activeResolvedRepo !== null ? (
+                <div className="rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3 text-xs shadow-[var(--edge-light)]">
+                  <div className="flex items-center gap-2 font-semibold text-[var(--ink-primary)]">
+                    <GitHubLogoIcon size={14} colored />
+                    <span>{activeResolvedRepo.nameWithOwner}</span>
+                  </div>
+                  <dl className="mt-2 space-y-1 font-mono text-2xs text-[var(--ink-secondary)]">
+                    <div className="flex items-center gap-2">
+                      <dt className="w-11 shrink-0 text-[var(--ink-muted)]">HTTPS</dt>
+                      <dd className="min-w-0 truncate">{activeResolvedRepo.url}</dd>
                     </div>
-                    <dl className="mt-2 space-y-1 font-mono text-2xs text-[var(--ink-secondary)]">
-                      <div className="flex items-center gap-2">
-                        <dt className="w-11 shrink-0 text-[var(--ink-muted)]">HTTPS</dt>
-                        <dd className="min-w-0 truncate">{activeResolvedRepo.url}</dd>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <dt className="w-11 shrink-0 text-[var(--ink-muted)]">SSH</dt>
-                        <dd className="min-w-0 truncate">{activeResolvedRepo.sshUrl}</dd>
-                      </div>
-                    </dl>
-                  </div>
-
-                  <div className="space-y-1">
-                    <label
-                      htmlFor="add-project-github-dest"
-                      className="block text-2xs font-semibold tracking-wider text-[var(--ink-muted)] uppercase"
-                    >
-                      {t("Destination directory")}
-                    </label>
-                    <input
-                      id="add-project-github-dest"
-                      type="text"
-                      value={cloneDestInput}
-                      onChange={(event) => {
-                        setCloneDestInput(event.target.value);
-                        setCloneDestEdited(true);
-                      }}
-                      placeholder={joinPathDisplay(defaultCloneBase, "repo")}
-                      className="w-full rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-canvas)] px-3 py-1.5 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--ring-focus)] focus:outline-none"
-                    />
-                  </div>
-
-                  {renderProtocolToggle()}
+                    <div className="flex items-center gap-2">
+                      <dt className="w-11 shrink-0 text-[var(--ink-muted)]">SSH</dt>
+                      <dd className="min-w-0 truncate">{activeResolvedRepo.sshUrl}</dd>
+                    </div>
+                  </dl>
                 </div>
               ) : null}
 
-              {cloneErrorMessage ? (
-                <p
-                  role="alert"
-                  className="rounded-[var(--radius-control)] border border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-3 py-1.5 text-xs text-[var(--status-failed)]"
-                >
-                  {cloneErrorMessage}
-                </p>
+              {cloneSourceReady ? (
+                <>
+                  <AddProjectField
+                    id={view === "github" ? "add-project-github-dest" : "add-project-git-dest"}
+                    label={t("Destination directory")}
+                    value={cloneDestInput}
+                    onChange={(nextDest) => {
+                      setCloneDestInput(nextDest);
+                      setCloneDestEdited(true);
+                    }}
+                    placeholder={joinPathDisplay(defaultCloneBase, "repo")}
+                  />
+                  {renderProtocolToggle()}
+                </>
               ) : null}
 
-              <AddProjectStepActions
-                onBack={() => {
-                  lookupSeqRef.current += 1;
-                  setView("sources");
-                }}
-              >
-                {activeResolvedRepo !== null ? (
+              <AddProjectStepError message={cloneErrorMessage} />
+
+              <AddProjectStepActions onBack={leaveCloneStep}>
+                {cloneSourceReady ? (
                   <button
                     type="submit"
-                    disabled={startingClone || cloneDestInput.trim().length === 0}
+                    disabled={
+                      startingClone ||
+                      cloneDestInput.trim().length === 0 ||
+                      (view === "git-url" && remoteUrlInput.trim().length === 0)
+                    }
                     className={STEP_CTA_CLASS}
                   >
                     {startingClone ? t("Starting clone...") : t("Clone")}

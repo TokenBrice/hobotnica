@@ -7,7 +7,9 @@ import type {
 import { mockResizeObserver } from "../testUtils/mockResizeObserver.ts";
 import { act } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { useContextMenuState } from "../state/contextMenu.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import { ContextMenu } from "./ContextMenu.tsx";
 import { resolveFocusTarget } from "../state/store/subagentsSlice.ts";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
 import { LiveChildInspector } from "./LiveChildInspector.tsx";
@@ -26,6 +28,11 @@ import {
   useCockpitTestRoot,
 } from "../testUtils/cockpitFixtures.ts";
 import type { Root } from "react-dom/client";
+
+function ContextMenuHost() {
+  const menu = useContextMenuState();
+  return menu ? <ContextMenu key={menu.id} menu={menu} /> : null;
+}
 
 describe("LiveChildInspector", () => {
   let container: HTMLDivElement;
@@ -887,7 +894,12 @@ describe("LiveChildInspector", () => {
     });
 
     act(() => {
-      root.render(<LiveChildInspector onBack={vi.fn()} backLabel="Fleet" />);
+      root.render(
+        <>
+          <LiveChildInspector onBack={vi.fn()} backLabel="Fleet" />
+          <ContextMenuHost />
+        </>,
+      );
     });
 
     // Accurate Completed pill + token telemetry + compact Sibling switcher (1/2) in 2 header bars.

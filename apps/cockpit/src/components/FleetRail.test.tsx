@@ -8,7 +8,9 @@ import { act } from "react";
 import type { Root } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { useContextMenuState } from "../state/contextMenu.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
+import { ContextMenu } from "./ContextMenu.tsx";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
 import { FleetRail } from "./FleetRail.tsx";
 import { groupFleetAgentsByWave, selectFleetAgentsForThread } from "../state/fleetReducer.ts";
@@ -27,6 +29,11 @@ import {
   useCockpitTestRoot,
   setWindowWidth,
 } from "../testUtils/cockpitFixtures.ts";
+
+function ContextMenuHost() {
+  const menu = useContextMenuState();
+  return menu ? <ContextMenu key={menu.id} menu={menu} /> : null;
+}
 
 const T0 = "2026-11-27T10:00:00.000Z";
 const T0_MS = Date.parse(T0);
@@ -579,7 +586,12 @@ describe("FleetRail waves, filters, and attention", () => {
     });
 
     act(() => {
-      root.render(<FleetRail threadId="thread-1" />);
+      root.render(
+        <>
+          <FleetRail threadId="thread-1" />
+          <ContextMenuHost />
+        </>,
+      );
     });
 
     // Reverse-chronological waves keep the older failure visible.
@@ -630,7 +642,7 @@ describe("FleetRail waves, filters, and attention", () => {
       menuTrigger!.click();
     });
     const openCvItem = Array.from(
-      claudeCard.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]'),
+      container.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]'),
     ).find((btn) => (btn.textContent ?? "").includes("Open in ClaudeVille"));
     expect(openCvItem).toBeDefined();
     await act(async () => {
@@ -910,7 +922,12 @@ describe("FleetRail waves, filters, and attention", () => {
     });
 
     act(() => {
-      root.render(<FleetRail threadId="thread-fleet" />);
+      root.render(
+        <>
+          <FleetRail threadId="thread-fleet" />
+          <ContextMenuHost />
+        </>,
+      );
     });
 
     // Header says Fleet; the approval surfaces inline on its row (no duplicate Attention banner).
@@ -935,7 +952,7 @@ describe("FleetRail waves, filters, and attention", () => {
       menuBtn.click();
     });
     const openThreadItem = Array.from(
-      approverRow.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]'),
+      container.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]'),
     ).find((btn) => (btn.textContent ?? "").includes("Open as full thread"));
     expect(openThreadItem).toBeDefined();
     act(() => {
