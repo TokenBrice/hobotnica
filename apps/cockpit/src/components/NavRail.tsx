@@ -424,7 +424,7 @@ function InlineTitleRenameForm({
         onFocus={(event) => event.currentTarget.select()}
         onBlur={(event) => commit(event.currentTarget.value)}
         onKeyDown={(event) => {
-          if (event.key === "Escape") {
+          if (event.key === "Escape" && !isImeKeyEvent(event)) {
             event.preventDefault();
             event.stopPropagation();
             onEnd();
@@ -1987,6 +1987,7 @@ export const NavRail = memo(function NavRail({
     null;
 
   const handleSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (isImeKeyEvent(event)) return;
     if (event.key === "Escape") {
       if (query.length > 0) {
         event.preventDefault();

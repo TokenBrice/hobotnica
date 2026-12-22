@@ -41,14 +41,17 @@ import {
   Waves,
 } from "lucide-react";
 import {
+  useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ComponentType,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 
 import { useT, type Translator } from "../i18n/index.ts";
@@ -144,6 +147,8 @@ export interface CommandPaletteProps {
   readonly onStartDraft: (projectId?: string | null) => void;
   readonly onOpenModelPicker?: (() => void) | undefined;
   readonly workspaceActions?: PaletteWorkspaceActions | undefined;
+  /** Registered with App's Escape arbiter to cancel an armed confirmation before the palette closes. */
+  readonly disarmRef?: RefObject<(() => void) | null> | undefined;
 }
 
 type RosterLaunchState =
@@ -537,6 +542,7 @@ export function CommandPalette({
   onStartDraft,
   onOpenModelPicker,
   workspaceActions,
+  disarmRef,
 }: CommandPaletteProps) {
   const t = useT("palette");
   const shell = useCockpitStore((state) => state.shell);
@@ -1326,10 +1332,19 @@ export function CommandPalette({
     inputRef.current?.focus();
   };
 
-  const cancelArmedStop = () => {
+  const cancelArmedStop = useCallback(() => {
     setArmedStop(null);
     inputRef.current?.focus();
-  };
+  }, []);
+  const confirmationArmed = armedEntry !== undefined;
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- exposes confirmation dismissal to App's capture-phase Escape arbiter
+  useLayoutEffect(() => {
+    if (disarmRef === undefined || !confirmationArmed) return;
+    disarmRef.current = cancelArmedStop;
+    return () => {
+      disarmRef.current = null;
+    };
+  }, [cancelArmedStop, confirmationArmed, disarmRef]);
 
   const moveSelection = (delta: 1 | -1) => {
     if (allEntries.length === 0) return;

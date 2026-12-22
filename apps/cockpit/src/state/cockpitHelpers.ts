@@ -152,6 +152,21 @@ export function parseMarkdownLinkTarget(
     return { kind: "ignore" };
   }
 
+  // Mirrors parseThreadLinkHref in packages/shared/src/threadLinks.ts, which needs the Effect runtime.
+  const hosted = /^https:\/\/app\.hobotnica\.local\/threads\/[\w%-]+\/([\w%-]+)$/u.exec(href);
+  if (hosted) {
+    try {
+      const threadId = decodeURIComponent(hosted[1]!).trim();
+      if (threadId.length > 0) return { kind: "thread", threadId };
+    } catch {
+      // A malformed escape is not a thread link; open it as the web URL it is.
+    }
+  }
+  // Versioned links carry the id as written: ids can hold percent escapes of their own.
+  const versioned = /^hobotnica-thread:\/\/(?:v1|v2\/[^/]+)\/(.+)$/iu.exec(href);
+  if (versioned) return { kind: "thread", threadId: versioned[1]! };
+  if (/^hobotnica-thread:\/\/v[12](?:\/|$)/iu.test(href)) return { kind: "ignore" };
+
   if (/^hobotnica-thread:\/\//i.test(href)) {
     const withoutScheme = href.replace(/^hobotnica-thread:\/\//i, "");
     const rawSegment = withoutScheme.split(/[/?#]/u)[0] ?? "";

@@ -135,7 +135,9 @@ Escape handling is one arbiter, `arbitrateEscape`, defined inline in
 [`App.tsx`](../../apps/cockpit/src/App.tsx). A capture-phase window listener registered once at mount
 closes only the topmost overlay, a bubble-phase listener runs the panel cascade, and Escape forwarded
 from a focused render frame goes through the same order. New overlays join the arbiter's order
-instead of adding their own window Escape listener. Enforced by
+instead of adding their own window Escape listener. Component-local popovers register with
+[`pushEscapeLayer`](../../apps/cockpit/src/state/escapeLayers.ts); the arbiter closes them newest
+first, beneath its modals and above the panel cascade. Enforced by
 [`AppEscapeArbiter.test.tsx`](../../apps/cockpit/src/AppEscapeArbiter.test.tsx).
 
 ## HTML renders and local media

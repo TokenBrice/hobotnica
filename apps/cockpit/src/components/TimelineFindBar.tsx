@@ -19,6 +19,7 @@ import {
 } from "react";
 
 import { useT } from "../i18n/index.ts";
+import { isImeKeyEvent } from "../state/cockpitHelpers.ts";
 import { formatClock } from "./threadChanges.ts";
 
 export interface TimelineFindBarProps {
@@ -196,6 +197,7 @@ export const TimelineFindBar = memo(function TimelineFindBar({
   };
 
   const handleInputKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (isImeKeyEvent(event)) return;
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();

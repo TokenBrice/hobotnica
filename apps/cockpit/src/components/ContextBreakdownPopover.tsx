@@ -3,6 +3,7 @@ import { useEffect, useRef, type RefObject } from "react";
 
 import "../styles/hud-header.css";
 import { useT, type Translator } from "../i18n/index.ts";
+import { pushEscapeLayer } from "../state/escapeLayers.ts";
 import { formatCompactTokens } from "../state/cockpitHelpers.ts";
 import { formatDurationMs, useSharedClock } from "../state/elapsedTimer.ts";
 import type { ThreadContextWindowUsage } from "../state/threadSync.ts";
@@ -180,6 +181,7 @@ export function ContextBreakdownPopover({
   const nowMs = useSharedClock(cacheTracked, 1_000, cacheTracked ? cacheExpiresMs : undefined);
   const cacheWarm = cacheTracked && cacheExpiresMs > nowMs;
 
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- registers the open popover with the shared Escape layer stack and closes it on outside presses
   useEffect(() => {
     const handleMouseDown = (event: MouseEvent) => {
       const target = event.target as Node | null;
@@ -188,17 +190,11 @@ export function ContextBreakdownPopover({
       if (containerRef?.current?.contains(target)) return;
       onClose();
     };
-    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      onClose({ restoreFocus: true });
-    };
+    const popEscapeLayer = pushEscapeLayer(() => onClose({ restoreFocus: true }));
     globalThis.document?.addEventListener("mousedown", handleMouseDown);
-    globalThis.window?.addEventListener("keydown", handleKeyDown, true);
     return () => {
       globalThis.document?.removeEventListener("mousedown", handleMouseDown);
-      globalThis.window?.removeEventListener("keydown", handleKeyDown, true);
+      popEscapeLayer();
     };
   }, [containerRef, onClose]);
 

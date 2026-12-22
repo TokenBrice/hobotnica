@@ -763,6 +763,79 @@ describe("rpcClient", () => {
     client.close();
   });
 
+  function trackedClient(options: { readonly failFactoryOnce?: boolean } = {}) {
+    const sockets: FakeWebSocket[] = [];
+    let failFactory = options.failFactoryOnce === true;
+    const client = new CockpitRpcClient({
+      url: "ws://127.0.0.1:13873/ws?orchestrationProtocol=2",
+      webSocketFactory: (url) => {
+        if (failFactory) {
+          failFactory = false;
+          throw new DOMException("Blocked", "SecurityError");
+        }
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      reconnectJitterRatio: 0,
+    });
+    return { client, sockets };
+  }
+
+  it("fails in-flight calls and streams when connect() replaces a closing socket", async () => {
+    const { client, sockets } = trackedClient();
+    client.connect();
+    const first = sockets[0]!;
+    first.open();
+    const call = client.callUnary("projects.ensureScratch", {}, { timeoutMs: 0 });
+    const onError = vi.fn();
+    client.subscribe("orchestration.subscribeShell", {}, { onValue: vi.fn(), onError });
+
+    // The browser entered CLOSING, but its close event has not arrived.
+    first.readyState = 2;
+    client.connect();
+    await expect(call).rejects.toMatchObject({ kind: "disconnected", retryable: true });
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ kind: "disconnected", retryable: true }),
+    );
+    expect(sockets).toHaveLength(2);
+    client.close();
+    expect(onError).toHaveBeenCalledOnce();
+  });
+
+  it("schedules a reconnect when the WebSocket factory throws", () => {
+    const { client, sockets } = trackedClient({ failFactoryOnce: true });
+    expect(() => client.connect()).not.toThrow();
+    expect(client.connectionState).toBe("reconnecting");
+    expect(sockets).toHaveLength(0);
+    vi.advanceTimersByTime(250);
+    sockets[0]!.open();
+    expect(client.connectionState).toBe("connected");
+    client.close();
+  });
+
+  it("keeps backing off from a server that accepts then closes, and resets after a served frame", () => {
+    const { client, sockets } = trackedClient();
+    client.connect();
+    for (const [index, delayMs] of [250, 500, 1_000, 2_000, 4_000, 5_000].entries()) {
+      sockets[index]!.open();
+      sockets[index]!.dropConnection(1011, "Restarting");
+      vi.advanceTimersByTime(delayMs - 1);
+      expect(sockets).toHaveLength(index + 1);
+      vi.advanceTimersByTime(1);
+      expect(sockets).toHaveLength(index + 2);
+    }
+
+    const healthy = sockets.at(-1)!;
+    healthy.open();
+    healthy.receiveJson({ _tag: "Pong" });
+    healthy.dropConnection(1011, "Restarting");
+    const count = sockets.length;
+    vi.advanceTimersByTime(250);
+    expect(sockets).toHaveLength(count + 1);
+    client.close();
+  });
+
   it("preserves strict v1 -> v2 -> Ack -> onEnd ordering for batched async Chunk followed by Exit", async () => {
     const sockets: FakeWebSocket[] = [];
     const client = new CockpitRpcClient({

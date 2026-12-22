@@ -15,6 +15,7 @@ import {
 } from "react";
 
 import { useT } from "../i18n/index.ts";
+import { pushEscapeLayer } from "../state/escapeLayers.ts";
 import { useViewportClampX } from "../state/useViewportClampX.ts";
 import { ProjectFavicon } from "./ProjectFavicon.tsx";
 
@@ -188,6 +189,7 @@ export function ProjectSwitcher({
     setOpen(true);
   }, [computeDefaultIndex, mode, selectableProjects]);
 
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- registers the open popover with the shared Escape layer stack and closes it on outside presses
   useEffect(() => {
     if (!open) return;
     searchInputRef.current?.focus();
@@ -196,18 +198,11 @@ export function ProjectSwitcher({
         closePopover();
       }
     };
-    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        closePopover({ restoreFocus: true });
-      }
-    };
+    const popEscapeLayer = pushEscapeLayer(() => closePopover({ restoreFocus: true }));
     globalThis.document?.addEventListener("mousedown", handlePointerDown);
-    globalThis.window?.addEventListener("keydown", handleKeyDown, true);
     return () => {
       globalThis.document?.removeEventListener("mousedown", handlePointerDown);
-      globalThis.window?.removeEventListener("keydown", handleKeyDown, true);
+      popEscapeLayer();
     };
   }, [closePopover, open]);
 

@@ -461,6 +461,36 @@ type ToolHydrateError =
   | { readonly kind: "failed" }
   | { readonly kind: "raw"; readonly message: string };
 
+function toHydrateError(error: unknown): ToolHydrateError {
+  return error instanceof Error ? { kind: "raw", message: error.message } : { kind: "failed" };
+}
+
+function HydrateErrorNotice({
+  message,
+  onRetry,
+}: {
+  readonly message: string;
+  readonly onRetry: () => void;
+}) {
+  const t = useT("timeline");
+  return (
+    <div
+      role="alert"
+      className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] bg-[var(--status-failed-surface)]/40 px-2.5 py-1.5 text-2xs text-[var(--status-failed)]"
+    >
+      <span className="truncate">{message}</span>
+      <button
+        type="button"
+        onClick={onRetry}
+        className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2 py-0.5 text-2xs text-[var(--ink-primary)]"
+      >
+        <RefreshCw className="h-3 w-3" />
+        {t("Retry")}
+      </button>
+    </div>
+  );
+}
+
 function DynamicToolExpanded({
   threadId,
   item,
@@ -489,9 +519,7 @@ function DynamicToolExpanded({
       })
       .catch((error: unknown) => {
         if (tokenRef.current === token) {
-          setHydrateError(
-            error instanceof Error ? { kind: "raw", message: error.message } : { kind: "failed" },
-          );
+          setHydrateError(toHydrateError(error));
           setHydratedOnce(true);
         }
       });
@@ -551,28 +579,16 @@ function DynamicToolExpanded({
       {hydrating && !formattedOutput ? (
         <p className="font-mono text-2xs text-[var(--ink-muted)]">{t("Loading tool output...")}</p>
       ) : hydrateError !== null && !formattedOutput ? (
-        <div
-          role="alert"
-          className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] bg-[var(--status-failed-surface)]/40 px-2.5 py-1.5 text-2xs text-[var(--status-failed)]"
-        >
-          <span className="truncate">
-            {hydrateError.kind === "failed"
-              ? t("Failed to load tool output")
-              : hydrateError.message}
-          </span>
-          <button
-            type="button"
-            onClick={() => {
-              setHydrateError(null);
-              setHydratedOnce(false);
-              requestHydration();
-            }}
-            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--hairline-strong)] bg-[var(--surface-elevated)] px-2 py-0.5 text-2xs text-[var(--ink-primary)]"
-          >
-            <RefreshCw className="h-3 w-3" />
-            {t("Retry")}
-          </button>
-        </div>
+        <HydrateErrorNotice
+          message={
+            hydrateError.kind === "failed" ? t("Failed to load tool output") : hydrateError.message
+          }
+          onRetry={() => {
+            setHydrateError(null);
+            setHydratedOnce(false);
+            requestHydration();
+          }}
+        />
       ) : formattedOutput ? (
         <div
           className={
@@ -675,6 +691,59 @@ function SubagentExpanded({
   );
 }
 
+type FileDiffPayload = Pick<WireOrchestrationV2FileChangeTurnItem, "diffStr" | "oldStr" | "newStr">;
+
+function hasDiffPayload(payload: FileDiffPayload | null): payload is FileDiffPayload {
+  return Boolean(payload?.diffStr || payload?.oldStr || payload?.newStr);
+}
+
+interface FileDiffFetch {
+  readonly updatedAt: string;
+  readonly payload: FileDiffPayload | null;
+  readonly error: ToolHydrateError | null;
+}
+
+/** The wire projection omits the bodies of file changes, so an expanded row fetches its own. */
+function useFileDiff(item: WireOrchestrationV2FileChangeTurnItem) {
+  const getTurnItem = useCockpitStore((state) => state.getTurnItem);
+  const [fetched, setFetched] = useState<FileDiffFetch | null>(null);
+  const tokenRef = useRef(0);
+  const { id, threadId, updatedAt } = item;
+  const omitted = !hasDiffPayload(item);
+
+  const request = useCallback(() => {
+    const token = ++tokenRef.current;
+    const settle = (payload: FileDiffPayload | null, error: ToolHydrateError | null) => {
+      if (tokenRef.current === token) setFetched({ updatedAt, payload, error });
+    };
+    void getTurnItem(threadId, id).then(
+      (result) => settle(result.item?.type === "file_change" ? result.item : null, null),
+      (error: unknown) => settle(null, toHydrateError(error)),
+    );
+  }, [getTurnItem, id, threadId, updatedAt]);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- fetches the omitted diff on demand when expanded, and again when the change is revised
+  useEffect(() => {
+    if (!omitted) return;
+    request();
+    return () => {
+      tokenRef.current += 1;
+    };
+  }, [omitted, request]);
+
+  // A superseded diff stays up until its replacement settles, so a running edit does not flicker.
+  const payload = omitted ? (fetched?.payload ?? null) : item;
+  return {
+    payload: hasDiffPayload(payload) ? payload : null,
+    loading: omitted && fetched?.updatedAt !== updatedAt,
+    error: omitted ? (fetched?.error ?? null) : null,
+    retry: () => {
+      setFetched(null);
+      request();
+    },
+  };
+}
+
 function FileChangeExpanded({
   item,
   projectRoot,
@@ -708,13 +777,18 @@ function FileChangeExpanded({
     });
   }, [item.changes, item.fileName, projectRoot, relMainPath]);
 
-  const hasDiffPayload = Boolean(item.diffStr || item.oldStr || item.newStr);
+  const diff = useFileDiff(item);
+  const diffLoading = (
+    <div className="rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3 py-2 font-mono text-2xs text-[var(--ink-muted)]">
+      {t("Loading diff...")}
+    </div>
+  );
 
   return (
     <div className="mt-1 ml-7 space-y-2 text-xs">
-      {!hasDiffPayload || extraChanges.length > 0 ? (
+      {diff.payload === null || extraChanges.length > 0 ? (
         <div className="flex flex-wrap items-center gap-1.5 rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-2.5 py-2">
-          {!hasDiffPayload ? (
+          {diff.payload === null ? (
             <button
               type="button"
               onClick={() => openPath(item.fileName)}
@@ -744,24 +818,25 @@ function FileChangeExpanded({
         </div>
       ) : null}
 
-      {hasDiffPayload ? (
+      {diff.payload !== null ? (
         <PanelErrorBoundary panelName={t("Diff View")} inline={true}>
-          <Suspense
-            fallback={
-              <div className="rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] px-3 py-2 font-mono text-2xs text-[var(--ink-muted)]">
-                {t("Loading diff...")}
-              </div>
-            }
-          >
+          <Suspense fallback={diffLoading}>
             <UnifiedDiffView
-              diffStr={item.diffStr}
-              oldStr={item.oldStr}
-              newStr={item.newStr}
+              diffStr={diff.payload.diffStr}
+              oldStr={diff.payload.oldStr}
+              newStr={diff.payload.newStr}
               fileName={relMainPath}
               onOpenFile={() => openPath(item.fileName)}
             />
           </Suspense>
         </PanelErrorBoundary>
+      ) : diff.loading ? (
+        diffLoading
+      ) : diff.error !== null ? (
+        <HydrateErrorNotice
+          message={diff.error.kind === "failed" ? t("Failed to load diff") : diff.error.message}
+          onRetry={diff.retry}
+        />
       ) : null}
     </div>
   );

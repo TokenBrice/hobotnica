@@ -13,6 +13,7 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "rea
 
 import { createPortal } from "react-dom";
 import { getT, useT, type Translator } from "../i18n/index.ts";
+import { pushEscapeLayer } from "../state/escapeLayers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { resolveLegacyPullRequestLink } from "../state/legacyPullRequestLink.ts";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
@@ -389,6 +390,7 @@ export function PullRequestPill({ thread, checkoutDrift = false }: PullRequestPi
     setLivePrimary(snapshot);
   }, []);
 
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- registers the open popover with the shared Escape layer stack and closes it on outside presses
   useEffect(() => {
     if (!open) return;
     const handlePointerDown = (event: MouseEvent) => {
@@ -400,18 +402,11 @@ export function PullRequestPill({ thread, checkoutDrift = false }: PullRequestPi
         handleClose();
       }
     };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        handleClose({ restoreFocus: true });
-      }
-    };
+    const popEscapeLayer = pushEscapeLayer(() => handleClose({ restoreFocus: true }));
     globalThis.document?.addEventListener("mousedown", handlePointerDown);
-    globalThis.window?.addEventListener("keydown", handleKeyDown, true);
     return () => {
       globalThis.document?.removeEventListener("mousedown", handlePointerDown);
-      globalThis.window?.removeEventListener("keydown", handleKeyDown, true);
+      popEscapeLayer();
     };
   }, [handleClose, open]);
 

@@ -47,6 +47,7 @@ import { useShallow } from "zustand/react/shallow";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 import { localizedActivityTitle } from "./activityTitle.ts";
 import { useT, type Translator } from "../i18n/index.ts";
+import { pushEscapeLayer } from "../state/escapeLayers.ts";
 import {
   beginDraftSubmission,
   endDraftSubmission,
@@ -899,6 +900,7 @@ function PermissionsPill({
     optionRefs.current[focusedIndex]?.focus();
   }, [focusedIndex, menuOpen]);
 
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- registers the open popover with the shared Escape layer stack and closes it on outside presses
   useEffect(() => {
     if (!menuOpen) return;
     const handleMouseDown = (event: MouseEvent) => {
@@ -906,23 +908,16 @@ function PermissionsPill({
         setMenuOpen(false);
       }
     };
-    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (
-        event.key === "Escape" &&
-        !isImeKeyEvent(event) &&
-        !containerRef.current?.closest("[inert]")
-      ) {
-        event.preventDefault();
-        event.stopPropagation();
-        setMenuOpen(false);
-        triggerRef.current?.focus();
-      }
-    };
+    const popEscapeLayer = pushEscapeLayer(() => {
+      if (containerRef.current?.closest("[inert]")) return false;
+      setMenuOpen(false);
+      triggerRef.current?.focus();
+      return true;
+    });
     globalThis.document?.addEventListener("mousedown", handleMouseDown);
-    globalThis.window?.addEventListener("keydown", handleKeyDown, true);
     return () => {
       globalThis.document?.removeEventListener("mousedown", handleMouseDown);
-      globalThis.window?.removeEventListener("keydown", handleKeyDown, true);
+      popEscapeLayer();
     };
   }, [menuOpen]);
 

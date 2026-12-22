@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { useT } from "../i18n/index.ts";
+import { pushEscapeLayer } from "../state/escapeLayers.ts";
 import { renderWithSlot } from "../i18n/renderSlots.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
@@ -165,16 +166,14 @@ export function RemoveProjectDialog({ project, onClose }: RemoveProjectDialogPro
   const pendingRef = useRef(false);
   useRestoreFocus(true);
 
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (!pendingRef.current) onClose();
-    };
-    globalThis.window?.addEventListener("keydown", handleKeyDown, true);
-    return () => globalThis.window?.removeEventListener("keydown", handleKeyDown, true);
-  }, [onClose]);
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- registers the open dialog with the shared Escape layer stack
+  useEffect(
+    () =>
+      pushEscapeLayer(() => {
+        if (!pendingRef.current) onClose();
+      }),
+    [onClose],
+  );
 
   const body = globalThis.document?.body;
   if (!body) return null;

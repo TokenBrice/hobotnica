@@ -11,6 +11,7 @@ import { ReadingSuspended } from "./components/ReadingVisibility.ts";
 import { workspaceCommand, shortcutLens } from "./state/workspaceShortcuts.ts";
 import { hudSelectOwnsEscape } from "./components/hudSelectEscape.ts";
 import { useT } from "./i18n/index.ts";
+import { dismissTopEscapeLayer } from "./state/escapeLayers.ts";
 import {
   dismissFocusPanel,
   resolveCurrentSynapsePanels,
@@ -346,6 +347,7 @@ function CockpitWorkspace() {
   );
   const [locateWave, setLocateWave] = useState<{ threadId: string; waveId: string } | null>(null);
   const dismissConstellationInspectorRef = useRef<(() => boolean) | null>(null);
+  const disarmPaletteRef = useRef<(() => void) | null>(null);
 
   if (locateWave !== null && activeLens !== "constellation") setLocateWave(null);
   const storedWorkspace = useCockpitStore((s) => s.workspace);
@@ -923,7 +925,8 @@ function CockpitWorkspace() {
           return true;
         }
         if (currentState.commandPaletteOpen) {
-          currentState.setCommandPaletteOpen(false);
+          if (disarmPaletteRef.current !== null) disarmPaletteRef.current();
+          else currentState.setCommandPaletteOpen(false);
           return true;
         }
         if (currentState.runtimePopoverOpen) {
@@ -938,6 +941,7 @@ function CockpitWorkspace() {
           changeFanOpen(false);
           return true;
         }
+        if (dismissTopEscapeLayer()) return true;
         if (tier === "overlays") return false;
       }
       if (currentState.navOverlayOpen) {
@@ -2056,6 +2060,7 @@ function CockpitWorkspace() {
         >
           <Suspense fallback={null}>
             <CommandPalette
+              disarmRef={disarmPaletteRef}
               workspaceActions={workspaceActions}
               onStartDraft={handleStartDraft}
               onOpenModelPicker={openModelPicker}

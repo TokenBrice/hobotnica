@@ -418,6 +418,14 @@ export class CockpitRpcClient {
     this.cancelSessionCheck?.();
     if (this.socket !== null) {
       this.detachAndCloseSocket(1000, "Replacing connection");
+      // The detached socket's close event no longer reaches onClose, so settle its requests here.
+      this.failAllInFlight(
+        new CockpitRpcError({
+          kind: "disconnected",
+          message: "WebSocket connection replaced.",
+          retryable: true,
+        }),
+      );
     }
     if (this.state === "closed" || this.state === "unauthenticated") {
       this.hasConnectedOnce = false;
@@ -766,15 +774,13 @@ export class CockpitRpcClient {
       this.detachAndCloseSocket(1000, "Replacing connection");
     }
     this.setState(connectingState);
-    let url: string;
+    let socket: WebSocketLike;
     try {
-      url = this.urlResolver();
+      socket = this.webSocketFactory(this.urlResolver());
     } catch {
       this.scheduleReconnect();
       return;
     }
-
-    const socket = this.webSocketFactory(url);
     this.socket = socket;
     let opened = false;
 
@@ -784,7 +790,6 @@ export class CockpitRpcClient {
       const wasReconnect = this.hasConnectedOnce;
       const completedAttempt = this.reconnectAttempt;
       this.hasConnectedOnce = true;
-      this.reconnectAttempt = 0;
       this.setState("connected");
       this.startHeartbeatTimers(socket);
       for (const waiter of Array.from(this.connectionWaiters)) {
@@ -975,6 +980,8 @@ export class CockpitRpcClient {
       if (this.handleServerFrame(socket, candidate)) recognizedFrame = true;
     }
     if (recognizedFrame && this.socket === socket) {
+      // Only a served frame proves the connection; an accept-then-close server must keep backing off.
+      this.reconnectAttempt = 0;
       this.resetWatchdog(socket);
     }
   }

@@ -10,6 +10,8 @@ import {
 } from "react";
 
 import { useT } from "../i18n/index.ts";
+import { isImeKeyEvent } from "../state/cockpitHelpers.ts";
+import { pushEscapeLayer } from "../state/escapeLayers.ts";
 import {
   closeContextMenu,
   type ContextMenuItem,
@@ -174,6 +176,7 @@ export function ContextMenu({ menu }: ContextMenuProps) {
     }
   }, [openSubmenu]);
 
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- registers the open menu with the shared Escape layer stack and closes it on outside interaction
   useEffect(() => {
     const handlePointerDown = (event: MouseEvent) => {
       const target = event.target as Node | null;
@@ -181,7 +184,7 @@ export function ContextMenu({ menu }: ContextMenuProps) {
       closeContextMenu();
     };
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape" || event.key === "Tab") {
+      if (event.key === "Tab" && !isImeKeyEvent(event)) {
         event.preventDefault();
         event.stopPropagation();
         closeContextMenu({ restoreFocus: true });
@@ -196,12 +199,14 @@ export function ContextMenu({ menu }: ContextMenuProps) {
       closeContextMenu();
     };
 
+    const popEscapeLayer = pushEscapeLayer(() => closeContextMenu({ restoreFocus: true }));
     globalThis.document?.addEventListener("mousedown", handlePointerDown, true);
     globalThis.window?.addEventListener("keydown", handleKeyDown, true);
     globalThis.window?.addEventListener("scroll", handleScroll, true);
     globalThis.window?.addEventListener("resize", handleDismiss);
     globalThis.window?.addEventListener("blur", handleDismiss);
     return () => {
+      popEscapeLayer();
       globalThis.document?.removeEventListener("mousedown", handlePointerDown, true);
       globalThis.window?.removeEventListener("keydown", handleKeyDown, true);
       globalThis.window?.removeEventListener("scroll", handleScroll, true);

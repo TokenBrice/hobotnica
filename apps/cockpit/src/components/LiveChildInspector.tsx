@@ -48,6 +48,7 @@ import {
 } from "react";
 import { copyWithFeedback, useCopyFeedback, useTimedFeedback } from "./useTimedFeedback.ts";
 import { useT } from "../i18n/index.ts";
+import { pushEscapeLayer } from "../state/escapeLayers.ts";
 
 import "../styles/cyber-hud.css";
 import "../styles/hud-rail.css";
@@ -523,6 +524,7 @@ function LiveChildInspectorBody({
     inspectorRef?.current?.focus();
   }, [inspectorRef, pendingSiblingFocusRef]);
 
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- registers the open popover with the shared Escape layer stack and closes it on outside presses
   useEffect(() => {
     if (!moreMenuOpen) return;
     const handlePointerDown = (event: PointerEvent) => {
@@ -530,19 +532,14 @@ function LiveChildInspectorBody({
       if (node && moreMenuContainerRef.current?.contains(node)) return;
       setMoreMenuOpen(false);
     };
-    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        setMoreMenuOpen(false);
-        moreMenuTriggerRef.current?.focus();
-      }
-    };
+    const popEscapeLayer = pushEscapeLayer(() => {
+      setMoreMenuOpen(false);
+      moreMenuTriggerRef.current?.focus();
+    });
     globalThis.document?.addEventListener("pointerdown", handlePointerDown);
-    globalThis.document?.addEventListener("keydown", handleKeyDown);
     return () => {
       globalThis.document?.removeEventListener("pointerdown", handlePointerDown);
-      globalThis.document?.removeEventListener("keydown", handleKeyDown);
+      popEscapeLayer();
     };
   }, [moreMenuOpen]);
 

@@ -13,6 +13,7 @@ import { App } from "./App.tsx";
 import { buildMessageDispatch } from "./state/cockpitHelpers.ts";
 import { beginDraftSubmission, endDraftSubmission } from "./state/boardFeedbackRouting.ts";
 import { useCockpitStore } from "./state/cockpitStore.ts";
+import { pushEscapeLayer } from "./state/escapeLayers.ts";
 import { getContextMenuState, openContextMenu } from "./state/contextMenu.ts";
 import { createInitialShellState } from "./state/shellReducer.ts";
 import { createInitialActiveThreadState } from "./state/threadSync.ts";
@@ -22,6 +23,8 @@ import {
   useCockpitTestRoot,
   makeThreadShell,
   makeProjection,
+  makeTelemetryEntry,
+  setNativeValue,
 } from "./testUtils/cockpitFixtures.ts";
 
 const T0 = "2026-11-27T10:00:00.000Z";
@@ -87,9 +90,11 @@ const projection: WireOrchestrationV2ThreadProjection = makeProjection(
   { title: "Escape Thread", runtimeMode: "auto", branch: "main" },
 );
 
-function pressEscape(repeat = false): void {
+function pressEscape(repeat = false, init: KeyboardEventInit = {}): void {
   act(() => {
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true, repeat }));
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", cancelable: true, repeat, ...init }),
+    );
   });
 }
 
@@ -720,6 +725,102 @@ describe("App topmost-layer Escape arbiter", () => {
 
     pressEscape();
     expect(useCockpitStore.getState().compareOpen).toBe(false);
+  });
+
+  it("disarms a pending >stop wave confirmation before closing the palette", async () => {
+    await import("./components/CommandPalette.tsx");
+    const stopSubagentWave = vi.fn();
+    useCockpitStore.setState({
+      stopSubagentWave,
+      subagentTelemetryByKey: Object.fromEntries(
+        ["a", "b"].map((key) => [
+          key,
+          makeTelemetryEntry({ key, subagentId: `sub-${key}`, owningThreadId: threadShell.id }),
+        ]),
+      ),
+    });
+    await act(async () => {
+      root.render(<App />);
+      useCockpitStore.getState().setCommandPaletteOpen(true);
+      await vi.dynamicImportSettled();
+    });
+    const palette = () => container.querySelector('[role="dialog"][aria-label="Command palette"]');
+    const armed = () => palette()?.textContent?.includes("will be interrupted") === true;
+    act(() => setNativeValue(palette()!.querySelector("input")!, ">stop wave"));
+    act(() =>
+      Array.from(palette()!.querySelectorAll<HTMLElement>('[role="option"]'))
+        .find((option) => option.textContent?.includes("Stop wave"))!
+        .click(),
+    );
+    expect(armed()).toBe(true);
+
+    pressEscape(false, { isComposing: true });
+    expect(armed()).toBe(true);
+    pressEscape();
+    expect(armed()).toBe(false);
+    expect(useCockpitStore.getState().commandPaletteOpen).toBe(true);
+    pressEscape();
+    expect(useCockpitStore.getState().commandPaletteOpen).toBe(false);
+    expect(stopSubagentWave).not.toHaveBeenCalled();
+  });
+
+  it.each(["settings", "add project"])(
+    "leaves the %s dialog open while an IME composition owns Escape",
+    async (dialog) => {
+      const open = () => {
+        const state = useCockpitStore.getState();
+        return dialog === "settings" ? state.settingsModalOpen : state.addProjectModalOpen;
+      };
+      await act(async () => {
+        root.render(<App />);
+        const state = useCockpitStore.getState();
+        if (dialog === "settings") state.openSettingsModal();
+        else state.openAddProjectModal();
+        await vi.dynamicImportSettled();
+      });
+      pressEscape(false, { isComposing: true });
+      expect(open()).toBe(true);
+      pressEscape();
+      expect(open()).toBe(false);
+    },
+  );
+
+  it("closes popovers newest first, above panels and beneath modals", async () => {
+    await import("./components/CommandPalette.tsx");
+    await act(async () => {
+      root.render(<App />);
+      await vi.dynamicImportSettled();
+    });
+    const closed: string[] = [];
+    const layer = (name: string) => {
+      const pop = pushEscapeLayer(() => {
+        closed.push(name);
+        pop();
+      });
+      return pop;
+    };
+    const cleanups = [layer("outer"), layer("inner")];
+    try {
+      await act(async () => {
+        useCockpitStore.setState({ navOverlayOpen: true });
+        useCockpitStore.getState().setCommandPaletteOpen(true);
+        await vi.dynamicImportSettled();
+      });
+      pressEscape();
+      expect(useCockpitStore.getState().commandPaletteOpen).toBe(false);
+      expect(closed).toEqual([]);
+      pressEscape(false, { isComposing: true });
+      expect(closed).toEqual([]);
+      pressEscape();
+      expect(closed).toEqual(["inner"]);
+      pressEscape();
+      expect(closed).toEqual(["inner", "outer"]);
+      expect(useCockpitStore.getState().navOverlayOpen).toBe(true);
+      pressEscape();
+      expect(useCockpitStore.getState().navOverlayOpen).toBe(false);
+    } finally {
+      for (const cleanup of cleanups) cleanup();
+    }
   });
 
   it("closes the runtime popover when the nav overlay covers the topbar", async () => {

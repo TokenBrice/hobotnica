@@ -318,6 +318,7 @@ export default {
   Result: "Резултат",
   "Diff View": "Приказ разлика",
   "Loading diff...": "Учитавање разлика...",
+  "Failed to load diff": "Учитавање разлика није успело",
   "No matches found.": "Нема пронађених подударања.",
   "Showing 40 of {count} matches": {
     one: "Приказано 40 од {count} подударања",

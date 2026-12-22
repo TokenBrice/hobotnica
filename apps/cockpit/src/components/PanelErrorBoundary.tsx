@@ -16,6 +16,7 @@ import {
 } from "react";
 
 import { useT } from "../i18n/index.ts";
+import { isUnclaimedEscape } from "../state/escapeLayers.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
 
 export const PanelErrorReloadContext = createContext<(() => void) | null>(null);
@@ -65,13 +66,7 @@ function OverlayErrorShell({ panelName, onDismiss, children }: OverlayErrorShell
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.key === "Escape" &&
-        !event.altKey &&
-        !event.ctrlKey &&
-        !event.metaKey &&
-        !event.shiftKey
-      ) {
+      if (isUnclaimedEscape(event)) {
         if (onDismiss) {
           event.preventDefault();
           event.stopPropagation();

@@ -2,6 +2,8 @@ import { ArrowUpRight, ChevronDown, ChevronRight, Columns2, Eye } from "lucide-r
 import { useEffect, useMemo, useState, type MutableRefObject } from "react";
 
 import { useT, type Translator } from "../../i18n/index.ts";
+import { isUnclaimedEscape } from "../../state/escapeLayers.ts";
+import { useCockpitStore } from "../../state/cockpitStore.ts";
 import {
   councilSeverityRank,
   formatCouncilCellLabel,
@@ -267,7 +269,7 @@ export function CouncilObservatory({
   useEffect(() => {
     if (!deskOpen) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (!isUnclaimedEscape(event) || useCockpitStore.getState().navOverlayOpen) return;
       event.preventDefault();
       onDeskOpenChange(false);
     };

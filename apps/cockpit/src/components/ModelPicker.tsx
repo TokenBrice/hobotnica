@@ -16,11 +16,8 @@ import {
 } from "react";
 
 import { useLanguage, useT } from "../i18n/index.ts";
-import {
-  getAvailableModelsForProvider,
-  hasBlockingModal,
-  isImeKeyEvent,
-} from "../state/cockpitHelpers.ts";
+import { pushEscapeLayer } from "../state/escapeLayers.ts";
+import { getAvailableModelsForProvider, hasBlockingModal } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { localizeModelName, localizeOptionLabel } from "../state/modelDisplay.ts";
 import {
@@ -177,13 +174,9 @@ export function ModelPicker({
       ) {
         event.preventDefault();
         event.stopPropagation();
-        return;
       }
-      if (event.key !== "Escape" || isImeKeyEvent(event)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      handleClose({ restoreFocus: true });
     };
+    const popEscapeLayer = pushEscapeLayer(() => handleClose({ restoreFocus: true }));
     globalThis.document?.addEventListener("mousedown", handleOutside);
     globalThis.document?.addEventListener("focusin", handleOutside);
     globalThis.window?.addEventListener("blur", onWindowBlur);
@@ -194,6 +187,7 @@ export function ModelPicker({
       globalThis.document?.removeEventListener("focusin", handleOutside);
       globalThis.window?.removeEventListener("blur", onWindowBlur);
       globalThis.window?.removeEventListener("keydown", handleKeyDown, true);
+      popEscapeLayer();
     };
   }, [handleClose, isOpen]);
 

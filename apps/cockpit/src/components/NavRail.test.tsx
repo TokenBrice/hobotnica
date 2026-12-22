@@ -650,10 +650,10 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     });
     expect(menu()).toBeNull();
 
-    // Without App's Escape arbiter the switcher closes with the menu; reopen it.
-    if (container.querySelector('[role="dialog"][aria-label="Filter by project"]') === null) {
-      openSwitcher();
-    }
+    // One Escape closes only the menu, not the switcher beneath it.
+    expect(
+      container.querySelector('[role="dialog"][aria-label="Filter by project"]'),
+    ).not.toBeNull();
     const alphaEvent = rightClickProject("Alpha Repo");
     expect(alphaEvent.defaultPrevented).toBe(true);
     expect(appContextMenu).not.toHaveBeenCalled();

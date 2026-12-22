@@ -1,6 +1,5 @@
 import "../styles/night-panes.css";
 import "../styles/hud-launchpad.css";
-import { hudSelectOwnsEscape } from "./hudSelectModel.ts";
 import { HudSelect } from "./HudSelect.tsx";
 import type {
   WireModelSelection,
@@ -21,6 +20,7 @@ import {
 } from "react";
 
 import { useT } from "../i18n/index.ts";
+import { pushEscapeLayer } from "../state/escapeLayers.ts";
 import { formatRelativeAge } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { NEW_THREAD_DRAFT_KEY } from "../state/store/pendingLaunch.ts";
@@ -423,6 +423,7 @@ export function NewThreadDraft({
     };
   }, [activeRefsFetchKey, effectiveProject?.workspaceRoot, listVcsRefs]);
 
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- registers the open popover with the shared Escape layer stack and closes it on outside presses
   useEffect(() => {
     if (!workspaceMenuOpen) return;
     const handleMouseDown = (event: MouseEvent) => {
@@ -430,19 +431,14 @@ export function NewThreadDraft({
         setWorkspaceMenuOpen(false);
       }
     };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !hudSelectOwnsEscape(event.target)) {
-        event.preventDefault();
-        event.stopPropagation();
-        setWorkspaceMenuOpen(false);
-        workspaceTriggerRef.current?.focus();
-      }
-    };
+    const popEscapeLayer = pushEscapeLayer(() => {
+      setWorkspaceMenuOpen(false);
+      workspaceTriggerRef.current?.focus();
+    });
     globalThis.document?.addEventListener("mousedown", handleMouseDown);
-    globalThis.window?.addEventListener("keydown", handleKeyDown, true);
     return () => {
       globalThis.document?.removeEventListener("mousedown", handleMouseDown);
-      globalThis.window?.removeEventListener("keydown", handleKeyDown, true);
+      popEscapeLayer();
     };
   }, [workspaceMenuOpen]);
 

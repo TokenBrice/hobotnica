@@ -27,7 +27,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
-import { formatCompactTokens, newClientId } from "../state/cockpitHelpers.ts";
+import { formatCompactTokens, isImeKeyEvent, newClientId } from "../state/cockpitHelpers.ts";
 import { useShallow } from "zustand/react/shallow";
 
 import { useCockpitStore } from "../state/cockpitStore.ts";
@@ -477,7 +477,7 @@ export const StreamHeader = memo(function StreamHeader({
             onChange={(event) => setTitleDraft(event.target.value)}
             onBlur={() => commitTitle()}
             onKeyDown={(event) => {
-              if (event.key === "Escape") {
+              if (event.key === "Escape" && !isImeKeyEvent(event)) {
                 event.preventDefault();
                 event.stopPropagation();
                 committedRef.current = true;

@@ -411,6 +411,41 @@ describe("cockpitHelpers", () => {
     });
   });
 
+  it.each([
+    ["hobotnica-thread://v2/env-1/thread-9", "thread-9"],
+    // Delegated thread ids contain literal percent escapes, which versioned links carry as written.
+    ["hobotnica-thread://v2/env-1/thread:task:a%3Ab", "thread:task:a%3Ab"],
+    ["hobotnica-thread://v1/thread-9", "thread-9"],
+    ["hobotnica-thread://v1/thread:task:a%3Ab", "thread:task:a%3Ab"],
+    ["hobotnica-thread://thread-9", "thread-9"],
+    ["hobotnica-thread://v2-notes", "v2-notes"],
+    ["https://app.hobotnica.local/threads/env-1/thread-9", "thread-9"],
+    // Hosted links escape the id themselves, so exactly one level is decoded.
+    ["https://app.hobotnica.local/threads/env-1/thread%3Atask%3Aa%253Ab", "thread:task:a%3Ab"],
+  ])("resolves the thread link %s", (href, threadId) => {
+    expect(parseMarkdownLinkTarget(href)).toEqual({ kind: "thread", threadId });
+  });
+
+  it.each([
+    "hobotnica-thread://",
+    "hobotnica-thread://v1",
+    "hobotnica-thread://v1/",
+    "hobotnica-thread://v2/env-1",
+    "hobotnica-thread://v2/env-1/",
+    "hobotnica-thread://v2//thread-9",
+  ])("ignores the incomplete thread link %s", (href) => {
+    expect(parseMarkdownLinkTarget(href)).toEqual({ kind: "ignore" });
+  });
+
+  it.each([
+    "https://app.hobotnica.local/settings",
+    "https://app.hobotnica.local/threads/env-1",
+    "https://app.hobotnica.local/threads/env-1/bad%ZZid",
+    "https://example.com/threads/env-1/thread-9",
+  ])("keeps the web URL %s external", (url) => {
+    expect(parseMarkdownLinkTarget(url)).toEqual({ kind: "external", url });
+  });
+
   it("orders inbox actions globally, deduplicates summaries, and appends legacy and capped overflow", () => {
     const older = "2026-11-27T09:58:00.000Z";
     const newer = "2026-11-27T10:02:00.000Z";

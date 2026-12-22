@@ -11,11 +11,11 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useT } from "../i18n/index.ts";
+import { isUnclaimedEscape } from "../state/escapeLayers.ts";
 import { findProviderForCanonicalKey } from "../state/providerOptions.ts";
 import { type SettingsModalTab, useCockpitStore } from "../state/cockpitStore.ts";
 import { handleModalFocusTrap, useRestoreFocus } from "../state/modalFocusTrap.ts";
 import { errorMessageOf } from "../state/valueHelpers.ts";
-import { hudSelectOwnsEscape } from "./hudSelectModel.ts";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 import { ModalShell } from "./ModalShell.tsx";
 import {
@@ -184,14 +184,7 @@ export function SettingsModal({ open, tab, onTabChange, onClose }: SettingsModal
     if (!open) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (isVoiceShortcutRecorderActive()) return;
-      if (
-        event.key === "Escape" &&
-        !hudSelectOwnsEscape(event.target) &&
-        !event.altKey &&
-        !event.ctrlKey &&
-        !event.metaKey &&
-        !event.shiftKey
-      ) {
+      if (isUnclaimedEscape(event)) {
         event.preventDefault();
         event.stopPropagation();
         requestClose();

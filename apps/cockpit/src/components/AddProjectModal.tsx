@@ -30,6 +30,7 @@ import {
 
 import "../styles/kbd.css";
 import { getT, useT, type Translator } from "../i18n/index.ts";
+import { isUnclaimedEscape } from "../state/escapeLayers.ts";
 import { renderWithSlot, renderWithTwoSlots } from "../i18n/renderSlots.ts";
 import { newClientId } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
@@ -507,7 +508,7 @@ function AddProjectModalDialog({ onClose, onProjectCreated }: AddProjectModalDia
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- traps Tab, binds capture-phase Escape, and cleans up idle clone subscriptions on unmount
   useEffect(() => {
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (isUnclaimedEscape(event)) {
         event.preventDefault();
         event.stopPropagation();
         onClose();

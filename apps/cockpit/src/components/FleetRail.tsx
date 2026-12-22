@@ -36,6 +36,7 @@ import "../styles/cyber-hud.css";
 import "../styles/hud-rail.css";
 import "../styles/wave-seat.css";
 import { useT } from "../i18n/index.ts";
+import { pushEscapeLayer } from "../state/escapeLayers.ts";
 import { reviewFleetAgent } from "../state/attentionInbox.ts";
 
 import {
@@ -292,6 +293,7 @@ const FleetAgentRow = memo(function FleetAgentRow({
   const menuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const menuListRef = useRef<HTMLDivElement | null>(null);
 
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- registers the open popover with the shared Escape layer stack and closes it on outside presses
   useEffect(() => {
     if (!menuOpen) return;
     const handlePointerDown = (event: PointerEvent) => {
@@ -299,19 +301,14 @@ const FleetAgentRow = memo(function FleetAgentRow({
       if (target && menuContainerRef.current?.contains(target)) return;
       setMenuOpen(false);
     };
-    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        setMenuOpen(false);
-        menuTriggerRef.current?.focus();
-      }
-    };
+    const popEscapeLayer = pushEscapeLayer(() => {
+      setMenuOpen(false);
+      menuTriggerRef.current?.focus();
+    });
     globalThis.document?.addEventListener("pointerdown", handlePointerDown);
-    globalThis.document?.addEventListener("keydown", handleKeyDown);
     return () => {
       globalThis.document?.removeEventListener("pointerdown", handlePointerDown);
-      globalThis.document?.removeEventListener("keydown", handleKeyDown);
+      popEscapeLayer();
     };
   }, [menuOpen]);
 
