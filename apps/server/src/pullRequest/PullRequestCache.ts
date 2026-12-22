@@ -46,6 +46,8 @@ const DETAIL_CACHE_TTL = Duration.seconds(60);
 const MERGED_DETAIL_CACHE_TTL = Duration.minutes(10);
 const detailTimeToLive = (state: PullRequestState | undefined) =>
   state === "merged" ? MERGED_DETAIL_CACHE_TTL : DETAIL_CACHE_TTL;
+// How old a held summary may be and still answer a read that allows stale data.
+const SUMMARY_MAX_STALE = Duration.minutes(5);
 const CHECKS_CACHE_TTL = Duration.seconds(15);
 // A diff pinned to its head and base never changes; the TTL only bounds how long it is held.
 const DIFF_CACHE_TTL = Duration.minutes(10);
@@ -126,17 +128,17 @@ export const makePullRequestCache = Effect.fn("PullRequestService.makeCache")(fu
   const clock = yield* Clock.Clock;
 
   const makeLastGoodRead = <A>(capacity: number) => {
-    const held = new Map<string, { readonly at: number; readonly value: A }>();
+    const held = new Map<string, A>();
     const record = (key: string, value: A) =>
-      Effect.map(Clock.currentTimeMillis, (at) => {
+      Effect.sync(() => {
         held.delete(key);
         if (held.size >= capacity) {
           const oldest = held.keys().next().value;
           if (oldest !== undefined) held.delete(oldest);
         }
-        held.set(key, { at, value });
+        held.set(key, value);
       });
-    return { peek: (key: string) => held.get(key)?.value, record };
+    return { peek: (key: string) => held.get(key), record };
   };
   const lastGoodSummary = makeLastGoodRead<PullRequestSummary>(DETAIL_CACHE_CAPACITY);
 
@@ -259,7 +261,11 @@ export const makePullRequestCache = Effect.fn("PullRequestService.makeCache")(fu
     return options?.bypassCache !== true &&
       held !== undefined &&
       input.allowStale !== false &&
-      (options?.recoverTransientFailure !== false || held.state === "merged")
+      // A merge is final; any other held summary is reread once it is too old.
+      (held.state === "merged" ||
+        (options?.recoverTransientFailure !== false &&
+          clock.currentTimeMillisUnsafe() - (held.observedAt ?? 0) <
+            Duration.toMillis(SUMMARY_MAX_STALE)))
       ? Effect.succeed(held)
       : read.pipe(
           Effect.tap((value) =>

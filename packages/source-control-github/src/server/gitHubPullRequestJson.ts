@@ -1121,7 +1121,11 @@ export interface GitHubPullRequestWatchFingerprint {
   readonly remarks: string;
 }
 
-type EditedConnection = WatchedPullRequest["comments"] | WatchedPullRequest["reviews"];
+type WatchedThread = NonNullable<NonNullable<WatchedPullRequest["reviewThreads"]["nodes"]>[number]>;
+type EditedConnection =
+  | WatchedPullRequest["comments"]
+  | WatchedPullRequest["reviews"]
+  | WatchedThread["comments"];
 type StateCounts = ReadonlyArray<{ readonly state: string; readonly count: number }> | null;
 
 const newestEdit = (connection: EditedConnection) =>
@@ -1137,6 +1141,9 @@ const stateCounts = (counts: StateCounts) =>
     .map(({ state, count }) => `${state}:${count}`)
     .toSorted()
     .join(",");
+
+const threadFingerprint = ({ isResolved, comments }: WatchedThread) =>
+  `${isResolved ? "r" : "o"}${comments.totalCount}@${newestEdit(comments)}`;
 
 export function toPullRequestWatchFingerprint(
   pr: WatchedPullRequest,
@@ -1157,6 +1164,7 @@ export function toPullRequestWatchFingerprint(
       pr.reviews?.totalCount ?? 0,
       newestEdit(pr.reviews),
       pr.reviewThreads.totalCount,
+      nodesOf(pr.reviewThreads).map(threadFingerprint).join(","),
     ].join(" "),
   };
 }

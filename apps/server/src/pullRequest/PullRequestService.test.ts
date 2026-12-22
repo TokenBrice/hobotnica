@@ -2979,6 +2979,10 @@ it.effect("caches a diff page by the revision it was read at, until the PR is in
     yield* service.diff({ ...at("head-1"), cursor: "2" });
     assert.deepStrictEqual(reads, ["first", "2"]);
 
+    // A push and a base that moved under the same head each name another diff.
+    yield* service.diff({ ...reference, revision: { headSha: "head-1", baseSha: "base-2" } });
+    assert.deepStrictEqual(reads.splice(2), ["first"]);
+    raw.pop();
     yield* service.diff(at("head-2"));
     // Without a revision there is nothing to pin a cached patch to.
     yield* service.diff(reference);
@@ -3784,5 +3788,85 @@ it.effect("pauses uncached activity on a host after one activity read is rate li
       },
     });
     assert.strictEqual(activityReads, 1);
+  }),
+);
+
+it.effect("rereads a held open summary once it is too old, and keeps a merged one", () =>
+  Effect.gen(function* () {
+    let reads = 0;
+    let state: "open" | "merged" = "open";
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getChangeRequestSummary: () =>
+            Effect.sync(() => {
+              reads += 1;
+              return { ...changeRequest(1, "2026-07-02T00:00:00Z"), state };
+            }),
+        }),
+      ],
+    });
+    const read = service.summary({
+      projectId: "p1" as ProjectId,
+      repository: "acme/web",
+      number: 1,
+    });
+
+    yield* read;
+    yield* TestClock.adjust("4 minutes");
+    yield* read;
+    assert.strictEqual(reads, 1);
+
+    // Serving the held summary must not restart its age.
+    state = "merged";
+    yield* TestClock.adjust("1 minute");
+    assert.strictEqual((yield* read).state, "merged");
+    assert.strictEqual(reads, 2);
+
+    yield* TestClock.adjust("1 hour");
+    yield* read;
+    assert.strictEqual(reads, 2);
+  }),
+);
+
+it.effect("does not pause a host for a read its transport already held back", () =>
+  Effect.gen(function* () {
+    let activityReads = 0;
+    const github = SourceControlProviderKind.make("github");
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(github, {
+          getChangeRequestActivity: () =>
+            Effect.suspend(() => {
+              activityReads += 1;
+              return Effect.fail(
+                new PullRequestProviderError({
+                  provider: github,
+                  operation: "getChangeRequestActivity",
+                  reason: "rate-limited",
+                  detail: "GraphQL reserve reached.",
+                  retryAt: 3_600_000,
+                  cause: new SourceControlRateLimit.SourceControlRateLimitPausedError({
+                    provider: github,
+                    host: "github.com",
+                    retryAt: 3_600_000,
+                  }),
+                }),
+              );
+            }),
+          getDiff: () => Effect.succeed({ patch: "diff", truncated: false, nextCursor: null }),
+        }),
+      ],
+    });
+    const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+
+    expect(yield* Effect.flip(service.activity(reference))).toMatchObject({
+      cause: { reason: "rate-limited" },
+    });
+    assert.strictEqual(activityReads, 1);
+    // Another quota on the same host still answers.
+    assert.strictEqual((yield* service.diff(reference)).patch, "diff");
   }),
 );

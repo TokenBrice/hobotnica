@@ -291,6 +291,16 @@ export const make = Effect.gen(function* () {
       readonly observation: number;
     }
   >();
+  const headWatchersRef = yield* SynchronizedRef.make(new Map<string, ActiveHeadWatcher>());
+  // Every branch subscriber holds a HEAD watch, so an unwatched entry only saves a repeat publish.
+  const evictExcessBranches = (retainedCwd?: string) => {
+    if (branches.size <= VCS_STATUS_CACHE_CAPACITY) return;
+    const watched = SynchronizedRef.getUnsafe(headWatchersRef);
+    for (const candidate of branches.keys()) {
+      if (branches.size <= VCS_STATUS_CACHE_CAPACITY) break;
+      if (candidate !== retainedCwd && !watched.has(candidate)) branches.delete(candidate);
+    }
+  };
   let branchRevision = 0;
   // A slow detailed read must not replace a newer HEAD-only observation.
   let branchObservation = 0;
@@ -301,12 +311,12 @@ export const make = Effect.gen(function* () {
   ) {
     const previous = branches.get(cwd);
     if (previous && previous.observation > observation) return;
-    if (previous?.refName === refName && previous.isRepo === isRepo) {
-      branches.set(cwd, { ...previous, observation });
-      return;
-    }
-    const revision = ++branchRevision;
+    const unchanged = previous?.refName === refName && previous.isRepo === isRepo;
+    const revision = unchanged ? previous.revision : ++branchRevision;
+    branches.delete(cwd);
     branches.set(cwd, { refName, isRepo, revision, observation });
+    evictExcessBranches(cwd);
+    if (unchanged) return;
     yield* PubSub.publish(branchChangesPubSub, { cwd, refName, isRepo, revision });
   });
   const localRefreshLocks = yield* KeyedLock.make<string>();
@@ -328,10 +338,10 @@ export const make = Effect.gen(function* () {
         }).pipe(Effect.andThen(trimCachedStatuses)),
     );
   const pollersRef = yield* SynchronizedRef.make(new Map<string, ActiveRemotePoller>());
-  const headWatchersRef = yield* SynchronizedRef.make(new Map<string, ActiveHeadWatcher>());
   // A refresh that started after a request saw every change that request could mean, so queued
-  // callers share it instead of each running git status again.
-  const localRefreshRequests = new Map<string, number>();
+  // callers share it instead of each running git status again. One count orders every directory's
+  // requests, so nothing is kept for a directory that is gone.
+  let localRefreshRequests = 0;
   // Upstream details the turn-end refreshLocalStatus just read, handed once to the PR lookup that
   // follows it so the same no-fetch read is not repeated. Any remote write in between drops them.
   const upstreamReads = new Map<string, GitVcsDriver.GitRemoteStatusDetails>();
@@ -355,8 +365,7 @@ export const make = Effect.gen(function* () {
       )
         continue;
       cache.delete(candidate);
-      // A queued caller can read git again. Keep the monotonic request counter so it cannot
-      // mistake an older result for a later request.
+      // A queued caller can read git again.
       localRefreshResults.delete(candidate);
       upstreamReads.delete(candidate);
     }
@@ -563,8 +572,7 @@ export const make = Effect.gen(function* () {
 
   const refreshLocalStatusCore = Effect.fn("VcsStatusBroadcaster.refreshLocalStatusCore")(
     function* (cwd: string) {
-      const requestedAt = (localRefreshRequests.get(cwd) ?? 0) + 1;
-      localRefreshRequests.set(cwd, requestedAt);
+      const requestedAt = ++localRefreshRequests;
       return yield* localRefreshLocks.withLock(
         cwd,
         Effect.gen(function* () {
@@ -576,7 +584,7 @@ export const make = Effect.gen(function* () {
           ) {
             return shared.local;
           }
-          const startedAt = localRefreshRequests.get(cwd) ?? requestedAt;
+          const startedAt = localRefreshRequests;
           yield* workflow.invalidateLocalStatus(cwd);
           const observation = ++branchObservation;
           const read = yield* readLocalStatus(cwd);
@@ -1252,6 +1260,7 @@ export const make = Effect.gen(function* () {
       headGenerations.delete(cwd);
       return [existing.fiber, nextWatchers] as const;
     });
+    evictExcessBranches();
     if (watcherToInterrupt) {
       yield* Fiber.interrupt(watcherToInterrupt).pipe(Effect.ignore);
     }
@@ -1281,16 +1290,16 @@ export const make = Effect.gen(function* () {
         const cachedStatus = yield* getCachedStatus(cwd);
         const initialRemote = cachedStatus?.remote?.value ?? null;
         if (input.includeRemote !== false) {
-          yield* retainRemotePoller(
-            cwd,
-            input.cwd,
-            cachedStatus?.remote === null || cachedStatus?.remote === undefined,
+          // Owned by the scope: an interrupt before the stream is pulled must still release it.
+          yield* Effect.acquireRelease(
+            retainRemotePoller(
+              cwd,
+              input.cwd,
+              cachedStatus?.remote === null || cachedStatus?.remote === undefined,
+            ),
+            () => releaseRemotePoller(cwd, input.cwd),
           );
         }
-        const release =
-          input.includeRemote === false
-            ? Effect.void
-            : releaseRemotePoller(cwd, input.cwd).pipe(Effect.ignore, Effect.asVoid);
 
         return Stream.concat(
           Stream.make({
@@ -1302,7 +1311,7 @@ export const make = Effect.gen(function* () {
             Stream.filter((event) => event.cwd === cwd),
             Stream.map((event) => event.event),
           ),
-        ).pipe(Stream.ensuring(release));
+        );
       }),
     );
 

@@ -47,6 +47,12 @@ const isGitHubApiResponseError = Schema.is(GitHubRequestPolicy.GitHubApiResponse
 export const isGitHubServerError = (error: unknown): boolean =>
   isGitHubApiResponseError(error) && error.status >= 500;
 
+const isRefusedToApp = (error: GitHubPullRequestApiError): boolean =>
+  error._tag === "GitHubApiNotFoundError" ||
+  (error._tag === "GitHubApiResponseError" &&
+    error.status === 403 &&
+    (error.githubErrors ?? []).some((message) => /not accessible by integration/i.test(message)));
+
 const isMissingPullRef = ({ path, type }: GraphQLClientError.GraphQLError): boolean =>
   type === "NOT_FOUND" && path?.join(".") === "repository.pullRequest.baseRef.compare";
 
@@ -417,11 +423,11 @@ export const makeApiContext = Effect.gen(function* () {
     lookup: (_key: string) =>
       Effect.succeed(Option.none<{ readonly etag: string; readonly body: string }>()),
   });
-  const revalidatedRestRead = Effect.fn("GitHubPullRequestApi.revalidatedRestRead")(function* <A>(
-    input: RestReadInput<A>,
-  ) {
+  const revalidatedRestReadAs = Effect.fn("GitHubPullRequestApi.revalidatedRestReadAs")(function* <
+    A,
+  >(input: RestReadInput<A>, held: GitHubRequestPolicy.GitHubHeldCredential) {
     const host = normalizeHost(input.host);
-    const { token, fingerprint } = yield* api.credential(host);
+    const { token, fingerprint, source } = held;
     const key = `${fingerprint}\0${host}\0${input.path}`;
     const previous = yield* Cache.get(validators, key);
     const response = yield* api
@@ -436,6 +442,7 @@ export const makeApiContext = Effect.gen(function* () {
           host,
           token,
           credentialFingerprint: fingerprint,
+          ...(source === undefined ? {} : { source }),
         }),
       );
     if (response.status === 304 && Option.isSome(previous)) {
@@ -450,6 +457,34 @@ export const makeApiContext = Effect.gen(function* () {
       ? Cache.set(validators, key, Option.some({ etag, body: response.body }))
       : Cache.invalidate(validators, key);
     return decoded;
+  });
+  // The request policy hands no pinned request on, so a read the app cannot reach is retried here
+  // under the user's own credential, which keeps its own validators.
+  const revalidatedRestRead = Effect.fn("GitHubPullRequestApi.revalidatedRestRead")(function* <A>(
+    input: RestReadInput<A>,
+  ) {
+    const host = normalizeHost(input.host);
+    const held = yield* api.credential(host);
+    const read = revalidatedRestReadAs(input, held);
+    if (held.source !== "app") return yield* read;
+    return yield* read.pipe(
+      Effect.catchIf(isRefusedToApp, (refused) =>
+        api.credential(host, { personal: true }).pipe(
+          Effect.catchIf(
+            (error) =>
+              error._tag !== "ServerSettingsError" &&
+              error._tag !== "SettingsSecretUnresolvedError",
+            () => Effect.fail(refused),
+          ),
+          Effect.flatMap((personal) =>
+            // A caller that pinned the app credential gets the same one back.
+            personal.fingerprint === held.fingerprint
+              ? Effect.fail(refused)
+              : revalidatedRestReadAs(input, personal),
+          ),
+        ),
+      ),
+    );
   });
 
   return {

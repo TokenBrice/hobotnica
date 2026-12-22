@@ -2132,13 +2132,26 @@ describe("pull request watch fingerprints", () => {
       readonly reviews: number;
       readonly removals: number;
       readonly timelineItems: number;
+      readonly threads?: ReadonlyArray<{
+        readonly isResolved: boolean;
+        readonly comments: ReadonlyArray<string | null>;
+      }>;
     }) => ({
       state: "OPEN",
       mergeable: "MERGEABLE",
       headRefOid: "abc123",
       comments: { totalCount: 1, nodes: [{ lastEditedAt: input.commentEditedAt }] },
       reviews: { totalCount: input.reviews, nodes: [] },
-      reviewThreads: { totalCount: 0 },
+      reviewThreads: {
+        totalCount: input.threads?.length ?? 0,
+        nodes: (input.threads ?? []).map(({ isResolved, comments }) => ({
+          isResolved,
+          comments: {
+            totalCount: comments.length,
+            nodes: comments.map((lastEditedAt) => ({ lastEditedAt })),
+          },
+        })),
+      },
       mergeQueueRemovals: { totalCount: input.timelineItems, filteredCount: input.removals },
       commits: {
         nodes: [
@@ -2186,5 +2199,18 @@ describe("pull request watch fingerprints", () => {
     // GitHub's totalCount counts every timeline item, whatever itemTypes asks for.
     const queued = fingerprint({ ...base, timelineItems: 4 });
     expect(queued.status).toBe(before.status);
+
+    // Everything inside an existing thread leaves the thread count as it was.
+    const open = { isResolved: false, comments: [null, null] };
+    const threaded = fingerprint({ ...base, threads: [open, open] });
+    const moved = [
+      [{ ...open, comments: [null, null, null] }, open],
+      [{ ...open, comments: ["2026-10-05T23:47:43Z", null] }, open],
+      [{ ...open, isResolved: true }, open],
+      [open, { ...open, isResolved: true }],
+    ].map((threads) => fingerprint({ ...base, threads }));
+    expect(new Set([threaded, ...moved].map(({ remarks }) => remarks)).size).toBe(5);
+    expect(moved.every(({ status }) => status === threaded.status)).toBe(true);
+    expect(fingerprint({ ...base, threads: [open, open] })).toEqual(threaded);
   });
 });

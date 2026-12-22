@@ -4,6 +4,7 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import {
@@ -68,6 +69,8 @@ export function listCursorKey(host: string, repository: string): string {
   return `${host} ${repository.toLowerCase()}`;
 }
 
+const isRateLimitPause = Schema.is(SourceControlRateLimit.SourceControlRateLimitPausedError);
+
 export function withRateLimitBackoff(
   api: PullRequestProviderApi,
   host: string,
@@ -100,7 +103,9 @@ export function withRateLimitBackoff(
               Effect.provideService(SourceControlRateLimit.Interactive, allowPaused),
               Effect.tap(() => limits.recordSuccess({ ...key, lease })),
               Effect.tapError((error) =>
-                error.reason === "rate-limited"
+                // The transport refused this one itself, under the credential and quota it tracks.
+                // Recording it here would pause every other read of the host as well.
+                error.reason === "rate-limited" && !isRateLimitPause(error.cause)
                   ? limits.recordRateLimit({
                       ...key,
                       lease,

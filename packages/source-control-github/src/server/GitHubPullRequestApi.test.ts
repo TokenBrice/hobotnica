@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import { afterEach, assert, expect, it, vi } from "@effect/vitest";
+import { describe, afterEach, assert, expect, it, vi } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
@@ -128,6 +128,7 @@ const mockedCredential =
   vi.fn<
     (
       host: string,
+      options?: { readonly personal?: boolean },
     ) => Effect.Effect<GitHubRequestPolicy.GitHubHeldCredential, GitHubRequestPolicy.GitHubApiError>
   >(defaultCredential);
 const mockedStackMemberships = vi.fn<(call: ApiCall) => ApiAnswer>(() =>
@@ -138,7 +139,7 @@ const mockApi = Layer.succeed(
   GitHubRest.GitHubRest,
   GitHubRest.GitHubRest.of({
     rest: (input) => mockedExecute({ kind: "rest", ...input }),
-    credential: (host) => mockedCredential(host),
+    credential: (host, options) => mockedCredential(host, options),
     appCredential: () => Effect.succeedNone,
   }),
 );
@@ -2815,6 +2816,99 @@ layer("GitHubPullRequestApi.layer", (it) => {
         );
       }),
   );
+
+  describe("revalidated reads under the app sign-in", () => {
+    const input = { cwd: "/w", repository: "acme/web", host: "github.com", headSha: "abc123" };
+    const held = (token: string, source: GitHubCredentials.GitHubCredentialSource) => ({
+      token: Redacted.make(token),
+      fingerprint: `github.com:${token}`,
+      source,
+    });
+    const notFound = new GitHubRequestPolicy.GitHubApiNotFoundError({
+      host: "github.com",
+      operation: "runs",
+    });
+    const refused = (status: number, message: string) =>
+      new GitHubRequestPolicy.GitHubApiResponseError({
+        host: "github.com",
+        operation: "runs",
+        status,
+        githubErrors: [message],
+      });
+    /** Answers the app with `refusal` and `gh` with one run, revalidated by its etag. */
+    const refuseApp = (refusal: GitHubRequestPolicy.GitHubApiError) => {
+      const sent: Array<readonly [string | undefined, string | undefined]> = [];
+      mockedExecute.mockImplementation((call) =>
+        Effect.gen(function* () {
+          const pinned = yield* GitHubRequestPolicy.PinnedGitHubCredential;
+          const etag = call.kind === "rest" ? call.ifNoneMatch : undefined;
+          sent.push([pinned?.source, etag]);
+          if (pinned?.source === "app") return yield* refusal;
+          return etag === "personal"
+            ? output("", false, false, {}, 304)
+            : output(
+                encodeJson({ workflow_runs: [{ id: 1, name: "CI", status: "queued" }] }),
+                false,
+                false,
+                { etag: "personal" },
+              );
+        }),
+      );
+      return sent;
+    };
+
+    it.effect.each([
+      { name: "not found", refusal: notFound },
+      { name: "no permission", refusal: refused(403, "Resource not accessible by integration") },
+    ])("falls back to the user's credential on $name, with its own validator", ({ refusal }) =>
+      Effect.gen(function* () {
+        mockedCredential.mockImplementation((_host, options) =>
+          Effect.succeed(options?.personal === true ? held("gh", "gh") : held("app", "app")),
+        );
+        const sent = refuseApp(refusal);
+        const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+        const first = yield* cli.listUnfinishedWorkflowRuns(input);
+        expect(first.map((run) => run.id)).toEqual([1]);
+        expect(yield* cli.listUnfinishedWorkflowRuns(input)).toEqual(first);
+        expect(sent).toEqual([
+          ["app", undefined],
+          ["gh", undefined],
+          ["app", undefined],
+          ["gh", "personal"],
+        ]);
+      }),
+    );
+
+    it.effect("reports the app's own refusal when no other credential can answer", () =>
+      Effect.gen(function* () {
+        const sent = refuseApp(notFound);
+        const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+        mockedCredential.mockImplementation((host, options) =>
+          options?.personal === true
+            ? Effect.fail(new GitHubCredentials.GitHubCliMissingError({ host }))
+            : Effect.succeed(held("app", "app")),
+        );
+        expect(yield* Effect.flip(cli.listUnfinishedWorkflowRuns(input))).toBe(notFound);
+        // A caller that pinned the app credential is handed the same one, so nothing is resent.
+        mockedCredential.mockImplementation(() => Effect.succeed(held("app", "app")));
+        expect(yield* Effect.flip(cli.listUnfinishedWorkflowRuns(input))).toBe(notFound);
+        expect(sent).toHaveLength(2);
+      }),
+    );
+
+    it.effect("keeps a failure that is not the app's reach", () =>
+      Effect.gen(function* () {
+        mockedCredential.mockImplementation((_host, options) =>
+          Effect.succeed(options?.personal === true ? held("gh", "gh") : held("app", "app")),
+        );
+        const failure = refused(500, "Server error");
+        const sent = refuseApp(failure);
+        const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+        expect(yield* Effect.flip(cli.listUnfinishedWorkflowRuns(input))).toBe(failure);
+        expect(sent).toHaveLength(1);
+      }),
+    );
+  });
 
   it.effect("lists only the head's workflow runs that have not finished", () =>
     Effect.gen(function* () {

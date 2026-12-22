@@ -81,8 +81,9 @@ query PullRequestStackMembership($owner: String!, $name: String!, $number: Int!)
 
 # What a pull request watch needs to notice. Comments come most recently updated first, since an
 # edit moves `updatedAt`, so an edit to an old comment on a long pull request is still in the page.
-# Reviews have no such order: an edit to a review older than the last hundred waits for the
-# watch's periodic full read, as do edits to comments inside review threads.
+# Reviews and threads have no such order: an edit to a review or thread older than the last
+# hundred, or to a comment before a thread's last twenty, waits for the watch's periodic full read.
+# GitHub charges by connection, not by node, so the twenty cost no more than one would.
 query PullRequestWatchFingerprint(
   $owner: String!
   $name: String!
@@ -106,8 +107,17 @@ query PullRequestWatchFingerprint(
           lastEditedAt
         }
       }
-      reviewThreads {
+      reviewThreads(last: 100) {
         totalCount
+        nodes {
+          isResolved
+          comments(last: 20) {
+            totalCount
+            nodes {
+              lastEditedAt
+            }
+          }
+        }
       }
       # totalCount ignores itemTypes and counts every timeline item; filteredCount honours it.
       mergeQueueRemovals: timelineItems(itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT])

@@ -1,6 +1,7 @@
 import { SourceControlProviderKind } from "@hobotnica/contracts";
 import { removeAgentCredits } from "@hobotnica/source-control-core/server/mergeMessage";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import type {
   PullRequestActor,
   PullRequestCapabilities,
@@ -10,6 +11,7 @@ import type {
 
 import * as SourceControlRateLimit from "@hobotnica/source-control-core/server/SourceControlRateLimit";
 import * as GitHubPullRequestApi from "./GitHubPullRequestApi.ts";
+import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import type { GitHubPullRequestApiError } from "./gitHubPullRequestApiErrors.ts";
 import {
   PullRequestProviderError,
@@ -160,6 +162,9 @@ const REPOSITORY_ACCESS_HINTS: Record<Exclude<GitHubCredentialSource, "app">, st
   gh: "Your gh login can't see it. Give it access, or save a token in Settings → Source control & issues.",
 };
 
+const isGitHubNotFound = Schema.is(GitHubRequestPolicy.GitHubApiNotFoundError);
+const isGitHubResponseError = Schema.is(GitHubRequestPolicy.GitHubApiResponseError);
+
 function withAvatar(
   actor: PullRequestActor | null,
   host: string,
@@ -171,6 +176,14 @@ function withAvatar(
   const avatarUrl = loginAvatarUrl(actor.login, host);
   return avatarUrl === null ? actor : { ...actor, avatarUrl };
 }
+
+/**
+ * GitHub refuses or lacks the Actions API for this credential, as with a token without Actions
+ * access or a server with Actions off. Asking again cannot help, so the commit's own check runs
+ * and statuses stand alone instead of behind a placeholder that never clears.
+ */
+const isActionsDenied = (error: unknown): boolean =>
+  isGitHubNotFound(error) || (isGitHubResponseError(error) && error.status === 403);
 
 const workflowRunIdOf = (url: string | null) =>
   url?.match(/\/actions\/runs\/(\d+)(?:\/|$)/)?.[1] ?? null;
@@ -268,19 +281,15 @@ export const make = Effect.gen(function* () {
       cause: error,
     });
 
+  const noRuns: ReadonlyArray<GitHubWorkflowRunApproval> = [];
+
   const readChecks = (input: ProviderRepositoryRef & { readonly number: number }) =>
     cli.getPullRequestDetail(input).pipe(
       Effect.flatMap((pullRequest) =>
         (pullRequest.state !== "open"
-          ? Effect.succeed({
-              runs: [] as ReadonlyArray<GitHubWorkflowRunApproval>,
-              unavailable: false,
-            })
+          ? Effect.succeed({ runs: noRuns, state: "read" as const })
           : pullRequest.headSha == null || pullRequest.headRepositoryOwner == null
-            ? Effect.succeed({
-                runs: [] as ReadonlyArray<GitHubWorkflowRunApproval>,
-                unavailable: true,
-              })
+            ? Effect.succeed({ runs: noRuns, state: "unknown" as const })
             : cli
                 .listWorkflowRunsRequiringApproval({
                   ...input,
@@ -296,22 +305,27 @@ export const make = Effect.gen(function* () {
                       error._tag === "SourceControlRateLimitPausedError"
                         ? Effect.fail(error)
                         : Effect.succeed({
-                            runs: [] as ReadonlyArray<GitHubWorkflowRunApproval>,
-                            unavailable: true,
+                            runs: noRuns,
+                            // The API wraps failures of the Actions read alone in a read error.
+                            state:
+                              error._tag === "GitHubPullRequestReadError" &&
+                              isActionsDenied(error.cause)
+                                ? ("denied" as const)
+                                : ("unknown" as const),
                           }),
-                    onSuccess: (runs) => Effect.succeed({ runs, unavailable: false }),
+                    onSuccess: (runs) => Effect.succeed({ runs, state: "read" as const }),
                   }),
                 )
         ).pipe(
           Effect.zip(
             pullRequest.state !== "open" || pullRequest.headSha == null
-              ? Effect.succeed([] as ReadonlyArray<GitHubWorkflowRunApproval>)
+              ? Effect.succeed(noRuns)
               : cli.listUnfinishedWorkflowRuns({ ...input, headSha: pullRequest.headSha }).pipe(
                   Effect.catchIf(
                     (error) =>
                       error._tag !== "GitHubApiRateLimitError" &&
                       error._tag !== "SourceControlRateLimitPausedError",
-                    () => Effect.succeed(null),
+                    (error) => Effect.succeed(isActionsDenied(error) ? noRuns : null),
                   ),
                 ),
             { concurrent: true },
@@ -322,11 +336,11 @@ export const make = Effect.gen(function* () {
             checks: withWorkflowApprovals(
               withUnfinishedWorkflowRuns(pullRequest.checks, unfinishedRuns),
               workflowApprovals.runs,
-              workflowApprovals.unavailable,
+              workflowApprovals.state === "unknown",
             ),
-            ...(workflowApprovals.unavailable
-              ? {}
-              : { workflowApprovalsRequired: workflowApprovals.runs.length }),
+            ...(workflowApprovals.state === "read"
+              ? { workflowApprovalsRequired: workflowApprovals.runs.length }
+              : {}),
           })),
         ),
       ),
@@ -439,26 +453,9 @@ export const make = Effect.gen(function* () {
       ),
 
     getChangeRequestActivity: (input) => {
-      const threadRead = cli.listReviewThreadComments(input).pipe(
-        Effect.catchIf(
-          (error) =>
-            error._tag !== "GitHubApiRateLimitError" &&
-            error._tag !== "SourceControlRateLimitPausedError",
-          () =>
-            Effect.succeed({
-              comments: [],
-              dismissalsByReviewId: new Map<string, string>(),
-              reviewThreads: [],
-              commentCount: 0,
-              truncated: true,
-              reviewThreadsTruncated: true,
-              reviewers: [],
-              botLogins: new Set<string>(),
-              viewer: { canUpdate: true, didAuthor: false },
-            }),
-        ),
-      );
-      return Effect.all([cli.getPullRequestActivity(input), threadRead], {
+      // A failed thread read fails the activity: reporting it as a truncated list would tell a
+      // watch there are comments it can page to, and it would reread forever without a wake.
+      return Effect.all([cli.getPullRequestActivity(input), cli.listReviewThreadComments(input)], {
         concurrency: 2,
       }).pipe(
         Effect.mapError(fail("getChangeRequestActivity")),

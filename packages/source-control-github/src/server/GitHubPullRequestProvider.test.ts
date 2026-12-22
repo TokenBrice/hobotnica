@@ -521,6 +521,57 @@ it.effect("keeps failed unfinished workflow reads visible as unavailable checks"
   ),
 );
 
+const actionsRefusal = (status: 403 | 404 | 500) =>
+  status === 404
+    ? new GitHubRequestPolicy.GitHubApiNotFoundError({ host: "github.com", operation: "runs" })
+    : new GitHubRequestPolicy.GitHubApiResponseError({
+        host: "github.com",
+        operation: "runs",
+        status,
+      });
+
+it.effect.each([
+  { status: 403, placeholders: 0 },
+  { status: 404, placeholders: 0 },
+  { status: 500, placeholders: 2 },
+] as const)(
+  "leaves $placeholders placeholder checks when GitHub answers the Actions runs with $status",
+  ({ status, placeholders }) =>
+    Effect.gen(function* () {
+      const provider = yield* make;
+      const detail = yield* provider.getChangeRequest({
+        cwd: "/w",
+        repository: "acme/web",
+        host: "github.com",
+        number: 7,
+      });
+      expect(detail.checks.filter((check) => check.placeholder !== true)).toEqual(
+        sameRepositoryChecks,
+      );
+      expect(detail.checks.filter((check) => check.placeholder === true)).toHaveLength(
+        placeholders,
+      );
+      // Nobody read whether a workflow awaits approval, so the count stays unknown, not zero.
+      expect(detail.workflowApprovalsRequired).toBeUndefined();
+    }).pipe(
+      Effect.provide(
+        Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+          getPullRequestDetail: () =>
+            Effect.succeed({ ...openDetail, checks: sameRepositoryChecks }),
+          listUnfinishedWorkflowRuns: () => Effect.fail(actionsRefusal(status)),
+          listWorkflowRunsRequiringApproval: () =>
+            Effect.fail(
+              new GitHubPullRequestReadError({
+                cwd: "/w",
+                operation: "listWorkflowRunsRequiringApproval",
+                cause: actionsRefusal(status),
+              }),
+            ),
+        }),
+      ),
+    ),
+);
+
 it.effect("adds unstarted same-repository workflow runs as pending, not as approvals", () =>
   Effect.gen(function* () {
     const provider = yield* make;
@@ -915,24 +966,20 @@ describe("getChangeRequestActivity", () => {
     ),
   );
 
-  it.effect(
-    "keeps activity with truncated threads when the review-thread read fails otherwise",
-    () =>
-      readActivity.pipe(
-        Effect.map((activity) => {
-          expect(activity.reviewThreads).toEqual([]);
-          expect(activity.reviewThreadsTruncated).toBe(true);
-        }),
-        Effect.provide(
-          failingThreadRead(
-            new GitHubRequestPolicy.GitHubApiResponseError({
-              host: "github.com",
-              operation: "listReviewThreadComments",
-              status: 500,
-            }),
-          ),
+  it.effect("fails rather than reporting truncated threads when the review-thread read fails", () =>
+    readActivity.pipe(
+      Effect.flip,
+      Effect.map((failure) => expect(failure).toMatchObject({ reason: "failed" })),
+      Effect.provide(
+        failingThreadRead(
+          new GitHubRequestPolicy.GitHubApiResponseError({
+            host: "github.com",
+            operation: "listReviewThreadComments",
+            status: 500,
+          }),
         ),
       ),
+    ),
   );
 });
 

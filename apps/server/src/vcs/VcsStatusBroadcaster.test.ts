@@ -2876,3 +2876,64 @@ it.effect("does not replay older queued branches after a new subscriber snapshot
     yield* Fiber.join(subscriber);
   }).pipe(Effect.provide(layerTestFor(state)));
 });
+
+it.effect("a subscriber interrupted before its first event leaves no remote poller behind", () => {
+  const state = newState();
+  return Effect.gen(function* () {
+    const b = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+    let events = 0;
+    let subscriber: Fiber.Fiber<void, unknown> | undefined;
+    // The poller is registered once this span ends, and nothing has read the stream yet.
+    const tracer = Tracer.make({
+      span: (options) => {
+        const span = new Tracer.NativeSpan(options);
+        const end = span.end.bind(span);
+        span.end = (time, exit) => {
+          end(time, exit);
+          if (options.name === "VcsStatusBroadcaster.retainRemotePoller") {
+            subscriber?.interruptUnsafe();
+          }
+        };
+        return span;
+      },
+    });
+    subscriber = yield* Stream.runForEach(b.streamStatus({ cwd: "/repo" }), () =>
+      Effect.sync(() => void events++),
+    ).pipe(Effect.withTracer(tracer), Effect.forkScoped);
+    assert.isTrue(Exit.isFailure(yield* Fiber.await(subscriber)));
+    assert.equal(events, 0);
+    const reads = state.remoteStatusCalls;
+    yield* TestClock.adjust("5 minutes");
+    assert.equal(state.remoteStatusCalls, reads);
+  }).pipe(Effect.provide(layerTestFor(state)));
+});
+it.effect("forgets the oldest unwatched branches but keeps a watched one", () => {
+  const state = newState();
+  return Effect.gen(function* () {
+    const b = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+    const published: Array<string> = [];
+    const watching = yield* Scope.make();
+    const subscribed = yield* Deferred.make<void>();
+    yield* Stream.runForEach(b.streamBranchStatus({ cwd: "/watched" }), () =>
+      Deferred.succeed(subscribed, undefined),
+    ).pipe(Effect.forkIn(watching));
+    yield* Deferred.await(subscribed);
+    for (let index = 0; index < 300; index += 1) {
+      yield* b.refreshBranchStatus({ cwd: `/visited-${index}` });
+    }
+    const done = yield* Deferred.make<void>();
+    yield* Stream.runForEach(b.streamBranchChanges, ({ cwd }) =>
+      Effect.suspend(() => {
+        published.push(cwd);
+        return cwd === "/end" ? Deferred.succeed(done, undefined) : Effect.void;
+      }),
+    ).pipe(Effect.forkScoped({ startImmediately: true }));
+    // A branch still held is unchanged, so only a forgotten one is published again.
+    for (const cwd of ["/watched", "/visited-299", "/visited-0", "/end"]) {
+      yield* b.refreshBranchStatus({ cwd });
+    }
+    yield* Deferred.await(done);
+    assert.deepStrictEqual(published, ["/visited-0", "/end"]);
+    yield* Scope.close(watching, Exit.void);
+  }).pipe(Effect.provide(layerTestFor(state)));
+});
