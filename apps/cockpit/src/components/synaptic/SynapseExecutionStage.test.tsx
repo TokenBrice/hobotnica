@@ -433,13 +433,19 @@ describe("SynapticWaveGraph", () => {
     expect(card("broken").dataset.seatWait).toBeUndefined();
   });
 
-  it("flatlines a seat only past the shared 180s silence and spares background and thread waits", () => {
+  it("flatlines a seat only past the shared 5-minute silence and spares tool runs, background tasks and thread waits", () => {
     const NOW = T0_MS + 30 * 60_000;
     vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
     vi.setSystemTime(NOW);
     const silentFor = (ms: number) => ({ lastTurnActivityAtMs: NOW - ms });
     seedStore([
-      seat("quiet", silentFor(170_000)),
+      seat("quiet", silentFor(290_000)),
+      seat("tool", {
+        startedAtMs: T0_MS + 60_000,
+        phase: "tool_running",
+        activeToolName: "command_execution",
+        ...silentFor(10 * 60_000),
+      }),
       seat("bg", {
         startedAtMs: T0_MS + 60_001,
         childThreadId: "child-bg",
@@ -477,9 +483,12 @@ describe("SynapticWaveGraph", () => {
       container.querySelector<HTMLElement>(`li[data-seat-key="${key}"]`)!;
     const stamp = (key: string) => card(key).querySelector<HTMLElement>("[data-seat-status]")!;
 
-    // 170s of silence is under the shared threshold.
+    // 290s of thinking silence is under the shared 5-minute threshold.
     expect(stamp("quiet").textContent).toBe("THINKING");
     expect(card("quiet").dataset.seatWait).toBeUndefined();
+    // Ten silent minutes during a running tool stay calm under the 15-minute tool threshold.
+    expect(stamp("tool").textContent).toMatch(/^TOOL/u);
+    expect(card("tool").dataset.seatWait).toBeUndefined();
     // Ten silent minutes explained by a background task or a thread wait are not a flatline.
     expect(stamp("child-bg").textContent).toBe("THINKING");
     expect(card("child-bg").dataset.seatWait).toBe("background");
@@ -490,14 +499,15 @@ describe("SynapticWaveGraph", () => {
     expect(stamp("gated").textContent).toMatch(/^GATE/u);
     expect(card("gated").dataset.seatWait).toBeUndefined();
 
-    // One clock tick later the quiet seat crosses 180s and flatlines like the triage deck.
+    // One clock tick later the quiet seat crosses 300s and flatlines like the triage deck.
     act(() => vi.advanceTimersByTime(15_000));
-    expect(stamp("quiet").textContent).toBe("FLATLINE 3m");
+    expect(stamp("quiet").textContent).toBe("FLATLINE 5m");
     expect(card("quiet").dataset.seatWait).toBe("flatline");
     expect(card("quiet").dataset.phaseTone).toBe("failed");
     expect(card("quiet").querySelector("svg[data-stalled]")?.getAttribute("data-stalled")).toBe(
       "true",
     );
+    expect(stamp("tool").textContent).toMatch(/^TOOL/u);
     expect(stamp("child-bg").textContent).toBe("THINKING");
     expect(stamp("child-wait").textContent).toBe("THINKING");
   });

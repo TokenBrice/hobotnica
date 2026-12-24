@@ -29,7 +29,7 @@ import {
   formatSeatWaitState,
   resolveSeatWaitState,
   type SeatWaitState,
-} from "../state/triageBlastRadius.ts";
+} from "../state/seatWaitState.ts";
 import { selectContextWindowUsage, type ThreadContextWindowUsage } from "../state/threadSync.ts";
 import { normalizeWorkingPath } from "../state/valueHelpers.ts";
 
@@ -343,8 +343,11 @@ function resolvePaletteSeatWait(
     {
       awaitingAdmission: seat.awaitingAdmission,
       lastTurnActivityAtMs: seat.lastTurnActivityAtMs,
+      phase: seat.phase,
+      activeToolName: seat.activeToolName,
       pendingBackgroundTasks: child?.pendingBackgroundTasks?.length ?? 0,
       blockedOnThreadWait: child?.blockedOnThreadWait === true,
+      activeSubagentCount: child?.activeSubagentCount ?? 0,
     },
     running,
     nowMs,

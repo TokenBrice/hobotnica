@@ -51,6 +51,7 @@ import { useSharedClock } from "../../state/elapsedTimer.ts";
 import { SHORTCUT } from "../../state/workspaceShortcuts.ts";
 import { getContextMenuState } from "../../state/contextMenu.ts";
 import type { NeuralTape } from "../../state/neuralTape.ts";
+import { formatFlatlineDuration } from "../../state/seatWaitState.ts";
 import {
   checkStalledSeatSteer,
   classifyApprovalStrike,
@@ -58,7 +59,6 @@ import {
   deriveStalledSeats,
   deriveTriageBlastRadius,
   fingerprintApprovalStrikes,
-  formatFlatlineDuration,
   groupCommandApprovalBatches,
   isSyntheticRequestId,
   matchesTriageCategory,

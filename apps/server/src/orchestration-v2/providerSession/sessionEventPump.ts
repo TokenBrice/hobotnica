@@ -16,6 +16,7 @@ import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import type * as CommandOutputHub from "../CommandOutputHub.ts";
 import type * as ProviderEventIngestor from "../ProviderEventIngestor.ts";
+import type * as SubagentActivityHub from "../SubagentActivityHub.ts";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import { makeProviderFailure } from "@hobotnica/provider-core/server/failure";
 import type * as ProjectionStore from "../ProjectionStore.ts";
@@ -60,6 +61,7 @@ function sessionScopedArtifactThreadId(
 
 export const makeSessionEventPump = ({
   commandOutput,
+  subagentActivityHub,
   providerEventIngestor,
   projectionStore,
   layerScope,
@@ -70,6 +72,7 @@ export const makeSessionEventPump = ({
   lifetime,
 }: {
   readonly commandOutput: CommandOutputHub.CommandOutputHub["Service"];
+  readonly subagentActivityHub?: SubagentActivityHub.SubagentActivityHub["Service"] | undefined;
   readonly providerEventIngestor: ProviderEventIngestor.ProviderEventIngestorV2["Service"];
   readonly projectionStore: ProjectionStore.ProjectionStoreV2["Service"];
   readonly layerScope: Scope.Scope;
@@ -328,9 +331,23 @@ export const makeSessionEventPump = ({
       nativeEvent: ProviderAdapter.ProviderAdapterV2Event,
     ) => {
       if (shutdownSignal.received) return Effect.void;
-      // Live output bypasses persistence and subscribers so floods cannot delay domain events.
+      // Live output bypasses persistence and subscribers so floods cannot delay domain events,
+      // while still tapping the throttled activity hub so streaming commands never read as silent.
       if (nativeEvent.type === "command_output.delta") {
-        return commandOutput.append(nativeEvent);
+        return commandOutput.append(nativeEvent).pipe(
+          Effect.andThen(
+            subagentActivityHub === undefined
+              ? Effect.void
+              : subagentActivityHub
+                  .ingestProviderEvent({
+                    providerSessionId: entry.runtime.providerSessionId,
+                    providerInstanceId: entry.runtime.providerSession.providerInstanceId,
+                    threadId: nativeEvent.threadId,
+                    event: nativeEvent,
+                  })
+                  .pipe(Effect.ignoreCause),
+          ),
+        );
       }
       // A query process can exit under a live session, after the run's last event.
       if (nativeEvent.type === "background_work.lost") {

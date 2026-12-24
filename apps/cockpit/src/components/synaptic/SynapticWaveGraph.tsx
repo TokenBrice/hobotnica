@@ -33,7 +33,7 @@ import {
   formatSeatWaitState,
   resolveSeatWaitState,
   type SeatWaitState,
-} from "../../state/triageBlastRadius.ts";
+} from "../../state/seatWaitState.ts";
 import {
   describeAgentStatus,
   resolveTotalTokens,
@@ -300,7 +300,9 @@ function resolveGraphSeatWaitState(
     agent.isActive &&
     !agent.isPaused &&
     !status.needsOperatorAttention &&
-    agent.phase !== "awaiting_approval";
+    status.kind !== "asked_parent" &&
+    agent.phase !== "awaiting_approval" &&
+    agent.pendingActions.length === 0;
   return resolveSeatWaitState(agent, running, nowMs);
 }
 

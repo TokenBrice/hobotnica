@@ -13,7 +13,7 @@ import {
   isSafeInlineApproval,
 } from "./approvalResolution.ts";
 import type { AttentionInboxRow } from "./attentionInbox.ts";
-import { computeSeatFlatlineMs } from "./neuralTape.ts";
+import { resolveSeatWaitState } from "./seatWaitState.ts";
 import { findChildAttentionOwner, isLiveShellThread, type ShellState } from "./shellReducer.ts";
 
 export type TriageCategory = "all" | "approval" | "secret" | "question" | "paused_task" | "stalled";
@@ -215,68 +215,6 @@ export function deriveTrayProvenance(
   };
 }
 
-/** A running seat silent this long with nothing to wait on reads as hung. */
-const FLATLINE_THRESHOLD_MS = 180_000;
-
-export interface SeatWaitSignals {
-  readonly awaitingAdmission?: boolean | undefined;
-  readonly lastTurnActivityAtMs?: number | null | undefined;
-  readonly pendingBackgroundTasks?: number | undefined;
-  readonly blockedOnThreadWait?: boolean | undefined;
-}
-
-export type SeatWaitState =
-  | { readonly kind: "background"; readonly count: number }
-  | { readonly kind: "thread_wait" }
-  | { readonly kind: "flatline"; readonly flatlineMs: number };
-
-/**
- * Tells a waiting seat apart from a hung one. Background tasks and thread waits explain the
- * silence, so they win over the flatline; only `running` seats can flatline at all.
- */
-export function resolveSeatWaitState(
-  seat: SeatWaitSignals,
-  running: boolean,
-  nowMs: number,
-): SeatWaitState | null {
-  if (!running || seat.awaitingAdmission === true) return null;
-  const background = seat.pendingBackgroundTasks ?? 0;
-  if (background > 0) return { kind: "background", count: background };
-  if (seat.blockedOnThreadWait === true) return { kind: "thread_wait" };
-  const flatlineMs = computeSeatFlatlineMs(seat.lastTurnActivityAtMs, nowMs);
-  return flatlineMs !== null && flatlineMs >= FLATLINE_THRESHOLD_MS
-    ? { kind: "flatline", flatlineMs }
-    : null;
-}
-
-export function formatFlatlineDuration(ms: number, t: Translator = getT("approvals")): string {
-  const minutes = Math.max(0, Math.floor(ms / 60_000));
-  if (minutes < 60) return t("{minutes}m", { minutes });
-  return t("{hours}h {minutes}m", {
-    hours: Math.floor(minutes / 60),
-    minutes: String(minutes % 60).padStart(2, "0"),
-  });
-}
-
-/** Pass the caller's `useT("approvals")` so a memoized label relabels when the language changes. */
-export function formatSeatWaitState(
-  state: SeatWaitState,
-  t: Translator = getT("approvals"),
-): string {
-  switch (state.kind) {
-    case "background":
-      return t(state.count === 1 ? "⧗ WAITING · {count} BG TASK" : "⧗ WAITING · {count} BG TASKS", {
-        count: state.count,
-      });
-    case "thread_wait":
-      return t("⧗ THREAD WAIT");
-    case "flatline":
-      return t("FLATLINE {duration}", {
-        duration: formatFlatlineDuration(state.flatlineMs, t),
-      });
-  }
-}
-
 export interface StalledSeat {
   readonly key: string;
   readonly subagentId: string;
@@ -300,7 +238,8 @@ const SETTLED_PHASES = new Set<WireSubagentTelemetryEntry["phase"]>([
 
 /**
  * Running seats that went silent past the flatline threshold. Gated seats already sit in the
- * approval queue, and seats waiting on background tasks or another thread are not hung.
+ * approval queue, and seats waiting on background tasks, another thread, or active subagents are
+ * not hung.
  */
 export function deriveStalledSeats(input: {
   readonly telemetryByKey: Readonly<Record<string, WireSubagentTelemetryEntry>>;
@@ -318,8 +257,11 @@ export function deriveStalledSeats(input: {
     const state = resolveSeatWaitState(
       {
         lastTurnActivityAtMs: entry.lastTurnActivityAtMs,
+        phase: entry.phase,
+        activeToolName: entry.activeToolName,
         pendingBackgroundTasks: child?.pendingBackgroundTasks?.length ?? 0,
         blockedOnThreadWait: child?.blockedOnThreadWait === true,
+        activeSubagentCount: child?.activeSubagentCount ?? 0,
       },
       true,
       input.nowMs,
@@ -371,7 +313,11 @@ export function checkStalledSeatSteer(
   const child = seat.childThreadId === null ? undefined : input.threadsById[seat.childThreadId];
   if (!isLiveShellThread(child) || child.activeRunId === null) return { ok: false, reason: "idle" };
   if (child.activeRunId !== seat.childRunId) return { ok: false, reason: "run_changed" };
-  if ((child.pendingBackgroundTasks?.length ?? 0) > 0 || child.blockedOnThreadWait === true) {
+  if (
+    (child.pendingBackgroundTasks?.length ?? 0) > 0 ||
+    child.blockedOnThreadWait === true ||
+    (child.activeSubagentCount ?? 0) > 0
+  ) {
     return { ok: false, reason: "waiting" };
   }
   return { ok: true, runId: child.activeRunId };

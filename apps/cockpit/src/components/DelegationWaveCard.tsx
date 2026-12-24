@@ -312,10 +312,8 @@ const SubagentChildRow = memo(function SubagentChildRow({
   readonly onReview: (agent: FleetAgentEntry) => void;
 }) {
   const t = useT("fleet");
-  const status = describeAgentStatus(
-    agent,
-    agent.childThreadId ? threadsById[agent.childThreadId] : null,
-  );
+  const childShell = agent.childThreadId ? (threadsById[agent.childThreadId] ?? null) : null;
+  const status = describeAgentStatus(agent, childShell);
   const modelEffort = formatCompactModelEffort(agent.model, agent.effort, true);
   const cwd = useCockpitStore((state) =>
     resolveAgentCwd(agent, state.subagentTelemetryByKey, state.shell.threadsById),
@@ -327,15 +325,32 @@ const SubagentChildRow = memo(function SubagentChildRow({
   const spanEnd = end ?? wait;
   const detail = status.detail !== status.label ? status.detail : null;
   const needsReview = !agent.pause && status.needsOperatorAttention;
+  const pendingBackgroundTasks =
+    agent.pendingBackgroundTasks ?? childShell?.pendingBackgroundTasks?.length ?? 0;
+  const blockedOnThreadWait =
+    agent.blockedOnThreadWait === true || childShell?.blockedOnThreadWait === true;
+  const activeSubagentCount = agent.activeSubagentCount ?? childShell?.activeSubagentCount ?? 0;
   const quietTimer =
     status.isActive &&
     !status.needsOperatorAttention &&
     status.kind !== "asked_parent" &&
     status.kind !== "waiting_children" &&
-    status.kind !== "queued";
+    status.kind !== "queued" &&
+    pendingBackgroundTasks === 0;
   const offset = (ms: number) =>
     `min(100%, calc(100% * ${Math.max(0, ms - waveStart)} / var(--wave-duration)))`;
-  const flatlined = useSeatFlatline(agent.lastTurnActivityAtMs, quietTimer);
+  const flatlined = useSeatFlatline(
+    {
+      awaitingAdmission: agent.awaitingAdmission,
+      lastTurnActivityAtMs: agent.lastTurnActivityAtMs,
+      phase: agent.phase,
+      activeToolName: agent.activeToolName,
+      pendingBackgroundTasks,
+      blockedOnThreadWait,
+      activeSubagentCount,
+    },
+    quietTimer,
+  );
   const stamp = resolveAgentStamp(status, flatlined);
   const [peekExpanded, setPeekExpanded] = useState(false);
 

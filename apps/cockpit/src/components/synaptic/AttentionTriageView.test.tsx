@@ -1039,7 +1039,12 @@ describe("AttentionTriageView", () => {
       stopSubagent,
       dispatchCommand,
       subagentTelemetryByKey: {
-        hung: seat("hung", NOW - 4 * 60_000),
+        hung: seat("hung", NOW - 6 * 60_000),
+        tests: {
+          ...seat("tests", NOW - 8 * 60_000),
+          phase: "tool_running",
+          activeToolName: "command_execution",
+        },
         busy: seat("busy", NOW - 20 * 60_000),
         fresh: seat("fresh", NOW - 30_000),
       },
@@ -1052,11 +1057,11 @@ describe("AttentionTriageView", () => {
     const stalledCard = container.querySelector('[data-triage-kind="stalled"]');
     expect(stalledCard?.textContent).toContain("FLATLINE");
     expect(stalledCard?.textContent).toContain("Seat hung");
-    expect(stalledCard?.textContent).toContain("4m");
+    expect(stalledCard?.textContent).toContain("6m");
 
     press("3");
     const card = container.querySelector('[aria-label="Flatline seat"]');
-    expect(card?.textContent).toContain("FLATLINE 4m");
+    expect(card?.textContent).toContain("FLATLINE 6m");
     expect(card?.querySelector('svg[data-stalled="true"]')).not.toBeNull();
     expect(container.querySelector('[aria-label="Resolution deck"]')).toBeNull();
 
@@ -1468,7 +1473,7 @@ describe("AttentionTriageView", () => {
           owningThreadId: "thread-1",
           childThreadId: "hung",
           title: "Seat hung",
-          lastTurnActivityAtMs: NOW - 4 * 60_000,
+          lastTurnActivityAtMs: NOW - 6 * 60_000,
         }),
       },
     });
@@ -1508,7 +1513,7 @@ describe("AttentionTriageView", () => {
           owningThreadId: "thread-1",
           childThreadId: "hung",
           title: "Seat hung",
-          lastTurnActivityAtMs: NOW - 4 * 60_000,
+          lastTurnActivityAtMs: NOW - 6 * 60_000,
         }),
       },
     });
@@ -1537,10 +1542,10 @@ describe("AttentionTriageView", () => {
       "РАВНА ЛИНИЈА",
     ]);
     expect(cards()[0]?.textContent).toContain("Run pnpm install");
-    expect(cards()[2]?.textContent).toContain("4м");
+    expect(cards()[2]?.textContent).toContain("6м");
     const stalledStage = container.querySelector(".syn-triage-stage")?.textContent;
-    expect(stalledStage).toContain("4м без активности");
-    expect(stalledStage).toContain("РАВНА ЛИНИЈА 4м");
+    expect(stalledStage).toContain("6м без активности");
+    expect(stalledStage).toContain("РАВНА ЛИНИЈА 6м");
     expect(container.querySelector(".syn-triage-footer")?.textContent).toBe(
       "J/K Кретање · 1-9 Скок · Esc НазадA Одобри · D Одбиј · X Изабери · ⇧S Усмери · ⇧K Заустави · ⇧R Настави рад",
     );
@@ -1874,8 +1879,8 @@ describe("AttentionTriageView", () => {
       stopSubagent,
       dispatchCommand,
       subagentTelemetryByKey: {
-        "hung-1": makeSeat("hung-1", 6),
-        "hung-2": makeSeat("hung-2", 4),
+        "hung-1": makeSeat("hung-1", 8),
+        "hung-2": makeSeat("hung-2", 6),
       },
     });
     render();
@@ -1885,7 +1890,7 @@ describe("AttentionTriageView", () => {
     // External update removes hung-1; hung-2 slides into index 0.
     act(() =>
       useCockpitStore.setState({
-        subagentTelemetryByKey: { "hung-2": makeSeat("hung-2", 4) },
+        subagentTelemetryByKey: { "hung-2": makeSeat("hung-2", 6) },
       }),
     );
     expect(container.querySelector('[aria-label="Flatline seat"]')).toBeNull();

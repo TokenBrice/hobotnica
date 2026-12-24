@@ -69,7 +69,7 @@ import {
 } from "../state/subagentFormat.ts";
 import { parseWorkspaceDiffStat } from "../state/neuralTape.ts";
 import { selectActiveRun } from "../state/threadSync.ts";
-import { formatSeatWaitState, resolveSeatWaitState } from "../state/triageBlastRadius.ts";
+import { formatSeatWaitState, resolveSeatWaitState } from "../state/seatWaitState.ts";
 import { AgentRow, AgentRowPortrait, resolveAgentCompletedAtMs } from "./AgentRow.tsx";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { TurnProgress } from "./PausedTaskContinue.tsx";
@@ -296,12 +296,27 @@ const FleetAgentRow = memo(function FleetAgentRow({
   const firstOpPending = agent.operatorPendingActions[0] ?? null;
   const awaitingAge =
     firstOpPending !== null ? formatRelativeAge(firstOpPending.awaitingSinceMs) : "";
+  const pendingBackgroundTasks =
+    agent.pendingBackgroundTasks ?? childShell?.pendingBackgroundTasks?.length ?? 0;
+  const blockedOnThreadWait =
+    agent.blockedOnThreadWait === true || childShell?.blockedOnThreadWait === true;
+  const activeSubagentCount = agent.activeSubagentCount ?? childShell?.activeSubagentCount ?? 0;
   const waitState = resolveSeatWaitState(
-    agent,
+    {
+      awaitingAdmission: agent.awaitingAdmission,
+      lastTurnActivityAtMs: agent.lastTurnActivityAtMs,
+      phase: agent.phase,
+      activeToolName: agent.activeToolName,
+      pendingBackgroundTasks,
+      blockedOnThreadWait,
+      activeSubagentCount,
+    },
     agent.isActive &&
       !agent.isPaused &&
       !status.needsOperatorAttention &&
-      agent.phase !== "awaiting_approval",
+      status.kind !== "asked_parent" &&
+      agent.phase !== "awaiting_approval" &&
+      agent.pendingActions.length === 0,
     nowMs,
   );
   const workspace = agent.workspace?.status === "ready" ? agent.workspace : null;
@@ -443,7 +458,8 @@ const FleetAgentRow = memo(function FleetAgentRow({
                 </p>
                 {status.kind !== "asked_parent" &&
                 status.kind !== "waiting_children" &&
-                status.kind !== "queued" ? (
+                status.kind !== "queued" &&
+                pendingBackgroundTasks === 0 ? (
                   <ElapsedTimer
                     startedAtMs={agent.updatedAtMs}
                     completedAtMs={null}

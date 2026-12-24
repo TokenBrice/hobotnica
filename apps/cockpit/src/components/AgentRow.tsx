@@ -17,7 +17,11 @@ import {
   resolveProviderIdentityMeta,
 } from "../state/providerOptions.ts";
 import { deriveAgentPortraitMood, type AgentStatusDescription } from "../state/subagentFormat.ts";
-import type { SeatWaitState } from "../state/triageBlastRadius.ts";
+import {
+  resolveSeatFlatlineDeadlineMs,
+  type SeatWaitSignals,
+  type SeatWaitState,
+} from "../state/seatWaitState.ts";
 import "../styles/cyber-hud.css";
 import "../styles/hud-workspace.css";
 import { AgentPortrait } from "./AgentPortrait.tsx";
@@ -39,9 +43,6 @@ const VARIANT_STYLES = {
     portraitRing: "ring-[var(--surface-panel)]",
   },
 } as const;
-
-/** A working seat that reported no turn activity for this long reads as flatlined. */
-const SEAT_FLATLINE_AFTER_MS = 120_000;
 
 type AgentStampTone = "cyan" | "brand" | "success" | "warn" | "input" | "fail" | "muted";
 
@@ -137,8 +138,9 @@ export function AgentStampTag({
 }
 
 /**
- * True once an active seat has been silent for SEAT_FLATLINE_AFTER_MS. One timer per row fires
- * at the crossing instead of a ticking clock, and new activity re-arms it.
+ * True once an active seat crosses the shared flatline threshold for its current state. One timer
+ * per row fires at the crossing instead of a ticking clock, and new activity or phase shifts re-arm
+ * it.
  */
 function createFlatlineStore() {
   let flatlinedAt: number | null = null;
@@ -152,26 +154,23 @@ function createFlatlineStore() {
   };
 }
 
-export function useSeatFlatline(
-  lastTurnActivityAtMs: number | null | undefined,
-  active: boolean,
-): boolean {
-  const armed = active && typeof lastTurnActivityAtMs === "number" && lastTurnActivityAtMs > 0;
+export function useSeatFlatline(seat: SeatWaitSignals, active: boolean): boolean {
+  const deadlineMs = resolveSeatFlatlineDeadlineMs(seat, active);
   const store = useMemo(() => createFlatlineStore(), []);
   const subscribe = useCallback(
     (onStoreChange: () => void) => {
-      if (!armed) return () => undefined;
-      const delay = Math.max(0, lastTurnActivityAtMs + SEAT_FLATLINE_AFTER_MS - Date.now());
+      if (deadlineMs === null) return () => undefined;
+      const delay = Math.max(0, deadlineMs - Date.now());
       const timer = setTimeout(() => {
-        if (store.mark(lastTurnActivityAtMs)) onStoreChange();
+        if (store.mark(deadlineMs)) onStoreChange();
       }, delay);
       return () => clearTimeout(timer);
     },
-    [armed, lastTurnActivityAtMs, store],
+    [deadlineMs, store],
   );
   const getSnapshot = useCallback(
-    () => armed && store.matches(lastTurnActivityAtMs),
-    [armed, lastTurnActivityAtMs, store],
+    () => deadlineMs !== null && store.matches(deadlineMs),
+    [deadlineMs, store],
   );
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }

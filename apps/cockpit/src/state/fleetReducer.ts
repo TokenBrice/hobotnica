@@ -94,6 +94,8 @@ export interface FleetAgentEntry {
   readonly pendingBackgroundTasks?: number;
   /** From the child thread shell via `selectThreadFleet`; absent when false. */
   readonly blockedOnThreadWait?: boolean;
+  /** From the child thread shell via `selectThreadFleet`; absent when zero. */
+  readonly activeSubagentCount?: number;
 }
 
 export interface FleetWaveGroup {
@@ -549,23 +551,29 @@ function attachChildShellSignals(
     return {
       pending: child?.pendingBackgroundTasks?.length ?? 0,
       blocked: child?.blockedOnThreadWait === true,
+      children: child?.activeSubagentCount ?? 0,
     };
   });
-  const signature = signals.map(({ pending, blocked }) => `${pending}${blocked ? "w" : ""}`).join();
+  const signature = signals
+    .map(({ pending, blocked, children }) => `${pending}${blocked ? "w" : ""}:${children}`)
+    .join();
   if (cached?.signature === signature) {
     cached.shells.add(threadsById);
     return cached.agents;
   }
-  const enriched = signals.every(({ pending, blocked }) => pending === 0 && !blocked)
+  const enriched = signals.every(
+    ({ pending, blocked, children }) => pending === 0 && !blocked && children === 0,
+  )
     ? agents
     : agents.map((agent, index) => {
-        const { pending, blocked } = signals[index]!;
-        return pending === 0 && !blocked
+        const { pending, blocked, children } = signals[index]!;
+        return pending === 0 && !blocked && children === 0
           ? agent
           : {
               ...agent,
               ...(pending === 0 ? {} : { pendingBackgroundTasks: pending }),
               ...(blocked ? { blockedOnThreadWait: true } : {}),
+              ...(children === 0 ? {} : { activeSubagentCount: children }),
             };
       });
   childShellSignals.set(agents, {

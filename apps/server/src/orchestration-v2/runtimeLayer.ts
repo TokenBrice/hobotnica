@@ -127,6 +127,7 @@ const layerProviderSessionManagerProvided = ProviderSessionManager.layer.pipe(
       layerEventSink,
       IdAllocator.layer,
       layerProviderEventIngestorProvided,
+      layerSubagentActivityHubProvided,
       ProjectionStore.layer,
       ProviderInstallationGate.layer,
     ),

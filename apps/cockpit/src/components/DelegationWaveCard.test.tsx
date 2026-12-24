@@ -14,6 +14,7 @@ import {
   selectThreadFleet,
 } from "../state/fleetReducer.ts";
 import { DelegationWaveCard } from "./DelegationWaveCard.tsx";
+import { makeChildShell } from "../testUtils/cockpitDataFixtures.ts";
 import {
   T0,
   T0_MS,
@@ -744,9 +745,10 @@ describe("DelegationWaveCard HUD frame and laser bars", () => {
         ?.getAttribute("aria-label"),
     ).toBe("Seat Alpha activity");
 
-    // A tool seat silent for two minutes flatlines once, from a single timer rather than a tick.
+    // A tool seat gets the shared 15-minute quiet budget so long test runs do not falsely flatline,
+    // firing once from a single timer at the crossing rather than ticking.
     act(() => {
-      vi.advanceTimersByTime(109_999);
+      vi.advanceTimersByTime(15 * 60_000 - 10_000 - 1);
     });
     expect(stamp("child-b")?.textContent).toBe("TOOL_RUN");
     act(() => {
@@ -756,6 +758,78 @@ describe("DelegationWaveCard HUD frame and laser bars", () => {
     expect(stamp("child-b")?.getAttribute("data-tone")).toBe("fail");
     expect(laser("child-b")?.getAttribute("data-tone")).toBe("fail");
     expect(stamp("child-a")?.textContent).toBe("THINKING");
+    vi.useRealTimers();
+  });
+
+  it("flatlines unexplained thinking silence at 5 minutes and spares seats waiting on background work", () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.setSystemTime(T0_MS + 60_000);
+    const telemetryByKey: Record<string, WireSubagentTelemetryEntry> = {
+      "child-think": makeFleetTelemetry({
+        key: "child-think",
+        subagentId: "sub-think",
+        owningThreadId: "thread-1",
+        childThreadId: "child-think",
+        title: "Seat Think",
+        providerDriver: "codex",
+        providerInstanceId: "codex",
+        phase: "thinking",
+        lastTurnActivityAtMs: T0_MS + 60_000,
+        startedAtMs: T0_MS,
+        updatedAtMs: T0_MS + 60_000,
+      }),
+      "child-bg": makeFleetTelemetry({
+        key: "child-bg",
+        subagentId: "sub-bg",
+        owningThreadId: "thread-1",
+        childThreadId: "child-bg",
+        title: "Seat Background",
+        providerDriver: "claudeAgent",
+        providerInstanceId: "claudeAgent",
+        phase: "thinking",
+        lastTurnActivityAtMs: T0_MS + 60_000,
+        startedAtMs: T0_MS,
+        updatedAtMs: T0_MS + 60_000,
+      }),
+    };
+    useCockpitStore.setState((state) => ({
+      shell: {
+        ...state.shell,
+        threadsById: {
+          ...state.shell.threadsById,
+          "child-bg": makeChildShell("child-bg", {
+            pendingBackgroundTasks: [{ kind: "background_task", taskId: "bg-1" }],
+          }),
+        },
+      },
+    }));
+    const agents = selectFleetAgentsForThread({
+      threadId: "thread-1",
+      telemetryByKey,
+      summaries: [],
+      projection: null,
+    });
+    const wave = groupFleetAgentsByWave(agents, "all")[0]!;
+    act(() => {
+      root.render(<DelegationWaveCard threadId="thread-1" wave={wave} fleetVisible={false} />);
+    });
+
+    act(() => {
+      vi.advanceTimersByTime(5 * 60_000 - 1);
+    });
+    expect(stamp("child-think")?.textContent).toBe("THINKING");
+    expect(stamp("child-bg")?.textContent).toBe("THINKING");
+
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(stamp("child-think")?.textContent).toBe("FLATLINE");
+    expect(stamp("child-bg")?.textContent).toBe("THINKING");
+
+    act(() => {
+      vi.advanceTimersByTime(20 * 60_000);
+    });
+    expect(stamp("child-bg")?.textContent).toBe("THINKING");
     vi.useRealTimers();
   });
 

@@ -17,6 +17,12 @@ import {
   makeThreadShell,
 } from "../testUtils/cockpitDataFixtures.ts";
 import { deriveAttentionInbox } from "./attentionInbox.ts";
+import {
+  formatFlatlineDuration,
+  formatSeatWaitState,
+  resolveSeatFlatlineDeadlineMs,
+  resolveSeatWaitState,
+} from "./seatWaitState.ts";
 import { createInitialShellState, type ShellState } from "./shellReducer.ts";
 import {
   checkStalledSeatSteer,
@@ -26,12 +32,9 @@ import {
   deriveTrayProvenance,
   deriveTriageBlastRadius,
   fingerprintApprovalStrikes,
-  formatFlatlineDuration,
-  formatSeatWaitState,
   groupCommandApprovalBatches,
   matchesTriageCategory,
   requiresBatchConfirm,
-  resolveSeatWaitState,
   trayCardKey,
   trayCardKeyOfRow,
   type ApprovalStrikeCandidate,
@@ -259,7 +262,7 @@ describe("tray card keys", () => {
 describe("seat wait state", () => {
   const NOW = T0_MS + 10 * 60_000;
 
-  it("explains silence with background tasks or a thread wait before calling a flatline", () => {
+  it("explains silence with background tasks, thread waits, or active subagents before calling a flatline", () => {
     const silent = { lastTurnActivityAtMs: NOW - 9 * 60_000 };
     expect(
       resolveSeatWaitState(
@@ -271,6 +274,7 @@ describe("seat wait state", () => {
     expect(resolveSeatWaitState({ ...silent, blockedOnThreadWait: true }, true, NOW)).toEqual({
       kind: "thread_wait",
     });
+    expect(resolveSeatWaitState({ ...silent, activeSubagentCount: 2 }, true, NOW)).toBeNull();
     expect(resolveSeatWaitState({ ...silent, awaitingAdmission: true }, true, NOW)).toBeNull();
     expect(resolveSeatWaitState(silent, true, NOW)).toEqual({
       kind: "flatline",
@@ -279,12 +283,55 @@ describe("seat wait state", () => {
     expect(resolveSeatWaitState(silent, false, NOW)).toBeNull();
   });
 
-  it("flatlines exactly at the three-minute threshold and not before", () => {
-    const at = (silentMs: number) =>
-      resolveSeatWaitState({ lastTurnActivityAtMs: NOW - silentMs }, true, NOW);
-    expect(at(180_000 - 1)).toBeNull();
-    expect(at(180_000)).toEqual({ kind: "flatline", flatlineMs: 180_000 });
+  it("flatlines at 5 minutes for unexplained silence and 15 minutes while a tool or command runs", () => {
+    const thinkingAt = (silentMs: number) =>
+      resolveSeatWaitState({ lastTurnActivityAtMs: NOW - silentMs, phase: "thinking" }, true, NOW);
+    expect(thinkingAt(5 * 60_000 - 1)).toBeNull();
+    expect(thinkingAt(5 * 60_000)).toEqual({ kind: "flatline", flatlineMs: 5 * 60_000 });
     expect(resolveSeatWaitState({ lastTurnActivityAtMs: null }, true, NOW)).toBeNull();
+
+    const toolAt = (silentMs: number) =>
+      resolveSeatWaitState(
+        {
+          lastTurnActivityAtMs: NOW - silentMs,
+          phase: "tool_running",
+          activeToolName: "command_execution",
+        },
+        true,
+        NOW,
+      );
+    expect(toolAt(5 * 60_000)).toBeNull();
+    expect(toolAt(15 * 60_000 - 1)).toBeNull();
+    expect(toolAt(15 * 60_000)).toEqual({ kind: "flatline", flatlineMs: 15 * 60_000 });
+
+    // An active tool name keeps the longer budget even if a brief thought flipped phase to thinking.
+    expect(
+      resolveSeatWaitState(
+        {
+          lastTurnActivityAtMs: NOW - 10 * 60_000,
+          phase: "thinking",
+          activeToolName: "command_execution",
+        },
+        true,
+        NOW,
+      ),
+    ).toBeNull();
+
+    expect(
+      resolveSeatFlatlineDeadlineMs({ lastTurnActivityAtMs: NOW, phase: "thinking" }, true),
+    ).toBe(NOW + 5 * 60_000);
+    expect(
+      resolveSeatFlatlineDeadlineMs(
+        { lastTurnActivityAtMs: NOW, phase: "tool_running", activeToolName: "command_execution" },
+        true,
+      ),
+    ).toBe(NOW + 15 * 60_000);
+    expect(
+      resolveSeatFlatlineDeadlineMs({ lastTurnActivityAtMs: NOW, pendingBackgroundTasks: 1 }, true),
+    ).toBeNull();
+    expect(
+      resolveSeatFlatlineDeadlineMs({ lastTurnActivityAtMs: NOW, activeSubagentCount: 1 }, true),
+    ).toBeNull();
   });
 
   it("formats stamps for operators", () => {
@@ -310,14 +357,27 @@ describe("deriveStalledSeats", () => {
       ...overrides,
     });
 
-  it("surfaces running seats silent past the threshold and skips waiting, gated or settled seats", () => {
+  it("surfaces running seats silent past the threshold and skips tool runs under 15m, waiting, gated or settled seats", () => {
     const telemetryByKey = Object.fromEntries(
       [
         seat("hung", { title: "Hung seat", lastTurnActivityAtMs: NOW - 6 * 60_000 }),
         seat("hung-later", { title: "Later hung" }),
-        seat("fresh", { lastTurnActivityAtMs: NOW - 60_000 }),
+        seat("hung-tool", {
+          title: "Stuck command",
+          phase: "tool_running",
+          activeToolName: "command_execution",
+          lastTurnActivityAtMs: NOW - 16 * 60_000,
+        }),
+        seat("running-tests", {
+          title: "Running tests",
+          phase: "tool_running",
+          activeToolName: "command_execution",
+          lastTurnActivityAtMs: NOW - 8 * 60_000,
+        }),
+        seat("fresh", { lastTurnActivityAtMs: NOW - 4 * 60_000 }),
         seat("bg"),
         seat("waiting"),
+        seat("sub-wait", { lastTurnActivityAtMs: NOW - 10 * 60_000 }),
         seat("gated", { phase: "awaiting_approval" }),
         seat("asking", {
           pendingActions: [
@@ -341,9 +401,11 @@ describe("deriveStalledSeats", () => {
         pendingBackgroundTasks: [{ kind: "background_task", taskId: "bg-1", command: "vp test" }],
       }),
       waiting: makeChildShell("waiting", { blockedOnThreadWait: true }),
+      "sub-wait": makeChildShell("sub-wait", { activeSubagentCount: 1 }),
     };
     const stalled = deriveStalledSeats({ telemetryByKey, threadsById, nowMs: NOW });
     expect(stalled.map((entry) => [entry.key, entry.title, entry.flatlineMs])).toEqual([
+      ["hung-tool", "Stuck command", 16 * 60_000],
       ["hung", "Hung seat", 6 * 60_000],
       ["hung-later", "Later hung", 5 * 60_000],
     ]);
@@ -385,6 +447,11 @@ describe("deriveStalledSeats", () => {
     expect(
       check({
         hung: makeChildShell("hung", { activeRunId: "child-run-1", blockedOnThreadWait: true }),
+      }),
+    ).toEqual({ ok: false, reason: "waiting" });
+    expect(
+      check({
+        hung: makeChildShell("hung", { activeRunId: "child-run-1", activeSubagentCount: 1 }),
       }),
     ).toEqual({ ok: false, reason: "waiting" });
     expect(check({ hung: live }, {})).toEqual({ ok: false, reason: "settled" });

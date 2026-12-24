@@ -3474,4 +3474,389 @@ describe("SubagentActivityHub domain event stream", () => {
       assert.deepEqual(yield* keys, ["child-open"]);
     }).pipe(Effect.scoped),
   );
+
+  it.effect(
+    "preserves tool_running across concurrent tools, subagent updates, mid-command reasoning, and uses active command labels",
+    () =>
+      Effect.gen(function* () {
+        const hub = yield* SubagentActivityHub.make({ cockpitThrottleMs: 0 });
+        const owner = ThreadId.make("thread-tool-liveness-owner");
+        const child = ThreadId.make("thread-tool-liveness-child");
+        const runId = RunId.make("run-tool-liveness");
+        const subId = NodeId.make("sub-tool-liveness");
+        const t0 = DateTime.makeUnsafe("2026-11-27T05:00:00.000Z");
+
+        yield* hub.ingestProviderEvent({
+          providerSessionId: SESSION_1,
+          providerInstanceId: CLAUDE_INSTANCE,
+          threadId: owner,
+          event: {
+            type: "subagent.updated",
+            driver: CLAUDE_DRIVER,
+            subagent: makeSubagentRecord({
+              id: subId,
+              threadId: owner,
+              childThreadId: child,
+              runId,
+              status: "running",
+              startedAt: t0,
+              updatedAt: t0,
+            }),
+          },
+        });
+
+        // Start a long test command whose ACP presentation title is the generic "Ran command".
+        const testCmdId = TurnItemId.make("item-long-tests");
+        yield* hub.ingestProviderEvent({
+          providerSessionId: SESSION_1,
+          providerInstanceId: CLAUDE_INSTANCE,
+          threadId: child,
+          event: {
+            type: "turn_item.updated",
+            driver: CLAUDE_DRIVER,
+            turnItem: turnItemFixture({
+              id: testCmdId,
+              threadId: child,
+              runId,
+              nodeId: null,
+              ordinal: 1,
+              status: "running",
+              title: "Ran command",
+              startedAt: t0,
+              completedAt: null,
+              updatedAt: t0,
+              type: "command_execution",
+              input: "vp test run apps/cockpit",
+            }),
+          },
+        });
+
+        const getChild = () =>
+          hub
+            .getSnapshot({ parentThreadId: owner })
+            .pipe(Effect.map((list) => list.find((entry) => entry.key === child)));
+
+        let entry = yield* getChild();
+        assert.equal(entry?.phase, "tool_running");
+        assert.equal(entry?.activeToolName, "command_execution");
+        assert.equal(entry?.currentActivityLabel, "Run vp test run apps/cockpit");
+
+        // A concurrent fast tool starting and completing must not clear the still-running test command.
+        const fastSearchId = TurnItemId.make("item-fast-search");
+        const t1 = DateTime.makeUnsafe("2026-11-27T05:00:02.000Z");
+        yield* hub.ingestProviderEvent({
+          providerSessionId: SESSION_1,
+          providerInstanceId: CLAUDE_INSTANCE,
+          threadId: child,
+          event: {
+            type: "turn_item.updated",
+            driver: CLAUDE_DRIVER,
+            turnItem: turnItemFixture({
+              id: fastSearchId,
+              threadId: child,
+              runId,
+              nodeId: null,
+              ordinal: 2,
+              status: "running",
+              title: "Search tests",
+              startedAt: t1,
+              completedAt: null,
+              updatedAt: t1,
+              type: "file_search",
+              pattern: "flatline",
+            }),
+          },
+        });
+        const t2 = DateTime.makeUnsafe("2026-11-27T05:00:03.000Z");
+        yield* hub.ingestProviderEvent({
+          providerSessionId: SESSION_1,
+          providerInstanceId: CLAUDE_INSTANCE,
+          threadId: child,
+          event: {
+            type: "turn_item.updated",
+            driver: CLAUDE_DRIVER,
+            turnItem: turnItemFixture({
+              id: fastSearchId,
+              threadId: child,
+              runId,
+              nodeId: null,
+              ordinal: 2,
+              status: "completed",
+              title: "Search tests",
+              startedAt: t1,
+              completedAt: t2,
+              updatedAt: t2,
+              type: "file_search",
+              pattern: "flatline",
+            }),
+          },
+        });
+
+        entry = yield* getChild();
+        assert.equal(entry?.phase, "tool_running");
+        assert.equal(entry?.activeToolName, "command_execution");
+        assert.equal(entry?.currentActivityLabel, "Run vp test run apps/cockpit");
+
+        // A subagent.updated heartbeat while the command runs must keep phase = "tool_running".
+        const t3 = DateTime.makeUnsafe("2026-11-27T05:00:05.000Z");
+        yield* hub.ingestProviderEvent({
+          providerSessionId: SESSION_1,
+          providerInstanceId: CLAUDE_INSTANCE,
+          threadId: owner,
+          event: {
+            type: "subagent.updated",
+            driver: CLAUDE_DRIVER,
+            subagent: makeSubagentRecord({
+              id: subId,
+              threadId: owner,
+              childThreadId: child,
+              runId,
+              status: "running",
+              startedAt: t0,
+              updatedAt: t3,
+            }),
+          },
+        });
+        entry = yield* getChild();
+        assert.equal(entry?.phase, "tool_running");
+        assert.equal(entry?.activeToolName, "command_execution");
+
+        // A brief reasoning item while the command runs returns to tool_running once it finishes.
+        const reasoningId = TurnItemId.make("item-mid-reasoning");
+        const t4 = DateTime.makeUnsafe("2026-11-27T05:00:06.000Z");
+        yield* hub.ingestProviderEvent({
+          providerSessionId: SESSION_1,
+          providerInstanceId: CLAUDE_INSTANCE,
+          threadId: child,
+          event: {
+            type: "turn_item.updated",
+            driver: CLAUDE_DRIVER,
+            turnItem: turnItemFixture({
+              id: reasoningId,
+              threadId: child,
+              runId,
+              nodeId: null,
+              ordinal: 3,
+              status: "running",
+              title: "Reasoning",
+              startedAt: t4,
+              completedAt: null,
+              updatedAt: t4,
+              type: "reasoning",
+              text: "Waiting for test suite",
+              streaming: true,
+            }),
+          },
+        });
+        entry = yield* getChild();
+        assert.equal(entry?.phase, "thinking");
+        assert.equal(entry?.activeToolName, "command_execution");
+
+        const t5 = DateTime.makeUnsafe("2026-11-27T05:00:07.000Z");
+        yield* hub.ingestProviderEvent({
+          providerSessionId: SESSION_1,
+          providerInstanceId: CLAUDE_INSTANCE,
+          threadId: child,
+          event: {
+            type: "turn_item.updated",
+            driver: CLAUDE_DRIVER,
+            turnItem: turnItemFixture({
+              id: reasoningId,
+              threadId: child,
+              runId,
+              nodeId: null,
+              ordinal: 3,
+              status: "completed",
+              title: "Reasoning",
+              startedAt: t4,
+              completedAt: t5,
+              updatedAt: t5,
+              type: "reasoning",
+              text: "Waiting for test suite",
+              streaming: false,
+            }),
+          },
+        });
+        entry = yield* getChild();
+        assert.equal(entry?.phase, "tool_running");
+        assert.equal(entry?.activeToolName, "command_execution");
+        assert.equal(entry?.currentActivityLabel, "Run vp test run apps/cockpit");
+
+        // Completing the last active tool transitions back to thinking with activeToolName cleared.
+        const t6 = DateTime.makeUnsafe("2026-11-27T05:02:00.000Z");
+        yield* hub.ingestProviderEvent({
+          providerSessionId: SESSION_1,
+          providerInstanceId: CLAUDE_INSTANCE,
+          threadId: child,
+          event: {
+            type: "turn_item.updated",
+            driver: CLAUDE_DRIVER,
+            turnItem: turnItemFixture({
+              id: testCmdId,
+              threadId: child,
+              runId,
+              nodeId: null,
+              ordinal: 1,
+              status: "completed",
+              title: "Ran command",
+              startedAt: t0,
+              completedAt: t6,
+              updatedAt: t6,
+              type: "command_execution",
+              input: "vp test run apps/cockpit",
+            }),
+          },
+        });
+        entry = yield* getChild();
+        assert.equal(entry?.phase, "thinking");
+        assert.isNull(entry?.activeToolName);
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "refreshes lastTurnActivityAtMs on throttled command_output.delta without creating phantom entries",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-11-27T06:00:00.000Z"));
+        const hub = yield* SubagentActivityHub.make({ cockpitThrottleMs: 0 });
+        const owner = ThreadId.make("thread-delta-owner");
+        const child = ThreadId.make("thread-delta-child");
+        const unknown = ThreadId.make("thread-delta-unknown");
+        const runId = RunId.make("run-delta");
+        const itemId = TurnItemId.make("item-delta-cmd");
+
+        // Streaming output for an untracked thread never spawns a phantom entry.
+        yield* hub.ingestProviderEvent({
+          providerSessionId: SESSION_1,
+          providerInstanceId: CODEX_INSTANCE,
+          threadId: unknown,
+          event: {
+            type: "command_output.delta",
+            driver: CODEX_DRIVER,
+            threadId: unknown,
+            itemId,
+            chunk: "ignored\n",
+          },
+        });
+        assert.deepEqual(yield* hub.getSnapshot(), []);
+
+        const t0 = yield* DateTime.now;
+        yield* hub.ingestProviderEvent({
+          providerSessionId: SESSION_1,
+          providerInstanceId: CODEX_INSTANCE,
+          threadId: owner,
+          event: {
+            type: "subagent.updated",
+            driver: CODEX_DRIVER,
+            subagent: makeSubagentRecord({
+              id: NodeId.make("sub-delta"),
+              threadId: owner,
+              childThreadId: child,
+              runId,
+              driver: CODEX_DRIVER,
+              providerInstanceId: CODEX_INSTANCE,
+              status: "running",
+              startedAt: t0,
+              updatedAt: t0,
+            }),
+          },
+        });
+        yield* hub.ingestProviderEvent({
+          providerSessionId: SESSION_1,
+          providerInstanceId: CODEX_INSTANCE,
+          threadId: child,
+          event: {
+            type: "turn_item.updated",
+            driver: CODEX_DRIVER,
+            turnItem: turnItemFixture({
+              id: itemId,
+              threadId: child,
+              runId,
+              nodeId: null,
+              ordinal: 1,
+              status: "running",
+              startedAt: t0,
+              completedAt: null,
+              updatedAt: t0,
+              type: "command_execution",
+              input: "vitest run",
+            }),
+          },
+        });
+
+        const readActivity = () =>
+          hub
+            .getSnapshot({ parentThreadId: owner })
+            .pipe(Effect.map((list) => list.find((entry) => entry.key === child)));
+
+        const t0Ms = DateTime.toEpochMillis(t0);
+        assert.equal((yield* readActivity())?.lastTurnActivityAtMs, t0Ms);
+
+        // Chunks inside the 10-second throttle window do not bump telemetry.
+        yield* TestClock.adjust("5 seconds");
+        yield* hub.ingestProviderEvent({
+          providerSessionId: SESSION_1,
+          providerInstanceId: CODEX_INSTANCE,
+          threadId: child,
+          event: {
+            type: "command_output.delta",
+            driver: CODEX_DRIVER,
+            threadId: child,
+            itemId,
+            chunk: "PASS a.test.ts\n",
+          },
+        });
+        assert.equal((yield* readActivity())?.lastTurnActivityAtMs, t0Ms);
+
+        // Crossing the 10-second window refreshes both lastTurnActivityAtMs and updatedAtMs.
+        yield* TestClock.adjust("5 seconds");
+        yield* hub.ingestProviderEvent({
+          providerSessionId: SESSION_1,
+          providerInstanceId: CODEX_INSTANCE,
+          threadId: child,
+          event: {
+            type: "command_output.delta",
+            driver: CODEX_DRIVER,
+            threadId: child,
+            itemId,
+            chunk: "PASS b.test.ts\n",
+          },
+        });
+        const refreshed = yield* readActivity();
+        assert.equal(refreshed?.lastTurnActivityAtMs, t0Ms + 10_000);
+        assert.equal(refreshed?.updatedAtMs, t0Ms + 10_000);
+
+        // Once terminal, late command_output.delta chunks do not mutate the settled entry.
+        yield* hub.ingestProviderEvent({
+          providerSessionId: SESSION_1,
+          providerInstanceId: CODEX_INSTANCE,
+          threadId: child,
+          event: {
+            type: "turn.terminal",
+            driver: CODEX_DRIVER,
+            providerThreadId: ProviderThreadId.make("pt-delta"),
+            providerTurnId: ProviderTurnId.make("pturn-delta"),
+            runOrdinal: 1,
+            status: "completed",
+            threadDisposition: "reusable",
+            failure: null,
+          },
+        });
+        const settledAt = (yield* readActivity())?.lastTurnActivityAtMs;
+        yield* TestClock.adjust("30 seconds");
+        yield* hub.ingestProviderEvent({
+          providerSessionId: SESSION_1,
+          providerInstanceId: CODEX_INSTANCE,
+          threadId: child,
+          event: {
+            type: "command_output.delta",
+            driver: CODEX_DRIVER,
+            threadId: child,
+            itemId,
+            chunk: "late flush\n",
+          },
+        });
+        assert.equal((yield* readActivity())?.lastTurnActivityAtMs, settledAt);
+      }).pipe(Effect.scoped),
+  );
 });

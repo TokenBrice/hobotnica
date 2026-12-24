@@ -363,6 +363,7 @@ describe("fleetReducer", () => {
     expect(seat?.lastTurnActivityAtMs).toBe(T0_MS + 5_000);
     expect(seat?.pendingBackgroundTasks).toBeUndefined();
     expect(seat?.blockedOnThreadWait).toBeUndefined();
+    expect(seat?.activeSubagentCount).toBeUndefined();
 
     const quietShell = { threadsById: { "child-a": makeThreadShell("child-a") } };
     const quiet = selectThreadFleet({ ...state, shell: quietShell }, "ws-root");
@@ -371,6 +372,7 @@ describe("fleetReducer", () => {
     const childShell = makeThreadShell("child-a", {
       blockedOnThreadWait: true,
       pendingBackgroundTasks: [{ kind: "background_task", taskId: "task-1" }],
+      activeSubagentCount: 2,
     });
     const readChild = vi.fn(() => childShell);
     const shell = {
@@ -383,7 +385,11 @@ describe("fleetReducer", () => {
     const waiting = selectThreadFleet({ ...state, shell }, "ws-root");
     expect(selectThreadFleet({ ...state, shell }, "ws-root")).toBe(waiting);
     expect(readChild).toHaveBeenCalledOnce();
-    expect(waiting[0]).toMatchObject({ pendingBackgroundTasks: 1, blockedOnThreadWait: true });
+    expect(waiting[0]).toMatchObject({
+      pendingBackgroundTasks: 1,
+      blockedOnThreadWait: true,
+      activeSubagentCount: 2,
+    });
     expect(
       selectThreadFleet({ ...state, shell: { threadsById: { ...shell.threadsById } } }, "ws-root"),
     ).toBe(waiting);

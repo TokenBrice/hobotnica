@@ -1174,8 +1174,14 @@ describe("CommandPalette GHOST//CMD operator verbs", () => {
           childThreadId: "child-bg",
           lastTurnActivityAtMs: quietSince,
         }),
-        // Two quiet minutes is under the shared 180s threshold.
-        seat("short", { title: "Short pause", lastTurnActivityAtMs: NOW_MS - 120_000 }),
+        // Four quiet minutes is under the shared 5-minute threshold, and an active command gets 15m.
+        seat("short", { title: "Short pause", lastTurnActivityAtMs: NOW_MS - 4 * 60_000 }),
+        seat("tests", {
+          title: "Running tests",
+          phase: "tool_running",
+          activeToolName: "command_execution",
+          lastTurnActivityAtMs: NOW_MS - 10 * 60_000,
+        }),
         seat("hung", { title: "Hung seat", lastTurnActivityAtMs: quietSince }),
       ],
     });
@@ -1189,6 +1195,7 @@ describe("CommandPalette GHOST//CMD operator verbs", () => {
     expect(rowText("Backgrounder")).toContain("1 BG TASK");
     expect(rowText("Backgrounder")).not.toContain("FLATLINE");
     expect(rowText("Short pause")).not.toContain("FLATLINE");
+    expect(rowText("Running tests")).not.toContain("FLATLINE");
     expect(rowText("Hung seat")).toContain("FLATLINE 5m");
     expect(container.querySelectorAll('svg[data-stalled="true"]')).toHaveLength(1);
   });
@@ -1198,8 +1205,8 @@ describe("CommandPalette GHOST//CMD operator verbs", () => {
     operatorSpies();
     seed({
       telemetry: [
-        seat("edge", { title: "Edge seat", lastTurnActivityAtMs: NOW_MS - 170_000 }),
-        seat("late", { title: "Late seat", lastTurnActivityAtMs: NOW_MS - 100_000 }),
+        seat("edge", { title: "Edge seat", lastTurnActivityAtMs: NOW_MS - 290_000 }),
+        seat("late", { title: "Late seat", lastTurnActivityAtMs: NOW_MS - 220_000 }),
       ],
     });
     mount();
@@ -1211,7 +1218,7 @@ describe("CommandPalette GHOST//CMD operator verbs", () => {
     act(() => {
       vi.advanceTimersByTime(15_000);
     });
-    expect(rowText("Edge seat")).toContain("FLATLINE 3m");
+    expect(rowText("Edge seat")).toContain("FLATLINE 5m");
     expect(rowText("Late seat")).not.toContain("FLATLINE");
 
     // Closed: the clock stops, so the late seat's stamp does not age.
@@ -1225,7 +1232,7 @@ describe("CommandPalette GHOST//CMD operator verbs", () => {
     act(() => {
       vi.advanceTimersByTime(15_000);
     });
-    expect(rowText("Late seat")).toContain("FLATLINE 4m");
+    expect(rowText("Late seat")).toContain("FLATLINE 6m");
   });
 
   it("/ keeps write evidence across later reads so two live editors in one checkout still collide", () => {

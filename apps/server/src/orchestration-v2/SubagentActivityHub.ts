@@ -68,7 +68,14 @@ const MAX_REQUEST_SUMMARY_HINTS = 1024;
 const MAX_PROJECT_NAMES = 512;
 const MAX_VERSION_ENTRIES = 2048;
 const MAX_SEEN_TOOL_ITEMS_PER_ENTRY = 2048;
+const MAX_ACTIVE_TOOLS_PER_ENTRY = 64;
+const COMMAND_OUTPUT_ACTIVITY_MIN_INTERVAL_MS = 10_000;
 const PROJECT_NAME_CACHE_TTL_MS = 60_000;
+const GENERIC_COMMAND_TITLES: ReadonlySet<string> = new Set([
+  "Ran command",
+  "Run command",
+  "Running command",
+]);
 const RESUBSCRIBE_MAX_DELAY_MS = 30_000;
 /** Failures closer together than the window wait this long even after applying an event. */
 const RESUBSCRIBE_MIN_DELAY_MS = 500;
@@ -287,6 +294,7 @@ function runStatusRank(status: OrchestrationV2Run["status"]): number {
 
 function mapSubagentStatusToPhase(
   status: OrchestrationV2Subagent["status"],
+  current: SubagentActivityPhase,
   hasPendingActions: boolean,
   origin?: OrchestrationV2Subagent["origin"],
 ): SubagentActivityPhase {
@@ -300,7 +308,7 @@ function mapSubagentStatusToPhase(
       return "starting";
     case "running":
     case "waiting":
-      return "thinking";
+      return current === "tool_running" ? "tool_running" : "thinking";
     case "completed":
       return "completed";
     case "failed":
@@ -506,6 +514,10 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
   const providerThreadVersions = new Map<string, ProviderThreadVersion>();
   const runVersions = new Map<string, RunVersion>();
   const seenToolItemIdsByKey = new Map<string, Set<string>>();
+  const activeToolsByKey = new Map<
+    string,
+    Map<string, { readonly toolName: string; readonly label: string | null }>
+  >();
   const subscribers = new Set<Subscriber>();
   let awaitingAdmissionThreads = new Set<ThreadId>();
   let admissionGeneration = 0;
@@ -559,6 +571,46 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
     }
     seen.add(itemId);
     return currentCount + 1;
+  };
+
+  const latestActiveTool = (
+    entryKey: string,
+  ): { readonly toolName: string; readonly label: string | null } | undefined => {
+    const activeTools = activeToolsByKey.get(entryKey);
+    if (activeTools === undefined || activeTools.size === 0) return undefined;
+    let latest: { readonly toolName: string; readonly label: string | null } | undefined;
+    for (const value of activeTools.values()) latest = value;
+    return latest;
+  };
+
+  const trackToolActivity = (
+    entryKey: string,
+    itemId: string,
+    active: boolean,
+    toolName: string,
+    label: string | null,
+  ): { readonly activeToolName: string | null; readonly activeLabel: string | null } => {
+    let activeTools = activeToolsByKey.get(entryKey);
+    if (active) {
+      if (activeTools === undefined) {
+        activeTools = new Map();
+        activeToolsByKey.set(entryKey, activeTools);
+      }
+      setBoundedLru(activeTools, itemId, { toolName, label }, MAX_ACTIVE_TOOLS_PER_ENTRY);
+      return { activeToolName: toolName, activeLabel: label };
+    }
+    if (activeTools !== undefined) {
+      activeTools.delete(itemId);
+      if (activeTools.size === 0) {
+        activeToolsByKey.delete(entryKey);
+      } else {
+        const latest = latestActiveTool(entryKey);
+        if (latest !== undefined) {
+          return { activeToolName: latest.toolName, activeLabel: latest.label };
+        }
+      }
+    }
+    return { activeToolName: null, activeLabel: null };
   };
 
   const resolveProjectName = Effect.fnUntraced(function* (
@@ -639,6 +691,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
     for (const [k, v] of byProviderThread) if (v === key) byProviderThread.delete(k);
     for (const [k, v] of byThreadId) if (v === key) byThreadId.delete(k);
     seenToolItemIdsByKey.delete(key);
+    activeToolsByKey.delete(key);
   };
 
   const notifySubscribers = (
@@ -928,11 +981,15 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
     let migratedFrom: string | null = null;
     let priorEntry: SubagentTelemetryEntry | undefined;
     let priorSeenToolIds: Set<string> | undefined;
+    let priorActiveTools:
+      | Map<string, { readonly toolName: string; readonly label: string | null }>
+      | undefined;
     const removedKeys: Array<string> = [];
 
     if (priorKey !== undefined && priorKey !== targetKey) {
       priorEntry = entries.get(priorKey);
       priorSeenToolIds = seenToolItemIdsByKey.get(priorKey);
+      priorActiveTools = activeToolsByKey.get(priorKey);
       entries.delete(priorKey);
       purgeIndexesForKey(priorKey);
       migratedFrom = priorKey;
@@ -948,6 +1005,16 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
           if (targetSeen.size < MAX_SEEN_TOOL_ITEMS_PER_ENTRY) {
             targetSeen.add(id);
           }
+        }
+      }
+    }
+    if (priorActiveTools !== undefined) {
+      const targetActive = activeToolsByKey.get(targetKey);
+      if (targetActive === undefined) {
+        activeToolsByKey.set(targetKey, priorActiveTools);
+      } else {
+        for (const [id, info] of priorActiveTools) {
+          setBoundedLru(targetActive, id, info, MAX_ACTIVE_TOOLS_PER_ENTRY);
         }
       }
     }
@@ -981,6 +1048,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       assignWaveId(subagent.threadId, subagent.runId, subagent.id);
     const phase = mapSubagentStatusToPhase(
       subagent.status,
+      base.phase,
       mergedPendingActions.length > 0,
       subagent.origin,
     );
@@ -1071,6 +1139,9 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       executionTimeoutMs: _priorExecutionTimeoutMs,
       ...entryWithoutPause
     } = base;
+    if (isTerminal || isPaused) {
+      activeToolsByKey.delete(targetKey);
+    }
     const next: SubagentTelemetryEntry = {
       ...entryWithoutPause,
       ...(observation === undefined ? {} : { lifecycle: observation }),
@@ -1212,6 +1283,9 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
       entry.pendingActions.length > 0,
     );
     const isTerminal = !isSubagentActivityPhaseActive(phase);
+    if (isTerminal) {
+      activeToolsByKey.delete(entry.key);
+    }
     const next: SubagentTelemetryEntry = {
       ...withoutSupersedes(entry),
       providerDriver: entry.providerDriver ?? driver,
@@ -1377,6 +1451,25 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
     let failureClass = entry.failureClass ?? null;
     const completedAtMs = entry.completedAtMs;
 
+    const applyTrackedTool = (toolName: string, nextLabel: string | null) => {
+      if (active) {
+        const tracked = trackToolActivity(entry.key, item.id, true, toolName, nextLabel);
+        activeToolName = tracked.activeToolName;
+        if (pendingActions.length === 0) phase = "tool_running";
+        currentActivityLabel = nextLabel ?? currentActivityLabel;
+        return;
+      }
+      const tracked = trackToolActivity(entry.key, item.id, false, toolName, null);
+      if (tracked.activeToolName !== null) {
+        activeToolName = tracked.activeToolName;
+        if (pendingActions.length === 0) phase = "tool_running";
+        currentActivityLabel = tracked.activeLabel ?? currentActivityLabel;
+      } else if (activeToolName === toolName) {
+        activeToolName = null;
+        if (phase === "tool_running") phase = "thinking";
+      }
+    };
+
     switch (item.type) {
       case "assistant_message": {
         const snippet = extractSnippet(item.text);
@@ -1397,6 +1490,9 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
           currentActivityLabel =
             truncateText(item.title ?? "Reasoning", SUBAGENT_ACTIVITY_LABEL_MAX_CHARS) ??
             currentActivityLabel;
+        } else if (!active && pendingActions.length === 0 && activeToolName !== null) {
+          phase = "tool_running";
+          currentActivityLabel = latestActiveTool(entry.key)?.label ?? currentActivityLabel;
         }
         break;
       }
@@ -1416,17 +1512,13 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
           paths.push({ path: change.path, op: changeOp });
         }
         workingSet = addWorkingSetItems(workingSet, paths, nowMs);
-        if (active) {
-          activeToolName = "file_change";
-          if (pendingActions.length === 0) phase = "tool_running";
-          currentActivityLabel = truncateText(
+        applyTrackedTool(
+          "file_change",
+          truncateText(
             `${primaryOp === "write" ? "Write" : "Edit"} ${basenameOf(item.fileName)}`,
             SUBAGENT_ACTIVITY_LABEL_MAX_CHARS,
-          );
-        } else if (activeToolName === "file_change") {
-          activeToolName = null;
-          if (phase === "tool_running") phase = "thinking";
-        }
+          ),
+        );
         break;
       }
       case "command_execution": {
@@ -1435,17 +1527,16 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
         if (firstLine.length > 0) {
           workingSet = addWorkingSetItems(workingSet, [{ path: firstLine, op: "exec" }], nowMs);
         }
-        if (active) {
-          activeToolName = "command_execution";
-          if (pendingActions.length === 0) phase = "tool_running";
-          currentActivityLabel = truncateText(
-            item.title ?? (firstLine.length > 0 ? `Run ${firstLine}` : "Run command"),
+        const rawTitle = item.title?.trim() ?? "";
+        const specificTitle =
+          rawTitle.length > 0 && !GENERIC_COMMAND_TITLES.has(rawTitle) ? rawTitle : null;
+        applyTrackedTool(
+          "command_execution",
+          truncateText(
+            specificTitle ?? (firstLine.length > 0 ? `Run ${firstLine}` : "Running command"),
             SUBAGENT_ACTIVITY_LABEL_MAX_CHARS,
-          );
-        } else if (activeToolName === "command_execution") {
-          activeToolName = null;
-          if (phase === "tool_running") phase = "thinking";
-        }
+          ),
+        );
         break;
       }
       case "file_search": {
@@ -1456,17 +1547,13 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
           additions.push({ path: result.fileName, op: "read" });
         }
         workingSet = addWorkingSetItems(workingSet, additions, nowMs);
-        if (active) {
-          activeToolName = "file_search";
-          if (pendingActions.length === 0) phase = "tool_running";
-          currentActivityLabel = truncateText(
+        applyTrackedTool(
+          "file_search",
+          truncateText(
             item.title ?? (item.pattern ? `Search ${item.pattern}` : "Search files"),
             SUBAGENT_ACTIVITY_LABEL_MAX_CHARS,
-          );
-        } else if (activeToolName === "file_search") {
-          activeToolName = null;
-          if (phase === "tool_running") phase = "thinking";
-        }
+          ),
+        );
         break;
       }
       case "web_search": {
@@ -1479,17 +1566,13 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
             nowMs,
           );
         }
-        if (active) {
-          activeToolName = "web_search";
-          if (pendingActions.length === 0) phase = "tool_running";
-          currentActivityLabel = truncateText(
+        applyTrackedTool(
+          "web_search",
+          truncateText(
             item.title ?? (firstPattern ? `Web search ${firstPattern}` : "Web search"),
             SUBAGENT_ACTIVITY_LABEL_MAX_CHARS,
-          );
-        } else if (activeToolName === "web_search") {
-          activeToolName = null;
-          if (phase === "tool_running") phase = "thinking";
-        }
+          ),
+        );
         break;
       }
       case "dynamic_tool": {
@@ -1500,17 +1583,10 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
           ...(item.viewedImagePath ? [{ path: item.viewedImagePath, op: "read" as const }] : []),
         ];
         workingSet = addWorkingSetItems(workingSet, additions, nowMs);
-        if (active) {
-          activeToolName = toolName;
-          if (pendingActions.length === 0) phase = "tool_running";
-          currentActivityLabel = truncateText(
-            item.title ?? toolName,
-            SUBAGENT_ACTIVITY_LABEL_MAX_CHARS,
-          );
-        } else if (activeToolName === toolName) {
-          activeToolName = null;
-          if (phase === "tool_running") phase = "thinking";
-        }
+        applyTrackedTool(
+          toolName,
+          truncateText(item.title ?? toolName, SUBAGENT_ACTIVITY_LABEL_MAX_CHARS),
+        );
         break;
       }
       case "todo_list": {
@@ -1708,6 +1784,7 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
         : event.status === "failed"
           ? "failed"
           : "interrupted";
+    activeToolsByKey.delete(entry.key);
     const next: SubagentTelemetryEntry = {
       ...withoutSupersedes(entry),
       phase,
@@ -1839,10 +1916,32 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
     });
   });
 
+  const handleCommandOutputDelta = Effect.fnUntraced(function* (threadId: ThreadId, nowMs: number) {
+    const key = byThreadId.get(threadId) ?? threadId;
+    const entry = entries.get(key);
+    if (
+      entry === undefined ||
+      !isSubagentActivityPhaseActive(entry.phase) ||
+      isDelegatedTaskObservationPaused(entry)
+    ) {
+      return;
+    }
+    const lastActivity = entry.lastTurnActivityAtMs ?? entry.updatedAtMs;
+    if (nowMs - lastActivity < COMMAND_OUTPUT_ACTIVITY_MIN_INTERVAL_MS) return;
+    const next: SubagentTelemetryEntry = {
+      ...withoutSupersedes(entry),
+      updatedAtMs: Math.max(nowMs, entry.updatedAtMs),
+      lastTurnActivityAtMs: lastTurnActivity(entry, nowMs),
+    };
+    yield* commitEntry(entry, next);
+  });
+
   const ingestProviderEvent: SubagentActivityHubShape["ingestProviderEvent"] = (input) =>
     Effect.flatMap(Clock.currentTimeMillis, (nowMs) => {
       const event = input.event;
       switch (event.type) {
+        case "command_output.delta":
+          return handleCommandOutputDelta(event.threadId, nowMs);
         case "app_thread.created":
           return handleThreadMetadata(event.appThread, nowMs);
         case "provider_session.updated":
@@ -1968,6 +2067,9 @@ export const make = Effect.fn("SubagentActivityHub.make")(function* (
               entry.pendingActions.length > 0,
             );
             const isTerminal = !isSubagentActivityPhaseActive(phase);
+            if (isTerminal) {
+              activeToolsByKey.delete(entry.key);
+            }
             const activityTime = run.completedAt ?? run.startedAt;
             const clearFailure =
               run.status === "completed" ||

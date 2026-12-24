@@ -3,6 +3,7 @@ import type {
   WireOrchestrationV2AssistantMessageTurnItem,
   WireOrchestrationV2CommandExecutionTurnItem,
   WireOrchestrationV2NativeChildWork,
+  WireSubagentTelemetryEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { mockResizeObserver } from "../testUtils/mockResizeObserver.ts";
 import { act } from "react";
@@ -1167,10 +1168,14 @@ describe("LiveChildInspector diff ledger and seat signals", () => {
     workspace = READY_WORKSPACE,
     lastTurnActivityAtMs = NOW - 5 * 60_000,
     backgroundTasks = 0,
+    phase = "thinking",
+    activeToolName = null,
   }: {
     readonly workspace?: WireChildWorkspaceArtifact;
     readonly lastTurnActivityAtMs?: number;
     readonly backgroundTasks?: number;
+    readonly phase?: WireSubagentTelemetryEntry["phase"];
+    readonly activeToolName?: string | null;
   } = {}) {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(NOW);
@@ -1218,7 +1223,8 @@ describe("LiveChildInspector diff ledger and seat signals", () => {
           owningThreadId: "thread-1",
           childThreadId: "child-1",
           title: "Seat One",
-          phase: "thinking",
+          phase,
+          activeToolName,
           startedAtMs: NOW - 10 * 60_000,
           updatedAtMs: NOW,
           lastTurnActivityAtMs,
@@ -1330,6 +1336,18 @@ describe("LiveChildInspector diff ledger and seat signals", () => {
     const stamp = container.querySelector("aside > header [data-inspector-seat-wait]");
     expect(stamp?.getAttribute("data-inspector-seat-wait")).toBe("background");
     expect(stamp?.textContent).toBe("⧗ WAITING · 1 BG TASK");
+    expect(
+      container.querySelector('aside > header svg[aria-label="Seat One activity tape"]'),
+    ).not.toBeNull();
+  });
+
+  it("keeps a seat running a long command calm under the 15-minute tool threshold", () => {
+    renderSeat({
+      phase: "tool_running",
+      activeToolName: "command_execution",
+      lastTurnActivityAtMs: NOW - 8 * 60_000,
+    });
+    expect(container.querySelector("aside > header [data-inspector-seat-wait]")).toBeNull();
     expect(
       container.querySelector('aside > header svg[aria-label="Seat One activity tape"]'),
     ).not.toBeNull();

@@ -91,7 +91,7 @@ import {
   selectPendingOperatorActions,
   selectStickyTodoPlan,
 } from "../state/threadSync.ts";
-import { formatSeatWaitState, resolveSeatWaitState } from "../state/triageBlastRadius.ts";
+import { formatSeatWaitState, resolveSeatWaitState } from "../state/seatWaitState.ts";
 import { useIsHalfTileViewport } from "../state/useElementSize.ts";
 import { useFollowBottom } from "../state/useFollowBottom.ts";
 import { AgentPortrait } from "./AgentPortrait.tsx";
@@ -858,7 +858,9 @@ function LiveChildInspectorBody({
           matchedEntry.isActive &&
             !matchedEntry.isPaused &&
             status?.needsOperatorAttention !== true &&
-            matchedEntry.phase !== "awaiting_approval",
+            status?.kind !== "asked_parent" &&
+            matchedEntry.phase !== "awaiting_approval" &&
+            matchedEntry.pendingActions.length === 0,
           nowMs,
         );
   const showTape = tape !== undefined && tape.length > 0;

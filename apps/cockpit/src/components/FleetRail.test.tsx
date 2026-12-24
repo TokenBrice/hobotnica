@@ -1439,7 +1439,7 @@ describe("FleetRail laser bars and seat signals", () => {
       },
       subagentTelemetryByKey: {
         "seat-flat": seat("seat-flat", {
-          lastTurnActivityAtMs: NOW - 4 * 60_000,
+          lastTurnActivityAtMs: NOW - 6 * 60_000,
           startedAtMs: NOW - 8 * 60_000,
           executionTimeoutMs: 10 * 60_000,
           tokenUsage: { totalTokens: 50_000 },
@@ -1453,6 +1453,12 @@ describe("FleetRail laser bars and seat signals", () => {
               { text: "Test", status: "pending" },
             ],
           },
+        }),
+        "seat-tool": seat("seat-tool", {
+          phase: "tool_running",
+          activeToolName: "command_execution",
+          lastTurnActivityAtMs: NOW - 6 * 60_000,
+          startedAtMs: NOW - 8 * 60_000,
         }),
         "seat-bg": seat("seat-bg", {
           lastTurnActivityAtMs: NOW - 20 * 60_000,
@@ -1504,12 +1510,13 @@ describe("FleetRail laser bars and seat signals", () => {
     expect(row("seat-fresh")?.querySelector("[data-seat-bars]")).toBeNull();
   });
 
-  it("stamps flatlined seats and keeps waiting seats calm", () => {
+  it("stamps flatlined seats and keeps tool runs and waiting seats calm", () => {
     renderFleet();
     const stamp = (key: string) => row(key)?.querySelector("[data-seat-wait]");
     expect(stamp("seat-flat")?.getAttribute("data-seat-wait")).toBe("flatline");
-    expect(stamp("seat-flat")?.textContent).toBe("FLATLINE 4m");
+    expect(stamp("seat-flat")?.textContent).toBe("FLATLINE 6m");
     expect(stamp("seat-flat")?.classList.contains("hud-flatline-stamp")).toBe(true);
+    expect(stamp("seat-tool")).toBeNull();
     expect(stamp("seat-bg")?.getAttribute("data-seat-wait")).toBe("background");
     expect(stamp("seat-bg")?.textContent).toBe("⧗ WAITING · 2 BG TASKS");
     expect(stamp("seat-bg")?.classList.contains("hud-wait-stamp")).toBe(true);

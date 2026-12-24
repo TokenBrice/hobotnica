@@ -65,6 +65,7 @@ import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import { PROVIDER_INTERRUPT_TIMEOUT_MS } from "./providerSession/sessionRuntime.ts";
 import { delegatedTaskWillWake } from "./providerSession/mcpCredentials.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
+import * as SubagentActivityHub from "./SubagentActivityHub.ts";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import {
   makeProviderFailure,
@@ -671,6 +672,7 @@ function layerTest(input: {
   readonly serverSettingsLayer?: ReturnType<typeof ServerSettings.layerTest>;
   readonly projectServiceLayer?: Layer.Layer<ProjectService.ProjectService>;
   readonly installationGateLayer?: Layer.Layer<ProviderInstallationGate.ProviderInstallationGate>;
+  readonly subagentActivityHubLayer?: Layer.Layer<SubagentActivityHub.SubagentActivityHub>;
 }) {
   const layerConfiguredEventSink =
     input.flakyReleaseWrites !== undefined
@@ -768,6 +770,7 @@ function layerTest(input: {
           layerConfiguredMcpRegistry,
           layerTestStores,
           input.installationGateLayer ?? ProviderInstallationGate.layer,
+          ...(input.subagentActivityHubLayer === undefined ? [] : [input.subagentActivityHubLayer]),
           ...(input.serverSettingsLayer === undefined ? [] : [input.serverSettingsLayer]),
           ...(input.projectServiceLayer === undefined ? [] : [input.projectServiceLayer]),
         ),
@@ -6056,4 +6059,54 @@ it.effect.each([false, true])(
       assert.isTrue(config?.capabilities?.has("preview"));
       assert.isFalse(config?.capabilities?.has("device"));
     }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 forwards command_output.delta liveness to SubagentActivityHub",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const tapped = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+      const subagentActivityHubLayer = Layer.mock(SubagentActivityHub.SubagentActivityHub)({
+        ingestProviderEvent: (input) => Queue.offer(tapped, input.event).pipe(Effect.asVoid),
+      });
+      yield* Effect.gen(function* () {
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const threadId = ThreadId.make("thread-command-output-activity");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({
+              idAllocator,
+              threadId,
+              now: yield* DateTime.now,
+            }),
+          ],
+        });
+        yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+        const queue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!;
+        const deltaEvent: ProviderAdapter.ProviderAdapterV2Event = {
+          type: "command_output.delta",
+          driver: ProviderDriverKind.make("codex"),
+          threadId,
+          itemId: TurnItemId.make("item-stream-cmd"),
+          chunk: "running tests...\n",
+        };
+        yield* Queue.offer(queue, deltaEvent);
+        assert.deepEqual(yield* Queue.take(tapped), deltaEvent);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            subagentActivityHubLayer,
+          }),
+        ),
+      );
+    }).pipe(Effect.provide(layerNodePlatform)),
 );
