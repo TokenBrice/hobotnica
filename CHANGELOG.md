@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.5.5] - 2026-12-26
+
+Hobotnica 0.5.5 prevents long-running tools and streaming commands from falsely reading as flatlined across Fleet, Wave, and Triage views, and surfaces per-provider delegated concurrency limits in MCP orchestration so agents do not unnecessarily self-throttle waves.
+
+> Upgrading from `v0.5.4` requires no SQLite schema migrations or configuration changes.
+
+### Added
+
+- **Per-provider delegated concurrency in `orchestrator_capabilities`:** each eligible provider entry now reports its effective delegated concurrency limit as `maxConcurrent` (omitted for disabled or adapter-less instances), giving orchestrators direct visibility into provider capacity (for example 32 for Codex, Claude, Antigravity, and Grok; 128 for DeepSeek; 3 for GLM).
+
+### Changed
+
+- **Clearer `delegate_wave.maxParallel` guidance:** documented `maxParallel` in the advertised `delegate_wave` schema so agents omit it by default to run all seats (or the roster default) and let per-provider admission limits queue excess, while tightening neighboring `delegate_wave` field descriptions to stay within all tool-list context budgets.
+
+### Fixed
+
+- **No premature flatlines during long tool runs:** `sessionEventPump` now taps throttled `command_output.delta` updates into `SubagentActivityHub`, which tracks concurrent active tools per seat and preserves `tool_running` state while tools remain active. Cockpit consolidates seat wait classification in `seatWaitState.ts` across Fleet Rail, Wave Cards, Live Child Inspector, Attention Triage, Command Palette, and Synaptic views—explaining silence from background tasks, thread waits, and active subagents, granting active foreground tools a 15-minute quiet budget (vs. 5 minutes for unexplained silence), and never flatlining admission-queued or non-running seats.
+
 ## [0.5.4] - 2026-12-22
 
 Hobotnica 0.5.4 is a comprehensive reliability, security, performance, usability, and simplification release produced from a full 15-scope, 5-model cross-audit of the codebase. It closes high-impact orchestration, provider, browser, and MCP isolation defects, overhauls Council report parsing and Cockpit bundle/render performance, sharpens agent tool discovery and cross-provider parity, and removes over 4,600 net production lines of dead and duplicated code while driving the production Knip baseline to zero.
@@ -857,7 +875,8 @@ Hobotnica now puts approvals, failures and blocking reviews first when you retur
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.5.4...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.5.5...HEAD
+[0.5.5]: https://github.com/TokenBrice/hobotnica/compare/v0.5.4...v0.5.5
 [0.5.4]: https://github.com/TokenBrice/hobotnica/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/TokenBrice/hobotnica/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/TokenBrice/hobotnica/compare/v0.5.1...v0.5.2
