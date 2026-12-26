@@ -305,8 +305,7 @@ export const OrchestratorMcpDelegateWaveInput = Schema.Struct({
   contextMode: DelegateContextMode,
   sharedContext: Schema.optionalKey(
     Schema.String.check(Schema.isMaxLength(32_000)).annotate({
-      description:
-        "Text appended to every seat brief. Max 32,000 characters; all seat briefs together max 2,000,000 bytes.",
+      description: "Appended to every seat brief (max 32,000 chars; 2,000,000 bytes total).",
     }),
   ),
   maxAutoContinuations: Schema.optionalKey(DelegateMaxAutoContinuations),
@@ -314,23 +313,28 @@ export const OrchestratorMcpDelegateWaveInput = Schema.Struct({
   title: Schema.optional(OrchestratorMcpTitle),
   roster: Schema.optional(TrimmedNonEmptyString),
   brief: Schema.optional(
-    OrchestratorMcpPrompt.annotate({ description: "Roster only: one brief for every seat." }),
+    OrchestratorMcpPrompt.annotate({ description: "Roster only: shared brief." }),
   ),
   seatBriefs: Schema.optional(
     Schema.Array(OrchestratorMcpPrompt)
       .check(Schema.isMinLength(1))
-      .annotate({ description: "Roster only: one brief per seat, in seat order." }),
+      .annotate({ description: "Roster only: per-seat briefs in order." }),
   ),
   tasks: Schema.optional(
     Schema.Array(WaveTask)
       .check(Schema.isMinLength(1))
       .annotate({ description: "One delegate_task per seat." }),
   ),
-  maxParallel: Schema.optional(PositiveInt),
+  maxParallel: Schema.optional(
+    PositiveInt.annotate({
+      description:
+        "Omit to run all seats (or roster default); providers queue excess at maxConcurrent.",
+    }),
+  ),
   wakePolicy: Schema.optional(
     WaveWakePolicy.annotate({
       description:
-        "all_settled: one wake when every seat settles. first_failure_or_all: also one early wake at the first seat that does not complete, to replace or inspect it. each: one wake per seat (max 20). Default: the roster's policy, else all_settled.",
+        "all_settled: wake when all settle. first_failure_or_all: also wake on first failure to inspect/replace. each: per seat (max 20). Default: the roster's policy, else all_settled.",
     }),
   ),
 }).check(
@@ -1017,6 +1021,7 @@ export const OrchestratorMcpProviderCapability = Schema.Struct({
     ),
   ),
   runtimeModes: Schema.optional(Schema.Array(RuntimeMode)),
+  maxConcurrent: Schema.optionalKey(PositiveInt),
   canRunChildTask: Schema.Boolean,
   constraints: Schema.Array(Schema.String),
 });

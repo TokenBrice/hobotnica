@@ -1530,6 +1530,131 @@ describe("OrchestratorMcpService provider resolution", () => {
       }),
   );
 
+  it.effect(
+    "reports each eligible provider's delegated concurrency limit in capabilities and omits disabled or unavailable ones",
+    () =>
+      Effect.gen(function* () {
+        const glmInstanceId = ProviderInstanceId.make("glm-acp");
+        const genericAcpInstanceId = ProviderInstanceId.make("generic-acp");
+        const disabledInstanceId = ProviderInstanceId.make("disabled-codex");
+        const projectDisabledInstanceId = ProviderInstanceId.make("project-disabled-codex");
+        const unadaptedInstanceId = ProviderInstanceId.make("unadapted");
+
+        const providers: ReadonlyArray<ServerProvider> = [
+          providerSnapshot({
+            instanceId: codexInstanceId,
+            driver: ProviderDriverKind.make("codex"),
+            model: "gpt-5.4",
+          }),
+          providerSnapshot({
+            instanceId: glmInstanceId,
+            driver: ProviderDriverKind.make("acpRegistry"),
+            model: "glm-5.4",
+          }),
+          providerSnapshot({
+            instanceId: genericAcpInstanceId,
+            driver: ProviderDriverKind.make("acpRegistry"),
+            model: "custom-acp",
+          }),
+          providerSnapshot({
+            instanceId: disabledInstanceId,
+            driver: ProviderDriverKind.make("codex"),
+            model: "gpt-5.4",
+            enabled: false,
+          }),
+          providerSnapshot({
+            instanceId: projectDisabledInstanceId,
+            driver: ProviderDriverKind.make("codex"),
+            model: "gpt-5.4",
+          }),
+          providerSnapshot({
+            instanceId: unadaptedInstanceId,
+            driver: ProviderDriverKind.make("codex"),
+            model: "gpt-5.4",
+          }),
+        ];
+
+        const adapterLimits = new Map<ProviderInstanceId, number | undefined>([
+          [codexInstanceId, 32],
+          [glmInstanceId, 3],
+          [genericAcpInstanceId, undefined],
+          [disabledInstanceId, 32],
+          [projectDisabledInstanceId, 32],
+        ]);
+
+        const dependencies = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getUsageLimitObservations: () => Effect.succeed([]),
+            getThreadRecords: () => Effect.succeed(parentProjection([])),
+          }),
+          ServerSettings.layerTest({
+            providerInstances: {
+              [glmInstanceId]: {
+                driver: ProviderDriverKind.make("acpRegistry"),
+                enabled: true,
+              },
+              [genericAcpInstanceId]: {
+                driver: ProviderDriverKind.make("acpRegistry"),
+                enabled: true,
+              },
+              [projectDisabledInstanceId]: {
+                driver: ProviderDriverKind.make("codex"),
+                enabled: true,
+              },
+              [unadaptedInstanceId]: {
+                driver: ProviderDriverKind.make("codex"),
+                enabled: true,
+              },
+            },
+            projectSettingsOverrides: {
+              [projectId]: {
+                providerInstances: { [projectDisabledInstanceId]: { enabled: false } },
+              },
+            },
+          }),
+          providerRegistryLayer(providers),
+          Layer.succeed(
+            ProviderAdapterRegistry.ProviderAdapterRegistryV2,
+            ProviderAdapterRegistry.ProviderAdapterRegistryV2.of({
+              list: () => Effect.succeed([...adapterLimits.keys()]),
+              get: (instanceId) =>
+                adapterLimits.has(instanceId)
+                  ? Effect.succeed({
+                      instanceId,
+                      ...(adapterLimits.get(instanceId) === undefined
+                        ? {}
+                        : { maxConcurrentDelegatedSessions: adapterLimits.get(instanceId) }),
+                    } as unknown as ProviderAdapter.ProviderAdapterV2["Service"])
+                  : Effect.fail(
+                      new ProviderAdapterRegistry.ProviderAdapterRegistryLookupError({
+                        instanceId,
+                      }),
+                    ),
+            }),
+          ),
+          Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+        );
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const capabilities = yield* service.capabilities(scope);
+          const encoded = yield* encodeCapabilities(capabilities);
+          const byId = new Map(
+            encoded.providers.map((provider) => [provider.providerInstanceId, provider]),
+          );
+          assert.equal(byId.get(codexInstanceId)?.maxConcurrent, 32);
+          assert.equal(byId.get(glmInstanceId)?.maxConcurrent, 3);
+          assert.equal(byId.get(genericAcpInstanceId)?.maxConcurrent, 12);
+          assert.isFalse(Object.hasOwn(byId.get(disabledInstanceId)!, "maxConcurrent"));
+          assert.isFalse(Object.hasOwn(byId.get(projectDisabledInstanceId)!, "maxConcurrent"));
+          assert.isFalse(Object.hasOwn(byId.get(unadaptedInstanceId)!, "maxConcurrent"));
+        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+      }),
+  );
+
   it.effect("reports provider and model-specific quota blocks in capabilities", () =>
     Effect.gen(function* () {
       const checkedAt = "2026-09-13T00:00:00.000Z";

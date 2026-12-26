@@ -385,6 +385,11 @@ it.effect("orchestrator_capabilities result stays within the committed budget", 
           Layer.mock(ProviderRegistry)({ getProviders: Effect.succeed(providers) }),
           Layer.mock(ProviderAdapterRegistryV2)({
             list: () => Effect.succeed(providers.map(({ instanceId }) => instanceId)),
+            get: (instanceId) =>
+              Effect.succeed({
+                instanceId,
+                maxConcurrentDelegatedSessions: instanceId === "deepseek" ? 128 : 32,
+              } as never),
           }),
           Layer.mock(ProjectService)({ getById: () => Effect.succeedNone }),
           Layer.mock(ThreadManagementService)({

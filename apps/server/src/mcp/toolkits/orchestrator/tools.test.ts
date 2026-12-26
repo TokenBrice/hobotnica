@@ -105,6 +105,10 @@ it("describes delegate wake, continuation, role, task and roster options on the 
     expect(description, field).not.toContain("cap the final report");
   }
 
+  const maxParallel = descriptionAt(wave, ["properties", "maxParallel"]);
+  expect(maxParallel).toContain("Omit to run all seats");
+  expect(maxParallel).toContain("maxConcurrent");
+
   const wakePolicy = descriptionAt(wave, ["properties", "wakePolicy"]);
   for (const token of ["first_failure_or_all", "max 20", "the roster's policy, else all_settled"]) {
     expect(wakePolicy, token).toContain(token);

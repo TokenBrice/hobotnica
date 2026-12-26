@@ -32,6 +32,7 @@ import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import { delegatedAdmissionLimit } from "../../orchestration-v2/DelegatedAdmission.ts";
 import {
   capabilityQuotaHeadroom,
   providerQuotaBlockedUntil,
@@ -542,6 +543,26 @@ export const makeTargets = (
   const loadOrchestrationCapableInstanceIds = () =>
     providerAdapters.list().pipe(Effect.map((instanceIds) => new Set(instanceIds)));
 
+  const loadAdmissionLimits = Effect.fnUntraced(function* (
+    instanceIds: ReadonlyArray<ServerProvider["instanceId"]>,
+  ) {
+    const limits = new Map<ServerProvider["instanceId"], number>();
+    yield* Effect.forEach(
+      instanceIds,
+      (instanceId) =>
+        Effect.suspend(() => providerAdapters.get(instanceId)).pipe(
+          Effect.map((adapter) => {
+            limits.set(instanceId, delegatedAdmissionLimit(adapter));
+          }),
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.void,
+          ),
+        ),
+      { concurrency: "unbounded", discard: true },
+    );
+    return limits;
+  });
+
   const resolveTargetRechecking = (
     input: Parameters<typeof resolveTarget>[0] & { readonly cwd: string | undefined },
   ) => {
@@ -849,6 +870,26 @@ export const makeTargets = (
         listForProvider(provider, "any", matchedTermsElsewhere),
       );
     }
+    const providerEligibility = providers.map((provider) => {
+      // Snapshots list instances any project enables; delegate_task checks the caller's project.
+      const enabledForCaller =
+        parent === undefined ||
+        resolveProjectProviderInstanceEnabled(
+          settings,
+          parent.thread.projectId,
+          provider.instanceId,
+        );
+      const constraints = providerConstraints(
+        enabledForCaller ? provider : { ...provider, enabled: false },
+        orchestrationCapableInstanceIds.has(provider.instanceId),
+      );
+      return { enabledForCaller, constraints };
+    });
+    const admissionLimits = yield* loadAdmissionLimits(
+      providers
+        .filter((_, index) => providerEligibility[index]!.constraints.length === 0)
+        .map((provider) => provider.instanceId),
+    );
     return {
       parentThreadId: parent?.thread.id ?? null,
       ...(worktreeSetup === null ? {} : { worktreeSetup }),
@@ -883,18 +924,8 @@ export const makeTargets = (
       interactionMode: limits.interactionMode,
       ...(searchMatchMode === undefined ? {} : { searchMatchMode }),
       providers: providers.map((provider, index) => {
-        // Snapshots list instances any project enables; delegate_task checks the caller's project.
-        const enabledForCaller =
-          parent === undefined ||
-          resolveProjectProviderInstanceEnabled(
-            settings,
-            parent.thread.projectId,
-            provider.instanceId,
-          );
-        const constraints = providerConstraints(
-          enabledForCaller ? provider : { ...provider, enabled: false },
-          orchestrationCapableInstanceIds.has(provider.instanceId),
-        );
+        const { enabledForCaller, constraints } = providerEligibility[index]!;
+        const maxConcurrent = admissionLimits.get(provider.instanceId);
         const { listed, omitted } = providerListings[index]!;
         const quotaBlockedUntil = providerQuotaBlockedUntil(provider, now);
         return {
@@ -927,6 +958,7 @@ export const makeTargets = (
           provider.supportedRuntimeModes.length === 0
             ? {}
             : { runtimeModes: [...provider.supportedRuntimeModes] }),
+          ...(maxConcurrent === undefined ? {} : { maxConcurrent }),
           canRunChildTask: canDelegate && constraints.length === 0,
           constraints: [...callerConstraints, ...constraints],
         };

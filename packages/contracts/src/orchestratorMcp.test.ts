@@ -6,6 +6,7 @@ import {
   OrchestratorMcpDelegateTaskResult,
   OrchestratorMcpDelegateWaveInput,
   OrchestratorMcpDelegateWaveResult,
+  OrchestratorMcpProviderCapability,
   OrchestratorMcpTaskStatusInput,
   OrchestratorMcpTaskCancelInput,
   OrchestratorMcpThreadWaitResult,
@@ -207,6 +208,23 @@ describe("orchestrator MCP contracts", () => {
       waveId: "wave-1",
       memberCount: 2,
     });
+  });
+
+  it("decodes optional positive integer maxConcurrent on provider capabilities", () => {
+    const decode = Schema.decodeUnknownSync(OrchestratorMcpProviderCapability);
+    const base = {
+      providerInstanceId: "codex",
+      driverKind: "codex",
+      displayName: "Codex",
+      models: [],
+      canRunChildTask: true,
+      constraints: [],
+    };
+    expect(Object.hasOwn(decode(base), "maxConcurrent")).toBe(false);
+    expect(decode({ ...base, maxConcurrent: 32 }).maxConcurrent).toBe(32);
+    for (const invalid of [0, -1, 1.5]) {
+      expect(() => decode({ ...base, maxConcurrent: invalid })).toThrow();
+    }
   });
 
   it("decodes a running-task next written by another version", () => {
