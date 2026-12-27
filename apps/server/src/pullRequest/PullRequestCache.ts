@@ -11,6 +11,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import {
   PullRequestOperationError,
   type ProjectId,
+  type PullRequestChecks,
   type PullRequestDetail,
   type PullRequestDiffInput,
   type PullRequestDiffResult,
@@ -73,6 +74,14 @@ const diffCacheEvictions = (entries: Iterable<readonly [string, PullRequestDiffR
 
 export const credentialNamespace = Symbol("pullRequestCredentialNamespace");
 export type CredentialRef = PullRequestRef & { readonly [credentialNamespace]?: string };
+
+const checksAskedAt = Symbol("pullRequestChecksAskedAt");
+/** `checksAskedAt` only sets when the entry expires. Clients compare `observedAt`. */
+type HeldChecks = Omit<PullRequestChecks, "observedAt"> & {
+  readonly observedAt: number;
+  readonly [checksAskedAt]?: number;
+};
+type ChecksRead = Effect.Effect<HeldChecks, PullRequestError>;
 
 // Capture before the provider read so a slow response keeps its original freshness through caches.
 export const observeRead = Effect.fnUntraced(function* <A, E, R>(read: Effect.Effect<A, E, R>) {
@@ -182,7 +191,7 @@ export const makePullRequestCache = Effect.fn("PullRequestService.makeCache")(fu
       ref.expectedAccountId ?? null,
       ref[credentialNamespace] ?? null,
     ]);
-  const refOfCacheKey = (key: string): PullRequestRef => {
+  const refOfCacheKey = (key: string): CredentialRef => {
     const [, projectId, host, repository, number, expectedAccountId, fingerprint] = JSON.parse(
       key,
     ) as [number, string, string | null, string, number, string | null, string | null];
@@ -193,7 +202,7 @@ export const makePullRequestCache = Effect.fn("PullRequestService.makeCache")(fu
       ...(fingerprint === null ? {} : { [credentialNamespace]: fingerprint }),
       repository,
       number,
-    } as PullRequestRef;
+    } as CredentialRef;
   };
   const bumpEpoch = (epochs: Map<string, number>, ref: PullRequestRef) => {
     const scope = refScope(ref);
@@ -349,6 +358,29 @@ export const makePullRequestCache = Effect.fn("PullRequestService.makeCache")(fu
     );
   };
 
+  // GitHub's detail includes the same checks, so a checks read waits for a detail read that runs
+  // and takes those. A refresh changes the key, so they never come from before it. A routed read
+  // first asks for free whether they changed; skipped, that would only be paid in a later read.
+  const orChecksOfRunningDetail: (key: string, read: ChecksRead) => ChecksRead = Effect.fn(
+    "PullRequestService.orChecksOfRunningDetail",
+  )(function* (key, read) {
+    if (
+      refOfCacheKey(key)[credentialNamespace] !== undefined ||
+      Option.isSome(yield* Cache.getSuccess(detailCache, key))
+    )
+      return yield* read;
+    const askedAt = yield* Clock.currentTimeMillis;
+    const running = yield* Effect.exit(Cache.getOption(detailCache, key));
+    if (Exit.isFailure(running) || Option.isNone(running.value)) return yield* read;
+    const { state, checks, observedAt = askedAt, workflowApprovalsRequired } = running.value.value;
+    return {
+      state,
+      checks,
+      observedAt,
+      [checksAskedAt]: askedAt,
+      ...(workflowApprovalsRequired === undefined ? {} : { workflowApprovalsRequired }),
+    };
+  });
   const checksCache = yield* Cache.makeWith(
     (key: string) => {
       const input = refOfCacheKey(key);
@@ -366,14 +398,17 @@ export const makePullRequestCache = Effect.fn("PullRequestService.makeCache")(fu
                 .pipe(
                   Effect.mapError(toPullRequestError("checks")),
                   observeRead,
-                  Effect.map(({ value, observedAt }) => ({ ...value, observedAt })),
+                  Effect.map(({ value, observedAt }): HeldChecks => ({ ...value, observedAt })),
+                  (read) =>
+                    project.api.kind === "github" ? orChecksOfRunningDetail(key, read) : read,
                 ),
         ),
       );
     },
     {
       capacity: DETAIL_CACHE_CAPACITY,
-      // Expire from the read's start so checks seeded from a slow detail read keep their age.
+      // Expire from when they were asked for, or from the read's start, so checks seeded from a
+      // slow detail read keep their age.
       timeToLive: (exit) =>
         !Exit.isSuccess(exit)
           ? Duration.zero
@@ -382,7 +417,7 @@ export const makePullRequestCache = Effect.fn("PullRequestService.makeCache")(fu
             : Duration.millis(
                 Math.max(
                   0,
-                  exit.value.observedAt +
+                  (exit.value[checksAskedAt] ?? exit.value.observedAt) +
                     Duration.toMillis(CHECKS_CACHE_TTL) -
                     clock.currentTimeMillisUnsafe(),
                 ),
