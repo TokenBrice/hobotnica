@@ -18,10 +18,27 @@ export const ANTI_PHONE_HOME_CHROMIUM_ARGS = [
   "--metrics-recording-only",
   "--disable-default-apps",
   "--no-first-run",
-  "--disable-features=OptimizationHints,MediaRouter,Translate",
   "--disable-client-side-phishing-detection",
   "--disable-breakpad",
 ] as const;
+
+export const antiPhoneHomeChromiumOptions = (defaults: ReadonlyArray<string>) => {
+  // Chromium keeps only the last --disable-features. Playwright filters exact matches
+  // from both its defaults and our args, so leave an already complete switch in place.
+  const prefix = "--disable-features=";
+  const disabled = defaults.filter((arg) => arg.startsWith(prefix));
+  const features = new Set([
+    ...disabled.flatMap((arg) => arg.slice(prefix.length).split(",")),
+    "OptimizationHints",
+    "MediaRouter",
+    "Translate",
+  ]);
+  const merged = prefix + [...features].join(",");
+  return {
+    args: [...ANTI_PHONE_HOME_CHROMIUM_ARGS, ...(disabled.includes(merged) ? [] : [merged])],
+    ignoreDefaultArgs: disabled.filter((arg) => arg !== merged),
+  };
+};
 
 export const SYSTEM_BROWSER_CANDIDATES: ReadonlyArray<string> = [
   "/usr/bin/chromium",

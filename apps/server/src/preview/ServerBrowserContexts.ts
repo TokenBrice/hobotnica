@@ -6,9 +6,9 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import type { Browser, BrowserContext, CDPSession, Cookie } from "playwright-core";
+import type { Browser, BrowserContext, BrowserType, CDPSession, Cookie } from "playwright-core";
 
-import { ANTI_PHONE_HOME_CHROMIUM_ARGS } from "./PreviewBrowser.ts";
+import { antiPhoneHomeChromiumOptions } from "./PreviewBrowser.ts";
 import { sandboxDisabled } from "./PreviewBrowserHost.ts";
 
 // Playwright needs its files on disk.
@@ -23,20 +23,32 @@ interface CdpSession {
   createChildSession(...args: ReadonlyArray<unknown>): CdpSession;
 }
 
+// Playwright exposes Chromium's default switches only on its in-process implementation.
+const implOf = <Impl>(client: Browser | BrowserContext | BrowserType) => {
+  const { _connection } = client as unknown as {
+    readonly _connection?: { readonly toImpl?: (client: unknown) => Impl | undefined };
+  };
+  return _connection?.toImpl?.(client);
+};
+
+export const playwrightChromiumDefaultArgs = () => {
+  const chromium = implOf<{
+    defaultArgs?(options: object, persistent: boolean, directory: string): Promise<string[]>;
+  }>(loadPlaywright().chromium);
+  if (!chromium?.defaultArgs) {
+    throw new Error("Cannot read Playwright's default Chromium arguments");
+  }
+  return chromium.defaultArgs({ headless: true }, false, "");
+};
+
 // The headless shell binds no BadgeService for service workers and kills the renderer of a
 // worker that calls navigator.setAppBadge. Playwright resumes each worker itself, so the stub
 // can only go in ahead of that resume through its in-process session; without it nothing is stubbed.
 const stubWorkerBadges = (client: Browser | BrowserContext) => {
-  const { _connection: connection } = client as unknown as {
-    readonly _connection?: {
-      readonly toImpl?: (
-        client: unknown,
-      ) =>
-        | { readonly _session?: CdpSession; readonly _browser?: { readonly _session?: CdpSession } }
-        | undefined;
-    };
-  };
-  const impl = connection?.toImpl?.(client);
+  const impl = implOf<{
+    readonly _session?: CdpSession;
+    readonly _browser?: { readonly _session?: CdpSession };
+  }>(client);
   const root = impl?._browser?._session ?? impl?._session;
   if (!root) return;
   const createChildSession = root.createChildSession.bind(root);
@@ -229,9 +241,10 @@ export class ServerBrowserContexts {
     const version = await this.resolveChromeVersion(executable);
     // A page's override never reaches its workers, so the browser itself must name Chrome.
     const userAgent = chromeUserAgent({ version, platform: this.options.chrome.platform });
+    const antiPhoneHome = antiPhoneHomeChromiumOptions(await playwrightChromiumDefaultArgs());
     const args = Array.from(
       new Set([
-        ...ANTI_PHONE_HOME_CHROMIUM_ARGS,
+        ...antiPhoneHome.args,
         "--disable-gpu",
         "--force-device-scale-factor=2",
         "--disable-blink-features=AutomationControlled",
@@ -242,7 +255,7 @@ export class ServerBrowserContexts {
       executable,
       env,
       args,
-      ignoreDefaultArgs: ["--enable-automation"],
+      ignoreDefaultArgs: ["--enable-automation", ...antiPhoneHome.ignoreDefaultArgs],
       headless: true,
       // Only an explicit operator opt-out disables sandboxing. Launch errors never do.
       chromiumSandbox: !sandboxDisabled(env),

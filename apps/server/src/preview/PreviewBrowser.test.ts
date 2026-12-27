@@ -7,6 +7,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
 import * as PreviewBrowser from "./PreviewBrowser.ts";
+import { playwrightChromiumDefaultArgs } from "./ServerBrowserContexts.ts";
 
 // NTFS cannot enforce POSIX modes; choose the host platform.
 const hostPlatform: NodeJS.Platform =
@@ -191,7 +192,6 @@ it.layer(NodeServices.layer)("PreviewBrowser", (it) => {
       "--metrics-recording-only",
       "--disable-default-apps",
       "--no-first-run",
-      "--disable-features=OptimizationHints,MediaRouter,Translate",
       "--disable-client-side-phishing-detection",
       "--disable-breakpad",
     ];
@@ -201,5 +201,42 @@ it.layer(NodeServices.layer)("PreviewBrowser", (it) => {
     expect(new Set(PreviewBrowser.ANTI_PHONE_HOME_CHROMIUM_ARGS).size).toBe(
       PreviewBrowser.ANTI_PHONE_HOME_CHROMIUM_ARGS.length,
     );
+  });
+
+  const effectiveFeatureFlags = (defaults: ReadonlyArray<string>) => {
+    const { args, ignoreDefaultArgs } = PreviewBrowser.antiPhoneHomeChromiumOptions(defaults);
+    return [...defaults, ...args].filter(
+      (arg) => arg.startsWith("--disable-features=") && !ignoreDefaultArgs.includes(arg),
+    );
+  };
+
+  it.effect("preserves Playwright's disabled features in one Chromium switch", () =>
+    Effect.gen(function* () {
+      const defaults = yield* Effect.promise(playwrightChromiumDefaultArgs);
+      const prefix = "--disable-features=";
+      const disabled = defaults.filter((arg) => arg.startsWith(prefix));
+      const features = disabled.flatMap((arg) => arg.slice(prefix.length).split(","));
+      expect(features).toEqual(
+        expect.arrayContaining([
+          "NetworkTimeServiceQuerying",
+          "AimEnabled",
+          "PreconnectToSearch",
+          "HttpsUpgrades",
+        ]),
+      );
+      const effective = effectiveFeatureFlags(defaults);
+      expect(effective).toHaveLength(1);
+      const merged = effective[0]!.slice(prefix.length).split(",");
+      expect(merged).toEqual(
+        expect.arrayContaining([...features, "OptimizationHints", "MediaRouter", "Translate"]),
+      );
+      expect(new Set(merged).size).toBe(merged.length);
+      expect(merged).not.toContain("WebAssemblyTrapHandler");
+    }),
+  );
+
+  it("keeps an already complete Playwright switch through exact-value filtering", () => {
+    const flag = "--disable-features=MediaRouter,OptimizationHints,Translate";
+    expect(effectiveFeatureFlags([flag])).toEqual([flag]);
   });
 });

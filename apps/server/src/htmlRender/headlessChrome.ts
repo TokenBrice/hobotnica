@@ -16,9 +16,9 @@ import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import type { Browser, BrowserContext, CDPSession } from "playwright-core";
 
-import { ANTI_PHONE_HOME_CHROMIUM_ARGS } from "../preview/PreviewBrowser.ts";
+import { antiPhoneHomeChromiumOptions } from "../preview/PreviewBrowser.ts";
 import { playwrightLaunchOutput } from "../preview/PreviewBrowserHost.ts";
-import { loadPlaywright } from "../preview/ServerBrowserContexts.ts";
+import { loadPlaywright, playwrightChromiumDefaultArgs } from "../preview/ServerBrowserContexts.ts";
 import { publicProxy } from "./publicProxy.ts";
 
 export class HtmlRenderBrowserError extends Schema.TaggedError<HtmlRenderBrowserError>()(
@@ -392,6 +392,7 @@ export const launchBrowser = Effect.fn("headlessChrome.launchBrowser")(function*
       const executablePath = yield* scopedExecutable(input);
       return yield* Effect.tryPromise({
         try: async () => {
+          const antiPhoneHome = antiPhoneHomeChromiumOptions(await playwrightChromiumDefaultArgs());
           // The persistent default context opens about:blank, starting a renderer before any capture.
           const defaultContext = await loadPlaywright().chromium.launchPersistentContext(
             path.join(directory, "profile"),
@@ -406,9 +407,9 @@ export const launchBrowser = Effect.fn("headlessChrome.launchBrowser")(function*
               handleSIGTERM: false,
               handleSIGHUP: false,
               timeout: LAUNCH_TIMEOUT_MS,
-              ignoreDefaultArgs: ["--disable-popup-blocking"],
+              ignoreDefaultArgs: ["--disable-popup-blocking", ...antiPhoneHome.ignoreDefaultArgs],
               args: [
-                ...ANTI_PHONE_HOME_CHROMIUM_ARGS,
+                ...antiPhoneHome.args,
                 "--disable-gpu",
                 "--block-new-web-contents",
                 "--proxy-server=socks5://127.0.0.1:0",
