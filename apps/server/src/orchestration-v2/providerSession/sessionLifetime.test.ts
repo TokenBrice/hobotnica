@@ -11,6 +11,7 @@ import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as Ref from "effect/Ref";
 import * as Deferred from "effect/Deferred";
+import * as Scope from "effect/Scope";
 import * as Fiber from "effect/Fiber";
 import * as Semaphore from "effect/Semaphore";
 import * as Queue from "effect/Queue";
@@ -21,6 +22,7 @@ import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapte
 import { makeReleaseRecords } from "./releaseRecords.ts";
 import { makeSessionRuntime } from "./sessionRuntime.ts";
 import { makeSessionEventPump } from "./sessionEventPump.ts";
+import { makeSessionLifetime } from "./sessionLifetime.ts";
 import type { LiveSessionEntry } from "./sessionTypes.ts";
 
 const threadId = ThreadId.make("thread");
@@ -260,4 +262,163 @@ it.effect.each(["transient", "persistent", "settled", "timeout", "read failure"]
       );
       assert.equal(yield* Deferred.isDone(released), scenario === "persistent");
     }),
+);
+
+const minutesPastPinCap = 5 * 60;
+
+it.effect.each([
+  { work: "process-bound", endsWithProcess: true, delivery: undefined, capped: false },
+  { work: "process-independent", endsWithProcess: undefined, delivery: undefined, capped: true },
+  { work: "undelivered child", endsWithProcess: true, delivery: "pending", capped: true },
+] as const)(
+  "idle release past the four-hour pin cap with silent $work work (released: $capped)",
+  ({ endsWithProcess, delivery, capped }) =>
+    Effect.gen(function* () {
+      const layerScope = yield* Effect.scope;
+      const probes = yield* Queue.unbounded<void>();
+      const closed = yield* Queue.unbounded<string>();
+      const runtimeWork = yield* Ref.make(delivery === undefined);
+      const base = yield* makeEntry;
+      const runtime = {
+        ...base.runtime,
+        ...(endsWithProcess === undefined
+          ? {}
+          : { backgroundTasksEndWithProcess: endsWithProcess }),
+        hasPendingBackgroundWork: Ref.get(runtimeWork).pipe(
+          Effect.tap(() => Queue.offer(probes, undefined)),
+        ),
+      } as ProviderAdapter.ProviderAdapterV2SessionRuntime;
+      const entry = {
+        ...base,
+        runtime,
+        exposedRuntime: runtime,
+        scope: yield* Scope.make(),
+        busyTurns: new Set<string>(),
+        idleGeneration: 0,
+        idleFiber: null,
+        pinnedSinceMs: null,
+        mcpCredentialIdByThread: new Map(),
+        idleThreadUnloads: new Map(
+          delivery === undefined
+            ? []
+            : [
+                [
+                  providerThreadId,
+                  {
+                    threadId,
+                    providerThread: { id: providerThreadId },
+                    generation: 0,
+                    fiber: null,
+                  },
+                ],
+              ],
+        ),
+      } as unknown as LiveSessionEntry;
+      const lifetime = makeSessionLifetime({
+        options: { idleTimeoutMs: 60_000 },
+        layerScope,
+        sessions: yield* Ref.make(new Map([[String(providerSessionId), entry]])),
+        threadAttachment: yield* KeyedLock.make<string>(),
+        projectionStore: {
+          getThreadRecords: (_threadId: ThreadId, fields: ReadonlyArray<string>) =>
+            Effect.succeed({
+              thread: { forkedFrom: null, lineage: { parentThreadId: ThreadId.make("parent") } },
+              runs: [{ delegatedTaskId: "task" }],
+              subagents: fields.includes("subagents")
+                ? [
+                    {
+                      origin: "app_owned",
+                      childThreadId: threadId,
+                      status: "completed",
+                      completionDelivery: { state: delivery },
+                    },
+                  ]
+                : [],
+            }),
+        },
+        credentials: {
+          isMcpCredentialReserved: () => false,
+          clearMcpSession: () => Effect.void,
+        },
+        subscribers: { failSubscribers: () => Effect.void },
+        records: {
+          readReleasedProviderThreads: () => Effect.succeed([]),
+          writeReleaseRecords: ({ reason }: { readonly reason: string }) =>
+            Queue.offer(closed, reason),
+        },
+      } as unknown as Parameters<typeof makeSessionLifetime>[0]);
+      // Each idle check probes the runtime once, unless the session is already gone.
+      const nextIdleCheck = TestClock.adjust("1 minute").pipe(
+        Effect.andThen(
+          Effect.raceFirst(
+            Queue.take(probes).pipe(Effect.as("probed")),
+            Queue.take(closed).pipe(Effect.map((reason) => `released: ${reason}`)),
+          ),
+        ),
+      );
+
+      yield* lifetime.scheduleIdleRelease(providerSessionId);
+      let checks = 0;
+      let outcome = "probed";
+      while (outcome === "probed" && checks < minutesPastPinCap) {
+        outcome = yield* nextIdleCheck;
+        checks += 1;
+      }
+      if (capped) {
+        assert.equal(outcome, "released: idle_timeout");
+        // Pinned from the first check until the cap, not released early.
+        assert.isAtLeast(checks, 4 * 60);
+        return;
+      }
+      assert.equal(outcome, "probed");
+
+      // The session goes idle once its work ends.
+      yield* Ref.set(runtimeWork, false);
+      assert.equal(yield* nextIdleCheck, "probed");
+      assert.equal(yield* Queue.take(closed), "idle_timeout");
+    }),
+);
+
+it.effect("an explicit shutdown still closes a session pinned by process-bound work", () =>
+  Effect.gen(function* () {
+    const closed = yield* Queue.unbounded<string>();
+    const base = yield* makeEntry;
+    const runtime = {
+      ...base.runtime,
+      backgroundTasksEndWithProcess: true,
+      hasPendingBackgroundWork: Effect.succeed(true),
+    } as ProviderAdapter.ProviderAdapterV2SessionRuntime;
+    const sessions = yield* Ref.make(
+      new Map([
+        [
+          String(providerSessionId),
+          {
+            ...base,
+            runtime,
+            exposedRuntime: runtime,
+            scope: yield* Scope.make(),
+            busyTurns: new Set<string>(),
+            idleFiber: null,
+            mcpCredentialIdByThread: new Map(),
+          } as unknown as LiveSessionEntry,
+        ],
+      ]),
+    );
+    const lifetime = makeSessionLifetime({
+      options: {},
+      sessions,
+      credentials: {},
+      subscribers: { interruptSubscribers: () => Effect.void },
+      records: {
+        readReleasedProviderThreads: () => Effect.succeed([]),
+        writeReleaseRecords: ({ reason }: { readonly reason: string }) =>
+          Queue.offer(closed, reason),
+      },
+    } as unknown as Parameters<typeof makeSessionLifetime>[0]);
+
+    yield* lifetime.releaseEntry({ providerSessionId, reason: "server_shutdown" });
+
+    assert.equal(yield* Queue.take(closed), "server_shutdown");
+    assert.equal((yield* Ref.get(sessions)).size, 0);
+  }),
 );
