@@ -48,22 +48,12 @@ const prettyJsonString = SchemaGetter.parseJson<string>().pipe(
 export const fromLenientJson = <S extends Schema.Top>(schema: S) =>
   Schema.String.pipe(Schema.decodeTo(schema, fromLenientJsonString));
 
-export function extractJsonObject(raw: string): string {
-  const trimmed = raw.trim();
-  if (trimmed.length === 0) {
-    return trimmed;
-  }
-
-  const start = trimmed.indexOf("{");
-  if (start < 0) {
-    return trimmed;
-  }
-
+function balancedObjectEnd(text: string, start: number): number {
   let depth = 0;
   let inString = false;
   let escaping = false;
-  for (let index = start; index < trimmed.length; index += 1) {
-    const char = trimmed[index];
+  for (let index = start; index < text.length; index += 1) {
+    const char = text[index];
     if (inString) {
       if (escaping) {
         escaping = false;
@@ -88,12 +78,46 @@ export function extractJsonObject(raw: string): string {
     if (char === "}") {
       depth -= 1;
       if (depth === 0) {
-        return trimmed.slice(start, index + 1);
+        return index + 1;
       }
     }
   }
 
-  return trimmed.slice(start);
+  return -1;
+}
+
+export function extractJsonObject(raw: string): string {
+  const text = raw.trim();
+  const first = text.indexOf("{");
+  if (first < 0) return text;
+
+  // A quoted brace in prose can throw off string tracking. Restart at plausible object
+  // openings, bounding the total work even for many overlapping, unclosed objects.
+  let remaining = 4 * text.length;
+  let empty: string | undefined;
+  for (const match of text.matchAll(/\{[ \t\r\n]*["}]/g)) {
+    if (match[0].endsWith("}")) {
+      empty ??= match[0];
+      continue;
+    }
+    const start = match.index;
+    const end = balancedObjectEnd(text, start);
+    remaining -= (end < 0 ? text.length : end) - start;
+    if (end >= 0) {
+      const candidate = text.slice(start, end);
+      try {
+        JSON.parse(candidate);
+        return candidate;
+      } catch {
+        // Balanced placeholders in prose need not be JSON.
+      }
+    }
+    if (remaining <= 0) break;
+  }
+
+  if (empty !== undefined) return empty;
+  const end = balancedObjectEnd(text, first);
+  return text.slice(first, end < 0 ? undefined : end);
 }
 
 export const fromJsonStringPretty = <S extends Schema.Top>(schema: S) =>

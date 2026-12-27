@@ -101,3 +101,33 @@ it.effect.each([401, 403, 429])("keeps credentials out of HTTP %i failure detail
     }
   }),
 );
+
+it.effect("clips scrubbed error details without splitting a surrogate pair", () =>
+  Effect.gen(function* () {
+    const apiKey = "private-test-key";
+    const message = apiKey + "x".repeat(289) + "🚦 extra";
+    const client = HttpClient.make((request) =>
+      Effect.succeed(
+        HttpClientResponse.fromWeb(request, Response.json({ error: { message } }, { status: 500 })),
+      ),
+    );
+    const failure = yield* TEXT_GENERATOR_DRIVERS.openaiCompatible
+      .generate({ baseUrl: "https://api.test", label: "Test API", apiKey }, "model", "prompt")
+      .pipe(Effect.provideService(HttpClient.HttpClient, client), Effect.flip);
+    expect(failure.detail).toBe("Test API returned HTTP 500: [REDACTED]" + "x".repeat(289));
+  }),
+);
+
+it.effect.each([{}, { content: null }])("reports missing completion text for %j", (message) =>
+  Effect.gen(function* () {
+    const client = HttpClient.make((request) =>
+      Effect.succeed(
+        HttpClientResponse.fromWeb(request, Response.json({ choices: [{ message }] })),
+      ),
+    );
+    const failure = yield* TEXT_GENERATOR_DRIVERS.openaiCompatible
+      .generate({ baseUrl: "https://api.test", label: "Test API", apiKey: "" }, "model", "prompt")
+      .pipe(Effect.provideService(HttpClient.HttpClient, client), Effect.flip);
+    expect(failure.detail).toBe("Test API returned no text.");
+  }),
+);

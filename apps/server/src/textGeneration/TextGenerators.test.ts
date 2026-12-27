@@ -34,20 +34,28 @@ const request = {
 it.effect.each([
   {
     kind: "openaiCompatible",
+    baseUrl: "https://api.test/v1/?",
     path: "/v1/chat/completions",
     auth: ["authorization", "Bearer secret"],
-    reply: { choices: [{ finish_reason: "stop", message: { content: '{"title":"Fix login"}' } }] },
+    reply: { choices: [{ message: { content: '{"title":"Fix login"}' } }] },
   },
   {
     kind: "anthropic",
+    baseUrl: "https://api.test/v1//#",
     path: "/v1/messages",
     auth: ["x-api-key", "secret"],
-    reply: { stop_reason: "end_turn", content: [{ type: "text", text: '{"title":"Fix login"}' }] },
+    reply: {
+      content: [
+        { type: "thinking", text: null },
+        { type: "text", text: null },
+        { type: "text", text: '{"title":"Fix login"}' },
+      ],
+    },
   },
 ] as const)("$kind generates structured text with its API's request shape", (api) =>
   Effect.gen(function* () {
     const upstream = vi.fn<typeof fetch>(async (url, init) => {
-      expect(new URL(String(url)).pathname).toBe(api.path);
+      expect(String(url)).toBe(`https://api.test${api.path}`);
       expect(init?.redirect).toBe("error");
       expect(new Headers(init?.headers).get(api.auth[0])).toBe(api.auth[1]);
       const body = JSON.parse(String(init?.body));
@@ -56,7 +64,7 @@ it.effect.each([
       return Response.json(api.reply);
     });
     const generators = yield* TextGenerators.TextGenerators.pipe(
-      Effect.provide(layer({ kind: api.kind, apiKey: "secret" })),
+      Effect.provide(layer({ kind: api.kind, baseUrl: api.baseUrl, apiKey: "secret" })),
     );
     const run = yield* generators.runner(ID);
     expect(run).toBeDefined();

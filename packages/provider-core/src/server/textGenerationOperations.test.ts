@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import { ProviderInstanceId, TextGenerationError } from "@hobotnica/contracts";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 
 import { decodeJsonReply, fromRunner } from "./textGenerationOperations.ts";
 
@@ -24,5 +25,28 @@ it.effect("fails a thread title reply that is only the schema key", () =>
 
     assert.instanceOf(outcome, TextGenerationError);
     assert.strictEqual(outcome.operation, "generateThreadTitle");
+  }),
+);
+
+it.effect("decodes a strict JSON object after prose and rejects malformed or extra fields", () =>
+  Effect.gen(function* () {
+    const request = {
+      operation: "generateThreadTitle",
+      outputSchema: Schema.Struct({ title: Schema.String }),
+    } as const;
+    const result = yield* decodeJsonReply(
+      request,
+      "Stub",
+      'Example {title} or {}.\n{"title":"Fix login"}',
+    );
+    assert.deepEqual(result, { title: "Fix login" });
+    for (const text of [
+      '{"title":"Fix login",}',
+      '{"title":"Fix login","extra":true}',
+      '{"title":42}',
+    ]) {
+      const failure = yield* Effect.flip(decodeJsonReply(request, "Stub", text));
+      assert.equal(failure.detail, "Stub returned invalid structured output.");
+    }
   }),
 );

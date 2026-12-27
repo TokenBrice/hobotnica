@@ -60,3 +60,33 @@ Done.`),
     });
   });
 });
+
+describe("JSON replies after prose", () => {
+  it.each([
+    "For {subject}:",
+    'Use the "{" placeholder.',
+    'The 5" screen:',
+    "Options are {} or {  }.",
+    '{"invalid":}',
+  ])("skips %s", (prefix) => {
+    const reply = JSON.stringify({
+      title: 'A "quoted" } brace and a backslash \\',
+      nested: { value: "{}" },
+    });
+    expect(extractJsonObject(prefix + reply + " done")).toBe(reply);
+  });
+
+  it("prefers an empty object to invalid prose and preserves malformed input for diagnostics", () => {
+    expect(extractJsonObject("Here {default} then { } or {}")).toBe("{ }");
+    expect(extractJsonObject("loaded nvm {default}\n{oops} {")).toBe("{default}");
+    expect(extractJsonObject("before {truncated")).toBe("{truncated");
+    expect(extractJsonObject("  no JSON  ")).toBe("no JSON");
+  });
+
+  it("skips long runs of stray braces and bounds rescans of unclosed JSON", () => {
+    const reply = '{"title":"Test"}';
+    expect(extractJsonObject("{".repeat(50_000) + reply)).toBe(reply);
+    const malformed = '{"key":'.repeat(10_000);
+    expect(extractJsonObject(malformed)).toBe(malformed);
+  });
+});

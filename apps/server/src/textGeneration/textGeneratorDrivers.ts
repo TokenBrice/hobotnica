@@ -50,6 +50,7 @@ export interface TextGeneratorDriver {
   ) => Effect.Effect<string, TextGeneratorDriverError, HttpClient.HttpClient>;
 }
 
+const MAX_ERROR_DETAIL_LENGTH = 300;
 const GENERATE_TIMEOUT = "2 minutes";
 export const MAX_TEXT_GENERATOR_RESPONSE_BYTES = 8 * 1024 * 1024;
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
@@ -88,15 +89,25 @@ const describeStatus = (
         : status === 429
           ? "is rate-limiting requests"
           : `returned HTTP ${status}`;
-  const detail =
+  const safe =
     status === 401 || status === 403 || !message
       ? undefined
-      : scrubApiMessage(message, apiKey).trim().slice(0, 300);
+      : scrubApiMessage(message, apiKey).trim();
+  const end =
+    (safe?.codePointAt(MAX_ERROR_DETAIL_LENGTH - 1) ?? 0) > 0xffff
+      ? MAX_ERROR_DETAIL_LENGTH - 1
+      : MAX_ERROR_DETAIL_LENGTH;
+  const detail = safe?.slice(0, end);
   return `${label} ${reason}${detail ? `: ${detail}` : "."}`;
 };
 
-const endpoint = (connection: TextGeneratorConnection, path: string) =>
-  `${connection.baseUrl.replace(/\/+$/, "")}${path}`;
+const endpoint = (connection: TextGeneratorConnection, path: string) => {
+  const url = new URL(connection.baseUrl);
+  url.search = "";
+  url.hash = "";
+  url.pathname = url.pathname.replace(/\/+$/, "") + path;
+  return url.toString();
+};
 
 /** Sends a request and decodes a 2xx JSON body; anything else becomes a readable error. */
 const sendJson = Effect.fn("TextGenerator.sendJson")(function* <S extends Schema.Top>(
@@ -168,8 +179,8 @@ const withTimeout =
 const ChatCompletion = Schema.Struct({
   choices: Schema.Array(
     Schema.Struct({
-      finish_reason: Schema.NullOr(Schema.String),
-      message: Schema.Struct({ content: Schema.NullOr(Schema.String) }),
+      finish_reason: Schema.optional(Schema.NullOr(Schema.String)),
+      message: Schema.Struct({ content: Schema.optional(Schema.NullOr(Schema.String)) }),
     }),
   ),
 });
@@ -201,9 +212,9 @@ const openAICompatible: TextGeneratorDriver = {
 
 const ANTHROPIC_VERSION = "2023-06-01";
 const AnthropicMessage = Schema.Struct({
-  stop_reason: Schema.NullOr(Schema.String),
+  stop_reason: Schema.optional(Schema.NullOr(Schema.String)),
   content: Schema.Array(
-    Schema.Struct({ type: Schema.String, text: Schema.optional(Schema.String) }),
+    Schema.Struct({ type: Schema.String, text: Schema.optional(Schema.NullOr(Schema.String)) }),
   ),
 });
 const anthropicRequest = (request: HttpClientRequest.HttpClientRequest, apiKey: string) =>
