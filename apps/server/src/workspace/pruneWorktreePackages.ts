@@ -116,13 +116,15 @@ export const makePruneWorktreePackages = Effect.gen(function* () {
   });
 
   /** Removes an aside that no longer holds an install, and keeps one that holds anything. */
-  const discardAside = (aside: string) =>
-    Effect.gen(function* () {
+  const discardAside = Effect.fnUntraced(
+    function* (aside: string) {
       const names = yield* fs.readDirectory(aside);
       if (names.some((name) => name !== ".gitignore")) return;
       yield* fs.remove(path.join(aside, ".gitignore"), { force: true });
       yield* removeEmptyDirectory(aside);
-    }).pipe(Effect.ignore({ log: true }));
+    },
+    Effect.ignore({ log: true }),
+  );
   const makeAside = Effect.fnUntraced(function* (parent: string) {
     const aside = yield* fs.makeTempDirectory({ directory: parent, prefix: ASIDE_PREFIX });
     yield* fs

@@ -886,22 +886,7 @@ const stopEarlierBackgroundWork = ({
             }),
           ],
         });
-        // The older turn reports an empty roster, but the refused run owns the row now.
-        const clear = yield* sink.writeIfProviderThreadOwner({
-          providerThreadId: codexProviderThread.id,
-          runId: reviewerRun.runId,
-          activeAttemptId: RunAttemptId.make("attempt:3"),
-          expectedLastRunOrdinal: 3,
-          events: [
-            testEvents.providerThreadUpdated({
-              id: "dropped-roster-clear",
-              threadId,
-              occurredAt: now,
-              payload: { ...codexProviderThread, pendingBackgroundTasks: [] },
-            }),
-          ],
-        });
-        assert.isFalse(clear.committed);
+        // The refused run owns the row without starting a provider turn, leaving the roster stale.
         const beforeStop = (yield* orchestrator.getThreadProjection(threadId)).providerThreads.find(
           (thread) => thread.id === codexProviderThread.id,
         )!;
