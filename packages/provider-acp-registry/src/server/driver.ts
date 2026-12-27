@@ -74,10 +74,20 @@ const decodeSettings = Schema.decodeSync(AcpRegistrySettings);
 // Cache only successful authenticated probes so sign-in changes remain visible.
 const PROBE_SUCCESS_TTL_MS = 15 * 60 * 1_000;
 const PROBE_PROVISIONAL_TTL_MS = 30 * 1_000;
+// An agent that always reports one model should stop costing a startup every 30 seconds.
+const PROBE_PROVISIONAL_MAX_TTL_MS = 5 * 60 * 1_000;
 
-function acpRegistryProbeTtlMs(provider: ServerProvider): number {
-  const discoveredModels = provider.models.filter((model) => !model.isCustom);
-  return discoveredModels.length <= 1 ? PROBE_PROVISIONAL_TTL_MS : PROBE_SUCCESS_TTL_MS;
+function hasProvisionalCatalog(provider: ServerProvider): boolean {
+  return provider.models.filter((model) => !model.isCustom).length <= 1;
+}
+
+export function acpRegistryProbeTtlMs(provider: ServerProvider, provisionalProbes = 0): number {
+  if (!hasProvisionalCatalog(provider)) return PROBE_SUCCESS_TTL_MS;
+  const streak = Math.max(1, provisionalProbes);
+  return Math.min(
+    PROBE_PROVISIONAL_TTL_MS * 2 ** Math.min(streak - 1, 10),
+    PROBE_PROVISIONAL_MAX_TTL_MS,
+  );
 }
 
 interface AcpRegistryEnrichmentCache {
@@ -85,7 +95,29 @@ interface AcpRegistryEnrichmentCache {
   readonly entry: {
     readonly provider: ServerProvider;
     readonly expiresAt: number;
+    /** Consecutive probes that found at most one model; drives the backoff. */
+    readonly provisionalProbes?: number;
   } | null;
+}
+
+/** The cache entry for a finished probe. `previous` is the entry that probe replaces. */
+export function acpRegistryProbedCacheEntry(input: {
+  readonly previous: AcpRegistryEnrichmentCache["entry"];
+  readonly provider: ServerProvider;
+  readonly now: number;
+}): NonNullable<AcpRegistryEnrichmentCache["entry"]> {
+  const { previous, provider, now } = input;
+  // A new version starts its own backoff. A local agent's version is only known from the probe
+  // itself, so compare the probed versions rather than the inspected one.
+  const sameRuntime = previous?.provider.version === provider.version;
+  const provisionalProbes = hasProvisionalCatalog(provider)
+    ? (sameRuntime ? (previous?.provisionalProbes ?? 0) : 0) + 1
+    : 0;
+  return {
+    provider,
+    provisionalProbes,
+    expiresAt: now + acpRegistryProbeTtlMs(provider, provisionalProbes),
+  };
 }
 
 export function isAcpRegistryCacheValid(
@@ -134,6 +166,9 @@ export function updateAcpRegistryEnrichmentCache(input: {
     cache.entry.provider.models.filter((model) => !model.isCustom).map((model) => model.slug),
     provider.models.filter((model) => !model.isCustom).map((model) => model.slug),
   );
+  const provisionalProbes = hasProvisionalCatalog(provider)
+    ? (cache.entry.provisionalProbes ?? 0)
+    : 0;
   return {
     ...cache,
     // Advance the epoch and renew TTL only when the live session actually changed the model catalog.
@@ -141,7 +176,10 @@ export function updateAcpRegistryEnrichmentCache(input: {
     entry: {
       ...cache.entry,
       provider,
-      expiresAt: catalogChanged ? now + acpRegistryProbeTtlMs(provider) : cache.entry.expiresAt,
+      provisionalProbes,
+      expiresAt: catalogChanged
+        ? now + acpRegistryProbeTtlMs(provider, provisionalProbes)
+        : cache.entry.expiresAt,
     },
   };
 }
@@ -934,10 +972,12 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
             current.generation === cacheState.generation
               ? {
                   ...current,
-                  entry: {
+                  // One probe can publish twice, so count from the entry it started with.
+                  entry: acpRegistryProbedCacheEntry({
+                    previous: cached,
                     provider: enriched,
-                    expiresAt: completedAt + acpRegistryProbeTtlMs(enriched),
-                  },
+                    now: completedAt,
+                  }),
                 }
               : current,
           );

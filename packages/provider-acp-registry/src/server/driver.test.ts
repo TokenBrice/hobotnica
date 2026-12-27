@@ -30,6 +30,8 @@ import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.
 import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
 import {
   AcpRegistryDriver,
+  acpRegistryProbedCacheEntry,
+  acpRegistryProbeTtlMs,
   applyAcpRegistryAvailableCommands,
   applyAcpRegistryLiveConfiguration,
   buildCheckedAcpRegistrySnapshot,
@@ -861,6 +863,65 @@ describe("acpRegistrySnapshotReadiness", () => {
     );
     expect(narrowed.models.map((m) => m.slug)).toEqual(["qmodel"]);
     expect(narrowed.models.find((m) => m.slug === "qmodel")?.isDefault).toBe(true);
+  });
+});
+
+describe("acpRegistryProbeTtlMs", () => {
+  const models = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({
+      id: `model-${index}`,
+      name: `Model ${index}`,
+      description: null,
+    }));
+  const one = providerWithModels(models(1), "model-0");
+  const two = providerWithModels(models(2), "model-0");
+
+  it("backs off while an agent reports one model", () => {
+    expect(acpRegistryProbeTtlMs(one)).toBe(30_000);
+    expect(acpRegistryProbeTtlMs(one, 1)).toBe(30_000);
+    expect(acpRegistryProbeTtlMs(one, 2)).toBe(60_000);
+    expect(acpRegistryProbeTtlMs(one, 4)).toBe(240_000);
+    expect(acpRegistryProbeTtlMs(one, 10)).toBe(300_000);
+    expect(acpRegistryProbeTtlMs(two, 5)).toBe(15 * 60_000);
+  });
+
+  it("counts consecutive one-model probes and restarts on a catalog or a new version", () => {
+    let entry: ReturnType<typeof acpRegistryProbedCacheEntry> | null = null;
+    const ttlAfter = (provider: ServerProvider) => {
+      entry = acpRegistryProbedCacheEntry({ previous: entry, provider, now: 1_000 });
+      return entry.expiresAt - 1_000;
+    };
+    const updated = { ...one, version: "2.0.0" };
+    expect([one, one, one, updated, updated, two, one].map(ttlAfter)).toEqual([
+      30_000,
+      60_000,
+      120_000,
+      30_000,
+      60_000,
+      15 * 60_000,
+      30_000,
+    ]);
+  });
+
+  it("keeps the backoff when a live session swaps the only model", () => {
+    const cache = {
+      generation: 1,
+      entry: { provider: one, expiresAt: 1_000, provisionalProbes: 3 },
+    };
+    const live = (count: number) =>
+      updateAcpRegistryEnrichmentCache({
+        cache,
+        configuration: {
+          models: models(count + 1).slice(1),
+          currentModelId: "model-1",
+          configOptions: [],
+          modelsFromModelSelect: true,
+        },
+        customModels: [],
+        now: 5_000,
+      }).entry;
+    expect(live(1)).toMatchObject({ provisionalProbes: 3, expiresAt: 5_000 + 120_000 });
+    expect(live(2)).toMatchObject({ provisionalProbes: 0, expiresAt: 5_000 + 15 * 60_000 });
   });
 });
 
