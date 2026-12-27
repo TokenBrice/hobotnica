@@ -73,6 +73,7 @@ export default defineRule({
         if (!parameter) return;
         const bindings = new Map<string, string>();
         bindPaths(parameter, "", bindings);
+        if (!selector.body) return;
         const broad =
           selector.body.type === "BlockStatement"
             ? someDescendant(

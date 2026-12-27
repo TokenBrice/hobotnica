@@ -13,6 +13,7 @@ import type { Translator } from "../i18n/index.ts";
 import type { AttentionInboxRow } from "./attentionInbox.ts";
 import { rootSession } from "./chatWorkspace.ts";
 import { isLiveShellThread, type ChildPendingOperatorAction } from "./shellReducer.ts";
+import { syncingRequestRefusalMessage } from "./store/warmRootCache.ts";
 import type { CockpitStoreState } from "./store/types.ts";
 import type { ApprovalStrikeCandidate } from "./triageBlastRadius.ts";
 
@@ -81,7 +82,7 @@ export function assertRequestsSynchronized(
   threadId: string,
 ): void {
   if (isAwaitingRequestSync(state, threadId)) {
-    throw new Error("This thread is still syncing. Try again in a moment.");
+    throw new Error(syncingRequestRefusalMessage());
   }
 }
 

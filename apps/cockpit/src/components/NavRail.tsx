@@ -988,7 +988,9 @@ export const NavRail = memo(function NavRail({
   const projectsById = useCockpitStore((state) => state.shell.projectsById);
   const synchronized = useCockpitStore((state) => state.shell.synchronized);
   const olderSettledLoading = useCockpitStore((state) => state.shell.olderSettledLoading);
-  const providerDriverByInstanceId = useCockpitStore(useMemo(createNavProviderSelector, []));
+  const providerDriverByInstanceId = useCockpitStore(
+    useMemo(() => createNavProviderSelector(), []),
+  );
   const workspaceOrder = useCockpitStore((state) => state.workspace.order);
   const paneChoice = useCockpitStore((state) => (choosingPane ? state.workspace : null));
   const activeThreadId = useCockpitStore((state) => state.activeThreadId);
@@ -997,7 +999,7 @@ export const NavRail = memo(function NavRail({
     return thread && isThreadSettled(thread) ? thread : null;
   });
   const selectedProjectFilterId = useCockpitStore((state) => state.selectedProjectFilterId);
-  const telemetryByRootThreadId = useCockpitStore(useMemo(createNavTelemetrySelector, []));
+  const telemetryByRootThreadId = useCockpitStore(useMemo(() => createNavTelemetrySelector(), []));
   const pendingGitHobotnicaDrafts = useCockpitStore((state) => state.pendingGitHobotnicaDrafts);
   const lastVisitedAtByThreadId = useCockpitStore((state) => state.lastVisitedAtByThreadId);
   const settledShelfExpanded = useCockpitStore(

@@ -78,6 +78,8 @@ export default {
   "{count} files": fileCount,
   "Optional decline reason...": "Разлог одбијања (опционо)...",
   "Approval feedback": "Повратна информација о одобрењу",
+  "This thread is still syncing. Try again in a moment.":
+    "Ова нит се још синхронизује. Покушајте поново за тренутак.",
 
   // Question card
   "▲ QUESTION // INPUT": "▲ ПИТАЊЕ // УНОС",

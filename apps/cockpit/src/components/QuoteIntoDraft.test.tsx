@@ -442,7 +442,10 @@ describe("Timeline Quote in reply", () => {
   const selectText = (text: string) => {
     const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
     let node = walker.nextNode();
-    while (node !== null && !node.textContent?.includes(text)) node = walker.nextNode();
+    while (node !== null) {
+      if (node.textContent?.includes(text)) break;
+      node = walker.nextNode();
+    }
     const start = node!.textContent!.indexOf(text);
     const range = document.createRange();
     range.setStart(node!, start);

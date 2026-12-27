@@ -27,6 +27,39 @@ interface ChatPaneProps extends Omit<StreamColumnProps, "hasNeedsYou" | "compose
   readonly modelPickerOpenNonce: number;
 }
 
+function createQuoteTargetsSelector(
+  order: ReadonlyArray<string | null>,
+  activeThreadId: string,
+  scratchLabel: string,
+  untitledLabel: string,
+): (state: CockpitStoreState) => readonly QuoteTarget[] {
+  let previous: readonly QuoteTarget[] = [];
+  let lastShell: CockpitStoreState["shell"] | undefined;
+  return ({ shell }: CockpitStoreState) => {
+    if (shell === lastShell) return previous;
+    lastShell = shell;
+    const next = order.flatMap((id, index) => {
+      if (id === null || id === activeThreadId) return [];
+      const thread = shell.threadsById[id];
+      if (!thread || thread.archivedAt !== null || thread.deletedAt !== null) return [];
+      return [
+        {
+          threadId: id,
+          projectId: thread.projectId,
+          pane: index + 1,
+          project: shell.projectsById[thread.projectId]?.title ?? scratchLabel,
+          title: thread.title || untitledLabel,
+          branch: thread.branch,
+        },
+      ];
+    });
+    if (next.length !== previous.length || next.some((row, i) => !shallow(row, previous[i]))) {
+      previous = next;
+    }
+    return previous;
+  };
+}
+
 export function ChatPane({
   active,
   activeRef,
@@ -42,32 +75,12 @@ export function ChatPane({
   const hasSplitSlots = order.length > 1;
   const split = hasSplitSlots && !quiet;
   const paneSlotNumber = hasSplitSlots && slot >= 1 && slot <= 3 ? (slot as 1 | 2 | 3) : undefined;
-  const selectQuoteTargets = useMemo(() => {
-    let previous: readonly QuoteTarget[] = [];
-    let lastShell: CockpitStoreState["shell"] | undefined;
-    return ({ shell }: CockpitStoreState) => {
-      if (shell === lastShell) return previous;
-      lastShell = shell;
-      const next = order.flatMap((id, index) => {
-        if (id === null || id === activeThreadId) return [];
-        const thread = shell.threadsById[id];
-        if (!thread || thread.archivedAt !== null || thread.deletedAt !== null) return [];
-        return [
-          {
-            threadId: id,
-            projectId: thread.projectId,
-            pane: index + 1,
-            project: shell.projectsById[thread.projectId]?.title ?? t("Scratch"),
-            title: thread.title || t("Untitled thread"),
-            branch: thread.branch,
-          },
-        ];
-      });
-      if (next.length !== previous.length || next.some((row, i) => !shallow(row, previous[i])))
-        previous = next;
-      return previous;
-    };
-  }, [order, activeThreadId, t]);
+  const scratchLabel = t("Scratch");
+  const untitledLabel = t("Untitled thread");
+  const selectQuoteTargets = useMemo(
+    () => createQuoteTargetsSelector(order, activeThreadId, scratchLabel, untitledLabel),
+    [order, activeThreadId, scratchLabel, untitledLabel],
+  );
   const quoteTargets = useCockpitStore(selectQuoteTargets);
   const localRef = useRef<HTMLTextAreaElement>(null);
   const { boardRouting, activeRunId, handleActiveThreadSubmit } = useThreadDispatch(

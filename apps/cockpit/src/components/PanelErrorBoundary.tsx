@@ -88,11 +88,11 @@ export function mountLazy<T extends LazyTarget>(
     };
   }
 
-  const read = () => (cached ??= start());
+  const read = (_nonce?: number) => (cached ??= start());
   function Panel(props: ComponentProps<T>) {
     const nonce = useContext(RetryNonceContext);
     // Keep a rejection visible to this boundary until Retry starts a fresh attempt.
-    const attempt = useMemo(read, [nonce]);
+    const attempt = useMemo(() => read(nonce), [nonce]);
     const result = useSyncExternalStore(attempt.subscribe, attempt.getSnapshot);
     if (!result) return typeof fallback === "function" ? fallback(props) : fallback;
     if ("error" in result) throw result.error;

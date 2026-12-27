@@ -544,8 +544,9 @@ function ApprovalCard({
   const t = useT("approvals");
   const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
   const isSynchronized = (state: CockpitStoreState) =>
-    rootSession(state, rootThreadId).synchronized &&
-    (threadId === rootThreadId || state.shell.synchronized);
+    threadId === rootThreadId
+      ? rootSession(state, rootThreadId).synchronized
+      : state.shell.synchronized && rootSession(state, rootThreadId).warming !== true;
   const synchronized = useCockpitStore(isSynchronized);
   const feedbackKey = approvalItemKey(threadId, request.id);
   const [feedback, setFeedback] = useState(() => approvalFeedbackDrafts.get(feedbackKey) ?? "");

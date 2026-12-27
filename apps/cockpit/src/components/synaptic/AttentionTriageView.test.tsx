@@ -199,7 +199,11 @@ function seedApprovals(items: ReadonlyArray<WireOrchestrationV2ApprovalRequestTu
     hydrate: async () => {
       act(() => {
         useCockpitStore.setState((state) => ({
-          activeThread: { ...state.activeThread, projection: approvalProjection(items) },
+          activeThread: {
+            ...state.activeThread,
+            synchronized: true,
+            projection: approvalProjection(items),
+          },
         }));
       });
       await settleDeck();

@@ -58,6 +58,8 @@ Hobotnica extracts text from Word (`.docx`), Excel (`.xlsx`) and PowerPoint (`.p
 
 Hover over a completed Markdown code block or focus its controls. **Preview** renders the Markdown, and **Source** returns to the original text. On a table, **Copy text** aligns the columns with spaces. **Copy HTML** copies a formatted table with a plain-text alternative. Browsers without rich clipboard support copy the HTML source.
 
+Use **Quote in reply** on a settled assistant reply, a proposed plan, or a diff hunk to insert the selected text (or excerpt) into the current thread's draft as a Markdown blockquote with an **Undo** option and without sending automatically.
+
 ## Built-in and provider slash commands
 
 Type `/` at the start of the composer to filter built-in Cockpit commands and provider-advertised commands:

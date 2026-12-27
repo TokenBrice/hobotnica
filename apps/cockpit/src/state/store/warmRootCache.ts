@@ -1,4 +1,9 @@
+import { getT } from "../../i18n/index.ts";
 import type { ActiveThreadState } from "../threadSync.ts";
+
+export function syncingRequestRefusalMessage(): string {
+  return getT("approvals")("This thread is still syncing. Try again in a moment.");
+}
 
 const WARM_ROOT_LIMIT = 3;
 /** A longer thread reloads its bounded snapshot instead of staying in memory. */
