@@ -2595,8 +2595,8 @@ export const Timeline = memo(function Timeline({
     }
   }
 
-  const handleShowEarlierRef = useRef<() => void>(() => undefined);
-  const handleReachTop = useCallback(() => handleShowEarlierRef.current(), []);
+  const nearTopRef = useRef<(atTop: boolean) => boolean>(() => false);
+  const handleNearTop = useCallback((atTop: boolean) => nearTopRef.current(atTop), []);
   const follow = useFollowBottom({
     scopeKey: threadId,
     attentionScope: `timeline:${threadId}`,
@@ -2610,7 +2610,7 @@ export const Timeline = memo(function Timeline({
     readPersistedScroll: readThreadScrollPosition,
     onPersistScroll: persistThreadScrollPosition,
     onMeasure: syncScrollbarGutter,
-    onReachTop: handleReachTop,
+    onNearTop: handleNearTop,
   });
 
   const { jumpToLatest } = follow;
@@ -2649,10 +2649,40 @@ export const Timeline = memo(function Timeline({
     });
   }, [captureScrollBaseline, displayEntries.length, hiddenCount, scrollerRef]);
 
-  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- keeps the stable onReachTop callback pointed at the latest windowed show-earlier handler
+  const handleLoadOlder = useCallback(() => {
+    setPendingReveal({ fromKey: firstRowKey, sawLoading: false });
+    captureScrollBaseline();
+    void loadOlderHistory(undefined, threadId).catch(() => undefined);
+  }, [captureScrollBaseline, firstRowKey, loadOlderHistory, threadId]);
+
+  const loadNearTop = useCallback(
+    (atTop: boolean) => {
+      if (hiddenCount > 0) {
+        if (atTop) handleShowEarlier();
+        return false;
+      }
+      const session = rootSession(useCockpitStore.getState(), threadId);
+      // Find keeps its matches still, and after a failure only the button tries again.
+      if (
+        findOpen ||
+        session.threadId !== threadId ||
+        session.error !== null ||
+        !session.hasMoreHistory ||
+        session.historyCursor === null ||
+        session.loadingOlderHistory
+      ) {
+        return false;
+      }
+      handleLoadOlder();
+      return true;
+    },
+    [findOpen, handleLoadOlder, handleShowEarlier, hiddenCount, threadId],
+  );
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- keeps the stable onNearTop callback pointed at the latest history handler
   useLayoutEffect(() => {
-    handleShowEarlierRef.current = handleShowEarlier;
-  }, [handleShowEarlier]);
+    nearTopRef.current = loadNearTop;
+  }, [loadNearTop]);
 
   const handleExpandDeferredWork = useCallback(
     (cursor: string, sourceItemId: string) => {
@@ -2666,12 +2696,6 @@ export const Timeline = memo(function Timeline({
     const current = rootSession(useCockpitStore.getState(), threadId).projection;
     if (selectStickyTodoPlan(current) !== null) setRunControlBarExpanded(threadId, true);
   }, [setRunControlBarExpanded, threadId]);
-
-  const handleLoadOlder = () => {
-    setPendingReveal({ fromKey: firstRowKey, sawLoading: false });
-    captureScrollBaseline();
-    void loadOlderHistory(undefined, threadId).catch(() => undefined);
-  };
 
   const effectiveRightColumnVisible = rightColumnVisible ?? fleetVisible;
   // The parent rebuilds its targets on every shell update; equal ones must not reach each reply.

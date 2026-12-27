@@ -259,6 +259,129 @@ describe("useFollowBottom passage anchoring", () => {
     }
   });
 
+  describe("near the top", () => {
+    const setup = (onNearTop: (atTop: boolean) => boolean) => {
+      const observer = mockResizeObserver();
+      const frames: FrameRequestCallback[] = [];
+      vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) => frames.push(frame));
+      vi.stubGlobal("cancelAnimationFrame", () => frames.splice(0));
+      const apiRef: RefObject<UseFollowBottomResult | null> = { current: null };
+      const render = (topSignature: string) =>
+        act(() =>
+          root.render(
+            <FollowBottomHarness
+              options={{ scopeKey: "long", topSignature, onNearTop }}
+              apiRef={apiRef}
+            >
+              Reply
+            </FollowBottomHarness>,
+          ),
+        );
+      render("page-0");
+      const scroller = apiRef.current!.scrollerRef.current!;
+      const geometry: LayoutGeometry = {
+        viewportTop: 0,
+        viewportHeight: 400,
+        contentWidth: 600,
+        scrollHeight: 10_000,
+        boxes: new Map(),
+      };
+      const scroll = installGeometryMock(scroller, apiRef.current!.contentRef.current!, geometry);
+      observer.trigger();
+      return {
+        geometry,
+        render,
+        scroller,
+        scrollTo: (top: number) => {
+          scroll.setScrollTopRaw(top);
+          act(() => {
+            scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+          });
+        },
+        runFrames: () => act(() => frames.splice(0).forEach((frame) => frame(0))),
+        restore: () => {
+          observer.restore();
+          vi.unstubAllGlobals();
+        },
+      };
+    };
+
+    it("reports upward scrolling before it reaches the top, and upward gestures at the top", () => {
+      const onNearTop = vi.fn(() => false);
+      const view = setup(onNearTop);
+      try {
+        view.scrollTo(5_000);
+        view.scrollTo(701);
+        expect(onNearTop).not.toHaveBeenCalled();
+        view.scrollTo(690);
+        expect(onNearTop.mock.calls).toEqual([[false]]);
+        view.scrollTo(695);
+        expect(onNearTop).toHaveBeenCalledOnce();
+        view.scrollTo(0);
+        expect(onNearTop.mock.calls).toEqual([[false], [true]]);
+
+        const wheel = (deltaY: number) =>
+          act(() => {
+            view.scroller.dispatchEvent(new WheelEvent("wheel", { deltaY }));
+          });
+        wheel(20);
+        expect(onNearTop).toHaveBeenCalledTimes(2);
+        wheel(-20);
+        expect(onNearTop).toHaveBeenCalledTimes(3);
+        act(() => {
+          view.scroller.dispatchEvent(
+            new KeyboardEvent("keydown", { key: "PageUp", bubbles: true }),
+          );
+        });
+        expect(onNearTop).toHaveBeenCalledTimes(4);
+      } finally {
+        view.restore();
+      }
+    });
+
+    it("waits for most of a short thread to scroll by", () => {
+      const onNearTop = vi.fn(() => false);
+      const view = setup(onNearTop);
+      try {
+        view.geometry.scrollHeight = 800;
+        view.scrollTo(400);
+        view.scrollTo(300);
+        expect(onNearTop).not.toHaveBeenCalled();
+        view.scrollTo(250);
+        expect(onNearTop).toHaveBeenCalledOnce();
+      } finally {
+        view.restore();
+      }
+    });
+
+    it("keeps loading short pages for one upward scroll, up to four, until the reader turns back", () => {
+      const onNearTop = vi.fn(() => true);
+      const view = setup(onNearTop);
+      let page = 0;
+      const prepend = () => {
+        view.geometry.scrollHeight += 20;
+        view.render(`page-${++page}`);
+        view.runFrames();
+      };
+      try {
+        view.scrollTo(5_000);
+        view.scrollTo(300);
+        expect(onNearTop).toHaveBeenCalledTimes(1);
+        for (let index = 0; index < 6; index++) prepend();
+        expect(onNearTop).toHaveBeenCalledTimes(4);
+        expect(view.scroller.scrollTop).toBe(420);
+
+        view.scrollTo(300);
+        expect(onNearTop).toHaveBeenCalledTimes(5);
+        view.scrollTo(330);
+        prepend();
+        expect(onNearTop).toHaveBeenCalledTimes(5);
+      } finally {
+        view.restore();
+      }
+    });
+  });
+
   it("captures and restores a passage across jumpToLatest, width resize, incoming media, tool expansion, sending a message, and cancels on user gesture", () => {
     const observer = mockResizeObserver();
     try {

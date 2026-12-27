@@ -407,6 +407,77 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     expect(useCockpitStore.getState().activeThread.projection?.visibleTurnItems).toBe(rows);
   });
 
+  it("loads the previous history page before an upward scroll reaches the top", async () => {
+    const threadId = "thread-prefetch";
+    const rows = Array.from({ length: 40 }, (_, index) =>
+      makeUserRow(threadId, `user-${index}`, index, `Prompt ${index}`),
+    );
+    const loadOlderHistory = vi.fn(async () => {});
+    const patch = (thread: Partial<ReturnType<typeof createInitialActiveThreadState>>) =>
+      act(() =>
+        useCockpitStore.setState((state) => ({
+          activeThread: { ...state.activeThread, ...thread },
+        })),
+      );
+    useCockpitStore.setState({
+      activeThreadId: threadId,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        historyCursor: "older",
+        hasMoreHistory: true,
+        projection: makeTimelineProjection(threadId, rows),
+      },
+      loadOlderHistory,
+    });
+    const render = (findOpen = false) =>
+      act(async () => {
+        root.render(
+          <Timeline
+            threadId={threadId}
+            onOpenImage={vi.fn()}
+            findOpen={findOpen}
+            onCloseFind={vi.fn()}
+          />,
+        );
+        await Promise.resolve();
+      });
+    await render();
+    const scroller = container.querySelector<HTMLDivElement>(".timeline-scroller")!;
+    Object.defineProperty(scroller, "scrollHeight", { value: 6_000 });
+    Object.defineProperty(scroller, "clientHeight", { value: 500 });
+    const scrollTo = (top: number) =>
+      act(() => {
+        scroller.scrollTop = top;
+        scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+      });
+    const scrollUp = () => {
+      scrollTo(3_000);
+      scrollTo(600);
+    };
+
+    scrollTo(3_000);
+    expect(loadOlderHistory).not.toHaveBeenCalled();
+    scrollTo(600);
+    expect(loadOlderHistory.mock.calls).toEqual([[undefined, threadId]]);
+
+    patch({ loadingOlderHistory: true });
+    scrollUp();
+    patch({ loadingOlderHistory: false, error: "History offline" });
+    scrollUp();
+    patch({ error: null });
+    await render(true);
+    scrollUp();
+    await render();
+    patch({ hasMoreHistory: false, historyCursor: null });
+    scrollUp();
+    expect(loadOlderHistory).toHaveBeenCalledOnce();
+
+    patch({ hasMoreHistory: true, historyCursor: "older" });
+    scrollUp();
+    expect(loadOlderHistory).toHaveBeenCalledTimes(2);
+  });
+
   it("offers to show one earlier item in a 601-row timeline", () => {
     const threadId = "thread-live-one-hidden";
     const rows = [

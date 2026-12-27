@@ -48,7 +48,8 @@ export interface UseFollowBottomOptions {
   readonly readPersistedScroll?: (scopeKey: string) => PersistedScrollPosition | null;
   readonly onPersistScroll?: (scopeKey: string, position: PersistedScrollPosition) => void;
   readonly onMeasure?: (scroller: HTMLDivElement) => void;
-  readonly onReachTop?: () => void;
+  /** Upward scrolling came near the top. Returns whether it started loading an earlier page. */
+  readonly onNearTop?: (atTop: boolean) => boolean;
 }
 
 export interface UseFollowBottomResult {
@@ -70,7 +71,21 @@ const DEFAULT_FOLLOW_EPSILON_PX = 4;
 const DEFAULT_JUMP_THRESHOLD_PX = 160;
 const DEFAULT_PERSIST_DEBOUNCE_MS = 250;
 const REACHED_TOP_THRESHOLD_PX = 4;
+const PREFETCH_VIEWPORTS = 1.25;
+const PREFETCH_MIN_PX = 700;
+// Short content would otherwise prefetch on the first upward tick.
+const PREFETCH_MAX_SCROLL_RATIO = 0.65;
+const PREFETCH_AGAIN_VIEWPORTS = 0.75;
+const PREFETCH_AGAIN_MIN_PX = 500;
+const MAX_CONSECUTIVE_PREFETCHES = 4;
 const SCROLL_KEYS = new Set(["PageUp", "PageDown", "ArrowUp", "ArrowDown", "Home", "End", " "]);
+
+function prefetchDistance(el: HTMLElement): number {
+  return Math.min(
+    Math.max(el.clientHeight * PREFETCH_VIEWPORTS, PREFETCH_MIN_PX),
+    (el.scrollHeight - el.clientHeight) * PREFETCH_MAX_SCROLL_RATIO,
+  );
+}
 
 function toPersistedScrollPosition(position: PersistedScrollPosition): PersistedScrollPosition {
   return position.anchor === undefined
@@ -118,7 +133,7 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
     readPersistedScroll,
     onPersistScroll,
     onMeasure,
-    onReachTop,
+    onNearTop,
   } = options;
 
   const scrollerRef = useRef<HTMLDivElement | null>(null);
@@ -154,7 +169,10 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
   const onPersistScrollRef = useRef(onPersistScroll);
   const cancelRestoreRef = useRef(onCancelRestore);
   const onMeasureRef = useRef(onMeasure);
-  const onReachTopRef = useRef(onReachTop);
+  const onNearTopRef = useRef(onNearTop);
+  /** Pages loaded in a row for one upward scroll; 0 once the reader turns back. */
+  const prefetchesRef = useRef(0);
+  const prefetchFrameRef = useRef<number | null>(null);
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- keeps latest optional callbacks available to ResizeObserver, pagehide, and layout handlers without re-subscribing
   useLayoutEffect(() => {
@@ -162,8 +180,8 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
     onPersistScrollRef.current = onPersistScroll;
     cancelRestoreRef.current = onCancelRestore;
     onMeasureRef.current = onMeasure;
-    onReachTopRef.current = onReachTop;
-  }, [onCancelRestore, onMeasure, onPersistScroll, onReachTop, readPersistedScroll]);
+    onNearTopRef.current = onNearTop;
+  }, [onCancelRestore, onMeasure, onNearTop, onPersistScroll, readPersistedScroll]);
 
   const [showJumpLatest, setShowJumpLatest] = useState(false);
   const [hasNewActivity, setHasNewActivity] = useState(false);
@@ -181,6 +199,49 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
       setHasNewActivity(next);
     }
   }, []);
+
+  const reportNearTop = useCallback((el: HTMLDivElement, prefetches = 1) => {
+    const started = onNearTopRef.current?.(el.scrollTop <= REACHED_TOP_THRESHOLD_PX) === true;
+    if (started) prefetchesRef.current = prefetches;
+    return started;
+  }, []);
+
+  // At the very top an upward gesture moves nothing, so no scroll event reports it.
+  const reportUpwardIntent = useCallback(
+    (el: HTMLDivElement) => {
+      if (ready && el.scrollTop <= 1) reportNearTop(el);
+    },
+    [ready, reportNearTop],
+  );
+
+  // A page can add little height, such as work that folds into one row. Keep going for a reader
+  // who is still near the top, once the new rows are laid out.
+  const continuePrefetch = useCallback(() => {
+    if (prefetchesRef.current === 0 || prefetchFrameRef.current !== null) return;
+    prefetchFrameRef.current = requestAnimationFrame(() => {
+      prefetchFrameRef.current = null;
+      const el = scrollerRef.current;
+      const count = prefetchesRef.current;
+      const wantsMore =
+        el !== null &&
+        !isScrollerHidden(el) &&
+        !scrollStateRef.current.isFollowingBottom &&
+        count > 0 &&
+        count < MAX_CONSECUTIVE_PREFETCHES &&
+        el.scrollTop <= Math.max(el.clientHeight * PREFETCH_AGAIN_VIEWPORTS, PREFETCH_AGAIN_MIN_PX);
+      if (!wantsMore || !reportNearTop(el, count + 1)) prefetchesRef.current = 0;
+    });
+  }, [reportNearTop]);
+
+  // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- cancels a pending browser requestAnimationFrame handle on thread switch and unmount
+  useEffect(
+    () => () => {
+      prefetchesRef.current = 0;
+      if (prefetchFrameRef.current !== null) cancelAnimationFrame(prefetchFrameRef.current);
+      prefetchFrameRef.current = null;
+    },
+    [scopeKey],
+  );
 
   // Remembers our own scrollTop writes so their async scroll events are not mistaken for user intent.
   const writeScrollTop = useCallback((el: HTMLDivElement, top: number) => {
@@ -452,8 +513,10 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
       syncNewActivityState(true);
     }
     state.lastScrollHeight = el.scrollHeight;
+    if (topChanged) continuePrefetch();
   }, [
     contentSignature,
+    continuePrefetch,
     jumpThresholdPx,
     onScrollRestored,
     pinToBottom,
@@ -498,8 +561,9 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
       if (nestedScrollerCanScroll(target, currentTarget, upward)) return;
       releaseAnchor();
       if (upward && currentTarget.scrollTop > 0) scrollStateRef.current.isFollowingBottom = false;
+      if (upward) reportUpwardIntent(currentTarget);
     },
-    [releaseAnchor],
+    [releaseAnchor, reportUpwardIntent],
   );
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- re-pins bottom (or a restored/reading anchor across reflows) on ResizeObserver changes and drops follow on upward wheel/touch intent before the next resize can snap back
@@ -519,6 +583,7 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
       if (nestedScrollerCanScroll(event.target, scrollEl, upward)) return;
       releaseAnchor();
       if (upward && scrollEl.scrollTop > 0) scrollStateRef.current.isFollowingBottom = false;
+      if (upward) reportUpwardIntent(scrollEl);
     };
     const handleTouchStart = (event: TouchEvent) => {
       releaseAnchor();
@@ -652,6 +717,7 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
     reapplyHeldAnchor,
     releaseAnchor,
     releaseFollow,
+    reportUpwardIntent,
     scopeKey,
     syncJumpLatestState,
     syncNewActivityState,
@@ -675,9 +741,12 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
     const movedUp = roundedScrollTop < state.scrollTop && el.scrollHeight >= state.lastScrollHeight;
     const nextFollowing =
       distanceFromBottom < 1 || (distanceFromBottom <= followEpsilonPx && !movedUp);
-    const reachedTop =
-      roundedScrollTop <= REACHED_TOP_THRESHOLD_PX && roundedScrollTop < state.scrollTop;
+    const nearTop =
+      roundedScrollTop < state.scrollTop &&
+      (roundedScrollTop <= REACHED_TOP_THRESHOLD_PX ||
+        (movedUp && roundedScrollTop <= prefetchDistance(el)));
     const shouldShowJumpLatest = distanceFromBottom > jumpThresholdPx;
+    if (roundedScrollTop > state.scrollTop) prefetchesRef.current = 0;
 
     state.scrollTop = roundedScrollTop;
     state.isFollowingBottom = nextFollowing;
@@ -703,11 +772,12 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
           : { scrollTop: roundedScrollTop, followBottom: nextFollowing },
       );
     }
-    if (reachedTop && !nextFollowing) onReachTopRef.current?.();
+    if (nearTop && !nextFollowing) reportNearTop(el);
   }, [
     followEpsilonPx,
     jumpThresholdPx,
     releaseAnchor,
+    reportNearTop,
     schedulePersist,
     syncJumpLatestState,
     syncNewActivityState,
