@@ -113,6 +113,7 @@ export class GitManager extends Context.Service<
     /** Pushes the checkout's branch when needed, then opens its PR or returns the one already open. */
     readonly createPullRequest: (input: {
       readonly cwd: string;
+      readonly headBranch?: string | undefined;
       readonly projectId: ProjectId;
       readonly threadId?: ThreadId;
       readonly title: string;

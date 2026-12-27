@@ -4497,8 +4497,8 @@ export interface WireThreadMetadataUpdateCommand {
   readonly threadId: string;
   readonly commandId: string;
   readonly continuation?: {
-    readonly text: string;
     readonly messageId: string;
+    readonly resumeRunId: string;
   };
   readonly title?: string;
   readonly branch?: string | null;

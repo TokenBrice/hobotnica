@@ -15,7 +15,7 @@ import {
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
-  type RunId,
+  RunId,
   ThreadId,
   TurnItemId,
 } from "@hobotnica/contracts";
@@ -600,7 +600,7 @@ it.live.each(["pooled", "exclusive"] as const)(
           worktreePath: handoffCwd,
           continuation: {
             messageId: MessageId.make("message:workspace-handoff:continuation"),
-            text: "continue in the worktree",
+            resumeRunId: (yield* orchestrator.getThreadProjection(threadId)).runs[0]!.id,
           },
         });
         // The detach can settle the run at once, so its follow-up must exist in the same commit.
@@ -624,6 +624,17 @@ it.live.each(["pooled", "exclusive"] as const)(
       );
 
       assert.equal(projection.thread.worktreePath, handoffCwd);
+      const continuation = projection.messages.find(
+        (message) => message.id === projection.runs[1]?.userMessageId,
+      );
+      assert.equal(continuation?.creationSource, "server");
+      assert.equal(continuation?.notification?.source.kind, "system");
+      assert.equal(continuation?.senderThreadId, threadId);
+      assert.equal(
+        projection.messages.find((message) => message.id === projection.runs[0]?.userMessageId)
+          ?.text,
+        "move to a worktree",
+      );
       assert.equal(projection.runs[0]?.status, "completed");
       assert.isFalse(
         projection.turnItems.some(
@@ -643,6 +654,87 @@ it.live.each(["pooled", "exclusive"] as const)(
         [cwd, handoffCwd],
       );
     }),
+);
+
+it.effect("a late worktree handoff cannot detach another run or restart a stopped one", () =>
+  Effect.gen(function* () {
+    const cwd = yield* checkpointWorkspace("handoff-stop");
+    const handoffCwd = yield* checkpointWorkspace("handoff-stop-target");
+    const threadId = ThreadId.make("thread:handoff-stop");
+    const state = yield* Ref.make<RestartAdapterState>({
+      activeTurn: null,
+      opened: [],
+      started: [],
+      closedSessionCount: 0,
+      failedReplacementOpen: false,
+    });
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      yield* orchestrator.dispatch(
+        commands.threadCreate({
+          commandId: CommandId.make("handoff-stop:create"),
+          threadId,
+          projectId: ProjectId.make("project:handoff-stop"),
+          title: "Stop worktree handoff",
+          modelSelection: initialSelection,
+          worktreePath: cwd,
+        }),
+      );
+      const running = yield* orchestrator.streamDomainEvents.pipe(
+        Stream.filter(
+          (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          commandId: CommandId.make("handoff-stop:first"),
+          threadId,
+          messageId: MessageId.make("handoff-stop:first"),
+          text: "Move to a new worktree.",
+          modelSelection: initialSelection,
+        }),
+      );
+      yield* worker.drain();
+      yield* Fiber.join(running);
+      const caller = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      const bind = (resumeRunId: RunId) =>
+        orchestrator.dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make(`handoff-stop:bind:${resumeRunId}`),
+          threadId,
+          worktreePath: handoffCwd,
+          continuation: { messageId: MessageId.make("handoff-stop:continuation"), resumeRunId },
+        });
+      const refused = yield* bind(RunId.make("earlier-run")).pipe(Effect.flip);
+      assert.equal(refused._tag, "OrchestratorDispatchError");
+      assert.equal((yield* orchestrator.getThreadProjection(threadId)).thread.worktreePath, cwd);
+      yield* orchestrator.dispatch({
+        type: "thread.stop",
+        commandId: CommandId.make("handoff-stop:stop"),
+        threadId,
+      });
+      const bound = yield* bind(caller.id);
+      assert.isFalse(bound.storedEvents.some(({ event }) => event.type === "run.created"));
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(after.thread.worktreePath, handoffCwd);
+      assert.deepEqual(
+        after.runs.map((run) => run.id),
+        [caller.id],
+      );
+    }).pipe(
+      Effect.provide(
+        ProviderReplayHarness.layerWithRegistry(
+          { name: "handoff-stop" },
+          ProviderAdapterRegistryTestkit.layerSingle(makeRestartAdapter(state, pooledCapabilities)),
+          { runEffectWorker: false },
+        ),
+      ),
+    );
+  }),
 );
 
 const stopDuringRunningWrite = Effect.fn("stopDuringRunningWrite")(function* (

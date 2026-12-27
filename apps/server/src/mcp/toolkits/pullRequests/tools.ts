@@ -526,6 +526,7 @@ export type ListPullRequestsResult = typeof ListPullRequestsResult.Type;
 
 export const CreatePullRequestResult = Schema.Struct({
   ...PullRequestIdentity,
+  headBranch: Schema.String,
   headSha: Schema.NullOr(Schema.String),
   watch: Schema.optionalKey(PullRequestWatchUntil),
   watchError: Schema.optionalKey(Schema.String),
@@ -615,8 +616,10 @@ const ListPullRequestsTool = Tool.make("pull_request_list", {
   .annotate(McpSchema.EnabledWhen, hiddenWithoutThreadForge);
 
 const CreatePullRequestTool = Tool.make("pull_request_create", {
-  description: "Push branch, open/link its PR, or return its open PR.",
+  description:
+    "Push this branch or head in another worktree. Open/link its PR or return the open PR.",
   parameters: Schema.Struct({
+    head: Schema.optional(TrimmedNonEmptyString),
     title: TrimmedNonEmptyString,
     body: Schema.String,
     base: Schema.optional(TrimmedNonEmptyString),

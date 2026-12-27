@@ -143,8 +143,9 @@ export function makePullRequests({ ctx, ops }: GitManagerSession) {
   const pushCurrentBranch = Effect.fn("GitManager.pushCurrentBranch")(function* (
     cwd: string,
     branch: string | null,
+    expectedBranch?: string,
   ) {
-    const result = yield* gitCore.pushCurrentBranch(cwd, branch);
+    const result = yield* gitCore.pushCurrentBranch(cwd, branch, { expectedBranch });
     if (result.status === "pushed" && result.branch) {
       yield* shareBranchBase(cwd, result.branch);
     }
@@ -320,6 +321,19 @@ export function makePullRequests({ ctx, ops }: GitManagerSession) {
     });
   });
 
+  /** The worktree found for a named head can change branch before each read of its status. */
+  const requireHeadBranch = Effect.fn("GitManager.requireHeadBranch")(function* (
+    input: { readonly cwd: string; readonly headBranch?: string | undefined },
+    branch: string | null,
+  ) {
+    if (input.headBranch === undefined || input.headBranch === branch) return;
+    return yield* new GitManagerError({
+      operation: "createPullRequest",
+      cwd: input.cwd,
+      detail: `${input.headBranch} is no longer checked out at ${input.cwd}. No pull request was opened. Try again.`,
+    });
+  });
+
   const openPrFromBranch = Effect.fn("openPrFromBranch")(function* <E>(
     cwd: string,
     fallbackBranch: string | null,
@@ -332,6 +346,7 @@ export function makePullRequests({ ctx, ops }: GitManagerSession) {
       readonly baseRef: string;
       readonly headBranch: string;
     }) => Effect.Effect<{ readonly title: string; readonly body: string }, E>,
+    expectedBranch?: string,
   ) {
     const provider = yield* sourceControlProvider(cwd);
     // The caller just refreshed the upstream or pushed the branch.
@@ -340,6 +355,7 @@ export function makePullRequests({ ctx, ops }: GitManagerSession) {
       includeAheadOfDefault: false,
       requireUpstreamDivergence: true,
     });
+    yield* requireHeadBranch({ cwd, headBranch: expectedBranch }, details.branch);
     const branch = details.branch ?? fallbackBranch;
     if (!branch) {
       return yield* new GitManagerError({
@@ -497,6 +513,7 @@ export function makePullRequests({ ctx, ops }: GitManagerSession) {
       includeAheadOfDefault: false,
       requireUpstreamDivergence: true,
     });
+    yield* requireHeadBranch(input, status.branch);
     const needsPush = yield* createPrNeedsPush(input.cwd, status);
     if (needsPush && status.branch) {
       yield* ensurePrHeadIsNotBase(
@@ -508,7 +525,7 @@ export function makePullRequests({ ctx, ops }: GitManagerSession) {
       yield* requireApprovedPushHooks(input.cwd, status.branch);
     }
     const push = needsPush
-      ? yield* pushCurrentBranch(input.cwd, status.branch).pipe(
+      ? yield* pushCurrentBranch(input.cwd, status.branch, input.headBranch).pipe(
           Effect.mapError(
             (cause) =>
               pushHooksUnapproved(status.branch ?? "HEAD", cause) ??
@@ -539,6 +556,7 @@ export function makePullRequests({ ctx, ops }: GitManagerSession) {
         input.baseBranch,
         input.draft === true,
         () => Effect.succeed({ title: input.title, body: input.body }),
+        input.headBranch,
       );
     }).pipe(
       Effect.mapError((cause) => {
@@ -563,10 +581,63 @@ export function makePullRequests({ ctx, ops }: GitManagerSession) {
     return result;
   });
 
+  const worktreeOfBranch = Effect.fn("GitManager.worktreeOfBranch")(function* (
+    cwd: string,
+    branch: string,
+  ) {
+    const fail = (detail: string) =>
+      new GitManagerError({ operation: "createPullRequest", cwd, detail });
+    const refName = `refs/heads/${branch}`;
+    const listed = yield* gitCore.execute({
+      operation: "GitManager.worktreeOfBranch",
+      cwd,
+      args: ["for-each-ref", "--format=%(refname)%00%(worktreepath)%00", refName],
+    });
+    // The pattern also matches refs under `<branch>/`, and a path may hold a newline.
+    const fields = listed.stdout.split("\0").map((field) => field.replace(/^\n/, ""));
+    const index = fields.findIndex((field, at) => at % 2 === 0 && field === refName);
+    if (index === -1) {
+      return yield* fail(`This repository has no local branch ${branch}. Nothing was pushed.`);
+    }
+    const worktree = fields[index + 1] ?? "";
+    if (worktree === "") {
+      return yield* fail(
+        `${branch} is not checked out in any worktree of this repository. Nothing was pushed. Check it out in a worktree, then try again.`,
+      );
+    }
+    // Git keeps the path of a worktree that was moved by hand, and anything may be there now.
+    const commonDir = Effect.fn("GitManager.worktreeOfBranch.commonDir")(
+      function* (checkout: string) {
+        const result = yield* gitCore.execute({
+          operation: "GitManager.worktreeOfBranch.commonDir",
+          cwd: checkout,
+          args: ["rev-parse", "--git-common-dir"],
+        });
+        // Without --path-format, which Git before 2.31 lacks: absolute, or from the physical
+        // `checkout`, so a symlinked subdirectory resolves `..` the way Git did.
+        return yield* fileSystem.realPath(
+          path.resolve(yield* fileSystem.realPath(checkout), result.stdout.replace(/\n$/, "")),
+        );
+      },
+      Effect.orElseSucceed(() => null),
+    );
+    const own = yield* commonDir(cwd);
+    if (own === null || own !== (yield* commonDir(worktree))) {
+      return yield* fail(
+        `${worktree}, where Git lists ${branch}, is not a worktree of this repository now. Nothing was pushed. Run git worktree repair or prune, then try again.`,
+      );
+    }
+    return worktree;
+  });
+
   const createPullRequest: GitManager["Service"]["createPullRequest"] = Effect.fn(
     "GitManager.createPullRequest",
   )(
-    function* (input) {
+    function* (request) {
+      const input =
+        request.headBranch === undefined
+          ? request
+          : { ...request, cwd: yield* worktreeOfBranch(request.cwd, request.headBranch) };
       const opening =
         input.private === true
           ? refusePrivatePullRequest(input.cwd)

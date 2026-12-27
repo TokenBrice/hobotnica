@@ -47,7 +47,7 @@ const WorktreeCleanupTool = Tool.make("hobotnica_worktree_cleanup", {
 
 const WorktreeHandoffTool = Tool.make("hobotnica_worktree_handoff", {
   description:
-    "Move this thread to a new worktree. Call last: it ends the session. Resume there with continuationPrompt. Fails in an existing worktree.",
+    "Move this thread to a new worktree. Call last. The session ends and work resumes there automatically. Fails in a worktree.",
   parameters: WorktreeMcpHandoffInput,
   success: WorktreeMcpHandoffResult,
   failure: WorktreeToolFailure,

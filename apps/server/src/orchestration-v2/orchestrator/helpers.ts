@@ -365,11 +365,17 @@ export function metadataUpdateContinuation(
         commandId: command.commandId,
         threadId: command.threadId,
         messageId: command.continuation.messageId,
-        text: command.continuation.text,
+        text: "Handoff succeeded. You're in the new worktree. If work remains, continue here. Otherwise, confirm the move and stop.",
         attachments: [],
         dispatchMode: { type: "queue_after_active" },
         createdBy: "agent",
-        creationSource: "mcp",
+        creationSource: "server",
+        senderThreadId: command.threadId,
+        notification: {
+          source: { kind: "system" },
+          outcome: "updated",
+          summary: "Resumed thread",
+        },
       };
 }
 

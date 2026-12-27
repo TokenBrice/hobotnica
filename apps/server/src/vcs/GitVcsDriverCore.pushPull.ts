@@ -158,8 +158,15 @@ export function makePushPull(
 
   const pushCurrentBranch: GitVcsDriver.GitVcsDriver["Service"]["pushCurrentBranch"] = Effect.fn(
     "pushCurrentBranch",
-  )(function* (cwd, fallbackBranch) {
+  )(function* (cwd, fallbackBranch, options) {
     const details = yield* ops.readStatusForPush(cwd);
+    const expected = options?.expectedBranch;
+    if (expected !== undefined && details.branch !== expected) {
+      return yield* new GitCommandError({
+        ...gitCommandContext({ operation: "GitVcsDriver.pushCurrentBranch", cwd, args: ["push"] }),
+        detail: `${expected} is no longer checked out at ${cwd}. Nothing was pushed.`,
+      });
+    }
     const branch = details.branch ?? fallbackBranch;
     if (!branch) {
       return yield* new GitCommandError({
@@ -172,11 +179,13 @@ export function makePushPull(
       });
     }
 
+    // A checkout change after the status read must never publish another branch's commits.
+    const source = expected === undefined ? "HEAD" : `refs/heads/${expected}`;
     const push = (operation: string, remoteName: string, remoteBranch: string) =>
       ops.executeGitWithStableDiagnostics(
         operation,
         cwd,
-        ["push", "--", remoteName, `HEAD:refs/heads/${remoteBranch}`],
+        ["push", "--", remoteName, `${source}:refs/heads/${remoteBranch}`],
         { timeoutMs: null, pushes: true },
       );
     const hasNoLocalDelta = details.aheadCount === 0 && details.behindCount === 0;
@@ -316,6 +325,12 @@ export function makePushPull(
       };
     }
 
+    if (expected !== undefined) {
+      return yield* new GitCommandError({
+        ...gitCommandContext({ operation: "GitVcsDriver.pushCurrentBranch", cwd, args: ["push"] }),
+        detail: `Cannot determine the push destination of ${expected}. Nothing was pushed.`,
+      });
+    }
     yield* ops.executeGitWithStableDiagnostics(
       "GitVcsDriver.pushCurrentBranch.push",
       cwd,

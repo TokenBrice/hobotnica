@@ -151,8 +151,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     readRefSnapshot: gitOnlyOrNull("readRefSnapshot", readRefSnapshot),
     pushHooks,
     resolvePushTarget,
-    pushCurrentBranch: gitOnly("pushCurrentBranch", (cwd, fallbackBranch) =>
-      withListRefsInvalidation(cwd, pushCurrentBranch(cwd, fallbackBranch)),
+    pushCurrentBranch: gitOnly("pushCurrentBranch", (cwd, fallbackBranch, options) =>
+      withListRefsInvalidation(cwd, pushCurrentBranch(cwd, fallbackBranch, options)),
     ),
     pullCurrentBranch: gitOnly("pullCurrentBranch", (cwd) =>
       withListRefsInvalidation(cwd, pullCurrentBranch(cwd)),
