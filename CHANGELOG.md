@@ -6,6 +6,46 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-27
+
+Hobotnica 0.6.0 is a major five-wave reliability, agent-effectiveness, performance, and platform release integrating selected upstream improvements across the orchestration engine, SQLite storage, every built-in provider, GitHub pull requests, browser/HTML previews, Cockpit UI, and the Effect `4.2.2` runtime—alongside role-based GPT-6.3 Astra context windows.
+
+> Upgrading from `v0.5.5` automatically applies SQLite migrations `018_EventAndSessionIndexes` and `019_LiveWindowIndexes` on first start. Idle kept worktrees now automatically prune unused `node_modules` by default, ACP providers enable the `tool_search`/`tool_call` proxy by default, and legacy RTF/ODF/EPUB/notebook document extractors have been removed. Re-run the Linux user-service installer if you use `systemd --user` or `hobotnica-desktop` so the `0.6.0` desktop binary matches.
+
+### Added
+
+- **GPT-6.3 Astra role-based context windows:** orchestrators receive 750,000 usable tokens and Hobotnica delegates receive 500,000 usable tokens (accounting for Codex's 5% reserve, preserving explicit `delegatedContextWindow` overrides, and reloading threads when switching into or out of Astra 6.3).
+- **Codex `0.180.0` effort-on-load & opt-in background compaction:** reasoning effort is applied explicitly across start, resume, and fork; **Settings → Providers & Auth → Connections → Codex** adds an opt-in **Background compaction** toggle (off by default, targeting 85% of the context window on Codex `0.163.0+` when no custom `model_auto_compact_token_limit` is configured).
+- **ACP `tool_search` + `tool_call` proxy on by default & streaming command output:** Grok, DeepSeek, and GLM / ACP Registry providers now load deferred Hobotnica tools on demand instead of injecting full schemas on every turn, and ACP command executions stream live output deltas incrementally.
+- **Large GitHub PR diff ergonomics:** oversized PR diffs now present both a compact `+/-` numstat summary and expiring temporary patch files on disk (with inline fallback), plus cross-worktree PR creation and automatic worktree handoff resume (`resumeRunId`).
+- **Cockpit instant thread switching & navigation conveniences:** warm-cache LRU restoration (`warmRootCache`) reopens recently visited roots immediately while locking stale approval, question, secret, queue, triage, palette, and paused-task actions until live sync completes; added clickable source-thread links on messages, launches, and notices, upward-scroll earlier-history prefetch, and double-click inline-code selection.
+- **New lint & verification guards:** added `hobotnica/no-broad-shell-selector` plus four reliability/hygiene lint rules (`no-unbounded-retry`, `require-error-cause`, `prefer-redacted-config`, `no-mock-soup-in-tests`), compact `check:changed` diagnostics, format-on-request, and deleted-source test selection.
+
+### Performance
+
+- **SQLite throughput, indexing & paced maintenance:** batched WAL checkpoints (4,000 frames or 30 seconds), added 16 MiB reader caches and cancelled-read skipping, paced incremental vacuum in adaptive 4–64-page batches that release the writer lock between passes and pause under WAL pressure, added Migrations 018 and 019 with targeted `INDEXED BY` query-plan guards, switched event IDs to time-ordered UUIDv7, capped concurrent agent history reads with a 2-permit semaphore, and filtered six background reactors to only their relevant events.
+- **Faster startup, handoffs & GitHub refreshes:** deferred shared Linux systemd scope setup behind the synchronous leftover-agent barrier, enabled ACP CLI module compile caching, bounded provider-switch/fork/retry history reads with paginated queries, shared a 1-second MCP discovery deadline, separated GitHub REST and GraphQL rate-limit reserves with non-blocking invalidation, split lean PR check refreshes from detail reads, and reused verified commit SHAs across permission checks.
+- **Leaner Cockpit rendering & search:** narrowed `NavRail`, `StreamHeader`, `ChatPane`, `NeedsYouTray`, `Composer`, `Timeline`, and `DelegationWaveCard` selectors (`navSelectors`, `useFleetChildShells`), skipped Markdown parsing on plain-text/CRLF Find-in-Thread queries, scoped Find highlight styles to the active match, and kept all Cockpit gzip budgets well under ceiling (`141.8 KB` entry JS, `11.9 KB` entry CSS) with a pure-ASCII server bundle.
+
+### Changed
+
+- **Effect `4.1.5 → 4.2.2` runtime upgrade:** upgraded `effect`, `@effect/platform-node*`, `@effect/vitest`, and generator packages, retiring `patches/effect@4.1.5.patch` and trimming `@effect/platform-node-shared` to `layerWithSpawn` plus unref'd-child pipe release.
+- **Conversation-first handoffs & leaner MCP responses:** provider handoffs prioritize user instructions and conversation over verbose tool output (tail-capping command output to 2,000 characters), agent MCP thread/project reads return compact payloads (preserving full fields for outside clients), and strict schema validation rejects unknown `target` keys and malformed inputs cleanly.
+- **Idle worktree disk hygiene & Codex account monitoring:** kept idle worktrees automatically prune unused `node_modules` directories safely while checking for live processes; isolated Codex quota refreshes from full probes and replaced periodic healthy-account polling with `fs.watch` login monitoring.
+- **Composer & diff UX hardening:** blocked key-repeat sends and rapid double-taps, surfaced visible "Needs your input" markers on background tasks, upgraded `UnifiedDiffView` for multi-file and new/deleted Codex diffs, and strengthened secret redaction in quoted excerpts.
+
+### Fixed
+
+- **Process, Linux & SQLite reliability:** eliminated child-process unread-pipe FD leaks (including unref'd children on both `exit` and `lost`), restored Playwright Chromium disable-features flags, reliably stopped launched agent scopes at Linux shutdown, held keep-awake for awaited background tasks and native subagents, replaced dead SQLite writers with replayed PRAGMAs, poisoned transactions on `SQLITE_FULL` auto-rollback, preserved rollback errors, and rejected relative `XDG_CACHE_HOME`/`XDG_RUNTIME_DIR` paths.
+- **Orchestration & delegation resilience:** retried transient Stop ownership reads, kept process-bound silent work past the 4-hour idle cap, isolated undecodable thread rows during startup recovery, reopened unread delegated steers across live completion and restarts without stranding siblings, ignored rolled-back `/clear` boundaries in both context selection and delegated timelines, let Stop overtake held steers, freed title-worker slots for turn starts, fixed `committedProviderThread` identity across handoff delivery, and populated schema-defaulted provider-thread/session fields consistently.
+- **Claude, Codex & ACP/Antigravity adapters:** preserved queued steers (and attachments) across Claude resume cursors, tracked late steers and commands moved to background in any frame order, classified backgrounded MCP calls as background tasks, scoped the 10-minute retry silence watchdog to root frames only, and kept background agents reporting after API errors; hardened Codex app-server frame parsing, non-blocking resume gates, deferred background-compaction reloads while background work is live, guarded full vs. limits-only probe account-revision races, and invalidated retired accounts when a watched Codex home disappears; settled pending `effect-acp` extension requests on scope close, serialized ACP cancel with prompts, kept interrupted tool IDs filtered across turns, merged `deliveredInstructions` compaction clears inside `EventSink` transactions, sniffed image MIME types by bytes with a 30 MiB Antigravity media cap, and guarded Antigravity workspace resumes and tool-only stalls.
+- **MCP, PR cache & browser/HTML previews:** scoped `task_cancel` queued-followup sweeps by explicit `delegatedTaskId` under the child lock, refused worktree handoffs without a calling run before checkout, bound attachment `clientRequestId` retries to content, prevented checks-first PR cache races from displacing newer detail reads, formatted `html_preview` console messages and thrown values, detected signed/slash-separated viewport heights in HTML renders, preserved short preview download extensions, and aborted `preview_act` typing with partial `"Sent n of m"` progress on focus loss or mid-typing dialogs.
+
+### Removed
+
+- **Legacy document extractors:** removed unused RTF, ODF, EPUB, and Jupyter notebook attachment extractors.
+- **Retired patch:** deleted `patches/effect@4.1.5.patch` (superseded by Effect `4.2.2`).
+
 ## [0.5.5] - 2026-12-26
 
 Hobotnica 0.5.5 prevents long-running tools and streaming commands from falsely reading as flatlined across Fleet, Wave, and Triage views, and surfaces per-provider delegated concurrency limits in MCP orchestration so agents do not unnecessarily self-throttle waves.
@@ -875,7 +915,8 @@ Hobotnica now puts approvals, failures and blocking reviews first when you retur
 - Strict runtime isolation from stock `~/.t3`, `/mcp` per-thread and owner-token bearer authentication, zero phone-home enforcement, and staged artifact smoke gates.
 - Opt-in Linux `systemd --user` service, isolated Wayland Chromium launcher, XDG desktop entry, Hyprland Lua window rules, and opt-in ClaudeVille loopback bridge (`packaging/linux`).
 
-[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.5.5...HEAD
+[Unreleased]: https://github.com/TokenBrice/hobotnica/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/TokenBrice/hobotnica/compare/v0.5.5...v0.6.0
 [0.5.5]: https://github.com/TokenBrice/hobotnica/compare/v0.5.4...v0.5.5
 [0.5.4]: https://github.com/TokenBrice/hobotnica/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/TokenBrice/hobotnica/compare/v0.5.2...v0.5.3
