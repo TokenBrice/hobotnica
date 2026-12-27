@@ -1008,16 +1008,35 @@ const layerBase: Layer.Layer<
     });
 
     // Appends the events only if the stored payload still matches, in one transaction.
-    const writeIfStoredPayloadMatches = <E>(
+    // Stored rows can omit schema decoding defaults (e.g. un-redecoded appends or older rows), so
+    // canonicalize a mismatching pair through the payload codec before rejecting the write.
+    const writeIfStoredPayloadMatches = <E, CE>(
       readStoredPayload: Effect.Effect<ReadonlyArray<{ readonly payload_json: string }>, E>,
       expectedJson: string,
+      canonicalizePayload: (payloadJson: string) => Effect.Effect<string, CE>,
       events: ReadonlyArray<OrchestrationV2DomainEvent>,
     ) =>
       commitThenPublish(
         projectedThreadIds(events),
         Effect.gen(function* () {
           const rows = yield* readStoredPayload;
-          if (rows[0]?.payload_json !== expectedJson) {
+          const storedJson = rows[0]?.payload_json;
+          if (storedJson === undefined) {
+            return {
+              committed: false as const,
+              storedEvents: [] as ReadonlyArray<OrchestrationV2StoredEvent>,
+            };
+          }
+          const matches =
+            storedJson === expectedJson ||
+            (yield* Effect.all([
+              canonicalizePayload(storedJson),
+              canonicalizePayload(expectedJson),
+            ]).pipe(
+              Effect.map(([stored, expected]) => stored === expected),
+              Effect.orElseSucceed(() => false),
+            ));
+          if (!matches) {
             return {
               committed: false as const,
               storedEvents: [] as ReadonlyArray<OrchestrationV2StoredEvent>,
@@ -1051,6 +1070,10 @@ const layerBase: Layer.Layer<
           LIMIT 1
         `,
         expectedJson,
+        (json) =>
+          ProjectionStore.decodeProviderThreadPayload(json).pipe(
+            Effect.flatMap(ProjectionStore.encodeProviderThreadPayload),
+          ),
         input.events,
       );
     });
@@ -1071,6 +1094,10 @@ const layerBase: Layer.Layer<
           LIMIT 1
         `,
         expectedJson,
+        (json) =>
+          ProjectionStore.decodeTurnItemPayload(json).pipe(
+            Effect.flatMap(ProjectionStore.encodeTurnItemPayload),
+          ),
         input.events,
       );
     });
@@ -1091,6 +1118,10 @@ const layerBase: Layer.Layer<
           LIMIT 1
         `,
         expectedJson,
+        (json) =>
+          ProjectionStore.decodeSubagentPayload(json).pipe(
+            Effect.flatMap(ProjectionStore.encodeSubagentPayload),
+          ),
         input.events,
       );
     });

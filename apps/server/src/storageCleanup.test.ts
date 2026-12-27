@@ -386,7 +386,11 @@ const installedFixture = Effect.fnUntraced(function* (defaults = true) {
           if (large) yield* onWalk;
           return {
             ...info,
-            mtime: Option.some(new Date(target === touched ? NOW_MS : NOW_MS - 20 * DAY_MS)),
+            mtime: Option.some(
+              DateTime.toDateUtc(
+                DateTime.makeUnsafe(target === touched ? NOW_MS : NOW_MS - 20 * DAY_MS),
+              ),
+            ),
             blocks: large ? Option.some(131072n) : info.blocks,
           };
         }),

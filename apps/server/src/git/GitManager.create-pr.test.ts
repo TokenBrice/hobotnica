@@ -437,17 +437,15 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           isDuplicateChangeRequestError: (error) => error.detail === "Duplicate",
           createChangeRequest: (input) =>
             listing.createChangeRequest(input).pipe(
-              Effect.flatMap((reply) =>
-                refusal === undefined
-                  ? Effect.succeed(reply)
-                  : Effect.fail(
-                      new SourceControlProviderError({
-                        provider: listing.kind,
-                        operation: "createChangeRequest",
-                        cwd: repoDir,
-                        detail: refusal,
-                      }),
-                    ),
+              Effect.filterOrFail(
+                () => refusal === undefined,
+                () =>
+                  new SourceControlProviderError({
+                    provider: listing.kind,
+                    operation: "createChangeRequest",
+                    cwd: repoDir,
+                    detail: refusal!,
+                  }),
               ),
             ),
         },

@@ -108,11 +108,17 @@ export function verifyExternalImports(
     return callee === node && declarationOf(callee)?.getSourceFile().fileName === NODE_MODULE_STUB;
   };
 
+  const unwrapParens = (node: ts.Expression): ts.Expression => {
+    let current = node;
+    while (ts.isParenthesizedExpression(current)) current = current.expression;
+    return current;
+  };
+
   // Rolldown declares its shared loader as `(() => createRequire(import.meta.url))()`.
   const createsLoader = (node: ts.Expression): boolean => {
-    const call = ts.skipParentheses(node);
+    const call = unwrapParens(node);
     if (!ts.isCallExpression(call)) return false;
-    const callee = ts.skipParentheses(call.expression);
+    const callee = unwrapParens(call.expression);
     return ts.isArrowFunction(callee) && !ts.isBlock(callee.body)
       ? createsLoader(callee.body)
       : isCreateRequireFactory(callee);

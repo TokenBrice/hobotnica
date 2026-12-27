@@ -406,7 +406,7 @@ describe("AcpAdapterV2 command output", () => {
   const emitUnstoredOutput = ({ emit, emitChild }: AgentControl) =>
     emit(tool("worker", "other"), ...rootOutput).pipe(Effect.andThen(emitChild(...childOutput)));
   const lastRow = (items: ReadonlyArray<OrchestrationV2TurnItem>, nativeId: string) =>
-    items.findLast((item) => item.nativeItemRef?.nativeId.endsWith(nativeId) === true);
+    items.findLast((item) => item.nativeItemRef?.nativeId?.endsWith(nativeId) === true);
   const assertAllOutputStored = (
     items: ReadonlyArray<OrchestrationV2TurnItem>,
     label: string,
@@ -425,7 +425,11 @@ describe("AcpAdapterV2 command output", () => {
     }
   };
 
-  it.effect.each([
+  it.effect.each<{
+    readonly ending: string;
+    readonly outcome: ReturnType<Runtime["prompt"]>;
+    readonly terminalStatus: string;
+  }>([
     { ending: "a completed turn", outcome: Effect.succeed(END_TURN), terminalStatus: "completed" },
     {
       ending: "a cancelled turn",

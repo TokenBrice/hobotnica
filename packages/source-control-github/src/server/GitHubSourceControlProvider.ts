@@ -43,6 +43,8 @@ import {
   type GitHubRepositoryLocator,
 } from "./gitHubRepositoryResolution.ts";
 import * as SourceControlRateLimit from "@hobotnica/source-control-core/server/SourceControlRateLimit";
+
+const isGitHubApiResponseError = Schema.is(GitHubRequestPolicy.GitHubApiResponseError);
 import {
   effectiveGitHubAccount,
   findAuthenticatedGitHubAccount,
@@ -959,7 +961,7 @@ export const make = Effect.gen(function* () {
     }),
     createsDraftChangeRequests: true,
     isDuplicateChangeRequestError: ({ cause }) =>
-      Schema.is(GitHubRequestPolicy.GitHubApiResponseError)(cause) &&
+      isGitHubApiResponseError(cause) &&
       cause.status === 422 &&
       cause.githubErrors?.some((message) => /pull request already exists/i.test(message)) === true,
     createChangeRequest: Effect.fn("GitHubSourceControlProvider.createChangeRequest")(

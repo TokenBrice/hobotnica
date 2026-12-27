@@ -228,7 +228,20 @@ function heldForLimitRecovery(
 }
 
 /** PR metadata refreshes must not reset the inactivity clock. */
-export function storageCleanupActivityAt(thread: OrchestrationV2ThreadShell): number {
+export function storageCleanupActivityAt(
+  thread:
+    | OrchestrationV2ThreadShell
+    | (Pick<OrchestrationV2ThreadShell, "createdAt"> &
+        Partial<
+          Pick<
+            OrchestrationV2ThreadShell,
+            | "latestUserMessageAt"
+            | "latestRunRequestedAt"
+            | "latestRunStartedAt"
+            | "latestRunCompletedAt"
+          >
+        >),
+): number {
   return Math.max(
     ...[
       thread.createdAt,

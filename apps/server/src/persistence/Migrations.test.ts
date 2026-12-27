@@ -715,6 +715,8 @@ describe("runMigrations", () => {
       assert.deepEqual(
         after.filter((row) => !had.has(row.name)).map((row) => row.name),
         [
+          "orchestration_v2_projection_provider_turns_running_idx",
+          "orchestration_v2_projection_runs_restart_continuation_idx",
           "orchestration_v2_projection_subagents_running_native_idx",
           "orchestration_v2_projection_threads_issues_idx",
         ],

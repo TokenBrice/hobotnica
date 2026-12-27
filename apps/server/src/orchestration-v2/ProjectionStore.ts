@@ -68,6 +68,8 @@ export {
   type ShellSnapshotOptions,
   type ThreadSubagentPageRow,
   decodeProviderThreadPayload,
+  decodeSubagentPayload,
+  decodeTurnItemPayload,
   encodeProviderThreadPayload,
   encodeSubagentPayload,
   encodeTurnItemPayload,

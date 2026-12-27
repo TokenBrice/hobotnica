@@ -323,7 +323,7 @@ export function makeAcpSubagentOps(ctx: AcpSessionContext) {
   });
 
   const flushSubagentTools = Effect.fnUntraced(function* (subagent: ActiveAcpSubagent) {
-    for (const key of [...subagent.toolState.heldOutput.keys()]) {
+    for (const key of Array.from(subagent.toolState.heldOutput.keys())) {
       if (!subagent.toolState.heldOutput.has(key)) continue;
       const tool = subagent.toolState.tools.get(key);
       const sessionId = subagent.toolSessionIds.get(key);

@@ -2291,7 +2291,7 @@ const isUnknownTurnItem = hasUnknownUnionTag(OrchestrationV2TurnItem.members, "t
 const knownRowsFirst = <Row extends Schema.Top, Compatible extends Schema.Top>(
   row: Row,
   compatible: Compatible,
-) => Schema.Union([Schema.Array(row), compatible]);
+): Compatible => Schema.Union([Schema.Array(row), compatible]) as unknown as Compatible;
 
 const turnItemArray = <Members extends ReadonlyArray<Schema.Top & { readonly fields: object }>>(
   union: Schema.Union<Members>,

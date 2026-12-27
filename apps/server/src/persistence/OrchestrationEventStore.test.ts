@@ -201,11 +201,12 @@ layer("OrchestrationEventStore", (it) => {
         throughSequence: yield* store.latestApplicationSequence,
         maxEvents: events.length,
       });
-      const encode = Schema.encodeSync(OrchestrationV2DomainEventJson);
-      const expectedBytes = events.reduce(
-        (sum, event) => sum + Buffer.byteLength(JSON.stringify(encode(event).payload)),
-        0,
-      );
+      const encode = Schema.encodeEffect(OrchestrationV2DomainEventJson);
+      let expectedBytes = 0;
+      for (const event of events) {
+        const encoded = yield* encode(event);
+        expectedBytes += Buffer.byteLength(JSON.stringify(encoded.payload));
+      }
       assert.equal(stats.rawPayloadBytes, expectedBytes);
       const applicationStats = yield* store.getReplayStats({
         afterSequence,

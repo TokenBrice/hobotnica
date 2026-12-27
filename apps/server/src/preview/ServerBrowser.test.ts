@@ -2131,7 +2131,7 @@ it.effect("shared and fullscreen windows keep painting and dialog handling skips
           operation: "snapshot",
           input: {},
         })
-        .pipe(Effect.flip);
+        .pipe(Effect.asVoid, Effect.flip);
       expect(error).toMatchObject({ reason: "dialogPending" });
       expect(send).toHaveBeenCalledWith("Emulation.setFocusEmulationEnabled", { enabled: true });
       expect(cdp.send).not.toHaveBeenCalled();
