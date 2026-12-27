@@ -1216,13 +1216,21 @@ const textTarget = (target: FocusCandidate | null, fill = false) => {
 };
 
 // Playwright's own timeout covers finding the element, not a page that stops answering the evaluation.
-const pageAnswer = async <A>(
+function pageAnswer<A>(answer: () => Promise<A>, timeout: number, detail?: string): Promise<A>;
+function pageAnswer<A>(
+  answer: () => Promise<A>,
+  timeout: number,
+  detail: string | undefined,
+  dialogPage: Page,
+  control?: SessionControl,
+): Promise<A | void>;
+async function pageAnswer<A>(
   answer: () => Promise<A>,
   timeout: number,
   detail = ". Check the field before retrying",
   dialogPage?: Page,
   control?: SessionControl,
-) => {
+): Promise<A | void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<never>((_, reject) => {
     timer = setTimeout(
@@ -1243,7 +1251,7 @@ const pageAnswer = async <A>(
   } finally {
     clearTimeout(timer);
   }
-};
+}
 
 // Chromium can redirect a key between keydown and beforeinput. On blur, block
 // that edit in the page and notify the sender without polling across processes.

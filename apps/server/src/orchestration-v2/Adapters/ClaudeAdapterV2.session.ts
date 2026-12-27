@@ -667,7 +667,10 @@ export interface ClaudeOps {
   ) => Effect.Effect<void>;
   readonly steerTurn: (
     turnInput: ProviderAdapter.ProviderAdapterV2SteerInput,
-  ) => Effect.Effect<undefined, ProviderAdapter.ProviderAdapterSteerRunError>;
+  ) => Effect.Effect<
+    undefined,
+    ProviderAdapter.ProviderAdapterSteerRunError | ProviderAdapter.ProviderAdapterSteerDeclinedError
+  >;
   readonly closeSession: () => Effect.Effect<void>;
   readonly closeLiveQueryForNativeThread: (nativeThreadId: string) => Effect.Effect<void>;
   readonly claudeTranscriptState: (

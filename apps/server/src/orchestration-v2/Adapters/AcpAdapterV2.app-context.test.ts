@@ -70,7 +70,7 @@ describe("AcpAdapterV2", () => {
       );
       const statuses = events.flatMap((event) =>
         event.type === "turn_item.updated" &&
-        event.turnItem.nativeItemRef?.nativeId.endsWith("orphaned-tool")
+        event.turnItem.nativeItemRef?.nativeId?.endsWith("orphaned-tool")
           ? [event.turnItem.status]
           : [],
       );

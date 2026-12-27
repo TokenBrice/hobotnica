@@ -69,10 +69,7 @@ const make = Effect.gen(function* () {
       const freed = yield* writer
         .execute(`PRAGMA incremental_vacuum(${pages})`, [], undefined)
         .pipe(
-          Effect.map((rows) => {
-            reclaimed += rows.length;
-            return rows.length;
-          }),
+          Effect.map((rows) => rows.length),
           Effect.uninterruptible,
         );
       heldMs = Number((yield* Clock.monotonicTimeNanos) - startedAt) / 1_000_000;
@@ -96,7 +93,9 @@ const make = Effect.gen(function* () {
         if (!backlog && now - startedAt >= RECLAIM_PASS_BUDGET_NANOS) break;
         // A zero count would drain the entire freelist. Foreground writes can reuse pages mid-pass.
         const batch = Math.min(batchSize, limit - reclaimed);
-        if ((yield* reclaimBatch(batch)) < batch) break;
+        const freed = yield* reclaimBatch(batch);
+        reclaimed += freed;
+        if (freed < batch) break;
         // Keep backlogs slow enough for the checkpoint worker to catch up.
         if (!backlog && heldMs < RECLAIM_BATCH_TARGET_MS / 2) {
           batchSize = Math.min(RECLAIM_MAX_BATCH_SIZE, batchSize * 2);

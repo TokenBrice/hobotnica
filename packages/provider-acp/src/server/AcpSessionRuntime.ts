@@ -1197,14 +1197,14 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
               }
               const quietNanos = (yield* Clock.monotonicTimeNanos) - lastUpdateAtNanos;
               const remainingNanos = Duration.toNanosUnsafe(sessionLoadTimeout) - quietNanos;
-              if (remainingNanos <= 0n) return Option.none();
+              if (remainingNanos <= 0n) return Option.none<EffectAcpSchema.LoadSessionResponse>();
               yield* Effect.sleep(Duration.nanos(remainingNanos));
             }
           });
           // Forked so a replay-idle win leaves the request running; the timeout
           // still bounds it and the runtime scope cancels it on shutdown.
           const responseFiber = yield* Effect.raceFirst(
-            acp.agent.loadSession(loadPayload).pipe(Effect.map(Option.some)),
+            acp.agent.loadSession(loadPayload).pipe(Effect.asSome),
             replayWentQuiet,
           ).pipe(Effect.forkIn(runtimeScope));
           const awaitResponse = Fiber.join(responseFiber).pipe(

@@ -849,6 +849,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.metadata.update": {
         let continuation = metadataUpdateContinuation(command);
         if (command.continuation !== undefined) {
+          yield* refuseNativeSubagentMessage(command);
           const { runs } = yield* loadProjectionForCommand(command, ["runs"], {
             runStatuses: ["preparing", "starting", "running", "waiting"],
           });
@@ -875,7 +876,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             };
           }
         }
-        if (continuation !== undefined) yield* refuseNativeSubagentMessage(command);
         yield* dispatchThreadMutation(command, events, effects);
         if (continuation !== undefined) {
           cancelUnsettledEffects = yield* dispatchMessage(continuation, events, effects);

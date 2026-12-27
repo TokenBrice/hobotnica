@@ -1883,7 +1883,9 @@ it.layer(NodeServices.layer)("effect-acp protocol", (it) => {
       const transport = yield* AcpProtocol.makeAcpPatchedProtocol({
         stdio: Stdio.make({
           ...stdio,
-          stdin: "stdin" in testCase ? testCase.stdin : stdio.stdin,
+          stdin: ("stdin" in testCase
+            ? testCase.stdin
+            : stdio.stdin) as unknown as typeof stdio.stdin,
           stdout: () => ("stdout" in testCase ? testCase.stdout : Sink.drain),
         }),
         terminationError: Effect.succeed(exited),
@@ -1906,7 +1908,7 @@ it.layer(NodeServices.layer)("effect-acp protocol", (it) => {
         serverRequestMethods: new Set(),
         onTermination: (error) => Deferred.succeed(termination, error).pipe(Effect.asVoid),
       });
-      const failure = yield* transport.request("x/test", {}).pipe(Effect.flip);
+      const failure = yield* transport.request("x/test", {}).pipe(Effect.asVoid, Effect.flip);
       assert.instanceOf(failure, AcpError.AcpTransportError);
       assert.strictEqual(yield* Deferred.await(termination), failure);
     }),
@@ -1923,7 +1925,9 @@ it.layer(NodeServices.layer)("effect-acp protocol", (it) => {
         serverRequestMethods: new Set(),
         onTermination: (error) => Deferred.succeed(termination, error).pipe(Effect.asVoid),
       }).pipe(Scope.provide(connection));
-      const pending = yield* transport.request("x/test", {}).pipe(Effect.flip, Effect.forkScoped);
+      const pending = yield* transport
+        .request("x/test", {})
+        .pipe(Effect.asVoid, Effect.flip, Effect.forkScoped);
       yield* Queue.take(output);
       yield* Queue.end(input);
       yield* Queue.take(transport.serverProtocol.disconnects);

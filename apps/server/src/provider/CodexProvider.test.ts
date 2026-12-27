@@ -198,7 +198,11 @@ it.effect("uses only account, config and rate limits on a warm Codex helper", ()
     assert.strictEqual(helpers.length, 1);
     assert.deepStrictEqual(
       helpers[0]?.requests,
-      Array(2).fill(["account/read", "config/read", "account/rateLimits/read"]).flat(),
+      Array.from({ length: 2 }, () => [
+        "account/read",
+        "config/read",
+        "account/rateLimits/read",
+      ]).flat(),
     );
     yield* helper.invalidateAll;
     assert.isTrue(helpers[0]?.closed);

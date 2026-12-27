@@ -233,15 +233,16 @@ export function useFollowBottom(options: UseFollowBottomOptions = {}): UseFollow
     });
   }, [reportNearTop]);
 
+  const prefetchScopeRef = useRef(scopeKey);
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- cancels a pending browser requestAnimationFrame handle on thread switch and unmount
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    prefetchScopeRef.current = scopeKey;
+    return () => {
       prefetchesRef.current = 0;
       if (prefetchFrameRef.current !== null) cancelAnimationFrame(prefetchFrameRef.current);
       prefetchFrameRef.current = null;
-    },
-    [scopeKey],
-  );
+    };
+  }, [scopeKey]);
 
   // Remembers our own scrollTop writes so their async scroll events are not mistaken for user intent.
   const writeScrollTop = useCallback((el: HTMLDivElement, top: number) => {

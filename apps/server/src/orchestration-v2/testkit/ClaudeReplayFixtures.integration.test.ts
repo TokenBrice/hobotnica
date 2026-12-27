@@ -5,6 +5,7 @@ import {
   isProviderNativeSubagentThread,
   MessageId,
   ProviderDriverKind,
+  RunId,
   type ProviderReplayEntry,
 } from "@hobotnica/contracts";
 import * as Effect from "effect/Effect";
@@ -101,7 +102,7 @@ describe("Claude Agent SDK replay fixtures", () => {
             title: "Renamed",
             continuation: {
               messageId: MessageId.make("message:subagent:continue-native-child"),
-              text: "Also check the tests.",
+              resumeRunId: RunId.make("run:subagent:continue-native-child"),
             },
           })
           .pipe(Effect.flip);
