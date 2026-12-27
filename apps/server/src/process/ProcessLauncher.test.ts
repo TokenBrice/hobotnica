@@ -93,7 +93,9 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
           closed.push(NodeEvents.once(socket, "close"));
         }
       });
-      const outputBytes = 208 * 1024;
+      // Above Node's 128 KiB PassThrough capacity (so unread sockets stay open until
+      // destroyed) yet below the 192 KiB PassThrough + Socket buffer (so writes never block).
+      const outputBytes = 160 * 1024;
       const command = ChildProcess.make(
         yield* HostProcess.ExecutablePath,
         [
@@ -150,7 +152,9 @@ for (const { order, reading } of [
             closed.push(NodeEvents.once(socket, "close"));
           }
         });
-        const outputBytes = 208 * 1024;
+        // Above Node's 128 KiB PassThrough capacity (so unread sockets stay open until
+        // destroyed) yet below the 192 KiB PassThrough + Socket buffer (so writes never block).
+        const outputBytes = 160 * 1024;
         const scope = yield* Scope.fork(yield* Effect.scope);
         const child = yield* spawner
           .spawn(
