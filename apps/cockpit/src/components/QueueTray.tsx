@@ -1,9 +1,5 @@
 import { rootSession } from "../state/chatWorkspace.ts";
-import type {
-  WireChatAttachment,
-  WireOrchestrationV2Notification,
-  WireOrchestrationV2Run,
-} from "@hobotnica/contracts/cockpitWireTypes";
+import type { WireChatAttachment } from "@hobotnica/contracts/cockpitWireTypes";
 import {
   ArrowDown,
   ArrowUp,
@@ -19,8 +15,16 @@ import { useState, type FormEvent, type KeyboardEvent } from "react";
 
 import "../styles/hud-rail.css";
 import { useT, type Translator } from "../i18n/index.ts";
-import { isImeKeyEvent, newClientId } from "../state/cockpitHelpers.ts";
-import { ACTION_LABEL, activeMessageAction, stopStatus } from "../state/composerDispatch.ts";
+import { IS_MAC, isImeKeyEvent, newClientId } from "../state/cockpitHelpers.ts";
+import {
+  ACTION_LABEL,
+  queueActionsBlocked,
+  queuedMessageAction,
+  resolveQueuedMessage,
+  queueCommand,
+  queueDraftEmpty,
+} from "../state/composerDispatch.ts";
+import { beginDraftSubmission, endDraftSubmission } from "../state/boardFeedbackContext.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { selectActiveRun, selectQueuedRuns } from "../state/threadSync.ts";
 import { displayWorkNotice } from "./workNotice.ts";
@@ -29,14 +33,6 @@ const COLLAPSED_VISIBLE_QUEUE_COUNT = 2;
 
 export interface QueueTrayProps {
   readonly threadId: string;
-}
-
-interface ResolvedQueuedMessage {
-  readonly text: string;
-  readonly notification?: WireOrchestrationV2Notification | undefined;
-  readonly automatic?: boolean;
-  readonly followsThreadSelection?: boolean | undefined;
-  readonly attachments: ReadonlyArray<WireChatAttachment>;
 }
 
 function isImageAttachment(attachment: WireChatAttachment): boolean {
@@ -77,9 +73,10 @@ export function QueueTray({ threadId }: QueueTrayProps) {
   const queuedRuns = selectQueuedRuns(projection);
   const activeRun = selectActiveRun(projection);
   const queueOnly = useCockpitStore(
-    (state) =>
-      state.serverConfig.config?.drainState?.draining === true ||
-      stopStatus(state, projection, activeRun) !== null,
+    (state) => !projection || queueActionsBlocked(state, projection, activeRun),
+  );
+  const draftEmpty = useCockpitStore(
+    (state) => state.activeThreadId === threadId && queueDraftEmpty(state, threadId),
   );
   const isSplitPane = useCockpitStore(
     (state) => state.workspace.order.length > 1 && !state.workspace.focus,
@@ -93,29 +90,6 @@ export function QueueTray({ threadId }: QueueTrayProps) {
   const isExpanded = hasOverflow && expandedForThreadId === threadId;
   const visibleRuns = isExpanded ? queuedRuns : queuedRuns.slice(0, collapsedVisibleCount);
   const hiddenCount = queuedRuns.length - collapsedVisibleCount;
-
-  const resolveQueuedMessage = (run: WireOrchestrationV2Run): ResolvedQueuedMessage => {
-    const msg = projection.messages.find((entry) => entry.id === run.userMessageId);
-    if (msg) {
-      return {
-        text: msg.text,
-        notification: msg.notification,
-        automatic: msg.notification !== undefined || msg.delegatedCompletion !== undefined,
-        followsThreadSelection: msg.followsThreadSelection,
-        attachments: msg.attachments,
-      };
-    }
-    const item = projection.turnItems.find(
-      (entry) => entry.type === "user_message" && entry.messageId === run.userMessageId,
-    );
-    if (item && item.type === "user_message") {
-      return {
-        text: item.text,
-        attachments: item.attachments,
-      };
-    }
-    return { text: "", attachments: [], automatic: true };
-  };
 
   const handleResumeQueue = () => {
     setActionError(null);
@@ -183,36 +157,21 @@ export function QueueTray({ threadId }: QueueTrayProps) {
     }
   };
 
-  const handlePromoteToSteer = (queuedRunId: string) => {
-    if (!activeRun) return;
-    setBusyRunId(queuedRunId);
-    setActionError(null);
-    void dispatchCommand({
-      type: "queued-message.promote-to-steer",
-      commandId: newClientId("cmd"),
-      threadId,
-      queuedRunId,
-      targetRunId: activeRun.id,
-    })
-      .catch((error: unknown) => {
-        setActionError(formatDispatchError(error));
-      })
-      .finally(() => setBusyRunId(null));
-  };
-
-  const handleStart = (runId: string) => {
+  const handleSendNow = (runId: string) => {
+    if (busyRunId !== null || !beginDraftSubmission(threadId)) return;
     setBusyRunId(runId);
     setActionError(null);
     void dispatchCommand({
-      type: "queued-run.start",
+      ...queueCommand(threadId, runId, activeRun),
       commandId: newClientId("cmd"),
-      threadId,
-      runId,
     })
       .catch((error: unknown) => {
         setActionError(formatDispatchError(error));
       })
-      .finally(() => setBusyRunId(null));
+      .finally(() => {
+        endDraftSubmission(threadId);
+        setBusyRunId(null);
+      });
   };
 
   const handleCancel = (runId: string) => {
@@ -233,6 +192,7 @@ export function QueueTray({ threadId }: QueueTrayProps) {
   return (
     <section
       data-queue-tray=""
+      data-queue-shortcut-blocked={edit || busyRunId !== null ? "true" : undefined}
       aria-label={t("Queued messages")}
       className="flex min-h-0 shrink flex-col bg-[var(--surface-canvas)] px-4 pb-1.5"
     >
@@ -287,18 +247,16 @@ export function QueueTray({ threadId }: QueueTrayProps) {
           }
         >
           {visibleRuns.map((run, index) => {
-            const queued = resolveQueuedMessage(run);
-            const promotion =
-              queueOnly || queued.automatic
-                ? "queue"
-                : activeMessageAction(projection, activeRun, {
-                    ...queued,
-                    freshContext: run.freshContext,
-                    outputSchema: run.outputSchema,
-                    modelSelection: queued.followsThreadSelection
-                      ? projection.thread.modelSelection
-                      : run.modelSelection,
-                  });
+            const queued = resolveQueuedMessage(projection, run);
+            const promotion = queueOnly
+              ? null
+              : queuedMessageAction(projection, activeRun, run, queued);
+            const shortcut =
+              index === 0 && !isSplitPane && draftEmpty && !edit && busyRunId === null ? (
+                <kbd aria-hidden="true" className="hidden font-mono text-2xs md:inline">
+                  {IS_MAC ? "⌘↵" : "Ctrl+↵"}
+                </kbd>
+              ) : null;
             const attachmentCount = queued.attachments.length;
             const trimmedText = queued.text.trim();
             const noticeLabel = queued.notification
@@ -430,35 +388,29 @@ export function QueueTray({ threadId }: QueueTrayProps) {
                           </button>
                         </>
                       )}
-                      {activeRun ? (
-                        promotion === "queue" ? null : (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => handlePromoteToSteer(run.id)}
-                            aria-label={
-                              promotion === "steer"
-                                ? t("Promote queued message to steer")
-                                : t("Interrupt & restart with queued message")
-                            }
-                            className="hud-queue-blade hud-queue-blade-steer"
-                          >
-                            <CornerDownRight className="h-2.5 w-2.5" aria-hidden="true" />
-                            {t(ACTION_LABEL[promotion])}
-                          </button>
-                        )
-                      ) : queued.automatic ? null : (
+                      {promotion !== null ? (
                         <button
                           type="button"
-                          disabled={isBusy}
-                          onClick={() => handleStart(run.id)}
-                          aria-label={t("Start queued message now")}
+                          disabled={busyRunId !== null}
+                          onClick={() => handleSendNow(run.id)}
+                          aria-label={
+                            promotion === "start"
+                              ? t("Start queued message now")
+                              : promotion === "steer"
+                                ? t("Promote queued message to steer")
+                                : t("Interrupt & restart with queued message")
+                          }
                           className="hud-queue-blade hud-queue-blade-steer"
                         >
-                          <Play className="h-2.5 w-2.5" aria-hidden="true" />
-                          {t("Start")}
+                          {promotion === "start" ? (
+                            <Play className="h-2.5 w-2.5" aria-hidden="true" />
+                          ) : (
+                            <CornerDownRight className="h-2.5 w-2.5" aria-hidden="true" />
+                          )}
+                          {promotion === "start" ? t("Start") : t(ACTION_LABEL[promotion])}
+                          {shortcut}
                         </button>
-                      )}
+                      ) : null}
                       <button
                         type="button"
                         disabled={isBusy}

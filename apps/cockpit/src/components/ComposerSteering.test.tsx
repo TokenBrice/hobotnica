@@ -11,6 +11,7 @@ import {
   makeProjection,
   makeRunningTurn,
   setNativeValue,
+  T0,
   useCockpitTestRoot,
 } from "../testUtils/cockpitFixtures.ts";
 import { Composer, type ComposerSubmitPayload } from "./Composer.tsx";
@@ -96,6 +97,120 @@ describe("Composer steering and feedback omission", () => {
       textarea: container.querySelector<HTMLTextAreaElement>("textarea")!,
     };
   }
+
+  it("promotes only the first eligible queue position and never bypasses a blocked head", async () => {
+    const threadId = "thread-steer";
+    const base = seedActiveRun(threadId, "active");
+    const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 2 });
+    const runs = ["later", "first"].map((id, index) => ({
+      ...base.runs[0]!,
+      id,
+      userMessageId: id,
+      status: "queued" as const,
+      startedAt: null,
+      queuePosition: 2 - index,
+      ordinal: index + 2,
+    }));
+    const messages = runs.map(({ id }) => ({
+      id,
+      threadId,
+      runId: id,
+      nodeId: null,
+      createdBy: "user" as const,
+      creationSource: "web" as const,
+      role: "user" as const,
+      text: id,
+      attachments: [],
+      streaming: false,
+      createdAt: T0,
+      updatedAt: T0,
+    }));
+    const update = (overrides: Partial<WireOrchestrationV2ThreadProjection> = {}) => {
+      useCockpitStore.setState((state) => ({
+        dispatchCommand,
+        activeThread: {
+          ...state.activeThread,
+          projection: { ...base, runs: [...base.runs, ...runs], messages, ...overrides },
+        },
+      }));
+    };
+    update();
+    const { textarea, onSubmitMessage } = renderComposer({ hasActiveRun: true });
+    const press = () =>
+      textarea.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    for (const blocked of [{ freshContext: true }, { drainHeld: true }, { outputSchema: {} }]) {
+      act(() => update({ runs: [...base.runs, runs[0]!, { ...runs[1]!, ...blocked }] }));
+      act(() => {
+        expect(press()).toBe(false);
+      });
+    }
+    act(() => update({ messages: [messages[0]!] }));
+    act(() => {
+      press();
+    });
+    act(() => update({ providerTurns: [] }));
+    act(() => {
+      press();
+    });
+    act(() => update());
+    act(() => {
+      update({ runs: [{ ...base.runs[0]!, id: "replacement" }, ...runs] });
+      press();
+    });
+    act(() => update());
+    act(() => {
+      useCockpitStore.setState({ pendingStops: new Map([["active", "stop"]]) });
+      press();
+    });
+    expect(dispatchCommand).not.toHaveBeenCalled();
+    act(() => useCockpitStore.setState({ pendingStops: new Map() }));
+
+    act(() => setNativeValue(textarea, "Steer this draft"));
+    await act(async () => {
+      press();
+    });
+    expect(onSubmitMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "Steer this draft", intent: "steer" }),
+    );
+    const image = {
+      type: "image" as const,
+      id: "img",
+      name: "x.png",
+      mimeType: "image/png",
+      sizeBytes: 1,
+    };
+    act(() =>
+      useCockpitStore.setState({
+        draftsByThreadId: { [threadId]: { text: "", attachments: [image] } },
+      }),
+    );
+    await act(async () => {
+      press();
+    });
+    expect(onSubmitMessage).toHaveBeenCalledWith(expect.objectContaining({ attachments: [image] }));
+    expect(dispatchCommand).not.toHaveBeenCalled();
+
+    await act(async () => {
+      press();
+      press();
+    });
+    expect(dispatchCommand).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        type: "queued-message.promote-to-steer",
+        threadId,
+        queuedRunId: "first",
+        targetRunId: "active",
+      }),
+    );
+    expect(onSubmitMessage).toHaveBeenCalledTimes(2);
+  });
 
   it("omits bottom guide and warning bars while preserving idle send, active queue, steer, and restart intents", async () => {
     seedActiveRun("thread-steer", null);

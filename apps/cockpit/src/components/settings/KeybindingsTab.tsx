@@ -63,7 +63,8 @@ export const KEYBINDING_REFERENCE_ROWS: ReadonlyArray<KeybindingReferenceRow> = 
   { shortcut: "Enter", description: "Send message (or Queue while active)" },
   {
     shortcut: "Ctrl+Enter",
-    description: "Steer, Interrupt & restart, or Queue as shown (Send when idle)",
+    description:
+      "Steer, Interrupt & restart, or Queue as shown (Send when idle). With an empty draft, send the first queued message if available.",
   },
   {
     shortcut: "Shift+Enter",

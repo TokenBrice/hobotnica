@@ -2199,6 +2199,85 @@ describe("Composer slash commands and layout", () => {
     expect(draftText()).toBe("/");
   });
 
+  it("starts the idle queue head only for an unclaimed Ctrl+Enter in an empty composer", async () => {
+    const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 4 });
+    const queued = {
+      ...makeActiveRun("slash", "queued"),
+      status: "queued" as const,
+      startedAt: null,
+    };
+    const projection = makeProjection("slash", {
+      runs: [queued],
+      messages: [
+        {
+          id: queued.userMessageId,
+          threadId: "slash",
+          runId: queued.id,
+          nodeId: null,
+          createdBy: "user",
+          creationSource: "web",
+          role: "user",
+          text: "Next",
+          attachments: [],
+          streaming: false,
+          createdAt: T0,
+          updatedAt: T0,
+        },
+      ],
+    });
+    useCockpitStore.setState({
+      activeThreadId: "slash",
+      activeThread: { ...createInitialActiveThreadState(), threadId: "slash", projection },
+      dispatchCommand,
+    });
+    render();
+    const chord = { key: "Enter", ctrlKey: true };
+    for (const init of [
+      { ctrlKey: false },
+      { repeat: true },
+      { shiftKey: true },
+      { altKey: true },
+      { metaKey: true },
+      { isComposing: true },
+      { keyCode: 229 },
+    ]) {
+      await press({ ...chord, ...init });
+    }
+    act(() => useCockpitStore.setState({ settingsModalOpen: true }));
+    await press(chord);
+    act(() => useCockpitStore.setState({ settingsModalOpen: false }));
+    const picker = container.querySelector<HTMLButtonElement>("[data-model-trigger]")!;
+    act(() => picker.click());
+    await press(chord);
+    act(() => picker.click());
+    act(() => useCockpitStore.setState({ voiceBusyDraftKey: "other" }));
+    await press(chord);
+    act(() =>
+      useCockpitStore.setState({
+        voiceBusyDraftKey: null,
+        pendingUploadsByDraftKey: {
+          slash: [
+            {
+              id: "up",
+              file: new File(["x"], "x.png"),
+              name: "x.png",
+              mimeType: "image/png",
+              status: "uploading",
+            },
+          ],
+        },
+      }),
+    );
+    await press(chord);
+    act(() => useCockpitStore.setState({ pendingUploadsByDraftKey: {} }));
+    expect(dispatchCommand).not.toHaveBeenCalled();
+    expect((await press(chord)).defaultPrevented).toBe(true);
+    expect(dispatchCommand).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ type: "queued-run.start", threadId: "slash", runId: queued.id }),
+    );
+    expect(onSubmitMessage).not.toHaveBeenCalled();
+  });
+
   it("discloses the five highest-priority background tasks only on a waiting root", () => {
     const thread = makeThreadShell("slash", {
       pendingBackgroundTasks: [

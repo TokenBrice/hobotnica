@@ -3,10 +3,11 @@ import type {
   WireOrchestrationV2Run,
   WireOrchestrationV2ThreadProjection,
 } from "@hobotnica/contracts/cockpitWireTypes";
-import { act } from "react";
+import { act, createRef } from "react";
 import type { Root } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { selectQueueHeadAction } from "../state/composerDispatch.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
 import {
@@ -17,6 +18,7 @@ import {
   setNativeValue,
   useCockpitTestRoot,
 } from "../testUtils/cockpitFixtures.ts";
+import { Composer } from "./Composer.tsx";
 import { QueueTray } from "./QueueTray.tsx";
 
 const T0 = "2026-11-27T10:00:00.000Z";
@@ -99,6 +101,7 @@ describe("QueueTray", () => {
     });
 
     expect(container.textContent).toContain("Queue paused");
+    expect(container.querySelector("kbd")?.textContent).toBe("Ctrl+↵");
     expect(container.textContent).toContain("Follow up on tests");
 
     const resumeBtn = Array.from(container.querySelectorAll("button")).find((btn) =>
@@ -179,14 +182,44 @@ describe("QueueTray", () => {
         projection: { ...makeBaseProjection(), runs, messages },
       },
     });
-    act(() => root.render(<QueueTray threadId="thread-1" />));
+    const textareaRef = createRef<HTMLTextAreaElement>();
+    act(() =>
+      root.render(
+        <>
+          <QueueTray threadId="thread-1" />
+          <Composer
+            draftKey="thread-1"
+            threadId="thread-1"
+            providers={[]}
+            modelSelection={null}
+            interactionMode="default"
+            hasActiveRun={false}
+            textareaRef={textareaRef}
+            onChangeModelSelection={vi.fn()}
+            onSubmitMessage={vi.fn()}
+          />
+        </>,
+      ),
+    );
+    const promote = () =>
+      act(() => {
+        textareaRef.current!.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }),
+        );
+      });
+    expect(container.querySelectorAll("[data-queue-tray] kbd")).toHaveLength(1);
     const edit = () =>
       act(() =>
         container.querySelector<HTMLButtonElement>('[aria-label="Edit queued message"]')!.click(),
       );
     const save = () => act(() => findButtonByText(container, "Save")!.click());
     edit();
+    promote();
+    expect(dispatchCommand).not.toHaveBeenCalled();
+    expect(container.querySelector("[data-queue-tray] kbd")).toBeNull();
     save();
+    promote();
+    expect(dispatchCommand).toHaveBeenCalledTimes(1);
     const input = container.querySelector("textarea")!;
     act(() => setNativeValue(input, "new text"));
     await act(async () => first.resolve({ sequence: 1 }));
@@ -585,7 +618,9 @@ describe("QueueTray", () => {
       root.render(<QueueTray threadId="thread-pr-q" />);
     });
 
+    expect(selectQueueHeadAction(useCockpitStore.getState(), projection)).toBeNull();
     expect(container.textContent).toContain("#2775: checks failed");
+    expect(container.querySelector("kbd")).toBeNull();
     expect(container.textContent).not.toContain("Update on pull request #2775");
     expect(container.querySelector(`span[title]`)?.getAttribute("title")).toBe(fullText);
     expect(container.querySelector('button[aria-label="Move queued message up"]')).toBeNull();

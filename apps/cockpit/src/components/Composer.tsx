@@ -56,6 +56,8 @@ import {
 } from "../state/boardFeedbackRouting.ts";
 import {
   clipboardFiles,
+  hasBlockingModal,
+  newClientId,
   IS_MAC,
   isImeKeyEvent,
   parseBuiltinSlashCommand,
@@ -67,6 +69,7 @@ import { useCockpitStore, type PendingDraftUpload } from "../state/cockpitStore.
 import {
   ACTION_LABEL,
   activeMessageAction,
+  selectQueueHeadAction,
   stopStatus as selectStopStatus,
 } from "../state/composerDispatch.ts";
 import { selectThreadFleet } from "../state/fleetReducer.ts";
@@ -1319,14 +1322,14 @@ export const Composer = memo(function Composer({
     ),
   );
 
-  const { streaming, waiting, startedAt, stopStatus, activeAction } = useCockpitStore(
+  const { activeRunId, waiting, startedAt, stopStatus, activeAction } = useCockpitStore(
     useShallow((state) => {
       const projection = rootSession(state, threadId).projection;
       const run =
         hasActiveRun && projection?.thread.id === threadId ? selectActiveRun(projection) : null;
       const stopStatus = selectStopStatus(state, projection, run);
       return {
-        streaming: run !== null,
+        activeRunId: run?.id ?? null,
         waiting: run?.status === "waiting",
         startedAt: run?.startedAt ?? run?.requestedAt ?? null,
         stopStatus,
@@ -1918,8 +1921,54 @@ export const Composer = memo(function Composer({
     }
   };
 
+  const sendQueueHead = async (textarea: HTMLTextAreaElement) => {
+    const state = useCockpitStore.getState();
+    if (
+      threadId === null ||
+      threadId !== draftKey ||
+      state.activeThreadId !== threadId ||
+      !canSubmit ||
+      submitting ||
+      resuming ||
+      isDragOver ||
+      inspectedRoster ||
+      textarea.value.trim() ||
+      hasBlockingModal(state) ||
+      state.navOverlayOpen ||
+      textarea.ownerDocument.querySelector(
+        '[aria-modal="true"], [data-model-picker-popover], [data-model-trigger][aria-expanded="true"]',
+      ) ||
+      shellRef.current?.querySelector('[role="menu"], [role="dialog"]') ||
+      shellRef.current?.parentElement?.querySelector("[data-queue-shortcut-blocked]")
+    )
+      return;
+    const projection = rootSession(state, threadId).projection;
+    if (
+      !projection ||
+      projection.thread.id !== threadId ||
+      (activeRunId !== null) !== hasActiveRun ||
+      (selectActiveRun(projection)?.id ?? null) !== activeRunId
+    )
+      return;
+    const command = selectQueueHeadAction(state, projection);
+    if (!command || !beginDraftSubmission(draftKey)) return;
+    setSubmitting(true);
+    setComposerError(null);
+    try {
+      await state.dispatchCommand({ ...command, commandId: newClientId("cmd") });
+    } catch (error) {
+      setComposerError({
+        kind: "raw",
+        message: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      endDraftSubmission(draftKey);
+      setSubmitting(false);
+    }
+  };
+
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (isImeKeyEvent(event)) return;
+    if (event.defaultPrevented || isComposing || isImeKeyEvent(event)) return;
 
     if (event.key === "Escape" && inspectedRoster !== null && !showSlashMenu && !showRosterMenu) {
       event.preventDefault();
@@ -1962,6 +2011,14 @@ export const Composer = memo(function Composer({
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       if (hasBlockingAttachments || hasBlockingDraftUploads(draftKey)) return;
+      if (
+        !hasDraftContent &&
+        !event.altKey &&
+        (event.ctrlKey ? !event.metaKey : IS_MAC && event.metaKey)
+      ) {
+        if (!event.repeat) void sendQueueHead(event.currentTarget);
+        return;
+      }
       const intent = resolveComposerSendIntent({
         activeAction: hasActiveRun ? activeAction : null,
         ctrlOrMeta: event.ctrlKey || event.metaKey,
@@ -2256,7 +2313,7 @@ export const Composer = memo(function Composer({
         <div
           ref={cardRef}
           data-composer-card="true"
-          data-streaming={streaming ? "true" : undefined}
+          data-streaming={activeRunId !== null ? "true" : undefined}
           data-drag-over={isDragOver ? "true" : undefined}
           data-ultrathink={ultrathinkEnabled ? "true" : undefined}
           data-interaction-mode={interactionMode === "plan" ? "plan" : undefined}

@@ -1,12 +1,14 @@
 import type {
+  WireChatAttachment,
   WireModelSelection,
+  WireOrchestrationV2Notification,
   WireOrchestrationV2ErrorTurnItem,
   WireOrchestrationV2Run,
   WireOrchestrationV2ThreadProjection,
   WireProviderStatus,
   WirePublicMessageDispatchCommand,
 } from "@hobotnica/contracts/cockpitWireTypes";
-import { selectActiveRun } from "./threadSync.ts";
+import { hasPendingOperatorActions, selectActiveRun, selectQueuedRuns } from "./threadSync.ts";
 import type { CockpitStoreState } from "./store/types.ts";
 import { isSlashCommand } from "@hobotnica/shared/composerTrigger";
 import type { ActiveMessageAction } from "./cockpitHelpers.ts";
@@ -184,6 +186,127 @@ export function activeMessageAction(
   )
     return "steer";
   return turns.supportsInterrupt && turns.supportsSteeringByInterruptRestart ? "restart" : "queue";
+}
+
+interface ResolvedQueuedMessage {
+  readonly text: string;
+  readonly notification?: WireOrchestrationV2Notification | undefined;
+  readonly automatic?: boolean;
+  readonly followsThreadSelection?: boolean | undefined;
+  readonly attachments: ReadonlyArray<WireChatAttachment>;
+}
+
+export function resolveQueuedMessage(
+  projection: WireOrchestrationV2ThreadProjection,
+  run: WireOrchestrationV2Run,
+): ResolvedQueuedMessage {
+  const msg = projection.messages.find((entry) => entry.id === run.userMessageId);
+  if (msg) {
+    return {
+      text: msg.text,
+      notification: msg.notification,
+      automatic:
+        msg.role !== "user" ||
+        msg.threadId !== run.threadId ||
+        msg.idleCompaction !== undefined ||
+        msg.notification !== undefined ||
+        msg.delegatedCompletion !== undefined,
+      followsThreadSelection: msg.followsThreadSelection,
+      attachments: msg.attachments,
+    };
+  }
+  const item = projection.turnItems.find(
+    (entry) => entry.type === "user_message" && entry.messageId === run.userMessageId,
+  );
+  if (item && item.type === "user_message") {
+    return {
+      text: item.text,
+      automatic:
+        item.threadId !== run.threadId ||
+        item.createdBy !== "user" ||
+        item.textOmitted === true ||
+        item.idleCompaction !== undefined,
+      attachments: item.attachments,
+    };
+  }
+  return { text: "", attachments: [], automatic: true };
+}
+
+export function queueDraftEmpty(state: CockpitStoreState, draftKey: string) {
+  const draft = state.draftsByThreadId[draftKey];
+  return (
+    !draft?.text.trim() &&
+    !draft?.attachments.length &&
+    !state.pendingUploadsByDraftKey[draftKey]?.length &&
+    state.voiceBusyDraftKey === null &&
+    !state.freshContextByThreadId.has(draftKey)
+  );
+}
+
+export function queueActionsBlocked(
+  state: CockpitStoreState,
+  projection: WireOrchestrationV2ThreadProjection,
+  activeRun: WireOrchestrationV2Run | null,
+) {
+  const thread = projection.thread;
+  return (
+    thread.archivedAt !== null ||
+    thread.deletedAt !== null ||
+    state.serverConfig.config?.drainState?.draining === true ||
+    state.resumingThreads.has(thread.id) ||
+    state.shell.threadsById[thread.id]?.pendingRuntimeRequest != null ||
+    hasPendingOperatorActions(projection) ||
+    stopStatus(state, projection, activeRun) !== null
+  );
+}
+
+export function queuedMessageAction(
+  projection: WireOrchestrationV2ThreadProjection,
+  activeRun: WireOrchestrationV2Run | null,
+  run: WireOrchestrationV2Run,
+  queued: ResolvedQueuedMessage,
+): "start" | Exclude<ActiveMessageAction, "queue"> | null {
+  if (queued.automatic || run.drainHeld || run.threadId !== projection.thread.id) return null;
+  if (!activeRun) return "start";
+  const action = activeMessageAction(projection, activeRun, {
+    ...queued,
+    freshContext: run.freshContext,
+    outputSchema: run.outputSchema,
+    modelSelection: queued.followsThreadSelection
+      ? projection.thread.modelSelection
+      : run.modelSelection,
+  });
+  return action === "queue" ? null : action;
+}
+
+export function queueCommand(
+  threadId: string,
+  runId: string,
+  activeRun: WireOrchestrationV2Run | null,
+) {
+  return activeRun
+    ? ({
+        type: "queued-message.promote-to-steer",
+        threadId,
+        queuedRunId: runId,
+        targetRunId: activeRun.id,
+      } as const)
+    : ({ type: "queued-run.start", threadId, runId } as const);
+}
+
+export function selectQueueHeadAction(
+  state: CockpitStoreState,
+  projection: WireOrchestrationV2ThreadProjection,
+) {
+  if (!queueDraftEmpty(state, projection.thread.id)) return null;
+  const head = selectQueuedRuns(projection)[0];
+  if (!head) return null;
+  const activeRun = selectActiveRun(projection);
+  if (queueActionsBlocked(state, projection, activeRun)) return null;
+  const queued = resolveQueuedMessage(projection, head);
+  return queuedMessageAction(projection, activeRun, head, queued) === null
+    ? null
+    : queueCommand(projection.thread.id, head.id, activeRun);
 }
 
 export function deliveryReceipt(

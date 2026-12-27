@@ -159,8 +159,8 @@ export default {
   "Pin active subagent to Compare": "Закачи активног подагента у Упореди",
   "Jump to oldest Needs You item": "Иди на најстарији захтев који чека на вас",
   "Send message (or Queue while active)": "Пошаљи поруку (или стави у ред док ради)",
-  "Steer, Interrupt & restart, or Queue as shown (Send when idle)":
-    "Усмери, прекини и поново покрени или стави у ред, како је приказано (пошаљи када мирује)",
+  "Steer, Interrupt & restart, or Queue as shown (Send when idle). With an empty draft, send the first queued message if available.":
+    "Усмери, прекини и поново покрени или стави у ред, како је приказано (пошаљи када мирује). Ако је нацрт празан, пошаљи прву поруку из реда ако је доступна.",
   "Open a palette thread beside this one, or insert a newline in the composer":
     "Отвори нит из палете поред ове или убаци нови ред у поље за поруку",
   "Close active modal, popover, or panel": "Затвори активни модални прозор, облачић или панел",

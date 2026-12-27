@@ -33,9 +33,11 @@ Open **Settings → Keybindings** with `Ctrl+S` for the in-app reference. The fi
 | `Ctrl+PageDown`  | Switch to the next open split pane (keeps composer or timeline focus)                             |
 | `Alt+Up/Down`    | Step between prompts in the active conversation timeline                                          |
 | `Enter`          | Send a message or queue it while a run is active                                                  |
-| `Ctrl+Enter`     | Steer, interrupt and restart, or queue as shown in the composer. Send when idle                   |
+| `Ctrl+Enter`     | Send or steer the draft as shown. With an empty draft, send the first queued message if available |
 | `Shift+Enter`    | Insert a newline in the composer or open a palette thread beside the current one                  |
 | `Esc`            | Dismiss the topmost dialog, popover, fan or drawer, return to chat, or exit Focus                 |
+
+In the composer, `Ctrl+Enter` (`Cmd+Enter` on macOS) sends a draft when idle. During a run it uses **Steer**, **Interrupt & restart**, or **Queue** as shown. With no text or attachments, it uses the first queued message’s **Start**, **Steer**, or **Interrupt & restart** action. A blocked message stays first. The shortcut never skips ahead.
 
 The Model Picker has priority over view shortcuts. Close it with `Escape` to use the number row for navigation again. In a browser, some shortcuts may be reserved for tabs or other browser commands.
 
