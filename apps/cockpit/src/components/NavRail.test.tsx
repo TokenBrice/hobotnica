@@ -16,6 +16,7 @@ import { closeContextMenu, useContextMenuState } from "../state/contextMenu.ts";
 import { applyOlderSettledThreadsPage, createInitialShellState } from "../state/shellReducer.ts";
 import { CommandPalette } from "./CommandPalette.tsx";
 import { ContextMenu } from "./ContextMenu.tsx";
+import * as cardParts from "./ThreadCardParts.tsx";
 import { NavRail } from "./NavRail.tsx";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
 import { checkpoint } from "../state/threadReading.ts";
@@ -190,6 +191,47 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
   afterEach(() => {
     closeContextMenu();
     resetClaudeVillePortraitCacheForTest();
+  });
+
+  it("renders only the streaming row and the two rows switching selection", () => {
+    const a = makeNavThread("a", "p");
+    const b = makeNavThread("b", "p");
+    const c = makeNavThread("c", "p");
+    const shell = { ...createInitialShellState(), threadsById: { a, b, c } };
+    const worker = makeTelemetryEntry({ key: "worker", owningThreadId: "c", subagentId: "worker" });
+    const provider = makeProvider();
+    useCockpitStore.setState({
+      shell,
+      activeThreadId: "a",
+      providers: [provider],
+      subagentTelemetryByKey: { worker },
+    });
+    const body = vi.spyOn(cardParts, "ThreadCardBody");
+    const rendered = () => body.mock.calls.map(([props]) => props.thread.id).sort();
+    try {
+      act(() => {
+        root.render(
+          <NavRail searchInputRef={createRef<HTMLInputElement>()} onStartDraft={vi.fn()} />,
+        );
+      });
+      expect(rendered()).toEqual(["a", "b", "c"]);
+      body.mockClear();
+      act(() => {
+        useCockpitStore.setState({
+          shell: { ...shell, threadsById: { a: { ...a, updatedAt: T2, status: "running" }, b, c } },
+          providers: [{ ...provider, checkedAt: T2 }],
+          subagentTelemetryByKey: { worker: { ...worker, latestSnippet: "New activity" } },
+        });
+      });
+      expect(rendered()).toEqual(["a"]);
+      body.mockClear();
+      act(() => {
+        useCockpitStore.setState({ activeThreadId: "b", lastVisitedAtByThreadId: { b: T3 } });
+      });
+      expect(rendered()).toEqual(["a", "b"]);
+    } finally {
+      body.mockRestore();
+    }
   });
 
   it("renders flat statically ordered active threads without jumping on updatedAt bumps", () => {

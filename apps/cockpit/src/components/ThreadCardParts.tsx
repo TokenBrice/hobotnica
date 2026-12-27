@@ -1,18 +1,17 @@
 import type {
   WireOrchestrationProjectShell,
   WireOrchestrationV2ThreadShell,
-  WireProviderStatus,
   WireThreadPullRequestLink,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { GitBranch, GitPullRequest } from "lucide-react";
 import {
   memo,
+  useMemo,
   type CSSProperties,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
-import { useShallow } from "zustand/react/shallow";
 
 import "../styles/nav-rail.css";
 import { useT, type Translator } from "../i18n/index.ts";
@@ -21,11 +20,12 @@ import { formatRelativeAge } from "../state/cockpitHelpers.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import type { ConstellationSystem } from "../state/constellationSelectors.ts";
 import { useSharedClock } from "../state/elapsedTimer.ts";
+import type { AgentTone } from "../state/navSelectors.ts";
 import { getOptionValue, resolveProviderIdentityMeta } from "../state/providerOptions.ts";
 import { resolvePrimaryPullRequest, type ThreadCardStatus } from "../state/shellReducer.ts";
 import { AgentPortrait } from "./AgentPortrait.tsx";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
-import { selectNavPlanReadoutOrEmpty, type NavPlanReadout } from "./navThreadPlan.ts";
+import { createNavPlanSelector, type NavPlanReadout } from "./navThreadPlan.ts";
 import { ProjectFavicon } from "./ProjectFavicon.tsx";
 import { ProviderIcon, resolveProviderIconKey } from "./ProviderIcons.tsx";
 
@@ -33,24 +33,13 @@ const MINUTE_TICK_MS = 60_000;
 // Seams stop reading as steps past this count; the trace then draws as one continuous run.
 const PLAN_TRACE_MAX_SEAMS = 24;
 
-export type AgentTone = "approval" | "input" | "working";
 export type ThreadTone = "needs" | "input" | "failed" | "working" | "done";
 
 export function useNowMinute(): number {
   return useSharedClock(true, MINUTE_TICK_MS);
 }
 
-export function buildProviderDriverByInstanceId(
-  providers: ReadonlyArray<Pick<WireProviderStatus, "instanceId" | "driver">>,
-): ReadonlyMap<string, string> {
-  const map = new Map<string, string>();
-  for (const provider of providers) {
-    if (provider.driver) {
-      map.set(provider.instanceId, provider.driver);
-    }
-  }
-  return map;
-}
+export { buildProviderDriverByInstanceId } from "../state/navSelectors.ts";
 
 const PORTRAIT_EFFORT_OPTION_IDS: ReadonlyArray<string> = [
   "effort",
@@ -217,10 +206,8 @@ function isEmphasizedThreadStatus(status: ThreadCardStatus): boolean {
 }
 
 export function useThreadPlanReadout(threadId: string): NavPlanReadout | null {
-  const readout = useCockpitStore(
-    useShallow((state) => selectNavPlanReadoutOrEmpty(state, threadId)),
-  );
-  return readout.total > 0 ? readout : null;
+  const selectPlan = useMemo(() => createNavPlanSelector(threadId), [threadId]);
+  return useCockpitStore(selectPlan);
 }
 
 function describePlanState(plan: NavPlanReadout, t: Translator): string {

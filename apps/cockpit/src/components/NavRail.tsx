@@ -36,6 +36,14 @@ import {
   type RefObject,
 } from "react";
 
+import { useShallow } from "zustand/react/shallow";
+import {
+  createNavThreadsSelector,
+  createNavTelemetrySelector,
+  createNavProviderSelector,
+  type TelemetryChildSummary,
+  type AgentTone,
+} from "../state/navSelectors.ts";
 import { getT, useT, type Translator } from "../i18n/index.ts";
 import { resolveThreadAttention } from "../state/attentionInbox.ts";
 import { useClaudeVillePortraitStatus } from "../state/claudevillePortraitCache.ts";
@@ -79,7 +87,6 @@ import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 import { ProjectFavicon } from "./ProjectFavicon.tsx";
 import { ProviderIcon } from "./ProviderIcons.tsx";
 import {
-  buildProviderDriverByInstanceId,
   extractPortraitEffort,
   resolvePortraitProviderDriver,
   resolveThreadTone,
@@ -88,7 +95,6 @@ import {
   ThreadPlanTrace,
   useNowMinute,
   useThreadPlanReadout,
-  type AgentTone,
 } from "./ThreadCardParts.tsx";
 
 const ProjectSwitcher = retryableLazy(() =>
@@ -107,13 +113,6 @@ const DRAG_AUTOSCROLL_EDGE_PX = 36;
 const DRAG_AUTOSCROLL_MAX_PX = 10;
 const SPINE_MAX_RETICLES = 12;
 const NAV_GROUP_BY_PROJECT_KEY = "hobotnica.cockpit.v1.navGroupByProject";
-const ACTIVE_TELEMETRY_PHASES = new Set([
-  "starting",
-  "thinking",
-  "tool_running",
-  "awaiting_approval",
-]);
-
 function readGroupByProjectPref(): boolean {
   try {
     return globalThis.window?.localStorage?.getItem(NAV_GROUP_BY_PROJECT_KEY) === "1";
@@ -211,12 +210,6 @@ interface ProjectSectorGroup {
   readonly project: WireOrchestrationProjectShell | null;
   readonly items: ReadonlyArray<FlatNavThreadSummary>;
   readonly aggregateTone: SectorPipTone | null;
-}
-
-interface TelemetryChildSummary {
-  readonly activeCount: number;
-  readonly needsApproval: boolean;
-  readonly needsInput: boolean;
 }
 
 interface RemoteNavSearchRow {
@@ -786,7 +779,7 @@ const ThreadCard = memo(function ThreadCard({
   );
 });
 
-function SettledThreadRow({
+const SettledThreadRow = memo(function SettledThreadRow({
   summary,
   nowMs,
   showPortrait,
@@ -955,7 +948,7 @@ function SettledThreadRow({
       />
     </div>
   );
-}
+});
 
 function withOpenBesideItem(
   payload: ContextMenuPayload,
@@ -992,8 +985,10 @@ export const NavRail = memo(function NavRail({
 }: NavRailProps) {
   const t = useT("navigation");
   const isSpine = collapsed && !isOverlay;
-  const shell = useCockpitStore((state) => state.shell);
-  const providers = useCockpitStore((state) => state.providers);
+  const projectsById = useCockpitStore((state) => state.shell.projectsById);
+  const synchronized = useCockpitStore((state) => state.shell.synchronized);
+  const olderSettledLoading = useCockpitStore((state) => state.shell.olderSettledLoading);
+  const providerDriverByInstanceId = useCockpitStore(useMemo(createNavProviderSelector, []));
   const workspaceOrder = useCockpitStore((state) => state.workspace.order);
   const paneChoice = useCockpitStore((state) => (choosingPane ? state.workspace : null));
   const activeThreadId = useCockpitStore((state) => state.activeThreadId);
@@ -1002,7 +997,7 @@ export const NavRail = memo(function NavRail({
     return thread && isThreadSettled(thread) ? thread : null;
   });
   const selectedProjectFilterId = useCockpitStore((state) => state.selectedProjectFilterId);
-  const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
+  const telemetryByRootThreadId = useCockpitStore(useMemo(createNavTelemetrySelector, []));
   const pendingGitHobotnicaDrafts = useCockpitStore((state) => state.pendingGitHobotnicaDrafts);
   const lastVisitedAtByThreadId = useCockpitStore((state) => state.lastVisitedAtByThreadId);
   const settledShelfExpanded = useCockpitStore(
@@ -1082,7 +1077,7 @@ export const NavRail = memo(function NavRail({
 
   const projects = useMemo<ReadonlyArray<WireOrchestrationProjectShell>>(
     () =>
-      Object.values(shell.projectsById)
+      Object.values(projectsById)
         .filter((project) => project.archivedAt == null)
         .toSorted((left, right) => {
           const leftPinned = left.pinnedAt != null ? 1 : 0;
@@ -1090,7 +1085,7 @@ export const NavRail = memo(function NavRail({
           if (leftPinned !== rightPinned) return rightPinned - leftPinned;
           return left.title.localeCompare(right.title);
         }),
-    [shell.projectsById],
+    [projectsById],
   );
 
   const scopedProject = useMemo(
@@ -1102,90 +1097,37 @@ export const NavRail = memo(function NavRail({
   );
   const effectiveSelectedProjectId = scopedProject?.id ?? null;
 
-  const activeOrderKeyOverrides = useMemo<Readonly<Record<string, string>> | undefined>(() => {
-    const entries = Object.entries(pendingOrderOverrides);
-    if (entries.length === 0) return undefined;
-    const next: Record<string, string> = {};
-    let hasAny = false;
-    for (const [threadId, entry] of entries) {
-      const thread = shell.threadsById[threadId];
-      if (!thread) continue;
-      const currentKey = thread.activeOrderKey || null;
-      if (entry.settled && (currentKey === entry.orderKey || currentKey !== entry.previousKey)) {
-        continue;
+  const activeOrderKeyOverrides = useCockpitStore(
+    useShallow((state) => {
+      const entries = Object.entries(pendingOrderOverrides);
+      if (entries.length === 0) return undefined;
+      const next: Record<string, string> = {};
+      let hasAny = false;
+      for (const [threadId, entry] of entries) {
+        const thread = state.shell.threadsById[threadId];
+        if (!thread) continue;
+        const currentKey = thread.activeOrderKey || null;
+        if (entry.settled && (currentKey === entry.orderKey || currentKey !== entry.previousKey)) {
+          continue;
+        }
+        next[threadId] = entry.orderKey;
+        hasAny = true;
       }
-      next[threadId] = entry.orderKey;
-      hasAny = true;
-    }
-    return hasAny ? next : undefined;
-  }, [pendingOrderOverrides, shell.threadsById]);
+      return hasAny ? next : undefined;
+    }),
+  );
 
-  const flatThreads = useMemo(
+  const selectThreads = useMemo(
     () =>
-      selectFlatNavThreads(shell, {
+      createNavThreadsSelector({
         projectFilterId: effectiveSelectedProjectId,
         query,
         ...(activeOrderKeyOverrides ? { orderKeyOverrides: activeOrderKeyOverrides } : {}),
       }),
-    [activeOrderKeyOverrides, effectiveSelectedProjectId, query, shell],
+    [activeOrderKeyOverrides, effectiveSelectedProjectId, query],
   );
+  const flatThreads = useCockpitStore(selectThreads);
   const showProjectSectors = groupByProject && scopedProject === null;
-
-  const telemetryByRootThreadId = useMemo(() => {
-    const dedupedByRoot = new Map<
-      string,
-      Map<string, { readonly updatedAtMs: number; readonly tone: AgentTone }>
-    >();
-
-    const recordForRoot = (
-      rootId: string,
-      canonicalKey: string,
-      updatedAtMs: number,
-      tone: AgentTone,
-    ) => {
-      let bucket = dedupedByRoot.get(rootId);
-      if (bucket === undefined) {
-        bucket = new Map();
-        dedupedByRoot.set(rootId, bucket);
-      }
-      const existing = bucket.get(canonicalKey);
-      if (existing === undefined || updatedAtMs >= existing.updatedAtMs) {
-        bucket.set(canonicalKey, { updatedAtMs, tone });
-      }
-    };
-
-    for (const entry of Object.values(subagentTelemetryByKey)) {
-      if (entry.origin === "root") continue;
-      if (!ACTIVE_TELEMETRY_PHASES.has(entry.phase)) continue;
-      const canonicalKey = entry.childThreadId ?? entry.subagentId;
-      const operatorActions = entry.pendingActions.filter((action) => action.audience !== "parent");
-      const needsApproval =
-        entry.pendingActions.length > 0
-          ? operatorActions.some((action) => action.kind !== "question")
-          : entry.phase === "awaiting_approval";
-      const tone: AgentTone = needsApproval
-        ? "approval"
-        : operatorActions.length > 0
-          ? "input"
-          : "working";
-      recordForRoot(entry.owningThreadId, canonicalKey, entry.updatedAtMs, tone);
-      if (entry.parentThreadId && entry.parentThreadId !== entry.owningThreadId) {
-        recordForRoot(entry.parentThreadId, canonicalKey, entry.updatedAtMs, tone);
-      }
-    }
-
-    const result = new Map<string, TelemetryChildSummary>();
-    for (const [rootId, bucket] of dedupedByRoot) {
-      let needsApproval = false;
-      let needsInput = false;
-      for (const child of bucket.values()) {
-        if (child.tone === "approval") needsApproval = true;
-        if (child.tone === "input") needsInput = true;
-      }
-      result.set(rootId, { activeCount: bucket.size, needsApproval, needsInput });
-    }
-    return result;
-  }, [subagentTelemetryByKey]);
 
   const projectSectors = useMemo<ReadonlyArray<ProjectSectorGroup>>(() => {
     if (!showProjectSectors) return [];
@@ -1273,11 +1215,6 @@ export const NavRail = memo(function NavRail({
     showProjectSectors,
     projectSectors,
   });
-
-  const providerDriverByInstanceId = useMemo(
-    () => buildProviderDriverByInstanceId(providers),
-    [providers],
-  );
 
   const handleSelectThread = useCallback(
     (threadId: string) => {
@@ -1826,7 +1763,7 @@ export const NavRail = memo(function NavRail({
     ) {
       return null;
     }
-    const project = shell.projectsById[activeProjectionThread.projectId] ?? null;
+    const project = projectsById[activeProjectionThread.projectId] ?? null;
     if (project?.archivedAt != null) return null;
     const summary = createSettledNavSummaryFromAppThread(activeProjectionThread, project);
     return matchesFlatNavQuery(summary, normalizedQueryLower) ? summary : null;
@@ -1836,7 +1773,7 @@ export const NavRail = memo(function NavRail({
     effectiveSelectedProjectId,
     flatThreads.settled,
     normalizedQueryLower,
-    shell.projectsById,
+    projectsById,
   ]);
 
   const settledRows = useMemo(
@@ -1855,22 +1792,31 @@ export const NavRail = memo(function NavRail({
     [activeThreadId, settledRows],
   );
 
+  const searchThreads = useCockpitStore(
+    useShallow((state) => {
+      if (!activeRemoteSearch) return null;
+      const { threadsById, archivedThreadsById } = state.shell;
+      const matches = new Map<string, WireOrchestrationV2ThreadShell | null>();
+      for (const { threadId } of activeRemoteSearch.matches) {
+        matches.set(threadId, threadsById[threadId] ?? null);
+      }
+      for (const thread of activeRemoteSearch.threads ?? []) matches.set(thread.id, thread);
+      for (const id of matches.keys()) {
+        if (id in archivedThreadsById) matches.delete(id);
+      }
+      return matches;
+    }),
+  );
   const { active: remoteActiveSearchRows, settled: remoteSettledSearchRows } = useMemo<{
     readonly active: ReadonlyArray<RemoteNavSearchRow>;
     readonly settled: ReadonlyArray<RemoteNavSearchRow>;
   }>(() => {
     const data = activeRemoteSearch;
-    if (data === null) return { active: [], settled: [] };
+    if (data === null || !searchThreads) return { active: [], settled: [] };
 
-    const { archivedThreadsById, projectsById, threadsById } = shell;
     const localIds = new Set<string>();
     for (const entry of flatThreads.active) localIds.add(entry.thread.id);
     for (const entry of settledRows) localIds.add(entry.thread.id);
-
-    const remoteThreadsById = new Map<string, WireOrchestrationV2ThreadShell>();
-    for (const remoteThread of data.threads ?? []) {
-      remoteThreadsById.set(remoteThread.id, remoteThread);
-    }
 
     const seen = new Set<string>();
     const activeRows: RemoteNavSearchRow[] = [];
@@ -1883,7 +1829,7 @@ export const NavRail = memo(function NavRail({
     ) => {
       if (knownThread === null) return;
       const threadId = knownThread.id;
-      if (seen.has(threadId) || localIds.has(threadId) || threadId in archivedThreadsById) {
+      if (seen.has(threadId) || localIds.has(threadId)) {
         return;
       }
       if (!isListedOrchestratorThread(knownThread)) return;
@@ -1913,17 +1859,28 @@ export const NavRail = memo(function NavRail({
     };
 
     for (const match of data.matches) {
-      const knownThread =
-        remoteThreadsById.get(match.threadId) ?? threadsById[match.threadId] ?? null;
+      const knownThread = searchThreads.get(match.threadId) ?? null;
       tryPush(knownThread, match.snippet || null, match.messageCreatedAt ?? null);
     }
 
     for (const remoteThread of data.threads ?? []) {
-      tryPush(remoteThread, null, remoteThread.settledAt ?? remoteThread.updatedAt);
+      tryPush(
+        searchThreads.get(remoteThread.id) ?? null,
+        null,
+        remoteThread.settledAt ?? remoteThread.updatedAt,
+      );
     }
 
     return { active: activeRows, settled: settledRemoteRows };
-  }, [activeRemoteSearch, effectiveSelectedProjectId, flatThreads, settledRows, shell, t]);
+  }, [
+    activeRemoteSearch,
+    effectiveSelectedProjectId,
+    flatThreads,
+    settledRows,
+    projectsById,
+    searchThreads,
+    t,
+  ]);
 
   const hasVisibleActiveThreads =
     flatThreads.active.length > 0 || remoteActiveSearchRows.length > 0;
@@ -1941,15 +1898,13 @@ export const NavRail = memo(function NavRail({
     normalizedQuery.length > 0
       ? settledRows.length + remoteSettledSearchRows.length
       : flatThreads.settledTotalCount;
-  const scopeOlderSettledCursor = selectOlderSettledCursorForScope(
-    shell,
-    effectiveSelectedProjectId,
+  const canLoadMoreSettled = useCockpitStore(
+    ({ shell }) =>
+      selectOlderSettledCursorForScope(shell, effectiveSelectedProjectId) !== null &&
+      (shell.olderSettled === null ||
+        shell.olderSettled.counts.length === 0 ||
+        flatThreads.unloadedSettledCount > 0),
   );
-  const canLoadMoreSettled =
-    scopeOlderSettledCursor !== null &&
-    (shell.olderSettled === null ||
-      shell.olderSettled.counts.length === 0 ||
-      flatThreads.unloadedSettledCount > 0);
 
   const firstVisibleActiveThreadId = showProjectSectors
     ? (projectSectors.find((sector) => collapsedSectors[sector.key] !== true)?.items[0]?.thread
@@ -2367,7 +2322,7 @@ export const NavRail = memo(function NavRail({
             {searchError ? t("Search failed. Retry") : t("Search incomplete. Continue search")}
           </button>
         ) : null}
-        {!shell.synchronized &&
+        {!synchronized &&
         !hasVisibleActiveThreads &&
         settledRows.length === 0 &&
         remoteSettledSearchRows.length === 0 ? (
@@ -2518,7 +2473,7 @@ export const NavRail = memo(function NavRail({
             {isSettledShelfOpen && normalizedQuery.length === 0 && canLoadMoreSettled ? (
               <button
                 type="button"
-                disabled={shell.olderSettledLoading}
+                disabled={olderSettledLoading}
                 onClick={() => {
                   void (
                     effectiveSelectedProjectId !== null
@@ -2528,7 +2483,7 @@ export const NavRail = memo(function NavRail({
                 }}
                 className="mt-1 flex h-7 w-full cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-xs text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-default disabled:opacity-50"
               >
-                {shell.olderSettledLoading ? t("Loading...") : t("Show 25 more")}
+                {olderSettledLoading ? t("Loading...") : t("Show 25 more")}
               </button>
             ) : null}
           </div>

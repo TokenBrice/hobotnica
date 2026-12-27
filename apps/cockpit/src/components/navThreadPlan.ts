@@ -1,5 +1,6 @@
 import type { WireOrchestrationV2ThreadProjection } from "@hobotnica/contracts/cockpitWireTypes";
 
+import { shallow } from "zustand/vanilla/shallow";
 import { rootSession } from "../state/chatWorkspace.ts";
 import type { CockpitStoreState } from "../state/store/types.ts";
 import { selectVisibleStickyTodoPlan, type StickyTodoPlan } from "../state/threadSync.ts";
@@ -85,4 +86,13 @@ const NO_PLAN = {
 /** Shallow-comparable selector result: `total === 0` means no visible plan. */
 export function selectNavPlanReadoutOrEmpty(state: PlanSessions, threadId: string): NavPlanReadout {
   return selectNavPlanReadout(state, threadId) ?? NO_PLAN;
+}
+
+export function createNavPlanSelector(threadId: string) {
+  let last: NavPlanReadout = NO_PLAN;
+  return (state: PlanSessions) => {
+    const next = selectNavPlanReadoutOrEmpty(state, threadId);
+    if (!shallow(last, next)) last = next;
+    return last.total > 0 ? last : null;
+  };
 }
