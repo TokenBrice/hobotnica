@@ -319,9 +319,9 @@ export const makeMessageAdmission = (ctx: OrchestratorServices & OrchestratorCor
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
   ) {
     const projection = yield* projectionStore
-      .getThreadRecords(command.threadId, ["runs"])
+      .getThreadRecords(command.threadId, ["runs"], { runIds: [command.runId] })
       .pipe(mapDispatchError(command));
-    const run = projection.runs.find((candidate) => candidate.id === command.runId);
+    const run = projection.runs[0];
     if (run?.outputSchema === undefined) {
       return yield* reject(command, "invalid", `Run ${command.runId} was not asked for a result.`);
     }

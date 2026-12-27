@@ -32,4 +32,17 @@ export default Effect.gen(function* () {
       WHERE deleted_at IS NULL
         AND (CASE WHEN json_valid(payload_json) THEN json_type(payload_json, '$.issues[0]') END) IS NOT NULL
   `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS orchestration_v2_projection_runs_restart_continuation_idx
+      ON orchestration_v2_projection_runs(
+        thread_id, json_extract(payload_json, '$.restartContinuationOfRunId'), ordinal
+      )
+      WHERE json_valid(payload_json)
+        AND json_extract(payload_json, '$.restartContinuationOfRunId') IS NOT NULL
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS orchestration_v2_projection_provider_turns_running_idx
+      ON orchestration_v2_projection_provider_turns(thread_id, provider_thread_id, ordinal)
+      WHERE status = 'running'
+  `;
 });

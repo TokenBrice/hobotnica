@@ -280,6 +280,11 @@ it.effect("records an eventless refusal but accepts a repeat of the same run out
       }),
     );
     const runId = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!.id;
+    // Submitting the result must not decode unrelated runs.
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`INSERT INTO orchestration_v2_projection_runs
+      (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+      VALUES ('run:unrelated', ${threadId}, 0, 'codex', 'completed', '2026-01-01', '{}')`;
     const submit = {
       type: "run.output.submit",
       threadId,

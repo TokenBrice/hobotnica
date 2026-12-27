@@ -1119,7 +1119,17 @@ const make = Effect.gen(function* () {
     const afterSequence = yield* orchestrator
       .getThreadEventSequence(input.threadId)
       .pipe(Effect.mapError(loadError));
-    const target = yield* getProjectThreadRecords(input, ["runs"]);
+    // Output and delegated waits can be satisfied by an unrelated later run.
+    const readRuns = getProjectThreadRecords(
+      input,
+      ["runs"],
+      input.runId === undefined ||
+        input.untilOutput === true ||
+        input.untilDelegatedWorkSettled === true
+        ? undefined
+        : { runIds: [input.runId], includeRestartContinuations: true },
+    );
+    const target = yield* readRuns;
     const selectedRun =
       input.runId === undefined
         ? latestRun(target)
@@ -1191,6 +1201,7 @@ const make = Effect.gen(function* () {
       timedOut: !current.settled,
       ...(current.resultRun === undefined ? {} : { resultRun: current.resultRun }),
     });
+    const recheck = readRuns.pipe(Effect.flatMap(({ runs }) => evaluate(runs)));
     const initial = yield* evaluate(target.runs);
     if (initial.settled) return settledResult(initial);
 
@@ -1237,11 +1248,7 @@ const make = Effect.gen(function* () {
         Stream.switchMap((run) => Stream.fromEffect(orchestrator.awaitRestartContinuation(run))),
       ),
     ).pipe(
-      Stream.mapEffect(() =>
-        getProjectThreadRecords(input, ["runs"]).pipe(
-          Effect.flatMap((current) => evaluate(current.runs)),
-        ),
-      ),
+      Stream.mapEffect(() => recheck),
       Stream.filter((current) => current.settled),
       Stream.runHead,
       Effect.timeoutOption(Duration.millis(Math.max(1, input.timeoutMs))),
@@ -1251,7 +1258,7 @@ const make = Effect.gen(function* () {
     // The run may have reached a terminal status while the timeout was
     // winning the race; the final projection read decides what actually
     // happened, so only a still-active run counts as timed out.
-    return settledResult(yield* evaluate((yield* getProjectThreadRecords(input, ["runs"])).runs));
+    return settledResult(yield* recheck);
   });
 
   const settleAfterRun: ThreadManagementServiceShape["settleAfterRun"] = Effect.fn(
@@ -1649,8 +1656,15 @@ const make = Effect.gen(function* () {
         reason: "unavailable",
         ...(cause === undefined ? {} : { cause }),
       });
+    const { thread } = yield* orchestrator
+      .getThreadRecords(input.threadId, [])
+      .pipe(Effect.mapError(unavailable));
+    if (thread.activeProviderThreadId === null || thread.deletedAt !== null)
+      return yield* unavailable();
     const records = yield* orchestrator
-      .getThreadRecords(input.threadId, ["providerThreads"])
+      .getThreadRecords(input.threadId, ["providerThreads"], {
+        providerThreadIds: [thread.activeProviderThreadId],
+      })
       .pipe(Effect.mapError(unavailable));
     const providerThread = records.providerThreads.find(
       (candidate) =>

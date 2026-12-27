@@ -25,7 +25,7 @@ import {
 import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as ResourceCleanupService from "./ResourceCleanupService.ts";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
-import { isActiveRun } from "./CommandPolicy.ts";
+import { ACTIVE_RUN_STATUSES, isActiveRun } from "./CommandPolicy.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -555,29 +555,33 @@ export const layerExecutor: Layer.Layer<
                 ),
               );
           }
-          case "provider-turn.steer":
+          case "provider-turn.steer": {
+            const request = effect.request;
+            const readMessage = () =>
+              threads
+                .getThreadRecords(effect.threadId, ["messages"], {
+                  messageIds: [request.messageId],
+                })
+                .pipe(
+                  Effect.map(({ messages }) =>
+                    messages.find((row) => row.id === request.messageId),
+                  ),
+                );
             return providerTurnControl
               .steer({
                 threadId: effect.threadId,
-                providerSessionId: effect.request.providerSessionId,
-                providerThreadId: effect.request.providerThreadId,
-                providerTurnId: effect.request.providerTurnId,
-                messageId: effect.request.messageId,
-                ...(effect.request.modelSelection === undefined
+                providerSessionId: request.providerSessionId,
+                providerThreadId: request.providerThreadId,
+                providerTurnId: request.providerTurnId,
+                messageId: request.messageId,
+                ...(request.modelSelection === undefined
                   ? {}
-                  : { modelSelection: effect.request.modelSelection }),
+                  : { modelSelection: request.modelSelection }),
               })
               .pipe(
                 Effect.tap(() =>
                   Effect.gen(function* () {
-                    if (effect.request.type !== "provider-turn.steer") return;
-                    const messageId = effect.request.messageId;
-                    const projection = yield* threads.getThreadRecords(
-                      effect.threadId,
-                      ["messages", "runs"],
-                      { messageIds: [effect.request.messageId] },
-                    );
-                    const message = projection.messages.find((row) => row.id === messageId);
+                    const message = yield* readMessage();
                     if (message?.delegatedCompletion === undefined) return;
                     yield* threads.dispatch({
                       type: "notification.delivery.accept",
@@ -591,22 +595,14 @@ export const layerExecutor: Layer.Layer<
                   Effect.gen(function* () {
                     if (
                       !isProviderTurnControlError(error) ||
-                      (!error.turnCompleted &&
-                        !error.steerDeclined &&
-                        !error.stalePullRequestWatch) ||
-                      effect.request.type !== "provider-turn.steer"
+                      (!error.turnCompleted && !error.steerDeclined && !error.stalePullRequestWatch)
                     ) {
                       return yield* error;
                     }
-                    const projection = yield* threads.getThreadRecords(
-                      effect.threadId,
-                      ["messages", "runs"],
-                      { messageIds: [effect.request.messageId] },
-                    );
-                    const messageId = effect.request.messageId;
-                    const message = projection.messages.find((item) => item.id === messageId);
-                    const run = projection.runs.find((item) => item.id === message?.runId);
-                    if (message === undefined || run === undefined) return yield* error;
+                    const message = yield* readMessage();
+                    if (message?.runId == null) return yield* error;
+                    const run = yield* projectionStore.getRun(effect.threadId, message.runId);
+                    if (run === undefined) return yield* error;
                     // Notifications must be queued messages.
                     const queued =
                       message.delegatedCompletion !== undefined ||
@@ -620,10 +616,9 @@ export const layerExecutor: Layer.Layer<
                         threadId: effect.threadId,
                         messageId: message.id,
                         ...(error.steerDeclined ? { steerFollowUpOfRunId: run.id } : {}),
-                        ...(effect.request.steerFollowUpAfterRunOrdinal !== undefined
+                        ...(request.steerFollowUpAfterRunOrdinal !== undefined
                           ? {
-                              steerFollowUpAfterRunOrdinal:
-                                effect.request.steerFollowUpAfterRunOrdinal,
+                              steerFollowUpAfterRunOrdinal: request.steerFollowUpAfterRunOrdinal,
                             }
                           : error.stalePullRequestWatch
                             ? { steerFollowUpAfterRunOrdinal: run.ordinal }
@@ -634,8 +629,8 @@ export const layerExecutor: Layer.Layer<
                           : { suppressedRosterIds: message.suppressedRosterIds }),
                         ...(message.context ? { context: message.context } : {}),
                         attachments: message.attachments,
-                        ...(error.steerDeclined && effect.request.modelSelection !== undefined
-                          ? { modelSelection: effect.request.modelSelection }
+                        ...(error.steerDeclined && request.modelSelection !== undefined
+                          ? { modelSelection: request.modelSelection }
                           : message.delegatedCompletion === undefined
                             ? {}
                             : { modelSelection: run.modelSelection }),
@@ -681,11 +676,12 @@ export const layerExecutor: Layer.Layer<
                   (cause) =>
                     new OrchestrationEffectExecutionError({
                       effectId: effect.id,
-                      effectType: effect.request.type,
+                      effectType: request.type,
                       cause,
                     }),
                 ),
               );
+          }
           case "provider-turn.restart": {
             const request = effect.request;
             return providerTurnControl
@@ -959,7 +955,10 @@ export const layerExecutor: Layer.Layer<
           const request = effect.request;
           if (request.type !== "provider-turn.steer") return;
           yield* Effect.gen(function* () {
-            const { runs } = yield* projectionStore.getThreadRecords(effect.threadId, ["runs"]);
+            const { runs } = yield* projectionStore.getThreadRecords(effect.threadId, ["runs"], {
+              runStatuses: ACTIVE_RUN_STATUSES,
+              includeLatestExecutedRun: true,
+            });
             if (runs.some(isActiveRun)) return;
             const latestRun = latestExecutedRun(runs);
             if (latestRun === null) return;

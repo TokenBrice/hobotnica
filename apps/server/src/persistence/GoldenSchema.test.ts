@@ -742,6 +742,10 @@ describe("GoldenSchema", () => {
             omitSettledSubagents: true,
           },
         );
+        yield* projectionStore.getThreadRecords(threadId, ["runs"], {
+          runIds: [runCompletedId],
+          includeRestartContinuations: true,
+        });
         yield* projectionStore.getThreadRecords(threadId, ["messages"]);
         yield* projectionStore.getTurnStartContext(threadId, runCompletedId);
         yield* projectionStore.getRuntimeRecoveryProjection(threadId);

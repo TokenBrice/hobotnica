@@ -750,6 +750,42 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  it.effect("indexes existing restart continuations and running turns from migration 017", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 17 });
+      yield* sql`INSERT INTO orchestration_v2_projection_runs
+        (run_id, thread_id, ordinal, provider, status, requested_at, payload_json) VALUES
+        ('cut', 'thread', 1, 'codex', 'cancelled', '2026-01-01', '{"startedAt":"2026-01-01"}'),
+        ('next', 'thread', 2, 'codex', 'running', '2026-01-02', '{"restartContinuationOfRunId":"cut"}')`;
+      yield* sql`INSERT INTO orchestration_v2_projection_provider_turns
+        (provider_turn_id, thread_id, provider_thread_id, node_id, ordinal, status, payload_json) VALUES
+        ('old', 'thread', 'provider', 'one', 1, 'completed', '{}'),
+        ('live', 'thread', 'provider', 'two', 2, 'running', '{}')`;
+      assert.deepEqual(
+        yield* runMigrations({ toMigrationInclusive: 18 }),
+        migrationManifest.slice(17, 18),
+      );
+      assert.deepEqual(
+        yield* sql`
+          SELECT run_id FROM orchestration_v2_projection_runs
+            INDEXED BY orchestration_v2_projection_runs_restart_continuation_idx
+          WHERE thread_id = 'thread' AND json_valid(payload_json)
+            AND json_extract(payload_json, '$.restartContinuationOfRunId') = 'cut'
+        `,
+        [{ run_id: "next" }],
+      );
+      assert.deepEqual(
+        yield* sql`
+          SELECT provider_turn_id FROM orchestration_v2_projection_provider_turns
+            INDEXED BY orchestration_v2_projection_provider_turns_running_idx
+          WHERE thread_id = 'thread' AND status = 'running'
+        `,
+        [{ provider_turn_id: "live" }],
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("adds a single inactive drain row to a migration 005 database", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;

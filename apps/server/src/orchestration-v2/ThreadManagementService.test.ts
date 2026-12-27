@@ -419,6 +419,7 @@ it.effect("waitForThread follows a restart continuation instead of the cut run",
     const threadId = ThreadId.make("thread:thread-management:wait-restart");
     const runId = RunId.make("run:thread-management:wait-restart");
     const continuationId = RunId.make("run:thread-management:wait-restart:2");
+    const reads: unknown[] = [];
     const subscribed = yield* Deferred.make<void>();
     const events = yield* Queue.unbounded<OrchestrationV2StoredEvent>();
     let runs: Array<{
@@ -443,14 +444,14 @@ it.effect("waitForThread follows a restart continuation instead of the cut run",
                   Stream.concat(Stream.fromQueue(events)),
                 )
               : Stream.never,
-          getThreadRecords: () =>
-            Effect.sync(
-              () =>
-                ({
-                  thread: { id: threadId, projectId, deletedAt: null },
-                  runs,
-                }) as unknown as OrchestrationV2ThreadProjection,
-            ),
+          getThreadRecords: (_id, _fields, filter) =>
+            Effect.sync(() => {
+              reads.push(filter);
+              return {
+                thread: { id: threadId, projectId, deletedAt: null },
+                runs,
+              } as unknown as OrchestrationV2ThreadProjection;
+            }),
         }),
       ),
       Layer.provide(ServerSettings.layerTest()),
@@ -477,6 +478,10 @@ it.effect("waitForThread follows a restart continuation instead of the cut run",
     );
     const result = yield* Fiber.join(fiber);
 
+    expect(reads.length).toBeGreaterThanOrEqual(2);
+    for (const filter of reads) {
+      expect(filter).toEqual({ runIds: [runId], includeRestartContinuations: true });
+    }
     expect(result).toMatchObject({
       timedOut: false,
       run: { id: continuationId, status: "completed" },
@@ -810,20 +815,26 @@ it.effect("waitForThread settles delegated work on a thread rolled back past its
           restartContinuationPending: () => Effect.succeed(false),
           delegatedTaskResultPending: () => Effect.succeed(false),
           streamStoredEventsFrom: () => Stream.never,
-          getThreadRecords: () =>
-            Effect.succeed({
+          getThreadRecords: (_id, _fields, filter) => {
+            expect(filter?.runIds).toBeUndefined();
+            return Effect.succeed({
               thread: { id: threadId, projectId, deletedAt: null },
               runs: [rolledBack],
               messages: [],
               subagents: [],
               providerThreads: [],
-            } as unknown as OrchestrationV2ThreadProjection),
+            } as unknown as OrchestrationV2ThreadProjection);
+          },
         }),
       ),
       Layer.provide(ServerSettings.layerTest()),
       Layer.provide(layerReceiptsTest),
     );
     const service = yield* buildService(layerTest);
+    expect(yield* service.waitForThread({ projectId, threadId, timeoutMs: 60_000 })).toMatchObject({
+      timedOut: false,
+      run: { id: runId },
+    });
     const fiber = yield* service
       .waitForThread({
         projectId,
@@ -858,14 +869,16 @@ it.effect("waitForThread waits for output only from a run that was asked for one
           getThreadEventSequence: () => Effect.succeed(0),
           restartContinuationPending: () => Effect.succeed(false),
           streamStoredEventsFrom: () => Stream.never,
-          getThreadRecords: () =>
-            Effect.succeed({
+          getThreadRecords: (_id, _fields, filter) => {
+            expect(filter?.runIds).toBeUndefined();
+            return Effect.succeed({
               thread: { id: threadId, projectId, deletedAt: null },
               runs: [
                 { id: askedRunId, status: "completed", outputSchema: { type: "object" } },
                 { id: plainRunId, status: "completed" },
               ],
-            } as unknown as OrchestrationV2ThreadProjection),
+            } as unknown as OrchestrationV2ThreadProjection);
+          },
         }),
       ),
       Layer.provide(ServerSettings.layerTest()),
@@ -1162,15 +1175,19 @@ it.effect.each([
         Layer.provide(
           Layer.mergeAll(
             Layer.mock(Orchestrator.OrchestratorV2)({
-              getThreadRecords: () =>
-                Effect.succeed({
+              getThreadRecords: (_id, fields, filter) => {
+                if (fields.some((field) => field === "providerThreads")) {
+                  expect(filter?.providerThreadIds).toEqual([providerThreadId]);
+                }
+                return Effect.succeed({
                   thread: {
                     id: threadId,
                     deletedAt: null,
                     activeProviderThreadId: providerThreadId,
                   },
                   providerThreads: [providerThread],
-                } as unknown as OrchestrationV2ThreadProjection),
+                } as unknown as OrchestrationV2ThreadProjection);
+              },
             }),
             Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
               get: () =>

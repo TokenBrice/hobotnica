@@ -1108,6 +1108,63 @@ it.effect("record reads restrict provider histories to delivery identities", () 
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("seeks the earliest branch at every hop of a named run's restart chain", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = yield* addRolledBackRecoveryCandidate("restart-chain");
+    const now = yield* DateTime.now;
+    const id = (ordinal: number) => RunId.make(`run:restart-chain:${ordinal}`);
+    for (const [ordinal, source] of [
+      [2, null],
+      [3, 2],
+      [4, 2],
+      [5, 3],
+    ] as const) {
+      yield* store.apply({
+        type: "run.created",
+        id: EventId.make(`event:restart-chain:${ordinal}`),
+        threadId,
+        occurredAt: now,
+        payload: runFixture({
+          id: id(ordinal),
+          threadId,
+          ordinal,
+          modelSelection,
+          userMessageId: MessageId.make(`message:restart-chain:${ordinal}`),
+          status: "completed",
+          requestedAt: now,
+          completedAt: now,
+          ...(source === null ? {} : { restartContinuationOfRunId: id(source) }),
+        }),
+      });
+    }
+    const { statements, tracer } = traceSqlStatements();
+    const { runs } = yield* store
+      .getThreadRecords(threadId, ["runs"], {
+        runIds: [id(2)],
+        includeRestartContinuations: true,
+      })
+      .pipe(Effect.withTracer(tracer));
+    assert.deepEqual(
+      runs.map((run) => run.ordinal),
+      [2, 3, 5],
+    );
+    const query = statements.find((statement) =>
+      statement.includes("FROM orchestration_v2_projection_runs"),
+    );
+    assert.isDefined(query);
+    const plan = (yield* sql.unsafe<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`))
+      .map(({ detail }) => detail)
+      .join("\n");
+    assert.match(plan, /^SEARCH orchestration_v2_projection_runs USING INDEX \w+ \(run_id=\?\)/);
+    assert.include(
+      plan,
+      "orchestration_v2_projection_runs_restart_continuation_idx (thread_id=? AND <expr>=?)",
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("idle compaction filters keep the latest run, live work and the newest usage", () =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -7920,7 +7977,24 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     Effect.gen(function* () {
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
       const sql = yield* SqlClient.SqlClient;
-      const { projectId } = yield* assertProjectScopedShells("sql-shell-stop-index");
+      const { projectId, activeThreadId } =
+        yield* assertProjectScopedShells("sql-shell-stop-index");
+      const now = yield* DateTime.now;
+      yield* projectionStore.apply({
+        type: "run.created",
+        id: EventId.make("event:shell-running"),
+        threadId: activeThreadId,
+        occurredAt: now,
+        payload: runFixture({
+          id: RunId.make("run:shell-running"),
+          threadId: activeThreadId,
+          modelSelection,
+          userMessageId: MessageId.make("message:shell-running"),
+          status: "running",
+          requestedAt: now,
+          startedAt: now,
+        }),
+      });
       const { statements, tracer } = traceSqlStatements();
       yield* projectionStore
         .getShellSnapshot({ projectId, location: "active" })
@@ -7984,6 +8058,10 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       );
       assert.isDefined(pendingQuery);
       const pendingPlan = yield* planOf(pendingQuery);
+      const activeItems =
+        "orchestration_v2_projection_turn_items_active_run_idx (thread_id=? AND run_id=?)";
+      assert.include(plan.join("\n"), activeItems);
+      assert.include(pendingPlan.join("\n"), activeItems);
       assert.include(
         pendingPlan.find((detail) => detail.startsWith("SEARCH i ")) ?? "",
         "orchestration_v2_projection_turn_items_shell_pending_idx",

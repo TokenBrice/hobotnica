@@ -128,6 +128,33 @@ export const makeCanonicalRecords = (ctx: Deps) => {
   const threadColumn = (ids: ReadonlyArray<unknown> | undefined, column = "thread_id") =>
     sql.literal(ids === undefined ? column : `+${column}`);
 
+  const runIdsMatch = (
+    threadId: ThreadId,
+    ids: ReadonlyArray<RunId>,
+    includeContinuations?: true,
+  ) => {
+    const knownIds = sql`SELECT value FROM json_each(${encodeIdList(ids)})`;
+    if (!includeContinuations) return sql`AND run_id IN (${knownIds})`;
+    // Match the first continuation in ordinal order. Unary + on the CTE column removes
+    // TEXT affinity so SQLite seeks both index keys. UNION also terminates a cyclic chain.
+    return sql`AND run_id IN (
+      WITH RECURSIVE run_chain(run_id) AS (
+        SELECT run_id FROM orchestration_v2_projection_runs
+        WHERE +thread_id = ${threadId} AND run_id IN (${knownIds})
+        UNION
+        SELECT (
+          SELECT continuation.run_id
+          FROM orchestration_v2_projection_runs AS continuation
+            INDEXED BY orchestration_v2_projection_runs_restart_continuation_idx
+          WHERE continuation.thread_id = ${threadId} AND json_valid(continuation.payload_json)
+            AND json_extract(continuation.payload_json, '$.restartContinuationOfRunId') = +run_chain.run_id
+          ORDER BY continuation.ordinal ASC LIMIT 1
+        ) FROM run_chain WHERE run_chain.run_id IS NOT NULL
+      )
+      SELECT run_id FROM run_chain WHERE run_id IS NOT NULL
+    )`;
+  };
+
   /** The ids of the runs whose records a new message reads. Null when nothing was compacted. */
   const runIdsSinceLastCompaction = Effect.fn("ProjectionStore.runIdsSinceLastCompaction")(
     function* (
@@ -579,7 +606,7 @@ export const makeCanonicalRecords = (ctx: Deps) => {
                 ? filter?.runIds
                 : [],
             )} = ${threadId}
-              ${filter?.runIds === undefined ? sql`` : sql`AND run_id IN (SELECT value FROM json_each(${encodeIdList(filter.runIds)}))`}
+              ${filter?.runIds === undefined ? sql`` : runIdsMatch(threadId, filter.runIds, filter.includeRestartContinuations)}
               ${
                 filter?.latestRunLimit !== undefined
                   ? sql`AND run_id IN (
@@ -884,6 +911,7 @@ export const makeCanonicalRecords = (ctx: Deps) => {
             SELECT payload_json
             FROM orchestration_v2_projection_provider_turns
             WHERE ${threadColumn(filter?.providerTurnIds ?? filter?.providerTurnAttemptIds)} = ${threadId}
+              ${filter?.runningProviderTurnsOnly === true ? sql`AND status = 'running'` : sql``}
               ${filter?.providerTurnIds === undefined ? sql`` : sql`AND provider_turn_id IN (SELECT value FROM json_each(${encodeIdList(filter.providerTurnIds)}))`}
               ${
                 recentRunIds === null

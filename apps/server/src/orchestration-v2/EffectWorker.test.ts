@@ -50,7 +50,7 @@ import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationServic
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
-import { runFixture } from "./testkit/OrchestrationBuilders.ts";
+import { messageFixture, runFixture } from "./testkit/OrchestrationBuilders.ts";
 
 const threadId = ThreadId.make("thread:effect-worker-restart");
 const oldSessionId = ProviderSessionId.make("provider-session:effect-worker-restart:old");
@@ -98,6 +98,8 @@ function layerExecutorFor(input: {
   readonly failFirstStart?: Ref.Ref<boolean>;
   readonly threads?: Partial<ThreadManagementService.ThreadManagementService["Service"]>;
   readonly continueAfterRestart?: boolean;
+  readonly steer?: ProviderTurnControlService.ProviderTurnControlServiceV2Shape["steer"];
+  readonly getThreadRecords?: ProjectionStore.ProjectionStoreV2["Service"]["getThreadRecords"];
   readonly interrupt?: ProviderTurnControlService.ProviderTurnControlServiceV2Shape["interrupt"];
   readonly interruptAndAwaitTerminal?: ProviderTurnControlService.ProviderTurnControlServiceV2Shape["interruptAndAwaitTerminal"];
   readonly failStartingRun?: ProviderTurnStartService.ProviderTurnStartServiceV2["Service"]["failStartingRun"];
@@ -111,7 +113,7 @@ function layerExecutorFor(input: {
       ProviderTurnControlService.ProviderTurnControlServiceV2,
       ProviderTurnControlService.ProviderTurnControlServiceV2.of({
         interrupt: input.interrupt ?? (() => Effect.void),
-        steer: () => Effect.void,
+        steer: input.steer ?? (() => Effect.void),
         applyModelSelection: () => Effect.void,
         applyThreadTitle: () => Effect.void,
         interruptAndAwaitTerminal: (request) =>
@@ -180,6 +182,7 @@ function layerExecutorFor(input: {
         layerDependencies,
         Layer.mock(ThreadManagementService.ThreadManagementService)(input.threads ?? {}),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          ...(input.getThreadRecords ? { getThreadRecords: input.getThreadRecords } : {}),
           ...(input.getRun ? { getRun: input.getRun } : {}),
           ...(input.getThreadAttachmentIds
             ? { getThreadAttachmentIds: input.getThreadAttachmentIds }
@@ -193,6 +196,102 @@ function layerExecutorFor(input: {
     ),
   );
 }
+
+it.effect.each(["accepted", "declined"] as const)(
+  "bounds message, run and settlement reads when a steer is %s",
+  (outcome) =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const messageId = MessageId.make("message:steer");
+      const effect: EffectOutbox.OrchestrationEffectV2 = {
+        ...restartEffect(now, { type: "detach" }),
+        request: {
+          type: "provider-turn.steer",
+          providerSessionId: oldSessionId,
+          providerThreadId,
+          providerTurnId,
+          messageId,
+        },
+      };
+      const message = messageFixture({
+        id: messageId,
+        threadId,
+        runId,
+        text: "Follow up",
+        createdAt: now,
+      });
+      const run = runFixture({
+        id: runId,
+        threadId,
+        status: "completed",
+        requestedAt: now,
+        completedAt: now,
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "test" },
+        userMessageId: messageId,
+      });
+      const reads: unknown[] = [];
+      const followUps: Array<RunId | undefined> = [];
+      const layer = layerExecutorFor({
+        events: yield* Ref.make<ReadonlyArray<string>>([]),
+        steer: () =>
+          outcome === "accepted"
+            ? Effect.void
+            : Effect.fail(
+                new ProviderTurnControlService.ProviderTurnControlError({
+                  threadId,
+                  providerTurnId,
+                  operation: "steer",
+                  steerDeclined: true,
+                }),
+              ),
+        threads: {
+          getThreadRecords: (id, fields, filter) => {
+            reads.push({ id, fields, filter });
+            return Effect.succeed({
+              messages: [message],
+              runs: [run],
+            } as unknown as OrchestrationV2ThreadProjection);
+          },
+          dispatch: (command) => {
+            assert.equal(command.type, "message.dispatch");
+            if (command.type === "message.dispatch") {
+              assert.equal(command.messageId, messageId);
+              followUps.push(command.steerFollowUpOfRunId);
+            }
+            return Effect.succeed({ sequence: 1, storedEvents: [] });
+          },
+        },
+        getRun: (id, requestedRunId) => {
+          reads.push({ id, requestedRunId });
+          return Effect.succeed(run);
+        },
+        getThreadRecords: (id, fields, filter) => {
+          reads.push({ id, fields, filter });
+          return Effect.succeed({ runs: [run] } as unknown as OrchestrationV2ThreadProjection);
+        },
+      });
+      const executor = yield* EffectWorker.OrchestrationEffectExecutorV2.pipe(
+        Effect.provide(layer),
+      );
+      yield* executor.execute(effect);
+      yield* executor.onSettled!(effect, "succeeded", {
+        hasPendingRunFinalize: () => Effect.succeed(true),
+      });
+      assert.deepEqual(reads, [
+        { id: threadId, fields: ["messages"], filter: { messageIds: [messageId] } },
+        ...(outcome === "accepted" ? [] : [{ id: threadId, requestedRunId: runId }]),
+        {
+          id: threadId,
+          fields: ["runs"],
+          filter: {
+            runStatuses: ThreadManagementService.ACTIVE_RUN_STATUSES,
+            includeLatestExecutedRun: true,
+          },
+        },
+      ]);
+      assert.deepEqual(followUps, outcome === "accepted" ? [] : [runId]);
+    }),
+);
 
 it.effect.each([
   {
