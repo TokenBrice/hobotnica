@@ -298,6 +298,7 @@ export function selectDelegatedTaskObservation(
 
 const EMPTY_FLEET_INPUT: readonly never[] = [];
 const EMPTY_FLEET_AGENTS: ReadonlyArray<FleetAgentEntry> = [];
+const EMPTY_FLEET_WAVES: ReadonlyArray<FleetWaveGroup> = [];
 
 export function findFleetTask(
   entries: ReadonlyArray<FleetAgentEntry>,
@@ -535,6 +536,11 @@ const childShellSignals = new WeakMap<
   }
 >();
 
+const seatsWithSignals = new WeakMap<
+  FleetAgentEntry,
+  { readonly signature: string; readonly agent: FleetAgentEntry }
+>();
+
 /**
  * Copies each child thread's pending background tasks and thread-wait block onto its seat. The
  * result keeps the input's identity while no seat carries a signal, and stays stable per signature.
@@ -554,9 +560,10 @@ function attachChildShellSignals(
       children: child?.activeSubagentCount ?? 0,
     };
   });
-  const signature = signals
-    .map(({ pending, blocked, children }) => `${pending}${blocked ? "w" : ""}:${children}`)
-    .join();
+  const seatSignatures = signals.map(
+    ({ pending, blocked, children }) => `${pending}${blocked ? "w" : ""}:${children}`,
+  );
+  const signature = seatSignatures.join();
   if (cached?.signature === signature) {
     cached.shells.add(threadsById);
     return cached.agents;
@@ -567,14 +574,18 @@ function attachChildShellSignals(
     ? agents
     : agents.map((agent, index) => {
         const { pending, blocked, children } = signals[index]!;
-        return pending === 0 && !blocked && children === 0
-          ? agent
-          : {
-              ...agent,
-              ...(pending === 0 ? {} : { pendingBackgroundTasks: pending }),
-              ...(blocked ? { blockedOnThreadWait: true } : {}),
-              ...(children === 0 ? {} : { activeSubagentCount: children }),
-            };
+        if (pending === 0 && !blocked && children === 0) return agent;
+        const seatSignature = seatSignatures[index]!;
+        const previous = seatsWithSignals.get(agent);
+        if (previous?.signature === seatSignature) return previous.agent;
+        const next: FleetAgentEntry = {
+          ...agent,
+          ...(pending === 0 ? {} : { pendingBackgroundTasks: pending }),
+          ...(blocked ? { blockedOnThreadWait: true } : {}),
+          ...(children === 0 ? {} : { activeSubagentCount: children }),
+        };
+        seatsWithSignals.set(agent, { signature: seatSignature, agent: next });
+        return next;
       });
   childShellSignals.set(agents, {
     shells: new WeakSet([threadsById]),
@@ -1140,11 +1151,42 @@ export function countFleetAttentionAgents(
   return count;
 }
 
+// Callers group the same seats with different filters and shells, so each keeps its own version.
+const MAX_REUSED_VERSIONS = 6;
+const wavesByFirstSeat = new WeakMap<FleetAgentEntry, FleetWaveGroup[]>();
+const waveListsByFirstWave = new WeakMap<FleetWaveGroup, ReadonlyArray<FleetWaveGroup>[]>();
+
+function reuseVersion<K extends object, V>(
+  cache: WeakMap<K, V[]>,
+  key: K,
+  next: V,
+  same: (previous: V, next: V) => boolean,
+): V {
+  const versions = cache.get(key);
+  if (versions === undefined) {
+    cache.set(key, [next]);
+    return next;
+  }
+  const existing = versions.find((version) => same(version, next));
+  if (existing !== undefined) return existing;
+  versions.push(next);
+  if (versions.length > MAX_REUSED_VERSIONS) versions.shift();
+  return next;
+}
+
+function sameWaveGroup(previous: FleetWaveGroup, next: FleetWaveGroup): boolean {
+  return (
+    shallow(previous.agents, next.agents) && shallow({ ...previous, agents: next.agents }, next)
+  );
+}
+
+/** Unchanged waves, and an unchanged list of them, keep their identity across calls. */
 export function groupFleetAgentsByWave(
   agents: ReadonlyArray<FleetAgentEntry>,
   filter: FleetFilterMode = "all",
   threadsById?: Readonly<Record<string, WireOrchestrationV2ThreadShell>>,
 ): ReadonlyArray<FleetWaveGroup> {
+  if (agents.length === 0) return EMPTY_FLEET_WAVES;
   const resolveChildShell = (agent: FleetAgentEntry): WireOrchestrationV2ThreadShell | null =>
     agent.childThreadId !== null ? (threadsById?.[agent.childThreadId] ?? null) : null;
 
@@ -1236,7 +1278,7 @@ export function groupFleetAgentsByWave(
     if (filter !== "all" && filteredAgents.length === 0) continue;
 
     const rosterName = wave.allAgents[0]?.rosterName;
-    numberedWaves.push({
+    const group: FleetWaveGroup = {
       waveId: wave.waveId,
       label: rosterName ?? `Wave ${waveNumber}`,
       ...(rosterName === undefined ? {} : { rosterName }),
@@ -1250,10 +1292,13 @@ export function groupFleetAgentsByWave(
       pausedCount: wave.pausedCount,
       needsYouCount: wave.needsYouCount,
       startedAtMs: wave.startedAtMs,
-    });
+    };
+    numberedWaves.push(reuseVersion(wavesByFirstSeat, filteredAgents[0]!, group, sameWaveGroup));
   }
 
-  return numberedWaves.toReversed();
+  if (numberedWaves.length === 0) return EMPTY_FLEET_WAVES;
+  const newestFirst = numberedWaves.toReversed();
+  return reuseVersion(waveListsByFirstWave, newestFirst[0]!, newestFirst, shallow);
 }
 
 const DELEGATION_LAUNCH_TOOL_REGEX = /(?:^|[._:/-])delegate_(task|wave)$/i;

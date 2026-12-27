@@ -7,6 +7,7 @@ import type {
   WireOrchestrationV2PlanStep,
   WireOrchestrationV2ProjectedTurnItem,
   WireOrchestrationV2Run,
+  WireOrchestrationV2ThreadShell,
   WireOrchestrationV2TurnItem,
   WireOrchestrationV2UserMessageTurnItem,
 } from "@hobotnica/contracts/cockpitWireTypes";
@@ -37,6 +38,8 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
+import { shallow } from "zustand/shallow";
+import { useShallow } from "zustand/react/shallow";
 import { useCopyFeedback } from "./useTimedFeedback.ts";
 import { useLanguage, useT, type Translator } from "../i18n/index.ts";
 
@@ -1902,6 +1905,49 @@ function sameDisplayEntry(previous: TimelineDisplayEntry, next: TimelineDisplayE
   }
 }
 
+/** Returns the previous value while the next one is equal, so memoized rows keep their props. */
+function createStableSelector<T>(same: (previous: T, next: T) => boolean) {
+  let held: { readonly value: T } | undefined;
+  return (next: T): T => {
+    if (held === undefined || !same(held.value, next)) held = { value: next };
+    return held.value;
+  };
+}
+
+// The batch comparison may skip these: find and scroll anchors read them from the entries.
+function sameReusableEntry(previous: TimelineDisplayEntry, next: TimelineDisplayEntry): boolean {
+  if (!sameDisplayEntry(previous, next)) return false;
+  if (previous.kind === "wave") {
+    return (
+      next.kind === "wave" &&
+      previous.row === next.row &&
+      sameItems(previous.memberKeys, next.memberKeys)
+    );
+  }
+  if (previous.kind === "turn_ledger") {
+    return (
+      next.kind === "turn_ledger" &&
+      sameItems(previous.allRows, next.allRows) &&
+      previous.entries.every((child, index) => sameReusableEntry(child, next.entries[index]!))
+    );
+  }
+  return true;
+}
+
+/** Keeps unchanged entries by identity when a turn end or a new row rebuilds the whole list. */
+function createEntryReuse() {
+  let held: ReadonlyArray<TimelineDisplayEntry> = [];
+  return (next: ReadonlyArray<TimelineDisplayEntry>): ReadonlyArray<TimelineDisplayEntry> => {
+    const previousByKey = new Map(held.map((entry) => [entry.key, entry]));
+    const reused = next.map((entry) => {
+      const previous = previousByKey.get(entry.key);
+      return previous !== undefined && sameReusableEntry(previous, entry) ? previous : entry;
+    });
+    if (!sameItems(held, reused)) held = reused;
+    return held;
+  };
+}
+
 function classifyNarration(rows: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>) {
   const narrationKeys = new Set<string>();
   let nextWork = rows.length;
@@ -2104,8 +2150,17 @@ export const Timeline = memo(function Timeline({
     (state) => rootSession(state, threadId).loadingDeferredWorkCursors,
   );
   const activeThreadError = useCockpitStore((state) => rootSession(state, threadId).error);
-  const threadsById = useCockpitStore((state) => state.shell.threadsById);
   const fleetAgents = useCockpitStore((state) => selectThreadFleet(state, threadId));
+  const childShellsById = useCockpitStore(
+    useShallow((state) => {
+      const children: Record<string, WireOrchestrationV2ThreadShell> = Object.create(null);
+      for (const { childThreadId } of fleetAgents) {
+        const child = childThreadId === null ? undefined : state.shell.threadsById[childThreadId];
+        if (child) children[child.id] = child;
+      }
+      return children;
+    }),
+  );
   const showRawDelegationTools = useCockpitStore((state) => state.uiPrefs.showRawDelegationTools);
   const synapseNarrativeFocus = useCockpitStore((state) => state.synapseNarrativeFocus);
   const toolGroupingMode = useCockpitStore((state) => state.toolGroupingMode);
@@ -2186,19 +2241,18 @@ export const Timeline = memo(function Timeline({
     projection?.thread.modelSelection.instanceId ?? projection?.thread.providerInstanceId,
   ).colorVar;
 
-  const runsById = useMemo(() => {
-    const map = new Map<string, WireOrchestrationV2Run>();
-    for (const run of projection?.runs ?? []) {
-      map.set(run.id, run);
-    }
-    return map;
-  }, [projection?.runs]);
+  const [keepRuns] = useState(() =>
+    createStableSelector<ReadonlyMap<string, WireOrchestrationV2Run>>(shallow),
+  );
+  const runsById = useMemo(
+    () => keepRuns(new Map((projection?.runs ?? []).map((run) => [run.id, run]))),
+    [keepRuns, projection?.runs],
+  );
 
   const fleetWaves = useMemo(
-    () => groupFleetAgentsByWave(fleetAgents, "all", threadsById),
-    [fleetAgents, threadsById],
+    () => groupFleetAgentsByWave(fleetAgents, "all", childShellsById),
+    [childShellsById, fleetAgents],
   );
-  const hasStickyPlan = useMemo(() => selectStickyTodoPlan(projection) !== null, [projection]);
 
   const delegationWaveLookups = useMemo(() => buildDelegationWaveLookups(fleetWaves), [fleetWaves]);
 
@@ -2230,12 +2284,16 @@ export const Timeline = memo(function Timeline({
   }, [layoutRows, t]);
 
   const narrationKeys = useMemo(() => classifyNarration(layoutRows), [layoutRows]);
+  const [keepRecoveredKeys] = useState(() => createStableSelector<ReadonlySet<string>>(shallow));
   const recoveredFailureKeys = useMemo(
-    () => computeRecoveredFailureKeys(layoutRows, runsById),
-    [layoutRows, runsById],
+    () => keepRecoveredKeys(computeRecoveredFailureKeys(layoutRows, runsById)),
+    [keepRecoveredKeys, layoutRows, runsById],
   );
   const language = useLanguage();
 
+  const [keepSwitchLabels] = useState(() =>
+    createStableSelector<ReadonlyMap<string, string>>(shallow),
+  );
   const { latestAnswerKey, providerSwitchLabelByKey } = useMemo(() => {
     let latest: string | null = null;
     const switchLabels = new Map<string, string>();
@@ -2259,9 +2317,10 @@ export const Timeline = memo(function Timeline({
       previousProviderKey = nextKey;
     }
 
-    return { latestAnswerKey: latest, providerSwitchLabelByKey: switchLabels };
-  }, [language, layoutRows, narrationKeys, runsById, t]);
+    return { latestAnswerKey: latest, providerSwitchLabelByKey: keepSwitchLabels(switchLabels) };
+  }, [keepSwitchLabels, language, layoutRows, narrationKeys, runsById, t]);
 
+  const [reuseEntries] = useState(createEntryReuse);
   const displayEntries = useMemo<ReadonlyArray<TimelineDisplayEntry>>(() => {
     const rawEntries: RawDisplayEntry[] = [];
     const waveEntryById = new Map<string, Extract<RawDisplayEntry, { kind: "wave" }>>();
@@ -2389,12 +2448,10 @@ export const Timeline = memo(function Timeline({
             ? makeToolGroup([entry])
             : entry,
         );
-    if (!foldFinishedTurns) return withLoneFolds;
-    return foldFinishedTurnsIntoLedgers(
-      withLoneFolds,
-      recoveredFailureKeys,
-      runsById,
-      groupingStops,
+    return reuseEntries(
+      foldFinishedTurns
+        ? foldFinishedTurnsIntoLedgers(withLoneFolds, recoveredFailureKeys, runsById, groupingStops)
+        : withLoneFolds,
     );
   }, [
     delegationWaveLookups,
@@ -2404,6 +2461,7 @@ export const Timeline = memo(function Timeline({
     narrativeFocus,
     planDeltaByKey,
     recoveredFailureKeys,
+    reuseEntries,
     runsById,
     showRawDelegationTools,
     toolGroups,
@@ -2577,10 +2635,9 @@ export const Timeline = memo(function Timeline({
 
   // The Synaptic plan strip and the run control bar both expand from this flag, so jumps work in either.
   const handleJumpToPlan = useCallback(() => {
-    if (hasStickyPlan) {
-      setRunControlBarExpanded(threadId, true);
-    }
-  }, [hasStickyPlan, setRunControlBarExpanded, threadId]);
+    const current = rootSession(useCockpitStore.getState(), threadId).projection;
+    if (selectStickyTodoPlan(current) !== null) setRunControlBarExpanded(threadId, true);
+  }, [setRunControlBarExpanded, threadId]);
 
   const handleLoadOlder = () => {
     setPendingReveal({ fromKey: firstRowKey, sawLoading: false });
@@ -2749,6 +2806,15 @@ export const Timeline = memo(function Timeline({
     ],
   );
 
+  const renderLedgerChild = useCallback(
+    (
+      child: Exclude<TimelineDisplayEntry, { kind: "turn_ledger" }>,
+      childSpacing: string,
+      focusedRowKey: string | null,
+    ) => renderNonLedgerEntry(child, childSpacing, findRevealRowKey ?? focusedRowKey),
+    [findRevealRowKey, renderNonLedgerEntry],
+  );
+
   const renderEntry = useCallback(
     (entry: TimelineDisplayEntry, spacingClass: string): ReactNode => {
       if (entry.kind === "turn_ledger") {
@@ -2763,16 +2829,21 @@ export const Timeline = memo(function Timeline({
               recoveredFailureKeys={recoveredFailureKeys}
               forceExpanded={ledgerMatchesFind}
               spacingClass={spacingClass}
-              renderChildEntry={(child, childSpacing, focusedRowKey) =>
-                renderNonLedgerEntry(child, childSpacing, findRevealRowKey ?? focusedRowKey)
-              }
+              renderChildEntry={renderLedgerChild}
             />
           </PanelErrorBoundary>
         );
       }
       return renderNonLedgerEntry(entry, spacingClass, findRevealRowKey);
     },
-    [findRevealRowKey, onToolExpansion, recoveredFailureKeys, renderNonLedgerEntry, t],
+    [
+      findRevealRowKey,
+      onToolExpansion,
+      recoveredFailureKeys,
+      renderLedgerChild,
+      renderNonLedgerEntry,
+      t,
+    ],
   );
 
   const scrollToRowKey = useCallback(

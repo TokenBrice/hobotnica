@@ -454,6 +454,86 @@ describe("fleetReducer", () => {
     expect(readWorkingSet).toHaveBeenCalledTimes(2);
   });
 
+  it("reuses wave groups whose seats did not change, per filter and shell set", () => {
+    const seat = (key: string, waveId: string, startedAtMs: number) =>
+      makeTelemetry({
+        key,
+        subagentId: key,
+        childThreadId: key,
+        owningThreadId: "root",
+        waveId,
+        startedAtMs,
+      });
+    const telemetryByKey = {
+      first: seat("first", "wave-a", T0_MS),
+      second: seat("second", "wave-b", T0_MS + 1_000),
+    };
+    const input = { threadId: "root", telemetryByKey, summaries: [], projection: null };
+    const agents = selectFleetAgentsForThread(input);
+    const waves = groupFleetAgentsByWave(agents, "all", {});
+    expect(waves.map((wave) => wave.waveId)).toEqual(["wave-b", "wave-a"]);
+
+    const asking = {
+      second: { id: "second", pendingOperatorActionCount: 1 } as WireOrchestrationV2ThreadShell,
+    };
+    const askingWaves = groupFleetAgentsByWave(agents, "all", asking);
+    expect(askingWaves[0]?.needsYouCount).toBe(1);
+    expect(askingWaves[0]).not.toBe(waves[0]);
+    expect(askingWaves[1]).toBe(waves[1]);
+    // Interleaved callers do not evict each other's groups.
+    expect(groupFleetAgentsByWave(agents, "all", {})).toBe(waves);
+    expect(groupFleetAgentsByWave(agents, "all", { ...asking })).toBe(askingWaves);
+
+    const settled = groupFleetAgentsByWave(
+      selectFleetAgentsForThread({
+        ...input,
+        telemetryByKey: {
+          ...telemetryByKey,
+          second: { ...telemetryByKey.second, phase: "completed" as const },
+        },
+      }),
+    );
+    expect(settled[0]?.completedCount).toBe(1);
+    expect(settled[1]).toBe(waves[1]);
+
+    expect(groupFleetAgentsByWave([])).toBe(groupFleetAgentsByWave([]));
+    expect(groupFleetAgentsByWave(agents, "failed")).toBe(groupFleetAgentsByWave([]));
+  });
+
+  it("keeps a signalled seat by identity while only its sibling changes", () => {
+    const telemetry = (key: string) =>
+      makeTelemetry({ key, subagentId: key, childThreadId: key, owningThreadId: "root" });
+    const base = {
+      activeThread: createInitialActiveThreadState(),
+      threadSubagentsByThreadId: {},
+      shell: {
+        threadsById: {
+          waiting: {
+            id: "waiting",
+            blockedOnThreadWait: true,
+          } as WireOrchestrationV2ThreadShell,
+        },
+      },
+    };
+    const subagentTelemetryByKey = {
+      waiting: telemetry("waiting"),
+      sibling: telemetry("sibling"),
+    };
+    const seat = (state: Parameters<typeof selectThreadFleet>[0]) =>
+      selectThreadFleet(state, "root").find((agent) => agent.key === "waiting");
+    const before = seat({ ...base, subagentTelemetryByKey });
+    expect(before?.blockedOnThreadWait).toBe(true);
+    expect(
+      seat({
+        ...base,
+        subagentTelemetryByKey: {
+          ...subagentTelemetryByKey,
+          sibling: { ...subagentTelemetryByKey.sibling, latestSnippet: "Next" },
+        },
+      }),
+    ).toBe(before);
+  });
+
   it("merges live telemetry, durable summaries, and projection subagents/turnItems without dropping provider_native children", () => {
     const telemetryByKey: Record<string, WireSubagentTelemetryEntry> = {
       // Root thread entry must be ignored.
