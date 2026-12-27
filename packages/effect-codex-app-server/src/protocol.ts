@@ -8,6 +8,7 @@ import * as Option from "effect/Option";
 import type * as PlatformError from "effect/PlatformError";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
 import * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
 import * as Stdio from "effect/Stdio";
@@ -25,6 +26,7 @@ const MAX_BUFFERED_RAW_MESSAGES = 32;
 const MAX_BUFFERED_RAW_MESSAGE_BYTES = 16 * 1024 * 1024;
 // Bound JSONL lines before joining and parsing; the LF delimiter is excluded.
 const MAX_INCOMING_MESSAGE_BYTES = 128 * 1024 * 1024;
+export const MAX_CONSECUTIVE_STRAY_LINES = 100;
 const EXIT_STATUS_GRACE = "250 millis";
 
 export interface CodexAppServerProtocolLogEvent {
@@ -148,6 +150,16 @@ function isIncomingResponse(value: unknown): value is typeof JsonRpcResponseEnve
 const encodeJsonString = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeJsonString = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 
+// Same JSON.parse without a reviver as Schema.fromJsonString(Schema.Unknown), minus its per-line
+// Effect pipeline; None for invalid JSON.
+function parseJsonLine(line: string): Option.Option<unknown> {
+  try {
+    return Option.some(JSON.parse(line));
+  } catch {
+    return Option.none();
+  }
+}
+
 const encodeWireMessage = (
   message: Record<string, unknown>,
 ): Effect.Effect<string, CodexError.CodexAppServerProtocolParseError> =>
@@ -256,6 +268,7 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
     const maxIncomingMessageBytes = options.maxIncomingMessageBytes ?? MAX_INCOMING_MESSAGE_BYTES;
     const remainder: Array<string> = [];
     let remainderBytes = 0;
+    let consecutiveStrayLines = 0;
     const terminationHandled = yield* Ref.make(false);
     const terminationFailure = yield* Ref.make(Option.none<CodexError.CodexAppServerError>());
     const terminationSignal = yield* Deferred.make<void>();
@@ -536,53 +549,79 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
         Effect.asVoid,
       );
 
-    const routeMessage = Effect.fnUntraced(function* (message: unknown, bytes: number) {
-      if (Option.isSome(yield* Ref.get(terminationFailure))) return;
-      if (isIncomingRequest(message)) return yield* handleRequest(message, bytes);
-      if (isIncomingNotification(message)) return yield* handleNotification(message, bytes);
-      if (isIncomingResponse(message)) return yield* handleResponse(message);
-      return yield* CodexError.CodexAppServerProtocolParseError.fromUnroutableMessage(message);
-    });
-
-    const handleLine = (
-      line: string,
-      bytes: number,
-    ): Effect.Effect<void, CodexError.CodexAppServerError> => {
-      if (line.trim().length === 0) {
-        return Effect.void;
-      }
-      return logProtocol({
-        direction: "incoming",
-        stage: "raw",
-        payload: line,
-      }).pipe(
-        Effect.flatMap(() => decodeWireMessage(line)),
-        Effect.tap((decoded) =>
-          logProtocol({
-            direction: "incoming",
-            stage: "decoded",
-            payload: decoded,
-          }),
-        ),
-        Effect.tapErrorTag("CodexAppServerProtocolParseError", (error) =>
-          logProtocol({
-            direction: "incoming",
-            stage: "decode_failed",
-            payload: {
-              operation: error.operation,
-              ...(error.method === undefined ? {} : { method: error.method }),
-              ...(error.requestId === undefined ? {} : { requestId: error.requestId }),
-              ...(error.issueCount === undefined ? {} : { issueCount: error.issueCount }),
-              ...(error.issueKinds === undefined ? {} : { issueKinds: error.issueKinds }),
-              ...(error.maximumPathDepth === undefined
-                ? {}
-                : { maximumPathDepth: error.maximumPathDepth }),
-            },
-          }),
-        ),
-        Effect.flatMap((message) => routeMessage(message, bytes)),
+    // The transport is shared by every thread; a stray stdout line (a wrapper's
+    // warning, say) costs only that line. A stdout that is only noise still ends it.
+    const skipStrayLine = (error: CodexError.CodexAppServerProtocolParseError) => {
+      consecutiveStrayLines += 1;
+      if (consecutiveStrayLines > MAX_CONSECUTIVE_STRAY_LINES) return Effect.fail(error);
+      return Effect.logWarning("Skipped a Codex App Server stdout line that is not JSON-RPC").pipe(
+        Effect.annotateLogs({
+          operation: error.operation,
+          ...(error.payloadKind === undefined ? {} : { payloadKind: error.payloadKind }),
+          ...(error.presentFields === undefined ? {} : { presentFields: error.presentFields }),
+        }),
       );
     };
+
+    const logDecodeFailure = (error: CodexError.CodexAppServerProtocolParseError) =>
+      logProtocol({
+        direction: "incoming",
+        stage: "decode_failed",
+        payload: {
+          operation: error.operation,
+          ...(error.method === undefined ? {} : { method: error.method }),
+          ...(error.requestId === undefined ? {} : { requestId: error.requestId }),
+          ...(error.issueCount === undefined ? {} : { issueCount: error.issueCount }),
+          ...(error.issueKinds === undefined ? {} : { issueKinds: error.issueKinds }),
+          ...(error.maximumPathDepth === undefined
+            ? {}
+            : { maximumPathDepth: error.maximumPathDepth }),
+        },
+      });
+
+    // Every Codex frame passes through here on the shared reader, so only invalid JSON
+    // takes the schema path, for its sanitized diagnostics.
+    const handleLine = Effect.fnUntraced(function* (
+      line: string,
+      bytes: number,
+      finalFragment = false,
+    ) {
+      if (line.trim().length === 0) return;
+      yield* logProtocol({ direction: "incoming", stage: "raw", payload: line });
+      const parsed = parseJsonLine(line);
+      let value: unknown;
+      if (Option.isSome(parsed)) {
+        value = parsed.value;
+      } else {
+        const decoded = yield* Effect.result(decodeWireMessage(line));
+        if (Result.isFailure(decoded)) {
+          yield* logDecodeFailure(decoded.failure);
+          // An incomplete frame at EOF cannot be followed by a valid response.
+          if (finalFragment) return yield* decoded.failure;
+          return yield* skipStrayLine(decoded.failure);
+        }
+        value = decoded.success;
+      }
+      yield* logProtocol({ direction: "incoming", stage: "decoded", payload: value });
+
+      if (Option.isSome(yield* Ref.get(terminationFailure))) return;
+      // Notifications carry no id and responses no method, so only requests can match twice.
+      if (isIncomingNotification(value)) {
+        consecutiveStrayLines = 0;
+        return yield* handleNotification(value, bytes);
+      }
+      if (isIncomingRequest(value)) {
+        consecutiveStrayLines = 0;
+        return yield* handleRequest(value, bytes);
+      }
+      if (isIncomingResponse(value)) {
+        consecutiveStrayLines = 0;
+        return yield* handleResponse(value);
+      }
+      return yield* skipStrayLine(
+        CodexError.CodexAppServerProtocolParseError.fromUnroutableMessage(value),
+      );
+    });
 
     yield* options.stdio.stdin.pipe(
       Stream.interruptWhen(Deferred.await(terminationSignal)),
@@ -626,7 +665,7 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
             remainderBytes = 0;
             return [line, lineBytes] as const;
           }).pipe(
-            Effect.flatMap(([line, lineBytes]) => handleLine(line, lineBytes)),
+            Effect.flatMap(([line, lineBytes]) => handleLine(line, lineBytes, true)),
             Effect.matchEffect({
               onFailure: (error) => handleTermination(() => Effect.succeed(error)),
               onSuccess: () =>

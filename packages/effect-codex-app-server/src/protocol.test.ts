@@ -876,55 +876,81 @@ it.layer(NodeServices.layer)("effect-codex-app-server protocol", (it) => {
     }),
   );
 
-  it.effect("logs decode failures without copying the cause or wire payload", () =>
-    Effect.gen(function* () {
-      const secret = "codex-wire-secret-sentinel";
-      const { stdio, input } = yield* makeInMemoryStdio();
-      const events: Array<CodexProtocol.CodexAppServerProtocolLogEvent> = [];
-      const termination = yield* Deferred.make<CodexError.CodexAppServerError>();
-      yield* CodexProtocol.makeCodexAppServerPatchedProtocol({
-        stdio,
-        logIncoming: true,
-        logger: (event) =>
-          Effect.sync(() => {
-            events.push(event);
-          }),
-        onTermination: (error) => Deferred.succeed(termination, error).pipe(Effect.asVoid),
-      });
+  it.effect(
+    "skips stray lines without logging their contents and resets the limit on valid RPC",
+    () =>
+      Effect.gen(function* () {
+        const secret = "codex-wire-secret-sentinel";
+        const { stdio, input, output } = yield* makeInMemoryStdio();
+        const events: Array<CodexProtocol.CodexAppServerProtocolLogEvent> = [];
+        const warnings: string[] = [];
+        const transport = yield* CodexProtocol.makeCodexAppServerPatchedProtocol({
+          stdio,
+          logIncoming: true,
+          logger: (event) =>
+            Effect.sync(() => {
+              events.push(event);
+            }),
+        }).pipe(
+          Effect.provide(
+            Logger.layer([
+              Logger.make(({ logLevel, message, fiber }) => {
+                if (logLevel === "Warn")
+                  warnings.push(
+                    JSON.stringify([message, fiber.getRef(References.CurrentLogAnnotations)]),
+                  );
+              }),
+            ]),
+          ),
+        );
 
-      yield* Queue.offer(input, encoder.encode(`{"secret":"${secret}"\n`));
-      yield* Deferred.await(termination);
+        const response = yield* transport.request("thread/read", {}).pipe(Effect.forkScoped);
+        yield* Queue.take(output);
+        const noise =
+          encodeUnknownJsonString({ id: true, method: secret, params: { secret } }) + "\n";
+        yield* Queue.offer(
+          input,
+          encoder.encode(noise.repeat(CodexProtocol.MAX_CONSECUTIVE_STRAY_LINES)),
+        );
+        yield* Queue.offer(input, encodeJsonl({ method: "x/note" }));
+        yield* Queue.offer(input, encoder.encode(`{"secret":"${secret}"\n`));
+        yield* Queue.offer(input, encodeJsonl({ id: 1, result: { ok: true } }));
+        assert.deepEqual(yield* Fiber.join(response), { ok: true });
+        assert.lengthOf(warnings, CodexProtocol.MAX_CONSECUTIVE_STRAY_LINES + 1);
+        assert.notInclude(warnings.join(""), secret);
 
-      const event = events.find(({ stage }) => stage === "decode_failed");
-      assert.exists(event);
-      assert.equal(event.direction, "incoming");
-      const payload = event.payload as Record<string, unknown>;
-      assert.equal(payload.operation, "decode-wire-message");
-      assert.isNumber(payload.issueCount);
-      assert.isArray(payload.issueKinds);
-      assert.isNumber(payload.maximumPathDepth);
-      assert.equal("cause" in payload, false);
-      assert.equal("detail" in payload, false);
-      assert.notInclude(encodeUnknownJsonString(event), secret);
-    }),
+        const event = events.find(({ stage }) => stage === "decode_failed");
+        assert.exists(event);
+        assert.equal(event.direction, "incoming");
+        const payload = event.payload as Record<string, unknown>;
+        assert.equal(payload.operation, "decode-wire-message");
+        assert.isNumber(payload.issueCount);
+        assert.isArray(payload.issueKinds);
+        assert.isNumber(payload.maximumPathDepth);
+        assert.equal("cause" in payload, false);
+        assert.equal("detail" in payload, false);
+        assert.notInclude(encodeUnknownJsonString(event), secret);
+      }),
   );
 
-  it.effect("describes unroutable messages with safe structural diagnostics", () =>
+  it.effect("fails an outstanding request with safe diagnostics on the 101st stray line", () =>
     Effect.gen(function* () {
       const secret = "codex-unroutable-secret-sentinel";
-      const { stdio, input } = yield* makeInMemoryStdio();
-      const termination = yield* Deferred.make<CodexError.CodexAppServerError>();
-      yield* CodexProtocol.makeCodexAppServerPatchedProtocol({
-        stdio,
-        onTermination: (error) => Deferred.succeed(termination, error).pipe(Effect.asVoid),
-      });
-
+      const { stdio, input, output } = yield* makeInMemoryStdio();
+      const transport = yield* CodexProtocol.makeCodexAppServerPatchedProtocol({ stdio }).pipe(
+        Effect.provide(Logger.layer([])),
+      );
+      const response = yield* transport.request("thread/read", {}).pipe(Effect.forkScoped);
+      yield* Queue.take(output);
+      yield* Queue.offer(
+        input,
+        encoder.encode("not json\n".repeat(CodexProtocol.MAX_CONSECUTIVE_STRAY_LINES)),
+      );
       yield* Queue.offer(
         input,
         encodeJsonl({ id: true, method: "thread/start", params: { token: secret } }),
       );
-
-      const error = yield* Deferred.await(termination);
+      const error = yield* Fiber.join(response).pipe(Effect.flip);
       assert.instanceOf(error, CodexError.CodexAppServerProtocolParseError);
       assert.deepInclude(error, {
         operation: "route-wire-message",
