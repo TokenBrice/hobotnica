@@ -280,6 +280,33 @@ function makeLifecycleAdapter(input: {
   };
 }
 
+const checkPlan = Effect.fnUntraced(function* <A, E>(
+  operation: Effect.Effect<A, E>,
+  index: string,
+  queryFragment = "",
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const statements: Array<ReturnType<Statement.Statement<unknown>["compile"]>> = [];
+  yield* operation.pipe(
+    Effect.provideService(Statement.CurrentTransformer, (statement) => {
+      const compiled = statement.compile();
+      if (compiled[0].includes(queryFragment)) statements.push(compiled);
+      return Effect.succeed(statement);
+    }),
+  );
+  assert.lengthOf(statements, 1);
+  const [query, params] = statements[0]!;
+  const plan = yield* sql.unsafe<{ parent: number; detail: string }>(
+    `EXPLAIN QUERY PLAN ${query}`,
+    params,
+  );
+  const scan = plan.find((row) => row.detail.includes(index));
+  assert.isDefined(scan, JSON.stringify(plan));
+  // Delegated admission ranks its own queues in separate subqueries.
+  const siblings = plan.filter((row) => row.parent === scan!.parent);
+  return siblings.map((row) => row.detail).join("\n");
+});
+
 describe("GoldenSchema", () => {
   it.effect("omits the retired storage tables and indexes", () =>
     Effect.gen(function* () {
@@ -796,6 +823,13 @@ describe("GoldenSchema", () => {
         });
         const delegated = yield* projectionStore.getTimelinePage(delegatedThreadId, { limit: 0 });
         assert.equal(delegated.totalItems, 1);
+        yield* checkPlan(
+          projectionStore.getDelegatedForkHistory(
+            yield* projectionStore.getThread(delegatedThreadId),
+          ),
+          "idx_orchestration_events_agent_stream_sequence (stream_id=?)",
+          "WITH pinned_items",
+        );
 
         const timeouts = yield* projectionStore.taskTimeouts;
         yield* timeouts.apply(
@@ -833,34 +867,9 @@ describe("GoldenSchema", () => {
 
   it.effect("uses the outbox, recovery, and event indexes without sorting claim candidates", () =>
     Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
       const outbox = yield* EffectOutbox.EffectOutboxV2;
       const projections = yield* ProjectionStore.ProjectionStoreV2;
       const events = yield* OrchestrationEventStore.OrchestrationEventStore;
-      const checkPlan = Effect.fnUntraced(function* <A, E>(
-        operation: Effect.Effect<A, E>,
-        index: string,
-      ) {
-        const statements: Array<ReturnType<Statement.Statement<unknown>["compile"]>> = [];
-        yield* operation.pipe(
-          Effect.provideService(Statement.CurrentTransformer, (statement) => {
-            statements.push(statement.compile());
-            return Effect.succeed(statement);
-          }),
-        );
-        assert.lengthOf(statements, 1);
-        const [query, params] = statements[0]!;
-        const plan = yield* sql.unsafe<{ parent: number; detail: string }>(
-          `EXPLAIN QUERY PLAN ${query}`,
-          params,
-        );
-        const scan = plan.find((row) => row.detail.includes(index));
-        assert.isDefined(scan, JSON.stringify(plan));
-        // Delegated admission ranks its own queues in separate subqueries.
-        const siblings = plan.filter((row) => row.parent === scan!.parent);
-        return siblings.map((row) => row.detail).join("\n");
-      });
-
       const claim = yield* checkPlan(
         outbox.claimNext({ workerId: "planner" }),
         "orchestration_v2_effect_outbox_claim_idx",
@@ -876,10 +885,19 @@ describe("GoldenSchema", () => {
         projections.getRecoveryThreadIds("subagent-results"),
         "orchestration_v2_projection_context_transfers_subagent_result_idx",
       );
+      const threadId = ThreadId.make("thread:planner");
+      const replayStats = yield* checkPlan(
+        events.getAgentReplayStats({
+          threadId,
+          afterSequence: 7,
+          throughSequence: 42,
+          maxEvents: 10,
+        }),
+        "idx_orchestration_events_agent_stream_sequence (stream_id=? AND sequence>? AND sequence<?)",
+      );
+      assert.notInclude(replayStats, "TEMP B-TREE");
       const threadReplay = yield* checkPlan(
-        events
-          .readAgentEvents({ threadId: ThreadId.make("thread:planner"), afterSequence: 7 })
-          .pipe(Stream.runDrain),
+        events.readAgentEvents({ threadId, afterSequence: 7 }).pipe(Stream.runDrain),
         "idx_orchestration_events_agent_stream_sequence (stream_id=? AND sequence>?",
       );
       assert.notInclude(threadReplay, "TEMP B-TREE");

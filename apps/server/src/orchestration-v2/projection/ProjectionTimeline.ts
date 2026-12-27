@@ -108,6 +108,7 @@ export const makeProjectionTimeline = Effect.fnUntraced(function* (ctx: Projecti
         )
         SELECT (SELECT COUNT(*) FROM pinned_items) AS items, (
           SELECT MAX(event.sequence) FROM orchestration_events AS event
+            INDEXED BY idx_orchestration_events_agent_stream_sequence
           WHERE event.application_event_version = 2 AND event.aggregate_kind = 'thread'
             AND event.stream_id = ${threadId} AND event.event_type = 'turn-item.updated'
             AND (CASE WHEN json_valid(event.payload_json)

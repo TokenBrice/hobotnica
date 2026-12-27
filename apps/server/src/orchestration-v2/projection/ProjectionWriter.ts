@@ -671,7 +671,7 @@ export const makeProjectionWriter = (ctx: ProjectionWriterDeps) => {
                 extended_search_text: extractActivitySearchText(event.payload),
               },
               [
-                ...(keepsStatus ? [] : ["status"]),
+                ...(keepsStatus ? [] : ["status", "inline_work_output"]),
                 "updated_at",
                 "payload_json",
                 "extended_search_text",

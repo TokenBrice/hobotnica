@@ -188,7 +188,7 @@ export const hasActiveWork = Effect.gen(function* () {
           INDEXED BY orchestration_v2_projection_subagents_running_native_idx
         JOIN orchestration_v2_projection_threads AS owner ON owner.thread_id = agent.thread_id
         WHERE agent.origin = 'provider_native' AND agent.status = 'running'
-          AND owner.deleted_at IS NULL
+          AND owner.deleted_at IS NULL AND owner.archived_at IS NULL
       )
     ) AS active
   `.pipe(NodeSqliteClient.readOnly);
@@ -218,7 +218,10 @@ const workChange = (stored: ApplicationStoredEvent) => {
       };
     case "subagent.updated":
       return event.payload.origin === "provider_native"
-        ? { id: event.payload.id, active: event.payload.status === "running" }
+        ? {
+            id: event.payload.id,
+            active: (event.payload.workState ?? event.payload.status) === "running",
+          }
         : undefined;
     case "thread.deleted":
       return { id: event.threadId, active: false };

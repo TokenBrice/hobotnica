@@ -25,6 +25,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -529,6 +530,64 @@ const layerRosterTest = Layer.suspend(() => {
     ),
   );
 });
+
+it.effect("accepts missing provider thread defaults but rejects a stale concurrent edit", () =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:provider-cas");
+    const original = providerThreadFixture({
+      id: ProviderThreadId.make("provider-thread:cas"),
+      driver: ProviderDriverKind.make("codex"),
+      providerInstanceId,
+      appThreadId: threadId,
+      status: "active",
+      createdAt: now,
+    });
+    const update = (id: string, payload: typeof original) =>
+      testEvents.providerThreadUpdated({ id, threadId, occurredAt: now, payload });
+    yield* sink.write({
+      events: [
+        testEvents.threadCreated({
+          id: "event:cas:thread",
+          occurredAt: now,
+          payload: makeThread(threadId, now),
+        }),
+        update("event:cas:original", original),
+      ],
+    });
+    yield* sql`UPDATE orchestration_v2_projection_provider_threads
+      SET payload_json = json_remove(payload_json, '$.pendingBackgroundTasks', '$.contextUsage', '$.nativeMetadata', '$.goal')
+      WHERE provider_thread_id = ${original.id}`;
+    const read = projections
+      .getThreadProjection(threadId)
+      .pipe(Effect.map(({ providerThreads }) => providerThreads[0]!));
+    const expected = yield* read;
+    assert.deepEqual(expected.pendingBackgroundTasks, []);
+    const first = yield* sink.writeIfProviderThreadUnchanged({
+      expected,
+      events: [update("event:cas:first", { ...expected, status: "idle" })],
+    });
+    assert.isTrue(first.committed);
+    const stale = yield* sink.writeIfProviderThreadUnchanged({
+      expected,
+      events: [update("event:cas:stale", { ...expected, status: "closed" })],
+    });
+    assert.isFalse(stale.committed);
+    assert.isEmpty(stale.storedEvents);
+    assert.equal((yield* read).status, "idle");
+
+    // The caller can also hold a pre-decode snapshot while the row includes the defaults.
+    const retry = yield* sink.writeIfProviderThreadUnchanged({
+      expected: { ...original, status: "idle" },
+      events: [update("event:cas:retry", { ...expected, status: "closed" })],
+    });
+    assert.isTrue(retry.committed);
+    assert.equal((yield* read).status, "closed");
+  }).pipe(Effect.provide(layerRosterTest)),
+);
 
 it.effect("stores only an older run's roster, and only until the newer turn exists", () =>
   Effect.gen(function* () {

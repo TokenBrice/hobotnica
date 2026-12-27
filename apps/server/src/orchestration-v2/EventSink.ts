@@ -1008,34 +1008,27 @@ const layerBase: Layer.Layer<
     });
 
     // Appends the events only if the stored payload still matches, in one transaction.
-    // Stored rows can omit schema decoding defaults (e.g. un-redecoded appends or older rows), so
-    // canonicalize a mismatching pair through the payload codec before rejecting the write.
-    const writeIfStoredPayloadMatches = <E, CE>(
+    // Either payload can omit decoding defaults. Normalize the expected side before taking the writer.
+    const writeIfStoredPayloadMatches = Effect.fnUntraced(function* <E, CE>(
       readStoredPayload: Effect.Effect<ReadonlyArray<{ readonly payload_json: string }>, E>,
       expectedJson: string,
       canonicalizePayload: (payloadJson: string) => Effect.Effect<string, CE>,
       events: ReadonlyArray<OrchestrationV2DomainEvent>,
-    ) =>
-      commitThenPublish(
+    ) {
+      const canonicalize = (json: string) =>
+        canonicalizePayload(json).pipe(Effect.orElseSucceed(() => undefined));
+      const canonicalExpected = yield* canonicalize(expectedJson);
+      return yield* commitThenPublish(
         projectedThreadIds(events),
         Effect.gen(function* () {
           const rows = yield* readStoredPayload;
           const storedJson = rows[0]?.payload_json;
-          if (storedJson === undefined) {
-            return {
-              committed: false as const,
-              storedEvents: [] as ReadonlyArray<OrchestrationV2StoredEvent>,
-            };
-          }
           const matches =
             storedJson === expectedJson ||
-            (yield* Effect.all([
-              canonicalizePayload(storedJson),
-              canonicalizePayload(expectedJson),
-            ]).pipe(
-              Effect.map(([stored, expected]) => stored === expected),
-              Effect.orElseSucceed(() => false),
-            ));
+            (storedJson !== undefined &&
+              canonicalExpected !== undefined &&
+              (storedJson === canonicalExpected ||
+                (yield* canonicalize(storedJson)) === canonicalExpected));
           if (!matches) {
             return {
               committed: false as const,
@@ -1053,6 +1046,7 @@ const layerBase: Layer.Layer<
             ? publishStoredEvents(result.storedEvents, result.prepared)
             : Effect.void,
       );
+    });
 
     const writeIfProviderThreadUnchangedEffect = Effect.fn(
       "orchestrationV2.EventSink.writeIfProviderThreadUnchanged",

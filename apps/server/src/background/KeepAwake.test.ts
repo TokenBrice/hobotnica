@@ -200,6 +200,9 @@ describe("KeepAwake.hasActiveWork", () => {
         false,
         JSON.stringify({ pullRequests: [{ number: 1, watch: { checksPending: true } }] }),
       );
+      yield* insertThread("archived", false);
+      yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at = ${at} WHERE thread_id = 'archived'`;
+      yield* insertAgent("archived-owner", "archived", "provider_native", "running");
       yield* insertAgent("deleted-owner", "deleted", "provider_native", "running");
       yield* insertAgent("app-owned", "live", "app_owned", "running");
       yield* insertAgent("settled", "live", "provider_native", "completed");
@@ -279,7 +282,7 @@ it.effect("follows work to its end past a large unrelated event and repeated pro
           requestedAt: now,
         }),
       });
-    const agent = (id: string, status: OrchestrationV2Subagent["status"]) =>
+    const agent = (id: string, status: OrchestrationV2Subagent["status"], workState?: "paused") =>
       testEvents.subagentUpdated({
         id: `event:${id}`,
         occurredAt: now,
@@ -293,6 +296,7 @@ it.effect("follows work to its end past a large unrelated event and repeated pro
           driver: ProviderDriverKind.make("claudeAgent"),
           providerInstanceId,
           prompt: "Review the change.",
+          ...(workState === undefined ? {} : { workState }),
           status,
           updatedAt: now,
         }),
@@ -339,6 +343,14 @@ it.effect("follows work to its end past a large unrelated event and repeated pro
     yield* publish(agent("agent-resumed", "running"));
     expect(yield* next).toBe(true);
     expect(yield* Queue.size(signals)).toBe(0);
+
+    // A paused agent still reports running, but its projected status follows workState.
+    yield* sql`UPDATE orchestration_v2_projection_subagents SET status = 'paused'`;
+    yield* publish(agent("agent-paused", "running", "paused"));
+    expect(yield* next).toBe(false);
+    yield* sql`UPDATE orchestration_v2_projection_subagents SET status = 'running'`;
+    yield* publish(agent("agent-restarted", "running"));
+    expect(yield* next).toBe(true);
   }).pipe(
     Effect.provide(
       OrchestrationEventStore.layer.pipe(Layer.provideMerge(SqliteTestkit.layerMemory)),

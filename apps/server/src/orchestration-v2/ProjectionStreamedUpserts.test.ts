@@ -185,6 +185,17 @@ it.effect("streaming and settling a row never rewrites its identity columns", ()
         [{ status }],
       );
     }
+    yield* applyItem({
+      ...tool,
+      status: "completed",
+      completedAt: now,
+      viewedImagePath: "preview.png",
+    });
+    assert.deepEqual(
+      yield* sql`SELECT status, inline_work_output FROM orchestration_v2_projection_turn_items
+        WHERE turn_item_id = ${tool.id}`,
+      [{ status: "completed", inline_work_output: 1 }],
+    );
     yield* applyItem(file);
     yield* applyItem({ ...file, status: "completed", completedAt: now });
 
@@ -215,7 +226,7 @@ it.effect("streaming and settling a row never rewrites its identity columns", ()
 it.effect("a row whose identity changed takes the full upsert", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const { applyItem, applyMessage, applyNode, message, movedRunId, node, now, threadId, tool } =
+    const { applyItem, applyMessage, applyNode, message, movedRunId, node, threadId, tool } =
       yield* makeFixture;
     const lateNodeId = NodeId.make("node:streamed-upsert:late");
     const providerTurnId = ProviderTurnId.make("provider-turn:streamed-upsert");
@@ -264,20 +275,18 @@ it.effect("a row whose identity changed takes the full upsert", () =>
       [{ message_id: message.id, streaming: 0 }],
     );
 
-    // `inline_work_output` is guarded, so output that turns inline is never left behind.
+    // An active item can also gain inline output without changing status.
     yield* applyItem({
       ...tool,
       runId: movedRunId,
       nodeId: lateNodeId,
       providerTurnId,
       toolName: "mcp__hobotnica__delegate_task",
-      status: "completed",
-      completedAt: now,
     });
     assert.deepEqual(
       yield* sql`SELECT status, inline_work_output FROM orchestration_v2_projection_turn_items
         WHERE turn_item_id = ${tool.id}`,
-      [{ status: "completed", inline_work_output: 1 }],
+      [{ status: "running", inline_work_output: 1 }],
     );
   }).pipe(Effect.provide(layerTest)),
 );
