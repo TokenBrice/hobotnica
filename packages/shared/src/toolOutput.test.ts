@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  commandIndicatesFailure,
   compactDynamicToolOutput,
   compactHobotnicaMcpToolOutput,
   MAX_TOOL_OUTPUT_IMAGES,
@@ -21,6 +22,8 @@ describe("compactDynamicToolOutput", () => {
       [{ type: "text", text: json }],
       { content: [{ text: { text: json } }], isError: false },
       json,
+      " \t\r\n" + json,
+      JSON.stringify(json),
     ]) {
       expect(compactDynamicToolOutput(value)).toEqual(metadata);
     }
@@ -177,6 +180,7 @@ describe("compactDynamicToolOutput", () => {
     for (const content of [
       "x".repeat(1_000_000),
       oversizedJson,
+      [{ text: "a".repeat(16_370) }, { text: JSON.stringify({ threadId: "hidden" }) }],
       Array.from({ length: 33 }, () => ({ text: JSON.stringify({ threadId: "hidden" }) })),
       { content: { content: { content: { content: { threadId: "too-deep" } } } } },
     ]) {
@@ -233,6 +237,9 @@ describe("toolOutputIndicatesFailure", () => {
       "A parameter cannot be found that matches parameter name",
       "<exited with exit code 2>",
       "Exited with exit code 1",
+      "Command exited with code 1.",
+      "exit with code 2",
+      "before\n  PROCESS exited with code 127.\r\nafter",
       "exit code: 127",
       "clean exit first, then ExIt CoDe: 3",
     ])
@@ -244,6 +251,10 @@ describe("toolOutputIndicatesFailure", () => {
       "Done",
       "exit code: 0",
       "Exited with exit code 0",
+      "Command exited with code 0.",
+      "exit with code\n2",
+      "This command may exit with code 78.",
+      "exited with code 2 for a reason",
       "cannot find path",
       "is not recognized",
       "exit",
@@ -252,6 +263,28 @@ describe("toolOutputIndicatesFailure", () => {
     ]) {
       expect(toolOutputIndicatesFailure(text)).toBe(false);
     }
+  });
+});
+
+describe("commandIndicatesFailure", () => {
+  const log = "building\n".repeat(8_000);
+  const failure = "exited with code 1";
+  it("scans both ends but respects explicit exit codes and skips the middle", () => {
+    expect(commandIndicatesFailure({ output: failure + "\n" + log })).toBe(true);
+    expect(commandIndicatesFailure({ output: log + failure })).toBe(true);
+    expect(commandIndicatesFailure({ output: log + "<exited with exit code 2>" })).toBe(true);
+    expect(commandIndicatesFailure({ output: log + failure, exitCode: 0 })).toBe(false);
+    expect(commandIndicatesFailure({ output: log + "exited with code 0" })).toBe(false);
+    expect(commandIndicatesFailure({ output: log + failure + "\n" + log })).toBe(false);
+  });
+
+  it("does not mistake a clipped line for a standalone exit marker", () => {
+    const head = failure.padStart(32_768);
+    const tail = failure.padEnd(32_768);
+    expect(commandIndicatesFailure({ output: head + " in this case\n" + log })).toBe(false);
+    expect(commandIndicatesFailure({ output: log + "example: " + tail })).toBe(false);
+    expect(commandIndicatesFailure({ output: log + tail })).toBe(true);
+    expect(commandIndicatesFailure({ output: head + "\n" + log })).toBe(true);
   });
 });
 

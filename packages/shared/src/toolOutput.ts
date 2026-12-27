@@ -30,6 +30,8 @@ const MAX_CONTENT_BLOCKS = 32;
 const MAX_ENVELOPE_DEPTH = 4;
 const MAX_ENVELOPE_NODES = 128;
 const encoder = new TextEncoder();
+const NON_ASCII = /[\u0080-\uffff]/;
+const JSON_ENVELOPE_START = /^[\t\n\r ]*[{["]/;
 // Antigravity's terminal tool prefixes an `acp-mcp-call` result's stdout with timestamps and exit status.
 const TERMINAL_OUTPUT_MARKER = "\nCommand output:\n";
 
@@ -75,12 +77,13 @@ function readResult(value: unknown, budget: ResultReadBudget, depth = 0): Result
       budget.exceeded = true;
       return { failed: false };
     }
-    const bytes = encoder.encode(value).byteLength;
+    const bytes = NON_ASCII.test(value) ? encoder.encode(value).byteLength : value.length;
     if (bytes > budget.remainingBytes) {
       budget.exceeded = true;
       return { failed: false };
     }
     budget.remainingBytes -= bytes;
+    if (!JSON_ENVELOPE_START.test(value)) return { failed: false };
     try {
       return readResult(JSON.parse(value), budget, depth + 1);
     } catch {
@@ -226,6 +229,7 @@ export function compactDynamicToolOutput(value: unknown): CompactToolOutput | un
       }
     }
   }
+  if (Object.keys(output).length === 0) return undefined;
   const oversized = () => encoder.encode(JSON.stringify(output)).byteLength > MAX_METADATA_BYTES;
   if (oversized()) {
     delete output.threads;
@@ -379,9 +383,14 @@ export function toolOutputIndicatesFailure(text: string): boolean {
       (/cannot find path/i.test(text) && /because it does not exist/i.test(text)) ||
       (/is not recognized/i.test(text) && /the term '/i.test(text)) ||
       /exit(?:ed)? with exit code\s+[1-9]\d*/i.test(text) ||
+      /^[ \t]*(?:(?:command|process)[ \t]+)?exit(?:ed)? with code[ \t]+[1-9]\d*\.?[ \t]*\r?$/im.test(
+        text,
+      ) ||
       /exit code\s*[:\s]\s*[1-9]\d*\b/i.test(text))
   );
 }
+
+const FAILURE_SCAN_CHARS = 32_768;
 
 /** Whether a command failed. A reported exit code outranks text in its output. */
 export function commandIndicatesFailure(command: {
@@ -390,9 +399,20 @@ export function commandIndicatesFailure(command: {
   readonly output?: string | undefined;
 }): boolean {
   if (command.exitCode !== undefined) return command.exitCode !== 0;
+  if (command.outputIndicatesFailure === true) return true;
+  const output = command.output ?? "";
+  if (output.length <= 2 * FAILURE_SCAN_CHARS) return toolOutputIndicatesFailure(output);
+
+  // Keep a cut through prose from turning an exit-code example into a standalone line.
+  const head = output.slice(0, FAILURE_SCAN_CHARS);
+  const tail = output.slice(-FAILURE_SCAN_CHARS);
   return (
-    command.outputIndicatesFailure === true ||
-    (command.output !== undefined && toolOutputIndicatesFailure(command.output.slice(0, 32_768)))
+    toolOutputIndicatesFailure(
+      /[\r\n]/.test(output.charAt(FAILURE_SCAN_CHARS)) ? head : head + "_",
+    ) ||
+    toolOutputIndicatesFailure(
+      /[\r\n]/.test(output.charAt(output.length - FAILURE_SCAN_CHARS - 1)) ? tail : "_" + tail,
+    )
   );
 }
 
