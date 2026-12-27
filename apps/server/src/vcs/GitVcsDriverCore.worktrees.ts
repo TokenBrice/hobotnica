@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Git's index lock must be acquired and released synchronously.
+import * as NodeFS from "node:fs";
+
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -40,6 +43,10 @@ import { removeLinkedWorktree } from "./worktreeRemoval.ts";
 
 const WORKTREE_INDEX_REFRESH_TIMEOUT_MS = Duration.toMillis(Duration.minutes(5));
 const WORKTREE_REMOVE_TIMEOUT_MS = Duration.toMillis(Duration.minutes(5));
+
+// Git can read a sibling's empty commondir before writing anything or running a hook.
+const STOPPED_AT_UNFINISHED_WORKTREE =
+  /^(?:Preparing worktree [^\r\n]*\r?\n)?fatal: failed to read (?:[^\r\n]*\/)?worktrees\/[^/\r\n]+\/commondir: [^\r\n]+\r?\n?$/;
 
 export const makeWorktrees = Effect.fnUntraced(function* ({
   ctx,
@@ -218,30 +225,40 @@ export const makeWorktrees = Effect.fnUntraced(function* ({
     // take the lock only to swap it in, unless Git holds it or the index changed since the copy.
     const copyPath = `${indexPath}.t3-refresh`;
     const lockPath = `${indexPath}.lock`;
-    const stamp = (info: FileSystem.File.Info) =>
-      `${info.size}:${Option.getOrUndefined(info.ino)}:${Option.getOrUndefined(info.mtime)?.getTime()}`;
+    const stamp = () => {
+      const info = NodeFS.statSync(indexPath);
+      return `${info.size}:${info.ino}:${info.mtimeMs}`;
+    };
+    const swapFailed = (cause: unknown) =>
+      new GitCommandError({
+        operation: "GitVcsDriver.createWorktree.swapRefreshedIndex",
+        command: "swap refreshed index",
+        cwd: worktreePath,
+        detail: "Failed to swap the refreshed worktree index.",
+        cause,
+      });
     yield* Effect.gen(function* () {
       yield* Effect.sleep(Duration.millis(delay));
-      const copied = stamp(yield* fileSystem.stat(indexPath));
+      const copied = yield* Effect.try({ try: stamp, catch: swapFailed });
       yield* fileSystem.copyFile(indexPath, copyPath);
       // Keep the checkout's timestamp so this refresh still re-reads the files stamped in it.
       yield* fileSystem.utimes(copyPath, checkoutTime, checkoutTime);
       yield* refresh({ GIT_INDEX_FILE: copyPath });
-      yield* Effect.uninterruptible(
-        // link fails when the lock exists; once it is ours, release it on any failure.
-        fileSystem.link(copyPath, lockPath).pipe(
-          Effect.andThen(
-            fileSystem.stat(indexPath).pipe(
-              Effect.flatMap((current) =>
-                stamp(current) === copied
-                  ? fileSystem.rename(lockPath, indexPath)
-                  : fileSystem.remove(lockPath),
-              ),
-              Effect.tapError(() => fileSystem.remove(lockPath).pipe(Effect.ignore)),
-            ),
-          ),
-        ),
-      );
+      // Synchronous, so a busy event loop cannot stretch the time a Git command finds the lock.
+      // link fails when the lock exists; once it is ours, release it on any failure.
+      yield* Effect.try({
+        try: () => {
+          NodeFS.linkSync(copyPath, lockPath);
+          try {
+            if (stamp() === copied) NodeFS.renameSync(lockPath, indexPath);
+            else NodeFS.rmSync(lockPath);
+          } catch (cause) {
+            NodeFS.rmSync(lockPath, { force: true });
+            throw cause;
+          }
+        },
+        catch: swapFailed,
+      });
     }).pipe(
       Effect.ensuring(fileSystem.remove(copyPath).pipe(Effect.ignore)),
       Effect.ignore({ log: "Debug" }),
@@ -542,6 +559,7 @@ export const makeWorktrees = Effect.fnUntraced(function* ({
       ],
       {
         fallbackErrorDetail: "git worktree add failed",
+        retryOnceOnStderr: STOPPED_AT_UNFINISHED_WORKTREE,
         // Large checkouts and post-checkout hooks can legitimately run for many
         // minutes; a fixed deadline kills them and leaves an orphaned worktree.
         timeoutMs: null,
@@ -844,10 +862,7 @@ export const makeWorktrees = Effect.fnUntraced(function* ({
     const alreadyGone =
       isMissingWorktreeStderr(result.stderr) &&
       !(yield* fileSystem.exists(target).pipe(Effect.orElseSucceed(() => false)));
-    if (alreadyGone) {
-      yield* pruneWorktrees({ cwd: input.cwd });
-      return;
-    }
+    if (alreadyGone) return;
     yield* Effect.logWarning(
       `GitVcsDriver.removeWorktree: git worktree remove exited with code ${result.exitCode} for ${input.path} (stderr length ${result.stderr.length}).`,
     );

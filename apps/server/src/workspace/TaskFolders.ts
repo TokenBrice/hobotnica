@@ -613,14 +613,10 @@ const make = Effect.gen(function* () {
           : deleteOwnedBranch(checkout.repositoryPath, input.deleteBranch, expectedCommit).pipe(
               Effect.ignoreCause({ log: true }),
             );
-      if (!(yield* exists(checkout.worktreePath))) {
-        yield* git
-          .pruneWorktrees({ cwd: checkout.repositoryPath })
-          .pipe(Effect.ignoreCause({ log: true }));
-        yield* deleteOwned;
-        return true;
-      }
-      const { keep, force } = yield* verdict(checkout);
+      // Git can remove a missing checkout's registration by path. Pruning here could
+      // also remove a sibling's registration before git worktree add locks it.
+      const present = yield* exists(checkout.worktreePath);
+      const { keep, force } = present ? yield* verdict(checkout) : { keep: null, force: false };
       if (keep !== null) {
         kept.push({ path: checkout.worktreePath, reason: keep });
         return false;
@@ -628,17 +624,19 @@ const make = Effect.gen(function* () {
       return yield* removeCheckout(
         checkout,
         force,
-        input.deleteBranchIn === undefined ? input.deleteBranch : undefined,
+        present && input.deleteBranchIn === undefined ? input.deleteBranch : undefined,
       ).pipe(
         Effect.andThen(deleteOwned),
-        Effect.as(true),
-        Effect.tap(() => Effect.sync(() => removed.push(checkout.worktreePath))),
-        Effect.catch((cause) =>
-          Effect.sync(() => {
+        Effect.match({
+          onSuccess: () => {
+            if (present) removed.push(checkout.worktreePath);
+            return true;
+          },
+          onFailure: (cause) => {
             kept.push({ path: checkout.worktreePath, reason: failureDetail(cause) });
             return false;
-          }),
-        ),
+          },
+        }),
       );
     });
     // Children first: a worktree nested in another must go before the one that holds it.
@@ -864,44 +862,36 @@ const make = Effect.gen(function* () {
           createdBranchIn,
         };
       }).pipe(
-        Effect.onError(() =>
-          reservation !== null
-            ? Effect.void
-            : // Recorded first: a checkout the rollback cannot remove must still be known afterwards.
-              store.put(current()).pipe(
-                Effect.ignoreCause({ log: true }),
-                Effect.andThen(
-                  removeLocked(current(), {
-                    force: true,
-                    forget: true,
-                    deleteBranch: branch,
-                    deleteBranchIn: new Map(),
+        Effect.onError(() => {
+          if (reservation !== null) return Effect.void;
+          // A branch collision stops before worktree add. Only the empty directory we
+          // claimed belongs to us, never a checkout that appeared there in the meantime.
+          const createdCommit = createdBranchIn.get(taskPlan.projectRoot);
+          if (createdCommit === undefined) {
+            return removeEmptyDirectory(root).pipe(
+              Effect.flatMap((removed) => (removed ? store.remove(root) : Effect.void)),
+              Effect.ignoreCause({ log: true }),
+            );
+          }
+          // Recorded first: a checkout the rollback cannot remove must still be known afterwards.
+          return store.put(current()).pipe(
+            Effect.ignoreCause({ log: true }),
+            Effect.andThen(removeLocked(current(), { force: true, forget: true })),
+            Effect.tap(({ kept }) =>
+              kept.length === 0
+                ? Effect.void
+                : Effect.logWarning("A failed task folder was not fully removed", {
+                    root,
+                    kept,
                   }),
-                ),
-                Effect.tap(({ kept }) =>
-                  kept.length === 0
-                    ? Effect.void
-                    : Effect.logWarning("A failed task folder was not fully removed", {
-                        root,
-                        kept,
-                      }),
-                ),
-                Effect.ignoreCause({ log: true }),
-                Effect.andThen(
-                  git
-                    .pruneWorktrees({ cwd: taskPlan.projectRoot })
-                    .pipe(Effect.ignoreCause({ log: true })),
-                ),
-                // Delete the branch once, after clearing any leftover worktree registration.
-                Effect.andThen(
-                  Effect.forEach(
-                    createdBranchIn,
-                    ([cwd, commit]) => deleteOwnedBranch(cwd, branch, commit).pipe(Effect.ignore),
-                    { discard: true },
-                  ),
-                ),
-              ),
-        ),
+            ),
+            Effect.ignoreCause({ log: true }),
+            // Git can create the branch but fail before registering a checkout to remove.
+            Effect.andThen(
+              deleteOwnedBranch(taskPlan.projectRoot, branch, createdCommit).pipe(Effect.ignore),
+            ),
+          );
+        }),
         Effect.mapError((cause) =>
           isTaskFolderError(cause)
             ? cause

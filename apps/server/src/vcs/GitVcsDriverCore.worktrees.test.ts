@@ -674,6 +674,87 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    const unfinished = "fatal: failed to read .git/worktrees/unfinished/commondir: Success\n";
+    it.effect.each([
+      {
+        scenario: "a sibling finishes",
+        stderr: `Preparing worktree (checking out 'feature')\n${unfinished}`,
+        attempts: 2,
+        succeeds: true,
+      },
+      { scenario: "a sibling stays incomplete", stderr: unfinished, attempts: 2, succeeds: false },
+      {
+        scenario: "a hook also wrote to stderr",
+        stderr: `hook output\n${unfinished}`,
+        attempts: 1,
+        succeeds: false,
+      },
+      {
+        scenario: "a hook wrote to stdout",
+        stderr: unfinished,
+        stdout: "HEAD is now at 1234567\n",
+        attempts: 1,
+        succeeds: false,
+      },
+      {
+        scenario: "a different file failed",
+        stderr: unfinished.replace("commondir", "gitdir"),
+        attempts: 1,
+        succeeds: false,
+      },
+    ])("limits worktree add retries when $scenario", ({ stderr, stdout, attempts, succeeds }) =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        const path = NodePath.join(yield* makeTmpDir("git-worktrees-"), "next");
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const firstAdd = yield* Deferred.make<void>();
+        const adds: string[][] = [];
+        const spawner = ChildProcessSpawner.make((command) =>
+          Effect.gen(function* () {
+            if (
+              !ChildProcess.isStandardCommand(command) ||
+              !command.args.includes("worktree") ||
+              !command.args.includes("add") ||
+              command.args.includes("-h")
+            )
+              return yield* delegate.spawn(command);
+            adds.push(command.args.map(String));
+            if (succeeds && adds.length === 2) return yield* delegate.spawn(command);
+            yield* Deferred.succeed(firstAdd, undefined);
+            return ChildProcessSpawner.makeHandle({
+              ...makeFailedHandle(stderr),
+              stdout: Stream.encodeText(Stream.make(stdout ?? "")),
+            });
+          }),
+        );
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.provide(layerServerConfig),
+        );
+        const creation = yield* driver
+          .createWorktree({
+            cwd,
+            path,
+            refName: initialBranch,
+            newRefName: "feature",
+          })
+          .pipe(Effect.result, Effect.forkChild);
+        yield* Deferred.await(firstAdd);
+        yield* TestClock.adjust("49 millis");
+        assert.lengthOf(adds, 1);
+        yield* TestClock.adjust("1 millis");
+        const result = yield* Fiber.join(creation);
+        assert.lengthOf(adds, attempts);
+        if (attempts === 2) assert.deepEqual(adds[1], adds[0]);
+        assert.equal(Result.isSuccess(result), succeeds);
+        if (succeeds) {
+          assert.equal(yield* git(path, ["branch", "--show-current"]), "feature");
+          assert.notInclude(yield* git(cwd, ["worktree", "list", "--porcelain"]), "locked");
+        }
+      }),
+    );
+
     it.effect("creates parallel worktrees in one repository without racing on its config", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
@@ -1690,7 +1771,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
-    it.effect("prunes stale registrations when removing an already-gone worktree", () =>
+    it.effect("removes only the requested registration for an already-gone worktree", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
         const { initialBranch } = yield* initRepoWithCommit(cwd);
@@ -1713,8 +1794,9 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           path: pathService.join(worktreesRoot, "never-registered"),
         });
 
-        const registered = yield* git(cwd, ["worktree", "list", "--porcelain"]);
-        assert.notInclude(registered, "stale");
+        assert.include(yield* git(cwd, ["worktree", "list", "--porcelain"]), stalePath);
+        yield* driver.removeWorktree({ cwd, path: stalePath });
+        assert.notInclude(yield* git(cwd, ["worktree", "list", "--porcelain"]), stalePath);
       }),
     );
   });

@@ -539,8 +539,8 @@ export function makeExecute(
     cwd: string,
     args: readonly string[],
     options: ExecuteGitOptions = {},
-  ): Effect.Effect<GitVcsDriver.ExecuteGitResult, GitCommandError> =>
-    execute({
+  ): Effect.Effect<GitVcsDriver.ExecuteGitResult, GitCommandError> => {
+    const run = execute({
       operation,
       cwd,
       args,
@@ -558,7 +558,17 @@ export function makeExecute(
       ...(options.progress ? { progress: options.progress } : {}),
       ...(options.writesSharedConfig ? { writesSharedConfig: true } : {}),
       ...(options.pushes ? { pushes: true } : {}),
-    }).pipe(
+    });
+    return run.pipe(
+      Effect.filterOrElse(
+        ({ exitCode, stdout, stderr, stdoutTruncated, stderrTruncated }) =>
+          exitCode === 0 ||
+          stdout !== "" ||
+          stdoutTruncated ||
+          stderrTruncated ||
+          options.retryOnceOnStderr?.test(stderr) !== true,
+        () => Effect.delay(run, "50 millis"),
+      ),
       Effect.flatMap((result) => {
         if (options.allowNonZeroExit || result.exitCode === 0) {
           return Effect.succeed(result);
@@ -576,6 +586,7 @@ export function makeExecute(
         );
       }),
     );
+  };
 
   const executeGitWithStableDiagnostics = (
     operation: string,

@@ -33,6 +33,7 @@ export interface ExecuteGitOptions {
   progress?: GitVcsDriver.ExecuteGitProgress | undefined;
   writesSharedConfig?: boolean | undefined;
   pushes?: boolean | undefined;
+  retryOnceOnStderr?: RegExp | undefined;
 }
 export type StatusFetchState = {
   phase: "queued" | "running" | "claimed";

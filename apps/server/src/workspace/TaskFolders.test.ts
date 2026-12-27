@@ -280,6 +280,75 @@ it.live("gives two creations on one branch a folder each", () =>
   ),
 );
 
+it.effect.each(["branch collision", "failed hook", "failed hook that moved the branch"])(
+  "rolls back a %s without pruning a sibling being created",
+  (scenario) =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { fileSystem, path, run, repository, worktreeCount } = yield* fixture;
+        const project = yield* repository("shop");
+        state.workspaceRoot = project;
+        if (scenario === "branch collision") {
+          yield* run(project, "branch", "feature");
+        } else {
+          const hook = path.join(project, ".git/hooks/post-checkout");
+          const commit = scenario === "failed hook" ? "" : "git commit --allow-empty -m advanced\n";
+          yield* fileSystem.writeFileString(hook, `#!/bin/sh\n${commit}exit 1\n`);
+          yield* fileSystem.chmod(hook, 0o755);
+        }
+        // Git creates the admin directory before it writes its lock or gitdir.
+        const sibling = path.join(project, ".git/worktrees/unfinished");
+        yield* fileSystem.makeDirectory(sibling, { recursive: true });
+        yield* create("feature").pipe(Effect.flip);
+        assert.isTrue(yield* fileSystem.exists(sibling));
+        assert.equal(yield* worktreeCount(project), 1);
+        assert.deepEqual(yield* (yield* TaskFolderStore.TaskFolderStore).list, []);
+        if (scenario === "failed hook that moved the branch") {
+          assert.equal(yield* run(project, "log", "-1", "--format=%s", "feature"), "advanced");
+        } else {
+          assert.equal(
+            yield* run(project, "branch", "--list", "feature"),
+            scenario === "branch collision" ? "feature" : "",
+          );
+        }
+      }),
+    ),
+);
+
+it.effect("removes a missing checkout by path and respects its lock and other registrations", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, run, repository, worktreeCount } = yield* fixture;
+      const project = yield* repository("shop");
+      state.workspaceRoot = project;
+      const folders = yield* TaskFolders.TaskFolders;
+      const { taskFolder, createdBranchIn } = yield* create("feature");
+      const sibling = yield* create("sibling");
+      yield* run(project, "worktree", "lock", "--reason", "keep offline", taskFolder.projectPath);
+      yield* fileSystem.remove(taskFolder.projectPath, { recursive: true });
+      yield* fileSystem.remove(sibling.taskFolder.projectPath, { recursive: true });
+      const remove = folders.remove({
+        root: taskFolder.root,
+        force: true,
+        forget: true,
+        deleteBranch: "feature",
+        deleteBranchIn: createdBranchIn,
+      });
+      assert.equal((yield* remove).kept[0]?.path, taskFolder.projectPath);
+      assert.include(yield* run(project, "worktree", "list", "--porcelain"), "locked keep offline");
+      yield* run(project, "worktree", "unlock", taskFolder.projectPath);
+      assert.deepEqual(yield* remove, { removed: [], kept: [] });
+      assert.isNull(yield* folders.find(taskFolder.root));
+      assert.equal(yield* worktreeCount(project), 2);
+      assert.include(
+        yield* run(project, "worktree", "list", "--porcelain"),
+        sibling.taskFolder.projectPath,
+      );
+      assert.equal(yield* run(project, "branch", "--list", "feature"), "");
+    }),
+  ),
+);
+
 it.live("keeps a legacy repository worktree git will not remove and removes the rest", () =>
   withState((state) =>
     Effect.gen(function* () {

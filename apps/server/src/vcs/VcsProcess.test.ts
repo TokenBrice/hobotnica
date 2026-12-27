@@ -54,6 +54,24 @@ const captureProcessResult = (
   );
 
 describe("VcsProcess.run", () => {
+  it.effect("hides worktree refs from fetch alongside inherited Git settings", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const cwd = yield* fs.makeTempDirectoryScoped();
+      const { stdout } = yield* run({
+        ...baseInput,
+        cwd,
+        args: ["config", "--get-all", "fetch.hideRefs"],
+        env: {
+          GIT_CONFIG_COUNT: "1",
+          GIT_CONFIG_KEY_0: "fetch.hideRefs",
+          GIT_CONFIG_VALUE_0: "refs/private",
+        },
+      });
+      expect(stdout.trim().split(/\r?\n/).slice(-2)).toEqual(["refs/private", "worktrees"]);
+    }).pipe(provideLive, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("explains a locked Git index and allows restore after the lock is released", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

@@ -122,6 +122,8 @@ const SERVER_GIT_CONFIG = [
   ["safe.bareRepository", "explicit"],
   ["maintenance.auto", "false"],
   ["gc.auto", "0"],
+  // Git 2.41 through 2.43 can fail a fetch while reading an unfinished worktree's HEAD.
+  ["fetch.hideRefs", "worktrees"],
 ] as const;
 
 export const serverGitConfigEnv = (env: NodeJS.ProcessEnv, platform: NodeJS.Platform) => {
