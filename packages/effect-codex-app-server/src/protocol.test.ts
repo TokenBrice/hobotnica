@@ -950,7 +950,7 @@ it.layer(NodeServices.layer)("effect-codex-app-server protocol", (it) => {
         input,
         encodeJsonl({ id: true, method: "thread/start", params: { token: secret } }),
       );
-      const error = yield* Fiber.join(response).pipe(Effect.flip);
+      const error = yield* Fiber.join(response).pipe(Effect.asVoid, Effect.flip);
       assert.instanceOf(error, CodexError.CodexAppServerProtocolParseError);
       assert.deepInclude(error, {
         operation: "route-wire-message",

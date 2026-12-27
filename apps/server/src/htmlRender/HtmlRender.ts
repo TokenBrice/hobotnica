@@ -643,9 +643,10 @@ const make = Effect.gen(function* () {
         );
     });
     const realPath = yield* resolvePage(primary).pipe(
-      Effect.catchTag("HtmlRenderFileNotFoundError", (error) =>
-        fallback === undefined ? Effect.fail(error) : resolvePage(fallback),
-      ),
+      Effect.catchTags({
+        HtmlRenderFileNotFoundError: (error) =>
+          fallback === undefined ? Effect.fail(error) : resolvePage(fallback),
+      }),
     );
     if (
       root !== null &&

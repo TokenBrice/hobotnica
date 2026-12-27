@@ -6,10 +6,9 @@ import {
 } from "@hobotnica/shared/mcpIdentity";
 
 const THREAD_RECALL = `Before answering about a thread id, use \`hobotnica_thread_read\` and cite its verbatim \`link\`. After compaction, read this thread using \`currentThreadId\` from \`hobotnica_thread_list\`, never transcript files.`;
-const LATE_TOOLS_INSTRUCTION =
-  "Try Hobotnica tools by name once before declaring them absent.";
+const LATE_TOOLS_INSTRUCTION = "Try Hobotnica tools by name once before declaring them absent.";
 const PROXIED_TOOLS_INSTRUCTION =
-  "Find unlisted Hobotnica tools with `tool_search` (found = listed), run with `tool_call`.";
+  "Find unlisted tools with `tool_search` (found = listed), run via `tool_call`.";
 
 // Codex truncates entries over 4,000 bytes; keep each section self-contained and below that limit.
 export const HOBOTNICA_ORCHESTRATION_SECTIONS: ReadonlyArray<string> = [
@@ -22,7 +21,7 @@ Ordinary coding needs no Hobotnica tools.
 - Default \`delegate_task\` inherits your provider/model. Call \`orchestrator_capabilities\` for \`worktreeSetup\` before worktree briefs, model/provider selection, or \`model_unavailable\`/\`provider_unavailable\`. Set \`target.options\`. Report unavailable providers/models. No unasked switches or native/CLI fallbacks.
 - For councils or parallel delegates use \`delegate_wave\`. Put common facts in \`sharedContext\`, goals, edit scope, paths and tests in \`tasks\` or roster \`seatBriefs\`.
 - Concurrent edits need \`isolation:"worktree"\`. No child checkout in shell or \`task\`.
-- Never call a push, merge or release shipped while CI is still running. Watch the PR and end your turn or report pending CI.
+- Never call a push, merge or release shipped while CI is still running. Watch the PR and stop, or report pending CI.
 - Every new delegate review or re-check is a new \`delegate_task\` (brief, findings, objections), never a \`hobotnica_thread_send\`. Fix small issues yourself.
 - Follow a running task's \`next\`. Don't poll it (\`task_status\`, sleep, watchers, Monitor, ScheduleWakeup). Use \`task_cancel\` on replaced or unneeded children, never \`hobotnica_thread_interrupt\`. Cancel extras without replacement if asked to reduce or skip.`,
   `- ${THREAD_RECALL}
@@ -45,7 +44,7 @@ export const HOBOTNICA_CHILD_ORCHESTRATION_SECTIONS: ReadonlyArray<string> = [
 
 - Start no subagents unless your task says to. Respect schemas. Report outcome, paths, checks and risks.
 - Concurrent child edits need \`isolation:"worktree"\`.
-- Never call a push, merge or release shipped while CI is still running. Watch the PR and end your turn or report pending CI.
+- Never call a push, merge or release shipped while CI is still running. Watch the PR and stop, or report pending CI.
 - ${THREAD_RECALL}
 - Use \`request_secret\` for user credentials; no chat ask. For \`sudo\`, use \`delivery: "file"\` and \`sudo -S -p '' <cmd> < "$file"\`.
 - ${LATE_TOOLS_INSTRUCTION}

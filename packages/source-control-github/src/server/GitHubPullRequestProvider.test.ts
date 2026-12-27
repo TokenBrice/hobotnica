@@ -1,4 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
@@ -617,7 +618,9 @@ it.effect.each(["approvals", "unfinished"] as const)(
       expect(failure).toMatchObject({
         reason: "rate-limited",
         retryAt,
-        detail: expect.stringContaining(`Retry at ${new Date(retryAt).toISOString()}`),
+        detail: expect.stringContaining(
+          `Retry at ${DateTime.formatIso(DateTime.makeUnsafe(retryAt))}`,
+        ),
       });
     }),
 );
@@ -1040,7 +1043,9 @@ describe("getChangeRequestActivity", () => {
         expect(failure).toMatchObject({
           reason: "rate-limited",
           retryAt,
-          detail: expect.stringContaining(`Retry at ${new Date(retryAt).toISOString()}`),
+          detail: expect.stringContaining(
+            `Retry at ${DateTime.formatIso(DateTime.makeUnsafe(retryAt))}`,
+          ),
         }),
       ),
       Effect.provide(failingThreadRead(error)),

@@ -10,6 +10,7 @@ import * as Cause from "effect/Cause";
 import {
   CommandId,
   type NodeId,
+  type OrchestrationV2Run,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2StoredEvent,
   RunId,

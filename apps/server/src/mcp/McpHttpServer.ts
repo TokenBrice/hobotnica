@@ -1392,6 +1392,8 @@ const nestedCallClient = (context: Context.Context<never>) => {
  * argument decoding, `McpToolAccess` check, span and result capture as a direct one. It gets a raw
  * registration because `McpServer.toolkit` would turn the target's result, images included, to text.
  */
+const isCallToolResult = Schema.is(McpSchema.CallToolResult);
+
 const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* () {
   const server = yield* McpServer.McpServer;
   const built = yield* decodeAsAdvertised(ToolCallToolkit);
@@ -1425,7 +1427,9 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
           ),
         ),
       );
-      if (call instanceof McpSchema.CallToolResult) return call;
+      if (isCallToolResult(call)) return call;
+      if (isOrchestratorMcpFailure(call)) return toolErrorResult(call.message);
+      if (!("name" in call)) return toolErrorResult(call.reason);
       return yield* server.callTool({ name: call.name, arguments: call.arguments ?? {} }).pipe(
         Effect.provideService(McpSchema.McpServerClient, nestedCallClient(context)),
         // As a result, so the agent reads what to fix.

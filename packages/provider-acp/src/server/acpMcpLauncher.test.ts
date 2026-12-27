@@ -23,14 +23,14 @@ describe("acpMcpContext", () => {
       const context = acpMcpContext(session, self, true, undefined, toolExposure);
       const [stdio] = context.servers;
       expect(
-        stdio !== undefined && "env" in stdio
-          ? stdio.env.find(({ name }) => name === ACP_MCP_TOOL_EXPOSURE_ENV)?.value
+        stdio !== undefined && "env" in stdio && Array.isArray(stdio.env)
+          ? stdio.env.find((entry) => entry.name === ACP_MCP_TOOL_EXPOSURE_ENV)?.value
           : undefined,
       ).toBe(toolExposure ?? "eager");
       const [http] = context.httpServers;
       expect(
-        http !== undefined && "headers" in http
-          ? http.headers.find(({ name }) => name === MCP_TOOL_EXPOSURE_HEADER)?.value
+        http !== undefined && "headers" in http && Array.isArray(http.headers)
+          ? http.headers.find((entry) => entry.name === MCP_TOOL_EXPOSURE_HEADER)?.value
           : undefined,
       ).toBe(toolExposure);
       expect(context.native?.toolExposure).toBe(toolExposure);

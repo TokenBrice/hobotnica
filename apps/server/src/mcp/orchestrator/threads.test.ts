@@ -215,7 +215,7 @@ it.effect("shows an agent the newest run and the thread's details only on the ne
       assert.notProperty(newest.thread, absent);
     }
 
-    const identity = { threadId: id, title: newest.thread?.title, link: newest.thread?.link };
+    const identity = { threadId: id, title: newest.thread!.title, link: newest.thread?.link };
     for (const later of [
       { beforePosition: 4 },
       { afterPosition: 2 },
@@ -250,7 +250,7 @@ it.effect("shows an agent the newest run and the thread's details only on the ne
         getThreadRecords: (threadId) =>
           Effect.succeed(makeThreadProjection({ thread: { id: threadId } })),
         getProjectThreadRecords: (_input, fields, filter) => {
-          if (fields.includes("runs")) loaded.push(filter?.latestRunLimit);
+          if (fields.some((field) => field === "runs")) loaded.push(filter?.latestRunLimit);
           return Effect.succeed(
             makeThreadProjection({
               thread: { id },

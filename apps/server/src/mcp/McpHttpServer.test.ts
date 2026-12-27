@@ -41,6 +41,7 @@ import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as SourceControlRepositoryService from "../sourceControl/SourceControlRepositoryService.ts";
 import * as AssetSigner from "../assets/AssetSigner.ts";
@@ -2718,6 +2719,10 @@ it.effect("runs unlisted tools for a proxying client under the target tool's own
         success: Schema.Struct({ taskId: Schema.String }),
         failure: OrchestratorMcpFailure,
         failureMode: "return" as const,
+        dependencies: [
+          McpInvocationContext.McpInvocationContext,
+          ThreadManagement.ThreadManagementService,
+        ],
       };
       const TargetToolkit = Toolkit.make(
         Tool.make("delegate_task", { ...probe, description: "Delegates a task." }),
@@ -2743,6 +2748,7 @@ it.effect("runs unlisted tools for a proxying client under the target tool's own
       const layerImageTool = Layer.effectDiscard(
         McpServer.McpServer.pipe(
           Effect.flatMap((server) =>
+            // oxlint-disable-next-line hobotnica/no-raw-mcp-registration -- test fixture mounts a synthetic image tool directly on McpServer to verify tool_call image pass-through
             server.addTool({
               tool: new McpSchema.Tool({
                 name: "preview_snapshot",

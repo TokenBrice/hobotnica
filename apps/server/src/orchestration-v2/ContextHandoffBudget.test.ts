@@ -336,7 +336,7 @@ describe("handoff budget", () => {
     };
 
     it("keeps the tail of long command output without splitting a surrogate pair", () => {
-      const text = command(1, "old\n" + "🧪" + "x".repeat(1_999)).text;
+      const text = command(1, `old\n🧪${"x".repeat(1_999)}`).text;
       assert.isTrue(text.endsWith(`[truncated]\n${"x".repeat(1_999)}`));
       assert.isTrue(text.isWellFormed());
       assert.notInclude(command(1, "x".repeat(2_000)).text, "[truncated]");

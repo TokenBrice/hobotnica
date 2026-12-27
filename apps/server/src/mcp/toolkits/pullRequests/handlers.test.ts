@@ -205,7 +205,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
     NodePath.layer,
     options.stateDir === undefined
       ? Layer.empty
-      : Layer.mock(ServerConfig)({ stateDir: options.stateDir }),
+      : Layer.mock(ServerConfig)({ stateDir: options.stateDir } as never),
     Layer.mock(ProjectService.ProjectService)({
       getShell: () => Effect.succeed(Option.fromNullishOr(project)),
       listShells: () => Effect.succeed(options.projects ?? (project ? [project] : [])),
@@ -1434,7 +1434,7 @@ describe("source control tools", () => {
         pullRequests: {
           runAction: () =>
             accepted
-              ? Effect.void
+              ? Effect.undefined
               : Effect.fail(
                   new PullRequestOperationError({ operation: "merge", detail: "Rejected" }),
                 ),

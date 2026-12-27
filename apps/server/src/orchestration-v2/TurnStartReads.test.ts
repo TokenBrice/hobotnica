@@ -688,8 +688,10 @@ it.effect("bounds handoff history while summing complete items", () =>
     assert.equal(compacted.output?.length, 2_001);
     assert.isBelow(compacted.input.length, 2_100);
     assert.isBelow(compacted.title?.length ?? 0, 2_100);
+    const expectedCommand = limitCommandOutput(command);
+    assert.ok(expectedCommand.type === "command_execution");
     assert.deepEqual(limitCommandOutput(compacted), {
-      ...limitCommandOutput(command),
+      ...expectedCommand,
       input: compacted.input,
       title: compacted.title,
     });

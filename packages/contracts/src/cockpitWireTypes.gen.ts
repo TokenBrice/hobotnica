@@ -2421,6 +2421,9 @@ export interface WireOrchestrationV2HistoricalMessage {
   readonly threadId: string;
   readonly providerThreadId: string | null;
   readonly runStatus?: string;
+  readonly usageLimitResume?: boolean;
+  readonly compactionCommand?: boolean;
+  readonly automatedPrompt?: boolean;
 }
 
 export type WireOrchestrationV2ContextHandoffStrategy =
@@ -2460,6 +2463,10 @@ export interface WireOrchestrationV2ContextHandoff {
     readonly coverage: string;
     readonly omittedItems: number;
     readonly omittedItemIds?: ReadonlyArray<string>;
+    readonly omittedRuns?: ReadonlyArray<{
+      readonly runId: string;
+      readonly throughOrdinal: number;
+    }>;
   };
 }
 

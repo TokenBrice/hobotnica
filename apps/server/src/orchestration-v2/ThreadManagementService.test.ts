@@ -1056,7 +1056,7 @@ it.effect("delegated waits on one thread share the next read, never one already 
                 subagents: [{ status: taskStatus }],
                 providerThreads: [],
               } as unknown as OrchestrationV2ThreadProjection;
-              if (fields.includes("subagents") && ++delegatedReads === 1) {
+              if (fields.some((field) => field === "subagents") && ++delegatedReads === 1) {
                 yield* Deferred.succeed(holding, undefined);
                 yield* Deferred.await(release);
               }

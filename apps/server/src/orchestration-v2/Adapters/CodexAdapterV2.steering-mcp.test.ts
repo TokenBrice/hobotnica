@@ -1,6 +1,7 @@
 import {
   EnvironmentId,
   MessageId,
+  ProviderDriverKind,
   ProviderInstanceId,
   RunAttemptId,
   ThreadId,
@@ -305,8 +306,8 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         assert.deepEqual(
           harness.events.filter((event) => event.type === "steer.updated"),
           statuses.map((status) => ({
-            type: "steer.updated",
-            driver: "codex",
+            type: "steer.updated" as const,
+            driver: ProviderDriverKind.make("codex"),
             threadId: harness.threadId,
             runId: input.runId,
             messageId,
