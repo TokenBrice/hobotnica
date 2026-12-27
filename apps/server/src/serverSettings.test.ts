@@ -1308,7 +1308,14 @@ it.layer(layerNodePlatform)("server settings", (it) => {
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
-  it.effect.each(["warm", "cold", "rollback", "cold rollback", "read first"] as const)(
+  it.effect.each([
+    "warm",
+    "cold",
+    "rollback",
+    "cold rollback",
+    "read first",
+    "inline migration",
+  ] as const)(
     "keeps the generator URL and key from one save during an overlapping read (%s)",
     (scenario) =>
       Effect.gen(function* () {
@@ -1331,7 +1338,8 @@ it.layer(layerNodePlatform)("server settings", (it) => {
         );
         const cold = scenario === "cold" || scenario === "cold rollback";
         const rollback = scenario === "rollback" || scenario === "cold rollback";
-        let pauseRead = scenario === "read first";
+        const readFirst = scenario === "read first" || scenario === "inline migration";
+        let pauseRead = readFirst;
         const layerSettings = Layer.fresh(ServerSettingsModule.layer).pipe(
           Layer.provide(
             Layer.succeed(ServerSecretStore.ServerSecretStore, {
@@ -1345,7 +1353,7 @@ it.layer(layerNodePlatform)("server settings", (it) => {
               set: (name, value) =>
                 store.set(name, value).pipe(
                   Effect.tap(() => {
-                    if (scenario === "read first" || new TextDecoder().decode(value) !== "new-key")
+                    if (readFirst || new TextDecoder().decode(value) !== "new-key")
                       return Effect.void;
                     if (!rollback) return pause;
                     const failure = new ServerSecretStore.SecretStorePersistError({
@@ -1362,12 +1370,19 @@ it.layer(layerNodePlatform)("server settings", (it) => {
           const service = yield* ServerSettingsModule.ServerSettingsService;
           const read = service.getSettings.pipe(Effect.map((value) => value.textGenerators[id]));
           const save = service.updateSettings(patch("new")).pipe(Effect.result);
-          if (scenario === "read first") {
+          if (readFirst) {
             const reader = yield* read.pipe(Effect.forkChild);
             yield* Deferred.await(entered);
-            const result = yield* save;
+            if (scenario === "inline migration") {
+              const fs = yield* FileSystem.FileSystem;
+              const { settingsPath } = yield* ServerConfig.ServerConfig;
+              yield* fs.writeFileString(settingsPath, JSON.stringify(patch("new")));
+              assert.isFalse(yield* service.mutateSettings(() => undefined));
+              assert.notInclude(yield* fs.readFileString(settingsPath), "new-key");
+            } else {
+              assert.equal((yield* save)._tag, "Success");
+            }
             yield* Deferred.succeed(release, undefined);
-            assert.equal(result._tag, "Success");
             assert.deepInclude(yield* Fiber.join(reader), generator("new"));
             return;
           }

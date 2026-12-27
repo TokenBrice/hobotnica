@@ -22,7 +22,6 @@ import {
   type SecretReference,
   withIdleCompaction,
 } from "@hobotnica/contracts";
-import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -698,7 +697,6 @@ const make = Effect.gen(function* () {
   const toEffective = (settings: ServerSettings) =>
     resolveTextGenerationProvider(settings, () => true);
   const writeSemaphore = yield* Semaphore.make(1);
-  const cacheKey = "settings" as const;
   const changesPubSub = yield* PubSub.sliding<ServerSettings>(SETTINGS_CHANGE_CAPACITY);
   const startedRef = yield* Ref.make(false);
   const startedDeferred = yield* Deferred.make<void, ServerSettingsError>();
@@ -795,12 +793,11 @@ const make = Effect.gen(function* () {
   );
 
   // A later edit that does not parse keeps these, for every reader and not only for subscribers.
-  let lastValid:
-    | {
-        readonly settings: ServerSettings;
-        readonly legacyGitHubMigrationError: ServerSettingsError | undefined;
-      }
-    | undefined;
+  type SettingsSnapshot = {
+    readonly settings: ServerSettings;
+    readonly legacyGitHubMigrationError: ServerSettingsError | undefined;
+  };
+  let lastValid: SettingsSnapshot | undefined;
 
   const loadSettingsFromDisk = Effect.gen(function* () {
     let settings = DEFAULT_SERVER_SETTINGS;
@@ -817,7 +814,11 @@ const make = Effect.gen(function* () {
           issues: Cause.pretty(file.failure),
           cause: file.failure,
         });
-        return { ...lastValid, parseFailure: Option.some<unknown>(Cause.squash(file.failure)) };
+        return {
+          ...lastValid,
+          parseFailure: Option.some<unknown>(Cause.squash(file.failure)),
+          migratedSecrets: false,
+        };
       }
       if (file.legacy !== undefined) {
         legacyProviders = file.legacy.providers;
@@ -918,18 +919,13 @@ const make = Effect.gen(function* () {
       }
     }
     if (settingsFileTrusted) lastValid = { settings: migrated, legacyGitHubMigrationError };
-    return { settings: migrated, parseFailure, legacyGitHubMigrationError };
+    return {
+      settings: migrated,
+      parseFailure,
+      legacyGitHubMigrationError,
+      migratedSecrets: migrated !== sanitized || sourceControlMigration.secretMoves.length > 0,
+    };
   });
-
-  const settingsCache = yield* Cache.makeWith((_key: typeof cacheKey) => loadSettingsFromDisk, {
-    capacity: 1,
-    timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.infinity : Duration.zero),
-  });
-
-  const getSettingsFromCache = Cache.get(settingsCache, cacheKey);
-  const reloadSettings = Cache.invalidate(settingsCache, cacheKey).pipe(
-    Effect.andThen(Cache.get(settingsCache, cacheKey)),
-  );
 
   const materializeSettingsSecrets = Effect.fn("serverSettings.materializeSettingsSecrets")(
     function* (settings: ServerSettings): Effect.fn.Return<ServerSettings, ServerSettingsError> {
@@ -977,15 +973,51 @@ const make = Effect.gen(function* () {
   const bumpSecretWriteGeneration = Effect.sync(() => {
     secretWriteGeneration++;
   });
+  const withSecretWrite = <A, E>(write: Effect.Effect<A, E>) =>
+    Effect.acquireUseRelease(
+      bumpSecretWriteGeneration,
+      () => write,
+      () => bumpSecretWriteGeneration,
+    );
+
+  // All disk loads hold the writer permit: even a cache miss can copy legacy keys or
+  // move inline secrets. Publish the corresponding settings before the generation turns even.
+  let cached: SettingsSnapshot | undefined;
+  const reloadSettings = withSecretWrite(
+    Effect.gen(function* () {
+      const loaded = yield* loadSettingsFromDisk;
+      if (loaded.migratedSecrets) {
+        const resolved = yield* Effect.result(materializeSettingsSecrets(loaded.settings));
+        materialized = Result.isSuccess(resolved)
+          ? { source: loaded.settings, value: toEffective(resolved.success) }
+          : null;
+      }
+      cached = loaded;
+      return loaded;
+    }).pipe(
+      Effect.onError(() =>
+        Effect.sync(() => {
+          cached = undefined;
+        }),
+      ),
+    ),
+  );
+  const loadIfMissing = Effect.suspend(() =>
+    cached === undefined ? reloadSettings : Effect.succeed(cached),
+  );
   const getMaterializedSettings = Effect.fn("serverSettings.getMaterializedSettings")(function* (
     sourceControl = false,
+    underPermit = false,
   ): Effect.fn.Return<ServerSettings, ServerSettingsError> {
-    const generation = secretWriteGeneration;
-    const { settings: source, legacyGitHubMigrationError } = yield* getSettingsFromCache;
+    // Release the permit after a cold load so secret reads do not block writers.
+    const snapshot =
+      cached ?? (yield* underPermit ? loadIfMissing : writeSemaphore.withPermits(1)(loadIfMissing));
+    const { settings: source, legacyGitHubMigrationError } = snapshot;
     if (sourceControl && legacyGitHubMigrationError !== undefined)
       return yield* legacyGitHubMigrationError;
     if (materialized?.source === source) return materialized.value;
-    if (generation % 2 === 0 && generation === secretWriteGeneration) {
+    const generation = secretWriteGeneration;
+    if (generation % 2 === 0 && snapshot === cached) {
       const result = yield* Effect.result(materializeSettingsSecrets(source));
       if (generation === secretWriteGeneration) {
         if (Result.isFailure(result)) return yield* result.failure;
@@ -993,9 +1025,8 @@ const make = Effect.gen(function* () {
         return materialized.value;
       }
     }
-    // Under the permit the generation is always stable and even, so this retries at most once.
-    if (materialized !== null) return materialized.value;
-    return yield* writeSemaphore.withPermits(1)(getMaterializedSettings(sourceControl));
+    if (materialized !== null && secretWriteGeneration % 2 !== 0) return materialized.value;
+    return yield* writeSemaphore.withPermits(1)(getMaterializedSettings(sourceControl, true));
   });
 
   type SecretChange = {
@@ -1212,9 +1243,8 @@ const make = Effect.gen(function* () {
         const next = yield* normalizeServerSettings(persisted.settings);
         let committedRevision: string | undefined;
         let durabilityFailure: Cause.Cause<ServerSettingsError> | undefined;
-        const resolved = yield* Effect.uninterruptibleMask(() =>
+        const resolved = yield* withSecretWrite(
           Effect.gen(function* () {
-            yield* bumpSecretWriteGeneration;
             const rollbackSecretChanges = yield* applySettingsSecretChanges(persisted.changes);
             const materializedExit = yield* Effect.exit(materializeSettingsSecrets(next));
             if (Exit.isFailure(materializedExit)) {
@@ -1241,19 +1271,16 @@ const make = Effect.gen(function* () {
                   yield* rollbackSecretChanges;
                 }
                 savedRevision = undefined;
-                yield* Cache.invalidate(settingsCache, cacheKey);
+                cached = undefined;
                 return yield* Effect.failCause(writeExit.cause);
               }
               durabilityFailure = writeExit.cause;
             }
             lastValid = { settings: next, legacyGitHubMigrationError: undefined };
-            yield* Cache.set(settingsCache, cacheKey, {
-              ...lastValid,
-              parseFailure: Option.none(),
-            });
+            cached = lastValid;
             materialized = { source: next, value: toEffective(materializedExit.value) };
             return materialized.value;
-          }).pipe(Effect.ensuring(bumpSecretWriteGeneration)),
+          }).pipe(Effect.uninterruptible),
         );
         yield* emitChange(resolved);
         savedRevision = committedRevision;
@@ -1263,7 +1290,7 @@ const make = Effect.gen(function* () {
     );
 
   const withSettingsSnapshot: ServerSettingsService["Service"]["withSettingsSnapshot"] = (use) =>
-    writeSemaphore.withPermits(1)(getMaterializedSettings().pipe(Effect.flatMap(use)));
+    writeSemaphore.withPermits(1)(getMaterializedSettings(false, true).pipe(Effect.flatMap(use)));
 
   const revalidateAndEmit = writeSemaphore.withPermits(1)(
     Effect.gen(function* () {
@@ -1432,7 +1459,7 @@ const make = Effect.gen(function* () {
 
     const startup = Effect.gen(function* () {
       yield* startWatcher;
-      yield* reloadSettings;
+      yield* writeSemaphore.withPermits(1)(reloadSettings);
     });
 
     const startupExit = yield* Effect.exit(startup);
