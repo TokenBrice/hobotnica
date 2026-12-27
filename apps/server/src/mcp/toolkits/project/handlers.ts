@@ -44,7 +44,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { requireAdvertisedModel, validateModelOptions } from "../../orchestrator/targets.ts";
 import { newCommandId, readCaller, resolveProjectId, unavailable } from "../../threadAccess.ts";
-import { ProjectToolkit } from "./tools.ts";
+import { type ProjectListRow, ProjectToolkit } from "./tools.ts";
 
 function projectFailure(error: Project.ProjectServiceError) {
   if (error._tag === "ProjectOperationError") return unavailable();
@@ -212,6 +212,26 @@ const withSavedProjectSettings = Effect.gen(function* () {
 const withSavedProjectSettingsAfterCreate = withSavedProjectSettings.pipe(
   Effect.orElseSucceed(() => (project: ProjectRecord) => project),
 );
+
+const agentProjectRow = ({
+  id,
+  title,
+  workspaceRoot,
+  repositoryIdentity,
+  trackedFolders,
+  pinnedAt,
+  archivedAt,
+}: ProjectRecord): ProjectListRow => ({
+  id,
+  title,
+  workspaceRoot,
+  ...(repositoryIdentity == null
+    ? {}
+    : { repositoryIdentity: { canonicalKey: repositoryIdentity.canonicalKey } }),
+  ...(trackedFolders === undefined || trackedFolders.length === 0 ? {} : { trackedFolders }),
+  ...(pinnedAt == null ? {} : { pinnedAt }),
+  ...(archivedAt == null ? {} : { archivedAt }),
+});
 
 export const layer = McpToolAccess.toLayer(ProjectToolkit, {
   hobotnica_thread_launch: McpToolAccess.startsThreads(
@@ -543,6 +563,8 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
       const page = yield* projects
         .listPage({ cursor: input.cursor ?? 0, limit: input.limit ?? 20 })
         .pipe(Effect.mapError(unavailable));
+      const { thread } = yield* McpInvocationContext.McpInvocationContext;
+      if (thread !== undefined) return { ...page, projects: page.projects.map(agentProjectRow) };
       return { ...page, projects: page.projects.map(yield* withSavedProjectSettings) };
     }),
   ),

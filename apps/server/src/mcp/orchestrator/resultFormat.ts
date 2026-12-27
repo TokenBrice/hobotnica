@@ -13,9 +13,14 @@ import {
   type OrchestratorMcpWaveStatusResult,
   type OrchestratorMcpThreadDetail,
   type OrchestratorMcpThreadListItem,
+  type OrchestratorMcpThreadListResult,
+  type OrchestratorMcpThreadListRow,
+  type OrchestratorMcpThreadReadInput,
+  type OrchestratorMcpThreadReadPage,
   type OrchestratorMcpThreadReadResult,
   type OrchestratorMcpThreadRun,
   type OrchestratorMcpThreadTimelineItem,
+  type ProjectId,
   type ThreadId,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   isTerminalDelegatedTaskStatus,
@@ -33,15 +38,18 @@ import * as DateTime from "effect/DateTime";
 import type { ThreadFindExcerpt } from "../../orchestration-v2/ThreadFind.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { type McpInvocationScope, threadLinkFor } from "../McpInvocationContext.ts";
+import { cutText } from "../previewSnapshotBounds.ts";
 import { truncateUtf8Head } from "../../orchestration-v2/storageCaps.ts";
 import { verdictHandle } from "../../orchestration-v2/runOutput.ts";
 import { THREAD_READ_RESULT_MAX_BYTES } from "./access.ts";
 
 export const DEFAULT_THREAD_LIST_LIMIT = 10;
 export const DEFAULT_THREAD_READ_LIMIT = 10;
-export const DEFAULT_THREAD_RUN_LIMIT = 10;
+const DEFAULT_THREAD_RUN_LIMIT = 10;
 export const DEFAULT_THREAD_ITEM_MAX_CHARS = 2_500;
 const THREAD_PULL_REQUEST_PREVIEW_LIMIT = 5;
+// Providers report whole shell commands here; uncut, one row can outgrow a list page.
+const BACKGROUND_TASK_DESCRIPTION_MAX_CHARS = 500;
 
 export function threadSettlement(
   thread: Pick<OrchestrationV2ThreadShell, "settledOverride" | "settledAt">,
@@ -62,7 +70,9 @@ function threadBackgroundWork(
     pendingBackgroundTasks: (thread.pendingBackgroundTasks ?? []).map((task) => ({
       taskId: task.taskId,
       kind: task.kind,
-      ...(task.description === undefined ? {} : { description: task.description }),
+      ...(task.description === undefined
+        ? {}
+        : { description: cutText(task.description, BACKGROUND_TASK_DESCRIPTION_MAX_CHARS) }),
       ...(task.awaited === undefined ? {} : { awaited: task.awaited }),
       ...(task.kind === "subagent" && task.childThreadId !== undefined
         ? { childThreadId: task.childThreadId }
@@ -153,6 +163,204 @@ export function listItemFromShell(
   };
 }
 
+const withoutUnset = <T extends object>(fields: T) =>
+  Object.fromEntries(
+    Object.entries(fields).filter(
+      ([, value]) => Boolean(value) && !(Array.isArray(value) && value.length === 0),
+    ),
+  ) as Partial<T>;
+
+const unlessDefaultMode = (mode: OrchestrationV2ThreadShell["interactionMode"]) =>
+  mode === "default" ? undefined : mode;
+
+/** A listed thread for the caller. Only a thread's agent gets the short row. */
+export function threadListRowFor(
+  scope: Pick<McpInvocationScope, "thread">,
+  listedProjectId: ProjectId | null,
+  item: OrchestratorMcpThreadListItem,
+): OrchestratorMcpThreadListRow {
+  if (scope.thread === undefined) return item;
+  const {
+    projectId,
+    latestRunId,
+    interactionMode,
+    linkedPullRequest,
+    pullRequests,
+    pullRequestCount,
+    openPullRequestCount,
+    settled,
+    settledAt,
+    blockedOnThreadWait,
+    pendingBackgroundTasks,
+    parentThreadId,
+    relationshipToParent,
+    ...row
+  } = item;
+  return {
+    ...row,
+    ...withoutUnset({
+      projectId: projectId === listedProjectId ? undefined : projectId,
+      latestRunId,
+      interactionMode: unlessDefaultMode(interactionMode),
+      linkedPullRequest,
+      pullRequests,
+      pullRequestCount,
+      openPullRequestCount,
+      settled,
+      settledAt,
+      blockedOnThreadWait,
+      pendingBackgroundTasks,
+      parentThreadId,
+      relationshipToParent,
+    }),
+  };
+}
+
+function agentThreadDetail(
+  detail: OrchestratorMcpThreadDetail,
+): NonNullable<OrchestratorMcpThreadReadPage["thread"]> {
+  const {
+    latestRunId,
+    activeRunId,
+    interactionMode,
+    linkedPullRequest,
+    pullRequests,
+    pullRequestCount,
+    openPullRequestCount,
+    titleRegeneration,
+    lastTitleRegeneration,
+    branch,
+    worktreePath,
+    parentThreadId,
+    relationshipToParent,
+    pendingRequestCount,
+    archived,
+    settled,
+    settledAt,
+    blockedOnThreadWait,
+    pendingBackgroundTasks,
+    ...thread
+  } = detail;
+  return {
+    ...thread,
+    ...withoutUnset({
+      latestRunId,
+      activeRunId,
+      interactionMode: unlessDefaultMode(interactionMode),
+      linkedPullRequest,
+      pullRequests,
+      pullRequestCount,
+      openPullRequestCount,
+      titleRegeneration,
+      lastTitleRegeneration,
+      branch,
+      worktreePath,
+      parentThreadId,
+      relationshipToParent,
+      pendingRequestCount,
+      archived,
+      settled,
+      settledAt,
+      blockedOnThreadWait,
+      pendingBackgroundTasks,
+    }),
+  };
+}
+
+function agentThreadRun({
+  executedModel,
+  startedAt,
+  completedAt,
+  ...run
+}: OrchestratorMcpThreadRun): NonNullable<OrchestratorMcpThreadReadPage["recentRuns"]>[number] {
+  return { ...run, ...withoutUnset({ executedModel, startedAt, completedAt }) };
+}
+
+function agentReadItem(
+  threadId: ThreadId,
+  {
+    visibility,
+    sourceThreadId,
+    runId,
+    messageId,
+    createdBy,
+    creationSource,
+    status,
+    title,
+    text,
+    textTruncated,
+    nextTextOffset,
+    ...item
+  }: OrchestratorMcpThreadTimelineItem,
+): OrchestratorMcpThreadReadPage["items"][number] {
+  return {
+    ...item,
+    ...withoutUnset({
+      visibility: visibility === "local" ? undefined : visibility,
+      sourceThreadId: sourceThreadId === threadId ? undefined : sourceThreadId,
+      runId,
+      messageId,
+      createdBy,
+      creationSource,
+      status: status === "completed" ? undefined : status,
+      title,
+    }),
+    ...(text === null ? {} : { text }),
+    ...withoutUnset({ textTruncated, nextTextOffset }),
+  };
+}
+
+type ThreadReadPosition = Pick<
+  OrchestratorMcpThreadReadInput,
+  "itemId" | "afterPosition" | "beforePosition"
+>;
+
+/** Whether the read shows the thread's newest items, as a first read does. */
+export const isNewestThreadPage = (input: ThreadReadPosition, totalItems: number) =>
+  input.afterPosition === undefined &&
+  input.itemId === undefined &&
+  (input.beforePosition === undefined || input.beforePosition >= totalItems);
+
+/** An agent gets the newest run once, on the newest page. */
+export const threadRunLimitFor = (
+  scope: Pick<McpInvocationScope, "thread">,
+  requested: number | undefined,
+  newestPage: boolean,
+) => requested ?? (scope.thread === undefined ? DEFAULT_THREAD_RUN_LIMIT : newestPage ? 1 : 0);
+
+/**
+ * A thread read for the caller. Only a thread's agent gets the short one. A forward read that
+ * reaches the end keeps the thread's details: agents catch up on a running thread that way.
+ */
+export function threadReadPageFor(
+  scope: Pick<McpInvocationScope, "thread">,
+  threadId: ThreadId,
+  input: ThreadReadPosition,
+  read: OrchestratorMcpThreadReadResult,
+): OrchestratorMcpThreadReadPage {
+  if (scope.thread === undefined) return read;
+  const { thread, recentRuns, items, ...page } = read;
+  const laterPage =
+    input.itemId !== undefined ||
+    (input.beforePosition === undefined
+      ? (input.afterPosition ?? -1) >= 0 && read.hasMore
+      : input.beforePosition < (thread?.itemCount ?? 0));
+  return {
+    ...page,
+    ...(thread === undefined
+      ? {}
+      : {
+          thread: laterPage
+            ? { threadId: thread.threadId, title: thread.title, link: thread.link }
+            : agentThreadDetail(thread),
+        }),
+    ...(recentRuns === undefined || recentRuns.length === 0
+      ? {}
+      : { recentRuns: recentRuns.map(agentThreadRun) }),
+    items: items.map((item) => agentReadItem(threadId, item)),
+  };
+}
+
 export function threadDetail(
   scope: McpInvocationScope,
   projection: Pick<
@@ -176,6 +384,8 @@ export function threadDetail(
     creationSource: projection.thread.creationSource,
     status: threadStatus(active?.status, latest?.status ?? "idle", shell.pendingBackgroundTasks),
     latestRunId: latest?.id ?? null,
+    ...(shell.lastErrorClass == null ? {} : { lastErrorClass: shell.lastErrorClass }),
+    ...(shell.usageLimitResetAt == null ? {} : { usageLimitResetAt: shell.usageLimitResetAt }),
     activeRunId: active?.id ?? null,
     providerInstanceId: projection.thread.modelSelection.instanceId,
     model: projection.thread.modelSelection.model,
@@ -248,7 +458,7 @@ export function threadRun(
 
 function jsonText(value: unknown): string {
   try {
-    return JSON.stringify(value, null, 2);
+    return JSON.stringify(value);
   } catch {
     return String(value);
   }
@@ -268,8 +478,34 @@ function turnItemText(item: OrchestrationV2TurnItem): string | null {
       return [item.explanation, ...item.steps.map((step) => `[${step.status}] ${step.text}`)]
         .filter((line): line is string => line !== undefined)
         .join("\n");
-    case "user_input_request":
-      return jsonText(item.questions);
+    case "user_input_request": {
+      if (item.questionAnswer === undefined) return jsonText(item.questions);
+      const attachments = Object.entries(item.questionAnswer.attachmentsByQuestionId).flatMap(
+        ([questionId, files]) =>
+          files.length === 0
+            ? []
+            : [
+                [
+                  questionId,
+                  files.map(({ type, id, name, mimeType, sizeBytes }) => ({
+                    type,
+                    id,
+                    name,
+                    mimeType,
+                    sizeBytes,
+                  })),
+                ] as const,
+              ],
+      );
+      // Answers lead, so a cut-off first page still shows them.
+      return jsonText({
+        answers: item.questionAnswer.answers,
+        ...(attachments.length === 0
+          ? {}
+          : { attachmentsByQuestionId: Object.fromEntries(attachments) }),
+        questions: item.questions,
+      });
+    }
     case "file_change":
       return [
         item.fileName,
@@ -423,55 +659,82 @@ function longestFitting(low: number, high: number, fits: (length: number) => boo
 function timelineItemWithin(
   input: Parameters<typeof timelineItem>[0],
   maxBytes: number,
+  itemBytes: (item: OrchestratorMcpThreadTimelineItem) => number,
 ): OrchestratorMcpThreadTimelineItem {
   const longestText = (title: string | null) => {
     const withText = (maxChars: number) => ({ ...timelineItem({ ...input, maxChars }), title });
-    const chars = longestFitting(2, input.maxChars - 1, (n) => jsonBytes(withText(n)) <= maxBytes);
+    const chars = longestFitting(2, input.maxChars - 1, (n) => itemBytes(withText(n)) <= maxBytes);
     return withText(Math.max(chars, 1));
   };
   const item = longestText(timelineItem(input).title);
   const title = item.title;
-  if (title === null || jsonBytes(item) <= maxBytes) return item;
+  if (title === null || itemBytes(item) <= maxBytes) return item;
   // Half the budget for the title keeps `textOffset` pages of the text useful.
   const cutTitle = (chars: number) =>
     title.slice(0, chars === 0 ? 0 : textPageEnd(title, 0, chars));
   const titleChars = longestFitting(
     1,
     title.length - 1,
-    (n) => jsonBytes({ ...item, title: cutTitle(n) }) <= maxBytes / 2,
+    (n) => itemBytes({ ...item, title: cutTitle(n) }) <= maxBytes / 2,
   );
   return longestText(cutTitle(Math.max(titleChars, 0)));
 }
 
 /**
  * The items, read from the end the caller pages toward, whose result fits
- * THREAD_READ_RESULT_MAX_BYTES; `start` is the first kept index. Never empty for a non-empty page.
+ * THREAD_READ_RESULT_MAX_BYTES as `pageFor` returns it; `start` is the first kept index. Never
+ * empty for a non-empty page.
  */
 export function timelineItemsWithinBudget(
   envelope: Omit<OrchestratorMcpThreadReadResult, "items">,
   inputs: ReadonlyArray<Parameters<typeof timelineItem>[0]>,
   newestFirst: boolean,
+  pageFor: (read: OrchestratorMcpThreadReadResult) => OrchestratorMcpThreadReadPage,
 ): { readonly items: Array<OrchestratorMcpThreadTimelineItem>; readonly start: number } {
   // An oversized envelope (say, a huge thread title) must not starve items to one char per read.
   const budget = Math.max(
-    THREAD_READ_RESULT_MAX_BYTES - jsonBytes({ ...envelope, items: [] }),
+    THREAD_READ_RESULT_MAX_BYTES - jsonBytes(pageFor({ ...envelope, items: [] })),
     THREAD_READ_RESULT_MAX_BYTES / 2,
   );
+  const itemBytes = (item: OrchestratorMcpThreadTimelineItem) =>
+    jsonBytes(pageFor({ items: [item], nextPosition: null, hasMore: false }).items[0]);
   const items: Array<OrchestratorMcpThreadTimelineItem> = [];
   let bytes = 0;
   for (const input of newestFirst ? inputs.toReversed() : inputs) {
     const item = timelineItem(input);
-    bytes += jsonBytes(item) + (items.length === 0 ? 0 : 1);
+    bytes += itemBytes(item) + (items.length === 0 ? 0 : 1);
     if (bytes <= budget) {
       items.push(item);
       continue;
     }
-    if (items.length === 0) items.push(timelineItemWithin(input, budget));
+    if (items.length === 0) items.push(timelineItemWithin(input, budget, itemBytes));
     break;
   }
   return newestFirst
     ? { items: items.toReversed(), start: inputs.length - items.length }
     : { items, start: 0 };
+}
+
+/**
+ * How many leading rows of a thread list page fit THREAD_READ_RESULT_MAX_BYTES. Never zero for a
+ * non-empty page, so paging always moves on.
+ */
+export function threadListRowsWithinBudget(
+  envelope: Omit<OrchestratorMcpThreadListResult, "threads" | "nextCursor">,
+  rows: ReadonlyArray<OrchestratorMcpThreadListRow>,
+): number {
+  // The page ends with `null` or a cursor below `total`: count the wider of the two.
+  let bytes = Math.max(
+    jsonBytes({ ...envelope, threads: [], nextCursor: null }),
+    jsonBytes({ ...envelope, threads: [], nextCursor: envelope.total }),
+  );
+  let count = 0;
+  for (const row of rows) {
+    bytes += jsonBytes(row) + (count === 0 ? 0 : 1);
+    if (count > 0 && bytes > THREAD_READ_RESULT_MAX_BYTES) break;
+    count += 1;
+  }
+  return count;
 }
 
 export const WAVE_PAGE_MAX_DETAIL = 8;

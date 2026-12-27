@@ -1527,3 +1527,78 @@ it.effect("refuses hobotnica_thread_launch from inside a thread and directs to d
     });
   }),
 );
+
+it.effect("lists a thread's agent only what identifies each project", () =>
+  Effect.gen(function* () {
+    const harness = clientLaunchHarness({ runtimeModeCeiling: "full-access", launched: [] });
+    const at = "2026-01-01T00:00:00.000Z";
+    const project = {
+      id: harness.projectId,
+      title: "Client target",
+      workspaceRoot: "/projects/client-target",
+      repositoryIdentity: {
+        canonicalKey: "github.com/acme/app",
+        locator: {
+          source: "git-remote" as const,
+          remoteName: "origin",
+          remoteUrl: "https://github.com/acme/app.git",
+        },
+      },
+      defaultModelSelection: null,
+      scripts: [],
+      createdAt: at,
+      updatedAt: at,
+      deletedAt: null,
+    };
+    const threadId = ThreadId.make("caller");
+    const client = Layer.merge(
+      harness.dependencies,
+      Layer.mock(Project.ProjectService)({
+        listPage: () => Effect.succeed({ projects: [project], nextCursor: null }),
+      }),
+    );
+    const agent = Layer.mergeAll(
+      client,
+      Layer.mock(ThreadManagement.ThreadManagementService)({
+        getThreadShell: () => Effect.succeed(McpToolAccessTestkit.liveThreadShell(threadId)),
+      }),
+      Layer.succeed(McpInvocationContext.McpInvocationContext, {
+        environmentId: EnvironmentId.make("environment"),
+        requestNamespace: "caller",
+        thread: {
+          threadId,
+          providerSessionId: "caller",
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+        },
+        client: undefined,
+        capabilities: new Set(["orchestration" as const]),
+        issuedAt: 0,
+      }),
+    );
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(client)),
+      ),
+    );
+    const list = (dependencies: typeof agent) =>
+      toolkit.handle("hobotnica_project_list", {}).pipe(
+        Stream.unwrap,
+        Stream.runCollect,
+        Effect.map((results) => results.at(-1)?.encodedResult),
+        Effect.provide(dependencies),
+      );
+
+    expect(yield* list(client)).toMatchObject({ projects: [project] });
+    expect(yield* list(agent)).toEqual({
+      projects: [
+        {
+          id: harness.projectId,
+          title: project.title,
+          workspaceRoot: project.workspaceRoot,
+          repositoryIdentity: { canonicalKey: "github.com/acme/app" },
+        },
+      ],
+      nextCursor: null,
+    });
+  }),
+);

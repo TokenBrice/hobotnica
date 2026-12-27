@@ -825,11 +825,32 @@ export const OrchestratorMcpThreadListItem = Schema.Struct({
 });
 export type OrchestratorMcpThreadListItem = typeof OrchestratorMcpThreadListItem.Type;
 
+/**
+ * A listed thread. Clients outside a thread get every `OrchestratorMcpThreadListItem` field. An
+ * agent's rows leave out unset and default ones, and a `projectId` the list already names.
+ */
+export const OrchestratorMcpThreadListRow = OrchestratorMcpThreadListItem.mapFields(
+  Struct.mapPick(
+    [
+      "projectId",
+      "latestRunId",
+      "interactionMode",
+      "linkedPullRequest",
+      "settled",
+      "settledAt",
+      "parentThreadId",
+      "relationshipToParent",
+    ],
+    Schema.optional,
+  ),
+);
+export type OrchestratorMcpThreadListRow = typeof OrchestratorMcpThreadListRow.Type;
+
 export const OrchestratorMcpThreadListResult = Schema.Struct({
   /** null with `allProjects`. */
   projectId: Schema.NullOr(ProjectId),
   currentThreadId: Schema.NullOr(ThreadId),
-  threads: Schema.Array(OrchestratorMcpThreadListItem),
+  threads: Schema.Array(OrchestratorMcpThreadListRow),
   nextCursor: Schema.NullOr(NonNegativeInt),
   total: NonNegativeInt,
 });
@@ -862,6 +883,9 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   creationSource: OrchestrationV2CreationSource,
   status: OrchestratorMcpThreadStatus,
   latestRunId: Schema.NullOr(RunId),
+  /** Why the latest run failed, and when a usage limit it hit resets. Absent when unknown. */
+  lastErrorClass: Schema.optional(Schema.NullOr(OrchestrationV2ProviderFailureClass)),
+  usageLimitResetAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   activeRunId: Schema.NullOr(RunId),
   providerInstanceId: ProviderInstanceId,
   model: Schema.String,
@@ -946,6 +970,48 @@ export const OrchestratorMcpThreadReadResult = Schema.Struct({
   earlierPosition: Schema.optional(Schema.NullOr(NonNegativeInt)),
 });
 export type OrchestratorMcpThreadReadResult = typeof OrchestratorMcpThreadReadResult.Type;
+
+/**
+ * What `hobotnica_thread_read` returns. Clients outside a thread get every
+ * `OrchestratorMcpThreadReadResult` field. An agent's page leaves out unset and default ones, and
+ * its later pages only identify the thread.
+ */
+export const OrchestratorMcpThreadReadPage = Schema.Struct({
+  ...OrchestratorMcpThreadReadResult.fields,
+  thread: Schema.optional(
+    Schema.Struct({
+      ...Struct.map(OrchestratorMcpThreadDetail.fields, Schema.optional),
+      ...Struct.pick(OrchestratorMcpThreadDetail.fields, ["threadId", "title"]),
+    }),
+  ),
+  recentRuns: Schema.optional(
+    Schema.Array(
+      OrchestratorMcpThreadRun.mapFields(
+        Struct.mapPick(["startedAt", "completedAt"], Schema.optional),
+      ),
+    ),
+  ),
+  items: Schema.Array(
+    OrchestratorMcpThreadTimelineItem.mapFields(
+      Struct.mapPick(
+        [
+          "visibility",
+          "sourceThreadId",
+          "runId",
+          "messageId",
+          "createdBy",
+          "creationSource",
+          "status",
+          "title",
+          "text",
+          "textTruncated",
+        ],
+        Schema.optional,
+      ),
+    ),
+  ),
+});
+export type OrchestratorMcpThreadReadPage = typeof OrchestratorMcpThreadReadPage.Type;
 
 export const OrchestratorMcpThreadSendInput = Schema.Struct({
   threadId: ThreadId,

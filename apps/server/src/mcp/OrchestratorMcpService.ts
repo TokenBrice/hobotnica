@@ -22,7 +22,7 @@ import {
   type OrchestratorMcpThreadListInput,
   type OrchestratorMcpThreadListResult,
   type OrchestratorMcpThreadReadInput,
-  type OrchestratorMcpThreadReadResult,
+  type OrchestratorMcpThreadReadPage,
   type OrchestratorMcpThreadSendInput,
   type OrchestratorMcpThreadSendResult,
   type OrchestratorMcpThreadWaitInput,
@@ -102,7 +102,7 @@ export interface OrchestratorMcpServiceShape {
   readonly readThread: (
     scope: McpInvocationScope,
     input: OrchestratorMcpThreadReadInput,
-  ) => Effect.Effect<OrchestratorMcpThreadReadResult, OrchestratorMcpFailure>;
+  ) => Effect.Effect<OrchestratorMcpThreadReadPage, OrchestratorMcpFailure>;
   readonly updateThread: (
     scope: McpInvocationScope,
     input: ThreadMetadataMcpUpdateInput,

@@ -3,7 +3,7 @@ import {
   EventId,
   MessageId,
   NodeId,
-  type OrchestratorMcpThreadReadResult,
+  type OrchestratorMcpThreadReadPage,
   type OrchestrationV2Run,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2ThreadShell,
@@ -529,11 +529,10 @@ it("readThread pages matching excerpts and preserves emoji across text pages", a
           maxCharsPerItem,
         });
         textOffset += text.length;
-        expect(result.items[0]).toMatchObject({
-          text,
-          textTruncated: index < expected.length - 1,
-          nextTextOffset: index < expected.length - 1 ? textOffset : null,
-        });
+        const more = index < expected.length - 1;
+        expect(result.items[0]?.text).toBe(text);
+        expect(result.items[0]?.textTruncated).toBe(more ? true : undefined);
+        expect(result.items[0]?.nextTextOffset).toBe(more ? textOffset : undefined);
       }
     }
     const messagePage = yield* service.readThread(scope, {
@@ -960,6 +959,31 @@ it("readThread returns the newest items that fit the response budget", async () 
     expect(linked.items.at(-1)?.position).toBe(99);
     expect(linked.earlierPosition).toBe(linked.items[0]?.position);
     expect(linked.hasMore).toBe(false);
+
+    // Only an agent's page is short, so it holds more items.
+    expect(result.items.length).toBeGreaterThan(outside.items.length);
+    expect(result.items.at(-1)).toEqual({
+      position: 99,
+      itemId: rows[99]!.sourceItemId,
+      runId: activeRunId,
+      type: "reasoning",
+      text: "x".repeat(1_500),
+      updatedAt: expect.any(String),
+    });
+    for (const full of [outside, linked]) {
+      expect(full.items.at(-1)).toMatchObject({
+        visibility: "local",
+        sourceThreadId: parentThreadId,
+        messageId: null,
+        createdBy: null,
+        creationSource: null,
+        status: "completed",
+        title: null,
+        textTruncated: false,
+        nextTextOffset: null,
+      });
+      expect(full.thread).toMatchObject({ settled: false, archived: false, branch: null });
+    }
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });
 
@@ -1063,7 +1087,7 @@ it("readThread bounds activity pages and wave history to fit the MCP response li
     const pages: Array<string> = [];
     let textOffset: number | null = 0;
     while (textOffset !== null) {
-      const result: OrchestratorMcpThreadReadResult = yield* service.readThread(scope, {
+      const result: OrchestratorMcpThreadReadPage = yield* service.readThread(scope, {
         threadId: parentThreadId,
         view: "activity",
         itemId: rows[0]!.sourceItemId,

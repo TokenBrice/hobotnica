@@ -6,6 +6,7 @@ import {
   NodeId,
   type OrchestrationV2TurnItem,
   type OrchestratorMcpFailure,
+  type OrchestratorMcpThreadListResult,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -122,6 +123,144 @@ it.effect("hydrates only the selected historical matches", () => {
           assert.deepEqual(input?.threadIds, [rows[5]!.id]);
           return Effect.succeed({ threads: [rows[5]!] } as never);
         },
+      }),
+    ),
+  );
+});
+
+const client = makeScope({
+  environmentId: EnvironmentId.make("env"),
+  requestNamespace: "client:test",
+  thread: undefined,
+  client: { sessionId: "client", label: "Claude Code", access: "full-access" },
+});
+
+it.effect.each([
+  { caller: "agent", scope },
+  { caller: "client", scope: client },
+])("fits a $caller's list pages to the result budget and resumes at the row left out", (row) => {
+  // One page by `limit`, so only the size can split it.
+  const threads = Array.from({ length: 100 }, (_, index) =>
+    makeThreadShell({
+      id: ThreadId.make(`thread:${index}`),
+      title: "t".repeat(400),
+      ...(index === 1
+        ? {
+            pendingBackgroundTasks: [
+              { taskId: "shell", kind: "command" as const, description: "x".repeat(40_000) },
+            ],
+          }
+        : {}),
+    }),
+  );
+  // The first thread has no shell, so the cursor runs one ahead of the rows listed.
+  const withShells = threads.slice(1);
+  return Effect.gen(function* () {
+    const service = yield* OrchestratorMcpService;
+    const listed: Array<ThreadId> = [];
+    let pages = 0;
+    let cursor: number | null = 0;
+    while (cursor !== null) {
+      const page: OrchestratorMcpThreadListResult = yield* service.listThreads(row.scope, {
+        allProjects: true,
+        limit: 100,
+        cursor,
+      });
+      assert.isAtMost(Buffer.byteLength(JSON.stringify(page), "utf8"), 30_000);
+      listed.push(...page.threads.map((thread) => thread.threadId));
+      pages += 1;
+      cursor = page.nextCursor;
+    }
+    assert.isAbove(pages, 1);
+    assert.deepEqual(
+      listed,
+      withShells.map(({ id }) => id),
+    );
+  }).pipe(
+    Effect.provide(
+      layerOrchestratorWithDefaultMocks({
+        getThreadRecords: () => Effect.succeed(makeThreadProjection({ thread: { id: parentId } })),
+        listProjectThreads: () => Effect.succeed(threads),
+        getShellSnapshot: (input) =>
+          Effect.succeed({
+            threads: withShells.filter(({ id }) => input?.threadIds?.includes(id)),
+          } as never),
+      }),
+    ),
+  );
+});
+
+it.effect("shows an agent the newest run and the thread's details only on the newest page", () => {
+  const id = ThreadId.make("long");
+  const at = DateTime.makeUnsafe(0);
+  const runs = Array.from({ length: 12 }, (_, index) => ({
+    id: RunId.make(`run:${index + 1}`),
+    ordinal: index + 1,
+    status: "completed" as const,
+    startedAt: at,
+    completedAt: at,
+  }));
+  const loaded: Array<number | undefined> = [];
+  let hasMore = true;
+  return Effect.gen(function* () {
+    const service = yield* OrchestratorMcpService;
+    const newest = yield* service.readThread(scope, { threadId: id });
+    assert.deepEqual(
+      newest.recentRuns?.map((run) => run.ordinal),
+      [12],
+    );
+    assert.equal(newest.thread?.status, "completed");
+    assert.equal(newest.thread?.runCount, 12);
+    for (const absent of ["branch", "settled", "archived", "pullRequests", "interactionMode"]) {
+      assert.notProperty(newest.thread, absent);
+    }
+
+    const identity = { threadId: id, title: newest.thread?.title, link: newest.thread?.link };
+    for (const later of [
+      { beforePosition: 4 },
+      { afterPosition: 2 },
+      { itemId: TurnItemId.make("item") },
+    ]) {
+      const page = yield* service.readThread(scope, { threadId: id, ...later });
+      assert.deepEqual(page.thread, identity);
+      assert.isUndefined(page.recentRuns);
+      const requested = yield* service.readThread(scope, { threadId: id, ...later, runLimit: 2 });
+      assert.deepEqual(
+        requested.recentRuns?.map((run) => run.ordinal),
+        [12, 11],
+      );
+    }
+    // Agents catch up on a running thread by reading forward to its end.
+    hasMore = false;
+    const caughtUp = yield* service.readThread(scope, { threadId: id, afterPosition: 2 });
+    assert.equal(caughtUp.thread?.status, "completed");
+    assert.isUndefined(caughtUp.recentRuns);
+    // The newest run still decides the status on pages that list none.
+    assert.deepEqual([...new Set(loaded)], [1, 2]);
+
+    loaded.length = 0;
+    const outside = yield* service.readThread(client, { threadId: id, afterPosition: 2 });
+    assert.lengthOf(outside.recentRuns ?? [], 10);
+    assert.isNull(outside.thread?.branch);
+    assert.deepEqual(loaded, [10]);
+  }).pipe(
+    Effect.provide(
+      layerOrchestratorWithDefaultMocks({
+        getThreadShell: () => Effect.succeed(makeThreadShell({ id })),
+        getThreadRecords: (threadId) =>
+          Effect.succeed(makeThreadProjection({ thread: { id: threadId } })),
+        getProjectThreadRecords: (_input, fields, filter) => {
+          if (fields.includes("runs")) loaded.push(filter?.latestRunLimit);
+          return Effect.succeed(
+            makeThreadProjection({
+              thread: { id },
+              runs: runs.slice(-(filter?.latestRunLimit ?? runs.length)),
+            }),
+          );
+        },
+        getRunCount: () => Effect.succeed(runs.length),
+        getTimelinePage: () =>
+          Effect.succeed({ items: [], totalItems: 9, hasMore, hasEarlier: true }),
       }),
     ),
   );

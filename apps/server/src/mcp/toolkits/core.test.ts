@@ -10,7 +10,7 @@ import {
   CommandId,
   EnvironmentId,
   NodeId,
-  OrchestratorMcpThreadReadResult,
+  OrchestratorMcpThreadReadPage,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -196,7 +196,7 @@ import { turnItemFixture } from "../../orchestration-v2/testkit/OrchestrationBui
 import { configTest, layerNodePlatform } from "../../testUtils/layers.ts";
 
 const decodeMcpAttachmentInput = Schema.decodeUnknownEffect(McpAttachmentInput);
-const decodeThreadReadResult = Schema.decodeUnknownEffect(OrchestratorMcpThreadReadResult);
+const decodeThreadReadResult = Schema.decodeUnknownEffect(OrchestratorMcpThreadReadPage);
 const decodeThreadSearchResult = Schema.decodeUnknownEffect(
   ThreadToolkit.tools.hobotnica_thread_search.successSchema,
 );

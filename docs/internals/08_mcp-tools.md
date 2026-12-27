@@ -125,6 +125,8 @@ the agent to call `hobotnica_submit_output` with `json` text matching that schem
 ## Context budget workflow
 
 Tool schemas and agent instructions are paid for in every session, so they are budgeted.
+Results are paid for on every call: a caller inside a thread gets thread and project rows without
+unset or default fields, while outside clients keep every field.
 
 - [`AgentContextBudget.test.ts`](../../apps/server/src/provider/AgentContextBudget.test.ts) measures
   each provider's injected instructions and the advertised tool list against ceilings in

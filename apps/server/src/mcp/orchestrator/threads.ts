@@ -49,13 +49,17 @@ import {
   DEFAULT_THREAD_ITEM_MAX_CHARS,
   DEFAULT_THREAD_LIST_LIMIT,
   DEFAULT_THREAD_READ_LIMIT,
-  DEFAULT_THREAD_RUN_LIMIT,
   LIVE_LISTED_THREAD_STATUSES,
+  isNewestThreadPage,
   jsonBytes,
   listItemFromShell,
   listedThreadStatus,
   threadDetail,
+  threadListRowFor,
+  threadListRowsWithinBudget,
+  threadReadPageFor,
   threadRun,
+  threadRunLimitFor,
   threadSettlement,
   timelineItemsWithinBudget,
 } from "./resultFormat.ts";
@@ -385,10 +389,13 @@ export const makeThreads = (
     const cursor = input.cursor ?? 0;
     const limit = input.limit ?? DEFAULT_THREAD_LIST_LIMIT;
     let page: ReadonlyArray<OrchestrationV2ThreadShell>;
+    // What `cursor` counts. A thread with no shell is in here and not in `page`.
+    let counted: ReadonlyArray<{ readonly id: ThreadId }>;
     let total: number;
     if (statuses === null) {
       total = candidates.length;
-      page = yield* shellsOf(candidates.slice(cursor, cursor + limit));
+      counted = candidates.slice(cursor, cursor + limit);
+      page = yield* shellsOf(counted);
     } else {
       const mayBeLiveIds = new Set(
         (yield* threadManagement.listActiveShellIndex().pipe(Effect.mapError(listFailure))).flatMap(
@@ -416,14 +423,29 @@ export const makeThreads = (
       const selected = filtered.slice(cursor, cursor + limit);
       const historical = yield* shellsOf(selected.filter(({ id }) => !shellsById.has(id)));
       for (const shell of historical) shellsById.set(shell.id, shell);
+      counted = selected;
       page = selected.flatMap(({ id }) => shellsById.get(id) ?? []);
     }
-    const nextCursor = cursor + limit < total ? cursor + limit : null;
+    const currentThreadId = parent?.thread.id ?? null;
+    const rows = page.map((shell) =>
+      threadListRowFor(
+        scope,
+        projectId,
+        listItemFromShell(scope, withoutSiblingWork(siblings, shell)),
+      ),
+    );
+    const kept = threadListRowsWithinBudget({ projectId, currentThreadId, total }, rows);
+    // A page cut short for size resumes at the first thread left out.
+    const leftOut = page.at(kept);
+    const resumeAt =
+      leftOut === undefined
+        ? cursor + limit
+        : cursor + counted.findIndex(({ id }) => id === leftOut.id);
     return {
       projectId,
-      currentThreadId: parent?.thread.id ?? null,
-      threads: page.map((shell) => listItemFromShell(scope, withoutSiblingWork(siblings, shell))),
-      nextCursor,
+      currentThreadId,
+      threads: rows.slice(0, kept),
+      nextCursor: resumeAt < total ? resumeAt : null,
       total,
     } satisfies OrchestratorMcpThreadListResult;
   });
@@ -431,31 +453,32 @@ export const makeThreads = (
   const readThread: OrchestratorMcpServiceShape["readThread"] = Effect.fn(
     "OrchestratorMcpService.readThread",
   )(function* (scope, input) {
-    const runLimit = input.runLimit ?? DEFAULT_THREAD_RUN_LIMIT;
     const { parent, siblings, target, shell, threadId, runCount } = yield* loadReadableThread(
       scope,
       input.threadId,
-      runLimit,
+      // The thread's status comes from its newest run, so one is loaded even when none is listed.
+      threadRunLimitFor(scope, input.runLimit, true),
     );
+    const pageFor = (read: OrchestratorMcpThreadReadResult) =>
+      threadReadPageFor(scope, threadId, input, read);
     const hidesSiblings = siblings.exist && threadId !== parent?.thread.id;
     const view = input.view ?? "messages";
     const limit = input.limit ?? DEFAULT_THREAD_READ_LIMIT;
     const maxChars = input.maxCharsPerItem ?? DEFAULT_THREAD_ITEM_MAX_CHARS;
     const headerFor = (totalItems: number) => {
       if (input.omitHeader) return {};
+      const newestPage = isNewestThreadPage(input, totalItems);
       const thread = threadDetail(
         scope,
         target,
         runCount,
         totalItems,
         withoutSiblingWork(siblings, shell),
-        input.afterPosition === undefined &&
-          input.itemId === undefined &&
-          (input.beforePosition === undefined || input.beforePosition >= totalItems),
+        newestPage,
       );
       const recentRuns = target.runs
         .toSorted((left, right) => right.ordinal - left.ordinal)
-        .slice(0, runLimit)
+        .slice(0, threadRunLimitFor(scope, input.runLimit, newestPage))
         .map((run) => threadRun(target, run));
       const waveRunLedgers = Object.fromEntries(
         Object.entries(target.waveRunLedgers ?? {})
@@ -495,13 +518,20 @@ export const makeThreads = (
       const header = headerFor(shell.visibleItemCount);
       const backwards = input.beforePosition !== undefined;
       const { items, start } = timelineItemsWithinBudget(
-        { ...header, find, nextPosition: null, hasMore: false, earlierPosition: null },
+        {
+          ...header,
+          find,
+          nextPosition: null,
+          hasMore: page?.hasMore === true,
+          earlierPosition: null,
+        },
         (page?.items ?? []).map((excerpt) => ({ excerpt, maxChars })),
         backwards,
+        pageFor,
       );
       const navigation = find.navigation?.slice(start, start + items.length);
       const first = navigation?.[0];
-      return {
+      return pageFor({
         ...header,
         find:
           first && navigation
@@ -516,7 +546,7 @@ export const makeThreads = (
         nextPosition: items.at(-1)?.position ?? null,
         hasMore: !!page && (page.hasMore || start + items.length < page.items.length),
         earlierPosition: page?.hasEarlier || start > 0 ? (items[0]?.position ?? null) : null,
-      };
+      });
     }
     const newestFirst = input.beforePosition !== undefined || input.afterPosition === undefined;
     const timelinePage = {
@@ -554,7 +584,7 @@ export const makeThreads = (
       {
         ...header,
         nextPosition: null,
-        hasMore: false,
+        hasMore: timeline.hasMore,
         earlierPosition: null,
       },
       timeline.items.map((row) => ({
@@ -565,6 +595,7 @@ export const makeThreads = (
         ...(input.itemId === undefined ? {} : { textOffset: input.textOffset ?? 0 }),
       })),
       newestFirst,
+      pageFor,
     );
     const page = timeline.items.slice(start, start + items.length);
     const returnedRunIds = new Set(
@@ -633,13 +664,13 @@ export const makeThreads = (
         }
       }
     }
-    return {
+    return pageFor({
       ...header,
       items,
       nextPosition: items.at(-1)?.position ?? null,
       hasMore: timeline.hasMore || (!newestFirst && items.length < timeline.items.length),
       earlierPosition: timeline.hasEarlier || start > 0 ? (items[0]?.position ?? null) : null,
-    } satisfies OrchestratorMcpThreadReadResult;
+    });
   });
 
   const sendToThread: OrchestratorMcpServiceShape["sendToThread"] = Effect.fn(

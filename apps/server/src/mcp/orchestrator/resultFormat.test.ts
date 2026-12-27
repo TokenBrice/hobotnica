@@ -15,12 +15,14 @@ import {
   RunId,
   RuntimeRequestId,
   ThreadId,
+  TurnItemId,
   type DelegatedStructuredResult,
   type OrchestratorMcpCompactTaskResult,
   type OrchestratorMcpDelegateTaskResult,
 } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
+import { turnItemFixture } from "../../orchestration-v2/testkit/OrchestrationBuilders.ts";
 import {
   makeScope,
   makeThreadProjection,
@@ -39,6 +41,8 @@ import {
   oversizedBatchTask,
   pausedTaskNext,
   threadDetail,
+  threadListRowFor,
+  timelineItemsWithinBudget,
   waveMemberWithin,
   toolResultBytes,
   wavePageUnlisted,
@@ -541,6 +545,115 @@ describe("thread rows", () => {
       assert.equal(listItemFromShell(threadScope, shell).readOnly, expected);
       assert.equal(threadDetail(threadScope, projection, 0, 0, shell, true).readOnly, expected);
     }
+  });
+
+  it("leave out unset and default fields for an agent only", () => {
+    const shell = makeThreadShell({ id: threadId });
+    const item = listItemFromShell(threadScope, shell);
+    const row = threadListRowFor(threadScope, item.projectId, item);
+    for (const [key, value] of Object.entries(row)) {
+      assert.isTrue(value !== null && value !== false && value !== undefined, key);
+      assert.deepEqual(value, item[key as keyof typeof item]);
+    }
+    for (const kept of ["threadId", "title", "status", "model", "runtimeMode", "updatedAt"]) {
+      assert.property(row, kept);
+    }
+    assert.notProperty(row, "projectId");
+    assert.notProperty(row, "interactionMode");
+    // A list of every project names no project, so its rows do.
+    assert.equal(threadListRowFor(threadScope, null, item).projectId, item.projectId);
+    const planned = { ...item, interactionMode: "plan", settled: true } as const;
+    assert.deepInclude(threadListRowFor(threadScope, item.projectId, planned), {
+      interactionMode: "plan",
+      settled: true,
+    });
+    assert.strictEqual(threadListRowFor({ thread: undefined }, item.projectId, item), item);
+  });
+
+  it("say why the latest run failed and when its usage limit resets", () => {
+    const failure = {
+      lastErrorClass: "usage_limit",
+      usageLimitResetAt: "2099-01-01T00:00:00.000Z",
+    } as const;
+    const detail = (shell: Partial<typeof failure>) =>
+      threadDetail(
+        threadScope,
+        makeThreadProjection({ thread: { id: threadId } }),
+        0,
+        0,
+        makeThreadShell({ id: threadId, ...shell }),
+        true,
+      );
+    assert.deepInclude(detail(failure), failure);
+    assert.notProperty(detail({}), "lastErrorClass");
+    assert.notProperty(detail({}), "usageLimitResetAt");
+  });
+
+  it("show a question's answers first, with attachment metadata only", () => {
+    const requestId = RuntimeRequestId.make("question");
+    const questions = [{ id: "choice", header: "Choice", question: "Which color?", options: [] }];
+    const file = {
+      type: "file" as const,
+      id: "attachment-1",
+      name: "notes.txt",
+      mimeType: "text/plain",
+      sizeBytes: 12,
+    };
+    const textOf = (attachments?: ReadonlyArray<unknown>) => {
+      const item = turnItemFixture({
+        type: "user_input_request",
+        id: TurnItemId.make("item"),
+        threadId,
+        nodeId: taskId,
+        runId,
+        ordinal: 1,
+        status: "completed",
+        startedAt: at,
+        completedAt: at,
+        updatedAt: at,
+        requestId,
+        questions,
+        ...(attachments === undefined
+          ? {}
+          : {
+              questionAnswer: {
+                requestId,
+                answers: { choice: "blue" },
+                attachmentsByQuestionId: { choice: attachments as never },
+              },
+            }),
+      });
+      const { items } = timelineItemsWithinBudget(
+        { nextPosition: null, hasMore: false },
+        [
+          {
+            row: {
+              item,
+              position: 0,
+              visibility: "local",
+              sourceThreadId: threadId,
+              sourceItemId: item.id,
+            },
+            maxChars: 5_000,
+            messagesOnly: false,
+            messagesByThreadId: new Map(),
+          },
+        ],
+        true,
+        (read) => read,
+      );
+      return items[0]?.text;
+    };
+    assert.equal(textOf(), JSON.stringify(questions));
+    assert.equal(textOf([]), JSON.stringify({ answers: { choice: "blue" }, questions }));
+    assert.equal(
+      textOf([{ ...file, source: { _tag: "pasted-text" } }]),
+      JSON.stringify({
+        answers: { choice: "blue" },
+        attachmentsByQuestionId: { choice: [file] },
+        questions,
+      }),
+    );
   });
 
   it("name the live questions the running turn waits on", () => {

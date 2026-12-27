@@ -18,7 +18,7 @@ import {
   OrchestratorMcpThreadListInput,
   OrchestratorMcpThreadListResult,
   OrchestratorMcpThreadReadInput,
-  OrchestratorMcpThreadReadResult,
+  OrchestratorMcpThreadReadPage,
   OrchestratorMcpThreadSendInput,
   OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadWaitInput,
@@ -180,7 +180,7 @@ const ThreadReadTool = Tool.make("hobotnica_thread_read", {
   description:
     "Read messages or query excerpts; cite link verbatim. Page: afterPosition=nextPosition (-1=start), beforePosition=earlierPosition. Full item: itemId (no query), textOffset=nextTextOffset; reading child result marks delivered.",
   parameters: OrchestratorMcpThreadReadInput,
-  success: OrchestratorMcpThreadReadResult,
+  success: OrchestratorMcpThreadReadPage,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies,
