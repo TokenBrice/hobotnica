@@ -312,6 +312,132 @@ it.effect.each([false, true])("batches worker results without losing rows (reade
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+it.effect("stops an interrupted scan and skips a canceled read queued behind it", () =>
+  withReaderClient((sql) =>
+    Effect.gen(function* () {
+      const query = (limit: number) => sql`
+        WITH RECURSIVE sequence(n) AS (
+          SELECT 1 FROM entries WHERE name = 'first'
+          UNION ALL SELECT n + 1 FROM sequence WHERE n < ${limit}
+        ) SELECT n FROM sequence
+      `;
+      const reads = Effect.gen(function* () {
+        const worker = startedWorkers.at(-1)!;
+        const scan = yield* Effect.forkChild(query(65_536), { startImmediately: true });
+        // SQLite raises integer overflow if it takes even the first step of this read.
+        const queued = yield* Effect.forkChild(sql`SELECT abs(-9223372036854775808)`, {
+          startImmediately: true,
+        });
+        const batches: Array<number | "error"> = [];
+        const interrupt = (reply: { rows?: ReadonlyArray<unknown>; more?: boolean }) => {
+          batches.push(reply.rows?.length ?? "error");
+          if (reply.more) {
+            scan.interruptUnsafe();
+            queued.interruptUnsafe();
+          }
+        };
+        // One transaction keeps all three reads on this worker. Cancel before the first acknowledgment.
+        worker.prependListener("message", interrupt);
+        const count = yield* countEntries(sql).pipe(
+          Effect.ensuring(Effect.sync(() => worker.off("message", interrupt))),
+        );
+        assert.isTrue(Exit.hasInterrupts(yield* Fiber.await(scan)));
+        assert.isTrue(Exit.hasInterrupts(yield* Fiber.await(queued)));
+        assert.deepEqual(batches.slice(1), [0, 0, 1]);
+        assert.equal(count, 1);
+      });
+      yield* sql.withTransaction(reads).pipe(SqliteClient.readOnly);
+      yield* sql`INSERT INTO entries VALUES ('second')`;
+      assert.equal(yield* sql.withTransaction(countEntries(sql)).pipe(SqliteClient.readOnly), 2);
+      assert.deepEqual(yield* query(2).pipe(SqliteClient.readOnly), [{ n: 1 }, { n: 2 }]);
+    }),
+  ),
+);
+
+it.effect("runs a writer request to the end even with its cancel flag set", () =>
+  Effect.gen(function* () {
+    const { filename } = yield* makeTempDatabase;
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const worker = writerWorkers().at(-1)!;
+      const post = worker.postMessage.bind(worker);
+      const flags: Array<Int32Array> = [];
+      using _post = vi.spyOn(worker, "postMessage").mockImplementation((message) => {
+        flags.push(message.received);
+        Atomics.store(message.received, 1, 1);
+        post(message);
+      });
+      // Enough rows for two batches, so the check between batches is covered too.
+      const rows = yield* sql<{ id: number }>`
+        WITH RECURSIVE sequence(n) AS (
+          SELECT 2 UNION ALL SELECT n + 1 FROM sequence WHERE n < 20001
+        ) INSERT INTO counters SELECT n, n FROM sequence RETURNING id
+      `;
+      assert.equal(rows.length, 20_000);
+      assert.deepEqual(yield* sql`SELECT COUNT(*) FROM counters`.values, [[20_001]]);
+      assert.deepEqual(
+        flags.map((flag) => Atomics.load(flag, 1)),
+        [1, 1],
+      );
+    }).pipe(Effect.provide(SqliteClient.layer({ filename, writerWorker: true })));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("never flags an interrupted writer request as canceled", () =>
+  Effect.gen(function* () {
+    const { filename } = yield* makeTempDatabase;
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const worker = writerWorkers().at(-1)!;
+      using messages = vi.spyOn(worker, "postMessage");
+      const write = yield* Effect.forkChild(
+        sql`UPDATE counters SET value = 5 WHERE id = 1 RETURNING value`,
+        { startImmediately: true },
+      );
+      // Interrupt while the reply is still undelivered, so the request is in flight.
+      worker.prependOnceListener("message", () => write.interruptUnsafe());
+      assert.isTrue(Exit.hasInterrupts(yield* Fiber.await(write)));
+      assert.equal(messages.mock.calls.length, 1);
+      assert.equal(Atomics.load(messages.mock.calls[0]![0].received, 1), 0);
+      assert.deepEqual(yield* sql`SELECT value FROM counters WHERE id = 1`.values, [[5]]);
+    }).pipe(Effect.provide(SqliteClient.layer({ filename, writerWorker: true })));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("gives readers a 16 MiB page cache and leaves the writer's default", () =>
+  Effect.gen(function* () {
+    const { filename } = yield* makeTempDatabase;
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const cacheSize = sql`PRAGMA cache_size`.values;
+      const writerDefault = yield* cacheSize;
+      assert.notDeepEqual(writerDefault, [[-16_384]]);
+      assert.deepEqual(yield* cacheSize.pipe(SqliteClient.readOnly), [[-16_384]]);
+      assert.deepEqual(yield* cacheSize, writerDefault);
+    }).pipe(
+      Effect.provide(SqliteClient.layer({ filename, writerWorker: true, readerWorker: true })),
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("keeps row and rowless results apart when cached worker statements repeat", () =>
+  Effect.gen(function* () {
+    const { filename } = yield* makeTempDatabase;
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      for (const id of [2, 3, 4]) {
+        assert.deepEqual(yield* sql`INSERT INTO counters VALUES (${id}, 0)`, []);
+        assert.deepEqual(
+          yield* sql`UPDATE counters SET value = ${id} WHERE id = ${id} RETURNING value`,
+          [{ value: id }],
+        );
+        assert.deepEqual(yield* sql`SELECT value FROM counters WHERE id = ${id}`.values, [[id]]);
+        assert.deepEqual(yield* sql`SELECT value FROM counters WHERE id = ${-id}`, []);
+      }
+    }).pipe(Effect.provide(SqliteClient.layer({ filename, writerWorker: true })));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect("coalesces savepoints with queries and preserves nested rollback", () =>
   Effect.gen(function* () {
     const { filename } = yield* makeTempDatabase;
