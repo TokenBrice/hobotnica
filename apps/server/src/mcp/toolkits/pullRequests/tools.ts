@@ -493,7 +493,8 @@ export const ReadPullRequestResult = Schema.Struct({
   ),
   diff: Schema.optional(
     Schema.Struct({
-      patch: Schema.String,
+      patch: Schema.optionalKey(Schema.String),
+      patchFile: Schema.optionalKey(Schema.String),
       diffCursor: Schema.NullOr(Schema.String),
       truncated: Schema.Boolean,
       nextCursor: Schema.NullOr(Schema.String),
@@ -530,7 +531,7 @@ export const CreatePullRequestResult = Schema.Struct({
   watchError: Schema.optionalKey(Schema.String),
   checksState: Schema.optionalKey(PullRequestChecksState),
   created: Schema.Boolean.annotate({
-    description: "False when the branch already had an open PR.",
+    description: "False for an existing PR.",
   }),
   note: Schema.optional(Schema.String),
   next: Schema.optional(Schema.String),
@@ -564,12 +565,12 @@ export const MergePullRequestResult = Schema.Struct({
 export type MergePullRequestResult = typeof MergePullRequestResult.Type;
 
 const ReadPullRequestTool = Tool.make("pull_request_read", {
-  description: "PR state, check counts, and optional details.",
+  description: "PR state and checks. Large diffs use patchFile.",
   parameters: Schema.Struct({
     ...ThreadPullRequestInput.fields,
     include: Schema.optional(
       Schema.Array(PullRequestReadSection).annotate({
-        description: "threads: unresolved review threads.",
+        description: "Unresolved threads. Files show +/-.",
       }),
     ),
     includeResolved: Schema.optional(Schema.Boolean),

@@ -15,9 +15,8 @@ import {
   type ThreadPullRequestKey,
   type ThreadPullRequestLink,
 } from "@hobotnica/contracts";
-// @effect-diagnostics nodeBuiltinImport:off - fingerprints bind opaque cursors to the exact diff slice.
+// @effect-diagnostics nodeBuiltinImport:off -- fingerprints bind opaque cursors to the exact diff slice.
 import * as NodeCrypto from "node:crypto";
-import { parseDiffFilePaths } from "@hobotnica/source-control-core/server/diffFileRevisions";
 import * as Cause from "effect/Cause";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -26,6 +25,8 @@ import * as Base64Url from "effect/encoding/Base64Url";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { ServerConfig } from "../config.ts";
+import { makePatchFiles, patchFiles } from "../pullRequest/PullRequestPatchFiles.ts";
 import { shortenStatusComment } from "./toolkits/pullRequests/shortenStatusComment.ts";
 import * as GitManager from "../git/GitManager.ts";
 import { beginAgentPullRequestEnd } from "../orchestration-v2/pullRequestWatch.ts";
@@ -168,6 +169,8 @@ const CONVERSATION_PAGE_BYTES = 32_000;
 const THREAD_COMMENT_PAGES = 4;
 /** Bytes of patch one pull_request_read page returns. */
 const DIFF_PAGE_BYTES = 32_768;
+const largePatch = (patch: string) =>
+  patch.length > 16_000 || Buffer.byteLength(patch) > DIFF_PAGE_BYTES;
 /** Diff pages searched for review comment lines; a PR past this is too big to review by line. */
 const REVIEW_DIFF_PAGES = 10;
 
@@ -454,6 +457,31 @@ const make = Effect.gen(function* () {
   const watches = yield* PullRequestWatchService.PullRequestWatchService;
   const pullRequests = yield* PullRequestService.PullRequestService;
   const git = yield* GitManager.GitManager;
+  const config = yield* Effect.serviceOption(ServerConfig);
+  const patches = Option.isSome(config) ? yield* makePatchFiles(config.value.stateDir) : undefined;
+  const savePatch = Effect.fn("PullRequestMcpService.savePatch")(
+    function* (digest: string, bytes: Uint8Array) {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      if (
+        patches === undefined ||
+        scope.thread === undefined ||
+        scope.workspaceAccess === "read_only" ||
+        scope.client !== undefined
+      )
+        return undefined;
+      // The host read can outlast a change of modes. Check again before creating a local file.
+      const live = yield* engine.getThreadShell(scope.thread.threadId);
+      if (
+        !live ||
+        live.deletedAt !== null ||
+        live.archivedAt !== null ||
+        TaskFolders.projectCommandsForAgent(live.linkOrigin, live) !== "permitted"
+      )
+        return undefined;
+      return yield* patches.save(digest, bytes);
+    },
+    Effect.orElseSucceed(() => undefined),
+  );
   const random = yield* SecureRandom.SecureRandom;
 
   const commandId = (tag: string, threadId: ThreadId) =>
@@ -989,8 +1017,7 @@ const make = Effect.gen(function* () {
       Option.isSome(diff) &&
       ((diffCursor !== undefined && diffCursor.sliceFingerprint === null) ||
         (diffCursor === undefined &&
-          (diff.value.nextCursor !== null ||
-            (wants("diff") && Buffer.byteLength(diff.value.patch) > DIFF_PAGE_BYTES))));
+          (diff.value.nextCursor !== null || (wants("diff") && largePatch(diff.value.patch)))));
     const detail = needsPostDiffRevisionCheck
       ? yield* readFreshDetail().pipe(Effect.mapError(forgeFailure))
       : beforeDetail;
@@ -1038,6 +1065,8 @@ const make = Effect.gen(function* () {
           ref.host,
           ref.repository,
           ref.number,
+          headSha,
+          baseSha,
           sourceKind,
           source.sourcePageCursor ?? sourcePage,
           path,
@@ -1060,11 +1089,18 @@ const make = Effect.gen(function* () {
             : diffCursor.sliceFingerprint !== sliceFingerprint))
       )
         return yield* new PullRequestCursorInvalidError({});
-      const patch = new TextDecoder("utf-8", { ignoreBOM: true }).decode(
-        bytes.subarray(offset, offset + DIFF_PAGE_BYTES),
-        { stream: true },
-      );
-      const nextOffset = wants("diff") ? offset + Buffer.byteLength(patch) : bytes.length;
+      const patchFile =
+        offset === 0 && wants("diff") && largePatch(source.patch)
+          ? yield* savePatch(sliceFingerprint, bytes)
+          : undefined;
+      const patch =
+        patchFile !== undefined || !wants("diff")
+          ? undefined
+          : new TextDecoder("utf-8", { ignoreBOM: true }).decode(
+              bytes.subarray(offset, offset + DIFF_PAGE_BYTES),
+              { stream: true },
+            );
+      const nextOffset = patch === undefined ? bytes.length : offset + Buffer.byteLength(patch);
       const cursorScope = {
         targetKey,
         headSha,
@@ -1093,22 +1129,14 @@ const make = Effect.gen(function* () {
                 ...cursorScope,
               };
       const nextCursor = next === null ? null : readCursors.encode({ diff: next });
-      if (wants("diff") || wants("files"))
-        pageDiff = {
-          patch: wants("diff") ? patch : "",
-          truncated: source.truncated,
-          diffCursor: nextCursor,
-          nextCursor,
-        };
-      if (wants("files"))
-        files = [
-          ...new Set([
-            ...parseDiffFilePaths(source.patch)
-              .map(({ oldPath, newPath }) => newPath ?? oldPath ?? "")
-              .filter(Boolean),
-            ...(source.omittedFileStats ?? []).map(({ path }) => path),
-          ]),
-        ];
+      pageDiff = {
+        ...(patchFile === undefined ? { patch: patch ?? "" } : { patchFile }),
+        truncated: source.truncated,
+        diffCursor: nextCursor,
+        nextCursor,
+      };
+      if (offset === 0 && (wants("files") || patchFile !== undefined))
+        files = patchFiles(source.patch, source.omittedFileStats);
     }
     const header = {
       title: detail.title,

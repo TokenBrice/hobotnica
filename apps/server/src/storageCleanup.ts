@@ -41,6 +41,7 @@ import { parse as parseYaml } from "yaml";
 
 import { isBrowserArtifactThreadDirectoryName } from "./assets/browserArtifactPaths.ts";
 import * as ServerConfig from "./config.ts";
+import { makePatchFiles } from "./pullRequest/PullRequestPatchFiles.ts";
 import * as GitManager from "./git/GitManager.ts";
 import { DELETION_CLEANUP_EFFECT_TYPES } from "./orchestration-v2/EffectOutbox.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
@@ -340,6 +341,7 @@ export const make = Effect.gen(function* () {
   );
   const git = yield* GitVcsDriver.GitVcsDriver;
   const gitManager = yield* GitManager.GitManager;
+  const patches = yield* makePatchFiles(config.stateDir);
   const reconcileBranch = yield* WorktreeBranchSync.makeReconcile;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -1974,6 +1976,7 @@ export const make = Effect.gen(function* () {
   const sweep = Effect.fn("StorageCleanup.sweep")(function* () {
     const deletionsAtStart = deletions;
     const now = yield* Clock.currentTimeMillis;
+    yield* patches.cleanup(now).pipe(Effect.ignore({ log: true }));
     const serverSettings = yield* settingsService.getSettings;
     const settings = serverSettings.storageCleanup;
     const entries: StorageCleanupReportEntry[] = [];

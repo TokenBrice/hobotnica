@@ -16,7 +16,7 @@ const make = Effect.gen(function* () {
     unlink_pull_request: writesThread(service.unlink),
     list_thread_pull_requests: McpToolAccess.reads(service.listThread),
     watch_pull_request: writesThread(service.watch),
-    pull_request_read: McpToolAccess.reads(service.read),
+    pull_request_read: McpToolAccess.readsAsCaller(service.read),
     pull_request_list: McpToolAccess.reads(service.list),
     pull_request_create: McpToolAccess.writesWithCapability(service.create),
     pull_request_update: McpToolAccess.writesWithCapability(service.update),

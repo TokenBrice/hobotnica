@@ -18,6 +18,13 @@ import {
   SourceControlProviderKind,
 } from "@hobotnica/contracts";
 import { describe, expect, it } from "@effect/vitest";
+import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
+import * as NodePath from "@effect/platform-node/NodePath";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import * as TestClock from "effect/testing/TestClock";
+import { ServerConfig } from "../../../config.ts";
+import { makePatchFiles } from "../../../pullRequest/PullRequestPatchFiles.ts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
@@ -159,6 +166,8 @@ function makeLink(
 }
 
 interface HarnessOptions {
+  readonly stateDir?: string;
+  readonly readOnly?: boolean;
   readonly thread?: PullRequestTestThread | null;
   /** Calls as a wave seat, with its siblings readable by the engine. */
   readonly wave?: true;
@@ -192,6 +201,11 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       return { sequence: 1, storedEvents: [] };
     });
   const layerServices = Layer.mergeAll(
+    NodeFileSystem.layer,
+    NodePath.layer,
+    options.stateDir === undefined
+      ? Layer.empty
+      : Layer.mock(ServerConfig)({ stateDir: options.stateDir }),
     Layer.mock(ProjectService.ProjectService)({
       getShell: () => Effect.succeed(Option.fromNullishOr(project)),
       listShells: () => Effect.succeed(options.projects ?? (project ? [project] : [])),
@@ -247,6 +261,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       ),
       Effect.provideService(McpInvocationContext.McpInvocationContext, {
         ...invocation(capabilities),
+        ...(options.readOnly ? { workspaceAccess: "read_only" as const } : {}),
         ...(options.wave
           ? {
               thread: {
@@ -1117,6 +1132,95 @@ describe("source control tools", () => {
     }),
   );
 
+  it.effect("saves large diffs once for Full access and expires only its own files", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-pr-diff-" });
+      const patch = `diff --git a/a b/b\nrename from a\nrename to b\n@@ -1 +1,2 @@\n-old\n+new\n+${"x".repeat(40_000)}\ndiff --git a/c b/c\n`;
+      const pullRequests: HarnessOptions["pullRequests"] = {
+        detail: () => Effect.succeed(detail),
+        diff: ({ cursor }) =>
+          Effect.succeed(
+            cursor === undefined
+              ? {
+                  patch,
+                  truncated: true,
+                  nextCursor: "more",
+                  omittedFileStats: [
+                    { path: "c", additions: 9, deletions: 7 },
+                    { path: "d", additions: 3, deletions: 2 },
+                  ],
+                }
+              : {
+                  sourceKind: "filesPage" as const,
+                  patch: "end",
+                  truncated: false,
+                  nextCursor: null,
+                },
+          ),
+      };
+      const harness = yield* makeHarness({ stateDir, thread: branchThread, pullRequests });
+      const read = () => harness.call("pull_request_read", { include: ["diff"] });
+      const result = yield* read();
+      expect(result.diff!.patch).toBeUndefined();
+      expect(result.diff!.truncated).toBe(true);
+      expect(result.files).toEqual([
+        "+2 -1\ta => b",
+        "+9 -7\tc (not in the patch)",
+        "+3 -2\td (not in the patch)",
+      ]);
+      const file = result.diff!.patchFile!;
+      expect(yield* fs.readFileString(file)).toBe(patch);
+      expect((yield* fs.stat(file)).mode & 0o777).toBe(0o600);
+      const next = yield* harness.call("pull_request_read", {
+        diffCursor: result.diff!.diffCursor!,
+      });
+      expect(next.diff!.patch).toBe("end");
+      const files = yield* harness.call("pull_request_read", { include: ["files"] });
+      expect(files.files).toEqual(result.files);
+      expect(files.diff!.patchFile).toBeUndefined();
+      yield* TestClock.adjust("12 hours");
+      expect((yield* read()).diff!.patchFile).toBe(file);
+      expect(yield* fs.readDirectory(path.dirname(file))).toHaveLength(1);
+      const unrelated = path.join(path.dirname(file), "other.patch");
+      yield* fs.writeFileString(unrelated, "keep");
+      yield* fs.utimes(unrelated, 1, 1);
+      const patches = yield* makePatchFiles(stateDir);
+      yield* patches.cleanup(86_400_000);
+      expect(yield* fs.exists(file)).toBe(true);
+      yield* patches.cleanup(2 * 86_400_000);
+      expect(yield* fs.exists(file)).toBe(false);
+      expect(yield* fs.exists(unrelated)).toBe(true);
+      const restricted = yield* makeHarness({
+        stateDir,
+        thread: { ...branchThread, runtimeMode: "approval-required" },
+        pullRequests,
+      });
+      const fallback = yield* restricted.call("pull_request_read", { include: ["diff"] });
+      expect(fallback.diff!.patch).toBe(patch.slice(0, 32768));
+      expect(fallback.diff!.patchFile).toBeUndefined();
+      expect(yield* fs.readDirectory(path.dirname(file))).toEqual(["other.patch"]);
+      const readOnly = yield* makeHarness({
+        stateDir,
+        thread: branchThread,
+        pullRequests,
+        readOnly: true,
+      });
+      const readOnlyDiff = yield* readOnly.call("pull_request_read", { include: ["diff"] });
+      expect(readOnlyDiff.diff!.patch).toBe(fallback.diff!.patch);
+      expect(readOnlyDiff.diff!.patchFile).toBeUndefined();
+      const blocked = yield* makeHarness({
+        stateDir: unrelated,
+        thread: branchThread,
+        pullRequests,
+      });
+      const inline = yield* blocked.call("pull_request_read", { include: ["diff"] });
+      expect(inline.diff!.patch).toBe(fallback.diff!.patch);
+      expect(inline.diff!.diffCursor).toBeTruthy();
+    }).pipe(Effect.provide([NodeFileSystem.layer, NodePath.layer])),
+  );
+
   it.effect("reconstructs a large UTF-8 diff and rejects changed heads or source slices", () =>
     Effect.gen(function* () {
       const path = "large.txt";
@@ -1124,6 +1228,7 @@ describe("source control tools", () => {
       let headSha = "head-one";
       let sourceKind: "path" | "whole" | "filesPage" = "path";
       const harness = yield* makeHarness({
+        readOnly: true,
         thread: branchThread,
         pullRequests: {
           detail: () => Effect.sync(() => ({ ...detail, headSha })),
@@ -1136,11 +1241,12 @@ describe("source control tools", () => {
         include: ["files"],
         url: branchThread.branchPullRequest.url,
       });
-      expect(first.files).toEqual([path]);
+      expect(first.files).toEqual([`+1 -0\t${path}`]);
+      expect(first.diff!.patchFile).toBeUndefined();
       let current = first.diff!;
       let rebuilt = "";
       for (;;) {
-        expect(Buffer.byteLength(current.patch)).toBeLessThanOrEqual(32768);
+        expect(Buffer.byteLength(current.patch!)).toBeLessThanOrEqual(32768);
         rebuilt += current.patch;
         if (current.diffCursor === null) break;
         current = (yield* harness.call("pull_request_read", { diffCursor: current.diffCursor }))
@@ -1187,14 +1293,14 @@ describe("source control tools", () => {
       const opening = yield* harness.call("pull_request_read", { include: ["diff"] });
       expect(opening.title).toBe("Add tools");
       const first = opening.diff!;
-      let rebuilt = first.patch;
+      let rebuilt = first.patch!;
       let cursor = first.diffCursor;
       while (cursor !== null) {
         const page = yield* harness.call("pull_request_read", { diffCursor: cursor });
         // A continuation leaves out the header the opening read already returned.
         expect(page.title).toBeUndefined();
         expect(page.headSha).toBe("abc123");
-        rebuilt += page.diff!.patch;
+        rebuilt += page.diff!.patch!;
         cursor = page.diff!.diffCursor;
       }
       expect(rebuilt).toBe(patches.join(""));
