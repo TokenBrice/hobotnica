@@ -61,6 +61,9 @@ import { normalizeAntigravitySessionUpdate } from "../../provider/acp/Antigravit
 import { ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE } from "../../provider/antigravityAuthSupport.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
+const isResumeThreadError = Schema.is(ProviderAdapter.ProviderAdapterResumeThreadError);
+const isAcpRequestError = Schema.is(EffectAcpErrors.AcpRequestError);
+
 import { makeTurnInput } from "./AcpAdapterV2.testkit.ts";
 import type * as ProviderContinuationRequests from "@hobotnica/provider-core/server/ProviderContinuationRequests";
 import {
@@ -677,14 +680,9 @@ describe("AntigravityAdapterV2 workspace changes", () => {
           // The first failure is cached. The second activation runs on the fallback runtime.
           for (const expectedMethod of ["session/resume", `session/${method}`]) {
             const failure = yield* Effect.flip(session.resumeThread({ providerThread: oldThread }));
-            const cause =
-              failure instanceof ProviderAdapter.ProviderAdapterResumeThreadError
-                ? failure.cause
-                : undefined;
+            const cause = isResumeThreadError(failure) ? failure.cause : undefined;
             assert.isTrue(
-              cause instanceof EffectAcpErrors.AcpRequestError &&
-                cause.code === -32602 &&
-                cause.method === expectedMethod,
+              isAcpRequestError(cause) && cause.code === -32602 && cause.method === expectedMethod,
             );
           }
         }
@@ -874,7 +872,7 @@ describe("AntigravityAdapterV2 silent prompts", () => {
       streamed: false,
       status: "failed",
     },
-  ])("treats DONE $kind as $status", ({ payload, streamed, status }) =>
+  ] as const)("treats DONE $kind as $status", ({ payload, streamed, status }) =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const fileSystem = yield* FileSystem.FileSystem;

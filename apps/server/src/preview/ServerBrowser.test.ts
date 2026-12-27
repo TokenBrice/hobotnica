@@ -350,7 +350,7 @@ it.effect(
               open: false,
             },
           })
-          .pipe(Effect.flip);
+          .pipe(Effect.asVoid, Effect.flip);
         expect(error.message).toContain("Download is starting");
         yield* Effect.promise(() => released.promise);
         const { sessions } = yield* manager.list({ threadId: scope.thread.threadId });
@@ -633,7 +633,7 @@ it.effect(
             operation: "click",
             input: { selector: "button[aria-label='Permissions: Full access']", timeoutMs: 1_000 },
           })
-          .pipe(Effect.flip);
+          .pipe(Effect.asVoid, Effect.flip);
         expect(failure.message).not.toMatch(/invalid selector/);
         expect(failure.message).toMatch(/2 elements/);
       }),
@@ -879,7 +879,7 @@ const watchNextAgentTurn = Effect.gen(function* () {
     return result;
   } as typeof agent);
   yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
-  return queued.promise;
+  return { await: Effect.promise(() => queued.promise) };
 });
 
 it.effect.each(["fill", "navigate"] as const)(
@@ -915,7 +915,7 @@ it.effect.each(["fill", "navigate"] as const)(
             operation: "fill",
             input: { selector: "input", text: "blocked" },
           })
-          .pipe(Effect.flip);
+          .pipe(Effect.asVoid, Effect.flip);
         expect(blocked).toMatchObject({ reason: "dialogPending" });
         yield* broker.invoke({ scope, tabId, operation: "dialog", input: { accept: true } });
         const queued = yield* watchNextAgentTurn;
@@ -927,7 +927,7 @@ it.effect.each(["fill", "navigate"] as const)(
             input: { selector: "input", text: "second" },
           })
           .pipe(Effect.forkScoped);
-        yield* Effect.promise(() => queued);
+        yield* queued.await;
         release.resolve();
         yield* Fiber.join(second);
         expect(writes).toEqual(["first", "second"]);
@@ -2440,7 +2440,7 @@ it.effect.each([
       const waiting = yield* broker
         .invoke<void>({ scope, tabId, operation, input, timeoutMs: 10_000 })
         .pipe(Effect.flip, Effect.forkScoped);
-      yield* Effect.promise(() => queued);
+      yield* queued.await;
       now += 9_990;
       release.resolve({ result: { value: "done" } });
       yield* Fiber.join(blocker);
