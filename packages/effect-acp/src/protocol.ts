@@ -444,7 +444,7 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
         cause: "Output queue full",
       });
       writerError = error;
-      yield* handleTermination(() => Effect.succeed(error));
+      yield* handleTermination(error, Effect.succeed(error));
       return yield* error;
     }
     const write = { payload, bytes, ...(acknowledgement === undefined ? {} : { acknowledgement }) };
@@ -629,29 +629,67 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
       }),
     }).pipe(Effect.asVoid);
 
-  const handleTermination = (classify: () => Effect.Effect<AcpError.AcpError>) =>
-    Ref.modify(terminationHandled, (handled) => {
-      if (handled) {
-        return [Effect.void, true] as const;
-      }
-      return [
-        Effect.gen(function* () {
-          yield* Queue.offer(disconnects, 0);
-          yield* endRawNotifications;
-          const error = yield* classify();
-          yield* Deferred.fail(terminationFailure, error);
-          yield* failAllExtPending(error);
-          yield* emitClientProtocolError(error);
-          if (options.onTermination) {
-            yield* options.onTermination(error);
-          }
-        }).pipe(
-          // An extension may itself initiate shutdown. Let it finish notifying callers first.
-          Effect.ensuring(FiberSet.clear(extensions).pipe(Effect.forkIn(protocolScope))),
-        ),
-        true,
-      ] as const;
-    }).pipe(Effect.flatten);
+  const exitStatus =
+    options.terminationError === undefined
+      ? undefined
+      : yield* options.terminationError.pipe(
+          Effect.catchDefect((cause) =>
+            Effect.succeed(
+              new AcpError.AcpTransportError({ operation: "read-input-stream", cause }),
+            ),
+          ),
+          Effect.forkScoped,
+        );
+
+  // A broken pipe can win the race against the exit that explains it; wait briefly on the live
+  // clock. The writer reports from an uninterruptible finalizer, where the timeout could not fire.
+  const preferProcessExit = (error: AcpError.AcpError): Effect.Effect<AcpError.AcpError> =>
+    exitStatus === undefined
+      ? Effect.succeed(error)
+      : Effect.interruptible(
+          Fiber.join(exitStatus).pipe(
+            Effect.timeoutOption("250 millis"),
+            Effect.provideService(Clock.Clock, Clock.Clock.defaultValue()),
+            Effect.map(Option.getOrElse(() => error)),
+          ),
+        );
+
+  // Pending requests wait on `terminationFailure`, so it settles with `fallback` even when
+  // classification is interrupted or dies.
+  const handleTermination = (
+    fallback: AcpError.AcpError,
+    classify: Effect.Effect<AcpError.AcpError> = preferProcessExit(fallback),
+  ) =>
+    Effect.uninterruptibleMask((restore) =>
+      Ref.modify(terminationHandled, (handled) => {
+        if (handled) {
+          return [Effect.void, true] as const;
+        }
+        return [
+          Effect.gen(function* () {
+            yield* Queue.offer(disconnects, 0);
+            yield* endRawNotifications;
+            const classified = yield* Effect.exit(restore(classify));
+            const error = Exit.isSuccess(classified) ? classified.value : fallback;
+            yield* Deferred.fail(terminationFailure, error);
+            yield* failAllExtPending(error);
+            yield* emitClientProtocolError(error);
+            const interrupted =
+              Exit.isFailure(classified) && Cause.hasInterruptsOnly(classified.cause);
+            if (options.onTermination) {
+              yield* interrupted
+                ? Effect.forkDetach(options.onTermination(error))
+                : restore(options.onTermination(error));
+            }
+            if (interrupted) return yield* Effect.failCause(classified.cause);
+          }).pipe(
+            // An extension may itself initiate shutdown. Let it finish notifying callers first.
+            Effect.ensuring(FiberSet.clear(extensions).pipe(Effect.forkIn(protocolScope))),
+          ),
+          true,
+        ] as const;
+      }).pipe(Effect.flatten),
+    );
 
   const respondWithSuccess = (requestId: AcpError.AcpRequestId, value: unknown) =>
     offerOutgoing({
@@ -820,13 +858,14 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
         }),
         Effect.catchCause((cause) => {
           if (Cause.hasInterruptsOnly(cause)) return Effect.void;
-          const error = Cause.squash(cause);
-          return handleTermination(() =>
-            Effect.succeed(
-              isAcpError(error)
-                ? error
-                : new AcpError.AcpTransportError({ operation: "read-input-stream", cause: error }),
-            ),
+          const squashed = Cause.squash(cause);
+          const error = isAcpError(squashed)
+            ? squashed
+            : new AcpError.AcpTransportError({ operation: "read-input-stream", cause: squashed });
+          // A response that could not be written fails with the writer's own error.
+          return handleTermination(
+            error,
+            error === writerError ? preferProcessExit(error) : Effect.succeed(error),
           );
         }),
       );
@@ -953,17 +992,6 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
   });
 
   // A descendant can inherit stdout. Keep reading final replies briefly after the agent exits.
-  const exitStatus =
-    options.terminationError === undefined
-      ? undefined
-      : yield* options.terminationError.pipe(
-          Effect.catchDefect((cause) =>
-            Effect.succeed(
-              new AcpError.AcpTransportError({ operation: "read-input-stream", cause }),
-            ),
-          ),
-          Effect.forkScoped,
-        );
   const input =
     exitStatus === undefined
       ? options.stdio.stdin
@@ -996,19 +1024,15 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
               operation: "read-input-stream",
               cause: error,
             });
-        return handleTermination(() => Effect.succeed(normalized));
+        // A failed read may be the exit's echo; an ACP error or a defect is the cause itself.
+        return handleTermination(
+          normalized,
+          Option.isSome(failure) && !isAcpError(failure.value)
+            ? preferProcessExit(normalized)
+            : Effect.succeed(normalized),
+        );
       },
-      onSuccess: () =>
-        handleTermination(() => {
-          const ended = new AcpError.AcpInputStreamEndedError({});
-          if (!exitStatus) return Effect.succeed(ended);
-          // Stdout can close without process exit; use a live-clock diagnostic grace period.
-          return Fiber.join(exitStatus).pipe(
-            Effect.timeoutOption("250 millis"),
-            Effect.provideService(Clock.Clock, Clock.Clock.defaultValue()),
-            Effect.map(Option.getOrElse(() => ended)),
-          );
-        }),
+      onSuccess: () => handleTermination(new AcpError.AcpInputStreamEndedError({})),
     }),
     Effect.forkScoped,
   );
@@ -1077,7 +1101,7 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
         outstandingBytes = 0;
         const error = writerError;
         if (error !== undefined && !(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause))) {
-          yield* handleTermination(() => Effect.succeed(error));
+          yield* handleTermination(error);
         }
         if (Exit.isSuccess(exit))
           yield* options.testHooks?.onOutgoingWriterExit?.({ intentionalEnd }) ?? Effect.void;
@@ -1178,18 +1202,19 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
       (current) => [current, current + 1] as const,
     );
     const deferred = yield* Deferred.make<unknown, AcpError.AcpError>();
-    yield* Ref.update(extPending, (pending) =>
-      new Map(pending).set(acpRequestIdentity(requestId), { deferred, method }),
-    );
-    yield* offerOutgoing({
-      _tag: "Request",
-      id: requestId,
-      tag: method,
-      payload,
-      headers: [],
-    }).pipe(Effect.tapError(() => removeExtPending(requestId)));
-    return yield* Deferred.await(deferred).pipe(
-      Effect.onInterrupt(() => removeExtPending(requestId)),
+    return yield* Effect.acquireUseRelease(
+      Ref.update(extPending, (pending) =>
+        new Map(pending).set(acpRequestIdentity(requestId), { deferred, method }),
+      ),
+      () =>
+        offerOutgoing({
+          _tag: "Request",
+          id: requestId,
+          tag: method,
+          payload,
+          headers: [],
+        }).pipe(Effect.andThen(Deferred.await(deferred))),
+      () => removeExtPending(requestId),
     );
   });
 
