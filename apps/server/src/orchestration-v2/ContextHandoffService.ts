@@ -20,6 +20,7 @@ import {
   handoffTokenCapConfig,
   handoffCoverage,
   historicalMessage,
+  limitCommandOutput,
   DEFAULT_HANDOFF_BYTE_CAP,
   renderHistory,
   selectHistory,
@@ -570,7 +571,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
               }),
           ),
         );
-      const runStatuses = new Map(input.runs?.map((run) => [run.id, run.status]));
+      const runsById = new Map(input.runs?.map((run) => [run.id, run]));
       const sourceThreadId = input.sourceThreadId ?? input.threadId;
       // Each seat's recovery instructions name its own thread, so the shared body is built with
       // a placeholder at least as long as the id (keeping the byte budget honest) and each seat
@@ -583,7 +584,11 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
         placeholder,
         input.coveredRunOrdinals.from,
         input.coveredRunOrdinals.to,
-        ...[...runStatuses].flat(),
+        ...(input.runs ?? []).flatMap((run) => [
+          run.id,
+          run.status,
+          run.usageLimitContinuationOfRunId === undefined ? "" : run.userMessageId,
+        ]),
       ].join("\n");
       const bodies = portableBodies.get(input.items) ?? new Map<string, PortableBody>();
       const body =
@@ -592,15 +597,21 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
           const coverage = handoffCoverage({ ...input, threadId: placeholder });
           const selected = selectHistory({
             messages: input.items.flatMap((item) => {
-              const message = historicalMessage(item);
-              return message === null
-                ? []
-                : [
-                    {
-                      ...message,
-                      ...(item.runId === null ? {} : { runStatus: runStatuses.get(item.runId) }),
-                    },
-                  ];
+              const message = historicalMessage(limitCommandOutput(item));
+              if (message === null) return [];
+              const run = item.runId === null ? undefined : runsById.get(item.runId);
+              if (run === undefined) return [message];
+              const usageLimitResume =
+                run.usageLimitContinuationOfRunId !== undefined &&
+                item.type === "user_message" &&
+                item.messageId === run.userMessageId;
+              return [
+                {
+                  ...message,
+                  runStatus: run.status,
+                  ...(usageLimitResume ? { usageLimitResume: true } : {}),
+                },
+              ];
             }),
             coverage,
             budget: { tokens: tokenCap, bytes: DEFAULT_HANDOFF_BYTE_CAP },

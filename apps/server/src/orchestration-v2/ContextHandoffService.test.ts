@@ -8,6 +8,7 @@ import {
   ThreadId,
   TurnItemId,
   type OrchestrationV2AppThread,
+  type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
 } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
@@ -146,6 +147,71 @@ it.effect("caps the side chat context block without summarizing discarded parent
       ],
     });
     assert.include(multiFilePatch, "- File change: src/a.ts, src/b.ts, src/new.ts");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("caps command output and marks usage-limit resumes in a provider handoff", () =>
+  Effect.gen(function* () {
+    const limited = RunId.make("run:limited");
+    const resumed = RunId.make("run:resumed");
+    const steer = clearUserItem("steer", clearSourceId, resumed, "Also fix the docs", 3);
+    const items = [
+      clearUserItem("goal", clearSourceId, limited, "Fix the export", 1),
+      clearUserItem("resume", clearSourceId, resumed, "Continue where you left off.", 2),
+      steer,
+      turnItemFixture({
+        id: TurnItemId.make("turn-item:command"),
+        threadId: clearSourceId,
+        runId: resumed,
+        nodeId: null,
+        ordinal: 4,
+        status: "completed",
+        startedAt: null,
+        completedAt: null,
+        updatedAt: clearNow,
+        type: "command_execution",
+        input: "vp test",
+        output: "x".repeat(20_000) + "2 passed",
+      }),
+    ];
+    const run = {
+      ...clearRun(resumed, clearSourceId, 2),
+      userMessageId: MessageId.make("message:resume"),
+    };
+    const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+    const prepare = (runs: ReadonlyArray<OrchestrationV2Run>) =>
+      service.prepareProviderHandoff({
+        threadId: clearSourceId,
+        targetRunId: RunId.make("run:target"),
+        transferId: null,
+        fromProviderThreadIds: [],
+        toProviderThreadId: ProviderThreadId.make("pt:target"),
+        fromProviderInstanceId: ProviderInstanceId.make("codex"),
+        toProviderInstanceId: ProviderInstanceId.make("claude"),
+        coveredRunOrdinals: { from: 1, to: 2 },
+        strategy: "full_thread_summary",
+        items,
+        runs,
+        createdAt: clearNow,
+      });
+    // The same items array is cached per run state, so an untagged run comes first.
+    const untagged = yield* prepare([run]);
+    assert.isTrue(untagged.history?.messages.every((message) => !message.usageLimitResume));
+    const handoff = yield* prepare([
+      clearRun(limited, clearSourceId, 1),
+      { ...run, usageLimitContinuationOfRunId: limited },
+    ]);
+    assert.deepEqual(
+      handoff.history?.messages
+        .filter((message) => message.usageLimitResume)
+        .map((message) => message.itemId),
+      [TurnItemId.make("turn-item:resume")],
+    );
+    const command = handoff.history?.messages.find(
+      (message) => message.kind === "command_execution",
+    );
+    assert.isTrue(command?.text.endsWith("2 passed"));
+    assert.isBelow(command?.text.length ?? 0, 2_100);
   }).pipe(Effect.provide(layerTest)),
 );
 

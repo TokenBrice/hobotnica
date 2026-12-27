@@ -10,9 +10,11 @@ import {
   ProviderInstanceId,
   ProviderThreadId,
   RunId,
+  ScheduledTaskId,
   ThreadId,
   TurnItemId,
   OrchestrationV2ContextHandoff,
+  type ChatAttachment,
   type OrchestrationV2HistoricalMessage,
   type OrchestrationV2ProviderThread,
 } from "@hobotnica/contracts";
@@ -26,6 +28,8 @@ import {
   handoffCoverage,
   historyCost,
   historyResponseItems,
+  limitCommandOutput,
+  renderHistory,
   selectHistory,
   historicalMessage,
 } from "@hobotnica/provider-core/server/handoffBudget";
@@ -266,6 +270,198 @@ describe("handoff budget", () => {
     assert.deepEqual(selected.messages, messages);
     assert.equal(selected.omittedItems, 2);
     assert.isAtMost(historyCost(selected.messages, selected.context), 3_000);
+  });
+
+  describe("ranking when history exceeds the budget", () => {
+    const budget = { tokens: 16_000, bytes: 64_000 };
+    const at = (
+      item: OrchestrationV2HistoricalMessage,
+      run: number,
+    ): OrchestrationV2HistoricalMessage => ({ ...item, runId: RunId.make(`run:${run}`) });
+    const user = (run: number, text: string) => at(message(`u${run}`, "user", text), run);
+    const assistant = (run: number, text: string) => at(message(`a${run}`, "assistant", text), run);
+    const itemBase = (id: string, run: number) => ({
+      id: TurnItemId.make(id),
+      threadId,
+      runId: RunId.make(`run:${run}`),
+      nodeId: null,
+      providerThreadId: providerThread.id,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: run,
+      status: "completed" as const,
+      title: null,
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+    });
+    const command = (run: number, output: string) =>
+      historicalMessage(
+        limitCommandOutput({
+          ...itemBase(`c${run}`, run),
+          type: "command_execution",
+          input: `step ${run}`,
+          output,
+          exitCode: 0,
+        }),
+      )!;
+    const prompt = (
+      id: string,
+      run: number,
+      text: string,
+      overrides: {
+        readonly createdBy?: "user" | "agent";
+        readonly scheduledTaskId?: ScheduledTaskId;
+        readonly attachments?: ReadonlyArray<ChatAttachment>;
+      } = {},
+    ) =>
+      historicalMessage({
+        ...itemBase(id, run),
+        type: "user_message",
+        messageId: MessageId.make(`message:${id}`),
+        createdBy: "user",
+        creationSource: "web",
+        inputIntent: "turn_start",
+        text,
+        attachments: [],
+        ...overrides,
+      })!;
+    const filler = (from: number, count: number) =>
+      Array.from({ length: count }, (_, index) => assistant(from + index, "x".repeat(400)));
+    const select = (candidates: ReadonlyArray<OrchestrationV2HistoricalMessage>) => {
+      const selected = selectHistory({ messages: candidates, coverage: "runs", budget });
+      assert.isTrue(historyFits(selected.messages, selected.context, budget));
+      return selected;
+    };
+
+    it("keeps the tail of long command output without splitting a surrogate pair", () => {
+      const text = command(1, "old\n" + "🧪" + "x".repeat(1_999)).text;
+      assert.isTrue(text.endsWith(`[truncated]\n${"x".repeat(1_999)}`));
+      assert.isTrue(text.isWellFormed());
+      assert.notInclude(command(1, "x".repeat(2_000)).text, "[truncated]");
+    });
+
+    it("keeps every conversation turn ahead of older command output", () => {
+      const candidates = [
+        user(1, "Requirements: " + "R".repeat(1_800)),
+        assistant(1, "Proposal: " + "A".repeat(4_000)),
+        command(1, "K".repeat(8_500)),
+        command(2, "L".repeat(8_500)),
+        user(3, "Do all three"),
+        assistant(3, "Report: " + "C".repeat(4_000)),
+        command(3, "M".repeat(8_500)),
+        command(4, "Tests passed"),
+      ];
+      const selected = select(candidates);
+      assert.isAbove(selected.omittedItems, 0);
+      assert.includeMembers(
+        selected.messages.map((item) => item.itemId),
+        ["u1", "a1", "u3", "a3", "c4"].map((id) => TurnItemId.make(id)),
+      );
+    });
+
+    it("keeps the latest reply, file change and activity when conversation fills the budget", () => {
+      const edit = { ...assistant(2, "File change: src/a.ts"), kind: "file_change" };
+      const reply = assistant(3, "The export is fixed. " + "x".repeat(2_000));
+      const check = command(204, "Tests passed");
+      const selected = select([
+        user(1, "Fix the export"),
+        edit,
+        reply,
+        ...Array.from({ length: 100 }, (_, index) => user(index + 4, "y".repeat(400))),
+        check,
+      ]);
+      assert.isAbove(selected.omittedItems, 0);
+      assert.includeMembers(selected.messages, [edit, reply, check]);
+    });
+
+    it("reserves instructions rather than usage-limit resumes and bare /compact prompts", () => {
+      const goal = user(1, "Review the export");
+      const instruction = user(2, "Keep the public API unchanged.");
+      const compact = prompt("compact", 203, "/compact");
+      for (const last of [
+        { ...user(203, "Continue where you left off."), usageLimitResume: true },
+        compact,
+      ]) {
+        const selected = select([goal, instruction, ...filler(3, 100), last]);
+        assert.isAbove(selected.omittedItems, 0);
+        assert.includeMembers(selected.messages, [goal, instruction]);
+      }
+      assert.isTrue(compact.compactionCommand);
+      assert.isUndefined(
+        prompt("compact", 203, "/compact", {
+          attachments: [
+            {
+              type: "image",
+              id: "image-1",
+              name: "screen.png",
+              mimeType: "image/png",
+              sizeBytes: 10,
+            },
+          ],
+        }).compactionCommand,
+      );
+    });
+
+    it("reserves typed instructions across agent and scheduled prompts, then their briefs", () => {
+      const agent = prompt("agent", 1, "Starting the review.", { createdBy: "agent" });
+      const scheduled = prompt("scheduled", 204, "Summarize the changes.", {
+        scheduledTaskId: ScheduledTaskId.make("daily"),
+      });
+      const typed = [user(2, "Only edit the export."), user(3, "Do not publish it.")];
+      const saved = decodeHandoff({
+        ...handoff,
+        history: {
+          ...handoff.history,
+          messages: [agent, ...typed, ...filler(4, 100), scheduled],
+        },
+      });
+      const selected = select(saved.history!.messages);
+      assert.isAbove(selected.omittedItems, 0);
+      assert.includeMembers(
+        selected.messages.map((item) => item.itemId),
+        [...typed, agent, scheduled].map((item) => item.itemId),
+      );
+      const crowded = select([
+        user(1, "x".repeat(7_000)),
+        user(2, "Do not publish it."),
+        { ...user(3, "y".repeat(14_000)), automatedPrompt: true },
+      ]);
+      assert.equal(crowded.messages[0]?.text, "x".repeat(7_000));
+      assert.include(crowded.messages.at(-1)?.text, "Middle of historical item omitted.");
+    });
+
+    it("keeps the closing error beside an excerpt of an oversized request", () => {
+      const error = { ...assistant(1, "The provider rejected the request."), kind: "error" };
+      const selected = select([user(1, "x".repeat(40_000)), error]);
+      assert.include(selected.messages[0]?.text, "Middle of historical item omitted.");
+      assert.equal(selected.messages[1], error);
+    });
+
+    it("reserves an automated brief before a reply that would crowd it out", () => {
+      const brief = { ...user(1, "b".repeat(9_000)), automatedPrompt: true };
+      const selected = select([brief, assistant(2, "r".repeat(14_000))]);
+      assert.equal(selected.messages[0], brief);
+    });
+
+    it("names the source once per consecutive run without exceeding the reserved cost", () => {
+      const rendered = renderHistory(
+        [
+          user(1, "first"),
+          assistant(1, "second"),
+          user(2, "third"),
+          { ...assistant(2, "fourth"), runId: null },
+          { ...user(2, "fifth"), runId: null },
+        ],
+        "",
+      );
+      assert.equal(rendered.split("; run=run:1;").length - 1, 1);
+      assert.equal(rendered.split("; run=run:2;").length - 1, 1);
+      assert.equal(rendered.split("same thread and run").length - 1, 1);
+      assert.equal(rendered.split("run=imported").length - 1, 2);
+      assert.include(rendered, "item=a1;");
+    });
   });
 
   it("points history recovery at the omitted items instead of a read from the thread's start", () => {
@@ -750,7 +946,11 @@ describe("handoff delivery", () => {
         id: ContextHandoffId.make("handoff:two"),
         history: {
           ...handoff.history!,
-          messages: [...messages, message("item:three", "assistant", "Latest result")],
+          messages: [
+            ...messages,
+            message("item:three", "assistant", "Latest result"),
+            { ...message("item:four", "user", "Continue"), runId: RunId.make("run:next") },
+          ],
         },
       };
       let delivered: ReadonlyArray<unknown> = [];
@@ -771,6 +971,9 @@ describe("handoff delivery", () => {
       assert.notInclude(serialized, "Preserve every line");
       assert.equal(serialized.split("Partial work").length - 1, 1);
       assert.include(serialized, "Latest result");
+      assert.equal(serialized.split("run=run:source").length - 1, 1);
+      assert.include(serialized, "item=item:three");
+      assert.include(serialized, "run=run:next");
     }),
   );
 

@@ -8,7 +8,7 @@ import type {
   OrchestrationV2ProviderThread,
   OrchestrationV2TurnItem,
 } from "@hobotnica/contracts";
-import { withMessageSenderNote } from "@hobotnica/contracts";
+import { isCompactionCommandMessage, withMessageSenderNote } from "@hobotnica/contracts";
 
 import * as Config from "effect/Config";
 
@@ -133,6 +133,16 @@ export function handoffBudget(input: {
   };
 }
 
+export const HANDOFF_COMMAND_OUTPUT_CHARS = 2_000;
+
+/** Keeps the tail, where verdicts are, so command evidence cannot crowd out conversation. */
+export function limitCommandOutput(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
+  if (item.type !== "command_execution" || item.output === undefined) return item;
+  if (item.output.length <= HANDOFF_COMMAND_OUTPUT_CHARS) return item;
+  const tail = item.output.slice(-HANDOFF_COMMAND_OUTPUT_CHARS).replace(/^[\uDC00-\uDFFF]/u, "");
+  return { ...item, output: `[truncated]\n${tail}` };
+}
+
 export function historicalMessage(
   item: OrchestrationV2TurnItem,
 ): OrchestrationV2HistoricalMessage | null {
@@ -190,11 +200,32 @@ export function historicalMessage(
     providerThreadId: item.providerThreadId,
     status: item.status,
     kind: item.type,
+    // Classify here: history drops the attachments and author that tell these prompts apart.
+    ...(item.type === "user_message" &&
+    isCompactionCommandMessage({ role: "user", text: item.text, attachments: item.attachments })
+      ? { compactionCommand: true }
+      : {}),
+    ...(item.type === "user_message" &&
+    (item.createdBy !== "user" || item.scheduledTaskId !== undefined)
+      ? { automatedPrompt: true }
+      : {}),
   };
 }
 
-function renderHistoricalMessage(message: OrchestrationV2HistoricalMessage): string {
-  return `[Historical ${message.role}; ${message.kind}; thread=${message.threadId}; run=${message.runId ?? "imported"}; item=${message.itemId}; provider-thread=${message.providerThreadId ?? "none"}; status=${message.status}${message.runStatus === undefined ? "" : `; run-status=${message.runStatus}`}]\n${message.text}`;
+/** Pass `previous` only for the item rendered directly before; without it the full source is named. */
+function renderHistoricalMessage(
+  message: OrchestrationV2HistoricalMessage,
+  previous?: OrchestrationV2HistoricalMessage,
+): string {
+  const sameSource =
+    message.runId !== null &&
+    previous?.runId === message.runId &&
+    previous.threadId === message.threadId &&
+    previous.providerThreadId === message.providerThreadId;
+  const source = sameSource
+    ? "same thread and run"
+    : `thread=${message.threadId}; run=${message.runId ?? "imported"}; provider-thread=${message.providerThreadId ?? "none"}`;
+  return `[Historical ${message.role}; ${message.kind}; ${source}; item=${message.itemId}; status=${message.status}${message.runStatus === undefined ? "" : `; run-status=${message.runStatus}`}]\n${message.text}`;
 }
 
 export function historyResponseItems(
@@ -203,13 +234,13 @@ export function historyResponseItems(
 ) {
   return [
     { type: "message", role: "user", content: [{ type: "input_text", text: context }] },
-    ...messages.map((message) => ({
+    ...messages.map((message, index) => ({
       type: "message",
       role: message.role,
       content: [
         {
           type: message.role === "user" ? "input_text" : "output_text",
-          text: renderHistoricalMessage(message),
+          text: renderHistoricalMessage(message, messages[index - 1]),
         },
       ],
     })),
@@ -220,7 +251,10 @@ export function renderHistory(
   messages: ReadonlyArray<OrchestrationV2HistoricalMessage>,
   context: string,
 ): string {
-  return [context, ...messages.map(renderHistoricalMessage)].join("\n\n");
+  return [
+    context,
+    ...messages.map((message, index) => renderHistoricalMessage(message, messages[index - 1])),
+  ].join("\n\n");
 }
 
 const jsonByteLength = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
@@ -260,6 +294,20 @@ export const budgetAfterHistory = (
 });
 
 const MAX_LISTED_OMITTED_ITEMS = 20;
+// Tool items also carry role "assistant", so selection ranks by kind.
+const CONVERSATION_KINDS: ReadonlySet<string> = new Set([
+  "user_message",
+  "assistant_message",
+  "proposed_plan",
+  "error",
+]);
+const isConversation = (message: OrchestrationV2HistoricalMessage) =>
+  CONVERSATION_KINDS.has(message.kind);
+// Usage-limit resumes and bare /compact prompts stay in history but instruct nothing.
+const isInstruction = (message: OrchestrationV2HistoricalMessage) =>
+  message.kind === "user_message" && !message.usageLimitResume && !message.compactionCommand;
+const isTypedInstruction = (message: OrchestrationV2HistoricalMessage) =>
+  isInstruction(message) && !message.automatedPrompt;
 const excerptMarker = "\n[Middle of historical item omitted.]\n";
 
 export function selectHistory(input: {
@@ -299,6 +347,8 @@ export function selectHistory(input: {
   const envelope = contextFor(messages.length, messages.length, maxOmitted, widestIds);
   let tokens = input.budget.tokens - historyTokenCost([], envelope);
   let bytes = input.budget.bytes - historyCost([], envelope);
+  // Selection visits items out of order, so each reserves its full source header; one rendered
+  // after an item of the same run only costs less.
   const itemTokens = (message: OrchestrationV2HistoricalMessage) =>
     Buffer.byteLength(renderHistoricalMessage(message)) + 26;
   const itemBytes = (message: OrchestrationV2HistoricalMessage) =>
@@ -319,10 +369,17 @@ export function selectHistory(input: {
     const message = messages[index];
     if (message !== undefined && !selected.has(index) && fits(message)) add(index, message);
   };
+  // An automated prompt may be the thread's brief: it yields to typed instructions, not to a reply.
   const priority = [
-    messages.findLastIndex((message) => message.role === "user"),
-    messages.findLastIndex((message) => message.role === "assistant"),
-    messages.findIndex((message) => message.role === "user"),
+    messages.findLastIndex(isTypedInstruction),
+    messages.findIndex(isTypedInstruction),
+    messages.findLastIndex(isInstruction),
+    messages.findLastIndex((message) => message.kind === "assistant_message"),
+    messages.findIndex(isInstruction),
+    messages.findLastIndex((message) => !isConversation(message)),
+    messages.findLastIndex((message) => message.kind === "file_change"),
+    // How the thread ended, such as a failed run's error: an excerpt would leave it no room.
+    messages.length - 1,
   ];
   for (const index of priority) tryAdd(index);
   for (const index of priority) {
@@ -352,6 +409,9 @@ export function selectHistory(input: {
       excerpted.add(index);
       add(index, excerpt);
     }
+  }
+  for (let index = messages.length - 1; index >= 0; index--) {
+    if (isConversation(messages[index]!)) tryAdd(index);
   }
   for (let index = messages.length - 1; index >= 0; index--) tryAdd(index);
   const omittedItemIds = messages

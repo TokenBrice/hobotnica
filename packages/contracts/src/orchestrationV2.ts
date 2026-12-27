@@ -1434,6 +1434,12 @@ export const OrchestrationV2HistoricalMessage = Schema.Struct({
   role: Schema.Literals(["user", "assistant"]),
   text: Schema.String,
   runStatus: Schema.optional(Schema.String),
+  /** The server resumed the thread after a usage limit; the text is not a new instruction. */
+  usageLimitResume: Schema.optional(Schema.Boolean),
+  /** A bare `/compact`. One sent with attachments is an ordinary prompt and is not marked. */
+  compactionCommand: Schema.optional(Schema.Boolean),
+  /** An agent, a schedule or the server supplied this user-role prompt. */
+  automatedPrompt: Schema.optional(Schema.Boolean),
   threadId: ThreadId,
   runId: Schema.NullOr(RunId),
   itemId: TurnItemId,
