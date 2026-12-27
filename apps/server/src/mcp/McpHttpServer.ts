@@ -561,22 +561,43 @@ const saveScreenshot = Effect.fn("McpHttpServer.saveScreenshot")(function* (
 
 const MAX_NAMED_ARGUMENTS = 5;
 const MAX_ARGUMENT_NAME_CHARS = 64;
-const REFUSED_NESTED_TARGET_KEYS = ["environmentId", "projectId"] as const;
+const REFUSED_NESTED_TARGET_KEYS: ReadonlySet<string> = new Set(["environmentId", "projectId"]);
 
-const parseTargetObject = (value: unknown): Readonly<Record<string, unknown>> | undefined =>
+const jsonObject = (value: unknown): Readonly<Record<string, unknown>> | undefined =>
   Predicate.isObject(value) && !Array.isArray(value) ? value : undefined;
+
+// Some providers send the whole target object as JSON text.
+const parseTargetObject = (value: unknown) =>
+  jsonObject(typeof value === "string" ? Option.getOrUndefined(decodeJson(value)) : value);
+
+/** The model-selection keys a delegate tool advertises for `target`, directly or on each wave task. */
+const advertisedDelegateTargetKeys = (
+  toolName: string,
+  properties: Readonly<Record<string, unknown>> | undefined,
+): ReadonlySet<string> | undefined => {
+  const owner =
+    toolName === "delegate_task"
+      ? properties
+      : toolName === "delegate_wave"
+        ? jsonObject(jsonObject(jsonObject(properties?.tasks)?.items)?.properties)
+        : undefined;
+  const target = jsonObject(jsonObject(owner?.target)?.properties);
+  return target === undefined ? undefined : new Set(Object.keys(target));
+};
 
 const unknownTargetKeys = (
   input: Readonly<Record<string, unknown>>,
   properties: Readonly<Record<string, unknown>> | undefined,
+  acceptedKeys: ReadonlySet<string> | undefined,
 ): Array<string> => {
   if (properties === undefined) return [];
   const unknown: Array<string> = [];
   const inspect = (value: unknown, prefix: string) => {
     const target = parseTargetObject(value);
     if (target === undefined) return;
-    for (const key of REFUSED_NESTED_TARGET_KEYS) {
-      if (Object.hasOwn(target, key) && target[key] !== undefined) {
+    for (const [key, held] of Object.entries(target)) {
+      if (held === undefined) continue;
+      if (acceptedKeys?.has(key) === false || REFUSED_NESTED_TARGET_KEYS.has(key)) {
         unknown.push(`${prefix}.${key}`);
       }
     }
@@ -594,6 +615,7 @@ const unknownTargetKeys = (
 
 /**
  * Rejects top-level arguments the advertised schema does not list, plus foreign routing keys on nested targets.
+ * A delegate target accepts only its advertised keys, because a dropped one runs the task on another model.
  * Other nested objects stay lenient: the advertised schema merges tagged unions, so strict decoding would reject keys agents were shown.
  */
 const advertisedArgumentsOnly = (tool: Tool.Any) => {
@@ -601,19 +623,22 @@ const advertisedArgumentsOnly = (tool: Tool.Any) => {
   const propertyMap = Predicate.isObject(properties) ? properties : undefined;
   const accepted = new Set(propertyMap ? Object.keys(propertyMap) : []);
   const acceptedText = [...accepted].join(", ") || "none";
+  const acceptedTargetKeys = advertisedDelegateTargetKeys(tool.name, propertyMap);
+  const acceptedTargetText =
+    acceptedTargetKeys === undefined
+      ? ""
+      : ` Accepted target keys: ${[...acceptedTargetKeys].join(", ")}.`;
   return Schema.Record(Schema.String, Schema.Unknown).check(
     Schema.makeFilter((input) => {
-      const unknown = [
-        ...Object.keys(input).filter((key) => !accepted.has(key)),
-        ...unknownTargetKeys(input, propertyMap),
-      ];
+      const unknownTarget = unknownTargetKeys(input, propertyMap, acceptedTargetKeys);
+      const unknown = [...Object.keys(input).filter((key) => !accepted.has(key)), ...unknownTarget];
       if (unknown.length === 0) return undefined;
       const named = unknown
         .slice(0, MAX_NAMED_ARGUMENTS)
         .map((key) => JSON.stringify(cutText(key, MAX_ARGUMENT_NAME_CHARS)));
       const more =
         unknown.length > named.length ? ` and ${unknown.length - named.length} more` : "";
-      return `Unknown argument${unknown.length === 1 ? "" : "s"} ${named.join(", ")}${more}. Accepted arguments: ${acceptedText}.`;
+      return `Unknown argument${unknown.length === 1 ? "" : "s"} ${named.join(", ")}${more}. Accepted arguments: ${acceptedText}.${unknownTarget.length === 0 ? "" : acceptedTargetText}`;
     }),
   );
 };

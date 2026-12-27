@@ -379,11 +379,62 @@ describe("OrchestratorMcpService thread lookup", () => {
                 Effect.succeed({
                   run: { id: RunId.make("run:queued"), status: "queued" },
                   delivery,
+                  dispatch: { sequence: 1, storedEvents: [] },
                 } as never),
             }),
           ),
         );
       }),
+  );
+
+  it.effect("refuses a clientRequestId already used for a different message", () =>
+    Effect.gen(function* () {
+      const target = liveThreadShell(ThreadId.make("thread:reused-key"));
+      const sent = yield* Ref.make(0);
+      let stored: string | undefined;
+      let pruned = false;
+      yield* Effect.gen(function* () {
+        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const send = (message: string) =>
+          mcp.sendToThread(client, { threadId: target.id, message, clientRequestId: "k1" });
+        const first = yield* send("Message A");
+        assert.equal((yield* send("Message A")).runId, first.runId);
+        const reused = yield* send("Message B").pipe(Effect.flip);
+        assert.equal(reused.code, "invalid_request");
+        assert.include(reused.message, "k1 was already used for a different message");
+        // Without the first send's events there is nothing to compare, so the replay stands.
+        pruned = true;
+        assert.equal((yield* send("Message B")).runId, first.runId);
+      }).pipe(
+        Effect.provide(
+          service([target], sent, {
+            getProjectThreadRecords: () => Effect.succeed(idleThreadProjection(target)),
+            sendToThread: (input) => {
+              const replayed = stored !== undefined;
+              stored ??= input.text;
+              return Effect.succeed({
+                run: { id: RunId.make("run:sent"), status: "running" },
+                delivery: "started",
+                dispatch: {
+                  sequence: 1,
+                  ...(replayed ? { replayed } : {}),
+                  storedEvents: pruned
+                    ? []
+                    : [
+                        {
+                          event: {
+                            type: "message.updated",
+                            payload: { id: input.messageId, text: stored },
+                          },
+                        },
+                      ],
+                },
+              } as never);
+            },
+          }),
+        ),
+      );
+    }),
   );
 
   it.effect("records the linked environment's thread that sent a message", () =>
@@ -420,6 +471,7 @@ describe("OrchestratorMcpService thread lookup", () => {
                   return Effect.succeed({
                     run: { id: RunId.make("run:sent"), status: "running" },
                     delivery: "started",
+                    dispatch: { sequence: 1, storedEvents: [] },
                   } as never);
                 },
               }),

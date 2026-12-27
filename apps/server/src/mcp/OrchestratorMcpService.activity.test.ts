@@ -1291,6 +1291,7 @@ it("readThread and sendToThread reach threads in other projects", async () => {
             Effect.succeed({
               run: { id: "run-foreign", status: "queued" },
               delivery: "started",
+              dispatch: { sequence: 1, storedEvents: [] },
             } as unknown as ThreadManagementService.ThreadManagementSendResult),
         } satisfies Partial<ThreadManagementService.ThreadManagementService["Service"]>),
         ServerSettings.layerTest(),

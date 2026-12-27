@@ -3910,6 +3910,7 @@ describe("OrchestratorMcpService provider resolution", () => {
       Effect.gen(function* () {
         const altInstanceId = ProviderInstanceId.make("codex-alt");
         const dispatched = yield* Ref.make<ReadonlyArray<unknown>>([]);
+        const replayed = yield* Ref.make<ReadonlyArray<unknown>>([]);
         const accepted = yield* Ref.make(false);
         const everyCandidateDisabled = yield* Ref.make(false);
         const task: SubagentInput = {
@@ -3932,6 +3933,12 @@ describe("OrchestratorMcpService provider resolution", () => {
           startedAt: null,
           completedAt: null,
         };
+        const delegation = {
+          sequence: 1,
+          storedEvents: [
+            { sequence: 1, commandId: null, event: { type: "subagent.updated", payload: task } },
+          ],
+        } as never;
         const layerDependencies = Layer.mergeAll(
           NodeServices.layer,
           NodeCrypto.layer,
@@ -3964,17 +3971,10 @@ describe("OrchestratorMcpService provider resolution", () => {
             dispatch: (command) =>
               Ref.update(dispatched, (commands) => [...commands, command]).pipe(
                 Effect.andThen(Ref.set(accepted, true)),
-                Effect.as({
-                  sequence: 1,
-                  storedEvents: [
-                    {
-                      sequence: 1,
-                      commandId: null,
-                      event: { type: "subagent.updated", payload: task },
-                    },
-                  ],
-                } as never),
+                Effect.as(delegation),
               ),
+            replayDelegatedTaskRequest: (threadId) =>
+              Ref.update(replayed, (threads) => [...threads, threadId]).pipe(Effect.as(delegation)),
           }),
           providerRegistryLayer([
             providerSnapshot({
@@ -4014,12 +4014,8 @@ describe("OrchestratorMcpService provider resolution", () => {
           });
           assert.equal(retry.status, "running");
 
-          const commands = yield* Ref.get(dispatched);
-          assert.equal(commands.length, 2);
-          const retryCommand = commands[1] as {
-            modelSelection: { instanceId: string; model: string };
-          };
-          assert.equal(retryCommand.modelSelection.instanceId, codexInstanceId);
+          assert.lengthOf(yield* Ref.get(dispatched), 1);
+          assert.deepEqual(yield* Ref.get(replayed), [parentThreadId]);
         }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
       }),
   );
@@ -4057,6 +4053,9 @@ describe("OrchestratorMcpService provider resolution", () => {
           Layer.provideMerge(layerSettings),
         );
         const waiting = yield* Deferred.make<void>();
+        const advertised = (model: string) =>
+          providerSnapshot({ instanceId: codexInstanceId, driver, model });
+        const providers = [advertised("gpt-5.4")];
         const layerWatchedThreads = Layer.effect(
           ThreadManagementService.ThreadManagementService,
           Effect.gen(function* () {
@@ -4079,9 +4078,7 @@ describe("OrchestratorMcpService provider resolution", () => {
               NodeServices.layer,
               layerRegistry,
               layerSettings,
-              providerRegistryLayer([
-                providerSnapshot({ instanceId: codexInstanceId, driver, model: "gpt-5.4" }),
-              ]),
+              providerRegistryLayer(providers),
               Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
               Layer.mock(SecretRequests.SecretRequests)({}),
             ),
@@ -4115,6 +4112,7 @@ describe("OrchestratorMcpService provider resolution", () => {
               mode: "wait",
               clientRequestId: "delegate-wait-cancelled",
               ...(grouped ? { wakeGroup: "review" } : {}),
+              target: { model: "gpt-5.4" },
               timeoutMs: 45_000,
             })
             .pipe(Effect.forkChild);
@@ -4130,37 +4128,42 @@ describe("OrchestratorMcpService provider resolution", () => {
           const task = parent.subagents.find((subagent) => subagent.origin === "app_owned");
           assert.equal(task?.status, "running");
           assert.equal(task?.completionWake, grouped ? "group_barrier" : "always");
-          if (exit === "group timeout") {
-            const retry = {
-              task: "Review the change.",
-              mode: "async",
-              clientRequestId: "delegate-wait-cancelled",
-              wakeGroup: "review",
-              isolation: "shared",
-              maxAutoContinuations: 1,
-              contextMode: "none",
-              runtimeMode: "inherit",
-              interactionMode: "inherit",
-              role: "general",
-              outputSchema: false,
-              target: {},
-            } as const;
-            assert.equal((yield* service.delegateTask(scope, retry)).taskId, task?.id);
-            for (const change of [
-              { task: "Write the change." },
-              { target: { providerInstanceId: codexInstanceId } },
-              { outputSchema: { type: "string" } },
-            ]) {
-              const refusal = yield* service
-                .delegateTask(scope, { ...retry, ...change })
-                .pipe(Effect.flip);
-              assert.equal(refusal.code, "invalid_request");
-              assert.include(
-                refusal.message,
-                "clientRequestId already identifies a task with different input",
-              );
-            }
+          const retry = {
+            task: "Review the change.",
+            mode: "async",
+            clientRequestId: "delegate-wait-cancelled",
+            ...(grouped ? { wakeGroup: "review" } : {}),
+            isolation: "shared",
+            maxAutoContinuations: 1,
+            contextMode: "none",
+            runtimeMode: "inherit",
+            interactionMode: "inherit",
+            role: "general",
+            outputSchema: false,
+            target: { model: "gpt-5.4" },
+          } as const;
+          // The accepted task stays reachable after its model leaves the catalog.
+          providers[0] = advertised("gpt-5.6");
+          assert.equal((yield* service.delegateTask(scope, retry)).taskId, task?.id);
+          const fresh = yield* service
+            .delegateTask(scope, { ...retry, clientRequestId: "delegate-delisted" })
+            .pipe(Effect.flip);
+          assert.equal(fresh.code, "model_unavailable");
+          for (const change of [
+            { task: "Write the change." },
+            { target: { providerInstanceId: codexInstanceId } },
+            { outputSchema: { type: "string" } },
+          ]) {
+            const refusal = yield* service
+              .delegateTask(scope, { ...retry, ...change })
+              .pipe(Effect.flip);
+            assert.equal(refusal.code, "invalid_request");
+            assert.include(
+              refusal.message,
+              "clientRequestId already identifies a task with different input",
+            );
           }
+          assert.lengthOf((yield* orchestrator.getThreadProjection(parentThreadId)).subagents, 1);
         }).pipe(Effect.provide(layerTest));
       }).pipe(Effect.provide(layerNodePlatform)),
   );

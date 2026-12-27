@@ -783,6 +783,35 @@ it.effect("decodes a JSON-stringified delegate target as the same object", () =>
   }).pipe(Effect.provide(layerRecordingTools(calls)));
 });
 
+it.effect.each([
+  { name: "object", encode: (target: Schema.Json) => target },
+  { name: "JSON text", encode: (target: Schema.Json) => JSON.stringify(target) },
+])("rejects unknown delegate target keys: $name", ({ encode }) => {
+  const calls: Array<unknown> = [];
+  return Effect.gen(function* () {
+    const target = encode({ providerInstanceId: "codex", modelName: "gpt-6.2-sol" });
+    const direct = yield* Effect.flip(callTool("delegate_task", { task: "Inspect", target }));
+    expect(direct).toBeInstanceOf(McpSchema.InvalidParams);
+    expect(direct.message).toContain('Unknown argument "target.modelName"');
+    const wave = yield* Effect.flip(
+      callTool("delegate_wave", { tasks: [{ task: "Inspect" }, { task: "Inspect", target }] }),
+    );
+    expect(wave.message).toContain('Unknown argument "tasks[1].target.modelName"');
+    for (const { message } of [direct, wave]) {
+      expect(message).toContain(
+        "Accepted target keys: providerInstanceId, driverKind, model, options.",
+      );
+    }
+    expect(calls).toEqual([]);
+    // Option ids belong to the provider, so they stay open here.
+    yield* callTool("delegate_task", {
+      task: "Inspect",
+      target: encode({ options: { any: "x" } }),
+    });
+    expect(calls).toHaveLength(1);
+  }).pipe(Effect.provide(layerRecordingTools(calls)));
+});
+
 it.effect("rejects arguments a tool does not declare instead of dropping them", () => {
   const calls: Array<unknown> = [];
   return Effect.gen(function* () {

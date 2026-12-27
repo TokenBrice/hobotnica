@@ -8,8 +8,10 @@ import {
   type RunId,
   OrchestratorMcpFailure,
   type OrchestrationV2Command,
+  type ProviderUserInputAnswers,
 } from "@hobotnica/contracts";
 import * as Digest from "effect/crypto/Digest";
+import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Schema from "effect/Schema";
@@ -43,6 +45,39 @@ import {
 import { questionAnswerProblem } from "../../../orchestration-v2/orchestrator/threadCommands.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
 import { ThreadToolkit } from "./tools.ts";
+
+const decodeQuotedQuestionId = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.String));
+
+const unquotedQuestionId = (key: string, questionIds: ReadonlySet<string>) => {
+  if (key.length < 2 || !key.startsWith('"') || !key.endsWith('"')) return undefined;
+  const parsed = Option.getOrUndefined(decodeQuotedQuestionId(key));
+  return [parsed, key.slice(1, -1)].find((id) => id !== undefined && questionIds.has(id));
+};
+
+/**
+ * Some harnesses (Antigravity/Gemini) wrap answer keys that are not identifiers in literal quotes.
+ * Unquote a key only when it is no question ID itself and it alone names one.
+ */
+export const normalizeAnswerKeys = (
+  answers: ProviderUserInputAnswers,
+  questionIds: ReadonlySet<string>,
+): ProviderUserInputAnswers => {
+  const unquoted = new Map<string, string>();
+  const claims = new Map<string, number>();
+  for (const key of Object.keys(answers)) {
+    if (questionIds.has(key)) continue;
+    const id = unquotedQuestionId(key, questionIds);
+    if (id === undefined || Object.hasOwn(answers, id)) continue;
+    unquoted.set(key, id);
+    claims.set(id, (claims.get(id) ?? 0) + 1);
+  }
+  return Object.fromEntries(
+    Object.entries(answers).map(([key, value]) => {
+      const id = unquoted.get(key);
+      return [id !== undefined && claims.get(id) === 1 ? id : key, value];
+    }),
+  );
+};
 
 // A retry replays the active turn's receipt. A different value must reach the dispatch lock.
 const outputCommandId = Effect.fnUntraced(function* (
@@ -373,7 +408,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           threadId: input.threadId,
           requestId,
         });
-        const answers = yield* normalizeUserInputAnswers(rawAnswers).pipe(
+        const decoded = yield* normalizeUserInputAnswers(rawAnswers).pipe(
           Effect.mapError(
             () =>
               new OrchestratorMcpFailure({
@@ -382,6 +417,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               }),
           ),
         );
+        const answers = normalizeAnswerKeys(decoded, new Set(item.questions.map(({ id }) => id)));
         const problem = questionAnswerProblem(
           item.questions,
           answers,

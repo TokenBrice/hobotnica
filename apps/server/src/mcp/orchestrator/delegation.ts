@@ -684,8 +684,6 @@ export const makeDelegation = (
       target: input.target ?? {},
       outputSchema: outputSchema ?? false,
     });
-    const isRetryOfAcceptedDelegation =
-      input.clientRequestId !== undefined && (yield* threadManagement.hasReceipt(commandId));
     const parentRun =
       ThreadManagementService.latestActiveRun(parent) ??
       (yield* backgroundSubagentRun(scope, parent.thread.id));
@@ -747,7 +745,8 @@ export const makeDelegation = (
         queuedBehindSlot,
       );
     });
-    if (isRetryOfAcceptedDelegation && (input.wakeGroup !== undefined || !sessionOwnsRun)) {
+    // A retry starts no work, so it replays before any check of current settings, models or modes.
+    if (input.clientRequestId !== undefined && (yield* threadManagement.hasReceipt(commandId))) {
       const replay = yield* threadManagement
         .replayDelegatedTaskRequest(scope.thread.threadId, commandId, delegationFingerprint)
         .pipe(Effect.mapError(delegateFailure));
@@ -761,9 +760,7 @@ export const makeDelegation = (
       );
     }
     const providers = yield* loadProviders;
-    const digest = isRetryOfAcceptedDelegation
-      ? ""
-      : yield* parentDigest(parent.thread.id, input.contextMode);
+    const digest = yield* parentDigest(parent.thread.id, input.contextMode);
     const brief = taskPrompt(input);
     const cwd = yield* parentWorkspaceCwd(parent);
     const target = yield* resolveTargetRechecking({
@@ -771,8 +768,6 @@ export const makeDelegation = (
       target: input.target,
       providers,
       cwd,
-      skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
-      skipAgentModeRefusal: isRetryOfAcceptedDelegation,
     });
     const runtimeMode = yield* resolveRuntimeMode(
       parent.thread.runtimeMode,
@@ -784,36 +779,30 @@ export const makeDelegation = (
       input.interactionMode,
     );
     const workspaceStrategy =
-      input.isolation === "worktree" && !isRetryOfAcceptedDelegation
-        ? yield* delegatedWorkspaceStrategy(parent, input)
-        : undefined;
+      input.isolation === "worktree" ? yield* delegatedWorkspaceStrategy(parent, input) : undefined;
     const workspaceReservationDirectory =
       workspaceStrategy === undefined ? undefined : yield* worktreesDirectory;
     const warnings =
-      input.isolation === "worktree" || isRetryOfAcceptedDelegation
-        ? []
-        : yield* sharedCheckoutWarnings(parent.thread.id, cwd);
+      input.isolation === "worktree" ? [] : yield* sharedCheckoutWarnings(parent.thread.id, cwd);
     if (workspaceStrategy !== undefined) {
       const script = yield* worktreeSetupScript(parent);
       if (script !== null) {
         warnings.push(setupScriptWarning(script));
       }
     }
-    if (!isRetryOfAcceptedDelegation) {
-      const observed = (yield* loadUsageLimitObservations()).find(
-        (observation) =>
-          observation.providerInstanceId === target.modelSelection.instanceId &&
-          observation.model === target.modelSelection.model,
+    const observed = (yield* loadUsageLimitObservations()).find(
+      (observation) =>
+        observation.providerInstanceId === target.modelSelection.instanceId &&
+        observation.model === target.modelSelection.model,
+    );
+    if (observed !== undefined) {
+      warnings.push(
+        usageLimitWarning(
+          target.modelSelection.instanceId,
+          target.modelSelection.model,
+          observed.limitedUntil,
+        ),
       );
-      if (observed !== undefined) {
-        warnings.push(
-          usageLimitWarning(
-            target.modelSelection.instanceId,
-            target.modelSelection.model,
-            observed.limitedUntil,
-          ),
-        );
-      }
     }
     const parentNodeId = parentRun.rootNodeId;
     return yield* Effect.uninterruptibleMask((restore) =>

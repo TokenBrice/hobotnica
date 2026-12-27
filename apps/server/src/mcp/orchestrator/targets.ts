@@ -600,10 +600,6 @@ export const makeTargets = (
     readonly providers: ReadonlyArray<ServerProvider>;
     readonly requireAvailableModel?: boolean;
     readonly inheritParentOptions?: boolean;
-    /** Receipt replays bypass current settings because they start no work. Dispatch must reuse the checked command ID. */
-    readonly skipProjectEnablementFilter?: boolean;
-    /** A retry replays its accepted command; refusing it here would lose that replay. */
-    readonly skipAgentModeRefusal?: boolean;
   }): Effect.fn.Return<ResolvedTarget, OrchestratorMcpFailure> {
     const requestedInstanceId = input.target?.providerInstanceId;
     const requestedDriver = input.target?.driverKind;
@@ -633,12 +629,10 @@ export const makeTargets = (
         ...healthyCandidates.filter((candidate) => candidate !== inheritedCandidate),
       ];
       for (const candidate of orderedCandidates) {
-        const enabledForProject =
-          input.skipProjectEnablementFilter === true ||
-          (yield* threadManagement.isProviderInstanceEnabledForProject({
-            projectId: input.parent.thread.projectId,
-            instanceId: candidate.instanceId,
-          }));
+        const enabledForProject = yield* threadManagement.isProviderInstanceEnabledForProject({
+          projectId: input.parent.thread.projectId,
+          instanceId: candidate.instanceId,
+        });
         if (enabledForProject) {
           instanceId = candidate.instanceId;
           break;
@@ -705,12 +699,11 @@ export const makeTargets = (
           candidate.instanceId !== provider.instanceId &&
           orchestrationCapableInstanceIds.has(candidate.instanceId) &&
           providerConstraints(candidate, true).length === 0 &&
-          (input.skipProjectEnablementFilter === true ||
-            resolveProjectProviderInstanceEnabled(
-              settings,
-              input.parent.thread.projectId,
-              candidate.instanceId,
-            )),
+          resolveProjectProviderInstanceEnabled(
+            settings,
+            input.parent.thread.projectId,
+            candidate.instanceId,
+          ),
       )
       .map((candidate) => ({
         provider: candidate,
@@ -736,17 +729,15 @@ export const makeTargets = (
     }
     const descriptors = advertised?.capabilities?.optionDescriptors;
     const requestedOptions = yield* validateModelOptions(provider, model, input.target?.options);
-    if (input.skipAgentModeRefusal !== true) {
-      yield* refuseAgentModePick({
-        callerRuntimeMode: input.parent.thread.runtimeMode,
-        picked: requestedOptions,
-        descriptors: descriptors ?? [],
-        held:
-          instanceId === input.parent.thread.modelSelection.instanceId
-            ? input.parent.thread.modelSelection.options
-            : undefined,
-      });
-    }
+    yield* refuseAgentModePick({
+      callerRuntimeMode: input.parent.thread.runtimeMode,
+      picked: requestedOptions,
+      descriptors: descriptors ?? [],
+      held:
+        instanceId === input.parent.thread.modelSelection.instanceId
+          ? input.parent.thread.modelSelection.options
+          : undefined,
+    });
 
     const inheritsOptions =
       input.inheritParentOptions !== false &&

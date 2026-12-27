@@ -30,7 +30,7 @@ import {
 } from "../../McpToolAccess.testkit.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
-import { layer } from "./handlers.ts";
+import { layer, normalizeAnswerKeys } from "./handlers.ts";
 import { ThreadToolkit } from "./tools.ts";
 
 const threadId = ThreadId.make("thread:test");
@@ -193,8 +193,29 @@ it.effect("checks the question IDs and required answers before dispatch", () =>
     expect(dispatched).toEqual([]);
     expect(yield* respond({ post: { answers: ["Post"] }, tags: [] })).toEqual({ sequence: 1 });
     expect(dispatched).toMatchObject([{ answers: { post: ["Post"], tags: [] } }]);
+    expect(yield* respond({ '"post"': "Quoted" })).toEqual({ sequence: 1 });
+    expect(dispatched.at(-1)).toMatchObject({ answers: { post: "Quoted" } });
   }),
 );
+
+it("unquotes an answer key only when it alone names a question", () => {
+  const sentence = 'Should I update "fs_backend.py"?';
+  for (const [answers, ids, expected] of [
+    [{ '"0"': "Allow" }, ["0"], { "0": "Allow" }],
+    [{ [JSON.stringify(sentence)]: "Yes" }, [sentence], { [sentence]: "Yes" }],
+    [{ [`"${sentence}"`]: "Yes" }, [sentence], { [sentence]: "Yes" }],
+  ] as const) {
+    expect(normalizeAnswerKeys(answers, new Set(ids))).toEqual(expected);
+  }
+  for (const [answers, ids] of [
+    [{ '"0"': "Literal" }, ['"0"']],
+    [{ "0": "Direct", '"0"': "Quoted" }, ["0"]],
+    [{ '"a\\"b"': "First", '"a"b"': "Second" }, ['a"b']],
+    [{ '"99"': "Unknown" }, ["0"]],
+  ] as const) {
+    expect(normalizeAnswerKeys(answers, new Set<string>(ids))).toEqual(answers);
+  }
+});
 
 it.effect(
   "reuses the output receipt for equivalent JSON but sends changed values for a decision",
