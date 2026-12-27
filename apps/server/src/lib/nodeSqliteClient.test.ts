@@ -29,6 +29,11 @@ const workerExits = vi.hoisted(() => new WeakMap<NodeWorkerThreads.Worker, Promi
 const silentWorkers = vi.hoisted(() => ({ on: false, readyOnTerminate: false }));
 const failingWorkers = vi.hoisted(() => ({ message: undefined as string | undefined }));
 const checkpointWorkers = vi.hoisted((): Array<NodeWorkerThreads.Worker> => []);
+const checkpointWorkerData = vi.hoisted((): Array<unknown> => []);
+const checkpointWorkerOverrides = vi.hoisted(() => ({
+  frames: undefined as number | undefined,
+  maxAgeMs: undefined as number | undefined,
+}));
 // Armed, it hears from each open-stage worker just before its journal_mode read, or that the
 // read it looks for is gone from the worker source.
 const journalModeProbe = vi.hoisted(() => ({
@@ -79,6 +84,13 @@ vi.mock("node:worker_threads", async (importOriginal) => {
   };
   class RecordedWorker extends actual.Worker {
     constructor(...args: ConstructorParameters<typeof actual.Worker>) {
+      // Worker timers run outside the test clock. Shorten the interval and await worker replies.
+      const data = args[1]?.workerData;
+      if (data?.frames !== undefined) {
+        checkpointWorkerData.push({ ...data });
+        data.frames = checkpointWorkerOverrides.frames ?? data.frames;
+        data.maxAgeMs = checkpointWorkerOverrides.maxAgeMs ?? 25;
+      }
       super(
         ...((silentWorkers.on
           ? ["setInterval(() => {}, 1 << 30);", { eval: true }]
@@ -88,7 +100,7 @@ vi.mock("node:worker_threads", async (importOriginal) => {
       );
       startedWorkers.push(this);
       workerExits.set(this, new Promise((resolve) => this.once("exit", () => resolve())));
-      if (args[1]?.workerData?.frames !== undefined) checkpointWorkers.push(this);
+      if (data?.frames !== undefined) checkpointWorkers.push(this);
     }
     // The client reads any typed message as its startup outcome, so the probe stays here.
     override emit(event: string | symbol, ...args: Array<any>): boolean {
@@ -367,6 +379,37 @@ it.effect("reuses a worker query after an iterator constraint failure", () =>
       const error = yield* insert("first").pipe(Effect.flip);
       assert.equal(error.reason._tag, "UniqueViolation");
       assert.deepEqual(yield* insert("second"), [{ name: "second" }]);
+    }).pipe(Effect.provide(SqliteClient.layer({ filename, writerWorker: true })));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+// Start before the writer opens so its startup reply shares the fake clock. Workers keep real timers.
+const fakeCheckpointNotifications = Effect.acquireRelease(
+  Effect.sync(() => vi.useFakeTimers({ toFake: ["setTimeout"] })),
+  () => Effect.sync(() => vi.useRealTimers()),
+);
+
+it.effect("notifies the checkpoint worker once per 50 ms window, including the trailing one", () =>
+  Effect.gen(function* () {
+    const { filename } = yield* makeTempDatabase;
+    yield* fakeCheckpointNotifications;
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      using notifications = vi.spyOn(checkpointWorkers.at(-1)!, "postMessage");
+      for (let write = 0; write < 20; write++) {
+        yield* sql`UPDATE counters SET value = ${write} WHERE id = 1`;
+      }
+      // The first reply opened one window, and the other replies share its timer.
+      assert.equal(notifications.mock.calls.length, 0);
+      vi.advanceTimersByTime(49);
+      assert.equal(notifications.mock.calls.length, 0);
+      // A reply at 49 ms must not push the deadline out: a debounced timer would fire at 99 ms.
+      yield* sql`UPDATE counters SET value = 20 WHERE id = 1`;
+      vi.advanceTimersByTime(1);
+      assert.equal(notifications.mock.calls.length, 1);
+      yield* sql`UPDATE counters SET value = 21 WHERE id = 1`;
+      vi.advanceTimersByTime(50);
+      assert.equal(notifications.mock.calls.length, 2);
     }).pipe(Effect.provide(SqliteClient.layer({ filename, writerWorker: true })));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
@@ -1062,6 +1105,98 @@ it.effect.each([
         masked ? [[1], [2]] : [[2]],
       );
     }).pipe(Effect.provide(SqliteClient.layer({ filename: ":memory:" }))),
+);
+
+it.effect("batches checkpoints to 4000 frames or 30 s, with the writer as a late backstop", () =>
+  Effect.gen(function* () {
+    const { filename } = yield* makeTempDatabase;
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      assert.deepEqual(checkpointWorkerData.at(-1), { filename, frames: 4_000, maxAgeMs: 30_000 });
+      assert.deepEqual(yield* sql`PRAGMA wal_autocheckpoint`.values, [[20_000]]);
+    }).pipe(Effect.provide(SqliteClient.layer({ filename, writerWorker: true })));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+interface CheckpointState {
+  readonly log: number;
+  readonly checkpointed: number;
+}
+
+// Queues every frame count the checkpoint worker reports until the scope closes.
+const checkpointStates = Effect.gen(function* () {
+  const worker = checkpointWorkers.at(-1)!;
+  const states = yield* Queue.unbounded<CheckpointState>();
+  const onMessage = ({ type, log, checkpointed }: CheckpointState & { type: string }) => {
+    if (type === "checked") Queue.offerUnsafe(states, { log, checkpointed });
+  };
+  yield* Effect.acquireRelease(
+    Effect.sync(() => worker.on("message", onMessage)),
+    () => Effect.sync(() => worker.off("message", onMessage)),
+  );
+  return states;
+});
+
+it.effect("drains a small WAL after a reader releases frame zero without another write", () =>
+  Effect.gen(function* () {
+    const { filename, other } = yield* makeTempDatabase;
+    other.exec("PRAGMA wal_checkpoint(TRUNCATE); BEGIN; SELECT * FROM counters");
+    yield* fakeCheckpointNotifications;
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const states = yield* checkpointStates;
+      yield* sql`UPDATE counters SET value = 1`;
+      // Release one writer notification. Only the worker's own timer can produce later replies.
+      vi.advanceTimersByTime(50);
+      assert.deepEqual(yield* Queue.take(states), { log: 1, checkpointed: 0 });
+      assert.deepEqual(yield* Queue.take(states), { log: 1, checkpointed: 0 });
+      other.exec("COMMIT");
+      let state = yield* Queue.take(states);
+      while (state.checkpointed === 0) state = yield* Queue.take(states);
+      assert.deepEqual(state, { log: 1, checkpointed: 1 });
+    }).pipe(Effect.scoped, Effect.provide(SqliteClient.layer({ filename, writerWorker: true })));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("checkpoints at the frame threshold without spinning after a pinned attempt", () =>
+  Effect.gen(function* () {
+    const { filename, other } = yield* makeTempDatabase;
+    other.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    yield* fakeCheckpointNotifications;
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        checkpointWorkerOverrides.frames = 4;
+        checkpointWorkerOverrides.maxAgeMs = 60_000;
+      }),
+      () =>
+        Effect.sync(() => {
+          checkpointWorkerOverrides.frames = undefined;
+          checkpointWorkerOverrides.maxAgeMs = undefined;
+        }),
+    );
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const states = yield* checkpointStates;
+      const writeThenCheck = (...values: ReadonlyArray<number>) =>
+        Effect.gen(function* () {
+          for (const value of values) yield* sql`UPDATE counters SET value = ${value}`;
+          vi.advanceTimersByTime(50);
+          return yield* Queue.take(states);
+        });
+      for (const value of [1, 2, 3]) {
+        assert.deepEqual(yield* writeThenCheck(value), { log: value, checkpointed: 0 });
+      }
+      assert.deepEqual(yield* writeThenCheck(4), { log: 4, checkpointed: 4 });
+
+      // The pinned attempt at 4 frames makes no progress.
+      other.exec("BEGIN; SELECT * FROM counters");
+      assert.deepEqual(yield* writeThenCheck(5, 6, 7, 8), { log: 4, checkpointed: 0 });
+      // The reader is gone, so any attempt would now succeed: these writes did not make one.
+      other.exec("COMMIT");
+      assert.deepEqual(yield* writeThenCheck(9, 10, 11), { log: 7, checkpointed: 0 });
+      assert.deepEqual(yield* writeThenCheck(12), { log: 8, checkpointed: 8 });
+    }).pipe(Effect.scoped, Effect.provide(SqliteClient.layer({ filename, writerWorker: true })));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 it.effect("keeps writes moving while an outside reader pins the WAL, then trims the WAL", () =>
