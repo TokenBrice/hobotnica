@@ -13,7 +13,7 @@ import { constVoid } from "effect/Function";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import type * as Scope from "effect/Scope";
+import * as Scope from "effect/Scope";
 import type { Browser, BrowserContext, CDPSession } from "playwright-core";
 
 import { antiPhoneHomeChromiumOptions } from "../preview/PreviewBrowser.ts";
@@ -354,6 +354,7 @@ export const attachBrowser = Effect.fn("headlessChrome.attachBrowser")(function*
  */
 const scopedExecutable = Effect.fn("headlessChrome.scopedExecutable")(function* (
   input: LaunchInput,
+  browserScope: Scope.Scope,
 ) {
   const agentScope = yield* AgentScope;
   const launch = yield* agentScope.wrap({
@@ -361,6 +362,9 @@ const scopedExecutable = Effect.fn("headlessChrome.scopedExecutable")(function* 
     args: [],
     name: "html-preview",
   });
+  // The launcher file belongs to the launch call. Its unit belongs to the browser.
+  if (launch.unit !== undefined)
+    yield* Scope.addFinalizer(browserScope, agentScope.stop(launch.unit));
   if (launch.command === input.executable) return input.executable;
   const fileSystem = yield* FileSystem.FileSystem;
   return yield* Effect.gen(function* () {
@@ -386,10 +390,11 @@ export const launchBrowser = Effect.fn("headlessChrome.launchBrowser")(function*
 ) {
   const path = yield* Path.Path;
   const directory = yield* scratchDirectory;
+  const browserScope = yield* Effect.scope;
   return yield* attachBrowser(
     // The launcher outlives the whole launch call, since Playwright can retry the same path.
     Effect.gen(function* () {
-      const executablePath = yield* scopedExecutable(input);
+      const executablePath = yield* scopedExecutable(input, browserScope);
       return yield* Effect.tryPromise({
         try: async () => {
           const antiPhoneHome = antiPhoneHomeChromiumOptions(await playwrightChromiumDefaultArgs());

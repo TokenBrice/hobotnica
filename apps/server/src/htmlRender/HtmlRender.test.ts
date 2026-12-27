@@ -1291,44 +1291,69 @@ describe("HTML preview browser safety", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
-  it.effect("launches Chrome in an agent scope and removes the launcher afterwards", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-launchers-" });
-      const launched = yield* Deferred.make<{ readonly path: string; readonly script: string }>();
-      const launch = vi
-        .spyOn(chromium, "launchPersistentContext")
-        .mockImplementation(async (_profile, options) => {
-          const path = options?.executablePath ?? "";
-          Deferred.doneUnsafe(
-            launched,
-            Effect.succeed({ path, script: NodeFS.readFileSync(path, "utf8") }),
-          );
-          throw new Error("no browser");
-        });
-      yield* Effect.addFinalizer(() => Effect.sync(() => launch.mockRestore()));
-      const agentScope = yield* AgentScope;
-      const names: Array<string> = [];
-      yield* launchBrowser({
-        executable: "/opt/chrome",
-        noSandbox: false,
-        launchersDir: directory,
-      }).pipe(
-        Effect.provideService(AgentScope, {
-          ...agentScope,
-          wrap: ({ command, args, name }) => {
-            names.push(name);
-            return Effect.succeed({ command: "systemd-run", args: ["--scope", command, ...args] });
-          },
-        }),
-        Effect.flip,
-      );
-      const { path, script } = yield* Deferred.await(launched);
-      expect(names).toEqual(["html-preview"]);
-      expect(path.startsWith(directory)).toBe(true);
-      expect(script).toContain("'systemd-run' '--scope' '/opt/chrome'");
-      expect(yield* fs.exists(path)).toBe(false);
-    }).pipe(Effect.provide(NodeServices.layer)),
+  it.effect.each([true, false])(
+    "keeps the Chrome scope until browser teardown (launch succeeds: %s)",
+    (succeeds) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const directory = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-launchers-" });
+        const launched = yield* Deferred.make<{ readonly path: string; readonly script: string }>();
+        const cleanup: string[] = [];
+        const launch = vi
+          .spyOn(chromium, "launchPersistentContext")
+          .mockImplementation(async (_profile, options) => {
+            const path = options?.executablePath ?? "";
+            Deferred.doneUnsafe(
+              launched,
+              Effect.succeed({ path, script: NodeFS.readFileSync(path, "utf8") }),
+            );
+            if (!succeeds) throw new Error("no browser");
+            return {
+              browser: () => ({
+                isConnected: () => true,
+                on: () => {},
+                close: async () => {
+                  cleanup.push("close");
+                },
+              }),
+            } as unknown as BrowserContext;
+          });
+        yield* Effect.addFinalizer(() => Effect.sync(() => launch.mockRestore()));
+        const agentScope = yield* AgentScope;
+        const names: Array<string> = [];
+        const result = yield* launchBrowser({
+          executable: "/opt/chrome",
+          noSandbox: false,
+          launchersDir: directory,
+        }).pipe(
+          Effect.provideService(AgentScope, {
+            ...agentScope,
+            wrap: ({ command, args, name }) => {
+              names.push(name);
+              return Effect.succeed({
+                command: "systemd-run",
+                args: ["--scope", command, ...args],
+                unit: "hobotnica-html.scope",
+              });
+            },
+            stop: (unit) =>
+              Effect.sync(() => {
+                cleanup.push(unit);
+              }),
+          }),
+          Effect.scoped,
+          Effect.result,
+        );
+        const { path, script } = yield* Deferred.await(launched);
+        expect(names).toEqual(["html-preview"]);
+        expect(result._tag).toBe(succeeds ? "Success" : "Failure");
+        expect(cleanup).toEqual(
+          succeeds ? ["close", "hobotnica-html.scope"] : ["hobotnica-html.scope"],
+        );
+        expect(path.startsWith(directory)).toBe(true);
+        expect(script).toContain("'systemd-run' '--scope' '/opt/chrome'");
+        expect(yield* fs.exists(path)).toBe(false);
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect("never reads pages or images from the stock T3 home", () =>

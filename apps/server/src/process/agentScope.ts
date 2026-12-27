@@ -128,8 +128,11 @@ export const make = Effect.gen(function* () {
     ? "/bin/sh"
     : ((yield* resolve("sh", hostEnvironment)) ?? "/bin/sh");
 
-  const run = (command: string, args: ReadonlyArray<string>) =>
-    runner.run({ command, args, timeout: "5 seconds" }).pipe(Effect.option);
+  const run = (
+    command: string,
+    args: ReadonlyArray<string>,
+    timeout: ProcessRunner.ProcessRunInput["timeout"] = "5 seconds",
+  ) => runner.run({ command, args, timeout }).pipe(Effect.option);
 
   const readCgroupFile = (controlGroup: string, file: string) =>
     fileSystem
@@ -272,15 +275,45 @@ export const make = Effect.gen(function* () {
   ) {
     if (launchedUnits.size === 0) return;
     const units = [...launchedUnits];
-    const stopped = yield* runner
-      .run({
-        command: systemctl,
-        args: ["--user", "stop", ...units],
-        timeout: SHUTDOWN_STOP_GRACE,
-      })
-      .pipe(Effect.option);
-    if (stopped._tag === "Some") return;
-    yield* run(systemctl, ["--user", "kill", "--signal=SIGKILL", ...units]);
+    const stopped = yield* run(systemctl, ["--user", "stop", ...units], SHUTDOWN_STOP_GRACE);
+    if (stopped._tag === "Some" && stopped.value.code === 0) return;
+    yield* Effect.logWarning("Could not stop all agent scopes at shutdown", {
+      count: units.length,
+      exitCode: stopped._tag === "Some" ? stopped.value.code : undefined,
+    });
+    let remaining = units;
+    if (stopped._tag === "Some") {
+      // A single collected scope can fail the batch. Recheck in one call regardless of fleet size.
+      const listed = yield* run(
+        systemctl,
+        ["--user", "list-units", "--plain", "--no-legend", "--no-pager", "--full", ...units],
+        "1 second",
+      );
+      if (listed._tag === "Some" && listed.value.code === 0 && !listed.value.stdoutTruncated) {
+        const live = new Set<string>();
+        for (const line of listed.value.stdout.split("\n")) {
+          const [unit, , state] = line.trim().split(/\s+/);
+          if (unit && state && state !== "inactive" && state !== "failed") live.add(unit);
+        }
+        remaining = units.filter((unit) => live.has(unit));
+      } else {
+        yield* Effect.logWarning("Could not recheck agent scopes at shutdown", {
+          exitCode: listed._tag === "Some" ? listed.value.code : undefined,
+        });
+      }
+    }
+    if (remaining.length === 0) return;
+    const killed = yield* run(
+      systemctl,
+      ["--user", "kill", "--signal=SIGKILL", ...remaining],
+      SHUTDOWN_STOP_GRACE,
+    );
+    if (killed._tag === "None" || killed.value.code !== 0) {
+      yield* Effect.logWarning("Could not kill all remaining agent scopes at shutdown", {
+        count: remaining.length,
+        exitCode: killed._tag === "Some" ? killed.value.code : undefined,
+      });
+    }
   });
   if (found !== undefined) {
     // The finalizer is uninterruptible. Run the timed commands in their own fiber
@@ -300,15 +333,21 @@ export const make = Effect.gen(function* () {
       unit,
       "--property=LoadState,ActiveState,Result,OOMPolicy,ControlGroup",
     ]);
-    if (shown._tag === "None" || shown.value.code !== 0) return undefined;
+    if (shown._tag === "None") return undefined;
     const values = parseKeyValues(shown.value.stdout);
+    const loadState = values.get("LoadState") ?? "";
+    const activeState = values.get("ActiveState") ?? "";
+    if (loadState === "not-found" || activeState === "inactive" || activeState === "failed") {
+      launchedUnits.delete(unit);
+    }
+    if (shown.value.code !== 0) return undefined;
     const controlGroup = values.get("ControlGroup") ?? "";
     const memoryEvents = controlGroup ? yield* readCgroupFile(controlGroup, "memory.events") : "";
     const cgroupEvents = controlGroup ? yield* readCgroupFile(controlGroup, "cgroup.events") : "";
     const populated = parseCgroupCounter(cgroupEvents, "populated");
     return {
-      loadState: values.get("LoadState") ?? "",
-      activeState: values.get("ActiveState") ?? "",
+      loadState,
+      activeState,
       result: values.get("Result") ?? "",
       oomPolicy: values.get("OOMPolicy") ?? "",
       oomKills: parseCgroupCounter(memoryEvents, "oom_kill"),
@@ -411,15 +450,24 @@ export const make = Effect.gen(function* () {
       scope.supportsOomPolicy &&
       state.oomPolicy !== "continue" &&
       (state.oomKills === undefined || state.oomKills > 0);
-    if (active && !pendingOom) {
-      const stopped = yield* run(scope.systemctl, ["--user", "stop", "--no-block", unit]);
-      if (stopped._tag === "None" || stopped.value.code !== 0) {
-        yield* Effect.logWarning("Could not stop an exited agent's scope", {
-          unit,
-          exitCode: stopped._tag === "Some" ? stopped.value.code : undefined,
-        });
-        return;
+    if (!active || pendingOom) {
+      // Empty and OOM-pending scopes can still be deactivating. Only a later observation
+      // of retirement may remove them from shutdown cleanup.
+      if (launchedUnits.has(unit)) {
+        yield* readScope(scope.systemctl, unit).pipe(
+          Effect.delay(STOPPED_UNIT_RETENTION),
+          Effect.forkIn(layerScope),
+        );
       }
+      return;
+    }
+    const stopped = yield* run(scope.systemctl, ["--user", "stop", "--no-block", unit]);
+    if (stopped._tag === "None" || stopped.value.code !== 0) {
+      yield* Effect.logWarning("Could not stop an exited agent's scope", {
+        unit,
+        exitCode: stopped._tag === "Some" ? stopped.value.code : undefined,
+      });
+      return;
     }
     yield* Effect.sync(() => launchedUnits.delete(unit)).pipe(
       Effect.delay(STOPPED_UNIT_RETENTION),

@@ -345,47 +345,62 @@ describe("runProcess", () => {
       }),
   );
 
-  it.effect("bounds timeout cleanup while holding the poll permit until the child exits", () =>
-    Effect.gen(function* () {
-      const closing = yield* Deferred.make<void>();
-      const exited = yield* Deferred.make<void>();
-      let spawns = 0;
-      const spawner = ChildProcessSpawner.make(() =>
-        Effect.suspend(() => {
-          spawns++;
-          if (spawns > 1) return Effect.succeed(makeHandle({}));
-          return Effect.acquireRelease(Effect.succeed(makeHandle({ exitCode: Effect.never })), () =>
-            Deferred.succeed(closing, undefined).pipe(Effect.andThen(Deferred.await(exited))),
-          );
-        }),
-      );
-      const run = runWith(spawner);
-      const poll = {
-        command: "ps",
-        args: [],
-        timeout: "1 second",
-        pollSemaphore: yield* Semaphore.make(1),
-      } satisfies ProcessRunner.ProcessRunInput;
-      yield* Effect.gen(function* () {
-        const pending = yield* run(poll).pipe(Effect.flip, Effect.forkChild);
-        yield* TestClock.adjust("1 second");
-        yield* Deferred.await(closing);
-        yield* TestClock.adjust(2999);
-        expect(pending.pollUnsafe()).toBeUndefined();
-        yield* TestClock.adjust(1);
-        const exit = pending.pollUnsafe();
-        expect(exit && Exit.isSuccess(exit) ? exit.value._tag : exit).toBe("ProcessTimeoutError");
-
-        const retry = yield* run({ ...poll, timeoutBehavior: "timedOutResult" }).pipe(
-          Effect.forkChild,
+  it.effect.each(["timeout", "interruption"] as const)(
+    "bounds %s cleanup while holding the poll permit until the child exits",
+    (reason) =>
+      Effect.gen(function* () {
+        const started = yield* Deferred.make<void>();
+        const closing = yield* Deferred.make<void>();
+        const exited = yield* Deferred.make<void>();
+        let spawns = 0;
+        const spawner = ChildProcessSpawner.make(() =>
+          Effect.suspend(() => {
+            spawns++;
+            if (spawns > 1) return Effect.succeed(makeHandle({}));
+            return Effect.acquireRelease(
+              Effect.succeed(
+                makeHandle({
+                  exitCode: Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+                }),
+              ),
+              () =>
+                Deferred.succeed(closing, undefined).pipe(Effect.andThen(Deferred.await(exited))),
+            );
+          }),
         );
-        yield* TestClock.adjust("1 second");
-        expect((yield* Fiber.join(retry)).timedOut).toBe(true);
-        expect(spawns).toBe(1);
-      }).pipe(Effect.ensuring(Deferred.succeed(exited, undefined)));
-      expect((yield* run(poll)).timedOut).toBe(false);
-      expect(spawns).toBe(2);
-    }),
+        const run = runWith(spawner);
+        const poll = {
+          command: "ps",
+          args: [],
+          timeout: "1 second",
+          pollSemaphore: yield* Semaphore.make(1),
+        } satisfies ProcessRunner.ProcessRunInput;
+        yield* Effect.gen(function* () {
+          const pending = yield* run(poll).pipe(Effect.flip, Effect.forkChild);
+          yield* Deferred.await(started);
+          if (reason === "interruption") pending.interruptUnsafe();
+          else yield* TestClock.adjust("1 second");
+          yield* Deferred.await(closing);
+          yield* TestClock.adjust(2999);
+          expect(pending.pollUnsafe()).toBeUndefined();
+          yield* TestClock.adjust(1);
+          const exit = pending.pollUnsafe();
+          if (reason === "interruption") expect(exit && Exit.hasInterrupts(exit)).toBe(true);
+          else
+            expect(exit && Exit.isSuccess(exit) ? exit.value._tag : exit).toBe(
+              "ProcessTimeoutError",
+            );
+
+          const retry = yield* run({ ...poll, timeoutBehavior: "timedOutResult" }).pipe(
+            Effect.forkChild,
+          );
+          yield* TestClock.adjust("1 second");
+          expect((yield* Fiber.join(retry)).timedOut).toBe(true);
+          expect(spawns).toBe(1);
+        }).pipe(Effect.ensuring(Deferred.succeed(exited, undefined)));
+        expect((yield* run(poll)).timedOut).toBe(false);
+        expect(spawns).toBe(2);
+      }),
   );
 });
 

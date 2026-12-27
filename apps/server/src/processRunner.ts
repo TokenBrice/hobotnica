@@ -245,7 +245,7 @@ function finalizeRunProcess<R>(
       const exit = yield* restore(
         effect.pipe(Scope.provide(scope), Effect.timeoutOption(timeout)),
       ).pipe(Effect.exit);
-      if (Exit.isSuccess(exit) && Option.isNone(exit.value)) {
+      if (Exit.hasInterrupts(exit) || (Exit.isSuccess(exit) && Option.isNone(exit.value))) {
         // A child in uninterruptible sleep can survive SIGKILL and block the spawner's release.
         const release = yield* Scope.close(scope, exit).pipe(Effect.forkDetach);
         yield* Fiber.await(release).pipe(Effect.timeoutOption(RELEASE_AFTER_TIMEOUT));

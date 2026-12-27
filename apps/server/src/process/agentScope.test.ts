@@ -129,6 +129,13 @@ const withFakeSystemd = <A, E>(
               code: ChildProcessSpawner.ExitCode(5),
             };
           }
+          if (verb === "list-units") {
+            return output(
+              [...units]
+                .map(([id, state]) => `${id} loaded ${state.activeState} running`)
+                .join("\n"),
+            );
+          }
           if (verb === "reset-failed") units.delete(unit);
           if (verb !== "show") return output("");
           const state = units.get(unit);
@@ -513,6 +520,47 @@ describe("AgentScope service", () => {
       ]);
       expect(calls.some(([, verb]) => verb === "kill")).toBe(false);
     }),
+  );
+
+  it.effect("rechecks a failed batch stop and kills only live owned scopes", () =>
+    Effect.gen(function* () {
+      const { calls, live, retired } = yield* withFakeSystemd(
+        ({ scope, calls, units }) =>
+          Effect.gen(function* () {
+            const live = unitOf(yield* scope.wrap({ command: "agent", args: [], name: "t" }));
+            const retired = unitOf(yield* scope.wrap({ command: "agent", args: [], name: "t" }));
+            units.set(live, { activeState: "active", result: "success" });
+            units.set("hobotnica-other.scope", { activeState: "active", result: "success" });
+            return { calls, live, retired };
+          }),
+        { stopFails: true },
+      );
+      expect(stopsOf(calls)).toEqual([["--user", "stop", live, retired]]);
+      expect(calls.filter(([, verb]) => verb === "kill")).toEqual([
+        ["--user", "kill", "--signal=SIGKILL", live],
+      ]);
+    }),
+  );
+
+  it.effect(
+    "retains an active scope with an unreadable OOM counter but forgets a gone browser",
+    () =>
+      Effect.gen(function* () {
+        const { calls, live } = yield* withFakeSystemd(({ scope, calls, units, cgroupRoot }) =>
+          Effect.gen(function* () {
+            const live = unitOf(yield* scope.wrap({ command: "agent", args: [], name: "t" }));
+            exitedAgent(units, cgroupRoot, live, { populated: true, oomKills: undefined });
+            yield* scope.stop(live);
+            yield* TestClock.adjust("15 seconds");
+            const gone = unitOf(
+              yield* scope.wrap({ command: "agent", args: [], name: "preview-browser" }),
+            );
+            yield* scope.stop(gone);
+            return { calls, live };
+          }),
+        );
+        expect(stopsOf(calls)).toEqual([["--user", "stop", live]]);
+      }),
   );
 
   it.effect("escalates a timed-out stop on interruption without killing surviving terminals", () =>

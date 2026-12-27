@@ -342,10 +342,19 @@ const make = Effect.gen(function* () {
         agentScope.wrap({ command: executable, args: [], name: "preview-browser" }),
       );
       if (launch.command === executable) return undefined;
-      await NodeFSP.mkdir(launchersDir, { recursive: true });
+      const { unit } = launch;
+      const stop = () =>
+        unit === undefined ? Promise.resolve() : runPromise(agentScope.stop(unit));
       const launcher = NodePath.join(launchersDir, NodeCrypto.randomUUID());
-      await NodeFSP.writeFile(launcher, agentScopeLauncherScript(launch), { mode: 0o700 });
-      return { path: launcher, release: () => NodeFSP.rm(launcher, { force: true }) };
+      const release = () => NodeFSP.rm(launcher, { force: true });
+      try {
+        await NodeFSP.mkdir(launchersDir, { recursive: true });
+        await NodeFSP.writeFile(launcher, agentScopeLauncherScript(launch), { mode: 0o700 });
+        return { path: launcher, release, stop };
+      } catch (cause) {
+        await Promise.allSettled([release(), stop()]);
+        throw cause;
+      }
     },
     diagnose: (executable, cause) =>
       runPromise(diagnose(executable, PreviewBrowserHost.playwrightLaunchOutput(cause) ?? "")),

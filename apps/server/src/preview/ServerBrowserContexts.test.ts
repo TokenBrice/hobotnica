@@ -21,6 +21,7 @@ const makeContext = () => {
   let closed = false;
   return {
     on: vi.fn((event: string, listener: () => void) => events.on(event, listener)),
+    once: (event: string, listener: () => void) => events.once(event, listener),
     emit: (event: string, ...args: unknown[]) => events.emit(event, ...args),
     pages: vi.fn((): unknown[] => []),
     newPage: vi.fn(async () => ({ once: vi.fn() })),
@@ -41,8 +42,10 @@ const makeBrowser = () => {
   const contexts: ReturnType<typeof makeContext>[] = [];
   return {
     created: contexts,
+    isConnected: () => true,
     contexts: () => contexts.filter((context) => !context.isClosed()),
     on: vi.fn((event: string, listener: () => void) => events.on(event, listener)),
+    once: (event: string, listener: () => void) => events.once(event, listener),
     newContext: vi.fn(async () => {
       const context = makeContext();
       contexts.push(context);
@@ -64,11 +67,17 @@ const options = () => ({
 
 const withLauncher = () => {
   const release = vi.fn(async () => {});
+  const stop = vi.fn(async () => {});
   return {
+    stop,
     release,
     configuration: {
       ...options(),
-      launcher: vi.fn(async (executable: string) => ({ path: `${executable}-launcher`, release })),
+      launcher: vi.fn(async (executable: string) => ({
+        path: `${executable}-launcher`,
+        release,
+        stop,
+      })),
     },
   };
 };
@@ -214,7 +223,7 @@ describe("ServerBrowserContexts", () => {
       started.resolve();
       return launch.promise;
     });
-    const { configuration, release } = withLauncher();
+    const { configuration, release, stop } = withLauncher();
     const pool = new ServerBrowserContexts(configuration);
     expect(configuration.executable).not.toHaveBeenCalled();
     const first = pool.contextFor("default", "agent-a");
@@ -227,6 +236,7 @@ describe("ServerBrowserContexts", () => {
     launch.resolve(browser as unknown as Browser);
     const [a, reused, b, privateContext] = await Promise.all([first, again, second, incognito]);
     expect(release).toHaveBeenCalledTimes(1);
+    expect(stop).not.toHaveBeenCalled();
     expect(a).toBe(reused);
     expect(new Set([a, b, privateContext]).size).toBe(3);
     expect(launches.launch).toHaveBeenCalledExactlyOnceWith(
@@ -239,6 +249,7 @@ describe("ServerBrowserContexts", () => {
     });
     await pool.close();
     expect(browser.close).toHaveBeenCalledTimes(1);
+    expect(stop).toHaveBeenCalledOnce();
     for (const context of browser.created) expect(context.close).toHaveBeenCalled();
   });
 
@@ -247,7 +258,7 @@ describe("ServerBrowserContexts", () => {
     const browser = makeBrowser();
     launches.persistent.mockResolvedValue(human as unknown as BrowserContext);
     launches.launch.mockResolvedValue(browser as unknown as Browser);
-    const { configuration, release } = withLauncher();
+    const { configuration, release, stop } = withLauncher();
     const pool = new ServerBrowserContexts(configuration);
     const persistent = await pool.contextFor("work/team");
     expect(await pool.contextFor("work/team")).toBe(persistent);
@@ -257,9 +268,13 @@ describe("ServerBrowserContexts", () => {
       expect.objectContaining({ chromiumSandbox: true, executablePath: "/test/chromium-launcher" }),
     );
     expect(release).toHaveBeenCalledTimes(2);
+    expect(stop).not.toHaveBeenCalled();
+    await persistent.close();
+    expect(stop).toHaveBeenCalledOnce();
     expect(launches.mkdir).toHaveBeenCalledWith("/test/profiles/work%2Fteam", { recursive: true });
     await pool.close();
     expect(human.close).toHaveBeenCalledTimes(1);
+    expect(stop).toHaveBeenCalledTimes(2);
   });
 
   it("diagnoses a launcher failure against the real executable", async () => {
@@ -290,11 +305,13 @@ describe("ServerBrowserContexts", () => {
     async (profile) => {
       const launch = profile ? launches.persistent : launches.launch;
       launch.mockRejectedValue(new Error("sandbox unavailable"));
-      const pool = new ServerBrowserContexts(options());
+      const { configuration, stop } = withLauncher();
+      const pool = new ServerBrowserContexts(configuration);
       await expect(pool.contextFor(profile ?? INCOGNITO_BROWSER_PROFILE_ID)).rejects.toThrow(
         "sandbox unavailable",
       );
       expect(launch).toHaveBeenCalledTimes(1);
+      expect(stop).toHaveBeenCalledOnce();
       expect(
         profile ? launches.persistent.mock.calls[0]?.[1] : launches.launch.mock.calls[0]?.[0],
       ).toMatchObject({ chromiumSandbox: true });

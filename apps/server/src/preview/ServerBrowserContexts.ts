@@ -65,6 +65,12 @@ const stubWorkerBadges = (client: Browser | BrowserContext) => {
   };
 };
 
+interface BrowserLauncher {
+  readonly path: string;
+  readonly release: () => Promise<void>;
+  readonly stop: () => Promise<void>;
+}
+
 interface Options {
   readonly profilesDir: string;
   readonly executable: () => Promise<string>;
@@ -72,9 +78,7 @@ interface Options {
    * A path that starts `executable`, such as one that moves Chrome out of the server's cgroup.
    * Released after the whole launch call, since Playwright retries the same path after a glibc race.
    */
-  readonly launcher?: (
-    executable: string,
-  ) => Promise<{ readonly path: string; readonly release: () => Promise<void> } | undefined>;
+  readonly launcher?: (executable: string) => Promise<BrowserLauncher | undefined>;
   readonly diagnose?: (executable: string, cause: unknown) => Promise<unknown>;
   readonly env?: NodeJS.ProcessEnv;
   /** Names Chrome in the browser's own user agent, which is all a service worker ever sends. */
@@ -206,6 +210,7 @@ export class ServerBrowserContexts {
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
   private pendingSharedContexts = 0;
   private readonly profileIdleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly stopping = new Set<Promise<void>>();
   private readonly retiringProfiles = new Map<string, Promise<void>>();
   /** Chrome forgets cookies without an expiry when it exits; kept in memory, never on disk. */
   private readonly sessionCookies = new Map<string, ReadonlyArray<Cookie>>();
@@ -262,16 +267,34 @@ export class ServerBrowserContexts {
     };
   }
 
-  private async launch<A>(executable: string, start: (executablePath: string) => Promise<A>) {
-    let release: (() => Promise<void>) | undefined;
+  private async launch<A extends Browser | BrowserContext>(
+    executable: string,
+    start: (executablePath: string) => Promise<A>,
+  ) {
+    let launcher: BrowserLauncher | undefined;
     try {
-      const launcher = await this.options.launcher?.(executable);
-      release = launcher?.release;
-      return await start(launcher?.path ?? executable);
+      launcher = await this.options.launcher?.(executable);
+      const client = await start(launcher?.path ?? executable);
+      if (launcher) {
+        const { stop } = launcher;
+        const retire = () => {
+          const pending = stop().catch(constVoid);
+          this.stopping.add(pending);
+          void pending.then(() => this.stopping.delete(pending));
+        };
+        // A shared browser outlives each isolated context. A persistent context owns its browser.
+        if ("isConnected" in client) {
+          if (client.isConnected()) client.once("disconnected", retire);
+          else retire();
+        } else if (client.isClosed()) retire();
+        else client.once("close", retire);
+      }
+      return client;
     } catch (cause) {
+      await launcher?.stop().catch(constVoid);
       throw (await this.options.diagnose?.(executable, cause)) ?? cause;
     } finally {
-      await release?.().catch(constVoid);
+      await launcher?.release().catch(constVoid);
     }
   }
 
@@ -449,6 +472,7 @@ export class ServerBrowserContexts {
       ...this.retiringProfiles.values(),
     ]);
     if (this.browser) await settleWithin(this.browser.then((browser) => browser.close()));
+    if (this.stopping.size > 0) await settleWithin(Promise.all(this.stopping));
     this.contexts.clear();
   }
 }
