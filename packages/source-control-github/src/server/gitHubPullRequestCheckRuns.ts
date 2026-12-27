@@ -7,7 +7,6 @@ import {
   decodeUnfinishedWorkflowRunsJson,
   toPullRequestHeads,
   type GitHubWorkflowRunPage,
-  type GitHubPullRequestHead,
   type GitHubWorkflowRunApproval,
 } from "./gitHubPullRequestJson.ts";
 import {
@@ -19,7 +18,6 @@ import {
 import {
   GitHubWorkflowApprovalRefusedError,
   type GitHubPullRequestApiError,
-  type GitHubPullRequestReadError,
 } from "./gitHubPullRequestApiErrors.ts";
 import type { GitHubPullRequestApi } from "./GitHubPullRequestApi.ts";
 import type { ApiContext } from "./gitHubPullRequestApiContext.ts";
@@ -124,7 +122,6 @@ export function makeCheckRuns(context: ApiContext) {
     const target = {
       ...input,
       operation: "listWorkflowRunsRequiringApproval",
-      allowReserve: true,
     };
     const { pages, truncated } = yield* readPages(
       GraphQLClient.pages(client.PullRequestHeads, {
@@ -189,84 +186,59 @@ export function makeCheckRuns(context: ApiContext) {
   );
 
   const listWorkflowRunsRequiringApproval: GitHubPullRequestApi["Service"]["listWorkflowRunsRequiringApproval"] =
-    (input) =>
-      Effect.all(
-        [
-          listHeadsByBranch(input).pipe(
-            Effect.flatMap(
-              ({
-                heads,
-                truncated,
-              }): Effect.Effect<
-                GitHubPullRequestHead,
-                GitHubPullRequestReadError | GitHubWorkflowApprovalRefusedError
-              > => {
-                const exactHeads = heads.filter(
-                  (pullRequest) =>
-                    pullRequest.headSha === input.headSha &&
-                    pullRequest.isCrossRepository === input.isCrossRepository &&
-                    pullRequest.headRepositoryOwner?.toLowerCase() ===
-                      input.headRepositoryOwner.toLowerCase(),
-                );
-                if (truncated || heads.length > workflowApprovalLimit) {
-                  return Effect.fail(
-                    new GitHubWorkflowApprovalRefusedError({
-                      cwd: input.cwd,
-                      number: input.number,
-                      reason: "head-list-truncated",
-                      observedCount: heads.length,
-                      limit: workflowApprovalLimit,
-                    }),
-                  );
-                }
-                if (exactHeads.length !== 1 || exactHeads[0]?.number !== input.number) {
-                  return Effect.fail(
-                    new GitHubWorkflowApprovalRefusedError({
-                      cwd: input.cwd,
-                      number: input.number,
-                      reason: "head-not-unique",
-                      observedCount: exactHeads.length,
-                      limit: workflowApprovalLimit,
-                    }),
-                  );
-                }
-                return Effect.succeed(exactHeads[0]);
-              },
-            ),
-          ),
-          listActionRequiredRuns(input).pipe(
-            Effect.filterOrFail(
-              (runs) => !(runs.length > workflowApprovalLimit),
-              (runs) =>
-                new GitHubWorkflowApprovalRefusedError({
-                  cwd: input.cwd,
-                  number: input.number,
-                  reason: "run-list-truncated",
-                  observedCount: runs.length,
-                  limit: workflowApprovalLimit,
-                }),
-            ),
-          ),
-        ],
-        { concurrency: 2 },
-      ).pipe(
-        Effect.flatMap(([, runs]) =>
-          !input.isCrossRepository && runs.some((run) => run.pullRequestNumbers.length === 0)
-            ? Effect.fail(
-                workflowApprovalReadError(
-                  input.cwd,
-                  new Error("GitHub omitted workflow run pull-request associations."),
-                ),
-              )
-            : Effect.succeed(
-                runs.filter((run) =>
-                  run.pullRequestNumbers.length === 0
-                    ? input.isCrossRepository
-                    : run.pullRequestNumbers.includes(input.number),
-                ),
-              ),
-        ),
+    Effect.fn("GitHubPullRequestApi.listWorkflowRunsRequiringApproval")(function* (input) {
+      const runs = yield* listActionRequiredRuns(input);
+      if (runs.length > workflowApprovalLimit) {
+        return yield* new GitHubWorkflowApprovalRefusedError({
+          cwd: input.cwd,
+          number: input.number,
+          reason: "run-list-truncated",
+          observedCount: runs.length,
+          limit: workflowApprovalLimit,
+        });
+      }
+      // GitHub can omit PR associations for fork runs. Only a unique head can identify those.
+      if (!input.isCrossRepository && runs.some((run) => run.pullRequestNumbers.length === 0)) {
+        return yield* workflowApprovalReadError(
+          input.cwd,
+          new Error("GitHub omitted workflow run pull-request associations."),
+        );
+      }
+      const candidates = runs.filter((run) =>
+        run.pullRequestNumbers.length === 0
+          ? input.isCrossRepository
+          : run.pullRequestNumbers.includes(input.number),
       );
+      if (candidates.length === 0) return [];
+
+      const { heads, truncated } = yield* listHeadsByBranch(input);
+      if (truncated || heads.length > workflowApprovalLimit) {
+        return yield* new GitHubWorkflowApprovalRefusedError({
+          cwd: input.cwd,
+          number: input.number,
+          reason: "head-list-truncated",
+          observedCount: heads.length,
+          limit: workflowApprovalLimit,
+        });
+      }
+      const exactHeads = heads.filter(
+        (pullRequest) =>
+          pullRequest.headSha === input.headSha &&
+          pullRequest.isCrossRepository === input.isCrossRepository &&
+          pullRequest.headRepositoryOwner?.toLowerCase() ===
+            input.headRepositoryOwner.toLowerCase(),
+      );
+      if (exactHeads.length !== 1 || exactHeads[0]?.number !== input.number) {
+        return yield* new GitHubWorkflowApprovalRefusedError({
+          cwd: input.cwd,
+          number: input.number,
+          reason: "head-not-unique",
+          observedCount: exactHeads.length,
+          limit: workflowApprovalLimit,
+        });
+      }
+      return candidates;
+    });
 
   return {
     listWorkflowRunsRequiringApproval,
