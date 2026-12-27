@@ -703,6 +703,22 @@ describe("t3_worktree_handoff", () => {
     });
   });
 
+  it.effect("refuses a caller without a run before it creates a checkout", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const service = yield* resolveService(harness);
+      // As when only a background subagent is left: a run the user starts during setup has no owner
+      // check to protect it, so neither setup nor the binding may begin.
+      expectTypedFailure(
+        yield* Effect.exit(service.handoff(harness.scope, { branch: "feature/idle" }, null)),
+        { _tag: "WorktreeMcpFailure", code: "invalid_request" },
+      );
+      expect(harness.createWorktree).not.toHaveBeenCalled();
+      expect(harness.runForThread).not.toHaveBeenCalled();
+      expect(harness.dispatch).not.toHaveBeenCalled();
+    });
+  });
+
   it.effect("uses the fetched commit and remote PR base for an explicit local alias", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -1125,11 +1141,11 @@ describe("t3_worktree_handoff", () => {
       const service = yield* resolveService(harness);
 
       const first = yield* Effect.exit(
-        service.handoff(harness.scope, { branch: "feature/guard-1" }, null),
+        service.handoff(harness.scope, { branch: "feature/guard-1" }, callerRunId),
       );
       expectTypedFailure(first, { _tag: "WorktreeMcpFailure", code: "already_in_worktree" });
       const second = yield* Effect.exit(
-        service.handoff(harness.scope, { branch: "feature/guard-2" }, null),
+        service.handoff(harness.scope, { branch: "feature/guard-2" }, callerRunId),
       );
       expectTypedFailure(second, { _tag: "WorktreeMcpFailure", code: "already_in_worktree" });
     });
@@ -1143,12 +1159,12 @@ describe("t3_worktree_handoff", () => {
       const service = yield* resolveService(harness);
 
       const first = yield* Effect.forkChild(
-        Effect.exit(service.handoff(harness.scope, { branch: "feature/race-1" }, null)),
+        Effect.exit(service.handoff(harness.scope, { branch: "feature/race-1" }, callerRunId)),
       );
       yield* Effect.yieldNow;
 
       const second = yield* Effect.exit(
-        service.handoff(harness.scope, { branch: "feature/race-2" }, null),
+        service.handoff(harness.scope, { branch: "feature/race-2" }, callerRunId),
       );
       expectTypedFailure(second, { _tag: "WorktreeMcpFailure", code: "handoff_in_progress" });
 

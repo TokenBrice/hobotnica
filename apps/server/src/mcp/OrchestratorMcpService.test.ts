@@ -58,6 +58,87 @@ const fullRow = (row: OrchestratorMcpTaskBatchStatusResult["tasks"][number] | un
 
 const codex = ProviderDriverKind.make("codex");
 
+const cancelParentId = ThreadId.make("thread:cancel-queue-parent");
+const cancelChildId = ThreadId.make("thread:cancel-queue-child");
+const cancelTaskId = NodeId.make("task:cancel-queue");
+
+/** Cancels a task whose child has `runs`, and reports which queued runs that cancelled, and where. */
+const queuedCancelFixture = {
+  taskId: cancelTaskId,
+  laterTaskId: NodeId.make("task:cancel-queue-later"),
+  cancelQueued: Effect.fnUntraced(function* (input: {
+    readonly taskStatus: "running" | "completed";
+    readonly runs: NonNullable<Parameters<typeof makeThreadProjection>[0]["runs"]>;
+    /** The orchestrator found another task's turn last, so it leaves the child alone. */
+    readonly superseded?: boolean;
+  }) {
+    const parent = makeThreadProjection({
+      thread: { id: cancelParentId },
+      subagents: [
+        {
+          id: cancelTaskId,
+          status: input.taskStatus,
+          childThreadId: cancelChildId,
+          completionDelivery: { state: "pending" },
+        },
+      ],
+    });
+    const child = makeThreadProjection({
+      thread: { id: cancelChildId },
+      runs: input.runs,
+      messages: input.runs.flatMap((run) =>
+        run.id === undefined || run.id === "user"
+          ? []
+          : [
+              {
+                id: MessageId.make(`message:${run.id}`),
+                text: run.id,
+                senderThreadId: run.id === "other" ? ThreadId.make("thread:other") : cancelParentId,
+              },
+            ],
+      ),
+    });
+    const underLock: string[] = [];
+    const afterwards: string[] = [];
+    const record =
+      (into: string[]) => (command: { readonly type: string; readonly runId?: unknown }) =>
+        Effect.sync(() => {
+          if (command.type === "queued-run.cancel") into.push(String(command.runId));
+          return { sequence: 1, storedEvents: [] };
+        });
+    const layer = layerOrchestratorWithDefaultMocks({
+      getThreadRecords: (id) => Effect.succeed(id === cancelParentId ? parent : child),
+      getThreadShell: (id) => Effect.succeed(liveThreadShell(id)),
+      listAppOwnedChildThreadIds: () => Effect.succeed([]),
+      getMessagesById: (_id, ids) =>
+        Effect.succeed(
+          new Map(
+            child.messages
+              .filter((message) => ids.includes(message.id))
+              .map((message) => [message.id, message]),
+          ),
+        ),
+      stopDelegatedTasks: () => Effect.void,
+      cancelDelegatedTask: ({ stopDescendants }) =>
+        input.superseded === true ? Effect.void : stopDescendants(record(underLock)),
+      dispatch: record(afterwards),
+    });
+    const scope = makeScope({
+      environmentId: EnvironmentId.make("test"),
+      requestNamespace: "cancel",
+      thread: {
+        threadId: cancelParentId,
+        providerSessionId: "cancel",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+      },
+    });
+    yield* OrchestratorMcpService.OrchestratorMcpService.use((service) =>
+      service.cancelTask(scope, { taskId: cancelTaskId }),
+    ).pipe(Effect.provide(layer));
+    return { underLock, afterwards };
+  }),
+};
+
 describe("OrchestratorMcpService", () => {
   it.effect.each(["individual", "group"] as const)(
     "handles terminal reads for %s wakes",
@@ -1067,78 +1148,78 @@ describe("OrchestratorMcpService", () => {
   );
 
   it.effect(
-    "task_cancel removes the parent's held and queued follow-ups and leaves the user's queue intact",
+    "task_cancel removes the parent's held and queued follow-ups and leaves other queued work intact",
     () =>
       Effect.gen(function* () {
-        const parentId = ThreadId.make("thread:parent");
-        const childId = ThreadId.make("thread:child");
-        const taskId = NodeId.make("task:cancel");
-        const parent = makeThreadProjection({
-          thread: { id: parentId },
-          subagents: [
-            {
-              id: taskId,
-              status: "running",
-              childThreadId: childId,
-              completionDelivery: { state: "pending" },
-            },
-          ],
-        });
-        const child = makeThreadProjection({
-          thread: { id: childId },
-          runs: [
-            { id: RunId.make("active"), ordinal: 1, status: "running", delegatedTaskId: taskId },
-            { id: RunId.make("follow-up"), ordinal: 2, status: "queued" },
-            { id: RunId.make("held"), ordinal: 3, status: "queued", queueHeld: true },
-            { id: RunId.make("user"), ordinal: 4, status: "queued" },
-            { id: RunId.make("other"), ordinal: 5, status: "queued" },
-          ],
-          messages: [
-            { id: MessageId.make("message:follow-up"), text: "Next", senderThreadId: parentId },
-            { id: MessageId.make("message:held"), text: "Later", senderThreadId: parentId },
-            { id: MessageId.make("message:user"), text: "From user" },
-            {
-              id: MessageId.make("message:other"),
-              text: "Unrelated",
-              senderThreadId: ThreadId.make("thread:other"),
-            },
-          ],
-        });
-        const cancelled: RunId[] = [];
-        const layer = layerOrchestratorWithDefaultMocks({
-          getThreadRecords: (id) => Effect.succeed(id === parentId ? parent : child),
-          getThreadShell: (id) => Effect.succeed(liveThreadShell(id)),
-          listAppOwnedChildThreadIds: () => Effect.succeed([]),
-          getMessagesById: (id, ids) => {
-            assert.equal(id, childId);
-            return Effect.succeed(
-              new Map(
-                child.messages
-                  .filter((message) => ids.includes(message.id))
-                  .map((message) => [message.id, message]),
-              ),
-            );
+        const { taskId, laterTaskId, cancelQueued } = queuedCancelFixture;
+        const queued = [
+          { id: RunId.make("follow-up"), ordinal: 2, status: "queued" as const },
+          { id: RunId.make("held"), ordinal: 3, status: "queued" as const, queueHeld: true },
+          { id: RunId.make("user"), ordinal: 4, status: "queued" as const },
+          { id: RunId.make("other"), ordinal: 5, status: "queued" as const },
+          // The same parent sent these, as a task of its own and as a follow-up to that task.
+          {
+            id: RunId.make("later-task"),
+            ordinal: 6,
+            status: "queued" as const,
+            delegatedTaskId: laterTaskId,
           },
-          cancelDelegatedTask: () => Effect.void,
-          dispatch: (command) => {
-            if (command.type === "queued-run.cancel") cancelled.push(command.runId);
-            return Effect.succeed({ sequence: 1, storedEvents: [] });
-          },
-        });
-        const scope = makeScope({
-          environmentId: EnvironmentId.make("test"),
-          requestNamespace: "cancel",
-          thread: {
-            threadId: parentId,
-            providerSessionId: "cancel",
-            providerInstanceId: ProviderInstanceId.make("codex"),
-          },
-        });
-        yield* OrchestratorMcpService.OrchestratorMcpService.use((service) =>
-          service.cancelTask(scope, { taskId }),
-        ).pipe(Effect.provide(layer));
-        assert.deepEqual(cancelled, ["follow-up", "held"]);
+          { id: RunId.make("later-follow-up"), ordinal: 7, status: "queued" as const },
+        ];
+        for (const status of ["running", "completed"] as const) {
+          const cancelled = yield* cancelQueued({
+            taskStatus: status,
+            runs: [
+              { id: RunId.make("own"), ordinal: 1, status, delegatedTaskId: taskId },
+              ...queued,
+            ],
+          });
+          assert.deepEqual(cancelled, { underLock: ["follow-up", "held"], afterwards: [] });
+        }
       }),
+  );
+
+  it.effect("task_cancel leaves the queue of a child that moved on to another task", () =>
+    Effect.gen(function* () {
+      const { taskId, laterTaskId, cancelQueued } = queuedCancelFixture;
+      const cancelled = yield* cancelQueued({
+        taskStatus: "completed",
+        superseded: true,
+        runs: [
+          { id: RunId.make("own"), ordinal: 1, status: "completed", delegatedTaskId: taskId },
+          { id: RunId.make("follow-up"), ordinal: 2, status: "queued" },
+          {
+            id: RunId.make("later-task"),
+            ordinal: 3,
+            status: "running",
+            delegatedTaskId: laterTaskId,
+          },
+        ],
+      });
+      assert.deepEqual(cancelled, { underLock: [], afterwards: [] });
+    }),
+  );
+
+  it.effect("task_cancel cancels a follow-up task that waits behind another task's turn", () =>
+    Effect.gen(function* () {
+      const { taskId, laterTaskId, cancelQueued } = queuedCancelFixture;
+      const cancelled = yield* cancelQueued({
+        taskStatus: "running",
+        // The turn that ran last is the other task's.
+        superseded: true,
+        runs: [
+          {
+            id: RunId.make("current"),
+            ordinal: 1,
+            status: "running",
+            delegatedTaskId: laterTaskId,
+          },
+          { id: RunId.make("follow-up"), ordinal: 2, status: "queued" },
+          { id: RunId.make("own"), ordinal: 3, status: "queued", delegatedTaskId: taskId },
+        ],
+      });
+      assert.deepEqual(cancelled, { underLock: [], afterwards: ["own"] });
+    }),
   );
 
   it.effect("returns cancel requested when post-stop disposal fails", () =>

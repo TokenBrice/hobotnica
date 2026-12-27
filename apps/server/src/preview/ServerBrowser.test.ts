@@ -967,7 +967,8 @@ it.effect("navigation stops if a dialog appears during the renderer probe", () =
 
 it.effect.each([
   { operation: "press" as const, input: { key: "Enter" } },
-  { operation: "type" as const, input: { text: "hi" } },
+  // The dialog opens on the last key, so all the text was sent.
+  { operation: "type" as const, input: { text: "h" } },
   { operation: "fill" as const, input: { selector: "input", text: "hi" } },
   { operation: "select" as const, input: { selector: "select", values: ["a"] } },
 ])("$operation skips a follow-up snapshot blocked by a dialog", ({ operation, input }) =>
@@ -998,6 +999,32 @@ it.effect.each([
         yield* broker.invoke({ scope, tabId, operation: "evaluate", input: { expression: "0" } });
         expect(type).toHaveBeenCalledExactlyOnceWith("h");
       }
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("a dialog that opens mid-typing fails with how much was sent and stops the rest", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker, tabId } = yield* ready;
+      const page = contexts[0]!.page;
+      const keys: string[] = [];
+      const type = async (key: string) => {
+        keys.push(key);
+        if (keys.length === 3) await showDialog(page);
+      };
+      Object.assign(page, { evaluateHandle: focusedFieldHandle, keyboard: { type } });
+      const failure = yield* broker
+        .invoke<void>({ scope, tabId, operation: "type", input: { text: "abcdef" } })
+        .pipe(Effect.flip);
+      expect(failure._tag).toBe("PreviewAutomationExecutionError");
+      expect(failure).toMatchObject({
+        reason: expect.stringContaining("Sent 3 of 6 UTF-16 code units"),
+      });
+      yield* broker.invoke({ scope, tabId, operation: "dialog", input: { accept: true } });
+      // A subsequent turn waits for the suspended key to settle.
+      yield* broker.invoke({ scope, tabId, operation: "evaluate", input: { expression: "0" } });
+      expect(keys).toEqual(["a", "b", "c"]);
     }),
   ).pipe(Effect.provide(layer)),
 );

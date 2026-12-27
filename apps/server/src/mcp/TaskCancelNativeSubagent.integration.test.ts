@@ -638,6 +638,22 @@ const cancelBackgroundOnlyTask = (
           assert.isUndefined(after?.cancelledRunId);
           return undefined;
         }
+        if (cancelAt === "turn") {
+          for (const sender of ["parent", "user"] as const) {
+            yield* orchestrator.dispatch(
+              commands.messageDispatch({
+                commandId: CommandId.make(`queue-${sender}`),
+                threadId: task.childThreadId!,
+                messageId: MessageId.make(`message:queue-${sender}`),
+                text: `Queued by the ${sender}`,
+                dispatchMode: { type: "queue_after_active" },
+                ...(sender === "parent"
+                  ? { createdBy: "agent", creationSource: "mcp", senderThreadId: parentThreadId }
+                  : {}),
+              }),
+            );
+          }
+        }
         // Settling the task ends the async question it left, after its own row.
         const settled = yield* watch(
           (event) =>
@@ -652,7 +668,21 @@ const cancelBackgroundOnlyTask = (
         assert.equal(cancelled.status, "cancel_requested");
         assert.equal((yield* parentTask)?.cancelledRunId, child.turn.runId);
         // The turn completes normally after Stop, before its interrupt reaches the provider.
-        if (cancelAt === "turn") yield* endTurn;
+        if (cancelAt === "turn") {
+          const { runs } = yield* orchestrator.getThreadProjection(task.childThreadId!);
+          assert.deepEqual(
+            runs.flatMap((run) =>
+              run.userMessageId.startsWith("message:queue-")
+                ? [[run.userMessageId, run.status]]
+                : [],
+            ),
+            [
+              ["message:queue-parent", "cancelled"],
+              ["message:queue-user", "queued"],
+            ],
+          );
+          yield* endTurn;
+        }
         yield* worker.drain();
         const owned = Effect.map(orchestrator.getThreadProjection(task.childThreadId!), (child) =>
           child.runtimeRequests.find((request) => request.id === "request:owned"),
@@ -683,7 +713,11 @@ const cancelBackgroundOnlyTask = (
         }
         // Stop reached the provider turn that owns the shell.
         if (background === "command") assert.deepEqual(interrupted, [["bg-sleep"]]);
-        assert.equal(childAfter.runs.length, cancelAt === "monitor" || cancelAt === "turn" ? 2 : 1);
+        // The "turn" case adds the two messages queued above.
+        assert.equal(
+          childAfter.runs.length,
+          cancelAt === "turn" ? 4 : cancelAt === "monitor" ? 2 : 1,
+        );
         // A Stop accepted before the run's checkpoint settled it ends that run as interrupted.
         assert.equal(
           childAfter.runs.find((run) => run.id === child.turn.runId)?.status,

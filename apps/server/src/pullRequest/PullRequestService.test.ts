@@ -3619,6 +3619,74 @@ it.effect("takes the checks of a detail read that runs, unless it fails or is to
   }),
 );
 
+it.effect.each(["the detail", "the checks"] as const)(
+  "holds the newest checks when a checks read starts before a detail read and %s answers first",
+  (first) =>
+    Effect.gen(function* () {
+      const gates = {
+        checksStarted: yield* Deferred.make<void>(),
+        checks: yield* Deferred.make<void>(),
+        detailStarted: yield* Deferred.make<void>(),
+        detail: yield* Deferred.make<void>(),
+      };
+      let checksReads = 0;
+      const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+      const build = (status: "pending" | "success") => ({
+        name: "build",
+        status,
+        description: null,
+        url: null,
+      });
+      const service = yield* makeService({
+        projects: [
+          project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" }),
+        ],
+        providers: [
+          fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+            getChangeRequest: () =>
+              Deferred.succeed(gates.detailStarted, undefined).pipe(
+                Effect.andThen(Deferred.await(gates.detail)),
+                Effect.as({ ...hostedChangeRequest("Body"), checks: [build("success")] }),
+              ),
+            getChangeRequestChecks: () =>
+              Effect.suspend(() => {
+                checksReads += 1;
+                return Deferred.succeed(gates.checksStarted, undefined).pipe(
+                  Effect.andThen(Deferred.await(gates.checks)),
+                  Effect.as({ state: "open" as const, checks: [build("pending")] }),
+                );
+              }),
+          }),
+        ],
+      });
+      yield* TestClock.setTime(1_000);
+      const checks = yield* Effect.forkChild(service.checks(reference));
+      yield* Deferred.await(gates.checksStarted);
+      yield* TestClock.adjust("1 second");
+      const detail = yield* Effect.forkChild(service.detail(reference));
+      yield* Deferred.await(gates.detailStarted);
+
+      const newest = { checks: [build("success")], observedAt: 2_000 };
+      if (first === "the detail") {
+        yield* Deferred.succeed(gates.detail, undefined);
+        yield* Fiber.join(detail);
+        // The waiting reader shares the detail's answer; its own never arrives.
+        expect(yield* Fiber.join(checks)).toMatchObject(newest);
+        yield* Deferred.succeed(gates.checks, undefined);
+      } else {
+        yield* Deferred.succeed(gates.checks, undefined);
+        expect(yield* Fiber.join(checks)).toMatchObject({
+          checks: [build("pending")],
+          observedAt: 1_000,
+        });
+        yield* Deferred.succeed(gates.detail, undefined);
+        yield* Fiber.join(detail);
+      }
+      expect(yield* service.checks(reference)).toMatchObject(newest);
+      expect(checksReads).toBe(1);
+    }),
+);
+
 it.effect("reuses an observed merged state for strict settlement reads", () =>
   Effect.gen(function* () {
     const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };

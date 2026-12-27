@@ -1,6 +1,7 @@
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -82,6 +83,16 @@ type HeldChecks = Omit<PullRequestChecks, "observedAt"> & {
   readonly [checksAskedAt]?: number;
 };
 type ChecksRead = Effect.Effect<HeldChecks, PullRequestError>;
+
+const checksOfDetail = (
+  { state, checks, observedAt, workflowApprovalsRequired }: PullRequestDetail,
+  fallbackObservedAt: number,
+): HeldChecks => ({
+  state,
+  checks,
+  observedAt: observedAt ?? fallbackObservedAt,
+  ...(workflowApprovalsRequired === undefined ? {} : { workflowApprovalsRequired }),
+});
 
 // Capture before the provider read so a slow response keeps its original freshness through caches.
 export const observeRead = Effect.fnUntraced(function* <A, E, R>(read: Effect.Effect<A, E, R>) {
@@ -358,9 +369,31 @@ export const makePullRequestCache = Effect.fn("PullRequestService.makeCache")(fu
     );
   };
 
-  // GitHub's detail includes the same checks, so a checks read waits for a detail read that runs
-  // and takes those. A refresh changes the key, so they never come from before it. A routed read
-  // first asks for free whether they changed; skipped, that would only be paid in a later read.
+  // GitHub's detail includes the same checks, so one answer serves both reads in either order. A
+  // refresh changes the key, so they never come from before it.
+  /** Checks reads that wait for a running detail read of the same key. */
+  const checksAwaitingDetail = new Set<string>();
+  /** Checks reads that asked the host themselves, before any detail read ran. */
+  const ownChecksReads = new Map<
+    string,
+    { readonly observedAt: number; readonly fromDetail: Deferred.Deferred<HeldChecks> }
+  >();
+  const readOwnChecks = Effect.fnUntraced(function* (key: string, read: ChecksRead) {
+    const own = {
+      observedAt: yield* Clock.currentTimeMillis,
+      fromDetail: yield* Deferred.make<HeldChecks>(),
+    };
+    ownChecksReads.set(key, own);
+    return yield* Effect.raceFirst(read, Deferred.await(own.fromDetail)).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (ownChecksReads.get(key) === own) ownChecksReads.delete(key);
+        }),
+      ),
+    );
+  });
+  // A routed read first asks for free whether the checks changed; skipped, that would only be paid
+  // in a later read, so it does not wait for a detail read.
   const orChecksOfRunningDetail: (key: string, read: ChecksRead) => ChecksRead = Effect.fn(
     "PullRequestService.orChecksOfRunningDetail",
   )(function* (key, read) {
@@ -368,18 +401,29 @@ export const makePullRequestCache = Effect.fn("PullRequestService.makeCache")(fu
       refOfCacheKey(key)[credentialNamespace] !== undefined ||
       Option.isSome(yield* Cache.getSuccess(detailCache, key))
     )
-      return yield* read;
+      return yield* readOwnChecks(key, read);
     const askedAt = yield* Clock.currentTimeMillis;
-    const running = yield* Effect.exit(Cache.getOption(detailCache, key));
-    if (Exit.isFailure(running) || Option.isNone(running.value)) return yield* read;
-    const { state, checks, observedAt = askedAt, workflowApprovalsRequired } = running.value.value;
-    return {
-      state,
-      checks,
-      observedAt,
-      [checksAskedAt]: askedAt,
-      ...(workflowApprovalsRequired === undefined ? {} : { workflowApprovalsRequired }),
-    };
+    checksAwaitingDetail.add(key);
+    const running = yield* Effect.exit(Cache.getOption(detailCache, key)).pipe(
+      Effect.ensuring(Effect.sync(() => checksAwaitingDetail.delete(key))),
+    );
+    if (Exit.isFailure(running) || Option.isNone(running.value))
+      return yield* readOwnChecks(key, read);
+    return { ...checksOfDetail(running.value.value, askedAt), [checksAskedAt]: askedAt };
+  });
+  /** Holds a finished detail read's checks, unless a checks read is newer. */
+  const publishDetailChecks = Effect.fn("PullRequestService.publishDetailChecks")(function* (
+    key: string,
+    checks: HeldChecks,
+  ) {
+    // That read takes these checks itself and keeps the time it asked for them.
+    if (checksAwaitingDetail.has(key)) return;
+    const held = Option.getOrUndefined(yield* Cache.getSuccess(checksCache, key));
+    const own = ownChecksReads.get(key);
+    if (Math.max(held?.observedAt ?? 0, own?.observedAt ?? 0) > checks.observedAt) return;
+    if (own !== undefined) yield* Deferred.succeed(own.fromDetail, checks);
+    // Replaces a pending older read too, so its late answer cannot displace these.
+    yield* Cache.set(checksCache, key, checks);
   });
   const checksCache = yield* Cache.makeWith(
     (key: string) => {
@@ -452,24 +496,10 @@ export const makePullRequestCache = Effect.fn("PullRequestService.makeCache")(fu
   const detailCache = yield* Cache.makeWith(
     (key: string) => {
       return detailUncached(refOfCacheKey(key)).pipe(
-        Effect.tap(
-          Effect.fn("PullRequestService.recordDetailChecks")(function* (value: PullRequestDetail) {
-            // GitHub detail includes the same checks; the checks TTL counts from their observation.
-            if (
-              value.provider === "github" &&
-              value.observedAt !== undefined &&
-              !(yield* Cache.has(checksCache, key))
-            ) {
-              yield* Cache.set(checksCache, key, {
-                state: value.state,
-                checks: value.checks,
-                observedAt: value.observedAt,
-                ...(value.workflowApprovalsRequired === undefined
-                  ? {}
-                  : { workflowApprovalsRequired: value.workflowApprovalsRequired }),
-              });
-            }
-          }),
+        Effect.tap((value) =>
+          value.provider === "github" && value.observedAt !== undefined
+            ? publishDetailChecks(key, checksOfDetail(value, value.observedAt))
+            : Effect.void,
         ),
       );
     },

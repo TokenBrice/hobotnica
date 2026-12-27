@@ -2,6 +2,7 @@ import {
   MAX_WAVE_SEATS,
   type RunId,
   type OrchestrationV2Run,
+  type OrchestrationV2ThreadProjection,
   type NodeId,
   type OrchestratorMcpFailure,
   type OrchestratorMcpDelegateTaskResult,
@@ -695,19 +696,55 @@ export const makeTaskStatus = (
               ),
             );
     // Stop preserves queued turns for Resume. Cancel only the task's turns and its parent's follow-ups.
-    const queuedTaskRuns = Effect.fnUntraced(function* (runs: ReadonlyArray<OrchestrationV2Run>) {
-      const queued = runs.filter((run) => run.status === "queued");
+    const taskOwning = (
+      run: OrchestrationV2Run,
+      { thread, runs }: Pick<OrchestrationV2ThreadProjection, "thread" | "runs">,
+    ) =>
+      run.delegatedTaskId ??
+      // An unbound turn follows the task before it. A turn cancelled in the queue never ran.
+      runs
+        .filter(
+          (other) =>
+            other.ordinal < run.ordinal &&
+            other.delegatedTaskId !== undefined &&
+            !(other.status === "cancelled" && other.startedAt === null),
+        )
+        .toSorted((left, right) => right.ordinal - left.ordinal)[0]?.delegatedTaskId ??
+      (thread.forkedFrom?.type === "node" ? thread.forkedFrom.nodeId : taskId);
+    const queuedTaskRuns = Effect.fnUntraced(function* (
+      projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs">,
+    ) {
+      const queued = projection.runs.filter(
+        (run) => run.status === "queued" && taskOwning(run, projection) === taskId,
+      );
       const bound = (run: OrchestrationV2Run) =>
-        run.delegatedTaskId === taskId || run.id === current.childRunId;
+        run.delegatedTaskId !== undefined || run.id === current.childRunId;
       const messageIds = queued.filter((run) => !bound(run)).map((run) => run.userMessageId);
       if (messageIds.length === 0) return queued;
-      const messages = yield* threadManagement
-        .getMessagesById(childThreadId, messageIds)
-        .pipe(Effect.mapError(threadManagementFailure));
+      const messages = yield* threadManagement.getMessagesById(childThreadId, messageIds);
       return queued.filter(
         (run) => bound(run) || messages.get(run.userMessageId)?.senderThreadId === parentId,
       );
     });
+    const cancelQueued = (
+      runs: ReadonlyArray<OrchestrationV2Run>,
+      dispatch: typeof threadManagement.dispatch,
+    ) =>
+      Effect.forEach(
+        runs,
+        (run) =>
+          dispatch({
+            type: "queued-run.cancel",
+            commandId: stableCommandId({
+              scope,
+              requestKey: key,
+              operation: `cancel-task-queued-run:${run.id}`,
+            }),
+            threadId: childThreadId,
+            runId: run.id,
+          }),
+        { discard: true },
+      );
     const stopChild = Effect.gen(function* () {
       const commandId = stableCommandId({ scope, requestKey: key, operation: "cancel-task" });
       const reason = agentStopReason(input.reason);
@@ -718,18 +755,24 @@ export const makeTaskStatus = (
         stopDelegatedTasks: false,
         reason,
       };
+      let superseded = true;
       yield* threadManagement
         .cancelDelegatedTask({
           parentThreadId: scope.thread.threadId,
           taskId,
           command,
-          stopDescendants: (remoteDispatch) =>
-            threadManagement.stopDelegatedTasks({
+          // Runs under the child's lock, and only while the thread still belongs to this task.
+          stopDescendants: Effect.fnUntraced(function* (dispatch) {
+            superseded = false;
+            yield* threadManagement.stopDelegatedTasks({
               threadId: childThreadId,
               commandId,
               reason,
-              remoteDispatch,
-            }),
+              remoteDispatch: dispatch,
+            });
+            const child = yield* threadManagement.getThreadRecords(childThreadId, ["runs"]);
+            yield* cancelQueued(yield* queuedTaskRuns(child), dispatch);
+          }),
         })
         .pipe(
           Effect.mapError((error) =>
@@ -739,22 +782,16 @@ export const makeTaskStatus = (
             ),
           ),
         );
-      const stopped = yield* threadManagement
-        .getThreadRecords(childThreadId, ["runs"], { runStatuses: ["queued"] })
-        .pipe(Effect.mapError(threadManagementFailure));
-      for (const run of yield* queuedTaskRuns(stopped.runs)) {
-        yield* threadManagement
-          .dispatch({
-            type: "queued-run.cancel",
-            commandId: stableCommandId({
-              scope,
-              requestKey: key,
-              operation: `cancel-task-queued-run:${run.id}`,
-            }),
-            threadId: childThreadId,
-            runId: run.id,
-          })
+      // Another task's turn ran last. That also describes a follow-up still waiting behind it, whose
+      // own turns are bound to it and safe to cancel.
+      if (superseded && !isTerminalTaskStatus(current.status)) {
+        const { runs } = yield* threadManagement
+          .getThreadRecords(childThreadId, ["runs"], { runStatuses: ["queued"] })
           .pipe(Effect.mapError(threadManagementFailure));
+        yield* cancelQueued(
+          runs.filter((run) => run.status === "queued" && run.delegatedTaskId === taskId),
+          threadManagement.dispatch,
+        ).pipe(Effect.mapError(threadManagementFailure));
       }
     });
     // Checked above; a user raising one of these threads meanwhile is
@@ -826,7 +863,7 @@ export const makeTaskStatus = (
       current.workState !== "waiting_for_children" &&
       !(hasBoundChildRun && cancellableWhileBound) &&
       ThreadManagementService.latestActiveRun(child) === undefined &&
-      (yield* queuedTaskRuns(child.runs)).length === 0
+      (yield* queuedTaskRuns(child).pipe(Effect.mapError(threadManagementFailure))).length === 0
     ) {
       if (yield* cancelOrphan) return { taskId, status: "cancelled" };
       return yield* failure(

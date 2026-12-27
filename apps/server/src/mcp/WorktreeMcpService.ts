@@ -240,6 +240,15 @@ const make = Effect.gen(function* () {
     input: WorktreeMcpHandoffInput,
     resumeRunId: RunId | null,
   ) {
+    // A background subagent can call after its run ended. With no run to name in the binding, a run
+    // the user starts during setup would lose its session.
+    if (resumeRunId === null) {
+      return yield* failure(
+        "invalid_request",
+        "A worktree handoff needs an active run on this thread. Call it from a running turn.",
+      );
+    }
+
     const alreadyInWorktree = (worktreePath: string) =>
       failure(
         "already_in_worktree",
@@ -580,14 +589,8 @@ const make = Effect.gen(function* () {
               worktreePath,
               expectedWorktreePath: null,
               // Binding detaches the session and ends the caller; a later send could lose the race.
-              ...(resumeRunId === null
-                ? {}
-                : {
-                    continuation: {
-                      messageId: ids.continuationMessageId,
-                      resumeRunId,
-                    },
-                  }),
+              // Dispatch refuses it under the thread lock once another run owns the thread.
+              continuation: { messageId: ids.continuationMessageId, resumeRunId },
             })
             .pipe(
               Effect.catchCause((cause) =>

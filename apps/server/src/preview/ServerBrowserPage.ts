@@ -1319,18 +1319,37 @@ export const fill = (page: Page, input: PreviewAutomationFillInput, control?: Se
 export const type = (page: Page, input: PreviewAutomationTypeInput, control?: SessionControl) => {
   // A dialog can suspend the current key. Never resume sending keys after answering it.
   const cancel = new AbortController();
+  const progress: TypingProgress = { dispatched: 0, complete: false };
   return orDialog(
     page,
-    () => typeIntoField(page, input, cancel.signal),
-    () => cancel.abort(),
+    () => typeIntoField(page, input, cancel.signal, progress),
+    () => {
+      cancel.abort();
+      if (progress.complete) return;
+      throw new ServerBrowserOperationError({
+        tag: "PreviewAutomationExecutionError",
+        message: `A browser dialog interrupted typing. Use preview_dialog first. ${sentText(progress.dispatched, input)}`,
+      });
+    },
     control,
   );
 };
+
+/** `dispatched` counts the key a dialog suspends: the page has already received it. */
+interface TypingProgress {
+  dispatched: number;
+  /** The last input of the request was dispatched, so a dialog can no longer cut it short. */
+  complete: boolean;
+}
+
+const sentText = (sent: number, input: PreviewAutomationTypeInput) =>
+  `Sent ${sent} of ${input.text.length} UTF-16 code units. Check the field before retrying.`;
 
 const typeIntoField = async (
   page: Page,
   input: PreviewAutomationTypeInput,
   signal: AbortSignal,
+  dialogProgress: TypingProgress,
 ) => {
   // One deadline across steps keeps the reply inside the broker's grace; Playwright reads 0 as none.
   const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -1368,6 +1387,7 @@ const typeIntoField = async (
     );
     if (valueOnly) {
       signal.throwIfAborted();
+      dialogProgress.complete = true;
       await element.fill(input.text, { timeout: remaining() });
       return;
     }
@@ -1384,8 +1404,7 @@ const typeIntoField = async (
   };
   void guard.evaluate((g) => g.lost).then(interrupt, interrupt);
   let sent = 0;
-  const progress = () =>
-    `Sent ${sent} of ${input.text.length} UTF-16 code units. Check the field before retrying.`;
+  const progress = () => sentText(sent, input);
   const lostFocus = () =>
     new ServerBrowserOperationError({
       tag: "PreviewAutomationExecutionError",
@@ -1412,11 +1431,13 @@ const typeIntoField = async (
   try {
     if (input.clear && locator !== null) {
       checkDeadline();
+      dialogProgress.complete = input.text === "";
       await element.fill("", { timeout: remaining() });
     } else if (input.clear) {
       await requireFocus();
       await page.keyboard.press("ControlOrMeta+A");
       await requireFocus();
+      dialogProgress.complete = input.text === "";
       await page.keyboard.press("Delete");
     }
 
@@ -1427,6 +1448,8 @@ const typeIntoField = async (
       if (sent === 0 || page.frames().length > 1) await requireFocus();
       else checkDeadline();
       if (interrupted) throw lostFocus();
+      dialogProgress.dispatched = sent + key.length;
+      dialogProgress.complete = dialogProgress.dispatched === input.text.length;
       if (key[0] === "\r" || key[0] === "\n") await page.keyboard.insertText(key);
       else await page.keyboard.type(key);
       sent += key.length;

@@ -9,9 +9,21 @@ const MESSAGE =
 
 const RECURS_FOREVER = /\bSchedule\.(?:spaced|exponential|fibonacci|fixed|windowed|cron|forever)\b/;
 // Anything that can stop a schedule, including combinators whose other operand the rule cannot read.
-const MAY_STOP =
-  /\bSchedule\.(?:upTo|take|recurs|during|duration|both|max|while|andThen)\b|\btimes\s*:/;
+const MAY_STOP = /\bSchedule\.(?:upTo|take|recurs|during|duration|both|max|while|andThen)\b/;
 const TIMEOUTS = new Set(["timeout", "timeoutOption", "timeoutOrElse"]);
+
+/** The static name of an object property, or undefined for a spread or a computed key. */
+const propertyName = (property: ESTree.ObjectExpression["properties"][number]) => {
+  if (property.type !== "Property") return undefined;
+  const { key } = property;
+  if (key.type === "Literal") return typeof key.value === "string" ? key.value : undefined;
+  return key.type === "Identifier" && !property.computed ? key.name : undefined;
+};
+
+const withoutTypeAssertion = (node: ESTree.Node): ESTree.Node =>
+  node.type === "TSAsExpression" || node.type === "TSSatisfiesExpression"
+    ? withoutTypeAssertion(node.expression)
+    : node;
 
 export default defineRule({
   meta: {
@@ -52,20 +64,22 @@ export default defineRule({
         const policy = node.arguments.at(-1);
         if (policy === undefined || policy.type === "SpreadElement") return;
 
-        const resolved = resolveConst(policy);
-        const schedule =
-          resolved.type === "ObjectExpression"
-            ? resolved.properties.find(
-                (property) =>
-                  property.type === "Property" &&
-                  property.key.type === "Identifier" &&
-                  property.key.name === "schedule",
-              )
-            : undefined;
-        const text =
-          sourceCode.getText(resolved) +
-          (schedule?.type === "Property" ? sourceCode.getText(resolveConst(schedule.value)) : "");
-        if (!RECURS_FOREVER.test(text) || MAY_STOP.test(text)) return;
+        const resolved = withoutTypeAssertion(resolveConst(withoutTypeAssertion(policy)));
+        let schedule = resolved;
+        let neverStops = false;
+        if (resolved.type === "ObjectExpression") {
+          const names = resolved.properties.map(propertyName);
+          if (names.includes("times")) return;
+          const property = resolved.properties[names.indexOf("schedule")];
+          if (property?.type === "Property") schedule = resolveConst(property.value);
+          // `while` and `until` alone retry for as long as the error matches. A spread or computed
+          // key may still hold a bound.
+          else neverStops = !names.includes(undefined);
+        }
+        if (!neverStops) {
+          const text = sourceCode.getText(schedule);
+          if (!RECURS_FOREVER.test(text) || MAY_STOP.test(text)) return;
+        }
 
         const timedOut = laterPipeSteps(node).some((step) => {
           const name = effectCallName(sourceCode, step, "Effect");
