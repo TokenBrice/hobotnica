@@ -275,6 +275,106 @@ it("projects carriage-return soft line breaks to a space outside code blocks", (
   expect(assistantSegments("```text\nFirst\rsecond\n```")).toEqual(["First\rsecond\n"]);
 });
 
+const userSegments = (text: string) =>
+  searchableMessageSegments({ role: "user", text, streaming: false });
+
+it.each([
+  ["", [], ["(empty response)"]],
+  [
+    "\nFirst line\nSecond line\n\n\nNext paragraph: 10:30\n",
+    ["First line", " Second line", "Next paragraph: 10:30"],
+    ["First line Second line", "Next paragraph: 10:30"],
+  ],
+  [
+    "\r\nFirst line\r\nSecond line\r\n\r\n\r\nNext paragraph: 10:30\r\n",
+    ["First line", " Second line", "Next paragraph: 10:30"],
+    ["First line Second line", "Next paragraph: 10:30"],
+  ],
+  ["First\n\t\nSecond\n\n1.\tItem", ["First", "Second", "Item"], ["First", "Second", "Item"]],
+  ["Read `x` then\n`y_z` too", ["Read x then", " y_z too"], ["Read x then y_z too"]],
+  ["Use `a``b` here", ["Use a``b here"], ["Use a``b here"]],
+  ["`a`_b_`c`", ["abc"], ["abc"]],
+  ["Setext\r\n---\r\nbody", ["Setext", "body"], ["Setext", "body"]],
+])("splits %j into the lines and paragraphs chat shows", (text, user, assistant) => {
+  expect(userSegments(text)).toEqual(user);
+  expect(assistantSegments(text)).toEqual(assistant);
+});
+
+it("indexes plain text exactly as the Markdown parse does", () => {
+  const fragments = [
+    "alpha",
+    "Beta",
+    "snake_case",
+    "_x",
+    "x_",
+    "`code`",
+    "`a.ts`",
+    "`",
+    "``",
+    "10:30",
+    "1.",
+    "2)",
+    "3.5",
+    "v1.2",
+    "é",
+    "\u00a0",
+    "\u2028",
+    "\u3000",
+    "...",
+    ",",
+    ";",
+    "!",
+    "?",
+    "(",
+    ")",
+    '"',
+    "'",
+    "%",
+    "^",
+    "-",
+    "+",
+    "#",
+    ":",
+    ":-",
+    "=",
+    "www",
+    "www.a.b",
+    "a:b",
+    "app.ts",
+    "app.ts:12",
+    "\r",
+    "\r\n",
+    "\r\n\r\n",
+    "\n",
+    "\n\n",
+    "\n\n\n",
+    " ",
+    " ",
+    " ",
+    "  ",
+    "\n    ",
+    "$design",
+  ];
+  let seed = 1;
+  const pick = (count: number) => {
+    seed = (Math.imul(seed, 1_103_515_245) + 12_345) & 0x7fffffff;
+    return (seed >>> 8) % count;
+  };
+  // An empty comment renders nothing, but `<` sends the message through the full parse. User
+  // messages show raw HTML, so theirs carries an entity for a character that is then removed.
+  const parsedAssistant = (text: string) => assistantSegments(`<!-- -->\n\n${text}`);
+  const parsedUser = (text: string) =>
+    userSegments(`&#9731;\n\n${text}`)?.filter((segment) => segment !== "☃");
+  for (let run = 0; run < 2_000; run++) {
+    const text = Array.from({ length: 1 + pick(9) }, () => fragments[pick(fragments.length)]).join(
+      "",
+    );
+    if (text === "") continue;
+    expect(assistantSegments(text), JSON.stringify(text)).toEqual(parsedAssistant(text));
+    expect(userSegments(text), JSON.stringify(text)).toEqual(parsedUser(text));
+  }
+});
+
 describe("formatProviderSkillDisplayName", () => {
   it.each([
     ["mca_lab_status", "mca_lab_status"],

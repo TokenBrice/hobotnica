@@ -117,6 +117,41 @@ interface TextTree {
   readonly children?: ReadonlyArray<TextTree>;
 }
 
+// Anything that could start Markdown, an autolink, a file link, an entity, a Codex directive, an
+// insight or a skill mention (`\p{Sc}`), or whose surrounding whitespace the parser trims.
+const PLAIN_TEXT_DISQUALIFIER =
+  /[^\S \n]|[\u0000-\u0009\u000B-\u001F\u007F*~[\]{}<>&\\/|@★\p{Sc}]|(?:^|\n)(?: |[#>=+:-]|\d{1,9}[.)](?:[ \n]|$))| (?=\n|$)|:[A-Za-z:]|\bwww\.|\b(?:mailto|xmpp):/iu;
+
+// `_` between ASCII letters or digits cannot open or close emphasis, but GFM still autolinks
+// `www.` after it. Tested before code spans are unwrapped: "`a`_b" can open emphasis.
+const UNSAFE_UNDERSCORE = /(?<![a-z0-9])_|_(?![a-z0-9])|_www\./i;
+
+/** The segments of text that renders as written, or null when it needs the Markdown parse. */
+function plainTextThreadFindSegments(markdown: string, preserveBreaks: boolean): string[] | null {
+  // CommonMark treats CRLF as one line ending; a lone CR stays disqualified.
+  let text = markdown.includes("\r") ? markdown.replace(/\r\n/g, "\n") : markdown;
+  if (PLAIN_TEXT_DISQUALIFIER.test(text)) return null;
+  if (text.includes("_") && UNSAFE_UNDERSCORE.test(text)) return null;
+  if (text.includes("`")) {
+    // With only single backticks, `word` spans pair left to right and render as the word.
+    if (text.includes("``")) return null;
+    text = text.replace(/`(\w+)`/g, "$1");
+    if (text.includes("`")) return null;
+  }
+  const segments: string[] = [];
+  for (const paragraph of text.replace(/^\n+|\n+$/g, "").split(/\n{2,}/)) {
+    if (!preserveBreaks) {
+      const line = paragraph.replaceAll("\n", " ");
+      if (line.trim()) segments.push(line);
+      continue;
+    }
+    for (const [index, line] of paragraph.split("\n").entries()) {
+      if (line.trim()) segments.push(index === 0 ? line : ` ${line}`);
+    }
+  }
+  return segments;
+}
+
 function markdownThreadFindText(
   markdown: string,
   {
@@ -135,6 +170,8 @@ function markdownThreadFindText(
     theme: "dark" | "light" | undefined;
   },
 ): string[] {
+  const plain = plainTextThreadFindSegments(markdown, userMessage || lineBreaks);
+  if (plain !== null) return plain;
   const tree = markdownTree(
     markdown,
     userMessage
