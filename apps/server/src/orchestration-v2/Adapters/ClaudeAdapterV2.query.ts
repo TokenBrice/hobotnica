@@ -4,6 +4,7 @@ import type { ClaudeLiveQueryContext } from "./ClaudeAdapterV2.types.ts";
 import * as Ref from "effect/Ref";
 import {
   CLAUDE_GOAL_DEFERRING_TASK_TYPES,
+  defersClaudeGoalCheck,
   isClaudeNonSubagentTask,
 } from "./ClaudeAdapterV2.background.ts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
@@ -99,11 +100,14 @@ export function makeClaudeQuery(ctx: ClaudeSessionContext) {
     live: ClaudeLiveQueryContext,
     options?: { readonly forGoalCheck?: boolean },
   ) {
+    const roster = ctx.ops.rosterForNativeThread(
+      yield* Ref.get(pendingBackgroundTasksByNativeThread),
+      live.nativeThreadId,
+    );
     if (
-      ctx.ops.rosterForNativeThread(
-        yield* Ref.get(pendingBackgroundTasksByNativeThread),
-        live.nativeThreadId,
-      ).size > 0
+      options?.forGoalCheck === true
+        ? [...roster.values()].some(defersClaudeGoalCheck)
+        : roster.size > 0
     ) {
       return true;
     }

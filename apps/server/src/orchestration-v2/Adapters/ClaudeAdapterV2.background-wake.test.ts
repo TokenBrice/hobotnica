@@ -1054,6 +1054,109 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       }).pipe(provideAdapterTestServices),
   );
 
+  // Frame order from a Claude Code 2.1.355 session whose MCP call outlasted its foreground limit.
+  it.effect("shows a backgrounded MCP call as a background task, not a subagent", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      const TOOL_USE_ID = "toolu-mcp-export";
+      let sequence = 0;
+      const system = (frame: object) =>
+        claudeSdkFrame({
+          type: "system",
+          ...frame,
+          uuid: `mcp-task-${++sequence}`,
+          session_id: WAKE_NATIVE_SESSION,
+        });
+      const task = {
+        task_id: "kmybut6vz",
+        run_id: "0mxzlhz6z-307bd2e3",
+        description: "files/export",
+        task_type: "mcp_task",
+      };
+      const progress = (summary: string) =>
+        system({
+          ...task,
+          subtype: "task_progress",
+          tool_use_id: TOOL_USE_ID,
+          usage: { total_tokens: 0, tool_uses: 0, duration_ms: 9 },
+          summary,
+        });
+      const startTurn = Effect.fnUntraced(function* (ordinal: number, continuation: boolean) {
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make(`attempt-claude-mcp-task-${ordinal}`),
+            text: "Export the docs.",
+            attachments: [],
+            providerTurnOrdinal: ordinal,
+            ...(continuation
+              ? {
+                  messageCreatedBy: "agent" as const,
+                  messageCreationSource: "provider" as const,
+                }
+              : {}),
+          }),
+        );
+      });
+
+      yield* startTurn(1, false);
+      for (const frame of [
+        system({ subtype: "background_tasks_changed", tasks: [task] }),
+        system({ ...task, subtype: "task_started", tool_use_id: TOOL_USE_ID }),
+        progress("5s"),
+        makeResultFrame({ uuid: "mcp-task-launched", result: "STARTED" }),
+      ]) {
+        yield* harness.offerAndWait(frame);
+      }
+      assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "completed");
+      assert.deepEqual(publishedRoster(harness), [
+        {
+          taskId: task.task_id,
+          kind: "background_task",
+          description: "files/export",
+          nativeItemId: TOOL_USE_ID,
+        },
+      ]);
+
+      // Its progress reaches both an idle thread and a later turn.
+      yield* harness.offerAndWait(progress("10s"));
+      yield* startTurn(2, false);
+      yield* harness.offerAndWait(progress("15s"));
+      yield* harness.offerAndWait(makeResultFrame({ uuid: "mcp-task-later", result: "Noon." }));
+      assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "completed");
+      assert.isTrue(yield* harness.hasPendingBackgroundWork);
+
+      for (const frame of [
+        system({
+          ...task,
+          subtype: "task_notification",
+          tool_use_id: TOOL_USE_ID,
+          status: "completed",
+          output_file: "/tmp/kmybut6vz.output",
+          summary: "files/export",
+        }),
+        system({ subtype: "background_tasks_changed", tasks: [] }),
+        wakeTurnInit,
+      ]) {
+        yield* harness.offerAndWait(frame);
+      }
+      const continuation = yield* Queue.take(harness.continuationReceipts);
+      assert.deepEqual(continuation.notification, {
+        source: { kind: "background_task" },
+        outcome: "completed",
+        summary: 'Background task "files/export" finished',
+      });
+      yield* startTurn(3, true);
+      yield* harness.offerAndWait(makeResultFrame({ uuid: "mcp-task-done", result: "DONE" }));
+      assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "completed");
+      assert.deepEqual(publishedRoster(harness), []);
+      assert.isFalse(yield* harness.hasPendingBackgroundWork);
+      assert.isFalse(harness.events.some((event) => event.type === "subagent.updated"));
+    }).pipe(provideAdapterTestServices),
+  );
+
   it.effect("a user turn before the wakeup fires keeps the pending wakeup's hold", () =>
     Effect.gen(function* () {
       const harness = yield* makeWakeHarness;

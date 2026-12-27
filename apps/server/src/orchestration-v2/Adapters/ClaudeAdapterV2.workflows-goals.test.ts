@@ -2633,6 +2633,47 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       }).pipe(Effect.scoped, provideAdapterTestServices),
     );
 
+    // Claude Code runs its goal check while a backgrounded MCP call is still going.
+    it.effect.each([
+      { taskType: "local_bash", status: "active" },
+      { taskType: "mcp_task", status: "complete" },
+    ] as const)("leaves /goal $status when a $taskType outlives the turn", ({ taskType, status }) =>
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        const condition = "the export has started";
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("goal-task-attempt"),
+            text: `/goal ${condition}`,
+            attachments: [],
+          }),
+        );
+        for (const frame of [
+          syntheticFrame("goal-task-set", `Goal set: ${condition}`),
+          claudeSdkFrame({
+            type: "system",
+            subtype: "task_started",
+            task_id: "export-task",
+            tool_use_id: "toolu-export",
+            description: "files/export",
+            task_type: taskType,
+            uuid: "goal-task-started",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+          makeAssistantTextFrame({ uuid: "goal-task-reply", text: "The export has started." }),
+          makeResultFrame({ uuid: "goal-task-result", result: "The export has started." }),
+        ]) {
+          yield* Queue.offer(harness.sdkMessages, frame);
+        }
+        assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "completed");
+        assert.equal(goalStatuses(harness.events).at(-1)?.status, status);
+        assert.isTrue(yield* harness.hasPendingBackgroundWork);
+      }).pipe(Effect.scoped, provideAdapterTestServices),
+    );
+
     it.effect("ends a goal check without re-prompting while T3 work will wake the thread", () =>
       Effect.gen(function* () {
         const harness = yield* makeWakeHarness;

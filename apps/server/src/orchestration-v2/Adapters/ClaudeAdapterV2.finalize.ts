@@ -8,6 +8,7 @@ import type {
   ActiveClaudeSubagent,
 } from "./ClaudeAdapterV2.types.ts";
 import * as DateTime from "effect/DateTime";
+import { defersClaudeGoalCheck } from "./ClaudeAdapterV2.background.ts";
 import { claudeAutoCompactThreshold, claudeProviderTurnTokenUsage } from "./claudeTurnResult.ts";
 import { CLAUDE_PROVIDER } from "./claudeIdentity.ts";
 import { strongNativeRef } from "@hobotnica/provider-core/server/itemEnvelope";
@@ -833,7 +834,7 @@ export function makeClaudeTurnFinalization(ctx: ClaudeSessionContext) {
             goalChecked &&
             input.status === "completed" &&
             (terminalReason === undefined || terminalReason === "completed") &&
-            roster.size === 0 &&
+            ![...roster.values()].some(defersClaudeGoalCheck) &&
             !(
               liveQuery?.nativeThreadId === nativeThreadId &&
               (yield* ctx.ops.liveProcessRunsBackgroundWork(liveQuery, { forGoalCheck: true }))
