@@ -48,7 +48,14 @@ export interface CodexMcpStartupFailure {
   readonly message: string;
 }
 
+export type CodexSteerUpdate = Extract<
+  ProviderAdapter.ProviderAdapterV2Event,
+  { readonly type: "steer.updated" }
+>;
+
 export interface ActiveCodexTurnContext {
+  // Stop can drop an acknowledged steer before Codex records its user message.
+  pendingSteers?: Map<string, CodexSteerUpdate>;
   promptPending?: boolean;
   hookStopReason?: string;
   appliedServiceTier?: string;

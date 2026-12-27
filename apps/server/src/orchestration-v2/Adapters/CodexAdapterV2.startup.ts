@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import { MCP_APP_EXTENSION_ID, MCP_APP_MIME_TYPE } from "@hobotnica/shared/mcpApp";
-import { parseSemver } from "@hobotnica/shared/semver";
+import { compareSemverVersions, parseSemver } from "@hobotnica/shared/semver";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import { CODEX_DRIVER_KIND as CODEX_PROVIDER } from "./codexIdentity.ts";
 import {
@@ -71,7 +71,9 @@ export const makeCodexStartup = (ctx: CodexStartupContext) => {
         );
       const version = userAgent && /\/(\S+)/u.exec(userAgent)?.[1];
       const parsedVersion = version ? parseSemver(version) : null;
-      if (parsedVersion) {
+      if (version && parsedVersion) {
+        // The 0.156.1 replay echoes client ids. Waiting for an echo on older CLIs requeues delivered steers.
+        ctx.cell.echoesSteerClientId = compareSemverVersions(version, "0.156.1") >= 0;
         ctx.cell.compactionKeepsAdditionalContext =
           parsedVersion.major > 0 || parsedVersion.minor >= 171;
       }

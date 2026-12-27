@@ -1,4 +1,10 @@
-import { EnvironmentId, ProviderInstanceId, RunAttemptId, ThreadId } from "@hobotnica/contracts";
+import {
+  EnvironmentId,
+  MessageId,
+  ProviderInstanceId,
+  RunAttemptId,
+  ThreadId,
+} from "@hobotnica/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import * as CodexClient from "effect-codex-app-server/client";
 import * as CodexReplay from "effect-codex-app-server/testing/replay";
@@ -50,6 +56,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                   method: "turn/steer",
                   params: {
                     threadId: nativeThreadId,
+                    clientUserMessageId: "message-steer-tier-attempt",
                     expectedTurnId: nativeTurnId,
                     input: [{ type: "text", text: "Hurry up." }],
                   },
@@ -119,6 +126,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               method: "turn/steer",
               params: {
                 threadId: nativeThreadId,
+                clientUserMessageId: "message-steer-app-context-attempt",
                 expectedTurnId: nativeTurnId,
                 input: input.map((text) => ({ type: "text", text })),
               },
@@ -182,6 +190,130 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       yield* harness.firstTerminal;
       assert.equal(harness.terminalEvents()[0]?.status, "completed");
     }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+
+  it.effect.each([
+    { cliVersion: "0.156.1", outcome: "both", statuses: ["pending", "completed"] },
+    { cliVersion: "0.171.0", outcome: "started", statuses: ["pending", "completed"] },
+    { cliVersion: "1.0.0", outcome: "completed", statuses: ["pending", "completed"] },
+    { cliVersion: "0.171.0", outcome: "rejected", statuses: ["pending", "completed"] },
+    { cliVersion: "0.171.0", outcome: "dropped", statuses: ["pending"] },
+    { cliVersion: "0.155.0", outcome: "legacy", statuses: [] },
+    { cliVersion: "unknown", outcome: "legacy", statuses: [] },
+  ] as const)(
+    "tracks steer delivery on Codex $cliVersion ($outcome)",
+    ({ cliVersion, outcome, statuses }) =>
+      Effect.gen(function* () {
+        const nativeThreadId = "steer-thread";
+        const nativeTurnId = "steer-turn";
+        const messageId = MessageId.make("steer-message");
+        const text = "Use the smaller change.";
+        const receipt = (
+          method: string,
+          threadId = nativeThreadId,
+          clientId: string = messageId,
+        ) => ({
+          type: "emit_inbound" as const,
+          frame: {
+            method,
+            params: {
+              threadId,
+              turnId: nativeTurnId,
+              item: {
+                type: "userMessage",
+                id: "steer-item",
+                clientId,
+                content: [{ type: "text", text, text_elements: [] }],
+              },
+            },
+          },
+        });
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: `steer-${outcome}`,
+            entries: [
+              ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "Work.", cliVersion }),
+              {
+                type: "expect_outbound",
+                frame: {
+                  id: 4,
+                  method: "turn/steer",
+                  params: {
+                    threadId: nativeThreadId,
+                    ...(outcome === "legacy" ? {} : { clientUserMessageId: messageId }),
+                    expectedTurnId: nativeTurnId,
+                    input: [{ type: "text", text }],
+                  },
+                },
+              },
+              // An item can precede the response, and its two lifecycle events share a client id.
+              ...(outcome === "both" || outcome === "started" ? [receipt("item/started")] : []),
+              ...(outcome === "both" || outcome === "completed" ? [receipt("item/completed")] : []),
+              ...(outcome === "dropped"
+                ? [
+                    receipt("item/started", "child"),
+                    receipt("item/completed", nativeThreadId, "other-message"),
+                  ]
+                : []),
+              {
+                type: "emit_inbound",
+                frame:
+                  outcome === "rejected"
+                    ? { id: 4, error: { code: -32600, message: "no active turn to steer" } }
+                    : { id: 4, result: { turnId: nativeTurnId } },
+              },
+              {
+                type: "emit_inbound",
+                frame: {
+                  method: "turn/completed",
+                  params: {
+                    threadId: nativeThreadId,
+                    turn: makeCodexReplayTurn({
+                      id: nativeTurnId,
+                      status: outcome === "dropped" ? "interrupted" : "completed",
+                    }),
+                  },
+                },
+              },
+            ],
+          }),
+        );
+        const input = makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("steer-attempt"),
+          text: "Work.",
+        });
+        yield* harness.runtime.startTurn(input);
+        const active = () => harness.events.find((event) => event.type === "provider_turn.updated");
+        yield* harness.until(() => active() !== undefined);
+        const event = active();
+        assert.isDefined(event);
+        const steer = harness.runtime.steerTurn({
+          ...input,
+          providerTurnId: event.providerTurn.id,
+          message: { ...input.message, messageId, text },
+        });
+        if (outcome === "rejected") {
+          const error = yield* Effect.flip(steer);
+          assert.nestedPropertyVal(error, "cause.errorMessage", "no active turn to steer");
+        } else {
+          yield* steer;
+        }
+        yield* harness.firstTerminal;
+        assert.deepEqual(
+          harness.events.filter((event) => event.type === "steer.updated"),
+          statuses.map((status) => ({
+            type: "steer.updated",
+            driver: "codex",
+            threadId: harness.threadId,
+            runId: input.runId,
+            messageId,
+            status,
+          })),
+        );
+      }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 
   it.effect("adds the session MCP server and gives stdio servers the thread id", () =>

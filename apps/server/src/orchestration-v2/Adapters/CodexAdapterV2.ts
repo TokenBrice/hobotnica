@@ -46,7 +46,11 @@ import {
   layerAppServerClientFactoryWithSpawn,
 } from "./codexAppServer.ts";
 import { resolveCodexForkBoundary, readCodexThreadHistoryMetadata } from "./codexRollback.ts";
-import type { CodexAdapterV2Options, ActiveCodexTurnContext } from "./CodexAdapterV2.types.ts";
+import type {
+  CodexAdapterV2Options,
+  ActiveCodexTurnContext,
+  CodexSteerUpdate,
+} from "./CodexAdapterV2.types.ts";
 import {
   CODEX_APP_SERVER_REQUEST_DEADLINE,
   isCodexActiveWriterError,
@@ -660,8 +664,27 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const unsentNotes = (turnInput.appContext ?? []).filter(
                 (entry) => sentContext?.[entry.key]?.value !== entry.text,
               );
+              const messageId = turnInput.message.messageId;
+              const pendingSteers =
+                ctx.cell.echoesSteerClientId && activeTurn.subagent === null
+                  ? (activeTurn.pendingSteers ??= new Map<string, CodexSteerUpdate>())
+                  : undefined;
+              const pending = {
+                type: "steer.updated",
+                driver: CODEX_PROVIDER,
+                threadId: turnInput.threadId,
+                runId: turnInput.runId,
+                messageId,
+                status: "pending",
+              } satisfies CodexSteerUpdate;
+              // The user message can arrive before the turn/steer response.
+              if (pendingSteers) {
+                pendingSteers.set(messageId, pending);
+                yield* ops.emitProviderEvent(pending);
+              }
               yield* client
                 .request("turn/steer", {
+                  ...(pendingSteers ? { clientUserMessageId: messageId } : {}),
                   expectedTurnId: activeTurn.nativeTurnId,
                   input: [
                     ...unsentNotes.map((entry) => ({
@@ -672,7 +695,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   ],
                   threadId,
                 })
-                .pipe(ops.withAppServerDeadline("turn/steer"));
+                .pipe(
+                  Effect.onError(() => {
+                    // The caller handles a failed request. Do not also requeue it as unread.
+                    if (pendingSteers === undefined || pendingSteers.get(messageId) !== pending)
+                      return Effect.void;
+                    pendingSteers.delete(messageId);
+                    return ops.emitProviderEvent({ ...pending, status: "completed" });
+                  }),
+                  ops.withAppServerDeadline("turn/steer"),
+                );
               if (unsentNotes.length > 0) {
                 yield* Ref.update(additionalContextByThread, (current) => {
                   const next = new Map(current);

@@ -24,7 +24,11 @@ import {
   withCodexManagedFailure,
   failureResetAt,
 } from "./codexTurnOutcome.ts";
-import type { CodexMcpStartupFailure, ActiveCodexProviderRetry } from "./CodexAdapterV2.types.ts";
+import type {
+  ActiveCodexTurnContext,
+  CodexMcpStartupFailure,
+  ActiveCodexProviderRetry,
+} from "./CodexAdapterV2.types.ts";
 import {
   codexRetryTurnItem,
   codexErrorInfoCode,
@@ -509,6 +513,23 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
       }
     }).pipe(Effect.orDie, turnTerminalizationPermit.withPermits(1));
 
+  const markSteerRecorded = (
+    context: ActiveCodexTurnContext,
+    threadId: string,
+    clientId: string | null | undefined,
+  ) => {
+    if (
+      clientId == null ||
+      context.subagent !== null ||
+      context.providerThread.nativeThreadRef?.nativeId !== threadId
+    )
+      return Effect.void;
+    const steer = context.pendingSteers?.get(clientId);
+    if (steer === undefined) return Effect.void;
+    context.pendingSteers?.delete(clientId);
+    return ops.emitProviderEvent({ ...steer, status: "completed" });
+  };
+
   const onItemStarted: CodexOps["onItemStarted"] = (payload) =>
     Effect.gen(function* () {
       const context = (yield* Ref.get(activeTurns)).get(payload.turnId);
@@ -528,6 +549,7 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
 
       if (payload.item.type === "userMessage") {
         context.promptPending = false;
+        yield* markSteerRecorded(context, payload.threadId, payload.item.clientId);
         yield* ops.emitSubagentUserMessage(
           context,
           payload.item,
@@ -777,6 +799,7 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
 
       if (payload.item.type === "userMessage") {
         context.promptPending = false;
+        if (!settled) yield* markSteerRecorded(context, payload.threadId, payload.item.clientId);
         if (yield* ops.emitSubagentUserMessage(context, payload.item)) {
           return;
         }

@@ -594,6 +594,7 @@ interface CodexSessionCell {
   // Buffered events drain before the session manager drops the runtime. Refuse work meanwhile.
   retired: boolean;
   compactionKeepsAdditionalContext: boolean;
+  echoesSteerClientId: boolean;
   reportedStartupPhase: { readonly phase: string; readonly threadId: ThreadId } | undefined;
 }
 
@@ -606,6 +607,7 @@ export function makeCodexStartupContext(
   const cell: CodexSessionCell = {
     retired: false,
     compactionKeepsAdditionalContext: false,
+    echoesSteerClientId: false,
     reportedStartupPhase: undefined,
   };
   return Effect.gen(function* () {

@@ -22,6 +22,8 @@ In the **Queue Tray** above the composer you can inspect, edit, reorder, or canc
 
 **Stop** and `/stop` show **Stopping** while the request is pending. A request alone does not confirm that the provider stopped. If the request fails, Cockpit shows the error. **Force stop** can leave a shared provider process running to protect other threads.
 
+With Codex CLI 0.156.1 or later, a steer stays pending until Codex records the message. If you press **Stop** before Codex confirms delivery, the thread shows **Steer delivery not confirmed**. Check the conversation before resending.
+
 If a steer is restarting a turn, **Stop** cancels the restart and asks the original provider to stop, even if you selected a different model. If the replacement has already started, **Stop** targets that turn. When the original turn ends first, Hobotnica also asks the provider to stop any remaining background work before marking the run stopped. If the provider stops responding, you can use **Force stop**.
 
 With an empty composer, choose **Resume** to continue a stopped run without sending another message. This appears when the original provider instance supports native resume and no request is waiting for an answer. After a usage limit resets, you can also choose **Resume** beside the provider switch options. Typing or attaching a file brings back the usual send action.
