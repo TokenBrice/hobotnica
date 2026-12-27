@@ -145,6 +145,11 @@ describe("Hobotnica orchestration instructions", () => {
       state: readOnlyState,
       previousState: childState,
     });
+    for (const prompt of [parent, child, readOnly]) {
+      assert.include(prompt, "After compaction, read this thread");
+      assert.include(prompt, "`currentThreadId` from `hobotnica_thread_list`");
+      assert.include(prompt, "never transcript files");
+    }
     assert.include(readOnly, "## Hobotnica read-only access");
     assert.include(readOnly, "hobotnica_thread_read");
     assert.include(readOnly, "hobotnica_submit_output");

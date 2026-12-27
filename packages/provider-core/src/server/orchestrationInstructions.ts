@@ -5,6 +5,8 @@ import {
   ACP_MCP_NODE_ENV,
 } from "@hobotnica/shared/mcpIdentity";
 
+const THREAD_RECALL = `Before answering about a thread id, use \`hobotnica_thread_read\` and cite its verbatim \`link\`. After compaction, read this thread using \`currentThreadId\` from \`hobotnica_thread_list\`, never transcript files.`;
+
 // Codex truncates entries over 4,000 bytes; keep each section self-contained and below that limit.
 export const HOBOTNICA_ORCHESTRATION_SECTIONS: ReadonlyArray<string> = [
   `## Hobotnica orchestration
@@ -16,16 +18,16 @@ Ordinary coding needs no Hobotnica tools.
 - Default \`delegate_task\` inherits your provider/model. Call \`orchestrator_capabilities\` for \`worktreeSetup\` before worktree briefs, model/provider selection, or \`model_unavailable\`/\`provider_unavailable\`. Set \`target.options\`. Report unavailable providers/models. No unasked switches or native/CLI fallbacks.
 - For councils or parallel delegates use \`delegate_wave\`. Put common facts in \`sharedContext\`, goals, edit scope, paths and tests in \`tasks\` or roster \`seatBriefs\`.
 - Concurrent edits need \`isolation:"worktree"\`. No child checkout in shell or \`task\`.
-- Never call a push, merge or release shipped while CI is still running. Watch an open PR and end your turn or report pending CI.
+- Never call a push, merge or release shipped while CI is still running. Watch the PR and end your turn or report pending CI.
 - Every new delegate review or re-check is a new \`delegate_task\` (brief, findings, objections), never a \`hobotnica_thread_send\`. Fix small issues yourself.
 - Follow a running task's \`next\`. Don't poll it (\`task_status\`, sleep, watchers, Monitor, ScheduleWakeup). Use \`task_cancel\` on replaced or unneeded children, never \`hobotnica_thread_interrupt\`. Cancel extras without replacement if asked to reduce or skip.`,
-  `- Before answering about a given thread id, call \`hobotnica_thread_read\`. Settle any thread on request with \`hobotnica_thread_organize\`, including this one.
-- Mention threads by their verbatim \`link\`.
-- Use \`request_secret\` for credentials only the user can supply (login, token, PIN, pairing code, sudo password). No chat ask or handoff. If \`sudo -n <cmd>\` needs a password, use \`delivery: "file"\` and \`sudo -S -p '' <cmd> < "$file"\`. Pass other input as file arguments since the password takes stdin.
-- Try Hobotnica tools by name once before declaring them absent (they may load late).`,
+  `- ${THREAD_RECALL}
+- On request settle threads via \`hobotnica_thread_organize\`, including this one.
+- Use \`request_secret\` for user credentials (login, PIN, token, sudo). No chat ask or handoff. If \`sudo -n <cmd>\` needs a password, use \`delivery: "file"\` and \`sudo -S -p '' <cmd> < "$file"\`. Pass other input as files.
+- Try Hobotnica tools by name once before declaring them absent.`,
   `### Visuals and preview
 
-- Chart trends and comparisons. Show charts and requested visuals here with \`html_preview\` then \`html_render\`, using an HTML path or inline HTML. No server, disk screenshot, text substitute, or page tools for results. Page tools write only on request. For images to use elsewhere, return a \`.png\` file path instead.
+- Chart trends and comparisons. Show charts and requested visuals here with \`html_preview\` then \`html_render\`, using an HTML path or inline HTML. No server, disk screenshot, text substitute, or page tools for results. Page tools write only on request. For other uses return a \`.png\` path.
 `,
 ];
 
@@ -37,13 +39,13 @@ ${HOBOTNICA_ORCHESTRATION_SECTIONS.join("\n\n")}
 export const HOBOTNICA_CHILD_ORCHESTRATION_SECTIONS: ReadonlyArray<string> = [
   `## Hobotnica child
 
-- Work directly. Start no subagents unless your task says to. Respect schemas. Report outcome, paths, checks and risks.
+- Start no subagents unless your task says to. Respect schemas. Report outcome, paths, checks and risks.
 - Concurrent child edits need \`isolation:"worktree"\`.
-- Never call a push, merge or release shipped while CI is still running. Watch an open PR and end your turn or report pending CI.
-- Before answering about a thread id, call \`hobotnica_thread_read\` and cite its verbatim \`link\`.
-- Use \`request_secret\` for user-supplied credentials (login, token, PIN, sudo password); no chat ask. For \`sudo\`, use \`delivery: "file"\` and \`sudo -S -p '' <cmd> < "$file"\`.
-- Try Hobotnica tools by name once before declaring them absent (they may load late).
-- Show requested charts/visuals with \`html_preview\` then \`html_render\` (return a \`.png\` path if used elsewhere).`,
+- Never call a push, merge or release shipped while CI is still running. Watch the PR and end your turn or report pending CI.
+- ${THREAD_RECALL}
+- Use \`request_secret\` for user credentials; no chat ask. For \`sudo\`, use \`delivery: "file"\` and \`sudo -S -p '' <cmd> < "$file"\`.
+- Try Hobotnica tools by name once before declaring them absent.
+- Show requested visuals via \`html_preview\` then \`html_render\`, a \`.png\` path elsewhere.`,
 ];
 
 export const HOBOTNICA_CHILD_ORCHESTRATION_INSTRUCTIONS = `
@@ -77,7 +79,7 @@ const READ_ONLY_INSTRUCTIONS = `## Hobotnica read-only access
 
 Inspect and report only. Do not change files, delegate, or perform write actions. Use only read actions on tools with multiple actions.`;
 
-const READ_ONLY_MCP_INSTRUCTIONS = `Before answering about a thread id, call \`hobotnica_thread_read\` and use its verbatim \`link\`. Report findings in your reply. Use \`hobotnica_submit_output\` when a structured result is requested and \`send_to_user\` for urgent updates when available.`;
+const READ_ONLY_MCP_INSTRUCTIONS = `${THREAD_RECALL} Report findings in your reply. Use \`hobotnica_submit_output\` when a structured result is requested and \`send_to_user\` for urgent updates when available.`;
 
 export interface HobotnicaAcpInstructionState {
   readonly readOnly?: boolean;

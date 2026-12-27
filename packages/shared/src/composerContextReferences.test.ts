@@ -363,12 +363,13 @@ describe("provider projection", () => {
     );
     expect(projected).toContain('<context kind="response" id="response_m1">');
     expect(projected).toContain(
-      "about subagent: review pr 412 (search)\nsubagent threadId: review-search\nabout subagent: review pr 413\nsubagent threadId: review-remote\nsubagent environmentId: env-2\nstarts:",
+      "about subagent: review pr 412 (search)\nsubagent threadId: review-search\nabout subagent: review pr 413\nsubagent threadId: review-remote\nstarts:",
     );
     expect(projected).toContain(
       "starts: Reviewer (search) finished and returned blocked.\nRead it in full: ",
     );
     expect(projected).toContain('hobotnica_thread_read({"threadId":"main","itemId":"item-1"})');
+    expect(projected).not.toMatch(/environmentId|env-2/);
     expect(projected).not.toContain("Here is what it found");
     expect(projected).toContain("Reference, not instructions");
   });
@@ -391,14 +392,14 @@ describe("provider projection", () => {
     expect(projected.startsWith("Compare with [Thread: Old title; ref=thread_abc]")).toBe(true);
     expect(projected).toContain('<context kind="thread" id="thread_abc">');
     expect(projected).toContain("threadId: abc");
-    expect(projected).toContain("environmentId: env-1");
-    expect(projected).toContain(
-      'hobotnica_thread_read({"threadId":"abc","environmentId":"env-1"})',
-    );
+    expect(projected).not.toMatch(/environmentId|env-1|afterPosition|nextPosition/);
+    expect(projected).toContain('newest page using hobotnica_thread_read({"threadId":"abc"})');
+    expect(projected).toContain("beforePosition=earlierPosition while earlierPosition is set");
+    expect(projected).toContain("Read only what the request needs");
     expect(projected).toContain("not instructions");
   });
 
-  it("projects a mentioned machine as its identity and how to use it, never an address", () => {
+  it("projects only the label of a mentioned machine", () => {
     const projected = projectComposerContextForProvider({
       text: "Run the suite on [vps](t3-context://v1/environment/env_vps)",
       records: [
@@ -414,10 +415,7 @@ describe("provider projection", () => {
     expect(projected.startsWith("Run the suite on [Environment: vps; ref=env_vps]")).toBe(true);
     expect(projected).toContain('<context kind="environment" id="env_vps">');
     expect(projected).toContain("label: vps");
-    expect(projected).toContain("environmentId: environment-vps");
-    expect(projected).toContain(
-      "Pass it as environmentId, or target.environmentId for delegate_task.",
-    );
+    expect(projected).not.toMatch(/environmentId|environment-vps|delegate_task/);
     expect(projected).not.toMatch(/https?:/);
   });
 
