@@ -653,7 +653,7 @@ export function makeAcpSessionUpdateOps(ctx: AcpSessionContext) {
           rawNotification.update.sessionUpdate === "compaction_update" &&
           rawNotification.update.status === "completed"
         ) {
-          yield* ctx.ops.markSessionCompacted(
+          yield* ctx.ops.reportSessionCompacted(
             rawNotification.sessionId,
             rawNotification.update.compactionId,
           );

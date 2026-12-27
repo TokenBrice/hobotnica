@@ -18,7 +18,13 @@ import {
   type AcpAppContextEntry,
   mergeAcpAppContext,
 } from "./acpAdapterHelpers.ts";
-import type { AcpOps, AcpSessionContext, ActiveAcpTurn } from "./acpSession.ts";
+import { acpInstructionDigest, instructionStateDigest } from "./acpInstructionDelivery.ts";
+import type {
+  AcpDeliveredInstructions,
+  AcpOps,
+  AcpSessionContext,
+  ActiveAcpTurn,
+} from "./acpSession.ts";
 import { imageMimeTypeFromBytes } from "./imageMimeType.ts";
 
 export function makeAcpCompactionOps(ctx: AcpSessionContext) {
@@ -57,13 +63,16 @@ export function makeAcpCompactionOps(ctx: AcpSessionContext) {
 
 export function makeAcpPromptPartsOps(ctx: AcpSessionContext) {
   const { host, driver, fileSystem, flavor, mcpSessions, pooled, isWindows } = ctx.adapter;
-  const {
-    activeSessionSetup,
-    promptInstructionStates,
-    compactionMarkers,
-    deliveredAppContext,
-    promptRuntimeInstructions,
-  } = ctx.state;
+  const { activeSessionSetup, deliveredInstructions, compactionMarkers, deliveredAppContext } =
+    ctx.state;
+
+  let hashedRuntimeInstructions = { text: "", digest: "" };
+  const runtimeInstructionDigest = (text: string) => {
+    if (hashedRuntimeInstructions.text !== text) {
+      hashedRuntimeInstructions = { text, digest: acpInstructionDigest(text) };
+    }
+    return hashedRuntimeInstructions.digest;
+  };
 
   const imageAttachmentBlocks = Effect.fnUntraced(function* (
     attachments: ReadonlyArray<ChatAttachment>,
@@ -171,7 +180,12 @@ export function makeAcpPromptPartsOps(ctx: AcpSessionContext) {
     );
     // Read delivery state after the awaits above, so a compaction that lands
     // while the prompt is prepared still resends the notes in this prompt.
-    const previousInstructionState = (yield* Ref.get(promptInstructionStates)).get(sessionId);
+    yield* ctx.ops.restoreDeliveredInstructions(sessionId, turnInput.providerThread);
+    const delivered = (yield* Ref.get(deliveredInstructions)).get(sessionId);
+    const instructionsDigest = instructionStateDigest(instructionState);
+    const hasInstructions =
+      delivered?.instructions?.landed === true &&
+      delivered.instructions.digest === instructionsDigest;
     const compactionMarker = (yield* Ref.get(compactionMarkers)).get(sessionId);
     const deliveredContext = (yield* Ref.get(deliveredAppContext)).get(sessionId);
     const appContextEntries = unsentAcpAppContext(
@@ -184,9 +198,9 @@ export function makeAcpPromptPartsOps(ctx: AcpSessionContext) {
       : hobotnicaAcpPromptWithInstructions({
           prompt: messageText,
           state: instructionState,
-          ...(previousInstructionState === undefined || compactionMarker !== undefined
+          ...(!hasInstructions || compactionMarker !== undefined
             ? {}
-            : { previousState: previousInstructionState }),
+            : { previousState: instructionState }),
         });
     const baseRuntimeInfoInput = {
       harness: flavor.runtimeHarness ?? driver,
@@ -229,11 +243,13 @@ export function makeAcpPromptPartsOps(ctx: AcpSessionContext) {
     const runtimeInstructions = appendNativeRules
       ? `${runtimeInfo}\n\n${nativeRules.text}`
       : runtimeInfo;
+    const runtimeInstructionsDigest = runtimeInstructionDigest(steadyRuntimeInstructions);
     // The agent keeps its own history, so resend only after compaction or when the steady text changes.
     const sendRuntimeInstructions =
       !isNativeSlashCommand &&
       (compactionMarker !== undefined ||
-        (yield* Ref.get(promptRuntimeInstructions)).get(sessionId) !== steadyRuntimeInstructions);
+        delivered?.runtimeInstructions?.landed !== true ||
+        delivered.runtimeInstructions.digest !== runtimeInstructionsDigest);
     const promptText = flavor.buildAttachmentPrompt ? text.trim() : text;
     const prompt: Array<EffectAcpSchema.ContentBlock> =
       promptText.length > 0 ? [{ type: "text", text: promptText }] : [];
@@ -255,10 +271,20 @@ export function makeAcpPromptPartsOps(ctx: AcpSessionContext) {
     if (sendRuntimeInstructions) {
       prompt.push({ type: "text", text: runtimeInstructions });
     }
+    const sentInstructions: AcpDeliveredInstructions = {
+      ...(text === messageText
+        ? {}
+        : { instructions: { digest: instructionsDigest, landed: false } }),
+      ...(sendRuntimeInstructions
+        ? { runtimeInstructions: { digest: runtimeInstructionsDigest, landed: false } }
+        : {}),
+    };
+    yield* Ref.update(deliveredInstructions, (current) =>
+      new Map(current).set(sessionId, { ...current.get(sessionId), ...sentInstructions }),
+    );
     return {
       prompt,
-      instructionState: text === messageText ? undefined : instructionState,
-      runtimeInstructions: sendRuntimeInstructions ? steadyRuntimeInstructions : undefined,
+      sentInstructions,
       appContextEntries,
       compactionMarker,
     };

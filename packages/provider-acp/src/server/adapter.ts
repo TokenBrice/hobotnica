@@ -31,6 +31,7 @@ import {
   makeAcpSessionSetupOps,
   makeAcpSessionConfigurationOps,
 } from "./acpSessionConfiguration.ts";
+import { makeAcpInstructionDeliveryOps } from "./acpInstructionDelivery.ts";
 import { makeAcpCompactionOps, makeAcpPromptPartsOps } from "./acpPromptParts.ts";
 import { makeAcpRuntimeGenerationOps } from "./acpRuntimeGeneration.ts";
 import {
@@ -152,6 +153,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         ctx.register(makeAcpSubagentExtractionOps(ctx));
         ctx.register(makeAcpSessionSetupOps(ctx));
         ctx.register(makeAcpCompactionOps(ctx));
+        ctx.register(makeAcpInstructionDeliveryOps(ctx));
         ctx.register(makeAcpRuntimeGenerationOps(ctx));
         ctx.register(makeAcpBackgroundTrackingOps(ctx));
         ctx.register(makeAcpSessionProjectionOps(ctx));

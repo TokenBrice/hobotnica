@@ -35,8 +35,7 @@ export function makeAcpRuntimeLifecycleOps(ctx: AcpSessionContext) {
     activeSessionId,
     activeSelection,
     activeInteractionMode,
-    promptInstructionStates,
-    promptRuntimeInstructions,
+    deliveredInstructions,
     deliveredAppContext,
     compactionMarkers,
     completedCompactionIds,
@@ -412,8 +411,7 @@ export function makeAcpRuntimeLifecycleOps(ctx: AcpSessionContext) {
     yield* ctx.ops.setActiveSessionSetup(candidate);
     yield* Ref.set(activeSelection, null);
     yield* Ref.set(activeInteractionMode, null);
-    yield* Ref.set(promptInstructionStates, new Map());
-    yield* Ref.set(promptRuntimeInstructions, new Map());
+    yield* Ref.set(deliveredInstructions, new Map());
     yield* Ref.set(deliveredAppContext, new Map());
     yield* Ref.set(compactionMarkers, new Map());
     yield* Ref.set(completedCompactionIds, new Set());
@@ -458,8 +456,7 @@ export function makeAcpRuntimeLifecycleOps(ctx: AcpSessionContext) {
     yield* Ref.set(activeSelection, null);
     yield* Ref.set(activeInteractionMode, null);
     // A failed prompt may have been dropped, so the fresh runtime sends T3's notes again.
-    yield* Ref.set(promptInstructionStates, new Map());
-    yield* Ref.set(promptRuntimeInstructions, new Map());
+    yield* Ref.set(deliveredInstructions, new Map());
     yield* Ref.set(deliveredAppContext, new Map());
     yield* Ref.set(compactionMarkers, new Map());
     yield* Ref.set(completedCompactionIds, new Set());

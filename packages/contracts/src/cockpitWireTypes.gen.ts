@@ -1860,12 +1860,12 @@ export interface WireOrchestrationV2RunAttempt {
   readonly completedAt: string | null;
   readonly rootNodeId: string;
   readonly attemptOrdinal: number;
+  readonly nativeThreadId?: string;
   readonly quotaSelectionRevision?: string;
   readonly startedModes?: {
     readonly runtimeMode: WireRuntimeMode;
     readonly interactionMode: WireProviderInteractionMode;
   };
-  readonly nativeThreadId?: string;
   readonly quotaPolicyAtStart?: string;
 }
 
@@ -2209,6 +2209,11 @@ export interface WireOrchestrationV2ProviderThreadNativeMetadata {
   };
   readonly claudeDeliveredAppContext?: {
     readonly [key: string]: string;
+  };
+  readonly deliveredInstructions?: {
+    readonly nativeThreadId: string;
+    readonly instructions?: string;
+    readonly runtimeInstructions?: string;
   };
 }
 

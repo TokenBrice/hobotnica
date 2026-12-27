@@ -1,0 +1,278 @@
+import { assert, describe, it } from "@effect/vitest";
+import {
+  type OrchestrationV2ProviderThread,
+  ProviderInstanceId,
+  ProviderSessionId,
+  ThreadId,
+} from "@hobotnica/contracts";
+import {
+  type AcpAdapterV2ExtensionContext,
+  AcpProviderCapabilitiesV2,
+  makeAcpAdapterV2,
+} from "@hobotnica/provider-acp/server/adapter";
+import type * as AcpSessionRuntime from "@hobotnica/provider-acp/server/AcpSessionRuntime";
+import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
+import { resolveSelfInvocation } from "@hobotnica/shared/nodeRuntime";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Queue from "effect/Queue";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import {
+  ACP_TEST_DRIVER,
+  bundledMockAgentPath,
+  layerTest,
+  makeMockRuntime,
+  makeTurnInput,
+  openAcpTestSession,
+  useBundledAcpAgents,
+} from "./AcpAdapterV2.testkit.ts";
+
+type Runtime = AcpSessionRuntime.AcpSessionRuntime["Service"];
+type StopReason = Effect.Success<ReturnType<Runtime["prompt"]>>["stopReason"];
+
+const SESSION_ID = "mock-session-1";
+const INSTRUCTIONS = "<hobotnica_instructions>";
+const RUNTIME_INFO = "<runtime_info>";
+const DEFAULT_MODE = "Hobotnica interaction mode: Default";
+const PLAN_MODE = "Hobotnica interaction mode: Plan";
+
+/** Opens a session over the mock agent; the test answers every prompt itself. */
+const open = Effect.fnUntraced(function* (input: {
+  readonly stored?: OrchestrationV2ProviderThread;
+  readonly onPrompt?: (
+    ordinal: number,
+    extension: AcpAdapterV2ExtensionContext,
+  ) => Effect.Effect<StopReason>;
+  readonly afterPromptWireSettled?: () => Effect.Effect<void>;
+}) {
+  const instanceId = ProviderInstanceId.make("acp-test-instruction-delivery");
+  const threadId = ThreadId.make("thread-acp-instruction-delivery");
+  const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+  const prompts: Array<string> = [];
+  let sessionUpdate: Parameters<Runtime["handleSessionUpdate"]>[0] = () => Effect.void;
+  let extension: AcpAdapterV2ExtensionContext | undefined;
+  const adapter = yield* makeAcpAdapterV2({
+    instanceId,
+    selfInvocation: yield* resolveSelfInvocation(),
+    flavor: {
+      driver: ACP_TEST_DRIVER,
+      capabilities: AcpProviderCapabilitiesV2,
+      registerExtensions: (context) =>
+        Effect.sync(() => {
+          extension = context;
+        }),
+      makeRuntime: makeMockRuntime({
+        childProcessSpawner,
+        mockAgentPath: yield* bundledMockAgentPath,
+        wrapRuntime: (runtime) => ({
+          ...runtime,
+          handleSessionUpdate: (handler) =>
+            Effect.sync(() => {
+              sessionUpdate = handler;
+            }).pipe(Effect.andThen(runtime.handleSessionUpdate(handler))),
+          prompt: (payload, options) =>
+            Effect.gen(function* () {
+              prompts.push(
+                payload.prompt
+                  .flatMap((block) => (block.type === "text" ? [block.text] : []))
+                  .join("\n"),
+              );
+              if (options?.dispatched !== undefined) {
+                yield* Deferred.succeed(options.dispatched, undefined);
+              }
+              const stopReason =
+                input.onPrompt === undefined
+                  ? ("end_turn" as const)
+                  : yield* input.onPrompt(prompts.length, extension!);
+              return { stopReason };
+            }),
+        }),
+      }),
+    },
+    ...(input.afterPromptWireSettled === undefined
+      ? {}
+      : { testHooks: { afterPromptWireSettled: input.afterPromptWireSettled } }),
+  });
+  const { stored } = input;
+  const { runtime, providerThread, modelSelection, runtimePolicy } = yield* openAcpTestSession(
+    adapter,
+    {
+      threadId,
+      providerSessionId: ProviderSessionId.make("provider-session-acp-instruction-delivery"),
+      events,
+      ...(stored === undefined ? {} : { initialNativeThreadId: SESSION_ID }),
+    },
+  );
+  let current =
+    stored === undefined
+      ? providerThread
+      : yield* runtime.resumeThread({ providerThread: stored, modelSelection, runtimePolicy });
+  const until = Effect.fnUntraced(function* (
+    matches: (event: ProviderAdapter.ProviderAdapterV2Event) => boolean,
+  ) {
+    while (true) {
+      const event = yield* Queue.take(events);
+      if (event.type === "provider_thread.updated") current = event.providerThread;
+      if (matches(event)) return;
+    }
+  });
+  return {
+    current: () => current,
+    delivered: () => current.nativeMetadata?.deliveredInstructions,
+    /** Runs a turn to its end and returns the prompt the agent got. */
+    turn: Effect.fnUntraced(function* (
+      ordinal: number,
+      messageText: string,
+      interactionMode: "default" | "plan" = "default",
+    ) {
+      yield* runtime.startTurn(
+        makeTurnInput({
+          threadId,
+          providerThread: current,
+          instanceId,
+          runtimePolicy: { ...runtimePolicy, interactionMode },
+          now: yield* DateTime.now,
+          ordinal,
+          messageText,
+        }),
+      );
+      yield* until((event) => event.type === "turn.terminal");
+      return prompts.at(-1) ?? "";
+    }),
+    untilSessionReport: until(
+      (event) => event.type === "provider_thread.updated" && event.sessionScoped === true,
+    ),
+    compactWhileIdle: (compactionId: string) =>
+      Effect.suspend(() =>
+        sessionUpdate({
+          sessionId: SESSION_ID,
+          update: { sessionUpdate: "compaction_update", compactionId, status: "completed" },
+        }),
+      ),
+  };
+});
+
+/** One thread's stored record after its first turn, from a process that is gone. */
+const storedAfterFirstTurn = Effect.gen(function* () {
+  const first = yield* open({});
+  const prompt = yield* first.turn(1, "Say hi");
+  assert.include(prompt, INSTRUCTIONS);
+  assert.include(prompt, RUNTIME_INFO);
+  return first.current();
+}).pipe(Effect.scoped);
+
+describe("AcpAdapterV2 instruction delivery", () => {
+  useBundledAcpAgents();
+
+  it.effect("does not resend delivered instructions when the native session is reopened", () =>
+    Effect.gen(function* () {
+      const stored = yield* storedAfterFirstTurn;
+      const record = stored.nativeMetadata?.deliveredInstructions;
+      assert.equal(record?.nativeThreadId, SESSION_ID);
+      // The stored record is two digests, never the text itself.
+      assert.match(record?.instructions ?? "", /^[\w-]{43}$/);
+      assert.match(record?.runtimeInstructions ?? "", /^[\w-]{43}$/);
+
+      const reopened = yield* open({ stored });
+      assert.equal(yield* reopened.turn(2, "Say bye"), "Say bye");
+      assert.deepEqual(reopened.delivered(), record);
+      // A changed mode still reaches the agent, and replaces the record.
+      const planned = yield* reopened.turn(3, "Plan it", "plan");
+      assert.include(planned, PLAN_MODE);
+      assert.notInclude(planned, RUNTIME_INFO);
+      assert.notEqual(reopened.delivered()?.instructions, record?.instructions);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("resends instructions a reopened session lost before its first prompt", () =>
+    Effect.gen(function* () {
+      const stored = yield* storedAfterFirstTurn;
+      const compacted = yield* Effect.gen(function* () {
+        const idle = yield* open({ stored });
+        assert.isDefined(idle.delivered());
+        yield* idle.compactWhileIdle("compact-idle");
+        yield* idle.untilSessionReport;
+        return idle.current();
+      }).pipe(Effect.scoped);
+      assert.isUndefined(compacted.nativeMetadata?.deliveredInstructions);
+
+      const reopened = yield* open({ stored: compacted });
+      const resent = yield* reopened.turn(2, "Go on");
+      assert.include(resent, INSTRUCTIONS);
+      assert.include(resent, RUNTIME_INFO);
+      assert.isDefined(reopened.delivered());
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("ignores a record that belongs to another native session", () =>
+    Effect.gen(function* () {
+      const stored = yield* storedAfterFirstTurn;
+      const reopened = yield* open({
+        stored: {
+          ...stored,
+          nativeMetadata: {
+            ...stored.nativeMetadata,
+            deliveredInstructions: {
+              ...stored.nativeMetadata?.deliveredInstructions,
+              nativeThreadId: "another-session",
+            },
+          },
+        },
+      });
+      assert.isUndefined(reopened.delivered());
+      assert.include(yield* reopened.turn(2, "Go on"), INSTRUCTIONS);
+      assert.equal(reopened.delivered()?.nativeThreadId, SESSION_ID);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  /** The agent goes idle, which settles the turn, before it answers `session/prompt`. */
+  const settleBefore =
+    (replies: ReadonlyArray<Deferred.Deferred<StopReason>>) =>
+    (ordinal: number, extension: AcpAdapterV2ExtensionContext) =>
+      Effect.gen(function* () {
+        const reply = replies[ordinal - 1];
+        if (reply === undefined) return "end_turn" as const;
+        yield* extension.reportForegroundWork({ sessionId: SESSION_ID, state: "running" });
+        yield* extension.reportForegroundWork({ sessionId: SESSION_ID, state: "idle" });
+        return yield* Deferred.await(reply);
+      });
+
+  it.effect("a late reply cannot replace a newer turn's delivered instructions", () =>
+    Effect.gen(function* () {
+      const replies = [yield* Deferred.make<StopReason>(), yield* Deferred.make<StopReason>()];
+      const settled = yield* Queue.unbounded<void>();
+      const acp = yield* open({
+        onPrompt: settleBefore(replies),
+        afterPromptWireSettled: () => Queue.offer(settled, undefined).pipe(Effect.asVoid),
+      });
+      assert.include(yield* acp.turn(1, "one"), DEFAULT_MODE);
+      assert.include(yield* acp.turn(2, "two", "plan"), PLAN_MODE);
+      const record = acp.delivered();
+      assert.isDefined(record?.instructions);
+
+      for (const reply of replies.toReversed()) {
+        yield* Deferred.succeed(reply, "end_turn");
+        yield* Queue.take(settled);
+      }
+      assert.equal(yield* acp.turn(3, "three", "plan"), "three");
+      assert.deepEqual(acp.delivered(), record);
+      assert.include(yield* acp.turn(4, "four"), DEFAULT_MODE);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("drops the record when a settled turn's prompt is refused after all", () =>
+    Effect.gen(function* () {
+      const reply = yield* Deferred.make<StopReason>();
+      const acp = yield* open({ onPrompt: settleBefore([reply]) });
+      yield* acp.turn(1, "one");
+      assert.isDefined(acp.delivered());
+
+      yield* Deferred.succeed(reply, "refusal");
+      yield* acp.untilSessionReport;
+      assert.isUndefined(acp.delivered());
+      assert.include(yield* acp.turn(2, "two"), INSTRUCTIONS);
+    }).pipe(Effect.provide(layerTest)),
+  );
+});

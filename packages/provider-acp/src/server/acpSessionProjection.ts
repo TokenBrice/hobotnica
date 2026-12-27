@@ -69,7 +69,14 @@ export function makeAcpSessionProjectionOps(ctx: AcpSessionContext) {
     activeTurn,
   } = ctx.state;
 
-  const emitProviderEvent = (event: ProviderAdapter.ProviderAdapterV2Event) => events.offer(event);
+  const emitProviderEvent = (event: ProviderAdapter.ProviderAdapterV2Event) =>
+    Effect.suspend(() =>
+      events.offer(
+        event.type === "provider_thread.updated"
+          ? { ...event, providerThread: ctx.ops.withDeliveredInstructions(event.providerThread) }
+          : event,
+      ),
+    );
   const withModelContextWindow = Effect.fnUntraced(function* (
     sessionId: string,
     usage: ThreadTokenUsageSnapshot,

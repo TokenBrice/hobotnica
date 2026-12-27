@@ -33,6 +33,7 @@ import {
   nativeThreadId,
 } from "./acpAdapterHelpers.ts";
 import type { PromptOutcomeCheck } from "./acpAdapter.types.ts";
+import { confirmInstructions } from "./acpInstructionDelivery.ts";
 import {
   acpIsProviderContinuationMessage,
   acpIsAppOwnedWakeTurn,
@@ -160,8 +161,6 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
   const { input } = ctx;
   const { flavor, options, driver, host } = ctx.adapter;
   const {
-    promptInstructionStates,
-    promptRuntimeInstructions,
     compactionMarkers,
     runtimeRestartRequired,
     sessionScope,
@@ -261,18 +260,7 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
                 result.stopReason !== "error"
               ) {
                 const promptParts = settle.promptParts;
-                yield* Ref.update(promptInstructionStates, (current) => {
-                  if (promptParts?.instructionState === undefined) return current;
-                  const updated = new Map(current);
-                  updated.set(context.nativeThreadId, promptParts.instructionState);
-                  return updated;
-                });
-                yield* Ref.update(promptRuntimeInstructions, (current) => {
-                  if (promptParts?.runtimeInstructions === undefined) return current;
-                  const updated = new Map(current);
-                  updated.set(context.nativeThreadId, promptParts.runtimeInstructions);
-                  return updated;
-                });
+                confirmInstructions(promptParts?.sentInstructions);
                 if (
                   !context.interrupted &&
                   !(context.finalized && context.finalizedStatus !== "completed")
@@ -288,19 +276,31 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
                 } else {
                   rollbackOfferedAppContext();
                 }
-                yield* Ref.update(compactionMarkers, (current) => {
-                  if (promptParts?.instructionState === undefined) return current;
-                  const observedMarker = promptParts.compactionMarker;
-                  if (
-                    observedMarker === undefined ||
-                    current.get(context.nativeThreadId) !== observedMarker
-                  )
-                    return current;
-                  const updated = new Map(current);
-                  updated.delete(context.nativeThreadId);
-                  return updated;
-                });
+                const remindedAfterCompaction = yield* Ref.modify(
+                  compactionMarkers,
+                  (current): [boolean, Map<string, symbol>] => {
+                    const observedMarker = promptParts?.compactionMarker;
+                    if (
+                      promptParts?.sentInstructions.instructions === undefined ||
+                      observedMarker === undefined ||
+                      current.get(context.nativeThreadId) !== observedMarker
+                    )
+                      return [false, current];
+                    const updated = new Map(current);
+                    updated.delete(context.nativeThreadId);
+                    return [true, updated];
+                  },
+                );
+                // The settled turn's closing snapshot still counted the instructions as lost.
+                if (
+                  remindedAfterCompaction &&
+                  context.finalized &&
+                  (yield* Ref.get(activeTurn))?.finalized !== false
+                ) {
+                  yield* ctx.ops.publishProviderThreadState(context.nativeThreadId, null);
+                }
               } else {
+                if (settle.promptParts !== null) yield* ctx.ops.rejectOpeningInstructions(context);
                 rollbackOfferedAppContext();
               }
               if (context.finalized || superseded()) return;
@@ -702,6 +702,7 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
         awaitingPromptAdmission: false,
         foregroundIdle: yield* Deferred.make<void>(),
         promptSequence: 0,
+        openingInstructions: promptParts?.sentInstructions,
         outcomeResumed: false,
         turnOutcomeCheck: undefined,
         promptSentAt: null,

@@ -256,13 +256,17 @@ export function makeAcpSessionOperations(
               yield* Ref.set(activeSelection, nextSelection);
               yield* Ref.set(activeInteractionMode, nextRuntimePolicy.interactionMode);
             }
+            yield* ctx.ops.restoreDeliveredInstructions(sessionId, threadInput.providerThread);
             const now = yield* DateTime.now;
-            return {
+            // The load itself can report a compaction, so the record may already be lost.
+            const resumed = ctx.ops.withDeliveredInstructions({
               ...threadInput.providerThread,
               providerSessionId: input.providerSessionId,
               status: "idle" as const,
               updatedAt: now,
-            };
+            });
+            ctx.cell.resumedProviderThread = resumed;
+            return resumed;
           }),
         );
       },

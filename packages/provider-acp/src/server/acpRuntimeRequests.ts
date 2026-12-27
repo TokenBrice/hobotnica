@@ -901,7 +901,7 @@ export function makeAcpRuntimeHandlerOps(ctx: AcpSessionContext) {
           ctx.ops
             .runRuntimeCallbackAtGeneration(
               handlerGeneration,
-              ctx.ops.markSessionCompacted(sessionId),
+              ctx.ops.reportSessionCompacted(sessionId),
             )
             .pipe(Effect.asVoid),
         reportForegroundWork: (notice) =>

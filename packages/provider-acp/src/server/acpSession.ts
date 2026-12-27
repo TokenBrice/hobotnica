@@ -51,7 +51,6 @@ import {
 } from "./runtimeModel.ts";
 import type * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
 import { makeAcpEventQueue } from "./acpEventQueue.ts";
-import type { HobotnicaAcpInstructionState } from "@hobotnica/provider-core/server/orchestrationInstructions";
 import type * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import type { BackgroundWorkReport } from "@hobotnica/provider-core/server/notification";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
@@ -102,6 +101,17 @@ export const ACP_TEXT_TAIL_MAX_CHARS = 1_024;
 export interface AcpNativeBuildConfiguration {
   readonly modeId?: string;
   readonly configOptions: ReadonlyArray<{ readonly id: string; readonly value: string }>;
+}
+
+/** One prompt's copy of an instruction block. The latest prompt to carry a block owns its record. */
+interface AcpInstructionDelivery {
+  readonly digest: string;
+  landed: boolean;
+}
+
+export interface AcpDeliveredInstructions {
+  readonly instructions?: AcpInstructionDelivery;
+  readonly runtimeInstructions?: AcpInstructionDelivery;
 }
 
 export interface ActiveAcpTurn {
@@ -203,6 +213,8 @@ export interface ActiveAcpTurn {
   foregroundIdle: Deferred.Deferred<void>;
   /** Counts the turn's prompts; only the latest one settles the turn. */
   promptSequence: number;
+  /** What the opening prompt carried, until the agent rejects that prompt. */
+  openingInstructions: AcpDeliveredInstructions | undefined;
   /** The turn already resent a prompt after a resumable outcome failure. */
   outcomeResumed: boolean;
   turnOutcomeCheck: PromptOutcomeCheck | undefined;
@@ -326,8 +338,7 @@ type AcpTerminalTurnStatus = NonNullable<ActiveAcpTurn["finalizedStatus"]>;
 
 export interface AcpPromptParts {
   readonly prompt: Array<EffectAcpSchema.ContentBlock>;
-  readonly instructionState: Required<HobotnicaAcpInstructionState> | undefined;
-  readonly runtimeInstructions: string | undefined;
+  readonly sentInstructions: AcpDeliveredInstructions;
   readonly appContextEntries: ReadonlyArray<AcpAppContextEntry>;
   readonly compactionMarker: symbol | undefined;
 }
@@ -363,6 +374,20 @@ export interface AcpOps {
     sessionId: string,
     compactionId?: string | undefined,
   ) => Effect.Effect<void>;
+  /** Marks the compaction and stores the lost instructions: no turn may follow to store them. */
+  readonly reportSessionCompacted: (
+    sessionId: string,
+    compactionId?: string | undefined,
+  ) => Effect.Effect<void>;
+  readonly restoreDeliveredInstructions: (
+    sessionId: string,
+    providerThread: OrchestrationV2ProviderThread,
+  ) => Effect.Effect<void>;
+  /** Overlays the live delivery record, so a reopened session knows what its history holds. */
+  readonly withDeliveredInstructions: (
+    providerThread: OrchestrationV2ProviderThread,
+  ) => OrchestrationV2ProviderThread;
+  readonly rejectOpeningInstructions: (context: ActiveAcpTurn) => Effect.Effect<void>;
   readonly allocateRuntimeCallbackGeneration: Effect.Effect<number>;
   readonly advanceRuntimeCallbackGeneration: Effect.Effect<number>;
   readonly awaitRuntimeTeardown: () => Effect.Effect<
@@ -781,6 +806,8 @@ export interface AcpOps {
 
 class AcpSessionCell {
   itemIdentityVersion: 2 | undefined;
+  // A compaction before the first prompt has no published thread to update.
+  resumedProviderThread: OrchestrationV2ProviderThread | undefined;
   latestRuntimePolicy!: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
   postSettleContinuationEnabled = false;
   defersFinalizeForBackgroundWork = false;
@@ -879,8 +906,9 @@ function* allocateAcpSessionState(
   const configuredRuntimeMode = yield* Ref.make<
     ProviderAdapter.ProviderAdapterV2RuntimePolicy["runtimeMode"] | null
   >(null);
-  const promptInstructionStates = yield* Ref.make(new Map<string, HobotnicaAcpInstructionState>());
-  const promptRuntimeInstructions = yield* Ref.make(new Map<string, string>());
+  const deliveredInstructions = yield* Ref.make(new Map<string, AcpDeliveredInstructions>());
+  // Sessions whose persisted record was read. After that only this adapter's own record counts.
+  const restoredInstructionSessions = new Set<string>();
   const deliveredAppContext = yield* Ref.make(new Map<string, ReadonlyMap<string, string>>());
   // Unique markers keep delayed prompt completions from clearing later compactions.
   const compactionMarkers = yield* Ref.make(new Map<string, symbol>());
@@ -1036,8 +1064,8 @@ function* allocateAcpSessionState(
     nativeBuildConfigurationBySessionId,
     lateSessionSetup,
     nextElicitationOrdinal,
-    promptInstructionStates,
-    promptRuntimeInstructions,
+    deliveredInstructions,
+    restoredInstructionSessions,
     noWakeReports,
     configuredModes,
     compactsContext,

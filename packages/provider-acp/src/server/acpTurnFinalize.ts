@@ -24,6 +24,7 @@ import {
   acpPostSettleContinuationOfferEvidence,
   acpCompletedTurnShouldTerminalizeTool,
 } from "./acpPostSettle.ts";
+import { confirmInstructions } from "./acpInstructionDelivery.ts";
 import type { AcpOps, AcpSessionContext, ActiveAcpTurn } from "./acpSession.ts";
 import { acpSubagentHasPendingBackgroundWork } from "./acpSubagents.ts";
 
@@ -212,6 +213,8 @@ export function makeAcpTurnFinalizeOps(ctx: AcpSessionContext) {
     if (context.finalized) return;
     ctx.cell.runtime.flushPromptUsage?.();
     const settledStatus = context.interrupted ? "interrupted" : status;
+    // Some agents answer the prompt only after the turn settles; a completed turn read it.
+    if (settledStatus === "completed") confirmInstructions(context.openingInstructions);
     const threadDisposition = options?.threadDisposition ?? "reusable";
     context.finalizedStatus = settledStatus;
     context.finalized = true;
