@@ -1363,6 +1363,10 @@ export const makeMessageDispatch = (ctx: MessageDispatchDeps) => {
         lastRunOrdinal: null,
         handoffIds: [],
         forkedFrom: null,
+        pendingBackgroundTasks: [],
+        contextUsage: null,
+        nativeMetadata: null,
+        goal: null,
         createdAt: now,
         updatedAt: now,
       };

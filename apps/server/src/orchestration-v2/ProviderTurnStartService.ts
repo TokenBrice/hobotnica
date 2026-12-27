@@ -828,6 +828,10 @@ export const layer: Layer.Layer<
       const [pendingBackgroundTasks] = runningWrite.storedEvents.flatMap(({ event }) =>
         event.type === "provider-thread.updated" ? [event.payload.pendingBackgroundTasks] : [],
       );
+      const committedProviderThread: OrchestrationV2ProviderThread =
+        pendingBackgroundTasks === undefined
+          ? runningProviderThread
+          : { ...runningProviderThread, pendingBackgroundTasks };
       // Delegated (app_owned) children run their own runs; routing them here ingests their items twice.
       const routableSubagents = projection.subagents.filter(
         (subagent) =>
@@ -854,7 +858,7 @@ export const layer: Layer.Layer<
         handoffContext,
         retryHandoff,
         carriesPendingContext,
-        runningProviderThread,
+        runningProviderThread: committedProviderThread,
         runningAttempt,
       });
       return runExecution.startRootRun({
@@ -865,7 +869,7 @@ export const layer: Layer.Layer<
         run: runningRun,
         rootNode: runningRootNode,
         checkpointScope,
-        providerThread: { ...runningProviderThread, pendingBackgroundTasks },
+        providerThread: committedProviderThread,
         attempt: runningAttempt,
         attemptId: attempt.id,
         loadInheritedBackgroundTurnItems: runControls.loadInheritedBackgroundTurnItems,

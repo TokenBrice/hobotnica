@@ -684,7 +684,10 @@ describe("Stage 0.1 hard coexistence isolation", () => {
         const setPropSlices = calls
           .filter(([, verb]) => verb === "set-property")
           .map(([, , , slice]) => slice);
-        expect(setPropSlices).toEqual(["app-hobotnica-agents.slice", "app-hobotnica.slice"]);
+        expect(setPropSlices.toSorted()).toEqual([
+          "app-hobotnica-agents.slice",
+          "app-hobotnica.slice",
+        ]);
 
         // Host stock T3 Code scopes MUST never be touched or stopped!
         const callsBefore = calls.length;

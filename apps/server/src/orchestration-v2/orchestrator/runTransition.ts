@@ -116,6 +116,10 @@ export const unloadedProviderThread = (input: {
   lastRunOrdinal: input.runOrdinal,
   handoffIds: [],
   forkedFrom: input.forkedFrom ?? null,
+  pendingBackgroundTasks: [],
+  contextUsage: null,
+  nativeMetadata: null,
+  goal: null,
   createdAt: input.now,
   updatedAt: input.now,
 });
