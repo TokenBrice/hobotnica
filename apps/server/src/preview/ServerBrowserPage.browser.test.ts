@@ -1,5 +1,6 @@
 // Real-Chromium cases; CI runs them in the test_server_browser job (see serverCiExcludes.ts).
 import { PreviewAutomationEvaluateInput } from "@hobotnica/contracts";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Schema from "effect/Schema";
 import {
   chromium,
@@ -21,6 +22,7 @@ import {
 
 import { testBrowserExecutable, testBrowserLaunchOptions } from "../testUtils/testBrowser.ts";
 import * as ServerBrowserPage from "./ServerBrowserPage.ts";
+import { pagePainting } from "./ServerBrowserContexts.ts";
 
 const decodeEvaluateInput = Schema.decodeUnknownSync(PreviewAutomationEvaluateInput);
 // Without a local Chromium these skip; testBrowserExecutable fails CI instead.
@@ -46,6 +48,30 @@ describe.skipIf(missingBrowser)("server browser element refs", () => {
   afterEach(async () => {
     await context.close();
   });
+
+  it.runIf(HostProcess.Platform.defaultValue() === "linux")(
+    "resumes hidden Chromium pages before reading updates scheduled by visibility handlers",
+    async () => {
+      await page.setContent(`<p>old</p><script>
+        document.addEventListener("visibilitychange", async () => {
+          if (document.hidden) return;
+          for (let i = 0; i < 10; i++) await new Promise(requestAnimationFrame);
+          document.querySelector("p").textContent = "new";
+        });
+      </script>`);
+      const paint = await pagePainting(page);
+      expect(paint).toBeDefined();
+      paint!(false);
+      await page.evaluate(`new Promise(resolve => {
+        if (document.hidden) resolve();
+        else document.addEventListener("visibilitychange", resolve, { once: true });
+      })`);
+      expect(await page.evaluate("document.hidden")).toBe(true);
+      paint!(true);
+      await ServerBrowserPage.catchUp(page, cdp);
+      expect(await page.evaluate('document.querySelector("p").textContent')).toBe("new");
+    },
+  );
 
   const takeSnapshot = (includeBoxes = false, locator?: string) =>
     ServerBrowserPage.snapshot({

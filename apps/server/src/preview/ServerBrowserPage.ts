@@ -275,6 +275,8 @@ const withoutTreeDataPayloads = (tree: string) =>
 // The broker waits 15s for the host; a snapshot, retry included, answers well before.
 const SNAPSHOT_TIMEOUT_MS = 10_000;
 const FRAME_ANSWER_MS = 1_000;
+const CATCH_UP_FRAMES = 30;
+const CATCH_UP_LIMIT_MS = 2_000;
 
 // Include password and CSS-masked text in open shadow roots, normalized like accessible text.
 const DOTTED_SCRIPT = `(() => {
@@ -345,6 +347,34 @@ const answered = <A>(promise: Promise<A>, timeoutMs = FRAME_ANSWER_MS) => {
   });
   return Promise.race([promise.catch(() => undefined), late]).finally(() => clearTimeout(timer));
 };
+
+const settle = (cdp: CDPSession, frames = 2) =>
+  cdp.send("Runtime.evaluate", {
+    expression: `(async () => {
+      const paint = async (frames) => {
+        while (frames-- > 0) await new Promise(requestAnimationFrame);
+      };
+      await paint(${frames});
+      const ended = Promise.allSettled(document.getAnimations()
+        .filter(animation => animation.playState === "running" && animation.effect?.getComputedTiming().iterations !== Infinity)
+        .map(animation => animation.finished));
+      await Promise.race([ended, new Promise(resolve => setTimeout(resolve, ${CATCH_UP_LIMIT_MS}))]);
+      await paint(2);
+    })()`,
+    awaitPromise: true,
+  });
+
+/** Give visibility handlers, observers and finite animations time to update the resumed page. */
+export const catchUp = (page: Page, cdp: CDPSession) =>
+  answered(
+    settle(cdp, CATCH_UP_FRAMES).catch(async () => {
+      // A reload can destroy the execution context before Playwright sees the navigation.
+      await settle(cdp);
+      await page.waitForLoadState();
+      await settle(cdp);
+    }),
+    CATCH_UP_LIMIT_MS,
+  );
 
 /** Isolated worlds prevent spoofing; desktop out-of-process frames use page worlds. Missing own-frame reads or changed frames fail; other missing reads return undefined. */
 const openReaders = async (page: Page, cdp: CDPSession) => {

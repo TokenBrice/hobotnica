@@ -37,7 +37,8 @@ import { SessionControl } from "./SessionControl.ts";
 import * as PreviewBrowser from "./PreviewBrowser.ts";
 import { configTest, layerNodePlatform } from "../testUtils/layers.ts";
 
-vi.mock("./ServerBrowserContexts.ts", () => ({
+vi.mock("./ServerBrowserContexts.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./ServerBrowserContexts.ts")>()),
   presentAsChrome: async () => {},
   ServerBrowserContexts: class {
     private readonly onClose: ((context: BrowserContext) => void) | undefined;
@@ -2031,6 +2032,141 @@ it.effect("failed session and browser launches release capacity, as does closing
       expect(status.tabs).toHaveLength(8);
     }),
   ).pipe(Effect.provide(layer)),
+);
+
+const paintingFixture = Effect.gen(function* () {
+  const now = vi.spyOn(Date, "now").mockReturnValue(0);
+  yield* Effect.addFinalizer(() => Effect.sync(() => now.mockRestore()));
+  const { broker, tabId } = yield* ready;
+  // Drain the initial headless resize in the tab's queue before advancing idle time.
+  yield* broker.invoke({ scope, tabId, operation: "open", input: { show: false } });
+  const { page, sessions } = contexts[0]!;
+  const target = { windowId: 1, bounds: { windowState: "normal" } };
+  const windows: unknown[] = [page];
+  const send = vi.fn(async (method: string, _params?: unknown) =>
+    method === "Browser.getWindowForTarget" ? target : undefined,
+  );
+  Object.assign(page, {
+    _connection: { toImpl: () => ({ delegate: { _mainFrameSession: { _client: { send } } } }) },
+  });
+  Object.assign(page.context(), { pages: () => windows });
+  const sweep = (minutes: number) =>
+    Effect.gen(function* () {
+      now.mockReturnValue(minutes * 60_000);
+      yield* TestClock.adjust("1 minute");
+    });
+  return { broker, tabId, page, cdp: sessions[0]!, sweep, send, target, windows };
+});
+
+it.effect("Linux pauses painting after two idle minutes and wakes before agent work", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker, tabId, page, cdp, sweep, send } = yield* paintingFixture;
+      yield* sweep(1);
+      expect(send).not.toHaveBeenCalled();
+      yield* sweep(2);
+      expect(send.mock.calls).toEqual([
+        ["Browser.getWindowForTarget"],
+        ["Emulation.setFocusEmulationEnabled", { enabled: false }],
+        ["Browser.setWindowBounds", { windowId: 1, bounds: { windowState: "minimized" } }],
+      ]);
+      const waking = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<Record<string, unknown>>();
+      cdp.send.mockImplementationOnce(() => {
+        waking.resolve();
+        return release.promise;
+      });
+      const click = vi.fn(async () => {});
+      Object.assign(page, { mouse: { click } });
+      const action = yield* broker
+        .invoke({
+          scope,
+          tabId,
+          operation: "click",
+          input: { x: 10, y: 20 },
+          timeoutMs: 120_000,
+        })
+        .pipe(Effect.forkChild);
+      yield* Effect.promise(() => waking.promise);
+      expect(send.mock.calls.slice(-2)).toEqual([
+        ["Browser.setWindowBounds", { windowId: 1, bounds: { windowState: "normal" } }],
+        ["Emulation.setFocusEmulationEnabled", { enabled: true }],
+      ]);
+      expect(click).not.toHaveBeenCalled();
+      send.mockClear();
+      yield* sweep(5);
+      expect(send).not.toHaveBeenCalled();
+      release.resolve({});
+      yield* Fiber.join(action);
+      expect(click).toHaveBeenCalledOnce();
+      yield* sweep(6);
+      expect(send).not.toHaveBeenCalled();
+      yield* sweep(7);
+      expect(send).toHaveBeenCalledWith("Emulation.setFocusEmulationEnabled", { enabled: false });
+    }),
+  ).pipe(Effect.provide(layer), Effect.provideService(HostProcess.Platform, "linux")),
+);
+
+it.effect("shared and fullscreen windows keep painting and dialog handling skips catch-up", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker, tabId, page, cdp, sweep, send, target, windows } = yield* paintingFixture;
+      target.bounds.windowState = "fullscreen";
+      yield* sweep(2);
+      target.bounds.windowState = "normal";
+      windows.push({ ...page });
+      yield* sweep(3);
+      expect(send.mock.calls.every(([method]) => method === "Browser.getWindowForTarget")).toBe(
+        true,
+      );
+      windows.pop();
+      yield* sweep(4);
+      expect(send).toHaveBeenCalledWith("Emulation.setFocusEmulationEnabled", { enabled: false });
+      const answer = showDialog(page);
+      cdp.send.mockClear();
+      const error = yield* broker
+        .invoke({
+          scope: asSession("observer"),
+          tabId,
+          operation: "snapshot",
+          input: {},
+        })
+        .pipe(Effect.flip);
+      expect(error).toMatchObject({ reason: "dialogPending" });
+      expect(send).toHaveBeenCalledWith("Emulation.setFocusEmulationEnabled", { enabled: true });
+      expect(cdp.send).not.toHaveBeenCalled();
+      yield* broker.invoke({ scope, tabId, operation: "dialog", input: { accept: true } });
+      yield* Effect.promise(() => answer);
+    }),
+  ).pipe(Effect.provide(layer), Effect.provideService(HostProcess.Platform, "linux")),
+);
+
+it.effect("an action during the window lookup cancels the idle stop", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker, tabId, sweep, send, target } = yield* paintingFixture;
+      const lookup = Promise.withResolvers<typeof target>();
+      send.mockImplementationOnce(() => lookup.promise);
+      yield* sweep(2);
+      expect(send).toHaveBeenCalledWith("Browser.getWindowForTarget");
+      yield* broker.invoke({ scope, tabId, operation: "open", input: { show: false } });
+      lookup.resolve(target);
+      yield* sweep(3);
+      expect(send.mock.calls).toEqual([["Browser.getWindowForTarget"]]);
+      yield* sweep(4);
+      expect(send).toHaveBeenCalledWith("Emulation.setFocusEmulationEnabled", { enabled: false });
+    }),
+  ).pipe(Effect.provide(layer), Effect.provideService(HostProcess.Platform, "linux")),
+);
+
+it.effect("other platforms leave idle windows alone", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { sweep, send } = yield* paintingFixture;
+      yield* sweep(2);
+      expect(send).not.toHaveBeenCalled();
+    }),
+  ).pipe(Effect.provide(layer), Effect.provideService(HostProcess.Platform, "darwin")),
 );
 
 it.effect("an action makes its tab current immediately and protects it throughout a sweep", () =>

@@ -6,7 +6,14 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import type { Browser, BrowserContext, BrowserType, CDPSession, Cookie } from "playwright-core";
+import type {
+  Browser,
+  BrowserContext,
+  BrowserType,
+  CDPSession,
+  Cookie,
+  Page,
+} from "playwright-core";
 
 import { antiPhoneHomeChromiumOptions } from "./PreviewBrowser.ts";
 import { sandboxDisabled } from "./PreviewBrowserHost.ts";
@@ -23,8 +30,8 @@ interface CdpSession {
   createChildSession(...args: ReadonlyArray<unknown>): CdpSession;
 }
 
-// Playwright exposes Chromium's default switches only on its in-process implementation.
-const implOf = <Impl>(client: Browser | BrowserContext | BrowserType) => {
+// Playwright exposes Chromium's default switches and focus session only in process.
+const implOf = <Impl>(client: Browser | BrowserContext | BrowserType | Page) => {
   const { _connection } = client as unknown as {
     readonly _connection?: { readonly toImpl?: (client: unknown) => Impl | undefined };
   };
@@ -199,6 +206,64 @@ export const presentAsChrome = async (
   const browser = await cdp.send("Browser.getVersion");
   const identity = chromeIdentity(browser, { ...host, release: NodeOS.release() });
   if (identity) await cdp.send("Emulation.setUserAgentOverride", identity);
+};
+
+// Only the CDP session that enabled focus emulation can disable it. Playwright may move it.
+const focusSession = (page: Page) =>
+  implOf<{
+    readonly delegate?: { readonly _mainFrameSession?: { readonly _client?: CdpSession } };
+  }>(page)?.delegate?._mainFrameSession?._client;
+
+const readWindow = async (page: Page) =>
+  (await focusSession(page)?.send("Browser.getWindowForTarget")) as
+    | { readonly windowId: number; readonly bounds: { readonly windowState?: string } }
+    | undefined;
+
+// Tabs in one profile check each other's windows during the same sweep.
+const pendingWindows = new WeakMap<Page, ReturnType<typeof readWindow>>();
+const windowFor = (page: Page) => {
+  const pending = pendingWindows.get(page);
+  if (pending) return pending;
+  const reading = readWindow(page).finally(() => pendingWindows.delete(page));
+  pendingWindows.set(page, reading);
+  return reading;
+};
+
+/** Background a headless page without freezing its network or timers. */
+export const pagePainting = async (page: Page) => {
+  const session = focusSession(page);
+  if (!session) return undefined;
+  const siblings = page
+    .context()
+    .pages()
+    .filter((other) => other !== page);
+  const [target, ...windows] = await Promise.all([page, ...siblings].map(windowFor));
+  // Restoring a fullscreen window to normal would take it out of fullscreen.
+  if (target?.bounds?.windowState !== "normal") return undefined;
+  const { windowId } = target;
+  if (windows.some((other) => !other || other.windowId === windowId)) return undefined;
+  if (
+    page
+      .context()
+      .pages()
+      .some((other) => other !== page && !siblings.includes(other))
+  )
+    return undefined;
+
+  const focus = (enabled: boolean) =>
+    session.send("Emulation.setFocusEmulationEnabled", { enabled }).catch(constVoid);
+  const setWindow = (windowState: "normal" | "minimized") =>
+    session.send("Browser.setWindowBounds", { windowId, bounds: { windowState } });
+  // Dispatch both commands before the next action can send input or ask for a frame.
+  return (painting: boolean) => {
+    if (painting) {
+      void setWindow("normal").catch(constVoid);
+      void focus(true);
+    } else {
+      void focus(false);
+      void setWindow("minimized").catch(() => focus(true));
+    }
+  };
 };
 
 export class ServerBrowserContexts {

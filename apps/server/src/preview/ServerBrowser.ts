@@ -74,7 +74,7 @@ import * as ServerBrowserPage from "./ServerBrowserPage.ts";
 import { readPreviewUploads } from "./PreviewUpload.ts";
 import * as PreviewBrowser from "./PreviewBrowser.ts";
 import * as PreviewBrowserHost from "./PreviewBrowserHost.ts";
-import { presentAsChrome, ServerBrowserContexts } from "./ServerBrowserContexts.ts";
+import { pagePainting, presentAsChrome, ServerBrowserContexts } from "./ServerBrowserContexts.ts";
 import { BrowserControlInterrupted, SessionControl } from "./SessionControl.ts";
 import { installPdfDocumentNavigation, isPdfAssetUrl } from "./PdfDocumentNavigation.ts";
 
@@ -134,7 +134,12 @@ interface ServerTab {
   readonly cdp: CDPSession;
   readonly createdAt: number;
   usedAt: number;
+  /** Includes queued requests and metadata reads that do not need a painted page. */
   activeRequests: number;
+  painting: "active" | "checking" | { readonly resume: () => void };
+  neededAt: number;
+  working: number;
+  caughtUp: Promise<unknown>;
   lastSnapshot: {
     readonly console: ReadonlySet<PreviewAutomationConsoleEntry>;
     readonly network: ReadonlyMap<PreviewAutomationNetworkEntry, number>;
@@ -212,6 +217,7 @@ const AGENT_TAB_LIMIT = 8;
 const SERVER_TAB_LIMIT = 32;
 const AGENT_TAB_IDLE_MS = 30 * 60 * 1000;
 const IDLE_SWEEP_INTERVAL = "1 minute";
+const UNWATCHED_PAINT_MS = 2 * 60_000;
 
 const DOWNLOAD_LIMIT = 20;
 const ABORTED_NAVIGATION_DOWNLOAD_WAIT_MS = 5_000;
@@ -674,8 +680,10 @@ const make = Effect.gen(function* () {
     await presentAsChrome(cdp, host);
     page.setDefaultTimeout(NAVIGATION_TIMEOUT_MS);
     page.setDefaultNavigationTimeout(NAVIGATION_TIMEOUT_MS);
-    const control = new SessionControl(snapshot.automationOwner ?? null, () =>
-      ServerBrowserPage.invalidateRefs(page),
+    const control = new SessionControl(
+      snapshot.automationOwner ?? null,
+      () => ServerBrowserPage.invalidateRefs(page),
+      (run, agent) => whilePainting(tab, run, agent),
     );
     let pendingFileChooserOffer = Promise.resolve();
     const tab: ServerTab = {
@@ -686,6 +694,10 @@ const make = Effect.gen(function* () {
       createdAt: Date.now(),
       usedAt: Date.now(),
       activeRequests: 0,
+      painting: "active",
+      neededAt: Date.now(),
+      working: 0,
+      caughtUp: Promise.resolve(),
       lastSnapshot: null,
       snippetRevisions: new WeakMap(),
       popup: null,
@@ -1189,6 +1201,7 @@ const make = Effect.gen(function* () {
       (tab) =>
         tab.control.agentId !== null &&
         tab.activeRequests === 0 &&
+        tab.working === 0 &&
         !reclaimingTabs.has(tab) &&
         tab.usedAt < cutoff,
     );
@@ -1273,6 +1286,49 @@ const make = Effect.gen(function* () {
 
   const closeIdleAgentTabs = () => {
     for (const tab of idleAgentTabs()) dropTab(tab, true);
+  };
+
+  const stopUnwatchedTabs = () => {
+    if (host.platform !== "linux") return;
+    const cutoff = Date.now() - UNWATCHED_PAINT_MS;
+    for (const tab of tabs.values()) {
+      if (tab.working > 0 || tab.neededAt > cutoff || tab.painting !== "active") continue;
+      tab.painting = "checking";
+      void pagePainting(tab.page)
+        .catch(constVoid)
+        .then((setPainting) => {
+          // An action can start and finish during the CDP window lookup.
+          if (tab.closing) return;
+          if (!setPainting || tab.working > 0 || tab.neededAt > cutoff) {
+            tab.painting = "active";
+            return;
+          }
+          setPainting(false);
+          tab.painting = { resume: () => setPainting(true) };
+        });
+    }
+  };
+
+  const whilePainting = async <A>(
+    tab: ServerTab,
+    run: () => Promise<A>,
+    agent: boolean,
+  ): Promise<A> => {
+    tab.working++;
+    tab.neededAt = Date.now();
+    if (agent) tab.usedAt = tab.neededAt;
+    try {
+      if (typeof tab.painting === "object") {
+        tab.painting.resume();
+        tab.painting = "active";
+        if (!tab.dialog) tab.caughtUp = ServerBrowserPage.catchUp(tab.page, tab.cdp);
+      }
+      if (agent && !tab.dialog) await tab.caughtUp;
+      return await run();
+    } finally {
+      tab.working--;
+      tab.neededAt = Date.now();
+    }
   };
 
   const latestThreadTab = (threadId: string, agentSessionId?: string) => {
@@ -1444,6 +1500,8 @@ const make = Effect.gen(function* () {
     const remaining = () => Math.max(1, timeout - (performance.now() - startedAt));
     await leaveBusyPage(tab, tab.cdp, timeout / 2);
     if (tab.dialog) throw ServerBrowserPage.dialogPending();
+    if (performance.now() - startedAt >= timeout)
+      throw new DOMException("This navigation expired before it could start.", "TimeoutError");
     const navigation = () => tab.page.goto(url, { timeout: remaining(), waitUntil: "commit" });
     if (readiness === "none") {
       tab.control.track(navigation());
@@ -1784,7 +1842,7 @@ const make = Effect.gen(function* () {
             reason: "dialogPending",
           });
         return executeWithFollowUp(tab, request, deadlineMs);
-      });
+      }, deadlineMs);
     }
     if (tab.dialog) throw ServerBrowserPage.dialogPending();
     return tab.control.agent(
@@ -2151,10 +2209,10 @@ const make = Effect.gen(function* () {
     );
   }
 
-  yield* Effect.sync(closeIdleAgentTabs).pipe(
-    Effect.repeat(Schedule.spaced(IDLE_SWEEP_INTERVAL)),
-    Effect.forkScoped,
-  );
+  yield* Effect.sync(() => {
+    closeIdleAgentTabs();
+    stopUnwatchedTabs();
+  }).pipe(Effect.repeat(Schedule.spaced(IDLE_SWEEP_INTERVAL)), Effect.forkScoped);
   const environmentId = yield* environment.getEnvironmentId;
   const hostSession = broker
     .connect(

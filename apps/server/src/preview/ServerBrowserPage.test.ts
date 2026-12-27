@@ -7,6 +7,32 @@ import { SessionControl } from "./SessionControl.ts";
 
 const eventPage = () => new NodeEvents.EventEmitter() as unknown as Page;
 
+describe("resuming page painting", () => {
+  it("caps the wait for an unresponsive renderer at two seconds", async () => {
+    vi.useFakeTimers();
+    try {
+      const cdp = { send: () => new Promise<never>(() => {}) } as unknown as CDPSession;
+      const finished = vi.fn();
+      const waking = ServerBrowserPage.catchUp(eventPage(), cdp).then(finished);
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(finished).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await waking;
+      expect(finished).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("lets a reload settle if waking lost the original execution context", async () => {
+    const page = Object.assign(eventPage(), { waitForLoadState: vi.fn(async () => {}) });
+    const send = vi.fn(async () => ({})).mockRejectedValueOnce(new Error("context destroyed"));
+    await ServerBrowserPage.catchUp(page, { send } as unknown as CDPSession);
+    expect(page.waitForLoadState).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+});
+
 describe("JPEG screenshot dimensions", () => {
   const encode = (bytes: number[]) => Buffer.from(bytes).toString("base64");
   const frame = [0xff, 0xd8, 0xff, 0xc0, 0, 7, 8, 0, 24, 0, 32];
