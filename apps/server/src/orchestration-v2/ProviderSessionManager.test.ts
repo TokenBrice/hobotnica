@@ -2563,7 +2563,21 @@ it.effect("ProviderSessionManagerV2 fails a turn whose provider retry never resu
       yield* offerOutput(threadId);
       yield* TestClock.adjust("1 minute");
       // Another thread's output lets the timer start its next wait and does not count.
-      yield* offerOutput(ThreadId.make("thread-provider-session-manager-retry-stall-other"));
+      const otherThreadId = ThreadId.make("thread-provider-session-manager-retry-stall-other");
+      yield* offerOutput(otherThreadId);
+      yield* TestClock.adjust("15 minutes");
+      assert.equal((yield* Ref.get(state)).interruptCount, 0);
+      // Live command output is never published, but it proves the same.
+      yield* Queue.offer(adapterQueue!, {
+        type: "command_output.delta",
+        driver: CODEX_DRIVER,
+        threadId,
+        itemId: retryItem("running").id,
+        chunk: "still building\n",
+      });
+      yield* offerOutput(otherThreadId);
+      yield* TestClock.adjust("1 minute");
+      yield* offerOutput(otherThreadId);
       yield* TestClock.adjust("15 minutes");
       assert.equal((yield* Ref.get(state)).interruptCount, 0);
       yield* TestClock.adjust("1 minute");

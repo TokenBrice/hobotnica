@@ -141,6 +141,10 @@ export interface ActiveAcpTurn {
   readonly attemptedInputRecoveryKeys: Set<string>;
   readonly toolUpdatesSkipped: Map<string, number>;
   readonly toolStartedAt: Map<string, DateTime.Utc>;
+  /** Running command rows. `streaming` ones hold output the stored row does not have yet. */
+  readonly liveCommandRows: Map<string, "stored" | "streaming">;
+  /** Characters of tool output that arrived since the tool's row was stored; see `holdsOutput`. */
+  readonly heldOutput: Map<string, number>;
   readonly subagents: Map<string, ActiveAcpSubagent>;
   readonly subagentsBySessionId: Map<string, ActiveAcpSubagent>;
   readonly pendingSubagentNotifications: Map<string, Array<EffectAcpSchema.SessionNotification>>;
@@ -246,7 +250,11 @@ export interface ActiveAcpSubagent {
   readonly childItemOrdinals: Map<string, number>;
   nextChildOrdinal: number;
   terminalStatusProjected: boolean;
-  readonly toolState: Pick<ActiveAcpTurn, "tools" | "toolUpdatesSkipped" | "toolStartedAt">;
+  /** Child tools are never command rows, so their output is only held, not streamed. */
+  readonly toolState: Pick<
+    ActiveAcpTurn,
+    "tools" | "toolUpdatesSkipped" | "toolStartedAt" | "heldOutput"
+  >;
   // ACP has no interrupted tool status; keep forced interruption across late updates.
   readonly interruptedToolIds: Set<string>;
   readonly toolSessionIds: Map<string, string>;
@@ -476,6 +484,8 @@ export interface AcpOps {
     owner?: ActiveAcpTurn,
   ) => Effect.Effect<void>;
   readonly terminalizeSubagentTools: (subagent: ActiveAcpSubagent) => Effect.Effect<void>;
+  /** Stores the child tool output that `holdsOutput` kept back. */
+  readonly flushSubagentTools: (subagent: ActiveAcpSubagent) => Effect.Effect<void>;
   readonly drainSubagentTranscript: (
     subagent: ActiveAcpSubagent,
     finalize: boolean,
@@ -497,6 +507,17 @@ export interface AcpOps {
     appendOutput: string,
   ) => AcpToolCallState;
   readonly isMonitorEndNoticeText: (text: string) => boolean;
+  /**
+   * Sends a chunk to viewers of a running command row without storing the row again. `toolCall`
+   * holds the output so far. False when the row is not live, so the caller must store it.
+   */
+  readonly streamCommandOutput: (
+    context: ActiveAcpTurn,
+    toolCall: AcpToolCallState,
+    chunk: string,
+  ) => Effect.Effect<boolean>;
+  /** Stores all output of the turn and its children that was only streamed or held. */
+  readonly flushToolOutput: (context: ActiveAcpTurn) => Effect.Effect<void>;
   readonly hasDeferredBackgroundWork: (
     context: ActiveAcpTurn,
     ignoreTool?: (tool: AcpToolCallState) => boolean,

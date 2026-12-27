@@ -56,7 +56,12 @@ import type {
   ActiveAcpTurn,
 } from "./acpSession.ts";
 
-import { stoppedToolStatus, shouldPersistToolUpdate } from "./acpToolEmission.ts";
+import {
+  holdsOutput,
+  shouldPersistToolUpdate,
+  stoppedToolStatus,
+  toolOutputLength,
+} from "./acpToolEmission.ts";
 
 // Subagent messages are stored as finished, so they skip the server's paragraph
 // throttle and every snapshot is persisted. Match that throttle's 400 ms cadence.
@@ -235,10 +240,12 @@ export function makeAcpSubagentOps(ctx: AcpSessionContext) {
     const rootSessionId = yield* Ref.get(activeSessionId);
     subagent.toolSessionIds.set(key, sessionId);
     const previous = context.tools.get(key);
+    let chunkLength = 0;
     if ("sessionUpdate" in toolCall) {
       if (toolCall.content.type !== "content") return;
       const text = acpContentBlockDisplayText(toolCall.content.content);
       if (text === undefined || text.length === 0) return;
+      chunkLength = text.length;
       toolCall = {
         toolCallId: toolCall.toolCallId,
         data: { content: appendToolContentText(previous?.data.content, text) },
@@ -253,9 +260,14 @@ export function makeAcpSubagentOps(ctx: AcpSessionContext) {
     context.tools.set(key, merged);
     if (
       projectedStatus === undefined &&
-      !shouldPersistToolUpdate(context, key, previous, merged, merged.status)
+      ((chunkLength > 0 &&
+        owner?.finalized !== true &&
+        !acpSubagentStatusIsTerminal(subagent.task.status) &&
+        holdsOutput(context, key, chunkLength, toolOutputLength(merged))) ||
+        !shouldPersistToolUpdate(context, key, previous, merged, merged.status))
     )
       return;
+    context.heldOutput.delete(key);
     const mcpIdentity = extractMcpToolCallIdentity(merged, {
       embeddedTerminalCommands: [
         ...ctx.ops.embeddedTerminalCommands(sessionId, toolCall.toolCallId),
@@ -308,6 +320,16 @@ export function makeAcpSubagentOps(ctx: AcpSessionContext) {
         output: merged.data.rawOutput ?? merged.data.content ?? null,
       },
     });
+  });
+
+  const flushSubagentTools = Effect.fnUntraced(function* (subagent: ActiveAcpSubagent) {
+    for (const key of [...subagent.toolState.heldOutput.keys()]) {
+      if (!subagent.toolState.heldOutput.has(key)) continue;
+      const tool = subagent.toolState.tools.get(key);
+      const sessionId = subagent.toolSessionIds.get(key);
+      if (tool !== undefined && sessionId !== undefined)
+        yield* projectSubagentTool(subagent, sessionId, tool, toolStatus(tool.status));
+    }
   });
 
   const terminalizeSubagentTools = Effect.fnUntraced(function* (subagent: ActiveAcpSubagent) {
@@ -906,6 +928,7 @@ export function makeAcpSubagentOps(ctx: AcpSessionContext) {
         tools: new Map(),
         toolUpdatesSkipped: new Map(),
         toolStartedAt: new Map(),
+        heldOutput: new Map(),
       },
       interruptedToolIds: new Set(),
       toolSessionIds: new Map(),
@@ -1012,6 +1035,7 @@ export function makeAcpSubagentOps(ctx: AcpSessionContext) {
       yield* stopSubagentTranscriptFollower(subagent);
       yield* drainSubagentTranscript(subagent, true);
       yield* startSubagentTrailingTranscriptDrain(subagent, taskStatus);
+      yield* flushSubagentTools(subagent);
     }
 
     yield* flushSubagentAssistant(subagent);
@@ -1116,6 +1140,7 @@ export function makeAcpSubagentOps(ctx: AcpSessionContext) {
     projectSubagentNotification,
     projectSubagentTool,
     terminalizeSubagentTools,
+    flushSubagentTools,
     drainSubagentTranscript,
     stopSubagentTranscriptFollower,
     startSubagentTrailingTranscriptDrain,
@@ -1127,6 +1152,7 @@ export function makeAcpSubagentOps(ctx: AcpSessionContext) {
     | "projectSubagentNotification"
     | "projectSubagentTool"
     | "terminalizeSubagentTools"
+    | "flushSubagentTools"
     | "drainSubagentTranscript"
     | "stopSubagentTranscriptFollower"
     | "startSubagentTrailingTranscriptDrain"
@@ -1167,6 +1193,7 @@ export function makeAcpSubagentCarryoverOps(ctx: AcpSessionContext) {
       yield* ctx.ops.stopSubagentTranscriptFollower(subagent);
       yield* ctx.ops.drainSubagentTranscript(subagent, true);
       yield* ctx.ops.startSubagentTrailingTranscriptDrain(subagent, status);
+      yield* ctx.ops.flushSubagentTools(subagent);
     }
     yield* ctx.ops.flushSubagentAssistant(subagent);
     yield* mutateCarryoverSubagentStatus(subagent, status, resultOverride);

@@ -83,7 +83,15 @@ interface Subscriber {
 export type CommandOutputTarget = OrchestrationV2SubscribeCommandOutputInput;
 
 export interface CommandOutputHubShape {
-  readonly append: (input: CommandOutputTarget & { readonly chunk: string }) => Effect.Effect<void>;
+  readonly append: (
+    input: CommandOutputTarget & {
+      readonly chunk: string;
+      /** Drops the retained tail first; an empty chunk then clears the output. */
+      readonly replace?: boolean | undefined;
+      /** The output so far, this chunk included; read only when the tail was evicted. */
+      readonly snapshot?: (() => string) | undefined;
+    },
+  ) => Effect.Effect<void>;
   /** Retains the tail briefly for settlements without output; otherwise rows use persisted output. */
   readonly finish: (input: CommandOutputTarget) => Effect.Effect<void>;
   readonly subscribe: (
@@ -169,11 +177,15 @@ export const make = Effect.gen(function* () {
   const finished = new Map<string, LiveCommandTail>();
   const subscribers = new Map<string, Set<Subscriber>>();
 
-  const wakeAll = (key: string, chunk: string) =>
+  const wakeAll = (key: string, chunk: string, replace: boolean) =>
     Effect.forEach(
       subscribers.get(key) ?? [],
       (subscriber) => {
-        if (!subscriber.needsReplace) {
+        if (replace) {
+          subscriber.needsReplace = true;
+          subscriber.overflowed = false;
+          subscriber.pendingAppend = "";
+        } else if (!subscriber.needsReplace) {
           subscriber.pendingAppend += chunk;
           if (subscriber.pendingAppend.length > COMMAND_OUTPUT_MAX_APPEND_CHARS) {
             subscriber.needsReplace = true;
@@ -186,11 +198,15 @@ export const make = Effect.gen(function* () {
       { discard: true },
     );
 
-  const append: CommandOutputHubShape["append"] = ({ chunk, ...target }) =>
+  const append: CommandOutputHubShape["append"] = (input) =>
     Effect.suspend(() => {
-      if (chunk.length === 0) return Effect.void;
-      const key = commandKey(target);
-      const previous = tails.get(key);
+      if (input.chunk.length === 0 && input.replace !== true) return Effect.void;
+      const key = commandKey(input);
+      const retained = tails.get(key);
+      const recover = input.replace !== true && retained === undefined ? input.snapshot : undefined;
+      const replace = input.replace === true || recover !== undefined;
+      const chunk = recover === undefined ? input.chunk : recover();
+      const previous = replace ? undefined : retained;
       const tail: LiveCommandTail = {
         state: appendTerminalOutput(previous?.state ?? EMPTY_TERMINAL_OUTPUT, chunk),
         totalNewlines: (previous?.totalNewlines ?? 0) + countNewlines(chunk),
@@ -202,7 +218,7 @@ export const make = Effect.gen(function* () {
           subscriber.pendingAppend = "";
         }
       });
-      return wakeAll(key, chunk);
+      return wakeAll(key, chunk, replace);
     });
 
   const finish: CommandOutputHubShape["finish"] = (target) =>

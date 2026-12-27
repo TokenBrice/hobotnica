@@ -672,6 +672,8 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
         attemptedInputRecoveryKeys: new Set(),
         toolUpdatesSkipped: new Map(),
         toolStartedAt: new Map(),
+        liveCommandRows: new Map(),
+        heldOutput: new Map(),
         subagents: new Map(),
         subagentsBySessionId: new Map(),
         pendingSubagentNotifications: new Map(),

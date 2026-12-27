@@ -140,13 +140,15 @@ export const makeSessionEventPump = ({
       const threadId =
         event.type === "turn_item.updated"
           ? event.turnItem.threadId
-          : event.type === "message.updated"
-            ? event.message.threadId
-            : event.type === "node.updated"
-              ? event.node.threadId
-              : event.type === "plan.updated"
-                ? event.plan.threadId
-                : undefined;
+          : event.type === "command_output.delta"
+            ? event.threadId
+            : event.type === "message.updated"
+              ? event.message.threadId
+              : event.type === "node.updated"
+                ? event.node.threadId
+                : event.type === "plan.updated"
+                  ? event.plan.threadId
+                  : undefined;
       if (threadId === undefined) return;
       for (const item of runningRetries.values()) {
         if (item.threadId === threadId) activeSinceCheck.add(item.providerTurnId);
@@ -273,6 +275,7 @@ export const makeSessionEventPump = ({
     };
     return {
       failure: Deferred.await(stalledSession),
+      noteActivity: noteThreadActivity,
       track: trackProviderRetry,
       // Runs for every provider event; spans would be per-event noise. Timers are children
       // of the pump fiber, so a released session takes them down.
@@ -334,6 +337,7 @@ export const makeSessionEventPump = ({
       // Live output bypasses persistence and subscribers so floods cannot delay domain events,
       // while still tapping the throttled activity hub so streaming commands never read as silent.
       if (nativeEvent.type === "command_output.delta") {
+        retryStalls.noteActivity(nativeEvent);
         return commandOutput.append(nativeEvent).pipe(
           Effect.andThen(
             subagentActivityHub === undefined

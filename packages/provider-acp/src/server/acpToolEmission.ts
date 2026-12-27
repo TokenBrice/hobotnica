@@ -17,6 +17,7 @@ import { mcpToolPresentation } from "@hobotnica/provider-core/server/mcpToolPres
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import {
   extractMcpToolCallIdentity,
+  MAX_AGENT_TERMINAL_OUTPUT_CHARS,
   mergeToolCallState,
   toolCallVisibleOutputChanged,
   type AcpToolCallState,
@@ -70,6 +71,66 @@ export function shouldPersistToolUpdate(
     skipped + 1 >= TOOL_UPDATE_PERSIST_EVERY;
   context.toolUpdatesSkipped.set(key, persist ? 0 : skipped + 1);
   return persist;
+}
+
+const OUTPUT_STORED_PER_CHUNK_CHARS = 16 * 1024;
+const OUTPUT_GROWTH_PER_STORE = 1 / 8;
+
+/**
+ * Whether a chunk can wait for the row's next stored update. Each update repeats the whole
+ * output, so once that is long, only growth by a share of it is stored. The tool's completion and
+ * the end of the turn store the rest.
+ */
+export function holdsOutput(
+  context: Pick<ActiveAcpTurn, "heldOutput" | "toolStartedAt">,
+  key: string,
+  chunkLength: number,
+  outputLength: number,
+): boolean {
+  const held = (context.heldOutput.get(key) ?? 0) + chunkLength;
+  const holds =
+    context.toolStartedAt.has(key) &&
+    outputLength > OUTPUT_STORED_PER_CHUNK_CHARS &&
+    held < outputLength * OUTPUT_GROWTH_PER_STORE;
+  if (holds) context.heldOutput.set(key, held);
+  return holds;
+}
+
+export const toolOutputLength = (toolCall: AcpToolCallState): number =>
+  textFromUnknown(toolCall.data.rawOutput ?? toolCall.data.content)?.length ?? 0;
+
+/** Cuts streamed text longer than `threshold` to the tail a stored command row keeps. */
+export function boundStreamedOutput(
+  toolCall: AcpToolCallState,
+  threshold: number,
+): AcpToolCallState {
+  const output = unknownRecord(toolCall.data.rawOutput);
+  if (output?.type === "Text" && typeof output.text === "string") {
+    if (output.text.length <= threshold) return toolCall;
+    const text = output.text.slice(-MAX_AGENT_TERMINAL_OUTPUT_CHARS);
+    return { ...toolCall, data: { ...toolCall.data, rawOutput: { ...output, text } } };
+  }
+  // Content chunks extend only the last text block. Keep terminal links and other blocks.
+  const content = toolCall.data.content;
+  if (!Array.isArray(content)) return toolCall;
+  const last = unknownRecord(content.at(-1));
+  const block = unknownRecord(last?.content);
+  if (
+    last?.type !== "content" ||
+    block?.type !== "text" ||
+    typeof block.text !== "string" ||
+    block.text.length <= threshold
+  ) {
+    return toolCall;
+  }
+  const tail = {
+    ...last,
+    content: { ...block, text: block.text.slice(-MAX_AGENT_TERMINAL_OUTPUT_CHARS) },
+  };
+  return {
+    ...toolCall,
+    data: { ...toolCall.data, content: [...content.slice(0, -1), tail] },
+  };
 }
 
 export function makeAcpToolOutputOps() {
@@ -134,7 +195,11 @@ export function makeAcpToolEmissionOps(ctx: AcpSessionContext) {
       yield* ctx.ops.closeTextStream(context, "reasoning");
     yield* ctx.ops.closeTextStream(context, "user");
     const previous = context.tools.get(incoming.toolCallId);
-    const merged = mergeToolCallState(previous, incoming);
+    const next = mergeToolCallState(previous, incoming);
+    const merged =
+      context.liveCommandRows.get(incoming.toolCallId) === "streaming"
+        ? boundStreamedOutput(next, MAX_AGENT_TERMINAL_OUTPUT_CHARS)
+        : next;
     const normalized = flavor.normalizeToolCall?.(merged) ?? merged;
     const backgroundTaskId = flavor.extractBackgroundTaskId?.(normalized);
     const backgroundCommandTaskId =
@@ -279,6 +344,7 @@ export function makeAcpToolEmissionOps(ctx: AcpSessionContext) {
       yield* ctx.ops.rearmDeferredFinalize(context);
       return;
     }
+    context.heldOutput.delete(toolCall.toolCallId);
     const status =
       projectedStatus ?? stoppedToolStatus(context, toolCall) ?? toolStatus(toolCall.status);
     const now = yield* DateTime.now;
@@ -287,6 +353,7 @@ export function makeAcpToolEmissionOps(ctx: AcpSessionContext) {
     const nodeId = ctx.ops.providerNodeId(nativeItemId);
     const turnItemId = ctx.ops.providerTurnItemId(nativeItemId);
     const nativeItemRef = strongNativeRef(driver, toolCall.toolCallId);
+    const rowStored = context.toolStartedAt.has(toolCall.toolCallId);
     const startedAt = context.toolStartedAt.get(toolCall.toolCallId) ?? now;
     context.toolStartedAt.set(toolCall.toolCallId, startedAt);
     const completedAt = completedAtForStatus(status, now);
@@ -493,14 +560,83 @@ export function makeAcpToolEmissionOps(ctx: AcpSessionContext) {
         input,
         ...(output === undefined ? {} : { output }),
       };
+      context.liveCommandRows.delete(toolCall.toolCallId);
       yield* ctx.ops.emitProviderEvent({ type: "turn_item.updated", driver, turnItem });
       yield* ctx.ops.rearmDeferredFinalize(context);
       return;
     } else {
       turnItem = buildAcpStandardToolTurnItem({ base, toolCall, status, title });
     }
+    const liveCommand =
+      turnItem.type === "command_execution" &&
+      (turnItem.status === "running" || turnItem.status === "pending");
+    if (liveCommand) context.liveCommandRows.set(toolCall.toolCallId, "stored");
+    else context.liveCommandRows.delete(toolCall.toolCallId);
     yield* ctx.ops.emitProviderEvent({ type: "turn_item.updated", driver, turnItem });
+    // A retained live tail, also one from before the row reopened, would hide the stored output.
+    if (
+      liveCommand &&
+      turnItem.type === "command_execution" &&
+      rowStored &&
+      (previous?.data.rawOutput !== toolCall.data.rawOutput ||
+        previous?.data.content !== toolCall.data.content)
+    ) {
+      yield* ctx.ops.emitProviderEvent({
+        type: "command_output.delta",
+        driver,
+        threadId: turnItem.threadId,
+        itemId: turnItem.id,
+        chunk: (turnItem.output ?? "").slice(-MAX_AGENT_TERMINAL_OUTPUT_CHARS),
+        replace: true,
+      });
+    }
     yield* ctx.ops.rearmDeferredFinalize(context);
+  });
+
+  /* Provider events include streaming deltas; avoid a span for each update. */
+  const streamCommandOutput = Effect.fnUntraced(function* (
+    context: ActiveAcpTurn,
+    toolCall: AcpToolCallState,
+    chunk: string,
+  ) {
+    const row = context.liveCommandRows.get(toolCall.toolCallId);
+    // The final flush may already have passed this row.
+    if (row === undefined || context.finalized) return false;
+    const snapshot = () =>
+      (
+        textFromUnknown(toolCall.data.rawOutput) ||
+        textFromUnknown(toolCall.data.content) ||
+        ""
+      ).slice(-MAX_AGENT_TERMINAL_OUTPUT_CHARS);
+    context.tools.set(toolCall.toolCallId, toolCall);
+    context.liveCommandRows.set(toolCall.toolCallId, "streaming");
+    yield* ctx.ops.emitProviderEvent({
+      type: "command_output.delta",
+      driver,
+      threadId: context.input.threadId,
+      itemId: ctx.ops.providerTurnItemId(`${context.nativeThreadId}:tool:${toolCall.toolCallId}`),
+      // The first chunk after a stored update carries what the row already showed.
+      ...(row === "streaming" ? { chunk, snapshot } : { chunk: snapshot(), replace: true }),
+    });
+    yield* ctx.ops.rearmDeferredFinalize(context);
+    return true;
+  });
+
+  const flushToolOutput = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
+    for (const subagent of context.subagents.values()) yield* ctx.ops.flushSubagentTools(subagent);
+    for (const toolCallId of new Set([
+      ...context.liveCommandRows.keys(),
+      ...context.heldOutput.keys(),
+    ])) {
+      // An earlier emission's yield can let another update store this row first.
+      const unstored =
+        context.liveCommandRows.get(toolCallId) === "streaming" ||
+        context.heldOutput.has(toolCallId);
+      const tool = context.tools.get(toolCallId);
+      if (!unstored || tool === undefined) continue;
+      context.toolUpdatesSkipped.set(toolCallId, TOOL_UPDATE_PERSIST_EVERY);
+      yield* ctx.cell.emitTool(context, tool);
+    }
   });
 
   /**
@@ -539,5 +675,8 @@ export function makeAcpToolEmissionOps(ctx: AcpSessionContext) {
       },
     });
   });
-  return { emitNotice } satisfies Pick<AcpOps, "emitNotice">;
+  return { emitNotice, streamCommandOutput, flushToolOutput } satisfies Pick<
+    AcpOps,
+    "emitNotice" | "streamCommandOutput" | "flushToolOutput"
+  >;
 }

@@ -8,12 +8,14 @@ import type * as EffectAcpSchema from "effect-acp/compat";
 import {
   acpContentBlockDisplayText,
   embeddedTerminalIdsFromSessionUpdate,
+  MAX_AGENT_TERMINAL_OUTPUT_CHARS,
   parseSessionUpdateEvent,
   sessionUpdateIsReplay,
   type AcpToolCallState,
 } from "./runtimeModel.ts";
 import { acpChangedPathsOfToolCall, mergeAcpChangedPaths } from "./clientPolicy.ts";
 import { textFromUnknown } from "./acpToolProjection.ts";
+import { boundStreamedOutput, holdsOutput, toolOutputLength } from "./acpToolEmission.ts";
 import { appendToolContentText, acpSubagentStatusIsTerminal } from "./acpAdapterHelpers.ts";
 import {
   acpRootSessionUpdateIngestsOutput,
@@ -428,8 +430,7 @@ export function makeAcpSessionUpdateOps(ctx: AcpSessionContext) {
               }
             : stored;
           // Text chunks extend the content list so a later content replacement still shows.
-          yield* ctx.cell.emitTool(
-            context,
+          const next =
             text === undefined
               ? previous
               : update.content.type === "content" && previous.data.rawOutput === undefined
@@ -445,8 +446,27 @@ export function makeAcpSessionUpdateOps(ctx: AcpSessionContext) {
                       previous,
                       `${textFromUnknown(previous.data.content) ?? ""}${text}`,
                     )
-                  : ctx.ops.appendToolOutputText(previous, text),
-          );
+                  : ctx.ops.appendToolOutputText(previous, text);
+          if (text === undefined || namesPaths) {
+            yield* ctx.cell.emitTool(context, next);
+          } else if (
+            // Unlike terminal chunks, content chunks have no upstream buffer limit.
+            // Leave space between trims to avoid copying the tail on every append.
+            yield* ctx.ops.streamCommandOutput(
+              context,
+              boundStreamedOutput(next, 2 * MAX_AGENT_TERMINAL_OUTPUT_CHARS),
+              text,
+            )
+          ) {
+            break;
+          } else if (
+            !context.finalized &&
+            holdsOutput(context, next.toolCallId, text.length, toolOutputLength(next))
+          ) {
+            context.tools.set(next.toolCallId, next);
+          } else {
+            yield* ctx.cell.emitTool(context, next);
+          }
         }
         break;
       }

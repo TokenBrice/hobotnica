@@ -119,6 +119,8 @@ export function makeAcpRuntimeTerminationOps(ctx: AcpSessionContext) {
             yield* Deferred.succeed(held.promptAdmissionAborted, undefined);
             return;
           }
+          // A turn held open for background work gets no more updates, and may never end by itself.
+          if (held !== null && !held.finalized) yield* ctx.ops.flushToolOutput(held);
           if (
             flavor.toolOutlivesPrompt === undefined ||
             held === null ||

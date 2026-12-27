@@ -236,6 +236,8 @@ export function makeAcpTurnFinalizeOps(ctx: AcpSessionContext) {
         terminalizeSubagents: directStopQuarantine,
       });
     }
+    // A failed turn's commands, and ones that outlive the turn, get no later update here.
+    yield* ctx.ops.flushToolOutput(context);
     yield* mcpSessions.clearToolResults(context.input.threadId);
     yield* ctx.ops.closeTextStreams(context);
     // Ingestion may stop at turn.terminal, before a delayed flush would run.

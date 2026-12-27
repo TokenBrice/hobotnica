@@ -2,9 +2,12 @@ import * as Effect from "effect/Effect";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import {
   applyAcpAgentTerminalUpdate,
+  decodeAcpAgentTerminalChunk,
   MAX_AGENT_TERMINAL_OUTPUT_CHARS,
   type AcpToolCallState,
 } from "./runtimeModel.ts";
+import { acpCompletedTurnShouldTerminalizeTool } from "./acpPostSettle.ts";
+import { holdsOutput } from "./acpToolEmission.ts";
 import type { AcpOps, AcpSessionContext, ActiveAcpTurn } from "./acpSession.ts";
 
 export function makeAcpTerminalStateOps(ctx: AcpSessionContext) {
@@ -68,6 +71,7 @@ export function makeAcpTerminalStateOps(ctx: AcpSessionContext) {
 }
 
 export function makeAcpAgentTerminalProjectionOps(ctx: AcpSessionContext) {
+  const { flavor } = ctx.adapter;
   const { agentTerminalsById, toolCallIdsByAgentTerminalId } = ctx.state;
 
   const projectAgentTerminalUpdate = Effect.fnUntraced(function* (
@@ -82,7 +86,8 @@ export function makeAcpAgentTerminalProjectionOps(ctx: AcpSessionContext) {
       return false;
     }
     const terminalKey = ctx.ops.sessionScopedId(notification.sessionId, update.terminalId);
-    const next = applyAcpAgentTerminalUpdate(agentTerminalsById.get(terminalKey), update);
+    const before = agentTerminalsById.get(terminalKey);
+    const next = applyAcpAgentTerminalUpdate(before, update);
     agentTerminalsById.set(terminalKey, next);
     if (context === null || notification.sessionId !== context.nativeThreadId) return true;
     const status =
@@ -97,8 +102,30 @@ export function makeAcpAgentTerminalProjectionOps(ctx: AcpSessionContext) {
       ? [...embeddedToolCallIds]
       : [`acp-agent-terminal:${update.terminalId}`];
     const output = next.output.slice(-MAX_AGENT_TERMINAL_OUTPUT_CHARS);
+    const chunk =
+      update.sessionUpdate === "terminal_output_chunk" && next.exitStatus === undefined
+        ? decodeAcpAgentTerminalChunk(before, update)
+        : undefined;
     for (const toolCallId of projectedToolCallIds) {
       const existing = context.tools.get(toolCallId);
+      // A tool linked after its terminal started still needs a stored update to show the command.
+      if (
+        chunk !== undefined &&
+        existing !== undefined &&
+        (next.command === undefined || existing.command === next.command)
+      ) {
+        const grown = ctx.ops.setToolOutputText(existing, output);
+        if (yield* ctx.ops.streamCommandOutput(context, grown, chunk)) continue;
+        // A tool can end while the terminal it started keeps printing.
+        if (
+          !context.finalized &&
+          holdsOutput(context, toolCallId, chunk.length, next.output.length)
+        ) {
+          context.tools.set(toolCallId, grown);
+          yield* ctx.ops.rearmDeferredFinalize(context);
+          continue;
+        }
+      }
       const seeded: AcpToolCallState =
         existing ??
         ({
@@ -120,6 +147,19 @@ export function makeAcpAgentTerminalProjectionOps(ctx: AcpSessionContext) {
           },
           output,
         ),
+        // A deferred finalize can have closed the row while the terminal still prints.
+        context.finalized &&
+          (linked || next.exitStatus === undefined) &&
+          existing !== undefined &&
+          !context.liveCommandRows.has(toolCallId) &&
+          acpCompletedTurnShouldTerminalizeTool(existing, {
+            ...flavor,
+            extractSubagentUpdate: ctx.ops.extractSubagentUpdate,
+          })
+          ? context.finalizedStatus === "completed" || context.finalizedStatus === "failed"
+            ? context.finalizedStatus
+            : "interrupted"
+          : undefined,
       );
     }
     return true;

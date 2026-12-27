@@ -216,6 +216,12 @@ export const ProviderAdapterV2Event = Schema.Union([
     threadId: ThreadId,
     itemId: TurnItemId,
     chunk: Schema.String,
+    /** Replaces the retained live tail instead of appending to it; an empty chunk clears it. */
+    replace: Schema.optional(Schema.Boolean),
+    /** In-process recovery after hub eviction. Includes this chunk; never sent to clients. */
+    snapshot: Schema.optional(
+      Schema.declare<() => string>((value): value is () => string => typeof value === "function"),
+    ),
   }),
   Schema.Struct({
     type: Schema.Literal("runtime_request.updated"),
