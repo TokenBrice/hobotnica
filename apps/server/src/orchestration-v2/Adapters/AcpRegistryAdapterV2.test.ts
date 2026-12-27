@@ -1628,6 +1628,10 @@ describe("AcpRegistryAdapterV2", () => {
           ),
           transports.map((transport) => [transport]),
         );
+        for (const { params } of sessionSetups) {
+          assert.include(JSON.stringify(params?.mcpServers), '"value":"deferred-proxy"');
+        }
+        assert.include(sent, "`tool_call`");
         if (shellFallback) assert.include(sent, "acp-mcp-call");
         else assert.notInclude(sent, "acp-mcp-call");
       }).pipe(Effect.provide(layerTest), Effect.scoped),

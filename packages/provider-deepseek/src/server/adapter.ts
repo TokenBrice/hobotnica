@@ -122,6 +122,7 @@ export const makeDeepSeekAdapter = Effect.fn("DeepSeek.makeAdapter")(function* (
       runtimeHarness: "DeepSeek",
       capabilities: DeepSeekProviderCapabilitiesV2,
       mcpOverHttp: true,
+      mcpToolExposure: "deferred-proxy",
       promptFailure: (cause) => deepSeekPromptFailure(cause, failureOptions),
       promptInactivityTimeout: "15 minutes",
       sharedPool: (policy) => connections[poolPolicy(policy)],

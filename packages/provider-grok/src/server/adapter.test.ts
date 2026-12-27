@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
+  EnvironmentId,
   type ModelSelection,
   ProviderInstanceId,
   ProviderSessionId,
@@ -21,6 +22,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as AcpErrors from "effect-acp/errors";
 
 import * as AcpSessionRuntime from "@hobotnica/provider-acp/server/AcpSessionRuntime";
+import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import { layerDriverTest, makeTestTurnInput } from "@hobotnica/provider-testing/driverTest";
 import { GrokSettings } from "../settings.ts";
@@ -180,6 +182,51 @@ const writesPerSelection = (
     }
     return writes;
   }).pipe(Effect.scoped, Effect.provide(layerTest));
+
+it.effect("gives Grok the Hobotnica tools behind the tool_call proxy", () =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("grok-mcp-thread");
+    yield* (yield* McpProviderSessions.McpProviderSessions).set({
+      environmentId: EnvironmentId.make("grok-mcp"),
+      threadId,
+      providerSessionId: "grok-mcp-session",
+      providerInstanceId: instanceId,
+      endpoint: "http://127.0.0.1:1/mcp",
+      authorizationHeader: "Bearer grok-mcp",
+      browserToolsAvailable: false,
+    });
+    const mcpServers: Array<unknown> = [];
+    const adapter = yield* makeGrokAdapterV2({
+      instanceId,
+      settings: DEFAULT_GROK_SETTINGS,
+      environment: {},
+      baseCwd: "/workspace",
+      hostPlatform: yield* HostProcess.Platform,
+      selfInvocation: yield* resolveSelfInvocation(),
+      makeRuntime: (runtimeInput) => {
+        mcpServers.push(...runtimeInput.mcpServers);
+        return Effect.die("the MCP servers are all this test needs");
+      },
+    });
+    yield* adapter
+      .openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("grok-mcp-provider-session"),
+        modelSelection: select("grok-4.6"),
+        runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: "/workspace",
+        }),
+      })
+      .pipe(Effect.exit);
+    assert.lengthOf(mcpServers, 1);
+    assert.deepInclude((mcpServers[0] as { env: ReadonlyArray<unknown> }).env, {
+      name: "HOBOTNICA_ACP_MCP_TOOL_EXPOSURE",
+      value: "deferred-proxy",
+    });
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
 
 it.live("fails a Grok turn when its context window is exhausted", () =>
   Effect.gen(function* () {

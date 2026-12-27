@@ -6,6 +6,10 @@ import {
 } from "@hobotnica/shared/mcpIdentity";
 
 const THREAD_RECALL = `Before answering about a thread id, use \`hobotnica_thread_read\` and cite its verbatim \`link\`. After compaction, read this thread using \`currentThreadId\` from \`hobotnica_thread_list\`, never transcript files.`;
+const LATE_TOOLS_INSTRUCTION =
+  "Try Hobotnica tools by name once before declaring them absent.";
+const PROXIED_TOOLS_INSTRUCTION =
+  "Find unlisted Hobotnica tools with `tool_search` (found = listed), run with `tool_call`.";
 
 // Codex truncates entries over 4,000 bytes; keep each section self-contained and below that limit.
 export const HOBOTNICA_ORCHESTRATION_SECTIONS: ReadonlyArray<string> = [
@@ -24,7 +28,7 @@ Ordinary coding needs no Hobotnica tools.
   `- ${THREAD_RECALL}
 - On request settle threads via \`hobotnica_thread_organize\`, including this one.
 - Use \`request_secret\` for user credentials (login, PIN, token, sudo). No chat ask or handoff. If \`sudo -n <cmd>\` needs a password, use \`delivery: "file"\` and \`sudo -S -p '' <cmd> < "$file"\`. Pass other input as files.
-- Try Hobotnica tools by name once before declaring them absent.`,
+- ${LATE_TOOLS_INSTRUCTION}`,
   `### Visuals and preview
 
 - Chart trends and comparisons. Show charts and requested visuals here with \`html_preview\` then \`html_render\`, using an HTML path or inline HTML. No server, disk screenshot, text substitute, or page tools for results. Page tools write only on request. For other uses return a \`.png\` path.
@@ -44,7 +48,7 @@ export const HOBOTNICA_CHILD_ORCHESTRATION_SECTIONS: ReadonlyArray<string> = [
 - Never call a push, merge or release shipped while CI is still running. Watch the PR and end your turn or report pending CI.
 - ${THREAD_RECALL}
 - Use \`request_secret\` for user credentials; no chat ask. For \`sudo\`, use \`delivery: "file"\` and \`sudo -S -p '' <cmd> < "$file"\`.
-- Try Hobotnica tools by name once before declaring them absent.
+- ${LATE_TOOLS_INSTRUCTION}
 - Show requested visuals via \`html_preview\` then \`html_render\`, a \`.png\` path elsewhere.`,
 ];
 
@@ -88,6 +92,8 @@ export interface HobotnicaAcpInstructionState {
   readonly hasHobotnicaMcp: boolean;
   readonly browserToolsAvailable?: boolean;
   readonly mcpFallback?: "shell" | "powershell" | "none";
+  /** Unlisted Hobotnica tools run through `tool_call`, so calling them by name fails. */
+  readonly proxiesHobotnicaMcp?: boolean;
 }
 
 /** ACP lacks system/developer fields; inject context on first prompt and tool/mode changes. */
@@ -102,7 +108,9 @@ export function hobotnicaAcpPromptWithInstructions(input: {
     input.previousState.readOnly === input.state.readOnly &&
     input.previousState.subagent === input.state.subagent &&
     input.previousState.browserToolsAvailable === input.state.browserToolsAvailable &&
-    input.previousState.mcpFallback === input.state.mcpFallback
+    input.previousState.mcpFallback === input.state.mcpFallback &&
+    (input.previousState.proxiesHobotnicaMcp ?? false) ===
+      (input.state.proxiesHobotnicaMcp ?? false)
   ) {
     return input.prompt;
   }
@@ -114,16 +122,24 @@ export function hobotnicaAcpPromptWithInstructions(input: {
   if (input.state.readOnly) instructions.push(READ_ONLY_INSTRUCTIONS);
   if (input.state.hasHobotnicaMcp) {
     if (input.state.readOnly) {
-      instructions.push(READ_ONLY_MCP_INSTRUCTIONS);
+      instructions.push(
+        input.state.proxiesHobotnicaMcp
+          ? `${READ_ONLY_MCP_INSTRUCTIONS} ${PROXIED_TOOLS_INSTRUCTION}`
+          : READ_ONLY_MCP_INSTRUCTIONS,
+      );
     } else {
       if (input.state.browserToolsAvailable === true) {
         instructions.push(HOBOTNICA_BROWSER_TOOL_INSTRUCTIONS.trim());
       }
-      instructions.push(
-        (input.state.subagent === true
+      const orchestration = (
+        input.state.subagent === true
           ? HOBOTNICA_CHILD_ORCHESTRATION_INSTRUCTIONS
           : HOBOTNICA_ORCHESTRATION_INSTRUCTIONS
-        ).trim(),
+      ).trim();
+      instructions.push(
+        input.state.proxiesHobotnicaMcp
+          ? orchestration.replace(LATE_TOOLS_INSTRUCTION, PROXIED_TOOLS_INSTRUCTION)
+          : orchestration,
       );
     }
     if (input.state.mcpFallback !== "none") {

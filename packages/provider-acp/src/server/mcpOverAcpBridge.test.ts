@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import { EnvironmentId, ProviderInstanceId, ThreadId } from "@hobotnica/contracts";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
+import { MCP_TOOL_EXPOSURE_HEADER } from "@hobotnica/shared/mcpApp";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -101,6 +102,30 @@ describe("AcpMcpOverAcpBridge", () => {
         "Unknown ACP MCP server",
       );
     }).pipe(Effect.provide(McpProviderSessions.layer)),
+  );
+
+  it.effect("sends the exposure mode its server was registered with", () =>
+    Effect.gen(function* () {
+      const bridge = yield* makeAcpMcpOverAcpBridge({
+        allocateConnectionId: Effect.succeed("connection"),
+        fetchImplementation: async (_url, request) => {
+          const { id } = JSON.parse(String(request?.body)) as { id: number };
+          const exposure = new Headers(request?.headers).get(MCP_TOOL_EXPOSURE_HEADER);
+          return Response.json({ jsonrpc: "2.0", id, result: { exposure } });
+        },
+      });
+      const server = { endpoint: "http://127.0.0.1:1/mcp", authorization: "Bearer bridge-test" };
+      for (const [serverId, binding, exposure] of [
+        ["eager", server, null],
+        ["proxying", { ...server, toolExposure: "deferred-proxy" }, "deferred-proxy"],
+      ] as const) {
+        yield* bridge.registerServer("thread", serverId, Effect.succeed(binding));
+        const { connectionId } = yield* bridge.connect({ serverId });
+        expect(yield* bridge.message({ connectionId, method: "tools/list" })).toEqual({ exposure });
+        yield* bridge.disconnect({ connectionId });
+      }
+      yield* bridge.dispose;
+    }),
   );
 
   it.effect("forwards authenticated MCP requests and closes the negotiated session", () =>

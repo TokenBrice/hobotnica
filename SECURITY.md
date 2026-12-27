@@ -184,7 +184,20 @@ Search activation lives in the authenticated provider credential and is cleared 
 credential is revoked. A new credential starts with a fresh list, including after restart.
 The server checks discovery permissions on each list and checks tool permissions on each call.
 List-change notifications are sent only on the authenticated search response that grew the list.
-ACP clients always use eager discovery.
+
+By owner decision, Grok, DeepSeek and GLM (through the ACP registry) use a fixed list plus the
+`tool_search` and `tool_call` proxy by default. Other ACP agents, Antigravity included, list every
+tool. The proxy changes what is listed, never what is allowed:
+
+- `tool_call` exists only for in-thread requests that ask for the proxy mode. For any other caller it
+  is not found.
+- It dispatches through the MCP server as a call to the named tool. That call meets the target's
+  visibility rule, exact argument schema, `McpToolAccess` declaration, read-only workspace check and
+  approvals. It has no permissions of its own and grants none.
+- It refuses to run `tool_call` or `tool_search`. A hidden or unknown target is not found.
+- An approval card for `tool_call` names the target tool. Wherever the agent can approve a call once,
+  "always allow" is dropped: agents store it by tool name, so it would cover every proxied tool.
+- A client that cannot show an approval prompt gets a refusal from tools that need one.
 
 ## Full-history MCP search
 

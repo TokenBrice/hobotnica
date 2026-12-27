@@ -170,5 +170,10 @@ Traps that have broken multiple adapters:
 ## MCP discovery over ACP
 
 The adapter selects MCP transport after ACP initialize. It prefers native ACP, then HTTP
-when the flavor opts in and the agent advertises HTTP, then stdio. Every ACP flavor lists its tools
-eagerly: no agent is known to relist and call a tool that `tool_search` loads mid-session.
+when the flavor opts in and the agent advertises HTTP, then stdio. No ACP
+agent is known to relist and call a tool that `tool_search` loads mid-session, so none uses the
+relisting mode. Flavors list every tool unless they set `mcpToolExposure: "deferred-proxy"`, as
+Grok, DeepSeek and GLM do: their list stays fixed and `tool_call` runs the rest
+([Deferred listing](./08_mcp-tools.md#deferred-listing)). Leave it unset for an agent that defers or
+trims tools itself, as Antigravity does. Turn items, result recovery and approval cards show the
+tool that `tool_call` runs, not the proxy.

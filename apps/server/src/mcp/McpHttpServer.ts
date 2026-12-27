@@ -62,7 +62,7 @@ import { HTML_RENDER_TOOL_NAME } from "@hobotnica/shared/htmlRender";
 import { MCP_SERVER_DISPLAY_NAME } from "@hobotnica/shared/mcpIdentity";
 import { compactHobotnicaMcpToolOutput } from "@hobotnica/shared/toolOutput";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
-import { MCP_TOOL_EXPOSURE_HEADER } from "@hobotnica/shared/mcpApp";
+import { MCP_TOOL_EXPOSURE_HEADER, parseMcpToolExposureMode } from "@hobotnica/shared/mcpApp";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import * as ProjectHandlers from "./toolkits/project/handlers.ts";
@@ -86,7 +86,7 @@ import * as WorktreeMcpService from "./WorktreeMcpService.ts";
 import * as PullRequestMcpService from "./PullRequestMcpService.ts";
 import * as PullRequestsHandlers from "./toolkits/pullRequests/handlers.ts";
 import * as ToolSearchHandlers from "./toolkits/toolSearch/handlers.ts";
-import { ToolSearchToolkit } from "./toolkits/toolSearch/tools.ts";
+import { ToolCallTool, ToolCallToolkit, ToolSearchToolkit } from "./toolkits/toolSearch/tools.ts";
 import { PullRequestsToolkit } from "./toolkits/pullRequests/tools.ts";
 import * as IssuesHandlers from "./toolkits/issues/handlers.ts";
 import { IssuesToolkit } from "./toolkits/issues/tools.ts";
@@ -468,14 +468,16 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       );
     }
     if (yield* isUndefinedNotification(request)) return HttpServerResponse.empty({ status: 202 });
-    const exposureHeader = request.headers[MCP_TOOL_EXPOSURE_HEADER];
+    const requestedExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
     const exposure = admitted.toolExposure;
-    const deferTools =
+    // Relisting needs a stream for its list_changed notification; a proxying client's list is fixed.
+    const deferredTools =
       exposure?.revoked === false &&
-      exposureHeader === "deferred" &&
-      acceptsEventStream(request.headers.accept);
+      (requestedExposure === "deferred-proxy" || acceptsEventStream(request.headers.accept))
+        ? requestedExposure
+        : undefined;
     const envelope =
-      deferTools && request.method === "POST"
+      deferredTools === "deferred" && request.method === "POST"
         ? yield* Effect.orElseSucceed(request.json, () => undefined)
         : undefined;
     const activation: ToolActivation | undefined =
@@ -490,7 +492,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         : undefined;
     const scope: McpInvocationContext.McpInvocationScope = {
       ...admitted,
-      ...(deferTools ? { deferredTools: true } : {}),
+      ...(deferredTools === undefined ? {} : { deferredTools }),
       ...(activation === undefined
         ? {}
         : {
@@ -1333,6 +1335,7 @@ const layerToolExposure = Layer.effect(
           name: tool.name,
           description: tool.description ?? "",
           parameters: Object.keys(tool.inputSchema.properties ?? {}),
+          inputSchema: tool.inputSchema,
         })),
     );
   }),
@@ -1343,25 +1346,105 @@ const layerToolListing = McpServer.visibility(
   // Untraced: it runs once per tool on every list request.
   Effect.map(McpToolAccess.Discovery, (discovery) =>
     Effect.fnUntraced(function* ({ method, target }: McpServer.MiddlewareOptions) {
-      if (method !== "tools/list") return true;
+      if (method !== "tools/list" && target !== McpToolExposure.TOOL_CALL) return true;
       const scope = Option.getOrUndefined(
         yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext),
       );
+      // The proxy exists only for clients that asked for it, called or listed.
+      if (method !== "tools/list") return scope?.deferredTools === "deferred-proxy";
       if (!discoverableTool(discovery, target, scope)) return false;
       const exposure = scope?.toolExposure;
       if (exposure?.revoked === true) return false;
-      return scope?.deferredTools !== true || exposure === undefined
-        ? target !== McpToolExposure.TOOL_SEARCH
-        : McpToolExposure.isListed(target, exposure.activated);
+      return scope?.deferredTools === undefined || exposure === undefined
+        ? target !== McpToolExposure.TOOL_SEARCH && target !== McpToolExposure.TOOL_CALL
+        : McpToolExposure.isListed(target, scope.deferredTools, exposure.activated);
     }),
   ),
   { global: true },
 );
 
-/** Outside layerTools: the clients its budget measures never list `tool_search`. */
-export const layerToolSearch = toolkitRegistration(
-  ToolSearchToolkit,
-  ToolSearchHandlers.layer,
-).pipe(Layer.provide(layerToolExposure));
+const toolErrorResult = (text: string) =>
+  new McpSchema.CallToolResult({ isError: true, content: [{ type: "text", text }] });
+
+/** `callTool` needs a session client. A sessionless one gets no elicitation, so approvals fail closed. */
+const nestedCallClient = (context: Context.Context<never>) => {
+  const client = Context.getOrUndefined(context, McpSchema.McpServerClient);
+  if (client !== undefined) return client;
+  const request = Context.getOrUndefined(context, McpSchema.McpRequestContext);
+  const { elicitation: _elicitation, ...clientCapabilities } = request?.clientCapabilities ?? {};
+  const clientInfo = request?.clientInfo ?? {
+    name: MCP_SERVER_DISPLAY_NAME,
+    version: packageJson.version,
+  };
+  const protocolVersion = McpProtocol.v2025_06_18.protocolVersion;
+  return McpSchema.McpServerClient.of({
+    clientId: request?.clientId ?? 0,
+    protocolVersion,
+    clientCapabilities,
+    clientInfo,
+    initializePayload: { protocolVersion, capabilities: clientCapabilities, clientInfo },
+    getClient: Effect.die("A sessionless MCP request has no client to call back."),
+  });
+};
+
+/**
+ * Runs the named tool through `McpServer.callTool`, so the call passes the same visibility,
+ * argument decoding, `McpToolAccess` check, span and result capture as a direct one. It gets a raw
+ * registration because `McpServer.toolkit` would turn the target's result, images included, to text.
+ */
+const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* () {
+  const server = yield* McpServer.McpServer;
+  const built = yield* decodeAsAdvertised(ToolCallToolkit);
+  yield* server.addTool({
+    tool: new McpSchema.Tool({
+      name: ToolCallTool.name,
+      description: Tool.getDescription(ToolCallTool),
+      inputSchema: advertisedJsonSchema(ToolCallTool),
+      annotations: {
+        readOnlyHint: Context.get(ToolCallTool.annotations, Tool.Readonly),
+        destructiveHint: Context.get(ToolCallTool.annotations, Tool.Destructive),
+      },
+    }),
+    annotations: ToolCallTool.annotations,
+    // Untraced: `Toolkit.handle` annotates the current span, and each call already has its own.
+    handle: Effect.fnUntraced(function* (payload) {
+      const context = yield* Effect.context<never>();
+      const invocation = Context.getUnsafe(context, McpInvocationContext.McpInvocationContext);
+      const call = yield* built.handle("tool_call", payload).pipe(
+        Stream.unwrap,
+        Stream.run(Sink.last()),
+        Effect.flatMap(Effect.fromOption),
+        Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+        Effect.map(({ result }) => result),
+        Effect.catch((error) =>
+          Effect.succeed(
+            toolErrorResult(
+              parameterValidationMessage(error) ??
+                (isOrchestratorMcpFailure(error) ? error.message : "tool_call failed."),
+            ),
+          ),
+        ),
+      );
+      if (call instanceof McpSchema.CallToolResult) return call;
+      return yield* server.callTool({ name: call.name, arguments: call.arguments ?? {} }).pipe(
+        Effect.provideService(McpSchema.McpServerClient, nestedCallClient(context)),
+        // As a result, so the agent reads what to fix.
+        Effect.catch(({ message }) => Effect.succeed(toolErrorResult(message))),
+      );
+    }),
+  });
+});
+
+const layerToolCallRegistration = Layer.effectDiscard(withToolSpans(registerToolCall())).pipe(
+  Layer.provide(McpToolAccess.HandlersLayer.layer(ToolSearchHandlers.layerToolCall)),
+);
+
+/** Outside layerTools: the clients its budget measures never list `tool_search` or `tool_call`. */
+export const layerToolSearch = Layer.merge(
+  toolkitRegistration(ToolSearchToolkit, ToolSearchHandlers.layer).pipe(
+    Layer.provide(layerToolExposure),
+  ),
+  layerToolCallRegistration,
+);
 
 export const layer = layerMcpTransport(Layer.merge(layerTools, layerToolSearch));

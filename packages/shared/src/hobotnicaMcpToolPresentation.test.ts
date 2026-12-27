@@ -164,6 +164,7 @@ describe("hobotnicaMcpToolPresentation", () => {
       ],
       ["set_issue_state", ["Change issue state", "Changing issue state", "Changed issue state"]],
       ["tool_search", ["Search tools", "Searching tools", "Searched tools"]],
+      ["tool_call", ["Call tool", "Calling tool", "Called tool"]],
     ];
     for (const [tool, [idle, running, completed]] of cases) {
       expect(resolveHobotnicaMcpToolLabel(tool, undefined, "failed"), `${tool} idle`).toBe(idle);

@@ -1,17 +1,18 @@
 import { expect, it } from "@effect/vitest";
 import { EnvironmentId } from "@hobotnica/contracts";
+import type { McpToolExposureMode } from "@hobotnica/shared/mcpApp";
 import * as Effect from "effect/Effect";
 import { Tool } from "effect/ai";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
 import { SERVER_MCP_TOOLKITS } from "./McpHttpServer.testkit.ts";
 import { McpInvocationContext } from "./McpInvocationContext.ts";
-import { make } from "./McpToolExposure.ts";
+import { DIRECT_TOOLS, isListed, make } from "./McpToolExposure.ts";
 import { PreviewToolkit } from "./toolkits/preview/tools.ts";
 import { WorktreeToolkit } from "./toolkits/worktree/tools.ts";
 
 type SearchableTools = ReturnType<Parameters<typeof make>[0]>;
 
-const searcher = (tools: SearchableTools) => {
+const searcher = (tools: SearchableTools, deferredTools: McpToolExposureMode = "deferred") => {
   const exposure = make(() => tools);
   const staged: string[] = [];
   const search = (query: string) =>
@@ -23,6 +24,7 @@ const searcher = (tools: SearchableTools) => {
         issuedAt: 0,
         thread: undefined,
         client: undefined,
+        deferredTools,
         stageToolActivation: (names) => staged.push(...names),
       }),
     );
@@ -31,11 +33,15 @@ const searcher = (tools: SearchableTools) => {
 
 const serverTools: SearchableTools = SERVER_MCP_TOOLKITS.flatMap(
   (toolkit): ReadonlyArray<Tool.Any> => Object.values(toolkit.tools),
-).map((tool) => ({
-  name: tool.name,
-  description: Tool.getDescription(tool) ?? "",
-  parameters: Object.keys(advertisedJsonSchema(tool).properties ?? {}),
-}));
+).map((tool) => {
+  const inputSchema = advertisedJsonSchema(tool);
+  return {
+    name: tool.name,
+    description: Tool.getDescription(tool) ?? "",
+    parameters: Object.keys(inputSchema.properties ?? {}),
+    inputSchema,
+  };
+});
 
 it.effect("stages only an exact name but ranks related tools for free text", () =>
   Effect.gen(function* () {
@@ -123,8 +129,52 @@ it.effect("finds every tool by its exact name alone", () =>
   Effect.gen(function* () {
     const { search } = searcher(serverTools);
     for (const { name } of serverTools) {
-      if (name === "tool_search") continue;
+      if (name === "tool_search" || name === "tool_call") continue;
       expect((yield* search(name)).tools.map((tool) => tool.name)).toEqual([name]);
     }
   }),
 );
+
+it.effect("gives only a proxying client the schemas, and bounds them", () =>
+  Effect.gen(function* () {
+    const relisting = yield* searcher(serverTools).search("hobotnica_queue");
+    expect(relisting.tools[0]).not.toHaveProperty("inputSchema");
+
+    const { search } = searcher(serverTools, "deferred-proxy");
+    const schemaOf = (name: string) => serverTools.find((tool) => tool.name === name)?.inputSchema;
+    // Every tool the proxy can run is one exact-name search away from its schema.
+    for (const { name } of serverTools) {
+      if (name === "tool_search" || name === "tool_call") continue;
+      const { tools } = yield* search(name);
+      expect(tools.map((tool) => tool.name)).toEqual([name]);
+      const listed = isListed(name, "deferred-proxy", new Set());
+      expect(tools[0]?.inputSchema, name).toEqual(listed ? undefined : schemaOf(name));
+    }
+
+    const threads = yield* search("threads");
+    expect(threads.tools).toHaveLength(10);
+    expect(threads.tools[0]).toHaveProperty("inputSchema");
+    expect(threads.tools.some((tool) => tool.inputSchema === undefined)).toBe(true);
+    const withSchema = threads.tools.filter((tool) => tool.inputSchema !== undefined);
+    expect(Buffer.byteLength(JSON.stringify(withSchema), "utf8")).toBeLessThanOrEqual(8_000);
+  }),
+);
+
+it.effect("finds the pull request tools an agent merges and opens with", () =>
+  Effect.gen(function* () {
+    const { tools } = yield* searcher(serverTools, "deferred-proxy").search("pull_request");
+    expect(tools.map(({ name }) => name)).toEqual(
+      expect.arrayContaining(["pull_request_create", "pull_request_merge"]),
+    );
+  }),
+);
+
+it("keeps a proxying client's list fixed, with output submission in it", () => {
+  const activated = new Set(["hobotnica_queue"]);
+  expect(isListed("hobotnica_queue", "deferred", activated)).toBe(true);
+  expect(isListed("hobotnica_queue", "deferred-proxy", activated)).toBe(false);
+  for (const name of [...DIRECT_TOOLS, "tool_call", "hobotnica_submit_output"]) {
+    expect(isListed(name, "deferred-proxy", new Set()), name).toBe(true);
+  }
+  expect(isListed("tool_call", "deferred", new Set())).toBe(false);
+});

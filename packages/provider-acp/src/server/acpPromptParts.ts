@@ -154,6 +154,7 @@ export function makeAcpPromptPartsOps(ctx: AcpSessionContext) {
       hasHobotnicaMcp: mcpSession !== undefined,
       browserToolsAvailable: mcpSession?.browserToolsAvailable === true,
       mcpFallback: usesHttp ? "none" : isWindows ? "powershell" : "shell",
+      proxiesHobotnicaMcp: flavor.mcpToolExposure === "deferred-proxy",
     } satisfies HobotnicaAcpInstructionState;
     const userText = turnInput.message.text;
     const messageText = yield* providerMessageTextWithAttachmentPaths({

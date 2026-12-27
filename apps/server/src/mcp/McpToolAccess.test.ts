@@ -198,10 +198,14 @@ export const refusedAtCompileTime = () => {
 };
 
 const probeServer = (threads: Layer.Layer<ThreadManagement.ThreadManagementService>) =>
-  McpHttpServer.toolkitRegistration(ProbeToolkit, layerProbeHandlers).pipe(
-    Layer.provideMerge(layerInProcessMcpServer),
-    Layer.provideMerge(threads),
-  );
+  Layer.merge(
+    McpHttpServer.toolkitRegistration(ProbeToolkit, layerProbeHandlers),
+    McpHttpServer.layerToolSearch.pipe(
+      Layer.provide(
+        Layer.sync(McpToolAccess.Discovery, (): McpToolAccess.Discovery["Service"] => new Map()),
+      ),
+    ),
+  ).pipe(Layer.provideMerge(layerInProcessMcpServer), Layer.provideMerge(threads));
 
 const decodeOutcome = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
@@ -357,8 +361,13 @@ it.effect.each([
   ["writes_environment", fullAccessClient, {}, "ran"],
   ["writes_environment", supervisedClient, {}, "capability_denied"],
 ] as const)("%s from %o with %o: %s", ([tool, scope, args, expected]) =>
-  call(tool, scope, args).pipe(
-    Effect.map((outcome) => expect(outcome).toBe(expected)),
+  Effect.gen(function* () {
+    expect(yield* call(tool, scope, args)).toBe(expected);
+    // `tool_call` grants nothing: a thread's proxied call meets the same rule.
+    if (scope.thread !== undefined) {
+      expect(yield* call("tool_call", scope, { name: tool, arguments: args })).toBe(expected);
+    }
+  }).pipe(
     Effect.provide(
       probeServer(
         Layer.mock(ThreadManagement.ThreadManagementService)({

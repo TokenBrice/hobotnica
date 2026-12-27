@@ -335,6 +335,9 @@ async function run() {
       configId,
       value,
       mcpCount: params?.mcpServers?.length,
+      mcpExposures: params?.mcpServers?.map(
+        ({ headers }) => headers?.find(({ name }) => name === "hobotnica-tool-exposure")?.value,
+      ),
     });
     let result;
     switch (method) {

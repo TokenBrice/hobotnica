@@ -13,7 +13,7 @@ import { PreviewSnapshotToolkit, PreviewStandardToolkit } from "./toolkits/previ
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import { PullRequestsToolkit } from "./toolkits/pullRequests/tools.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
-import { ToolSearchToolkit } from "./toolkits/toolSearch/tools.ts";
+import { ToolCallToolkit, ToolSearchToolkit } from "./toolkits/toolSearch/tools.ts";
 import { WorktreeToolkit } from "./toolkits/worktree/tools.ts";
 
 /**
@@ -48,6 +48,7 @@ export const SERVER_MCP_TOOLKITS = [
   ProjectToolkit,
   PullRequestsToolkit,
   ThreadToolkit,
+  ToolCallToolkit,
   ToolSearchToolkit,
   WorktreeToolkit,
 ] as const;

@@ -28,7 +28,7 @@ const stripFencedCode = (markdown: string) =>
 
 // Matches identifiers in Hobotnica's MCP tool naming namespaces so typos or removed tools fail.
 const MCP_TOOL_NAME_PATTERN =
-  /^(?:(?:hobotnica|delegate|task|preview|pull_request|html|ci)_[a-z0-9_]+|[a-z0-9_]+_(?:pull_request|pull_requests|issue|issues|issue_state)|request_secret|send_to_user|tool_search|orchestrator_capabilities)$/;
+  /^(?:(?:hobotnica|delegate|task|preview|pull_request|html|ci)_[a-z0-9_]+|[a-z0-9_]+_(?:pull_request|pull_requests|issue|issues|issue_state)|request_secret|send_to_user|tool_search|tool_call|orchestrator_capabilities)$/;
 
 const REGISTERED_MCP_TOOLS = new Set(
   SERVER_MCP_TOOLKITS.flatMap((toolkit) => Object.keys(toolkit.tools)),

@@ -166,7 +166,11 @@ const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
   Layer.provide(toolHandlerServices),
 );
 
-const acpInstructions = (harness: "ACP" | "Antigravity", subagent = false) => {
+const acpInstructions = (
+  harness: "ACP" | "Antigravity",
+  subagent = false,
+  proxiesHobotnicaMcp = false,
+) => {
   const fallback = harness === "Antigravity" ? "none" : "shell";
   const prompt = hobotnicaAcpPromptWithInstructions({
     prompt: "",
@@ -176,6 +180,7 @@ const acpInstructions = (harness: "ACP" | "Antigravity", subagent = false) => {
       subagent,
       browserToolsAvailable: true,
       mcpFallback: fallback,
+      proxiesHobotnicaMcp,
     },
   }).split("\n\n<user_request>")[0]!;
   return [
@@ -342,6 +347,17 @@ it.effect("agent context stays within the committed budget", () =>
         (key) => [key, measured[key], budget[key]] as const,
       ),
       ["mcpToolListJsonBytes", toolListBytes(advertisedTools), budget.mcpToolListJsonBytes],
+      // Grok, DeepSeek and GLM swap one line in for `tool_call`, within the same ceilings.
+      [
+        "acpInstructionsBytes (proxy)",
+        utf8Bytes(acpInstructions("ACP", false, true)),
+        budget.acpInstructionsBytes,
+      ],
+      [
+        "acpChildInstructionsBytes (proxy)",
+        utf8Bytes(acpInstructions("ACP", true, true)),
+        budget.acpChildInstructionsBytes,
+      ],
     ]);
   }).pipe(Effect.provide(layerAdvertisedTools)),
 );
@@ -650,7 +666,7 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
     const version = "2026-07-28";
     const request = (
       scope: McpInvocationScope,
-      deferred: boolean,
+      deferred: boolean | "deferred-proxy",
       method: "tools/list" | "tools/call",
       params: Readonly<Record<string, unknown>> = {},
     ) =>
@@ -668,7 +684,9 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
                 ...(method === "tools/call" && typeof params.name === "string"
                   ? { "mcp-name": params.name }
                   : {}),
-                ...(deferred ? { [MCP_TOOL_EXPOSURE_HEADER]: "deferred" } : {}),
+                ...(deferred === false
+                  ? {}
+                  : { [MCP_TOOL_EXPOSURE_HEADER]: deferred === true ? "deferred" : deferred }),
                 "mcp-protocol-version": version,
               },
               body: JSON.stringify({
@@ -722,6 +740,19 @@ it.effect("exact-name search matches authenticated tools/list for each caller sc
           "send_to_user",
           "task_status",
           "tool_search",
+        ]);
+        const proxied = yield* request(scope, "deferred-proxy", "tools/list");
+        const proxyList = yield* Effect.promise(() =>
+          HttpServerResponse.toWeb(proxied).json(),
+        ).pipe(Effect.flatMap(decodeList));
+        expect(proxyList.result.tools.map(({ name }) => name).sort()).toEqual(
+          [...listed, "hobotnica_submit_output", "tool_call"].sort(),
+        );
+        // Two tools more than the relisting list, and never relisted: under a quarter of eager.
+        callerBudgetChecks.push([
+          "proxy tool list",
+          toolListBytes(proxyList.result.tools),
+          Math.floor(budget.callerToolListJsonBytes.topLevelFull / 4),
         ]);
         continue;
       }

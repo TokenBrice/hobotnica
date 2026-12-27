@@ -1,5 +1,6 @@
 import { type ThreadId } from "@hobotnica/contracts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
+import { MCP_TOOL_EXPOSURE_HEADER, type McpToolExposureMode } from "@hobotnica/shared/mcpApp";
 import { type SelfInvocation, selfInvocationArgs } from "@hobotnica/shared/nodeRuntime";
 import {
   ACP_MCP_AUTHORIZATION_ENV,
@@ -25,6 +26,7 @@ export interface AcpMcpContext {
     readonly serverId: string;
     readonly threadId: ThreadId;
     readonly credentialId: string;
+    readonly toolExposure?: McpToolExposureMode;
   };
 }
 
@@ -66,6 +68,7 @@ export function acpMcpContext(
   self: SelfInvocation,
   mcpOverHttp: boolean | undefined,
   callLauncher: string | undefined,
+  toolExposure?: McpToolExposureMode,
 ): AcpMcpContext {
   if (session === undefined) {
     return { servers: [], acpServers: [], httpServers: [] };
@@ -82,7 +85,7 @@ export function acpMcpContext(
           { name: "ELECTRON_RUN_AS_NODE", value: "1" },
           { name: ACP_MCP_ENDPOINT_ENV, value: session.endpoint },
           { name: ACP_MCP_AUTHORIZATION_ENV, value: session.authorizationHeader },
-          { name: ACP_MCP_TOOL_EXPOSURE_ENV, value: "eager" },
+          { name: ACP_MCP_TOOL_EXPOSURE_ENV, value: toolExposure ?? "eager" },
         ],
       },
     ],
@@ -94,11 +97,21 @@ export function acpMcpContext(
               type: "http",
               name: MCP_SERVER_ID,
               url: session.endpoint,
-              headers: [{ name: "Authorization", value: session.authorizationHeader }],
+              headers: [
+                { name: "Authorization", value: session.authorizationHeader },
+                ...(toolExposure === undefined
+                  ? []
+                  : [{ name: MCP_TOOL_EXPOSURE_HEADER, value: toolExposure }]),
+              ],
             },
           ]
         : [],
-    native: { serverId, threadId: session.threadId, credentialId: session.providerSessionId },
+    native: {
+      serverId,
+      threadId: session.threadId,
+      credentialId: session.providerSessionId,
+      ...(toolExposure === undefined ? {} : { toolExposure }),
+    },
     processEnvironment: {
       [THREAD_ID_ENV]: session.threadId,
       [ACP_MCP_ENDPOINT_ENV]: session.endpoint,

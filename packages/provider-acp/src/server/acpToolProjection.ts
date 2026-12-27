@@ -16,7 +16,7 @@ import {
   searchToolLabelParts,
 } from "@hobotnica/shared/toolActivity";
 import { isWorkspaceImagePreviewPath } from "@hobotnica/shared/mediaPreview";
-import { type AcpToolCallState } from "./runtimeModel.ts";
+import { type AcpToolCallState, proxiedMcpPermission } from "./runtimeModel.ts";
 import { unknownRecord } from "./clientPolicy.ts";
 
 export function acpMcpToolCallOutput(rawOutput: unknown): unknown {
@@ -397,6 +397,19 @@ export function toolStatus(
 }
 
 export type ProjectedToolStatus = ReturnType<typeof toolStatus> | "interrupted";
+
+/**
+ * Agents remember "always allow" by tool name, so for `tool_call` it would cover every tool behind
+ * it. It is dropped wherever the agent also offers a single approval.
+ */
+export function withoutStandingProxyGrant(
+  request: EffectAcpSchema.RequestPermissionRequest,
+): EffectAcpSchema.RequestPermissionRequest {
+  return proxiedMcpPermission(request.toolCall) === undefined ||
+    !request.options.some(({ kind }) => kind === "allow_once")
+    ? request
+    : { ...request, options: request.options.filter(({ kind }) => kind !== "allow_always") };
+}
 
 export function selectPermissionOptionId(
   request: EffectAcpSchema.RequestPermissionRequest,

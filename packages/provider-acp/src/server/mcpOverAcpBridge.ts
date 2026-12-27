@@ -8,6 +8,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import type * as AcpSchema from "effect-acp/compat";
 
+import { MCP_TOOL_EXPOSURE_HEADER, type McpToolExposureMode } from "@hobotnica/shared/mcpApp";
 import { discardResponseBody, responsePayloads } from "@hobotnica/shared/mcpResponsePayloads";
 
 const MAX_CONNECTIONS = 16;
@@ -33,6 +34,7 @@ interface OutgoingMessage {
 interface ServerBinding {
   readonly endpoint: string;
   readonly authorization: string;
+  readonly toolExposure?: McpToolExposureMode;
 }
 
 interface Connection {
@@ -172,6 +174,9 @@ export const makeAcpMcpOverAcpBridge = Effect.fn("AcpMcpOverAcpBridge.make")(fun
                 "content-type": "application/json",
                 accept: "application/json, text/event-stream",
                 authorization: connection.server.authorization,
+                ...(connection.server.toolExposure === undefined
+                  ? {}
+                  : { [MCP_TOOL_EXPOSURE_HEADER]: connection.server.toolExposure }),
                 ...(connection.sessionId === null
                   ? {}
                   : { "mcp-session-id": connection.sessionId }),

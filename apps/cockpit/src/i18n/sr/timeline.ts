@@ -690,6 +690,9 @@ export default {
   "Search tools": "Претражи алате",
   "Searching tools": "Претрага алата",
   "Searched tools": "Претражени алати",
+  "Call tool": "Позови алат",
+  "Calling tool": "Позивање алата",
+  "Called tool": "Позван алат",
   "{count} note": "{count} белешка",
   "{count} notes": {
     one: "{count} белешка",

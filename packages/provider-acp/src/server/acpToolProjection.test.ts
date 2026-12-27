@@ -1,5 +1,28 @@
 import { assert, describe, it } from "@effect/vitest";
-import { acpToolCallDiffPatch, acpToolCallSnippetEdit } from "./acpToolProjection.ts";
+import {
+  acpToolCallDiffPatch,
+  acpToolCallSnippetEdit,
+  withoutStandingProxyGrant,
+} from "./acpToolProjection.ts";
+
+describe("withoutStandingProxyGrant", () => {
+  it("drops allow_always from tool_call requests that can be approved once", () => {
+    const always = { optionId: "always", name: "Always", kind: "allow_always" } as const;
+    const once = { optionId: "once", name: "Once", kind: "allow_once" } as const;
+    const kinds = (title: string, options: ReadonlyArray<typeof always | typeof once>) =>
+      withoutStandingProxyGrant({
+        sessionId: "session",
+        toolCall: { toolCallId: "call", title },
+        options: [...options],
+      }).options.map(({ kind }) => kind);
+    assert.deepEqual(kinds("mcp__hobotnica__tool_call", [always, once]), ["allow_once"]);
+    assert.deepEqual(kinds("mcp__hobotnica__tool_call", [always]), ["allow_always"]);
+    assert.deepEqual(kinds("mcp__hobotnica__ci_logs", [always, once]), [
+      "allow_always",
+      "allow_once",
+    ]);
+  });
+});
 
 describe("acpToolCallDiffPatch", () => {
   it("keeps an unplaced snippet as recorded text instead of numbering it from line 1", () => {

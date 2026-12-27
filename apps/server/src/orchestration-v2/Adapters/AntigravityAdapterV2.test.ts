@@ -98,6 +98,10 @@ function permissionRequest(
 }
 
 describe("AntigravityAdapterV2 flavor", () => {
+  it("keeps every tool listed, as agy trims them itself through alwaysLoad", () => {
+    assert.isUndefined(flavor.mcpToolExposure);
+  });
+
   it("keeps a successful subagent launch running until the parent turn becomes idle", () => {
     const batch = flavor.extractSubagentUpdate?.({
       toolCallId: "trajectory:4",

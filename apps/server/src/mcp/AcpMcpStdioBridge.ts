@@ -1,4 +1,8 @@
-import { MCP_TOOL_EXPOSURE_HEADER } from "@hobotnica/shared/mcpApp";
+import {
+  MCP_TOOL_EXPOSURE_HEADER,
+  type McpToolExposureMode,
+  parseMcpToolExposureMode,
+} from "@hobotnica/shared/mcpApp";
 // Relay JSON-RPC verbatim; schema decoding would reject foreign payloads.
 // @effect-diagnostics globalJsonInEffect:off
 import * as Cause from "effect/Cause";
@@ -97,7 +101,7 @@ const endSession = (
 export interface AcpMcpStdioBridgeOptions {
   readonly endpoint: string;
   readonly authorization: string;
-  readonly toolExposure?: "deferred";
+  readonly toolExposure?: McpToolExposureMode;
   readonly input: NodeJS.ReadableStream;
   readonly output: { write(chunk: string): unknown };
   readonly fetchImplementation?: FetchImplementation;
@@ -125,7 +129,7 @@ function replyToServerRequest(envelope: JsonRpcEnvelope): unknown {
 export interface McpToolSessionOptions {
   readonly endpoint: string;
   readonly authorization: string;
-  readonly toolExposure?: "deferred";
+  readonly toolExposure?: McpToolExposureMode;
   readonly clientName: string;
   readonly fetchImplementation?: FetchImplementation;
 }
@@ -243,7 +247,7 @@ export const mcpToolSession = (
 function callAcpMcpTool(options: {
   readonly endpoint: string;
   readonly authorization: string;
-  readonly toolExposure?: "deferred";
+  readonly toolExposure?: McpToolExposureMode;
   readonly tool: string;
   readonly arguments: Readonly<Record<string, unknown>>;
 }): Effect.Effect<unknown, AcpMcpBridgeError> {
@@ -499,10 +503,8 @@ export async function runAcpMcpCliFastPath(
 ): Promise<void> {
   const endpoint = process.env[ACP_MCP_ENDPOINT_ENV];
   const authorization = process.env[ACP_MCP_AUTHORIZATION_ENV];
-  const exposure =
-    process.env[ACP_MCP_TOOL_EXPOSURE_ENV] === "deferred"
-      ? { toolExposure: "deferred" as const }
-      : {};
+  const toolExposure = parseMcpToolExposureMode(process.env[ACP_MCP_TOOL_EXPOSURE_ENV]);
+  const exposure = toolExposure === undefined ? {} : { toolExposure };
   if (endpoint === undefined || authorization === undefined) {
     process.stderr.write(
       `${command} requires ${ACP_MCP_ENDPOINT_ENV} and ${ACP_MCP_AUTHORIZATION_ENV}.\n`,

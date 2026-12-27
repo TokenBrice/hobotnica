@@ -29,6 +29,9 @@ export const ACP_MCP_NODE_ENV = hobotnicaAcpMcpEnvVar("NODE");
 export const ACP_MCP_ENTRYPOINT_ENV = hobotnicaAcpMcpEnvVar("ENTRYPOINT");
 export const ACP_MCP_CALL_ENV = hobotnicaAcpMcpEnvVar("CALL");
 
+/** Runs the Hobotnica tool its `name` argument names, for clients that never relist tools. */
+export const MCP_TOOL_CALL_PROXY = "tool_call";
+
 export const HISTORICAL_MCP_TOOL_NAMES: ReadonlySet<string> = new Set([
   "link_pull_requests",
   "unlink_pull_requests",
@@ -149,6 +152,7 @@ export const KNOWN_HOBOTNICA_TOOLS: ReadonlySet<string> = new Set([
   "hobotnica_submit_output",
   // toolSearch
   "tool_search",
+  MCP_TOOL_CALL_PROXY,
   // worktree
   "hobotnica_worktree_handoff",
   "hobotnica_worktree_cleanup",

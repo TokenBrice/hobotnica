@@ -13,6 +13,7 @@ import {
   type RuntimeMode,
   type ThreadId,
 } from "@hobotnica/contracts";
+import type { McpToolExposureMode } from "@hobotnica/shared/mcpApp";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -102,7 +103,8 @@ export interface McpInvocationScope {
   readonly client: McpClientCaller | undefined;
   readonly verifiedOwner?: true;
   readonly toolExposure?: { readonly activated: Set<string>; revoked: boolean };
-  readonly deferredTools?: true;
+  /** How this request asked to defer optional tools; unset lists them all. */
+  readonly deferredTools?: McpToolExposureMode;
   readonly stageToolActivation?: (names: ReadonlyArray<string>) => void;
   /**
    * The origin this `/mcp` request reached, e.g. a remote reverse-proxy tunnel. Hosted clients cannot

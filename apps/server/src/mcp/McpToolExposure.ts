@@ -1,3 +1,5 @@
+import type { McpToolExposureMode } from "@hobotnica/shared/mcpApp";
+import { MCP_TOOL_CALL_PROXY } from "@hobotnica/shared/mcpIdentity";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -6,6 +8,7 @@ import { McpSchema } from "effect/ai";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 
 export const TOOL_SEARCH = "tool_search";
+export const TOOL_CALL = MCP_TOOL_CALL_PROXY;
 
 /**
  * What a deferring client lists before its first search, and what Claude Code and Antigravity
@@ -23,7 +26,20 @@ export const DIRECT_TOOLS: ReadonlySet<string> = new Set([
   TOOL_SEARCH,
 ]);
 
+/**
+ * All a proxying client ever lists. Output requests name `hobotnica_submit_output`, and an agent
+ * with a tool search of its own only finds listed tools.
+ */
+const PROXY_DIRECT_TOOLS: ReadonlySet<string> = new Set([
+  ...DIRECT_TOOLS,
+  TOOL_CALL,
+  "hobotnica_submit_output",
+]);
+
 const MAX_RESULTS = 10;
+
+/** Later matches lose their schema past this; the best match always keeps its own. */
+const MAX_PROXY_RESULT_BYTES = 8_000;
 
 /** A match must reach this share of the best score, so one stray description word cannot load a tool. */
 const RELATIVE_SCORE_FLOOR = 0.5;
@@ -33,10 +49,18 @@ interface ListedTool {
   readonly description: string;
 }
 
-type SearchableTool = ListedTool & { readonly parameters: ReadonlyArray<string> };
+interface SearchableTool extends ListedTool {
+  readonly parameters: ReadonlyArray<string>;
+  readonly inputSchema?: unknown;
+}
+
+interface FoundTool extends ListedTool {
+  /** Only for a proxying client, which never lists the tool. */
+  readonly inputSchema?: unknown;
+}
 
 interface SearchResult {
-  readonly tools: ReadonlyArray<ListedTool>;
+  readonly tools: ReadonlyArray<FoundTool>;
   /** Every tool the query matched, when more than `tools` holds. */
   readonly totalMatches?: number;
 }
@@ -44,7 +68,10 @@ interface SearchResult {
 export class McpToolExposure extends Context.Service<
   McpToolExposure,
   {
-    /** Finds tools for the query and stages them for listing on success. */
+    /**
+     * Finds tools for the query. A relisting client gets them staged for listing on success, a
+     * proxying one gets their schemas.
+     */
     readonly search: (
       query: string,
     ) => Effect.Effect<SearchResult, never, McpInvocationContext.McpInvocationContext>;
@@ -127,8 +154,22 @@ const score = (tool: SearchableTool, terms: ReadonlyArray<string>) => {
   return total;
 };
 
-export const isListed = (tool: string, activated: ReadonlySet<string>) =>
-  DIRECT_TOOLS.has(tool) || activated.has(tool);
+const withSchemas = (tools: ReadonlyArray<SearchableTool>): ReadonlyArray<FoundTool> => {
+  const found: Array<FoundTool> = [];
+  for (const { name, description, inputSchema } of tools) {
+    const full = { name, description, inputSchema };
+    const fits =
+      found.length === 0 ||
+      Buffer.byteLength(JSON.stringify([...found, full]), "utf8") <= MAX_PROXY_RESULT_BYTES;
+    found.push(!PROXY_DIRECT_TOOLS.has(name) && fits ? full : { name, description });
+  }
+  return found;
+};
+
+export const isListed = (tool: string, mode: McpToolExposureMode, activated: ReadonlySet<string>) =>
+  mode === "deferred-proxy"
+    ? PROXY_DIRECT_TOOLS.has(tool)
+    : DIRECT_TOOLS.has(tool) || activated.has(tool);
 
 export const activate = (
   exposure: NonNullable<McpInvocationContext.McpInvocationScope["toolExposure"]>,
@@ -157,7 +198,7 @@ export const make = (
       const candidates = tools(scope, {
         protocolVersion: request?.protocolVersion ?? "2026-07-28",
         capabilities: request?.clientCapabilities ?? new McpSchema.ClientCapabilities({}),
-      }).filter((tool) => tool.name !== TOOL_SEARCH);
+      }).filter((tool) => tool.name !== TOOL_SEARCH && tool.name !== TOOL_CALL);
       // A query can list exact names, as in `a b`, `a,b` or `select:a,b`. Those lead in the order
       // given and take no part in scoring; only the remaining words rank other tools.
       const byName = new Map(candidates.map((tool) => [tool.name, tool]));
@@ -175,9 +216,11 @@ export const make = (
         ...exact,
         ...ranked.filter((match) => match.score >= floor).map(({ tool }) => tool),
       ];
-      const found = matches
-        .slice(0, MAX_RESULTS)
-        .map(({ name, description }) => ({ name, description }));
+      const best = matches.slice(0, MAX_RESULTS);
+      const found =
+        scope.deferredTools === "deferred-proxy"
+          ? withSchemas(best)
+          : best.map(({ name, description }) => ({ name, description }));
 
       scope.stageToolActivation?.(found.map(({ name }) => name));
       return {

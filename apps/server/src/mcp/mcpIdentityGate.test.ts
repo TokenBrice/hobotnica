@@ -313,6 +313,24 @@ describe("MCP identity gate", () => {
       expect(resolved !== null && KNOWN_HOBOTNICA_TOOLS.has(resolved), allowed).toBe(true);
     }
 
+    // A call through `tool_call` counts as one to the tool it runs.
+    for (const [title, rawInput] of [
+      ["tool_call", { name: "request_secret", arguments: { label: "Token" } }],
+      [
+        "hobotnica__tool_call",
+        {
+          tool_name: "hobotnica__tool_call",
+          tool_input: { name: "request_secret", arguments: { label: "Token" } },
+        },
+      ],
+    ] as const) {
+      expect(extractMcpToolCallIdentity(makeToolCallState(title, { rawInput }))).toEqual({
+        server: MCP_SERVER_ID,
+        tool: "request_secret",
+        input: { label: "Token" },
+      });
+    }
+
     // 4. Codex `hobotnica-direct` and `hobotnica` formats
     for (const [wireName, expectedTool] of [
       ["hobotnica-direct.hobotnica_thread_wait", "hobotnica_thread_wait"],

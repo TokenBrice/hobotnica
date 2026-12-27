@@ -84,11 +84,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
   const pooled = flavor.sharedPool !== undefined;
   const mcpOverHttp = pooled || flavor.mcpOverHttp;
   const readMcpContext = (threadId: ThreadId | null) =>
-    threadId === null
-      ? Effect.succeed(acpMcpContext(undefined, self, mcpOverHttp, callLauncher))
-      : mcpSessions
-          .read(threadId)
-          .pipe(Effect.map((session) => acpMcpContext(session, self, mcpOverHttp, callLauncher)));
+    (threadId === null ? Effect.undefined : mcpSessions.read(threadId)).pipe(
+      Effect.map((session) =>
+        acpMcpContext(session, self, mcpOverHttp, callLauncher, flavor.mcpToolExposure),
+      ),
+    );
   const driver = flavor.driver;
   const continuationRequests = options.continuationRequests;
 

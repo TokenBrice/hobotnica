@@ -606,6 +606,10 @@ it.live(
         newSessions.map(({ mcpCount }) => mcpCount),
         [0, 1, 0, 1, 0],
       );
+      assert.deepEqual(
+        newSessions.flatMap(({ mcpExposures }) => mcpExposures),
+        ["deferred-proxy", "deferred-proxy"],
+      );
       assert.equal(new Set(newSessions.map(({ pid }) => pid)).size, 1);
       const resumedSessions = requests.filter(({ method }) => method === "session/resume");
       assert.deepEqual(

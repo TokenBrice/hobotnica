@@ -88,6 +88,7 @@ describe("mcpIdentity", () => {
       "html_render",
       "send_to_user",
       "tool_search",
+      "tool_call",
     ]) {
       expect(KNOWN_HOBOTNICA_TOOLS.has(tool), tool).toBe(true);
     }

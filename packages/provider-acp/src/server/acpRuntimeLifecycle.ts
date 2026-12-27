@@ -68,15 +68,19 @@ export function makeAcpRuntimeLifecycleOps(ctx: AcpSessionContext) {
       : mcpBridge.registerServer(
           native.threadId,
           native.serverId,
-          mcpSessions
-            .read(native.threadId)
-            .pipe(
-              Effect.map((session) =>
-                session?.providerSessionId === native.credentialId
-                  ? { endpoint: session.endpoint, authorization: session.authorizationHeader }
-                  : undefined,
-              ),
+          mcpSessions.read(native.threadId).pipe(
+            Effect.map((session) =>
+              session?.providerSessionId === native.credentialId
+                ? {
+                    endpoint: session.endpoint,
+                    authorization: session.authorizationHeader,
+                    ...(native.toolExposure === undefined
+                      ? {}
+                      : { toolExposure: native.toolExposure }),
+                  }
+                : undefined,
             ),
+          ),
           (invalidate) =>
             mcpSessions.watchCredential(native.threadId, native.credentialId, invalidate),
         );

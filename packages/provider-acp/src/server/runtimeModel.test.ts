@@ -8,6 +8,7 @@ import {
   acpContentBlockDisplayText,
   embeddedTerminalIdsFromSessionUpdate,
   extractMcpToolCallIdentity,
+  proxiedMcpPermission,
   makeAcpUnreadToolCalls,
   MAX_UNREAD_TOOL_CALLS,
   mergeToolCallState,
@@ -1651,6 +1652,65 @@ describe("extractMcpToolCallIdentity", () => {
       server: "hobotnica",
       tool: "orchestrator_capabilities",
     });
+  });
+
+  it("reports a call through tool_call as one to the tool it runs", () => {
+    const call = { name: "hobotnica_thread_read", arguments: { threadId: "t1" } };
+    const target = { server: "hobotnica", tool: "hobotnica_thread_read", input: call.arguments };
+    const identity = (title: string, rawInput: Record<string, unknown>) =>
+      extractMcpToolCallIdentity(
+        toolCallFromUpdate({
+          sessionUpdate: "tool_call",
+          toolCallId: "proxied",
+          kind: "other",
+          title,
+          status: "in_progress",
+          rawInput,
+          ...("server" in rawInput ? { _meta: { is_mcp_tool_call: true } } : {}),
+        }),
+      );
+    for (const [title, rawInput] of [
+      ["tool_call", call],
+      ["mcp__hobotnica__tool_call", call],
+      ["hobotnica__tool_call", { tool_name: "hobotnica__tool_call", tool_input: call }],
+      ["mcp.hobotnica.tool_call", { server: "hobotnica", tool: "tool_call", arguments: call }],
+    ] as const) {
+      expect(identity(title, rawInput), title).toEqual(target);
+    }
+    // An omitted argument object still has the target's own empty input.
+    expect(identity("tool_call", { name: "orchestrator_capabilities" })).toEqual({
+      server: "hobotnica",
+      tool: "orchestrator_capabilities",
+      input: {},
+    });
+    // The title alone is generic, so another server's tool_call stays its own.
+    expect(identity("tool_call", { name: "deploy", arguments: {} })).toBeUndefined();
+    expect(
+      identity("mcp.other.tool_call", { server: "other", tool: "tool_call", arguments: call }),
+    ).toMatchObject({ server: "other", tool: "tool_call" });
+  });
+
+  it("names the target of a tool_call permission request", () => {
+    const call = { name: "pull_request_merge", arguments: { number: 1 } };
+    for (const toolCall of [
+      { title: "tool_call", rawInput: call },
+      { title: "Allow mcp__hobotnica__tool_call?", rawInput: call },
+      { title: "Run mcp_hobotnica_tool_call?", rawInput: call },
+      { title: "MCP", rawInput: { tool_name: "hobotnica__tool_call", tool_input: call } },
+    ]) {
+      expect(proxiedMcpPermission({ toolCallId: "p", ...toolCall }), toolCall.title).toEqual({
+        tool: "pull_request_merge",
+      });
+    }
+    expect(
+      proxiedMcpPermission({ toolCallId: "p", title: "tool_call", rawInput: { name: "nope" } }),
+    ).toEqual({});
+    for (const title of ["pull_request_merge", "my_tool_call", "tool_calls", undefined]) {
+      expect(
+        proxiedMcpPermission({ toolCallId: "p", ...(title === undefined ? {} : { title }) }),
+        title,
+      ).toBeUndefined();
+    }
   });
 
   it("recovers server, tool, and arguments from Antigravity call_mcp_tool calls", () => {

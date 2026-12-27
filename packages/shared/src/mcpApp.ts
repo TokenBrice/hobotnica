@@ -5,6 +5,18 @@ export const MCP_APP_MIME_TYPE = "text/html;profile=mcp-app";
 export const MCP_APP_EXTENSION_ID = "io.modelcontextprotocol/ui";
 export const MCP_APP_RESOURCE_SCHEME = "ui://";
 export const MCP_TOOL_EXPOSURE_HEADER = "hobotnica-tool-exposure";
+
+/**
+ * How a client defers optional tools. `deferred` relists what `tool_search` loads;
+ * `deferred-proxy` keeps a fixed list and runs the rest through `tool_call`.
+ */
+export type McpToolExposureMode = "deferred" | "deferred-proxy";
+
+export const parseMcpToolExposureMode = (
+  value: string | undefined,
+): McpToolExposureMode | undefined =>
+  value === "deferred" || value === "deferred-proxy" ? value : undefined;
+
 export const MCP_APP_OUTPUT_KEY = "t3McpApp";
 /** Frame URL query parameter carrying the host's color scheme before `ui/initialize`. */
 const MCP_APP_COLOR_SCHEME_PARAM = "t3-color-scheme";

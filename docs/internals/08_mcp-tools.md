@@ -83,6 +83,15 @@ is the reference use.
 `tool_search`). A successful `tool_search` stages up to 10 matches, which are listed from then on
 for that credential. Activation is cleared when the credential is revoked.
 
+`hobotnica-tool-exposure: deferred-proxy` serves agents that never relist. Their list is fixed:
+`DIRECT_TOOLS`, `tool_call`, and `hobotnica_submit_output`, which output requests name directly.
+`tool_search` returns each match's `inputSchema` (within a byte cap after the first match), and
+`tool_call` runs the match by name.
+
+- **`tool_call` must dispatch through `McpServer.callTool`.** The nested call then passes the
+  target's visibility, decoding, `McpToolAccess` declaration, span and result capture. Never call a
+  target's handler directly ([`McpToolAccess.test.ts`](../../apps/server/src/mcp/McpToolAccess.test.ts)
+  runs the access matrix both ways).
 - **`anthropic/alwaysLoad` and `antigravity/alwaysLoad` derive from `DIRECT_TOOLS`.**
   [`McpHttpServer.ts`](../../apps/server/src/mcp/McpHttpServer.ts) sets
   `_meta: { "anthropic/alwaysLoad": true, "antigravity/alwaysLoad": true }` on every tool in

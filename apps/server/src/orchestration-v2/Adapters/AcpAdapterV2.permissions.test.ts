@@ -450,7 +450,23 @@ describe("AcpAdapterV2", () => {
       ],
       optionId: " ",
     },
-  ] as const)("$label", ({ options, optionId }) =>
+    {
+      label: "never turns approval of one tool_call into a standing grant for the tools behind it",
+      toolCall: {
+        toolCallId: "always-allow-tool",
+        title: "hobotnica__tool_call",
+        kind: "other",
+        rawInput: { name: "pull_request_merge", arguments: { number: 1 } },
+      },
+      prompt: "hobotnica__tool_call: pull_request_merge",
+      options: [
+        { optionId: "allow-always", name: "Always allow", kind: "allow_always" },
+        { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
+        { optionId: "reject-once", name: "Reject", kind: "reject_once" },
+      ],
+      optionId: "allow-once",
+    },
+  ] as const)("$label", ({ options, optionId, ...testCase }) =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const selfInvocation = yield* resolveSelfInvocation();
@@ -508,7 +524,10 @@ describe("AcpAdapterV2", () => {
       const permissionFiber = yield* requestPermission(
         {
           sessionId: "mock-session-1",
-          toolCall: { toolCallId: "always-allow-tool", title: "Run tests", kind: "execute" },
+          toolCall:
+            "toolCall" in testCase
+              ? testCase.toolCall
+              : { toolCallId: "always-allow-tool", title: "Run tests", kind: "execute" },
           options,
         },
         { requestId: "always-allow-request", method: "session/request_permission" },
@@ -527,6 +546,25 @@ describe("AcpAdapterV2", () => {
         pending.runtimeRequest.providerTurnId === null
       ) {
         return yield* Effect.die("Expected an ACP approval request");
+      }
+      if ("prompt" in testCase) {
+        const card = Option.getOrThrow(
+          yield* runtime.events.pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "turn_item.updated" && event.turnItem.type === "approval_request",
+            ),
+            Stream.runHead,
+          ),
+        );
+        if (card.type !== "turn_item.updated" || card.turnItem.type !== "approval_request") {
+          return yield* Effect.die("Expected an approval card");
+        }
+        assert.equal(card.turnItem.prompt, testCase.prompt);
+        assert.deepEqual(
+          card.turnItem.options?.map(({ decision }) => decision),
+          ["accept", "decline"],
+        );
       }
       const responseFiber = yield* runtime
         .respondToRuntimeRequest({

@@ -3,6 +3,7 @@ import type {
   OrchestrationV2RuntimeRequest,
   OrchestrationV2TurnItem,
   ProviderApprovalDecision,
+  ProviderApprovalOption,
   ProviderUserInputAnswers,
 } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
@@ -18,6 +19,7 @@ import type * as EffectAcpSchema from "effect-acp/compat";
 import type { AcpMcpOverAcpBridge } from "./mcpOverAcpBridge.ts";
 import {
   parsePermissionRequest,
+  proxiedMcpPermission,
   withTrackedChangedPaths,
   withUnknownChangedPaths,
   withTrackedPermissionToolCall,
@@ -35,9 +37,13 @@ import {
 } from "./elicitationForm.ts";
 import type * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
-import { providerRequestKind, selectPermissionOptionId } from "./acpToolProjection.ts";
+import {
+  providerRequestKind,
+  selectPermissionOptionId,
+  withoutStandingProxyGrant,
+} from "./acpToolProjection.ts";
 import { selectAutoApprovedPermissionOption } from "./acpAdapterHelpers.ts";
-import type { AcpAdapterV2UserInputRequest } from "./acpAdapter.types.ts";
+import type { AcpAdapterV2Flavor, AcpAdapterV2UserInputRequest } from "./acpAdapter.types.ts";
 import {
   acpItemPlacement,
   type AcpOps,
@@ -45,6 +51,19 @@ import {
   type AcpNativeBuildConfiguration,
   type ActiveAcpTurn,
 } from "./acpSession.ts";
+
+/** What a request for `tool_call` offers when the flavor names no options of its own. */
+const ONCE_ONLY_OPTIONS: ReadonlyArray<ProviderApprovalOption> = [
+  { decision: "accept", label: "Approve" },
+  { decision: "decline", label: "Deny" },
+];
+
+const offeredApprovalOptions = (
+  flavor: Pick<AcpAdapterV2Flavor, "approvalOptions">,
+  params: EffectAcpSchema.RequestPermissionRequest,
+) =>
+  flavor.approvalOptions?.(params) ??
+  (proxiedMcpPermission(params.toolCall) === undefined ? undefined : ONCE_ONLY_OPTIONS);
 
 export function makeAcpRuntimeRequestOps(ctx: AcpSessionContext) {
   const { input } = ctx;
@@ -70,7 +89,12 @@ export function makeAcpRuntimeRequestOps(ctx: AcpSessionContext) {
   ) {
     yield* ctx.ops.closeTextStreams(context);
     const parsed = parsePermissionRequest(params);
-    const approvalOptions = flavor.approvalOptions?.(params);
+    const proxied = proxiedMcpPermission(params.toolCall);
+    const approvalOptions = offeredApprovalOptions(flavor, params);
+    const prompt =
+      proxied?.tool === undefined
+        ? parsed.detail
+        : `${parsed.detail ?? "tool_call"}: ${proxied.tool}`;
     const nativeRequestId = params.toolCall.toolCallId;
     const requestId = yield* idAllocator.allocate.runtimeRequest({
       driver,
@@ -124,7 +148,7 @@ export function makeAcpRuntimeRequestOps(ctx: AcpSessionContext) {
       type: "approval_request",
       requestId,
       requestKind,
-      ...(parsed.detail === undefined ? {} : { prompt: parsed.detail }),
+      ...(prompt === undefined ? {} : { prompt }),
       ...(approvalOptions === undefined ? {} : { options: approvalOptions }),
     };
     yield* pendingRuntimeRequests.register(String(requestId), {
@@ -558,13 +582,14 @@ export function makeAcpRuntimeHandlerOps(ctx: AcpSessionContext) {
           return { outcome: { outcome: "cancelled" } } as const;
         }
         const trackedTurn = yield* Ref.get(activeTurn);
-        const params =
+        const params = withoutStandingProxyGrant(
           trackedTurn !== null && nativeParams.sessionId === (yield* Ref.get(activeSessionId))
             ? withTrackedPermissionToolCall(
                 nativeParams,
                 trackedTurn.tools.get(nativeParams.toolCall.toolCallId),
               )
-            : nativeParams;
+            : nativeParams,
+        );
         const transportRequestId = requestContext.requestId;
         const permissionQuestion = flavor.extractPermissionQuestion?.(params);
         if (permissionQuestion !== undefined) {
@@ -692,7 +717,7 @@ export function makeAcpRuntimeHandlerOps(ctx: AcpSessionContext) {
         // A card that never offered "this session" (Kiro's, whose
         // allow_always saves a workspace rule) cannot be answered with
         // it by a stale client or a hand-made respond call.
-        const offeredOptions = flavor.approvalOptions?.(params);
+        const offeredOptions = offeredApprovalOptions(flavor, params);
         const decision =
           answered === "acceptForSession" &&
           offeredOptions !== undefined &&

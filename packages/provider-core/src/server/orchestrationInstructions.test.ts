@@ -86,6 +86,28 @@ describe("Hobotnica orchestration instructions", () => {
     );
   });
 
+  it("tells proxied ACP sessions to run unlisted tools through tool_call", () => {
+    const listed = {
+      interactionMode: "default",
+      hasHobotnicaMcp: true,
+      mcpFallback: "none",
+    } as const;
+    const byName = "Try Hobotnica tools by name once";
+    for (const variant of [{}, { subagent: true }, { readOnly: true }] as const) {
+      const state = { ...listed, ...variant };
+      const eager = hobotnicaAcpPromptWithInstructions({ prompt: "Go.", state });
+      const proxied = hobotnicaAcpPromptWithInstructions({
+        prompt: "Go.",
+        state: { ...state, proxiesHobotnicaMcp: true },
+        previousState: state,
+      });
+      assert.notInclude(eager, "tool_call");
+      assert.include(proxied, "`tool_search`");
+      assert.include(proxied, "`tool_call`");
+      assert.notInclude(proxied, byName);
+    }
+  });
+
   it("splits ACP instructions across parent, writable child, and read-only variants", () => {
     const parentState = {
       interactionMode: "default",

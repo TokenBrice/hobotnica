@@ -154,6 +154,11 @@ export interface AcpAdapterV2Flavor {
   readonly capabilities: OrchestrationV2ProviderCapabilities;
   readonly supportsNativeGoals?: Effect.Effect<boolean>;
   readonly mcpOverHttp?: boolean;
+  /**
+   * The agent lists only core Hobotnica tools and reaches the rest through `tool_search` and
+   * `tool_call`. Unset lists every tool, for agents that defer or trim tools themselves.
+   */
+  readonly mcpToolExposure?: "deferred-proxy";
   readonly sharedPool?: (
     policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
   ) => AcpSharedPoolConnection;

@@ -304,7 +304,7 @@ export function makeAcpSubagentOps(ctx: AcpSessionContext) {
           mcpIdentity === undefined
             ? (merged.title ?? merged.kind ?? "Tool")
             : `${mcpIdentity.server}.${mcpIdentity.tool}`,
-        input: merged.data.rawInput ?? null,
+        input: mcpIdentity?.input ?? merged.data.rawInput ?? null,
         output: merged.data.rawOutput ?? merged.data.content ?? null,
       },
     });

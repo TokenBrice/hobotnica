@@ -285,6 +285,7 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
           unsolicitedCancelFailure: glmUnsolicitedCancelFailure,
           // glm-acp-agent advertises HTTP MCP; an unreachable endpoint falls back to stdio.
           mcpOverHttp: true,
+          mcpToolExposure: "deferred-proxy",
           retryWithoutHttpMcpOnStartupError: isGlmHttpMcpStartupError,
         }
       : {}),

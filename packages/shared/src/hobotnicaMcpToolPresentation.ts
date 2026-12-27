@@ -80,7 +80,8 @@ type HobotnicaMcpToolSummaryAction =
   | "html-preview"
   | "html-render"
   | "send-to-user"
-  | "tool-search";
+  | "tool-search"
+  | "tool-call";
 
 interface HobotnicaMcpToolDefinition {
   readonly displayName: string;
@@ -407,6 +408,7 @@ const HOBOTNICA_MCP_TOOLS: Readonly<Record<string, HobotnicaMcpToolDefinition>> 
   html_render: tool(["Render", "Rendering", "Rendered", "an HTML page"], "html-render"),
   send_to_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),
   tool_search: tool(["Search", "Searching", "Searched", "tools"], "tool-search"),
+  tool_call: tool(["Call", "Calling", "Called", "a tool"], "tool-call"),
 };
 
 function isKnownPresentationTool(candidate: string): boolean {

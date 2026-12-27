@@ -13,6 +13,7 @@ import {
   ProviderInstanceId,
   ThreadId,
 } from "@hobotnica/contracts";
+import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -54,6 +55,7 @@ import * as GitManager from "../git/GitManager.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as PreviewManager from "../preview/Manager.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
+import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as ServerConfig from "../config.ts";
 import * as ServerHttp from "../http.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -2700,6 +2702,229 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       expect(yield* Fiber.join(inFlight)).toEqual([]);
     }),
   ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeCrypto.layer))),
+);
+
+it.effect("runs unlisted tools for a proxying client under the target tool's own checks", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const registry = yield* McpSessionRegistry.make().pipe(
+        Effect.provideService(ServerEnvironment.ServerEnvironment, {
+          getEnvironmentId: Effect.succeed(environmentId),
+          getDescriptor: Effect.die("unused"),
+        }),
+      );
+      const ran: Array<readonly [string, unknown]> = [];
+      const probe = {
+        success: Schema.Struct({ taskId: Schema.String }),
+        failure: OrchestratorMcpFailure,
+        failureMode: "return" as const,
+      };
+      const TargetToolkit = Toolkit.make(
+        Tool.make("delegate_task", { ...probe, description: "Delegates a task." }),
+        Tool.make("hobotnica_queue", {
+          ...probe,
+          description: "Edits the queue.",
+          parameters: Schema.Struct({
+            position: Schema.Int,
+            message: Schema.optionalKey(Schema.String),
+          }),
+        }),
+        Tool.make("hobotnica_thread_launch", {
+          ...probe,
+          description: "Hidden from threads.",
+        }).annotate(McpSchema.EnabledWhen, () => false),
+      );
+      const record = (name: string) => (args: unknown) =>
+        Effect.sync(() => {
+          ran.push([name, args]);
+          return { taskId: "task-1" };
+        });
+      const image = { type: "image", mimeType: "image/png" } as const;
+      const layerImageTool = Layer.effectDiscard(
+        McpServer.McpServer.pipe(
+          Effect.flatMap((server) =>
+            server.addTool({
+              tool: new McpSchema.Tool({
+                name: "preview_snapshot",
+                inputSchema: { type: "object", properties: {} },
+              }),
+              annotations: Context.empty(),
+              handle: () =>
+                Effect.succeed(
+                  new McpSchema.CallToolResult({
+                    content: [{ ...image, data: new TextEncoder().encode("hi") }],
+                    structuredContent: { ok: 1 },
+                  }),
+                ),
+            }),
+          ),
+        ),
+      );
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      const serverLayer = McpHttpServer.layerMcpTransport(
+        Layer.mergeAll(
+          McpHttpServer.toolkitRegistration(
+            TargetToolkit,
+            McpToolAccess.toLayer(TargetToolkit, {
+              delegate_task: McpToolAccess.reads(record("delegate_task")),
+              hobotnica_queue: McpToolAccess.writes(record("hobotnica_queue")),
+              hobotnica_thread_launch: McpToolAccess.reads(record("hobotnica_thread_launch")),
+            }),
+          ),
+          layerImageTool,
+          McpHttpServer.layerToolSearch,
+        ),
+      ).pipe(
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+        Layer.provide(Layer.succeed(McpProviderSessions.McpProviderSessions, sessions)),
+        Layer.provide(Layer.succeed(McpSessionRegistry.McpSessionRegistry, registry)),
+      );
+      yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
+        Layer.build,
+      );
+      const httpClient = yield* HttpClient.HttpClient;
+      const connect = Effect.fnUntraced(function* (
+        name: string,
+        exposure: string | undefined,
+        workspaceAccess?: "read_only",
+      ) {
+        const { config } = yield* registry.issue({
+          threadId: ThreadId.make(name),
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          ...(workspaceAccess === undefined ? {} : { workspaceAccess }),
+        });
+        const version = "2026-07-28";
+        const request = (
+          method: string,
+          params: { readonly name?: string; readonly arguments?: object } = {},
+        ) =>
+          httpClient
+            .post("/mcp", {
+              headers: {
+                accept: "application/json, text/event-stream",
+                authorization: config.authorizationHeader,
+                "mcp-method": method,
+                "mcp-protocol-version": version,
+                ...(params.name === undefined ? {} : { "mcp-name": params.name }),
+                ...(exposure === undefined ? {} : { "hobotnica-tool-exposure": exposure }),
+              },
+              body: HttpBody.text(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: 1,
+                  method,
+                  params: {
+                    ...params,
+                    _meta: {
+                      "io.modelcontextprotocol/protocolVersion": version,
+                      "io.modelcontextprotocol/clientCapabilities": {},
+                      "io.modelcontextprotocol/clientInfo": { name: "probe", version: "1" },
+                    },
+                  },
+                }),
+                "application/json",
+              ),
+            })
+            .pipe(
+              Effect.flatMap((response) => response.json),
+              Effect.map(
+                (body) =>
+                  body as {
+                    readonly error?: { readonly message: string };
+                    readonly result: {
+                      readonly isError?: boolean;
+                      readonly content: ReadonlyArray<{ readonly text?: string }>;
+                      readonly structuredContent?: unknown;
+                      readonly tools: ReadonlyArray<{ readonly name: string }>;
+                    };
+                  },
+              ),
+            );
+        const call = (tool: string, args: object) =>
+          request("tools/call", { name: tool, arguments: args });
+        return {
+          listed: request("tools/list").pipe(
+            Effect.map(({ result }) => result.tools.map((tool) => tool.name).sort()),
+          ),
+          call,
+          proxy: (tool: string, args?: unknown) =>
+            call("tool_call", {
+              name: tool,
+              ...(args === undefined ? {} : { arguments: args }),
+            }).pipe(Effect.map(({ result }) => result)),
+        };
+      });
+
+      const proxying = yield* connect("proxying", "deferred-proxy");
+      const firstList = ["delegate_task", "tool_call", "tool_search"];
+      expect(yield* proxying.listed).toEqual(firstList);
+      const found = yield* proxying.call("tool_search", { query: "hobotnica_queue" });
+      expect(found.result.structuredContent).toMatchObject({
+        tools: [
+          {
+            name: "hobotnica_queue",
+            inputSchema: {
+              type: "object",
+              properties: { position: expect.anything() },
+              required: ["position"],
+            },
+          },
+        ],
+      });
+      expect(yield* proxying.listed).toEqual(firstList);
+
+      expect(yield* proxying.proxy("hobotnica_queue", { position: 1 })).toMatchObject({
+        structuredContent: { taskId: "task-1" },
+      });
+      expect(ran.splice(0)).toEqual([["hobotnica_queue", { position: 1 }]]);
+      // Adapters recover a dropped result under the target's name.
+      expect(
+        yield* sessions.takeToolResult(ThreadId.make("proxying"), "hobotnica_queue", {
+          position: 1,
+        }),
+      ).toMatchObject({ taskId: "task-1" });
+      const snapshot = yield* proxying.proxy("preview_snapshot");
+      expect(snapshot.content).toEqual([{ ...image, data: "aGk=" }]);
+      expect(snapshot.structuredContent).toEqual({ ok: 1 });
+
+      for (const [tool, args, message] of [
+        ["hobotnica_queue", { position: "first" }, "position"],
+        ["hobotnica_queue", {}, "position"],
+        ["hobotnica_queue", { position: 1, positon: 2 }, "positon"],
+        ["hobotnica_thread_launch", {}, "Tool 'hobotnica_thread_launch' not found"],
+        ["missing_tool", {}, "Tool 'missing_tool' not found"],
+        ["tool_call", { name: "hobotnica_queue" }, "Call tool_call directly"],
+        ["tool_search", { query: "queue" }, "Call tool_search directly"],
+        ["hobotnica_queue", "position", "arguments"],
+      ] as const) {
+        const refused = yield* proxying.proxy(tool, args);
+        expect(refused.isError, `${tool} ${JSON.stringify(args)}`).toBe(true);
+        expect(refused.content.map(({ text }) => text).join(""), tool).toContain(message);
+      }
+
+      const readOnly = yield* connect("read-only", "deferred-proxy", "read_only");
+      const denied = yield* readOnly.proxy("hobotnica_queue", { position: 1 });
+      expect(denied.isError).toBe(true);
+      expect(denied.content.map(({ text }) => text).join("")).toContain("read-only");
+      expect(ran).toEqual([]);
+
+      for (const exposure of [undefined, "deferred", "eager", "deferred-proxy, eager"]) {
+        const other = yield* connect(`other-${exposure}`, exposure);
+        expect(yield* other.listed, exposure).not.toContain("tool_call");
+        const refused = yield* other.call("tool_call", {
+          name: "hobotnica_queue",
+          arguments: { position: 1 },
+        });
+        expect(refused.error?.message, exposure).toBe("Tool 'tool_call' not found");
+      }
+      expect(ran).toEqual([]);
+    }),
+  ).pipe(
+    Effect.provide(
+      Layer.mergeAll(NodeHttpServer.layerTest, NodeCrypto.layer, McpProviderSessions.layer),
+    ),
+  ),
 );
 
 it.effect(

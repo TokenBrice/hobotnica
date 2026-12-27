@@ -15,6 +15,7 @@ import {
   HOBOTNICA_MCP_TITLE_CALL_PATTERN,
   HOBOTNICA_MCP_TITLE_SUFFIX_CALL_PATTERN,
   KNOWN_HOBOTNICA_TOOLS,
+  MCP_TOOL_CALL_PROXY,
   MCP_HERMES_SERVER_PATTERN,
   MCP_SERVER_ALIAS_PATTERN,
   MCP_SERVER_ID,
@@ -1147,8 +1148,55 @@ function acpMcpFallbackInput(value: string | undefined): Record<string, unknown>
 // Antigravity titles calls "Running <tool>" or, from agy 1.5.8, "Run mcp_<server>_<tool>"; prompts end in "?".
 const ANTIGRAVITY_TOOL_TITLE = /^Run(?:ning)? (?<name>[^\s?]+)\??$/;
 
-/** ACP lacks typed MCP calls; recognize provider metadata and terminal fallback commands. */
+/** The call `tool_call` was handed, which agents put in its input or nest under their own wrapper. */
+function proxiedMcpCall(
+  rawInput: unknown,
+): { readonly tool: string; readonly input: Record<string, unknown> } | undefined {
+  if (!isRecord(rawInput)) return undefined;
+  const call =
+    typeof rawInput.name === "string"
+      ? rawInput
+      : [rawInput.arguments, rawInput.tool_input, rawInput.Arguments].find(isRecord);
+  const tool = call?.name;
+  return typeof tool === "string" && KNOWN_HOBOTNICA_TOOLS.has(tool) && tool !== MCP_TOOL_CALL_PROXY
+    ? { tool, input: isRecord(call?.arguments) ? call.arguments : {} }
+    : undefined;
+}
+
+const PROXY_TOOL_NAME = /(?:^|[^A-Za-z0-9_]|__|hobotnica_)tool_call(?![A-Za-z0-9_])/;
+
+/**
+ * Whether a permission request is for `tool_call`, and the tool it would run. An unknown target
+ * still counts: the agent asks about the proxy, whichever tool it was given.
+ */
+export function proxiedMcpPermission(
+  toolCall: EffectAcpSchema.RequestPermissionRequest["toolCall"],
+): { readonly tool?: string } | undefined {
+  const rawInput = isRecord(toolCall.rawInput) ? toolCall.rawInput : undefined;
+  const names = [toolCall.title, rawInput?.tool, rawInput?.tool_name, rawInput?.ToolName];
+  if (!names.some((name) => typeof name === "string" && PROXY_TOOL_NAME.test(name)))
+    return undefined;
+  const target = proxiedMcpCall(rawInput);
+  return target === undefined ? {} : { tool: target.tool };
+}
+
+/** ACP lacks typed MCP calls; a call through `tool_call` counts as one to the tool it runs. */
 export function extractMcpToolCallIdentity(
+  toolCall: AcpToolCallState,
+  options?: {
+    readonly embeddedTerminalCommands?: ReadonlyArray<string>;
+  },
+): AcpMcpToolCallIdentity | undefined {
+  const identity = reportedMcpToolCallIdentity(toolCall, options);
+  if (identity?.tool !== MCP_TOOL_CALL_PROXY || !MCP_SERVER_ALIAS_PATTERN.test(identity.server)) {
+    return identity;
+  }
+  const target = proxiedMcpCall(identity.input ?? toolCall.data.rawInput);
+  return target === undefined ? identity : { server: MCP_SERVER_ID, ...target };
+}
+
+/** Recognizes provider metadata and terminal fallback commands. */
+function reportedMcpToolCallIdentity(
   toolCall: AcpToolCallState,
   options?: {
     readonly embeddedTerminalCommands?: ReadonlyArray<string>;
@@ -1264,7 +1312,12 @@ export function extractMcpToolCallIdentity(
     // Check whole bare call BEFORE server-prefix stripping so GLM's bare `hobotnica_thread_read`
     // is never stripped to unknown `thread_read`.
     const bareTool = HOBOTNICA_MCP_BARE_TITLE_CALL_PATTERN.exec(name)?.groups?.tool;
-    if (bareTool !== undefined && KNOWN_HOBOTNICA_TOOLS.has(bareTool)) {
+    if (
+      bareTool !== undefined &&
+      KNOWN_HOBOTNICA_TOOLS.has(bareTool) &&
+      // A generic title; only a Hobotnica target shows the call is ours.
+      (bareTool !== MCP_TOOL_CALL_PROXY || proxiedMcpCall(rawInput) !== undefined)
+    ) {
       return { server: MCP_SERVER_ID, tool: bareTool };
     }
     const prefixedTool = HOBOTNICA_MCP_TITLE_CALL_PATTERN.exec(name)?.groups?.tool;
