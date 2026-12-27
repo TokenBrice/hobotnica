@@ -118,14 +118,40 @@ const clipConsoleText = (text: string) => {
   return `${text.slice(0, end)}…`;
 };
 
-const remoteObjectText = (value: {
+interface RemoteObject {
   readonly type: string;
   readonly value?: unknown;
   readonly description?: string;
-}) =>
+}
+
+const remoteObjectText = (value: RemoteObject) =>
   typeof value.value === "string"
     ? value.value
     : (value.description ?? (value.value === undefined ? value.type : String(value.value)));
+
+const formatTokens = (format: string) => format.split(/(%[%sdifoOc])/).reverse();
+
+// Chrome sends a format string and its values apart; `%c` only styles the text.
+const consoleArgsText = (args: ReadonlyArray<RemoteObject>) => {
+  const first = args[0];
+  if (first?.type !== "string") return args.map(remoteObjectText).join(" ");
+  let index = 1;
+  let text = "";
+  const tokens = formatTokens(remoteObjectText(first));
+  for (let token = tokens.pop(); token !== undefined; token = tokens.pop()) {
+    if (token === "%%") text += "%";
+    else if (!/^%[sdifoOc]$/.test(token)) text += token;
+    else {
+      const value = args[index++];
+      if (!value) text += token;
+      // Text filled in by `%s` can hold placeholders of its own.
+      else if (token === "%s") {
+        for (const nested of formatTokens(remoteObjectText(value))) tokens.push(nested);
+      } else if (token !== "%c") text += remoteObjectText(value);
+    }
+  }
+  return [text, ...args.slice(index).map(remoteObjectText)].join(" ");
+};
 
 const CONSOLE_LEVELS: Readonly<Record<string, ConsoleMessage["level"]>> = {
   log: "log",
@@ -134,6 +160,8 @@ const CONSOLE_LEVELS: Readonly<Record<string, ConsoleMessage["level"]>> = {
   dirxml: "log",
   table: "log",
   trace: "log",
+  count: "log",
+  timeEnd: "log",
   info: "info",
   warning: "warning",
   error: "error",
@@ -544,14 +572,21 @@ const captureIn = Effect.fnUntraced(function* (browser: Browser, input: CaptureI
   session.on("Page.loadEventFired", () => Deferred.doneUnsafe(loaded, Effect.void));
   session.on("Runtime.consoleAPICalled", (event) => {
     const level = CONSOLE_LEVELS[event.type];
-    if (level) record({ level, text: event.args.map(remoteObjectText).join(" ") });
+    if (!level) return;
+    // console.dir displays its arguments literally.
+    const text =
+      event.type === "dir"
+        ? event.args.map(remoteObjectText).join(" ")
+        : consoleArgsText(event.args);
+    record({ level, text: event.type === "assert" ? `Assertion failed: ${text}` : text });
   });
-  session.on("Runtime.exceptionThrown", ({ exceptionDetails }) =>
+  session.on("Runtime.exceptionThrown", ({ exceptionDetails: { exception, text } }) => {
+    // Thrown primitives have no description. Keep Chrome's "Uncaught" context.
     record({
       level: "error",
-      text: exceptionDetails.exception?.description ?? exceptionDetails.text,
-    }),
-  );
+      text: exception?.description ?? (exception ? `${text} ${remoteObjectText(exception)}` : text),
+    });
+  });
   session.on("Log.entryAdded", ({ entry }) => {
     if (entry.level === "error" || entry.level === "warning") {
       record({ level: entry.level, text: entry.url ? `${entry.text} ${entry.url}` : entry.text });

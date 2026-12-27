@@ -91,6 +91,50 @@ const layerHtmlRender = (executable: string, browserLayer: Layer.Layer<never> = 
   );
 
 describe("HtmlRender in a real browser", () => {
+  it.live("reports formatted console calls and thrown values", (ctx) =>
+    Effect.gen(function* () {
+      const executable = yield* Effect.sync(() => testBrowserExecutable());
+      if (!executable) return ctx.skip(MISSING_TEST_BROWSER);
+      yield* Effect.gen(function* () {
+        const htmlRender = yield* HtmlRender.HtmlRender;
+        const preview = yield* htmlRender.preview({
+          html: `<link rel="icon" href="data:,"><script>
+            console.count("loads");
+            console.time("render"); console.timeEnd("render");
+            console.log("%c Loaded", "color:green");
+            console.error("Invalid '%s'. Did you mean '%s'?", "class", "className");
+            console.log("%d of %i rows, %f%%", 3, 7.9, 42.5, "extra");
+            console.log("100% done %s");
+            console.log("%s: %d", "%s", "item", 42);
+            console.log("data=%o %O", {}, {});
+            console.dir("literal %c", { depth: null });
+            console.assert(false, "total is %d", 3);
+            throw "broken";
+          </script>
+          <script>throw false</script><script>throw null</script>
+          <script>throw undefined</script><script>throw new Error("problem")</script>`,
+        });
+        expect(preview.consoleMessages).toEqual([
+          { level: "log", text: "loads: 1" },
+          { level: "log", text: expect.stringMatching(/^render: .*ms/) },
+          { level: "log", text: " Loaded" },
+          { level: "error", text: "Invalid 'class'. Did you mean 'className'?" },
+          { level: "log", text: "3 of 7 rows, 42.5% extra" },
+          { level: "log", text: "100% done %s" },
+          { level: "log", text: "item: 42" },
+          { level: "log", text: "data=Object Object" },
+          { level: "log", text: "literal %c Object" },
+          { level: "error", text: "Assertion failed: total is 3" },
+          { level: "error", text: "Uncaught broken" },
+          { level: "error", text: "Uncaught false" },
+          { level: "error", text: "Uncaught null" },
+          { level: "error", text: "Uncaught undefined" },
+          { level: "error", text: expect.stringMatching(/^Error: problem/) },
+        ]);
+      }).pipe(Effect.provide(layerHtmlRender(executable)));
+    }),
+  );
+
   it.live("fits tall previews at live height and crops captures at 4000px", (ctx) =>
     Effect.gen(function* () {
       const executable = yield* Effect.sync(() => testBrowserExecutable());
