@@ -661,6 +661,95 @@ describe("runMigrations", () => {
     ),
   );
 
+  it.effect("swaps the write-heavy indexes of a seeded migration 017 database", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 17 });
+      const now = "2026-01-01T00:00:00.000Z";
+      const linked = JSON.stringify({ issues: [{ tracker: "github", key: "9" }] });
+      yield* sql`
+        INSERT INTO orchestration_events
+          (event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at,
+           command_id, actor_kind, payload_json, metadata_json, application_event_version)
+        VALUES
+          ('commanded', 'thread', 'thread', 0, 'thread.created', ${now}, 'cmd', 'client', '{}', '{}', 2),
+          ('streamed', 'thread', 'thread', 1, 'message.updated', ${now}, NULL, 'provider', '{broken', '{}', 2)
+      `;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_threads
+          (thread_id, project_id, title, created_at, updated_at, deleted_at, payload_json)
+        VALUES ('linked', 'project', 'Linked', ${now}, ${now}, NULL, ${linked}),
+               ('unlinked', 'project', 'Unlinked', ${now}, ${now}, NULL, '{"issues":[]}'),
+               ('deleted', 'project', 'Deleted', ${now}, ${now}, ${now}, ${linked}),
+               ('unreadable', 'project', 'Damaged', ${now}, ${now}, NULL, '{broken')
+      `;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_subagents
+          (subagent_id, thread_id, parent_node_id, provider, origin, status, updated_at, payload_json)
+        VALUES ('native', 'linked', 'node', 'claudeAgent', 'provider_native', 'running', ${now}, '{}'),
+               ('settled', 'linked', 'node', 'claudeAgent', 'provider_native', 'completed', ${now}, '{}'),
+               ('app', 'linked', 'node', 'codex', 'app_owned', 'running', ${now}, '{}')
+      `;
+      const indexes = sql<{ readonly name: string; readonly sql: string }>`
+        SELECT name, sql FROM sqlite_schema WHERE type = 'index' AND sql IS NOT NULL ORDER BY name
+      `;
+      const before = yield* indexes;
+
+      assert.deepEqual(yield* runMigrations({ toMigrationInclusive: 18 }), [
+        [18, "EventAndSessionIndexes"],
+      ]);
+
+      const after = yield* indexes;
+      const names = (rows: typeof before) => new Set(rows.map((row) => row.name));
+      const [had, has] = [names(before), names(after)];
+      assert.deepEqual(
+        before.filter((row) => !has.has(row.name)).map((row) => row.name),
+        [
+          "idx_orch_command_receipts_sequence",
+          "idx_orch_events_stream_sequence",
+          "orchestration_v2_projection_nodes_parent_idx",
+          "orchestration_v2_projection_nodes_provider_turn_idx",
+          "orchestration_v2_projection_turn_items_provider_turn_idx",
+        ],
+      );
+      assert.deepEqual(
+        after.filter((row) => !had.has(row.name)).map((row) => row.name),
+        [
+          "orchestration_v2_projection_subagents_running_native_idx",
+          "orchestration_v2_projection_threads_issues_idx",
+        ],
+      );
+      const kept = new Map(before.map((row) => [row.name, row.sql]));
+      assert.deepEqual(
+        after
+          .filter((row) => kept.has(row.name) && kept.get(row.name) !== row.sql)
+          .map((row) => row.name),
+        ["idx_orch_events_command_id"],
+      );
+
+      // INDEXED BY fails unless SQLite can prove the partial predicate from the query's own terms.
+      assert.deepEqual(
+        yield* sql`SELECT event_id FROM orchestration_events
+          INDEXED BY idx_orch_events_command_id WHERE command_id = ${"cmd"}`,
+        [{ event_id: "commanded" }],
+      );
+      assert.deepEqual(
+        yield* sql`SELECT subagent_id FROM orchestration_v2_projection_subagents
+          INDEXED BY orchestration_v2_projection_subagents_running_native_idx
+          WHERE origin = 'provider_native' AND status = 'running'`,
+        [{ subagent_id: "native" }],
+      );
+      assert.deepEqual(
+        yield* sql`SELECT thread_id FROM orchestration_v2_projection_threads
+          INDEXED BY orchestration_v2_projection_threads_issues_idx
+          WHERE deleted_at IS NULL
+            AND (CASE WHEN json_valid(payload_json) THEN json_type(payload_json, '$.issues[0]') END) IS NOT NULL`,
+        [{ thread_id: "linked" }],
+      );
+      assert.deepEqual(yield* sql`PRAGMA integrity_check`, [{ integrity_check: "ok" }]);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("adds a single inactive drain row to a migration 005 database", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -786,9 +875,9 @@ describe("runMigrations", () => {
       `;
         const indexNames = indexes.map((row) => row.name);
         assert.notInclude(indexNames, "idx_orch_events_correlation_id");
+        assert.notInclude(indexNames, "idx_orch_events_stream_sequence");
         for (const kept of [
           "idx_orch_events_stream_version",
-          "idx_orch_events_stream_sequence",
           "idx_orch_events_command_id",
           "idx_orchestration_events_agent_stream_sequence",
         ]) {

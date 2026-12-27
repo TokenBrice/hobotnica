@@ -1,4 +1,8 @@
-import { applyOrchestrationV2ThreadVisit } from "@hobotnica/contracts";
+import {
+  applyOrchestrationV2ThreadVisit,
+  isOrchestrationV2WorkActive,
+  type OrchestrationV2TurnItem,
+} from "@hobotnica/contracts";
 import { applyThreadPullRequestLinkUpdate } from "../../sourceControl/threadPullRequests.ts";
 import { isQueuedProviderThreadPlaceholder } from "@hobotnica/contracts";
 import { backgroundWorkNeedsUserAction } from "@hobotnica/shared/orchestrationV2PendingBackgroundWork";
@@ -51,6 +55,7 @@ import {
   stringField,
   upsertProjectionRow,
   upsertProviderTurn,
+  upsertStreamedProjectionRow,
   writeThreadTouches,
 } from "./helpers.ts";
 import type { ProjectionServices } from "./context.ts";
@@ -66,6 +71,9 @@ type ProjectionWriterDeps = ProjectionServices &
 /** Applies committed domain events to the projection tables. */
 export const makeProjectionWriter = (ctx: ProjectionWriterDeps) => {
   const { getThread, sql, timelineIndexes, wakeGroups } = ctx;
+  // Only a hint for choosing the narrower SET list. Concurrent or rolled-back writes can make it
+  // stale, so the upsert's guard still checks the stored row.
+  let lastItem: Pick<OrchestrationV2TurnItem, "id" | "status"> | undefined;
 
   const keepRecordedRunField = (payload: Statement.Fragment, path: string) => sql`
       CASE
@@ -327,20 +335,33 @@ export const makeProjectionWriter = (ctx: ProjectionWriterDeps) => {
           case "node.updated": {
             const payloadJson = yield* encodeNodePayload(event.payload);
             const payload = parseEncodedPayload(payloadJson);
-            yield* upsertProjectionRow(sql, "orchestration_v2_projection_nodes", "node_id", {
-              node_id: event.payload.id,
-              thread_id: event.payload.threadId,
-              run_id: event.payload.runId,
-              parent_node_id: event.payload.parentNodeId,
-              root_node_id: event.payload.rootNodeId,
-              kind: event.payload.kind,
-              status: event.payload.status,
-              provider_thread_id: event.payload.providerThreadId,
-              provider_turn_id: event.payload.providerTurnId,
-              started_at: nullableStringField(payload, "startedAt"),
-              completed_at: nullableStringField(payload, "completedAt"),
-              payload_json: payloadJson,
-            });
+            yield* upsertStreamedProjectionRow(
+              sql,
+              "orchestration_v2_projection_nodes",
+              "node_id",
+              {
+                node_id: event.payload.id,
+                thread_id: event.payload.threadId,
+                run_id: event.payload.runId,
+                parent_node_id: event.payload.parentNodeId,
+                root_node_id: event.payload.rootNodeId,
+                kind: event.payload.kind,
+                status: event.payload.status,
+                provider_thread_id: event.payload.providerThreadId,
+                provider_turn_id: event.payload.providerTurnId,
+                started_at: nullableStringField(payload, "startedAt"),
+                completed_at: nullableStringField(payload, "completedAt"),
+                payload_json: payloadJson,
+              },
+              [
+                "status",
+                "provider_thread_id",
+                "provider_turn_id",
+                "started_at",
+                "completed_at",
+                "payload_json",
+              ],
+            );
             batch?.nodeReads.set(event.payload.id, payloadJson);
             break;
           }
@@ -580,7 +601,7 @@ export const makeProjectionWriter = (ctx: ProjectionWriterDeps) => {
             const payloadJson = yield* encodeMessagePayload(event.payload);
             const createdAt = yield* encodePayloadTimestamp(event.payload.createdAt);
             const updatedAt = yield* encodePayloadTimestamp(event.payload.updatedAt);
-            yield* upsertProjectionRow(sql, "orchestration_v2_projection_messages", "message_id", {
+            const row = {
               message_id: event.payload.id,
               thread_id: event.payload.threadId,
               run_id: event.payload.runId,
@@ -594,7 +615,16 @@ export const makeProjectionWriter = (ctx: ProjectionWriterDeps) => {
               subagent_search_text: subagent
                 ? extractSubagentSearchText(event.payload, true)
                 : null,
-            });
+            };
+            yield* event.payload.streaming
+              ? upsertStreamedProjectionRow(
+                  sql,
+                  "orchestration_v2_projection_messages",
+                  "message_id",
+                  row,
+                  ["updated_at", "payload_json"],
+                )
+              : upsertProjectionRow(sql, "orchestration_v2_projection_messages", "message_id", row);
             break;
           }
           case "plan.updated": {
@@ -613,7 +643,13 @@ export const makeProjectionWriter = (ctx: ProjectionWriterDeps) => {
           case "turn-item.updated": {
             const payloadJson = yield* encodeTurnItemPayload(event.payload);
             const updatedAt = yield* encodePayloadTimestamp(event.payload.updatedAt);
-            yield* upsertProjectionRow(
+            const { id, status } = event.payload;
+            // Naming an unchanged status would rewrite every index over it.
+            const keepsStatus =
+              isOrchestrationV2WorkActive(status) &&
+              (lastItem?.id !== id || lastItem.status === status);
+            lastItem = { id, status };
+            yield* upsertStreamedProjectionRow(
               sql,
               "orchestration_v2_projection_turn_items",
               "turn_item_id",
@@ -634,6 +670,12 @@ export const makeProjectionWriter = (ctx: ProjectionWriterDeps) => {
                   event.payload.type === "dynamic_tool" && isInlineWorkOutput(payloadJson) ? 1 : 0,
                 extended_search_text: extractActivitySearchText(event.payload),
               },
+              [
+                ...(keepsStatus ? [] : ["status"]),
+                "updated_at",
+                "payload_json",
+                "extended_search_text",
+              ],
             );
             break;
           }

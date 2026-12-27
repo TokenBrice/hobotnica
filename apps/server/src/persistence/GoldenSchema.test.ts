@@ -280,7 +280,7 @@ function makeLifecycleAdapter(input: {
 }
 
 describe("GoldenSchema", () => {
-  it.effect("omits the retired storage tables and checkpoint scope parent index", () =>
+  it.effect("omits the retired storage tables and indexes", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       const retired = yield* sql`
@@ -292,7 +292,12 @@ describe("GoldenSchema", () => {
           'orchestration_v2_turn_checkpoints',
           'orchestration_v2_checkpoint_operations',
           'orchestration_v2_verification_logs',
-          'orchestration_v2_projection_checkpoint_scopes_parent_idx'
+          'orchestration_v2_projection_checkpoint_scopes_parent_idx',
+          'idx_orch_command_receipts_sequence',
+          'idx_orch_events_stream_sequence',
+          'orchestration_v2_projection_nodes_parent_idx',
+          'orchestration_v2_projection_nodes_provider_turn_idx',
+          'orchestration_v2_projection_turn_items_provider_turn_idx'
         )
       `;
       assert.deepEqual(retired, []);
@@ -820,11 +825,12 @@ describe("GoldenSchema", () => {
     },
   );
 
-  it.effect("uses the outbox and recovery indexes without sorting claim candidates", () =>
+  it.effect("uses the outbox, recovery, and event indexes without sorting claim candidates", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       const outbox = yield* EffectOutbox.EffectOutboxV2;
       const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const events = yield* OrchestrationEventStore.OrchestrationEventStore;
       const checkPlan = Effect.fnUntraced(function* <A, E>(
         operation: Effect.Effect<A, E>,
         index: string,
@@ -864,11 +870,26 @@ describe("GoldenSchema", () => {
         projections.getRecoveryThreadIds("subagent-results"),
         "orchestration_v2_projection_context_transfers_subagent_result_idx",
       );
+      const threadReplay = yield* checkPlan(
+        events
+          .readAgentEvents({ threadId: ThreadId.make("thread:planner"), afterSequence: 7 })
+          .pipe(Stream.runDrain),
+        "idx_orchestration_events_agent_stream_sequence (stream_id=? AND sequence>?",
+      );
+      assert.notInclude(threadReplay, "TEMP B-TREE");
+      yield* checkPlan(
+        events
+          .readAgentEvents({ commandId: CommandId.make("command:planner") })
+          .pipe(Stream.runDrain),
+        "idx_orch_events_command_id (command_id=?",
+      );
     }).pipe(
       Effect.provide(
-        Layer.merge(EffectOutbox.layer, ProjectionStore.layer).pipe(
-          Layer.provideMerge(SqliteTestkit.layerMemoryFreshMigrations),
-        ),
+        Layer.mergeAll(
+          EffectOutbox.layer,
+          ProjectionStore.layer,
+          OrchestrationEventStore.layer,
+        ).pipe(Layer.provideMerge(SqliteTestkit.layerMemoryFreshMigrations)),
       ),
     ),
   );

@@ -258,7 +258,25 @@ it.effect("prunes events the projections cover once the retained window has pass
     yield* TestClock.adjust("119 minutes");
     assert.equal((yield* maintenance.pruneEventStore()).deletedEventCount, 0);
     yield* TestClock.adjust("1 minute");
-    assert.equal((yield* maintenance.pruneEventStore()).deletedEventCount, 4);
+    const pages: Array<ReturnType<Statement.Statement<unknown>["compile"]>> = [];
+    const pruned = yield* maintenance.pruneEventStore().pipe(
+      Effect.provideService(Statement.CurrentTransformer, (statement) => {
+        const compiled = statement.compile();
+        if (compiled[0].includes("AS prunable")) pages.push(compiled);
+        return Effect.succeed(statement);
+      }),
+    );
+    assert.equal(pruned.deletedEventCount, 4);
+    assert.lengthOf(pages, 1);
+    const sql = yield* SqlClient.SqlClient;
+    const plan = yield* sql.unsafe<{ readonly detail: string }>(
+      `EXPLAIN QUERY PLAN ${pages[0]![0]}`,
+      pages[0]![1],
+    );
+    assert.include(
+      plan.map((row) => row.detail).join("\n"),
+      "SEARCH newer USING COVERING INDEX idx_orch_events_stream_version (aggregate_kind=? AND stream_id=?)",
+    );
 
     assert.deepEqual(yield* remainingEventIds(threadId), [
       "event:turn-item-compaction:thread",

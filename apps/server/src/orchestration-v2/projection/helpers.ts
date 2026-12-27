@@ -1368,6 +1368,33 @@ export const upsertProjectionRow = (
   `;
 };
 
+/**
+ * `upsertProjectionRow` for rows that stream: SQLite rewrites every index over a column named in
+ * SET, so a repeat of the stored row names only `mutable`. A row whose other columns differ, such
+ * as one that moved to another run, takes the full upsert.
+ */
+export const upsertStreamedProjectionRow = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  table: string,
+  key: string,
+  row: Readonly<Record<string, unknown>>,
+  mutable: ReadonlyArray<string>,
+) {
+  const columns = Object.keys(row);
+  const guarded = columns.filter((column) => column !== key && !mutable.includes(column));
+  const written = yield* sql`
+    INSERT INTO ${sql(table)} (${sql.csv(columns.map((column) => sql`${sql(column)}`))})
+    VALUES (${sql.csv(columns.map((column) => sql`${row[column]}`))})
+    ON CONFLICT(${sql(key)})
+    DO UPDATE SET ${sql.csv(mutable.map((column) => sql`${sql(column)} = excluded.${sql(column)}`))}
+    WHERE ${sql.and(
+      guarded.map((column) => sql`${sql(table)}.${sql(column)} IS excluded.${sql(column)}`),
+    )}
+    RETURNING 1 AS written
+  `;
+  if (written.length === 0) yield* upsertProjectionRow(sql, table, key, row);
+});
+
 export const decodeRows =
   <A, E>(decode: (json: string) => Effect.Effect<A, E>, threadId: ThreadId) =>
   (rows: ReadonlyArray<PayloadRow>): Effect.Effect<Array<A>, ProjectionStoreReadError> =>
