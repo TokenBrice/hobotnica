@@ -7,7 +7,9 @@ import {
   lazy,
   useContext,
   useEffect,
+  useMemo,
   useRef,
+  useSyncExternalStore,
   type ComponentProps,
   type ComponentType,
   type ContextType,
@@ -50,6 +52,54 @@ export function retryableLazy<T extends LazyTarget>(
     }
     return createElement(cached, props);
   };
+}
+
+// React 19 can keep a Suspense fallback visible for 300 ms after an import resolves.
+// Share one request across preloads and mounts, then publish the module directly.
+export function mountLazy<T extends LazyTarget>(
+  loader: () => Promise<{ readonly default: T }>,
+  fallback: ReactNode | ((props: ComponentProps<T>) => ReactNode) = null,
+) {
+  type Result = { Component: T } | { error: unknown };
+  let cached: ReturnType<typeof start> | undefined;
+
+  function start() {
+    let result: Result | undefined;
+    const listeners = new Set<() => void>();
+    function publish(next: Result) {
+      result = next;
+      for (const notify of listeners) notify();
+      listeners.clear();
+    }
+    const ready = loader().then(
+      (mod) => publish({ Component: mod.default }),
+      (error: unknown) => {
+        cached = undefined;
+        publish({ error });
+      },
+    );
+    return {
+      ready,
+      getSnapshot: () => result,
+      subscribe(notify: () => void) {
+        if (!result) listeners.add(notify);
+        return () => listeners.delete(notify);
+      },
+    };
+  }
+
+  const read = () => (cached ??= start());
+  function Panel(props: ComponentProps<T>) {
+    const nonce = useContext(RetryNonceContext);
+    // Keep a rejection visible to this boundary until Retry starts a fresh attempt.
+    const attempt = useMemo(read, [nonce]);
+    const result = useSyncExternalStore(attempt.subscribe, attempt.getSnapshot);
+    if (!result) return typeof fallback === "function" ? fallback(props) : fallback;
+    if ("error" in result) throw result.error;
+    return createElement(result.Component, props);
+  }
+
+  return Object.assign(Panel, { preload: () => read().ready });
 }
 
 interface OverlayErrorShellProps {

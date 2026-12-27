@@ -1,38 +1,31 @@
 import { useT, type Translator } from "../i18n/index.ts";
 import { rootSession } from "../state/chatWorkspace.ts";
 import type { WireSubagentActivityPhase } from "@hobotnica/contracts/cockpitWireTypes";
-import {
-  Suspense,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  type ReactNode,
-  type RefObject,
-} from "react";
+import { useEffect, useLayoutEffect, useMemo, type ReactNode, type RefObject } from "react";
 
 import "../styles/hud-header.css";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { selectThreadFleet } from "../state/fleetReducer.ts";
 import { Composer, type ComposerProps } from "./Composer.tsx";
-import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
+import { PanelErrorBoundary, mountLazy } from "./PanelErrorBoundary.tsx";
 import { StreamHeader, type StreamHeaderProps } from "./StreamHeader.tsx";
 import { Timeline, type TimelineProps } from "./Timeline.tsx";
 
-const NeedsYouTray = retryableLazy(() =>
+const NeedsYouTray = mountLazy(() =>
   import("./NeedsYouTray.tsx").then((mod) => ({ default: mod.NeedsYouTray })),
 );
-const QueueTray = retryableLazy(() =>
+const QueueTray = mountLazy(() =>
   import("./QueueTray.tsx").then((mod) => ({ default: mod.QueueTray })),
 );
-const WorktreeSetupStrip = retryableLazy(() =>
+const WorktreeSetupStrip = mountLazy(() =>
   import("./WorktreeSetupStrip.tsx").then((mod) => ({ default: mod.WorktreeSetupStrip })),
 );
 
-const LimitedThreadStrip = retryableLazy(() =>
+const LimitedThreadStrip = mountLazy(() =>
   import("./LimitedThreadStrip.tsx").then((mod) => ({ default: mod.LimitedThreadStrip })),
 );
 
-const SynapticPlanStrip = retryableLazy(() =>
+const SynapticPlanStrip = mountLazy(() =>
   import("./synaptic/SynapticPlanStrip.tsx").then((mod) => ({ default: mod.SynapticPlanStrip })),
 );
 
@@ -180,29 +173,23 @@ export function StreamColumn({
       {errorBanner}
       {worktreeSetup && (limited === null || worktreeSetup.phase === "running") ? (
         <PanelErrorBoundary panelName={t("Worktree Setup")} inline={true}>
-          <Suspense fallback={null}>
-            <WorktreeSetupStrip
-              threadId={threadId}
-              snapshot={worktreeSetup}
-              retryableRun={retryableRun}
-            />
-          </Suspense>
+          <WorktreeSetupStrip
+            threadId={threadId}
+            snapshot={worktreeSetup}
+            retryableRun={retryableRun}
+          />
         </PanelErrorBoundary>
       ) : limited ? (
         <PanelErrorBoundary panelName={t("Quota limit")} inline={true}>
-          <Suspense fallback={null}>
-            <LimitedThreadStrip
-              key={limited.latestRunId}
-              threadId={threadId}
-              resetAt={limited.usageLimitResetAt}
-            />
-          </Suspense>
+          <LimitedThreadStrip
+            key={limited.latestRunId}
+            threadId={threadId}
+            resetAt={limited.usageLimitResetAt}
+          />
         </PanelErrorBoundary>
       ) : null}
       <PanelErrorBoundary panelName={t("Mission Plan")} inline={true}>
-        <Suspense fallback={null}>
-          <SynapticPlanStrip threadId={threadId} />
-        </Suspense>
+        <SynapticPlanStrip threadId={threadId} />
       </PanelErrorBoundary>
       <Timeline
         key={`timeline:${threadId}`}
@@ -212,16 +199,12 @@ export function StreamColumn({
       />
       {hasNeedsYou ? (
         <PanelErrorBoundary panelName={t("Needs You")} inline={true}>
-          <Suspense fallback={null}>
-            <NeedsYouTray threadId={threadId} />
-          </Suspense>
+          <NeedsYouTray threadId={threadId} />
         </PanelErrorBoundary>
       ) : null}
       {hasQueuedRuns ? (
         <PanelErrorBoundary panelName={t("Queued Messages")} inline={true}>
-          <Suspense fallback={null}>
-            <QueueTray threadId={threadId} />
-          </Suspense>
+          <QueueTray threadId={threadId} />
         </PanelErrorBoundary>
       ) : null}
       {onOpenCompactStage ? (

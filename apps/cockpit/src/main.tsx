@@ -1,4 +1,4 @@
-import { StrictMode, Suspense } from "react";
+import { StrictMode } from "react";
 import { createRoot, type RootOptions } from "react-dom/client";
 
 import { restoreLanguage } from "./i18n/index.ts";
@@ -6,7 +6,7 @@ import { AuthGate } from "./components/AuthGate.tsx";
 import {
   PanelErrorBoundary,
   PanelErrorReloadContext,
-  retryableLazy,
+  mountLazy,
 } from "./components/PanelErrorBoundary.tsx";
 import { installChunkReloadGuard } from "./state/chunkReloadGuard.ts";
 import { useCockpitStore } from "./state/cockpitStore.ts";
@@ -17,7 +17,10 @@ import "./styles/tokens.css";
 applyCachedThemeBeforeMount();
 
 // AuthGate renders this only once signed in, so an unauthenticated visit never fetches the workspace.
-const App = retryableLazy(() => import("./App.tsx").then((mod) => ({ default: mod.App })));
+const App = mountLazy(
+  () => import("./App.tsx").then((mod) => ({ default: mod.App })),
+  <div className="h-full w-full bg-[var(--surface-canvas)]" aria-busy="true" />,
+);
 
 const rootElement = document.getElementById("root");
 if (rootElement === null) {
@@ -64,13 +67,7 @@ const mount = () =>
       <PanelErrorReloadContext.Provider value={handleReloadApp}>
         <PanelErrorBoundary panelName="Cockpit" placement="main" onReloadApp={handleReloadApp}>
           <AuthGate>
-            <Suspense
-              fallback={
-                <div className="h-full w-full bg-[var(--surface-canvas)]" aria-busy="true" />
-              }
-            >
-              <App />
-            </Suspense>
+            <App />
           </AuthGate>
         </PanelErrorBoundary>
       </PanelErrorReloadContext.Provider>
