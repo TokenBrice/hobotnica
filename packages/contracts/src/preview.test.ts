@@ -3,7 +3,10 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { EnvironmentId, ThreadId } from "./baseSchemas.ts";
 import {
+  PreviewAutomationEvaluateInput,
   PreviewAutomationHost,
+  PreviewAutomationPressInput,
+  PreviewAutomationWaitForInput,
   PreviewAutomationInvalidSelectorError,
   PreviewAutomationStatus,
 } from "./previewAutomation.ts";
@@ -46,6 +49,44 @@ describe("PreviewAutomationStatus", () => {
         viewport: { width: 412, height: 915 },
       }).viewport,
     ).toEqual({ width: 412, height: 915 });
+  });
+});
+
+const decodePressInput = Schema.decodeUnknownSync(PreviewAutomationPressInput);
+describe("PreviewAutomationPressInput", () => {
+  it("accepts the single-space key while rejecting empty and padded keys", () => {
+    expect(decodePressInput({ key: " " })).toEqual({ key: " " });
+    expect(decodePressInput({ key: " ", modifiers: ["Shift"] })).toEqual({
+      key: " ",
+      modifiers: ["Shift"],
+    });
+    expect(decodePressInput({ key: "Enter" })).toEqual({ key: "Enter" });
+    for (const key of ["", "  ", "\t", " Enter ", " a", "a "]) {
+      expect(() => decodePressInput({ key })).toThrow();
+    }
+  });
+});
+
+const decodeWaitForInput = Schema.decodeUnknownSync(PreviewAutomationWaitForInput);
+const encodeWaitForInput = Schema.encodeSync(PreviewAutomationWaitForInput);
+describe("PreviewAutomationWaitForInput", () => {
+  it("keeps edge whitespace in wait text while rejecting blank text", () => {
+    const input = { text: "READY ", timeoutMs: 60 };
+    expect(decodeWaitForInput(input)).toEqual(input);
+    expect(encodeWaitForInput(input)).toEqual(input);
+    for (const text of ["", "   "]) {
+      expect(() => decodeWaitForInput({ text })).toThrow();
+    }
+  });
+});
+
+describe("PreviewAutomationEvaluateInput", () => {
+  const decode = Schema.decodeUnknownSync(PreviewAutomationEvaluateInput);
+
+  it("trims expressions and rejects blank or oversized scripts", () => {
+    expect(decode({ expression: "\n1+1 " })).toEqual({ expression: "1+1" });
+    expect(() => decode({ expression: " \n " })).toThrow();
+    expect(() => decode({ expression: "a".repeat(64_001) })).toThrow();
   });
 });
 

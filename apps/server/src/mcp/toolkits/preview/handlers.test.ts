@@ -26,6 +26,38 @@ import { layerSnapshot, layerStandard } from "./handlers.ts";
 import { PreviewSnapshotToolkit, PreviewStandardToolkit } from "./tools.ts";
 import { configTest, layerNodePlatform } from "../../../testUtils/layers.ts";
 
+const previewLayer = Layer.mergeAll(
+  Layer.succeed(McpInvocationContext.McpInvocationContext, {
+    environmentId: EnvironmentId.make("environment-1"),
+    requestNamespace: "provider-session-1",
+    thread: {
+      threadId: ThreadId.make("thread-1"),
+      providerSessionId: "provider-session-1",
+      providerInstanceId: ProviderInstanceId.make("codex"),
+    },
+    client: undefined,
+    capabilities: new Set(["preview"] as const),
+    issuedAt: 1,
+  }),
+  PreviewAutomationBroker.layer,
+  liveThreadsLayer,
+).pipe(Layer.provide(layerNodePlatform));
+
+it.effect("preview_act rejects unsupported modifiers before dispatch", () =>
+  Effect.gen(function* () {
+    const toolkit = yield* PreviewStandardToolkit.pipe(
+      Effect.provide(McpToolAccess.HandlersLayer.layer(layerStandard)),
+    );
+    const failure = yield* toolkit
+      .handle("preview_act", { action: "click", selector: "#b", modifiers: ["Meta"] })
+      .pipe(Stream.unwrap, Stream.runCollect, Effect.flip);
+    expect(failure).toMatchObject({
+      code: "invalid_request",
+      message: expect.stringContaining("modifiers"),
+    });
+  }).pipe(Effect.provide(previewLayer)),
+);
+
 it.effect("preview_open navigates the opened tab to a dev server in one tool call", () =>
   Effect.gen(function* () {
     const scope = yield* McpInvocationContext.McpInvocationContext;
@@ -77,25 +109,7 @@ it.effect("preview_open navigates the opened tab to a dev server in one tool cal
     expect(requests.map(({ operation, input }) => ({ operation, input }))).toEqual([
       { operation: "open", input: { target, open: false, show: false, reuseExistingTab: false } },
     ]);
-  }).pipe(
-    Effect.provideService(McpInvocationContext.McpInvocationContext, {
-      environmentId: EnvironmentId.make("environment-1"),
-      requestNamespace: "provider-session-1",
-      thread: {
-        threadId: ThreadId.make("thread-1"),
-        providerSessionId: "provider-session-1",
-        providerInstanceId: ProviderInstanceId.make("codex"),
-      },
-      client: undefined,
-      capabilities: new Set(["preview"] as const),
-      issuedAt: 1,
-    }),
-    Effect.provide(
-      Layer.mergeAll(PreviewAutomationBroker.layer, liveThreadsLayer).pipe(
-        Layer.provide(layerNodePlatform),
-      ),
-    ),
-  ),
+  }).pipe(Effect.provide(previewLayer)),
 );
 
 it.effect.each([
@@ -238,23 +252,5 @@ it.effect.each([
       sections: expectedSections,
       pixelsRequired: false,
     });
-  }).pipe(
-    Effect.provideService(McpInvocationContext.McpInvocationContext, {
-      environmentId: EnvironmentId.make("environment-1"),
-      requestNamespace: "provider-session-1",
-      thread: {
-        threadId: ThreadId.make("thread-1"),
-        providerSessionId: "provider-session-1",
-        providerInstanceId: ProviderInstanceId.make("codex"),
-      },
-      client: undefined,
-      capabilities: new Set(["preview"] as const),
-      issuedAt: 1,
-    }),
-    Effect.provide(
-      Layer.mergeAll(PreviewAutomationBroker.layer, liveThreadsLayer).pipe(
-        Layer.provide(layerNodePlatform),
-      ),
-    ),
-  ),
+  }).pipe(Effect.provide(previewLayer)),
 );

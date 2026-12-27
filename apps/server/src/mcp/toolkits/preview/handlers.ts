@@ -208,8 +208,20 @@ const handlers = {
     McpToolAccess.actsAsCaller(takeSnapshot),
     McpToolAccess.readsAsCaller(takeSnapshot),
   ),
-  preview_act: McpToolAccess.actsAsCaller(({ action, snapshot, ...input }) =>
-    decodeActInput[action](input).pipe(
+  preview_act: McpToolAccess.actsAsCaller(({ action, snapshot, ...input }) => {
+    // Decoding the flat input would discard modifiers unsupported by the selected action.
+    if (
+      input.modifiers !== undefined &&
+      !("modifiers" in PreviewAutomationActInputs[action].fields)
+    ) {
+      return Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: `${action} does not take modifiers. Only press does.`,
+        }),
+      );
+    }
+    return decodeActInput[action](input).pipe(
       Effect.mapError(
         (cause) => new OrchestratorMcpFailure({ code: "invalid_request", message: cause.message }),
       ),
@@ -221,8 +233,8 @@ const handlers = {
         ),
       ),
       Effect.map(boundFollowUpSnapshot),
-    ),
-  ),
+    );
+  }),
   preview_evaluate: McpToolAccess.actsAsCaller(({ tabId, ...input }) =>
     invoke<unknown>("evaluate", input, undefined, tabId).pipe(
       Effect.map(({ result, toolIcon }) => ({

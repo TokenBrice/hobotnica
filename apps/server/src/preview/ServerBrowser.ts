@@ -1339,13 +1339,14 @@ const make = Effect.gen(function* () {
     return Promise.race([read, deadline]).finally(() => clearTimeout(timer));
   };
 
+  const statusUrlOf = (tab: ServerTab, loadError = loadErrorOf(tab)): string | null => {
+    const url = ServerBrowserPage.withoutDataPayload(tab.page.url());
+    return loadError?.url ?? (url === "about:blank" ? null : url);
+  };
+
   const statusTab = (candidate: ServerTab, agentSessionId?: string) => ({
     tabId: candidate.tabId,
-    url:
-      candidate.page.url() === "about:blank"
-        ? null
-        : (loadErrorOf(candidate)?.url ??
-          ServerBrowserPage.withoutDataPayload(candidate.page.url())),
+    url: statusUrlOf(candidate),
     ...(candidate.openerTabId === undefined ? {} : { openerTabId: candidate.openerTabId }),
     runtime: "server" as const,
     owner: candidate.control.agentId === null ? ("unclaimed" as const) : ("agent" as const),
@@ -1360,7 +1361,7 @@ const make = Effect.gen(function* () {
   ): Promise<PreviewAutomationStatus> => {
     if (!tab) {
       return {
-        available: false,
+        available: true,
         visible: false,
         tabId: null,
         url: null,
@@ -1369,9 +1370,8 @@ const make = Effect.gen(function* () {
         ...profileStatus(),
       };
     }
-    const url = ServerBrowserPage.withoutDataPayload(tab.page.url());
     const loadError = loadErrorOf(tab);
-    const statusUrl = loadError?.url ?? (url === "about:blank" ? null : url);
+    const statusUrl = statusUrlOf(tab, loadError);
     const viewport = tab.page.viewportSize();
     const title =
       statusUrl === null || tab.dialog

@@ -67,7 +67,8 @@ const readonlyBrowserTool = <T extends Tool.Any>(tool: T): T =>
   safeBrowserTool(tool).annotate(Tool.Readonly, true).annotate(Tool.Idempotent, true) as T;
 
 const PreviewStatusTool = Tool.make("preview_status", {
-  description: "List tabs and login profiles. Act only on your own or unclaimed tabs.",
+  description:
+    "List tabs and profiles. If tabId is null, use preview_open. Act only on yours or unclaimed tabs.",
   parameters: PreviewAutomationTabTargetInput,
   success: PreviewAutomationStatus,
   failure: PreviewToolFailure,
@@ -188,7 +189,7 @@ export const PreviewSnapshotTool = safeBrowserTool(
 const PreviewActTool = browserTool(
   Tool.make("preview_act", {
     description:
-      "Act using snapshot `locator='aria-ref=<ref>'` or paired x/y. Default `timeoutMs=15000`. Click: button, clickCount 1–3. Fill replaces a control value. Type sends keys; clear=true replaces. Hover for menus/tooltips. Select native options by value/label; click custom dropdown then option. Drag source to target. Upload absolute paths via preview_status picker ([] cancels) or file input locator. Press one key with modifiers; click to focus. Scroll tab/container; +deltaY down, +deltaX right.",
+      "Use snapshot `locator='aria-ref=<ref>'` or paired x/y. Default `timeoutMs=15000`. Click: button, clickCount 1–3. Fill replaces value. Type sends keys (clear=true replaces). Select native options by value/label; click custom dropdown then option. Drag source to target. Upload absolute paths via preview_status picker ([] cancels) or file input locator. Modifiers only for press. Click to focus. Scroll tab/container; +deltaY down, +deltaX right.",
     parameters: PreviewAutomationActInput,
     success: Schema.Union([
       Schema.Struct({ ...PreviewAutomationSelectResult.fields, ...actionFields }),
