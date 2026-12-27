@@ -15,6 +15,7 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import * as TestClock from "effect/testing/TestClock";
 import * as Stream from "effect/Stream";
 import { type AcpError, AcpRequestError } from "effect-acp/errors";
 import type * as AcpSchema from "effect-acp/compat";
@@ -59,6 +60,7 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
   options: {
     readonly outputs?: ReadonlyArray<string>;
     readonly prompt?: (context: PromptContext) => Effect.Effect<AcpSchema.PromptResponse, AcpError>;
+    readonly startup?: Effect.Effect<void>;
     readonly startError?: AcpError;
     readonly rejectAdmission?: boolean;
     readonly sessionId?: string;
@@ -143,6 +145,7 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
       return {
         start: () =>
           Effect.gen(function* () {
+            if (options.startup) yield* options.startup;
             if (options.startError) return yield* options.startError;
             if (options.startupSkills) {
               for (const directory of [".agents", ".gemini"]) {
@@ -331,6 +334,33 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
 });
 
 it.layer(NodeServices.layer)("AntigravityTextGeneration", (it) => {
+  it.effect(
+    "allows a cold runtime to start before timing and cancelling a stalled branch prompt",
+    () =>
+      Effect.gen(function* () {
+        const starting = yield* Deferred.make<void>();
+        const ready = yield* Deferred.make<void>();
+        const fixture = yield* makeFixture({
+          startup: Deferred.succeed(starting, undefined).pipe(
+            Effect.andThen(Deferred.await(ready)),
+          ),
+          prompt: () => Effect.never,
+        });
+        const branch = yield* fixture.textGeneration
+          .generateBranchName({ ...fixture.titleInput, responseTimeout: "20 seconds" })
+          .pipe(Effect.flip, Effect.forkChild);
+        yield* Deferred.await(starting);
+        yield* TestClock.adjust("21 seconds");
+        expect(branch.pollUnsafe()).toBeUndefined();
+        yield* Deferred.succeed(ready, undefined);
+        yield* Deferred.await(fixture.enteredPrompt);
+        yield* TestClock.adjust("20 seconds");
+        expect((yield* Fiber.join(branch)).detail).toBe("Timed out after 20 seconds.");
+        expect(fixture.state.cancellations).toBe(1);
+        yield* fixture.assertCleaned;
+      }),
+  );
+
   it.effect.each([false, true])(
     "generates all helper types and cleans up with startupSkills=%s",
     (startupSkills) =>

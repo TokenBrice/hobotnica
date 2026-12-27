@@ -62,6 +62,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
+import { timeoutResponse } from "@hobotnica/provider-core/server/textGenerationOperations";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ProviderAdapterRegistryTestkit from "./ProviderAdapterRegistry.testkit.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
@@ -1091,6 +1092,77 @@ it.effect(
       assert.equal(harness.runSetup.mock.calls.length, 1);
       assert.equal(harness.renameBranch.mock.calls.length, 0);
       assert.isFalse(projection.turnItems.some((item) => item.type === "error"));
+    }).pipe(Effect.provide(harness.layer));
+  },
+);
+
+it.effect.each([
+  { title: "Größe in src/ui.ts", branch: "team/grosse-in-src-ui-ts" },
+  {
+    title: "Fix the login redirect when a session has expired",
+    branch: "team/fix-the-login-redirect-when-a-session",
+  },
+  { title: "Repair login...", branch: "generated-branch" },
+  { title: "修复 login", branch: "generated-branch" },
+  { title: "#1234", branch: "generated-branch" },
+])("names a worktree for the chosen title '$title' when usable", ({ title, branch }) => {
+  const harness = makeHarness({ serverSettings: { branchNamePrefix: "team" } });
+  return Effect.gen(function* () {
+    const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const launched = yield* launches.launch({
+      ...launchInput({
+        command: "title-branch",
+        thread: "thread:title-branch",
+        message: "  Repair login redirect",
+        workspace: worktreeStrategy,
+      }),
+      title,
+      titleRenamed: true,
+    });
+    assert.equal((yield* preparationSettled(launched.threadId)).thread.branch, branch);
+    assert.equal(
+      harness.generateBranchName.mock.calls.length,
+      branch === "generated-branch" ? 1 : 0,
+    );
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect.each(["Session length", undefined])(
+  "names a delegated worktree with task title %s",
+  (title) => {
+    const harness = makeHarness({ serverSettings: { branchNamePrefix: "team" } });
+    return Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const parent = yield* launches.launch(
+        launchInput({ command: "parent", thread: "thread:parent", message: "Fix login" }),
+      );
+      const run = (yield* threads.getThreadProjection(parent.threadId)).runs[0]!;
+      const commandId = CommandId.make("command:delegate");
+      const { storedEvents } = yield* threads.dispatch({
+        type: "delegated_task.request",
+        commandId,
+        parentThreadId: parent.threadId,
+        parentRunId: run.id,
+        parentNodeId: run.rootNodeId!,
+        task: "Check how long a session lasts",
+        ...(title === undefined ? {} : { title }),
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        workspaceStrategy: { type: "worktree", baseRef: "main" },
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      const child = storedEvents.flatMap(({ event }) =>
+        event.type === "run.created" ? [event.payload] : [],
+      )[0]!;
+      yield* launches.prepareRun({ commandId, threadId: child.threadId, runId: child.id });
+      assert.equal(
+        (yield* preparationSettled(child.threadId)).thread.branch,
+        title ? "team/session-length" : "generated-branch",
+      );
+      assert.equal(harness.generateBranchName.mock.calls.length, title ? 0 : 1);
     }).pipe(Effect.provide(harness.layer));
   },
 );
@@ -3410,8 +3482,14 @@ it.effect("starts the agent on the temporary branch when branch naming hangs", (
     const branchNameStarted = yield* Deferred.make<void>();
     const harness = makeHarness({
       // A rate-limited provider retries until the CLI's own timeout, minutes later.
-      generateBranchName: () =>
-        Deferred.succeed(branchNameStarted, undefined).pipe(Effect.andThen(Effect.never)),
+      generateBranchName: (input) =>
+        Deferred.succeed(branchNameStarted, undefined).pipe(
+          Effect.andThen(Effect.never),
+          timeoutResponse({
+            operation: "generateBranchName",
+            responseTimeout: input.responseTimeout,
+          }),
+        ),
     });
     yield* Effect.gen(function* () {
       const launches = yield* ThreadLaunch.ThreadLaunchService;

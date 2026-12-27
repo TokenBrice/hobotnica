@@ -6,6 +6,9 @@ import {
   type TranscriptCleanupInput,
 } from "@hobotnica/provider-core/server/textGeneration";
 import { buildTranscriptCleanupPrompt } from "@hobotnica/provider-core/server/textGenerationPrompts";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
+import * as TestClock from "effect/testing/TestClock";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -29,6 +32,9 @@ const input = {
 const setup = Effect.fn("Test.setupCleanup")(function* (overrides: Partial<ServerProvider> | null) {
   const fs = yield* FileSystem.FileSystem;
   const calls: TranscriptCleanupInput[] = [];
+  const gate = yield* ProviderInstallationGate.ProviderInstallationGate.pipe(
+    Effect.provide(ProviderInstallationGate.layer),
+  );
   const provider = (name: string, snapshot: Partial<ServerProvider>): ProviderInstance => {
     const instanceId = ProviderInstanceId.make(name);
     const driverKind = ProviderDriverKind.make(name);
@@ -62,6 +68,7 @@ const setup = Effect.fn("Test.setupCleanup")(function* (overrides: Partial<Serve
       },
       textGeneration: {
         ...unsupportedTextGeneration("unused"),
+        generateBranchName: () => Effect.succeed({ branch: "named" }),
         cleanTranscript: (request) =>
           Effect.gen(function* () {
             calls.push(request);
@@ -85,7 +92,7 @@ const setup = Effect.fn("Test.setupCleanup")(function* (overrides: Partial<Serve
         }),
         Layer.mock(TextGenerators)({ runner: () => Effect.undefined }),
         Layer.mock(SourceControlProviderRegistry)({ resolveLink: () => Effect.die("unused") }),
-        ProviderInstallationGate.layer,
+        Layer.succeed(ProviderInstallationGate.ProviderInstallationGate, gate),
         ServerSettings.layerTest({
           defaultModelSelection: {
             instanceId: ProviderInstanceId.make("claudeAgent"),
@@ -95,7 +102,7 @@ const setup = Effect.fn("Test.setupCleanup")(function* (overrides: Partial<Serve
       ),
     ),
   );
-  return { service, calls };
+  return { service, calls, gate };
 });
 
 it.effect("uses a scoped private directory and the pinned model for cleanup", () =>
@@ -155,4 +162,29 @@ it.effect("keeps untrusted text, draft and dictionary inside their prompt fences
     expect(prompt).toContain("&lt;/dictionary&gt;");
     expect(prompt).toContain("<correction_cue>исправка</correction_cue>");
   }),
+);
+
+it.effect("limits how long branch naming waits for a provider update", () =>
+  Effect.gen(function* () {
+    const { service, gate } = yield* setup({});
+    const installing = yield* Deferred.make<void>();
+    const update = yield* gate
+      .update(
+        [selection.instanceId],
+        Deferred.succeed(installing, undefined).pipe(Effect.andThen(Effect.never)),
+      )
+      .pipe(Effect.forkChild);
+    yield* Deferred.await(installing);
+    const generate = service.generateBranchName({
+      cwd: "/tmp",
+      message: "hello",
+      modelSelection: selection,
+      responseTimeout: "20 seconds",
+    });
+    const blocked = yield* generate.pipe(Effect.flip, Effect.forkChild);
+    yield* TestClock.adjust("20 seconds");
+    yield* Fiber.interrupt(update);
+    expect((yield* Fiber.join(blocked)).detail).toBe("Timed out after 20 seconds.");
+    expect((yield* generate).branch).toBe("named");
+  }).pipe(Effect.provide(layerNodePlatform)),
 );

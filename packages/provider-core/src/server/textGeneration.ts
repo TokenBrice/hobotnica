@@ -5,6 +5,7 @@ import {
   type ProjectId,
   TextGenerationError,
 } from "@hobotnica/contracts";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 
 import type { TextGenerationPolicy } from "./textGenerationPolicy.ts";
@@ -54,6 +55,8 @@ export interface BranchNameGenerationInput {
   attachments?: ReadonlyArray<ChatAttachment> | undefined;
   modelSelection: ModelSelection;
   projectId?: ProjectId | null | undefined;
+  /** Bounds provider update admission and the model response separately, excluding runtime startup. */
+  responseTimeout?: `${number} ${Duration.Unit}` | undefined;
 }
 
 export interface BranchNameGenerationResult {

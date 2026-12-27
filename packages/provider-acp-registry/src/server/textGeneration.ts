@@ -111,6 +111,10 @@ const applyModelSelection = Effect.fn("AcpRegistryTextGeneration.applyModelSelec
 
 export const runHiddenPrompt = Effect.fn("AcpRegistryTextGeneration.runHiddenPrompt")(
   function* (input: {
+    readonly request: Pick<
+      TextGenerationOperations.Request<Schema.Top>,
+      "operation" | "responseTimeout" | "prompt"
+    >;
     readonly runtime: Pick<
       AcpSessionRuntime.AcpSessionRuntime["Service"],
       "handleSessionUpdate" | "prompt"
@@ -119,7 +123,6 @@ export const runHiddenPrompt = Effect.fn("AcpRegistryTextGeneration.runHiddenPro
     readonly instanceId: AcpRegistryConfigurationProbeInput["instanceId"];
     readonly failureOptions: AcpRegistryPromptFailureOptions;
     readonly sessionId: string;
-    readonly prompt: string;
   }) {
     const { coordinator, instanceId, runtime } = input;
     if (coordinator !== undefined) yield* coordinator.awaitRateLimitCooldown(instanceId);
@@ -154,7 +157,9 @@ export const runHiddenPrompt = Effect.fn("AcpRegistryTextGeneration.runHiddenPro
       coordinator === undefined
         ? collect
         : withGlmRateLimitAccounting(coordinator, instanceId, input.failureOptions, collect);
-    const response = yield* prompt({ prompt: [{ type: "text", text: input.prompt }] });
+    const response = yield* prompt({ prompt: [{ type: "text", text: input.request.prompt }] }).pipe(
+      TextGenerationOperations.timeoutResponse(input.request),
+    );
     return { response, text: output.trim() };
   },
 );
@@ -202,7 +207,7 @@ export const makeAcpRegistryTextGeneration = Effect.fn("AcpRegistryTextGeneratio
         instanceId: input.instanceId,
         failureOptions,
         sessionId: started.sessionId,
-        prompt: request.prompt,
+        request,
       });
       if (response.stopReason === "error") {
         const failure = acpRegistryPromptFailure(
@@ -257,8 +262,7 @@ export const makeAcpRegistryTextGeneration = Effect.fn("AcpRegistryTextGeneratio
         Effect.provideService(FileSystem.FileSystem, fs),
       ),
   );
-  return TextGenerationOperations.fromRunner(
-    "AcpRegistryTextGeneration",
-    run,
-  ) satisfies ProviderTextGeneration;
+  return TextGenerationOperations.fromRunner("AcpRegistryTextGeneration", run, {
+    timesResponse: true,
+  }) satisfies ProviderTextGeneration;
 });

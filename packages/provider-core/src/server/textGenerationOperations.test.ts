@@ -1,6 +1,8 @@
 import { assert, it } from "@effect/vitest";
 import { ProviderInstanceId, TextGenerationError } from "@hobotnica/contracts";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as TestClock from "effect/testing/TestClock";
 import * as Schema from "effect/Schema";
 
 import { decodeJsonReply, fromRunner } from "./textGenerationOperations.ts";
@@ -51,4 +53,20 @@ it.effect(
         assert.equal(failure.detail, "Stub returned invalid structured output.");
       }
     }),
+);
+
+it.effect("bounds branch answers by default for runners without separate startup", () =>
+  Effect.gen(function* () {
+    const generation = fromRunner("Stub", () => Effect.never);
+    const pending = yield* generation
+      .generateBranchName({
+        cwd: "/tmp",
+        message: "Fix login",
+        modelSelection: { instanceId: ProviderInstanceId.make("stub"), model: "stub" },
+        responseTimeout: "20 seconds",
+      })
+      .pipe(Effect.flip, Effect.forkChild);
+    yield* TestClock.adjust("20 seconds");
+    assert.equal((yield* Fiber.join(pending)).detail, "Timed out after 20 seconds.");
+  }),
 );

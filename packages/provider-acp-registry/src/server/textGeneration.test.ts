@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import { ProviderInstanceId } from "@hobotnica/contracts";
 import type { AcpSessionRuntime } from "@hobotnica/provider-acp/server/AcpSessionRuntime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
@@ -9,7 +10,12 @@ import * as Coordinator from "./AcpRegistryRuntimeCoordinator.ts";
 import { runHiddenPrompt } from "./textGeneration.ts";
 
 const instanceId = ProviderInstanceId.make("glm-test");
-const input = { instanceId, sessionId: "root", prompt: "title", failureOptions: { glm: true } };
+const input = {
+  request: { operation: "generateThreadTitle" as const, prompt: "title" },
+  instanceId,
+  sessionId: "root",
+  failureOptions: { glm: true },
+};
 
 it.effect.each(["rpc", "idle"] as const)(
   "shares admission and %s rate limits with foreground GLM prompts",
@@ -83,5 +89,28 @@ it.effect("collects only the root reply during hidden generation", () =>
       },
     });
     assert.equal(text, '{"title":"correct"}');
+  }),
+);
+
+it.effect("starts the branch timeout only when the hidden ACP prompt is sent", () =>
+  Effect.gen(function* () {
+    const ready = yield* Deferred.make<void>();
+    const sent = yield* Deferred.make<void>();
+    const request = yield* runHiddenPrompt({
+      ...input,
+      request: { operation: "generateBranchName", prompt: "name", responseTimeout: "20 seconds" },
+      coordinator: undefined,
+      runtime: {
+        handleSessionUpdate: () => Deferred.await(ready),
+        prompt: () => Deferred.succeed(sent, undefined).pipe(Effect.andThen(Effect.never)),
+      },
+    }).pipe(Effect.flip, Effect.forkChild);
+    yield* TestClock.adjust("21 seconds");
+    assert.isUndefined(request.pollUnsafe());
+    yield* Deferred.succeed(ready, undefined);
+    yield* Deferred.await(sent);
+    yield* TestClock.adjust("20 seconds");
+    assert.isDefined(request.pollUnsafe());
+    assert.match((yield* Fiber.join(request)).message, /Timed out after 20 seconds/);
   }),
 );
