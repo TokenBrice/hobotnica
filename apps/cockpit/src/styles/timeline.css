@@ -616,7 +616,10 @@
   border-radius: var(--radius-card);
 }
 
-::highlight(pane-find) {
+/* A bare ::highlight rule makes every element compute a highlight style on each restyle, such as
+   rows under the pointer during a scroll. All pane-find ranges sit inside the active match's row. */
+[data-find-active="true"]::highlight(pane-find),
+[data-find-active="true"] ::highlight(pane-find) {
   background-color: var(--status-needs-you-surface);
   color: var(--ink-primary);
 }
@@ -634,7 +637,8 @@
   [data-find-active="true"] {
     outline: 2px solid Highlight;
   }
-  ::highlight(pane-find) {
+  [data-find-active="true"]::highlight(pane-find),
+  [data-find-active="true"] ::highlight(pane-find) {
     background-color: Mark;
     color: MarkText;
   }

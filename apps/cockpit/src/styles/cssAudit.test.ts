@@ -629,6 +629,21 @@ describe("tactical composer CTA stylesheet", () => {
     }
   });
 
+  it("scopes every ::highlight rule to an element that is painting matches", () => {
+    const unscoped: string[] = [];
+    for (const file of NodeFS.readdirSync(STYLES)) {
+      if (!file.endsWith(".css")) continue;
+      const css = NodeFS.readFileSync(NodePath.join(STYLES, file), "utf8");
+      for (const [, list] of css.replace(/\/\*[\s\S]*?\*\//gu, "").matchAll(/([^{};]+)\{/gu)) {
+        for (const selector of splitTopLevelCommas(list!)) {
+          if (/::highlight\(/u.test(selector) && !/^\[[^\]]+\] ?::highlight/u.test(selector.trim()))
+            unscoped.push(`${file}: ${selector.trim()}`);
+        }
+      }
+    }
+    expect(unscoped).toEqual([]);
+  });
+
   it("keeps chamfer clipping off interactive composer controls and supports stealth, focus, reduced-motion, and forced-colors", () => {
     const composerCss = NodeFS.readFileSync(NodePath.join(STYLES, "hud-composer.css"), "utf8");
     for (const [, selector, body] of composerCss.matchAll(/([^{}]+)\{([^}]*)\}/gu)) {

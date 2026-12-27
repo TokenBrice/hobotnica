@@ -4606,6 +4606,9 @@ describe("Timeline hierarchy, work-log summaries, failure expansion, and turn na
         act(() => setNativeValue(input, "needle"));
       }
       expect(marked()).toEqual(["left needle", "right needle"]);
+      // The ::highlight rules match only inside the active match's row.
+      for (const range of highlights.get("pane-find")!)
+        expect(range.startContainer.parentElement!.closest("[data-find-active]")).not.toBeNull();
       await render(false);
       expect(marked()).toEqual(["left needle"]);
       act(() => root.render(null));
