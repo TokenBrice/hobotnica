@@ -1090,6 +1090,47 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
     }),
   );
 
+  it.effect(
+    "reads bracketed hints without changing invocation flags or multiline descriptions",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const homePath = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-claude-skills-" });
+        const cases = [
+          ["beta", "[Beta] Run `check` now", "[Beta] Run `check` now"],
+          ["colon", "Demo: text   # comment", "Demo: text"],
+          ["comment", "# no description", undefined],
+          ["multiline", "|- # instructions\n  One\n  Two", "One\nTwo"],
+          ["quoted", '"Run #1: now"', "Run #1: now"],
+        ] as const;
+        for (const [name, description] of cases) {
+          yield* writeSkill(
+            path.join(homePath, "skills"),
+            name,
+            [
+              "---",
+              `description: ${description}`,
+              "argument-hint: [file] [format]",
+              "user-invocable: !!bool false",
+              "disable-model-invocation: yes # manual",
+              "---",
+            ].join("\r\n"),
+          );
+        }
+        const skills = yield* discoverClaudeSkills({ homePath }, undefined);
+        assert.deepEqual(
+          skills.map(({ name, description, userInvocable, userInvocationOnly }) => [
+            name,
+            description,
+            userInvocable,
+            userInvocationOnly,
+          ]),
+          cases.map(([name, , description]) => [name, description, false, true]),
+        );
+      }),
+  );
+
   it.effect("falls back to the directory name and skips malformed frontmatter", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

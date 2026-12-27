@@ -7,6 +7,8 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { parse as parseYamlDocument } from "yaml";
 
+import { quoteColonPlainScalars } from "./skillFrontmatter.ts";
+
 /** Match Python os.path.expanduser: USERPROFILE, then HOMEDRIVE+HOMEPATH on Windows; HOME elsewhere. */
 export function resolveAntigravityUserHome(
   platform: NodeJS.Platform,
@@ -127,14 +129,18 @@ function parseSkillFrontmatter(contents: string, fileName: string) {
   if (start === -1) return undefined;
   const end = contents.indexOf("---", start + 3);
   if (end === -1) return undefined;
+  const yaml = contents.slice(start + 3, end).trim();
+  // Antigravity reads plain scalar names and descriptions as text.
+  const parse = (source: string): unknown =>
+    parseYamlDocument(source, { schema: "failsafe", customTags: ["null"] }) ?? {};
   try {
-    const frontmatter = decodeSkillFrontmatter(
-      // Antigravity reads plain scalar names and descriptions as text.
-      parseYamlDocument(contents.slice(start + 3, end).trim(), {
-        schema: "failsafe",
-        customTags: ["null"],
-      }) ?? {},
-    );
+    let document: unknown;
+    try {
+      document = parse(yaml);
+    } catch {
+      document = parse(quoteColonPlainScalars(yaml));
+    }
+    const frontmatter = decodeSkillFrontmatter(document);
     const name = frontmatter.name || fileName.slice(0, -3);
     const description = frontmatter.description?.trim();
     // Native names are not trimmed. Do not rename one to fit the picker contract.

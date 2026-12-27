@@ -290,6 +290,36 @@ it.layer(NodeServices.layer)("discoverAntigravitySkills", (it) => {
     }),
   );
 
+  it.effect("repairs plain colon scalars without changing keys, names or comment text", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const input = yield* makeWorkspace();
+      const root = path.join(input.cwd, ".agents", "skills");
+      const demo = yield* writeSkill(
+        path.join(root, "demo"),
+        "---\nname: demo: test   \ndescription: Part#1: detail   # comment\nfoo:bar: [baz]\n---\n",
+      );
+      const steps = yield* writeSkill(
+        path.join(root, "steps"),
+        "---\nname: steps\ndescription: Steps:   \n---\n",
+      );
+      yield* writeSkill(
+        path.join(root, "invalid"),
+        "---\nname: invalid\nargument-hint: [file] [format]\n---\n",
+      );
+      assert.deepEqual(yield* discoverAntigravitySkills(input), [
+        {
+          name: "demo: test",
+          description: "Part#1: detail",
+          path: demo,
+          scope: "project",
+          enabled: true,
+        },
+        { name: "steps", description: "Steps:", path: steps, scope: "project", enabled: true },
+      ]);
+    }),
+  );
+
   it.effect("ignores invalid files and deeper directories but keeps native hidden skills", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
