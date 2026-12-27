@@ -201,13 +201,16 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
           return config;
         }),
         getEvents: () => Stream.fromQueue(events),
-        setModel: (model) =>
-          Effect.sync(() => {
-            state.selectedModels.push(model);
-            currentModel = model;
-          }),
-        setConfigOption: (id, value) =>
+        setConfigOption: (id, value, writeOptions) =>
           Effect.gen(function* () {
+            const current = id === "model" ? currentModel : thinkingLevel;
+            if (value === current && writeOptions?.resendCurrentValue !== true) {
+              return { configOptions: [] };
+            }
+            if (id === "model" && typeof value === "string") {
+              state.selectedModels.push(value);
+              currentModel = value;
+            }
             if (id === "thinking_level" && typeof value === "string") {
               state.thinkingUpdates.push(value);
               if (options.rejectThinkingUpdate) {
@@ -596,9 +599,7 @@ it.layer(NodeServices.layer)("AntigravityTextGeneration", (it) => {
           },
         });
         expect(result).toEqual({ title: "Repair login" });
-        expect(fixture.state.selectedModels).toEqual(
-          initialModel === undefined ? [] : [modelSelection.model],
-        );
+        expect(fixture.state.selectedModels).toEqual([modelSelection.model]);
         expect(fixture.state.thinkingUpdates).toEqual(updates);
         expect(fixture.state.promptThinkingLevels).toEqual([expected]);
         yield* fixture.assertCleaned;

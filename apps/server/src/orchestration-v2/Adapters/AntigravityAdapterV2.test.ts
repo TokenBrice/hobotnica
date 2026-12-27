@@ -3960,9 +3960,10 @@ describe("AntigravityAdapterV2 runtime restart", () => {
             Effect.provideService(SecureRandom.SecureRandom, crypto),
             Effect.map((runtime): RuntimeService => ({
               ...runtime,
-              getConfigOptions: Effect.suspend(() =>
-                activations.length === 1 ? Effect.succeed([]) : runtime.getConfigOptions,
-              ),
+              setConfigOption: (id, value, options) =>
+                id === "model" && activations.length === 1
+                  ? Effect.fail(EffectAcpErrors.AcpRequestError.invalidParams("Model unavailable"))
+                  : runtime.setConfigOption(id, value, options),
               loadSession: (sessionId, options) =>
                 Effect.sync(() => void activations.push("load")).pipe(
                   Effect.andThen(runtime.loadSession(sessionId, options)),
@@ -4376,6 +4377,172 @@ describe("AntigravityAdapterV2 maxConcurrentDelegatedSessions", () => {
 
       assert.equal((yield* makeAdapter()).maxConcurrentDelegatedSessions, 32);
       assert.equal((yield* makeAdapter(64)).maxConcurrentDelegatedSessions, 64);
+    }).pipe(Effect.provide(layerSession)),
+  );
+});
+
+describe("AntigravityAdapterV2 failed edits", () => {
+  // Frames as agy 1.5.21 sent them for an `edit_file` whose Target was not in the file.
+  it.effect.each([false, true])(
+    "keeps the error on a failed edit with repeated content %s",
+    (repeated) =>
+      Effect.gen(function* () {
+        const error =
+          "target content not found in the file; the Target must exactly match existing file text, including whitespace";
+        const edit = {
+          toolCallId: "call_failed_edit",
+          kind: "edit",
+          title: "File example.py",
+          locations: [{ path: "/project/example.py" }],
+          rawInput: {
+            Path: "/project/example.py",
+            Replacement: 'return "bye"',
+            Target: 'return "goodbye"',
+          },
+        } as const;
+        const { usage, send, startTurn, until, throughPromptSettled } =
+          yield* openSessionWithRunningCommand({}, undefined, undefined, {
+            initialToolCalls: [
+              { sessionUpdate: "tool_call", ...edit, status: "in_progress" },
+              {
+                sessionUpdate: "tool_call_update",
+                ...edit,
+                status: "failed",
+                rawOutput: error,
+                ...(repeated
+                  ? {
+                      content: [
+                        { type: "content", content: { type: "text", text: error } },
+                      ] as const,
+                    }
+                  : {}),
+              },
+            ],
+          });
+        yield* startTurn(1, false);
+        const events = [...(yield* throughPromptSettled)];
+        yield* send(usage);
+        yield* TestClock.adjust("3 seconds");
+        events.push(...(yield* until((event) => event.type === "turn.terminal")));
+        const failedEdit = events.findLast(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === "call_failed_edit",
+        );
+        assert.isTrue(failedEdit?.type === "turn_item.updated");
+        const item = failedEdit?.type === "turn_item.updated" ? failedEdit.turnItem : undefined;
+        assert.equal(item?.type, "file_change");
+        assert.equal(item?.status, "failed");
+        assert.equal(item?.type === "file_change" ? item.diffStr : undefined, error);
+      }).pipe(Effect.provide(layerSession)),
+  );
+});
+
+describe("AntigravityAdapterV2 command exits", () => {
+  it.effect("records a completed run_command with a nonzero exit code as failed", () =>
+    Effect.gen(function* () {
+      const shell = {
+        toolCallId: "call_nonzero_cmd",
+        kind: "execute",
+        title: "Running vp test",
+        rawInput: { CommandLine: "vp test" },
+      } as const;
+      const { usage, send, startTurn, until, throughPromptSettled } =
+        yield* openSessionWithRunningCommand({}, undefined, undefined, {
+          initialToolCalls: [
+            { sessionUpdate: "tool_call", ...shell, status: "in_progress" },
+            {
+              sessionUpdate: "tool_call_update",
+              ...shell,
+              status: "completed",
+              rawOutput: { output: "1 test failed", exit_code: 1 },
+            },
+          ],
+        });
+      yield* startTurn(1, false);
+      const events = [...(yield* throughPromptSettled)];
+      yield* send(usage);
+      yield* TestClock.adjust("3 seconds");
+      events.push(...(yield* until((event) => event.type === "turn.terminal")));
+
+      const lastNode = events.findLast(
+        (event) =>
+          event.type === "node.updated" && event.node.nativeItemRef?.nativeId === shell.toolCallId,
+      );
+      assert.equal(lastNode?.type === "node.updated" ? lastNode.node.status : undefined, "failed");
+
+      const lastItem = events.findLast(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.nativeItemRef?.nativeId === shell.toolCallId,
+      );
+      assert.isTrue(lastItem?.type === "turn_item.updated");
+      const item = lastItem?.type === "turn_item.updated" ? lastItem.turnItem : undefined;
+      assert.equal(item?.type, "command_execution");
+      assert.equal(item?.status, "failed");
+      assert.equal(item?.type === "command_execution" ? item.exitCode : undefined, 1);
+
+      const terminal = events.findLast((event) => event.type === "turn.terminal");
+      assert.equal(terminal?.type === "turn.terminal" ? terminal.status : undefined, "completed");
+    }).pipe(Effect.provide(layerSession)),
+  );
+});
+
+describe("AntigravityAdapterV2 forwarded child tools", () => {
+  it.effect("keeps the parent reply together and ignores child plans and edits", () =>
+    Effect.gen(function* () {
+      const child = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+      const toolCallId = `${child}:edit`;
+      const { startTurn, throughPromptSettled, throughTerminal, send, usage } =
+        yield* openSessionWithRunningCommand({}, undefined, undefined, {
+          initialToolCalls: [
+            { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "First, " } },
+            {
+              sessionUpdate: "tool_call",
+              toolCallId,
+              title: "Edit",
+              kind: "edit",
+              status: "in_progress",
+            },
+            {
+              sessionUpdate: "tool_call_content_chunk",
+              toolCallId,
+              content: { type: "content", content: { type: "text", text: "child patch" } },
+            },
+            { sessionUpdate: "tool_call_update", toolCallId, status: "completed" },
+            {
+              sessionUpdate: "tool_call",
+              toolCallId: `${child}:steps`,
+              title: "Run update_steps",
+              kind: "other",
+              status: "completed",
+              rawInput: { steps: [{ title: "Child checklist", status: "in_progress" }] },
+            },
+          ],
+        });
+      yield* startTurn(1, false);
+      const events = [...(yield* throughPromptSettled)];
+      yield* send(usage);
+      yield* TestClock.adjust("3 seconds");
+      events.push(...(yield* throughTerminal));
+      assert.deepEqual(
+        events.flatMap((event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "assistant_message" &&
+          event.turnItem.status === "completed"
+            ? [event.turnItem.text]
+            : [],
+        ),
+        ["First, I'll render once the fetch finishes."],
+      );
+      assert.isFalse(
+        events.some(
+          (event) =>
+            event.type === "plan.updated" ||
+            (event.type === "turn_item.updated" &&
+              event.turnItem.nativeItemRef?.nativeId?.startsWith(`${child}:`)),
+        ),
+      );
     }).pipe(Effect.provide(layerSession)),
   );
 });

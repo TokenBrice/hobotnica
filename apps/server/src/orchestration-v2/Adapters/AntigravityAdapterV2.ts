@@ -48,6 +48,8 @@ import { antigravitySessionBelongsToOtherWorkspace } from "../../provider/acp/An
 import { watchAntigravityPromptOutcome } from "../../provider/acp/AntigravityTurnOutcome.ts";
 import {
   antigravityApprovalOptions,
+  antigravityChildToolSessionId,
+  isAntigravityForwardedChildToolUpdate,
   antigravitySwarmAddChildSessionId,
   antigravitySwarmAddModel,
   antigravityToolOutlivesPrompt,
@@ -186,7 +188,12 @@ export function makeAntigravityAcpAdapterFlavor(
             handler(request, context).pipe(
               Effect.onExit((exit) => {
                 const served = reads.attempted(request.path, Exit.isSuccess(exit));
-                if (served === undefined || projectUpdate === undefined) return Effect.void;
+                if (
+                  served === undefined ||
+                  projectUpdate === undefined ||
+                  antigravityChildToolSessionId(served.toolCallId, served.sessionId) !== undefined
+                )
+                  return Effect.void;
                 return updates
                   .withPermit(
                     projectUpdate({
@@ -207,7 +214,10 @@ export function makeAntigravityAcpAdapterFlavor(
         handleSessionUpdate: (handler) => {
           projectUpdate = handler;
           return runtime.handleSessionUpdate((notification) => {
-            const update = plans(reads.repair(notification));
+            // Pair child reads with fs/read_text_file before filtering the parent stream.
+            const repaired = reads.repair(notification);
+            if (isAntigravityForwardedChildToolUpdate(repaired)) return Effect.void;
+            const update = plans(repaired);
             return update === undefined ? Effect.void : updates.withPermit(handler(update));
           });
         },

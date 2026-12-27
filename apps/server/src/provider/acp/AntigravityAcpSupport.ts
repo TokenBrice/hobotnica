@@ -383,7 +383,7 @@ export const applyAntigravityAcpModelSelection = Effect.fn("applyAntigravityAcpM
   function* <E>(input: {
     readonly runtime: Pick<
       AcpSessionRuntime.AcpSessionRuntime["Service"],
-      "getConfigOptions" | "setModel" | "setConfigOption"
+      "getConfigOptions" | "setConfigOption"
     >;
     readonly model: string | null | undefined;
     readonly defaultModel?: string | undefined;
@@ -397,7 +397,6 @@ export const applyAntigravityAcpModelSelection = Effect.fn("applyAntigravityAcpM
       model: input.model,
       defaultModel: input.defaultModel,
     });
-    const explicit = Boolean(input.model) && input.model !== ANTIGRAVITY_DEFAULT_MODEL;
     if (resolved === undefined) {
       if (current !== undefined && !isAntigravityGoogleModel(current)) {
         return yield* Effect.fail(
@@ -410,34 +409,27 @@ export const applyAntigravityAcpModelSelection = Effect.fn("applyAntigravityAcpM
       }
       return current;
     }
-    if (!explicit && resolved === current) return current;
-    const options = antigravityModelOptions(configOptions);
-    const legacyFamily =
-      !isAntigravityGoogleModel(resolved) || options.some((option) => option.value === resolved)
-        ? undefined
-        : legacyAntigravityFamily(configOptions, resolved);
-    if (legacyFamily !== undefined) {
-      yield* input.runtime
-        .setConfigOption("model", resolved, { allowUnlistedValue: true })
-        .pipe(Effect.mapError(input.mapError));
-      return legacyFamily;
-    }
-    if (!options.some((option) => option.value === resolved)) {
-      const thirdParty =
-        !isAntigravityGoogleModel(resolved) &&
-        rawAntigravityModelOptions(configOptions).some((option) => option.value === resolved);
+    const unlisted = !antigravityModelOptions(configOptions).some(
+      (option) => option.value === resolved,
+    );
+    if (!isAntigravityGoogleModel(resolved) || (unlisted && !/^[\w./-]+$/u.test(resolved))) {
       return yield* Effect.fail(
         input.mapError(
           EffectAcpErrors.AcpRequestError.invalidParams(
-            thirdParty
-              ? `Antigravity model '${resolved}' is unavailable in Hobotnica because Antigravity only runs Google models. Run third-party models through their native provider.`
-              : `Antigravity model '${resolved}' is unavailable for this Google account. Select an available model.`,
+            `Antigravity model '${resolved}' is unavailable in Hobotnica because Antigravity only runs Google models. Run third-party models through their native provider.`,
           ),
         ),
       );
     }
-    yield* input.runtime.setModel(resolved).pipe(Effect.mapError(input.mapError));
-    return resolved;
+    yield* input.runtime
+      .setConfigOption("model", resolved, {
+        // A live session retains the catalog it opened with. Let agy validate new models.
+        allowUnlistedValue: unlisted,
+        // agy can advertise the current model before it has bound it for the first prompt.
+        resendCurrentValue: true,
+      })
+      .pipe(Effect.mapError(input.mapError));
+    return unlisted ? (legacyAntigravityFamily(configOptions, resolved) ?? resolved) : resolved;
   },
 );
 
