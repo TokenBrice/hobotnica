@@ -1427,9 +1427,14 @@ it.effect.each(["before", "during"] as const)(
     ).pipe(Effect.provide(layer)),
 );
 
-it.effect.each([false, true])(
-  "a page download is saved and listed for the agent (delete fails: %s)",
-  (deleteFails) =>
+it.effect.each([
+  { fileName: "report.csv", extension: ".csv", deleteFails: false },
+  { fileName: "report.final.PDF", extension: ".pdf", deleteFails: true },
+  { fileName: "report.bad suffix", extension: "", deleteFails: false },
+  { fileName: "report.12345678901", extension: "", deleteFails: false },
+])(
+  "a page download is saved and listed for the agent ($fileName, delete fails: $deleteFails)",
+  ({ fileName, extension, deleteFails }) =>
     Effect.scoped(
       Effect.gen(function* () {
         const { broker, tabId } = yield* ready;
@@ -1450,7 +1455,7 @@ it.effect.each([false, true])(
             }
           },
           saveAs: (path: string) => NodeFSP.copyFile(original, path),
-          suggestedFilename: () => "report.csv",
+          suggestedFilename: () => fileName,
           url: () => 'data:text/csv;charset="a,b",a b\'c',
         });
         yield* Effect.promise(() => released.promise);
@@ -1463,16 +1468,19 @@ it.effect.each([false, true])(
         });
         expect(status.downloads).toEqual([
           expect.objectContaining({
-            fileName: "report.csv",
+            fileName,
             sizeBytes: 3,
             url: "data:text/csv,…",
           }),
         ]);
         const [file] = status.downloads!;
+        const path = yield* Path.Path;
+        expect(path.extname(file!.path)).toBe(extension);
+        expect(path.basename(file!.path, extension)).toMatch(/^[0-9a-f-]{36}$/);
         expect(yield* fs.readFileString(file!.path)).toBe("a,b");
         if ((yield* HostProcess.Platform) !== "win32") {
           expect((yield* fs.stat(file!.path)).mode & 0o777).toBe(0o600);
-          const folder = (yield* Path.Path).dirname(file!.path);
+          const folder = path.dirname(file!.path);
           yield* fs.chmod(folder, 0o755);
           const cleaned = Promise.withResolvers<void>();
           page.emit("download", {

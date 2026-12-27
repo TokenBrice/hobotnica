@@ -994,7 +994,13 @@ const make = Effect.gen(function* () {
 
   const saveDownload = async (tab: ServerTab, download: Download) => {
     const id = NodeCrypto.randomUUID();
-    const path = NodePath.join(downloadDir(tab), id);
+    // Clients infer the viewer from the path. Keep only a short extension from the page.
+    const suggested = download.suggestedFilename();
+    const extension = NodePath.extname(suggested).toLowerCase();
+    const path = NodePath.join(
+      downloadDir(tab),
+      /^\.[a-z0-9]{1,10}$/.test(extension) ? `${id}${extension}` : id,
+    );
     const navigation =
       download.url() === tab.abortedNavigation?.url ? tab.abortedNavigation.generation : null;
     if (navigation !== null) clearAbortedNavigation(tab);
@@ -1015,7 +1021,7 @@ const make = Effect.gen(function* () {
         return;
       }
       const saved: ServerDownload = {
-        fileName: download.suggestedFilename().slice(0, 255) || "download",
+        fileName: suggested.slice(0, 255) || "download",
         path,
         sizeBytes: size,
         url: ServerBrowserPage.withoutDataPayload(download.url()).slice(0, 2048),
