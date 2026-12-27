@@ -130,6 +130,9 @@ it.effect("upgrades an existing database on a read-write worker connection", () 
 
     yield* Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
+      assert.deepEqual(yield* sql`PRAGMA journal_size_limit`, [
+        { journal_size_limit: SqlitePersistence.WAL_SIZE_LIMIT_BYTES },
+      ]);
       const rows = yield* sql<{ readonly migration_id: number; readonly name: string }>`
         SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id
       `;

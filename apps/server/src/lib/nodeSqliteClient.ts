@@ -198,6 +198,10 @@ const hasLargeBinding = (params: ReadonlyArray<unknown>): boolean => {
 // A reader refuses a database outside WAL mode with this code; retrying cannot change that.
 const NOT_WAL = "ERR_SQLITE_NOT_WAL";
 
+// incremental_vacuum yields one zero-column row per freed page. run() stops at the first.
+// Only drain bounded positive counts: zero and overflowing counts can vacuum the entire freelist.
+const incrementalVacuum = /^\s*PRAGMA\s+incremental_vacuum\s*\(\s*[1-9]\d{0,3}\s*\)/i;
+
 // Settings that belong to a connection, so a replacement writer needs them again. Values stored in
 // the file (journal_mode, user_version) and pragmas that run a command must not be replayed.
 const connectionSettings = [
@@ -330,7 +334,7 @@ parentPort.on("message", (request) => {
     const { statement } = entry;
     operation = "execute";
     statement.setReadBigInts(safeIntegers);
-    entry.hasRows ??= statement.columns().length > 0;
+    entry.hasRows ??= statement.columns().length > 0 || ${incrementalVacuum}.test(sql);
     if (entry.hasRows) {
       const canceled = () => workerData.readOnly && Atomics.load(received, 1) === 1;
       // A sort or aggregate can scan the entire table before yielding its first row.
@@ -1032,7 +1036,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
       if (cached !== undefined) {
         return cached;
       }
-      const value = statement.columns().length > 0;
+      const value = statement.columns().length > 0 || incrementalVacuum.test(statement.sourceSQL);
       statementReaderCache.set(statement, value);
       return value;
     };

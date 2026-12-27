@@ -243,6 +243,34 @@ it.effect("reads integers on the values path as the caller asked, cached or not"
   }).pipe(Effect.provide(SqliteClient.layer({ filename: ":memory:" }))),
 );
 
+it.effect.each([false, true])("drains each incremental vacuum step (worker=%s)", (writerWorker) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped();
+    const filename = writerWorker ? path.join(directory, "vacuum.sqlite") : ":memory:";
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`PRAGMA auto_vacuum = INCREMENTAL`;
+      yield* sql`PRAGMA journal_mode = WAL`;
+      yield* sql`CREATE TABLE discarded (data BLOB)`;
+      yield* sql`INSERT INTO discarded VALUES (zeroblob(131072))`;
+      yield* sql`DROP TABLE discarded`;
+      const free = sql<{ freelist_count: number }>`PRAGMA freelist_count`.pipe(
+        Effect.map((rows) => rows[0]!.freelist_count),
+      );
+      const before = yield* free;
+      assert.isAbove(before, 8);
+      assert.isBelow(before, 64);
+      assert.lengthOf(yield* sql`PRAGMA incremental_vacuum(8)`, 8);
+      assert.equal(yield* free, before - 8);
+      assert.lengthOf(yield* sql`PRAGMA incremental_vacuum(64)`, before - 8);
+      assert.equal(yield* free, 0);
+      assert.lengthOf(yield* sql`PRAGMA incremental_vacuum(64)`, 0);
+    }).pipe(Effect.provide(SqliteClient.layer({ filename, writerWorker })));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 const makeTempDatabase = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;

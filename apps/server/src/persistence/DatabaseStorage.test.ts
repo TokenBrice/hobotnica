@@ -1,7 +1,10 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import * as ByteSize from "effect/ByteSize";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -13,6 +16,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerConfig from "../config.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 import * as DatabaseStorage from "./DatabaseStorage.ts";
+import * as Sqlite from "./Sqlite.ts";
 import * as SqliteTestkit from "./Sqlite.testkit.ts";
 import { configTest } from "../testUtils/layers.ts";
 
@@ -71,48 +75,87 @@ it.effect("a new database returns freed pages online without losing data", () =>
   }).pipe(Effect.provide(storageLayer(testConfig))),
 );
 
-it.effect("commits freed pages in batches instead of one transaction per page", () => {
-  let transactions = 0;
-  const countedDatabase = Layer.effect(
-    SqlClient.SqlClient,
-    Effect.map(
-      SqlClient.SqlClient,
-      (sql) =>
-        new Proxy(sql, {
-          get(target, property, receiver) {
-            if (property !== "withTransaction") return Reflect.get(target, property, receiver);
-            return ((effect) => {
-              transactions += 1;
-              return target.withTransaction(effect);
-            }) satisfies SqlClient.SqlClient["withTransaction"];
-          },
+it.effect(
+  "adapts batches to writer time, releasing the writer between them and stopping on budget",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const storage = yield* DatabaseStorage.DatabaseStorage;
+      yield* sql`CREATE TABLE discarded (value BLOB)`;
+      yield* sql`INSERT INTO discarded VALUES (zeroblob(4194304))`;
+      yield* sql`DROP TABLE discarded`;
+      let remaining = yield* freePages;
+      let nanos = 0n;
+      const batches: Array<number> = [];
+      const rests: Array<number> = [];
+      const measure = sql<{ freelist_count: number }>`PRAGMA freelist_count`;
+      yield* storage.reclaim.pipe(
+        Effect.provideService(Clock.Clock, {
+          ...(yield* Clock.Clock),
+          monotonicTimeNanos: Effect.sync(() => {
+            nanos += batches.length < 5 ? 1_000_000n : 8_000_000n;
+            return nanos;
+          }),
+          // This also needs the writer, so it cannot complete if reclaim still holds the lock.
+          sleep: (duration) =>
+            measure.pipe(
+              Effect.map(([row]) => {
+                batches.push(remaining - row!.freelist_count);
+                remaining = row!.freelist_count;
+                rests.push(Duration.toMillis(duration));
+                nanos += Duration.toNanosUnsafe(duration);
+              }),
+              Effect.orDie,
+            ),
         }),
-    ),
-  ).pipe(Layer.provide(SqliteTestkit.layerMemoryFreshMigrations));
-  return Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    const storage = yield* DatabaseStorage.DatabaseStorage;
-    yield* sql`CREATE TABLE discarded (value BLOB)`;
-    yield* sql`INSERT INTO discarded VALUES (zeroblob(4194304))`;
-    yield* sql`DROP TABLE discarded`;
-    const before = yield* freePages;
-    assert.isAbove(before, 1_000);
-    transactions = 0;
-    yield* storage.reclaim;
-    assert.equal(yield* freePages, 0);
-    // One more finds the free list empty and ends the pass.
-    assert.equal(transactions, Math.ceil(before / 256) + 1);
-  }).pipe(
-    Effect.provide(
-      DatabaseStorage.layer.pipe(
-        Layer.provide(ProjectionMaintenance.layer),
-        Layer.provideMerge(countedDatabase),
-        Layer.provideMerge(testConfig),
-        Layer.provide(NodeServices.layer),
+      );
+      assert.deepEqual(batches.slice(0, 11), [4, 8, 16, 32, 64, 64, 32, 16, 8, 4, 4]);
+      assert.deepEqual(rests.slice(0, 6), [3, 3, 3, 3, 3, 24]);
+      assert.isAbove(yield* freePages, 0);
+      yield* storage.reclaim;
+      assert.equal(yield* freePages, 0);
+    }).pipe(Effect.provide(storageLayer(testConfig))),
+);
+
+it.effect("pauses while WAL frames exceed the journal limit and resumes when released", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    let walBytes = Sqlite.WAL_SIZE_LIMIT_BYTES + 1;
+    const pinned = FileSystem.FileSystem.of({
+      ...fs,
+      stat: (target) =>
+        fs
+          .stat(target)
+          .pipe(
+            Effect.map((info) =>
+              target.endsWith("-wal") ? { ...info, size: ByteSize.bytes(walBytes) } : info,
+            ),
+          ),
+    });
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const storage = yield* DatabaseStorage.DatabaseStorage;
+      yield* sql`CREATE TABLE discarded (value BLOB)`;
+      yield* sql`INSERT INTO discarded VALUES (zeroblob(1048576))`;
+      yield* sql`DROP TABLE discarded`;
+      const before = yield* freePages;
+      yield* storage.reclaim;
+      assert.equal(before - (yield* freePages), 4);
+      walBytes = Sqlite.WAL_SIZE_LIMIT_BYTES;
+      yield* storage.reclaim;
+      assert.equal(yield* freePages, 0);
+    }).pipe(
+      Effect.provide(
+        DatabaseStorage.layer.pipe(
+          Layer.provide(Layer.succeed(FileSystem.FileSystem, pinned)),
+          Layer.provide(ProjectionMaintenance.layer),
+          Layer.provideMerge(Sqlite.layerConfig),
+          Layer.provideMerge(testConfig),
+        ),
       ),
-    ),
-  );
-});
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
 
 const compactionLayer = (
   pruneEventStore: ProjectionMaintenance.ProjectionMaintenanceV2["Service"]["pruneEventStore"],
