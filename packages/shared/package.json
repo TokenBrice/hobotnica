@@ -261,6 +261,10 @@
       "types": "./src/testing/vitestDefaults.ts",
       "import": "./src/testing/vitestDefaults.ts"
     },
+    "./testing/workerLimit": {
+      "types": "./src/testing/workerLimit.ts",
+      "import": "./src/testing/workerLimit.ts"
+    },
     "./devHome": {
       "types": "./src/devHome.ts",
       "import": "./src/devHome.ts"

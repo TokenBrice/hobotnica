@@ -6,6 +6,7 @@ import {
   cockpitAllowedSharedSpecifiers,
 } from "./scripts/lib/cockpitAllowedShared.ts";
 import { sharedTestDefaults } from "./packages/shared/src/testing/vitestDefaults.ts";
+import { testWorkerLimit } from "./packages/shared/src/testing/workerLimit.ts";
 
 const TEST_EXCLUDE = [
   "**/.repos/**",
@@ -58,6 +59,7 @@ export default defineConfig({
     env: { VP_REMOTE_CACHE: "off", VP_REMOTE_CACHE_URL: "" },
     exclude: TEST_EXCLUDE,
     ...sharedTestDefaults,
+    ...testWorkerLimit(),
     allowOnly: !process.env.CI,
     retry: 0,
     ...(isRepoRootTestRun

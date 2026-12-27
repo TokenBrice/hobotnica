@@ -1,6 +1,7 @@
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { sharedTestDefaults } from "@hobotnica/shared/testing/vitestDefaults";
+import { testWorkerLimit } from "@hobotnica/shared/testing/workerLimit";
 import "vite-plus/test/config";
 import { defineConfig } from "vite-plus";
 
@@ -88,6 +89,7 @@ export default defineConfig({
   },
   test: {
     ...sharedTestDefaults,
+    ...testWorkerLimit(),
     environment: "jsdom",
     // `extends: true` concatenates setupFiles, so the root owns none and each project lists its chain.
     setupFiles: [],
