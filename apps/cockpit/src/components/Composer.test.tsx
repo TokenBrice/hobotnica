@@ -14,6 +14,7 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { setLanguage } from "../i18n/index.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { Composer, type ComposerProps, type ComposerSubmitPayload } from "./Composer.tsx";
+import * as providerOptions from "../state/providerOptions.ts";
 import { createInitialShellState } from "../state/shellReducer.ts";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
 import { NewThreadDraft } from "./NewThreadDraft.tsx";
@@ -24,6 +25,7 @@ import {
   flushMicrotasks,
   makeActiveRun,
   makeClaudeProvider,
+  makeLocalTurnItems,
   makeRunningTurn,
   makeProjection,
   makeProvider,
@@ -2195,6 +2197,78 @@ describe("Composer slash commands and layout", () => {
     pressOn(document.body);
     expect(menu()).toBeNull();
     expect(draftText()).toBe("/");
+  });
+
+  it("updates tool activity without rendering Composer for tool or unrelated shell updates", () => {
+    const run = makeActiveRun("slash", "run");
+    const projection = makeProjection("slash", { runs: [run] });
+    const activeThread = { ...createInitialActiveThreadState(), threadId: "slash", projection };
+    const shell = {
+      ...createInitialShellState(),
+      threadsById: { slash: makeThreadShell("slash") },
+    };
+    useCockpitStore.setState({ activeThreadId: "slash", activeThread, shell });
+    // Composer resolves the provider's visual identity on every render.
+    const renders = vi.spyOn(providerOptions, "resolveProviderIdentityMeta");
+    try {
+      render({ hasActiveRun: true });
+      expect(renders).toHaveBeenCalled();
+      renders.mockClear();
+      act(() => {
+        useCockpitStore.setState({
+          shell: {
+            ...shell,
+            threadsById: {
+              slash: { ...shell.threadsById.slash, itemCount: 2 },
+              other: makeThreadShell("other"),
+            },
+          },
+        });
+      });
+      expect(renders).not.toHaveBeenCalled();
+
+      for (const status of ["running", "completed"] as const) {
+        const item = {
+          id: "command",
+          threadId: "slash",
+          runId: run.id,
+          nodeId: run.rootNodeId,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          type: "command_execution" as const,
+          status,
+          title: "Checking files",
+          input: "ls",
+          startedAt: T0,
+          completedAt: status === "completed" ? T0 : null,
+          updatedAt: T0,
+        };
+        act(() => {
+          useCockpitStore.setState({
+            activeThread: {
+              ...activeThread,
+              projection: {
+                ...projection,
+                runs: [{ ...run }],
+                turnItems: [item],
+                visibleTurnItems: makeLocalTurnItems([item]),
+              },
+            },
+          });
+        });
+        expect(container.textContent).toContain(
+          status === "running" ? "Checking files" : "Working...",
+        );
+        expect(renders).not.toHaveBeenCalled();
+      }
+      type("draft");
+      expect(renders).toHaveBeenCalled();
+    } finally {
+      renders.mockRestore();
+    }
   });
 
   it("measures its layout for draft changes, not for unrelated renders", () => {

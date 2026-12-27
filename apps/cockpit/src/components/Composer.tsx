@@ -82,7 +82,7 @@ import {
   type CockpitSlashCommandDefinition,
 } from "../state/providerOptions.ts";
 import { triggerHudImpulse } from "../state/hudImpulse.ts";
-import { summarizeFleet, type FleetSummaryCounts } from "../state/subagentFormat.ts";
+import { summarizeFleet } from "../state/subagentFormat.ts";
 import { rosterSeatCount } from "../state/teamRosters.ts";
 import { selectActiveRun, selectContextWindowUsage } from "../state/threadSync.ts";
 import "../styles/cyber-hud.css";
@@ -521,16 +521,35 @@ function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function resolveWaitingActivity(
-  fleetSummary: FleetSummaryCounts,
-  shellThread: WireOrchestrationV2ThreadShell | null,
-  t: Translator,
-): string {
+const WaitingActivity = memo(function WaitingActivity({ threadId }: { readonly threadId: string }) {
+  const t = useT("composer");
+  const fleetAgents = useCockpitStore((state) => selectThreadFleet(state, threadId));
+  const childThreads = useCockpitStore(
+    useShallow((state) => {
+      const children: Record<string, WireOrchestrationV2ThreadShell> = Object.create(null);
+      for (const { childThreadId } of fleetAgents) {
+        if (childThreadId && state.shell.threadsById[childThreadId]) {
+          children[childThreadId] = state.shell.threadsById[childThreadId];
+        }
+      }
+      return children;
+    }),
+  );
+  const shellThread = useCockpitStore(
+    useShallow((state) => {
+      const shell = state.shell.threadsById[threadId];
+      return {
+        blockedOnThreadWait: shell?.blockedOnThreadWait,
+        activeSubagentCount: shell?.activeSubagentCount,
+      };
+    }),
+  );
+  const fleetSummary = summarizeFleet(fleetAgents, childThreads);
   const activeAgents = fleetSummary.running + fleetSummary.queued + fleetSummary.needsYou;
-  if (activeAgents === 0 && shellThread?.blockedOnThreadWait !== true) {
+  if (activeAgents === 0 && shellThread.blockedOnThreadWait !== true) {
     return t("Waiting for input...");
   }
-  const waitingCount = Math.max(activeAgents, shellThread?.activeSubagentCount ?? 0);
+  const waitingCount = Math.max(activeAgents, shellThread.activeSubagentCount ?? 0);
   if (waitingCount > 0) {
     return waitingCount === 1
       ? t("Waiting on {count} agent · {done} done", {
@@ -545,7 +564,7 @@ function resolveWaitingActivity(
   return fleetSummary.done > 0
     ? t("Waiting on agents · {done} done", { done: fleetSummary.done })
     : t("Waiting on agents...");
-}
+});
 
 interface ResolvedRunActivityLabel {
   readonly label: string;
@@ -596,27 +615,35 @@ function resolveActiveRunActivity(
   return { label: "Working...", translatable: true };
 }
 
-const EMPTY_RUN_ACTIVITY = { activeRun: null, label: "Working...", translatable: true };
 const runActivityByProjection = new WeakMap<
   WireOrchestrationV2ThreadProjection,
-  {
-    readonly activeRun: WireOrchestrationV2Run | null;
-    readonly timelineT: Translator;
-    readonly label: string;
-    readonly translatable: boolean;
-  }
+  ResolvedRunActivityLabel & { readonly timelineT: Translator }
 >();
 
-function selectRunActivity(projection: WireOrchestrationV2ThreadProjection, timelineT: Translator) {
-  let activity = runActivityByProjection.get(projection);
-  if (activity?.timelineT !== timelineT) {
-    const activeRun = selectActiveRun(projection);
-    const resolved = resolveActiveRunActivity(projection, activeRun, timelineT);
-    activity = { activeRun, timelineT, ...resolved };
-    runActivityByProjection.set(projection, activity);
-  }
-  return activity;
-}
+const RunActivity = memo(function RunActivity({ threadId }: { readonly threadId: string }) {
+  const t = useT("composer");
+  const timelineT = useT("timeline");
+  const { label, translatable } = useCockpitStore(
+    useShallow((state) => {
+      const projection = rootSession(state, threadId).projection;
+      if (!projection || projection.thread.id !== threadId) {
+        return { label: "Working...", translatable: true };
+      }
+      let activity = runActivityByProjection.get(projection);
+      if (activity?.timelineT !== timelineT) {
+        const resolved = resolveActiveRunActivity(
+          projection,
+          selectActiveRun(projection),
+          timelineT,
+        );
+        activity = { timelineT, ...resolved };
+        runActivityByProjection.set(projection, activity);
+      }
+      return activity;
+    }),
+  );
+  return translatable ? t(label) : label;
+});
 
 type RuntimeSecurityPosture = "elevated" | "default-full" | "balanced" | "scoped" | "strict";
 
@@ -1139,15 +1166,17 @@ export const Composer = memo(function Composer({
   const serverDraining = useCockpitStore(
     (state) => state.serverConfig.config?.drainState?.draining === true,
   );
-  const threadsById = useCockpitStore((state) => state.shell.threadsById);
-  const shellThread = useCockpitStore((state) =>
-    threadId !== null ? (state.shell.threadsById[threadId] ?? null) : null,
+  const shellThread = useCockpitStore(
+    useShallow((state) => {
+      const shell = threadId !== null ? state.shell.threadsById[threadId] : undefined;
+      const thread = rootSession(state, threadId).projection?.thread;
+      return {
+        projectId: thread && thread.id === threadId ? thread.projectId : (shell?.projectId ?? null),
+        worktreePath: shell?.worktreePath,
+        branch: shell?.branch,
+      };
+    }),
   );
-  const projectedThreadProjectId = useCockpitStore((state) => {
-    const thread = rootSession(state, threadId).projection?.thread;
-    return thread && thread.id === threadId ? thread.projectId : null;
-  });
-  const fleetAgents = useCockpitStore((state) => selectThreadFleet(state, threadId));
   const dictation = useCockpitStore((state) =>
     state.lastDictationUndo?.draftKey === draftKey ? state.lastDictationUndo : null,
   );
@@ -1222,54 +1251,43 @@ export const Composer = memo(function Composer({
     ),
   );
 
-  const fleetSummary = useMemo(
-    () => summarizeFleet(fleetAgents, threadsById),
-    [fleetAgents, threadsById],
-  );
-
-  const timelineT = useT("timeline");
-  const { activeRun, label, translatable } = useCockpitStore(
+  const { streaming, waiting, startedAt, stopStatus, activeAction } = useCockpitStore(
     useShallow((state) => {
       const projection = rootSession(state, threadId).projection;
-      return hasActiveRun && projection !== null && projection.thread.id === threadId
-        ? selectRunActivity(projection, timelineT)
-        : EMPTY_RUN_ACTIVITY;
+      const run =
+        hasActiveRun && projection?.thread.id === threadId ? selectActiveRun(projection) : null;
+      const stopStatus = selectStopStatus(state, projection, run);
+      return {
+        streaming: run !== null,
+        waiting: run?.status === "waiting",
+        startedAt: run?.startedAt ?? run?.requestedAt ?? null,
+        stopStatus,
+        activeAction:
+          serverDraining || stopStatus
+            ? ("queue" as const)
+            : activeMessageAction(projection, run, {
+                text: storedDraft.text,
+                attachments: storedDraft.attachments,
+                modelSelection,
+                freshContext: pendingFreshContext !== undefined,
+              }),
+      };
     }),
-  );
-  const stopStatus = useCockpitStore((state) =>
-    selectStopStatus(state, rootSession(state, threadId).projection, activeRun),
   );
   const displayStopStatus =
     stopStatus !== null ? (KNOWN_STOP_STATUSES.has(stopStatus) ? t(stopStatus) : stopStatus) : null;
-  const activeAction = useCockpitStore((state) =>
-    serverDraining || stopStatus
-      ? "queue"
-      : activeMessageAction(rootSession(state, threadId).projection, activeRun, {
-          text: storedDraft.text,
-          attachments: storedDraft.attachments,
-          modelSelection,
-          freshContext: pendingFreshContext !== undefined,
-        }),
-  );
-  const activeActivityLabel =
-    activeRun?.status === "waiting"
-      ? resolveWaitingActivity(fleetSummary, shellThread, t)
-      : translatable
-        ? t(label)
-        : label;
   const activeRunStartedAtMs = useMemo(() => {
-    const raw = activeRun?.startedAt ?? activeRun?.requestedAt ?? null;
-    if (raw === null) return null;
-    const parsed = Date.parse(raw);
+    if (startedAt === null) return null;
+    const parsed = Date.parse(startedAt);
     return Number.isFinite(parsed) ? parsed : null;
-  }, [activeRun?.requestedAt, activeRun?.startedAt]);
+  }, [startedAt]);
 
   const hasContent = storedDraft.text.trim().length > 0 || storedDraft.attachments.length > 0;
   const hasDraftContent = voiceBusy || hasContent || pendingUploads.length > 0;
   const { resume, resuming } = useStoppedRun(threadId, modelSelection);
   const approvalsT = useT("approvals");
 
-  const activeThreadProjectId = projectedThreadProjectId ?? shellThread?.projectId ?? null;
+  const activeThreadProjectId = shellThread.projectId;
   const effectiveProjectId = projectId ?? activeThreadProjectId;
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- Register the mounted textarea with the global voice shortcut listener.
   useLayoutEffect(() => {
@@ -1940,11 +1958,11 @@ export const Composer = memo(function Composer({
     ? ({ "--hud-ultrathink-c": providerMeta.colorVar } as CSSProperties)
     : undefined;
   const hasSplitCta = hasActiveRun && !showCircularStopCta && activeAction !== "queue";
-  const wtShownInDatum = Boolean(shellThread?.worktreePath && recipient);
+  const wtShownInDatum = Boolean(shellThread.worktreePath && recipient);
   const hasTelemetry =
     hasUploadingAttachments ||
     contextAlert.band !== null ||
-    (Boolean(shellThread?.worktreePath) && !wtShownInDatum) ||
+    (Boolean(shellThread.worktreePath) && !wtShownInDatum) ||
     matchedRosters.length > 0 ||
     ultrathinkEnabled;
   const matchedSeatTotal = matchedRosters.reduce(
@@ -2170,7 +2188,7 @@ export const Composer = memo(function Composer({
         <div
           ref={cardRef}
           data-composer-card="true"
-          data-streaming={activeRun !== null ? "true" : undefined}
+          data-streaming={streaming ? "true" : undefined}
           data-drag-over={isDragOver ? "true" : undefined}
           data-ultrathink={ultrathinkEnabled ? "true" : undefined}
           data-interaction-mode={interactionMode === "plan" ? "plan" : undefined}
@@ -2195,7 +2213,7 @@ export const Composer = memo(function Composer({
                 <span
                   className="hud-chip-key shrink-0"
                   data-chip="wt"
-                  title={shellThread?.worktreePath ?? undefined}
+                  title={shellThread.worktreePath ?? undefined}
                 >
                   WT
                 </span>
@@ -2207,7 +2225,12 @@ export const Composer = memo(function Composer({
                     aria-hidden="true"
                   />
                   <span className="truncate" role={stopStatus ? "status" : undefined}>
-                    {displayStopStatus ?? activeActivityLabel}
+                    {displayStopStatus ??
+                      (waiting ? (
+                        <WaitingActivity threadId={threadId} />
+                      ) : (
+                        <RunActivity threadId={threadId} />
+                      ))}
                   </span>
                   {activeRunStartedAtMs !== null ? (
                     <ElapsedTimer
@@ -2527,7 +2550,7 @@ export const Composer = memo(function Composer({
             ) : null}
             {hasTelemetry ? (
               <div className="hud-composer-telemetry" data-composer-telemetry="true">
-                {shellThread?.worktreePath && !wtShownInDatum ? (
+                {shellThread.worktreePath && !wtShownInDatum ? (
                   <span className="hud-chip" data-chip="wt" title={shellThread.worktreePath}>
                     <span className="hud-chip-key" aria-hidden="true">
                       WT
