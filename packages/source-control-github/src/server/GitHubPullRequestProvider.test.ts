@@ -1013,6 +1013,7 @@ describe("getChangeRequestActivity", () => {
       error: new GitHubRequestPolicy.GitHubApiRateLimitError({
         host: "github.com",
         operation: "listReviewThreadComments",
+        resource: "graphql",
         retryAt,
       }),
     },
@@ -1021,6 +1022,7 @@ describe("getChangeRequestActivity", () => {
       error: new SourceControlRateLimit.SourceControlRateLimitPausedError({
         provider: SourceControlProviderKind.make("github"),
         host: "github.com",
+        resource: "graphql",
         retryAt,
       }),
     },
@@ -1032,6 +1034,7 @@ describe("getChangeRequestActivity", () => {
         cause: new GitHubRequestPolicy.GitHubApiRateLimitError({
           host: "github.com",
           operation: "listReviewThreadComments",
+          resource: "graphql",
           retryAt,
         }),
       }),
@@ -1043,6 +1046,7 @@ describe("getChangeRequestActivity", () => {
         expect(failure).toMatchObject({
           reason: "rate-limited",
           retryAt,
+          rateLimitResource: "graphql",
           detail: expect.stringContaining(
             `Retry at ${DateTime.formatIso(DateTime.makeUnsafe(retryAt))}`,
           ),

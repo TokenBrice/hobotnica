@@ -103,9 +103,11 @@ export function withRateLimitBackoff(
               Effect.provideService(SourceControlRateLimit.Interactive, allowPaused),
               Effect.tap(() => limits.recordSuccess({ ...key, lease })),
               Effect.tapError((error) =>
-                // The transport refused this one itself, under the credential and quota it tracks.
-                // Recording it here would pause every other read of the host as well.
-                error.reason === "rate-limited" && !isRateLimitPause(error.cause)
+                // The transport paused this one, or named the one quota it spent, and enforces that
+                // itself per credential. Recording it here would pause every other read of the host.
+                error.reason === "rate-limited" &&
+                error.rateLimitResource === undefined &&
+                !isRateLimitPause(error.cause)
                   ? limits.recordRateLimit({
                       ...key,
                       lease,

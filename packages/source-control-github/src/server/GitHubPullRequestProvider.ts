@@ -125,12 +125,17 @@ function gitHubProviderFailure(error: GitHubPullRequestApiError): PullRequestPro
     case "GitHubCliMissingError":
     case "GitHubNotSignedInError":
     case "GitHubHostDisabledError":
-    case "SettingsSecretUnresolvedError":
-    case "GitHubApiRateLimitError":
-    case "SourceControlRateLimitPausedError": {
+    case "SettingsSecretUnresolvedError": {
       const { detail: _detail, ...failure } = gitHubFailure(error);
       return failure;
     }
+    case "GitHubApiRateLimitError":
+    case "SourceControlRateLimitPausedError":
+      return {
+        reason: "rate-limited",
+        rateLimitResource: error.resource,
+        ...(error.retryAt === undefined ? {} : { retryAt: error.retryAt }),
+      };
     case "GitHubApiAuthenticationError":
       return { reason: "unauthenticated", accessHint: error.message };
     case "GitHubApiResponseError":
