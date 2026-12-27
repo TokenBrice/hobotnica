@@ -14,7 +14,11 @@ import { buildCodexTurnStartParams } from "./codexTurnStart.ts";
 import { toProtocolError } from "./codexAppServer.ts";
 import type { ActiveCodexTurnContext, PendingCodexRootTurn } from "./CodexAdapterV2.types.ts";
 import { getNativeThreadId } from "./CodexAdapterV2.protocol.ts";
-import { codexCyberAccess } from "./CodexAdapterV2.threads.ts";
+import {
+  codexCyberAccess,
+  codexThreadLoadParams,
+  withCodexCatalogEffort,
+} from "./CodexAdapterV2.threads.ts";
 import { isDescendantCodexTurn } from "./CodexAdapterV2.items.ts";
 import type { CodexOps, CodexSessionContext } from "./CodexAdapterV2.session.ts";
 
@@ -48,20 +52,41 @@ export const makeCodexRuntime = (ctx: CodexSessionContext) => {
     }
     const mcpSession = yield* mcpSessions.read(turnInput.threadId);
     const models = adapterOptions.models === undefined ? [] : yield* adapterOptions.models;
-    const configuredReasoningSummary = yield* client
-      .request("config/read", { cwd: turnInput.runtimePolicy.cwd, includeLayers: false })
-      .pipe(
-        Effect.map((response) => response.config.model_reasoning_summary ?? undefined),
-        Effect.catch(() => Effect.logDebug("Codex config read failed.").pipe(Effect.as(undefined))),
-        ops.withAppServerDeadline("config/read"),
-      );
+    const config = yield* ops.readThreadConfig(turnInput.runtimePolicy.cwd);
+    const configuredReasoningSummary = config?.model_reasoning_summary ?? undefined;
+    const enabled = yield* adapterOptions.backgroundCompaction ?? Effect.succeed(false);
+    const loaded = ctx.state.loadedBackgroundCompaction.get(threadId);
+    // Only a fresh load changes async compaction. Keep the current MCP overrides if config/read failed.
+    if (config !== undefined && loaded !== undefined && loaded !== enabled) {
+      yield* ops
+        .unsubscribeNativeThread(threadId)
+        .pipe(ops.withAppServerDeadline("thread/unsubscribe"));
+      ctx.state.loadedBackgroundCompaction.delete(threadId);
+      yield* ops
+        .resumeNativeThread(threadId, {
+          excludeTurns: true,
+          ...codexThreadLoadParams({
+            threadId: turnInput.threadId,
+            mcpSession,
+            config,
+            models,
+            modelSelection: turnInput.modelSelection,
+            runtimePolicy: turnInput.runtimePolicy,
+            delegatedContextWindow: adapterOptions.settings.delegatedContextWindow,
+            backgroundCompaction: enabled,
+            supportsCompactionThreshold: ctx.cell.supportsCompactionThreshold,
+          }),
+        })
+        .pipe(ops.withAppServerDeadline("thread/resume"));
+      ctx.state.loadedBackgroundCompaction.set(threadId, enabled);
+    }
     const turnStartParams = yield* buildCodexTurnStartParams({
       cyberAccess: codexCyberAccess(models, turnInput.modelSelection.model),
       nativeThreadId: threadId,
       codexInput,
       providerTurnOrdinal: turnInput.providerTurnOrdinal,
       runtimePolicy: turnInput.runtimePolicy,
-      modelSelection: turnInput.modelSelection,
+      modelSelection: withCodexCatalogEffort(models, turnInput.modelSelection),
       hasHobotnicaMcp: mcpSession !== undefined,
       browserToolsAvailable: mcpSession?.browserToolsAvailable === true,
       forge: mcpSession?.forge,

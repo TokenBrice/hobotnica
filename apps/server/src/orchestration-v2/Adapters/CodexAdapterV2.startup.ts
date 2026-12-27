@@ -12,7 +12,6 @@ import {
   CODEX_APP_SERVER_REQUEST_DEADLINE,
   CodexAppServerUnresponsiveError,
 } from "./CodexAdapterV2.failures.ts";
-import { codexStdioMcpServerNames } from "./CodexAdapterV2.protocol.ts";
 import type { CodexOps, CodexStartupContext } from "./CodexAdapterV2.session.ts";
 
 // Initialize normally answers in under a second; leave room for a slow first launch.
@@ -74,6 +73,11 @@ export const makeCodexStartup = (ctx: CodexStartupContext) => {
       if (version && parsedVersion) {
         // The 0.156.1 replay echoes client ids. Waiting for an echo on older CLIs requeues delivered steers.
         ctx.cell.echoesSteerClientId = compareSemverVersions(version, "0.156.1") >= 0;
+        // Early 0.163 prereleases still reject a feature table.
+        ctx.cell.supportsCompactionThreshold =
+          parsedVersion.major > 0 ||
+          parsedVersion.minor > 163 ||
+          (parsedVersion.minor === 163 && parsedVersion.prerelease.length === 0);
         ctx.cell.compactionKeepsAdditionalContext =
           parsedVersion.major > 0 || parsedVersion.minor >= 171;
       }
@@ -129,7 +133,7 @@ export const makeCodexStartup = (ctx: CodexStartupContext) => {
       );
 
   // Read per thread: a workspace's project config can add its own servers.
-  const readStdioMcpServers = (cwd: string | null | undefined) =>
+  const readThreadConfig = (cwd: string | null | undefined) =>
     ensureInitialized.pipe(
       Effect.andThen(
         client.request("config/read", {
@@ -137,10 +141,8 @@ export const makeCodexStartup = (ctx: CodexStartupContext) => {
           includeLayers: false,
         }),
       ),
-      Effect.map((response) => codexStdioMcpServerNames(response.config.mcp_servers)),
-      Effect.catch(() =>
-        Effect.logDebug("Codex config read failed.").pipe(Effect.as<ReadonlyArray<string>>([])),
-      ),
+      Effect.map((response) => response.config),
+      Effect.catch(() => Effect.logDebug("Codex config read failed.").pipe(Effect.as(undefined))),
       withAppServerDeadline("config/read"),
     );
 
@@ -149,13 +151,13 @@ export const makeCodexStartup = (ctx: CodexStartupContext) => {
     retireAppServer,
     rejectIfRetired,
     withAppServerDeadline,
-    readStdioMcpServers,
+    readThreadConfig,
   } satisfies Pick<
     CodexOps,
     | "ensureInitialized"
     | "retireAppServer"
     | "rejectIfRetired"
     | "withAppServerDeadline"
-    | "readStdioMcpServers"
+    | "readThreadConfig"
   >;
 };

@@ -333,7 +333,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               params: {
                 threadId: nativeThreadId,
                 excludeTurns: true,
-                config: CODEX_THREAD_CONFIG,
+                config: { ...CODEX_THREAD_CONFIG, model_reasoning_effort: "high" },
               },
             },
           },
@@ -400,7 +400,10 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       );
       const resumed = yield* harness.runtime.resumeThread({
         providerThread: harness.providerThread,
-        modelSelection: CODEX_TEST_MODEL_SELECTION,
+        modelSelection: {
+          ...CODEX_TEST_MODEL_SELECTION,
+          options: [{ id: "reasoningEffort", value: "high" }],
+        },
         runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
       });
       yield* harness.runtime.resumeThread({
@@ -1363,7 +1366,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         threadId: nativeThreadId,
         lastTurnId: "native-turn-first",
         excludeTurns: true,
-        config: CODEX_THREAD_CONFIG,
+        config: { ...CODEX_THREAD_CONFIG, model_reasoning_effort: "high" },
       };
       const exchange = (
         id: number,
@@ -1413,6 +1416,10 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       });
 
       const forkedProviderThread = yield* harness.runtime.forkThread({
+        modelSelection: {
+          ...CODEX_TEST_MODEL_SELECTION,
+          options: [{ id: "reasoningEffort", value: "high" }],
+        },
         sourceProviderThread: harness.providerThread,
         sourceProviderTurns: [firstTurn],
         providerTurnId: firstTurn.id,

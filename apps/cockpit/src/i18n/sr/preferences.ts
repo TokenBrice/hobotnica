@@ -370,6 +370,9 @@ export default {
   "Fallback {index} model": "Модел резерве {index}",
   "Select provider": "Изаберите провајдера",
   "Fallback {index} {option}": "{option} за резерву {index}",
+  "Background compaction": "Сажимање у позадини",
+  "Let Codex compact context while it works, starting at 85% on supported versions. Applies to all Codex accounts on the next turn.":
+    "Дозволи да Codex сажима контекст током рада, почев од 85% попуњености на подржаним верзијама. Важи за све Codex налоге од следећег потеза.",
   "Refresh Codex limits": "Освежи Codex ограничења",
   "Quota reports": "Извештаји о квоти",
   "Usage windows from every account currently reporting quota.":

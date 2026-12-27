@@ -478,6 +478,7 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
       ctx.state.appliedThreadNames.delete(payload.threadId);
       const closing = threadClosings.get(payload.threadId);
       threadClosings.delete(payload.threadId);
+      ctx.state.loadedBackgroundCompaction.delete(payload.threadId);
       if (closing !== undefined) yield* Deferred.succeed(closing, undefined);
       const completedAt = yield* DateTime.now;
       const settled = yield* Ref.get(settledTurns);

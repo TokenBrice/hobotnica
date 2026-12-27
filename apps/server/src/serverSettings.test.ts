@@ -167,6 +167,24 @@ it.layer(layerNodePlatform)("server settings", (it) => {
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect("keeps Codex background compaction off until enabled and persists the choice", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      assert.isFalse((yield* service.getSettings).backgroundCompactionEnabled);
+      yield* service.updateSettings({ backgroundCompactionEnabled: true });
+      const saved = yield* decodeServerSettings(
+        JSON.parse(yield* fs.readFileString(config.settingsPath)),
+      );
+      assert.isTrue(saved.backgroundCompactionEnabled);
+      assert.isFalse(
+        (yield* service.updateSettings({ backgroundCompactionEnabled: false }))
+          .backgroundCompactionEnabled,
+      );
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect("loads a settings file that still holds removed quota pool and snooze keys", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;

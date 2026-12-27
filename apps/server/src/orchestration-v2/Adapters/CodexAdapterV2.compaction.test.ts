@@ -12,7 +12,8 @@ import * as Fiber from "effect/Fiber";
 import * as Exit from "effect/Exit";
 import { TestClock } from "effect/testing";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
-import { buildCodexTurnStartParams } from "./codexTurnStart.ts";
+import { codexThreadLoadParams } from "./CodexAdapterV2.threads.ts";
+import { buildCodexTurnStartParams, CODEX_THREAD_CONFIG } from "./codexTurnStart.ts";
 import {
   CODEX_TEST_MODEL_SELECTION,
   CODEX_TEST_RUNTIME_POLICY,
@@ -21,11 +22,218 @@ import {
   codexReplayPreamble,
   makeCodexReplayTranscript,
   withReplayRequestId,
+  withConfigReadBeforeTurnStart,
   makeCodexReplayHarness,
 } from "./CodexAdapterV2.testkit.ts";
 import { provideAdapterTestServices } from "./adapterTestServices.testkit.ts";
 
 describe("CodexAdapterV2 post-settle continuation", () => {
+  it.effect.each([
+    { version: "0.180.0", enabled: false, feature: undefined },
+    { version: "0.162.0", enabled: true, feature: true },
+    { version: "0.163.0-alpha.1", enabled: true, feature: true },
+    {
+      version: "0.163.0",
+      enabled: true,
+      feature: { enabled: true, model_async_compact_threshold_percent: 85 },
+    },
+    {
+      version: "0.180.0",
+      enabled: true,
+      feature: { enabled: true, model_async_compact_threshold_percent: 85 },
+    },
+  ])(
+    "loads the catalog effort and background compaction ($version, $enabled)",
+    ({ version, enabled, feature }) =>
+      Effect.gen(function* () {
+        const nativeThreadId = "load-settings";
+        const nativeTurnId = "turn";
+        const entries = codexReplayPreamble({
+          nativeThreadId,
+          nativeTurnId,
+          prompt: "work",
+          effort: "medium",
+          threadConfig: {
+            model_reasoning_effort: "medium",
+            ...(feature === undefined
+              ? {}
+              : {
+                  "features.async_compaction": feature,
+                  suppress_unstable_features_warning: true,
+                }),
+          },
+          cliVersion: version,
+        });
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: "load-settings",
+            entries: [
+              ...entries,
+              {
+                type: "emit_inbound",
+                frame: {
+                  method: "turn/completed",
+                  params: {
+                    threadId: nativeThreadId,
+                    turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+                  },
+                },
+              },
+            ],
+          }),
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          Effect.succeed<ReadonlyArray<ServerProviderModel>>([
+            {
+              slug: CODEX_TEST_MODEL_SELECTION.model,
+              name: "Catalog test",
+              isCustom: false,
+              capabilities: {
+                optionDescriptors: [
+                  {
+                    id: "reasoningEffort",
+                    label: "Reasoning",
+                    type: "select",
+                    options: [{ id: "medium", label: "Medium", isDefault: true }],
+                    currentValue: "medium",
+                  },
+                ],
+              },
+            },
+          ]),
+          { backgroundCompaction: Effect.succeed(enabled) },
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("effort-attempt"),
+            text: "work",
+          }),
+        );
+        yield* harness.firstTerminal;
+        assert.equal(harness.terminalEvents()[0]?.status, "completed");
+      }).pipe(provideAdapterTestServices),
+  );
+
+  it.effect("reloads the open thread with its effort when background compaction is enabled", () =>
+    Effect.gen(function* () {
+      let enabled = false;
+      const nativeThreadId = "reload";
+      const nativeTurnId = "turn";
+      const entries = withConfigReadBeforeTurnStart(
+        codexReplayPreamble({
+          nativeThreadId,
+          nativeTurnId,
+          prompt: "work",
+          cliVersion: "0.180.0",
+          effort: "high",
+        }),
+      );
+      const start = entries.findIndex(
+        (entry) => entry.type === "expect_outbound" && entry.label === "turn/start",
+      );
+      const preamble = entries.slice(0, start);
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: "reload-settings",
+          entries: [
+            ...preamble,
+            {
+              type: "expect_outbound",
+              frame: { id: 6, method: "thread/unsubscribe", params: { threadId: nativeThreadId } },
+            },
+            { type: "emit_inbound", frame: { id: 6, result: { status: "unsubscribed" } } },
+            {
+              type: "emit_inbound",
+              frame: { method: "thread/closed", params: { threadId: nativeThreadId } },
+            },
+            {
+              type: "expect_outbound",
+              frame: {
+                id: 7,
+                method: "thread/resume",
+                params: {
+                  threadId: nativeThreadId,
+                  excludeTurns: true,
+                  config: {
+                    ...CODEX_THREAD_CONFIG,
+                    model_reasoning_effort: "high",
+                    "features.async_compaction": {
+                      enabled: true,
+                      model_async_compact_threshold_percent: 85,
+                    },
+                    suppress_unstable_features_warning: true,
+                  },
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              frame: { id: 7, result: { thread: { id: nativeThreadId, updatedAt: 1782622450 } } },
+            },
+            withReplayRequestId(entries[start]!, 8),
+            withReplayRequestId(entries[start + 1]!, 8),
+            ...entries.slice(start + 2),
+            {
+              type: "emit_inbound",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+                },
+              },
+            },
+          ],
+        }),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { backgroundCompaction: Effect.sync(() => enabled), explicitConfigReads: true },
+      );
+      enabled = true;
+      yield* harness.runtime.startTurn({
+        ...makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("reload"),
+          text: "work",
+        }),
+        modelSelection: {
+          ...CODEX_TEST_MODEL_SELECTION,
+          options: [{ id: "reasoningEffort", value: "high" }],
+        },
+      });
+      yield* harness.firstTerminal;
+      assert.equal(harness.terminalEvents()[0]?.status, "completed");
+    }).pipe(provideAdapterTestServices),
+  );
+
+  it("keeps Codex's own threshold with a custom blocking limit or unreadable config", () => {
+    for (const config of [undefined, { model_auto_compact_token_limit: 100000 }]) {
+      const params = codexThreadLoadParams({
+        threadId: null,
+        mcpSession: undefined,
+        config,
+        models: [],
+        backgroundCompaction: true,
+        supportsCompactionThreshold: true,
+      });
+      assert.equal(params.config["features.async_compaction"], true);
+    }
+  });
+
   const replayCompaction = ({ cliVersion, restore }: { cliVersion: string; restore: boolean }) =>
     Effect.gen(function* () {
       const nativeThreadId = "context-thread";

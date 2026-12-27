@@ -111,9 +111,12 @@ export interface CodexOps {
   ) => <A, E, R>(
     effect: Effect.Effect<A, E, R>,
   ) => Effect.Effect<A, E | CodexAppServerUnresponsiveError, R>;
-  readonly readStdioMcpServers: (
+  readonly readThreadConfig: (
     cwd: string | null | undefined,
-  ) => Effect.Effect<readonly string[], CodexAppServerUnresponsiveError>;
+  ) => Effect.Effect<
+    CodexSchema.V2ConfigReadResponse__Config | undefined,
+    CodexAppServerUnresponsiveError
+  >;
 
   readonly registerRootTurn: (input: {
     readonly turnInput: ProviderAdapter.ProviderAdapterV2TurnInput;
@@ -181,6 +184,9 @@ export interface CodexOps {
   readonly emitMcpStartupFailures: (context: ActiveCodexTurnContext) => Effect.Effect<void>;
 
   readonly applyThreadName: (threadId: string, name: string) => Effect.Effect<void>;
+  readonly unsubscribeNativeThread: (
+    threadId: string,
+  ) => Effect.Effect<void, CodexErrors.CodexAppServerError>;
   readonly requestThreadResume: CodexOps["resumeNativeThread"];
   readonly resumeNativeThread: (
     threadId: string,
@@ -594,6 +600,7 @@ interface CodexSessionCell {
   // Buffered events drain before the session manager drops the runtime. Refuse work meanwhile.
   retired: boolean;
   compactionKeepsAdditionalContext: boolean;
+  supportsCompactionThreshold: boolean;
   echoesSteerClientId: boolean;
   reportedStartupPhase: { readonly phase: string; readonly threadId: ThreadId } | undefined;
 }
@@ -607,6 +614,7 @@ export function makeCodexStartupContext(
   const cell: CodexSessionCell = {
     retired: false,
     compactionKeepsAdditionalContext: false,
+    supportsCompactionThreshold: false,
     echoesSteerClientId: false,
     reportedStartupPhase: undefined,
   };
@@ -764,6 +772,7 @@ export function makeCodexSessionState(ctx: CodexStartupContext) {
       planIds,
       pendingRuntimeRequests,
       threadClosings,
+      loadedBackgroundCompaction: new Map<string, boolean>(),
       sessionApprovals,
       appliedThreadNames,
       deferredThreadNames,

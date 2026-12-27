@@ -325,7 +325,7 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
   }).pipe(Effect.orDie);
   const currentSettingsRef = yield* Ref.make<ServerSettings>(initialSettings);
   const writeSemaphore = yield* Semaphore.make(1);
-  const getSettings = Ref.get(currentSettingsRef).pipe(Effect.map(resolveTextGenerationProvider));
+  const getSettings = Ref.get(currentSettingsRef).pipe(Effect.map(resolveEffectiveSettings));
 
   const updateTestSettings = (
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
@@ -339,7 +339,7 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
           ),
         ),
         Effect.tap((nextSettings) => Ref.set(currentSettingsRef, nextSettings)),
-        Effect.map(resolveTextGenerationProvider),
+        Effect.map(resolveEffectiveSettings),
       ),
     );
 
@@ -527,10 +527,14 @@ function migrateLegacyProviderSettings(
 type DriverAllowed = (driver: ProviderDriverKind) => boolean;
 const anyDriver: DriverAllowed = () => true;
 
-function resolveTextGenerationProvider(
-  settings: ServerSettings,
+function resolveEffectiveSettings(
+  stored: ServerSettings,
   isDriverAllowed: DriverAllowed = anyDriver,
 ): ServerSettings {
+  const settings =
+    stored.backgroundCompactionEnabled === undefined
+      ? { ...stored, backgroundCompactionEnabled: false }
+      : stored;
   const selection = settings.textGenerationModelSelection;
   return isModelSelectionProviderEnabled(settings, selection) &&
     isDriverAllowed(
@@ -694,8 +698,7 @@ const make = Effect.gen(function* () {
   const pathService = yield* Path.Path;
   const secretStore = yield* ServerSecretStore.ServerSecretStore;
   const sql = yield* SqlClient.SqlClient;
-  const toEffective = (settings: ServerSettings) =>
-    resolveTextGenerationProvider(settings, () => true);
+  const toEffective = (settings: ServerSettings) => resolveEffectiveSettings(settings, () => true);
   const writeSemaphore = yield* Semaphore.make(1);
   const changesPubSub = yield* PubSub.sliding<ServerSettings>(SETTINGS_CHANGE_CAPACITY);
   const startedRef = yield* Ref.make(false);

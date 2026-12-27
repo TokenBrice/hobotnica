@@ -314,6 +314,7 @@ export function codexReplayPreamble(input: {
   readonly prompt: string;
   readonly sentPrompt?: string;
   readonly effort?: string;
+  readonly threadConfig?: Readonly<Record<string, unknown>>;
   readonly interactionMode?: "plan" | "default";
   readonly turnPolicy?: Pick<
     typeof CodexClient.V2TurnStartParams.Type,
@@ -359,7 +360,7 @@ export function codexReplayPreamble(input: {
       frame: {
         id: 2,
         method: "thread/start",
-        params: { config: CODEX_THREAD_CONFIG },
+        params: { config: { ...CODEX_THREAD_CONFIG, ...input.threadConfig } },
       },
     },
     {
@@ -596,6 +597,10 @@ export const makeCodexReplayHarness = (
   onUsageLimits?: CodexAdapterV2Options["onUsageLimits"],
   onNotification: (method: string) => Effect.Effect<void> = () => Effect.void,
   models?: CodexAdapterV2Options["models"],
+  options?: {
+    readonly backgroundCompaction: Effect.Effect<boolean>;
+    readonly explicitConfigReads?: boolean;
+  },
 ) =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
@@ -607,7 +612,7 @@ export const makeCodexReplayHarness = (
     const continuationRequests: Array<ProviderContinuationRequests.ProviderContinuationRequest> =
       [];
     const driver = yield* CodexReplay.makeReplayDriver(
-      withConfigReads(transcript),
+      options?.explicitConfigReads ? transcript : withConfigReads(transcript),
       beforeEmitInbound === undefined ? {} : { beforeEmitInbound },
     );
     const clientFactory: CodexAppServerClientFactoryShape = {
@@ -659,6 +664,7 @@ export const makeCodexReplayHarness = (
       clientFactory,
       ...(onUsageLimits ? { onUsageLimits } : {}),
       ...(models ? { models } : {}),
+      ...(options ? { backgroundCompaction: options.backgroundCompaction } : {}),
       digest: yield* Digest.Digest,
       fileSystem,
       idAllocator,

@@ -51,6 +51,7 @@ import {
   CANONICAL_SETTINGS_PROVIDERS,
   type SettingsTone,
   SettingsStamp,
+  SettingsSwitchRow,
   useSettingsDraft,
 } from "./shared.tsx";
 import { copyWithFeedback, useTimedFeedback } from "../useTimedFeedback.ts";
@@ -629,6 +630,30 @@ export function ProvidersTab({
         <div className="stg-provider-body">
           <ProviderSignalChain provider={provider} configuredCommandPath={configuredCommandPath} />
 
+          {canonicalKey === "codex" ? (
+            <SettingsSwitchRow
+              id="codex-background-compaction"
+              title={t("Background compaction")}
+              description={t(
+                "Let Codex compact context while it works, starting at 85% on supported versions. Applies to all Codex accounts on the next turn.",
+              )}
+              checked={settings?.backgroundCompactionEnabled === true}
+              disabled={
+                settings?.backgroundCompactionEnabled === undefined || busyProviderId !== null
+              }
+              onToggle={async (checked) => {
+                setBusyProviderId(cardKey);
+                onActionError(null);
+                try {
+                  await updateSettings({ patch: { backgroundCompactionEnabled: checked } });
+                } catch (error) {
+                  onActionError(errorMessageOf(error));
+                } finally {
+                  setBusyProviderId(null);
+                }
+              }}
+            />
+          ) : null}
           {showCliLoginChip ? (
             <div className="stg-signin">
               <span>{t("Sign in from a terminal:")}</span>

@@ -10,7 +10,7 @@ import type {
   OrchestrationV2ProviderThread,
   ProviderInstanceId,
 } from "@hobotnica/contracts";
-import { modelSelectionsEqual } from "@hobotnica/shared/model";
+import { getModelSelectionStringOptionValue, modelSelectionsEqual } from "@hobotnica/shared/model";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import type * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
@@ -22,11 +22,78 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Ref from "effect/Ref";
+import type * as CodexSchema from "effect-codex-app-server/schema";
+import { codexDefaultReasoningEffortOverride } from "../../provider/CodexProvider.ts";
+import { codexThreadRuntimeParams } from "./codexTurnStart.ts";
+import { codexStdioMcpServerNames } from "./CodexAdapterV2.protocol.ts";
 import { getCodexServiceTierOptionValue } from "../../codexModelOptions.ts";
 import type { CodexOps, CodexSessionContext } from "./CodexAdapterV2.session.ts";
 
+// An omitted effort falls back to config.toml, which can name a value the model rejects.
+export function withCodexCatalogEffort(
+  models: ReadonlyArray<ServerProviderModel>,
+  selection: ModelSelection,
+): ModelSelection {
+  if (getModelSelectionStringOptionValue(selection, "reasoningEffort") !== undefined)
+    return selection;
+  const descriptor = models
+    .find((model) => model.slug === selection.model)
+    ?.capabilities?.optionDescriptors?.find((option) => option.id === "reasoningEffort");
+  const value =
+    (descriptor?.type === "select" ? descriptor.currentValue : undefined) ??
+    codexDefaultReasoningEffortOverride(selection.model);
+  return value === undefined
+    ? selection
+    : {
+        ...selection,
+        options: [...(selection.options ?? []), { id: "reasoningEffort", value }],
+      };
+}
+
+export function codexThreadLoadParams(
+  input: Omit<Parameters<typeof codexThreadRuntimeParams>[0], "modelSelection"> & {
+    readonly modelSelection?: ModelSelection;
+    readonly models: ReadonlyArray<ServerProviderModel>;
+    readonly config: CodexSchema.V2ConfigReadResponse__Config | undefined;
+    readonly backgroundCompaction: boolean;
+    readonly supportsCompactionThreshold: boolean;
+  },
+): ReturnType<typeof codexThreadRuntimeParams> {
+  const params = codexThreadRuntimeParams({
+    ...input,
+    stdioMcpServers: codexStdioMcpServerNames(input.config?.mcp_servers),
+  });
+  const effort =
+    input.modelSelection === undefined
+      ? undefined
+      : getModelSelectionStringOptionValue(
+          withCodexCatalogEffort(input.models, input.modelSelection),
+          "reasoningEffort",
+        );
+  // A custom blocking token limit can be below the requested 85% threshold.
+  const late =
+    input.supportsCompactionThreshold &&
+    input.config !== undefined &&
+    input.config.model_auto_compact_token_limit == null;
+  return {
+    ...params,
+    config: {
+      ...params.config,
+      ...(effort === undefined ? {} : { model_reasoning_effort: effort }),
+      ...(input.backgroundCompaction
+        ? {
+            "features.async_compaction": late
+              ? { enabled: true, model_async_compact_threshold_percent: 85 }
+              : true,
+            suppress_unstable_features_warning: true,
+          }
+        : {}),
+    },
+  };
+}
+
 export function normalizeCodexThreadLoadModelSelection(selection: ModelSelection): ModelSelection {
-  // Codex applies effort on turn/start; resume discards its pinned request effort.
+  // Later effort changes go on turn/start. A fresh native load also needs its initial effort.
   const { options, ...rest } = selection;
   const loadOptions = options?.filter((option) => option.id !== "reasoningEffort");
   return { ...rest, ...(loadOptions?.length ? { options: loadOptions } : {}) };
@@ -142,6 +209,20 @@ export const makeCodexThreads = (ctx: CodexSessionContext) => {
     else appliedThreadNames.delete(threadId);
   });
 
+  const unsubscribeNativeThread = Effect.fn("CodexAdapterV2.unsubscribeNativeThread")(function* (
+    threadId: string,
+  ) {
+    // A resume can already be waiting on this entry.
+    const closing = threadClosings.get(threadId) ?? (yield* Deferred.make<void>());
+    threadClosings.set(threadId, closing);
+    const response = yield* client.request("thread/unsubscribe", { threadId });
+    if (response.status !== "unsubscribed" && threadClosings.get(threadId) === closing) {
+      threadClosings.delete(threadId);
+      ctx.state.loadedBackgroundCompaction.delete(threadId);
+      yield* Deferred.succeed(closing, undefined);
+    }
+  });
+
   const requestThreadResume: CodexOps["requestThreadResume"] = (threadId, params) =>
     Effect.acquireUseRelease(
       Effect.sync(() => nativeResumesInFlight++),
@@ -223,11 +304,16 @@ export const makeCodexThreads = (ctx: CodexSessionContext) => {
 
   return {
     applyThreadName,
+    unsubscribeNativeThread,
     requestThreadResume,
     resumeNativeThread,
     applyServiceTier,
   } satisfies Pick<
     CodexOps,
-    "applyThreadName" | "requestThreadResume" | "resumeNativeThread" | "applyServiceTier"
+    | "applyThreadName"
+    | "unsubscribeNativeThread"
+    | "requestThreadResume"
+    | "resumeNativeThread"
+    | "applyServiceTier"
   >;
 };
