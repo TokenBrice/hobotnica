@@ -31,6 +31,45 @@ describe("hobotnica/no-broad-shell-selector", () => {
     undefined,
     2,
   );
+  rule.invalid(
+    "checks possible return values of logical and conditional expressions",
+    `
+    useCockpitStore(s => enabled && s.shell);
+    useCockpitStore(s => s.shell.threadsById || fallback);
+    useCockpitStore(s => fallback ?? s.shell);
+    useCockpitStore(s => s.shell ?? fallback);
+    useCockpitStore(s => enabled ? null : ready && s.shell.threadsById);
+  `,
+    undefined,
+    5,
+  );
+  rule.invalid(
+    "follows local const aliases and destructuring through nested blocks",
+    `
+    useCockpitStore(s => { const { threadsById } = s.shell; return threadsById; });
+    useCockpitStore(s => { const state = s; const shell = state.shell; return shell; });
+    useCockpitStore(s => { const { shell: { threadsById: rows } } = s; if (enabled) { return rows; } });
+    useCockpitStore(s => { if (enabled) { const s = other; return s.shell; } return s.shell; });
+    useCockpitStore(({ ["shell"]: value }) => value);
+    useCockpitStore(s => { const a = enabled ? s.shell : other, b = a.threadsById; return b; });
+    useCockpitStore(s => { const rows = enabled && s.shell.threadsById; return { rows }; });
+  `,
+    undefined,
+    7,
+  );
+  rule.valid(
+    "distinguishes dynamic keys, lexical shadows and guard-only reads",
+    `
+    const shell = "other";
+    useCockpitStore(({ [shell]: value }) => value);
+    useCockpitStore(s => { const { [shell]: value } = s; return value; });
+    useCockpitStore(s => { if (enabled) { const s = other; return s.shell; } return null; });
+    useCockpitStore(({ shell }) => { { const shell = other; return shell; } });
+    useCockpitStore(s => { const rows = s.shell.threadsById; if (enabled) { const rows = other; return rows; } return rows[id]; });
+    useCockpitStore(s => s.shell && s.shell.synchronized);
+    useCockpitStore(s => s.shell.threadsById ? s.shell.cursor : null);
+  `,
+  );
   rule.valid(
     "allows individual fields, derived values and imperative reads",
     `

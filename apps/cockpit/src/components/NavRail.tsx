@@ -1802,7 +1802,9 @@ export const NavRail = memo(function NavRail({
       for (const { threadId } of activeRemoteSearch.matches) {
         matches.set(threadId, threadsById[threadId] ?? null);
       }
-      for (const thread of activeRemoteSearch.threads ?? []) matches.set(thread.id, thread);
+      for (const thread of activeRemoteSearch.threads ?? []) {
+        matches.set(thread.id, threadsById[thread.id] ?? thread);
+      }
       for (const id of matches.keys()) {
         if (id in archivedThreadsById) matches.delete(id);
       }

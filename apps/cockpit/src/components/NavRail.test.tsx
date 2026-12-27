@@ -193,6 +193,53 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     resetClaudeVillePortraitCacheForTest();
   });
 
+  it("keeps sibling pane shortcuts stable while the active shell streams", async () => {
+    const { App } = await import("../App.tsx");
+    const column = await import("./StreamColumn.tsx");
+    const render = vi.spyOn(column, "StreamColumn").mockImplementation(() => <div />);
+    const a = makeThreadShell("a");
+    const b = makeThreadShell("b");
+    const shell = { ...createInitialShellState(), synchronized: true, threadsById: { a, b } };
+    useCockpitStore.setState({
+      authStatus: "authenticated",
+      connectionState: "connected",
+      initialize: vi.fn().mockResolvedValue({ authenticated: true }),
+      shell,
+      activeThreadId: "a",
+      workspace: {
+        order: ["a", "b"],
+        recent: ["a", "b"],
+        count: 2,
+        focus: false,
+        replacement: null,
+      },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "a",
+        projection: makeProjection("a"),
+      },
+      rootThreadsById: {
+        b: { ...createInitialActiveThreadState(), threadId: "b", projection: makeProjection("b") },
+      },
+    });
+    await act(async () => {
+      root.render(<App />);
+    });
+    await act(async () => {
+      await vi.dynamicImportSettled();
+    });
+    const siblingShortcut = () =>
+      render.mock.calls.findLast(([props]) => props.threadId === "b")?.[0].onForwardedShortcut;
+    const before = siblingShortcut();
+    expect(before).toBeTypeOf("function");
+    act(() => {
+      useCockpitStore.setState({
+        shell: { ...shell, threadsById: { a: { ...a, itemCount: 1 }, b } },
+      });
+    });
+    expect(siblingShortcut()).toBe(before);
+  });
+
   it("renders only the streaming row and the two rows switching selection", () => {
     const a = makeNavThread("a", "p");
     const b = makeNavThread("b", "p");
@@ -1533,6 +1580,29 @@ describe("NavRail v1.2 T3 obsidian sidebar & CommandPalette", () => {
     const settledToggle = container.querySelector('[data-settled-toggle="true"]');
     expect(settledToggle?.textContent).toContain("Settled");
     expect(settledToggle?.textContent).toContain("1");
+
+    const reactivated = { ...settledMatch, settledOverride: "active" as const, settledAt: null };
+    act(() => {
+      useCockpitStore.setState(({ shell }) => ({
+        shell: { ...shell, threadsById: { ...shell.threadsById, [reactivated.id]: reactivated } },
+      }));
+    });
+    expect(container.querySelector('[data-remote-settled-row="t-settled-body"]')).toBeNull();
+    expect(
+      container.querySelector('[data-remote-active-row="t-settled-body"]')?.textContent,
+    ).toContain("Legacy redis config");
+    act(() => {
+      useCockpitStore.setState(({ shell }) => ({
+        shell: {
+          ...shell,
+          threadsById: { [activeBodyMatch.id]: activeBodyMatch },
+          archivedThreadsById: { [reactivated.id]: { ...reactivated, archivedAt: T3 } },
+        },
+      }));
+    });
+    expect(container.querySelector('[data-remote-active-row="t-settled-body"]')).toBeNull();
+    expect(container.querySelector('[data-remote-settled-row="t-settled-body"]')).toBeNull();
+    expect(searchThreads).toHaveBeenCalledTimes(1);
   });
 
   it("opens a custom context menu on thread right-click with rename, regenerate title, auto-settle, filter, and safe delete", () => {

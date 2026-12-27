@@ -32,6 +32,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ComponentProps,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
@@ -276,6 +277,28 @@ function VisitedLens({
       <ReadingSuspended value={suspended}>{children}</ReadingSuspended>
     </Activity>
   );
+}
+
+function activatePane(id: string | null) {
+  const state = useCockpitStore.getState();
+  if (state.activeThreadId === id || !state.workspace.order.includes(id)) return false;
+  state.selectThread(id);
+  return true;
+}
+
+function WorkspaceChatPane({
+  threadId,
+  onForwardedShortcut,
+  ...props
+}: ComponentProps<typeof ChatPane>) {
+  const forward = useCallback(
+    (event: ForwardedShortcutEvent) => {
+      activatePane(threadId);
+      if (useCockpitStore.getState().activeThreadId === threadId) onForwardedShortcut?.(event);
+    },
+    [threadId, onForwardedShortcut],
+  );
+  return <ChatPane {...props} threadId={threadId} onForwardedShortcut={forward} />;
 }
 
 function CockpitWorkspace() {
@@ -1600,21 +1623,18 @@ function CockpitWorkspace() {
                         (visible.length === 2 || visible.length === 3) &&
                         visibleIndex >= 0 &&
                         visibleIndex < visible.length - 1;
-                      const activate = (event?: {
-                        target: EventTarget | null;
-                        currentTarget?: EventTarget | null;
+                      const activate = (event: {
+                        target: EventTarget;
+                        currentTarget: HTMLElement;
                       }) => {
                         if (
-                          event?.target instanceof Element &&
+                          event.target instanceof Element &&
                           event.target.closest("[data-pane-close]")
                         )
                           return;
-                        const state = useCockpitStore.getState();
-                        if (state.activeThreadId !== id && state.workspace.order.includes(id)) {
-                          state.selectThread(id);
-                          if (split && !focusing && event?.currentTarget instanceof HTMLElement) {
-                            triggerHudImpulse(event.currentTarget, "cyan", "flash");
-                          }
+                        const activated = activatePane(id);
+                        if (activated && split && !focusing) {
+                          triggerHudImpulse(event.currentTarget, "cyan", "flash");
                         }
                       };
                       return (
@@ -1717,7 +1737,7 @@ function CockpitWorkspace() {
                                   placement="main"
                                   resetKey={id}
                                 >
-                                  <ChatPane
+                                  <WorkspaceChatPane
                                     threadId={id}
                                     active={active}
                                     errorBanner={null}
@@ -1743,11 +1763,7 @@ function CockpitWorkspace() {
                                     }
                                     rightColumnVisible={active && layout.showRightColumn}
                                     onOpenImage={handleOpenImage}
-                                    onForwardedShortcut={(event) => {
-                                      activate();
-                                      if (useCockpitStore.getState().activeThreadId === id)
-                                        handleForwardedShortcut(event);
-                                    }}
+                                    onForwardedShortcut={handleForwardedShortcut}
                                     focusComposer={focusComposerAfterRender}
                                     activeRef={composerTextareaRef}
                                     onQuoteTarget={quoteInto}

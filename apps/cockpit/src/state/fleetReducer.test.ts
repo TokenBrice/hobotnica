@@ -500,6 +500,55 @@ describe("fleetReducer", () => {
     expect(groupFleetAgentsByWave(agents, "failed")).toBe(groupFleetAgentsByWave([]));
   });
 
+  it("shares groups across growing fleets but bounds list versions per input", () => {
+    const telemetryByKey = Object.fromEntries(
+      Array.from({ length: 24 }, (_, i) => {
+        const key = "child-" + i;
+        return [
+          key,
+          makeTelemetry({
+            key,
+            subagentId: key,
+            childThreadId: key,
+            owningThreadId: "root",
+            waveId: "wave-" + i,
+            startedAtMs: T0_MS + i,
+          }),
+        ] as const;
+      }),
+    );
+    const agents = selectFleetAgentsForThread({
+      threadId: "root",
+      telemetryByKey,
+      summaries: [],
+      projection: null,
+    }).toSorted((a, b) => a.startedAtMs - b.startedAtMs);
+
+    const lists = agents.map((_, i) => groupFleetAgentsByWave(agents.slice(0, i + 1)));
+    const latest = groupFleetAgentsByWave(agents);
+    expect(latest).toHaveLength(24);
+    for (const [i, list] of lists.entries()) {
+      expect(list[0]).toBe(latest[latest.length - 1 - i]);
+      // Reusing a wave as the head of a new input cannot retrieve the old list.
+      expect(groupFleetAgentsByWave(agents.slice(0, i + 1))).not.toBe(list);
+    }
+
+    // Vary two waves so neither individual group's six-version limit drives eviction.
+    const variant = (i: number) =>
+      groupFleetAgentsByWave(agents, "all", {
+        "child-0": makeThreadShell("child-0", { pendingOperatorActionCount: i % 3 }),
+        "child-1": makeThreadShell("child-1", { pendingOperatorActionCount: Math.floor(i / 3) }),
+      });
+    const versions = Array.from({ length: 6 }, (_, i) => variant(i));
+    expect(versions[0]).toBe(latest);
+    expect(variant(0)).toBe(latest);
+    variant(6);
+    expect(variant(1)).toBe(versions[1]);
+    const rebuilt = variant(0);
+    expect(rebuilt).not.toBe(latest);
+    rebuilt.forEach((group, index) => expect(group).toBe(latest[index]));
+  });
+
   it("keeps a signalled seat by identity while only its sibling changes", () => {
     const telemetry = (key: string) =>
       makeTelemetry({ key, subagentId: key, childThreadId: key, owningThreadId: "root" });

@@ -45,6 +45,21 @@ describe("nav selectors", () => {
       derive.mockRestore();
     }
   });
+  it("keeps an empty active shelf and result stable when another project streams", () => {
+    const other = makeNavThread("other", "q");
+    const settled = makeNavThread("settled", "p", { settledAt: T0 });
+    const shell = { ...reducer.createInitialShellState(), threadsById: { other, settled } };
+    const select = createNavThreadsSelector({ projectFilterId: "p" });
+    const initial = select({ shell });
+    expect(initial.active).toEqual([]);
+    expect(initial.settled).toHaveLength(1);
+    const next = select({
+      shell: { ...shell, threadsById: { other: { ...other, itemCount: 1 }, settled } },
+    });
+    expect(next.active).toBe(initial.active);
+    expect(next).toBe(initial);
+  });
+
   it("tracks child attention on the owner's shelf and preserves pagination counts", () => {
     const root = makeNavThread("root", "p", { settledAt: T0, settledOverride: "settled" });
     const child = makeNavThread("child", "p", {

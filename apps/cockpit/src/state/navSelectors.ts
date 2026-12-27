@@ -45,7 +45,7 @@ function shareRows(
   previous: readonly FlatNavThreadSummary[],
   rows: readonly FlatNavThreadSummary[],
 ) {
-  if (previous.length === 0) return rows;
+  if (previous.length === 0) return rows.length === 0 ? previous : rows;
   const byId = new Map(previous.map((row) => [row.thread.id, row]));
   const shared = rows.map((row) => {
     const prior = byId.get(row.thread.id);

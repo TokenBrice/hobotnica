@@ -1154,7 +1154,11 @@ export function countFleetAttentionAgents(
 // Callers group the same seats with different filters and shells, so each keeps its own version.
 const MAX_REUSED_VERSIONS = 6;
 const wavesByFirstSeat = new WeakMap<FleetAgentEntry, FleetWaveGroup[]>();
-const waveListsByFirstWave = new WeakMap<FleetWaveGroup, ReadonlyArray<FleetWaveGroup>[]>();
+// Groups survive across fleet updates. Keying a list by one of them would retain older lists.
+const waveListsByAgents = new WeakMap<
+  ReadonlyArray<FleetAgentEntry>,
+  ReadonlyArray<FleetWaveGroup>[]
+>();
 
 function reuseVersion<K extends object, V>(
   cache: WeakMap<K, V[]>,
@@ -1298,7 +1302,7 @@ export function groupFleetAgentsByWave(
 
   if (numberedWaves.length === 0) return EMPTY_FLEET_WAVES;
   const newestFirst = numberedWaves.toReversed();
-  return reuseVersion(waveListsByFirstWave, newestFirst[0]!, newestFirst, shallow);
+  return reuseVersion(waveListsByAgents, agents, newestFirst, shallow);
 }
 
 const DELEGATION_LAUNCH_TOOL_REGEX = /(?:^|[._:/-])delegate_(task|wave)$/i;
