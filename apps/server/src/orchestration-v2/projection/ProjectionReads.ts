@@ -1,5 +1,11 @@
 import { unsentManualContinuationSource } from "@hobotnica/shared/orchestrationV2ManualContinuation";
-import type { OrchestrationV2ThreadProjection } from "@hobotnica/contracts";
+import {
+  RunId,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2TurnItem,
+  type ThreadId,
+  TurnItemId,
+} from "@hobotnica/contracts";
 import * as Effect from "effect/Effect";
 import { readRunLedger } from "../RunLedger.ts";
 import {
@@ -12,9 +18,12 @@ import {
   isProjectionStoreThreadNotFoundError,
 } from "./errors.ts";
 import {
+  HANDOFF_HISTORY_ITEM_TYPES,
+  type HandoffHistoryItem,
   type PayloadRow,
   type ProjectionRecords,
   type ProjectionStoreV2Shape,
+  compactHandoffItem,
   decodeCheckpointScopePayload,
   decodeContextHandoffPayload,
   decodeContextTransferPayload,
@@ -28,7 +37,10 @@ import {
   decodeRunPayload,
   decodeSubagentPayload,
   decodeTurnItemPayload,
+  encodeIdList,
+  encodeRowIdList,
   inheritsForkConversation,
+  toolRowsPastHandoff,
 } from "./helpers.ts";
 import type { ProjectionServices } from "./context.ts";
 import { makeReadSupport } from "./readSupport.ts";
@@ -38,6 +50,9 @@ import { makeForkHistoryReads } from "./forkHistoryReads.ts";
 import { makeRecoveryReads } from "./recoveryReads.ts";
 import { makeControlReads } from "./controlReads.ts";
 import { makeSubagentPageReads } from "./subagentPageReads.ts";
+
+const HISTORY_PAGE_KEYS = 1_024;
+const HISTORY_PAGE_BYTES = 4 * 1_024 * 1_024;
 
 /** Projection record, recovery and control reads. */
 export const makeProjectionReads = (ctx: ProjectionServices) => {
@@ -203,22 +218,114 @@ export const makeProjectionReads = (ctx: ProjectionServices) => {
         ),
       );
 
-  const getTurnStartHistory: ProjectionStoreV2Shape["getTurnStartHistory"] = Effect.fn(
-    "ProjectionStore.getTurnStartHistory",
-  )(
-    function* (threadId, runIds) {
-      const rows = yield* sql<PayloadRow>`
-          SELECT payload_json FROM orchestration_v2_projection_turn_items
+  // Sort keys, never payloads, then load payloads in pages. One transaction keeps rowids stable.
+  const visitHistory = Effect.fn("ProjectionStore.visitHistory")(
+    function* (
+      threadId: ThreadId,
+      options: {
+        readonly types: "rendered" | "all";
+        readonly runIds?: ReadonlyArray<RunId | null> | undefined;
+        /** Receives the tool rows too old for a handoff in place of `visit`. */
+        readonly leaveUnread?: (item: Exclude<HandoffHistoryItem, OrchestrationV2TurnItem>) => void;
+      },
+      visit: (item: OrchestrationV2TurnItem) => void,
+    ) {
+      const { types, runIds, leaveUnread } = options;
+      if (types === "all") yield* getThread(threadId);
+      if (runIds?.length === 0) return;
+      const keys = yield* sql<{
+        readonly rowid: number;
+        readonly turn_item_id: string;
+        readonly run_id: string | null;
+        readonly type: string;
+        readonly ordinal: number;
+        readonly bytes: number;
+      }>`
+          SELECT rowid, turn_item_id, run_id, type, ordinal, octet_length(payload_json) AS bytes
+          FROM orchestration_v2_projection_turn_items
           WHERE thread_id = ${threadId}
-            AND type IN ('user_message','assistant_message','command_execution','error',
-              'run_interrupt_result','file_change','proposed_plan','subagent','todo_list','compaction','dynamic_tool')
-            AND ${runIds === undefined ? sql`1` : sql`run_id IN ${sql.in(runIds)}`}
-          ORDER BY ordinal ASC, turn_item_id ASC
+            ${types === "all" ? sql`` : sql`AND type IN ${sql.in(HANDOFF_HISTORY_ITEM_TYPES)}`}
+            ${runIds === undefined ? sql`` : sql`AND (run_id IN (SELECT value FROM json_each(${encodeIdList(runIds.filter((id) => id !== null))}))${runIds.includes(null) ? sql` OR run_id IS NULL` : sql``})`}
+          ORDER BY ${runIds === undefined ? sql`ordinal` : sql`+ordinal`} ASC, turn_item_id ASC
         `;
-      return yield* decodeRows(decodeTurnItemPayload, threadId)(rows);
+      const past = leaveUnread === undefined ? undefined : toolRowsPastHandoff(keys);
+      for (let start = 0; start < keys.length;) {
+        // A larger item gets a page of its own.
+        const rowids: Array<number> = [];
+        let bytes = 0;
+        let end = start;
+        for (; end < keys.length && end - start < HISTORY_PAGE_KEYS; end++) {
+          const key = keys[end]!;
+          if (past?.has(key)) continue;
+          if (rowids.length > 0 && bytes + key.bytes > HISTORY_PAGE_BYTES) break;
+          bytes += key.bytes;
+          rowids.push(key.rowid);
+        }
+        const rows =
+          rowids.length === 0
+            ? []
+            : yield* sql<PayloadRow & { readonly rowid: number }>`
+                SELECT rowid, payload_json FROM orchestration_v2_projection_turn_items
+                WHERE rowid IN (SELECT value FROM json_each(${encodeRowIdList(rowids)}))
+              `;
+        const payloads = new Map(rows.map((row) => [row.rowid, row.payload_json]));
+        for (; start < end; start++) {
+          const key = keys[start]!;
+          if (past?.has(key))
+            leaveUnread?.({
+              id: TurnItemId.make(key.turn_item_id),
+              runId: key.run_id === null ? null : RunId.make(key.run_id),
+              ordinal: key.ordinal,
+              unread: true,
+            });
+          else visit(yield* decodeTurnItemPayload(payloads.get(key.rowid)));
+        }
+      }
     },
-    (effect, threadId, _runIds) =>
-      effect.pipe(Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause }))),
+    (effect, threadId) =>
+      sql.withTransaction(effect).pipe(Effect.mapError(controlReadError(threadId))),
+  );
+
+  const readBoundedHistory = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    types: "rendered" | "all",
+    runIds: ReadonlyArray<RunId | null> | undefined,
+  ) {
+    const items: Array<HandoffHistoryItem> = [];
+    yield* visitHistory(
+      threadId,
+      { types, runIds, leaveUnread: (item) => items.push(item) },
+      (item) => items.push(compactHandoffItem(item)),
+    );
+    return items;
+  });
+
+  const getTurnStartHistory: ProjectionStoreV2Shape["getTurnStartHistory"] = (threadId, runIds) =>
+    readBoundedHistory(threadId, "rendered", runIds);
+
+  const getBoundedHandoffItems: ProjectionStoreV2Shape["getBoundedHandoffItems"] = (
+    threadId,
+    runIds,
+  ) => readBoundedHistory(threadId, "all", runIds);
+
+  const getHandoffItems: ProjectionStoreV2Shape["getHandoffItems"] = Effect.fnUntraced(
+    function* (threadId, runIds) {
+      const items: Array<OrchestrationV2TurnItem> = [];
+      yield* visitHistory(threadId, { types: "all", runIds }, (item) =>
+        items.push(compactHandoffItem(item)),
+      );
+      return items;
+    },
+  );
+
+  const sumTurnStartHistory: ProjectionStoreV2Shape["sumTurnStartHistory"] = Effect.fnUntraced(
+    function* (threadId, cost) {
+      let sum = 0;
+      yield* visitHistory(threadId, { types: "rendered" }, (item) => {
+        sum += cost(item);
+      });
+      return sum;
+    },
   );
 
   const getThreadProjection: ProjectionStoreV2Shape["getThreadProjection"] = (threadId) =>
@@ -243,6 +350,9 @@ export const makeProjectionReads = (ctx: ProjectionServices) => {
     ...subagentPage,
     getTurnStartContext,
     getTurnStartHistory,
+    getHandoffItems,
+    getBoundedHandoffItems,
+    sumTurnStartHistory,
     getThreadProjection,
     getThreadRecords,
     isIdleCompactionMessage,

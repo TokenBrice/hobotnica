@@ -138,7 +138,7 @@ export const makeMessageSteering = (ctx: MessageSteeringDeps) => {
     providerSessionIdFor,
     providerSessions,
     providerSwitchService,
-    readHandoffItems,
+    readHandoffHistory,
     refuseAboveDispatchModeLimit,
     stopReachedRun,
   } = ctx;
@@ -559,7 +559,7 @@ export const makeMessageSteering = (ctx: MessageSteeringDeps) => {
           toProviderInstanceId: input.modelSelection.instanceId,
           coveredRunOrdinals: { from: Math.max(1, contextBoundary), to: targetRun.ordinal },
           strategy: "full_thread_summary",
-          items: yield* readHandoffItems(
+          items: yield* readHandoffHistory(
             input.command.threadId,
             contextBoundary === 0
               ? undefined

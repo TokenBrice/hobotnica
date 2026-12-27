@@ -10,7 +10,6 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
-  type OrchestrationV2TurnItem,
   parseGoalCommand,
   ProviderInstanceId,
   type ProviderThreadId,
@@ -27,6 +26,7 @@ import { DispatchModeLimit } from "../DispatchModeLimit.ts";
 import {
   applyToProjection,
   emptyProjection,
+  type HandoffHistoryItem,
   type ProjectionRecordField,
   type ProjectionRecordFilter,
 } from "../ProjectionStore.ts";
@@ -294,20 +294,32 @@ export const makeOrchestratorCore = (ctx: CoreDeps) => {
             Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
           );
 
-  const readHandoffItems = (threadId: ThreadId, runIds?: ReadonlyArray<RunId>) =>
+  const readHandoffHistory = (threadId: ThreadId, runIds?: ReadonlyArray<RunId>) =>
     projectionStore
-      .getThreadRecords(
-        threadId,
-        ["turnItems"],
-        runIds === undefined ? undefined : { turnItemRunIds: runIds },
-      )
-      .pipe(
-        Effect.map((records) => records.turnItems),
-        Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
-      );
+      .getTurnStartHistory(threadId, runIds)
+      .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
 
   const readInheritedItems = (thread: OrchestrationV2AppThread) =>
     readInheritedHandoffItems(projectionStore, thread).pipe(
+      Effect.mapError((cause) => new OrchestratorProjectionError({ threadId: thread.id, cause })),
+    );
+
+  // A side chat digest shortens each item to a line, so it can hold more tool rows than a handoff.
+  const readSideChatItems = (threadId: ThreadId, runIds: ReadonlyArray<RunId>) =>
+    projectionStore
+      .getHandoffItems(threadId, runIds)
+      .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+
+  const readInheritedSideChatItems = (thread: OrchestrationV2AppThread) =>
+    readInheritedHandoffItems(
+      {
+        getThreadRecords: projectionStore.getThreadRecords,
+        getForkSourceRunIds: projectionStore.getForkSourceRunIds,
+        getBoundedHandoffItems: projectionStore.getHandoffItems,
+      },
+      thread,
+    ).pipe(
+      Effect.map((items) => items.flatMap((item) => ("unread" in item ? [] : [item]))),
       Effect.mapError((cause) => new OrchestratorProjectionError({ threadId: thread.id, cause })),
     );
 
@@ -325,7 +337,7 @@ export const makeOrchestratorCore = (ctx: CoreDeps) => {
       pendingDelegatedFork(projection) === undefined
         ? yield* readInheritedItems(projection.thread)
         : []),
-      ...(yield* readHandoffItems(
+      ...(yield* readHandoffHistory(
         projection.thread.id,
         input.coveredRuns.map((run) => run.id),
       )),
@@ -342,7 +354,7 @@ export const makeOrchestratorCore = (ctx: CoreDeps) => {
     readonly coveredRuns: ReadonlyArray<OrchestrationV2Run>;
     readonly runs: ReadonlyArray<OrchestrationV2Run>;
     readonly needsFullContext: boolean;
-    readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
+    readonly items: ReadonlyArray<HandoffHistoryItem>;
     readonly now: DateTime.Utc;
   }) =>
     contextHandoffService.prepareProviderHandoff({
@@ -617,8 +629,9 @@ export const makeOrchestratorCore = (ctx: CoreDeps) => {
     sessionHasBackgroundWork,
     readCommandProjection,
     notificationTasks,
-    readHandoffItems,
-    readInheritedItems,
+    readHandoffHistory,
+    readSideChatItems,
+    readInheritedSideChatItems,
     readSwitchHandoffItems,
     prepareSwitchHandoff,
     findThread,

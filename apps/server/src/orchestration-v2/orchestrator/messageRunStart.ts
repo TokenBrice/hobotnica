@@ -125,8 +125,8 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
     providerAdapters,
     providerSessionIdFor,
     providerSwitchService,
-    readHandoffItems,
-    readInheritedItems,
+    readSideChatItems,
+    readInheritedSideChatItems,
     readSwitchHandoffItems,
     prepareSwitchHandoff,
     runBinding,
@@ -651,12 +651,14 @@ export const makeMessageRunStart = (ctx: MessageRunStartDeps) => {
       !sideChatFork || sourceProjection === null
         ? []
         : [
-            ...(sideChatWithoutSource ? yield* readInheritedItems(sourceProjection.thread) : []),
+            ...(sideChatWithoutSource
+              ? yield* readInheritedSideChatItems(sourceProjection.thread)
+              : []),
             ...(sideChatParentRunIds.length === 0
               ? []
               : visibleConversationItems(
                   sourceProjection,
-                  yield* readHandoffItems(sourceProjection.thread.id, sideChatParentRunIds),
+                  yield* readSideChatItems(sourceProjection.thread.id, sideChatParentRunIds),
                 )),
           ];
     // The framing note goes in even when the parent has no activity after the fork point.

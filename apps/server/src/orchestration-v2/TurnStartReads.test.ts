@@ -14,11 +14,16 @@ import {
   TurnItemId,
   type OrchestrationV2AppThread,
   type OrchestrationV2Run,
+  type OrchestrationV2TurnItem,
 } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
+import {
+  historicalMessage,
+  limitCommandOutput,
+} from "@hobotnica/provider-core/server/handoffBudget";
 import * as SqliteTestkit from "../persistence/Sqlite.testkit.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { messageFixture, runFixture, threadFixture } from "./testkit/OrchestrationBuilders.ts";
@@ -563,4 +568,177 @@ it.effect(
 
       assert.isTrue((yield* store.getTurnStartContext(forkId, forkRunId)).hasConversation);
     }).pipe(Effect.provide(layerDatabase)),
+);
+
+it.effect("bounds handoff history while summing complete items", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:bounded-handoff");
+    const oldRun = RunId.make("run:bounded-old");
+    const newRun = RunId.make("run:bounded-new");
+    const instanceId = ProviderInstanceId.make("codex");
+    yield* store.apply({
+      id: EventId.make("bounded:thread"),
+      type: "thread.created",
+      threadId,
+      occurredAt: now,
+      payload: threadFixture({
+        id: threadId,
+        projectId: ProjectId.make("project:bounded"),
+        title: "Bounded",
+        providerInstanceId: instanceId,
+        modelSelection: { instanceId, model: "test" },
+        createdAt: now,
+      }),
+    });
+    const base = (id: string, ordinal: number, runId: RunId | null = newRun) => ({
+      id: TurnItemId.make(id),
+      threadId,
+      runId,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal,
+      status: "completed" as const,
+      title: null,
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+    });
+    const put = (payload: OrchestrationV2TurnItem) =>
+      store.apply({
+        id: EventId.make(`bounded:${payload.id}`),
+        type: "turn-item.updated",
+        threadId,
+        occurredAt: now,
+        payload,
+      });
+    const long = (label: string) => `${label} head ${"界".repeat(60_000)} ${label} tail`;
+    const subagent = (id: string, ordinal: number, bodies: object) =>
+      ({
+        ...base(id, ordinal),
+        type: "subagent",
+        subagentId: NodeId.make(`node:${id}`),
+        origin: "app_owned",
+        driver: ProviderDriverKind.make("codex"),
+        providerInstanceId: instanceId,
+        childThreadId: null,
+        prompt: long("prompt"),
+        result: null,
+        ...bodies,
+      }) as Extract<OrchestrationV2TurnItem, { readonly type: "subagent" }>;
+    const command = {
+      ...base("large-command", 6),
+      type: "command_execution" as const,
+      title: "t".repeat(50_000),
+      // The page limit is 4 MiB, so this row is read on its own.
+      input: "i".repeat(100_000),
+      output: "o".repeat(4_200_000) + "verdict",
+    };
+    const shortResult = subagent("short-result", 9, { prompt: "Inspect", result: "No regression" });
+    const items: ReadonlyArray<OrchestrationV2TurnItem> = [
+      {
+        ...base("imported", 0, null),
+        type: "assistant_message",
+        messageId: MessageId.make("message:imported"),
+        text: "Imported",
+        streaming: false,
+      },
+      ...Array.from({ length: 258 }, (_, index) => ({
+        ...base(`tool-${index}`, 1, oldRun),
+        id: TurnItemId.make(`tool-${String(index).padStart(3, "0")}`),
+        type: "dynamic_tool" as const,
+        toolName: "verify",
+        input: { secret: "input body" },
+        output: "output body",
+      })),
+      command,
+      {
+        ...base("edit", 7),
+        type: "file_change",
+        fileName: "src/a.ts",
+        diffStr: "diff body",
+        oldStr: "old body",
+        newStr: "new body",
+        changes: [{ operation: "update", path: "src/a.ts" }],
+      },
+      { ...base("thinking", 8), type: "reasoning", text: "private body", streaming: false },
+      shortResult,
+      subagent("result", 10, { result: long("result"), progress: long("progress") }),
+      subagent("progress", 11, { progress: long("progress") }),
+      subagent("prompt", 12, {}),
+    ];
+    for (const item of items) yield* put(item);
+
+    const all = yield* store.getHandoffItems(threadId);
+    assert.deepEqual(
+      all.map((item) => item.id),
+      items.map((item) => item.id),
+    );
+    assert.notMatch(
+      JSON.stringify(all),
+      /(?:input|output|diff|old|new|private) body/u,
+      "bodies no handoff renders stay out of memory",
+    );
+    const compacted = all.find((item) => item.id === command.id);
+    assert.ok(compacted?.type === "command_execution");
+    assert.equal(compacted.output?.length, 2_001);
+    assert.isBelow(compacted.input.length, 2_100);
+    assert.isBelow(compacted.title?.length ?? 0, 2_100);
+    assert.deepEqual(limitCommandOutput(compacted), {
+      ...limitCommandOutput(command),
+      input: compacted.input,
+      title: compacted.title,
+    });
+    assert.deepEqual(
+      all.find((item) => item.id === shortResult.id),
+      shortResult,
+    );
+    for (const label of ["result", "progress", "prompt"]) {
+      const item = all.find((candidate) => candidate.id === label);
+      const text = historicalMessage(item!)!.text;
+      assert.include(text, `${label} head`);
+      assert.include(text, `${label} tail`);
+      assert.isBelow(text.length, 17_000);
+    }
+
+    const bounded = yield* store.getBoundedHandoffItems(threadId);
+    assert.deepEqual(
+      bounded.map((item) => item.id),
+      items.map((item) => item.id),
+    );
+    const unread = ["tool-000", "tool-001"].map((id) => ({
+      id: TurnItemId.make(id),
+      runId: oldRun,
+      ordinal: 1,
+      unread: true as const,
+    }));
+    assert.deepEqual(
+      bounded.filter((item) => "unread" in item),
+      unread,
+    );
+    const history = yield* store.getTurnStartHistory(threadId, [oldRun, null]);
+    assert.equal(history[0]?.id, TurnItemId.make("imported"));
+    assert.deepEqual(history.slice(1, 3), unread);
+    assert.lengthOf(history, 259);
+    assert.notInclude(
+      (yield* store.getTurnStartHistory(threadId, [newRun])).map((item) => item.id),
+      TurnItemId.make("thinking"),
+    );
+
+    const seen: Array<string> = [];
+    const sum = yield* store.sumTurnStartHistory(threadId, (item) => {
+      seen.push(item.id);
+      return item.type === "command_execution" ? (item.output?.length ?? 0) : 0;
+    });
+    assert.equal(sum, command.output.length);
+    assert.lengthOf(seen, items.length - 1);
+    assert.instanceOf(
+      yield* store.getHandoffItems(ThreadId.make("missing")).pipe(Effect.flip),
+      ProjectionStore.ProjectionStoreThreadNotFoundError,
+    );
+  }).pipe(Effect.provide(layerDatabase)),
 );

@@ -29,7 +29,7 @@ import { redactProviderFailureText } from "@hobotnica/provider-core/server/failu
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import { createOrchestrationV2TurnItemVisibility } from "@hobotnica/shared/orchestrationV2Timeline";
 import { contextBoundaryOrdinal, turnItemsSinceContextBoundary } from "./contextBoundary.ts";
-import type { ProjectionStoreV2Shape } from "./ProjectionStore.ts";
+import type { HandoffHistoryItem, ProjectionStoreV2Shape } from "./ProjectionStore.ts";
 
 export class ContextHandoffPrepareError extends Schema.TaggedError<ContextHandoffPrepareError>()(
   "ContextHandoffPrepareError",
@@ -66,7 +66,7 @@ export interface ContextHandoffServiceV2Shape {
       OrchestrationV2ContextHandoff["strategy"],
       "delta_since_target_last_seen" | "full_thread_summary"
     >;
-    readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
+    readonly items: ReadonlyArray<HandoffHistoryItem>;
     readonly createdAt: DateTime.Utc;
   }) => Effect.Effect<OrchestrationV2ContextHandoff, ContextHandoffServiceV2Error>;
   /** Parent activity after the fork point, prepended to a side chat's first provider turn. */
@@ -131,6 +131,7 @@ export function visibleConversationItems(
 type ForkHistorySource = Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "attempts">;
 
 type ForkHistoryStore = Pick<ProjectionStoreV2Shape, "getThreadRecords" | "getForkSourceRunIds">;
+type ForkItemsStore = ForkHistoryStore & Pick<ProjectionStoreV2Shape, "getBoundedHandoffItems">;
 
 export const DELEGATED_FORK_EMPTY =
   "No stable parent history is available. Using the task brief only.";
@@ -352,7 +353,7 @@ export const readDelegatedForkItems = Effect.fn("ContextHandoff.readDelegatedFor
 /** Visible rows of `source`'s own runs through `throughRun` since its latest `/clear` boundary. */
 const readOwnHistoryItems = Effect.fn("orchestrationV2.contextHandoff.readOwnHistoryItems")(
   function* (
-    projectionStore: Pick<ProjectionStoreV2Shape, "getThreadRecords" | "getForkSourceRunIds">,
+    projectionStore: ForkItemsStore,
     source: ForkHistorySource,
     throughRun: Pick<OrchestrationV2Run, "ordinal">,
     fork: OrchestrationV2AppThread,
@@ -374,21 +375,28 @@ const readOwnHistoryItems = Effect.fn("orchestrationV2.contextHandoff.readOwnHis
             }
           : run,
       );
-    const sourceRunIds = throughRuns.map((run) => run.id);
-    const { turnItems } = yield* projectionStore.getThreadRecords(source.thread.id, ["turnItems"], {
-      turnItemRunIds: sourceRunIds,
-    });
-    const sourceRuns = new Set(sourceRunIds);
-    const bounded = turnItemsSinceContextBoundary({
+    const items = yield* projectionStore.getBoundedHandoffItems(
+      source.thread.id,
+      throughRuns.map((run) => run.id),
+    );
+    const { boundary, turnItems } = turnItemsSinceContextBoundary({
       runs: throughRuns,
-      turnItems: turnItems.filter(({ runId }) => runId !== null && sourceRuns.has(runId)),
+      turnItems: items.flatMap((item) => ("unread" in item ? [] : [item])),
     });
+    const visible = new Set<HandoffHistoryItem>(
+      visibleConversationItems({ runs: throughRuns, attempts: source.attempts }, turnItems),
+    );
+    const clearedRunIds = new Set(
+      throughRuns.filter((run) => run.ordinal < boundary).map((run) => run.id),
+    );
     return {
-      items: visibleConversationItems(
-        { runs: throughRuns, attempts: source.attempts },
-        bounded.turnItems,
+      // An unread tool row is hidden only with its run, and no run here is rolled back.
+      items: items.filter((item) =>
+        "unread" in item
+          ? item.runId !== null && !clearedRunIds.has(item.runId)
+          : visible.has(item),
       ),
-      cleared: bounded.boundary > 0,
+      cleared: boundary > 0,
     };
   },
 );
@@ -396,11 +404,8 @@ const readOwnHistoryItems = Effect.fn("orchestrationV2.contextHandoff.readOwnHis
 /** History `thread` shows from its fork ancestors, oldest first. Side chats inherit no rows. */
 export const readInheritedHandoffItems = Effect.fn(
   "orchestrationV2.contextHandoff.readInheritedHandoffItems",
-)(function* (
-  projectionStore: Pick<ProjectionStoreV2Shape, "getThreadRecords" | "getForkSourceRunIds">,
-  thread: OrchestrationV2AppThread,
-) {
-  const segments: Array<ReadonlyArray<OrchestrationV2TurnItem>> = [];
+)(function* (projectionStore: ForkItemsStore, thread: OrchestrationV2AppThread) {
+  const segments: Array<ReadonlyArray<HandoffHistoryItem>> = [];
   const seen = new Set([thread.id]);
   let current = thread;
   while (
@@ -431,7 +436,7 @@ export const readInheritedHandoffItems = Effect.fn(
 export const readForkHistoryItems = Effect.fn(
   "orchestrationV2.contextHandoff.readForkHistoryItems",
 )(function* (
-  projectionStore: Pick<ProjectionStoreV2Shape, "getThreadRecords" | "getForkSourceRunIds">,
+  projectionStore: ForkItemsStore,
   source: ForkHistorySource,
   throughRun: Pick<OrchestrationV2Run, "ordinal">,
   fork: OrchestrationV2AppThread,
@@ -530,7 +535,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
     };
     const HANDOFF_THREAD_PLACEHOLDER = "<hobotnica-handoff-thread>";
     const portableBodies = new WeakMap<
-      ReadonlyArray<OrchestrationV2TurnItem>,
+      ReadonlyArray<HandoffHistoryItem>,
       Map<string, PortableBody>
     >();
     const prepareProviderHandoff = Effect.fn(
@@ -550,7 +555,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
         OrchestrationV2ContextHandoff["strategy"],
         "delta_since_target_last_seen" | "full_thread_summary"
       >;
-      readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
+      readonly items: ReadonlyArray<HandoffHistoryItem>;
       readonly createdAt: DateTime.Utc;
     }) {
       const handoffId = yield* idAllocator.allocate
@@ -590,6 +595,13 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
           run.usageLimitContinuationOfRunId === undefined ? "" : run.userMessageId,
         ]),
       ].join("\n");
+      const unread = input.items.flatMap((item) => ("unread" in item ? [item] : []));
+      // Items come oldest first, so a run's last unread row sets how far its coverage reaches.
+      const omittedRuns = new Map(
+        unread.flatMap((item) =>
+          item.runId === null ? [] : [[item.runId, item.ordinal] as const],
+        ),
+      );
       const bodies = portableBodies.get(input.items) ?? new Map<string, PortableBody>();
       const body =
         bodies.get(bodyKey) ??
@@ -597,6 +609,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
           const coverage = handoffCoverage({ ...input, threadId: placeholder });
           const selected = selectHistory({
             messages: input.items.flatMap((item) => {
+              if ("unread" in item) return [];
               const message = historicalMessage(limitCommandOutput(item));
               if (message === null) return [];
               const run = item.runId === null ? undefined : runsById.get(item.runId);
@@ -614,6 +627,7 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
               ];
             }),
             coverage,
+            omittedItems: unread.length,
             budget: { tokens: tokenCap, bytes: DEFAULT_HANDOFF_BYTE_CAP },
           });
           return {
@@ -643,6 +657,14 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
           coverage,
           omittedItems: selected.omittedItems,
           omittedItemIds: selected.omittedItemIds,
+          ...(omittedRuns.size === 0
+            ? {}
+            : {
+                omittedRuns: Array.from(omittedRuns, ([runId, throughOrdinal]) => ({
+                  runId,
+                  throughOrdinal,
+                })),
+              }),
         },
         createdByProviderInstanceId: null,
         createdAt: input.createdAt,

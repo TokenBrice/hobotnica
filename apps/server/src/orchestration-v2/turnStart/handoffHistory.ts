@@ -30,6 +30,7 @@ import { isProviderCommand, outputInstructions } from "../runOutput.ts";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import type * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import type * as ProjectionStore from "../ProjectionStore.ts";
+import type { HandoffHistoryItem } from "../ProjectionStore.ts";
 import {
   isRestartNoteContinuation,
   pendingRestartCancelledBackgroundWork,
@@ -284,6 +285,13 @@ export const prepareHandoffHistory = Effect.fnUntraced(function* ({
       ...deliveredItemIds,
       ...settledHandoffs.flatMap((handoff) => handoff.delivery?.omittedItemIds ?? []),
     ]);
+    const coveredThrough = new Map<OrchestrationV2Run["id"], number>();
+    for (const handoff of settledHandoffs)
+      for (const { runId, throughOrdinal } of handoff.history?.omittedRuns ?? [])
+        coveredThrough.set(runId, Math.max(throughOrdinal, coveredThrough.get(runId) ?? 0));
+    const isCovered = (item: Pick<HandoffHistoryItem, "id" | "runId" | "ordinal">) =>
+      coveredItemIds.has(item.id) ||
+      (item.runId !== null && item.ordinal <= (coveredThrough.get(item.runId) ?? -1));
     const deliveredAttemptIds = new Set(
       projection.providerTurns.filter(isDeliveredProviderTurn).map((turn) => turn.runAttemptId),
     );
@@ -328,27 +336,25 @@ export const prepareHandoffHistory = Effect.fnUntraced(function* ({
     // Row identity survives recovery; only accepted native input and delivered history occupy the new session.
     const nativeContextEstimate = Effect.gen(function* () {
       return sameNativeThread
-        ? (yield* projectionStore.getTurnStartHistory(threadId)).reduce((sum, item) => {
+        ? yield* projectionStore.sumTurnStartHistory(threadId, (item) => {
             const acceptedNatively =
               item.providerThreadId === providerThread.id &&
               item.runId !== null &&
               (nativeInputRunIds.has(item.runId) ||
                 (legacyInputRunIds.has(item.runId) &&
-                  !coveredItemIds.has(item.id) &&
+                  !isCovered(item) &&
                   !legacyRecoveredRunIds.has(item.runId)));
             if (item.runId === run.id || (!acceptedNatively && !deliveredItemIds.has(item.id)))
-              return sum;
+              return 0;
             const historical = historicalMessage(item);
             const nativeAttachments =
               item.type === "user_message" && acceptedNatively
                 ? attachmentTokenAllowance(item.attachments)
                 : 0;
             return (
-              sum +
-              (historical === null ? 0 : estimateTextTokens(historical.text)) +
-              nativeAttachments
+              (historical === null ? 0 : estimateTextTokens(historical.text)) + nativeAttachments
             );
-          }, 0)
+          })
         : 0;
     });
     const modelContextWindow =
@@ -372,7 +378,7 @@ export const prepareHandoffHistory = Effect.fnUntraced(function* ({
       sameNativeThread,
       handoffUsage,
       deliveredItemIds,
-      coveredItemIds,
+      isCovered,
       acceptedAttempts,
       nativeInputRunIds,
       legacyInputRunIds,
@@ -400,15 +406,13 @@ export const prepareHandoffHistory = Effect.fnUntraced(function* ({
     context: ReturnType<typeof handoffContextForThread>,
     resumeFellBack: boolean,
   ) {
-    const { missedRunIds, coveredItemIds, missedRuns, acceptedAttempts } = context;
+    const { missedRunIds, isCovered, missedRuns, acceptedAttempts } = context;
     const missedHistory =
       missedRunIds.size === 0
         ? []
-        : (yield* projectionStore.getTurnStartHistory(threadId, [...missedRunIds])).filter(
-            (item) => item.runId !== null && missedRunIds.has(item.runId),
-          );
+        : yield* projectionStore.getTurnStartHistory(threadId, [...missedRunIds]);
     const missedItems = missedHistory.filter(
-      (item) => !coveredItemIds.has(item.id) && historicalMessage(item) !== null,
+      (item) => !isCovered(item) && ("unread" in item || historicalMessage(item) !== null),
     );
     // The resume fallback summary already covers every earlier run in order. A
     // retry copy after it would rank older missed requests as the newest history.
@@ -449,6 +453,7 @@ export const prepareHandoffHistory = Effect.fnUntraced(function* ({
       lastPromptOrdinal = Math.max(lastPromptOrdinal, source.ordinal);
     }
     const attachments = missedHistory.flatMap((item) =>
+      "type" in item &&
       item.type === "user_message" &&
       item.runId !== null &&
       (runsById.get(item.runId)?.ordinal ?? 0) > lastPromptOrdinal
@@ -465,9 +470,21 @@ export const prepareHandoffHistory = Effect.fnUntraced(function* ({
         type: "provider_resume_fallback",
       });
       const createdAt = yield* DateTime.now;
-      const history = yield* projectionStore.getTurnStartHistory(threadId);
-      const boundary = contextBoundaryOrdinal({ runs: projection.runs, turnItems: history });
+      const { turnItems: prompts } = yield* projectionStore.getThreadRecords(
+        threadId,
+        ["turnItems"],
+        { turnItemTypes: ["user_message"] },
+      );
+      const boundary = contextBoundaryOrdinal({ runs: projection.runs, turnItems: prompts });
       const from = Math.max(1, boundary);
+      const includedRunIds = projection.runs
+        .filter(
+          (source) =>
+            source.ordinal >= boundary &&
+            source.ordinal < run.ordinal &&
+            source.status !== "rolled_back",
+        )
+        .map((source) => source.id);
       const handoff = yield* contextHandoffService.prepareProviderHandoff({
         threadId: projection.thread.id,
         targetRunId: run.id,
@@ -486,17 +503,10 @@ export const prepareHandoffHistory = Effect.fnUntraced(function* ({
                 projection.thread,
               )
             : []),
-          ...history.filter((item) =>
-            item.runId === null
-              ? boundary === 0
-              : projection.runs.some(
-                  (source) =>
-                    source.id === item.runId &&
-                    source.ordinal >= boundary &&
-                    source.ordinal < run.ordinal &&
-                    source.status !== "rolled_back",
-                ),
-          ),
+          ...(yield* projectionStore.getTurnStartHistory(threadId, [
+            ...includedRunIds,
+            ...(boundary === 0 ? [null] : []),
+          ])),
         ],
         createdAt,
       });

@@ -75,6 +75,10 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
 import { MCP_APP_OUTPUT_KEY } from "@hobotnica/shared/mcpApp";
+import {
+  DEFAULT_HANDOFF_TOKEN_CAP,
+  HANDOFF_COMMAND_OUTPUT_CHARS,
+} from "@hobotnica/provider-core/server/handoffBudget";
 import { ProjectionStoreReadError, ProjectionStoreV2Error } from "./errors.ts";
 
 export type ProjectionRecoveryKind =
@@ -619,10 +623,29 @@ export interface ProjectionStoreV2Shape {
     > & { readonly hasConversation: boolean },
     ProjectionStoreV2Error
   >;
+  /**
+   * Only the items a handoff can render, compacted, with older tool rows left unread. `null`
+   * selects items without a run.
+   */
   readonly getTurnStartHistory: (
     threadId: ThreadId,
-    runIds?: ReadonlyArray<RunId>,
+    runIds?: ReadonlyArray<RunId | null>,
+  ) => Effect.Effect<ReadonlyArray<HandoffHistoryItem>, ProjectionStoreV2Error>;
+  /** Items of every type, compacted: fork visibility and digests need rows a handoff skips. */
+  readonly getHandoffItems: (
+    threadId: ThreadId,
+    runIds?: ReadonlyArray<RunId | null>,
   ) => Effect.Effect<ReadonlyArray<OrchestrationV2TurnItem>, ProjectionStoreV2Error>;
+  /** `getHandoffItems` with older tool rows left unread. */
+  readonly getBoundedHandoffItems: (
+    threadId: ThreadId,
+    runIds?: ReadonlyArray<RunId | null>,
+  ) => Effect.Effect<ReadonlyArray<HandoffHistoryItem>, ProjectionStoreV2Error>;
+  /** Adds up `cost` over complete items: a native session holds the full outputs a handoff cuts. */
+  readonly sumTurnStartHistory: (
+    threadId: ThreadId,
+    cost: (item: OrchestrationV2TurnItem) => number,
+  ) => Effect.Effect<number, ProjectionStoreV2Error>;
   readonly getThreadProjection: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2ThreadProjection, ProjectionStoreV2Error>;
@@ -1020,6 +1043,125 @@ export const shellIndexLineage = Effect.fnUntraced(function* (row: {
 });
 
 export const encodeIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
+export const encodeRowIdList = Schema.encodeSync(
+  Schema.fromJsonString(Schema.Array(Schema.Number)),
+);
+
+/** `unread` marks a tool row too old to fit in a handoff, so its payload was never loaded. */
+export type HandoffHistoryItem =
+  | OrchestrationV2TurnItem
+  | {
+      readonly id: TurnItemId;
+      readonly runId: RunId | null;
+      readonly ordinal: number;
+      readonly unread: true;
+    };
+
+/** The types `historicalMessage` renders. */
+export const HANDOFF_HISTORY_ITEM_TYPES = [
+  "user_message",
+  "assistant_message",
+  "command_execution",
+  "error",
+  "run_interrupt_result",
+  "file_change",
+  "proposed_plan",
+  "subagent",
+  "todo_list",
+  "compaction",
+  "dynamic_tool",
+] as const satisfies ReadonlyArray<OrchestrationV2TurnItem["type"]>;
+
+const HANDOFF_TOOL_ITEM_TYPES: ReadonlySet<string> = new Set([
+  "command_execution",
+  "dynamic_tool",
+  "file_change",
+] satisfies ReadonlyArray<(typeof HANDOFF_HISTORY_ITEM_TYPES)[number]>);
+
+// A handoff holds at most 64 KB and one item's header alone costs about 250 bytes, so the newest
+// rows of one tool type can already fill it.
+const HANDOFF_TOOL_ITEMS_READ = 256;
+
+/** The tool rows of `rows` (oldest first) that are too old to fit in a handoff. */
+export function toolRowsPastHandoff<Row extends { readonly type: string }>(
+  rows: ReadonlyArray<Row>,
+): ReadonlySet<Row> {
+  const past = new Set<Row>();
+  const read = new Map<string, number>();
+  for (const row of rows.toReversed()) {
+    if (!HANDOFF_TOOL_ITEM_TYPES.has(row.type)) continue;
+    const count = read.get(row.type) ?? 0;
+    if (count >= HANDOFF_TOOL_ITEMS_READ) past.add(row);
+    else read.set(row.type, count + 1);
+  }
+  return past;
+}
+
+// V8 slices keep the whole source string alive; a copy does not.
+const copyText = (text: string) => Buffer.from(text, "utf16le").toString("utf16le");
+
+const HANDOFF_COMMAND_INPUT_CHARS = 2_000;
+
+const limitCommandInput = (text: string) =>
+  text.length <= HANDOFF_COMMAND_INPUT_CHARS
+    ? text
+    : copyText(
+        `${text.slice(0, HANDOFF_COMMAND_INPUT_CHARS).replace(/[\uD800-\uDBFF]$/u, "")}\n[truncated]`,
+      );
+
+// Handoffs render these texts. One this long never fits whole at the default cap, and the
+// excerpt that replaces it keeps both ends, so only its middle can go early.
+const HANDOFF_SUBAGENT_TEXT_CHARS = DEFAULT_HANDOFF_TOKEN_CAP;
+
+const limitSubagentText = (text: string) => {
+  if (text.length <= HANDOFF_SUBAGENT_TEXT_CHARS) return text;
+  const half = HANDOFF_SUBAGENT_TEXT_CHARS / 2;
+  const head = text.slice(0, half).replace(/[\uD800-\uDBFF]$/u, "");
+  const tail = text.slice(-half).replace(/^[\uDC00-\uDFFF]/u, "");
+  return copyText(`${head}\n[Middle of subagent text omitted.]\n${tail}`);
+};
+
+/** Drops the bodies no handoff or digest renders and shortens the ones they do. */
+export function compactHandoffItem(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
+  switch (item.type) {
+    case "command_execution": {
+      // One extra unit lets limitCommandOutput still see that the output was cut.
+      const keep = HANDOFF_COMMAND_OUTPUT_CHARS + 1;
+      return {
+        ...item,
+        input: limitCommandInput(item.input),
+        title: item.title === null ? null : limitCommandInput(item.title),
+        ...(item.output !== undefined && item.output.length > keep
+          ? { output: copyText(item.output.slice(-keep)) }
+          : {}),
+      };
+    }
+    case "file_change": {
+      const { diffStr: _diff, oldStr: _old, newStr: _new, ...paths } = item;
+      return paths;
+    }
+    case "dynamic_tool": {
+      const { output: _output, ...tool } = item;
+      return { ...tool, input: null };
+    }
+    case "file_search":
+    case "web_search": {
+      const { results: _results, ...search } = item;
+      return search;
+    }
+    case "reasoning":
+      return { ...item, text: "" };
+    case "subagent":
+      return {
+        ...item,
+        prompt: limitSubagentText(item.prompt),
+        result: item.result === null ? null : limitSubagentText(item.result),
+        ...(item.progress === undefined ? {} : { progress: limitSubagentText(item.progress) }),
+      };
+    default:
+      return item;
+  }
+}
 
 // Empty filters still scan SQLite rows; short-circuit them, including turnItemTypes: [].
 export const matchesNothing = (...filters: ReadonlyArray<ReadonlyArray<unknown> | undefined>) =>

@@ -808,6 +808,7 @@ export const loadNativeThread = Effect.fnUntraced(function* ({
       // The native resume RPC can succeed while persisted input still rejects every turn.
       return (yield* projectionStore.getTurnStartHistory(threadId, [previous.id])).some(
         (item) =>
+          "type" in item &&
           item.type === "error" &&
           item.nodeId === previous.rootNodeId &&
           (item.failure.code === "invalid_encrypted_content" ||

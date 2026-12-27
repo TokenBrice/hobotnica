@@ -18,7 +18,7 @@ import * as Layer from "effect/Layer";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import { makeTestAppThread } from "@hobotnica/provider-testing/driverTest";
-import { ProjectionStoreThreadNotFoundError } from "./ProjectionStore.ts";
+import { type HandoffHistoryItem, ProjectionStoreThreadNotFoundError } from "./ProjectionStore.ts";
 import { turnItemFixture } from "./testkit/OrchestrationBuilders.ts";
 
 const layerTest = ContextHandoffService.layer.pipe(Layer.provide(IdAllocator.layer));
@@ -215,6 +215,37 @@ it.effect("caps command output and marks usage-limit resumes in a provider hando
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("counts unread tool rows as omitted and records how far they cover each run", () =>
+  Effect.gen(function* () {
+    const runId = RunId.make("run:long");
+    const service = yield* ContextHandoffService.ContextHandoffServiceV2;
+    const unread = (ordinal: number) => ({
+      id: TurnItemId.make(`unread:${ordinal}`),
+      runId,
+      ordinal,
+      unread: true as const,
+    });
+    const { history } = yield* service.prepareProviderHandoff({
+      threadId: clearSourceId,
+      targetRunId: RunId.make("run:target"),
+      transferId: null,
+      fromProviderThreadIds: [],
+      toProviderThreadId: ProviderThreadId.make("pt:target"),
+      fromProviderInstanceId: ProviderInstanceId.make("codex"),
+      toProviderInstanceId: ProviderInstanceId.make("claude"),
+      coveredRunOrdinals: { from: 1, to: 1 },
+      strategy: "full_thread_summary",
+      items: [clearUserItem("goal", clearSourceId, runId, "Fix it", 1), unread(2), unread(5)],
+      runs: [clearRun(runId, clearSourceId, 1)],
+      createdAt: clearNow,
+    });
+    assert.equal(history?.messages.length, 1);
+    assert.equal(history?.omittedItems, 2);
+    assert.deepEqual(history?.omittedItemIds, []);
+    assert.deepEqual(history?.omittedRuns, [{ runId, throughOrdinal: 5 }]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it("covers the run range of a very long delta", () => {
   const runs = [
     { id: RunId.make("run:long-delta-early"), ordinal: 2 },
@@ -251,6 +282,7 @@ it.effect("inherited history stops at a missing fork ancestor", () =>
     };
     const items = yield* ContextHandoffService.readInheritedHandoffItems(
       {
+        getBoundedHandoffItems: () => Effect.succeed([]),
         getForkSourceRunIds: () => Effect.succeed([]),
         getThreadRecords: (missing) =>
           Effect.fail(new ProjectionStoreThreadNotFoundError({ threadId: missing })),
@@ -325,7 +357,7 @@ function clearThread(
 /** Portable fork history of a source forked from an ancestor, through its last run. */
 const readClearFork = Effect.fn(function* (
   sourceRuns: ReadonlyArray<ReturnType<typeof clearRun>>,
-  sourceItems: ReadonlyArray<OrchestrationV2TurnItem>,
+  sourceItems: ReadonlyArray<HandoffHistoryItem>,
 ) {
   const sourceThread = clearThread(clearSourceId, {
     type: "run",
@@ -342,6 +374,12 @@ const readClearFork = Effect.fn(function* (
       Effect.succeed(
         threadId === clearSourceId ? [clearAncestorRunId] : sourceRuns.map((run) => run.id),
       ),
+    getBoundedHandoffItems: (threadId: ThreadId) =>
+      Effect.succeed(
+        threadId === clearAncestorId
+          ? [clearUserItem("anc", clearAncestorId, clearAncestorRunId, "ancestor history", 1)]
+          : sourceItems,
+      ),
     getThreadRecords: (threadId: ThreadId) =>
       Effect.succeed(
         (threadId === clearAncestorId
@@ -349,15 +387,11 @@ const readClearFork = Effect.fn(function* (
               thread: clearThread(clearAncestorId, null),
               runs: [clearRun(clearAncestorRunId, clearAncestorId, 1)],
               attempts: [],
-              turnItems: [
-                clearUserItem("anc", clearAncestorId, clearAncestorRunId, "ancestor history", 1),
-              ],
             }
           : {
               thread: sourceThread,
               runs: sourceRuns,
               attempts: [],
-              turnItems: sourceItems,
             }) as never,
       ),
   };
@@ -367,7 +401,9 @@ const readClearFork = Effect.fn(function* (
     sourceRuns.at(-1)!,
     fork,
   );
-  return items.map((item) => (item.type === "user_message" ? item.text : ""));
+  return items.map((item) =>
+    "unread" in item ? item.id : item.type === "user_message" ? item.text : "",
+  );
 });
 
 it.effect("portable fork history stops at /clear (freshContext) and drops ancestor history", () =>
@@ -378,10 +414,12 @@ it.effect("portable fork history stops at /clear (freshContext) and drops ancest
       [clearRun(before, clearSourceId, 1), clearRun(clear, clearSourceId, 2, true)],
       [
         clearUserItem("old", clearSourceId, before, "before clear", 1),
-        clearUserItem("new", clearSourceId, clear, "after clear", 2),
+        { id: TurnItemId.make("unread:before"), runId: before, ordinal: 2, unread: true },
+        clearUserItem("new", clearSourceId, clear, "after clear", 3),
+        { id: TurnItemId.make("unread:after"), runId: clear, ordinal: 4, unread: true },
       ],
     );
-    assert.deepEqual(texts, ["after clear"]);
+    assert.deepEqual(texts, ["after clear", "unread:after"]);
   }),
 );
 
