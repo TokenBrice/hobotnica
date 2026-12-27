@@ -1,4 +1,5 @@
 import {
+  isDelegatedAppThread,
   ModelSelection,
   OrchestrationV2AppThread,
   ProjectId,
@@ -176,6 +177,7 @@ export const layerFromProjectStore: Layer.Layer<
           runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
           interactionMode: input.thread.interactionMode,
           cwd,
+          ...(isDelegatedAppThread(input.thread) ? { subagent: true } : {}),
           ...(workspace === undefined || workspace.folders.length === 0 ? {} : { workspace }),
           ...(input.thread.workspaceAccess === undefined
             ? {}

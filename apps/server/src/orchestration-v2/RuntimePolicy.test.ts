@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
+  EnvironmentId,
   type ModelSelection,
   type OrchestrationV2AppThread,
   ProjectId,
@@ -200,6 +201,24 @@ it.layer(layerTest)("RuntimePolicyV2", (it) => {
 
       assert.deepEqual((yield* resolve(null)).workspace, trackedWorkspace);
       assert.notProperty(yield* resolve("/work"), "workspace");
+    }),
+  );
+
+  it.effect("identifies linked delegates independently of workspace access", () =>
+    Effect.gen(function* () {
+      const policy = yield* RuntimePolicy.RuntimePolicyV2;
+      const thread = makeThread({ now: yield* DateTime.now, worktreePath: null });
+      const delegatedFrom = {
+        environmentId: EnvironmentId.make("linked"),
+        threadId: ThreadId.make("remote-parent"),
+        title: "Parent",
+      };
+      const linked = yield* policy.resolve({
+        thread: { ...thread, delegatedFrom },
+        modelSelection,
+      });
+      assert.isTrue(linked.subagent);
+      assert.notProperty(yield* policy.resolve({ thread, modelSelection }), "subagent");
     }),
   );
 

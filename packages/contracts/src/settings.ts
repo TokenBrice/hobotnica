@@ -166,7 +166,7 @@ export const CodexSettings = Schema.Struct({
     Schema.Int.check(Schema.isBetween({ minimum: 100_000, maximum: 1_000_000 })).annotateKey({
       title: "Delegated task context window",
       description:
-        "Context window in tokens for delegate_task children, from 100,000 to 1,000,000. Omit to use Codex's config.",
+        "Raw Codex context window for delegated tasks, from 100,000 to 1,000,000 tokens. Omit for 500,000 usable tokens on GPT-6.3 Astra or the Codex default on other models.",
     }),
   ),
   maxConcurrentDelegatedSessions: makeMaxConcurrentDelegatedSessionsSetting(),

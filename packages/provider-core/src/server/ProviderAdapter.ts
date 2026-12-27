@@ -82,6 +82,8 @@ export const ProviderAdapterV2RuntimePolicy = Schema.Struct({
    */
   maxRuntimeMode: Schema.optional(RuntimeMode),
   workspace: Schema.optional(ProviderAdapterV2RuntimeWorkspace),
+  /** Includes tasks received from a linked environment, which have ordinary local thread IDs. */
+  subagent: Schema.optionalKey(Schema.Literal(true)),
   /** A delegated run that must not write its workspace; adapters may enforce it natively. */
   workspaceAccess: Schema.optionalKey(Schema.Literal("read_only")),
   workspaceContext: Schema.optionalKey(

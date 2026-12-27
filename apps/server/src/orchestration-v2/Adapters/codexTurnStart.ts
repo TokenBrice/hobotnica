@@ -1,6 +1,6 @@
 import { codexDefaultReasoningEffortOverride } from "../../provider/CodexProvider.ts";
 import { ThreadId } from "@hobotnica/contracts";
-import { getModelSelectionStringOptionValue } from "@hobotnica/shared/model";
+import { codexModelFamily, getModelSelectionStringOptionValue } from "@hobotnica/shared/model";
 import { MCP_DIRECT_SERVER_ID, MCP_SERVER_ID, THREAD_ID_ENV } from "@hobotnica/shared/mcpIdentity";
 import type { ModelSelection, RuntimeMode } from "@hobotnica/contracts";
 import * as CodexClient from "effect-codex-app-server/client";
@@ -13,6 +13,10 @@ import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as McpProviderSession from "@hobotnica/provider-core/server/mcpSession";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import { buildWorkspaceInstructions } from "@hobotnica/provider-core/server/runtimeInstructions";
+import {
+  turnScopedSelectionTransition,
+  type ProviderSelectionTransitionPlan,
+} from "@hobotnica/provider-core/server/selectionTransition";
 
 const decodeTurnApprovalPolicy = Schema.decodeUnknownEffect(
   Schema.Union([CodexSchema.V2TurnStartParams__AskForApproval, Schema.Null]),
@@ -225,19 +229,46 @@ export const CODEX_HOBOTNICA_DIRECT_MCP_SERVER = MCP_DIRECT_SERVER_ID;
 
 const CODEX_DIRECT_ONLY_HOBOTNICA_TOOLS = ["hobotnica_thread_wait", "delegate_task"];
 
-export function codexThreadRuntimeParams(input: {
+const usesAstraContextWindow = (model: string) => codexModelFamily(model) === "gpt-6.3-astra";
+
+export function codexSelectionTransition(
+  current: string,
+  target: string,
+): ProviderSelectionTransitionPlan {
+  // Codex ignores config on thread/resume while the native thread is still loaded.
+  return usesAstraContextWindow(current) !== usesAstraContextWindow(target)
+    ? { type: "restart_session" }
+    : turnScopedSelectionTransition();
+}
+
+interface CodexThreadRuntimeInput {
   readonly threadId: ThreadId | null;
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
   readonly stdioMcpServers?: ReadonlyArray<string>;
   readonly modelSelection?: { readonly model: string };
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
   readonly delegatedContextWindow?: number | undefined;
-}): {
+}
+
+function codexContextWindow(input: CodexThreadRuntimeInput): number | undefined {
+  if (input.threadId === null) return undefined;
+  const delegated = IdAllocator.isDelegatedTaskThread(input.threadId);
+  if (delegated && input.delegatedContextWindow !== undefined) return input.delegatedContextWindow;
+  if (!input.modelSelection || !usesAstraContextWindow(input.modelSelection.model))
+    return undefined;
+
+  // Astra reports floor(95% of model_context_window) to the context meter.
+  const usableTokens = delegated || input.runtimePolicy?.subagent ? 500_000 : 750_000;
+  return Math.ceil(usableTokens / 0.95);
+}
+
+export function codexThreadRuntimeParams(input: CodexThreadRuntimeInput): {
   readonly cwd?: string;
   readonly model?: string;
   readonly config: Readonly<Record<string, Schema.Json>>;
 } {
-  const { mcpSession, delegatedContextWindow } = input;
+  const { mcpSession } = input;
+  const contextWindow = codexContextWindow(input);
   const hobotnicaServer =
     mcpSession === undefined
       ? undefined
@@ -251,11 +282,7 @@ export function codexThreadRuntimeParams(input: {
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
     config: {
       ...CODEX_THREAD_CONFIG,
-      ...(delegatedContextWindow !== undefined &&
-      input.threadId !== null &&
-      IdAllocator.isDelegatedTaskThread(input.threadId)
-        ? { model_context_window: delegatedContextWindow }
-        : {}),
+      ...(contextWindow === undefined ? {} : { model_context_window: contextWindow }),
       // One app-server serves many threads, so the id goes in per-thread shell config, not its env.
       ...(input.threadId === null
         ? {}

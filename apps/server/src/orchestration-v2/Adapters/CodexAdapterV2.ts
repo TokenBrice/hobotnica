@@ -33,14 +33,13 @@ import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProvide
 import { ProviderAdapterDriverCreateError } from "@hobotnica/provider-core/server/adapterDriver";
 import type { ProviderDriverCreateInput } from "@hobotnica/provider-core/server/driver";
 import * as ProviderContinuationRequests from "@hobotnica/provider-core/server/ProviderContinuationRequests";
-import { turnScopedSelectionTransition } from "@hobotnica/provider-core/server/selectionTransition";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import {
   CODEX_DRIVER_KIND as CODEX_PROVIDER,
   CodexProviderCapabilitiesV2,
 } from "./codexIdentity.ts";
-import { codexThreadRuntimeParams } from "./codexTurnStart.ts";
+import { codexSelectionTransition, codexThreadRuntimeParams } from "./codexTurnStart.ts";
 import {
   toProtocolError,
   CodexAppServerClientFactory,
@@ -183,8 +182,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
     getCapabilities: Effect.fn("CodexAdapterV2.getCapabilities")(function () {
       return Effect.succeed(CodexProviderCapabilitiesV2);
     }),
-    planSelectionTransition: Effect.fn("CodexAdapterV2.planSelectionTransition")(function () {
-      return Effect.succeed(turnScopedSelectionTransition());
+    planSelectionTransition: Effect.fn("CodexAdapterV2.planSelectionTransition")(function ({
+      current,
+      target,
+    }) {
+      return Effect.succeed(codexSelectionTransition(current.model, target.model));
     }),
     openSession: Effect.fn("CodexAdapterV2.openSession")(
       function* (input) {
