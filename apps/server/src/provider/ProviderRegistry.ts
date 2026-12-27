@@ -74,6 +74,18 @@ export function workspaceSnapshotReady(
   );
 }
 
+interface WorkspaceRefreshInput {
+  readonly instanceId: ProviderInstanceId;
+  readonly cwd: string;
+  /** Directory the driver scans; the snapshot stays keyed by `cwd`. Defaults to `cwd`. */
+  readonly scanCwd?: string;
+  /** Resolve a missing worktree's fallback directory only if a scan is needed. */
+  readonly resolveScanCwd?: (cwd: string) => Effect.Effect<string>;
+  readonly fresh?: boolean;
+  /** Skip providers whose scan finds only skills and commands. */
+  readonly modelsOnly?: boolean;
+}
+
 export class ProviderRegistry extends Context.Service<
   ProviderRegistry,
   {
@@ -100,13 +112,9 @@ export class ProviderRegistry extends Context.Service<
       selectedInstanceId: ProviderInstanceId,
     ) => Effect.Effect<ReadonlyArray<ServerProvider>>;
 
-    readonly refreshWorkspaceSnapshot: (input: {
-      readonly instanceId: ProviderInstanceId;
-      readonly cwd: string;
-      /** Directory the driver scans; the snapshot stays keyed by `cwd`. Defaults to `cwd`. */
-      readonly scanCwd?: string;
-      readonly fresh?: boolean;
-    }) => Effect.Effect<ReadonlyArray<ServerProvider>>;
+    readonly refreshWorkspaceSnapshot: (
+      input: WorkspaceRefreshInput,
+    ) => Effect.Effect<ReadonlyArray<ServerProvider>>;
 
     /**
      * Modes the instance offers that cannot run in `scanCwd`, or null if its policy is unknown.
@@ -1233,14 +1241,12 @@ export const layer = Layer.effect(
         Effect.map(([, nextProviders]) => nextProviders),
       );
 
-    const refreshWorkspaceSnapshot = Effect.fn("refreshWorkspaceSnapshot")(function* (input: {
-      readonly instanceId: ProviderInstanceId;
-      readonly cwd: string;
-      readonly scanCwd?: string;
-      readonly fresh?: boolean;
-      // Set by an instance's own report that its workspace skills changed.
-      readonly rescan?: ProviderInstance;
-    }) {
+    const refreshWorkspaceSnapshot = Effect.fn("refreshWorkspaceSnapshot")(function* (
+      input: WorkspaceRefreshInput & {
+        // Set by an instance's own report that its workspace skills changed.
+        readonly rescan?: ProviderInstance;
+      },
+    ) {
       const workspaceSnapshotOf = (candidate: ServerProvider | undefined) =>
         candidate?.workspaceSnapshots?.find((s) => s.cwd === input.cwd);
       // What clients saw before the awaited scan, which may already have published the change.
@@ -1284,6 +1290,7 @@ export const layer = Layer.effect(
       const instance = yield* instanceRegistry.getInstance(input.instanceId);
       const snapshotForCwd = instance?.snapshotForCwd;
       if (!instance || !snapshotForCwd) return providers;
+      if (input.modelsOnly && !instance.listsWorkspaceModels) return providers;
       // A report never enrolls a cwd nobody requested, nor outlives the instance that made it.
       if (input.rescan && (input.rescan !== instance || (!runningScan && !scannedFrom))) {
         return providers;
@@ -1304,10 +1311,12 @@ export const layer = Layer.effect(
         : Effect.succeed(scannedFrom);
       const runScan = refreshMachineSnapshot.pipe(
         Effect.flatMap((scanBase) =>
-          Effect.map(snapshotForCwd(input.scanCwd ?? input.cwd), (scopedSnapshot) => ({
-            scanBase,
-            scopedSnapshot,
-          })),
+          Effect.gen(function* () {
+            const scanCwd = input.resolveScanCwd
+              ? yield* input.resolveScanCwd(input.cwd)
+              : (input.scanCwd ?? input.cwd);
+            return { scanBase, scopedSnapshot: yield* snapshotForCwd(scanCwd) };
+          }),
         ),
         // Scans fail on error; returned inventory remains valid even when provider health reports an error.
         Effect.flatMap(({ scanBase, scopedSnapshot }) =>

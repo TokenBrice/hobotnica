@@ -100,7 +100,10 @@ const withLivePresentation = (
       streamChanges: Stream.suspend(() => snapshot.streamChanges).pipe(Stream.map(restamp)),
     },
     ...(snapshotForCwd
-      ? { snapshotForCwd: (cwd: string) => snapshotForCwd(cwd).pipe(Effect.map(restamp)) }
+      ? {
+          listsWorkspaceModels: instance.listsWorkspaceModels === true,
+          snapshotForCwd: (cwd: string) => snapshotForCwd(cwd).pipe(Effect.map(restamp)),
+        }
       : {}),
   };
   const setPresentation = (entry: ProviderInstanceConfig) => {

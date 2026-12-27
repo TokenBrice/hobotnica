@@ -46,6 +46,8 @@ export interface ProviderInstance {
   readonly snapshotForCwd?: (
     cwd: string,
   ) => Effect.Effect<ProviderWorkspaceSnapshot, ProviderDriverError>;
+  /** Opt in when snapshotForCwd can return workspaceModels. */
+  readonly listsWorkspaceModels?: boolean;
   /**
    * Modes this instance offers that cannot run in `cwd`, or null if its policy is unknown.
    */

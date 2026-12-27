@@ -149,6 +149,7 @@ function makeProviderInstance(
       | "afterUpdate"
       | "enabled"
       | "invalidateCaches"
+      | "listsWorkspaceModels"
       | "snapshotForCwd"
       | "workspaceRescans"
       | "displayName"
@@ -2835,7 +2836,7 @@ it.layer(
       }),
     );
 
-    it.effect("scans scanCwd and keys the workspace snapshot by cwd", () =>
+    it.effect("scans scanCwd for skills only on a normal workspace refresh", () =>
       Effect.gen(function* () {
         const driver = ProviderDriverKind.make("codex");
         const instanceId = ProviderInstanceId.make("codex");
@@ -2886,6 +2887,19 @@ it.layer(
 
         yield* Effect.gen(function* () {
           const registry = yield* ProviderRegistry.ProviderRegistry;
+          let resolutions = 0;
+          const skipped = yield* registry.refreshWorkspaceSnapshot({
+            instanceId,
+            cwd: "/worktree",
+            modelsOnly: true,
+            resolveScanCwd: () => {
+              resolutions++;
+              return Effect.succeed("/project");
+            },
+          });
+          assert.equal(resolutions, 0);
+          assert.deepStrictEqual(yield* Ref.get(scannedDirectories), []);
+          assert.isUndefined(skipped[0]?.workspaceSnapshots?.[0]);
           const providers = yield* registry.refreshWorkspaceSnapshot({
             instanceId,
             cwd: "/worktree",
@@ -3031,12 +3045,19 @@ it.layer(
           slashCommandsPending: false,
           workspaceModelsPending: true,
         });
+        const scannedDirectories: Array<string> = [];
         const instance: ProviderInstance = makeProviderInstance(
           instanceId,
           driver,
           "opencode:instance:opencode",
           Ref.get(machineProvider),
-          { snapshotForCwd: () => Ref.get(scanResult) },
+          {
+            listsWorkspaceModels: true,
+            snapshotForCwd: (cwd) => {
+              scannedDirectories.push(cwd);
+              return Ref.get(scanResult);
+            },
+          },
         );
         const layerInstanceRegistry = layerStaticInstanceRegistry([instance]);
         const scope = yield* Scope.make();
@@ -3067,7 +3088,13 @@ it.layer(
 
           const workspaceModels = [machineModel, projectModel];
           yield* Ref.set(scanResult, { ...provider, slashCommandsPending: false, workspaceModels });
-          yield* registry.refreshWorkspaceSnapshot({ instanceId, cwd: "/project" });
+          yield* registry.refreshWorkspaceSnapshot({
+            instanceId,
+            cwd: "/project",
+            modelsOnly: true,
+            resolveScanCwd: () => Effect.succeed("/fallback"),
+          });
+          assert.deepEqual(scannedDirectories, ["/project", "/fallback"]);
           const recovered = yield* workspaceOf;
           assert.deepStrictEqual(recovered?.models, workspaceModels);
           assert.strictEqual(recovered?.modelsPending, undefined);

@@ -2520,6 +2520,9 @@ describe("OrchestratorMcpService provider resolution", () => {
           },
         ],
       };
+      const machine = { ...opencode, workspaceSnapshots: [] };
+      let current: ServerProvider = machine;
+      const directories: Array<string> = [];
       const commands: Array<unknown> = [];
       let child = childProjection;
       const task: SubagentInput = {
@@ -2564,12 +2567,20 @@ describe("OrchestratorMcpService provider resolution", () => {
         }),
         ServerSettings.layerTest(),
         Layer.mock(ProviderRegistry.ProviderRegistry)({
-          getProviders: Effect.succeed([opencode]),
-          refreshInstance: () => Effect.succeed([opencode]),
-          refreshWorkspaceSnapshot: () => Effect.succeed([opencode]),
+          getProviders: Effect.sync(() => [current]),
+          refreshInstance: () => Effect.succeed([machine]),
+          refreshWorkspaceSnapshot: (input) =>
+            Effect.sync(() => {
+              if (input.modelsOnly || input.scanCwd === workspaceRoot) current = opencode;
+              return [current];
+            }),
         }),
         adapterRegistryLayer([opencodeInstanceId]),
         Layer.mock(ProjectService.ProjectService)({
+          workspaceScanDirectory: (cwd) => {
+            directories.push(cwd);
+            return Effect.succeed(cwd);
+          },
           getById: () => Effect.succeedSome({ id: projectId, workspaceRoot, scripts: [] } as never),
         }),
         Layer.mock(SecretRequests.SecretRequests)({}),
@@ -2583,6 +2594,9 @@ describe("OrchestratorMcpService provider resolution", () => {
             ?.models.map((listed) => listed.id),
           [model],
         );
+        assert.deepEqual(directories, []);
+        // A missing model at delegation time still triggers the full workspace retry.
+        current = machine;
         const result = yield* service.delegateTask(scope, {
           task: "Review the change.",
           target: { providerInstanceId: opencodeInstanceId, model },
@@ -2590,6 +2604,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           clientRequestId: "folder-scoped-model",
         });
         assert.equal(result.model, model);
+        assert.deepEqual(directories, [workspaceRoot]);
         assert.deepEqual((commands[0] as { modelSelection: unknown }).modelSelection, {
           instanceId: opencodeInstanceId,
           model,

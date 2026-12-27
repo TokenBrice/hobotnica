@@ -798,10 +798,17 @@ export const makeTargets = (
               ),
           );
     if (cwd !== undefined && unscanned.length > 0) {
-      yield* Effect.forEach(unscanned, (provider) => scanWorkspace(provider.instanceId, cwd), {
-        concurrency: "unbounded",
-        discard: true,
-      });
+      yield* Effect.forEach(
+        unscanned,
+        ({ instanceId }) =>
+          providerRegistry.refreshWorkspaceSnapshot({
+            instanceId,
+            cwd,
+            modelsOnly: true,
+            resolveScanCwd: projects.workspaceScanDirectory,
+          }),
+        { concurrency: "unbounded", discard: true },
+      );
     }
     const providers = withWorkspaceModels(
       unscanned.length > 0 ? yield* loadProviders : machineProviders,
