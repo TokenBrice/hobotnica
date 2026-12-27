@@ -124,7 +124,7 @@ export const make = Effect.gen(function* () {
     // Keyed by thread: a newer completed run replaces the waiting timer.
     const timers = yield* FiberMap.make<ThreadId>();
     yield* forkParked(
-      Stream.runForEach(orchestrator.streamDomainEvents, (event) => {
+      Stream.runForEach(orchestrator.streamReactorEvents("lifecycle"), (event) => {
         if (event.type === "run.updated" && event.payload.status === "completed") {
           return FiberMap.run(
             timers,

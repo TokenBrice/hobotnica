@@ -50,7 +50,7 @@ it.effect("idle sweeps skip SQL until the next wake time or a relevant event", (
           }),
           Layer.mock(ThreadManagement.ThreadManagementService)({}),
           Layer.mock(Orchestrator.OrchestratorV2)({
-            streamDomainEvents: Stream.fromQueue(events),
+            streamReactorEvents: () => Stream.fromQueue(events),
           }),
           Layer.mock(ServerSettings.ServerSettingsService)({
             getSettings: Effect.succeed({
@@ -224,7 +224,7 @@ it.effect(
               streamChanges: Stream.fromQueue(snapshots),
             }),
             Layer.mock(Orchestrator.OrchestratorV2)({
-              streamDomainEvents: Stream.never,
+              streamReactorEvents: () => Stream.never,
               autoSwitchLimitRecovery: (candidate) =>
                 Clock.currentTimeMillis.pipe(
                   Effect.tap(() => Effect.sync(() => assert.isNull(candidate.usageLimitResetAt))),
@@ -303,7 +303,7 @@ it.effect("delivers a due timer continuation during the switch cooldown", () =>
               ),
           }),
           Layer.mock(Orchestrator.OrchestratorV2)({
-            streamDomainEvents: Stream.never,
+            streamReactorEvents: () => Stream.never,
             autoSwitchLimitRecovery: () => Effect.die("Switch cooldown is still active"),
           }),
           Layer.mock(ThreadManagement.ThreadManagementService)({

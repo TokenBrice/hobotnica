@@ -8,6 +8,7 @@ import {
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
+  type OrchestrationV2StoredEvent,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -16,6 +17,7 @@ import {
   RunAttemptId,
   RunId,
   ThreadId,
+  TurnItemId,
 } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -38,9 +40,11 @@ import * as ThreadViewers from "./ThreadViewers.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import {
   events as testEvents,
+  messageFixture,
   providerThreadFixture,
   runFixture,
   threadFixture,
+  turnItemFixture,
 } from "./testkit/OrchestrationBuilders.ts";
 
 const providerInstanceId = ProviderInstanceId.make("codex");
@@ -720,4 +724,163 @@ it.effect("applies what the provider load found and dropped to the stored roster
     yield* writeStarting("no-load", [task("ended-since")]);
     assert.deepEqual(yield* storedTaskIds, merged);
   }).pipe(Effect.provide(layerRosterTest)),
+);
+
+it.effect("streams reactors every event they read in commit order across replay and live", () =>
+  Effect.gen(function* () {
+    const eventSink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:reactor-stream");
+    const run = makeRun(
+      RunId.make("run:reactor-stream"),
+      threadId,
+      RunAttemptId.make("attempt:reactor-stream"),
+      "running",
+      now,
+    );
+    const message = (id: string) =>
+      testEvents.messageUpdated({
+        id: `event:reactor-stream:${id}`,
+        threadId,
+        occurredAt: now,
+        payload: messageFixture({
+          id: MessageId.make("message:reactor-stream"),
+          threadId,
+          role: "assistant",
+          text: id,
+          streaming: true,
+          createdAt: now,
+        }),
+      });
+    const nodeId = NodeId.make("node:reactor-stream");
+    const node = (id: string) =>
+      testEvents.nodeUpdated({
+        id: `event:reactor-stream:${id}`,
+        threadId,
+        nodeId,
+        occurredAt: now,
+        payload: {
+          id: nodeId,
+          threadId,
+          runId: null,
+          parentNodeId: null,
+          rootNodeId: nodeId,
+          kind: "tool_call",
+          status: "running",
+          countsForRun: false,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          runtimeRequestId: null,
+          checkpointScopeId: null,
+          startedAt: now,
+          completedAt: null,
+        },
+      });
+    const tool = (id: string) =>
+      testEvents.turnItemUpdated({
+        id: `event:reactor-stream:${id}`,
+        threadId,
+        occurredAt: now,
+        payload: turnItemFixture({
+          type: "dynamic_tool",
+          id: TurnItemId.make("item:reactor-stream"),
+          threadId,
+          runId: null,
+          nodeId: null,
+          ordinal: 1,
+          status: "running",
+          title: id,
+          toolName: "Tool",
+          input: {},
+          startedAt: now,
+          completedAt: null,
+          updatedAt: now,
+        }),
+      });
+    const [created] = yield* eventSink.write({
+      events: [
+        testEvents.threadCreated({
+          id: "event:reactor-stream:created",
+          occurredAt: now,
+          payload: makeThread(threadId, now),
+        }),
+      ],
+    });
+    const afterSequence = created!.sequence;
+    // A replay page holding only streaming progress must not end the catch-up.
+    const history = yield* eventSink.write({
+      events: [
+        ...Array.from({ length: 300 }, (_, index) =>
+          index % 2 === 0 ? message(`history:${index}`) : node(`history:${index}`),
+        ),
+        tool("history:tool"),
+        testEvents.runCreated({
+          id: "event:reactor-stream:history-run",
+          occurredAt: now,
+          payload: run,
+        }),
+      ],
+    });
+    // The singletons check that a skipped one-event batch is not delivered.
+    const liveBatches: ReadonlyArray<ReadonlyArray<OrchestrationV2DomainEvent>> = [
+      [
+        message("live:message"),
+        tool("live:tool"),
+        node("live:node"),
+        testEvents.runUpdated({
+          id: "event:reactor-stream:live-run",
+          occurredAt: now,
+          payload: { ...run, status: "completed", completedAt: now },
+        }),
+      ],
+      [message("live:singleton")],
+      [tool("live:tool-singleton")],
+      [
+        testEvents.runUpdated({
+          id: "event:reactor-stream:last-run",
+          occurredAt: now,
+          payload: { ...run, status: "completed", completedAt: now },
+        }),
+      ],
+    ];
+    const readTypes = {
+      withTurnItems: new Set(["run.created", "run.updated", "turn-item.updated"]),
+      lifecycle: new Set(["run.created", "run.updated"]),
+    };
+    const reads = (
+      reactor: EventSink.ReactorEventStream,
+      events: ReadonlyArray<OrchestrationV2StoredEvent>,
+    ) =>
+      events
+        .filter((stored) => readTypes[reactor].has(stored.event.type))
+        .map((stored) => stored.sequence);
+    // Drain each replay before writing, so every live event arrives through the subscription.
+    const readers = {
+      withTurnItems: yield* Stream.toPull(
+        eventSink.stream({ afterSequence, reactor: "withTurnItems" }),
+      ),
+      lifecycle: yield* Stream.toPull(eventSink.stream({ afterSequence, reactor: "lifecycle" })),
+    };
+    const take = Effect.fnUntraced(function* (
+      reactor: EventSink.ReactorEventStream,
+      count: number,
+    ) {
+      const sequences: Array<number> = [];
+      while (sequences.length < count) {
+        sequences.push(...(yield* readers[reactor]).map((stored) => stored.sequence));
+      }
+      return sequences;
+    });
+    for (const reactor of ["withTurnItems", "lifecycle"] as const) {
+      const expected = reads(reactor, history);
+      assert.deepEqual(yield* take(reactor, expected.length), expected);
+    }
+    const live: Array<OrchestrationV2StoredEvent> = [];
+    for (const events of liveBatches) live.push(...(yield* eventSink.write({ events })));
+    for (const reactor of ["withTurnItems", "lifecycle"] as const) {
+      const expected = reads(reactor, live);
+      assert.deepEqual(yield* take(reactor, expected.length), expected);
+    }
+  }).pipe(Effect.scoped, Effect.provide(layerRosterTest)),
 );

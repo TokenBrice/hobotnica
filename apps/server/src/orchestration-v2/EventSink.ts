@@ -303,6 +303,8 @@ export interface EventSinkV2Shape {
     readonly eventType?: OrchestrationV2DomainEvent["type"];
     /** Bound RPC subscribers; internal workers must not drop their subscription under load. */
     readonly bounded?: boolean;
+    /** Skips streaming progress that background reactors never read. */
+    readonly reactor?: ReactorEventStream;
   }) => Stream.Stream<OrchestrationV2StoredEvent, EventSinkV2Error>;
   readonly streamRunLedgerChanges: (threadId: ThreadId) => Stream.Stream<void>;
   /** Listeners enqueue work synchronously after commit, without a global event subscription. */
@@ -317,6 +319,17 @@ export interface EventSinkV2Shape {
     readonly commandId: CommandId;
   }) => Stream.Stream<OrchestrationV2StoredEvent, EventSinkV2Error>;
 }
+
+/**
+ * `withTurnItems` drops message and node streaming updates; `lifecycle` also drops
+ * turn-item updates. Both keep every other event in commit order.
+ */
+export type ReactorEventStream = "withTurnItems" | "lifecycle";
+
+const reactorReads = (reactor: ReactorEventStream, stored: OrchestrationV2StoredEvent) =>
+  stored.event.type !== "message.updated" &&
+  stored.event.type !== "node.updated" &&
+  (reactor === "withTurnItems" || stored.event.type !== "turn-item.updated");
 
 export class EventSinkV2 extends Context.Service<EventSinkV2, EventSinkV2Shape>()(
   "hobotnica/orchestration-v2/EventSink/EventSinkV2",
@@ -394,6 +407,10 @@ const layerBase: Layer.Layer<
     const projectStore = yield* ProjectStore.ProjectStoreV2;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
     const liveEvents = yield* PubSub.unbounded<OrchestrationV2StoredEvent>();
+    const liveReactorEvents = {
+      withTurnItems: yield* PubSub.unbounded<OrchestrationV2StoredEvent>(),
+      lifecycle: yield* PubSub.unbounded<OrchestrationV2StoredEvent>(),
+    } satisfies Record<ReactorEventStream, PubSub.PubSub<OrchestrationV2StoredEvent>>;
     const threadRoutes = makeThreadEventRoutes();
     const ledgerRoutes = makeThreadRoutes(PubSub.sliding<void>(1));
     const listeners = new Map<
@@ -439,6 +456,14 @@ const layerBase: Layer.Layer<
         ledgerChangedThreads: ReadonlySet<ThreadId>,
       ) {
         yield* PubSub.publishAll(liveEvents, events);
+        const withTurnItems = events.filter((stored) => reactorReads("withTurnItems", stored));
+        if (withTurnItems.length > 0) {
+          yield* PubSub.publishAll(liveReactorEvents.withTurnItems, withTurnItems);
+          const lifecycle = withTurnItems.filter((stored) => reactorReads("lifecycle", stored));
+          if (lifecycle.length > 0) {
+            yield* PubSub.publishAll(liveReactorEvents.lifecycle, lifecycle);
+          }
+        }
         for (const [type, pubsub] of liveEventsByType) {
           yield* PubSub.publishAll(
             pubsub,
@@ -1345,9 +1370,11 @@ const layerBase: Layer.Layer<
 
     const stream = (input?: Parameters<EventSinkV2Shape["stream"]>[0]) => {
       const afterSequence = input?.afterSequence ?? 0;
+      const reactor = input?.reactor;
       const matches = (stored: OrchestrationV2StoredEvent) =>
         (input?.threadId === undefined || stored.event.threadId === input.threadId) &&
-        (input?.eventType === undefined || stored.event.type === input.eventType);
+        (input?.eventType === undefined || stored.event.type === input.eventType) &&
+        (reactor === undefined || reactorReads(reactor, stored));
       const replay = (throughSequence: number) =>
         catchUp({
           afterSequence,
@@ -1357,7 +1384,7 @@ const layerBase: Layer.Layer<
         }).pipe(Stream.filter(matches));
       return Stream.unwrap(
         Effect.gen(function* () {
-          let pubsub = liveEvents;
+          let pubsub = reactor === undefined ? liveEvents : liveReactorEvents[reactor];
           const threadId = input?.threadId;
           if (threadId === undefined && input?.eventType !== undefined) {
             const existing = liveEventsByType.get(input.eventType);

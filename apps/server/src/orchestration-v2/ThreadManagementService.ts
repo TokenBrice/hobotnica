@@ -422,6 +422,7 @@ const orchestratorReads = [
   "streamRunLedgerChanges",
   "streamStoredEventsFrom",
   "streamDomainEvents",
+  "streamReactorEvents",
 ] as const;
 
 export interface ThreadManagementServiceShape extends Pick<

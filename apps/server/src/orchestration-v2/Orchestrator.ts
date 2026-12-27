@@ -51,7 +51,7 @@ import * as ProjectStore from "./ProjectStore.ts";
 import { CommandPolicyV2, isActiveRun } from "./CommandPolicy.ts";
 import { CommandReceiptStoreV2, type CommandReceiptV2 } from "./CommandReceiptStore.ts";
 import { ContextHandoffServiceV2, DELEGATED_FORK_EMPTY } from "./ContextHandoffService.ts";
-import { EventSinkV2 } from "./EventSink.ts";
+import { EventSinkV2, type ReactorEventStream } from "./EventSink.ts";
 import * as WaveCoordinator from "./WaveCoordinator.ts";
 import { withoutGuestAttribution } from "./guestAttribution.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -340,6 +340,10 @@ export interface OrchestratorV2Shape {
     readonly eventType?: OrchestrationV2DomainEvent["type"];
   }) => Stream.Stream<OrchestrationV2StoredEvent, OrchestratorV2Error>;
   readonly streamDomainEvents: Stream.Stream<OrchestrationV2DomainEvent, OrchestratorV2Error>;
+  /** `streamDomainEvents` for background reactors, without the streaming progress they skip. */
+  readonly streamReactorEvents: (
+    reactor: ReactorEventStream,
+  ) => Stream.Stream<OrchestrationV2DomainEvent, OrchestratorV2Error>;
 }
 
 /** How long automatic settlement waits for a queued turn to start. */
@@ -1687,6 +1691,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return { status: accepted ? "accepted" : "stale-offer" };
   });
 
+  // Start at the latest sequence; awareness and reactors need no historical replay.
+  const domainEventsFromLatest = (reactor?: ReactorEventStream) =>
+    Stream.unwrap(
+      eventSink
+        .latestSequence()
+        .pipe(
+          Effect.map((afterSequence) =>
+            eventSink.stream(
+              reactor === undefined ? { afterSequence } : { afterSequence, reactor },
+            ),
+          ),
+        ),
+    ).pipe(
+      Stream.map((stored) => stored.event),
+      Stream.mapError((cause) => new OrchestratorDomainEventStreamError({ cause })),
+    );
+
   return OrchestratorV2.of({
     getStoppingRestart: runControlContext.getStoppingRestart,
     resumeQueuedRun,
@@ -1974,20 +1995,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }),
         ),
       ),
-    // Start at the latest sequence; awareness needs no historical replay.
-    streamDomainEvents: Stream.unwrap(
-      eventSink
-        .latestSequence()
-        .pipe(Effect.map((latest) => eventSink.stream({ afterSequence: latest }))),
-    ).pipe(
-      Stream.map((stored) => stored.event),
-      Stream.mapError(
-        (cause) =>
-          new OrchestratorDomainEventStreamError({
-            cause,
-          }),
-      ),
-    ),
+    streamDomainEvents: domainEventsFromLatest(),
+    streamReactorEvents: domainEventsFromLatest,
   });
 });
 
