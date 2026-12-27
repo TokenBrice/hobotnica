@@ -89,6 +89,7 @@ export function makeClaudeQuery(ctx: ClaudeSessionContext) {
     appliedSessionTitles,
     sdkMessageLock,
     resultLedgerUsage,
+    resultSources,
     resultsReportingNewContextWindow,
     activeTurn,
     foregroundLaunchedSubagentTaskIds,
@@ -650,6 +651,7 @@ export function makeClaudeQuery(ctx: ClaudeSessionContext) {
               if (context.lastTurn !== null) ctx.ops.observeQuotaPolicy(context.lastTurn, context);
             }
             if (message.type === "result") {
+              resultSources.set(message, querySession);
               const ledger = claudeModelLedger(message.modelUsage);
               const growth = claudeLedgerDelta(context.modelLedger, ledger);
               if (growth !== undefined) resultLedgerUsage.set(message, growth);

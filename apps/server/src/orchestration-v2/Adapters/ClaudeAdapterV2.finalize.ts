@@ -392,6 +392,7 @@ export function makeClaudeTurnFinalization(ctx: ClaudeSessionContext) {
   const { idAllocator } = ctx.adapter;
   const {
     resultLedgerUsage,
+    resultSources,
     deliveredAppContext,
     queryContext,
     sessionSubagentsByTaskId,
@@ -602,10 +603,24 @@ export function makeClaudeTurnFinalization(ctx: ClaudeSessionContext) {
       }
     }
     const liveQuery = yield* Ref.get(queryContext);
+    // Agents and background tasks outlive a failed turn while the process that ran it stays open.
+    const processKeepsTasks =
+      input.status === "failed" &&
+      liveQuery !== null &&
+      !liveQuery.stopping &&
+      liveQuery.lastTurn === input.context;
+    // Agents do not outlive a stalled turn, whose process Hobotnica is closing, or a replayed
+    // failure from a process that has since exited.
+    const resultSource = input.result && resultSources.get(input.result);
+    const agentsContinue =
+      processKeepsTasks &&
+      requested.status === "failed" &&
+      (resultSource === undefined || resultSource === liveQuery.query);
     const runningChildThreadIds = new Set(
       [...(yield* Ref.get(sessionSubagentsByTaskId)).values()].flatMap((subagent) =>
         subagent.task.status === "running" &&
         (input.status === "completed" ||
+          agentsContinue ||
           (liveQuery !== null && subagent.task.runId !== input.context.input.runId)) &&
         liveQuery?.subagentsFromEarlierProcesses.has(subagent) !== true
           ? [subagent.childThreadId]
@@ -735,6 +750,9 @@ export function makeClaudeTurnFinalization(ctx: ClaudeSessionContext) {
                   retryStartedAt: providerRetry.startedAt,
                 }),
             threadDisposition,
+            ...(agentsContinue && runningChildThreadIds.size > 0
+              ? { childTurnsContinue: true as const }
+              : {}),
           }
         : {
             type: "turn.terminal",
@@ -785,12 +803,6 @@ export function makeClaudeTurnFinalization(ctx: ClaudeSessionContext) {
           const nativeThreadId =
             input.context.input.providerThread.nativeThreadRef?.nativeId ?? null;
           const liveQuery = yield* Ref.get(queryContext);
-          // Background tasks outlive a failed turn while the process that ran it stays open.
-          const processKeepsTasks =
-            input.status === "failed" &&
-            liveQuery !== null &&
-            !liveQuery.stopping &&
-            liveQuery.lastTurn === input.context;
           if (nativeThreadId !== null) {
             if (input.status !== "completed" && !processKeepsTasks) {
               // Stop cancels Claude's wakeup and an exited process loses it; a failed
@@ -879,7 +891,7 @@ export function makeClaudeTurnFinalization(ctx: ClaudeSessionContext) {
       current?.providerTurnId === input.context.providerTurnId ? null : current,
     );
     yield* ctx.ops.clearUnansweredRequestWatch(input.context);
-    if (input.status === "completed") {
+    if (input.status === "completed" || agentsContinue) {
       settledTurnByNativeThread.set(input.context.nativeThreadId, input.context);
     } else {
       settledTurnByNativeThread.delete(input.context.nativeThreadId);

@@ -849,6 +849,8 @@ export function* makeClaudeSessionState(
   const queryContext = yield* Ref.make<ClaudeLiveQueryContext | null>(null);
   // Wake buffers replay result frames, so ledger growth is measured once on arrival.
   const resultLedgerUsage = new WeakMap<SDKMessage, ClaudeLedgerUsage>();
+  // The process each result came from: a later turn can replay one from a process that has exited.
+  const resultSources = new WeakMap<SDKMessage, ClaudeAgentSdkQuerySession>();
   const resultsReportingNewContextWindow = new WeakSet<SDKMessage>();
   const openedNativeThreads = yield* Ref.make(new Set<string>());
   const pdfBudgets = new Map<string, ReturnType<typeof makeClaudeAttachmentBudget>>();
@@ -1001,6 +1003,7 @@ export function* makeClaudeSessionState(
     steeredTurns,
     queryContext,
     resultLedgerUsage,
+    resultSources,
     resultsReportingNewContextWindow,
     openedNativeThreads,
     pdfBudgets,

@@ -1115,6 +1115,90 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     }).pipe(provideAdapterTestServices),
   );
 
+  const startAgentTurn = Effect.fnUntraced(function* (
+    harness: Effect.Success<typeof makeWakeHarness>,
+    ordinal: number,
+  ) {
+    yield* harness.runtime.startTurn(
+      makeClaudeTestTurnInput({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        now: yield* DateTime.now,
+        attemptId: RunAttemptId.make(`attempt-claude-agent-after-failure-${ordinal}`),
+        text: "Start an agent.",
+        attachments: [],
+        providerTurnOrdinal: ordinal,
+      }),
+    );
+  });
+  const agentAfterFailure = { taskId: "agent-after-failure", toolUseId: "toolu-after-failure" };
+  const apiErrorResult = (uuid: string) =>
+    makeResultFrame({
+      uuid,
+      result: "API Error: 500",
+      isError: true,
+      apiErrorStatus: 500,
+      terminalReason: "api_error",
+    });
+
+  it.effect("shows a background agent's work after its turn fails, then releases the process", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      yield* startAgentTurn(harness, 1);
+      yield* harness.offerAndWait(
+        makeSubagentTaskStartedFrame({ ...agentAfterFailure, uuid: "agent-started" }),
+      );
+      yield* harness.offerAndWait(apiErrorResult("agent-turn-failed"));
+      const terminal = yield* Queue.take(harness.terminalReceipts);
+      assert.equal(terminal.status, "failed");
+      if (terminal.status === "failed") assert.isTrue(terminal.childTurnsContinue);
+
+      for (const frame of makeSubagentAssistantFrames({
+        parentToolUseId: agentAfterFailure.toolUseId,
+        uuid: "agent-still-working",
+        bashToolUseId: "toolu-agent-bash",
+      })) {
+        yield* harness.offerAndWait(frame);
+      }
+      const childThreadId = subagentRouting(harness.events, []).childThreadId;
+      yield* harness.until(() =>
+        harness.events.some(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.threadId === childThreadId &&
+            event.turnItem.type === "command_execution" &&
+            event.turnItem.status === "running",
+        ),
+      );
+
+      // The agent finishes inside a user turn, which never drains the wake buffer.
+      yield* startAgentTurn(harness, 2);
+      yield* harness.offerAndWait(
+        makeSubagentNotificationFrame({
+          ...agentAfterFailure,
+          summary: "Audit done.",
+          uuid: "agent-finished",
+        }),
+      );
+      yield* harness.offerAndWait(makeResultFrame({ uuid: "agent-turn-2", result: "Done." }));
+      assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "completed");
+      const agent = harness.events.findLast((event) => event.type === "subagent.updated");
+      assert.equal(agent?.type === "subagent.updated" && agent.subagent.status, "completed");
+      assert.isFalse(yield* harness.hasPendingBackgroundWork);
+    }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+
+  it.effect("does not keep agents running after a turn that failed without any", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      yield* startAgentTurn(harness, 1);
+      yield* harness.offerAndWait(apiErrorResult("no-agent-turn-failed"));
+      const terminal = yield* Queue.take(harness.terminalReceipts);
+      assert.equal(terminal.status, "failed");
+      assert.notProperty(terminal, "childTurnsContinue");
+    }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+
   // Claude reports a background subagent `completed` when its turn ends while
   // its own background shell still runs. When that shell finishes, Claude
   // resumes the subagent with a new task_started for the same task and launch
