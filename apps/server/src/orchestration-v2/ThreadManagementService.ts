@@ -55,8 +55,11 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
+import * as RcMap from "effect/RcMap";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as Struct from "effect/Struct";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -1059,6 +1062,48 @@ const make = Effect.gen(function* () {
     return { runId: run.id };
   });
 
+  const readDelegatedWorkRecords = (
+    input: Pick<ThreadManagementWaitInput, "projectId" | "threadId">,
+  ) =>
+    getProjectThreadRecords(input, ["runs", "messages", "subagents", "providerThreads"], {
+      messageRoles: ["user"],
+      monitorNotificationsOnly: true,
+    });
+  // One update rechecks every wait on a thread. Checks that queue behind a read share the next
+  // one. It starts after each of them asked, so it is as fresh as a read of their own.
+  const delegatedWorkReads = yield* RcMap.make({
+    lookup: (_thread: Pick<ThreadManagementWaitInput, "projectId" | "threadId">) =>
+      Effect.sync(() => ({
+        lock: Semaphore.makeUnsafe(1),
+        started: 0,
+        latest: undefined as
+          | {
+              readonly read: number;
+              readonly records: Effect.Success<ReturnType<typeof readDelegatedWorkRecords>>;
+            }
+          | undefined,
+      })),
+  });
+  // Runs per matching event and is already covered by the waitForThread span.
+  const readDelegatedWork = Effect.fnUntraced(function* (input: ThreadManagementWaitInput) {
+    const shared = yield* RcMap.get(delegatedWorkReads, {
+      projectId: input.projectId,
+      threadId: input.threadId,
+    });
+    const startedBefore = shared.started;
+    return yield* shared.lock.withPermit(
+      Effect.gen(function* () {
+        if (shared.latest === undefined || shared.latest.read <= startedBefore) {
+          // Lets the other checks that the same update woke queue behind this one.
+          yield* Effect.yieldNow;
+          const read = ++shared.started;
+          shared.latest = { read, records: yield* readDelegatedWorkRecords(input) };
+        }
+        return shared.latest.records;
+      }),
+    );
+  }, Effect.scoped);
+
   const waitForThread: ThreadManagementServiceShape["waitForThread"] = Effect.fn(
     "ThreadManagementService.waitForThread",
   )(function* (input) {
@@ -1087,6 +1132,12 @@ const make = Effect.gen(function* () {
     if (selectedRun === undefined) {
       return { threadId: input.threadId, run: null, timedOut: false };
     }
+    // A declined continuation emits no event. When one blocker settles, recheck
+    // all the work and subscribe to the next one.
+    const continuations = yield* Queue.sliding<OrchestrationV2Run>(1);
+    const watchContinuation = (run: OrchestrationV2Run) => {
+      Queue.offerUnsafe(continuations, run);
+    };
     // A restart cuts a run and continues it as a new run. Follow that chain,
     // so a cut run is not the answer while its continuation is pending.
     // Runs per matching event and is already covered by the waitForThread span.
@@ -1101,28 +1152,25 @@ const make = Effect.gen(function* () {
       const run = latestRestartContinuation(runs, current);
       const pending =
         isTerminalRunStatus(run.status) && (yield* orchestrator.restartContinuationPending(run));
+      if (pending) watchContinuation(run);
       const owesOutput =
         input.untilOutput === true &&
         run.status === "completed" &&
         run.outputSchema !== undefined &&
         (yield* owedOutputRun(input.threadId, runs).pipe(Effect.mapError(loadError)))?.id ===
           run.id;
-      return { run, pending, settled: isTerminalRunStatus(run.status) && !pending && !owesOutput };
+      return { run, settled: isTerminalRunStatus(run.status) && !pending && !owesOutput };
     });
     const untilDelegatedWorkSettled = input.untilDelegatedWorkSettled === true;
     const delegatedWorkResult = Effect.gen(function* () {
-      const records = yield* getProjectThreadRecords(
-        input,
-        ["runs", "messages", "subagents", "providerThreads"],
-        { messageRoles: ["user"], monitorNotificationsOnly: true },
-      );
+      const records = yield* readDelegatedWork(input);
       const progress = delegatedTaskProgress(records);
       const rolledBack =
         progress.resultRun === undefined &&
         records.runs.every((run) => isTerminalRunStatus(run.status));
       if (!rolledBack && progress.state !== "result_available") return undefined;
       const pending = yield* orchestrator
-        .delegatedTaskResultPending(input.threadId)
+        .delegatedTaskResultPending(input.threadId, undefined, watchContinuation)
         .pipe(Effect.mapError(loadError));
       return pending ? undefined : (progress.resultRun ?? latestRun(records));
     });
@@ -1145,8 +1193,6 @@ const make = Effect.gen(function* () {
     const initial = yield* evaluate(target.runs);
     if (initial.settled) return settledResult(initial);
 
-    // A declined continuation records no event, so its effect settling wakes
-    // the wait too.
     const wait = Stream.merge(
       Stream.mergeAll(
         (
@@ -1186,9 +1232,9 @@ const make = Effect.gen(function* () {
             stored.event.payload.restartContinuationOfRunId !== undefined,
         ),
       ),
-      initial.pending
-        ? Stream.fromEffect(orchestrator.awaitRestartContinuation(initial.run))
-        : Stream.empty,
+      Stream.fromQueue(continuations).pipe(
+        Stream.switchMap((run) => Stream.fromEffect(orchestrator.awaitRestartContinuation(run))),
+      ),
     ).pipe(
       Stream.mapEffect(() =>
         getProjectThreadRecords(input, ["runs"]).pipe(

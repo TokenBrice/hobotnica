@@ -650,7 +650,11 @@ export const makeDelegatedRecovery = Effect.fnUntraced(function* (ctx: Delegated
   });
 
   const delegatedTaskResultPending = Effect.fn("Orchestrator.delegatedTaskResultPending")(
-    function* (childThreadId: ThreadId, taskId?: NodeId) {
+    function* (
+      childThreadId: ThreadId,
+      taskId?: NodeId,
+      onPendingContinuation?: (run: OrchestrationV2Run) => void,
+    ) {
       if (yield* hasOutstandingDelegationBarrier(childThreadId)) return true;
       const records = yield* projectionStore.getThreadRecords(
         childThreadId,
@@ -682,7 +686,7 @@ export const makeDelegatedRecovery = Effect.fnUntraced(function* (ctx: Delegated
           delegatedTaskAwaitsWork(runs, child)
         )
           return true;
-        return yield* childAwaitsRestartContinuation(runs, run);
+        return yield* childAwaitsRestartContinuation(runs, run, undefined, onPendingContinuation);
       }
       const progress = delegatedTaskProgress(child);
       if (
@@ -693,9 +697,14 @@ export const makeDelegatedRecovery = Effect.fnUntraced(function* (ctx: Delegated
       )
         return false;
       if (progress.state !== "result_available" || progress.resultRun === undefined) return true;
-      return yield* childAwaitsRestartContinuation(child.runs, progress.resultRun);
+      return yield* childAwaitsRestartContinuation(
+        child.runs,
+        progress.resultRun,
+        undefined,
+        onPendingContinuation,
+      );
     },
-    (effect, childThreadId, _taskId?) =>
+    (effect, childThreadId, _taskId?, _onPendingContinuation?) =>
       effect.pipe(
         Effect.mapError(
           (cause) => new OrchestratorProjectionError({ threadId: childThreadId, cause }),

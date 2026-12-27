@@ -262,9 +262,20 @@ it.layer(layerTest)("delegated tasks across a server restart", (it) => {
       assert.equal(task(backgrounded.taskId)?.status, "running");
       assert.isNull(task(backgrounded.taskId)?.result ?? null);
       assert.equal(task(recut.taskId)?.status, "running");
-      assert.isTrue(yield* orchestrator.delegatedTaskResultPending(recut.childThreadId));
-      assert.isTrue(yield* orchestrator.delegatedTaskResultPending(resumed.childThreadId));
-      assert.isFalse(yield* orchestrator.delegatedTaskResultPending(stopped.childThreadId));
+      const blockers: Array<RunId> = [];
+      const watch = (run: { readonly id: RunId }) => blockers.push(run.id);
+      for (const [pending, seeded] of [
+        [true, recut],
+        [true, resumed],
+        [false, stopped],
+      ] as const) {
+        assert.equal(
+          yield* orchestrator.delegatedTaskResultPending(seeded.childThreadId, undefined, watch),
+          pending,
+        );
+      }
+      // The run whose continuation is undecided, not the earlier run it was itself continuing.
+      assert.deepEqual(blockers, [recutContinuationId, resumed.childRunId]);
       yield* orchestrator.recoverDelegatedTask(recut.childThreadId, {
         sourceRunId: recut.childRunId,
       });
