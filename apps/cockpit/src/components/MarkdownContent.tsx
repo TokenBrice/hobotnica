@@ -1207,6 +1207,13 @@ function renderSegment(
   );
 }
 
+// Native word selection stops at spaces, dots and hyphens, so a double-click takes the whole snippet.
+function selectInlineCode(event: MouseEvent<HTMLElement>) {
+  const code = (event.target as Element).closest("code");
+  if (code === null || code.closest("pre") !== null) return;
+  event.currentTarget.ownerDocument.getSelection()?.selectAllChildren(code);
+}
+
 function useStreamingMarkdown(source: string, scope: string | null) {
   const [frame, setFrame] = useState({ scope, text: source });
   const flush = useEffectEvent(() => setFrame({ scope, text: source }));
@@ -1383,6 +1390,7 @@ const MarkdownBody = memo(function MarkdownBody({
       data-streaming={streaming ? "true" : undefined}
       style={streamStyle}
       onClick={handleClick}
+      onDoubleClick={selectInlineCode}
     >
       {segments.map((segment) =>
         renderSegment(

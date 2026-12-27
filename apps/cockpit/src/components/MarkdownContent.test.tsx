@@ -43,6 +43,34 @@ async function flushAsyncRender(): Promise<void> {
   });
 }
 
+describe("MarkdownContent inline code", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  useCockpitTestRoot((view) => ({ container, root } = view));
+
+  it("selects the whole inline snippet on double-click and leaves prose and code blocks alone", async () => {
+    act(() =>
+      root.render(
+        <MarkdownContent markdown={"Run `vp test run --watch` now\n\n```text\nblock\n```"} />,
+      ),
+    );
+    await flushAsyncRender();
+    const selected = (selector: string) => {
+      document.getSelection()?.removeAllRanges();
+      act(() => {
+        container
+          .querySelector(selector)!
+          .dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      });
+      return document.getSelection()?.toString();
+    };
+    expect(selected("p code")).toBe("vp test run --watch");
+    expect(selected("p")).toBe("");
+    expect(selected("pre code")).toBe("");
+  });
+});
+
 describe("MarkdownContent XSS and link hardening", () => {
   let container: HTMLDivElement;
   let root: Root;
