@@ -211,6 +211,64 @@ const layerProjectServiceDependencies = Layer.mergeAll(
   Layer.provideMerge(layerNodePlatform),
 );
 
+it.effect.each(["scripts", "clear defaults", "delete"] as const)(
+  "merges a concurrent settings edit when a project command saves %s",
+  (operation) =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const entered = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const beforeWrite = Deferred.succeed(entered, undefined).pipe(
+        Effect.andThen(Deferred.await(release)),
+      );
+      const service = yield* ProjectService.make.pipe(
+        Effect.provideService(ServerSettings.ServerSettingsService, {
+          ...settings,
+          updateSettings: (patch) =>
+            beforeWrite.pipe(Effect.andThen(settings.updateSettings(patch))),
+          mutateSettings: (choose) =>
+            beforeWrite.pipe(Effect.andThen(settings.mutateSettings(choose))),
+        }),
+      );
+      const projectId = ProjectId.make("project:override-race");
+      yield* service.create({
+        commandId: CommandId.make("command:override-race:create"),
+        projectId,
+        title: "Overrides",
+        workspaceRoot: "/work/overrides",
+      });
+      const input = { projectId, commandId: CommandId.make("command:override-race:edit") };
+      const command =
+        operation === "delete"
+          ? service.delete(input)
+          : service.update({
+              ...input,
+              ...(operation === "scripts"
+                ? { scripts: [] }
+                : { defaultModelSelection: null, defaultThreadEnvMode: null }),
+            });
+      const pending = yield* command.pipe(Effect.forkChild);
+      yield* Deferred.await(entered);
+      const concurrent = {
+        defaultModelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+        defaultThreadEnvMode: "worktree" as const,
+        worktreeCleanup: { mode: "off" as const },
+      };
+      yield* settings.updateSettings({ projectSettingsOverrides: { [projectId]: concurrent } });
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(pending);
+      const expected = {
+        scripts: { ...concurrent, defaultProjectScripts: [] },
+        "clear defaults": { worktreeCleanup: concurrent.worktreeCleanup },
+        delete: { worktreeCleanup: concurrent.worktreeCleanup, providerInstances: {} },
+      };
+      assert.deepEqual(
+        (yield* settings.getSettings).projectSettingsOverrides[projectId],
+        expected[operation],
+      );
+    }).pipe(Effect.provide(layerProjectServiceDependencies)),
+);
+
 const waitForProject = Effect.fn("ProjectServiceTest.waitForProject")(function* (
   service: ProjectService.ProjectService["Service"],
   projectId: ProjectId,

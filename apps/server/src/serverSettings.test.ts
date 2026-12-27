@@ -1308,6 +1308,92 @@ it.layer(layerNodePlatform)("server settings", (it) => {
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect.each(["warm", "cold", "rollback", "cold rollback", "read first"] as const)(
+    "keeps the generator URL and key from one save during an overlapping read (%s)",
+    (scenario) =>
+      Effect.gen(function* () {
+        const settings = yield* ServerSettingsModule.ServerSettingsService;
+        const store = yield* ServerSecretStore.ServerSecretStore;
+        const id = ProviderInstanceId.make("openrouter");
+        const generator = (version: string) => ({
+          kind: "openaiCompatible" as const,
+          enabled: true,
+          baseUrl: `https://${version}.test/v1`,
+          apiKey: `${version}-key`,
+        });
+        const patch = (version: string) => ({ textGenerators: { [id]: generator(version) } });
+        yield* settings.updateSettings(patch("old"));
+
+        const entered = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const pause = Deferred.succeed(entered, undefined).pipe(
+          Effect.andThen(Deferred.await(release)),
+        );
+        const cold = scenario === "cold" || scenario === "cold rollback";
+        const rollback = scenario === "rollback" || scenario === "cold rollback";
+        let pauseRead = scenario === "read first";
+        const layerSettings = Layer.fresh(ServerSettingsModule.layer).pipe(
+          Layer.provide(
+            Layer.succeed(ServerSecretStore.ServerSecretStore, {
+              ...store,
+              get: (name) =>
+                Effect.suspend(() => {
+                  if (!pauseRead) return store.get(name);
+                  pauseRead = false;
+                  return pause.pipe(Effect.andThen(store.get(name)));
+                }),
+              set: (name, value) =>
+                store.set(name, value).pipe(
+                  Effect.tap(() => {
+                    if (scenario === "read first" || new TextDecoder().decode(value) !== "new-key")
+                      return Effect.void;
+                    if (!rollback) return pause;
+                    const failure = new ServerSecretStore.SecretStorePersistError({
+                      resource: name,
+                      cause: "Failed after replacing the key",
+                    });
+                    return pause.pipe(Effect.andThen(Effect.fail(failure)));
+                  }),
+                ),
+            }),
+          ),
+        );
+        yield* Effect.gen(function* () {
+          const service = yield* ServerSettingsModule.ServerSettingsService;
+          const read = service.getSettings.pipe(Effect.map((value) => value.textGenerators[id]));
+          const save = service.updateSettings(patch("new")).pipe(Effect.result);
+          if (scenario === "read first") {
+            const reader = yield* read.pipe(Effect.forkChild);
+            yield* Deferred.await(entered);
+            const result = yield* save;
+            yield* Deferred.succeed(release, undefined);
+            assert.equal(result._tag, "Success");
+            assert.deepInclude(yield* Fiber.join(reader), generator("new"));
+            return;
+          }
+          if (!cold) yield* read;
+          const writer = yield* save.pipe(Effect.forkChild);
+          yield* Deferred.await(entered);
+          const reader = yield* read.pipe(Effect.forkChild({ startImmediately: true }));
+          const during = cold ? undefined : yield* Fiber.join(reader);
+          yield* Deferred.succeed(release, undefined);
+          const result = yield* Fiber.join(writer);
+          assert.equal(result._tag, rollback ? "Failure" : "Success");
+          assert.deepInclude(
+            during ?? (yield* Fiber.join(reader)),
+            generator(cold && !rollback ? "new" : "old"),
+          );
+          const expected = generator(rollback ? "old" : "new");
+          assert.deepInclude(
+            yield* service.withSettingsSnapshot((value) =>
+              Effect.succeed(value.textGenerators[id]),
+            ),
+            expected,
+          );
+        }).pipe(Effect.provide(layerSettings));
+      }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+  );
+
   it.effect("reads settings secrets once per settings change", () => {
     let reads = 0;
     const layerSecret = Layer.effect(

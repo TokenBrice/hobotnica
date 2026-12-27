@@ -969,31 +969,34 @@ const make = Effect.gen(function* () {
 
   // Background sweeps read settings every few seconds; reading secret files each time is wasted.
   // Every secret write rewrites the settings file, so a new cached object implies fresh secrets.
-  // A read that overlaps a secret write may see files a rollback then restores, so it is not kept.
   let materialized: { readonly source: ServerSettings; readonly value: ServerSettings } | null =
     null;
+  // Odd from the first secret change through publication or rollback. Keep the previous
+  // snapshot available until the new settings and their secrets are visible together.
   let secretWriteGeneration = 0;
-  const invalidateMaterialized = Effect.sync(() => {
+  const bumpSecretWriteGeneration = Effect.sync(() => {
     secretWriteGeneration++;
-    materialized = null;
   });
-  const getMaterializedSettings = (sourceControl = false) =>
-    getSettingsFromCache.pipe(
-      Effect.flatMap(({ settings: source, legacyGitHubMigrationError }) => {
-        if (sourceControl && legacyGitHubMigrationError !== undefined)
-          return Effect.fail(legacyGitHubMigrationError);
-        if (materialized?.source === source) return Effect.succeed(materialized.value);
-        const generation = secretWriteGeneration;
-        return materializeSettingsSecrets(source).pipe(
-          Effect.map(toEffective),
-          Effect.tap((value) =>
-            Effect.sync(() => {
-              if (generation === secretWriteGeneration) materialized = { source, value };
-            }),
-          ),
-        );
-      }),
-    );
+  const getMaterializedSettings = Effect.fn("serverSettings.getMaterializedSettings")(function* (
+    sourceControl = false,
+  ): Effect.fn.Return<ServerSettings, ServerSettingsError> {
+    const generation = secretWriteGeneration;
+    const { settings: source, legacyGitHubMigrationError } = yield* getSettingsFromCache;
+    if (sourceControl && legacyGitHubMigrationError !== undefined)
+      return yield* legacyGitHubMigrationError;
+    if (materialized?.source === source) return materialized.value;
+    if (generation % 2 === 0 && generation === secretWriteGeneration) {
+      const result = yield* Effect.result(materializeSettingsSecrets(source));
+      if (generation === secretWriteGeneration) {
+        if (Result.isFailure(result)) return yield* result.failure;
+        materialized = { source, value: toEffective(result.success) };
+        return materialized.value;
+      }
+    }
+    // Under the permit the generation is always stable and even, so this retries at most once.
+    if (materialized !== null) return materialized.value;
+    return yield* writeSemaphore.withPermits(1)(getMaterializedSettings(sourceControl));
+  });
 
   type SecretChange = {
     readonly secretName: string;
@@ -1209,9 +1212,9 @@ const make = Effect.gen(function* () {
         const next = yield* normalizeServerSettings(persisted.settings);
         let committedRevision: string | undefined;
         let durabilityFailure: Cause.Cause<ServerSettingsError> | undefined;
-        const materializedNext = yield* Effect.uninterruptibleMask(() =>
+        const resolved = yield* Effect.uninterruptibleMask(() =>
           Effect.gen(function* () {
-            yield* invalidateMaterialized;
+            yield* bumpSecretWriteGeneration;
             const rollbackSecretChanges = yield* applySettingsSecretChanges(persisted.changes);
             const materializedExit = yield* Effect.exit(materializeSettingsSecrets(next));
             if (Exit.isFailure(materializedExit)) {
@@ -1243,13 +1246,15 @@ const make = Effect.gen(function* () {
               }
               durabilityFailure = writeExit.cause;
             }
-            return materializedExit.value;
-          }).pipe(Effect.ensuring(invalidateMaterialized)),
+            lastValid = { settings: next, legacyGitHubMigrationError: undefined };
+            yield* Cache.set(settingsCache, cacheKey, {
+              ...lastValid,
+              parseFailure: Option.none(),
+            });
+            materialized = { source: next, value: toEffective(materializedExit.value) };
+            return materialized.value;
+          }).pipe(Effect.ensuring(bumpSecretWriteGeneration)),
         );
-        lastValid = { settings: next, legacyGitHubMigrationError: undefined };
-        yield* Cache.set(settingsCache, cacheKey, { ...lastValid, parseFailure: Option.none() });
-        const resolved = toEffective(materializedNext);
-        materialized = { source: next, value: resolved };
         yield* emitChange(resolved);
         savedRevision = committedRevision;
         if (durabilityFailure !== undefined) return yield* Effect.failCause(durabilityFailure);

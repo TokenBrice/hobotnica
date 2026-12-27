@@ -465,12 +465,11 @@ export const make = Effect.gen(function* () {
     input.defaultThreadEnvMode === undefined &&
     input.autoPull === undefined
       ? Effect.void
-      : serverSettings.getSettings.pipe(
-          // A patch replaces the project's whole entry, so its other overrides are carried over.
-          Effect.flatMap(({ projectSettingsOverrides }) => {
-            const current = projectSettingsOverrides[projectId] ?? {};
+      : serverSettings
+          // The patch replaces a whole entry, so merge with the latest overrides under the writer lock.
+          .mutateSettings(({ projectSettingsOverrides }) => {
             const entry = {
-              ...current,
+              ...projectSettingsOverrides[projectId],
               ...(input.scripts === undefined ? {} : { defaultProjectScripts: input.scripts }),
               ...(input.defaultModelSelection == null
                 ? {}
@@ -483,20 +482,19 @@ export const make = Effect.gen(function* () {
             // A cleared project default inherits the machine's setting again.
             if (input.defaultModelSelection === null) delete entry.defaultModelSelection;
             if (input.defaultThreadEnvMode === null) delete entry.defaultThreadEnvMode;
-            return serverSettings.updateSettings({
-              projectSettingsOverrides: { [projectId]: entry },
-            });
-          }),
-          Effect.asVoid,
-          Effect.mapError(
-            (cause) =>
-              new ProjectOperationError({
-                operation: "dispatch-project-command",
-                projectId,
-                cause,
-              }),
-          ),
-        );
+            return { projectSettingsOverrides: { [projectId]: entry } };
+          })
+          .pipe(
+            Effect.asVoid,
+            Effect.mapError(
+              (cause) =>
+                new ProjectOperationError({
+                  operation: "dispatch-project-command",
+                  projectId,
+                  cause,
+                }),
+            ),
+          );
 
   const create: ProjectService["Service"]["create"] = Effect.fn("ProjectService.create")(
     function* (input) {
@@ -671,22 +669,21 @@ export const make = Effect.gen(function* () {
 
   // Best-effort cleanup releases disabled instances kept alive by overrides; crashes have no replay to revisit deletion.
   const clearProjectSettingsOverrides = (projectId: ProjectId) =>
-    serverSettings.getSettings.pipe(
-      Effect.flatMap(({ projectSettingsOverrides }) =>
-        serverSettings.updateSettings({
-          projectSettingsOverrides: {
-            [projectId]: deletedProjectOverridePatch(projectSettingsOverrides[projectId]),
-          },
-        }),
-      ),
-      Effect.asVoid,
-      Effect.catchCause((cause) =>
-        Effect.logWarning(
-          `Failed to clear settings overrides for deleted project ${projectId}.`,
-          cause,
+    serverSettings
+      .mutateSettings(({ projectSettingsOverrides }) => ({
+        projectSettingsOverrides: {
+          [projectId]: deletedProjectOverridePatch(projectSettingsOverrides[projectId]),
+        },
+      }))
+      .pipe(
+        Effect.asVoid,
+        Effect.catchCause((cause) =>
+          Effect.logWarning(
+            `Failed to clear settings overrides for deleted project ${projectId}.`,
+            cause,
+          ),
         ),
-      ),
-    );
+      );
 
   // Mirrors ManagedProjectFolders' scratch root, which depends on this service. Every client and
   // agent deletes through here, so the No project stays even before a client knows its root.
