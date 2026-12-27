@@ -424,10 +424,12 @@ const PullRequestReadHeader = {
   autoMergeEnabled: Schema.NullOr(Schema.Boolean),
   checks: Schema.Struct({
     passed: Schema.Int,
+    skipped: Schema.optionalKey(Schema.Int),
+    neutral: Schema.optionalKey(Schema.Int),
     pending: Schema.Int,
     failed: Schema.Array(Schema.String),
     incomplete: Schema.optional(Schema.Literal(true)).annotate({
-      description: "The host could not list some checks; checkRuns says which.",
+      description: "Some checks are unavailable.",
     }),
   }),
   reviewDecision: Schema.NullOr(PullRequestReviewDecision),
@@ -479,6 +481,7 @@ export const ReadPullRequestResult = Schema.Struct({
             ...ReadComment.fields,
             id: Schema.String,
             kind: PullRequestCommentKind,
+            fullTextCursor: Schema.optionalKey(Schema.String),
             path: Schema.NullOr(Schema.String),
             reviewState: Schema.NullOr(Schema.String),
           }),
@@ -572,7 +575,7 @@ const ReadPullRequestTool = Tool.make("pull_request_read", {
     includeResolved: Schema.optional(Schema.Boolean),
     includePassingChecks: Schema.optional(
       Schema.Boolean.annotate({
-        description: "Also list passing checkRuns.",
+        description: "Include success, skipped, neutral.",
       }),
     ),
     diffPath: Schema.optionalKey(TrimmedNonEmptyString),

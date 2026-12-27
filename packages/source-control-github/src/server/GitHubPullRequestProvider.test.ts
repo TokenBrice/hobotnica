@@ -614,7 +614,11 @@ it.effect.each(["approvals", "unfinished"] as const)(
       const failure = yield* Effect.flip(
         readWithActionsFailures({ approvals: null, unfinished: null, [read]: limited }),
       );
-      expect(failure).toMatchObject({ reason: "rate-limited", retryAt });
+      expect(failure).toMatchObject({
+        reason: "rate-limited",
+        retryAt,
+        detail: expect.stringContaining(`Retry at ${new Date(retryAt).toISOString()}`),
+      });
     }),
 );
 
@@ -1032,7 +1036,13 @@ describe("getChangeRequestActivity", () => {
   ])("fails rate-limited when the review-thread read hits a $name", ({ error }) =>
     readActivity.pipe(
       Effect.flip,
-      Effect.map((failure) => expect(failure).toMatchObject({ reason: "rate-limited", retryAt })),
+      Effect.map((failure) =>
+        expect(failure).toMatchObject({
+          reason: "rate-limited",
+          retryAt,
+          detail: expect.stringContaining(`Retry at ${new Date(retryAt).toISOString()}`),
+        }),
+      ),
       Effect.provide(failingThreadRead(error)),
     ),
   );

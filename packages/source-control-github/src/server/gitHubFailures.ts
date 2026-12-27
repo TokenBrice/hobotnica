@@ -25,7 +25,7 @@ export function gitHubFailure(error: GitHubRequestPolicy.GitHubApiError): Pick<
     case "SourceControlRateLimitPausedError":
       return {
         reason: "rate-limited",
-        detail: "GitHub API rate limit exceeded. Requests resume when the limit resets.",
+        detail: error.message,
         ...(error.retryAt === undefined ? {} : { retryAt: error.retryAt }),
       };
     case "GitHubApiNotFoundError":

@@ -793,6 +793,7 @@ describe("source control tools", () => {
         placeholder: true,
       },
       { name: "Docs", status: "skipped", description: null, url: null },
+      { name: "Review", status: "neutral", description: null, url: null },
     ],
   } as unknown as PullRequestDetail;
   const reviewThread = (id: string, isResolved: boolean) => ({
@@ -831,7 +832,14 @@ describe("source control tools", () => {
       expect(compact).toMatchObject({
         visibility: "private",
         headSha: "abc123",
-        checks: { passed: 2, pending: 1, failed: ["Lint", "E2E"], incomplete: true },
+        checks: {
+          passed: 1,
+          skipped: 1,
+          neutral: 1,
+          pending: 1,
+          failed: ["Lint", "E2E"],
+          incomplete: true,
+        },
         unresolvedThreads: null,
         reviewDecision: "approved",
         mergeCapabilities: { merge: true, squash: true, rebase: false },
@@ -893,7 +901,7 @@ describe("source control tools", () => {
         include: ["checks"],
         includePassingChecks: true,
       });
-      expect(every.checkRuns).toHaveLength(6);
+      expect(every.checkRuns).toHaveLength(7);
     }),
   );
 
@@ -978,6 +986,60 @@ describe("source control tools", () => {
         .call("pull_request_read", { cursor: "not-a-cursor" })
         .pipe(Effect.flip);
       expect(invalid._tag).toBe("PullRequestCursorInvalidError");
+    }),
+  );
+
+  it.effect("shortens only bot issue reports before paging and binds full text to its PR", () =>
+    Effect.gen(function* () {
+      const body = `Report <!-- hidden --><details><summary><img alt="Failed"> Tests</summary>${"🦑".repeat(10000)}</details>`;
+      const report = {
+        id: "1",
+        kind: "issue-comment" as const,
+        author: { login: "bot", name: null, avatarUrl: null, isBot: true },
+        body,
+        createdAt: "2026-11-01T00:00:00Z",
+        url: null,
+        path: null,
+        reviewState: null,
+      };
+      const human = `<details>${"x".repeat(400)}</details>`;
+      const harness = yield* makeHarness({
+        thread: branchThread,
+        pullRequests: {
+          detail: () => Effect.succeed(detail),
+          activity: () =>
+            Effect.succeed({
+              ...activity,
+              commentCount: 3,
+              comments: [
+                report,
+                { ...report, id: "2", body: human, author: null },
+                { ...report, id: "3", body: human, kind: "review" },
+              ],
+            }),
+        },
+      });
+      const page = yield* harness.call("pull_request_read", { include: ["comments"] });
+      const comments = page.conversation!.comments!;
+      expect(comments.map((c) => c.body)).toEqual([
+        expect.stringContaining("Failed Tests"),
+        human,
+        human,
+      ]);
+      expect(comments[0]!.body).not.toContain("hidden");
+      const cursor = comments[0]!.fullTextCursor!;
+      expect(cursor).toBeTruthy();
+      expect(
+        yield* Effect.flip(harness.call("pull_request_read", { number: 43, cursor })),
+      ).toMatchObject({ _tag: "PullRequestCursorInvalidError" });
+      const first = yield* harness.call("pull_request_read", { cursor });
+      const second = yield* harness.call("pull_request_read", {
+        cursor: first.conversation!.nextCursor!,
+      });
+      expect(first.conversation!.comments![0]!.body + second.conversation!.comments![0]!.body).toBe(
+        body,
+      );
+      expect(second.conversation!.nextCursor).toBeNull();
     }),
   );
 

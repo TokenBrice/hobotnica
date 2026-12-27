@@ -12,7 +12,9 @@ import {
 import type {
   ProviderChangeRequest,
   ProviderListCursor,
+  PullRequestProviderError,
 } from "@hobotnica/source-control-core/server/PullRequestProvider";
+import * as SourceControlRateLimit from "@hobotnica/source-control-core/server/SourceControlRateLimit";
 import { observeRead } from "./PullRequestCache.ts";
 import {
   REPOSITORY_CONCURRENCY,
@@ -29,6 +31,18 @@ import {
 
 // Providers request one extra row; 99 stays within GitHub/GitLab's 100-row API limit.
 const DEFAULT_REPOSITORY_LIST_LIMIT = 99;
+
+function repositoryReadError(
+  repository: string,
+  error: PullRequestProviderError | null | undefined,
+): string {
+  if (error?.reason === "rate-limited" && error.retryAt !== undefined) {
+    return `Reads of ${repository} are paused due to a rate limit. ${SourceControlRateLimit.retryHint(error.retryAt)}`;
+  }
+  return error?.accessHint === undefined
+    ? `${repository} could not be read.`
+    : `${repository} could not be read. ${error.accessHint}`;
+}
 
 interface RepositoryBatch {
   readonly key: string;
@@ -216,10 +230,13 @@ export const makePullRequestListing = (
     const readable = selected.filter(({ host }) => viewers[host] !== undefined);
     const unreadable = selected
       .filter(({ host }) => viewers[host] === undefined)
-      .map(({ project, repository }) => ({
+      .map(({ project, repository, host }) => ({
         projectId: project.id,
         projectTitle: project.title,
-        message: `${repository} could not be read.`,
+        message: repositoryReadError(
+          repository,
+          viewerResults.find((result) => result.host === host)?.error,
+        ),
       }));
     if (readable.length === 0) {
       const listResult: PullRequestListResult = {
@@ -317,10 +334,7 @@ export const makePullRequestListing = (
                   {
                     projectId: project.project.id,
                     projectTitle: project.project.title,
-                    message:
-                      error.accessHint === undefined
-                        ? `${project.repository} could not be read.`
-                        : `${project.repository} could not be read. ${error.accessHint}`,
+                    message: repositoryReadError(project.repository, error),
                   },
                 ],
                 truncated: false,

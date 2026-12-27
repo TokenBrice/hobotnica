@@ -76,7 +76,7 @@ export class GitHubApiRateLimitError extends Schema.TaggedError<GitHubApiRateLim
   },
 ) {
   override get message(): string {
-    return "GitHub API rate limit exceeded.";
+    return `GitHub API rate limit exceeded. ${this.retryAt === undefined ? "Retry later." : SourceControlRateLimit.retryHint(this.retryAt)}`;
   }
 }
 

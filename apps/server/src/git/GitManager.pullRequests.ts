@@ -15,6 +15,7 @@ import {
   resolveProjectSettings,
 } from "@hobotnica/shared/projectSettings";
 import type * as SourceControlProvider from "@hobotnica/source-control-core/server/SourceControlProvider";
+import * as SourceControlRateLimit from "@hobotnica/source-control-core/server/SourceControlRateLimit";
 import { UNKNOWN_SOURCE_CONTROL_CLIENT } from "@hobotnica/source-control-core/shared/definition";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -525,23 +526,28 @@ export function makePullRequests({ ctx, ops }: GitManagerSession) {
 
   const createPullRequest: GitManager["Service"]["createPullRequest"] = Effect.fn(
     "GitManager.createPullRequest",
-  )(function* (input) {
-    const opening =
-      input.private === true ? refusePrivatePullRequest(input.cwd) : pushAndOpenPullRequest(input);
-    const result = yield* input.pushHooks === undefined
-      ? opening
-      : opening.pipe(
-          Effect.provideService(
-            GitVcsDriver.RepositoryHooks,
-            input.pushHooks === "off"
-              ? { _tag: "none" }
-              : { _tag: "approved-push", digest: input.pushHooks.approvedDigest },
-          ),
-        );
-    if (input.draft !== true) return result;
-    const notDrafted = yield* draftOpened(input, result);
-    return notDrafted === undefined ? result : { ...result, notDrafted };
-  });
+  )(
+    function* (input) {
+      const opening =
+        input.private === true
+          ? refusePrivatePullRequest(input.cwd)
+          : pushAndOpenPullRequest(input);
+      const result = yield* input.pushHooks === undefined
+        ? opening
+        : opening.pipe(
+            Effect.provideService(
+              GitVcsDriver.RepositoryHooks,
+              input.pushHooks === "off"
+                ? { _tag: "none" }
+                : { _tag: "approved-push", digest: input.pushHooks.approvedDigest },
+            ),
+          );
+      if (input.draft !== true) return result;
+      const notDrafted = yield* draftOpened(input, result);
+      return notDrafted === undefined ? result : { ...result, notDrafted };
+    },
+    Effect.provideService(SourceControlRateLimit.Interactive, true),
+  );
 
   const draftOpened = Effect.fn("GitManager.draftOpened")(
     function* (

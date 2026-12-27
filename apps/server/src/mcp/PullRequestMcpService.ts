@@ -26,6 +26,7 @@ import * as Base64Url from "effect/encoding/Base64Url";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { shortenStatusComment } from "./toolkits/pullRequests/shortenStatusComment.ts";
 import * as GitManager from "../git/GitManager.ts";
 import { beginAgentPullRequestEnd } from "../orchestration-v2/pullRequestWatch.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -120,6 +121,7 @@ const fingerprintDiff = (
 
 const ReadCursor = Schema.Union([
   Schema.Struct({ diff: DiffCursor }),
+  Schema.Struct({ fullComment: Schema.String, targetKey: Schema.String, offset: NonNegativeInt }),
   // Null marks a list the read did not ask for.
   Schema.Struct({
     threads: Schema.NullOr(NonNegativeInt),
@@ -179,11 +181,15 @@ const itemBytes = (item: unknown) => Buffer.byteLength(JSON.stringify(item)) + 1
 const CUT_BODY_NOTE = "\n[Cut: this comment is longer than one page.]";
 
 /** The item with its body cut to fit `room`, for a comment too long for a page of its own. */
-function cutToRoom<Item extends { readonly body: string }>(item: Item, room: number): Item {
+function cutToRoom<Item extends { readonly body: string }>(
+  item: Item,
+  room: number,
+  suffix = CUT_BODY_NOTE,
+): Item {
   if (itemBytes(item) <= room) return item;
   const cut = (length: number): Item => ({
     ...item,
-    body: item.body.slice(0, length).replace(/[\uD800-\uDBFF]$/u, "") + CUT_BODY_NOTE,
+    body: item.body.slice(0, length).replace(/[\uD800-\uDBFF]$/u, "") + suffix,
   });
   let fits = 0;
   let over = item.body.length;
@@ -201,12 +207,61 @@ const readCommentOf = (comment: PullRequestReviewThread["comments"][number]) => 
   createdAt: comment.createdAt,
 });
 
+function conversationComment(
+  item: PullRequestActivity["comments"][number],
+  targetKey: string,
+  offset?: number,
+): ConversationComment {
+  const body =
+    offset !== undefined
+      ? item.body.slice(offset)
+      : item.kind === "issue-comment" && item.author?.isBot === true
+        ? shortenStatusComment(item.body)
+        : item.body;
+  return {
+    ...readCommentOf(item),
+    id: item.id,
+    kind: item.kind,
+    path: item.path,
+    reviewState: item.reviewState,
+    body,
+    ...(offset === undefined && body !== item.body
+      ? { fullTextCursor: readCursors.encode({ fullComment: item.id, targetKey, offset: 0 }) }
+      : {}),
+  };
+}
+
+const fullCommentPage = Effect.fnUntraced(function* (
+  comments: PullRequestActivity["comments"],
+  request: Extract<ReadCursor, { readonly fullComment: string }>,
+) {
+  const item = comments.find(
+    (entry) => entry.kind === "issue-comment" && entry.id === request.fullComment,
+  );
+  if (!item || request.offset >= item.body.length)
+    return yield* new PullRequestCursorInvalidError({});
+  const part = cutToRoom(
+    conversationComment(item, request.targetKey, request.offset),
+    CONVERSATION_PAGE_BYTES,
+    "",
+  );
+  if (!part.body.length) return yield* new PullRequestCursorInvalidError({});
+  const offset = request.offset + part.body.length;
+  return {
+    threads: [],
+    comments: [part],
+    next: offset < item.body.length ? { ...request, offset } : null,
+  };
+});
+
 const passes = (check: PullRequestCheck) =>
   check.placeholder !== true &&
   (check.status === "success" || check.status === "skipped" || check.status === "neutral");
 
 function checksSummary(checks: ReadonlyArray<PullRequestCheck>) {
   let passed = 0;
+  let skipped = 0;
+  let neutral = 0;
   let pending = 0;
   let incomplete = false;
   const failed: Array<string> = [];
@@ -214,9 +269,18 @@ function checksSummary(checks: ReadonlyArray<PullRequestCheck>) {
     if (check.placeholder === true) incomplete = true;
     else if (check.status === "failure" || check.status === "cancelled") failed.push(check.name);
     else if (check.status === "pending" || check.status === "action-required") pending += 1;
-    else passed += 1;
+    else if (check.status === "success") passed += 1;
+    else if (check.status === "skipped") skipped += 1;
+    else if (check.status === "neutral") neutral += 1;
   }
-  return { passed, pending, failed, ...(incomplete ? { incomplete: true as const } : {}) };
+  return {
+    passed,
+    pending,
+    failed,
+    ...(skipped ? { skipped } : {}),
+    ...(neutral ? { neutral } : {}),
+    ...(incomplete ? { incomplete: true as const } : {}),
+  };
 }
 
 function entryOf(
@@ -771,6 +835,7 @@ const make = Effect.gen(function* () {
   const conversationPage = Effect.fn("PullRequestsToolkit.conversationPage")(function* (
     ref: PullRequestRef,
     activity: PullRequestActivity,
+    targetKey: string,
     start: {
       readonly threads: number | null;
       readonly comments: number | null;
@@ -837,14 +902,7 @@ const make = Effect.gen(function* () {
     const threadsDone = thread === null || thread === reviewThreads.length;
     const commentsEnd = threadsDone ? comments.length : 0;
     while (comment !== null && comment < commentsEnd) {
-      const item = comments[comment]!;
-      const read: ConversationComment = {
-        ...readCommentOf(item),
-        id: item.id,
-        kind: item.kind,
-        path: item.path,
-        reviewState: item.reviewState,
-      };
+      const read = conversationComment(comments[comment]!, targetKey);
       const pageIsEmpty = pageThreads.length + pageComments.length === 0;
       const fitted = pageIsEmpty ? cutToRoom(read, room) : read;
       const bytes = itemBytes(fitted);
@@ -886,7 +944,11 @@ const make = Effect.gen(function* () {
       repository: ref.repository,
       number: ref.number,
     });
-    if (diffCursor !== undefined && diffCursor.targetKey !== targetKey) {
+    const full = cursor !== undefined && "fullComment" in cursor ? cursor : undefined;
+    if (
+      (diffCursor !== undefined && diffCursor.targetKey !== targetKey) ||
+      (full !== undefined && full.targetKey !== targetKey)
+    ) {
       return yield* new PullRequestCursorInvalidError({});
     }
     const wantsDiff = wants("diff") || wants("files");
@@ -950,14 +1012,17 @@ const make = Effect.gen(function* () {
     const page =
       activity === null
         ? undefined
-        : yield* conversationPage(
-            ref,
-            activity,
-            cursor !== undefined && "threads" in cursor
-              ? cursor
-              : { threads: wantsThreads ? 0 : null, comments: wantsComments ? 0 : null },
-            includeResolved,
-          );
+        : full !== undefined
+          ? yield* fullCommentPage(activity.comments, full)
+          : yield* conversationPage(
+              ref,
+              activity,
+              targetKey,
+              cursor !== undefined && "threads" in cursor
+                ? cursor
+                : { threads: wantsThreads ? 0 : null, comments: wantsComments ? 0 : null },
+              includeResolved,
+            );
     const headSha = detail.headSha ?? null;
     const baseSha = detail.baseSha ?? null;
     let pageDiff: ReadPullRequestResult["diff"];
@@ -1368,10 +1433,12 @@ const make = Effect.gen(function* () {
                   ...(cursor.diff.includeDiff ? ["diff" as const] : []),
                   ...(cursor.diff.includeFiles ? ["files" as const] : []),
                 ]
-              : [
-                  ...(cursor.threads === null ? [] : (["threads"] as const)),
-                  ...(cursor.comments === null ? [] : (["comments"] as const)),
-                ];
+              : "fullComment" in cursor
+                ? ["comments"]
+                : [
+                    ...(cursor.threads === null ? [] : (["threads"] as const)),
+                    ...(cursor.comments === null ? [] : (["comments"] as const)),
+                  ];
         const includeResolved =
           cursor !== undefined && "includeResolved" in cursor
             ? cursor.includeResolved
