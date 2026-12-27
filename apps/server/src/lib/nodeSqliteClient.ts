@@ -198,6 +198,42 @@ const hasLargeBinding = (params: ReadonlyArray<unknown>): boolean => {
 // A reader refuses a database outside WAL mode with this code; retrying cannot change that.
 const NOT_WAL = "ERR_SQLITE_NOT_WAL";
 
+// Settings that belong to a connection, so a replacement writer needs them again. Values stored in
+// the file (journal_mode, user_version) and pragmas that run a command must not be replayed.
+const connectionSettings = [
+  "analysis_limit",
+  "automatic_index",
+  "busy_timeout",
+  "cache_size",
+  "cache_spill",
+  "case_sensitive_like",
+  "cell_size_check",
+  "checkpoint_fullfsync",
+  "foreign_keys",
+  "fullfsync",
+  "ignore_check_constraints",
+  "journal_size_limit",
+  "legacy_alter_table",
+  "locking_mode",
+  "max_page_count",
+  "mmap_size",
+  "query_only",
+  "read_uncommitted",
+  "recursive_triggers",
+  "reverse_unordered_selects",
+  "secure_delete",
+  "synchronous",
+  "temp_store",
+  "threads",
+  "trusted_schema",
+  "wal_autocheckpoint",
+  "writable_schema",
+];
+const settingPragma = new RegExp(
+  `^\\s*PRAGMA\\s+((?:\\w+\\s*\\.\\s*)?(?:${connectionSettings.join("|")}))\\s*[=(]`,
+  "i",
+);
+
 // Keep the worker source inline so the bundle needs no separate worker file.
 const workerSource = `
 const { parentPort, workerData } = require("node:worker_threads");
@@ -216,6 +252,7 @@ try {
     allowExtension: workerData.allowExtension,
   });
   next.exec("PRAGMA busy_timeout = 5000;");
+  for (const setting of workerData.settings) next.prepare(setting).all();
   // Reads the header, so a file that is not a database fails here rather than on first use.
   const mode = String(next.prepare("PRAGMA journal_mode").get().journal_mode).toLowerCase();
   // Without WAL a reader's shared lock blocks the writer's commits, so refuse.
@@ -227,18 +264,23 @@ try {
 } catch (error) {
   parentPort.postMessage({ type: "unavailable", ...describe(error) });
 }
+const reportSetting = (entry, sql) => {
+  entry.setting ??= ${settingPragma}.exec(sql)?.[1].toLowerCase() ?? "";
+  if (entry.setting === "") return;
+  // SQLite silently ignores this one inside a transaction, so report the value in effect.
+  const applied = entry.setting.endsWith("foreign_keys")
+    ? "PRAGMA foreign_keys = " + db.prepare("PRAGMA foreign_keys").get().foreign_keys
+    : sql;
+  parentPort.postMessage({ type: "setting", name: entry.setting, sql: applied });
+};
 const statements = new Map();
 const prepare = (sql, cached) => {
-  if (!cached) return db.prepare(sql);
-  let statement = statements.get(sql);
-  if (statement === undefined) {
-    statement = db.prepare(sql);
-    if (statements.size >= workerData.prepareCacheSize) statements.delete(statements.keys().next().value);
-  } else {
-    statements.delete(sql);
-  }
-  statements.set(sql, statement);
-  return statement;
+  if (!cached) return { statement: db.prepare(sql) };
+  const entry = statements.get(sql) ?? { statement: db.prepare(sql) };
+  statements.delete(sql);
+  if (statements.size >= workerData.prepareCacheSize) statements.delete(statements.keys().next().value);
+  statements.set(sql, entry);
+  return entry;
 };
 parentPort.on("message", (request) => {
   if (request.type === "close") {
@@ -257,7 +299,8 @@ parentPort.on("message", (request) => {
     operation = "execute";
     for (const savepoint of savepoints) db.exec(savepoint);
     operation = "prepare";
-    const statement = prepare(sql, cached);
+    const entry = prepare(sql, cached);
+    const { statement } = entry;
     operation = "execute";
     statement.setReadBigInts(safeIntegers);
     if (statement.columns().length > 0) {
@@ -285,12 +328,14 @@ parentPort.on("message", (request) => {
         rows.push(row);
         bytes += rowBytes;
       }
+      reportSetting(entry, sql);
       if (pendingBatch) Atomics.wait(received, 0, 0);
       parentPort.postMessage({ id, rows });
     } else {
       // A discarded result is read as BigInt: see the same line in the in-process client.
       if (!raw) statement.setReadBigInts(true);
       const result = statement.run(...params);
+      reportSetting(entry, sql);
       parentPort.postMessage({ id, rows: raw ? result : [] });
     }
   } catch (error) {
@@ -324,6 +369,12 @@ type WorkerStartup =
   | { readonly type: "ready" }
   | ({ readonly type: "unavailable" } & WorkerFailure);
 
+interface WorkerSetting {
+  readonly type: "setting";
+  readonly name: string;
+  readonly sql: string;
+}
+
 type WorkerReply =
   | { readonly id: number; readonly rows: ReadonlyArray<any>; readonly more?: boolean }
   | {
@@ -349,6 +400,25 @@ const failedWith = (
     workerFailureMessages[operation],
     operation,
   );
+
+const isNoTransactionError = (error: SqlError): boolean => {
+  const cause = error.reason.cause;
+  return (
+    Predicate.hasProperty(cause, "message") &&
+    typeof cause.message === "string" &&
+    /no transaction is active/i.test(cause.message)
+  );
+};
+
+// SQLite ends a transaction itself on errors like SQLITE_FULL or SQLITE_IOERR, leaving its ROLLBACK moot.
+// A savepoint rollback still fails then, so an enclosing transaction cannot go on writing outside one.
+const quietRollback = (
+  sql: string,
+  effect: Effect.Effect<ReadonlyArray<any>, SqlError>,
+): Effect.Effect<ReadonlyArray<any>, SqlError> =>
+  /^\s*ROLLBACK\s*$/i.test(sql)
+    ? Effect.catchIf(effect, isNoTransactionError, () => Effect.succeed([]))
+    : effect;
 
 // Read-transaction cleanup succeeds after worker exit because it can no longer change anything.
 const endsReadTransaction = (sql: string) => /^\s*ROLLBACK\b|^\s*COMMIT\b/i.test(sql);
@@ -376,10 +446,9 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
       }
     | undefined;
   let nextRequestId = 0;
-  // Materialize nested savepoints with the next statement; empty jobs need no worker round trip.
-  const pendingSavepoints: string[] = [];
-  // A replacement writer would lose the pragmas callers set on it, such as foreign_keys.
-  let writerStopped: string | undefined;
+  // Pragmas callers set on the writer, such as foreign_keys; a replacement starts with them.
+  const settings = new Map<string, string>();
+  let writerClosed = false;
 
   const start = () => {
     const worker = new NodeWorkerThreads.Worker(workerSource, {
@@ -390,8 +459,11 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
         requireWal: options.role === "reader",
         allowExtension: false,
         prepareCacheSize: 200,
+        settings: [...settings.values()],
       },
     });
+    // Materialize nested savepoints with the next statement; empty jobs need no worker round trip.
+    const pendingSavepoints: string[] = [];
     let announce: (startup: WorkerStartup) => void = () => {};
     const started = new Promise<WorkerStartup>((resolve) => {
       announce = resolve;
@@ -408,7 +480,6 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
     >();
     const stop = (message: string) => {
       stoppedMessage = message;
-      if (options.role === "writer") writerStopped = message;
       announce({ type: "unavailable", message });
       if (current?.worker === worker) current = undefined;
       for (const [id, request] of pending) {
@@ -420,8 +491,16 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
       }
       pending.clear();
     };
-    worker.on("message", (reply: WorkerReply | WorkerStartup) => {
+    worker.on("message", (reply: WorkerReply | WorkerStartup | WorkerSetting) => {
       if ("type" in reply) {
+        if (reply.type === "setting") {
+          if (options.role === "writer") {
+            // Replay in the order last set: a qualified and a bare name can mean the same setting.
+            settings.delete(reply.name);
+            settings.set(reply.name, reply.sql);
+          }
+          return;
+        }
         announce(reply);
         if (pending.size === 0) worker.unref();
         return;
@@ -485,8 +564,14 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
             received,
             savepoints: [...pendingSavepoints],
           };
-          // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node workers do not accept a target origin.
-          worker.postMessage(message);
+          try {
+            // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node workers do not accept a target origin.
+            worker.postMessage(message);
+          } catch (error) {
+            pending.delete(id);
+            if (pending.size === 0) worker.unref();
+            throw error;
+          }
           // An unsent savepoint must stay queued, or its rollback would target an older sibling's.
           pendingSavepoints.length = 0;
         });
@@ -526,13 +611,16 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
             }
           }
           if (statement === "COMMIT" || statement === "ROLLBACK") pendingSavepoints.length = 0;
-          return request({
-            sql: statement,
-            params: params ?? [],
-            cached: false,
-            values: false,
-            raw: false,
-          });
+          return quietRollback(
+            statement,
+            request({
+              sql: statement,
+              params: params ?? [],
+              cached: false,
+              values: false,
+              raw: false,
+            }),
+          );
         });
         return rowTransform ? Effect.map(effect, rowTransform) : effect;
       },
@@ -546,6 +634,7 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
 
   yield* Effect.addFinalizer(() =>
     Effect.promise(async () => {
+      writerClosed = options.role === "writer";
       const open = current;
       if (open === undefined) return;
       if (options.role === "writer") {
@@ -566,8 +655,8 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
   };
 
   return Effect.suspend((): Effect.Effect<Connection, SqlError> => {
-    if (current === undefined && writerStopped !== undefined) {
-      return Effect.fail(failedWith({ message: writerStopped }, "execute"));
+    if (current === undefined && writerClosed) {
+      return Effect.fail(failedWith({ message: `${label} is closed` }, "execute"));
     }
     let entry: NonNullable<typeof current>;
     try {
@@ -765,7 +854,6 @@ const startCheckpointWorker = Effect.fnUntraced(function* (filename: string) {
     return undefined;
   }
   const worker = started.success;
-  worker.unref();
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
   let stopped = false;
   const stop = (reason: string) => {
@@ -779,6 +867,8 @@ const startCheckpointWorker = Effect.fnUntraced(function* (filename: string) {
   });
   worker.on("error", (cause) => stop(cause instanceof Error ? cause.message : String(cause)));
   worker.on("exit", (code) => stop(`exited with code ${code}`));
+  // Attaching the "message" listener re-refs the worker port, so unref after the listeners.
+  worker.unref();
   yield* Effect.addFinalizer(() =>
     Effect.promise(() => {
       stopped = true;
@@ -965,8 +1055,9 @@ const make = Effect.fn("makeWithDatabase")(function* (
         );
       },
       executeUnprepared(sql, params, rowTransform) {
-        const effect = prepare(sql).pipe(
-          Effect.flatMap((statement) => runStatement(statement, params ?? [])),
+        const effect = quietRollback(
+          sql,
+          prepare(sql).pipe(Effect.flatMap((statement) => runStatement(statement, params ?? []))),
         );
         return rowTransform ? Effect.map(effect, rowTransform) : effect;
       },
@@ -1169,6 +1260,8 @@ const make = Effect.fn("makeWithDatabase")(function* (
     transactionAcquirer,
     // BEGIN IMMEDIATE avoids read-then-write SQLITE_BUSY_SNAPSHOT, which busy_timeout cannot resolve.
     beginTransaction: options.readonly === true ? "BEGIN" : "BEGIN IMMEDIATE",
+    // SQLite keeps the transaction open when COMMIT fails, for example on a deferred foreign key.
+    onCommitFailure: (conn) => Effect.asVoid(conn.executeUnprepared("ROLLBACK", [], undefined)),
     spanAttributes: [
       ...(options.spanAttributes ? Object.entries(options.spanAttributes) : []),
       [ATTR_DB_SYSTEM_NAME, "sqlite"],
