@@ -1,6 +1,7 @@
 import { definePlugin } from "@oxlint/plugins";
 
 import namespaceNodeImports from "./rules/namespace-node-imports.ts";
+import noBroadShellSelector from "./rules/no-broad-shell-selector.ts";
 import noDomTestEnvironment from "./rules/no-dom-test-environment.ts";
 import noEmDashCopy from "./rules/no-em-dash-copy.ts";
 import noGlobalProcessRuntime from "./rules/no-global-process-runtime.ts";
@@ -26,6 +27,7 @@ export default definePlugin({
   },
   rules: {
     "namespace-node-imports": namespaceNodeImports,
+    "no-broad-shell-selector": noBroadShellSelector,
     "no-dom-test-environment": noDomTestEnvironment,
     "no-em-dash-copy": noEmDashCopy,
     "no-global-process-runtime": noGlobalProcessRuntime,

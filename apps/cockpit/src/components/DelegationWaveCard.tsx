@@ -17,7 +17,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { useShallow } from "zustand/react/shallow";
+import { useFleetChildShells } from "../state/useFleetChildShells.ts";
 import { registerWaveScale } from "../state/elapsedTimer.ts";
 import { triggerHudImpulse } from "../state/hudImpulse.ts";
 import "../styles/cyber-hud.css";
@@ -543,16 +543,7 @@ export const DelegationWaveCard = memo(function DelegationWaveCard({
     return key && wave.agents.some((a) => a.key === key) ? key : null;
   });
   const expandedOverride = useCockpitStore((state) => state.waveExpandedOverrideByKey[wave.waveId]);
-  const threadsById = useCockpitStore(
-    useShallow((state) => {
-      const children: Record<string, WireOrchestrationV2ThreadShell> = Object.create(null);
-      for (const agent of wave.agents) {
-        const id = agent.childThreadId;
-        if (id && state.shell.threadsById[id]) children[id] = state.shell.threadsById[id];
-      }
-      return children;
-    }),
-  );
+  const threadsById = useFleetChildShells(wave.agents);
   const parentCwd = useCockpitStore((state) => {
     const parent =
       (rootSession(state, threadId).threadId === threadId

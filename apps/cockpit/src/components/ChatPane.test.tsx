@@ -8,11 +8,13 @@ import { createInitialShellState } from "../state/shellReducer.ts";
 import { createInitialActiveThreadState } from "../state/threadSync.ts";
 import {
   makeClaudeProvider,
+  makeLocalTurnItems,
   makeProject,
   makeProjection,
   makeThreadShell,
   useCockpitTestRoot,
 } from "../testUtils/cockpitFixtures.ts";
+import * as dispatch from "../state/useThreadDispatch.ts";
 import { ChatPane } from "./ChatPane.tsx";
 import { PaneSwitcher, ReplacePaneDialog } from "./PaneSwitcher.tsx";
 
@@ -67,6 +69,86 @@ describe("ChatPane and PaneSwitcher destination identity", () => {
       },
     });
   }
+
+  it("ignores tool activity and sibling updates until the quote destination changes", async () => {
+    seedThreePanes();
+    const renders = vi.spyOn(dispatch, "useThreadDispatch");
+    try {
+      await act(async () => {
+        root.render(
+          <ChatPane
+            active={true}
+            activeRef={createRef<HTMLTextAreaElement>()}
+            focusComposer={vi.fn()}
+            modelPickerOpenNonce={0}
+            threadId="t2"
+            header={{}}
+            errorBanner={null}
+            fleetVisible={false}
+            pendingComposerFocusRef={createRef<string>()}
+            onOpenImage={vi.fn()}
+          />,
+        );
+      });
+      expect(renders).toHaveBeenCalled();
+      renders.mockClear();
+      const { shell, activeThread } = useCockpitStore.getState();
+      const projection = activeThread.projection!;
+      const sibling = shell.threadsById.t1!;
+      const tool = {
+        type: "command_execution",
+        id: "tool",
+        threadId: "t2",
+        runId: "run",
+        nodeId: null,
+        input: "git status",
+        title: "Checking changes",
+        status: "running",
+        ordinal: 1,
+        startedAt: projection.updatedAt,
+        updatedAt: projection.updatedAt,
+        completedAt: null,
+        providerTurnId: null,
+        providerThreadId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+      } as const;
+      act(() =>
+        useCockpitStore.setState({
+          activeThread: {
+            ...activeThread,
+            projection: {
+              ...projection,
+              thread: { ...projection.thread, updatedAt: "2026-12-01T10:00:00Z" },
+              turnItems: [tool],
+              visibleTurnItems: makeLocalTurnItems([tool]),
+            },
+          },
+          shell: {
+            ...shell,
+            threadsById: {
+              ...shell.threadsById,
+              t1: { ...sibling, itemCount: 12 },
+              other: makeThreadShell("other"),
+            },
+          },
+        }),
+      );
+      expect(renders).not.toHaveBeenCalled();
+      act(() =>
+        useCockpitStore.setState({
+          shell: {
+            ...shell,
+            threadsById: { ...shell.threadsById, t1: { ...sibling, branch: "fix/aliases" } },
+          },
+        }),
+      );
+      expect(renders).toHaveBeenCalledTimes(1);
+      expect(container.querySelector(".night-recipient")?.textContent).toContain("Review");
+    } finally {
+      renders.mockRestore();
+    }
+  });
 
   it("propagates slot number, cuts, project, title and branch through header, recipient and picker, and updates on reorder", async () => {
     seedThreePanes(false);

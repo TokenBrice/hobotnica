@@ -10,7 +10,7 @@ import type {
   WireRunLedgerRollup,
   WireSubagentTelemetryEntry,
 } from "@hobotnica/contracts/cockpitWireTypes";
-import { Activity, act } from "react";
+import { Activity, act, Profiler } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -1172,6 +1172,7 @@ describe("NeedsYouTray card stability", () => {
       shell: { ...state.shell, synchronized: true },
       activeThread: {
         ...createInitialActiveThreadState(),
+        synchronized: true,
         threadId: "thread-1",
         projection: {
           ...makeStrikeApproval("command"),
@@ -1191,6 +1192,66 @@ describe("NeedsYouTray card stability", () => {
   const actions = () => [
     ...container.querySelectorAll<HTMLButtonElement>(".hud-strike-actions button"),
   ];
+
+  it("blocks every approval decision during stream resynchronization, including a click before repaint", async () => {
+    const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 2 });
+    useCockpitStore.setState({ dispatchCommand });
+    show(["req-a"], [approval("req-a")]);
+    await renderTray();
+    const synchronize = (synchronized: boolean) =>
+      useCockpitStore.setState((state) => ({
+        activeThread: { ...state.activeThread, synchronized },
+      }));
+    const approve = button("Approve");
+    expect(approve.disabled).toBe(false);
+    act(() => {
+      synchronize(false);
+      approve.click();
+    });
+    expect(actions().map((option) => option.disabled)).toEqual([true, true, true]);
+    act(() => button("Deny").click());
+    expect(dispatchCommand).not.toHaveBeenCalled();
+    act(() => synchronize(true));
+    await act(async () => button("Approve").click());
+    expect(dispatchCommand).toHaveBeenCalledOnce();
+  });
+
+  it("skips tray renders when unrelated threads and tool items change", () => {
+    show(["req-a"], [approval("req-a")]);
+    const onRender = vi.fn();
+    act(() =>
+      root.render(
+        <Profiler id="tray" onRender={onRender}>
+          <NeedsYouTray threadId="thread-1" />
+        </Profiler>,
+      ),
+    );
+    onRender.mockClear();
+    act(() =>
+      useCockpitStore.setState((state) => ({
+        shell: {
+          ...state.shell,
+          threadsById: { ...state.shell.threadsById, other: makeThreadShell("other") },
+        },
+        activeThread: {
+          ...state.activeThread,
+          projection: {
+            ...state.activeThread.projection!,
+            turnItems: [
+              ...state.activeThread.projection!.turnItems,
+              {
+                ...approval("tool"),
+                type: "command_execution" as const,
+                input: "git status",
+                status: "running" as const,
+              },
+            ],
+          },
+        },
+      })),
+    );
+    expect(onRender).not.toHaveBeenCalled();
+  });
 
   it("keeps Deny in the same last slot while details load and whatever options arrive", async () => {
     const details = Promise.withResolvers<{ item: WireOrchestrationV2TurnItem }>();
@@ -1243,6 +1304,10 @@ describe("NeedsYouTray card stability", () => {
     ]);
     expect([slot().style.flex, slot().style.marginInlineStart]).toEqual([flex, marginInlineStart]);
     expect(actions()[0]!.style.flex).toBe("");
+    act(() =>
+      useCockpitStore.setState((state) => ({ shell: { ...state.shell, synchronized: false } })),
+    );
+    expect(actions().every((option) => option.disabled)).toBe(true);
   });
 
   it("leaves the Deny slot empty when a provider offers no way to deny", async () => {
@@ -1450,7 +1515,12 @@ describe("NeedsYouTray hazard strike deck", () => {
   function renderStrike(projection: WireOrchestrationV2ThreadProjection, withShell = true) {
     useCockpitStore.setState({
       activeThreadId: "thread-1",
-      activeThread: { ...createInitialActiveThreadState(), threadId: "thread-1", projection },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        synchronized: true,
+        threadId: "thread-1",
+        projection,
+      },
       shell: {
         ...createInitialShellState(),
         synchronized: true,
@@ -2579,6 +2649,7 @@ describe("NeedsYouTray operator requests", () => {
 
     const shell = {
       ...createInitialShellState(),
+      synchronized: true,
       threadsById: { "thread-1": rootThread, "thread-child-1": childThread },
     };
 
@@ -2586,6 +2657,7 @@ describe("NeedsYouTray operator requests", () => {
       activeThreadId: "thread-1",
       activeThread: {
         ...createInitialActiveThreadState(),
+        synchronized: true,
         threadId: "thread-1",
         projection,
       },

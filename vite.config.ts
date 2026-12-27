@@ -308,6 +308,17 @@ export default defineConfig({
         },
       },
       {
+        files: ["apps/cockpit/src/components/**"],
+        // Existing aggregate views and components migrating independently keep their current subscriptions.
+        excludeFiles: [
+          "apps/cockpit/src/components/{AppStatusBanner,CommandPalette,Composer,FleetRail,GitHobotnicaDraftUI,LiveChildInspector,NewThreadDraft,Timeline}.tsx",
+          "apps/cockpit/src/components/synaptic/{AttentionTriageView,ConstellationView,CouncilLensPicker,NeuralGridView,SynapseExecutionStage,SynapticPlanStrip,SynapticWaveGraph}.tsx",
+          "apps/cockpit/src/components/synaptic/constellation/ConstellationInspector.tsx",
+          "**/*.{test,spec}.{ts,tsx}",
+        ],
+        rules: { "hobotnica/no-broad-shell-selector": "error" },
+      },
+      {
         files: ["apps/cockpit/src/**", "packages/*/src/**"],
         rules: { "hobotnica/no-unreasoned-state-sync": "error" },
       },

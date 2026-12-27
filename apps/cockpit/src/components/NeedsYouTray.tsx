@@ -40,6 +40,10 @@ import {
   type ReactNode,
 } from "react";
 import { create } from "zustand";
+import { useShallow } from "zustand/react/shallow";
+import { shallow } from "zustand/vanilla/shallow";
+import type { CockpitStoreState } from "../state/store/types.ts";
+import { useFleetChildShells } from "../state/useFleetChildShells.ts";
 
 import "../styles/cyber-hud.css";
 import "../styles/hud-rail.css";
@@ -85,11 +89,7 @@ import {
   selectPendingOperatorActions,
   type ThreadPendingOperatorAction,
 } from "../state/threadSync.ts";
-import {
-  deriveTrayProvenance,
-  trayCardKey,
-  type TrayProvenance,
-} from "../state/triageBlastRadius.ts";
+import { deriveTrayProvenance, trayCardKey } from "../state/triageBlastRadius.ts";
 import { ElapsedTimer } from "./ElapsedTimer.tsx";
 import { PausedTaskContinue } from "./PausedTaskContinue.tsx";
 import { ProviderIcon } from "./ProviderIcons.tsx";
@@ -148,8 +148,10 @@ type StrikeKind = WireProviderRequestKind | "secret" | "question" | "paused";
 
 /** Where a strike card's request came from and when it started waiting. */
 interface TrayStrikeTrail {
-  readonly provenance: TrayProvenance;
-  readonly waitingSinceMs: number | null;
+  readonly threadId: string;
+  readonly kind: "approval" | "question" | "secret";
+  readonly requestId: string;
+  readonly createdAt: string | null;
 }
 
 function StrikeRail() {
@@ -166,16 +168,32 @@ function StrikeHeader({ label, meta }: { readonly label: string; readonly meta?:
 }
 
 function StrikeTrail({ trail }: { readonly trail: TrayStrikeTrail | null | undefined }) {
-  if (!trail) return null;
+  const t = useT("approvals");
+  const provenance = useCockpitStore(
+    useShallow((state) =>
+      trail
+        ? deriveTrayProvenance(
+            state.shell,
+            trail.threadId,
+            trail.kind,
+            trail.requestId,
+            trail.createdAt ?? "",
+            t,
+          )
+        : null,
+    ),
+  );
+  if (!provenance) return null;
+  const waitingSinceMs = trail?.createdAt ? Date.parse(trail.createdAt) : Number.NaN;
   return (
     <p className="hud-strike-prov" data-strike-provenance="">
-      <span>{trail.provenance.project}</span>
-      <span>{trail.provenance.seat}</span>
-      <span className="hud-strike-prov-checkout">{trail.provenance.checkout}</span>
-      {trail.waitingSinceMs === null ? null : (
+      <span>{provenance.project}</span>
+      <span>{provenance.seat}</span>
+      <span className="hud-strike-prov-checkout">{provenance.checkout}</span>
+      {!Number.isFinite(waitingSinceMs) ? null : (
         <span>
           {"⧗ "}
-          <ElapsedTimer startedAtMs={trail.waitingSinceMs} completedAtMs={null} format="compact" />
+          <ElapsedTimer startedAtMs={waitingSinceMs} completedAtMs={null} format="compact" />
         </span>
       )}
     </p>
@@ -499,6 +517,7 @@ function PausedTaskCard({
 }
 
 function ApprovalCard({
+  rootThreadId,
   isCurrent,
   threadId,
   request,
@@ -510,6 +529,7 @@ function ApprovalCard({
   itemLoadError,
   onRetryLoad,
 }: {
+  readonly rootThreadId: string;
   readonly isCurrent?: (() => boolean) | undefined;
   readonly threadId: string;
   readonly request: WireOrchestrationV2RuntimeRequest;
@@ -523,6 +543,10 @@ function ApprovalCard({
 }) {
   const t = useT("approvals");
   const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
+  const isSynchronized = (state: CockpitStoreState) =>
+    rootSession(state, rootThreadId).synchronized &&
+    (threadId === rootThreadId || state.shell.synchronized);
+  const synchronized = useCockpitStore(isSynchronized);
   const feedbackKey = approvalItemKey(threadId, request.id);
   const [feedback, setFeedback] = useState(() => approvalFeedbackDrafts.get(feedbackKey) ?? "");
   const submissionKey = trayCardKey({ kind: "approval", threadId, requestId: request.id });
@@ -533,6 +557,7 @@ function ApprovalCard({
     : error;
 
   const respond = async (decision: WireProviderApprovalDecision) => {
+    if (!isSynchronized(useCockpitStore.getState())) return;
     if (isCurrent && !isCurrent()) {
       setRefused(true);
       return;
@@ -767,7 +792,7 @@ function ApprovalCard({
               <button
                 key={option.decision}
                 type="button"
-                disabled={busy || (item === null && !isDecline)}
+                disabled={!synchronized || busy || (item === null && !isDecline)}
                 style={option.decision === denySlot ? DENY_SLOT_STYLE : undefined}
                 aria-describedby={warningId}
                 onClick={() => void respond(option.decision)}
@@ -1655,6 +1680,24 @@ interface MissingItemTarget {
   readonly isChild: boolean;
 }
 
+// Both reducers allocate new action descriptors. Keep the last array while the
+// request and item references (and all other descriptor fields) are unchanged.
+function createTrayRowsSelector<Input, Row>(
+  read: (state: CockpitStoreState) => Input,
+  derive: (input: Input) => readonly Row[],
+) {
+  let last: Input | undefined;
+  let rows: readonly Row[] = [];
+  return (state: CockpitStoreState) => {
+    const input = read(state);
+    if (input === last) return rows;
+    const next = derive(input);
+    last = input;
+    if (next.length !== rows.length || next.some((row, i) => !shallow(row, rows[i]))) rows = next;
+    return rows;
+  };
+}
+
 export function NeedsYouTray({
   threadId,
   activeRequestKey,
@@ -1662,15 +1705,43 @@ export function NeedsYouTray({
   onActiveRequestChange,
 }: NeedsYouTrayProps) {
   const t = useT("approvals");
-  const projection = useCockpitStore((state) => rootSession(state, threadId).projection);
-  const shell = useCockpitStore((state) => state.shell);
-  const providers = useCockpitStore((state) => state.providers);
-  const subagentTelemetryByKey = useCockpitStore((state) => state.subagentTelemetryByKey);
-  const subagentSummaries = useCockpitStore(
-    (state) => state.threadSubagentsByThreadId[threadId]?.entries ?? EMPTY_SUBAGENT_SUMMARIES,
+  const provesAbsence = useCockpitStore((state) => {
+    const session = rootSession(state, threadId);
+    return state.shell.synchronized && session.synchronized && session.projection !== null;
+  });
+  const selectActions = useMemo(
+    () =>
+      createTrayRowsSelector(
+        (state) => rootSession(state, threadId).projection,
+        selectPendingOperatorActions,
+      ),
+    [threadId],
+  );
+  const actions = useCockpitStore(selectActions);
+  const selectChildren = useMemo(
+    () =>
+      createTrayRowsSelector(
+        (state) => state.shell,
+        (shell) => selectChildPendingOperatorActionsForRoot(shell, threadId),
+      ),
+    [threadId],
+  );
+  const pendingChildren = useCockpitStore(selectChildren);
+  const subagents = useCockpitStore((state) =>
+    pendingChildren.length ? rootSession(state, threadId).projection?.subagents : undefined,
+  );
+  const providers = useCockpitStore((state) => (pendingChildren.length ? state.providers : null));
+  const subagentSummaries = useCockpitStore((state) =>
+    pendingChildren.length
+      ? (state.threadSubagentsByThreadId[threadId]?.entries ?? EMPTY_SUBAGENT_SUMMARIES)
+      : EMPTY_SUBAGENT_SUMMARIES,
   );
   const getTurnItem = useCockpitStore((state) => state.getTurnItem);
-  const fleetAgents = useCockpitStore((state) => selectThreadFleet(state, threadId));
+  const fleetAgents = useCockpitStore(
+    useShallow((state) =>
+      selectThreadFleet(state, threadId).filter((agent) => agent.pause !== null),
+    ),
+  );
   const focusNeedsYouNonce = useCockpitStore((state) => state.focusNeedsYouNonce);
   const focusNeedsYouTarget = useCockpitStore((state) => state.focusNeedsYouTarget);
   const consumedFocusNeedsYouNonce = useCockpitStore((state) => state.consumedFocusNeedsYouNonce);
@@ -1704,14 +1775,37 @@ export function NeedsYouTray({
   const cardElementsRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const stepperTabRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
-  const actions: ReadonlyArray<ThreadPendingOperatorAction> = useMemo(
-    () => selectPendingOperatorActions(projection),
-    [projection],
+  const needsDetails = actions.some((action) => action.kind !== "secret" && action.item === null);
+  const selectRequestRows = useMemo(
+    () =>
+      createTrayRowsSelector(
+        (state) =>
+          needsDetails ? rootSession(state, threadId).projection?.visibleTurnItems : undefined,
+        (rows) =>
+          rows?.filter(
+            (row) => row.item.type === "approval_request" || row.item.type === "user_input_request",
+          ) ?? [],
+      ),
+    [threadId, needsDetails],
+  );
+  const requestRows = useCockpitStore(selectRequestRows);
+  const childIds = useMemo(() => pendingChildren.map((child) => child.threadId), [pendingChildren]);
+  const childShells = useFleetChildShells(childIds);
+  const sourceId = focusNeedsYouTarget.sourceAction?.threadId;
+  const telemetryIds = useMemo(() => new Set([...childIds, sourceId]), [childIds, sourceId]);
+  const telemetry = useCockpitStore(
+    useShallow((state) =>
+      childIds.length || sourceId
+        ? Object.values(state.subagentTelemetryByKey).filter(
+            (entry) => entry.childThreadId !== null && telemetryIds.has(entry.childThreadId),
+          )
+        : [],
+    ),
   );
 
   const parentAudienceIdsByThread = useMemo(() => {
     const ids = new Map<string, Set<string>>();
-    for (const entry of Object.values(subagentTelemetryByKey)) {
+    for (const entry of telemetry) {
       if (!entry.childThreadId) continue;
       for (const pending of entry.pendingActions) {
         if (pending.audience !== "parent") continue;
@@ -1722,16 +1816,16 @@ export function NeedsYouTray({
       }
     }
     return ids;
-  }, [subagentTelemetryByKey]);
+  }, [telemetry]);
 
   const childPendingActions = useMemo(
     () =>
-      selectChildPendingOperatorActionsForRoot(shell, threadId).filter(
+      pendingChildren.filter(
         (child) =>
           child.threadId !== threadId &&
           !parentAudienceIdsByThread.get(child.threadId)?.has(child.id),
       ),
-    [parentAudienceIdsByThread, shell, threadId],
+    [parentAudienceIdsByThread, pendingChildren, threadId],
   );
 
   const childAliasesByThreadId = useMemo(() => {
@@ -1749,7 +1843,7 @@ export function NeedsYouTray({
     for (const child of childPendingActions) {
       addAlias(child.threadId, child.threadId);
     }
-    for (const sub of projection?.subagents ?? []) {
+    for (const sub of subagents ?? []) {
       if (sub.childThreadId) {
         addAlias(sub.childThreadId, sub.id);
       }
@@ -1759,33 +1853,30 @@ export function NeedsYouTray({
         addAlias(summary.childThreadId, summary.subagentId);
       }
     }
-    for (const entry of Object.values(subagentTelemetryByKey)) {
+    for (const entry of telemetry) {
       if (entry.childThreadId) {
         addAlias(entry.childThreadId, entry.subagentId);
         addAlias(entry.childThreadId, entry.key);
       }
     }
     return map;
-  }, [childPendingActions, projection?.subagents, subagentSummaries, subagentTelemetryByKey]);
+  }, [childPendingActions, subagents, subagentSummaries, telemetry]);
 
   const childProvenanceByThreadId = useMemo(() => {
     const providerDriverByInstanceId = new Map<string, string>();
-    for (const provider of providers) {
+    for (const provider of providers ?? []) {
       providerDriverByInstanceId.set(provider.instanceId, provider.driver);
     }
 
-    const telemetryByChildThreadId = new Map<string, (typeof subagentTelemetryByKey)[string]>();
-    for (const entry of Object.values(subagentTelemetryByKey)) {
+    const telemetryByChildThreadId = new Map<string, (typeof telemetry)[number]>();
+    for (const entry of telemetry) {
       if (entry.childThreadId) {
         telemetryByChildThreadId.set(entry.childThreadId, entry);
       }
     }
 
-    const subagentByChildThreadId = new Map<
-      string,
-      NonNullable<typeof projection>["subagents"][number]
-    >();
-    for (const sub of projection?.subagents ?? []) {
+    const subagentByChildThreadId = new Map<string, NonNullable<typeof subagents>[number]>();
+    for (const sub of subagents ?? []) {
       if (sub.childThreadId) {
         subagentByChildThreadId.set(sub.childThreadId, sub);
       }
@@ -1801,7 +1892,7 @@ export function NeedsYouTray({
     const map = new Map<string, ChildSubagentProvenance>();
     for (const child of childPendingActions) {
       if (map.has(child.threadId)) continue;
-      const childShell = shell.threadsById[child.threadId];
+      const childShell = childShells[child.threadId];
       const telemetry = telemetryByChildThreadId.get(child.threadId);
       const subagentRecord = subagentByChildThreadId.get(child.threadId);
       const summary = summaryByChildThreadId.get(child.threadId);
@@ -1847,11 +1938,11 @@ export function NeedsYouTray({
     return map;
   }, [
     childPendingActions,
-    projection?.subagents,
+    subagents,
     providers,
-    shell,
+    childShells,
     subagentSummaries,
-    subagentTelemetryByKey,
+    telemetry,
     threadId,
   ]);
 
@@ -1936,7 +2027,7 @@ export function NeedsYouTray({
     () =>
       actions.flatMap((action) => {
         if (action.kind === "secret" || action.item !== null) return [];
-        const matchingRow = projection?.visibleTurnItems.find(
+        const matchingRow = requestRows.find(
           (row) =>
             (row.item.type === "approval_request" || row.item.type === "user_input_request") &&
             row.item.requestId === action.requestId,
@@ -1953,7 +2044,7 @@ export function NeedsYouTray({
           },
         ];
       }),
-    [actions, projection, threadId],
+    [actions, requestRows, threadId],
   );
 
   const childMissingTargets: ReadonlyArray<MissingItemTarget> = useMemo(
@@ -2040,8 +2131,6 @@ export function NeedsYouTray({
     .filter(({ kind }) => kind === "secret")
     .map(({ refKey }) => refKey)
     .join("\n");
-  // A reconnect empties the projection for a moment; only a synchronized view proves a request gone.
-  const provesAbsence = projection !== null && shell.synchronized;
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- drops a typed secret from memory once its request is answered or withdrawn elsewhere
   useEffect(() => {
@@ -2123,12 +2212,17 @@ export function NeedsYouTray({
       })
     : undefined;
 
-  const sourceThread = sourceAction && shell.threadsById[sourceAction.threadId];
-  const focusActionId = pausedSubagentId ?? requestId;
-  const focusProvenStale =
-    sourceAction !== undefined &&
-    shell.synchronized &&
-    (!isLiveShellThread(sourceThread) ||
+  const focusProvenStale = useCockpitStore((state) => {
+    if (
+      !sourceAction ||
+      !state.shell.synchronized ||
+      effectiveFocusNonce <= consumedFocusNeedsYouNonce
+    )
+      return false;
+    const sourceThread = state.shell.threadsById[sourceAction.threadId];
+    const focusActionId = pausedSubagentId ?? requestId;
+    return (
+      !isLiveShellThread(sourceThread) ||
       parentAudienceIdsByThread.get(sourceAction.threadId)?.has(focusActionId!) ||
       (sourceThread.pendingOperatorActions
         ? !sourceThread.pendingOperatorActions.some(
@@ -2137,7 +2231,9 @@ export function NeedsYouTray({
           (sourceThread.pendingOperatorActionCount ?? 0) <=
             sourceThread.pendingOperatorActions.length
         : sourceThread.pendingRuntimeRequest?.id !== focusActionId &&
-          (sourceThread.pendingOperatorActionCount ?? 0) === 0));
+          (sourceThread.pendingOperatorActionCount ?? 0) === 0)
+    );
+  });
 
   const controlledCard =
     activeRequestKey == null
@@ -2270,19 +2366,7 @@ export function NeedsYouTray({
     kind: "approval" | "question" | "secret",
     requestId: string,
     createdAt: string | null,
-  ): TrayStrikeTrail | null => {
-    const provenance = deriveTrayProvenance(
-      shell,
-      sourceThreadId,
-      kind,
-      requestId,
-      createdAt ?? "",
-      t,
-    );
-    if (provenance === null) return null;
-    const waitingSinceMs = createdAt === null ? Number.NaN : Date.parse(createdAt);
-    return { provenance, waitingSinceMs: Number.isFinite(waitingSinceMs) ? waitingSinceMs : null };
-  };
+  ): TrayStrikeTrail => ({ threadId: sourceThreadId, kind, requestId, createdAt });
 
   const renderCardContent = (card: TrayCardDescriptor) => {
     if (card.pausedAgent !== undefined) {
@@ -2291,7 +2375,7 @@ export function NeedsYouTray({
     if (card.ownAction !== null) {
       const action = card.ownAction;
       if (action.kind === "approval") {
-        const matchingRow = projection?.visibleTurnItems.find(
+        const matchingRow = requestRows.find(
           (row) => row.item.type === "approval_request" && row.item.requestId === action.requestId,
         );
         const itemId =
@@ -2300,6 +2384,7 @@ export function NeedsYouTray({
         const loadInfo = resolveLoadInfo(key, action.item !== null);
         return (
           <ApprovalCard
+            rootThreadId={threadId}
             isCurrent={isApprovalCurrent && (() => isApprovalCurrent(card.refKey))}
             threadId={threadId}
             request={action.runtimeRequest}
@@ -2317,7 +2402,7 @@ export function NeedsYouTray({
         );
       }
       if (action.kind === "question") {
-        const matchingRow = projection?.visibleTurnItems.find(
+        const matchingRow = requestRows.find(
           (row) =>
             row.item.type === "user_input_request" && row.item.requestId === action.requestId,
         );
@@ -2409,6 +2494,7 @@ export function NeedsYouTray({
     const loadInfo = resolveLoadInfo(key, approvalItem !== null);
     return (
       <ApprovalCard
+        rootThreadId={threadId}
         isCurrent={isApprovalCurrent && (() => isApprovalCurrent(card.refKey))}
         threadId={child.threadId}
         request={cardRequest}

@@ -4,6 +4,10 @@ import type {
   WireRuntimeMode,
 } from "@hobotnica/contracts/cockpitWireTypes";
 import { useCallback, useMemo, useRef } from "react";
+import { useShallow } from "zustand/react/shallow";
+import { shallow } from "zustand/vanilla/shallow";
+import type { CockpitStoreState } from "../state/store/types.ts";
+import type { QuoteTarget } from "./quoteExcerpt.ts";
 import { useT } from "../i18n/index.ts";
 import { rootSession } from "../state/chatWorkspace.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
@@ -33,15 +37,18 @@ export function ChatPane({
 }: ChatPaneProps) {
   const t = useT("navigation");
   const quiet = useCockpitStore((state) => state.workspace.focus);
-  const order = useCockpitStore((state) => state.workspace.order);
-  const shell = useCockpitStore((state) => state.shell);
+  const order = useCockpitStore(useShallow((state) => state.workspace.order));
   const slot = order.indexOf(activeThreadId) + 1;
   const hasSplitSlots = order.length > 1;
   const split = hasSplitSlots && !quiet;
   const paneSlotNumber = hasSplitSlots && slot >= 1 && slot <= 3 ? (slot as 1 | 2 | 3) : undefined;
-  const quoteTargets = useMemo(
-    () =>
-      order.flatMap((id, index) => {
+  const selectQuoteTargets = useMemo(() => {
+    let previous: readonly QuoteTarget[] = [];
+    let lastShell: CockpitStoreState["shell"] | undefined;
+    return ({ shell }: CockpitStoreState) => {
+      if (shell === lastShell) return previous;
+      lastShell = shell;
+      const next = order.flatMap((id, index) => {
         if (id === null || id === activeThreadId) return [];
         const thread = shell.threadsById[id];
         if (!thread || thread.archivedAt !== null || thread.deletedAt !== null) return [];
@@ -55,9 +62,13 @@ export function ChatPane({
             branch: thread.branch,
           },
         ];
-      }),
-    [order, shell, activeThreadId, t],
-  );
+      });
+      if (next.length !== previous.length || next.some((row, i) => !shallow(row, previous[i])))
+        previous = next;
+      return previous;
+    };
+  }, [order, activeThreadId, t]);
+  const quoteTargets = useCockpitStore(selectQuoteTargets);
   const localRef = useRef<HTMLTextAreaElement>(null);
   const { boardRouting, activeRunId, handleActiveThreadSubmit } = useThreadDispatch(
     activeThreadId,
@@ -66,16 +77,26 @@ export function ChatPane({
   const providers = useCockpitStore((state) => state.providers);
   const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
   const thread = useCockpitStore(
-    (state) =>
-      rootSession(state, activeThreadId).projection?.thread ??
-      state.shell.threadsById[activeThreadId],
+    useShallow((state) => {
+      const current =
+        rootSession(state, activeThreadId).projection?.thread ??
+        state.shell.threadsById[activeThreadId];
+      if (!current) return null;
+      const project = state.shell.projectsById[current.projectId];
+      return {
+        title: current.title,
+        branch: current.branch,
+        deletedAt: current.deletedAt,
+        projectTitle: project?.title,
+        cwd: current.worktreePath ?? project?.workspaceRoot,
+        modelSelection: current.modelSelection,
+        interactionMode: current.interactionMode,
+        runtimeMode: current.runtimeMode,
+      };
+    }),
   );
   const unavailable = useCockpitStore((state) => rootSession(state, activeThreadId).unavailable);
   const error = useCockpitStore((state) => rootSession(state, activeThreadId).error);
-  const cwd = useCockpitStore(
-    (state) =>
-      thread?.worktreePath ?? (thread && state.shell.projectsById[thread.projectId]?.workspaceRoot),
-  );
   const hasNeedsYou = useCockpitStore(
     (state) =>
       indexChildNeedsYouCounts(state.shell.threadsById).has(activeThreadId) ||
@@ -160,7 +181,7 @@ export function ChatPane({
   }, [activeThreadId, dispatchCommand]);
 
   const closePane = useCockpitStore((state) => state.closePane);
-  const projectTitle = thread ? (shell.projectsById[thread.projectId]?.title ?? t("Scratch")) : "";
+  const projectTitle = thread ? (thread.projectTitle ?? t("Scratch")) : "";
   const threadTitle = thread ? thread.title || t("Untitled") : "";
   const threadBranch = thread?.branch ?? null;
   const paneDestination = useMemo<PaneDestination | null>(
@@ -174,6 +195,17 @@ export function ChatPane({
           }
         : null,
     [paneSlotNumber, projectTitle, thread, threadBranch, threadTitle],
+  );
+  const sharedBranchAcrossPanes = useCockpitStore(
+    (state) =>
+      split &&
+      threadBranch !== null &&
+      order.some(
+        (id) =>
+          id !== null &&
+          id !== activeThreadId &&
+          state.shell.threadsById[id]?.branch === threadBranch,
+      ),
   );
   if (!thread || unavailable || thread.deletedAt !== null)
     return (
@@ -200,13 +232,6 @@ export function ChatPane({
           </button>
         ) : null}
       </div>
-    );
-  const sharedBranchAcrossPanes =
-    split &&
-    threadBranch !== null &&
-    order.some(
-      (id) =>
-        id !== null && id !== activeThreadId && shell.threadsById[id]?.branch === threadBranch,
     );
   const recipient = split
     ? sharedBranchAcrossPanes
@@ -260,7 +285,7 @@ export function ChatPane({
             modelSelection: thread.modelSelection,
             interactionMode: thread.interactionMode,
             runtimeMode: thread.runtimeMode,
-            cwd,
+            cwd: thread.cwd,
             hasActiveRun: activeRunId !== null,
             textareaRef: active ? activeRef : localRef,
             modelPickerOpenNonce: active ? modelPickerOpenNonce : 0,

@@ -41,7 +41,8 @@ import {
   type OpenContextMenuOptions,
 } from "../state/contextMenu.ts";
 import { selectThreadFleet } from "../state/fleetReducer.ts";
-import { isThreadSettled, selectGlobalNeedsYouCount } from "../state/shellReducer.ts";
+import { useFleetChildShells } from "../state/useFleetChildShells.ts";
+import { isThreadSettled } from "../state/shellReducer.ts";
 import { resolveCouncilSeatKeys } from "../state/store/uiSlice.ts";
 import { summarizeFleet, type FleetSummaryCounts } from "../state/subagentFormat.ts";
 import {
@@ -145,40 +146,54 @@ export const StreamHeader = memo(function StreamHeader({
   const t = useT("navigation");
   const overflowMenuLabel = t("Thread actions");
   const connectionState = useCockpitStore((state) => state.connectionState);
-  const threadsById = useCockpitStore((state) => state.shell.threadsById);
   const activeThreadId = useCockpitStore((state) => threadId ?? state.activeThreadId);
-  const shellThread = useCockpitStore((state) =>
-    activeThreadId ? (state.shell.threadsById[activeThreadId] ?? null) : null,
+  const thread = useCockpitStore(
+    useShallow((state) => {
+      const shellThread = activeThreadId ? state.shell.threadsById[activeThreadId] : null;
+      const current = rootSession(state, activeThreadId).projection?.thread ?? shellThread;
+      if (!current) return null;
+      return {
+        id: current.id,
+        title: current.title,
+        branch: current.branch,
+        projectId: current.projectId,
+        worktreePath: current.worktreePath,
+        settled: isThreadSettled(current),
+        stopRequested:
+          shellThread?.latestRunStopRequested === true ||
+          ("latestRunStopRequested" in current && current.latestRunStopRequested === true),
+        pullRequestThread:
+          current.pullRequests?.length || current.linkedPullRequest || current.branchPullRequest
+            ? current
+            : null,
+      };
+    }),
   );
-  const projectedThread = useCockpitStore(
-    (state) => rootSession(state, activeThreadId).projection?.thread ?? null,
-  );
-  const thread = projectedThread ?? shellThread;
   const project = useCockpitStore((state) =>
     thread ? (state.shell.projectsById[thread.projectId] ?? null) : null,
   );
-  const activeRun = useCockpitStore((state) =>
-    selectActiveRun(rootSession(state, activeThreadId).projection),
-  );
-  const runLedger = useCockpitStore(
-    (state) => rootSession(state, activeThreadId).projection?.runLedger,
+  const activeRunId = useCockpitStore(
+    (state) => selectActiveRun(rootSession(state, activeThreadId).projection)?.id ?? null,
   );
   const contextUsage = useCockpitStore(
     useShallow((state) => selectContextWindowUsage(rootSession(state, activeThreadId).projection)),
   );
   const fleetAgents = useCockpitStore((state) => selectThreadFleet(state, activeThreadId));
+  const threadsById = useFleetChildShells(fleetAgents);
   const compareCandidateCount = useCockpitStore((state) =>
     activeThreadId ? resolveCouncilSeatKeys(state, activeThreadId).length : 0,
   );
   const fleetOpen = useCockpitStore((state) =>
     activeThreadId === null ? undefined : state.fleetOpenByThreadId[activeThreadId],
   );
-  const inspectedChildTarget = useCockpitStore((state) => state.inspectedChild.target);
+  const effectiveInspectorVisible = useCockpitStore(
+    (state) => inspectorVisible ?? state.inspectedChild.target !== null,
+  );
   const compareOpen = useCockpitStore((state) => state.compareOpen);
   const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
   const stopRun = useCockpitStore((state) => state.stopRun);
   const stopping = useCockpitStore(
-    (state) => activeRun && state.pendingStops.get(activeRun.id) === "force",
+    (state) => activeRunId !== null && state.pendingStops.get(activeRunId) === "force",
   );
   const setFleetRailOpen = useCockpitStore((state) => state.setFleetRailOpen);
   const inspectSubagent = useCockpitStore((state) => state.inspectSubagent);
@@ -221,6 +236,10 @@ export const StreamHeader = memo(function StreamHeader({
   );
   const contextPopoverOpen = activeThreadId !== null && contextPopoverThreadId === activeThreadId;
 
+  const runLedger = useCockpitStore((state) =>
+    contextPopoverOpen ? rootSession(state, activeThreadId).projection?.runLedger : undefined,
+  );
+
   const closeContextPopover = useCallback((options?: { readonly restoreFocus?: boolean }) => {
     setContextPopoverThreadId(null);
     if (options?.restoreFocus) {
@@ -237,12 +256,7 @@ export const StreamHeader = memo(function StreamHeader({
   }, [editingTitle]);
 
   const cwd = thread ? (thread.worktreePath ?? project?.workspaceRoot ?? null) : null;
-  const activeRunId = activeRun?.id ?? null;
-  const showPullRequest =
-    thread !== null &&
-    ((thread.pullRequests?.length ?? 0) > 0 ||
-      thread.linkedPullRequest != null ||
-      thread.branchPullRequest != null);
+  const showPullRequest = thread?.pullRequestThread != null;
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- reads the live Git checkout for PR drift against the recorded branch; re-reads after each run and reconnect
   useEffect(() => {
@@ -274,21 +288,15 @@ export const StreamHeader = memo(function StreamHeader({
     [fleetAgents, threadsById],
   );
 
-  const globalNeedsYouCount = useMemo(
-    () => selectGlobalNeedsYouCount({ threadsById }),
-    [threadsById],
-  );
-
   const fused = topbarSlot !== undefined;
+  const globalNeedsYouCount = useCockpitStore((state) =>
+    !fused && showNavToggle && onOpenNav ? state.globalNeedsYouCount : 0,
+  );
   if (!activeThreadId || !thread || topbarSlot === null) return null;
 
-  const settled = isThreadSettled(thread);
-  const stopRequested =
-    shellThread?.latestRunStopRequested === true ||
-    (thread as { readonly latestRunStopRequested?: boolean }).latestRunStopRequested === true;
+  const { settled, stopRequested } = thread;
   const totalAgentCount = fleetSummary.total;
   const activeAgentCount = fleetSummary.running + fleetSummary.queued + fleetSummary.needsYou;
-  const effectiveInspectorVisible = inspectorVisible ?? inspectedChildTarget !== null;
 
   const effectiveFleetVisible =
     fleetVisible ?? resolveEffectiveFleetOpen(readViewportWidth(), totalAgentCount, fleetOpen);
@@ -458,10 +466,10 @@ export const StreamHeader = memo(function StreamHeader({
     totalAgentCount > 0 && fleetSummary.worstTone === "needs_you" && !effectiveFleetVisible;
   const showFleetToggle = totalAgentCount > 0 || effectiveFleetVisible;
 
-  const checkout = showPullRequest ? (
+  const checkout = thread.pullRequestThread ? (
     <PanelErrorBoundary panelName={t("Pull Requests")} inline={true}>
       <Suspense fallback={null}>
-        <PullRequestPill thread={thread} checkoutDrift={checkoutDrift} />
+        <PullRequestPill thread={thread.pullRequestThread} checkoutDrift={checkoutDrift} />
       </Suspense>
     </PanelErrorBoundary>
   ) : null;
@@ -702,11 +710,11 @@ export const StreamHeader = memo(function StreamHeader({
         </button>
       ) : null}
 
-      {activeRun && stopRequested ? (
+      {activeRunId !== null && stopRequested ? (
         <button
           type="button"
           disabled={stopping === true}
-          onClick={() => void stopRun(thread.id, activeRun.id, "force")}
+          onClick={() => void stopRun(thread.id, activeRunId, "force")}
           aria-label={t("Force stop thread")}
           data-urgent-stop="true"
           className="hud-hdr-bracket hud-hdr-urgent inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border border-[var(--status-failed)]/35 bg-[var(--status-failed-surface)] px-2 text-xs font-medium text-[var(--status-failed)] hover:bg-[var(--status-failed)]/20 disabled:opacity-50"

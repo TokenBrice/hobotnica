@@ -8,7 +8,7 @@ import type {
   WireSubagentTelemetryEntry,
   WireVcsListRefsResult,
 } from "@hobotnica/contracts/cockpitWireTypes";
-import { act } from "react";
+import { act, Profiler } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -200,6 +200,40 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
 
   afterEach(() => {
     closeContextMenu();
+  });
+
+  it("ignores unrelated shell changes and still tracks its own thread title", () => {
+    const current = makeHeaderThread("current");
+    const other = makeHeaderThread("other");
+    const shell = { ...createInitialShellState(), threadsById: { current, other } };
+    useCockpitStore.setState({ shell, activeThreadId: "current" });
+    const onRender = vi.fn();
+    act(() =>
+      root.render(
+        <Profiler id="header" onRender={onRender}>
+          <StreamHeader />
+        </Profiler>,
+      ),
+    );
+    onRender.mockClear();
+    act(() =>
+      useCockpitStore.setState({
+        shell: {
+          ...shell,
+          threadsById: {
+            current: { ...current, itemCount: 20 },
+            other: { ...other, title: "Different" },
+          },
+        },
+      }),
+    );
+    expect(onRender).not.toHaveBeenCalled();
+    act(() =>
+      useCockpitStore.setState({
+        shell: { ...shell, threadsById: { current: { ...current, title: "Renamed" }, other } },
+      }),
+    );
+    expect(container.textContent).toContain("Renamed");
   });
 
   it("renders a guaranteed single-row h-12 breadcrumb header with ProjectFavicon monogram, borderless controls, zero flex-wrap, no Split button, and responsive container query classes", () => {
@@ -864,6 +898,7 @@ describe("StreamHeader single-row layout, overflow menu, and half-tile split beh
     };
 
     useCockpitStore.setState({
+      globalNeedsYouCount: 1,
       connectionState: "reconnecting",
       activeThreadId: threadId,
       shell: {
