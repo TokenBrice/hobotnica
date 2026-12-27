@@ -614,13 +614,24 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
         consecutiveStrayLines = 0;
         return yield* handleRequest(value, bytes);
       }
-      if (isIncomingResponse(value)) {
+      // Both envelope fields are optional in the schema. An ID alone may be a wrapper log.
+      const responseShaped = isObject(value) && ("result" in value || "error" in value);
+      if (responseShaped && isIncomingResponse(value)) {
         consecutiveStrayLines = 0;
         return yield* handleResponse(value);
       }
-      return yield* skipStrayLine(
-        CodexError.CodexAppServerProtocolParseError.fromUnroutableMessage(value),
-      );
+      const error = CodexError.CodexAppServerProtocolParseError.fromUnroutableMessage(value);
+      if (
+        responseShaped &&
+        error.requestId !== undefined &&
+        (yield* Ref.get(pending)).has(error.requestId)
+      ) {
+        consecutiveStrayLines = 0;
+        return yield* resolvePending(error.requestId, ({ deferred }) =>
+          Deferred.fail(deferred, error),
+        );
+      }
+      return yield* skipStrayLine(error);
     });
 
     yield* options.stdio.stdin.pipe(

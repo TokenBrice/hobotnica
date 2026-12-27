@@ -933,6 +933,36 @@ it.layer(NodeServices.layer)("effect-codex-app-server protocol", (it) => {
       }),
   );
 
+  it.effect("rejects only the matching malformed response and ignores ID-only noise", () =>
+    Effect.gen(function* () {
+      const { stdio, input, output } = yield* makeInMemoryStdio();
+      const transport = yield* CodexProtocol.makeCodexAppServerPatchedProtocol({ stdio }).pipe(
+        Effect.provide(Logger.layer([])),
+      );
+      const update = yield* transport.request("thread/settings/update").pipe(Effect.forkScoped);
+      yield* Queue.take(output);
+      const read = yield* transport.request("thread/read").pipe(Effect.forkScoped);
+      yield* Queue.take(output);
+      const secret = "malformed-response-secret";
+      yield* Queue.offer(input, encodeJsonl({ id: 2 }));
+      yield* Queue.offer(input, encodeJsonl({ id: 99, error: { message: secret } }));
+      yield* Queue.offer(input, encodeJsonl({ id: 1, error: { message: secret } }));
+      yield* Queue.offer(input, encodeJsonl({ id: 2, result: { ok: true } }));
+      yield* Queue.end(input);
+
+      const error = yield* Fiber.join(update).pipe(Effect.asVoid, Effect.flip);
+      assert.instanceOf(error, CodexError.CodexAppServerProtocolParseError);
+      assert.deepInclude(error, {
+        operation: "route-wire-message",
+        requestId: "1",
+        presentFields: ["id", "error"],
+      });
+      assert.notProperty(error, "cause");
+      assert.notInclude(encodeUnknownJsonString(error), secret);
+      assert.deepEqual(yield* Fiber.join(read), { ok: true });
+    }),
+  );
+
   it.effect("fails an outstanding request with safe diagnostics on the 101st stray line", () =>
     Effect.gen(function* () {
       const secret = "codex-unroutable-secret-sentinel";
