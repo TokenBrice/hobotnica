@@ -36,16 +36,11 @@ import { terminalStatusFromResult } from "./claudeTurnResult.ts";
 import { isClaudeTurnStartMessage } from "./ClaudeAdapterV2.background.ts";
 import * as Deferred from "effect/Deferred";
 import * as Option from "effect/Option";
-import * as Clock from "effect/Clock";
 import { resolveClaudeCatalogContextWindowTokens } from "../../provider/ClaudeModelCatalog.ts";
 
 // Claude can consume a subagent result before the launching turn ends, leaving
 // its notification with no native wake turn to answer the continuation.
 const CLAUDE_WAKE_TURN_START_DEADLINE = "2 minutes";
-
-// A steer waits at most this long, from its request, for its foreground
-// subagents to move to the background before it is sent.
-const BACKGROUND_MOVE_TIMEOUT_MS = 5_000;
 
 // Claude Code's own resume prompt. An empty one leaves the request ending on the cut reply, which
 // models without prefill reject; Claude Code then turns tool search off for the session.
@@ -297,6 +292,9 @@ export function makeClaudeTurnControl(ctx: ClaudeSessionContext) {
         heldRootFrames: [],
         pendingSteers: new Map(),
         steerUuids: new Set(),
+        steerBackgroundMoves: new Map(),
+        movedForSteer: new Set(),
+        unresolvedToolUseBatches: new Map(),
         heldResult: undefined,
         executedModel: undefined,
       };
@@ -701,10 +699,6 @@ export function makeClaudeSteering(ctx: ClaudeSessionContext) {
   const steerTurn = Effect.fn("ClaudeAdapterV2.steerTurn")(
     function* (turnInput: ProviderAdapter.ProviderAdapterV2SteerInput) {
       ctx.adapter.modelCatalog = yield* loadModelCatalog;
-      // Measured from the request, not from when the moves are forked:
-      // building the message and the moves can take clock time a timer
-      // started later would not count, and the steer would wait past it.
-      const backgroundDeadline = (yield* Clock.currentTimeMillis) + BACKGROUND_MOVE_TIMEOUT_MS;
       const existing = yield* Ref.get(queryContext);
       if (existing === null) {
         return yield* new ProviderAdapter.ProviderAdapterProtocolError({
@@ -778,7 +772,7 @@ export function makeClaudeSteering(ctx: ClaudeSessionContext) {
           ).promptEffort,
         ),
         attachments: turnInput.message.attachments,
-        // "now" makes Claude Code cancel the tool calls in flight and report them as a user refusal.
+        // "now" can interrupt a reply or a tool that cannot move to the background.
         priority: "next",
         uuid: steerUuid,
         attachmentsDir,
@@ -811,7 +805,6 @@ export function makeClaudeSteering(ctx: ClaudeSessionContext) {
           currentTurn.appContextOffered = appContextOffered;
         }
       };
-      yield* ctx.ops.backgroundForegroundSubagents(existing, backgroundDeadline);
       if (liveSteerSelection !== undefined) {
         yield* ctx.ops.applySelectionLive(existing, liveSteerSelection);
       }
@@ -824,7 +817,7 @@ export function makeClaudeSteering(ctx: ClaudeSessionContext) {
       const offerSteer = Effect.fnUntraced(function* (
         restore: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>,
       ) {
-        // The turn can end while the moves or the selection change are answered.
+        // The turn can end while the message is prepared or the selection changes.
         // A steer offered then would start a new turn the orchestrator never
         // asked for, so the steer fails and the orchestrator starts the follow-up turn.
         if (
@@ -840,6 +833,11 @@ export function makeClaudeSteering(ctx: ClaudeSessionContext) {
         currentTurn.pendingSteers.set(steerUuid, {
           messageId,
           text: turnInput.message.text,
+          direct:
+            turnInput.message.scheduledTaskId === undefined &&
+            turnInput.message.createdBy === "user" &&
+            (turnInput.message.creationSource === "web" ||
+              turnInput.message.creationSource === "mobile"),
           liveQuery: existing,
           pdfReservation,
           appContextOffered,
@@ -855,6 +853,7 @@ export function makeClaudeSteering(ctx: ClaudeSessionContext) {
         if (currentTurn.steersClosed) return yield* endedBeforeOffer();
         yield* restore(existing.query.offer(userMessage, commitOffer));
         commitOffer();
+        yield* ctx.ops.scheduleSteerBackgroundMoves(currentTurn, existing);
       });
       const releaseFailedSteer = Effect.gen(function* () {
         // Finalization settles every steer it finds registered; settling it here too would

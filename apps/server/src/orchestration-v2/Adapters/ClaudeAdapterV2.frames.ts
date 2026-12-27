@@ -393,6 +393,11 @@ export function makeClaudeFrames(ctx: ClaudeSessionContext) {
         const usage: ClaudeMessageUsage = event.message.usage ?? {};
         context.streamUsage = { messageId: event.message.id, usage };
         yield* ctx.ops.emitContextUsage(context, usage, true);
+      } else if (event.type === "message_stop") {
+        if (reasoning.messageId !== null) {
+          reasoning.messageId = null;
+          yield* ctx.ops.scheduleSteerBackgroundMoves(context, liveQuery);
+        }
       } else if (event.type === "message_delta") {
         const usage: typeof event.usage | null | undefined = event.usage;
         const stream = context.streamUsage;
@@ -915,6 +920,9 @@ export function makeClaudeFrames(ctx: ClaudeSessionContext) {
           message.tool_use_id === undefined
             ? undefined
             : ctx.ops.findToolCall(context, message.tool_use_id);
+        if (tailedCall !== undefined && message.is_backgrounded === true) {
+          tailedCall.backgrounded = true;
+        }
         if (
           liveQuery.taskOutputRoot !== undefined &&
           message.task_type === "local_bash" &&
@@ -1199,7 +1207,11 @@ export function makeClaudeFrames(ctx: ClaudeSessionContext) {
     }
 
     const toolPresentations = claudeToolPresentationsFromAssistantMessage(message);
-    for (const toolUse of claudeToolUseBlocksFromAssistantMessage(message)) {
+    const toolUses = claudeToolUseBlocksFromAssistantMessage(message);
+    for (const toolUse of toolUses) {
+      if (message.type === "assistant" && parentToolUseIdFromSdkMessage(message) === null) {
+        context.unresolvedToolUseBatches.set(toolUse.id, message.message.id);
+      }
       const nativeToolInput = claudeNativeToolInputFromUnknown(toolUse.input);
       if (toolUse.name === "Agent") {
         rememberClaudeSubagentLaunch(
@@ -1248,9 +1260,17 @@ export function makeClaudeFrames(ctx: ClaudeSessionContext) {
       }
     }
 
+    if (
+      context.pendingSteers.size > 0 &&
+      (toolUses.length > 0 || (message.type === "system" && message.subtype === "task_started"))
+    ) {
+      yield* ctx.ops.scheduleSteerBackgroundMoves(context, liveQuery);
+    }
+
     for (const { toolResult, output } of claudeToolResultEntriesFromMessage(message)) {
       // A foreground fork's stream opens with a placeholder result for its own launch call.
       if (parentToolUseIdFromSdkMessage(message) === toolResult.tool_use_id) continue;
+      context.unresolvedToolUseBatches.delete(toolResult.tool_use_id);
       const subagent = yield* ctx.ops.resolveSubagentByToolUseId(context, toolResult.tool_use_id);
       const runHandles = parseClaudeWorkflowRunHandles(claudeNativeToolOutputValue(output));
       if (subagent !== undefined && runHandles !== undefined) {

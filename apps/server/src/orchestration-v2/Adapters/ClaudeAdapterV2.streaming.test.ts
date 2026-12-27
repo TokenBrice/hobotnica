@@ -11,9 +11,11 @@ import {
   ChatFileAttachment,
   MessageId,
   RunAttemptId,
+  ScheduledTaskId,
 } from "@hobotnica/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -22,6 +24,8 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+import type { ProviderAdapterV2TurnMessage } from "@hobotnica/provider-core/server/ProviderAdapter";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { attachmentRelativePath } from "../../attachmentStore.ts";
 import { claudeQueryMessages } from "./claudeQueryRunner.ts";
@@ -38,6 +42,7 @@ import {
   makeResultFrame,
   makeWakeHarnessWithOptions,
   makeWakeHarness,
+  providerThreadRosterEvents,
 } from "./ClaudeAdapterV2.testkit.ts";
 import { provideAdapterTestServices } from "./adapterTestServices.testkit.ts";
 
@@ -52,6 +57,105 @@ beforeEach(() => {
     provenance: {},
     sources: [],
   });
+});
+
+const messageStart = (id: string) =>
+  claudeSdkFrame({
+    type: "stream_event",
+    event: { type: "message_start", message: { id } },
+    parent_tool_use_id: null,
+    uuid: `start-${id}`,
+    session_id: WAKE_NATIVE_SESSION,
+  });
+
+const messageStop = claudeSdkFrame({
+  type: "stream_event",
+  event: { type: "message_stop" },
+  parent_tool_use_id: null,
+  uuid: "message-stop",
+  session_id: WAKE_NATIVE_SESSION,
+});
+
+const toolUseFrame = (
+  messageId: string,
+  toolUseId: string,
+  name: string,
+  input: Record<string, unknown>,
+  userMessageUuids?: ReadonlyArray<string>,
+) =>
+  claudeSdkFrame({
+    type: "assistant",
+    uuid: `use-${toolUseId}`,
+    session_id: WAKE_NATIVE_SESSION,
+    parent_tool_use_id: null,
+    ...(userMessageUuids === undefined ? {} : { user_message_uuids: userMessageUuids }),
+    message: {
+      id: messageId,
+      type: "message",
+      role: "assistant",
+      model: "claude-sonnet-4-6",
+      content: [{ type: "tool_use", id: toolUseId, name, input }],
+    },
+  });
+
+const shellStarted = (taskId: string, toolUseId: string, isBackgrounded: boolean) =>
+  claudeSdkFrame({
+    type: "system",
+    subtype: "task_started",
+    task_id: taskId,
+    tool_use_id: toolUseId,
+    description: taskId,
+    is_backgrounded: isBackgrounded,
+    task_type: "local_bash",
+    uuid: `started-${taskId}`,
+    session_id: WAKE_NATIVE_SESSION,
+  });
+
+/** Starts a turn; `steer` sends what the user typed unless told who sent it. */
+const startSteerableTurn = Effect.fnUntraced(function* (
+  harness: Effect.Success<typeof makeWakeHarness>,
+  text: string,
+) {
+  const idAllocator = yield* IdAllocator.IdAllocatorV2;
+  const input = makeClaudeTestTurnInput({
+    threadId: harness.threadId,
+    providerThread: harness.providerThread,
+    now: yield* DateTime.now,
+    attemptId: RunAttemptId.make("attempt-steerable"),
+    text,
+    attachments: [],
+  });
+  yield* harness.runtime.startTurn(input);
+  const providerTurnId = idAllocator.derive.providerTurn({
+    driver: CLAUDE_PROVIDER,
+    nativeTurnId: `turn:${input.attemptId}`,
+  });
+  let steers = 0;
+  return {
+    steer: (
+      steerText: string,
+      sender: Pick<
+        ProviderAdapterV2TurnMessage,
+        "createdBy" | "creationSource" | "scheduledTaskId"
+      > = { createdBy: "user", creationSource: "web" },
+    ) =>
+      harness.runtime.steerTurn({
+        threadId: harness.threadId,
+        runId: input.runId,
+        providerThread: harness.providerThread,
+        providerTurnId,
+        message: {
+          ...sender,
+          messageId: MessageId.make(`steer-${++steers}`),
+          text: steerText,
+          attachments: [],
+        },
+      }),
+    interrupt: harness.runtime.interruptTurn({
+      providerThread: harness.providerThread,
+      providerTurnId,
+    }),
+  };
 });
 
 describe("ClaudeAdapterV2 background wake turns", () => {
@@ -131,93 +235,97 @@ describe("ClaudeAdapterV2 background wake turns", () => {
   it.effect.each([
     {
       readBy: "none",
-      echoes: true,
+      message: { createdBy: "user", creationSource: "web" },
       title: "warns that a steer Claude never read before Stop was not delivered",
     },
     {
       readBy: "none",
       echoes: false,
+      message: { createdBy: "user", creationSource: "web" },
       title: "does not warn about a steer on a CLI that never echoes prompt uuids",
     },
     {
-      readBy: "assistant",
-      echoes: true,
-      title: "does not warn about a steer Claude read before Stop",
+      readBy: "none",
+      message: { createdBy: "agent", creationSource: "mcp" },
+      title: "gives a tool a grace period before an agent's steer moves it",
     },
-  ] as const)("$title", ({ readBy, echoes }) =>
+    {
+      readBy: "none",
+      message: {
+        createdBy: "user",
+        creationSource: "web",
+        scheduledTaskId: ScheduledTaskId.make("scheduled-steer"),
+      },
+      title: "gives a tool a grace period before a scheduled steer moves it",
+    },
+    {
+      readBy: "started",
+      message: { createdBy: "user", creationSource: "web" },
+      title: "stops retrying a background move once Claude has read the steer",
+    },
+    {
+      readBy: "assistant",
+      message: { createdBy: "user", creationSource: "web" },
+      title: "lets Claude read a steer after moving its foreground command to the background",
+    },
+  ] as const)("$title", ({ readBy, message, ...row }) =>
     Effect.gen(function* () {
+      const echoes = !("echoes" in row);
+      const toolUseId = "toolu-unread-steer-bash";
+      const moves: Array<string> = [];
       const harness = yield* makeWakeHarnessWithOptions({
         close: (sdkMessages) => Queue.shutdown(sdkMessages),
         freshQueueOnReopen: true,
+        backgroundTasks: (id) =>
+          Effect.sync(() => {
+            moves.push(id);
+            return moves.length === 2;
+          }),
       });
-      const idAllocator = yield* IdAllocator.IdAllocatorV2;
-      const firstInput = makeClaudeTestTurnInput({
-        threadId: harness.threadId,
-        providerThread: harness.providerThread,
-        now: yield* DateTime.now,
-        attemptId: RunAttemptId.make("attempt-claude-unread-steer-1"),
-        text: "Run the slow curl in the foreground.",
-        attachments: [],
-      });
-      yield* harness.runtime.startTurn(firstInput);
-      const providerTurnId = idAllocator.derive.providerTurn({
-        driver: CLAUDE_PROVIDER,
-        nativeTurnId: `turn:${firstInput.attemptId}`,
-      });
+      const { steer, interrupt } = yield* startSteerableTurn(harness, "Run the slow curl.");
+      yield* harness.offerAndWait(messageStart("msg-curl"));
       yield* harness.offerAndWait(
-        claudeSdkFrame({
-          type: "assistant",
-          uuid: "00000000-0000-4000-8000-000000015701",
-          session_id: WAKE_NATIVE_SESSION,
-          parent_tool_use_id: null,
-          ...(echoes ? { user_message_uuids: [harness.promptUuid(0)] } : {}),
-          message: {
-            id: "msg_unread_steer_bash",
-            type: "message",
-            role: "assistant",
-            model: "claude-sonnet-4-6",
-            content: [
-              {
-                type: "tool_use",
-                id: "toolu-unread-steer-bash",
-                name: "Bash",
-                input: { command: "curl http://127.0.0.1:9/hang" },
-              },
-            ],
-          },
-        }),
+        toolUseFrame(
+          "msg-curl",
+          toolUseId,
+          "Bash",
+          { command: "curl http://127.0.0.1:9/hang" },
+          echoes ? [harness.promptUuid(0)] : undefined,
+        ),
       );
-      // Past task_started the CLI queues a steer until the call returns.
-      yield* harness.offerAndWait(
-        claudeSdkFrame({
-          type: "system",
-          subtype: "task_started",
-          task_id: "task-unread-steer-bash",
-          tool_use_id: "toolu-unread-steer-bash",
-          description: "Slow curl",
-          is_backgrounded: false,
-          task_type: "local_bash",
-          uuid: "00000000-0000-4000-8000-000000015702",
-          session_id: WAKE_NATIVE_SESSION,
-        }),
-      );
-      const steerText = "Codeword: PELICAN. Remember it, I will ask for it later.";
-      yield* harness.runtime.steerTurn({
-        threadId: harness.threadId,
-        runId: firstInput.runId,
-        providerThread: harness.providerThread,
-        providerTurnId,
-        message: {
-          createdBy: "user",
-          creationSource: "web",
-          messageId: MessageId.make("unread-steer"),
-          text: steerText,
-          attachments: [],
-        },
-      });
-      const steerUuid = harness.offeredMessages.at(-1)?.uuid;
-      assert.isDefined(steerUuid);
+      const direct = message.createdBy === "user" && !("scheduledTaskId" in message);
+      yield* steer("Codeword: PELICAN. Remember it, I will ask for it later.", message);
+      const steerUuid = harness.promptUuid(1);
+      assert.equal(harness.offeredMessages[1]?.priority, "next");
+      // The reply that called the tool is still streaming, so a later call may depend on it.
+      yield* TestClock.adjust(0);
+      assert.deepEqual(moves, []);
+      yield* harness.offerAndWait(messageStop);
+      yield* TestClock.adjust(0);
+      if (!direct) {
+        yield* TestClock.adjust(2_999);
+        assert.deepEqual(moves, []);
+        yield* TestClock.adjust(1);
+      }
+      assert.deepEqual(moves, [toolUseId]);
+      if (readBy === "started") {
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "command_lifecycle",
+            command_uuid: steerUuid,
+            state: "started",
+            uuid: "00000000-0000-4000-8000-000000015704",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        yield* TestClock.adjust("2 seconds");
+        assert.deepEqual(moves, [toolUseId]);
+      }
       if (readBy === "assistant") {
+        // The first move can race task registration.
+        yield* harness.offerAndWait(shellStarted("task-unread-steer-bash", toolUseId, false));
+        yield* TestClock.adjust("1 second");
+        assert.deepEqual(moves, [toolUseId, toolUseId]);
         yield* harness.offerAndWait(
           claudeSdkFrame({
             type: "assistant",
@@ -236,11 +344,11 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         );
       }
       const noticesBefore = harness.events.length;
-      yield* harness.runtime.interruptTurn({
-        providerThread: harness.providerThread,
-        providerTurnId,
-      });
+      const movesBefore = [...moves];
+      yield* interrupt;
       assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "interrupted");
+      yield* TestClock.adjust("2 seconds");
+      assert.deepEqual(moves, movesBefore);
 
       const notices = harness.events
         .slice(noticesBefore)
@@ -249,8 +357,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             ? [event.turnItem.message]
             : [],
         );
-      const undelivered = notices.find((message) =>
-        /not (have )?(been )?delivered|never (reached|delivered)/i.test(message ?? ""),
+      const undelivered = notices.find((notice) =>
+        /not (have )?(been )?delivered|never (reached|delivered)/i.test(notice ?? ""),
       );
       if (readBy !== "none" || !echoes) {
         assert.isUndefined(undelivered);
@@ -262,6 +370,183 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       );
       assert.match(undelivered ?? "", /resend|send it again|re-send/i);
       assert.include(undelivered, "PELICAN");
+    }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+
+  it.effect("a user's steer skips the grace period an agent's steer started", () =>
+    Effect.gen(function* () {
+      const moves: Array<string> = [];
+      const harness = yield* makeWakeHarnessWithOptions({
+        backgroundTasks: (id) => Effect.sync(() => moves.push(id)).pipe(Effect.as(true)),
+      });
+      const { steer } = yield* startSteerableTurn(harness, "Run the build.");
+      yield* harness.offerAndWait(
+        toolUseFrame("msg-build", "toolu-build", "Bash", { command: "vp run build" }),
+      );
+      yield* steer("The docs build is green.", { createdBy: "agent", creationSource: "mcp" });
+      yield* TestClock.adjust("1 second");
+      assert.deepEqual(moves, []);
+      yield* steer("Please answer now.");
+      yield* TestClock.adjust(0);
+      assert.deepEqual(moves, ["toolu-build"]);
+      // A moved command is not asked to move again.
+      yield* steer("And this too.");
+      yield* TestClock.adjust("4 seconds");
+      assert.deepEqual(moves, ["toolu-build"]);
+    }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+
+  it.effect("gives up on a move Claude keeps refusing after 15 seconds", () =>
+    Effect.gen(function* () {
+      const moves: Array<string> = [];
+      const harness = yield* makeWakeHarnessWithOptions({
+        backgroundTasks: (id) => Effect.sync(() => moves.push(id)).pipe(Effect.as(false)),
+      });
+      const { steer } = yield* startSteerableTurn(harness, "Run the build.");
+      yield* harness.offerAndWait(
+        toolUseFrame("msg-build", "toolu-build", "Bash", { command: "vp run build" }),
+      );
+      yield* steer("Hi");
+      yield* TestClock.adjust("14500 millis");
+      assert.lengthOf(moves, 15);
+      yield* TestClock.adjust("1 minute");
+      assert.isAtMost(moves.length, 16);
+    }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+
+  it.effect("moves a tool Claude starts while a steer is still unread", () =>
+    Effect.gen(function* () {
+      const moves: Array<string> = [];
+      const harness = yield* makeWakeHarnessWithOptions({
+        backgroundTasks: (id) => Effect.sync(() => moves.push(id)).pipe(Effect.as(true)),
+      });
+      const { steer } = yield* startSteerableTurn(harness, "Run the build.");
+      yield* steer("Hi");
+      yield* harness.offerAndWait(
+        toolUseFrame("msg-server", "toolu-server", "Bash", {
+          command: "vp run dev",
+          run_in_background: true,
+        }),
+      );
+      yield* harness.offerAndWait(
+        toolUseFrame("msg-build", "toolu-build", "Bash", { command: "vp run build" }),
+      );
+      yield* TestClock.adjust(0);
+      assert.deepEqual(moves, ["toolu-build"]);
+    }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+
+  // regression: #60307 Claude Code starts the next call of a batch as soon as one moves to the background
+  it.effect("keeps a foreground command in place while later calls in its batch wait on it", () =>
+    Effect.gen(function* () {
+      const moves: Array<string> = [];
+      const harness = yield* makeWakeHarnessWithOptions({
+        backgroundTasks: (id) => Effect.sync(() => moves.push(id)).pipe(Effect.as(true)),
+      });
+      const { steer } = yield* startSteerableTurn(harness, "Write result.txt, then read it.");
+      yield* harness.offerAndWait(messageStart("msg-write-read"));
+      yield* harness.offerAndWait(
+        toolUseFrame("msg-write-read", "toolu-batch-write", "Bash", {
+          command: "sh slow-writer.sh result.txt 'NEW: blue bird'",
+        }),
+      );
+      yield* steer("hi");
+      yield* TestClock.adjust(0);
+      assert.deepEqual(moves, []);
+      yield* harness.offerAndWait(
+        toolUseFrame("msg-write-read", "toolu-batch-read", "Read", { file_path: "result.txt" }),
+      );
+      yield* harness.offerAndWait(messageStop);
+      yield* TestClock.adjust("10 seconds");
+      assert.deepEqual(moves, []);
+    }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+
+  it.effect("waits only for the command a steer moved to the background", () =>
+    Effect.gen(function* () {
+      const server = { task_id: "server", task_type: "local_bash", description: "Dev server" };
+      const build = { task_id: "build", task_type: "local_bash", description: "Build" };
+      const logs = { task_id: "logs", task_type: "local_bash", description: "Logs" };
+      const tasksChanged = (tasks: ReadonlyArray<typeof server>) =>
+        claudeSdkFrame({
+          type: "system",
+          subtype: "background_tasks_changed",
+          tasks,
+          uuid: `roster-${tasks.length}`,
+          session_id: WAKE_NATIVE_SESSION,
+        });
+      const asked = yield* Deferred.make<void>();
+      const answer = yield* Deferred.make<boolean>();
+      const harness = yield* makeWakeHarnessWithOptions({
+        backgroundTasks: () =>
+          Deferred.succeed(asked, undefined).pipe(Effect.andThen(Deferred.await(answer))),
+      });
+      const roster = () =>
+        providerThreadRosterEvents(harness.events).at(-1)?.providerThread.pendingBackgroundTasks ??
+        [];
+      const awaited = () => roster().flatMap((task) => (task.awaited === true ? task.taskId : []));
+      const { steer } = yield* startSteerableTurn(harness, "Start the server, then build.");
+      yield* harness.offerAndWait(
+        toolUseFrame("msg-server", "toolu-server", "Bash", {
+          command: "vp run dev",
+          run_in_background: true,
+        }),
+      );
+      yield* harness.offerAndWait(shellStarted("server", "toolu-server", true));
+      yield* harness.offerAndWait(tasksChanged([server]));
+      yield* harness.offerAndWait(
+        toolUseFrame("msg-build", "toolu-build", "Bash", { command: "vp run build" }),
+      );
+      yield* harness.offerAndWait(shellStarted("build", "toolu-build", false));
+      yield* steer("What is 30 plus 14?");
+      yield* Deferred.await(asked);
+      // Claude can list the moved command before it answers the request.
+      yield* harness.offerAndWait(tasksChanged([server, build]));
+      yield* harness.until(() => roster().length === 2);
+      assert.deepEqual(awaited(), ["build"]);
+      yield* Deferred.succeed(answer, true);
+
+      // The agent can stop waiting, and a later roster must not mark the command again.
+      yield* harness.runtime.awaitBackgroundTasks!({
+        providerThread: harness.providerThread,
+        taskIds: ["build"],
+        awaited: false,
+      });
+      yield* harness.offerAndWait(tasksChanged([server, build, logs]));
+      yield* harness.until(() => roster().length === 3);
+      assert.deepEqual(awaited(), []);
+    }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+
+  it.effect("moves a foreground subagent without holding the steer back", () =>
+    Effect.gen(function* () {
+      const moves: Array<string> = [];
+      const harness = yield* makeWakeHarnessWithOptions({
+        backgroundTasks: (id) =>
+          Effect.sync(() => void moves.push(id)).pipe(Effect.andThen(Effect.never)),
+      });
+      const { steer } = yield* startSteerableTurn(harness, "Audit with a subagent.");
+      yield* harness.offerAndWait(
+        toolUseFrame("msg-audit", "toolu-audit", "Agent", { description: "Audit", prompt: "Go" }),
+      );
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "system",
+          subtype: "task_started",
+          task_id: "audit",
+          tool_use_id: "toolu-audit",
+          description: "Audit",
+          subagent_type: "general-purpose",
+          is_backgrounded: false,
+          task_type: "local_agent",
+          uuid: "start-audit",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      yield* steer("How is it going?");
+      assert.lengthOf(harness.offeredMessages, 2);
+      yield* TestClock.adjust(0);
+      assert.deepEqual(moves, ["toolu-audit"]);
     }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 

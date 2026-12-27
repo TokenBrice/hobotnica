@@ -72,7 +72,7 @@ const makeHarness = Effect.fnUntraced(function* (input: {
     },
     ops: {
       persistAttachmentBudget: () => Effect.void,
-      backgroundForegroundSubagents: () => Effect.void,
+      scheduleSteerBackgroundMoves: () => Effect.void,
       emitSteerStatus: (_turn: unknown, _messageId: unknown, status: string) =>
         Effect.sync(() => {
           statuses.push(status);

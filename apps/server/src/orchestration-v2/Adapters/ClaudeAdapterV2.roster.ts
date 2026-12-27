@@ -578,6 +578,7 @@ export function makeClaudeRosterFrames(ctx: ClaudeSessionContext) {
     subagentToolCalls,
     toolUseIdsByTaskId,
     pendingBackgroundTasksByNativeThread,
+    awaitedBackgroundTasksByNativeThread,
     wakeEligibleBackgroundTasksByNativeThread,
   } = ctx.state;
 
@@ -676,6 +677,19 @@ export function makeClaudeRosterFrames(ctx: ClaudeSessionContext) {
         }
       }
       yield* ctx.ops.replacePendingBackgroundTasks(input.nativeThreadId, nextTasks);
+      // The agent was waiting on a command a steer moved, so its thread keeps waiting.
+      const movedForSteer = input.activeContext?.movedForSteer;
+      yield* ctx.ops.addTaskIdsToNativeThreadSet(
+        awaitedBackgroundTasksByNativeThread,
+        input.nativeThreadId,
+        nextTasks.flatMap((task) =>
+          task.nativeItemId !== undefined &&
+          movedForSteer?.has(task.nativeItemId) === true &&
+          !current.has(task.taskId)
+            ? [task.taskId]
+            : [],
+        ),
+      );
       rosterChanged = true;
     } else if (message.type === "system" && message.subtype === "task_started") {
       if (!isClaudeNonSubagentTask(message)) {

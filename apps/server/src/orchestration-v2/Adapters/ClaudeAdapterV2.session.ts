@@ -656,9 +656,9 @@ export interface ClaudeOps {
     | ProviderAdapter.ProviderAdapterInterruptError
     | ProviderAdapter.ProviderAdapterInterruptTimeoutError
   >;
-  readonly backgroundForegroundSubagents: (
+  readonly scheduleSteerBackgroundMoves: (
+    context: ActiveClaudeTurnContext,
     live: ClaudeLiveQueryContext,
-    deadline: number,
   ) => Effect.Effect<void>;
   readonly steerTurn: (
     turnInput: ProviderAdapter.ProviderAdapterV2SteerInput,
@@ -887,8 +887,6 @@ export function* makeClaudeSessionState(
   // Background subagents can finish after root settlement; retain their registry for wake evidence and hydration.
   const sessionSubagentsByTaskId = yield* Ref.make(new Map<string, ActiveClaudeSubagent>());
   const sessionSubagentTaskIdsByToolUseId = yield* Ref.make(new Map<string, string>());
-  // Claude may never answer a background move; later steers must wait on the same request.
-  const backgroundMovesByToolUseId = new Map<string, Fiber.Fiber<void>>();
   const subagentToolCalls = new Map<string, ActiveClaudeToolCall>();
   const pendingSubagentLaunchesByToolUseId = new Map<string, PendingClaudeSubagentLaunch>();
   const settledTurnByNativeThread = new Map<string, ActiveClaudeTurnContext>();
@@ -1019,7 +1017,6 @@ export function* makeClaudeSessionState(
     goalCheckedTurns,
     sessionSubagentsByTaskId,
     sessionSubagentTaskIdsByToolUseId,
-    backgroundMovesByToolUseId,
     subagentToolCalls,
     pendingSubagentLaunchesByToolUseId,
     settledTurnByNativeThread,

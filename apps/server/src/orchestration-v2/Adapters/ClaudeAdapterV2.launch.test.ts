@@ -176,6 +176,11 @@ describe("ClaudeAdapterV2 native protocol logging", () => {
     assert.equal(systemPrompt.preset, "claude_code");
     assert.include(systemPrompt.append ?? "", "Use `delegate_task`");
     assert.include(systemPrompt.append ?? "", "call `hobotnica_background_wait`");
+    // regression: #63203 Claude Code reports Hobotnica's own move as "manually backgrounded by user"
+    assert.match(
+      systemPrompt.append ?? "",
+      /backgrounded by user": Hobotnica moved it.*not the user/,
+    );
     assert.notInclude(systemPrompt.append ?? "", "device_open");
     const logged = loggedClaudeQueryOptions(options);
     assert.equal(logged.hasMcpServers, true);

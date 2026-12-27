@@ -62,13 +62,14 @@ import {
   claudeNativeToolInputFromUnknown,
   toolNameFromClaudeToolResult,
   EMPTY_CLAUDE_NATIVE_TOOL_INPUT,
+  inputRecordValue,
   parentToolUseIdFromSdkMessage,
 } from "./ClaudeAdapterV2.tools.ts";
 import { mcpToolPresentation } from "@hobotnica/provider-core/server/mcpToolPresentation";
 import { customClaudeConfigDir } from "./claudeTranscriptFiles.ts";
 import { isClaudeNonSubagentTask } from "./ClaudeAdapterV2.background.ts";
-import * as Fiber from "effect/Fiber";
 import * as Clock from "effect/Clock";
+import * as Schedule from "effect/Schedule";
 
 // Claude Code flushes transcript writes every 100 ms, so a workflow member's
 // reply can land after the progress frame that settles it. Its transcript
@@ -76,6 +77,10 @@ import * as Clock from "effect/Clock";
 const WORKFLOW_MEMBER_TRANSCRIPT_FLUSH_MS = 500;
 
 const CLAUDE_FORKED_SKILL_TRANSCRIPT_POLL = "1 second";
+
+// Claude Code can take about three seconds to register a shell as a movable task.
+const STEER_TOOL_GRACE_MS = 3_000;
+const STEER_MOVE_RETRY_WINDOW = "15 seconds";
 
 export function makeClaudeSubagentIdentity(ctx: ClaudeSessionContext) {
   const { idAllocator } = ctx.adapter;
@@ -1588,77 +1593,148 @@ export const claudeElicitationRequester = Effect.fnUntraced(function* (
 
 export function makeClaudeSubagentBackgrounding(ctx: ClaudeSessionContext) {
   const {
+    activeTurn,
+    queryContext,
+    interruptedTurns,
     sessionSubagentsByTaskId,
-    backgroundMovesByToolUseId,
     backgroundedSubagentTaskIds,
     sessionScope,
   } = ctx.state;
 
-  // Move subagents to the background so a steer reaches Claude without waiting for them to finish.
-  const backgroundForegroundSubagents = Effect.fnUntraced(function* (
+  // Claude Code starts the next call of a batch as soon as one moves to the background,
+  // so a call that later calls in its batch wait on has to finish in the foreground.
+  const hasLaterCallInBatch = (context: ActiveClaudeTurnContext, toolUseId: string) => {
+    const batch = context.unresolvedToolUseBatches.get(toolUseId);
+    if (batch === undefined) return false;
+    let after = false;
+    for (const [id, other] of context.unresolvedToolUseBatches) {
+      if (after && other === batch) return true;
+      if (id === toolUseId) after = true;
+    }
+    return false;
+  };
+
+  // Claude reads a steer only between tool calls, so ask it to move running ones to the background.
+  // Unread steers share each move. A false reply can mean the CLI has shown the tool call but has
+  // not registered its background task yet.
+  const scheduleSteerBackgroundMoves = Effect.fnUntraced(function* (
+    context: ActiveClaudeTurnContext,
     live: ClaudeLiveQueryContext,
-    deadline: number,
   ) {
-    const foreground: Array<{
-      readonly taskId: string;
-      readonly toolUseId: string;
-    }> = [];
-    for (const [taskId, subagent] of yield* Ref.get(sessionSubagentsByTaskId)) {
+    if (context.pendingSteers.size === 0) return;
+    const direct = [...context.pendingSteers.values()].some((steer) => steer.direct);
+    const schedule = Effect.fnUntraced(function* (
+      toolUseId: string,
+      startedAt: DateTime.Utc,
+      isForeground: () => boolean,
+      onMoved: Effect.Effect<void>,
+    ) {
+      if (!isForeground()) return;
+      // A later tool in the same message can still be streaming. Recheck at message_stop.
+      const batch = context.unresolvedToolUseBatches.get(toolUseId);
+      const streaming = context.reasoning.messageId;
+      if (streaming !== null && (batch === undefined || batch === streaming)) return;
+      const scheduled = context.steerBackgroundMoves.get(toolUseId);
+      if (scheduled !== undefined) {
+        if (direct) yield* Deferred.succeed(scheduled, undefined);
+        return;
+      }
+      const wake = yield* Deferred.make<void>();
+      context.steerBackgroundMoves.set(toolUseId, wake);
+      const delay =
+        DateTime.toEpochMillis(startedAt) + STEER_TOOL_GRACE_MS - (yield* Clock.currentTimeMillis);
+      const move = Effect.gen(function* () {
+        if (
+          context.pendingSteers.size === 0 ||
+          context.steersClosed ||
+          live.stopping ||
+          (yield* Ref.get(activeTurn)) !== context ||
+          (yield* Ref.get(queryContext)) !== live ||
+          (yield* Ref.get(interruptedTurns)).has(context.providerTurnId) ||
+          !isForeground() ||
+          hasLaterCallInBatch(context, toolUseId)
+        ) {
+          return undefined;
+        }
+        // Claude can list the moved command before it answers this request.
+        context.movedForSteer.add(toolUseId);
+        const moved = yield* live.query.backgroundTasks(toolUseId);
+        if (!moved) context.movedForSteer.delete(toolUseId);
+        if (moved && isForeground()) yield* onMoved;
+        return moved;
+      });
+      const wait =
+        direct || delay <= 0
+          ? Effect.void
+          : Deferred.await(wake).pipe(Effect.timeoutOption(delay), Effect.asVoid);
+      yield* wait.pipe(
+        Effect.andThen(
+          move.pipe(
+            Effect.repeat({
+              schedule: Schedule.spaced("1 second"),
+              while: (moved) => moved === false,
+            }),
+            Effect.timeoutOption(STEER_MOVE_RETRY_WINDOW),
+          ),
+        ),
+        Effect.catch((cause) =>
+          Effect.logWarning("orchestration-v2.claude-steer-background-task-failed", {
+            toolUseId,
+            cause,
+          }),
+        ),
+        Effect.ensuring(Effect.sync(() => context.steerBackgroundMoves.delete(toolUseId))),
+        Effect.forkIn(sessionScope),
+      );
+    });
+
+    for (const [toolUseId, call] of context.toolCalls) {
+      if (
+        (call.toolName !== "Bash" && call.toolName !== "Task") ||
+        inputRecordValue(call.input, "run_in_background") === true
+      ) {
+        continue;
+      }
+      yield* schedule(
+        toolUseId,
+        call.startedAt,
+        () => {
+          const current = context.toolCalls.get(toolUseId);
+          return current !== undefined && current.backgrounded !== true;
+        },
+        Effect.sync(() => {
+          const current = context.toolCalls.get(toolUseId);
+          if (current !== undefined) current.backgrounded = true;
+        }),
+      );
+    }
+    for (const [taskId, subagent] of context.subagentsByTaskId) {
       const toolUseId = subagent.runToolUseId;
       if (
         toolUseId === null ||
         subagent.task.status !== "running" ||
+        subagent.task.startedAt === null ||
         subagent.task.parentNodeId !== subagent.rootNodeId ||
         live.subagentsFromEarlierProcesses.has(subagent) ||
         (yield* ctx.ops.isNestedSubagentTask(taskId))
       ) {
         continue;
       }
-      foreground.push({ taskId, toolUseId });
-    }
-    for (const [toolUseId, move] of backgroundMovesByToolUseId) {
-      if (move.pollUnsafe() !== undefined) backgroundMovesByToolUseId.delete(toolUseId);
-    }
-    const moves: Array<Fiber.Fiber<void>> = [];
-    for (const { taskId, toolUseId } of foreground) {
-      const inFlight = backgroundMovesByToolUseId.get(toolUseId);
-      if (inFlight !== undefined) {
-        moves.push(inFlight);
-        continue;
-      }
-      const move = yield* live.query.backgroundTasks(toolUseId).pipe(
-        Effect.flatMap((moved) =>
-          moved
-            ? Ref.get(sessionSubagentsByTaskId).pipe(
-                Effect.flatMap((registry) =>
-                  registry.get(taskId)?.task.status === "running" &&
-                  registry.get(taskId)?.runToolUseId === toolUseId
-                    ? Ref.update(backgroundedSubagentTaskIds, (current) =>
-                        new Set(current).add(taskId),
-                      )
-                    : Effect.void,
-                ),
-              )
-            : Effect.void,
-        ),
-        Effect.catch((cause) =>
-          Effect.logWarning("orchestration-v2.claude-steer-background-subagent-failed", {
-            taskId,
-            toolUseId,
-            cause,
-          }),
-        ),
-        Effect.forkIn(sessionScope),
+      yield* schedule(
+        toolUseId,
+        subagent.task.startedAt,
+        () => {
+          const current = Ref.getUnsafe(sessionSubagentsByTaskId).get(taskId);
+          return (
+            current?.task.status === "running" &&
+            current.runToolUseId === toolUseId &&
+            !Ref.getUnsafe(backgroundedSubagentTaskIds).has(taskId)
+          );
+        },
+        Ref.update(backgroundedSubagentTaskIds, (current) => new Set(current).add(taskId)),
       );
-      backgroundMovesByToolUseId.set(toolUseId, move);
-      moves.push(move);
     }
-    const remaining = deadline - (yield* Clock.currentTimeMillis);
-    yield* Fiber.joinAll(moves).pipe(Effect.timeoutOption(Math.max(0, remaining)));
   });
 
-  return { backgroundForegroundSubagents } satisfies Pick<
-    ClaudeOps,
-    "backgroundForegroundSubagents"
-  >;
+  return { scheduleSteerBackgroundMoves } satisfies Pick<ClaudeOps, "scheduleSteerBackgroundMoves">;
 }

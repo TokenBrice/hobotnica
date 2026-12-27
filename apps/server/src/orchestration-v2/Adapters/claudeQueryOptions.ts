@@ -60,17 +60,22 @@ function isClaudeAgentSdkQueryToolList(
 // when the system prompt says when to.
 const CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS = `
 
-### Background work you wait on
+### Waiting
 
 Before ending your turn, call \`hobotnica_background_wait\` for background command or Monitor IDs you await. Use needsUserAction=true for sign-in. Skip PRs and work left running.
 `;
 
+// Claude Code words every `Query.backgroundTasks` move as the user's, and only Hobotnica calls it.
+const CLAUDE_BACKGROUND_MOVE_INSTRUCTIONS = `
+
+"Manually backgrounded by user": Hobotnica moved it to deliver a message, not the user.`;
+
 // Claude 5.1+ returns text written before a tool call as a progress update, which the API
 // returns only as a summary.
 const CLAUDE_SEND_TO_USER_INSTRUCTIONS = `
-### Text the user must read mid-turn
+### Mid-turn text
 
-Text you write before a tool call may reach the user only as a one-line summary. When the user must read something in full before your turn ends, such as a draft, a code block, or what a question you're about to ask refers to, send it with \`send_to_user\`. Put everything else in your final reply.
+Text before a tool call may reach the user only as a one-line summary. When the user must read something in full before your turn ends, such as a draft, code block, or what your next question refers to, send it with \`send_to_user\`. Put the rest in your final reply.
 `;
 
 export function makeClaudeQueryOptions(input: {
@@ -263,6 +268,7 @@ export function makeClaudeQueryOptions(input: {
               : { workspaceContext: input.workspaceContext }),
           },
         }) +
+          CLAUDE_BACKGROUND_MOVE_INSTRUCTIONS +
           (hasFleet
             ? (input.subagent === true
                 ? HOBOTNICA_CHILD_ORCHESTRATION_INSTRUCTIONS

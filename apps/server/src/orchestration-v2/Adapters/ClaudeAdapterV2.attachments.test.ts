@@ -7,6 +7,7 @@ import {
   ChatFileAttachment,
   ChatImageAttachment,
   MessageId,
+  type ModelSelection,
   OrchestrationV2ProviderThread,
   ProviderSessionId,
   RunAttemptId,
@@ -654,15 +655,20 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         const fileSystem = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const idAllocator = yield* IdAllocator.IdAllocatorV2;
-        const backgrounding = yield* Deferred.make<void>();
+        const changingSelection = yield* Deferred.make<void>();
         const release = yield* Deferred.make<void>();
+        // The steer changes the model, which holds it after it reserved its attachment.
         const harness = yield* makeWakeHarnessWithOptions({
-          backgroundTasks: () =>
-            Deferred.succeed(backgrounding, undefined).pipe(
+          environment: { ENABLE_TOOL_SEARCH: "auto" },
+          applyFlagSettings: () =>
+            Deferred.succeed(changingSelection, undefined).pipe(
               Effect.andThen(Deferred.await(release)),
-              Effect.as(true),
             ),
         });
+        const opus = {
+          instanceId: CLAUDE_DEFAULT_INSTANCE_ID,
+          model: "claude-opus-5-5",
+        } satisfies ModelSelection;
         const document = ChatFileAttachment.make({
           type: "file",
           id: ChatAttachmentId.make("compacting-document"),
@@ -686,25 +692,11 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           providerThread: harness.providerThread,
           now: yield* DateTime.now,
           attemptId: RunAttemptId.make("compacting-reservation"),
-          text: "Audit with a subagent.",
+          text: "Audit the project.",
           attachments: [],
+          modelSelection: opus,
         });
         yield* harness.runtime.startTurn(input);
-        yield* harness.offerAndWait(
-          claudeSdkFrame({
-            type: "system",
-            subtype: "task_started",
-            task_id: "compacting-task",
-            tool_use_id: "compacting-tool",
-            description: "Audit",
-            subagent_type: "general-purpose",
-            is_backgrounded: false,
-            task_type: "local_agent",
-            prompt: "Audit.",
-            uuid: "00000000-0000-4000-8000-000000000811",
-            session_id: WAKE_NATIVE_SESSION,
-          }),
-        );
         const steer = harness.runtime.steerTurn({
           threadId: harness.threadId,
           runId: input.runId,
@@ -713,6 +705,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             driver: CLAUDE_PROVIDER,
             nativeTurnId: `turn:${input.attemptId}`,
           }),
+          modelSelection: { ...opus, model: "claude-sonnet-4-6" },
           message: {
             createdBy: "user",
             creationSource: "web",
@@ -722,7 +715,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           },
         });
         const pending = yield* Effect.forkScoped(steer);
-        yield* Deferred.await(backgrounding);
+        yield* Deferred.await(changingSelection);
         assert.lengthOf(harness.offeredMessages, 1);
         yield* harness.offerAndWait(
           claudeSdkFrame({
@@ -749,6 +742,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         if (outcome === "cancel-after") {
           yield* Fiber.interrupt(pending);
           assert.isTrue(Exit.hasInterrupts(yield* Fiber.await(pending)));
+          // The next turn applies the interrupted selection change again.
+          yield* Deferred.succeed(release, undefined);
         } else if (outcome === "release-after") {
           yield* Deferred.succeed(release, undefined);
           yield* Fiber.join(pending);
