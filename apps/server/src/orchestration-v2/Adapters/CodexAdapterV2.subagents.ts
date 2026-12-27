@@ -411,6 +411,10 @@ export const makeCodexSubagents = (ctx: CodexSessionContext) => {
           providerThreadId: input.context.providerThread.id,
           providerTurnId: input.context.providerTurnId,
         },
+        pendingBackgroundTasks: [],
+        contextUsage: null,
+        nativeMetadata: null,
+        goal: null,
         createdAt: now,
         updatedAt: now,
       } satisfies OrchestrationV2ProviderThread;

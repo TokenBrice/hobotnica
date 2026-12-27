@@ -3625,6 +3625,51 @@ effectIt.effect("starts a turn from the merged roster and rereads only its provi
   }),
 );
 
+effectIt.effect("starts a turn from the delivery record its running write committed", () =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({
+      text: "Continue",
+      previousTurn: { runStatus: "completed", turnStatus: "completed" },
+    });
+    const projection = harness.projection();
+    harness.setProjection({
+      ...projection,
+      providerThreads: projection.providerThreads.map((thread) => ({
+        ...thread,
+        nativeMetadata: {
+          title: "Kept",
+          deliveredInstructions: { nativeThreadId: "native", instructions: "digest" },
+        },
+      })),
+    });
+    const write = harness.writeIfRunCurrent.getMockImplementation()!;
+    // An idle compaction dropped the record after this start read the thread.
+    harness.writeIfRunCurrent.mockImplementation((input) =>
+      write(input).pipe(
+        Effect.map((result) => ({
+          ...result,
+          storedEvents: input.events.map((event, index) => ({
+            sequence: index + 1,
+            event:
+              event.type === "provider-thread.updated"
+                ? { ...event, payload: { ...event.payload, nativeMetadata: { title: "Kept" } } }
+                : event,
+          })) as never,
+        })),
+      ),
+    );
+
+    yield* harness.start;
+
+    const written = harness.writeIfRunCurrent.mock.calls
+      .flatMap(([input]) => input.events)
+      .find((event) => event.type === "provider-thread.updated");
+    expect(written?.payload).toHaveProperty("nativeMetadata.deliveredInstructions");
+    const { providerThread } = harness.startRootRun.mock.calls[0]![0];
+    expect(providerThread.nativeMetadata).toEqual({ title: "Kept" });
+  }),
+);
+
 effectIt.effect("starts another provider in the same checkout while a turn is pending", () =>
   Effect.gen(function* () {
     const worktreePath = "/tmp/provider-start-shared-checkout";

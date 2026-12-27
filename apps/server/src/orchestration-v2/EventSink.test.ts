@@ -785,6 +785,215 @@ it.effect("applies what the provider load found and dropped to the stored roster
   }).pipe(Effect.provide(layerRosterTest)),
 );
 
+type DeliveryRecord = { readonly nativeThreadId: string; readonly instructions: string };
+
+/** A provider thread whose stored `deliveredInstructions` a compaction can drop. */
+const makeDeliveryHarness = Effect.fnUntraced(function* (
+  name: string,
+  status: "starting" | "running",
+) {
+  const eventSink = yield* EventSink.EventSinkV2;
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const start = yield* DateTime.now;
+  const at = (milliseconds: number) => DateTime.add(start, { milliseconds });
+  const threadId = ThreadId.make(`thread:${name}`);
+  const providerThreadId = ProviderThreadId.make(`provider-thread:${name}`);
+  const attemptId = RunAttemptId.make(`attempt:${name}`);
+  const run = {
+    ...makeRun(RunId.make(`run:${name}`), threadId, attemptId, status, start),
+    providerThreadId,
+  };
+  const record: DeliveryRecord = { nativeThreadId: "native", instructions: "digest" };
+  const driver = ProviderDriverKind.make("acp");
+  const snapshot = (
+    milliseconds: number,
+    deliveredInstructions: DeliveryRecord | undefined,
+    nativeId = "native",
+  ) =>
+    providerThreadFixture({
+      id: providerThreadId,
+      driver,
+      providerInstanceId,
+      appThreadId: threadId,
+      status: "active",
+      firstRunOrdinal: 1,
+      lastRunOrdinal: 1,
+      nativeThreadRef: { driver, nativeId, strength: "strong" },
+      nativeMetadata: {
+        title: "Kept",
+        ...(deliveredInstructions === undefined ? {} : { deliveredInstructions }),
+      },
+      createdAt: start,
+      updatedAt: at(milliseconds),
+    });
+  let eventCount = 0;
+  const update = (payload: ReturnType<typeof snapshot>, fromRun: boolean) =>
+    testEvents.providerThreadUpdated({
+      id: `event:${name}:${++eventCount}`,
+      threadId,
+      ...(fromRun ? { runId: run.id } : {}),
+      occurredAt: payload.updatedAt,
+      payload,
+    });
+  const guard = { threadId, runId: run.id, activeAttemptId: attemptId };
+  yield* eventSink.write({
+    events: [
+      testEvents.threadCreated({
+        id: `event:${name}:thread`,
+        occurredAt: start,
+        payload: makeThread(threadId, start),
+      }),
+      testEvents.runCreated({ id: `event:${name}:run`, occurredAt: start, payload: run }),
+    ],
+  });
+  return {
+    record,
+    snapshot,
+    /** The adapter's session-scoped report, which no run owns. */
+    report: (payload: ReturnType<typeof snapshot>) =>
+      eventSink.write({ events: [update(payload, false)] }),
+    fromRun: (payload: ReturnType<typeof snapshot>) =>
+      eventSink.writeIfRunCurrent({
+        ...guard,
+        expectedStatus: "running",
+        events: [update(payload, true)],
+      }),
+    afterTerminal: (payload: ReturnType<typeof snapshot>) =>
+      eventSink.writeIfProviderThreadOwner({
+        ...guard,
+        providerThreadId,
+        expectedLastRunOrdinal: 1,
+        events: [update(payload, true)],
+      }),
+    /** Startup and settlement write the thread they read earlier, together with the run. */
+    withRun: (
+      payload: ReturnType<typeof snapshot>,
+      expectedStatus: "starting" | "running",
+      nextStatus: "running" | "completed",
+    ) =>
+      eventSink.writeIfRunCurrent({
+        ...guard,
+        expectedStatus,
+        events: [
+          testEvents.runUpdated({
+            id: `event:${name}:${++eventCount}`,
+            occurredAt: payload.updatedAt,
+            payload: { ...run, status: nextStatus },
+          }),
+          update(payload, false),
+        ],
+      }),
+    command: (payload: ReturnType<typeof snapshot>) =>
+      eventSink.commitCommand({
+        commandId: CommandId.make(`command:${name}`),
+        commandType: "message.dispatch",
+        threadId,
+        acceptedAt: payload.updatedAt,
+        events: [update(payload, false)],
+        effects: [],
+      }),
+    stored: projections
+      .getThreadProjection(threadId)
+      .pipe(Effect.map(({ providerThreads }) => providerThreads[0]!)),
+  };
+});
+
+it.effect("a run's older snapshots never restore instructions a compaction dropped", () =>
+  Effect.gen(function* () {
+    // The run snapshots the thread at t=0 and at its close (t=10); an idle compaction drops the
+    // record at t=11; the run settles at t=15 from its closing snapshot.
+    const reportFirst = yield* makeDeliveryHarness("report-first", "running");
+    const { record, snapshot } = reportFirst;
+    yield* reportFirst.fromRun(snapshot(0, record));
+    yield* reportFirst.report(snapshot(11, undefined));
+    // Two queued snapshots, so the first must not make the second look newer than the report.
+    assert.isTrue((yield* reportFirst.fromRun(snapshot(5, record))).committed);
+    assert.isTrue((yield* reportFirst.fromRun(snapshot(10, record))).committed);
+    assert.deepEqual((yield* reportFirst.stored).nativeMetadata, { title: "Kept" });
+    const settled = yield* reportFirst.withRun(snapshot(15, record), "running", "completed");
+    assert.isTrue(settled.committed);
+    assert.deepEqual((yield* reportFirst.stored).nativeMetadata, { title: "Kept" });
+
+    const settlementFirst = yield* makeDeliveryHarness("settlement-first", "running");
+    yield* settlementFirst.fromRun(settlementFirst.snapshot(10, record));
+    yield* settlementFirst.withRun(settlementFirst.snapshot(15, record), "running", "completed");
+    assert.deepEqual((yield* settlementFirst.stored).nativeMetadata?.deliveredInstructions, record);
+    yield* settlementFirst.report(settlementFirst.snapshot(11, undefined));
+    assert.deepEqual((yield* settlementFirst.stored).nativeMetadata, { title: "Kept" });
+  }).pipe(Effect.provide(layerRosterTest)),
+);
+
+it.effect("a run's newer snapshot replaces the stored delivery record", () =>
+  Effect.gen(function* () {
+    const harness = yield* makeDeliveryHarness("newer-snapshot", "running");
+    const { record, snapshot } = harness;
+    const replaced = { ...record, instructions: "newer" };
+    yield* harness.fromRun(snapshot(0, record));
+    yield* harness.fromRun(snapshot(5, replaced));
+    assert.deepEqual((yield* harness.stored).nativeMetadata?.deliveredInstructions, replaced);
+    // Settlement from a snapshot without the newer record keeps the stored one.
+    yield* harness.withRun(snapshot(15, record), "running", "completed");
+    assert.deepEqual((yield* harness.stored).nativeMetadata?.deliveredInstructions, replaced);
+  }).pipe(Effect.provide(layerRosterTest)),
+);
+
+it.effect("startup keeps a compaction that landed after it read the thread", () =>
+  Effect.gen(function* () {
+    const compacted = yield* makeDeliveryHarness("startup-compacted", "starting");
+    const { record, snapshot } = compacted;
+    yield* compacted.report(snapshot(0, record));
+    yield* compacted.report(snapshot(5, undefined));
+    const started = yield* compacted.withRun(snapshot(10, record), "starting", "running");
+    assert.isTrue(started.committed);
+    // The start hands the committed payload to the adapter.
+    const committed = started.storedEvents.flatMap(({ event }) =>
+      event.type === "provider-thread.updated" ? [event.payload.nativeMetadata] : [],
+    );
+    assert.deepEqual(committed, [{ title: "Kept" }]);
+    assert.deepEqual((yield* compacted.stored).nativeMetadata, { title: "Kept" });
+
+    // Loading the session can find the loss itself, before any report is stored.
+    const lostOnLoad = yield* makeDeliveryHarness("startup-lost-on-load", "starting");
+    yield* lostOnLoad.report(lostOnLoad.snapshot(0, record));
+    yield* lostOnLoad.withRun(lostOnLoad.snapshot(10, undefined), "starting", "running");
+    assert.deepEqual((yield* lostOnLoad.stored).nativeMetadata, { title: "Kept" });
+
+    // A replacement native session carries its own record.
+    const replaced = yield* makeDeliveryHarness("startup-replaced", "starting");
+    const fresh = { nativeThreadId: "fresh", instructions: "fresh-digest" };
+    yield* replaced.report(replaced.snapshot(0, undefined));
+    yield* replaced.withRun(replaced.snapshot(10, fresh, "fresh"), "starting", "running");
+    assert.deepEqual((yield* replaced.stored).nativeMetadata?.deliveredInstructions, fresh);
+  }).pipe(Effect.provide(layerRosterTest)),
+);
+
+it.effect(
+  "a run's reports after its terminal can drop the delivery record but not restore it",
+  () =>
+    Effect.gen(function* () {
+      const harness = yield* makeDeliveryHarness("after-terminal", "running");
+      const { record, snapshot } = harness;
+      yield* harness.fromRun(snapshot(10, record));
+      yield* harness.withRun(snapshot(15, record), "running", "completed");
+      // Reported before the settlement was stored, so it looks older than the settled row.
+      assert.isTrue((yield* harness.afterTerminal(snapshot(12, undefined))).committed);
+      assert.deepEqual((yield* harness.stored).nativeMetadata, { title: "Kept" });
+      assert.isTrue((yield* harness.afterTerminal(snapshot(11, record))).committed);
+      assert.deepEqual((yield* harness.stored).nativeMetadata, { title: "Kept" });
+    }).pipe(Effect.provide(layerRosterTest)),
+);
+
+it.effect("a command planned before a compaction does not restore the delivery record", () =>
+  Effect.gen(function* () {
+    const harness = yield* makeDeliveryHarness("planned-command", "running");
+    const { record, snapshot } = harness;
+    yield* harness.report(snapshot(0, record));
+    yield* harness.report(snapshot(5, undefined));
+    assert.isTrue((yield* harness.command(snapshot(10, record))).committed);
+    assert.deepEqual((yield* harness.stored).nativeMetadata, { title: "Kept" });
+  }).pipe(Effect.provide(layerRosterTest)),
+);
+
 it.effect("streams reactors every event they read in commit order across replay and live", () =>
   Effect.gen(function* () {
     const eventSink = yield* EventSink.EventSinkV2;

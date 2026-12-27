@@ -248,6 +248,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           cwd: input.runtimePolicy.cwd ?? process.cwd(),
           model: input.modelSelection.model,
           capabilities: yield* sessionCapabilities,
+          extensionStatuses: [],
           createdAt,
           updatedAt: createdAt,
           lastError: null,

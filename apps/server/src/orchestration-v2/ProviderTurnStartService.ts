@@ -824,14 +824,20 @@ export const layer: Layer.Layer<
       if (!runningWrite.committed) {
         return;
       }
-      // The write merged in what an older run stored since this run read the thread.
-      const [pendingBackgroundTasks] = runningWrite.storedEvents.flatMap(({ event }) =>
-        event.type === "provider-thread.updated" ? [event.payload.pendingBackgroundTasks] : [],
+      // The write merged in what an older run or an idle compaction stored since this run read
+      // the thread. `deliverHandoffs` recognizes this thread by reference, so build it once.
+      const [storedProviderThread] = runningWrite.storedEvents.flatMap(({ event }) =>
+        event.type === "provider-thread.updated" ? [event.payload] : [],
       );
+      const pendingBackgroundTasks = storedProviderThread?.pendingBackgroundTasks;
       const committedProviderThread: OrchestrationV2ProviderThread =
-        pendingBackgroundTasks === undefined
+        storedProviderThread === undefined
           ? runningProviderThread
-          : { ...runningProviderThread, pendingBackgroundTasks };
+          : {
+              ...runningProviderThread,
+              pendingBackgroundTasks,
+              nativeMetadata: storedProviderThread.nativeMetadata,
+            };
       // Delegated (app_owned) children run their own runs; routing them here ingests their items twice.
       const routableSubagents = projection.subagents.filter(
         (subagent) =>

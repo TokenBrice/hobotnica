@@ -26,6 +26,7 @@ export function providerSessionRecord(input: {
     cwd: input.cwd,
     model: input.model,
     capabilities: input.capabilities,
+    extensionStatuses: [],
     createdAt: input.now,
     updatedAt: input.now,
     lastError: null,
@@ -59,6 +60,10 @@ export function providerThreadRecord(input: {
     lastRunOrdinal: null,
     handoffIds: [],
     forkedFrom: input.forkedFrom ?? null,
+    pendingBackgroundTasks: [],
+    contextUsage: null,
+    nativeMetadata: null,
+    goal: null,
     createdAt: input.createdAt,
     updatedAt: input.updatedAt,
   };

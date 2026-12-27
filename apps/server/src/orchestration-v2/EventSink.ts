@@ -4,6 +4,7 @@ import {
   type OrchestrationV2Run,
   OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderThread,
+  OrchestrationV2ProviderThreadNativeMetadata,
   type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
   OrchestrationV2StoredEvent,
@@ -649,7 +650,82 @@ const layerBase: Layer.Layer<
       };
     });
 
-    const normalizeEvents = (events: ReadonlyArray<OrchestrationV2DomainEvent>) => {
+    const decodeStoredDeliveredInstructions = Schema.decodeUnknownEffect(
+      Schema.fromJsonString(
+        OrchestrationV2ProviderThreadNativeMetadata.fields.deliveredInstructions,
+      ),
+    );
+    // A session-scoped compaction report can drop the delivered-instructions record while a run's
+    // older snapshots are still queued. Putting the record back would make a reopened session skip
+    // instructions its history no longer holds. The enclosing write span already traces this.
+    const keepStoredDeliveredInstructions = Effect.fnUntraced(function* (
+      event: OrchestrationV2DomainEvent,
+      options: { readonly snapshot: boolean; readonly removalWins: boolean },
+    ): Effect.fn.Return<OrchestrationV2DomainEvent, unknown> {
+      if (event.type !== "provider-thread.updated" || (!options.snapshot && event.runId == null))
+        return event;
+      const rows = yield* sql<{
+        readonly native_thread_id: string | null;
+        readonly delivered_instructions: string | null;
+        readonly updated_at: string;
+      }>`
+        SELECT
+          json_extract(payload_json, '$.nativeThreadRef.nativeId') AS native_thread_id,
+          json_extract(payload_json, '$.nativeMetadata.deliveredInstructions')
+            AS delivered_instructions,
+          json_extract(payload_json, '$.updatedAt') AS updated_at
+        FROM orchestration_v2_projection_provider_threads
+        WHERE provider_thread_id = ${event.payload.id}
+        LIMIT 1
+      `;
+      const stored = rows[0];
+      if (
+        stored === undefined ||
+        stored.native_thread_id !== (event.payload.nativeThreadRef?.nativeId ?? null)
+      )
+        return event;
+      const storedUpdatedAt = DateTime.makeUnsafe(stored.updated_at);
+      const older = DateTime.isGreaterThan(storedUpdatedAt, event.payload.updatedAt);
+      if (!options.snapshot && !older) return event;
+      // Keep the stored report's time, or the next older snapshot would look newer.
+      const updatedAt = older ? storedUpdatedAt : event.payload.updatedAt;
+      const { deliveredInstructions: incoming, ...nativeMetadata } =
+        event.payload.nativeMetadata ?? {};
+      if (incoming === undefined && (options.removalWins || stored.delivered_instructions === null))
+        return { ...event, payload: { ...event.payload, updatedAt } };
+      const deliveredInstructions =
+        stored.delivered_instructions === null
+          ? undefined
+          : yield* decodeStoredDeliveredInstructions(stored.delivered_instructions);
+      return {
+        ...event,
+        payload: {
+          ...event.payload,
+          nativeMetadata: {
+            ...nativeMetadata,
+            ...(deliveredInstructions === undefined ? {} : { deliveredInstructions }),
+          },
+          updatedAt,
+        },
+      };
+    });
+
+    const normalizeEvents = (
+      events: ReadonlyArray<OrchestrationV2DomainEvent>,
+      deliveredInstructions: {
+        /** The events come from a read before this transaction, not from the adapter. */
+        readonly snapshot?: boolean;
+        /** An incoming thread without the record reports its loss, so a stored one is dropped. */
+        readonly removalWins?: boolean;
+      } = {},
+    ) => {
+      // Adapter reports never share a write with a run change, but startup and settlement do.
+      const merge = {
+        snapshot:
+          deliveredInstructions.snapshot === true ||
+          events.some((event) => event.type === "run.created" || event.type === "run.updated"),
+        removalWins: deliveredInstructions.removalWins === true,
+      };
       const runOrdinals = new Map(
         events.flatMap((event) =>
           event.type === "run.created" || event.type === "run.updated"
@@ -667,7 +743,7 @@ const layerBase: Layer.Layer<
                   event.payload.runId === null ? undefined : runOrdinals.get(event.payload.runId),
                 )
                 .pipe(Effect.map((payload) => ({ ...event, payload })))
-            : Effect.succeed(event),
+            : keepStoredDeliveredInstructions(event, merge),
         { concurrency: 1 },
       );
     };
@@ -883,6 +959,8 @@ const layerBase: Layer.Layer<
               input.guardPendingUserInputCancellations === true
                 ? yield* guardUserInputCancellations(events)
                 : events,
+              // Loading the native session can itself find that a compaction lost the record.
+              { removalWins: input.expectedStatus === "starting" },
             );
             const storedEvents = yield* eventStore.append({
               ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
@@ -992,6 +1070,8 @@ const layerBase: Layer.Layer<
             input.guardPendingUserInputCancellations === true
               ? yield* guardUserInputCancellations(events)
               : events,
+            // The settled run's own write can make a removal reported before it look older.
+            { removalWins: true },
           );
           const storedEvents = yield* eventStore.append({
             ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
@@ -1207,6 +1287,7 @@ const layerBase: Layer.Layer<
             runId === undefined
               ? input.events
               : yield* updateDelegatedCompletionOnly(input.events, (id) => id === runId),
+            { snapshot: true },
           );
           const storedEvents = yield* eventStore.append({
             commandId: input.commandId,

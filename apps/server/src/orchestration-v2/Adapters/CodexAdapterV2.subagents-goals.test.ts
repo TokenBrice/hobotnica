@@ -291,6 +291,19 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       yield* harness.awaitTerminal(1);
       assert.equal(harness.terminalEvents()[0]?.status, "completed");
       assert.lengthOf(harness.continuationRequests, 0);
+      // The live child thread carries every field its stored copy defaults.
+      const childProviderThreads = harness.events.flatMap((event) =>
+        event.type === "provider_thread.updated" &&
+        event.providerThread.nativeThreadRef?.nativeId === RESUME_CHILD_THREAD
+          ? [event.providerThread]
+          : [],
+      );
+      assert.deepInclude(childProviderThreads[0], {
+        pendingBackgroundTasks: [],
+        contextUsage: null,
+        nativeMetadata: null,
+        goal: null,
+      });
 
       yield* TestClock.adjust("60 seconds");
       yield* harness.until(

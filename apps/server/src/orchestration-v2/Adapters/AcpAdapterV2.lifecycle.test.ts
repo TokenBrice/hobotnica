@@ -150,10 +150,11 @@ describe("AcpAdapterV2", () => {
           }),
         },
       });
-      const { providerThread } = yield* openAcpTestSession(adapter, {
+      const { providerThread, runtime } = yield* openAcpTestSession(adapter, {
         threadId,
         providerSessionId: ProviderSessionId.make("provider-session-acp-startup-drain"),
       });
+      assert.deepEqual(runtime.providerSession.extensionStatuses, []);
       assert.equal(providerThread.contextUsage?.usedTokens, 123);
       const snapshot = yield* oracle.read;
       assert.deepEqual(
