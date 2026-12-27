@@ -11,7 +11,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 
-const extensions = new Set(["docx", "xlsx", "pptx", "odt", "ods", "odp", "rtf", "epub", "ipynb"]);
+const extensions = new Set(["docx", "xlsx", "pptx"]);
 
 class DocumentTextError extends Schema.TaggedError<DocumentTextError>()("DocumentTextError", {
   operation: Schema.Literal("extract"),

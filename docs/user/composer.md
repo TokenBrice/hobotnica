@@ -52,6 +52,8 @@ Uploads finish before the message can be sent.
 - **Images**: Up to 10 MiB each, 80 MiB total per message. Click any image thumbnail in the timeline to open it in the lightbox viewer.
 - **Other files** are stored in `userdata/attachments` and can be up to 50 MiB each. Provider and model limits still apply.
 
+Hobotnica extracts text from Word (`.docx`), Excel (`.xlsx`) and PowerPoint (`.pptx`) files when possible. For RTF, OpenDocument (`.odt`, `.ods`, `.odp`), EPUB and Jupyter notebooks (`.ipynb`), the agent gets the original file path and needs its own tools to read the file.
+
 ## Read and copy Markdown
 
 Hover over a completed Markdown code block or focus its controls. **Preview** renders the Markdown, and **Source** returns to the original text. On a table, **Copy text** aligns the columns with spaces. **Copy HTML** copies a formatted table with a plain-text alternative. Browsers without rich clipboard support copy the HTML source.

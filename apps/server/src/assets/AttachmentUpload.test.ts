@@ -29,6 +29,7 @@ import {
   validateAttachmentUploadToken,
 } from "./AttachmentUpload.ts";
 import { configTest, layerNodePlatform } from "../testUtils/layers.ts";
+import { docxFixture } from "../testUtils/officeFixture.ts";
 
 const layerTest = AssetSigner.layer.pipe(
   Layer.provideMerge(ServerSecretStore.layer),
@@ -81,15 +82,11 @@ describe("AttachmentUpload", () => {
                 : fileSystem,
             ),
           );
-        const bytes = new TextEncoder().encode(
-          JSON.stringify({
-            cells: [{ cell_type: "markdown", source: ["# Cargo\n", "Violet crates: 19"] }],
-          }),
-        );
+        const bytes = docxFixture("Violet crates: 19");
         const issued = yield* issueAttachmentUploadUrl({
           type: "file",
-          name: "cargo.ipynb",
-          mimeType: "application/x-ipynb+json",
+          name: "cargo.docx",
+          mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
           sizeBytes: bytes.length,
         });
         const claims = yield* validateAttachmentUploadToken(
@@ -98,11 +95,9 @@ describe("AttachmentUpload", () => {
         if (!claims) throw new Error("Expected upload claims");
         expect(yield* store(claims, bytes)).toEqual({ ok: true });
         expect(yield* store(claims, bytes)).toEqual({ ok: true });
-        const path = NodePath.join(config.attachmentsDir, `${issued.attachmentId}.ipynb`);
+        const path = NodePath.join(config.attachmentsDir, `${issued.attachmentId}.docx`);
         expect(NodeFS.readFileSync(`${path}.txt`, "utf8")).toContain("Violet crates: 19");
-        const replacement = new TextEncoder().encode(
-          new TextDecoder().decode(bytes).replace("Violet crates: 19", "Violet crates: 28"),
-        );
+        const replacement = docxFixture("Violet crates: 28");
         expect(yield* store(claims, replacement)).toMatchObject({
           ok: false,
           status: 409,
@@ -133,6 +128,39 @@ describe("AttachmentUpload", () => {
         expect(NodeFS.existsSync(claimed.claimedPaths[1]!)).toBe(false);
       }).pipe(Effect.provide(layerTest)),
   );
+
+  it.effect("claims only the original notebook even when an older upload has extracted text", () =>
+    Effect.gen(function* () {
+      const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+      const bytes = Buffer.from('{"cells":[{"cell_type":"markdown","source":"Cargo"}]}');
+      const file = {
+        type: "file" as const,
+        name: "cargo.ipynb",
+        mimeType: "application/x-ipynb+json",
+        sizeBytes: bytes.length,
+      };
+      const issued = yield* issueAttachmentUploadUrl(file);
+      const claims = yield* validateAttachmentUploadToken(
+        issued.relativeUrl.slice(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`.length),
+      );
+      if (!claims) throw new Error("Expected upload claims");
+      expect(yield* storeAttachmentUpload(claims, bytes)).toEqual({ ok: true });
+      const path = NodePath.join(attachmentsDir, `${issued.attachmentId}.ipynb`);
+      expect(NodeFS.existsSync(path + ".txt")).toBe(false);
+      NodeFS.writeFileSync(path + ".txt", "Old extraction");
+      const claimed = yield* claimPendingAttachments({
+        threadId: "notebook-thread",
+        attachments: [{ ...file, id: ChatAttachmentId.make(issued.attachmentId) }],
+      });
+      expect(claimed.claimedPaths).toHaveLength(1);
+      expect(NodeFS.readFileSync(claimed.claimedPaths[0]!)).toEqual(bytes);
+      expect(NodeFS.existsSync(claimed.claimedPaths[0] + ".txt")).toBe(false);
+      yield* deletePendingAttachment(issued.attachmentId);
+      expect(NodeFS.existsSync(path + ".txt")).toBe(false);
+      yield* releaseClaimedAttachments(claimed.claimedPaths);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("rejects tampered and malformed upload tokens", () =>
     Effect.gen(function* () {
       const issued = yield* issueAttachmentUploadUrl(uploadInput);

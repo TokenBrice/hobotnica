@@ -172,8 +172,8 @@ export const claimPendingAttachments = Effect.fn("AttachmentClaims.claimPendingA
             Effect.onError(() => releaseClaimedAttachments([claim.finalPath])),
             Effect.uninterruptible,
           );
-          const sidecar = `${claim.currentPath}.txt`;
-          if (yield* fileSystem.exists(sidecar).pipe(Effect.orElseSucceed(() => false))) {
+          const sidecar = yield* DocumentText.resolveExtractedTextPath(claim.currentPath);
+          if (sidecar) {
             yield* fileSystem.copyFile(sidecar, `${claim.finalPath}.txt`).pipe(
               Effect.andThen(Effect.sync(() => claimedPaths.push(`${claim.finalPath}.txt`))),
               Effect.onError(() =>
