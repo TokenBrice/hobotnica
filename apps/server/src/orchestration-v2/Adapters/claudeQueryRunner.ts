@@ -452,6 +452,7 @@ const ClaudeHistoryRows = Schema.Array(
   Schema.Struct({
     type: Schema.String,
     uuid: Schema.String,
+    isQueuedCommand: Schema.optional(Schema.Unknown),
     message: Schema.Struct({ content: Schema.Unknown, model: Schema.optional(Schema.Unknown) }),
   }),
 );
@@ -463,6 +464,7 @@ const decodeClaudeHistoryMessages = Schema.decodeUnknownEffect(
 export interface ClaudeHistoryMessage {
   readonly type: string;
   readonly uuid: string;
+  readonly isQueuedCommand?: unknown;
   readonly message: { readonly content: unknown; readonly model?: unknown };
 }
 
@@ -519,10 +521,18 @@ export function claudeMessagesBeforeTrailingAborts(
   return end;
 }
 
+// A steer taken mid-turn is stored only as a queued_command attachment, so the CLI cannot resume at it.
+function claudeMessagesToResume(messages: ReadonlyArray<ClaudeHistoryMessage>): number {
+  let end = claudeMessagesBeforeTrailingAborts(messages);
+  if (end === messages.length) return end;
+  while (end > 0 && messages[end - 1]!.isQueuedCommand === true) end--;
+  return end;
+}
+
 export function claudeResumeSessionAt(
   messages: ReadonlyArray<ClaudeHistoryMessage>,
 ): string | undefined {
-  const end = claudeMessagesBeforeTrailingAborts(messages);
+  const end = claudeMessagesToResume(messages);
   return end === messages.length ? undefined : messages[end - 1]?.uuid;
 }
 
@@ -725,8 +735,8 @@ export const layerQueryRunner: Layer.Layer<
         Effect.provideService(Path.Path, path),
       );
       const recent = tail === undefined ? [] : upToBoundary(tail);
-      // Nothing left before the aborts means the message to resume at is outside the window.
-      if (claudeMessagesBeforeTrailingAborts(recent) > 0) return recent;
+      // Nothing left to resume at means that message is outside the window.
+      if (claudeMessagesToResume(recent) > 0) return recent;
       return yield* runClaudeWorker({
         method: "getSessionMessages",
         sessionId: input.sessionId,

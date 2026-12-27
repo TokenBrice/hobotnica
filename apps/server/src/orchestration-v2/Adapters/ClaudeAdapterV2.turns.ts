@@ -47,6 +47,10 @@ const CLAUDE_WAKE_TURN_START_DEADLINE = "2 minutes";
 // subagents to move to the background before it is sent.
 const BACKGROUND_MOVE_TIMEOUT_MS = 5_000;
 
+// Claude Code's own resume prompt. An empty one leaves the request ending on the cut reply, which
+// models without prefill reject; Claude Code then turns tool search off for the session.
+const CLAUDE_RESUME_PROMPT = "Continue from where you left off.";
+
 export function makeClaudeTurnControl(ctx: ClaudeSessionContext) {
   const {
     loadModelCatalog,
@@ -183,7 +187,10 @@ export function makeClaudeTurnControl(ctx: ClaudeSessionContext) {
           : turnInput.resume
             ? {
                 type: "user" as const,
-                message: { role: "user" as const, content: [] },
+                message: {
+                  role: "user" as const,
+                  content: [{ type: "text" as const, text: CLAUDE_RESUME_PROMPT }],
+                },
                 parent_tool_use_id: null,
                 uuid: promptUuid,
               }

@@ -155,6 +155,21 @@ describe("ClaudeAdapterV2 native resume history", () => {
     assert.equal(claudeResumeSessionAt(messages), head);
   });
 
+  it("does not resume at a steer Claude absorbed mid-turn", () => {
+    // Claude stores the steer as a queued_command attachment, so the CLI cannot resume at its uuid.
+    const steer = {
+      ...entry("steer", "user", "Also tell me what 2+2 is."),
+      isQueuedCommand: true,
+    };
+    const stop = entry("stop", "user", [{ type: "text", text: "[Request interrupted by user]" }]);
+    assert.equal(
+      claudeResumeSessionAt([prompt, call, completed, steer, steer, stop]),
+      "completed-tool",
+    );
+    // Without an abort the CLI resumes at its own head.
+    assert.isUndefined(claudeResumeSessionAt([prompt, call, completed, steer]));
+  });
+
   it("recognizes history that ends on a failed request", () => {
     const failed = {
       uuid: "failed",
@@ -1074,7 +1089,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
   });
 
   it.effect.each([false, true])(
-    "resumes a stopped query with empty SDK content and a fresh native process, buffered: %s",
+    "resumes a stopped query with Claude's resume prompt and a fresh native process, buffered: %s",
     (buffered) =>
       Effect.gen(function* () {
         const harness = yield* makeWakeHarnessWithOptions({
@@ -1111,7 +1126,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         if (buffered) {
           assert.equal(harness.offeredMessages.length, 1);
         } else {
-          assert.deepEqual(harness.offeredMessages.at(-1)?.message.content, []);
+          assert.deepEqual(harness.offeredMessages.at(-1)?.message.content, [
+            { type: "text", text: "Continue from where you left off." },
+          ]);
           yield* harness.offerAndWait(turnOneResult);
         }
         yield* Queue.take(harness.terminalReceipts);
@@ -1935,6 +1952,23 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         })
         .pipe(Effect.exit);
       assert.isTrue(Exit.isFailure(resumed));
+
+      // An idle provider session closes before the user resends, so a new one must know too.
+      const nextSession = yield* harness.adapter.openSession({
+        threadId: turnInput.threadId,
+        providerSessionId: ProviderSessionId.make("provider-session-conversation-missing-next"),
+        modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+        runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
+      });
+      const resumedLater = yield* nextSession
+        .resumeThread({
+          providerThread: turnInput.providerThread,
+          threadId: turnInput.threadId,
+          modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+          runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
+        })
+        .pipe(Effect.exit);
+      assert.isTrue(Exit.isFailure(resumedLater));
     }).pipe(provideAdapterTestServices),
   );
 

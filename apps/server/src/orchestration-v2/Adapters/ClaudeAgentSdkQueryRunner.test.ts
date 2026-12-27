@@ -305,7 +305,7 @@ it.effect("resumes a session whose history exceeds the status-probe output limit
 
 /** Opens a saved session for resume without a CLI; `workerReads` counts full-history reads. */
 const resumeSavedSession = Effect.fn("resumeSavedSession")(function* (input: {
-  readonly entries: ReadonlyArray<ReturnType<typeof sessionEntry>>;
+  readonly entries: ReadonlyArray<unknown>;
   readonly resumeSessionAt?: string;
 }) {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -408,6 +408,25 @@ it.effect("reads only the end of a long history to resume it", () =>
       workerReads: 0,
       resumeSessionAt: undefined,
       retriesInterruptedTurn: false,
+    });
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("resumes before a steer Claude absorbed into the stopped turn", () =>
+  Effect.gen(function* () {
+    const { message: _message, ...row } = historyEntry(historyId(3), historyId(2), {
+      role: "user",
+    });
+    const steer = {
+      ...row,
+      type: "attachment",
+      attachment: { type: "queued_command", prompt: "Also tell me what 2+2 is." },
+    };
+    const resumed = yield* resumeSavedSession({ entries: [...oldHistory, steer, abort] });
+    assert.deepEqual(resumed, {
+      workerReads: 0,
+      resumeSessionAt: historyId(2),
+      retriesInterruptedTurn: true,
     });
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

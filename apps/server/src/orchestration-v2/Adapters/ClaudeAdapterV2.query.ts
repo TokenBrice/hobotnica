@@ -66,6 +66,7 @@ export function makeClaudeQuery(ctx: ClaudeSessionContext) {
     hostPlatform,
     announcedMcpSignIns,
     mcpSignInKey,
+    missingNativeThreads,
   } = ctx.adapter;
   const {
     pendingBackgroundTasksByNativeThread,
@@ -84,7 +85,6 @@ export function makeClaudeQuery(ctx: ClaudeSessionContext) {
     resultLedgerUsage,
     resultsReportingNewContextWindow,
     activeTurn,
-    missingNativeThreads,
     sessionScope,
   } = ctx.state;
   const { input } = ctx;

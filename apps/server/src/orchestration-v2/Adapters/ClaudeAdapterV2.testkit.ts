@@ -1938,7 +1938,7 @@ export const openAdapterWhoseFirstQueryEndsBeforeItsFirstFrame = Effect.fnUntrac
       attachments: [],
       providerTurnOrdinal,
     });
-  return { runtime, turnInput };
+  return { adapter, runtime, turnInput };
 });
 
 export const makeSubagentTaskStartedFrame = (input: {

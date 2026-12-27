@@ -10,6 +10,7 @@ import {
   EnvironmentId,
   MessageId,
   type ModelSelection,
+  type OrchestrationV2DelegatedFrom,
   OrchestrationV2ProviderThread,
   ProviderDriverKind,
   ProviderSessionId,
@@ -227,7 +228,7 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
         rootThreadId: ThreadId.make("thread-root"),
       },
     });
-    const env = { PATH: "/bin" };
+    const env = { PATH: "/bin", CLAUDE_CODE_ARTIFACT: "1" };
     const ttl = (environment: NodeJS.ProcessEnv, ...args: Parameters<typeof lineage>) =>
       claudeQueryEnvironment(environment, lineage(...args), "5m").CLAUDE_CODE_PROMPT_CACHE_TTL;
     assert.equal(ttl(env, "subagent"), "5m");
@@ -235,6 +236,37 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
     assert.isUndefined(ttl(env, "fork"));
     assert.equal(ttl({ ...env, CLAUDE_CODE_PROMPT_CACHE_TTL: "1h" }, "subagent"), "1h");
     assert.strictEqual(claudeQueryEnvironment(env, lineage("subagent"), undefined), env);
+  });
+
+  it("starts only delegated Claude threads without Artifact tools, unless the environment sets them", () => {
+    const thread = (
+      relationshipToParent: "fork" | "subagent" | null,
+      delegatedFrom?: OrchestrationV2DelegatedFrom,
+    ) => ({
+      lineage: {
+        parentThreadId: null,
+        relationshipToParent,
+        rootThreadId: ThreadId.make("thread-root"),
+      },
+      ...(delegatedFrom === undefined ? {} : { delegatedFrom }),
+    });
+    const env = { PATH: "/bin" };
+    for (const main of [thread(null), thread("fork")]) {
+      assert.strictEqual(claudeQueryEnvironment(env, main, undefined), env);
+    }
+    const linkedParent = {
+      environmentId: EnvironmentId.make("environment-linked"),
+      threadId: ThreadId.make("thread-parent"),
+      title: "Parent",
+    };
+    for (const child of [thread("subagent"), thread(null, linkedParent)]) {
+      assert.deepEqual(claudeQueryEnvironment(env, child, undefined), {
+        ...env,
+        CLAUDE_CODE_ARTIFACT: "0",
+      });
+    }
+    const kept = { ...env, CLAUDE_CODE_ARTIFACT: "1" };
+    assert.strictEqual(claudeQueryEnvironment(kept, thread("subagent"), undefined), kept);
   });
 
   it("makes a resumed Claude session wait for its MCP servers before the first request", () => {

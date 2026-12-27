@@ -707,6 +707,9 @@ export function* makeClaudeSessionAdapter(adapterOptions: ClaudeAdapterV2Options
   const announcedBypassDowngrades = new Set<ThreadId>();
   // Native session ids, so a resumed session does not repeat its notice.
   const announcedAutoFallbacks = new Set<string>();
+  // Sessions Claude Code reported gone on resume; resumeThread fails them into a fresh session.
+  // Adapter-wide because an idle provider session closes before the user resends.
+  const missingNativeThreads = new Set<string>();
   const resolveBypassAvailability = (cwd: string | null) =>
     resolveClaudeModeAvailability({
       settings: adapterOptions.settings,
@@ -765,6 +768,7 @@ export function* makeClaudeSessionAdapter(adapterOptions: ClaudeAdapterV2Options
     hostPlatform,
     announcedBypassDowngrades,
     announcedAutoFallbacks,
+    missingNativeThreads,
     resolveBypassAvailability,
     routeModelCatalog,
     resolveSubagentPromptCacheTtl,
@@ -842,8 +846,6 @@ export function* makeClaudeSessionState(
   const resultLedgerUsage = new WeakMap<SDKMessage, ClaudeLedgerUsage>();
   const resultsReportingNewContextWindow = new WeakSet<SDKMessage>();
   const openedNativeThreads = yield* Ref.make(new Set<string>());
-  // Sessions Claude Code reported gone on resume; resumeThread fails them into a fresh session.
-  const missingNativeThreads = new Set<string>();
   const pdfBudgets = new Map<string, ReturnType<typeof makeClaudeAttachmentBudget>>();
   // Digests of MCP app notes already in each native session's history, by key. Cleared when it
   // compacts; persisted in native metadata so a restarted server does not resend them.
@@ -995,7 +997,6 @@ export function* makeClaudeSessionState(
     resultLedgerUsage,
     resultsReportingNewContextWindow,
     openedNativeThreads,
-    missingNativeThreads,
     pdfBudgets,
     deliveredAppContext,
     latestPlanByKind,

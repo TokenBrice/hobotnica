@@ -117,7 +117,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           cell: { bypassCache: null, reportedStartupPhase: undefined, connectingTurn: undefined },
           ops,
         };
-        const { claudeContextWindow, queryRunner, idAllocator } = ctx.adapter;
+        const { claudeContextWindow, queryRunner, idAllocator, missingNativeThreads } = ctx.adapter;
         const {
           session,
           events,
@@ -127,7 +127,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           wakeBuffers,
           queryContext,
           appliedSessionTitles,
-          missingNativeThreads,
           openedNativeThreads,
           awaitedBackgroundTasksByNativeThread,
           userActionBackgroundTasksByNativeThread,
