@@ -378,7 +378,7 @@ const installedFixture = Effect.fnUntraced(function* (defaults = true) {
       rename: (from, to) =>
         fs
           .rename(from, to)
-          .pipe(Effect.tap(() => (from.endsWith("/node_modules") ? onMove : Effect.void))),
+          .pipe(Effect.tap(() => (to.includes("/.hobotnica-prune-") ? onMove : Effect.void))),
       lstat: (target) =>
         Effect.gen(function* () {
           const info = yield* fs.lstat(target);
