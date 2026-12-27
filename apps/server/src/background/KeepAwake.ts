@@ -1,3 +1,5 @@
+import type { ApplicationStoredEvent } from "@hobotnica/contracts";
+import { backgroundWorkHoldsCompletion } from "@hobotnica/shared/orchestrationV2PendingBackgroundWork";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -13,6 +15,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 
+import * as NodeSqliteClient from "../lib/nodeSqliteClient.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import { windowsPowerShellPath } from "@hobotnica/shared/windowsSystem";
 import { forkParked } from "../serverActivation.ts";
@@ -145,6 +148,132 @@ class KeepAwakeInhibitorExited extends Schema.TaggedError<KeepAwakeInhibitorExit
   }
 }
 
+// An active run, background work `backgroundWorkHoldsCompletion` holds a thread for, or a running
+// native subagent, which can outlive its run without joining the roster. A pull request watch never
+// holds: it can stay open for days. Payload and status filters repeat their partial indexes'
+// predicates, and json_each throws on a payload that is not JSON.
+export const hasActiveWork = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<{ readonly active: number }>`
+    SELECT (
+      EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_runs
+          INDEXED BY orchestration_v2_projection_runs_recovery_idx
+        WHERE status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+          AND status IN ('preparing', 'starting', 'running')
+      )
+      OR EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_provider_threads AS provider_thread
+          INDEXED BY orchestration_v2_projection_provider_threads_pending_tasks_idx
+        WHERE CASE WHEN json_valid(provider_thread.payload_json)
+            THEN json_array_length(provider_thread.payload_json, '$.pendingBackgroundTasks') > 0
+            ELSE 0 END
+          -- Recovery skips deleted threads, so their pending tasks are never cleared.
+          AND NOT EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_threads AS owner
+            WHERE owner.thread_id = provider_thread.thread_id AND owner.deleted_at IS NOT NULL
+          )
+          AND EXISTS (
+            SELECT 1 FROM json_each(
+              CASE WHEN json_valid(provider_thread.payload_json)
+                THEN provider_thread.payload_json ELSE '{}' END,
+              '$.pendingBackgroundTasks'
+            ) AS task
+            WHERE json_extract(task.value, '$.awaited') = 1
+              OR json_extract(task.value, '$.kind') IN ('subagent', 'background_task')
+          )
+      )
+      OR EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_subagents AS agent
+          INDEXED BY orchestration_v2_projection_subagents_running_native_idx
+        JOIN orchestration_v2_projection_threads AS owner ON owner.thread_id = agent.thread_id
+        WHERE agent.origin = 'provider_native' AND agent.status = 'running'
+          AND owner.deleted_at IS NULL
+      )
+    ) AS active
+  `.pipe(NodeSqliteClient.readOnly);
+  return rows[0]?.active === 1;
+});
+
+/**
+ * What an event says about one run, roster, or native subagent. Undefined when it cannot change
+ * `hasActiveWork`.
+ */
+const workChange = (stored: ApplicationStoredEvent) => {
+  if (!("event" in stored)) return undefined;
+  const { event } = stored;
+  switch (event.type) {
+    case "run.created":
+    case "run.updated": {
+      const { id, status } = event.payload;
+      return {
+        id,
+        active: status === "preparing" || status === "starting" || status === "running",
+      };
+    }
+    case "provider-thread.updated":
+      return {
+        id: event.payload.id,
+        active: backgroundWorkHoldsCompletion(event.payload.pendingBackgroundTasks ?? []),
+      };
+    case "subagent.updated":
+      return event.payload.origin === "provider_native"
+        ? { id: event.payload.id, active: event.payload.status === "running" }
+        : undefined;
+    case "thread.deleted":
+      return { id: event.threadId, active: false };
+    default:
+      return undefined;
+  }
+};
+
+/** Whether work is active now, then again after each event that can change it. */
+export const activeWork = Effect.gen(function* () {
+  const events = yield* OrchestrationEventStore.OrchestrationEventStore;
+  const sql = yield* SqlClient.SqlClient;
+  const readActive = hasActiveWork.pipe(
+    Effect.provideService(SqlClient.SqlClient, sql),
+    retryWithBackoff("keep-awake could not read active work"),
+  );
+  // Read the cursor before the snapshot so work changing in between is replayed, not missed.
+  return Stream.unwrap(
+    events.latestApplicationSequence.pipe(
+      retryWithBackoff("keep-awake could not read the event cursor"),
+      Effect.map((afterSequence) => {
+        const active = new Set<string>();
+        return Stream.concat(
+          Stream.succeed(undefined),
+          // Filter before the live buffer so streaming message updates are never queued or sized.
+          events
+            .streamProjectedApplicationEvents({
+              afterSequence,
+              filter: (stored) => workChange(stored) !== undefined,
+              project: (stored) => ({ sequence: stored.sequence, change: workChange(stored) }),
+            })
+            .pipe(
+              // Active work also updates on every progress note; only its start or end matters.
+              Stream.filter(({ change }) => {
+                if (change === undefined) return false;
+                if (!change.active) {
+                  active.delete(change.id);
+                  return true;
+                }
+                const started = !active.has(change.id);
+                active.add(change.id);
+                return started;
+              }),
+            ),
+        );
+      }),
+    ),
+  ).pipe(
+    Stream.mapEffect(() => readActive),
+    // A failed subscription resubscribes, which re-reads the cursor and the snapshot.
+    Stream.tapCause((cause) => Effect.logWarning("keep-awake work event stream failed", { cause })),
+    Stream.retry(backoff),
+  );
+});
+
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const platform = yield* HostProcess.Platform;
@@ -159,46 +288,9 @@ export const layer = Layer.effectDiscard(
     const command = inhibitorCommand(platform, process.pid, isWsl, yield* HostProcess.Environment);
     if (command === undefined) return;
     const settings = yield* Settings.ServerSettingsService;
-    const events = yield* OrchestrationEventStore.OrchestrationEventStore;
-    const sql = yield* SqlClient.SqlClient;
+    const active = yield* activeWork;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
-    const hasActiveRun = sql<{ readonly active: number }>`
-      SELECT EXISTS (
-        SELECT 1 FROM orchestration_v2_projection_runs
-        WHERE status IN ('preparing', 'starting', 'running')
-      ) AS active
-    `.pipe(
-      Effect.map((rows) => rows[0]?.active === 1),
-      retryWithBackoff("keep-awake could not read active runs"),
-    );
-    // Read the cursor before the snapshot so a run changing in between is replayed, not missed.
-    const active = Stream.unwrap(
-      events.latestApplicationSequence.pipe(
-        retryWithBackoff("keep-awake could not read the event cursor"),
-        Effect.map((afterSequence) =>
-          Stream.concat(
-            Stream.succeed(undefined),
-            events
-              .streamApplicationEvents({ afterSequence })
-              .pipe(
-                Stream.filter(
-                  (stored) =>
-                    "event" in stored &&
-                    (stored.event.type === "run.created" || stored.event.type === "run.updated"),
-                ),
-              ),
-          ),
-        ),
-      ),
-    ).pipe(
-      Stream.mapEffect(() => hasActiveRun),
-      // A failed subscription resubscribes, which re-reads the cursor and the snapshot.
-      Stream.tapCause((cause) =>
-        Effect.logWarning("keep-awake run event stream failed", { cause }),
-      ),
-      Stream.retry(backoff),
-    );
     const enabled = Stream.unwrap(
       Effect.gen(function* () {
         const changes = yield* settings.subscribeChanges;

@@ -33,6 +33,7 @@ import * as Statement from "effect/sql/Statement";
 import * as TestClock from "effect/testing/TestClock";
 
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/codexIdentity.ts";
+import * as KeepAwake from "../background/KeepAwake.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
@@ -749,6 +750,7 @@ describe("GoldenSchema", () => {
         yield* projectionStore.listActiveShellIndex();
         yield* ProjectionStore.listActivePendingOperatorActions;
         yield* projectionStore.getUsageLimitObservations(now);
+        yield* KeepAwake.hasActiveWork;
 
         // 4. Local timeline window & history paging INDEXED BY queries.
         const snapshotWindow = yield* projectionStore.getThreadSnapshotWindow(threadId, {
