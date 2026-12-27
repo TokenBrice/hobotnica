@@ -2074,7 +2074,9 @@ const make = Effect.gen(function* () {
           ...(input as PreviewAutomationTypeInput),
           timeoutMs: remainingMs(deadlineMs),
         };
-        return recordAction(tab, "type", () => ServerBrowserPage.type(tab.page, typeInput));
+        return recordAction(tab, "type", () =>
+          ServerBrowserPage.type(tab.page, typeInput, tab.control),
+        );
       }
       case "press":
         return recordAction(tab, "press", () =>

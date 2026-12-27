@@ -3,6 +3,7 @@ import type { CDPSession, Page } from "playwright-core";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import * as ServerBrowserPage from "./ServerBrowserPage.ts";
+import { focusedFieldHandle } from "./ServerBrowserPage.testkit.ts";
 import { SessionControl } from "./SessionControl.ts";
 
 const eventPage = () => new NodeEvents.EventEmitter() as unknown as Page;
@@ -804,25 +805,26 @@ describe("server browser evaluate", () => {
 describe("server browser type", () => {
   // As on a desktop tab whose Playwright utility world never answers.
   const stalledPage = (focusAnswer: () => Promise<unknown>, typed: string[]) =>
-    ({
+    Object.assign(eventPage(), {
+      frames: () => [{}],
       locator: () => ({ last: () => ({ count: () => new Promise<number>(() => {}) }) }),
-      evaluate: focusAnswer,
+      evaluateHandle: focusAnswer,
       keyboard: { type: async (text: string) => void typed.push(text) },
-    }) as unknown as Page;
+    });
 
   it("types into the focused field when Playwright's utility world never answers", async () => {
     vi.useFakeTimers();
     try {
       const typed: string[] = [];
       let outcome: unknown = "pending";
-      const page = stalledPage(async () => true, typed);
+      const page = stalledPage(focusedFieldHandle, typed);
       void ServerBrowserPage.type(page, { text: "hello", timeoutMs: 300 }).then(
         () => (outcome = "typed"),
         (error: unknown) => (outcome = error),
       );
       await vi.advanceTimersByTimeAsync(300);
       expect(outcome).toBe("typed");
-      expect(typed).toEqual(["hello"]);
+      expect(typed.join("")).toBe("hello");
     } finally {
       vi.useRealTimers();
     }
@@ -847,10 +849,10 @@ describe("server browser type", () => {
 
       // A target whose element is found but whose page then stops answering.
       const fill = vi.fn(async () => {});
-      const hung = {
-        locator: () => ({ evaluate: () => new Promise(() => {}), fill }),
+      const hung = Object.assign(eventPage(), {
+        locator: () => ({ evaluateHandle: () => new Promise(() => {}), fill }),
         keyboard: { type: async (text: string) => void typed.push(text) },
-      } as unknown as Page;
+      });
       void ServerBrowserPage.type(hung, {
         locator: "#field",
         text: "hello",

@@ -33,6 +33,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as Broker from "../mcp/PreviewAutomationBroker.ts";
 import * as Manager from "./Manager.ts";
 import * as ServerBrowser from "./ServerBrowser.ts";
+import { focusedFieldHandle } from "./ServerBrowserPage.testkit.ts";
 import { SessionControl } from "./SessionControl.ts";
 import * as PreviewBrowser from "./PreviewBrowser.ts";
 import { configTest, layerNodePlatform } from "../testUtils/layers.ts";
@@ -646,13 +647,12 @@ it.effect("stops typing long text at the request's deadline and says how far it 
     Effect.gen(function* () {
       const { broker, tabId } = yield* ready;
       const page = contexts[0]!.page;
-      page.evaluate.mockImplementation(async () => true as never);
-      let now = 1_700_000_000_000;
-      const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+      let now = 1_000;
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
       yield* Effect.addFinalizer(() => Effect.sync(() => clock.mockRestore()));
-      // Each piece of keys takes 10 seconds here: over the request's 5, under the 15-second default.
+      // Each key takes 10 seconds here: over the request's 5, under the 15-second default.
       const type = vi.fn(async (_text: string) => void (now += 10_000));
-      Object.assign(page, { keyboard: { type } });
+      Object.assign(page, { evaluateHandle: focusedFieldHandle, keyboard: { type } });
       const failure = yield* broker
         .invoke<void>({
           scope,
@@ -663,8 +663,8 @@ it.effect("stops typing long text at the request's deadline and says how far it 
         })
         .pipe(Effect.flip);
       expect(failure._tag).toBe("PreviewAutomationTimeoutError");
-      expect(failure.message).toMatch(/after 64 of 200 characters/);
-      expect(type.mock.calls).toEqual([["a".repeat(64)]]);
+      expect(failure.message).toMatch(/Sent 1 of 200 UTF-16 code units/);
+      expect(type.mock.calls).toEqual([["a"]]);
     }),
   ).pipe(Effect.provide(layer)),
 );
@@ -967,6 +967,7 @@ it.effect("navigation stops if a dialog appears during the renderer probe", () =
 
 it.effect.each([
   { operation: "press" as const, input: { key: "Enter" } },
+  { operation: "type" as const, input: { text: "hi" } },
   { operation: "fill" as const, input: { selector: "input", text: "hi" } },
   { operation: "select" as const, input: { selector: "select", values: ["a"] } },
 ])("$operation skips a follow-up snapshot blocked by a dialog", ({ operation, input }) =>
@@ -975,7 +976,8 @@ it.effect.each([
       const { broker, tabId } = yield* ready;
       const page = contexts[0]!.page;
       const act = () => showDialog(page);
-      Object.assign(page, { keyboard: { press: act } });
+      const type = vi.fn((_text: string) => act());
+      Object.assign(page, { evaluateHandle: focusedFieldHandle, keyboard: { press: act, type } });
       page.locator.mockImplementation(() => ({
         fill: act,
         evaluate: async () => [{ value: "a", label: "A" }],
@@ -991,6 +993,11 @@ it.effect.each([
       expect(page.ariaSnapshot).not.toHaveBeenCalled();
       expect(page.listenerCount("dialog")).toBe(1);
       yield* broker.invoke({ scope, tabId, operation: "dialog", input: { accept: true } });
+      if (operation === "type") {
+        // A subsequent turn waits for the suspended key to settle.
+        yield* broker.invoke({ scope, tabId, operation: "evaluate", input: { expression: "0" } });
+        expect(type).toHaveBeenCalledExactlyOnceWith("h");
+      }
     }),
   ).pipe(Effect.provide(layer)),
 );
@@ -2639,6 +2646,7 @@ it.effect.each([
   { operation: "evaluate" as const, input: { expression: "queued" } },
   { operation: "waitFor" as const, input: { urlIncludes: "never" } },
   { operation: "press" as const, input: { key: "Enter" } },
+  { operation: "type" as const, input: { text: "hi" } },
 ])("a queued $operation gets only the time its request has left", ({ operation, input }) =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -2659,7 +2667,13 @@ it.effect.each([
         }
         return expression === "queued" ? new Promise(() => {}) : send(method, params);
       });
-      Object.assign(page, { keyboard: { press: () => new Promise(() => {}) } });
+      Object.assign(page, {
+        keyboard: { press: () => new Promise(() => {}) },
+        evaluateHandle: () => {
+          now += 10;
+          return focusedFieldHandle();
+        },
+      });
       page.goto.mockImplementation(async (_url, options) => {
         throw Object.assign(new Error(`page.goto: Timeout ${options?.timeout}ms exceeded.`), {
           name: "TimeoutError",
