@@ -26,6 +26,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as SqlError from "effect/sql/SqlError";
 import * as TestClock from "effect/testing/TestClock";
@@ -1097,4 +1098,97 @@ it.effect("checks attachment references after a concurrent queued edit commits",
       ),
     ),
   ),
+);
+
+const layerWithExecutor = (execute: EffectWorker.OrchestrationEffectExecutorV2Shape["execute"]) =>
+  EffectWorker.layer.pipe(
+    Layer.provideMerge(
+      Layer.merge(
+        EffectOutbox.layer.pipe(Layer.provide(SqliteTestkit.layerMemory)),
+        Layer.succeed(EffectWorker.OrchestrationEffectExecutorV2, { execute }),
+      ),
+    ),
+  );
+
+it.effect("lets Stop overtake a held steer while other work stays ordered", () =>
+  Effect.gen(function* () {
+    const started = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const executed: string[] = [];
+    const layer = layerWithExecutor((effect) =>
+      Effect.gen(function* () {
+        executed.push(effect.request.type);
+        if (effect.request.type === "provider-turn.steer") {
+          yield* Deferred.succeed(started, undefined);
+          yield* Deferred.await(release);
+        }
+      }),
+    );
+    yield* Effect.gen(function* () {
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const target = { providerSessionId: oldSessionId, providerThreadId, providerTurnId };
+      const row = { commandId: CommandId.make("stop-during-steer"), threadId };
+      yield* outbox.enqueue([
+        {
+          ...row,
+          id: "steer",
+          request: { type: "provider-turn.steer", ...target, messageId: MessageId.make("steer") },
+        },
+      ]);
+      const steering = yield* worker.runOnce().pipe(Effect.forkChild);
+      yield* Deferred.await(started);
+      yield* outbox.enqueue([
+        { ...row, id: "stop", request: { type: "provider-turn.interrupt", ...target } },
+        { ...row, id: "next", request: { type: "provider-turn.start", runId } },
+      ]);
+      assert.equal(yield* worker.drain(), 1);
+      assert.deepEqual(executed, ["provider-turn.steer", "provider-turn.interrupt"]);
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(steering);
+      assert.equal(yield* worker.drain(), 1);
+      assert.equal(executed.at(-1), "provider-turn.start");
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect("keeps both turn slots available while limiting slow title generations", () =>
+  Effect.gen(function* () {
+    const started = yield* Queue.unbounded<EffectOutbox.OrchestrationEffectRequestV2["type"]>();
+    const release = yield* Deferred.make<void>();
+    const layer = layerWithExecutor((effect) =>
+      Queue.offer(started, effect.request.type).pipe(Effect.andThen(Deferred.await(release))),
+    );
+    yield* Effect.gen(function* () {
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const commandId = CommandId.make("title-starvation");
+      const threads = [ThreadId.make("a"), ThreadId.make("b")];
+      const effects = [
+        ...threads.map((threadId) => ({
+          id: `title:${threadId}`,
+          commandId,
+          threadId,
+          request: {
+            type: "thread-title.generate" as const,
+            kind: { type: "regenerate" as const },
+          },
+        })),
+        ...threads.map((threadId) => ({
+          id: `turn:${threadId}`,
+          commandId,
+          threadId,
+          request: { type: "provider-turn.start" as const, runId: RunId.make(`run:${threadId}`) },
+        })),
+      ];
+      yield* outbox.enqueue(effects);
+      yield* EffectWorker.runDaemonWithOptions({ concurrency: 2 }).pipe(Effect.forkScoped);
+      assert.deepEqual((yield* Queue.takeN(started, 3)).toSorted(), [
+        "provider-turn.start",
+        "provider-turn.start",
+        "thread-title.generate",
+      ]);
+      yield* Deferred.succeed(release, undefined);
+      yield* Effect.forEach(effects, (effect) => outbox.awaitSettled(effect.id));
+    }).pipe(Effect.scoped, Effect.provide(layer));
+  }),
 );

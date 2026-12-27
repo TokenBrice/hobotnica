@@ -576,6 +576,12 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
                 AND active.effect_type != 'thread-title.generate'
               )
             )
+            -- A provider may hold a steer until its subagents finish. Stop can overtake it;
+            -- any unread message is requeued when the turn ends.
+            AND NOT (
+              candidate.effect_type = 'provider-turn.interrupt'
+              AND active.effect_type = 'provider-turn.steer'
+            )
         )
         AND ${
           maxRunningTitleGenerations === undefined
