@@ -200,6 +200,21 @@ describe("snapshot deadline diagnostics", () => {
     }
   });
 
+  it("falls back to values when a requested option has not loaded yet", async () => {
+    const page = {
+      locator: () => ({
+        evaluate: async () => [
+          { value: "a", label: "Room 1" },
+          { value: "b", label: "Room  1" },
+        ],
+        selectOption: async (values: string[]) => values,
+      }),
+    } as unknown as Page;
+    await expect(
+      ServerBrowserPage.select(page, { selector: "select", values: ["Room  1", "late"] }),
+    ).resolves.toEqual({ selected: ["b", "late"] });
+  });
+
   it("shares one deadline across select option lookup and selection and refuses selection after expiry", async () => {
     vi.useFakeTimers();
     try {
@@ -211,9 +226,9 @@ describe("snapshot deadline diagnostics", () => {
               vi.advanceTimersByTime(lookupAdvanceMs);
               return [{ value: "a", label: "A" }];
             },
-            selectOption: async (values: string[], options?: { timeout?: number }) => {
+            selectOption: async (values: { value: string }[], options?: { timeout?: number }) => {
               selectTimeouts.push(options?.timeout);
-              return values;
+              return values.map(({ value }) => value);
             },
           }),
         }) as unknown as Page;
@@ -490,6 +505,53 @@ describe("server browser action timeout", () => {
 });
 
 describe("server browser click", () => {
+  it("reports only the last known actionability issue for a hover", async () => {
+    const timeout = new Error(
+      "Timeout\n - element is not visible\n  3 × <div>private</div> intercepts pointer events\n - element is private",
+    );
+    timeout.name = "TimeoutError";
+    const page = {
+      locator: () => ({
+        scrollIntoViewIfNeeded: async () => {
+          throw timeout;
+        },
+        count: async () => 2,
+      }),
+    } as unknown as Page;
+    await expect(ServerBrowserPage.hover(page, { selector: "#private" })).rejects.toMatchObject({
+      tag: "PreviewAutomationTimeoutError",
+      message:
+        "After the timeout, 2 elements matched. Playwright last saw: another element intercepts pointer events.",
+    });
+  });
+
+  it("keeps the click warning when the match count stalls", async () => {
+    vi.useFakeTimers();
+    try {
+      const timeout = new Error("Timeout\n - waiting for locator('#private')");
+      timeout.name = "TimeoutError";
+      const page = {
+        locator: () => ({
+          scrollIntoViewIfNeeded: async () => {
+            throw timeout;
+          },
+          count: () => new Promise<never>(() => {}),
+        }),
+      } as unknown as Page;
+      const failure = expect(
+        ServerBrowserPage.click(page, { selector: "#private" }),
+      ).rejects.toMatchObject({
+        message: expect.stringMatching(
+          /click may have happened.*unknown.*waiting for the locator to match/,
+        ),
+      });
+      await vi.advanceTimersByTimeAsync(250);
+      await failure;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("clicks a target the page replaced while it was being scrolled into view", async () => {
     let scrolls = 0;
     const clicks: Array<unknown> = [];
@@ -551,6 +613,49 @@ describe("server browser click", () => {
 });
 
 describe("server browser evaluate", () => {
+  it.each(["stopped", false, null])("names the thrown value %j", async (value) => {
+    const cdp = {
+      send: async () => ({
+        result: {},
+        exceptionDetails: { text: "Uncaught", exception: { value } },
+      }),
+    } as unknown as CDPSession;
+    await expect(
+      ServerBrowserPage.evaluate(cdp, { expression: "throw value" }, 1000),
+    ).rejects.toMatchObject({ message: `Uncaught ${value}` });
+  });
+
+  it("releases distinct result and exception handles from both evaluation attempts", async () => {
+    const released: string[] = [];
+    const cdp = {
+      send: async (method: string, params: { objectId: string; replMode?: boolean }) => {
+        if (method === "Runtime.releaseObject") {
+          released.push(params.objectId);
+          return {};
+        }
+        return params.replMode
+          ? {
+              result: { objectId: "result" },
+              exceptionDetails: {
+                text: "Uncaught",
+                exception: { objectId: "error", description: "failed" },
+              },
+            }
+          : {
+              result: { objectId: "syntax" },
+              exceptionDetails: {
+                scriptId: "4",
+                exception: { objectId: "syntax", className: "SyntaxError" },
+              },
+            };
+      },
+    } as unknown as CDPSession;
+    await expect(
+      ServerBrowserPage.evaluate(cdp, { expression: "await 0" }, 1000),
+    ).rejects.toMatchObject({ message: "failed" });
+    expect(released).toEqual(["syntax", "result", "error"]);
+  });
+
   it("does not retry a parse error that arrives after the timeout", async () => {
     vi.useFakeTimers();
     try {
@@ -566,17 +671,18 @@ describe("server browser evaluate", () => {
       await vi.advanceTimersByTimeAsync(10);
       await rejected;
       classic.resolve({
-        result: { type: "object" },
+        result: { type: "object", objectId: "late" },
         exceptionDetails: {
           text: "Uncaught",
           scriptId: "4",
           exception: { type: "object", className: "SyntaxError" },
         },
       });
-      await classic.promise;
+      await vi.advanceTimersByTimeAsync(0);
       expect(send.mock.calls.map(([method]) => method)).toEqual([
         "Runtime.evaluate",
         "Runtime.terminateExecution",
+        "Runtime.releaseObject",
       ]);
     } finally {
       vi.useRealTimers();

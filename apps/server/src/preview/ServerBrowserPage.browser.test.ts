@@ -197,14 +197,12 @@ describe.skipIf(missingBrowser)("server browser element refs", () => {
 
     const absent = await failure(".definitely-no-such-hobotnica-target");
     expect(absent.tag).toBe("PreviewAutomationTimeoutError");
-    expect(absent.message).toBe(
-      'The click may have happened and removed its target or navigated; check the page before retrying. No element matches ".definitely-no-such-hobotnica-target" after the timeout; take a fresh snapshot and use its locator.',
-    );
+    expect(absent.message).toMatch(/click may have happened.*No elements matched/);
     expect(absent.cause).toMatchObject({ name: "TimeoutError" });
     const hidden = await failure("button");
     expect(hidden.tag).toBe("PreviewAutomationTimeoutError");
-    expect(hidden.message).toBe(
-      'The click may have happened; check the page before retrying. "button" still matches an element after the timeout. Playwright last saw: element is not visible.',
+    expect(hidden.message).toMatch(
+      /click may have happened.*1 element matched.*element is not visible/,
     );
   });
 
@@ -405,6 +403,23 @@ describe.skipIf(missingBrowser)("server browser element refs", () => {
     );
     await ServerBrowserPage.click(page, { selector: 'button[data-example=" >> aria-ref=e1"]' });
     expect(await page.locator("button").textContent()).toBe("saved");
+  });
+
+  it.each([
+    ['<option value="eu">Paris</option><option value="eu"> Berlin </option>', "Berlin"],
+    [
+      '<option value="a" label="Room 1">A</option><option value="b" label="Room  1">B</option>',
+      "Room  1",
+    ],
+    ['<option value="a">b</option><option value="b">B</option>', "b"],
+    [
+      '<option value="a" label="Berlin">A</option><option value="b" label=" Berlin ">B</option>',
+      " Berlin ",
+    ],
+  ])("selects the requested option despite a similar choice (%s)", async (options, name) => {
+    await page.setContent(`<select>${options}</select>`);
+    await ServerBrowserPage.select(page, { selector: "select", values: [name] });
+    expect(await page.evaluate("document.querySelector('select').selectedIndex")).toBe(1);
   });
 
   it("evaluates top-level await and returns the last expression's value", async () => {

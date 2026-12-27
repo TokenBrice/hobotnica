@@ -703,11 +703,11 @@ it.effect(
             timeouts.push(options?.timeout);
             return [{ value: "a", label: "A" }];
           },
-          selectOption: async (values: string[], options?: { timeout?: number }) => {
+          selectOption: async (values: { value: string }[], options?: { timeout?: number }) => {
             timeouts.push(options?.timeout);
             // The selection lands, but only after the whole request's deadline.
             now += 20_000;
-            return values;
+            return values.map(({ value }) => value);
           },
         }));
         const result = yield* broker.invoke<Record<string, unknown>>({
