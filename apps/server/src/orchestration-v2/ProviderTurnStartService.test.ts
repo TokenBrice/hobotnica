@@ -60,6 +60,8 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as WorktreeSetupRunner from "../project/WorktreeSetupRunner.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { turnItemsSinceContextBoundary } from "./contextBoundary.ts";
+import { rootProviderThreadsForProvider } from "./orchestrator/helpers.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import { withInlineContext } from "./ContextHandoffDelivery.ts";
 import * as EventSink from "./EventSink.ts";
@@ -2655,6 +2657,62 @@ effectIt.effect(
         Buffer.byteLength(JSON.stringify({ text: prompt, attachments: [] })),
       ).toBeLessThanOrEqual(64_000);
       expect(prompt?.isWellFormed()).toBe(true);
+    }),
+);
+
+effectIt.effect(
+  "restores inherited context and the previous provider thread after rolling back /clear",
+  () =>
+    Effect.sync(() => {
+      const projection = makeLocalCommandHarness({ text: "Continue" }).projection();
+      const current = projection.runs[0]!;
+      const previous = {
+        ...current,
+        id: RunId.make("kept"),
+        ordinal: 1,
+        status: "completed" as const,
+        startedAt: projection.updatedAt,
+      };
+      const cleared = {
+        ...current,
+        id: RunId.make("clear"),
+        freshContext: true,
+        status: "rolled_back" as const,
+        startedAt: projection.updatedAt,
+        providerThreadId: ProviderThreadId.make("rolled-back-thread"),
+      };
+      const original = { ...projection.providerThreads[0]!, firstRunOrdinal: 1, lastRunOrdinal: 1 };
+      const inherited = turnItemFixture({
+        type: "user_message",
+        id: TurnItemId.make("inherited"),
+        threadId: projection.thread.id,
+        runId: null,
+        nodeId: null,
+        ordinal: 0,
+        status: "completed",
+        startedAt: projection.updatedAt,
+        completedAt: projection.updatedAt,
+        updatedAt: projection.updatedAt,
+        createdBy: "user",
+        creationSource: "server",
+        messageId: MessageId.make("inherited"),
+        text: "Kept history",
+        inputIntent: "turn_start",
+        attachments: [],
+      });
+      const rewound = {
+        ...projection,
+        runs: [previous, cleared, { ...current, ordinal: 3 }],
+        providerThreads: [original],
+        turnItems: [inherited],
+      };
+      expect(turnItemsSinceContextBoundary(rewound)).toEqual({
+        boundary: 0,
+        turnItems: [inherited],
+      });
+      expect(rootProviderThreadsForProvider(rewound, current.providerInstanceId)).toEqual([
+        original,
+      ]);
     }),
 );
 
