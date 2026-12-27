@@ -8,10 +8,15 @@ import { assertNotStockT3HomeSync } from "@hobotnica/shared/devHome";
 
 export function enableCliCompileCache(): void {
   try {
+    const xdgCacheHome = process.env.XDG_CACHE_HOME;
     const cacheRoot =
-      process.env.XDG_CACHE_HOME ||
-      // oxlint-disable-next-line hobotnica/no-global-process-runtime -- Runs before the CLI's Effect runtime loads.
-      (process.platform === "linux" ? NodePath.join(NodeOS.homedir(), ".cache") : NodeOS.tmpdir());
+      xdgCacheHome && NodePath.isAbsolute(xdgCacheHome)
+        ? xdgCacheHome
+        : // oxlint-disable-next-line hobotnica/no-global-process-runtime -- Runs before the CLI's Effect runtime loads.
+          process.platform === "linux"
+          ? NodePath.join(NodeOS.homedir(), ".cache")
+          : NodeOS.tmpdir();
+    if (!NodePath.isAbsolute(cacheRoot)) return;
     const directory = assertNotStockT3HomeSync(
       NodePath.join(cacheRoot, "hobotnica", "compile-cache"),
     );

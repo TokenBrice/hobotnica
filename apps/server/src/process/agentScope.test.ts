@@ -75,7 +75,8 @@ const withFakeSystemd = <A, E>(
     leftovers = false,
     liveOwner = false,
     noBinSh = false,
-    noScopes = false,
+    runtimeDir = "/run/user/1",
+    beforeCall,
   }: {
     readonly oomPolicy?: boolean;
     readonly stopFails?: boolean;
@@ -83,7 +84,8 @@ const withFakeSystemd = <A, E>(
     readonly leftovers?: boolean;
     readonly liveOwner?: boolean;
     readonly noBinSh?: boolean;
-    readonly noScopes?: boolean;
+    readonly runtimeDir?: string | null;
+    readonly beforeCall?: (verb: string) => Effect.Effect<void>;
   } = {},
 ) =>
   Effect.gen(function* () {
@@ -109,6 +111,7 @@ const withFakeSystemd = <A, E>(
       run: ({ command, args, timeout }) =>
         Effect.gen(function* () {
           calls.push(args);
+          if (beforeCall) yield* beforeCall(args[1]!);
           if (!oomPolicy && args.some((arg) => arg.startsWith("--property=OOMPolicy="))) {
             return output("", 1);
           }
@@ -161,7 +164,7 @@ const withFakeSystemd = <A, E>(
       Effect.provideService(HostProcess.Platform, "linux"),
       Effect.provideService(
         HostProcess.Environment,
-        noScopes ? { PATH: bin } : { PATH: bin, XDG_RUNTIME_DIR: "/run/user/1" },
+        runtimeDir === null ? { PATH: bin } : { PATH: bin, XDG_RUNTIME_DIR: runtimeDir },
       ),
       Effect.provideService(FileSystem.FileSystem, {
         ...fileSystem,
@@ -244,7 +247,7 @@ describe("AgentScope service", () => {
       );
       const unscoped = yield* withFakeSystemd(
         ({ scope }) => scope.wrap({ command: "agent", args: [], name: "t" }),
-        { noBinSh: true, noScopes: true },
+        { noBinSh: true, runtimeDir: null },
       );
       for (const launch of [scoped, unscoped]) {
         expect(NodePath.basename(launch.command)).toBe("sh");
@@ -403,24 +406,23 @@ describe("AgentScope service", () => {
         const agent = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
         expect(agent.args[1]).toContain("echo 300 >/proc/self/oom_score_adj");
         const setProperties = calls.filter(([, verb]) => verb === "set-property");
-        expect(setProperties).toEqual([
-          [
-            "--user",
-            "set-property",
-            "--runtime",
-            "app-hobotnica-agents.slice",
-            expect.stringMatching(/^MemoryHigh=\d+$/),
-            expect.stringMatching(/^MemoryMax=\d+$/),
-          ],
-          [
-            "--user",
-            "set-property",
-            "--runtime",
-            "app-hobotnica.slice",
-            "CPUWeight=10",
-            "IOWeight=10",
-            "TasksMax=25%",
-          ],
+        expect(setProperties).toHaveLength(2);
+        expect(setProperties).toContainEqual([
+          "--user",
+          "set-property",
+          "--runtime",
+          "app-hobotnica-agents.slice",
+          expect.stringMatching(/^MemoryHigh=\d+$/),
+          expect.stringMatching(/^MemoryMax=\d+$/),
+        ]);
+        expect(setProperties).toContainEqual([
+          "--user",
+          "set-property",
+          "--runtime",
+          "app-hobotnica.slice",
+          "CPUWeight=10",
+          "IOWeight=10",
+          "TasksMax=25%",
         ]);
       }),
     ),
@@ -487,6 +489,72 @@ describe("AgentScope service", () => {
         }),
       { leftovers: true },
     ),
+  );
+
+  it.effect("ignores a relative XDG_RUNTIME_DIR", () =>
+    withFakeSystemd(
+      ({ scope, calls }) =>
+        Effect.gen(function* () {
+          const agent = yield* scope.wrap({ command: "agent", args: [], name: "t" });
+          expect(agent.args).not.toContain("--scope");
+          expect(calls).toEqual([]);
+        }),
+      { runtimeDir: "runtime" },
+    ),
+  );
+
+  it.effect("awaits leftover cleanup while sharing background setup across callers", () =>
+    Effect.gen(function* () {
+      const stopping = yield* Deferred.make<void>();
+      const stopped = yield* Deferred.make<void>();
+      const probing = yield* Deferred.make<void>();
+      const proceed = yield* Deferred.make<void>();
+      const acquired = yield* Deferred.make<void>();
+      const server = yield* Effect.forkChild(
+        withFakeSystemd(
+          ({ scope, calls }) =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(acquired, undefined);
+              yield* Deferred.await(probing);
+              const checking = scope.stop("hobotnica-test.scope");
+              const interrupted = yield* Effect.forkChild(checking, { startImmediately: true });
+              const waiting = yield* Effect.forkChild(checking, { startImmediately: true });
+              yield* Fiber.interrupt(interrupted);
+              expect(calls.map((args) => args[1])).toEqual(["show", "stop", "--scope"]);
+              yield* Deferred.succeed(proceed, undefined);
+              yield* Fiber.join(waiting);
+              const launch = yield* scope.wrap({ command: "agent", args: [], name: "t" });
+              expect(unitOf(launch)).toMatch(/^hobotnica-t-/);
+              expect(calls.map((args) => args[1])).toEqual([
+                "show",
+                "stop",
+                "--scope",
+                "set-property",
+                "set-property",
+                "show",
+              ]);
+            }),
+          {
+            leftovers: true,
+            beforeCall: (verb) =>
+              Effect.gen(function* () {
+                if (verb === "stop") {
+                  yield* Deferred.succeed(stopping, undefined);
+                  yield* Deferred.await(stopped);
+                } else if (verb === "--scope") {
+                  yield* Deferred.succeed(probing, undefined);
+                  yield* Deferred.await(proceed);
+                }
+              }),
+          },
+        ),
+      );
+      yield* Deferred.await(stopping);
+      expect(yield* Deferred.isDone(acquired)).toBe(false);
+      expect(yield* Deferred.isDone(probing)).toBe(false);
+      yield* Deferred.succeed(stopped, undefined);
+      yield* Fiber.join(server);
+    }),
   );
 
   it.effect("leaves the slice to another live server sharing this home", () =>
