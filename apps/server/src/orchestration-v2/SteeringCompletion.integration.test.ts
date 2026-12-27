@@ -2096,7 +2096,7 @@ it.effect.each([
                   relationshipToParent: "subagent",
                   rootThreadId: parentThreadId,
                 },
-                forkedFrom: { type: "node", threadId: parentThreadId, nodeId: childTaskId },
+                forkedFrom: { type: "node", nodeId: childTaskId },
               },
             },
           ],
@@ -2308,7 +2308,7 @@ it.effect.each([
         const { subagents: leaves } = yield* orchestrator.getThreadProjection(threadId);
         assert.deepEqual(
           leaves.map((leaf) => leaf.completionDelivery?.state),
-          leaves.map(() => "delivered"),
+          leaves.map(() => "delivered" as const),
         );
       }).pipe(Effect.provide(layer));
     }),

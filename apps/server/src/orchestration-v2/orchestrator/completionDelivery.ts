@@ -392,7 +392,11 @@ export const makeCompletionDelivery = (ctx: CompletionDeliveryDeps) => {
               ...parentRun,
               delegatedCompletion: {
                 ...cohort,
-                ...(nextDelivery?.waveNotice === undefined ? {} : { pendingWaveNotices }),
+                ...(nextDelivery !== null &&
+                "waveNotice" in nextDelivery &&
+                nextDelivery.waveNotice !== undefined
+                  ? { pendingWaveNotices }
+                  : {}),
                 nextGeneration: cohort.nextGeneration + (nextDelivery === null ? 0 : 1),
                 delivery: nextDelivery ?? cohort.delivery,
               },

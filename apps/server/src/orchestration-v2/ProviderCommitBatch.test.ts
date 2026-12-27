@@ -14,6 +14,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as ProviderCommitBatch from "./ProviderCommitBatch.ts";
@@ -346,7 +347,7 @@ it.effect.each(["job", "commit"] as const)(
 
 const commitJobs = Effect.fn("test.commitJobs")(function* (
   coordinator: Effect.Success<ReturnType<typeof ProviderCommitBatch.make>>,
-  jobs: ReadonlyArray<Effect.Effect<unknown, unknown>>,
+  jobs: ReadonlyArray<Effect.Effect<unknown, SqlError.SqlError>>,
 ) {
   // Each stream waits for its snapshot's outcome, and queues it before the worker takes a batch.
   return yield* Effect.forEach(

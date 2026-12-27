@@ -115,7 +115,7 @@ for (const { order, reading } of [
             ),
           )
           .pipe(Scope.provide(scope));
-        yield* child.unref;
+        yield* Effect.asVoid(child.unref);
         const reader = reading
           ? yield* child.stdout.pipe(
               Stream.decodeText(),
