@@ -867,6 +867,74 @@ it.effect.each([
   ).pipe(Effect.provide(layer)),
 );
 
+const watchNextAgentTurn = Effect.gen(function* () {
+  const queued = Promise.withResolvers<void>();
+  const agent = SessionControl.prototype.agent;
+  const spy = vi.spyOn(SessionControl.prototype, "agent").mockImplementation(function (
+    this: SessionControl,
+    ...args
+  ) {
+    const result = agent.apply(this, args);
+    queued.resolve();
+    return result;
+  } as typeof agent);
+  yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+  return queued.promise;
+});
+
+it.effect.each(["fill", "navigate"] as const)(
+  "an unrelated alert during %s keeps the next mutation queued after dismissal",
+  (operation) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { broker, tabId } = yield* ready;
+        const page = contexts[0]!.page;
+        const release = Promise.withResolvers<void>();
+        const writes: string[] = [];
+        const first = async () => {
+          await showDialog(page);
+          await release.promise;
+          writes.push("first");
+        };
+        if (operation === "navigate") page.goto.mockImplementationOnce(first);
+        else page.locator.mockReturnValueOnce({ fill: first });
+        page.locator.mockReturnValue({ fill: async () => writes.push("second") });
+        yield* broker.invoke({
+          scope,
+          tabId,
+          operation,
+          input:
+            operation === "navigate"
+              ? { url: "http://localhost:5173/" }
+              : { selector: "input", text: "first" },
+        });
+        const blocked = yield* broker
+          .invoke({
+            scope,
+            tabId,
+            operation: "fill",
+            input: { selector: "input", text: "blocked" },
+          })
+          .pipe(Effect.flip);
+        expect(blocked).toMatchObject({ reason: "dialogPending" });
+        yield* broker.invoke({ scope, tabId, operation: "dialog", input: { accept: true } });
+        const queued = yield* watchNextAgentTurn;
+        const second = yield* broker
+          .invoke({
+            scope,
+            tabId,
+            operation: "fill",
+            input: { selector: "input", text: "second" },
+          })
+          .pipe(Effect.forkScoped);
+        yield* Effect.promise(() => queued);
+        release.resolve();
+        yield* Fiber.join(second);
+        expect(writes).toEqual(["first", "second"]);
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
 it.effect("navigation stops if a dialog appears during the renderer probe", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -2368,21 +2436,11 @@ it.effect.each([
         .pipe(Effect.forkScoped);
       yield* Effect.promise(() => blocked.promise);
 
-      const queued = Promise.withResolvers<void>();
-      const agent = SessionControl.prototype.agent;
-      const spy = vi.spyOn(SessionControl.prototype, "agent").mockImplementation(function (
-        this: SessionControl,
-        ...args
-      ) {
-        const result = agent.apply(this, args);
-        queued.resolve();
-        return result;
-      } as typeof agent);
-      yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+      const queued = yield* watchNextAgentTurn;
       const waiting = yield* broker
         .invoke<void>({ scope, tabId, operation, input, timeoutMs: 10_000 })
         .pipe(Effect.flip, Effect.forkScoped);
-      yield* Effect.promise(() => queued.promise);
+      yield* Effect.promise(() => queued);
       now += 9_990;
       release.resolve({ result: { value: "done" } });
       yield* Fiber.join(blocker);

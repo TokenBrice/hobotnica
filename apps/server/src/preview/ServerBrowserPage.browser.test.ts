@@ -47,9 +47,10 @@ describe.skipIf(missingBrowser)("server browser element refs", () => {
     await context.close();
   });
 
-  const takeSnapshot = (includeBoxes = false) =>
+  const takeSnapshot = (includeBoxes = false, locator?: string) =>
     ServerBrowserPage.snapshot({
       includeBoxes,
+      locator,
       page,
       cdp,
       renderScale: 1,
@@ -238,18 +239,28 @@ describe.skipIf(missingBrowser)("server browser element refs", () => {
     await ServerBrowserPage.waitFor(page, { text: "Hello", timeoutMs: 1_000 });
   });
 
-  it("reports iframe element boxes where a click by coordinates reaches them", async () => {
-    await page.setContent(
-      `<body style="margin:0"><header style="height:48px"></header>
-      <iframe style="border:4px solid black;padding:5px;transform:scale(1.2);transform-origin:top left" srcdoc="<body style='margin:0'><button onclick='top.hit=1'>Save</button>"></iframe>`,
-    );
-    await page.frameLocator("iframe").getByRole("button").waitFor();
-    const { accessibilityTree } = await takeSnapshot(true);
-    const box = /button "Save".*\[box=([^\]]+)\]/.exec(String(accessibilityTree))?.[1];
-    const [x, y, width, height] = box!.split(",").map(Number) as [number, number, number, number];
-    await ServerBrowserPage.click(page, { x: x + width / 2, y: y + height / 2 });
-    expect(await page.evaluate("window.hit")).toBe(1);
-  });
+  it.each([false, true])(
+    "reports clickable viewport boxes in full and scoped iframe trees (nested: %s)",
+    async (nested) => {
+      const child = "<body style='margin:0'><button onclick='top.hit=1'>Save</button>";
+      const content = nested
+        ? `<iframe style='margin:12px;transform:scale(0.8);transform-origin:top left' srcdoc=&quot;${child}&quot;></iframe>`
+        : child;
+      await page.setContent(
+        `<body style="margin:0"><header style="height:48px"></header>
+      <iframe style="border:4px solid black;padding:5px;transform:scale(1.2);transform-origin:top left" srcdoc="${content}"></iframe>`,
+      );
+      const outer = page.frameLocator("iframe");
+      await (nested ? outer.frameLocator("iframe") : outer).getByRole("button").waitFor();
+      const { accessibilityTree } = await takeSnapshot(true);
+      const box = /button "Save".*\[box=([^\]]+)\]/.exec(String(accessibilityTree))?.[1];
+      const scoped = await takeSnapshot(true, buttonLocator(accessibilityTree, "Save"));
+      expect(scoped.accessibilityTree).toContain(`[box=${box}]`);
+      const [x, y, width, height] = box!.split(",").map(Number) as [number, number, number, number];
+      await ServerBrowserPage.click(page, { x: x + width / 2, y: y + height / 2 });
+      expect(await page.evaluate("window.hit")).toBe(1);
+    },
+  );
 
   it("types after a click by coordinates into a shadow-root field, and refuses a field inside an editable frame", async () => {
     await page.setContent(

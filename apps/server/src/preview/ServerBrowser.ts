@@ -1471,7 +1471,7 @@ const make = Effect.gen(function* () {
           }
           throw ServerBrowserPage.toOperationError(cause, timeout);
         });
-    await ServerBrowserPage.orDialog(tab.page, loaded, constVoid);
+    await ServerBrowserPage.orDialog(tab.page, loaded, constVoid, tab.control);
     assertNavigationSucceeded(tab);
   };
 
@@ -1780,6 +1780,7 @@ const make = Effect.gen(function* () {
         return executeWithFollowUp(tab, request, deadlineMs);
       });
     }
+    if (tab.dialog) throw ServerBrowserPage.dialogPending();
     return tab.control.agent(
       agentSessionId,
       async () => {
@@ -1937,7 +1938,9 @@ const make = Effect.gen(function* () {
           ...(input as PreviewAutomationClickInput),
           timeoutMs: remainingMs(deadlineMs),
         };
-        await recordAction(tab, "click", () => ServerBrowserPage.click(tab.page, clickInput));
+        await recordAction(tab, "click", () =>
+          ServerBrowserPage.click(tab.page, clickInput, undefined, tab.control),
+        );
         return undefined;
       }
       // Like click, every timed action stops at the deadline its caller was given.
@@ -1950,10 +1953,14 @@ const make = Effect.gen(function* () {
         );
       case "select":
         return recordAction(tab, "select", () =>
-          ServerBrowserPage.select(tab.page, {
-            ...(input as PreviewAutomationSelectInput),
-            timeoutMs: remainingMs(deadlineMs),
-          }),
+          ServerBrowserPage.select(
+            tab.page,
+            {
+              ...(input as PreviewAutomationSelectInput),
+              timeoutMs: remainingMs(deadlineMs),
+            },
+            tab.control,
+          ),
         );
       case "drag":
         return recordAction(tab, "drag", () =>
@@ -1969,10 +1976,14 @@ const make = Effect.gen(function* () {
       case "fill": {
         const fillInput = input as PreviewAutomationFillInput;
         return recordAction(tab, "fill", () =>
-          ServerBrowserPage.fill(tab.page, {
-            ...fillInput,
-            timeoutMs: remainingMs(deadlineMs),
-          }),
+          ServerBrowserPage.fill(
+            tab.page,
+            {
+              ...fillInput,
+              timeoutMs: remainingMs(deadlineMs),
+            },
+            tab.control,
+          ),
         );
       }
       case "type": {
@@ -1989,6 +2000,7 @@ const make = Effect.gen(function* () {
             tab.page,
             input as PreviewAutomationPressInput,
             remainingMs(deadlineMs),
+            tab.control,
           ),
         );
       case "scroll":
@@ -2005,6 +2017,7 @@ const make = Effect.gen(function* () {
           tab.cdp,
           input as PreviewAutomationEvaluateInput,
           remainingMs(deadlineMs),
+          tab.control,
         );
       case "waitFor": {
         const waitInput = input as PreviewAutomationWaitForInput;

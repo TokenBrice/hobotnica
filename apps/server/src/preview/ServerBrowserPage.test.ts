@@ -218,6 +218,20 @@ describe("snapshot deadline diagnostics", () => {
     ).resolves.toEqual({ selected: ["b", "late"] });
   });
 
+  it("reports a pending dialog before selection when option lookup is interrupted", async () => {
+    const events = new NodeEvents.EventEmitter();
+    const lookup = Promise.withResolvers<unknown>();
+    const selectOption = vi.fn();
+    const page = Object.assign(events, {
+      locator: () => ({ evaluate: () => lookup.promise, selectOption }),
+    }) as unknown as Page;
+    const selection = ServerBrowserPage.select(page, { selector: "select", values: ["a"] });
+    events.emit("dialog");
+    await expect(selection).rejects.toMatchObject({ reason: "dialogPending" });
+    lookup.resolve([{ value: "a", label: "A" }]);
+    expect(selectOption).not.toHaveBeenCalled();
+  });
+
   it("shares one deadline across select option lookup and selection and refuses selection after expiry", async () => {
     vi.useFakeTimers();
     try {
@@ -674,6 +688,41 @@ describe("server browser evaluate", () => {
       ServerBrowserPage.evaluate(eventPage(), cdp, { expression: "await 0" }, 1000),
     ).rejects.toMatchObject({ message: "failed" });
     expect(released).toEqual(["syntax", "result", "error"]);
+  });
+
+  it("keeps a dialog-interrupted evaluation queued until its deadline stops it", async () => {
+    vi.useFakeTimers();
+    try {
+      const events = new NodeEvents.EventEmitter();
+      const control = new SessionControl("agent");
+      const steps: string[] = [];
+      const cdp = {
+        send: async (method: string) => {
+          if (method === "Runtime.evaluate") {
+            events.emit("dialog");
+            return new Promise(() => {});
+          }
+          steps.push(method);
+          return {};
+        },
+      } as unknown as CDPSession;
+      const evaluation = control.agent("agent", () =>
+        ServerBrowserPage.evaluate(
+          events as unknown as Page,
+          cdp,
+          { expression: "alert()" },
+          10,
+          control,
+        ),
+      );
+      await expect(evaluation).rejects.toMatchObject({ reason: "dialogPending" });
+      const next = control.agent("agent", async () => steps.push("next action"));
+      await vi.advanceTimersByTimeAsync(10);
+      await next;
+      expect(steps).toEqual(["Runtime.terminateExecution", "next action"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each(["timeout", "dialog"])(

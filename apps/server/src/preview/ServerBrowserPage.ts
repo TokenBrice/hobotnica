@@ -25,7 +25,7 @@ import * as Schema from "effect/Schema";
 import type { CDPSession, ConsoleMessage, Frame, Locator, Page } from "playwright-core";
 import * as NodeCrypto from "node:crypto";
 import * as NodeUtil from "node:util";
-import { BrowserControlInterrupted } from "./SessionControl.ts";
+import { BrowserControlInterrupted, type SessionControl } from "./SessionControl.ts";
 
 const isBrowserControlInterrupted = Schema.is(BrowserControlInterrupted);
 
@@ -506,7 +506,12 @@ type FrameElement = {
   readonly offsetHeight: number;
   readonly clientLeft: number;
   readonly clientTop: number;
-  getBoundingClientRect(): { readonly width: number; readonly height: number };
+  getBoundingClientRect(): {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+  };
 };
 
 // Serialized into the page's main world, so it must not reference module scope.
@@ -524,18 +529,41 @@ const frameContentOffset = (element: unknown) => {
   const scaleX = rect.width / iframe.offsetWidth || 1;
   const scaleY = rect.height / iframe.offsetHeight || 1;
   return {
-    x: (iframe.clientLeft + Number.parseFloat(style.paddingLeft)) * scaleX,
-    y: (iframe.clientTop + Number.parseFloat(style.paddingTop)) * scaleY,
+    x: Math.round(rect.x) + (iframe.clientLeft + Number.parseFloat(style.paddingLeft)) * scaleX,
+    y: Math.round(rect.y) + (iframe.clientTop + Number.parseFloat(style.paddingTop)) * scaleY,
     scaleX,
     scaleY,
   };
 };
 
+type FrameTransform = ReturnType<typeof frameContentOffset>;
+const identityTransform = { x: 0, y: 0, scaleX: 1, scaleY: 1 };
+const composeFrames = (parent: FrameTransform, child: FrameTransform) => ({
+  x: parent.x + child.x * parent.scaleX,
+  y: parent.y + child.y * parent.scaleY,
+  scaleX: parent.scaleX * child.scaleX,
+  scaleY: parent.scaleY * child.scaleY,
+});
+
+// A scoped tree omits the frames that contain its root. Match Playwright's rounded iframe boxes.
+const scopeTransform = async (page: Page, target: Locator) => {
+  await using element = await target.elementHandle({ timeout: 2_000 });
+  const ancestors: FrameTransform[] = [];
+  for (let frame = await element.ownerFrame(); frame !== page.mainFrame();) {
+    if (!frame) throw pageChanged();
+    await using iframe = await frame.frameElement();
+    ancestors.push(await iframe.evaluate(frameContentOffset));
+    frame = frame.parentFrame();
+  }
+  return ancestors.reduceRight(composeFrames, identityTransform);
+};
+
 const TREE_BOX = / \[box=(-?\d+),(-?\d+),(\d+),(\d+)\]/;
 
 /** Playwright measures boxes from their own frame's corner; clicks by coordinates use the page's viewport. */
-const withViewportBoxes = async (page: Page, tree: string) => {
+const withViewportBoxes = async (page: Page, tree: string, target: Locator | null) => {
   if (page.frames().length === 1) return tree;
+  const root = target ? await scopeTransform(page, target) : identityTransform;
   const lines = await Promise.all(
     tree.split("\n").map(async (line) => {
       const node = TREE_LINE.exec(line);
@@ -553,26 +581,17 @@ const withViewportBoxes = async (page: Page, tree: string) => {
       return { line, box, attributes, start, content };
     }),
   );
-  const enclosing: Array<{ indent: number; x: number; y: number; scaleX: number; scaleY: number }> =
-    [];
+  const enclosing: Array<FrameTransform & { indent: number }> = [];
   return lines
     .map(({ line, box, attributes, start, content }) => {
       const indent = line.search(/\S/);
       while (enclosing.length > 0 && indent <= enclosing.at(-1)!.indent) enclosing.pop();
       if (!box) return line;
-      const frame = enclosing.at(-1) ?? { x: 0, y: 0, scaleX: 1, scaleY: 1 };
+      const frame = enclosing.at(-1) ?? root;
       const [left, top, width, height] = box as [number, number, number, number];
       const x = frame.x + left * frame.scaleX;
       const y = frame.y + top * frame.scaleY;
-      if (content) {
-        enclosing.push({
-          indent,
-          x: x + content.x * frame.scaleX,
-          y: y + content.y * frame.scaleY,
-          scaleX: frame.scaleX * content.scaleX,
-          scaleY: frame.scaleY * content.scaleY,
-        });
-      }
+      if (content) enclosing.push({ indent, ...composeFrames(frame, content) });
       const shifted = [x, y, width * frame.scaleX, height * frame.scaleY].map(Math.round);
       return (
         line.slice(0, start) +
@@ -877,7 +896,9 @@ const capture = async (
       );
   const [after, viewportTree] = await Promise.all([
     track("frames", () => read(before)),
-    input.includeBoxes && tree ? track("frames", () => withViewportBoxes(input.page, tree)) : tree,
+    input.includeBoxes && tree
+      ? track("frames", () => withViewportBoxes(input.page, tree, target))
+      : tree,
   ]);
   // A value that changed meanwhile may be in the tree under neither reading.
   if (after.some((values, i) => values && JSON.stringify(values) !== JSON.stringify(before[i])))
@@ -985,12 +1006,19 @@ export const orDialog = async <A, B>(
   page: Page,
   work: () => Promise<A>,
   onDialog: () => B,
+  control?: SessionControl,
 ): Promise<A | B> => {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  const listener = () => resolve();
+  const dialog = Symbol("dialog");
+  const { promise, resolve } = Promise.withResolvers<typeof dialog>();
+  const listener = () => resolve(dialog);
   page.once("dialog", listener);
   try {
-    return await Promise.race([promise.then(onDialog), work()]);
+    const pending = work();
+    const result = await Promise.race([promise, pending]);
+    if (result !== dialog) return result;
+    // Returning a dialog to the caller does not cancel Playwright's pending mutation.
+    control?.track(pending);
+    return onDialog();
   } finally {
     page.off("dialog", listener);
   }
@@ -1000,13 +1028,14 @@ export const click = async (
   page: Page,
   input: PreviewAutomationClickInput,
   pointer: PointerReporter = noPointer,
+  control?: SessionControl,
 ): Promise<{ readonly x: number; readonly y: number }> => {
   // One deadline across steps keeps the reply inside the broker's grace; Playwright reads 0 as none.
   const deadline = Date.now() + (input.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const remaining = () => Math.max(1, deadline - Date.now());
   const locator = targetLocator(page, input);
   try {
-    return await clickTarget(page, locator, input, remaining, pointer);
+    return await clickTarget(page, locator, input, remaining, pointer, control);
   } catch (cause) {
     throw locator === null ? cause : await namedTargetTimeout("click", locator, cause);
   }
@@ -1046,6 +1075,7 @@ const clickTarget = async (
   input: PreviewAutomationClickInput,
   timeout: () => number,
   pointer: PointerReporter,
+  control?: SessionControl,
 ) => {
   const point = await targetPoint(page, locator, input, timeout);
   await pointer(point, "click");
@@ -1057,6 +1087,7 @@ const clickTarget = async (
         ? page.mouse.click(point.x, point.y, options)
         : locator.click({ ...options, timeout: timeout() }),
     constVoid,
+    control,
   );
   return point;
 };
@@ -1116,6 +1147,7 @@ const pageAnswer = async <A>(
   timeout: number,
   detail = ", so no text was typed",
   dialogPage?: Page,
+  control?: SessionControl,
 ) => {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<never>((_, reject) => {
@@ -1133,7 +1165,7 @@ const pageAnswer = async <A>(
   });
   const work = () => Promise.race([answer(), expired]);
   try {
-    return await (dialogPage ? orDialog(dialogPage, work, constVoid) : work());
+    return await (dialogPage ? orDialog(dialogPage, work, constVoid, control) : work());
   } finally {
     clearTimeout(timer);
   }
@@ -1177,12 +1209,13 @@ const typeKeys = async (page: Page, text: string, timeoutMs: number, deadline: n
   }
 };
 
-export const fill = (page: Page, input: PreviewAutomationFillInput) => {
+export const fill = (page: Page, input: PreviewAutomationFillInput, control?: SessionControl) => {
   const locator = targetLocator(page, input)!;
   return orDialog(
     page,
     () => locator.fill(input.text, { timeout: input.timeoutMs ?? DEFAULT_TIMEOUT_MS }),
     constVoid,
+    control,
   );
 };
 
@@ -1245,6 +1278,7 @@ export const hover = async (
 export const select = async (
   page: Page,
   input: PreviewAutomationSelectInput,
+  control?: SessionControl,
 ): Promise<PreviewAutomationSelectResult | undefined> => {
   const locator = targetLocator(page, input)!;
   const timeout = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -1278,11 +1312,12 @@ export const select = async (
           evalTimer = setTimeout(() => reject(timedOutError()), evalBudget);
         }),
       ]),
-    () => undefined,
+    () => {
+      throw dialogPending();
+    },
   ).finally(() => {
     if (evalTimer !== undefined) clearTimeout(evalTimer);
   });
-  if (options === undefined) return;
   if (options === null)
     throw new ServerBrowserOperationError({
       tag: "PreviewAutomationTargetNotEditableError",
@@ -1311,6 +1346,7 @@ export const select = async (
         { timeout: selectBudget },
       ),
     () => undefined,
+    control,
   );
   return selected && { selected };
 };
@@ -1348,12 +1384,18 @@ export const setInputFiles = async (
   return true;
 };
 
-export const press = async (page: Page, input: PreviewAutomationPressInput, timeout: number) => {
+export const press = async (
+  page: Page,
+  input: PreviewAutomationPressInput,
+  timeout: number,
+  control?: SessionControl,
+) => {
   await pageAnswer(
     () => page.keyboard.press([...(input.modifiers ?? []), input.key].join("+")),
     timeout,
     ", but the key may have been pressed",
     page,
+    control,
   );
 };
 
@@ -1400,6 +1442,7 @@ export const evaluate = async (
   cdp: CDPSession,
   input: PreviewAutomationEvaluateInput,
   timeoutMs: number,
+  control?: SessionControl,
 ) => {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let abandoned = false;
@@ -1452,12 +1495,15 @@ export const evaluate = async (
   // Leave the script alive to receive the answer, but never retry an abandoned evaluation.
   const result = await orDialog(
     page,
-    () => Promise.race([evaluation(), expired]),
+    () => Promise.race([evaluation(), expired]).finally(() => clearTimeout(timer)),
     () => {
       abandoned = true;
+      // A tracked script still needs its deadline in case its promise never settles.
+      if (!control) clearTimeout(timer);
       throw dialogPending();
     },
-  ).finally(() => clearTimeout(timer));
+    control,
+  );
   if (result.exceptionDetails) {
     const { exception, text } = result.exceptionDetails;
     // A thrown string, boolean or null has a value but no description.
