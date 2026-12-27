@@ -196,6 +196,8 @@ export interface ActiveClaudeProviderRetry {
   readonly retry: OrchestrationV2ProviderRetry;
   readonly failure: OrchestrationV2ProviderFailure;
   readonly startedAt: DateTime.Utc;
+  readonly lastAttemptAt: DateTime.Utc;
+  readonly expiryWatch: Fiber.Fiber<unknown>;
   readonly itemOrdinal: number;
 }
 

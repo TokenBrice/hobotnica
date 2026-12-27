@@ -115,6 +115,7 @@ export function makeClaudeTurnWatches(ctx: ClaudeSessionContext) {
     if (providerRetry === undefined) {
       return;
     }
+    yield* Fiber.interrupt(providerRetry.expiryWatch);
     yield* ctx.ops
       .emitProviderEvent({
         type: "turn_item.updated",
@@ -137,24 +138,23 @@ export function makeClaudeTurnWatches(ctx: ClaudeSessionContext) {
       .pipe(Effect.withSpan("ClaudeAdapterV2.completeProviderRetry"));
   });
 
-  // A hung request can take many minutes per attempt, so the budget spans the
-  // whole retry window rather than counting attempts.
+  // A hung request can take many minutes per attempt, so the budget is silence since
+  // the latest attempt. The CLI's own max_retries bounds a run of quick failed attempts.
   const failExpiredProviderRetry = Effect.fn("ClaudeAdapterV2.failExpiredProviderRetry")(function* (
     context: ActiveClaudeTurnContext,
-    startedAt: DateTime.Utc,
+    attemptAt: DateTime.Utc,
   ) {
-    const isCurrentRetry = Effect.gen(function* () {
+    const currentRetry = Effect.gen(function* () {
       const retry = (yield* Ref.get(providerRetries)).get(context.providerTurnId);
-      return retry?.startedAt === startedAt && (yield* Ref.get(activeTurn)) === context
-        ? retry
-        : undefined;
+      return (yield* Ref.get(activeTurn)) === context ? retry : undefined;
     });
-    const retry = yield* isCurrentRetry;
-    if (retry === undefined) return;
+    const retry = yield* currentRetry;
+    if (retry?.lastAttemptAt !== attemptAt) return;
+    // Once the stop is sent, a later attempt in the same window must not skip forced settlement.
     yield* failStalledTurn(
       context,
       { ...retry.failure, retryable: false },
-      Effect.map(isCurrentRetry, (current) => current !== undefined),
+      Effect.map(currentRetry, (current) => current?.startedAt === retry.startedAt),
     );
   });
 
@@ -675,6 +675,7 @@ export function makeClaudeTurnFinalization(ctx: ClaudeSessionContext) {
       updated.delete(input.context.providerTurnId);
       return [retry, updated] as const;
     });
+    if (providerRetry !== undefined) yield* Fiber.interrupt(providerRetry.expiryWatch);
     if (providerRetry !== undefined && input.status !== "failed") {
       yield* ctx.ops.emitProviderEvent({
         type: "turn_item.updated",

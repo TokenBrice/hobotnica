@@ -231,7 +231,7 @@ export interface ClaudeOps {
   ) => Effect.Effect<void>;
   readonly failExpiredProviderRetry: (
     context: ActiveClaudeTurnContext,
-    startedAt: DateTime.Utc,
+    attemptAt: DateTime.Utc,
   ) => Effect.Effect<void>;
   readonly failUnansweredRequest: (
     context: ActiveClaudeTurnContext,

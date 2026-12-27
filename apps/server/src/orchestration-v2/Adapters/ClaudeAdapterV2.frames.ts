@@ -784,10 +784,20 @@ export function makeClaudeFrames(ctx: ClaudeSessionContext) {
       const itemOrdinal =
         previous?.itemOrdinal ??
         (yield* ctx.ops.resolveItemOrdinal(context, `terminal-failure:${context.providerTurnId}`));
+      // Only the wait is interruptible: a fired failure runs on its own fiber.
+      const expiryWatch = yield* Effect.sleep(PROVIDER_RETRY_BUDGET_MS).pipe(
+        Effect.andThen(
+          ctx.ops.failExpiredProviderRetry(context, updatedAt).pipe(Effect.forkIn(sessionScope)),
+        ),
+        Effect.forkIn(sessionScope),
+      );
+      if (previous !== undefined) yield* Fiber.interrupt(previous.expiryWatch);
       const state: ActiveClaudeProviderRetry = {
         retry,
         failure,
         startedAt: previous?.startedAt ?? updatedAt,
+        lastAttemptAt: updatedAt,
+        expiryWatch,
         itemOrdinal,
       };
       yield* Ref.update(providerRetries, (current) => {
@@ -813,11 +823,6 @@ export function makeClaudeFrames(ctx: ClaudeSessionContext) {
           updatedAt,
         }),
       });
-      if (previous === undefined) {
-        yield* ctx.ops
-          .failExpiredProviderRetry(context, state.startedAt)
-          .pipe(Effect.delay(PROVIDER_RETRY_BUDGET_MS), Effect.forkIn(sessionScope));
-      }
       return;
     }
 
