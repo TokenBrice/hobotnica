@@ -66,8 +66,16 @@ const isProviderRuntimeRecoveryError = Schema.is(ProviderRuntimeRecoveryError);
 const isProjectionStoreError = Schema.is(ProjectionStore.ProjectionStoreV2Error);
 const isMessageId = Schema.is(MessageId);
 
-function isUnreadableThread(error: ProviderRuntimeRecoveryError): boolean {
-  if (error.operation !== "read-projections" || !isProjectionStoreError(error.cause)) return false;
+function isUnreadableThread(
+  error: ProviderRuntimeRecoveryError | EffectOutbox.EffectOutboxError,
+): error is ProviderRuntimeRecoveryError {
+  if (
+    !isProviderRuntimeRecoveryError(error) ||
+    error.operation !== "read-projections" ||
+    !isProjectionStoreError(error.cause)
+  ) {
+    return false;
+  }
   // Some reads wrap their failure in more than one projection error.
   let cause: unknown = error.cause;
   while (isProjectionStoreError(cause)) cause = cause.cause;

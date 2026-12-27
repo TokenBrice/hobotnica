@@ -398,7 +398,21 @@ it.effect("never flags an interrupted writer request as canceled", () =>
       worker.prependOnceListener("message", () => write.interruptUnsafe());
       assert.isTrue(Exit.hasInterrupts(yield* Fiber.await(write)));
       assert.equal(messages.mock.calls.length, 1);
-      assert.equal(Atomics.load(messages.mock.calls[0]![0].received, 1), 0);
+      const posted: unknown = messages.mock.calls[0]?.[0];
+      assert.isTrue(
+        typeof posted === "object" &&
+          posted !== null &&
+          "received" in posted &&
+          posted.received instanceof Int32Array,
+      );
+      if (
+        typeof posted === "object" &&
+        posted !== null &&
+        "received" in posted &&
+        posted.received instanceof Int32Array
+      ) {
+        assert.equal(Atomics.load(posted.received, 1), 0);
+      }
       assert.deepEqual(yield* sql`SELECT value FROM counters WHERE id = 1`.values, [[5]]);
     }).pipe(Effect.provide(SqliteClient.layer({ filename, writerWorker: true })));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
