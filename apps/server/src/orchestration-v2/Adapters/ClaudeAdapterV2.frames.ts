@@ -1550,11 +1550,6 @@ export function makeClaudeFrames(ctx: ClaudeSessionContext) {
         );
         return;
       }
-      yield* Ref.update(steeredTurns, (current) => {
-        const next = new Set(current);
-        next.delete(context.providerTurnId);
-        return next;
-      });
       for (const taskId of context.subagentsByTaskId.keys()) {
         const model = yield* ctx.ops.transcriptModel(context, liveQuery.nativeThreadId, taskId);
         const status = (yield* Ref.get(sessionSubagentsByTaskId)).get(taskId)?.task.status;
@@ -1651,6 +1646,7 @@ export function makeClaudeFrames(ctx: ClaudeSessionContext) {
         status === "completed" &&
         terminalFailure === null &&
         context.pendingSteers.size > 0 &&
+        !liveQuery.streamEnded &&
         claudeEchoedPromptUuids(message).length > 0
       ) {
         context.heldResult = message;

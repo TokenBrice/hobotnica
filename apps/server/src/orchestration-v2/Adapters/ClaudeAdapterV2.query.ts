@@ -531,6 +531,7 @@ export function makeClaudeQuery(ctx: ClaudeSessionContext) {
       permissionMode: queryOptions.permissionMode,
       stopping: false,
       exitCause: undefined,
+      streamEnded: false,
       handedOffSubagents: new Set(),
       subagentsFromEarlierProcesses: new Set(
         [...(yield* Ref.get(sessionSubagentsByTaskId)).values()].filter(
@@ -653,6 +654,7 @@ export function makeClaudeQuery(ctx: ClaudeSessionContext) {
         ),
       ),
       Effect.exit,
+      Effect.tap(() => Effect.sync(() => (context.streamEnded = true))),
       Effect.flatMap(
         Effect.fnUntraced(function* (exit: ClaudeQueryStreamExit) {
           if (exit._tag === "Failure") {

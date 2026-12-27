@@ -407,6 +407,7 @@ export function makeClaudeTurnFinalization(ctx: ClaudeSessionContext) {
     activeTurn,
     settledTurnByNativeThread,
     interruptedTurns,
+    steeredTurns,
     wakeBuffers,
   } = ctx.state;
   const { input } = ctx;
@@ -539,7 +540,8 @@ export function makeClaudeTurnFinalization(ctx: ClaudeSessionContext) {
     input.context.pendingSteers.clear();
     const currentQuery = yield* Ref.get(queryContext);
     for (const [, { messageId, liveQuery }] of droppedSteers) {
-      if (input.status !== "interrupted" && liveQuery !== currentQuery) continue;
+      const exited = liveQuery !== currentQuery || liveQuery.streamEnded;
+      if (input.status !== "interrupted" && exited) continue;
       yield* emitSteerStatus(
         input.context,
         messageId,
@@ -870,6 +872,12 @@ export function makeClaudeTurnFinalization(ctx: ClaudeSessionContext) {
     } else {
       settledTurnByNativeThread.delete(input.context.nativeThreadId);
     }
+    // A held result keeps the turn open, and Claude can still abort it for the next steer.
+    yield* Ref.update(steeredTurns, (current) => {
+      const next = new Set(current);
+      next.delete(input.context.providerTurnId);
+      return next;
+    });
     yield* Ref.update(interruptedTurns, (current) => {
       const next = new Set(current);
       next.delete(input.context.providerTurnId);
