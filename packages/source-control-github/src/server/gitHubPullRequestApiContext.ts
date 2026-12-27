@@ -424,22 +424,20 @@ export const makeApiContext = Effect.gen(function* () {
         ),
       );
 
-  // The last ETag and body of each polled REST read, so an unchanged answer comes back as a
-  // 304, which GitHub does not charge. Keyed by the credential the request is pinned to, so a
-  // validator never revalidates another account's body. A 304 writes the entry back, so one
-  // that is still polled outlives its time to live.
+  // Each operation has one decoder. Pin its decoded answer to the credential and renew
+  // the entry on 304 so an actively polled read can outlive the TTL.
   const validators = yield* Cache.make({
     capacity: 512,
     timeToLive: "1 hour",
     lookup: (_key: string) =>
-      Effect.succeed(Option.none<{ readonly etag: string; readonly body: string }>()),
+      Effect.succeed(Option.none<{ readonly etag: string; readonly value: unknown }>()),
   });
   const revalidatedRestReadAs = Effect.fn("GitHubPullRequestApi.revalidatedRestReadAs")(function* <
     A,
   >(input: RestReadInput<A>, held: GitHubRequestPolicy.GitHubHeldCredential) {
     const host = normalizeHost(input.host);
     const { token, fingerprint, source } = held;
-    const key = `${fingerprint}\0${host}\0${input.path}`;
+    const key = `${fingerprint}\0${host}\0${input.operation}\0${input.path}`;
     const previous = yield* Cache.get(validators, key);
     const response = yield* api
       .rest({
@@ -458,14 +456,14 @@ export const makeApiContext = Effect.gen(function* () {
       );
     if (response.status === 304 && Option.isSome(previous)) {
       yield* Cache.set(validators, key, previous);
-      return yield* decodeWith(input.cwd, input.operation, input.decode, previous.value.body);
+      return previous.value.value as A;
     }
     if (response.truncated)
       return yield* readError(input.cwd, input.operation, new Error("Truncated GitHub response."));
     const decoded = yield* decodeWith(input.cwd, input.operation, input.decode, response.body);
     const etag = response.headers["etag"]?.trim();
     yield* etag
-      ? Cache.set(validators, key, Option.some({ etag, body: response.body }))
+      ? Cache.set(validators, key, Option.some({ etag, value: decoded }))
       : Cache.invalidate(validators, key);
     return decoded;
   });
