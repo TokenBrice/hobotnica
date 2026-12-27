@@ -10,7 +10,9 @@ Install [Codex CLI](https://developers.openai.com/codex/cli) on your machine and
 codex login
 ```
 
-Open **Settings → Providers & Auth** (`Ctrl+S`) and click **Refresh** to confirm binary version, authentication status, and available models.
+Hobotnica watches `auth.json` for sign-in changes, even when login creates or replaces the Codex home. Use **Settings → Providers & Auth** (`Ctrl+S`) to refresh the CLI version, sign-in status and model list manually.
+
+For local ChatGPT logins, **Providers & Auth → Limits & routing → Refresh Codex limits** updates quota reports without checking installations or rediscovering models. Healthy Codex instances no longer start an app-server on every health interval.
 
 If provider readiness checks time out on a slower machine, set `HOBOTNICA_CODEX_PROBE_TIMEOUT_MS=60000` in the server environment (or systemd unit drop-in) and restart.
 

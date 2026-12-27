@@ -20,6 +20,7 @@ import {
   checkCodexProviderStatus,
   makePendingCodexProvider,
   probeCodexSkillsForCwd,
+  shouldRefreshCodexProviderOnInterval,
 } from "../CodexProvider.ts";
 import { resolveProviderProbeTimeoutMs } from "@hobotnica/provider-core/server/snapshotProbe";
 import { makeManagedServerProvider } from "@hobotnica/provider-core/server/managedProvider";
@@ -224,6 +225,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
     haveSettingsChanged: () => false,
     initialSnapshot: () => pending,
     checkProvider: check,
+    refreshOnInterval: shouldRefreshCodexProviderOnInterval,
   }).pipe(
     Effect.mapError(
       (cause) =>

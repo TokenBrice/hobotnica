@@ -100,6 +100,21 @@ const makeHarness = Effect.fn("test.makeCodexInstallation")(function* (
 });
 
 it.layer(NodeServices.layer)("CodexInstallation (offline)", (it) => {
+  it.effect.skipIf(hostPlatform === "win32")("retries a failed check without a binary change", () =>
+    Effect.gen(function* () {
+      const { installation, localBinaryPath, fs, baseDir } = yield* makeHarness({
+        local: { version: "0.156.1" },
+      });
+      const marker = `${baseDir}/ready`;
+      yield* fs.writeFileString(
+        localBinaryPath,
+        `#!/bin/sh\n[ -f '${marker}' ] || exit 1\necho 'codex-cli 0.156.1'\n`,
+      );
+      yield* installation.resolve().pipe(Effect.flip);
+      yield* fs.writeFileString(marker, "");
+      expect((yield* installation.resolve()).source).toBe("local");
+    }),
+  );
   it.effect.each(["0.156.0", "0.156.1", "0.157.0"])(
     "reuses local Codex %s on PATH without downloading",
     (version) =>

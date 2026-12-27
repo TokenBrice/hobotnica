@@ -21,6 +21,10 @@ import {
   codexCustomEndpoint,
   codexRoutesSpendNativeQuota,
   makeCodexSkillsProbe,
+  makeCodexAppServerHelper,
+  probeCodexUsageLimits,
+  shouldRefreshCodexProviderOnInterval,
+  makePendingCodexProvider,
   mapCodexModelCapabilities,
 } from "./CodexProvider.ts";
 
@@ -93,6 +97,22 @@ function makeFakeCodexAppServers() {
                   userAgent: "codex/0.0.0",
                 });
               }
+              if (frame.method !== "skills/list") helper.requests.push(frame.method);
+              if (frame.method === "account/read")
+                return respond(frame.id, {
+                  account: { type: "chatgpt", email: "a@example.test", planType: "pro" },
+                  requiresOpenaiAuth: true,
+                });
+              if (frame.method === "config/read")
+                return respond(frame.id, { config: {}, origins: {} });
+              if (frame.method === "account/rateLimits/read")
+                return respond(frame.id, {
+                  accountId: "workspace",
+                  rateLimits: {
+                    planType: "pro",
+                    primary: { usedPercent: 37, windowDurationMins: 300 },
+                  },
+                });
               helper.requests.push(frame.params);
               return respond(frame.id, {
                 data: (frame.params?.cwds ?? []).map((cwd) => ({
@@ -157,6 +177,53 @@ it.effect.each(["managed", "native"])(
       ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, failingSpawner));
       assert.deepStrictEqual(probes, ["app-server", "version"]);
     }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("uses only account, config and rate limits on a warm Codex helper", () =>
+  Effect.gen(function* () {
+    const { helpers, spawner } = makeFakeCodexAppServers();
+    const helper = yield* makeCodexAppServerHelper().pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    );
+    const codexSettings = yield* decodeCodexSettings({});
+    const probe = probeCodexUsageLimits({ helper, codexSettings, environment: {} });
+    const result = yield* probe;
+    assert.isDefined(result);
+    assert.isTrue(
+      result !== undefined &&
+        "usageLimits" in result &&
+        result.usageLimits.windows[0]?.usedPercent === 37,
+    );
+    yield* probe;
+    assert.strictEqual(helpers.length, 1);
+    assert.deepStrictEqual(
+      helpers[0]?.requests,
+      Array(2).fill(["account/read", "config/read", "account/rateLimits/read"]).flat(),
+    );
+    yield* helper.invalidateAll;
+    assert.isTrue(helpers[0]?.closed);
+  }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
+);
+
+it.effect("skips healthy and signed-out Codex interval checks but recovers errors", () =>
+  Effect.gen(function* () {
+    const snapshot = yield* makePendingCodexProvider(yield* decodeCodexSettings({}));
+    assert.isFalse(shouldRefreshCodexProviderOnInterval({ ...snapshot, status: "ready" }));
+    assert.isFalse(
+      shouldRefreshCodexProviderOnInterval({
+        ...snapshot,
+        status: "error",
+        auth: { status: "unauthenticated" },
+      }),
+    );
+    assert.isTrue(
+      shouldRefreshCodexProviderOnInterval({
+        ...snapshot,
+        status: "error",
+        auth: { status: "unknown" },
+      }),
+    );
+  }),
 );
 
 it.effect("reuses one Codex skills helper per launch until it idles out", () =>

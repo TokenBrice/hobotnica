@@ -459,6 +459,34 @@ const buildSnapshotSource = (instance: ProviderInstance): ProviderSnapshotSource
   streamChanges: instance.snapshot.streamChanges,
 });
 
+// Usage updates already flow through the instance subscription. Avoid PATH discovery,
+// maintenance and catalog scans even when an instance lacks a dedicated limits probe.
+export const refreshUsageLimits = Effect.fn("ProviderRegistry.refreshUsageLimits")(function* (
+  instances: ReadonlyArray<ProviderInstance>,
+  instanceId?: ProviderInstanceId,
+) {
+  yield* Effect.forEach(
+    instances,
+    (instance) => {
+      if (!instance.enabled || (instanceId !== undefined && instance.instanceId !== instanceId))
+        return Effect.void;
+      return (
+        instance.snapshot.refreshLimitsOnly?.pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.interrupt
+              : Effect.logWarning("Provider usage refresh failed", {
+                  instanceId: instance.instanceId,
+                  cause,
+                }),
+          ),
+        ) ?? Effect.void
+      );
+    },
+    { concurrency: "unbounded", discard: true },
+  );
+});
+
 export const layer = Layer.effect(
   ProviderRegistry,
   Effect.gen(function* () {

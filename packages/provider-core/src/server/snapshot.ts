@@ -24,6 +24,9 @@ export interface ManagedServerProvider {
   /** True while getSnapshot still returns the placeholder from before the first completed check. */
   readonly isAwaitingFirstCheck?: Effect.Effect<boolean>;
   readonly refresh: Effect.Effect<ServerProvider>;
+  /** Explicit limits requests must skip drivers that only support a full status probe. */
+  readonly refreshLimitsOnly?: Effect.Effect<void, ServerSettingsError>;
+  /** A failed turn may also trigger recovery on drivers without a limits probe. */
   readonly refreshUsage?: Effect.Effect<void, ServerSettingsError>;
   readonly streamChanges: Stream.Stream<ServerProvider>;
   /** Merge windows by ID and set any authLabel; an update with no window leaves the snapshot untouched. */

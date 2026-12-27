@@ -960,55 +960,94 @@ it.layer(layerTest)("CodexDriver", (it) => {
     { skip: windowsHost },
   );
 
-  it.effect("probes again when auth.json in the Codex home changes", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const codexHome = yield* fs.makeTempDirectoryScoped({
-        prefix: "hobotnica-codex-auth-watch-",
-      });
-      const watchedPath = yield* Deferred.make<string>();
-      const homeEvents = yield* Queue.unbounded<FileSystem.WatchEvent>();
-      const probes = yield* Queue.unbounded<void>();
-      yield* CodexDriver.create({
-        instanceId: ProviderInstanceId.make("codex-auth-watch"),
-        displayName: "Codex auth watch",
-        enabled: true,
-        environment: [],
-        config: { ...CodexDriver.defaultConfig(), homePath: codexHome },
-      }).pipe(
-        // OS watchers can miss events written right after they start, so the test supplies them.
-        Effect.provideService(FileSystem.FileSystem, {
-          ...fs,
-          watch: (path) =>
-            Stream.unwrap(
-              Deferred.succeed(watchedPath, path).pipe(Effect.as(Stream.fromQueue(homeEvents))),
-            ),
-        }),
-        Effect.provideService(
-          ChildProcessSpawner.ChildProcessSpawner,
-          ChildProcessSpawner.make((command) =>
-            (ChildProcess.isStandardCommand(command) && command.args.includes("app-server")
-              ? Queue.offer(probes, undefined)
-              : Effect.void
-            ).pipe(
-              Effect.andThen(
-                PlatformError.badArgument({
-                  module: "ChildProcessSpawner",
-                  method: "spawn",
-                  description: "The fixture has no Codex executable",
+  it.effect.each(["auth", "missing", "replaced"] as const)(
+    "watches Codex login after a home change (%s)",
+    (mode) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const codexHome = yield* fs.makeTempDirectoryScoped({
+          prefix: "hobotnica-codex-auth-watch-",
+        });
+        const nextHome = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-new-home-" });
+        const before = yield* fs.stat(codexHome);
+        const after = yield* fs.stat(nextHome);
+        const watchedPath = yield* Queue.unbounded<string>();
+        const watchReady = yield* Deferred.make<void>();
+        let changed = false;
+        const homeEvents = yield* Queue.unbounded<FileSystem.WatchEvent>();
+        const probes = yield* Queue.unbounded<void>();
+        yield* CodexDriver.create({
+          instanceId: ProviderInstanceId.make("codex-auth-watch"),
+          displayName: "Codex auth watch",
+          enabled: true,
+          environment: [],
+          config: { ...CodexDriver.defaultConfig(), homePath: codexHome },
+        }).pipe(
+          // OS watchers can miss events written right after they start, so the test supplies them.
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            stat: (path) =>
+              path !== codexHome
+                ? fs.stat(path)
+                : Effect.suspend(() =>
+                    changed
+                      ? Effect.succeed(after)
+                      : mode === "missing"
+                        ? fs.stat(NodePath.join(codexHome, "missing"))
+                        : Effect.succeed(before),
+                  ),
+            watch: (path, options) =>
+              Stream.unwrap(
+                Effect.gen(function* () {
+                  yield* Queue.offer(watchedPath, path);
+                  if (!changed && mode === "missing") return Stream.empty;
+                  if (changed) yield* Deferred.await(watchReady);
+                  options?.onReady?.();
+                  return Stream.fromQueue(homeEvents);
                 }),
+              ),
+          }),
+          Effect.provideService(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make((command) =>
+              (ChildProcess.isStandardCommand(command) && command.args.includes("app-server")
+                ? Queue.offer(probes, undefined)
+                : Effect.void
+              ).pipe(
+                Effect.andThen(
+                  PlatformError.badArgument({
+                    module: "ChildProcessSpawner",
+                    method: "spawn",
+                    description: "The fixture has no Codex executable",
+                  }),
+                ),
               ),
             ),
           ),
-        ),
-      );
-      expect(yield* Deferred.await(watchedPath)).toBe(codexHome);
-      yield* Queue.take(probes);
+        );
+        expect(yield* Queue.take(watchedPath)).toBe(codexHome);
+        yield* Queue.take(probes);
 
-      yield* Queue.offer(homeEvents, { _tag: "Update", path: "auth.json" });
-      yield* TestClock.adjust("250 millis");
+        if (mode === "auth") {
+          // Advancing the clock drains the watcher fibers before the debounce timer fires.
+          yield* Queue.offer(homeEvents, { _tag: "Update", path: "auth.json" }).pipe(
+            Effect.delay("1 millis"),
+            Effect.forkChild,
+          );
+          yield* TestClock.adjust("251 millis");
+        } else {
+          yield* Effect.yieldNow;
+          changed = true;
+          yield* TestClock.adjust("1 second");
+          expect(yield* Queue.take(watchedPath)).toBe(codexHome);
+          yield* Deferred.succeed(watchReady, undefined).pipe(
+            Effect.delay("1 millis"),
+            Effect.forkChild,
+          );
+          yield* TestClock.adjust("251 millis");
+        }
 
-      yield* Queue.take(probes);
-    }),
+        yield* Queue.take(probes);
+      }),
   );
 });

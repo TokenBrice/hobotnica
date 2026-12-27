@@ -370,6 +370,7 @@ export default {
   "Fallback {index} model": "Модел резерве {index}",
   "Select provider": "Изаберите провајдера",
   "Fallback {index} {option}": "{option} за резерву {index}",
+  "Refresh Codex limits": "Освежи Codex ограничења",
   "Quota reports": "Извештаји о квоти",
   "Usage windows from every account currently reporting quota.":
     "Периоди потрошње са свих налога који тренутно пријављују квоту.",

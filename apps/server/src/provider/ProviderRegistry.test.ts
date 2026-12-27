@@ -182,6 +182,38 @@ function makeProviderInstance(
   };
 }
 
+it.effect("limits-only refresh selects enabled instances with a dedicated probe", () =>
+  Effect.gen(function* () {
+    const calls: string[] = [];
+    const instance = (id: string, enabled = true, probe = true) =>
+      makeProviderInstance(
+        ProviderInstanceId.make(id),
+        ProviderDriverKind.make("codex"),
+        id,
+        Effect.die("health probe"),
+        {
+          enabled,
+          snapshot: {
+            refreshUsage: Effect.sync(() => calls.push("legacy")).pipe(Effect.asVoid),
+            ...(probe
+              ? { refreshLimitsOnly: Effect.sync(() => calls.push(id)).pipe(Effect.asVoid) }
+              : {}),
+          },
+        },
+      );
+    const instances = [
+      instance("a"),
+      instance("b"),
+      instance("disabled", false),
+      instance("unsupported", true, false),
+    ];
+    yield* ProviderRegistry.refreshUsageLimits(instances, ProviderInstanceId.make("b"));
+    assert.deepStrictEqual(calls, ["b"]);
+    yield* ProviderRegistry.refreshUsageLimits(instances);
+    assert.deepStrictEqual(calls.toSorted(), ["a", "b", "b"]);
+  }),
+);
+
 const layerStaticInstanceRegistry = (instances: ReadonlyArray<ProviderInstance>) =>
   Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
     getInstance: (id) => Effect.succeed(instances.find((instance) => instance.instanceId === id)),

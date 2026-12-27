@@ -47,6 +47,8 @@ export function QuotasAndFailover({
   const t = useT("preferences");
   const tc = useT("composer");
   const language = useLanguage();
+  const refreshProviders = useCockpitStore((state) => state.refreshProviders);
+  const [refreshing, setRefreshing] = useState(false);
   const getQuotaPools = useCockpitStore((state) => state.getQuotaPools);
   const updateSettings = useCockpitStore((state) => state.updateSettings);
   const [pools, setPools] = useState<
@@ -413,6 +415,26 @@ export function QuotasAndFailover({
         id="settings-group-quota-reports"
         icon={<Gauge className="h-4 w-4" />}
         title={t("Quota reports")}
+        meta={
+          <button
+            type="button"
+            className="stg-btn"
+            disabled={refreshing}
+            onClick={async () => {
+              setRefreshing(true);
+              onActionError(null);
+              try {
+                await refreshProviders({ limitsOnly: true });
+              } catch (error) {
+                onActionError(errorMessageOf(error));
+              } finally {
+                setRefreshing(false);
+              }
+            }}
+          >
+            {t("Refresh Codex limits")}
+          </button>
+        }
         description={t("Usage windows from every account currently reporting quota.")}
         padded
       >

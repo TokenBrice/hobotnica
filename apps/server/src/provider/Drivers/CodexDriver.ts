@@ -3,6 +3,9 @@ import { CodexSettings, ProviderDriverKind } from "@hobotnica/contracts";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import type * as Signature from "effect/crypto/Signature";
+import * as Deferred from "effect/Deferred";
+import * as Exit from "effect/Exit";
+import { watchDirectoryPath } from "../../watchDirectoryReplacements.ts";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -27,6 +30,9 @@ import {
   checkCodexProviderStatus,
   makePendingCodexProvider,
   makeCodexSkillsProbe,
+  makeCodexAppServerHelper,
+  probeCodexUsageLimits,
+  shouldRefreshCodexProviderOnInterval,
 } from "../CodexProvider.ts";
 import { resolveCodexLaunchArgs } from "../codexLaunchArgs.ts";
 import { makeManagedServerProvider } from "@hobotnica/provider-core/server/managedProvider";
@@ -238,6 +244,9 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv> = {
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, pathService),
     );
+    const codexHelper = yield* makeCodexAppServerHelper().pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    );
     const snapshotSettings = yield* makeProviderSnapshotSettingsSource(effectiveConfig);
     const snapshot = yield* makeManagedServerProvider<ProviderSnapshotSettings<CodexSettings>>({
       resolveMaintenance,
@@ -251,6 +260,12 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv> = {
           (draft, catalog) => stampIdentity(applyCodexModelCatalog(draft, catalog)),
         ),
       checkProvider,
+      refreshOnInterval: shouldRefreshCodexProviderOnInterval,
+      checkUsageLimits: probeCodexUsageLimits({
+        helper: codexHelper,
+        codexSettings: effectiveConfig,
+        environment: processEnv,
+      }),
       enrichSnapshot: ({ settings, snapshot, publishSnapshot }) =>
         resolveMaintenance().pipe(
           Effect.flatMap((maintenanceCapabilities) =>
@@ -277,7 +292,7 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv> = {
       processEnv,
       snapshot.getSnapshot.pipe(Effect.map((value) => value.models)),
     );
-    const probeSkills = yield* makeCodexSkillsProbe().pipe(
+    const probeSkills = yield* makeCodexSkillsProbe(codexHelper).pipe(
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
     );
     const snapshotForCwd = (cwd: string) =>
@@ -307,14 +322,39 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv> = {
 
     // Auth overlays use effectiveHomePath; the continuation key would conflate them with shared homes.
     const accountKey = homeLayout.effectiveHomePath ?? homeLayout.sharedHomePath;
-    // `codex login` and `codex logout` rewrite auth.json outside T3.
     if (effectiveConfig.enabled) {
-      yield* fileSystem.watch(accountKey).pipe(
-        Stream.filter((event) => pathService.basename(event.path) === "auth.json"),
+      // A CLI login can create or replace the entire home. Recheck after the new watch
+      // is armed, since auth.json may already have been written by then.
+      let firstWatch = true;
+      const authChanges = Stream.unwrap(
+        Effect.gen(function* () {
+          const recheck = !firstWatch;
+          firstWatch = false;
+          const ready = yield* Deferred.make<void>();
+          const changes = fileSystem
+            .watch(accountKey, {
+              onReady: () => Deferred.doneUnsafe(ready, Exit.void),
+            })
+            .pipe(
+              Stream.filter((event) => pathService.basename(event.path) === "auth.json"),
+              Stream.as(undefined),
+            );
+          return (
+            recheck ? Stream.merge(changes, Stream.fromEffect(Deferred.await(ready))) : changes
+          ).pipe(
+            Stream.catchReason("PlatformError", "NotFound", () => Stream.empty),
+            Stream.ignoreCause({ log: true }),
+          );
+        }),
+      );
+      yield* watchDirectoryPath(accountKey, authChanges, Effect.succeed(false)).pipe(
         Stream.debounce(Duration.millis(250)),
-        Stream.runForEach(() => snapshot.refresh.pipe(Effect.ignoreCause({ log: true }))),
-        Effect.catchReason("PlatformError", "NotFound", () => Effect.void),
-        Effect.ignoreCause({ log: true }),
+        Stream.runForEach(() =>
+          codexHelper.invalidateAll.pipe(
+            Effect.andThen(snapshot.refresh),
+            Effect.ignoreCause({ log: true }),
+          ),
+        ),
         Effect.forkScoped,
       );
     }

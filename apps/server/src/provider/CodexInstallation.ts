@@ -318,7 +318,7 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
     return null;
   });
 
-  const localCache = new Map<string, { fingerprint: string; executable: CodexExecutable | null }>();
+  const localCache = new Map<string, { fingerprint: string; executable: CodexExecutable }>();
   const resolveLocal = Effect.fn("CodexInstallation.resolveLocal")(
     function* () {
       const executablePath = yield* resolveCommandPath("codex", { env: environment }).pipe(
@@ -352,7 +352,7 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
           version,
           managedVersionDirectory: null,
         }) satisfies CodexExecutable;
-      // Only successful probes persist, so a slow or failed one is retried on the next start.
+      // Only successful probes persist, so a slow or failed one is retried on the next check.
       const persisted = fs.readFileString(localProbePath).pipe(
         Effect.flatMap(decodeLocalProbe),
         Effect.map((record) =>
@@ -382,8 +382,8 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
         cached?.fingerprint === fingerprint
           ? cached.executable
           : ((yield* persisted) ?? (yield* probe));
-      localCache.set(executablePath, { fingerprint, executable });
       if (!executable) return null;
+      localCache.set(executablePath, { fingerprint, executable });
       const advisory = yield* compatibility(executable.version);
       return advisory?.status === "supported" ? executable : null;
     },
