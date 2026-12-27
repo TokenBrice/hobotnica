@@ -6,6 +6,7 @@ import { EnvironmentId, ProviderInstanceId, ThreadId } from "@hobotnica/contract
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import { AgentScope } from "@hobotnica/shared/AgentScope";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
+import { injectHtmlRenderBootstrap } from "@hobotnica/shared/htmlRender";
 import { symlinksSupported } from "@hobotnica/shared/testing/symlinks";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
@@ -683,6 +684,30 @@ describe("HTML preview capture concurrency", () => {
 });
 
 describe("HtmlRender", () => {
+  it.effect("skips local file lookup for image examples in text and comments", () =>
+    Effect.gen(function* () {
+      const htmlRender = yield* HtmlRender.HtmlRender;
+      const example = '<img src="/example/chart.png">';
+      const noLookup = Effect.die("Text alone must not require a workspace");
+      for (const html of [
+        `<!-- ${example} --><code>&lt;img src="/example/chart.png"&gt;</code>`,
+        `<div title="url(/example/chart.png)" aria-label="/example/chart.png"></div>`,
+        `<svg><foreignObject><textarea/>Example: ${example}</textarea></foreignObject></svg>`,
+        `<math><mtext><textarea/>${example}</textarea></mtext></math>`,
+        `<title>${example}</title><textarea>${example}</textarea><plaintext>${example}`,
+      ]) {
+        expect(yield* htmlRender.prepare(html, noLookup)).toContain(html);
+      }
+      yield* htmlRender.prepare(`<${"a".repeat(1_000_000)}<p>`, noLookup);
+      for (const prefix of ["<svg><mi><title/></mi></svg>", "<math><title/></math>"]) {
+        const error = yield* htmlRender
+          .prepare(prefix + example, Effect.succeed(null))
+          .pipe(Effect.flip);
+        expect(error).toBeInstanceOf(HtmlRender.HtmlRenderLocalImageAccessError);
+      }
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("inlines local images by absolute path and leaves URLs and relative paths alone", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -692,41 +717,162 @@ describe("HtmlRender", () => {
         prefix: "hobotnica-html-images-",
       });
       const png = path.join(directory, "shot.png");
+      const ampersandPng = path.join(directory, "a&b.png");
+      const copyPng = path.join(directory, "a&copy.png");
+      const literalEntityPng = path.join(directory, "a&amp;b.png");
       const svg = path.join(directory, "logo.svg");
-      const commented = `<!-- <img src="/hobotnica-missing/shot.png"> -->`;
+      const encodedPng = path.join(directory, "sh%6Ft.png");
+      const literalPercent = path.join(directory, "100%25.png");
+      const ampersandPngBytes = new Uint8Array([...PNG_BYTES, 0x01]);
+      const commented = `<!-- 📸\r\n<img src="/hobotnica-missing/shot.png"> -->`;
+      const quotedInText = `<p>Saved as "${png}"; delete '/hobotnica-missing/old.png' first.</p>`;
+      const quotedInAttr = `<div title="Saved as '${png}' or url(/hobotnica-missing/old.png)" alt="/hobotnica-missing/whole.png">Done</div>`;
+      const quotedInTitle = `<title>Shots "${png}" and '/hobotnica-missing/title.png'</title>`;
+      const quotedInTextareaBody = `Saved as "${png}" and '/hobotnica-missing/body.png'`;
       yield* fileSystem.writeFile(png, PNG_BYTES);
+      yield* fileSystem.writeFile(ampersandPng, ampersandPngBytes);
+      yield* fileSystem.writeFile(copyPng, PNG_BYTES);
+      yield* fileSystem.writeFile(literalEntityPng, PNG_BYTES);
+      yield* fileSystem.writeFile(literalPercent, PNG_BYTES);
       yield* fileSystem.writeFileString(svg, "<svg/>");
       const kept = [
         "https://example.com/a.png",
         "//cdn.example.com/b.png",
+        "/&#47;cdn.example.com/image.png",
+        "file:///\\server/share/a.png",
         "./c.png",
         "data:image/png;base64,AAAA",
       ];
 
       const prepared = yield* htmlRender.prepare(
         [
-          "<!doctype html><html><head><title>Shots</title></head><body>",
-          `${commented}<img src="${png}"><div style="background:url(${svg})"></div>`,
+          `<!doctype html><html><head>${quotedInTitle}</head><body>`,
+          `${commented}<img src="${path.join(directory, "sh&#111;t.png")}"><img src="${encodedPng}"><img src="${svg}#svgView(viewBox(0,0,64,64))"><div style="background:url(${svg})"></div><div style="background:url(${svg}#mark)"></div>`,
+          `<img src="${literalEntityPng}"><div style="background:url(${literalEntityPng})"></div>`,
+          `<img alt="literal ampersand" src="${path.join(directory, "a&amp;copy.png")}">`,
+          `<style>.shot{background:url(${literalEntityPng})}</style>`,
+          `${quotedInText}${quotedInAttr}<style data-base=/assets/>.hero{background:url(${png})}</style>`,
+          `<textarea title="Saved to '/hobotnica-missing/attr.png'" style="background:url(${png})">${quotedInTextareaBody}</textarea>`,
+          `<svg xmlns="http://www.w3.org/2000/svg"><title/></svg><title>Also '/hobotnica-missing/second-title.png'</title><img alt="after svg" src="${png}">`,
+          `<svg><title>Icon</svg><img alt="after unclosed svg title" src="${png}">`,
+          `<svg><script/></svg><svg><style data-base=/assets/>.s{background:url(${png})}</style></svg><img alt="after svg script and style" src="${png}">`,
+          `<svg><script><![CDATA[const icon = "<svg></svg>"; new Image().src = "${png}";]]></script></svg>`,
           `<!--><img src="${png}"><!-- note --!><img src="${png}">`,
-          `<script>const marker = '<!--'; const shots = ['${png}', \`${svg}\`];</script>`,
+          `<script>const marker = '<!--'; const shots = ['${png}', \`${svg}\`, '${literalPercent}', '${literalEntityPng}'];</script>`,
           ...kept.map((src) => `<img src="${src}">`),
           "</body></html>",
         ].join(""),
       );
 
       const pngUri = `data:image/png;base64,${Base64.encode(PNG_BYTES)}`;
+      const ampersandPngUri = `data:image/png;base64,${Base64.encode(ampersandPngBytes)}`;
       const svgUri = `data:image/svg+xml;base64,${Base64.encode("<svg/>")}`;
-      expect(prepared).toContain(`${commented}<img src="${pngUri}">`);
+      expect(prepared).toContain(`${commented}<img src="${pngUri}"><img src="${pngUri}">`);
+      expect(prepared).toContain(`<img src="${ampersandPngUri}">`);
+      expect(prepared).toContain(`<img alt="literal ampersand" src="${pngUri}">`);
+      expect(prepared).toContain(`<img src="${svgUri}#svgView(viewBox(0,0,64,64))">`);
       expect(prepared).toContain(`<!--><img src="${pngUri}"><!-- note --!><img src="${pngUri}">`);
       expect(prepared).toContain(`url(${svgUri})`);
-      expect(prepared).toContain(`['${pngUri}', \`${svgUri}\`]`);
-      expect(prepared).not.toContain(directory);
+      expect(prepared).toContain(`url(${svgUri}#mark)`);
+      expect(prepared).toContain(`<div style="background:url(${ampersandPngUri})"></div>`);
+      expect(prepared).toContain(`<style>.shot{background:url(${pngUri})}</style>`);
+      expect(prepared).toContain(
+        `${quotedInText}${quotedInAttr}<style data-base=/assets/>.hero{background:url(${pngUri})}</style>`,
+      );
+      expect(prepared).toContain(`['${pngUri}', \`${svgUri}\`, '${pngUri}', '${pngUri}']`);
+      expect(prepared).toContain(
+        `<textarea title="Saved to '/hobotnica-missing/attr.png'" style="background:url(${pngUri})">${quotedInTextareaBody}</textarea>`,
+      );
+      expect(prepared).toContain(quotedInTitle);
+      expect(prepared).toContain(`<img alt="after svg" src="${pngUri}">`);
+      expect(prepared).toContain(`<img alt="after unclosed svg title" src="${pngUri}">`);
+      expect(prepared).toContain(
+        `<svg><script/></svg><svg><style data-base=/assets/>.s{background:url(${pngUri})}</style></svg><img alt="after svg script and style" src="${pngUri}">`,
+      );
+      expect(prepared).toContain(`new Image().src = "${pngUri}";]]>`);
+      expect(
+        prepared
+          .replace(quotedInText, "")
+          .replace(quotedInAttr, "")
+          .replace(quotedInTitle, "")
+          .replace(quotedInTextareaBody, ""),
+      ).not.toContain(directory);
       for (const src of kept) expect(prepared).toContain(`<img src="${src}">`);
       expect(prepared.indexOf("<head>")).toBeLessThan(
         prepared.indexOf('<style id="hobotnica-theme">'),
       );
       expect(prepared.indexOf('<style id="hobotnica-theme">')).toBeLessThan(
         prepared.indexOf("<title>"),
+      );
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("reads HTML files and inlines images from paths with spaces and file:/// URIs", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const config = yield* ServerConfig.ServerConfig;
+      const htmlRender = yield* HtmlRender.HtmlRender;
+      const threadId = ThreadId.make("thread-html-spaces");
+      const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "hobotnica-html-spaces-" });
+      const spacedDir = path.join(root, "John Doe");
+      yield* fileSystem.makeDirectory(spacedDir, { recursive: true });
+      const png = path.join(spacedDir, "my chart.png");
+      const page = path.join(spacedDir, "my report.html");
+      yield* fileSystem.writeFile(png, PNG_BYTES);
+      const pngFileUrl = (yield* path.toFileUrl(png)).href;
+      const pageFileUrl = (yield* path.toFileUrl(page)).href;
+      const html = `<!doctype html><html><head><style>.a{background:url(${png})}</style></head><body><img src="${pngFileUrl}"></body></html>`;
+      yield* fileSystem.writeFileString(page, html);
+
+      const expectedDataUri = `data:image/png;base64,${Base64.encode(PNG_BYTES)}`;
+      const longUnicodePage = path.join(spacedDir, `${"中".repeat(40)}.html`);
+      yield* fileSystem.writeFileString(longUnicodePage, html);
+      for (const pageRef of [
+        page,
+        page.replaceAll(" ", "%20"),
+        pageFileUrl,
+        (yield* path.toFileUrl(longUnicodePage)).href,
+      ]) {
+        const published = yield* htmlRender.publish({
+          localImageRoot: Effect.succeed(root),
+          threadId,
+          path: pageRef,
+          title: "Spaced Report",
+          height: 300,
+        });
+        const storedPath = resolveAttachmentPathById({
+          attachmentsDir: config.attachmentsDir,
+          attachmentId: published.attachmentId,
+        });
+        expect(storedPath).not.toBeNull();
+        const storedHtml = yield* fileSystem.readFileString(storedPath!);
+        expect(storedHtml).toContain(`background:url(${expectedDataUri})`);
+        expect(storedHtml).toContain(`<img src="${expectedDataUri}">`);
+      }
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("decodes a file:/// image URL before trying its literal path", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const htmlRender = yield* HtmlRender.HtmlRender;
+      const directory = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "hobotnica-html-images-",
+      });
+      const spaced = path.join(directory, "a b.png");
+      const literal = path.join(directory, "a%20b.png");
+      const otherBytes = new Uint8Array([...PNG_BYTES, 1]);
+      yield* fileSystem.writeFile(spaced, PNG_BYTES);
+      yield* fileSystem.writeFile(literal, otherBytes);
+
+      const prepared = yield* htmlRender.prepare(
+        `<img src="${(yield* path.toFileUrl(spaced)).href}"><img src="${literal}">`,
+        Effect.succeed(directory),
+      );
+      expect(prepared).toContain(
+        `<img src="data:image/png;base64,${Base64.encode(PNG_BYTES)}"><img src="data:image/png;base64,${Base64.encode(otherBytes)}">`,
       );
     }).pipe(Effect.provide(layerTest)),
   );
@@ -779,12 +925,14 @@ describe("HtmlRender", () => {
       yield* fileSystem.writeFile(image, PNG_BYTES);
       yield* fileSystem.symlink(image, link);
 
-      const html = `<img src="${link}">`;
-      const error = yield* htmlRender.prepare(html, Effect.succeed(workspace)).pipe(Effect.flip);
-      expect(error._tag).toBe("HtmlRenderLocalImageAccessError");
-      expect(yield* htmlRender.prepare(html)).toContain(
-        `data:image/png;base64,${Base64.encode(PNG_BYTES)}`,
-      );
+      for (const src of [link, link.replace("fixture.png", "f%69xture.png")]) {
+        const html = `<img src="${src}">`;
+        const error = yield* htmlRender.prepare(html, Effect.succeed(workspace)).pipe(Effect.flip);
+        expect(error._tag).toBe("HtmlRenderLocalImageAccessError");
+        expect(yield* htmlRender.prepare(html)).toContain(
+          `data:image/png;base64,${Base64.encode(PNG_BYTES)}`,
+        );
+      }
     }).pipe(Effect.provide(layerTest)),
   );
 
@@ -801,9 +949,16 @@ describe("HtmlRender", () => {
       yield* fileSystem.writeFile(image, PNG_BYTES);
       yield* fileSystem.link(image, link);
 
-      const html = `<img src="${link}">`;
-      const error = yield* htmlRender.prepare(html, Effect.succeed(workspace)).pipe(Effect.flip);
-      expect(error._tag).toBe("HtmlRenderLocalImageAccessError");
+      for (const src of [
+        link,
+        link.replace("fixture.png", "f%69xture.png"),
+        path.join(workspace, "%2E%2E", "fixture.png"),
+      ]) {
+        const error = yield* htmlRender
+          .prepare(`<img src="${src}">`, Effect.succeed(workspace))
+          .pipe(Effect.flip);
+        expect(error._tag, src).toBe("HtmlRenderLocalImageAccessError");
+      }
     }).pipe(Effect.provide(layerTest)),
   );
 
@@ -830,6 +985,33 @@ describe("HtmlRender", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("checks managed worktrees and server directories on decoded image paths", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const htmlRender = yield* HtmlRender.HtmlRender;
+      const workspace = yield* fs.makeTempDirectoryScoped();
+      const managed = path.join(workspace, "managed");
+      const checkout = path.join(managed, "project", "other");
+      const { secretsDir } = yield* ServerConfig.ServerConfig;
+      yield* (yield* ServerSettings.ServerSettingsService).updateSettings({
+        worktreesDirectory: managed,
+      });
+      for (const directory of [checkout, secretsDir]) {
+        yield* fs.makeDirectory(directory, { recursive: true });
+        yield* fs.writeFile(path.join(directory, "test image.png"), PNG_BYTES);
+        const html = `<img src="${path.join(directory, "test%20image.png")}">`;
+        const root = directory === checkout ? Effect.succeed(workspace) : undefined;
+        const error = yield* htmlRender.prepare(html, root).pipe(Effect.flip);
+        expect(error._tag).toBe(
+          directory === checkout
+            ? "HtmlRenderLocalImageAccessError"
+            : "HtmlRenderImagesNotFoundError",
+        );
+      }
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("bounds all references when an image grows between stat and read", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -842,10 +1024,13 @@ describe("HtmlRender", () => {
         .mockReturnValueOnce(Stream.succeed(grown));
       yield* Effect.addFinalizer(() => Effect.sync(() => read.mockRestore()));
       // The expanded string exceeds V8's string limit. Reject it before attempting to join.
-      const error = yield* (yield* HtmlRender.HtmlRender)
-        .prepare(`<img src="${image}">`.repeat(512))
-        .pipe(Effect.flip);
-      expect(error).toMatchObject({ _tag: "HtmlRenderPageTooLargeError" });
+      const html = `<img src="${image.replace("shot.png", "sh&#111;t.png")}">`.repeat(512);
+      const error = yield* (yield* HtmlRender.HtmlRender).prepare(html).pipe(Effect.flip);
+      const empty = injectHtmlRenderBootstrap('<img src="data:image/png;base64,">'.repeat(512));
+      expect(error).toMatchObject({
+        _tag: "HtmlRenderPageTooLargeError",
+        sizeBytes: Buffer.byteLength(empty) + 512 * Math.ceil(grown.length / 3) * 4,
+      });
     }).pipe(Effect.provide(layerTest)),
   );
 
@@ -860,6 +1045,7 @@ describe("HtmlRender", () => {
       const folder = path.join(directory, "folder.png");
       yield* fileSystem.makeDirectory(folder);
       const missing = path.join(directory, "missing.jpg");
+      const missingSvg = path.join(directory, "missing.svg");
       const secret = path.join(directory, "secret.png");
       yield* fileSystem.writeFileString(secret, "API_KEY=abc123");
       const report = path.join(directory, "report.svg");
@@ -880,13 +1066,14 @@ describe("HtmlRender", () => {
 
       const error = yield* htmlRender
         .prepare(
-          `<img title="<!--" src="${missing}"><img src='${folder}'><img src="C:\\nope\\shot.webp"><img src="${secret}"><img src="${report}"><img src="${config}"><img src="${stalling}"><img src="${unclosed}"><img src="${upper}"><img src="${longer}">`,
+          `<img title="<!--" src="${missing}"><img src="${missingSvg}#mark"><img src='${folder}'><img src="C:\\nope\\shot.webp"><img src="${secret}"><img src="${report}"><img src="${config}"><img src="${stalling}"><img src="${unclosed}"><img src="${upper}"><img src="${longer}">`,
         )
         .pipe(Effect.flip);
 
       expect(error).toBeInstanceOf(HtmlRender.HtmlRenderImagesNotFoundError);
       expect(error._tag === "HtmlRenderImagesNotFoundError" && error.paths).toEqual([
         missing,
+        missingSvg,
         folder,
         "C:\\nope\\shot.webp",
         secret,
@@ -1150,7 +1337,13 @@ describe("HtmlRender", () => {
       expect(yield* publish(fragment).pipe(Effect.flip)).toBeInstanceOf(
         HtmlRender.HtmlRenderFileError,
       );
-      for (const file of [foreign, nested, path.join(outside, "missing.html")]) {
+      for (const file of [
+        foreign,
+        nested,
+        path.join(outside, "missing.html"),
+        path.join(workspace, "%2E%2E", "missing.html"),
+        (yield* path.toFileUrl(foreign)).href,
+      ]) {
         expect(yield* publish(file).pipe(Effect.flip)).toBeInstanceOf(
           HtmlRender.HtmlRenderLocalImageAccessError,
         );
@@ -1383,10 +1576,12 @@ describe("HTML preview browser safety", () => {
         .publish({ threadId: ThreadId.make("thread-stock"), path: page, title: "X", height: 200 })
         .pipe(guarded, Effect.flip);
       expect(pageError).toBeInstanceOf(HtmlRender.HtmlRenderFileError);
-      const imageError = yield* htmlRender
-        .prepare(`<img src="${image}">`)
-        .pipe(guarded, Effect.flip);
-      expect(imageError).toBeInstanceOf(HtmlRender.HtmlRenderImagesNotFoundError);
+      for (const src of [image, image.replace("image.png", "%69mage.png")]) {
+        const imageError = yield* htmlRender
+          .prepare(`<img src="${src}">`)
+          .pipe(guarded, Effect.flip);
+        expect(imageError).toBeInstanceOf(HtmlRender.HtmlRenderImagesNotFoundError);
+      }
       // The same files are fine under any other home.
       yield* htmlRender.prepare(`<img src="${image}">`);
     }).pipe(Effect.provide(layerTest)),
