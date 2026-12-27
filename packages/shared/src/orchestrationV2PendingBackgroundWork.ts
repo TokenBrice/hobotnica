@@ -265,6 +265,23 @@ export function derivePendingBackgroundWork(input: {
   }
 
   const byTaskId = new Map<string, PendingBackgroundWorkTask>();
+  const recordTask = (task: PendingBackgroundWorkTask) => {
+    const existing = byTaskId.get(task.taskId);
+    if (existing === undefined) {
+      byTaskId.set(task.taskId, task);
+    } else if (
+      existing.kind === "subagent" &&
+      task.kind === "subagent" &&
+      existing.childThreadId === undefined &&
+      task.childThreadId !== undefined &&
+      (existing.providerInstanceId === undefined ||
+        task.providerInstanceId === undefined ||
+        existing.providerInstanceId === task.providerInstanceId)
+    ) {
+      // The roster owns task metadata, but a later observation may identify the child.
+      byTaskId.set(task.taskId, { ...existing, childThreadId: task.childThreadId });
+    }
+  };
 
   const providerThreads =
     input.activeProviderThreadId === undefined || input.activeProviderThreadId === null
@@ -273,12 +290,12 @@ export function derivePendingBackgroundWork(input: {
 
   for (const providerThread of providerThreads) {
     for (const task of providerThread.pendingBackgroundTasks ?? []) {
-      if (task.taskId.length === 0 || byTaskId.has(task.taskId)) {
+      if (task.taskId.length === 0) {
         continue;
       }
       const { description: rawDescription, ...named } = task;
       const description = rawDescription?.trim();
-      byTaskId.set(task.taskId, {
+      recordTask({
         ...named,
         ...(task.kind === "subagent"
           ? { providerInstanceId: providerThread.providerInstanceId }
@@ -289,12 +306,7 @@ export function derivePendingBackgroundWork(input: {
   }
 
   for (const item of pendingBackgroundTurnItems(input)) {
-    const taskId = nativeTaskIdFromTurnItem(item);
-    if (byTaskId.has(taskId)) {
-      continue;
-    }
-
-    byTaskId.set(taskId, pendingTaskFromTurnItem(taskId, item));
+    recordTask(pendingTaskFromTurnItem(nativeTaskIdFromTurnItem(item), item));
   }
 
   for (const task of pullRequestWatchTasks(input.pullRequests)) byTaskId.set(task.taskId, task);

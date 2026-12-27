@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { ProviderInstanceId, ProviderThreadId } from "@hobotnica/contracts";
+import { ProviderInstanceId, ProviderThreadId, ThreadId } from "@hobotnica/contracts";
 import {
   backgroundWorkHoldsCompletion,
   backgroundWorkNeedsUserAction,
@@ -61,6 +61,86 @@ describe("derivePendingBackgroundWork", () => {
       turnItems: [],
     });
     expect(tasks).toEqual([{ taskId: "roster-item", kind: "subagent", providerInstanceId: owner }]);
+  });
+
+  it.each(["roster", "turn item"])(
+    "fills in child identity from a duplicate %s before counting follow-ups",
+    (source) => {
+      const owner = ProviderInstanceId.make("owner");
+      const childThreadId = ThreadId.make("child");
+      const first = {
+        taskId: "review",
+        kind: "subagent",
+        description: "First",
+        awaited: true,
+      } as const;
+      const duplicate = { taskId: "review", kind: "subagent", childThreadId } as const;
+      const tasks = derivePendingBackgroundWork({
+        latestRun: { id: "run-1" as never, ordinal: 1, status: "completed" },
+        providerThreads: [
+          {
+            id: ProviderThreadId.make("pt"),
+            providerInstanceId: owner,
+            pendingBackgroundTasks: [
+              first,
+              ...(source === "roster" ? [duplicate] : []),
+              { ...duplicate, taskId: "follow-up" },
+            ],
+          },
+        ],
+        turnItems:
+          source === "roster"
+            ? []
+            : [
+                {
+                  id: "item",
+                  nativeItemRef: { nativeId: "review" },
+                  type: "subagent",
+                  status: "running",
+                  title: "Later",
+                  owningProviderInstanceId: owner,
+                  childThreadId,
+                },
+              ],
+      });
+      expect(tasks).toEqual([{ ...first, providerInstanceId: owner, childThreadId }]);
+    },
+  );
+
+  it("keeps existing child identities and ignores incompatible duplicates", () => {
+    const owner = ProviderInstanceId.make("owner");
+    const first = {
+      taskId: "known",
+      kind: "subagent",
+      childThreadId: ThreadId.make("original"),
+    } as const;
+    const tasks = derivePendingBackgroundWork({
+      latestRun: { id: "run-1" as never, ordinal: 1, status: "completed" },
+      providerThreads: [
+        {
+          id: ProviderThreadId.make("pt"),
+          providerInstanceId: owner,
+          pendingBackgroundTasks: [
+            first,
+            { taskId: "command", kind: "command" },
+            { taskId: "other", kind: "subagent" },
+          ],
+        },
+      ],
+      turnItems: ["known", "command", "other"].map((id) => ({
+        id,
+        type: "subagent" as const,
+        status: "running" as const,
+        title: null,
+        owningProviderInstanceId: id === "other" ? ProviderInstanceId.make("different") : owner,
+        childThreadId: ThreadId.make("unrelated"),
+      })),
+    });
+    expect(tasks).toEqual([
+      { ...first, providerInstanceId: owner },
+      { taskId: "command", kind: "command" },
+      { taskId: "other", kind: "subagent", providerInstanceId: owner },
+    ]);
   });
 
   it("returns empty while the latest run is not settled", () => {
