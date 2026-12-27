@@ -326,6 +326,7 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv> = {
       // A CLI login can create or replace the entire home. Recheck after the new watch
       // is armed, since auth.json may already have been written by then.
       let firstWatch = true;
+      let homeWatched = false;
       const authChanges = Stream.unwrap(
         Effect.gen(function* () {
           const recheck = !firstWatch;
@@ -333,7 +334,10 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv> = {
           const ready = yield* Deferred.make<void>();
           const changes = fileSystem
             .watch(accountKey, {
-              onReady: () => Deferred.doneUnsafe(ready, Exit.void),
+              onReady: () => {
+                homeWatched = true;
+                Deferred.doneUnsafe(ready, Exit.void);
+              },
             })
             .pipe(
               Stream.filter((event) => pathService.basename(event.path) === "auth.json"),
@@ -342,7 +346,20 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv> = {
           return (
             recheck ? Stream.merge(changes, Stream.fromEffect(Deferred.await(ready))) : changes
           ).pipe(
-            Stream.catchReason("PlatformError", "NotFound", () => Stream.empty),
+            // A watched home that is gone takes its login with it, and healthy accounts are never
+            // rechecked on the interval. Report it once; the parent watch sees it come back.
+            Stream.catchReason("PlatformError", "NotFound", () =>
+              homeWatched
+                ? Stream.succeed(undefined).pipe(
+                    // Clear only after delivery, so a rebuilt watch cannot swallow the report.
+                    Stream.onEnd(
+                      Effect.sync(() => {
+                        homeWatched = false;
+                      }),
+                    ),
+                  )
+                : Stream.empty,
+            ),
             Stream.ignoreCause({ log: true }),
           );
         }),

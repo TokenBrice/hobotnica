@@ -8,6 +8,7 @@ import {
   EnvironmentId,
   ProviderInstanceId,
   ProviderSessionId,
+  type ServerProvider,
   ThreadId,
 } from "@hobotnica/contracts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
@@ -109,6 +110,12 @@ const noSpawn = ChildProcessSpawner.make(() =>
   Effect.die("Disabled Codex must not spawn a process"),
 );
 const encodeCredentials = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+const encodeReply = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+const decodeRequest = Schema.decodeSync(
+  Schema.fromJsonString(
+    Schema.Struct({ id: Schema.optional(Schema.Number), method: Schema.String }),
+  ),
+);
 
 it.layer(layerTest)("CodexDriver", (it) => {
   const checkManagedAccount = (replacementTiming: "unchanged" | "during-probe") =>
@@ -1051,5 +1058,176 @@ it.layer(layerTest)("CodexDriver", (it) => {
 
         yield* Queue.take(probes);
       }),
+  );
+
+  it.effect("retires the account of a Codex home renamed away until the home returns", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const codexHome = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-codex-renamed-" });
+      const nextHome = yield* fs.makeTempDirectoryScoped({ prefix: "hobotnica-codex-returned-" });
+      // Raised without I/O, so the watch reports it before the test clock moves on.
+      const notFound = yield* fs.stat(NodePath.join(codexHome, "missing")).pipe(Effect.flip);
+      // A ChatGPT catalog probe waits for Codex to stamp this cache.
+      yield* fs.writeFileString(
+        NodePath.join(codexHome, "models_cache.json"),
+        encodeReply({ fetched_at: "2026-01-01T00:00:00.000Z" }),
+      );
+      const oldInfo = yield* fs.stat(codexHome);
+      const newInfo = yield* fs.stat(nextHome);
+      // The account signed in to the home currently at the configured path, if there is one.
+      let account: string | undefined = "old@example.test";
+      let settleWatch = Deferred.makeUnsafe<void>();
+      const watchedPath = yield* Queue.unbounded<string>();
+      const startProbes = yield* Deferred.make<void>();
+      const processes: Array<{ readonly closed: Deferred.Deferred<void> }> = [];
+      const spawner = ChildProcessSpawner.make((command) =>
+        Effect.gen(function* () {
+          yield* Deferred.await(startProbes);
+          const email = account;
+          if (
+            email === undefined ||
+            !ChildProcess.isStandardCommand(command) ||
+            !command.args.includes("app-server")
+          )
+            return yield* PlatformError.badArgument({
+              module: "ChildProcessSpawner",
+              method: "spawn",
+              description: "The fixture has no Codex home",
+            });
+          const output = yield* Queue.unbounded<Uint8Array>();
+          const closed = yield* Deferred.make<void>();
+          processes.push({ closed });
+          yield* Effect.addFinalizer(() => Deferred.succeed(closed, undefined));
+          const results: Record<string, unknown> = {
+            initialize: {
+              codexHome,
+              platformFamily: "unix",
+              platformOs: "linux",
+              userAgent: "codex/0.180.0",
+            },
+            "account/read": {
+              account: { type: "chatgpt", email, planType: "pro" },
+              requiresOpenaiAuth: true,
+            },
+            "config/read": { config: {}, origins: {} },
+            "account/rateLimits/read": {
+              accountId: email,
+              rateLimits: {
+                planType: "pro",
+                primary: { usedPercent: 37, windowDurationMins: 300 },
+              },
+            },
+            "skills/list": { data: [] },
+            "model/list": { data: [], nextCursor: null },
+          };
+          return ChildProcessSpawner.makeHandle({
+            pid: ChildProcessSpawner.ProcessId(900_000_000 + processes.length),
+            exitCode: Effect.never,
+            exitStatus: Effect.never,
+            isRunning: Effect.succeed(true),
+            kill: () => Effect.void,
+            unref: Effect.succeed(Effect.void),
+            stdin: Sink.forEach((chunk: string | Uint8Array) =>
+              Effect.forEach(
+                (typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk))
+                  .split("\n")
+                  .filter(Boolean),
+                (line) => {
+                  const { id, method } = decodeRequest(line);
+                  if (id === undefined) return Effect.void;
+                  const reply =
+                    method in results
+                      ? { id, result: results[method] }
+                      : { id, error: { code: -32601, message: `Unsupported ${method}` } };
+                  return Queue.offer(output, new TextEncoder().encode(`${encodeReply(reply)}\n`));
+                },
+                { discard: true },
+              ),
+            ),
+            stdout: Stream.fromQueue(output),
+            stderr: Stream.empty,
+            all: Stream.empty,
+            getInputFd: () => Sink.drain,
+            getOutputFd: () => Stream.empty,
+          });
+        }),
+      );
+      const instance = yield* CodexDriver.create({
+        instanceId: ProviderInstanceId.make("codex-renamed-home"),
+        displayName: "Codex renamed home",
+        enabled: true,
+        environment: [],
+        config: { ...CodexDriver.defaultConfig(), homePath: codexHome },
+      }).pipe(
+        // OS watchers can miss events written right after they start, so the test supplies them.
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          stat: (path) =>
+            path !== codexHome
+              ? fs.stat(path)
+              : Effect.suspend(() =>
+                  account === undefined
+                    ? Effect.fail(notFound)
+                    : Effect.succeed(account === "old@example.test" ? oldInfo : newInfo),
+                ),
+          watch: (path, options) =>
+            Stream.unwrap(
+              Effect.gen(function* () {
+                yield* Queue.offer(watchedPath, path);
+                yield* Deferred.await(settleWatch);
+                if (account === undefined) return Stream.fail(notFound);
+                options?.onReady?.();
+                return Stream.never;
+              }),
+            ),
+        }),
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      );
+      const nextSnapshot = (matches: (snapshot: ServerProvider) => boolean) =>
+        instance.snapshot.streamChanges.pipe(
+          Stream.filter(matches),
+          Stream.runHead,
+          Effect.map(Option.getOrThrow),
+          Effect.forkScoped({ startImmediately: true }),
+        );
+      // Moves the home, lets the identity probe rebuild the watch, then passes the debounce.
+      const moveHome = Effect.fnUntraced(function* (nextAccount: string | undefined) {
+        settleWatch = Deferred.makeUnsafe<void>();
+        account = nextAccount;
+        yield* TestClock.adjust("1 second");
+        expect(yield* Queue.take(watchedPath)).toBe(codexHome);
+        yield* Deferred.succeed(settleWatch, undefined).pipe(
+          Effect.delay("1 millis"),
+          Effect.forkChild,
+        );
+        yield* TestClock.adjust("251 millis");
+      });
+
+      const signedIn = yield* nextSnapshot(({ status }) => status === "ready");
+      expect(yield* Queue.take(watchedPath)).toBe(codexHome);
+      yield* Deferred.succeed(settleWatch, undefined);
+      yield* Deferred.succeed(startProbes, undefined);
+      expect((yield* Fiber.join(signedIn)).auth.email).toBe("old@example.test");
+      const beforeHelper = processes.length;
+      // The helper takes its spawner from the caller.
+      yield* instance.snapshotForCwd!(nextHome).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      );
+      expect(processes).toHaveLength(beforeHelper + 1);
+      const helper = processes[beforeHelper]!;
+      expect(yield* Deferred.isDone(helper.closed)).toBe(false);
+
+      const retired = yield* nextSnapshot(({ status }) => status !== "ready");
+      yield* moveHome(undefined);
+      yield* Deferred.await(helper.closed);
+      const gone = yield* Fiber.join(retired);
+      expect(gone.status).toBe("error");
+      expect(gone.auth.status).not.toBe("authenticated");
+      expect(gone.auth.email).toBeUndefined();
+
+      const recovered = yield* nextSnapshot(({ status }) => status === "ready");
+      yield* moveHome("new@example.test");
+      expect((yield* Fiber.join(recovered)).auth.email).toBe("new@example.test");
+    }),
   );
 });

@@ -977,6 +977,122 @@ describe("makeManagedServerProvider", () => {
     ).pipe(Effect.provide(layerAlwaysRunTest)),
   );
 
+  const accountReading = (account: "a" | "b" | "c", usedPercent: number) => ({
+    auth: { email: `${account}@example.test`, workspaceId: account },
+    usageLimits: {
+      checkedAt: refreshedSnapshotSecond.checkedAt,
+      windows: [{ id: "session", kind: "session" as const, label: "Session", usedPercent }],
+    },
+  });
+  const accountSnapshot = (account: "a" | "b" | "c", usedPercent: number): ServerProvider => {
+    const { auth, usageLimits } = accountReading(account, usedPercent);
+    return { ...refreshedSnapshot, auth: { status: "authenticated", ...auth }, usageLimits };
+  };
+
+  it.effect.each([
+    { name: "a signed-in provider", initial: accountSnapshot("a", 5) },
+    { name: "a provider without an account yet", initial: initialSnapshot },
+  ])("repeats a slow full probe that a limits-only account switch overtook: $name", ({ initial }) =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      let checks = 0;
+      const provider = yield* makeManagedServerProvider<TestSettings>({
+        resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+        getSettings: Effect.succeed({ enabled: true }),
+        streamSettings: Stream.empty,
+        haveSettingsChanged: () => false,
+        initialSnapshot: () => Effect.succeed(initial),
+        checkProvider: Effect.suspend(() => {
+          checks++;
+          return checks === 1
+            ? Deferred.succeed(started, undefined).pipe(
+                Effect.andThen(Deferred.await(release)),
+                Effect.as(accountSnapshot("a", 10)),
+              )
+            : Effect.succeed({ ...accountSnapshot("b", 80), version: "2.0.0" });
+        }),
+        checkUsageLimits: Effect.succeed(accountReading("b", 80)),
+        refreshOnInterval: false,
+      });
+      const published = yield* provider.streamChanges.pipe(
+        Stream.takeUntil(({ version }) => version === "2.0.0"),
+        Stream.runCollect,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* Deferred.await(started);
+      yield* provider.refreshLimitsOnly!;
+      assert.strictEqual((yield* provider.getSnapshot).auth.email, "b@example.test");
+
+      yield* Deferred.succeed(release, undefined);
+      const snapshots = Array.from(yield* Fiber.join(published));
+      assert.deepStrictEqual(
+        snapshots.map(({ auth, usageLimits }) => [
+          auth.email,
+          auth.workspaceId,
+          usageLimits?.windows[0]?.usedPercent,
+        ]),
+        [
+          ["b@example.test", "b", 80],
+          ["b@example.test", "b", 80],
+        ],
+      );
+      assert.strictEqual(checks, 2);
+      assert.strictEqual(yield* provider.isAwaitingFirstCheck!, false);
+    }).pipe(Effect.provide(layerAlwaysRunTest)),
+  );
+
+  it.effect.each([
+    { name: "a signed-in provider", initial: accountSnapshot("a", 5) },
+    { name: "a provider without an account yet", initial: initialSnapshot },
+  ])(
+    "keeps a full-probe account switch when an older limits-only probe finishes later: $name",
+    ({ initial }) =>
+      Effect.gen(function* () {
+        const releaseCheck = yield* Deferred.make<void>();
+        const limitsStarted = yield* Deferred.make<void>();
+        const releaseLimits = yield* Deferred.make<void>();
+        let checks = 0;
+        const provider = yield* makeManagedServerProvider<TestSettings>({
+          resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+          getSettings: Effect.succeed({ enabled: true }),
+          streamSettings: Stream.empty,
+          haveSettingsChanged: () => false,
+          initialSnapshot: () => Effect.succeed(initial),
+          checkProvider: Effect.suspend(() => {
+            checks++;
+            return checks === 1
+              ? Deferred.await(releaseCheck).pipe(Effect.as(accountSnapshot("b", 80)))
+              : Effect.succeed(accountSnapshot("c", 30));
+          }),
+          checkUsageLimits: Deferred.succeed(limitsStarted, undefined).pipe(
+            Effect.andThen(Deferred.await(releaseLimits)),
+            Effect.as(accountReading("a", 10)),
+          ),
+          refreshOnInterval: false,
+        });
+        const switched = yield* provider.streamChanges.pipe(
+          Stream.runHead,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        const limits = yield* provider.refreshLimitsOnly!.pipe(Effect.forkChild);
+        yield* Deferred.await(limitsStarted);
+        yield* Deferred.succeed(releaseCheck, undefined);
+        yield* Fiber.join(switched);
+        yield* Deferred.succeed(releaseLimits, undefined);
+        yield* Fiber.join(limits);
+        const kept = yield* provider.getSnapshot;
+        assert.strictEqual(kept.auth.email, "b@example.test");
+        assert.strictEqual(kept.usageLimits?.windows[0]?.usedPercent, 80);
+
+        // Nothing overlaps this switch, so one probe is enough.
+        const next = yield* provider.refresh;
+        assert.strictEqual(next.auth.email, "c@example.test");
+        assert.strictEqual(next.usageLimits?.windows[0]?.usedPercent, 30);
+        assert.strictEqual(checks, 2);
+      }).pipe(Effect.provide(layerAlwaysRunTest)),
+  );
+
   it.effect("merges a concurrent session update with an exhausted weekly probe window", () =>
     Effect.gen(function* () {
       const started = yield* Deferred.make<void>();

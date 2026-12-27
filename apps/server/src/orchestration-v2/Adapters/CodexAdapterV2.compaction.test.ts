@@ -24,6 +24,11 @@ import {
   withReplayRequestId,
   withConfigReadBeforeTurnStart,
   makeCodexReplayHarness,
+  BG_NATIVE_THREAD,
+  BG_NATIVE_TURN,
+  BG_COMMAND_ITEM,
+  BG_PROMPT,
+  backgroundCommandItem,
 } from "./CodexAdapterV2.testkit.ts";
 import { provideAdapterTestServices } from "./adapterTestServices.testkit.ts";
 
@@ -218,6 +223,197 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       yield* harness.firstTerminal;
       assert.equal(harness.terminalEvents()[0]?.status, "completed");
     }).pipe(provideAdapterTestServices),
+  );
+
+  it.effect.each(["terminal", "subagent"] as const)(
+    "defers the compaction reload until the thread's background %s finishes",
+    (work) =>
+      Effect.gen(function* () {
+        let enabled = false;
+        const requests: Array<string> = [];
+        const childThreadId = "deferred-reload-child";
+        const childTurnId = "deferred-reload-child-turn";
+        const notify = (method: string, params: unknown) => ({
+          type: "emit_inbound" as const,
+          label: method,
+          frame: { method, params },
+        });
+        const exchange = (id: number, method: string, params: unknown, result: unknown) => [
+          { type: "expect_outbound" as const, label: method, frame: { id, method, params } },
+          { type: "emit_inbound" as const, label: method, frame: { id, result } },
+        ];
+        const turn = (
+          id: string,
+          status: "inProgress" | "completed",
+          threadId = BG_NATIVE_THREAD,
+        ) =>
+          notify(status === "completed" ? "turn/completed" : "turn/started", {
+            threadId,
+            turn: makeCodexReplayTurn({ id, status }),
+          });
+        const command = (status: "inProgress" | "completed") =>
+          notify(status === "completed" ? "item/completed" : "item/started", {
+            item: backgroundCommandItem(status),
+            threadId: BG_NATIVE_THREAD,
+            turnId: BG_NATIVE_TURN,
+            ...(status === "completed" ? { completedAtMs: 2 } : { startedAtMs: 1 }),
+          });
+        const preamble = withConfigReadBeforeTurnStart(
+          codexReplayPreamble({
+            nativeThreadId: BG_NATIVE_THREAD,
+            nativeTurnId: BG_NATIVE_TURN,
+            prompt: BG_PROMPT,
+            cliVersion: "0.180.0",
+          }),
+        );
+        const turnStart = preamble.findIndex(
+          (entry) => entry.type === "expect_outbound" && entry.label === "turn/start",
+        );
+        const startTurn = (id: number, nativeTurnId: string) => [
+          withReplayRequestId(preamble[turnStart]!, id),
+          {
+            type: "emit_inbound" as const,
+            label: "turn/start",
+            frame: {
+              id,
+              result: { turn: makeCodexReplayTurn({ id: nativeTurnId, status: "inProgress" }) },
+            },
+          },
+          turn(nativeTurnId, "inProgress"),
+        ];
+        const readConfig = (id: number) =>
+          exchange(
+            id,
+            "config/read",
+            { cwd: "/workspace", includeLayers: false },
+            { config: {}, origins: {} },
+          );
+        // Only a retained command makes the settled turn list its live terminals.
+        const next = work === "terminal" ? 8 : 7;
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: `deferred-reload-${work}`,
+            entries: [
+              ...preamble,
+              ...(work === "terminal"
+                ? [command("inProgress")]
+                : [
+                    notify("item/completed", {
+                      item: {
+                        type: "subAgentActivity",
+                        id: "deferred-reload-spawn",
+                        kind: "started",
+                        agentThreadId: childThreadId,
+                        agentPath: "/root/reload_agent",
+                      },
+                      threadId: BG_NATIVE_THREAD,
+                      turnId: BG_NATIVE_TURN,
+                      completedAtMs: 1,
+                    }),
+                    turn(childTurnId, "inProgress", childThreadId),
+                  ]),
+              turn(BG_NATIVE_TURN, "completed"),
+              ...(work === "terminal"
+                ? exchange(
+                    7,
+                    "thread/backgroundTerminals/list",
+                    { threadId: BG_NATIVE_THREAD },
+                    { data: [{ processId: "4242" }], nextCursor: null },
+                  )
+                : []),
+              ...readConfig(next),
+              ...startTurn(next + 1, "during-work"),
+              turn("during-work", "completed"),
+              work === "terminal"
+                ? command("completed")
+                : turn(childTurnId, "completed", childThreadId),
+              ...readConfig(next + 2),
+              ...exchange(
+                next + 3,
+                "thread/unsubscribe",
+                { threadId: BG_NATIVE_THREAD },
+                { status: "unsubscribed" },
+              ),
+              notify("thread/closed", { threadId: BG_NATIVE_THREAD }),
+              ...exchange(
+                next + 4,
+                "thread/resume",
+                {
+                  threadId: BG_NATIVE_THREAD,
+                  excludeTurns: true,
+                  config: {
+                    ...CODEX_THREAD_CONFIG,
+                    "features.async_compaction": {
+                      enabled: true,
+                      model_async_compact_threshold_percent: 85,
+                    },
+                    suppress_unstable_features_warning: true,
+                  },
+                },
+                { thread: { id: BG_NATIVE_THREAD, updatedAt: 1782622450 } },
+              ),
+              ...startTurn(next + 5, "after-work"),
+              turn("after-work", "completed"),
+            ],
+          }),
+          undefined,
+          (method) =>
+            Effect.sync(() => {
+              requests.push(method);
+            }),
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          { backgroundCompaction: Effect.sync(() => enabled), explicitConfigReads: true },
+        );
+        const startTurnAttempt = Effect.fnUntraced(function* (attempt: string) {
+          yield* harness.runtime.startTurn(
+            makeCodexTestTurnInput({
+              threadId: harness.threadId,
+              providerThread: harness.providerThread,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make(attempt),
+              text: BG_PROMPT,
+            }),
+          );
+        });
+        const commandStatuses = () =>
+          harness.events.flatMap((event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === BG_COMMAND_ITEM
+              ? [event.turnItem.status]
+              : [],
+          );
+
+        yield* startTurnAttempt("before");
+        yield* harness.awaitTerminal(1);
+        assert.isTrue(yield* harness.hasPendingBackgroundWork);
+
+        enabled = true;
+        yield* startTurnAttempt("during");
+        yield* harness.awaitTerminal(2);
+        assert.notInclude(requests, "thread/unsubscribe");
+        yield* harness.until(() =>
+          work === "terminal"
+            ? commandStatuses().at(-1) === "completed"
+            : harness.subagentUpdates().at(-1)?.subagent.status === "completed",
+        );
+        assert.isFalse(yield* harness.hasPendingBackgroundWork);
+        assert.notInclude(commandStatuses(), "interrupted");
+
+        yield* startTurnAttempt("after");
+        yield* harness.awaitTerminal(3);
+        assert.lengthOf(
+          requests.filter((method) => method === "thread/unsubscribe"),
+          1,
+        );
+        assert.deepEqual(
+          harness.terminalEvents().map(({ status }) => status),
+          ["completed", "completed", "completed"],
+        );
+      }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 
   it("keeps Codex's own threshold with a custom blocking limit or unreadable config", () => {

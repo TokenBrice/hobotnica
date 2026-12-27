@@ -37,8 +37,33 @@ export const makeCodexRuntime = (ctx: CodexSessionContext) => {
     interruptingNativeTurns,
     runningCommandItemsByTurn,
     goalStops,
+    subagentThreads,
   } = ctx.state;
   const { input, ops } = ctx;
+
+  // Unloading a native thread kills its terminals and strands its native subagents. A parent turn
+  // can settle and be forgotten before its child, so walk up from each candidate instead.
+  const nativeThreadHasLiveWork = Effect.fnUntraced(function* (nativeThreadId: string) {
+    const belongsToThread = (context: ActiveCodexTurnContext) => {
+      let current: ActiveCodexTurnContext | undefined = context;
+      while (current !== undefined) {
+        if (current.providerThread.nativeThreadRef?.nativeId === nativeThreadId) return true;
+        current = current.subagent?.parentContext;
+      }
+      return false;
+    };
+    for (const subagent of (yield* Ref.get(subagentThreads)).values()) {
+      if (subagent.task.status === "running" && belongsToThread(subagent.parentContext))
+        return true;
+    }
+    const active = yield* Ref.get(activeTurns);
+    for (const context of [...active.values(), ...(yield* Ref.get(settledTurns)).values()]) {
+      if (!belongsToThread(context)) continue;
+      if (context.subagent !== null && active.has(context.nativeTurnId)) return true;
+      if (yield* ops.turnHasRetainedBackgroundWork(context.nativeTurnId)) return true;
+    }
+    return false;
+  });
 
   const startNativeTurn = Effect.fn("CodexAdapterV2.startNativeTurn")(function* (
     turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
@@ -57,7 +82,13 @@ export const makeCodexRuntime = (ctx: CodexSessionContext) => {
     const enabled = yield* adapterOptions.backgroundCompaction ?? Effect.succeed(false);
     const loaded = ctx.state.loadedBackgroundCompaction.get(threadId);
     // Only a fresh load changes async compaction. Keep the current MCP overrides if config/read failed.
-    if (config !== undefined && loaded !== undefined && loaded !== enabled) {
+    // While background work is live, `loaded` keeps the old setting so a later turn reloads.
+    if (
+      config !== undefined &&
+      loaded !== undefined &&
+      loaded !== enabled &&
+      !(yield* nativeThreadHasLiveWork(threadId))
+    ) {
       yield* ops
         .unsubscribeNativeThread(threadId)
         .pipe(ops.withAppServerDeadline("thread/unsubscribe"));
