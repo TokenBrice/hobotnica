@@ -486,10 +486,15 @@ export const makeCanonicalRecords = (ctx: Deps) => {
                 AND NOT ${todoListOfSettledRun(sql`live`)}
               UNION
               SELECT root_node_id FROM orchestration_v2_projection_run_attempts
-              WHERE thread_id = ${threadId} AND (
-                status IN ('pending','starting','running','waiting')
-                OR run_id IN (SELECT value FROM json_each(${cohortRunIds}))
-                OR run_id = ${window.requiredRunId ?? null})
+                INDEXED BY orchestration_v2_projection_run_attempts_live_idx
+              WHERE thread_id = ${threadId} AND status IN ('pending','starting','running','waiting')
+              UNION
+              SELECT root_node_id FROM orchestration_v2_projection_run_attempts
+                INDEXED BY orchestration_v2_projection_run_attempts_thread_idx
+              WHERE thread_id = ${threadId} AND run_id IN (
+                SELECT value FROM json_each(${cohortRunIds})
+                UNION ALL SELECT ${window.requiredRunId ?? null}
+              )
               UNION
               SELECT ${displayJsonField("payload_json", "$.rootNodeId")} FROM orchestration_v2_projection_runs
               WHERE thread_id = ${threadId} AND (
@@ -504,6 +509,7 @@ export const makeCanonicalRecords = (ctx: Deps) => {
               WHERE thread_id = ${threadId} AND status IN ('idle','pending','starting','running','waiting')
               UNION
               SELECT node_id FROM orchestration_v2_projection_provider_turns
+                INDEXED BY orchestration_v2_projection_provider_turns_live_idx
               WHERE thread_id = ${threadId} AND status IN ('starting','running','waiting')
               UNION
               SELECT parent.parent_node_id FROM orchestration_v2_projection_nodes AS parent
@@ -707,9 +713,16 @@ export const makeCanonicalRecords = (ctx: Deps) => {
           `
             : sql<PayloadRow>`
             SELECT payload_json FROM orchestration_v2_projection_run_attempts
-            WHERE thread_id = ${threadId}
-              AND (status IN ('pending','starting','running','waiting')
-                OR run_id IN (SELECT value FROM json_each(${cohortRunIds})))
+            -- Separate seeks avoid walking settled attempts. IN deduplicates live cohort members.
+            WHERE rowid IN (
+              SELECT rowid FROM orchestration_v2_projection_run_attempts
+                INDEXED BY orchestration_v2_projection_run_attempts_live_idx
+              WHERE thread_id = ${threadId} AND status IN ('pending','starting','running','waiting')
+              UNION ALL
+              SELECT rowid FROM orchestration_v2_projection_run_attempts
+                INDEXED BY orchestration_v2_projection_run_attempts_thread_idx
+              WHERE thread_id = ${threadId} AND run_id IN (SELECT value FROM json_each(${cohortRunIds}))
+            )
             ORDER BY run_id ASC, attempt_ordinal ASC
           `,
         (fields !== undefined && !fields.includes("nodes")) ||
@@ -933,10 +946,19 @@ export const makeCanonicalRecords = (ctx: Deps) => {
           `
             : sql<PayloadRow>`
             SELECT payload_json FROM orchestration_v2_projection_provider_turns
-            WHERE thread_id = ${threadId}
-              AND (status IN ('starting','running','waiting')
-                OR provider_turn_id IN (SELECT value FROM json_each(${cohortProviderTurnIds}))
-                OR node_id IN (SELECT value FROM json_each(${cohortNodeIds})))
+            WHERE rowid IN (
+              SELECT rowid FROM orchestration_v2_projection_provider_turns
+                INDEXED BY orchestration_v2_projection_provider_turns_live_idx
+              WHERE thread_id = ${threadId} AND status IN ('starting','running','waiting')
+              UNION ALL
+              SELECT rowid FROM orchestration_v2_projection_provider_turns
+              WHERE provider_turn_id IN (SELECT value FROM json_each(${cohortProviderTurnIds}))
+              UNION ALL
+              SELECT rowid FROM orchestration_v2_projection_provider_turns
+                INDEXED BY orchestration_v2_projection_provider_turns_node_idx
+              WHERE node_id IN (SELECT value FROM json_each(${cohortNodeIds}))
+            )
+              AND +thread_id = ${threadId}
             ORDER BY provider_thread_id ASC, ordinal ASC
           `,
         (fields !== undefined && !fields.includes("runtimeRequests")) ||

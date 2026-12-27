@@ -314,9 +314,11 @@ export const makeProjectionTimeline = Effect.fnUntraced(function* (ctx: Projecti
           ${countOnly ? sql`NULL` : sql`CASE WHEN item.type = 'user_message' THEN ${displayJsonField("item.payload_json", "$.createdBy")} END`} AS created_by,
           ${countOnly ? sql`NULL` : sql`CASE WHEN item.type IN ('user_message', 'assistant_message') THEN ${displayJsonField("item.payload_json", "$.messageId")} END`} AS message_id
         FROM orchestration_v2_projection_turn_items AS item
+          INDEXED BY orchestration_v2_projection_turn_items_thread_ordinal_idx
         ${
           includeAttempts
-            ? sql`LEFT JOIN orchestration_v2_projection_nodes AS node ON node.node_id = item.node_id
+            ? sql`LEFT JOIN orchestration_v2_projection_nodes AS node
+          INDEXED BY orchestration_v2_projection_nodes_root_idx ON node.node_id = item.node_id
         LEFT JOIN orchestration_v2_projection_run_attempts AS attempt ON attempt.attempt_id = (
           SELECT attempt_id FROM orchestration_v2_projection_run_attempts
           WHERE run_id = item.run_id AND root_node_id = COALESCE(node.root_node_id, item.node_id)
@@ -552,7 +554,8 @@ export const makeProjectionTimeline = Effect.fnUntraced(function* (ctx: Projecti
         LEFT JOIN orchestration_v2_projection_runs AS run ON run.run_id = item.run_id
         ${
           includePersistentOutput
-            ? sql`LEFT JOIN orchestration_v2_projection_nodes AS node ON node.node_id = item.node_id
+            ? sql`LEFT JOIN orchestration_v2_projection_nodes AS node
+          INDEXED BY orchestration_v2_projection_nodes_root_idx ON node.node_id = item.node_id
         LEFT JOIN orchestration_v2_projection_run_attempts AS attempt ON attempt.attempt_id = (
           SELECT attempt_id FROM orchestration_v2_projection_run_attempts
           WHERE run_id = item.run_id AND root_node_id = COALESCE(node.root_node_id, item.node_id)
@@ -1183,9 +1186,7 @@ export const makeProjectionTimeline = Effect.fnUntraced(function* (ctx: Projecti
                 ? index.local.find((row) => row.sourceItemId === decodedCursor.si)?.item
                 : undefined;
             let selection = yield* select(indexed, undefined, indexed, hiddenAnchor);
-            // The full index does not say which rows hold inline output: finding it scans
-            // payloads, which costs a whole long thread several seconds. Scan only the runs
-            // the page spans, then select again with what they hold.
+            // Only the runs spanned by the page need an inline-output lookup.
             const scannedRuns = new Set<string>();
             const persistentOutputs = new Set<string>();
             // Rows hidden in a work group move the page, so scan up to the cursor boundary.
@@ -1229,6 +1230,7 @@ export const makeProjectionTimeline = Effect.fnUntraced(function* (ctx: Projecti
           SELECT item.thread_id, item.turn_item_id
           FROM json_each(${yield* encodeTimelineSources([...runs.values()])}) AS wanted
           CROSS JOIN orchestration_v2_projection_turn_items AS item
+            INDEXED BY orchestration_v2_projection_turn_items_fold_run_idx
             ON item.thread_id = json_extract(wanted.value, '$.threadId')
             AND item.run_id IS json_extract(wanted.value, '$.id')
           WHERE item.status = 'completed' AND item.inline_work_output = 1`;

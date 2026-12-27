@@ -115,6 +115,7 @@ export const makeProjectionReads = (ctx: ProjectionServices) => {
             `.pipe(Effect.flatMap(decodeRows(decodeRunPayload, threadId)));
           const attempts = yield* sql<PayloadRow>`
               SELECT payload_json FROM orchestration_v2_projection_run_attempts
+              INDEXED BY orchestration_v2_projection_run_attempts_thread_idx
               WHERE thread_id = ${threadId} ORDER BY run_id ASC, attempt_ordinal ASC
             `.pipe(Effect.flatMap(decodeRows(decodeRunAttemptPayload, threadId)));
           const nodes = yield* sql<PayloadRow>`
@@ -134,6 +135,7 @@ export const makeProjectionReads = (ctx: ProjectionServices) => {
             `.pipe(Effect.flatMap(decodeRows(decodeProviderThreadPayload, threadId)));
           const providerTurns = yield* sql<PayloadRow>`
               SELECT payload_json FROM orchestration_v2_projection_provider_turns
+              INDEXED BY orchestration_v2_projection_provider_turns_thread_idx
               WHERE thread_id = ${threadId} ORDER BY provider_thread_id ASC, ordinal ASC
             `.pipe(Effect.flatMap(decodeRows(decodeProviderTurnPayload, threadId)));
           const checkpointScopes = yield* sql<PayloadRow>`

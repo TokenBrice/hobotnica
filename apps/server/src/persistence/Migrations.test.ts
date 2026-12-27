@@ -788,6 +788,66 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  it.effect(
+    "upgrades seeded 018 window indexes to the fresh schema without reading tool output",
+    () =>
+      Effect.gen(function* () {
+        const schema = Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          return yield* sql<{ name: string; sql: string }>`
+          SELECT name, sql FROM sqlite_schema WHERE type = 'index' AND sql IS NOT NULL ORDER BY name
+        `;
+        });
+        const fresh = yield* runMigrations({ toMigrationInclusive: 19 }).pipe(
+          Effect.andThen(schema),
+          Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" })),
+        );
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations({ toMigrationInclusive: 18 });
+        yield* sql`INSERT INTO orchestration_v2_projection_run_attempts
+        (attempt_id, thread_id, run_id, attempt_ordinal, root_node_id, provider, provider_thread_id, status, payload_json)
+        VALUES ('a', 'thread', 'r', 1, 'root', 'codex', 'p', 'waiting', '{}'),
+               ('b', 'thread', 's', 1, 'old', 'codex', 'p', 'completed', '{}')`;
+        yield* sql`INSERT INTO orchestration_v2_projection_provider_turns
+        (provider_turn_id, thread_id, provider_thread_id, node_id, ordinal, status, payload_json)
+        VALUES ('one', 'thread', 'p', 'root', 1, 'starting', '{}'),
+               ('two', 'thread', 'p', 'old', 2, 'completed', '{}')`;
+        yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+        (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, inline_work_output, payload_json)
+        VALUES ('item', 'thread', 's', 1, 'dynamic_tool', 'completed', '2026-01-01', 1, '{broken'),
+               ('other', 'thread', 's', 2, 'command_execution', 'completed', '2026-01-01', 0, '{}')`;
+        const before = new Map((yield* schema).map(({ name, sql }) => [name, sql]));
+        assert.deepEqual(yield* runMigrations({ toMigrationInclusive: 19 }), [
+          [19, "LiveWindowIndexes"],
+        ]);
+        const upgraded = yield* schema;
+        assert.deepEqual(upgraded, fresh);
+        for (const index of upgraded) {
+          if (before.get(index.name) !== index.sql)
+            assert.notMatch(index.sql, /payload_json|json_|delegated_metadata/i);
+        }
+        assert.deepEqual(
+          yield* sql`SELECT root_node_id FROM orchestration_v2_projection_run_attempts
+        INDEXED BY orchestration_v2_projection_run_attempts_live_idx
+        WHERE thread_id = 'thread' AND status IN ('pending','starting','running','waiting')`,
+          [{ root_node_id: "root" }],
+        );
+        assert.deepEqual(
+          yield* sql`SELECT node_id FROM orchestration_v2_projection_provider_turns
+        INDEXED BY orchestration_v2_projection_provider_turns_live_idx
+        WHERE thread_id = 'thread' AND status IN ('starting','running','waiting')`,
+          [{ node_id: "root" }],
+        );
+        assert.deepEqual(
+          yield* sql`SELECT turn_item_id, payload_json FROM orchestration_v2_projection_turn_items
+        INDEXED BY orchestration_v2_projection_turn_items_fold_run_idx
+        WHERE thread_id = 'thread' AND run_id = 's' AND status = 'completed' AND inline_work_output = 1`,
+          [{ turn_item_id: "item", payload_json: "{broken" }],
+        );
+        assert.deepEqual(yield* sql`PRAGMA integrity_check`, [{ integrity_check: "ok" }]);
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("adds a single inactive drain row to a migration 005 database", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;

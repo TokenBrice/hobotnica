@@ -807,6 +807,14 @@ describe("GoldenSchema", () => {
           true,
           "work",
         );
+        // A jump selects from the full timeline, then seeks inline output for the page's runs.
+        yield* projectionStore.getThreadHistoryPage(
+          threadId,
+          bounded.historyCursor!,
+          "item:golden:1",
+          false,
+          "deferred",
+        );
         const delegatedThreadId = ThreadId.make("thread:golden-idx:delegated");
         const parent = yield* projectionStore.getThread(threadId);
         yield* projectionStore.apply({
@@ -848,6 +856,55 @@ describe("GoldenSchema", () => {
           uncovered,
           [],
           `Production INDEXED BY hints not exercised through real query builders: ${uncovered.join(", ")}`,
+        );
+
+        for (const [index, keys] of [
+          ["run_attempts_live_idx", "thread_id=?"],
+          ["run_attempts_thread_idx", "thread_id=?"],
+          ["provider_turns_thread_idx", "thread_id=?"],
+          ["turn_items_run_ordinal_idx", "run_id=?"],
+          ["provider_turns_live_idx", "thread_id=?"],
+          ["provider_turns_node_idx", "node_id=?"],
+          ["nodes_root_idx", "node_id=?"],
+          ["turn_items_fold_run_idx", "thread_id=? AND run_id=?"],
+        ] as const) {
+          const name = `orchestration_v2_projection_${index}`;
+          const query = preparedIndexedSql.get(name)!;
+          const plan = yield* sql.unsafe<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`);
+          if (
+            index === "run_attempts_thread_idx" ||
+            index === "provider_turns_thread_idx" ||
+            index === "turn_items_run_ordinal_idx"
+          ) {
+            assert.isFalse(
+              plan.some(({ detail }) => detail.includes("TEMP B-TREE")),
+              JSON.stringify(plan),
+            );
+          }
+          if (index === "run_attempts_live_idx") {
+            assert.isTrue(
+              plan.some(({ detail }) =>
+                detail.includes("run_attempts_thread_idx (thread_id=? AND run_id=?)"),
+              ),
+              JSON.stringify(plan),
+            );
+          }
+          assert.isTrue(
+            plan.some(
+              ({ detail }) => detail.startsWith("SEARCH ") && detail.includes(`${name} (${keys})`),
+            ),
+            JSON.stringify(plan),
+          );
+        }
+        const windowPlan = yield* sql<{ detail: string }>`
+          EXPLAIN QUERY PLAN SELECT turn_item_id, run_id, type, status, node_id, parent_item_id, inline_work_output
+          FROM orchestration_v2_projection_turn_items
+          WHERE thread_id = ${threadId} AND ordinal >= 1 ORDER BY ordinal, turn_item_id
+        `;
+        assert.lengthOf(windowPlan, 1);
+        assert.include(
+          windowPlan[0]!.detail,
+          "COVERING INDEX orchestration_v2_projection_turn_items_thread_ordinal_idx",
         );
 
         // Prove SQLite actively rejects a mismatched partial-index predicate (non-tautological check).

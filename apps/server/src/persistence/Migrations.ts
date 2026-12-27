@@ -31,6 +31,7 @@ import Migration0015 from "./Migrations/015_RetireTurnCheckpoints.ts";
 import Migration0016 from "./Migrations/016_DropRetiredStorage.ts";
 import Migration0017 from "./Migrations/017_HotQueryOutboxAndRecoveryIndexes.ts";
 import Migration0018 from "./Migrations/018_EventAndSessionIndexes.ts";
+import Migration0019 from "./Migrations/019_LiveWindowIndexes.ts";
 
 const DATABASE_MIGRATIONS_STARTED_MESSAGE = "Running database migrations";
 const DATABASE_MIGRATION_PROGRESS_MESSAGE = "Upgrading database";
@@ -55,6 +56,7 @@ const migrationEntries = [
   [16, "DropRetiredStorage", Migration0016],
   [17, "HotQueryOutboxAndRecoveryIndexes", Migration0017],
   [18, "EventAndSessionIndexes", Migration0018],
+  [19, "LiveWindowIndexes", Migration0019],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
