@@ -2143,8 +2143,9 @@ describe("Composer slash commands and layout", () => {
   };
   const textareaRef = createRef<HTMLTextAreaElement>();
   const type = (text: string) => act(() => setNativeValue(textareaRef.current!, text));
-  const press = async (init: KeyboardEventInit) => {
+  const press = async (init: KeyboardEventInit, timeStamp?: number) => {
     const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+    if (timeStamp !== undefined) Object.defineProperty(event, "timeStamp", { value: timeStamp });
     await act(async () => {
       textareaRef.current!.dispatchEvent(event);
       await Promise.resolve();
@@ -2227,7 +2228,12 @@ describe("Composer slash commands and layout", () => {
     });
     useCockpitStore.setState({
       activeThreadId: "slash",
-      activeThread: { ...createInitialActiveThreadState(), threadId: "slash", projection },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "slash",
+        projection,
+        synchronized: true,
+      },
       dispatchCommand,
     });
     render();
@@ -2278,6 +2284,98 @@ describe("Composer slash commands and layout", () => {
     expect(onSubmitMessage).not.toHaveBeenCalled();
   });
 
+  it("ignores Ctrl+Enter on an emptied composer for 500 ms after any submission", async () => {
+    const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 4 });
+    const runs = ["a", "b", "c"].map((id, queuePosition) => ({
+      ...makeActiveRun("slash", id),
+      status: "queued" as const,
+      startedAt: null,
+      userMessageId: id,
+      queuePosition,
+    }));
+    const projection = makeProjection("slash", {
+      runs,
+      messages: runs.map(({ id }) => ({
+        id,
+        threadId: "slash",
+        runId: id,
+        nodeId: null,
+        createdBy: "user",
+        creationSource: "web",
+        role: "user",
+        text: id,
+        attachments: [],
+        streaming: false,
+        createdAt: T0,
+        updatedAt: T0,
+      })),
+    });
+    const showQueueFrom = (index: number) =>
+      useCockpitStore.setState({
+        activeThread: {
+          ...createInitialActiveThreadState(),
+          threadId: "slash",
+          projection: { ...projection, runs: runs.slice(index) },
+          synchronized: true,
+        },
+      });
+    useCockpitStore.setState({ activeThreadId: "slash", dispatchCommand });
+    showQueueFrom(0);
+    render();
+    const chord = { key: "Enter", ctrlKey: true };
+    const started = () => dispatchCommand.mock.calls.map(([command]) => command.runId);
+
+    await press(chord, 1000);
+    expect(started()).toEqual(["a"]);
+    act(() => showQueueFrom(1));
+    await press(chord, 1499);
+    expect(started()).toEqual(["a"]);
+    await press(chord, 1500);
+    expect(started()).toEqual(["a", "b"]);
+    act(() => showQueueFrom(2));
+
+    type("Typed message");
+    await press(chord, 3000);
+    expect(onSubmitMessage).toHaveBeenCalledTimes(1);
+    expect(draftText() ?? "").toBe("");
+    await press(chord, 3200);
+    expect(started()).toEqual(["a", "b"]);
+    await press(chord, 3500);
+    expect(started()).toEqual(["a", "b", "c"]);
+    expect(onSubmitMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("never sends a populated draft from a held Enter", async () => {
+    useCockpitStore.setState({
+      activeThreadId: "slash",
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "slash",
+        projection: makeProjection("slash", makeRunningTurn(makeActiveRun("slash", "run"))),
+        synchronized: true,
+      },
+    });
+    for (const hasActiveRun of [true, false]) {
+      if (!hasActiveRun) {
+        act(() =>
+          useCockpitStore.setState((state) => ({
+            activeThread: { ...state.activeThread, projection: makeProjection("slash") },
+          })),
+        );
+      }
+      render({ hasActiveRun });
+      type("> Quoted reply\n\n");
+      for (const ctrlKey of [false, true]) {
+        const held = await press({ key: "Enter", repeat: true, ctrlKey });
+        expect(held.defaultPrevented).toBe(true);
+      }
+      expect(onSubmitMessage).not.toHaveBeenCalled();
+      expect(draftText()).toBe("> Quoted reply\n\n");
+    }
+    await press({ key: "Enter" });
+    expect(onSubmitMessage).toHaveBeenCalledTimes(1);
+  });
+
   it("discloses the five highest-priority background tasks only on a waiting root", () => {
     const thread = makeThreadShell("slash", {
       pendingBackgroundTasks: [
@@ -2313,9 +2411,12 @@ describe("Composer slash commands and layout", () => {
     update();
     render({ hasActiveRun: true });
     const details = container.querySelector("details")!;
-    expect(container.textContent).toContain("Waiting on background tasks...");
+    const summary = details.querySelector("summary")!;
+    expect(container.textContent).toContain("Waiting for input...");
+    expect(container.textContent).not.toContain("Waiting on background tasks...");
     expect(details.open).toBe(false);
-    expect(details.querySelector("summary")?.textContent).toBe("Background tasks · 6");
+    expect(summary.textContent).toBe("Background tasks · 6 Needs your input");
+    expect(summary.querySelector("span")?.className).toContain("var(--status-needs-you)");
     act(() => details.querySelector("summary")!.click());
     expect(details.open).toBe(true);
     expect(Array.from(details.querySelectorAll("li [title]"), (row) => row.textContent)).toEqual([
@@ -2327,6 +2428,9 @@ describe("Composer slash commands and layout", () => {
     ]);
     expect(details.textContent).toContain("1 more");
     expect(details.textContent).not.toContain("hidden command");
+    update({ ...thread, pendingBackgroundTasks: thread.pendingBackgroundTasks!.slice(0, 5) });
+    expect(container.textContent).toContain("Waiting on background tasks...");
+    expect(summary.textContent).toBe("Background tasks · 5");
     update({ ...thread, pendingBackgroundTasks: [] });
     expect(container.querySelector("details")).toBeNull();
     expect(container.textContent).toContain("Waiting for input...");

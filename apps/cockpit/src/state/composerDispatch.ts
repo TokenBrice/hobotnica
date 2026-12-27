@@ -8,6 +8,7 @@ import type {
   WireProviderStatus,
   WirePublicMessageDispatchCommand,
 } from "@hobotnica/contracts/cockpitWireTypes";
+import { rootSession } from "./chatWorkspace.ts";
 import { hasPendingOperatorActions, selectActiveRun, selectQueuedRuns } from "./threadSync.ts";
 import type { CockpitStoreState } from "./store/types.ts";
 import { isSlashCommand } from "@hobotnica/shared/composerTrigger";
@@ -249,7 +250,11 @@ export function queueActionsBlocked(
   activeRun: WireOrchestrationV2Run | null,
 ) {
   const thread = projection.thread;
+  const session = rootSession(state, thread.id);
   return (
+    // Until catch-up ends the queue order may be stale, and the server starts a run by ID alone.
+    !session.synchronized ||
+    session.warming === true ||
     thread.archivedAt !== null ||
     thread.deletedAt !== null ||
     state.serverConfig.config?.drainState?.draining === true ||

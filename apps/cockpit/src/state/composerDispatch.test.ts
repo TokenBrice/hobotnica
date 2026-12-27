@@ -8,8 +8,67 @@ import {
   makeProvider,
   T0,
 } from "../testUtils/cockpitDataFixtures.ts";
-import { activeMessageAction, deliveryReceipt, resolveResumableRunId } from "./composerDispatch.ts";
+import {
+  activeMessageAction,
+  deliveryReceipt,
+  resolveResumableRunId,
+  selectQueueHeadAction,
+} from "./composerDispatch.ts";
+import { useCockpitStore } from "./cockpitStore.ts";
+import { createInitialActiveThreadState } from "./threadSync.ts";
 import { buildMessageDispatch } from "./cockpitHelpers.ts";
+
+describe("queue head", () => {
+  const queue = (ids: ReadonlyArray<string>) =>
+    makeCodexProjection("thread", {
+      runs: ids.map((id, queuePosition) => ({
+        ...makeActiveRun("thread", id),
+        status: "queued" as const,
+        startedAt: null,
+        userMessageId: id,
+        queuePosition,
+      })),
+      messages: ids.map((id) => ({
+        id,
+        threadId: "thread",
+        runId: id,
+        nodeId: null,
+        createdBy: "user" as const,
+        creationSource: "web" as const,
+        role: "user" as const,
+        text: id,
+        attachments: [],
+        streaming: false,
+        createdAt: T0,
+        updatedAt: T0,
+      })),
+    });
+
+  it("waits for a warm reopen to catch up with a reorder made by another client", () => {
+    const head = (
+      ids: ReadonlyArray<string>,
+      sync: { readonly synchronized: boolean; readonly warming?: boolean },
+    ) => {
+      const projection = queue(ids);
+      const activeThread = {
+        ...createInitialActiveThreadState(),
+        threadId: "thread",
+        projection,
+        ...sync,
+      };
+      return selectQueueHeadAction({ ...useCockpitStore.getState(), activeThread }, projection);
+    };
+
+    expect(head(["a", "b"], { synchronized: false, warming: true })).toBeNull();
+    expect(head(["b", "a"], { synchronized: false })).toBeNull();
+    expect(head(["b", "a"], { synchronized: true, warming: true })).toBeNull();
+    expect(head(["b", "a"], { synchronized: true })).toEqual({
+      type: "queued-run.start",
+      threadId: "thread",
+      runId: "b",
+    });
+  });
+});
 
 describe("active message policy", () => {
   const run = makeActiveRun("thread", "run");

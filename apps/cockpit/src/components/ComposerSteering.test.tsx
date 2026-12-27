@@ -45,6 +45,7 @@ function seedActiveRun(
       ...createInitialActiveThreadState(),
       threadId,
       projection: base,
+      synchronized: true,
     },
   });
   return base;
@@ -136,15 +137,16 @@ describe("Composer steering and feedback omission", () => {
     };
     update();
     const { textarea, onSubmitMessage } = renderComposer({ hasActiveRun: true });
-    const press = () =>
-      textarea.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "Enter",
-          ctrlKey: true,
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
+    const press = (timeStamp?: number) => {
+      const event = new KeyboardEvent("keydown", {
+        key: "Enter",
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      if (timeStamp !== undefined) Object.defineProperty(event, "timeStamp", { value: timeStamp });
+      return textarea.dispatchEvent(event);
+    };
     for (const blocked of [{ freshContext: true }, { drainHeld: true }, { outputSchema: {} }]) {
       act(() => update({ runs: [...base.runs, runs[0]!, { ...runs[1]!, ...blocked }] }));
       act(() => {
@@ -192,14 +194,15 @@ describe("Composer steering and feedback omission", () => {
       }),
     );
     await act(async () => {
-      press();
+      press(1000);
     });
     expect(onSubmitMessage).toHaveBeenCalledWith(expect.objectContaining({ attachments: [image] }));
     expect(dispatchCommand).not.toHaveBeenCalled();
 
     await act(async () => {
-      press();
-      press();
+      // Both are past the double-tap cooldown, so only the in-flight guard stops the second.
+      press(2000);
+      press(3000);
     });
     expect(dispatchCommand).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({

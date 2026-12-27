@@ -31,6 +31,31 @@ function makeBaseProjection(threadId = "thread-1"): WireOrchestrationV2ThreadPro
   );
 }
 
+function makeQueue(ids: ReadonlyArray<string>) {
+  const runs = ids.map((id, queuePosition) => ({
+    ...makeActiveRun("thread-1", id),
+    status: "queued" as const,
+    startedAt: null,
+    queuePosition,
+    userMessageId: id,
+  }));
+  const messages = runs.map(({ id }) => ({
+    id,
+    threadId: "thread-1",
+    runId: id,
+    nodeId: null,
+    createdBy: "user" as const,
+    creationSource: "web" as const,
+    role: "user" as const,
+    text: id,
+    attachments: [],
+    streaming: false,
+    createdAt: T0,
+    updatedAt: T0,
+  }));
+  return { ...makeBaseProjection(), runs, messages };
+}
+
 describe("QueueTray", () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -90,6 +115,7 @@ describe("QueueTray", () => {
       activeThreadId: "thread-1",
       activeThread: {
         ...createInitialActiveThreadState(),
+        synchronized: true,
         threadId: "thread-1",
         projection,
       },
@@ -146,6 +172,76 @@ describe("QueueTray", () => {
     }
   });
 
+  function renderQueue(ids: ReadonlyArray<string>) {
+    const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 1 });
+    useCockpitStore.setState({
+      dispatchCommand,
+      activeThreadId: "thread-1",
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId: "thread-1",
+        projection: makeQueue(ids),
+        synchronized: true,
+      },
+    });
+    act(() => root.render(<QueueTray threadId="thread-1" />));
+    return dispatchCommand;
+  }
+  const patchThread = (
+    patch: Partial<ReturnType<typeof useCockpitStore.getState>["activeThread"]>,
+  ) => useCockpitStore.setState((state) => ({ activeThread: { ...state.activeThread, ...patch } }));
+  const startButtons = () =>
+    container.querySelectorAll<HTMLButtonElement>('[aria-label="Start queued message now"]');
+
+  it("offers and sends nothing from a warm queue until it has caught up", async () => {
+    const dispatchCommand = renderQueue(["a", "b"]);
+
+    // The store turns stale before React removes the button.
+    await act(async () => {
+      const start = startButtons()[0]!;
+      patchThread({ synchronized: false, warming: true });
+      start.click();
+    });
+    expect(dispatchCommand).not.toHaveBeenCalled();
+    expect(startButtons()).toHaveLength(0);
+    expect(container.querySelector("kbd")).toBeNull();
+
+    // Another client had moved b first.
+    act(() =>
+      patchThread({ synchronized: true, warming: false, projection: makeQueue(["b", "a"]) }),
+    );
+    await act(async () => startButtons()[0]!.click());
+    expect(dispatchCommand).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ type: "queued-run.start", runId: "b" }),
+    );
+  });
+
+  it("does not send a queued message that left the live queue before the click", async () => {
+    const dispatchCommand = renderQueue(["a", "b"]);
+    await act(async () => {
+      const start = startButtons()[0]!;
+      patchThread({ projection: makeQueue(["b"]) });
+      start.click();
+    });
+    expect(dispatchCommand).not.toHaveBeenCalled();
+  });
+
+  it("frees the queue shortcut when the message being edited leaves the queue", () => {
+    renderQueue(["a", "b"]);
+    const blocked = () => container.querySelector("[data-queue-shortcut-blocked]");
+    act(() =>
+      container.querySelector<HTMLButtonElement>('[aria-label="Edit queued message"]')!.click(),
+    );
+    expect(container.querySelector("textarea")).not.toBeNull();
+    expect(blocked()).not.toBeNull();
+    expect(container.querySelector("kbd")).toBeNull();
+
+    act(() => patchThread({ projection: makeQueue(["b"]) }));
+    expect(container.querySelector("textarea")).toBeNull();
+    expect(blocked()).toBeNull();
+    expect(container.querySelectorAll("kbd")).toHaveLength(1);
+  });
+
   it("keeps typing and editor switches made during a pending save", async () => {
     const first = Promise.withResolvers<{ sequence: number }>();
     const second = Promise.withResolvers<{ sequence: number }>();
@@ -153,33 +249,14 @@ describe("QueueTray", () => {
       .fn()
       .mockReturnValueOnce(first.promise)
       .mockReturnValueOnce(second.promise);
-    const runs = ["a", "b"].map((id, queuePosition) => ({
-      ...makeActiveRun("thread-1", id),
-      status: "queued" as const,
-      queuePosition,
-      userMessageId: id,
-    }));
-    const messages = runs.map(({ id }) => ({
-      id,
-      threadId: "thread-1",
-      runId: id,
-      nodeId: null,
-      createdBy: "user" as const,
-      creationSource: "web" as const,
-      role: "user" as const,
-      text: id,
-      attachments: [],
-      streaming: false,
-      createdAt: T0,
-      updatedAt: T0,
-    }));
     useCockpitStore.setState({
       dispatchCommand,
       activeThreadId: "thread-1",
       activeThread: {
         ...createInitialActiveThreadState(),
+        synchronized: true,
         threadId: "thread-1",
-        projection: { ...makeBaseProjection(), runs, messages },
+        projection: makeQueue(["a", "b"]),
       },
     });
     const textareaRef = createRef<HTMLTextAreaElement>();
@@ -275,6 +352,7 @@ describe("QueueTray", () => {
       activeThreadId: "thread-1",
       activeThread: {
         ...createInitialActiveThreadState(),
+        synchronized: true,
         threadId: "thread-1",
         projection,
       },
@@ -366,6 +444,7 @@ describe("QueueTray", () => {
       activeThreadId: "thread-1",
       activeThread: {
         ...createInitialActiveThreadState(),
+        synchronized: true,
         threadId: "thread-1",
         projection,
       },
@@ -497,6 +576,7 @@ describe("QueueTray", () => {
       activeThreadId: "thread-q-labels",
       activeThread: {
         ...createInitialActiveThreadState(),
+        synchronized: true,
         threadId: "thread-q-labels",
         projection,
       },
@@ -608,6 +688,7 @@ describe("QueueTray", () => {
       activeThreadId: "thread-pr-q",
       activeThread: {
         ...createInitialActiveThreadState(),
+        synchronized: true,
         threadId: "thread-pr-q",
         projection,
       },

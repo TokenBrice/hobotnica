@@ -531,6 +531,8 @@ function rootBackgroundTasks(shell: WireOrchestrationV2ThreadShell | undefined) 
 }
 
 const BACKGROUND_TASK_LIMIT = 5;
+/** A second Ctrl+Enter this soon after a submission is a double tap, not a request for the next message. */
+const QUEUE_SHORTCUT_COOLDOWN_MS = 500;
 
 function taskPriority(task: WireOrchestrationV2PendingBackgroundTask) {
   return task.needsUserAction ? 0 : task.awaited ? 1 : 2;
@@ -553,6 +555,14 @@ const BackgroundTaskDetails = memo(function BackgroundTaskDetails({
     <details className="border-b border-[var(--hairline-subtle)] px-3.5 py-1 text-2xs text-[var(--ink-secondary)]">
       <summary className="cursor-pointer hover:text-[var(--ink-primary)]">
         {t("Background tasks · {count}", { count: tasks.length })}
+        {tasks.some((task) => task.needsUserAction) ? (
+          <>
+            {" "}
+            <span className="ml-1 font-medium text-[var(--status-needs-you)]">
+              {t("Needs your input")}
+            </span>
+          </>
+        ) : null}
       </summary>
       <ul className="max-h-32 overflow-y-auto py-1">
         {visible.map((task) => {
@@ -606,8 +616,10 @@ const WaitingActivity = memo(function WaitingActivity({ threadId }: { readonly t
   const shellThread = useCockpitStore(
     useShallow((state) => {
       const shell = state.shell.threadsById[threadId];
+      const backgroundTasks = rootBackgroundTasks(shell);
       return {
-        hasBackgroundTasks: Boolean(rootBackgroundTasks(shell)?.length),
+        hasBackgroundTasks: Boolean(backgroundTasks?.length),
+        needsUserAction: backgroundTasks?.some((task) => task.needsUserAction) === true,
         blockedOnThreadWait: shell?.blockedOnThreadWait,
         activeSubagentCount: shell?.activeSubagentCount,
       };
@@ -615,6 +627,7 @@ const WaitingActivity = memo(function WaitingActivity({ threadId }: { readonly t
   );
   const fleetSummary = summarizeFleet(fleetAgents, childThreads);
   const activeAgents = fleetSummary.running + fleetSummary.queued + fleetSummary.needsYou;
+  if (shellThread.needsUserAction) return t("Waiting for input...");
   if (activeAgents === 0 && shellThread.hasBackgroundTasks)
     return t("Waiting on background tasks...");
   if (activeAgents === 0 && shellThread.blockedOnThreadWait !== true) {
@@ -1283,6 +1296,7 @@ export const Composer = memo(function Composer({
   const overdriveRailRef = useRef<HTMLSpanElement | null>(null);
   const barRef = useRef<HTMLDivElement | null>(null);
   const dragDepthRef = useRef(0);
+  const lastSubmitAtRef = useRef(Number.NEGATIVE_INFINITY);
   const composerId = useId();
   const menuId = `${composerId}-menu`;
   const recipientId = `${composerId}-recipient`;
@@ -1825,7 +1839,8 @@ export const Composer = memo(function Composer({
     });
   };
 
-  const triggerSubmit = async (intent: ComposerSendIntent) => {
+  /** `at` is on the `event.timeStamp` clock. */
+  const triggerSubmit = async (intent: ComposerSendIntent, at: number) => {
     if (
       resuming ||
       submitting ||
@@ -1853,7 +1868,10 @@ export const Composer = memo(function Composer({
       }
       setComposerError(null);
       // Any text after the command stays in the draft, to send under the new setting.
-      if (executeBuiltinSlash(builtin.command, builtin.remainder)) return;
+      if (executeBuiltinSlash(builtin.command, builtin.remainder)) {
+        lastSubmitAtRef.current = at;
+        return;
+      }
     }
 
     const liveState = useCockpitStore.getState();
@@ -1865,6 +1883,7 @@ export const Composer = memo(function Composer({
     }
 
     if (!beginDraftSubmission(draftKey)) return;
+    lastSubmitAtRef.current = at;
     setSubmitting(true);
     setComposerError(null);
     triggerHudImpulse(overdriveRailRef.current, "cyan", "rail");
@@ -1921,7 +1940,7 @@ export const Composer = memo(function Composer({
     }
   };
 
-  const sendQueueHead = async (textarea: HTMLTextAreaElement) => {
+  const sendQueueHead = async (textarea: HTMLTextAreaElement, at: number) => {
     const state = useCockpitStore.getState();
     if (
       threadId === null ||
@@ -1952,6 +1971,7 @@ export const Composer = memo(function Composer({
       return;
     const command = selectQueueHeadAction(state, projection);
     if (!command || !beginDraftSubmission(draftKey)) return;
+    lastSubmitAtRef.current = at;
     setSubmitting(true);
     setComposerError(null);
     try {
@@ -2010,20 +2030,23 @@ export const Composer = memo(function Composer({
 
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
+      // An Enter still held from another control, such as Quote in reply, must not send.
+      if (event.repeat) return;
       if (hasBlockingAttachments || hasBlockingDraftUploads(draftKey)) return;
       if (
         !hasDraftContent &&
         !event.altKey &&
         (event.ctrlKey ? !event.metaKey : IS_MAC && event.metaKey)
       ) {
-        if (!event.repeat) void sendQueueHead(event.currentTarget);
+        if (event.timeStamp - lastSubmitAtRef.current >= QUEUE_SHORTCUT_COOLDOWN_MS)
+          void sendQueueHead(event.currentTarget, event.timeStamp);
         return;
       }
       const intent = resolveComposerSendIntent({
         activeAction: hasActiveRun ? activeAction : null,
         ctrlOrMeta: event.ctrlKey || event.metaKey,
       });
-      void triggerSubmit(intent);
+      void triggerSubmit(intent, event.timeStamp);
     }
   };
 
@@ -2036,7 +2059,7 @@ export const Composer = memo(function Composer({
         storedDraft.text.trim() &&
         useCockpitStore.getState().draftsByThreadId[key] === storedDraft
       )
-        void triggerSubmit(intent);
+        void triggerSubmit(intent, performance.now());
     };
     return () => {
       submitAfterVoice.current = null;
@@ -2864,7 +2887,7 @@ export const Composer = memo(function Composer({
                         <button
                           type="button"
                           disabled={submitDisabled}
-                          onClick={() => void triggerSubmit(activeAction)}
+                          onClick={(event) => void triggerSubmit(activeAction, event.timeStamp)}
                           aria-label={t("{action} active run ({shortcut})", {
                             action: actionLabel,
                             shortcut: steerShortcutAria,
@@ -2903,7 +2926,7 @@ export const Composer = memo(function Composer({
                       <button
                         type="button"
                         disabled={submitDisabled}
-                        onClick={() => void triggerSubmit("queue")}
+                        onClick={(event) => void triggerSubmit("queue", event.timeStamp)}
                         aria-label={
                           activeAction === "queue"
                             ? t("Queue message (Enter or {shortcut})", {
@@ -2934,7 +2957,7 @@ export const Composer = memo(function Composer({
                   <button
                     type="button"
                     disabled={submitDisabled}
-                    onClick={() => void triggerSubmit("send")}
+                    onClick={(event) => void triggerSubmit("send", event.timeStamp)}
                     aria-label={t("Send message (Enter)")}
                     data-hud-cta="transmit"
                     className="hud-cta"
