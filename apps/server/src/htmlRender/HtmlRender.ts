@@ -49,7 +49,8 @@ const MAX_PAGE_BYTES = 25 * MIB;
 const HTML_FILE_EXTENSION = /\.html?$/i;
 // Like the image check, judge the bytes: a renamed .env or key does not start like a page.
 const HTML_DOCUMENT_START = /^\s*<(?:!doctype\s+html|html)[\s>]/i;
-const formatMib = (bytes: number) => `${(bytes / MIB).toFixed(1)} MiB`;
+// Round up so a size just over a limit never reads as the limit itself.
+const formatMib = (bytes: number) => `${(Math.ceil((bytes * 10) / MIB) / 10).toFixed(1)} MiB`;
 
 export class HtmlRenderFileError extends Schema.TaggedError<HtmlRenderFileError>()(
   "HtmlRenderFileError",
@@ -57,6 +58,15 @@ export class HtmlRenderFileError extends Schema.TaggedError<HtmlRenderFileError>
 ) {
   override get message(): string {
     return `${this.path} is not a readable HTML document. Pass an absolute path to a regular .html file that starts with <!doctype html> or <html>, or pass html instead.`;
+  }
+}
+
+export class HtmlRenderFileNotFoundError extends Schema.TaggedError<HtmlRenderFileNotFoundError>()(
+  "HtmlRenderFileNotFoundError",
+  { path: Schema.String, cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return `${this.path} does not exist. Write the file first or fix the path, or pass html instead.`;
   }
 }
 
@@ -197,6 +207,7 @@ export class HtmlRender extends Context.Service<
     ) => Effect.Effect<
       HtmlRenderReference,
       | HtmlRenderFileError
+      | HtmlRenderFileNotFoundError
       | HtmlRenderFileTooLargeError
       | HtmlRenderPrepareError
       | HtmlRenderStoreError
@@ -210,6 +221,7 @@ export class HtmlRender extends Context.Service<
     ) => Effect.Effect<
       HtmlPreview,
       | HtmlRenderFileError
+      | HtmlRenderFileNotFoundError
       | HtmlRenderFileTooLargeError
       | Exclude<HtmlRenderPrepareError, HtmlRenderImagesNotFoundError>
       | PreviewBrowser.PreviewBrowserInstallError
@@ -538,10 +550,18 @@ const make = Effect.gen(function* () {
       )
         return yield* denied;
     }
-    const realPath = yield* assertNotStockT3Home(filePath).pipe(
-      Effect.andThen(fileSystem.realPath(filePath)),
+    yield* assertNotStockT3Home(filePath).pipe(
       Effect.mapError((cause) => new HtmlRenderFileError({ path: filePath, cause })),
     );
+    const realPath = yield* fileSystem
+      .realPath(filePath)
+      .pipe(
+        Effect.mapError((cause) =>
+          cause.reason._tag === "NotFound"
+            ? new HtmlRenderFileNotFoundError({ path: filePath, cause })
+            : new HtmlRenderFileError({ path: filePath, cause }),
+        ),
+      );
     if (
       root !== null &&
       (!isWithinRoot(path, realPath, root) || (yield* worktreeExclusion)(realPath, root))

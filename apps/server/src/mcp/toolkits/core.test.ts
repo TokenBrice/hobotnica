@@ -612,12 +612,17 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
       htmlRenderFromToolItem({ toolName: "mcp__hobotnica__html_render", output: result.content }),
     ).toEqual(reference);
     // Restricted callers receive a workspace denial before the server looks up the file.
-    const byPath = (name: string, caller: McpInvocationContext.McpInvocationScope) =>
+    const missing = "/t3-missing-dir/revenue.html";
+    const pageError = (
+      name: string,
+      caller: McpInvocationContext.McpInvocationScope,
+      source: { path?: string; html?: string },
+    ) =>
       server
         .callTool({
           name,
           arguments: {
-            path: "/t3-missing-dir/revenue.html",
+            ...source,
             ...(name === "html_render" ? { title: "Revenue", height: 240 } : {}),
           },
         })
@@ -629,8 +634,20 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
         );
     const fullAccess = { ...scope, thread: { ...scope.thread!, threadId: fullAccessThreadId } };
     for (const name of ["html_preview", "html_render"]) {
-      expect(yield* byPath(name, scope), name).toContain("workspace");
-      expect(yield* byPath(name, fullAccess), name).toContain("not a readable HTML document");
+      expect(yield* pageError(name, scope, { path: missing }), name).toContain("workspace");
+      expect(yield* pageError(name, fullAccess, { path: missing }), name).toContain(
+        "does not exist",
+      );
+      for (const html of ["", "  "]) {
+        expect(yield* pageError(name, fullAccess, { path: missing, html }), name).toContain(
+          "does not exist",
+        );
+        expect(yield* pageError(name, fullAccess, { html }), name).toContain("exactly one of");
+      }
+      expect(
+        yield* pageError(name, fullAccess, { path: missing, html: "<p>Hi</p>" }),
+        name,
+      ).toContain("exactly one of");
     }
   }).pipe(
     Effect.provide(

@@ -14,12 +14,11 @@ import * as HtmlRender from "../../../htmlRender/HtmlRender.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
-const Html = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512_000)).annotate({
-  description: "Inline HTML.",
-});
+const Html = Schema.String.check(Schema.isMaxLength(512_000));
 
 const HtmlPath = Schema.String.annotate({
-  description: "Absolute .html path within your workspace unless full access.",
+  description:
+    "Absolute path to a full HTML document (.html) in your workspace unless full access.",
 });
 
 const PAGE_RULES = "Inline CSS/JS. Embeds absolute local image paths. Loads remote URLs as-is.";

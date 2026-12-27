@@ -1048,7 +1048,6 @@ describe("HtmlRender", () => {
       for (const file of [
         "page.html",
         "//attacker/share/page.html",
-        path.join(directory, "missing.html"),
         secret,
         hardLinked,
         renamed,
@@ -1067,6 +1066,7 @@ describe("HtmlRender", () => {
         .publish({ threadId, path: huge, title: "X", height: 200 })
         .pipe(Effect.flip);
       expect(tooLarge).toBeInstanceOf(HtmlRender.HtmlRenderFileTooLargeError);
+      expect(tooLarge.message).toBe(`${huge} is 25.1 MiB; a page must be at most 25.0 MiB.`);
     }).pipe(Effect.provide(layerTest)),
   );
 
@@ -1141,7 +1141,16 @@ describe("HtmlRender", () => {
           localImageRoot: Effect.succeed(workspace),
         });
       expect((yield* publish(local)).height).toBe(360);
-      for (const file of [foreign, nested]) {
+      const missing = path.join(workspace, "missing.html");
+      const fragment = path.join(workspace, "fragment.html");
+      yield* fs.writeFileString(fragment, "<p>fragment</p>");
+      const missingError = yield* publish(missing).pipe(Effect.flip);
+      expect(missingError).toBeInstanceOf(HtmlRender.HtmlRenderFileNotFoundError);
+      expect(missingError.message).toContain(`${missing} does not exist`);
+      expect(yield* publish(fragment).pipe(Effect.flip)).toBeInstanceOf(
+        HtmlRender.HtmlRenderFileError,
+      );
+      for (const file of [foreign, nested, path.join(outside, "missing.html")]) {
         expect(yield* publish(file).pipe(Effect.flip)).toBeInstanceOf(
           HtmlRender.HtmlRenderLocalImageAccessError,
         );

@@ -9,6 +9,7 @@ import { HtmlPreviewToolkit, HtmlRenderToolkit, type HtmlToolkit } from "./tools
 
 const INVALID_PAGE_ERRORS = new Set([
   "HtmlRenderFileError",
+  "HtmlRenderFileNotFoundError",
   "HtmlRenderFileTooLargeError",
   "HtmlRenderImagesNotFoundError",
   "HtmlRenderImageTooLargeError",
@@ -31,7 +32,9 @@ const pageSource = Effect.fn("HtmlToolkit.pageSource")(function* (input: {
   readonly html?: string | undefined;
   readonly path?: string | undefined;
 }) {
-  const { html, path } = input;
+  const { path } = input;
+  // Some callers fill the unused inline field with whitespace beside a path.
+  const html = input.html?.trim() ? input.html : undefined;
   const source =
     html !== undefined && path === undefined
       ? { html }
