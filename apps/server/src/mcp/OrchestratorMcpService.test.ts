@@ -684,8 +684,18 @@ describe("OrchestratorMcpService", () => {
                 ],
         });
       const layerService = layerOrchestratorWithDefaultMocks({
-        getThreadRecords: (threadId) =>
-          Effect.succeed(threadId === parentThreadId ? parentProjection() : childProjection()),
+        getThreadRecords: (threadId, fields, filter) => {
+          if (
+            threadId === childThreadId &&
+            fields.length === 1 &&
+            fields[0] === "runtimeRequests"
+          ) {
+            assert.deepEqual(filter?.runtimeRequestStatuses, ["pending"]);
+          }
+          return Effect.succeed(
+            threadId === parentThreadId ? parentProjection() : childProjection(),
+          );
+        },
         getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
         getProjectThreadRecords: () => Effect.succeed(childProjection()),
         waitForThread: () =>

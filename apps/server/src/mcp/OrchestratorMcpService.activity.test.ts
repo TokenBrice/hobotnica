@@ -1912,6 +1912,7 @@ it.each([false, true])(
       const cardWrites: string[] = [];
       const order: string[] = [];
       const cursors: number[] = [];
+      const cardReads: unknown[] = [];
       let sequence = 10;
       let card: { id: TurnItemId; status: "pending" | "saved" | "cancelled" } | undefined;
       const run = {
@@ -1934,9 +1935,12 @@ it.each([false, true])(
                   order.push(`cursor:${sequence}`);
                   return sequence;
                 }),
-              getThreadRecords: (_id, fields) =>
+              getThreadRecords: (_id, fields, filter) =>
                 Effect.sync(() => {
-                  if (fields.some((field) => field === "turnItems")) order.push("projection");
+                  if (fields.some((field) => field === "turnItems")) {
+                    order.push("projection");
+                    cardReads.push(filter);
+                  }
                   return makeThreadProjection({
                     thread,
                     runs: [run],
@@ -2035,6 +2039,9 @@ it.each([false, true])(
             : { status: "timed_out", note: SECRET_REQUEST_UNSAVED_NOTE.timed_out },
         );
         expect(cardWrites).toEqual(["pending", "cancelled"]);
+        for (const filter of cardReads) {
+          expect(filter).toMatchObject({ runIds: [run.id], turnItemRunIds: [run.id] });
+        }
       }).pipe(Effect.provide(Layer.merge(layer, TestClock.layer())));
     }).pipe(Effect.runPromise);
   },

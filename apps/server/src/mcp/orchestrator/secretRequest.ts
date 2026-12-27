@@ -148,6 +148,8 @@ export const makeRequestSecret = Effect.fnUntraced(function* (
     });
     const loadCard = threadManagement
       .getThreadRecords(threadId, ["runs", "turnItems"], {
+        runIds: [runId],
+        turnItemRunIds: [runId],
         turnItemTypes: ["secret_request"],
         messageRoles: [],
       })

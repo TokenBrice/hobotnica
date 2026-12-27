@@ -197,7 +197,7 @@ const decodeCursor = Schema.decodeUnknownEffect(cursorJson);
 const encodeCursor = Schema.encodeSync(cursorJson);
 
 export const layer = McpToolAccess.toLayer(ThreadToolkit, {
-  hobotnica_thread_search: McpToolAccess.reads((input) =>
+  hobotnica_thread_search: McpToolAccess.readsHistory((input) =>
     Effect.gen(function* () {
       const { caller, scope, threads } = yield* readCaller();
       const search = yield* ThreadSearch.ThreadSearch;

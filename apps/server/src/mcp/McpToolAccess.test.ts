@@ -428,6 +428,40 @@ it.effect("refuses a change when the calling thread cannot be read", () =>
   ),
 );
 
+it.effect("shares two history permits across tools so a burst leaves readers for Cockpit", () =>
+  Effect.gen(function* () {
+    let running = 0;
+    let mostRunning = 0;
+    const read = () =>
+      Effect.gen(function* () {
+        mostRunning = Math.max(mostRunning, ++running);
+        yield* Effect.yieldNow;
+        running--;
+        return { ran: "ran" };
+      });
+    const HistoryToolkit = Toolkit.make(Tool.make("list", probe), Tool.make("search", probe));
+    const built = yield* HistoryToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(
+          McpToolAccess.toLayer(HistoryToolkit, {
+            list: McpToolAccess.readsHistory(read),
+            search: McpToolAccess.readsHistory(read),
+          }),
+        ),
+      ),
+    );
+    yield* Effect.forEach(
+      ["list", "search", "list", "search", "list", "search"] as const,
+      (tool) => built.handle(tool, {}).pipe(Stream.unwrap, Stream.runDrain),
+      { concurrency: "unbounded", discard: true },
+    );
+    expect(mostRunning).toBe(2);
+  }).pipe(
+    Effect.provideService(McpInvocationContext.McpInvocationContext, fullAccessClient),
+    Effect.provide(Layer.mock(ThreadManagement.ThreadManagementService)({})),
+  ),
+);
+
 // Discovery hides these tools. The handler must refuse on its own if that ever changes.
 it.effect.each(["reads_as_caller", "acts_as_caller"] as const)(
   "%s refuses an outside client behind discovery",

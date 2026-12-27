@@ -337,7 +337,7 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
     const childThreadId = task.childThreadId;
     if (childThreadId === null || decodeDelegatedTaskRow(task)._tag === "Settled") return true;
     const child = yield* projectionStore
-      .getThreadRecords(childThreadId, ["runtimeRequests"])
+      .getThreadRecords(childThreadId, ["runtimeRequests"], { runtimeRequestStatuses: ["pending"] })
       .pipe(
         Effect.mapError(
           (cause) => new OrchestratorProjectionError({ threadId: childThreadId, cause }),

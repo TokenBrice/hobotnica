@@ -69,8 +69,12 @@ const handlers = {
     }),
   ),
   request_secret: McpToolAccess.actsAsCaller(withOrchestrator((service) => service.requestSecret)),
-  hobotnica_thread_list: McpToolAccess.reads(withOrchestrator((service) => service.listThreads)),
-  hobotnica_thread_read: McpToolAccess.reads(withOrchestrator((service) => service.readThread)),
+  hobotnica_thread_list: McpToolAccess.readsHistory(
+    withOrchestrator((service) => service.listThreads),
+  ),
+  hobotnica_thread_read: McpToolAccess.readsHistory(
+    withOrchestrator((service) => service.readThread),
+  ),
   hobotnica_thread_update: McpToolAccess.writesThreads(
     (input) => [input.threadId],
     withOrchestrator((service) => service.updateThread),
