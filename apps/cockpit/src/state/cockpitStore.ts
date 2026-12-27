@@ -30,6 +30,7 @@ import {
 } from "./voiceBridge.ts";
 import { checkpoint } from "./threadReading.ts";
 import { CockpitRpcClient } from "../wire/rpcClient.ts";
+import { assertRequestsSynchronized } from "./approvalResolution.ts";
 import { deriveAttentionInbox } from "./attentionInbox.ts";
 import { triggerClaudeVillePortraitRefresh } from "./claudevillePortraitRefresh.ts";
 import { buildMessageDispatch, newClientId } from "./cockpitHelpers.ts";
@@ -112,6 +113,7 @@ import type {
   InspectedChildTarget,
 } from "./store/types.ts";
 import { createUiSlice } from "./store/uiSlice.ts";
+import { createWarmRootCache } from "./store/warmRootCache.ts";
 import { applyNeuralTapeFrame } from "./neuralTape.ts";
 import { applyHudIntensity, clearRootThemeTokens, syncServerTheme } from "./themeSync.ts";
 import {
@@ -343,6 +345,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
     });
 
     const rootStreams = new Map<string, ThreadStreamController>();
+    const warmRoots = createWarmRootCache();
     const allocateRootGeneration = (generation: number) =>
       (rootGeneration = Math.max(rootGeneration + 1, generation));
     const newRoot = (id: PaneId): ActiveThreadState => ({
@@ -452,6 +455,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       shellStream.dispose();
       cancelShellRecovery?.();
       for (const stream of rootStreams.values()) stream.stream.dispose();
+      warmRoots.clear();
       inspectedThreadStream.stream.dispose();
       telemetryStream.dispose();
       uiCommandsStream.dispose();
@@ -474,6 +478,17 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
 
     const readShellCursor = (shell: ShellState) =>
       shellCursor?.base === shell.cursor ? shellCursor.sequence : shell.cursor;
+
+    /** Drops warm roots whose shell row was deleted or disappeared between `before` and now. */
+    const evictDeletedWarmRoots = (before: ShellState) => {
+      const { threadsById, archivedThreadsById } = get().shell;
+      warmRoots.evict((id) => {
+        const row = threadsById[id] ?? archivedThreadsById[id];
+        return row === undefined
+          ? id in before.threadsById || id in before.archivedThreadsById
+          : row.deletedAt !== null;
+      });
+    };
 
     const syncShellDerived = (shell: ShellState) => {
       indexChildNeedsYouCounts(shell.threadsById);
@@ -623,6 +638,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         shellCursor = null;
         const before = get().shell;
         set((state) => syncShellDerived(applyShellHttpSnapshot(state.shell, response)));
+        evictDeletedWarmRoots(before);
         const { projectsById } = get().shell;
         forgetRemovedProjects(
           before,
@@ -722,6 +738,10 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
             ...recoveredPatch,
           };
         });
+        for (const item of frames) {
+          if (item.kind === "thread.removed") warmRoots.evict((id) => id === item.threadId);
+        }
+        evictDeletedWarmRoots(shellBeforeFrames);
         forgetRemovedProjects(shellBeforeFrames, removedProjectIds);
         if (frames.some((item) => item.kind === "snapshot-required")) {
           shellReadyForLaunch = false;
@@ -938,6 +958,9 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
     /** A removed project takes its threads: drop the filter, selection, drafts and subagent caches naming them. */
     function forgetRemovedProjects(before: ShellState, projectIds: ReadonlySet<string>): void {
       if (projectIds.size === 0) return;
+      const evictWarmRoots = () =>
+        warmRoots.evict((_id, projection) => projectIds.has(projection.thread.projectId));
+      evictWarmRoots();
       const state = get();
       if (state.selectedProjectFilterId !== null && projectIds.has(state.selectedProjectFilterId)) {
         set({ selectedProjectFilterId: null });
@@ -984,6 +1007,8 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         threadIds.has(state.workspace.replacement.threadId)
       )
         get().dismissReplacement();
+      // Leaving the project's open threads above just cached them.
+      evictWarmRoots();
       for (const threadId of threadIds) {
         if (
           Object.hasOwn(state.draftsByThreadId, threadId) ||
@@ -1069,8 +1094,10 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         captureAttentionReturnPoint("synapse");
       }
       const switchingRootThread = previousThreadId !== threadId;
+      const released: ActiveThreadState[] = [];
       for (const [id, stream] of rootStreams) {
         if (!workspace.order.includes(id)) {
+          released.push(stream.withResumeCursor(rootSession(before, id)));
           stream.stream.dispose();
           rootStreams.delete(id);
           outputs.releaseWorktreeSetup(id);
@@ -1089,7 +1116,13 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           !switchingRootThread &&
           (current.unavailable || current.error !== null);
         const fresh = id === null || current.threadId !== id || retry;
-        let next = fresh ? newRoot(id) : current;
+        const warm =
+          id !== null && current.threadId !== id
+            ? warmRoots.take(id, allocateRootGeneration(1))
+            : null;
+        // A supplied snapshot is newer than anything cached.
+        const useWarm = warm !== null && !(snapshot && id === threadId);
+        let next = useWarm ? warm : fresh ? newRoot(id) : current;
         if (id !== null) {
           const stream = streamFor(id);
           if (fresh) {
@@ -1103,6 +1136,8 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         if (id === threadId) activeThread = next;
         else if (id !== null) rootThreadsById[id] = next;
       }
+      // Retained only now, so a full cache cannot evict the root being restored.
+      for (const session of released) warmRoots.retain(session);
       if (switchingRootThread) {
         pendingFocus = null;
         leaveInspectedChild();
@@ -1786,6 +1821,12 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       },
 
       dispatchCommand: async (command) => {
+        if (
+          command.type === "runtime-request.respond" ||
+          command.type === "thread.user-input.dismiss"
+        ) {
+          assertRequestsSynchronized(get(), command.threadId);
+        }
         const epoch = runtime.epoch;
         const result = await ensureRpcClient().dispatchCommandWithRetry(command);
         if (command.type === "thread.delete" && !command.onlyIfUnused && epoch === runtime.epoch) {
@@ -1808,6 +1849,7 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
           }
           get().clearThreadDraft(command.threadId);
           get().closePane(command.threadId);
+          warmRoots.evict((id) => id === command.threadId);
           evictThreadSubagentsFor([command.threadId]);
         }
         return result;

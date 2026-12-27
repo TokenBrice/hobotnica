@@ -10,9 +10,11 @@ import { describe, expect, it } from "vite-plus/test";
 import { sourceText } from "../i18n/index.ts";
 import type { AttentionInboxRow } from "./attentionInbox.ts";
 import type { ChildPendingOperatorAction } from "./shellReducer.ts";
+import { createInitialActiveThreadState } from "./threadSync.ts";
 import { makeThreadShell } from "../testUtils/cockpitFixtures.ts";
 import {
   APPROVAL_KIND_LABEL,
+  assertRequestsSynchronized,
   buildApprovalSignature,
   confirmsReview,
   deriveRuntimeRequestTurnItemId,
@@ -20,6 +22,7 @@ import {
   formatAttentionActionKindLabel,
   formatTrayCardKindLabel,
   indexApprovalItems,
+  isAwaitingRequestSync,
   isSafeInlineApproval,
   isCheckCurrent,
   matchesReviewedTarget,
@@ -490,5 +493,26 @@ describe("approvalResolution", () => {
     expect(formatTrayCardKindLabel("paused")).toBe("Paused");
     expect(formatAttentionActionKindLabel("approval", sourceText)).toBe("APPROVAL");
     expect(formatAttentionActionKindLabel(null, sourceText)).toBe("MORE");
+  });
+});
+
+describe("requests of a warm thread", () => {
+  it("holds answers only for the thread that is still catching up", () => {
+    const thread = (threadId: string, warming: boolean) => ({
+      ...createInitialActiveThreadState(),
+      threadId,
+      ...(warming ? { warming } : {}),
+    });
+    const state = {
+      activeThread: thread("active", true),
+      rootThreadsById: { warm: thread("warm", true), reconnecting: thread("reconnecting", false) },
+    };
+    expect(
+      ["active", "warm", "reconnecting", "not-open"].filter((id) =>
+        isAwaitingRequestSync(state, id),
+      ),
+    ).toEqual(["active", "warm"]);
+    expect(() => assertRequestsSynchronized(state, "warm")).toThrow("still syncing");
+    expect(() => assertRequestsSynchronized(state, "reconnecting")).not.toThrow();
   });
 });

@@ -29,6 +29,11 @@ export interface ActiveThreadState {
   readonly snapshotGeneration: number;
   readonly lastSequence: number | null;
   readonly synchronized: boolean;
+  /**
+   * The projection came from the warm cache and has not caught up yet, so requests it shows as
+   * pending may already be answered. Cleared by the next `synchronized` frame.
+   */
+  readonly warming?: boolean;
   readonly projection: WireOrchestrationV2ThreadProjection | null;
   readonly historyCursor: string | null;
   readonly hasMoreHistory: boolean;
@@ -372,7 +377,8 @@ export function applyThreadStreamItem(
 
   if (state.error === INVALID_THREAD_IDS && item.kind !== "snapshot") return state;
   if (item.kind === "synchronized") {
-    return { ...state, synchronized: true, error: null };
+    const { warming: _warming, ...caughtUp } = state;
+    return { ...caughtUp, synchronized: true, error: null };
   }
 
   if (item.kind === "run-ledger") {

@@ -341,6 +341,11 @@ export function createThreadStreamController(ctx: StoreContext, slot: ThreadSlot
   return {
     stream,
     fold,
+    /** `state` with its exact resume point, which cursor-only frames advance without publishing. */
+    withResumeCursor: (state: ActiveThreadState): ActiveThreadState => ({
+      ...state,
+      lastSequence: readCursor(state),
+    }),
     subscribe,
     loadOlderHistory,
     expandDeferredWork,

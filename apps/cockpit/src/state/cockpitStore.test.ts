@@ -37,6 +37,7 @@ import {
   makeActiveRun,
   makeLocalTurnItems,
   makeMemoryStorage,
+  makeNamedProject,
   makeProjection,
   makeProvider,
   makeSubagentSummary,
@@ -616,6 +617,180 @@ describe("cockpitStore", () => {
     expect(store.getState().workspace.order).toEqual(["b", "c"]);
     store.getState().reset();
     expect(store.getState().rootThreadsById).toEqual({});
+  });
+
+  describe("warm roots", () => {
+    const topic = "orchestration.subscribeThread";
+    const setup = async () => {
+      const harness = makeStoreHarness();
+      const store = harness.createStore();
+      const ws = await harness.initialize(store);
+      const send = (socket: FakeWebSocket, id: string, values: ReadonlyArray<object>) =>
+        socket.receiveJson({
+          _tag: "Chunk",
+          requestId: socket.findRequests(topic).findLast((r) => r.payload.threadId === id)!.id,
+          values,
+        });
+      const open = (id: string, sequence: number, projectId = "proj-1") => {
+        store.getState().selectThread(id);
+        const projection = makeCommandProjection(id);
+        send(ws, id, [
+          {
+            kind: "snapshot",
+            snapshotSequence: sequence,
+            projection: { ...projection, thread: { ...projection.thread, projectId } },
+          },
+          { kind: "synchronized" },
+        ]);
+      };
+      const shell = (values: ReadonlyArray<object>) =>
+        ws.receiveJson({
+          _tag: "Chunk",
+          requestId: ws.findRequests("orchestration.subscribeShell").at(-1)!.id,
+          values,
+        });
+      const lastSubscription = (socket = ws) => socket.findRequests(topic).at(-1)!.payload;
+      return { ...harness, store, ws, send, open, shell, lastSubscription };
+    };
+
+    it("paints a released root at once and resumes it from its exact cursor", async () => {
+      const { store, ws, send, open, lastSubscription } = await setup();
+      open("a", 10);
+      // Advances the cursor without publishing state.
+      send(ws, "a", [{ kind: "event", sequence: 14, event: { type: "future.event" } }]);
+      const { projection, snapshotGeneration } = store.getState().activeThread;
+      open("b", 20);
+      const requests = ws.findRequests(topic).length;
+
+      store.getState().selectThread("a");
+      const warm = store.getState().activeThread;
+      expect(warm.projection).toBe(projection);
+      expect(warm).toMatchObject({ synchronized: false, warming: true, lastSequence: 14 });
+      expect(warm.snapshotGeneration).toBeGreaterThan(snapshotGeneration);
+      expect(ws.findRequests(topic)).toHaveLength(requests + 1);
+      expect(lastSubscription()).toMatchObject({ threadId: "a", afterSequence: 14 });
+
+      send(ws, "a", [{ kind: "synchronized" }]);
+      expect(store.getState().activeThread.synchronized).toBe(true);
+      expect(store.getState().activeThread).not.toHaveProperty("warming");
+      store.getState().reset();
+    });
+
+    it("restores the oldest root of a full cache", async () => {
+      const { store, open, lastSubscription } = await setup();
+      for (const [index, id] of ["a", "b", "c", "d"].entries()) open(id, index + 10);
+      store.getState().selectThread("a");
+      expect(lastSubscription()).toMatchObject({ threadId: "a", afterSequence: 10 });
+      store.getState().reset();
+    });
+
+    it("refuses to answer pending requests until the warm root catches up", async () => {
+      const { store, ws, send, open } = await setup();
+      open("a", 10);
+      open("b", 20);
+      store.getState().selectThread("a");
+      const respond = {
+        type: "runtime-request.respond",
+        commandId: "cmd-respond",
+        threadId: "a",
+        requestId: "req-1",
+        decision: "accept",
+      } as const;
+      const refusal = "This thread is still syncing. Try again in a moment.";
+      await expect(store.getState().dispatchCommand(respond)).rejects.toThrow(refusal);
+      await expect(
+        store.getState().dispatchCommand({
+          type: "thread.user-input.dismiss",
+          commandId: "cmd-dismiss",
+          threadId: "a",
+          requestId: "req-1",
+        }),
+      ).rejects.toThrow(refusal);
+      await expect(
+        store.getState().answerSecretRequest({
+          threadId: "a",
+          turnItemId: "secret-1",
+          answer: { type: "decline" },
+        }),
+      ).rejects.toThrow(refusal);
+      const commands = () => ws.findRequests("orchestration.dispatchCommand");
+      expect(commands()).toHaveLength(0);
+      expect(ws.findRequests("secrets.answerRequest")).toHaveLength(0);
+
+      // Replayed frames alone do not prove the projection is current.
+      send(ws, "a", [{ kind: "event", sequence: 12, event: { type: "future.event" } }]);
+      await expect(store.getState().dispatchCommand(respond)).rejects.toThrow(refusal);
+
+      send(ws, "a", [{ kind: "synchronized" }]);
+      const accepted = store.getState().dispatchCommand(respond);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(commands()).toHaveLength(1);
+      ws.receiveJson({
+        _tag: "Exit",
+        requestId: commands()[0]!.id,
+        exit: { _tag: "Success", value: { sequence: 13 } },
+      });
+      await accepted;
+      store.getState().reset();
+    });
+
+    it("forgets warm roots that are deleted, lose their project, or outlive the connection", async () => {
+      const { store, ws, open, shell, lastSubscription, sockets } = await setup();
+      const expectCold = (id: string) => {
+        store.getState().selectThread(id);
+        expect(store.getState().activeThread.projection).toBeNull();
+        expect(lastSubscription(sockets.at(-1))).not.toHaveProperty("afterSequence");
+      };
+      const snapshot = (snapshotSequence: number, ids: ReadonlyArray<string>) => ({
+        kind: "snapshot",
+        snapshot: {
+          schemaVersion: 2,
+          snapshotSequence,
+          projects: [makeNamedProject("proj-1", "One"), makeNamedProject("proj-2", "Two")],
+          threads: ids.map((id) => makeThreadShell(id)),
+          archivedThreads: [],
+        },
+      });
+      shell([snapshot(1, ["a", "b", "c", "home"]), { kind: "synchronized" }]);
+
+      open("a", 10);
+      open("home", 11);
+      shell([{ kind: "thread.removed", threadId: "a", location: "active", sequence: 12 }]);
+      expectCold("a");
+
+      open("b", 13);
+      open("home", 14);
+      shell([snapshot(15, ["c", "home"])]);
+      expectCold("b");
+
+      open("c", 16, "proj-2");
+      open("home", 17);
+      shell([{ kind: "project.removed", projectId: "proj-2", sequence: 18 }]);
+      expectCold("c");
+
+      open("d", 19);
+      const deleting = store.getState().dispatchCommand({
+        type: "thread.delete",
+        commandId: "cmd-delete",
+        threadId: "d",
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      ws.receiveJson({
+        _tag: "Exit",
+        requestId: ws.findRequests("orchestration.dispatchCommand").at(-1)!.id,
+        exit: { _tag: "Success", value: { sequence: 20 } },
+      });
+      await deleting;
+      expectCold("d");
+
+      open("e", 21);
+      open("home", 22);
+      ws.dropConnection();
+      await vi.advanceTimersByTimeAsync(250);
+      sockets.at(-1)!.open();
+      expectCold("e");
+      store.getState().reset();
+    });
   });
 
   it("does not apply history pages from a closed session to the same reopened root", async () => {

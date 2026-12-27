@@ -1,5 +1,6 @@
 import type { WireServerDrainState } from "@hobotnica/contracts/cockpitWireTypes";
 
+import { assertRequestsSynchronized } from "../approvalResolution.ts";
 import { forward, type StoreContext } from "./context.ts";
 import { withDrainState } from "./storeHelpers.ts";
 import type { CockpitStoreState } from "./types.ts";
@@ -63,7 +64,10 @@ export function createRpcActions(ctx: StoreContext): Pick<CockpitStoreState, Rpc
     getPullRequestChecks: forward(ctx, "pullRequests.checks"),
     runPullRequestAction: forward(ctx, "pullRequests.runAction"),
     cancelWorktreeSetup: (threadId) => call("orchestration.worktreeSetup.cancel", { threadId }),
-    answerSecretRequest: forward(ctx, "secrets.answerRequest"),
+    answerSecretRequest: async (input) => {
+      assertRequestsSynchronized(ctx.get(), input.threadId);
+      return call("secrets.answerRequest", input);
+    },
     deletePendingAttachment: (attachmentId) => call("attachments.delete", { attachmentId }),
     mintMarkdownMediaUrls: forward(ctx, "assets.createMarkdownMediaUrls"),
     mintAssetUrl: forward(ctx, "assets.createUrl"),

@@ -11,7 +11,9 @@ import type {
 } from "@hobotnica/contracts/cockpitWireTypes";
 import type { Translator } from "../i18n/index.ts";
 import type { AttentionInboxRow } from "./attentionInbox.ts";
+import { rootSession } from "./chatWorkspace.ts";
 import { isLiveShellThread, type ChildPendingOperatorAction } from "./shellReducer.ts";
+import type { CockpitStoreState } from "./store/types.ts";
 import type { ApprovalStrikeCandidate } from "./triageBlastRadius.ts";
 
 // Only plain command and file requests may be answered inline from the palette; everything else goes to Triage.
@@ -61,6 +63,27 @@ const approvalItemsByProjection = new WeakMap<
   WireOrchestrationV2ThreadProjection,
   ReadonlyMap<string, WireOrchestrationV2ApprovalRequestTurnItem>
 >();
+
+/**
+ * Whether `threadId` shows a cached projection that has not caught up. Its pending requests may
+ * already be answered, so approval controls stay disabled until the thread synchronizes.
+ */
+export function isAwaitingRequestSync(
+  state: Pick<CockpitStoreState, "activeThread" | "rootThreadsById">,
+  threadId: string,
+): boolean {
+  return rootSession(state, threadId).warming === true;
+}
+
+/** Refuses an answer to a pending request while its thread is still catching up. */
+export function assertRequestsSynchronized(
+  state: Pick<CockpitStoreState, "activeThread" | "rootThreadsById">,
+  threadId: string,
+): void {
+  if (isAwaitingRequestSync(state, threadId)) {
+    throw new Error("This thread is still syncing. Try again in a moment.");
+  }
+}
 
 export function approvalItemKey(threadId: string, requestId: string): string {
   return `${threadId}\n${requestId}`;
