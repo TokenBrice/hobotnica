@@ -931,6 +931,9 @@ export function* makeClaudeSessionState(
     >;
   }>({ userTurns: new Map(), reports: new Map() });
   const backgroundedSubagentTaskIds = yield* Ref.make<ReadonlySet<string>>(new Set());
+  // By launch: Claude Code stops these subagents' tasks when they end, even after a later move
+  // to the background.
+  const foregroundLaunchedSubagentTaskIds = new Set<string>();
   // Nested subagent completions notify their owner and never wake the root.
   const nestedSubagentTaskIds = yield* Ref.make<ReadonlySet<string>>(new Set());
   // Empty roster levels can precede notifications; retain tasks for wake attribution.
@@ -1030,6 +1033,7 @@ export function* makeClaudeSessionState(
     wakeBuffers,
     wakeReportsByNativeThread,
     backgroundedSubagentTaskIds,
+    foregroundLaunchedSubagentTaskIds,
     nestedSubagentTaskIds,
     lastKnownOpaqueTasks,
     toolUseIdsByTaskId,

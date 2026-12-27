@@ -2,7 +2,10 @@ import type { ClaudeSessionContext, ClaudeOps } from "./ClaudeAdapterV2.session.
 import * as Effect from "effect/Effect";
 import type { ClaudeLiveQueryContext } from "./ClaudeAdapterV2.types.ts";
 import * as Ref from "effect/Ref";
-import { CLAUDE_GOAL_DEFERRING_TASK_TYPES } from "./ClaudeAdapterV2.background.ts";
+import {
+  CLAUDE_GOAL_DEFERRING_TASK_TYPES,
+  isClaudeNonSubagentTask,
+} from "./ClaudeAdapterV2.background.ts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Option from "effect/Option";
 import {
@@ -85,6 +88,7 @@ export function makeClaudeQuery(ctx: ClaudeSessionContext) {
     resultLedgerUsage,
     resultsReportingNewContextWindow,
     activeTurn,
+    foregroundLaunchedSubagentTaskIds,
     sessionScope,
   } = ctx.state;
   const { input } = ctx;
@@ -565,6 +569,16 @@ export function makeClaudeQuery(ctx: ClaudeSessionContext) {
               message.uuid !== undefined
             ) {
               context.emittedMessageUuids.add(message.uuid);
+            }
+            // Tracked as frames arrive: handling can hold a start back, or replay an old one.
+            if (message.type === "system" && message.subtype === "task_started") {
+              if (message.is_backgrounded === false && !isClaudeNonSubagentTask(message)) {
+                foregroundLaunchedSubagentTaskIds.add(message.task_id);
+              } else {
+                foregroundLaunchedSubagentTaskIds.delete(message.task_id);
+              }
+            } else if (message.type === "system" && message.subtype === "task_notification") {
+              foregroundLaunchedSubagentTaskIds.delete(message.task_id);
             }
             if (message.type === "system" && message.subtype === "init" && !context.receivedInit) {
               firstInit = true;

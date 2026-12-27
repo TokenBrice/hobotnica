@@ -360,6 +360,149 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       }).pipe(provideAdapterTestServices),
   );
 
+  it.effect("marks a running task awaited while the session is stuck on another message", () =>
+    Effect.gen(function* () {
+      const stuck = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const harness = yield* makeWakeHarnessWithOptions({
+        onSessionInit: () =>
+          Deferred.succeed(stuck, undefined).pipe(Effect.andThen(Deferred.await(release))),
+      });
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-claude-busy-wait"),
+          text: "Run the tests in the background.",
+          attachments: [],
+        }),
+      );
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "system",
+          subtype: "background_tasks_changed",
+          tasks: [{ task_id: WAKE_TASK_ID, task_type: "local_bash", description: "Run tests" }],
+          uuid: "00000000-0000-4000-8000-000000000311",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      yield* Queue.offer(harness.sdkMessages, wakeTurnInit);
+      yield* Deferred.await(stuck);
+
+      const wait = (taskIds: ReadonlyArray<string>) =>
+        harness.runtime.awaitBackgroundTasks!({
+          providerThread: harness.providerThread,
+          taskIds,
+          awaited: true,
+        });
+      const awaitedIds = () =>
+        (
+          providerThreadRosterEvents(harness.events).at(-1)?.providerThread
+            .pendingBackgroundTasks ?? []
+        ).flatMap((task) => (task.awaited === true ? [task.taskId] : []));
+      assert.deepStrictEqual(yield* wait([WAKE_TASK_ID]), { matched: [WAKE_TASK_ID] });
+      assert.deepStrictEqual(awaitedIds(), []);
+      // An ID the session has not listed waits for its answer.
+      const unlisted = yield* wait(["not-listed"]).pipe(
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      assert.isUndefined(unlisted.pollUnsafe());
+
+      yield* Deferred.succeed(release, undefined);
+      assert.deepStrictEqual(yield* Fiber.join(unlisted), { matched: [] });
+      yield* harness.until(() => awaitedIds().includes(WAKE_TASK_ID));
+    }).pipe(provideAdapterTestServices),
+  );
+
+  it.effect("does not match a wait on a task that stops with its foreground subagent", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-claude-foreground-owned-wait"),
+          text: "Run tests in subagents.",
+          attachments: [],
+        }),
+      );
+      const agentStarted = (taskId: string, toolUseId: string, isBackgrounded: boolean) =>
+        claudeSdkFrame({
+          type: "system",
+          subtype: "task_started",
+          task_id: taskId,
+          tool_use_id: toolUseId,
+          description: taskId,
+          subagent_type: "general-purpose",
+          task_type: "local_agent",
+          is_backgrounded: isBackgrounded,
+          uuid: `start-${toolUseId}`,
+          session_id: WAKE_NATIVE_SESSION,
+        });
+      const shell = (taskId: string, parentTaskId?: string) => ({
+        task_id: taskId,
+        task_type: "local_bash",
+        description: taskId,
+        ...(parentTaskId === undefined ? {} : { parent_task_id: parentTaskId }),
+      });
+      yield* harness.offerAndWait(agentStarted("foreground-agent", "toolu_foreground", false));
+      yield* harness.offerAndWait(agentStarted("background-agent", "toolu_background", true));
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "system",
+          subtype: "background_tasks_changed",
+          tasks: [
+            shell("root-shell"),
+            shell("background-owned", "background-agent"),
+            shell("foreground-owned", "foreground-agent"),
+          ],
+          uuid: "00000000-0000-4000-8000-000000000321",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      const wait = (taskIds: ReadonlyArray<string>, needsUserAction = false) =>
+        harness.runtime.awaitBackgroundTasks!({
+          providerThread: harness.providerThread,
+          taskIds,
+          awaited: true,
+          needsUserAction,
+        });
+      assert.deepStrictEqual(yield* wait(["root-shell", "background-owned", "foreground-owned"]), {
+        matched: ["root-shell", "background-owned"],
+      });
+      const refused = { matched: [], unmatchedKind: "foreground_subagent" as const };
+      // The mark stays, for a moved subagent that waits on the user after the main run ended.
+      assert.deepStrictEqual(yield* wait(["foreground-owned"], true), refused);
+      yield* harness.until(
+        () =>
+          providerThreadRosterEvents(harness.events)
+            .at(-1)
+            ?.providerThread.pendingBackgroundTasks?.some(
+              (task) => task.taskId === "foreground-owned" && task.needsUserAction === true,
+            ) === true,
+      );
+      // A steer moves the subagent to the background, but its tasks still stop with it.
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "system",
+          subtype: "task_updated",
+          task_id: "foreground-agent",
+          patch: { is_backgrounded: true },
+          uuid: "00000000-0000-4000-8000-000000000322",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      assert.deepStrictEqual(yield* wait(["foreground-owned"]), refused);
+      // A resumed subagent runs in the background, so its tasks outlive its turn.
+      yield* harness.offerAndWait(agentStarted("foreground-agent", "toolu_resume", true));
+      assert.deepStrictEqual(yield* wait(["foreground-owned"]), {
+        matched: ["foreground-owned"],
+      });
+    }).pipe(provideAdapterTestServices),
+  );
+
   it.effect("holds only the background tasks the agent marks awaited, until they end", () =>
     Effect.gen(function* () {
       const harness = yield* makeWakeHarness;

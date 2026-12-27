@@ -134,6 +134,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           sdkMessageLock,
           subagentStopOutcomes,
           pendingRuntimeRequests,
+          foregroundLaunchedSubagentTaskIds,
+          sessionScope,
         } = ctx.state;
 
         registerOps(makeClaudeTaskOutput(ctx));
@@ -401,24 +403,35 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             }
             yield* ctx.ops.applySessionTitle(live.query, live.nativeThreadId, title);
           }),
-          awaitBackgroundTasks: Effect.fn("ClaudeAdapterV2.awaitBackgroundTasks")(
-            function* ({ providerThread, taskIds, awaited, needsUserAction }) {
-              const nativeThreadId = providerThread.nativeThreadRef?.nativeId;
-              if (nativeThreadId == null) return { matched: [] };
+          awaitBackgroundTasks: Effect.fn("ClaudeAdapterV2.awaitBackgroundTasks")(function* ({
+            providerThread,
+            taskIds,
+            awaited,
+            needsUserAction,
+          }) {
+            const nativeThreadId = providerThread.nativeThreadRef?.nativeId;
+            if (nativeThreadId == null) return { matched: [] };
+            const readTasks = Effect.gen(function* () {
               const roster = ctx.ops.rosterForNativeThread(
                 yield* Ref.get(pendingBackgroundTasksByNativeThread),
                 nativeThreadId,
               );
-              const matched = [...new Set(taskIds)].filter((taskId) => roster.has(taskId));
-              if (matched.length === 0) return { matched };
+              return {
+                roster,
+                matched: [...new Set(taskIds)].filter((taskId) => roster.has(taskId)),
+              };
+            });
+            const markTasks = Effect.gen(function* () {
+              const tasks = yield* readTasks;
+              if (tasks.matched.length === 0) return tasks;
               for (const [ref, mark] of [
                 [awaitedBackgroundTasksByNativeThread, awaited],
                 [userActionBackgroundTasksByNativeThread, awaited && needsUserAction === true],
               ] as const) {
                 if (mark) {
-                  yield* ctx.ops.addTaskIdsToNativeThreadSet(ref, nativeThreadId, matched);
+                  yield* ctx.ops.addTaskIdsToNativeThreadSet(ref, nativeThreadId, tasks.matched);
                 } else {
-                  for (const taskId of matched) {
+                  for (const taskId of tasks.matched) {
                     yield* ctx.ops.clearTaskIdFromNativeThreadSet(ref, nativeThreadId, taskId);
                   }
                 }
@@ -428,10 +441,29 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 nativeThreadId,
                 active?.nativeThreadId === nativeThreadId ? active : null,
               );
-              return { matched };
-            },
-            (effect) => sdkMessageLock.withPermits(1)(effect),
-          ),
+              return tasks;
+            }).pipe(sdkMessageLock.withPermits(1));
+
+            const known = yield* readTasks;
+            // A busy session holds the lock past the caller's timeout. Tasks already on the roster need
+            // no answer from it: their mark is queued now, ahead of the message that ends this turn.
+            // Any other ID has to wait for the queued messages, which may list it.
+            const allKnown = taskIds.every((taskId) => known.roster.has(taskId));
+            if (allKnown) {
+              yield* markTasks.pipe(Effect.forkIn(sessionScope, { startImmediately: true }));
+            }
+            const { roster, matched } = allKnown ? known : yield* markTasks;
+            if (!awaited || matched.length === 0) return { matched };
+            // Marked above like any other, so a wait that needs the user shows once the main run ends.
+            // But these tasks stop when their subagent ends its turn, so they cannot wake it.
+            const wakes = matched.filter((taskId) => {
+              const owner = roster.get(taskId)?.parentTaskId;
+              return owner === undefined || !foregroundLaunchedSubagentTaskIds.has(owner);
+            });
+            return wakes.length > 0
+              ? { matched: wakes }
+              : { matched: wakes, unmatchedKind: "foreground_subagent" as const };
+          }),
           interruptTurn: ctx.ops.interruptTurn,
           stopSubagent: Effect.fn("ClaudeAdapterV2.stopSubagent")(function* (input) {
             const existing = yield* Ref.get(queryContext);

@@ -1068,6 +1068,25 @@ it("an unmatched background wait says Workflow IDs already keep the thread worki
   expect(error.message).toContain("Workflow");
 });
 
+it("a failed background wait says nothing was recorded and asks for another call", () => {
+  const error = new ThreadManagementService.ThreadManagementBackgroundWaitError({
+    threadId: ThreadId.make("thread:thread-management:background-wait"),
+    reason: "failed",
+  });
+  expect(error.message).toContain("recorded nothing");
+  expect(error.message).toContain("again with the same input before you end your turn");
+});
+
+it("an unmatched background wait explains tasks that stop with their foreground subagent", () => {
+  const error = new ThreadManagementService.ThreadManagementBackgroundWaitError({
+    threadId: ThreadId.make("thread:thread-management:background-wait"),
+    reason: "unmatched",
+    unmatchedKind: "foreground_subagent",
+  });
+  expect(error.message).toContain("cannot wake you");
+  expect(error.message).not.toContain("None of these IDs");
+});
+
 it.effect.each([
   { status: "completed" as const, followUp: "none", settles: true },
   { status: "failed" as const, followUp: "none", settles: false },
