@@ -134,6 +134,7 @@ interface ServerTab {
   readonly cdp: CDPSession;
   readonly createdAt: number;
   usedAt: number;
+  activeRequests: number;
   lastSnapshot: {
     readonly console: ReadonlySet<PreviewAutomationConsoleEntry>;
     readonly network: ReadonlyMap<PreviewAutomationNetworkEntry, number>;
@@ -684,6 +685,7 @@ const make = Effect.gen(function* () {
       cdp,
       createdAt: Date.now(),
       usedAt: Date.now(),
+      activeRequests: 0,
       lastSnapshot: null,
       snippetRevisions: new WeakMap(),
       popup: null,
@@ -1184,7 +1186,11 @@ const make = Effect.gen(function* () {
   const idleAgentTabs = () => {
     const cutoff = Date.now() - AGENT_TAB_IDLE_MS;
     return [...tabs.values()].filter(
-      (tab) => tab.control.agentId !== null && !reclaimingTabs.has(tab) && tab.usedAt < cutoff,
+      (tab) =>
+        tab.control.agentId !== null &&
+        tab.activeRequests === 0 &&
+        !reclaimingTabs.has(tab) &&
+        tab.usedAt < cutoff,
     );
   };
 
@@ -2034,9 +2040,14 @@ const make = Effect.gen(function* () {
     try {
       return await runOperation(request, performance.now() + request.timeoutMs, (tab) => {
         target = tab;
+        tab.activeRequests++;
+        tab.usedAt = Date.now();
       });
     } finally {
-      if (target) target.usedAt = Date.now();
+      if (target) {
+        target.activeRequests--;
+        target.usedAt = Date.now();
+      }
     }
   };
 

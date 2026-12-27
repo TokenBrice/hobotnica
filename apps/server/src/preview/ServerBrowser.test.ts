@@ -2033,6 +2033,56 @@ it.effect("failed session and browser launches release capacity, as does closing
   ).pipe(Effect.provide(layer)),
 );
 
+it.effect("an action makes its tab current immediately and protects it throughout a sweep", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const now = vi.spyOn(Date, "now").mockReturnValue(0);
+      yield* Effect.addFinalizer(() => Effect.sync(() => now.mockRestore()));
+      const { broker, tabId } = yield* ready;
+      now.mockReturnValue(1_000);
+      yield* broker.invoke({
+        scope,
+        operation: "open",
+        input: { reuseExistingTab: false, open: false },
+      });
+      const started = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      Object.assign(contexts[0]!.page, {
+        mouse: {
+          click: async () => {
+            started.resolve();
+            await finish.promise;
+          },
+        },
+      });
+      now.mockReturnValue(31 * 60_000);
+      const action = yield* broker
+        .invoke({
+          scope,
+          tabId,
+          operation: "click",
+          input: { x: 10, y: 20 },
+          timeoutMs: 120_000,
+        })
+        .pipe(Effect.forkChild);
+      yield* Effect.promise(() => started.promise);
+      const current = yield* broker.invoke<PreviewAutomationStatus>({
+        scope: asSession("observer"),
+        operation: "status",
+        input: {},
+      });
+      expect(current.tabId).toBe(tabId);
+      now.mockReturnValue(62 * 60_000);
+      yield* TestClock.adjust("1 minute");
+      expect(contexts[0]!.page.isClosed()).toBe(false);
+      finish.resolve();
+      yield* Fiber.join(action);
+      yield* TestClock.adjust("1 minute");
+      expect(contexts[0]!.page.isClosed()).toBe(false);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
 it.effect("the idle sweep closes untouched sibling tabs after the idle limit", () =>
   Effect.scoped(
     Effect.gen(function* () {
