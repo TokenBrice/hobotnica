@@ -605,6 +605,10 @@ export interface ClaudeOps {
     nativeThreadId: string,
     activeContext: ActiveClaudeTurnContext | null,
   ) => Effect.Effect<void>;
+  readonly awaitCommandsMovedForSteer: (
+    nativeThreadId: string,
+    activeContext: ActiveClaudeTurnContext | null,
+  ) => Effect.Effect<boolean>;
   readonly applyBackgroundTaskRosterMessage: (input: {
     readonly nativeThreadId: string;
     readonly message: SDKMessage;

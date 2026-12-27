@@ -180,7 +180,7 @@ export interface ActiveClaudeTurnContext {
   readonly steerUuids: Set<string>;
   // Scheduled moves by tool use id; completing one's deferred skips its grace period.
   readonly steerBackgroundMoves: Map<string, Deferred.Deferred<void>>;
-  /** Calls Hobotnica asked Claude to move for a steer; the agent was waiting on their results. */
+  /** Calls Hobotnica asked Claude to move for a steer, until their tasks are marked awaited. */
   readonly movedForSteer: Set<string>;
   // Top-level tool uses without a result yet, in arrival order, keyed to their assistant message id.
   readonly unresolvedToolUseBatches: Map<string, string>;

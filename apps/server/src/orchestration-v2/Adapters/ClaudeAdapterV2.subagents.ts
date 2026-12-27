@@ -1598,6 +1598,7 @@ export function makeClaudeSubagentBackgrounding(ctx: ClaudeSessionContext) {
     interruptedTurns,
     sessionSubagentsByTaskId,
     backgroundedSubagentTaskIds,
+    sdkMessageLock,
     sessionScope,
   } = ctx.state;
 
@@ -1660,6 +1661,19 @@ export function makeClaudeSubagentBackgrounding(ctx: ClaudeSessionContext) {
         context.movedForSteer.add(toolUseId);
         const moved = yield* live.query.backgroundTasks(toolUseId);
         if (!moved) context.movedForSteer.delete(toolUseId);
+        // Without `is_backgrounded`, a launch joins the roster before the move, so no frame need follow.
+        if (context.movedForSteer.has(toolUseId)) {
+          yield* sdkMessageLock.withPermits(1)(
+            Effect.gen(function* () {
+              if (yield* ctx.ops.awaitCommandsMovedForSteer(context.nativeThreadId, context)) {
+                yield* ctx.ops.emitRosterUpdate(
+                  context.nativeThreadId,
+                  (yield* Ref.get(activeTurn)) === context ? context : null,
+                );
+              }
+            }),
+          );
+        }
         if (moved && isForeground()) yield* onMoved;
         return moved;
       });

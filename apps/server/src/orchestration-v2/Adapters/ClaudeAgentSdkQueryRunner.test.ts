@@ -303,10 +303,14 @@ it.effect("resumes a session whose history exceeds the status-probe output limit
   }).pipe(Effect.provide(Layer.merge(realQueryRunner, NodeServices.layer))),
 );
 
-/** Opens a saved session for resume without a CLI; `workerReads` counts full-history reads. */
+/**
+ * Opens a saved session for resume without a CLI; `workerReads` counts full-history reads and
+ * `received` holds what the SDK pulls for each of `prompts`.
+ */
 const resumeSavedSession = Effect.fn("resumeSavedSession")(function* (input: {
   readonly entries: ReadonlyArray<unknown>;
   readonly resumeSessionAt?: string;
+  readonly prompts?: ReadonlyArray<string>;
 }) {
   const fileSystem = yield* FileSystem.FileSystem;
   const configDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "claude-tail-resume-" });
@@ -329,6 +333,7 @@ const resumeSavedSession = Effect.fn("resumeSavedSession")(function* (input: {
     }),
   ).pipe(Layer.provide(NodeServices.layer));
   const { mcpServers: _mcpServers, ...options } = resumedMcpQueryInput.options;
+  const received: Array<unknown> = [];
   yield* Effect.gen(function* () {
     const runner = yield* ClaudeAgentSdkQueryRunner;
     const session = yield* runner.open({
@@ -342,6 +347,18 @@ const resumeSavedSession = Effect.fn("resumeSavedSession")(function* (input: {
       },
     });
     yield* Effect.addFinalizer(() => session.close.pipe(Effect.orDie));
+    const prompt = querySpy.mock.calls.at(-1)?.[0].prompt;
+    if (prompt === undefined || typeof prompt === "string") return;
+    const pulled = prompt[Symbol.asyncIterator]();
+    for (const text of input.prompts ?? []) {
+      yield* session.offer({
+        type: "user",
+        message: { role: "user", content: [{ type: "text", text }] },
+        parent_tool_use_id: null,
+      });
+      const next = yield* Effect.promise(() => pulled.next());
+      if (next.done !== true) received.push(next.value.message.content);
+    }
   }).pipe(
     Effect.provide(
       layerQueryRunner.pipe(
@@ -358,6 +375,7 @@ const resumeSavedSession = Effect.fn("resumeSavedSession")(function* (input: {
     workerReads,
     resumeSessionAt: opened?.resumeSessionAt,
     retriesInterruptedTurn: opened?.env?.CLAUDE_CODE_RESUME_INTERRUPTED_TURN === "1",
+    ...(input.prompts === undefined ? {} : { received }),
   };
 });
 
@@ -428,6 +446,84 @@ it.effect("resumes before a steer Claude absorbed into the stopped turn", () =>
       resumeSessionAt: historyId(2),
       retriesInterruptedTurn: true,
     });
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("sends the steers a resume rewinds past again, once and with their files", () =>
+  Effect.gen(function* () {
+    const queued = (uuid: string, parentUuid: string, prompt: unknown) => {
+      const { message: _message, ...row } = historyEntry(uuid, parentUuid, { role: "user" });
+      return { ...row, type: "attachment", attachment: { type: "queued_command", prompt } };
+    };
+    const image = {
+      type: "image",
+      source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgo=" },
+    };
+    const text = (value: string) => ({ type: "text", text: value });
+    const steered = [
+      ...oldHistory,
+      historyEntry(historyId(3), historyId(2), {
+        role: "assistant",
+        content: [{ type: "tool_use", id: "toolu-done", name: "Bash", input: { command: "ls" } }],
+      }),
+      historyEntry(historyId(4), historyId(3), {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: "toolu-done", content: "Saved" }],
+      }),
+      queued(historyId(5), historyId(4), "Use the staging database."),
+      queued(historyId(6), historyId(5), [image, text("Match this layout.")]),
+    ];
+    const stop = historyEntry(historyId(7), historyId(6), {
+      role: "user",
+      content: [text("[Request interrupted by user]")],
+    });
+    const prompts = ["Continue from where you left off.", "Next question"];
+
+    const resumed = yield* resumeSavedSession({ entries: [...steered, stop], prompts });
+    assert.deepEqual(resumed, {
+      workerReads: 0,
+      resumeSessionAt: historyId(4),
+      retriesInterruptedTurn: true,
+      received: [
+        [
+          text("Use the staging database."),
+          image,
+          text("Match this layout."),
+          text("Continue from where you left off."),
+        ],
+        [text("Next question")],
+      ],
+    });
+
+    // Without an abort Claude resumes with the steers still in its history.
+    const kept = yield* resumeSavedSession({ entries: steered, prompts });
+    assert.isUndefined(kept.resumeSessionAt);
+    assert.deepEqual(
+      kept.received,
+      prompts.map((prompt) => [text(prompt)]),
+    );
+
+    // The first resume already carried them, so stopping and resuming again adds nothing.
+    const again = yield* resumeSavedSession({
+      entries: [
+        ...steered,
+        stop,
+        historyEntry(historyId(8), historyId(4), {
+          role: "user",
+          content: resumed.received?.[0],
+        }),
+        historyEntry(historyId(9), historyId(8), {
+          role: "user",
+          content: [text("[Request interrupted by user]")],
+        }),
+      ],
+      prompts,
+    });
+    assert.equal(again.resumeSessionAt, historyId(8));
+    assert.deepEqual(
+      again.received,
+      prompts.map((prompt) => [text(prompt)]),
+    );
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 

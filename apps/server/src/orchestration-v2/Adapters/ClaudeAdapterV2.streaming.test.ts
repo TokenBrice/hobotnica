@@ -98,14 +98,14 @@ const toolUseFrame = (
     },
   });
 
-const shellStarted = (taskId: string, toolUseId: string, isBackgrounded: boolean) =>
+const shellStarted = (taskId: string, toolUseId: string, isBackgrounded?: boolean) =>
   claudeSdkFrame({
     type: "system",
     subtype: "task_started",
     task_id: taskId,
     tool_use_id: toolUseId,
     description: taskId,
-    is_backgrounded: isBackgrounded,
+    ...(isBackgrounded === undefined ? {} : { is_backgrounded: isBackgrounded }),
     task_type: "local_bash",
     uuid: `started-${taskId}`,
     session_id: WAKE_NATIVE_SESSION,
@@ -514,6 +514,88 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       });
       yield* harness.offerAndWait(tasksChanged([server, build, logs]));
       yield* harness.until(() => roster().length === 3);
+      assert.deepEqual(awaited(), []);
+    }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+
+  const buildTask = { task_id: "build", task_type: "local_bash", description: "Build" };
+  const buildListed = claudeSdkFrame({
+    type: "system",
+    subtype: "background_tasks_changed",
+    tasks: [buildTask],
+    uuid: "roster-build",
+    session_id: WAKE_NATIVE_SESSION,
+  });
+  it.effect.each([
+    {
+      name: "the roster lists the command before its foreground launch",
+      beforeSteer: [],
+      afterRequest: [buildListed, shellStarted("build", "toolu-build", false)],
+    },
+    {
+      name: "the roster lists the command before an unlabelled launch",
+      beforeSteer: [],
+      afterRequest: [buildListed, shellStarted("build", "toolu-build")],
+    },
+    {
+      name: "the roster lists the command after a foreground launch",
+      beforeSteer: [shellStarted("build", "toolu-build", false)],
+      afterRequest: [buildListed],
+    },
+    {
+      name: "the roster lists the command after an unlabelled launch",
+      beforeSteer: [shellStarted("build", "toolu-build")],
+      afterRequest: [buildListed],
+    },
+    {
+      name: "only Claude's answer follows an unlabelled launch",
+      beforeSteer: [shellStarted("build", "toolu-build")],
+      afterRequest: [],
+    },
+  ])("waits once for a moved command when $name", ({ beforeSteer, afterRequest }) =>
+    Effect.gen(function* () {
+      const asked = yield* Deferred.make<void>();
+      const answer = yield* Deferred.make<boolean>();
+      const harness = yield* makeWakeHarnessWithOptions({
+        backgroundTasks: () =>
+          Deferred.succeed(asked, undefined).pipe(Effect.andThen(Deferred.await(answer))),
+      });
+      const roster = () =>
+        providerThreadRosterEvents(harness.events).at(-1)?.providerThread.pendingBackgroundTasks ??
+        [];
+      const awaited = () => roster().flatMap((task) => (task.awaited === true ? task.taskId : []));
+      const { steer } = yield* startSteerableTurn(harness, "Run the build.");
+      yield* harness.offerAndWait(
+        toolUseFrame("msg-build", "toolu-build", "Bash", { command: "vp run build" }),
+      );
+      for (const frame of beforeSteer) yield* harness.offerAndWait(frame);
+      yield* steer("What is 30 plus 14?");
+      yield* Deferred.await(asked);
+      assert.deepEqual(awaited(), []);
+      for (const frame of afterRequest) yield* harness.offerAndWait(frame);
+      if (afterRequest.length === 0) yield* Deferred.succeed(answer, true);
+      yield* harness.until(() => awaited().length === 1);
+      assert.deepEqual(awaited(), ["build"]);
+
+      // The agent can stop waiting; neither the answer nor a later frame marks the command again.
+      yield* harness.runtime.awaitBackgroundTasks!({
+        providerThread: harness.providerThread,
+        taskIds: ["build"],
+        awaited: false,
+      });
+      yield* Deferred.succeed(answer, true);
+      yield* TestClock.adjust(0);
+      yield* harness.offerAndWait(shellStarted("build", "toolu-build"));
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "system",
+          subtype: "background_tasks_changed",
+          tasks: [buildTask, { task_id: "logs", task_type: "local_bash", description: "Logs" }],
+          uuid: "roster-build-logs",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      yield* harness.until(() => roster().length === 2);
       assert.deepEqual(awaited(), []);
     }).pipe(Effect.scoped, provideAdapterTestServices),
   );

@@ -630,6 +630,32 @@ export function makeClaudeRosterFrames(ctx: ClaudeSessionContext) {
     };
   };
 
+  // The agent was waiting on a command a steer moved, so its thread keeps waiting. The roster entry
+  // and its tool call can become known in either order. Each mark is used once, so a later roster
+  // cannot undo the agent's own choice to stop waiting.
+  const awaitCommandsMovedForSteer = Effect.fnUntraced(function* (
+    nativeThreadId: string,
+    activeContext: ActiveClaudeTurnContext | null,
+  ) {
+    const movedForSteer = activeContext?.movedForSteer;
+    if (movedForSteer === undefined || movedForSteer.size === 0) return false;
+    const roster = ctx.ops.rosterForNativeThread(
+      yield* Ref.get(pendingBackgroundTasksByNativeThread),
+      nativeThreadId,
+    );
+    const taskIds = [...roster.values()].flatMap((task) =>
+      task.nativeItemId !== undefined && movedForSteer.delete(task.nativeItemId)
+        ? [task.taskId]
+        : [],
+    );
+    yield* ctx.ops.addTaskIdsToNativeThreadSet(
+      awaitedBackgroundTasksByNativeThread,
+      nativeThreadId,
+      taskIds,
+    );
+    return taskIds.length > 0;
+  });
+
   const applyBackgroundTaskRosterMessage = Effect.fnUntraced(function* (input: {
     readonly nativeThreadId: string;
     readonly message: SDKMessage;
@@ -677,19 +703,7 @@ export function makeClaudeRosterFrames(ctx: ClaudeSessionContext) {
         }
       }
       yield* ctx.ops.replacePendingBackgroundTasks(input.nativeThreadId, nextTasks);
-      // The agent was waiting on a command a steer moved, so its thread keeps waiting.
-      const movedForSteer = input.activeContext?.movedForSteer;
-      yield* ctx.ops.addTaskIdsToNativeThreadSet(
-        awaitedBackgroundTasksByNativeThread,
-        input.nativeThreadId,
-        nextTasks.flatMap((task) =>
-          task.nativeItemId !== undefined &&
-          movedForSteer?.has(task.nativeItemId) === true &&
-          !current.has(task.taskId)
-            ? [task.taskId]
-            : [],
-        ),
-      );
+      yield* awaitCommandsMovedForSteer(input.nativeThreadId, input.activeContext);
       rosterChanged = true;
     } else if (message.type === "system" && message.subtype === "task_started") {
       if (!isClaudeNonSubagentTask(message)) {
@@ -707,7 +721,14 @@ export function makeClaudeRosterFrames(ctx: ClaudeSessionContext) {
           return updated;
         });
       }
-      if (message.is_backgrounded === false) {
+      // A roster can list a moved command before this frame names its tool call.
+      if (
+        message.is_backgrounded === false &&
+        !(yield* ctx.ops.hasPendingBackgroundTaskOnNativeThread(
+          input.nativeThreadId,
+          message.task_id,
+        ))
+      ) {
         return false;
       }
       yield* ctx.ops.upsertPendingBackgroundTask(input.nativeThreadId, {
@@ -725,6 +746,7 @@ export function makeClaudeRosterFrames(ctx: ClaudeSessionContext) {
           toolUseId,
         }),
       });
+      yield* awaitCommandsMovedForSteer(input.nativeThreadId, input.activeContext);
       rosterChanged = true;
     } else if (message.type === "system" && message.subtype === "task_notification") {
       yield* ctx.ops.endClaudeMonitorTasks((taskId) => taskId === message.task_id);
@@ -754,8 +776,12 @@ export function makeClaudeRosterFrames(ctx: ClaudeSessionContext) {
     return true;
   });
 
-  return { emitRosterUpdate, applyBackgroundTaskRosterMessage } satisfies Pick<
+  return {
+    emitRosterUpdate,
+    awaitCommandsMovedForSteer,
+    applyBackgroundTaskRosterMessage,
+  } satisfies Pick<
     ClaudeOps,
-    "emitRosterUpdate" | "applyBackgroundTaskRosterMessage"
+    "emitRosterUpdate" | "awaitCommandsMovedForSteer" | "applyBackgroundTaskRosterMessage"
   >;
 }

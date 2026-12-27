@@ -468,6 +468,13 @@ export interface ClaudeHistoryMessage {
   readonly message: { readonly content: unknown; readonly model?: unknown };
 }
 
+type ClaudeUserContentBlock = Exclude<SDKUserMessage["message"]["content"], string>[number];
+
+const claudeUserContentBlocks = (
+  content: SDKUserMessage["message"]["content"],
+): ReadonlyArray<ClaudeUserContentBlock> =>
+  typeof content === "string" ? [{ type: "text", text: content }] : content;
+
 // The placeholder reply the CLI records for a failed request.
 export function claudeHistoryEndsOnFailedRequest(
   messages: ReadonlyArray<ClaudeHistoryMessage>,
@@ -534,6 +541,19 @@ export function claudeResumeSessionAt(
 ): string | undefined {
   const end = claudeMessagesToResume(messages);
   return end === messages.length ? undefined : messages[end - 1]?.uuid;
+}
+
+/** The steers a resume at `claudeResumeSessionAt` leaves behind, so the next prompt must carry them. */
+function claudeSteersPastResume(
+  messages: ReadonlyArray<ClaudeHistoryMessage>,
+): Array<ClaudeUserContentBlock> {
+  const end = claudeMessagesToResume(messages);
+  if (end === 0) return [];
+  return messages.slice(end).flatMap((message) => {
+    if (message.isQueuedCommand !== true) return [];
+    // Claude saved the blocks it was sent, so files and images come back unchanged.
+    return claudeUserContentBlocks(message.message.content as SDKUserMessage["message"]["content"]);
+  });
 }
 
 const claudeConfigDirOf = (
@@ -766,6 +786,7 @@ export const layerQueryRunner: Layer.Layer<
         readonly beforeYield: Effect.Effect<boolean> | undefined;
       }>();
       let descendants: ReturnType<typeof trackDescendants> | undefined;
+      let steersToRestore: ReadonlyArray<ClaudeUserContentBlock> = [];
       // Pull one prompt at a time so a check never runs ahead of the SDK's next request.
       const prompt = yield* Stream.fromEffectRepeat(Queue.take(promptQueue)).pipe(
         Stream.filterEffect(({ beforeYield }) =>
@@ -779,7 +800,12 @@ export const layerQueryRunner: Layer.Layer<
                 ),
               ),
         ),
-        Stream.map(({ message }) => message),
+        Stream.map(({ message }) => {
+          if (steersToRestore.length === 0) return message;
+          const content = [...steersToRestore, ...claudeUserContentBlocks(message.message.content)];
+          steersToRestore = [];
+          return { ...message, message: { ...message.message, content } };
+        }),
         Stream.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause) ? Stream.empty : Stream.failCause(cause),
         ),
@@ -798,6 +824,7 @@ export const layerQueryRunner: Layer.Layer<
         });
         endsOnFailedRequest = claudeHistoryEndsOnFailedRequest(history);
         resumeSessionAt = claudeResumeSessionAt(history) ?? resumeSessionAt;
+        steersToRestore = claudeSteersPastResume(history);
       }
       const queryOptions = {
         ...sdkOptions,
