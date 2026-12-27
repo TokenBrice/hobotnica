@@ -72,7 +72,9 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
         if (!readBeforeClose) {
           for (const output of outputs) {
             const error = yield* Effect.flip(Stream.runDrain(output));
-            expect(error.reason.cause).toMatchObject({ message: "Child process scope closed" });
+            expect(error.reason.cause).toMatchObject({
+              message: "The scope of the command was closed before its output was read",
+            });
           }
         }
       }
@@ -143,7 +145,9 @@ for (const { order, reading } of [
           child.getOutputFd(3),
         ]) {
           const error = yield* Effect.flip(Stream.runDrain(output));
-          expect(error.reason.cause).toMatchObject({ message: "Child process scope closed" });
+          expect(error.reason.cause).toMatchObject({
+            message: "The scope of the command was closed before its output was read",
+          });
         }
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );

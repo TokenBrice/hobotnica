@@ -1,3 +1,4 @@
+import * as NodeChildProcess from "node:child_process";
 import * as NodeEvents from "node:events";
 import * as NodeStream from "node:stream";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -3469,48 +3470,52 @@ describe("CodexAdapterV2 post-settle continuation", () => {
 });
 
 describe("CodexAdapterV2 app-server process", () => {
-  it.effect("reaps the shared scope once, after the app-server exits", () => {
-    const events: Array<string> = [];
-    const factoryLayer = layerAppServerClientFactoryWithSpawn(() => {
-      const child = spawnCodexTestChild(new NodeStream.PassThrough(), new NodeStream.PassThrough());
-      child.once("exit", () => events.push("exit"));
-      return child;
-    }).pipe(
-      Layer.provide(
-        Layer.succeed(ProviderEventLoggers.ProviderEventLoggers, {
-          native: undefined,
-          canonical: undefined,
-        }),
-      ),
-      Layer.provide(NodeServices.layer),
-    );
-    return Effect.gen(function* () {
-      const factory = yield* CodexAppServerClientFactory;
-      yield* Effect.scoped(
-        factory.open({
-          instanceId: CODEX_DEFAULT_INSTANCE_ID,
-          threadId: ThreadId.make("thread-codex-scope"),
-          providerSessionId: ProviderSessionId.make("session-codex-scope"),
-          runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
-          settings: DEFAULT_CODEX_SETTINGS,
-          environment: {},
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "reaps the shared scope once, after the app-server exits",
+    () => {
+      const events: Array<string> = [];
+      // A real process: the spawner does not signal a child whose process group does not exist.
+      const factoryLayer = layerAppServerClientFactoryWithSpawn((_command, _args, options) => {
+        const child = NodeChildProcess.spawn("/bin/cat", [], options);
+        child.once("exit", () => events.push("exit"));
+        return child;
+      }).pipe(
+        Layer.provide(
+          Layer.succeed(ProviderEventLoggers.ProviderEventLoggers, {
+            native: undefined,
+            canonical: undefined,
+          }),
+        ),
+        Layer.provide(NodeServices.layer),
+      );
+      return Effect.gen(function* () {
+        const factory = yield* CodexAppServerClientFactory;
+        yield* Effect.scoped(
+          factory.open({
+            instanceId: CODEX_DEFAULT_INSTANCE_ID,
+            threadId: ThreadId.make("thread-codex-scope"),
+            providerSessionId: ProviderSessionId.make("session-codex-scope"),
+            runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+            settings: DEFAULT_CODEX_SETTINGS,
+            environment: {},
+          }),
+        );
+        assert.deepStrictEqual(events, ["exit", "hobotnica-codex-test.scope"]);
+      }).pipe(
+        Effect.provide(factoryLayer),
+        Effect.provideService(AgentScope, {
+          ...AgentScope.defaultValue(),
+          wrap: ({ command, args, shared }) =>
+            Effect.succeed({
+              command,
+              args,
+              unit: shared ? "hobotnica-codex-test.scope" : undefined,
+            }),
+          stop: (unit) => Effect.sync(() => void events.push(unit)),
         }),
       );
-      assert.deepStrictEqual(events, ["exit", "hobotnica-codex-test.scope"]);
-    }).pipe(
-      Effect.provide(factoryLayer),
-      Effect.provideService(AgentScope, {
-        ...AgentScope.defaultValue(),
-        wrap: ({ command, args, shared }) =>
-          Effect.succeed({
-            command,
-            args,
-            unit: shared ? "hobotnica-codex-test.scope" : undefined,
-          }),
-        stop: (unit) => Effect.sync(() => void events.push(unit)),
-      }),
-    );
-  });
+    },
+  );
 
   it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     "stops an app-server that ignores SIGTERM within its kill deadline",

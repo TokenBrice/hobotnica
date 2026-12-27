@@ -59,6 +59,10 @@ const makeHandle = (options: {
   ChildProcessSpawner.makeHandle({
     pid: ChildProcessSpawner.ProcessId(1),
     exitCode: options.exitCode ?? Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+    exitStatus: Effect.map(
+      options.exitCode ?? Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+      (code) => ({ _tag: "Exited" as const, code }),
+    ),
     isRunning: Effect.succeed(false),
     kill: () => Effect.void,
     unref: Effect.succeed(Effect.void),
@@ -799,6 +803,7 @@ it.effect("refuses the restart guard without exact service ownership", () =>
         return ChildProcessSpawner.makeHandle({
           pid: ChildProcessSpawner.ProcessId(1),
           exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+          exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(0) }),
           isRunning: Effect.succeed(false),
           kill: () => Effect.void,
           unref: Effect.succeed(Effect.void),
@@ -918,6 +923,7 @@ it.live(
           ChildProcessSpawner.makeHandle({
             pid: ChildProcessSpawner.ProcessId(1),
             exitCode,
+            exitStatus: Effect.map(exitCode, (code) => ({ _tag: "Exited" as const, code })),
             isRunning: Effect.succeed(false),
             kill: () => Effect.void,
             unref: Effect.succeed(Effect.void),

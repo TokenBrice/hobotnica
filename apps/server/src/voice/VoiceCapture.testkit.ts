@@ -52,6 +52,10 @@ export const makeRecorder = Effect.fn("VoiceTest.makeRecorder")(function* (
           ? Effect.succeed(false)
           : Effect.map(Deferred.isDone(exited), (done) => !done),
         exitCode: listing ? Effect.succeed(ChildProcessSpawner.ExitCode(0)) : exitCode,
+        exitStatus: Effect.map(
+          listing ? Effect.succeed(ChildProcessSpawner.ExitCode(0)) : exitCode,
+          (code) => ({ _tag: "Exited" as const, code }),
+        ),
         stdout: listing
           ? options.slowDevices
             ? Stream.never

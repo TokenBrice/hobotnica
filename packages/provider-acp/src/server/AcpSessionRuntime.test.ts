@@ -67,6 +67,10 @@ const makePeer = Effect.fnUntraced(function* (
       return ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(123),
         exitCode: Deferred.await(exited),
+        exitStatus: Effect.map(Deferred.await(exited), (code) => ({
+          _tag: "Exited" as const,
+          code,
+        })),
         isRunning: Effect.succeed(true),
         kill: () => Deferred.succeed(killed, undefined).pipe(Effect.asVoid),
         unref: Effect.succeed(Effect.void),
@@ -606,6 +610,7 @@ it.effect("redacts literal instance secrets from a crashed agent's stderr", () =
         ChildProcessSpawner.makeHandle({
           pid: ChildProcessSpawner.ProcessId(124),
           exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
+          exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(1) }),
           isRunning: Effect.succeed(false),
           kill: () => Effect.void,
           unref: Effect.succeed(Effect.void),
@@ -644,6 +649,7 @@ it.effect("logs each redacted stderr line once the line is complete", () =>
         ChildProcessSpawner.makeHandle({
           pid: ChildProcessSpawner.ProcessId(125),
           exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
+          exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(1) }),
           isRunning: Effect.succeed(false),
           kill: () => Effect.void,
           unref: Effect.succeed(Effect.void),
@@ -689,6 +695,7 @@ it.effect("persists no stderr lines for a runtime without literal secrets", () =
         ChildProcessSpawner.makeHandle({
           pid: ChildProcessSpawner.ProcessId(126),
           exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
+          exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(1) }),
           isRunning: Effect.succeed(false),
           kill: () => Effect.void,
           unref: Effect.succeed(Effect.void),
@@ -729,6 +736,7 @@ it.effect("drops an oversized stderr line through its newline and its unterminat
         ChildProcessSpawner.makeHandle({
           pid: ChildProcessSpawner.ProcessId(127),
           exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
+          exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(1) }),
           isRunning: Effect.succeed(false),
           kill: () => Effect.void,
           unref: Effect.succeed(Effect.void),
@@ -769,6 +777,7 @@ it.effect("drains stderr for the exit error when the stderr logger dies", () =>
         ChildProcessSpawner.makeHandle({
           pid: ChildProcessSpawner.ProcessId(128),
           exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
+          exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(1) }),
           isRunning: Effect.succeed(false),
           kill: () => Effect.void,
           unref: Effect.succeed(Effect.void),

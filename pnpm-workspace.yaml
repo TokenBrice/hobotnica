@@ -10,11 +10,11 @@ allowBuilds:
   utf-8-validate: false
 
 catalog:
-  "@effect/graphql-generator": 4.1.5
-  "@effect/openapi-generator": 4.1.5
-  "@effect/platform-node": 4.1.5
-  "@effect/platform-node-shared": 4.1.5
-  "@effect/vitest": 4.1.5
+  "@effect/graphql-generator": 4.2.0
+  "@effect/openapi-generator": 4.2.0
+  "@effect/platform-node": 4.2.0
+  "@effect/platform-node-shared": 4.2.2
+  "@effect/vitest": 4.2.0
   "@pierre/highlights": 0.5.2
   "@tailwindcss/node": 4.3.5
   "@tailwindcss/oxide": 4.3.5
@@ -23,7 +23,7 @@ catalog:
   "@types/react": ~19.3.3
   "@types/react-dom": ~19.3.0
   "@types/ws": 8.18.2
-  effect: 4.1.5
+  effect: 4.2.2
   lightningcss: 1.33.0
   pele: ^1.13.0
   react: 19.3.1
@@ -71,13 +71,12 @@ packageExtensions:
 
 # @exodus/bytes keeps the encoding declarations free of implicit Node globals.
 # @effect/vitest uses the workspace's Vite+ test runner.
-# @effect/platform-node-shared lets the server supply its off-thread process spawner.
-# effect avoids copying the fiber context on each SQL transaction and savepoint.
+# @effect/platform-node-shared lets the server supply its off-thread process spawner, and
+# releases the pipes of an unreferenced child when it exits (4.2.2 only does so for referenced ones).
 patchedDependencies:
   "@exodus/bytes@1.15.1": patches/@exodus__bytes@1.15.1.patch
-  "@effect/vitest@4.1.5": patches/@effect__vitest@4.1.5.patch
-  "@effect/platform-node-shared@4.1.5": patches/@effect__platform-node-shared@4.1.5.patch
-  effect@4.1.5: patches/effect@4.1.5.patch
+  "@effect/vitest@4.2.0": patches/@effect__vitest@4.2.0.patch
+  "@effect/platform-node-shared@4.2.2": patches/@effect__platform-node-shared@4.2.2.patch
 
 strictPeerDependencies: true
 

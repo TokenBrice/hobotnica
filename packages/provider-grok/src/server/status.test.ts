@@ -264,6 +264,12 @@ describe("checkGrokProviderStatus", () => {
               arg === hungProbe
                 ? Effect.never
                 : Effect.succeed(ChildProcessSpawner.ExitCode(arg === "--version" ? 0 : 1)),
+            exitStatus: Effect.map(
+              arg === hungProbe
+                ? Effect.never
+                : Effect.succeed(ChildProcessSpawner.ExitCode(arg === "--version" ? 0 : 1)),
+              (code) => ({ _tag: "Exited" as const, code }),
+            ),
             isRunning: Effect.succeed(false),
             kill: () => Effect.void,
             unref: Effect.succeed(Effect.void),

@@ -43,6 +43,12 @@ function mockProcess(exit: number | PlatformError.PlatformError) {
       typeof exit === "number"
         ? Effect.succeed(ChildProcessSpawner.ExitCode(exit))
         : Effect.fail(exit),
+    exitStatus: Effect.map(
+      typeof exit === "number"
+        ? Effect.succeed(ChildProcessSpawner.ExitCode(exit))
+        : Effect.fail(exit),
+      (code) => ({ _tag: "Exited" as const, code }),
+    ),
     isRunning: Effect.succeed(false),
     kill: () => Effect.void,
     unref: Effect.succeed(Effect.void),

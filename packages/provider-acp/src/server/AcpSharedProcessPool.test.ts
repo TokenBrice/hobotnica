@@ -124,6 +124,10 @@ const makeFixture = Effect.fnUntraced(function* (
       return ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(900_000_000 + peer.serial),
         exitCode: Deferred.await(peer.exited),
+        exitStatus: Effect.map(Deferred.await(peer.exited), (code) => ({
+          _tag: "Exited" as const,
+          code,
+        })),
         isRunning: Deferred.isDone(peer.exited).pipe(Effect.map((done) => !done)),
         kill: () => stop.pipe(Effect.asVoid),
         unref: Effect.succeed(Effect.void),

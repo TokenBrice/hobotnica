@@ -172,7 +172,8 @@ effectIt.layer(NodeServices.layer)("rotating file sinks", (it) => {
     Effect.gen(function* () {
       const directory = makeTempDirectory();
       const filePath = NodePath.join(directory, "log.ndjson");
-      NodeFS.mkdirSync(`${filePath}.1`);
+      // Not empty, since removing a file also removes an empty directory in its place.
+      NodeFS.mkdirSync(`${filePath}.1/kept`, { recursive: true });
       const sink = yield* makeAsyncRotatingFileSink({ filePath, maxBytes: 1, maxFiles: 1 });
 
       yield* sink.write("oversized");

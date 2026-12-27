@@ -1040,6 +1040,7 @@ const registerImageTool = Effect.fn("McpHttpServer.registerImageTool")(function*
 });
 
 const isOrchestratorMcpFailure = Schema.is(OrchestratorMcpFailure);
+const isInputRequired = Schema.is(McpSchema.InputRequired);
 
 const registerHtmlPreview = Effect.fn("McpHttpServer.registerHtmlPreview")(function* () {
   const htmlRender = yield* HtmlRender.HtmlRender;
@@ -1123,7 +1124,7 @@ const withToolResultCapture = Effect.fn("McpHttpServer.withToolResultCapture")(f
           return yield* options.handle(payload).pipe(
             Effect.onExit((exit) => {
               if (thread === undefined) return Effect.void;
-              if (exit._tag === "Success" && exit.value instanceof McpSchema.InputRequired) {
+              if (exit._tag === "Success" && isInputRequired(exit.value)) {
                 return Effect.void;
               }
               if (exit._tag === "Failure" && Cause.hasInterruptsOnly(exit.cause)) {

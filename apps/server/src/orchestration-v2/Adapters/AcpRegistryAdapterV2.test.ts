@@ -2041,6 +2041,10 @@ describe("AcpRegistryAdapterV2", () => {
               ChildProcessSpawner.makeHandle({
                 pid: ChildProcessSpawner.ProcessId(4_200 + agents.length),
                 exitCode: Deferred.await(exited),
+                exitStatus: Effect.map(Deferred.await(exited), (code) => ({
+                  _tag: "Exited" as const,
+                  code,
+                })),
                 isRunning: Effect.succeed(true),
                 kill: () => Effect.void,
                 unref: Effect.succeed(Effect.void),

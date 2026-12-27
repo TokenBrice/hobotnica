@@ -430,13 +430,18 @@ it.effect("a second toggle stops recording and cancel interrupts pending global 
     const queue = yield* hub
       .subscribe({ ownerConnection: Symbol() })
       .pipe(Stream.toQueue({ capacity: 8 }));
-    expect(yield* session.control({ action: "toggle" })).toMatchObject({ status: "recording" });
-    expect(yield* session.control({ action: "toggle" })).toMatchObject({ status: "stopping" });
-    yield* entered;
-    yield* session.control({ action: "cancel" });
-    for (const phase of ["recording", "transcribing", "cleaning", "idle"]) {
+    // The hub keeps only the latest undelivered state, so take each one before causing the next.
+    const expectPhase = Effect.fnUntraced(function* (phase: string) {
       expect(yield* Queue.take(queue)).toMatchObject({ type: "voiceStateChanged", phase });
-    }
+    });
+    expect(yield* session.control({ action: "toggle" })).toMatchObject({ status: "recording" });
+    yield* expectPhase("recording");
+    expect(yield* session.control({ action: "toggle" })).toMatchObject({ status: "stopping" });
+    yield* expectPhase("transcribing");
+    yield* entered;
+    yield* expectPhase("cleaning");
+    yield* session.control({ action: "cancel" });
+    yield* expectPhase("idle");
   }),
 );
 
@@ -454,13 +459,14 @@ it.effect.each(["skip", "cancel"] as const)(
       const result = yield* session.control({ action: "start" });
       if (!result.ok || !result.captureId) return yield* Effect.die("Expected a capture ID");
       const { captureId } = result;
+      // The hub keeps only the latest undelivered state, so take each one before causing the next.
+      expect(yield* Queue.take(queue)).toMatchObject({ phase: "recording", captureId });
       expect(yield* session.stopCapture(owner)).toEqual({ stopping: false });
       expect(yield* session.cancelCapture(owner, "stale")).toEqual({ cancelled: false });
       expect(yield* session.stopCapture(owner, captureId)).toEqual({ stopping: true });
+      expect(yield* Queue.take(queue)).toMatchObject({ phase: "transcribing", captureId });
       yield* entered;
-      for (const phase of ["recording", "transcribing", "cleaning"]) {
-        expect(yield* Queue.take(queue)).toMatchObject({ phase, captureId });
-      }
+      expect(yield* Queue.take(queue)).toMatchObject({ phase: "cleaning", captureId });
       expect(yield* session.skipCleanup(owner)).toEqual({ skipped: false });
       expect(yield* session.cancelCapture(owner)).toEqual({ cancelled: false });
       if (action === "skip") {

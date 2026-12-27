@@ -286,6 +286,10 @@ it.effect("GitVcsDriver reports no repository when old Git answers false before 
               getInputFd: () => Sink.drain,
               getOutputFd: () => Stream.empty,
               exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(128)),
+              exitStatus: Effect.succeed({
+                _tag: "Exited",
+                code: ChildProcessSpawner.ExitCode(128),
+              }),
               stderr: Stream.encodeText(
                 Stream.make("fatal: this operation must be run in a work tree\n"),
               ),

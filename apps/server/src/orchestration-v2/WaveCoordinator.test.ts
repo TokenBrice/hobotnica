@@ -1017,10 +1017,12 @@ const endFirstRun = Effect.fn("WaveTest.endFirstRun")(function* (threadId: Threa
 /** Resolves once the run-end reaction has started the given queued run. */
 const runStarted = (runId: RunId) =>
   Effect.gen(function* () {
-    const orchestrator = yield* Orchestrator.OrchestratorV2;
-    return yield* orchestrator.streamDomainEvents.pipe(
+    const sink = yield* EventSink.EventSinkV2;
+    // Read before forking, so an event written before the fiber first runs is replayed, not missed.
+    const afterSequence = yield* sink.latestSequence();
+    return yield* sink.stream({ afterSequence }).pipe(
       Stream.filter(
-        (event) =>
+        ({ event }) =>
           event.type === "run.updated" &&
           event.payload.id === runId &&
           event.payload.status !== "queued",

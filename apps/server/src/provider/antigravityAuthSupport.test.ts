@@ -796,6 +796,13 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
             Effect.andThen(exitDelay),
             Effect.as(ChildProcessSpawner.ExitCode(0)),
           ),
+          exitStatus: Effect.map(
+            Deferred.succeed(started, undefined).pipe(
+              Effect.andThen(exitDelay),
+              Effect.as(ChildProcessSpawner.ExitCode(0)),
+            ),
+            (code) => ({ _tag: "Exited" as const, code }),
+          ),
           isRunning: Effect.succeed(false),
           kill: () => Effect.void,
           unref: Effect.succeed(Effect.void),
