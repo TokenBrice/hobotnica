@@ -773,6 +773,9 @@ function buildCockpitWireGoldenFixtures() {
       }),
     ),
     synchronized: toPlainJson(encodeShellStreamItem({ kind: "synchronized" })),
+    synchronizedThrough: toPlainJson(
+      encodeShellStreamItem({ kind: "synchronized", throughSequence: 55 }),
+    ),
     snapshotRequired: toPlainJson(encodeShellStreamItem({ kind: "snapshot-required" })),
   };
 
@@ -3314,6 +3317,10 @@ describe("Stage 0.4 cockpit wire-codec golden JSON fixtures", () => {
     });
     expect(decodeShellStreamItem(committed.shellStream.synchronized)).toEqual({
       kind: "synchronized",
+    });
+    expect(decodeShellStreamItem(committed.shellStream.synchronizedThrough)).toEqual({
+      kind: "synchronized",
+      throughSequence: 55,
     });
     expect(decodeShellStreamItem(committed.shellStream.snapshotRequired)).toEqual({
       kind: "snapshot-required",

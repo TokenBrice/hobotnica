@@ -432,6 +432,19 @@ it.effect.each([
             ? ["synchronized", "snapshot", "synchronized", "snapshot", "synchronized"]
             : ["synchronized", "snapshot", "synchronized"],
       );
+      // Only the replay's marker certifies a sequence; one that follows a snapshot never does.
+      assert.deepEqual(
+        items.flatMap((item) =>
+          item.kind === "synchronized"
+            ? ["throughSequence" in item ? item.throughSequence : null]
+            : [],
+        ),
+        stage === "resume"
+          ? [null]
+          : scope === "thread"
+            ? [null, null]
+            : [created!.sequence, null, null],
+      );
       const snapshot = items.find((item) => item.kind === "snapshot")!;
       assert.strictEqual(
         "snapshotSequence" in snapshot
@@ -518,7 +531,11 @@ const resumeSkipsUnknownTypes = (scope: "thread" | "shell") =>
           }),
         ),
         Stream.takeUntil((item) => item.sequence === liveSequence),
-        Stream.map((item) => ({ kind: item.kind as string, sequence: item.sequence })),
+        Stream.map((item) => ({
+          kind: item.kind as string,
+          sequence: item.sequence,
+          ...("throughSequence" in item ? { throughSequence: item.throughSequence } : {}),
+        })),
         Stream.runCollect,
       );
     const subscription = Effect.gen(function* () {
@@ -567,6 +584,11 @@ const resumeSkipsUnknownTypes = (scope: "thread" | "shell") =>
     assert.deepEqual(
       items.flatMap((item) => (item.sequence === undefined ? [] : [item.sequence])),
       [after!.sequence, liveSequence],
+    );
+    // The replay's own frames stop short of the high-water, so only the shell marker carries it.
+    assert.deepEqual(
+      items.flatMap((item) => ("throughSequence" in item ? [item.throughSequence] : [])),
+      scope === "shell" ? [highWater!.sequence] : [],
     );
   }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer));
 

@@ -682,7 +682,12 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
                 item.sequence,
               );
             }
+            const cursorBefore = shell.cursor;
             shell = applyShellStreamItem(shell, item);
+            // The replay sent no project frame, so the identities still hold at the new cursor.
+            if (item.kind === "synchronized" && cursorBefore === knownProjectIdentitiesSequence) {
+              knownProjectIdentitiesSequence = shell.cursor;
+            }
             const removedId =
               item.kind === "thread.removed" &&
               item.threadId !== state.activeThreadId &&

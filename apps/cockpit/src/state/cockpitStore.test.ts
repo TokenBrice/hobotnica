@@ -306,6 +306,46 @@ describe("cockpitStore", () => {
     store.getState().reset();
   });
 
+  it("resumes from a certified filtered replay and keeps naming its project identities", async () => {
+    const fetchShellSnapshot = vi
+      .fn<NonNullable<CockpitStoreDependencies["fetchShellSnapshot"]>>()
+      .mockResolvedValue({
+        schemaVersion: 2,
+        snapshotSequence: 20,
+        projects: [],
+        threads: [],
+        archivedThreads: [],
+        projectIdentities: "digest",
+      });
+    const { createStore, initialize } = makeStoreHarness({ fetchShellSnapshot });
+    const store = createStore();
+    const ws = await initialize(store);
+    const subscriptions = () => ws.findRequests("orchestration.subscribeShell");
+    const receive = (values: ReadonlyArray<Record<string, unknown>>) =>
+      ws.receiveJson({ _tag: "Chunk", requestId: subscriptions().at(-1)!.id, values });
+    receive([{ kind: "snapshot-required" }]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(subscriptions().at(-1)!.payload).toMatchObject({
+      afterSequence: 20,
+      knownProjectIdentities: "digest",
+    });
+    receive([{ kind: "synchronized", throughSequence: 900 }]);
+    expect(store.getState().shell).toMatchObject({ cursor: 900, synchronized: true });
+
+    ws.receiveJson({
+      _tag: "Exit",
+      requestId: subscriptions().at(-1)!.id,
+      exit: { _tag: "Success" },
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(subscriptions()).toHaveLength(3);
+    expect(subscriptions().at(-1)!.payload).toMatchObject({
+      afterSequence: 900,
+      knownProjectIdentities: "digest",
+    });
+    store.getState().reset();
+  });
+
   it("keeps a manual selection when a pending thread link resolves", async () => {
     const pending = Promise.withResolvers<Response>();
     const fetch = vi.spyOn(globalThis, "fetch").mockReturnValue(pending.promise);

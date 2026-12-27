@@ -1168,9 +1168,12 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
     );
 
     // Subscribe before loading for racing enrichments; initial refresh covers pre-subscription completions and cold HTTP snapshots.
-    const completionMarker =
+    const completionMarker = (throughSequence?: number) =>
       input.requestCompletionMarker === true
-        ? Stream.make({ kind: "synchronized" as const })
+        ? Stream.make({
+            kind: "synchronized" as const,
+            ...(throughSequence === undefined ? {} : { throughSequence }),
+          })
         : Stream.empty;
     const initialSnapshotItems = (loaded: {
       readonly snapshot: OrchestrationV2ShellSnapshot;
@@ -1224,7 +1227,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         }),
       );
     const snapshotTail = (loaded: Effect.Success<ReturnType<typeof loadSnapshot>>) =>
-      Stream.concat(completionMarker, liveFrom(loaded.snapshot.snapshotSequence));
+      Stream.concat(completionMarker(), liveFrom(loaded.snapshot.snapshotSequence));
     // Drain initial frames before merging enrichment with live events so marked refreshes cannot precede the initial frame.
     const snapshotThenLive = Effect.fn("ws.orchestrationV2.shellSnapshotThenLive")(function* () {
       const loaded = yield* loadSnapshot();
@@ -1290,7 +1293,11 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
             knownProjectIdentities: input.knownProjectIdentities,
           }),
         }),
-        tail: Stream.concat(Stream.concat(replay, completionMarker), liveFrom(highWater)),
+        // Only this path read the whole range unpruned, so only it may certify the high-water.
+        tail: Stream.concat(
+          Stream.concat(replay, completionMarker(highWater)),
+          liveFrom(highWater),
+        ),
         enrichment: enrichmentRefreshes,
       });
     }).pipe(

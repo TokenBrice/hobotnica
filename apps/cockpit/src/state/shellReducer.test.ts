@@ -55,6 +55,65 @@ function makeThread(
 }
 
 describe("shellReducer", () => {
+  it("moves the cursor through a certified replay, never backwards or without a snapshot", () => {
+    const marker = (throughSequence?: number) =>
+      ({
+        kind: "synchronized",
+        ...(throughSequence === undefined ? {} : { throughSequence }),
+      }) as const;
+    const base = { ...createInitialShellState(), cursor: 10 };
+    expect(applyShellStreamItem(base, marker(25))).toMatchObject({
+      cursor: 25,
+      synchronized: true,
+    });
+    expect(applyShellStreamItem(base, marker(4)).cursor).toBe(10);
+    expect(applyShellStreamItem(base, marker()).cursor).toBe(10);
+    expect(applyShellStreamItem(createInitialShellState(), marker(25)).cursor).toBeNull();
+  });
+
+  it("keeps unchanged thread rows by reference across authoritative snapshots", () => {
+    const snapshot = (
+      snapshotSequence: number,
+      title = "Same",
+      extra: ReadonlyArray<WireOrchestrationV2ThreadShell> = [],
+    ) => ({
+      schemaVersion: 2,
+      snapshotSequence,
+      projects: [makeProject("proj-a", "Alpha")],
+      threads: [
+        makeThread("kept", "proj-a", { tags: ["one"] }),
+        makeThread("renamed", "proj-a", { title }),
+        ...extra,
+      ],
+      archivedThreads: [
+        makeThread("archived", "proj-a", { archivedAt: "2026-11-27T10:00:00.000Z" }),
+      ],
+    });
+    const first = applyShellHttpSnapshot(createInitialShellState(), snapshot(1));
+
+    const same = applyShellStreamItem(first, { kind: "snapshot", snapshot: snapshot(2) });
+    expect(same.cursor).toBe(2);
+    expect(same.threadsById).toBe(first.threadsById);
+    expect(same.archivedThreadsById).toBe(first.archivedThreadsById);
+
+    const changed = applyShellHttpSnapshot(
+      same,
+      snapshot(3, "Renamed", [makeThread("added", "proj-a")]),
+    );
+    expect(changed.threadsById.kept).toBe(first.threadsById.kept);
+    expect(changed.threadsById.renamed?.title).toBe("Renamed");
+    expect(Object.keys(changed.threadsById)).toEqual(["kept", "renamed", "added"]);
+
+    // A field the new row leaves out is a change, not a match.
+    const { tags: _tags, ...untagged } = makeThread("kept", "proj-a", { tags: ["one"] });
+    const dropped = applyShellHttpSnapshot(changed, {
+      ...snapshot(4),
+      threads: [untagged as WireOrchestrationV2ThreadShell],
+    });
+    expect(dropped.threadsById.kept).not.toHaveProperty("tags");
+    expect(Object.keys(dropped.threadsById)).toEqual(["kept"]);
+  });
+
   it("folds snapshots, enrichment-only snapshots without wiping threads, deltas, and older settled pages", () => {
     const projA = makeProject("proj-a", "Alpha");
     const root1 = makeThread("t-root-1", "proj-a", {

@@ -69,6 +69,49 @@ function indexById<T extends { readonly id: string }>(items: ReadonlyArray<T>): 
   return map;
 }
 
+/** Structural equality for decoded JSON. */
+function sameJson(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (typeof left !== "object" || typeof right !== "object" || left === null || right === null) {
+    return false;
+  }
+  if (Array.isArray(left) !== Array.isArray(right)) return false;
+  const leftKeys = Object.keys(left);
+  return (
+    leftKeys.length === Object.keys(right).length &&
+    leftKeys.every(
+      (key) =>
+        Object.hasOwn(right, key) &&
+        sameJson((left as Record<string, unknown>)[key], (right as Record<string, unknown>)[key]),
+    )
+  );
+}
+
+type ThreadRows = ShellState["threadsById"];
+
+/** Indexes snapshot rows, keeping the previous object for each unchanged one. */
+function indexThreadRows(
+  previous: ThreadRows,
+  threads: ReadonlyArray<WireOrchestrationV2ThreadShell>,
+): Record<string, WireOrchestrationV2ThreadShell> {
+  return indexById(
+    threads.map((thread) => {
+      const prior = previous[thread.id];
+      return prior !== undefined && sameJson(prior, thread) ? prior : thread;
+    }),
+  );
+}
+
+/** The previous map when `next` holds the same rows in the same order. */
+function reuseThreadRows(previous: ThreadRows, next: ThreadRows): ThreadRows {
+  const previousIds = Object.keys(previous);
+  const nextIds = Object.keys(next);
+  return previousIds.length === nextIds.length &&
+    nextIds.every((id, index) => id === previousIds[index] && next[id] === previous[id])
+    ? previous
+    : next;
+}
+
 function totalOlderSettledCount(
   counts: ReadonlyArray<{ readonly projectId: string; readonly count: number }> | undefined,
 ): number {
@@ -117,8 +160,8 @@ function applyAuthoritativeShellSnapshot(
   snapshot: WireOrchestrationV2ShellSnapshot,
   projectIdentities?: string | null,
 ): ShellState {
-  const nextThreadsById = indexById(snapshot.threads);
-  const nextArchivedById = indexById(snapshot.archivedThreads);
+  const nextThreadsById = indexThreadRows(state.threadsById, snapshot.threads);
+  const nextArchivedById = indexThreadRows(state.archivedThreadsById, snapshot.archivedThreads);
 
   const projectsById = indexById(snapshot.projects);
   const olderSettled = snapshot.olderSettled ?? null;
@@ -207,8 +250,8 @@ function applyAuthoritativeShellSnapshot(
     projectIdentities:
       projectIdentities === undefined ? state.projectIdentities : projectIdentities,
     projectsById,
-    threadsById: nextThreadsById,
-    archivedThreadsById: nextArchivedById,
+    threadsById: reuseThreadRows(state.threadsById, nextThreadsById),
+    archivedThreadsById: reuseThreadRows(state.archivedThreadsById, nextArchivedById),
     olderSettled,
     olderSettledCursor: nextOlderSettledCursor,
     olderSettledCursorsByProjectId: nextOlderSettledCursorsByProjectId,
@@ -403,7 +446,17 @@ export function applyShellStreamItem(
 ): ShellState {
   switch (item.kind) {
     case "synchronized":
-      return { ...state, synchronized: true, snapshotRequired: false };
+      return {
+        ...state,
+        // A certified replay moves past events the server filtered out. Without a base snapshot
+        // there are no rows for the cursor to describe.
+        cursor:
+          state.cursor === null || item.throughSequence === undefined
+            ? state.cursor
+            : Math.max(state.cursor, item.throughSequence),
+        synchronized: true,
+        snapshotRequired: false,
+      };
     case "snapshot-required":
       return { ...state, synchronized: false, snapshotRequired: true };
     case "snapshot": {

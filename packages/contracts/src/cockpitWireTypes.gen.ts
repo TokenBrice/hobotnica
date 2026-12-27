@@ -1550,6 +1550,7 @@ export type WireOrchestrationV2ShellStreamItem =
     }
   | {
       readonly kind: "synchronized";
+      readonly throughSequence?: number;
     }
   | {
       readonly kind: "thread.removed";

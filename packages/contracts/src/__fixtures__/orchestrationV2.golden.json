@@ -995,6 +995,10 @@
     "synchronized": {
       "kind": "synchronized"
     },
+    "synchronizedThrough": {
+      "kind": "synchronized",
+      "throughSequence": 55
+    },
     "snapshotRequired": {
       "kind": "snapshot-required"
     }
