@@ -59,7 +59,7 @@ it.effect("releases unreferenced pipes once whether the child is lost before or 
         Effect.provide(layer),
         Scope.provide(scope),
       );
-      yield* handle.unref;
+      yield* Effect.asVoid(handle.unref);
       const listeners = () => [child.listenerCount("exit"), child.listenerCount("lost")];
       const initial = listeners();
       const lose = () => {
