@@ -870,6 +870,7 @@ const make = Effect.gen(function* () {
 
   const readSections = Effect.fn("PullRequestsToolkit.readSections")(function* (
     ref: PullRequestRef,
+    cwd: string,
     sections: ReadonlyArray<PullRequestReadSection>,
     includeResolved: boolean,
     cursor: ReadCursor | undefined,
@@ -891,13 +892,9 @@ const make = Effect.gen(function* () {
     const wantsDiff = wants("diff") || wants("files");
     const readFreshDetail = () =>
       pullRequests.detail({ ...ref, allowStale: false }, { bypassCache: wantsDiff });
-    const [beforeDetail, activity] = yield* Effect.all(
-      [
-        // Agents pin merges to this headSha, so it must not come from a stale snapshot.
-        readFreshDetail(),
-        wants("threads") || wants("comments") ? pullRequests.activity(ref) : Effect.succeed(null),
-      ],
-      { concurrency: "unbounded" },
+    // A local push can invalidate the entire PR. Read activity only after checking the head.
+    const beforeDetail = yield* (
+      wantsDiff ? readFreshDetail() : git.pullRequestDetail({ cwd, reference: ref })
     ).pipe(Effect.mapError(forgeFailure));
     if (
       diffCursor !== undefined &&
@@ -946,6 +943,10 @@ const make = Effect.gen(function* () {
     }
     const wantsThreads = wants("threads");
     const wantsComments = wants("comments");
+    const activity =
+      wantsThreads || wantsComments
+        ? yield* pullRequests.activity(ref).pipe(Effect.mapError(forgeFailure))
+        : null;
     const page =
       activity === null
         ? undefined
@@ -1347,45 +1348,49 @@ const make = Effect.gen(function* () {
     watch: Effect.fn("PullRequestMcpService.watch")((input) =>
       setWatching(input, input.action !== "unwatch"),
     ),
-    read: Effect.fn("PullRequestMcpService.read")(function* (input) {
-      if (input.cursor !== undefined && input.diffCursor !== undefined)
-        return yield* new PullRequestCursorInvalidError({});
-      const value = input.diffCursor ?? input.cursor;
-      const cursor = value === undefined ? undefined : yield* readCursors.decode(value);
-      if (input.diffCursor !== undefined && (cursor === undefined || !("diff" in cursor)))
-        return yield* new PullRequestCursorInvalidError({});
-      const { target, ref } = yield* locate(input);
-      // A cursor continues the one section it came from, with that read's options.
-      const sections: ReadonlyArray<PullRequestReadSection> =
-        cursor === undefined
-          ? input.diffPath === undefined
-            ? (input.include ?? [])
-            : [...(input.include ?? []), "diff"]
-          : "diff" in cursor
-            ? [
-                ...(cursor.diff.includeDiff ? ["diff" as const] : []),
-                ...(cursor.diff.includeFiles ? ["files" as const] : []),
-              ]
-            : [
-                ...(cursor.threads === null ? [] : (["threads"] as const)),
-                ...(cursor.comments === null ? [] : (["comments"] as const)),
-              ];
-      const includeResolved =
-        cursor !== undefined && "includeResolved" in cursor
-          ? cursor.includeResolved
-          : input.includeResolved === true;
-      return {
-        ...identityOf(target),
-        ...(yield* readSections(
-          ref,
-          sections,
-          includeResolved,
-          cursor,
-          input.diffPath,
-          input.includePassingChecks === true,
-        )),
-      };
-    }),
+    read: Effect.fn("PullRequestMcpService.read")(
+      function* (input) {
+        if (input.cursor !== undefined && input.diffCursor !== undefined)
+          return yield* new PullRequestCursorInvalidError({});
+        const value = input.diffCursor ?? input.cursor;
+        const cursor = value === undefined ? undefined : yield* readCursors.decode(value);
+        if (input.diffCursor !== undefined && (cursor === undefined || !("diff" in cursor)))
+          return yield* new PullRequestCursorInvalidError({});
+        const { target, ref, thread, project } = yield* locate(input);
+        // A cursor continues the one section it came from, with that read's options.
+        const sections: ReadonlyArray<PullRequestReadSection> =
+          cursor === undefined
+            ? input.diffPath === undefined
+              ? (input.include ?? [])
+              : [...(input.include ?? []), "diff"]
+            : "diff" in cursor
+              ? [
+                  ...(cursor.diff.includeDiff ? ["diff" as const] : []),
+                  ...(cursor.diff.includeFiles ? ["files" as const] : []),
+                ]
+              : [
+                  ...(cursor.threads === null ? [] : (["threads"] as const)),
+                  ...(cursor.comments === null ? [] : (["comments"] as const)),
+                ];
+        const includeResolved =
+          cursor !== undefined && "includeResolved" in cursor
+            ? cursor.includeResolved
+            : input.includeResolved === true;
+        return {
+          ...identityOf(target),
+          ...(yield* readSections(
+            ref,
+            thread.worktreePath ?? project.workspaceRoot,
+            sections,
+            includeResolved,
+            cursor,
+            input.diffPath,
+            input.includePassingChecks === true,
+          )),
+        };
+      },
+      (effect) => pullRequests.withSharedProjectReads(effect),
+    ),
     list: Effect.fn("PullRequestMcpService.list")(function* (input) {
       const thread = yield* requireThread(PullRequestForgeError, undefined);
       const listed = yield* pullRequests
@@ -1451,7 +1456,14 @@ const make = Effect.gen(function* () {
           })
           .pipe(
             Effect.mapError((error) =>
-              isPushHooksUnapproved(error) ? error : forgeFailure(error),
+              isPushHooksUnapproved(error)
+                ? error
+                : error._tag === "GitPullRequestNotOpenedError"
+                  ? new PullRequestForgeError({
+                      detail: `${error.message} ${error.cause.message}`,
+                      cause: error,
+                    })
+                  : forgeFailure(error),
             ),
           );
       // The repository's push hooks are its owner's code. Below Full access the agent's own
@@ -1522,7 +1534,16 @@ const make = Effect.gen(function* () {
         });
       }
       const target = yield* resolveTarget({ url: created.url }, project);
-      yield* linkToThread(thread, target);
+      const notes: string[] = hooksSkipped ? [PUSH_HOOKS_SKIPPED] : [];
+      if (created.notDrafted !== undefined)
+        notes.push(`The PR is open but was not made a draft. ${created.notDrafted}`);
+      yield* linkToThread(thread, target).pipe(
+        Effect.catch((error) =>
+          Effect.sync(() => {
+            notes.push(`${error.message} Use link_pull_request with this URL.`);
+          }),
+        ),
+      );
       const until = input.watch;
       const watch =
         until === undefined
@@ -1548,7 +1569,7 @@ const make = Effect.gen(function* () {
         ...watch,
         headSha: created.headSha ?? null,
         created: created.status === "created",
-        ...(hooksSkipped ? { note: PUSH_HOOKS_SKIPPED } : {}),
+        ...(notes.length === 0 ? {} : { note: notes.join(" ") }),
         ...(until === undefined && thread.lineage.relationshipToParent !== "subagent"
           ? { next: NO_WATCH_ARMED_NEXT }
           : {}),
@@ -1809,10 +1830,18 @@ const make = Effect.gen(function* () {
                 : Effect.succeed(Exit.isSuccess(exit) && exit.value?.state === "merged"),
           );
       if (reply?.state === "merged") return { ...identityOf(target), state: reply.state };
-      const after = yield* pullRequests
+      return yield* pullRequests
         .summary({ ...ref, allowStale: false }, mergesStack ? { bypassCache: true } : undefined)
-        .pipe(Effect.mapError(forgeFailure));
-      return { ...identityOf(target), state: after.state };
+        .pipe(
+          Effect.match({
+            onSuccess: ({ state }) => ({ ...identityOf(target), state }),
+            onFailure: (error) => ({
+              ...identityOf(target),
+              state: null,
+              note: `The host accepted ${input.disableAutoMerge ? "disabling auto-merge" : input.auto ? "enabling auto-merge" : "the merge"}, but the follow-up read failed. ${error.message} Verify with pull_request_read before retrying.`,
+            }),
+          }),
+        );
     }),
     ciLogs: Effect.fn("PullRequestMcpService.ciLogs")(function* (input) {
       const { target, ref } = yield* locate(input);

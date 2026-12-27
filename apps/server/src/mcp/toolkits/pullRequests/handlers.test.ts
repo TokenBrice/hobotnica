@@ -207,11 +207,16 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       ...(options.wave ? McpToolAccessTestkit.waveFixtureReads : {}),
     }),
     Layer.mock(PullRequestService.PullRequestService)({
+      withSharedProjectReads: (effect) => effect,
       addressedProject: () => Effect.succeed(project ?? undefined),
       invalidate: () => Effect.void,
       ...options.pullRequests,
     }),
-    Layer.mock(GitManager.GitManager)(options.git ?? {}),
+    Layer.mock(GitManager.GitManager)({
+      pullRequestDetail: ({ reference }) =>
+        options.pullRequests!.detail!({ ...reference, allowStale: false }),
+      ...options.git,
+    }),
     Layer.succeed(SecureRandom.SecureRandom, testCrypto),
     ServerSettings.layerTest(),
     McpToolAccessTestkit.liveThreadsLayer,
@@ -1250,6 +1255,67 @@ describe("source control tools", () => {
         .call("pull_request_update", { title: "New title" })
         .pipe(Effect.flip);
       expect(error._tag).toBe("PullRequestBranchHasNoneError");
+    }),
+  );
+
+  it.effect("distinguishes a refused merge from an accepted merge with no readback", () =>
+    Effect.gen(function* () {
+      let accepted = false;
+      const harness = yield* makeHarness({
+        thread: branchThread,
+        pullRequests: {
+          runAction: () =>
+            accepted
+              ? Effect.void
+              : Effect.fail(
+                  new PullRequestOperationError({ operation: "merge", detail: "Rejected" }),
+                ),
+          summary: () =>
+            Effect.fail(
+              new PullRequestOperationError({ operation: "summary", detail: "Unavailable" }),
+            ),
+        },
+      });
+      const merge = () =>
+        harness.call("pull_request_merge", { number: 42, expectedHeadSha: "abc123" });
+      expect(yield* Effect.flip(merge())).toMatchObject({
+        message: expect.stringContaining("Rejected"),
+      });
+      accepted = true;
+      expect(yield* merge()).toMatchObject({
+        number: 42,
+        state: null,
+        note: expect.stringContaining("Verify with pull_request_read"),
+      });
+    }),
+  );
+
+  it.effect("keeps the opened URL when drafting and linking failed", () =>
+    Effect.gen(function* () {
+      const url = branchThread.branchPullRequest.url;
+      const harness = yield* makeHarness({
+        thread: branchThread,
+        git: {
+          createPullRequest: () =>
+            Effect.succeed({
+              url,
+              status: "created",
+              headBranch: "tools",
+              baseBranch: "main",
+              title: "Tools",
+              notDrafted: "Unavailable.",
+            }),
+        },
+        reject: () => "Link refused",
+      });
+      const result = yield* harness.call("pull_request_create", {
+        title: "Tools",
+        body: "",
+        draft: true,
+      });
+      expect(result).toMatchObject({ url, created: true });
+      expect(result.note).toContain("not made a draft");
+      expect(result.note).toContain("link_pull_request");
     }),
   );
 

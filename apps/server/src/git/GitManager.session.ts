@@ -73,6 +73,7 @@ export interface GitManagerOps extends ManagerService {
       | "headSelectors"
     >,
     ownerHeadSelector?: string,
+    baseBranch?: string,
   ) => Effect.Effect<
     (PullRequestInfo & { readonly state: "open" }) | null,
     SourceControlProviderError

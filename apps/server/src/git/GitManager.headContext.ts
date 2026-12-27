@@ -417,7 +417,59 @@ export function makeHeadContext({ ctx, state }: GitManagerSession) {
     const remoteUrl = yield* readRemoteUrlNullable(cwd, remoteName);
     return remoteUrl === null ? null : remoteName;
   });
+  // Whether this checkout holds `commit` and last saw its remotes hold `branch` elsewhere. A
+  // commit it never fetched is someone else's push, which is newer than the checkout's view.
+  const remoteBranchLeftCommit = Effect.fn("GitManager.remoteBranchLeftCommit")(
+    function* (cwd: string, branch: string, commit: string) {
+      if (!/^[0-9a-f]{7,64}$/i.test(commit)) return false;
+      const remoteNames = yield* readLookupRemotes(
+        cwd,
+        "GitManager.remoteBranchLeftCommit.remotes",
+      );
+      if (remoteNames.length === 0) return false;
+      const refs = new Set(remoteNames.map((name) => `refs/remotes/${name}/${branch}`));
+      const listed = yield* gitCore.execute({
+        operation: "GitManager.remoteBranchLeftCommit",
+        cwd,
+        args: ["for-each-ref", "--format=%(refname)%00%(objectname)", ...refs],
+        timeoutMs: 5_000,
+      });
+      // for-each-ref also lists refs below a pattern, such as origin/feature/x for feature.
+      const tracked = listed.stdout
+        .split("\n")
+        .map((line) => trimAsciiWhitespace(line).split("\u0000"))
+        .flatMap(([ref, oid]) => (ref !== undefined && oid && refs.has(ref) ? [oid] : []));
+      if (tracked.length === 0 || tracked.some((oid) => oid.startsWith(commit.toLowerCase()))) {
+        return false;
+      }
+      yield* gitCore.resolveCommit({ cwd, revision: commit });
+      return true;
+    },
+    Effect.orElseSucceed(() => false),
+  );
+
+  const pullRequestDetail: GitManagerOps["pullRequestDetail"] = Effect.fn(
+    "GitManager.pullRequestDetail",
+  )(function* ({ cwd, reference }) {
+    const startedAt = yield* Clock.currentTimeMillis;
+    // Agents pin merges to this headSha, so it must not come from a stale snapshot.
+    const read = ctx.pullRequests.detail({ ...reference, allowStale: false });
+    const detail = yield* read;
+    if (
+      detail.state !== "open" ||
+      detail.headSha === undefined ||
+      detail.observedAt === undefined ||
+      detail.observedAt >= startedAt ||
+      !(yield* remoteBranchLeftCommit(cwd, detail.headBranch, detail.headSha))
+    ) {
+      return detail;
+    }
+    yield* ctx.pullRequests.invalidate({ reference });
+    return yield* read;
+  });
+
   return {
+    pullRequestDetail,
     readLookupRemotes,
     readLookupConfigValue,
     resolveHostingProviderForLocalStatus,
@@ -426,6 +478,7 @@ export function makeHeadContext({ ctx, state }: GitManagerSession) {
     findPublishedBranchRemote,
   } satisfies Pick<
     GitManagerOps,
+    | "pullRequestDetail"
     | "readLookupRemotes"
     | "readLookupConfigValue"
     | "resolveHostingProviderForLocalStatus"

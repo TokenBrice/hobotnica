@@ -6,6 +6,7 @@ import {
   type ChangeRequest,
   type GitCommandError,
   GitManagerError,
+  GitManagerServiceError,
   type ProjectId,
   type ThreadId,
 } from "@hobotnica/contracts";
@@ -35,6 +36,28 @@ export class GitPushHooksUnapprovedError extends Schema.TaggedError<GitPushHooks
 ) {
   override get message(): string {
     return `Pushing ${this.branch} would run repository hooks that were not approved.`;
+  }
+}
+
+/** The branch reached the remote, so a retry must not read this as a failed push. */
+export class GitPullRequestNotOpenedError extends Schema.TaggedError<GitPullRequestNotOpenedError>()(
+  "GitPullRequestNotOpenedError",
+  {
+    cwd: Schema.String,
+    branch: Schema.String,
+    push: Schema.Literals(["pushed", "already_pushed", "not_needed"]),
+    pushedTo: Schema.optional(Schema.String),
+    cause: GitManagerServiceError,
+  },
+) {
+  override get message(): string {
+    const pushed =
+      this.push === "pushed"
+        ? `Pushed ${this.branch}${this.pushedTo === undefined ? "" : ` to ${this.pushedTo}`}`
+        : this.push === "not_needed"
+          ? `${this.branch} needed no push`
+          : `${this.branch} was already pushed`;
+    return `${pushed}, but could not open the pull request.`;
   }
 }
 
@@ -270,6 +293,7 @@ export function makePullRequests({ ctx, ops }: GitManagerSession) {
     cwd: string,
     status: { branch: string; upstreamRef: string | null; hasUpstream: boolean },
     changeRequestLabel: string,
+    requestedBase: string | undefined,
   ) {
     const target = yield* gitCore.resolvePushTarget(cwd, status);
     if (!target) return;
@@ -285,12 +309,12 @@ export function makePullRequests({ ctx, ops }: GitManagerSession) {
       status.upstreamRef,
       headContext,
     );
-    if (baseBranch !== target.branchName) return;
-    if (yield* ops.findOpenPr(cwd, headContext)) return;
+    if (baseBranch !== target.branchName && requestedBase !== target.branchName) return;
+    if (yield* ops.findOpenPr(cwd, headContext, undefined, requestedBase ?? baseBranch)) return;
     return yield* new GitManagerError({
       operation: "createPullRequest",
       cwd,
-      detail: `${baseBranch} is the base branch. Check out a feature branch to create ${changeRequestLabel}.`,
+      detail: `${target.branchName} is the base branch. Check out a feature branch to create ${changeRequestLabel}.`,
     });
   });
 
@@ -332,7 +356,7 @@ export function makePullRequests({ ctx, ops }: GitManagerSession) {
       pushRemoteRef ? { branch, ...pushRemoteRef } : { branch, upstreamRef: details.upstreamRef },
     );
 
-    const existing = yield* ops.findOpenPr(cwd, headContext);
+    const existing = yield* ops.findOpenPr(cwd, headContext, undefined, requestedBase);
     if (existing) {
       return {
         status: "opened_existing" as const,
@@ -399,7 +423,7 @@ export function makePullRequests({ ctx, ops }: GitManagerSession) {
       .pipe(Effect.ensuring(fileSystem.remove(bodyFile).pipe(Effect.ignore)));
 
     // The PR already exists at this point, so a failed lookup only loses its metadata.
-    const created = yield* ops.findOpenPr(cwd, headContext).pipe(
+    const created = yield* ops.findOpenPr(cwd, headContext, undefined, baseBranch).pipe(
       Effect.catch((error) =>
         Effect.logWarning("GitManager.runPrStep lookup after create failed", {
           provider: provider.kind,
@@ -439,6 +463,7 @@ export function makePullRequests({ ctx, ops }: GitManagerSession) {
         input.cwd,
         { ...status, branch: status.branch },
         (yield* changeRequestTermsFor(input.cwd)).shortLabelWithArticle,
+        input.baseBranch,
       );
       yield* requireApprovedPushHooks(input.cwd, status.branch);
     }
@@ -476,6 +501,17 @@ export function makePullRequests({ ctx, ops }: GitManagerSession) {
         () => Effect.succeed({ title: input.title, body: input.body }),
       );
     }).pipe(
+      Effect.mapError((cause) => {
+        if (!status.branch || (push === null && !status.hasUpstream)) return cause;
+        return new GitPullRequestNotOpenedError({
+          cwd: input.cwd,
+          branch: push?.status === "pushed" && push.branch ? push.branch : status.branch,
+          push:
+            push?.status === "pushed" ? "pushed" : push === null ? "not_needed" : "already_pushed",
+          pushedTo: push?.status === "pushed" ? push.upstreamBranch : undefined,
+          cause,
+        });
+      }),
       // A push changes the ahead count, and a new PR changes the branch's PR lookup, so
       // both leave cached status stale whatever the PR step does next.
       Effect.onExit((exit) =>
@@ -502,51 +538,35 @@ export function makePullRequests({ ctx, ops }: GitManagerSession) {
               : { _tag: "approved-push", digest: input.pushHooks.approvedDigest },
           ),
         );
-    const openedAsDraft =
-      result.status === "created" &&
-      (yield* sourceControlProvider(input.cwd)).createsDraftChangeRequests === true;
-    if (input.draft === true && !openedAsDraft && !(yield* draftOpened(input, result))) {
-      // A retry finds the open PR and drafts it then.
-      return yield* new GitManagerError({
-        operation: "createPullRequest",
-        cwd: input.cwd,
-        detail: "Opened the pull request, but the host does not list it yet to make it a draft.",
-      });
-    }
-    return result;
+    if (input.draft !== true) return result;
+    const notDrafted = yield* draftOpened(input, result);
+    return notDrafted === undefined ? result : { ...result, notDrafted };
   });
 
-  /** A retry after a failed draft finds the PR it opened, so an open one is checked too. */
   const draftOpened = Effect.fn("GitManager.draftOpened")(
     function* (
       input: { readonly cwd: string; readonly projectId: ProjectId },
       result: GitCreatePullRequestResult,
     ) {
+      if (
+        result.status === "created" &&
+        (yield* sourceControlProvider(input.cwd)).createsDraftChangeRequests === true
+      )
+        return undefined;
       const project = yield* projects.getShell(input.projectId).pipe(
         Effect.map(Option.getOrUndefined),
         Effect.orElseSucceed(() => undefined),
       );
       const key = createdPullRequestKey({ pr: result }, project?.repositoryIdentity);
-      if (key === null) return false;
+      if (key === null) return "The host does not list it yet.";
       const ref = { projectId: input.projectId, ...key };
       const isDraft =
         result.status === "opened_existing" &&
         (yield* pullRequests.summary({ ...ref, allowStale: false })).isDraft;
       if (!isDraft) yield* pullRequests.runAction({ ...ref, action: "draft" });
-      return true;
+      return undefined;
     },
-    (effect, input) =>
-      effect.pipe(
-        Effect.mapError(
-          (cause) =>
-            new GitManagerError({
-              operation: "createPullRequest",
-              cwd: input.cwd,
-              detail: `Opened the pull request, but could not make it a draft: ${cause.message}`,
-              cause,
-            }),
-        ),
-      ),
+    (effect) => effect.pipe(Effect.catch((cause) => Effect.succeed(cause.message))),
   );
 
   const checkedOutPullRequestKey = (branch: string) => `branch.${branch}.t3-pull-request`;

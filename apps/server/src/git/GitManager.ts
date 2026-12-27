@@ -7,6 +7,8 @@ import type {
   GitCommandError,
   GitManagerServiceError,
   ProjectId,
+  PullRequestRef,
+  PullRequestDetail,
   ThreadId,
   ThreadPullRequestKey,
   VcsCreateWorktreeInput,
@@ -16,14 +18,22 @@ import type {
   VcsStatusRemoteResult,
   VcsStatusResult,
 } from "@hobotnica/contracts";
+import type { PullRequestError } from "../pullRequest/PullRequestService.ts";
 import type * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { makeHeadContext } from "./GitManager.headContext.ts";
 import { makePrLookup } from "./GitManager.prLookup.ts";
-import { type GitPushHooksUnapprovedError, makePullRequests } from "./GitManager.pullRequests.ts";
+import {
+  type GitPullRequestNotOpenedError,
+  type GitPushHooksUnapprovedError,
+  makePullRequests,
+} from "./GitManager.pullRequests.ts";
 import { type GitManagerOps, makeGitManagerSession } from "./GitManager.session.ts";
 import { makeStatus } from "./GitManager.status.ts";
 
-export { GitPushHooksUnapprovedError } from "./GitManager.pullRequests.ts";
+export {
+  GitPullRequestNotOpenedError,
+  GitPushHooksUnapprovedError,
+} from "./GitManager.pullRequests.ts";
 
 export interface GitLocalStatusOptions {
   /** Defaults to true. The branch-wide totals cost about half of a local status read. */
@@ -54,6 +64,7 @@ export interface GitCreatePullRequestResult {
   readonly baseBranch: string;
   readonly headBranch: string;
   readonly title: string;
+  readonly notDrafted?: string;
 }
 
 export class GitManager extends Context.Service<
@@ -92,6 +103,10 @@ export class GitManager extends Context.Service<
       readonly branch: string;
       readonly url: string;
     }) => Effect.Effect<boolean>;
+    readonly pullRequestDetail: (input: {
+      readonly cwd: string;
+      readonly reference: PullRequestRef;
+    }) => Effect.Effect<PullRequestDetail, PullRequestError>;
     readonly invalidateLocalStatus: (cwd: string) => Effect.Effect<void, never>;
     readonly invalidateRemoteStatus: (cwd: string) => Effect.Effect<void, never>;
     readonly invalidateStatus: (cwd: string) => Effect.Effect<void, never>;
@@ -114,7 +129,7 @@ export class GitManager extends Context.Service<
       readonly pushHooks?: { readonly approvedDigest: string | null } | "off" | undefined;
     }) => Effect.Effect<
       GitCreatePullRequestResult,
-      GitManagerServiceError | GitPushHooksUnapprovedError
+      GitManagerServiceError | GitPushHooksUnapprovedError | GitPullRequestNotOpenedError
     >;
     readonly subscribePullRequestStateChanges: Effect.Effect<
       Stream.Stream<ThreadPullRequestKey>,
@@ -138,6 +153,7 @@ export const make = Effect.gen(function* () {
     remoteStatus,
     branchPullRequest,
     checkedOutPullRequest,
+    pullRequestDetail,
     invalidateLocalStatus,
     invalidateRemoteStatus,
     invalidateStatus,
@@ -151,6 +167,7 @@ export const make = Effect.gen(function* () {
     remoteStatus,
     branchPullRequest,
     checkedOutPullRequest,
+    pullRequestDetail,
     invalidateLocalStatus,
     invalidateRemoteStatus,
     invalidateStatus,
