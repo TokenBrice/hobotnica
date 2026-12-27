@@ -8,6 +8,7 @@ import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
@@ -78,6 +79,75 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
       expect(sockets).toHaveLength(8);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
+
+for (const { order, reading } of [
+  { order: "exit then close", reading: false },
+  { order: "close then exit", reading: false },
+  { order: "exit then close", reading: true },
+  { order: "close then exit", reading: true },
+] as const) {
+  it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+    `releases an unreferenced child's pipes after both events (${order}, reading=${reading})`,
+    () =>
+      Effect.gen(function* () {
+        const { spawner, worker } = yield* startLauncher();
+        const sockets: NodeNet.Socket[] = [];
+        const closed: Promise<unknown>[] = [];
+        worker.on("message", (event: LauncherEvent, socket: NodeNet.Socket | undefined) => {
+          if (event.type === "stdio" && socket) {
+            sockets.push(socket);
+            closed.push(NodeEvents.once(socket, "close"));
+          }
+        });
+        const outputBytes = 208 * 1024;
+        const scope = yield* Scope.fork(yield* Effect.scope);
+        const child = yield* spawner
+          .spawn(
+            ChildProcess.make(
+              yield* HostProcess.ExecutablePath,
+              [
+                "-e",
+                `const fs = require("node:fs");
+               fs.readFileSync(0);
+               for (const fd of [1, 2, 3]) fs.writeFileSync(fd, "x".repeat(${outputBytes}));`,
+              ],
+              { detached: true, additionalFds: { fd3: { type: "output" } } },
+            ),
+          )
+          .pipe(Scope.provide(scope));
+        yield* child.unref;
+        const reader = reading
+          ? yield* child.stdout.pipe(
+              Stream.decodeText(),
+              Stream.mkString,
+              Effect.forkChild({ startImmediately: true }),
+            )
+          : undefined;
+        const exit = Stream.run(Stream.empty, child.stdin).pipe(Effect.andThen(child.exitCode));
+
+        if (order === "exit then close") {
+          expect(yield* exit).toBe(0);
+          yield* Scope.close(scope, Exit.void);
+        } else {
+          yield* Scope.close(scope, Exit.void);
+          expect(sockets.filter((socket) => socket.destroyed)).toHaveLength(0);
+          expect(yield* exit).toBe(0);
+        }
+
+        if (reader !== undefined) expect(yield* Fiber.join(reader)).toHaveLength(outputBytes);
+        yield* Effect.promise(() => Promise.all(closed));
+        expect(sockets).toHaveLength(4);
+        for (const output of [
+          ...(reading ? [] : [child.stdout]),
+          child.stderr,
+          child.getOutputFd(3),
+        ]) {
+          const error = yield* Effect.flip(Stream.runDrain(output));
+          expect(error.reason.cause).toMatchObject({ message: "Child process scope closed" });
+        }
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+}
 
 it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
   "leaves unreferenced apps alive on launcher shutdown and kills managed children",

@@ -32,7 +32,7 @@ index 213be4fa2647d800b320fa483c9ede801366fd73..bb7a2bb97e976f85af4760a7299db395
   * Result of flattening a pipeline of commands.
   *
 diff --git a/dist/NodeChildProcessSpawner.js b/dist/NodeChildProcessSpawner.js
-index 1e1123a7e7f4df662d656d2128cb9f70349a467f..60b9df94f67a2988ce3312cdd0c322c14f9ce675 100644
+index 1e1123a7e7f4df662d656d2128cb9f70349a467f..f474dda824a9c6c425de66ece6e7d67c4cd87ddf 100644
 --- a/dist/NodeChildProcessSpawner.js
 +++ b/dist/NodeChildProcessSpawner.js
 @@ -82,16 +82,26 @@ const isProcessAlive = (command, childProcess) => {
@@ -120,7 +120,7 @@ index 1e1123a7e7f4df662d656d2128cb9f70349a467f..60b9df94f67a2988ce3312cdd0c322c1
      handle.on("error", error => {
        // Node copies the arguments into `spawnargs`.
        if (command.args.some(Redacted.isRedacted)) {
-@@ -482,6 +492,14 @@ const make = /*#__PURE__*/Effect.gen(function* () {
+@@ -482,6 +492,31 @@ const make = /*#__PURE__*/Effect.gen(function* () {
            const stderrConfig = resolveOutputOption(cmd.options, "stderr");
            const resolvedAdditionalFds = resolveAdditionalFds(cmd.options);
            let isReferenced = true;
@@ -132,27 +132,41 @@ index 1e1123a7e7f4df662d656d2128cb9f70349a467f..60b9df94f67a2988ce3312cdd0c322c1
 +            outputBuffers.push([source, buffer]);
 +            return buffer;
 +          };
++          const releaseOutputs = (childProcess, keepReaders) => {
++            const kept = new Set();
++            for (const [source, buffer] of outputBuffers) {
++              if (keepReaders && !buffer.destroyed && buffer.listenerCount("readable") + buffer.listenerCount("data") > 0) {
++                // The reader may still drain it; once it stops, nothing else would release the source.
++                kept.add(source);
++                buffer.once("close", () => source.destroy());
++                continue;
++              }
++              // A full, unread buffer pauses its source indefinitely, even after child exit.
++              source.unpipe(buffer);
++              if (!buffer.destroyed) buffer.destroy(new Error("Child process scope closed"));
++            }
++            for (const stream of childProcess.stdio) {
++              if (!kept.has(stream)) stream?.destroy();
++            }
++          };
            const cwd = yield* resolveWorkingDirectory(cmd.options);
            const env = resolveEnvironment(cmd.options);
            const stdio = buildStdioArray(stdinConfig, stdoutConfig, stderrConfig, resolvedAdditionalFds);
-@@ -514,7 +532,15 @@ const make = /*#__PURE__*/Effect.gen(function* () {
+@@ -514,7 +549,12 @@ const make = /*#__PURE__*/Effect.gen(function* () {
            }, process.platform)), ([childProcess, exitSignal], exit) => Effect.all([Scope.close(inputScope, exit), releaseProcess(childProcess, exitSignal)], {
              concurrency: "unbounded",
              discard: true
 -          }));
 +          }).pipe(Effect.ensuring(Effect.sync(() => {
-+            if (!isReferenced) return;
-+            // A full, unread buffer pauses its source indefinitely, even after child exit.
-+            for (const [source, buffer] of outputBuffers) {
-+              source.unpipe(buffer);
-+              if (!buffer.destroyed) buffer.destroy(new Error("Child process scope closed"));
-+            }
-+            for (const stream of childProcess.stdio) stream?.destroy();
++            if (isReferenced) releaseOutputs(childProcess, false);
++            // An unreferenced child outlives its scope with its pipes open, but not its own exit.
++            else if (hasExited(childProcess)) releaseOutputs(childProcess, true);
++            else childProcess.once("exit", () => releaseOutputs(childProcess, true));
 +          }))));
            const pid = ProcessId(childProcess.pid);
            // A non-detached child leaves no process group of its own to clean up.
            if (cmd.options.detached !== false) {
-@@ -543,11 +569,11 @@ const make = /*#__PURE__*/Effect.gen(function* () {
+@@ -543,11 +583,11 @@ const make = /*#__PURE__*/Effect.gen(function* () {
              all,
              stderr,
              stdout
@@ -166,7 +180,7 @@ index 1e1123a7e7f4df662d656d2128cb9f70349a467f..60b9df94f67a2988ce3312cdd0c322c1
            const isRunning = Effect.map(Deferred.isDone(exitSignal), done => !done);
            // A failed input stream truncates the input of the child process, so
            // its failure takes precedence over the exit status and is surfaced
-@@ -676,7 +702,8 @@ const make = /*#__PURE__*/Effect.gen(function* () {
+@@ -676,7 +716,8 @@ const make = /*#__PURE__*/Effect.gen(function* () {
   * @category layers
   * @since 4.0.0
   */

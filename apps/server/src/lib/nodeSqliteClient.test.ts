@@ -928,6 +928,66 @@ it.effect("writes again after the writer stops, with the caller's pragmas intact
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+it.effect("restores quoted and commented pragmas on a replacement writer", () =>
+  Effect.gen(function* () {
+    const { filename } = yield* makeTempDatabase;
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql.unsafe(`PRAGMA "foreign_keys"=OFF`);
+      yield* sql.unsafe("PRAGMA`busy_timeout`(1000)");
+      yield* sql.unsafe("-- PRAGMA cache_size = 1\n /* it's * a */ PRAGMA cache_size = -1234");
+      yield* sql.unsafe(`PRAGMA "main" . [cache_size] /* KiB */ = -4321`);
+      yield* sql.unsafe("PRAGMA/**/'journal_size_limit' -- bytes\n = 4096");
+      yield* sql.unsafe("/**/PRAGMA [synchronous] = NORMAL");
+      yield* sql.unsafe("/* PRAGMA temp_store = FILE */ PRAGMA temp_store = MEMORY");
+      const before = yield* connectionPragmas(sql);
+      assert.deepEqual(before, [[[1000]], [[-4321]], [[0]], [[4096]], [[1]], [[2]], [[20_000]]]);
+      // A long comment run before another statement must not stall the matcher.
+      yield* sql.unsafe(`${"/* - */ -- *\n".repeat(200)}CREATE TABLE commented(id INTEGER)`);
+
+      yield* Effect.promise(() => writerWorkers().at(-1)!.terminate());
+      assert.deepEqual(yield* connectionPragmas(sql), before);
+    }).pipe(Effect.provide(SqliteClient.layer({ filename, writerWorker: true })));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("runs writes queued behind a write that stopped the writer on its replacement", () =>
+  Effect.gen(function* () {
+    const { filename } = yield* makeTempDatabase;
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`CREATE TABLE after_stop(name TEXT NOT NULL)`;
+      const held = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const holder = yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* Deferred.succeed(held, undefined);
+            yield* Deferred.await(release);
+            yield* Effect.promise(() => writerWorkers().at(-1)!.terminate());
+            yield* sql`INSERT INTO after_stop VALUES ('lost')`;
+          }),
+        )
+        .pipe(Effect.exit, Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(held);
+      const insert = (name: string) => sql`INSERT INTO after_stop VALUES (${name})`;
+      const queued = yield* Effect.forEach(
+        [insert("statement"), sql.withTransaction(insert("transaction"))],
+        (write) => Effect.forkChild(write, { startImmediately: true }),
+      );
+      // Let each write get as far as the lock while the first writer is still running.
+      yield* eventLoopTurn;
+      yield* Deferred.succeed(release, undefined);
+      assert.include(String(yield* Fiber.join(holder)), "Database writer exited");
+      yield* Fiber.joinAll(queued);
+      assert.deepEqual(yield* sql`SELECT name FROM after_stop ORDER BY rowid`.values, [
+        ["statement"],
+        ["transaction"],
+      ]);
+    }).pipe(Effect.provide(SqliteClient.layer({ filename, writerWorker: true })));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect("fails a write transaction whose writer stops, then writes on a new writer", () =>
   Effect.gen(function* () {
     const { filename } = yield* makeTempDatabase;
@@ -1086,6 +1146,69 @@ it.effect.each([false, true])(
         assert.deepEqual(yield* sql`SELECT COUNT(*) FROM blobs`.values, [[1]]);
       }).pipe(Effect.provide(SqliteClient.layer({ filename, writerWorker })));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect.each([false, true])(
+  "commits nothing after a caught full database ends the outer transaction (worker=%s)",
+  (writerWorker) =>
+    Effect.gen(function* () {
+      const { filename } = yield* makeTempDatabase;
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`CREATE TABLE blobs(value BLOB)`;
+        yield* sql`PRAGMA max_page_count = 20`;
+        const job = (bytes: number) =>
+          sql.withTransaction(sql`INSERT INTO blobs VALUES (randomblob(${bytes}))`);
+        const jobs: Array<Exit.Exit<unknown, unknown>> = [];
+        const outer = yield* sql
+          .withTransaction(
+            Effect.gen(function* () {
+              for (const bytes of [100, 200_000, 150]) {
+                jobs.push(yield* job(bytes).pipe(Effect.exit));
+              }
+              // Outside a savepoint, and one that never reaches SQLite, are refused alike.
+              jobs.push(yield* sql`SELECT 1`.pipe(Effect.exit));
+              jobs.push(yield* sql.withTransaction(Effect.void).pipe(Effect.exit));
+            }),
+          )
+          .pipe(Effect.exit);
+        assert.deepEqual(jobs.map(Exit.isSuccess), [true, false, false, false, false]);
+        for (const exit of [...jobs.slice(1), outer]) {
+          assert.include(
+            String(exit),
+            "SQLite already rolled back this transaction: database or disk is full",
+          );
+        }
+        assert.isTrue(Exit.hasFails(outer), String(outer));
+        assert.isFalse(Exit.hasDies(outer), String(outer));
+        assert.deepEqual(yield* sql`SELECT length(value) FROM blobs`.values, []);
+
+        yield* sql.withTransaction(Effect.andThen(job(100), job(150)));
+        assert.deepEqual(yield* sql`SELECT length(value) FROM blobs`.values, [[100], [150]]);
+      }).pipe(Effect.provide(SqliteClient.layer({ filename, writerWorker })));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("refuses a statement queued on the worker before the transaction ended", () =>
+  Effect.gen(function* () {
+    const { filename } = yield* makeTempDatabase;
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`CREATE TABLE blobs(value BLOB)`;
+      yield* sql`PRAGMA max_page_count = 20`;
+      const outer = yield* sql
+        .withTransaction(
+          Effect.forEach(
+            [200_000, 150],
+            (bytes) => sql`INSERT INTO blobs VALUES (randomblob(${bytes}))`.pipe(Effect.exit),
+            { concurrency: "unbounded" },
+          ),
+        )
+        .pipe(Effect.exit);
+      assert.isTrue(Exit.hasFails(outer), String(outer));
+      assert.deepEqual(yield* sql`SELECT length(value) FROM blobs`.values, []);
+    }).pipe(Effect.provide(SqliteClient.layer({ filename, writerWorker: true })));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 it.effect("fails a read-only transaction whose reader stops, then starts a new reader", () =>

@@ -226,7 +226,7 @@ packageExtensionsChecksum: sha256-+v8ntounVLrYFu5whiqOiF5wsCM8sIM8cT3HaXVONag=
 pnpmfileChecksum: sha256-PnO0KMkjcpcXt9z02S3Quh/SQHxV383mKUH/rbkRRl8=
 
 patchedDependencies:
-  '@effect/platform-node-shared@4.1.5': 6ec0524d783ab206ff5ced813b1fed6c258298b7e60dcbe4cd8ea7ca9d4af1d3
+  '@effect/platform-node-shared@4.1.5': e9828d864452fc80f3e07ffdf1ecd9d2b4ca180f0724f042b7b70eb261204675
   '@effect/vitest@4.1.5': dd0bf2b1ae0f63aff0d620ebc67b82d19759b3fa69a608ef85e2a5b40b4d46c5
   '@exodus/bytes@1.15.1': ceab67463db8cb74dcb2ced48eff4cc8ae9de925ae4cd2173a59a0dfba667bd8
   effect@4.1.5: 4efcfa75f4af910e670008caaea1aa2ce73194092a2bcc3e9be61658a6b88187
@@ -319,7 +319,7 @@ importers:
         version: 4.1.5(bufferutil@4.1.0)(effect@4.1.5(patch_hash=4efcfa75f4af910e670008caaea1aa2ce73194092a2bcc3e9be61658a6b88187))(redis@6.2.1)(utf-8-validate@6.0.6)
       '@effect/platform-node-shared':
         specifier: 4.1.5
-        version: 4.1.5(patch_hash=6ec0524d783ab206ff5ced813b1fed6c258298b7e60dcbe4cd8ea7ca9d4af1d3)(bufferutil@4.1.0)(effect@4.1.5(patch_hash=4efcfa75f4af910e670008caaea1aa2ce73194092a2bcc3e9be61658a6b88187))(utf-8-validate@6.0.6)
+        version: 4.1.5(patch_hash=e9828d864452fc80f3e07ffdf1ecd9d2b4ca180f0724f042b7b70eb261204675)(bufferutil@4.1.0)(effect@4.1.5(patch_hash=4efcfa75f4af910e670008caaea1aa2ce73194092a2bcc3e9be61658a6b88187))(utf-8-validate@6.0.6)
       '@hobotnica/provider-acp':
         specifier: workspace:*
         version: link:../../packages/provider-acp
@@ -3828,7 +3828,7 @@ snapshots:
     transitivePeerDependencies:
       - encoding
 
-  '@effect/platform-node-shared@4.1.5(patch_hash=6ec0524d783ab206ff5ced813b1fed6c258298b7e60dcbe4cd8ea7ca9d4af1d3)(bufferutil@4.1.0)(effect@4.1.5(patch_hash=4efcfa75f4af910e670008caaea1aa2ce73194092a2bcc3e9be61658a6b88187))(utf-8-validate@6.0.6)':
+  '@effect/platform-node-shared@4.1.5(patch_hash=e9828d864452fc80f3e07ffdf1ecd9d2b4ca180f0724f042b7b70eb261204675)(bufferutil@4.1.0)(effect@4.1.5(patch_hash=4efcfa75f4af910e670008caaea1aa2ce73194092a2bcc3e9be61658a6b88187))(utf-8-validate@6.0.6)':
     dependencies:
       '@types/ws': 8.18.2
       effect: 4.1.5(patch_hash=4efcfa75f4af910e670008caaea1aa2ce73194092a2bcc3e9be61658a6b88187)
@@ -3839,7 +3839,7 @@ snapshots:
 
   '@effect/platform-node@4.1.5(bufferutil@4.1.0)(effect@4.1.5(patch_hash=4efcfa75f4af910e670008caaea1aa2ce73194092a2bcc3e9be61658a6b88187))(redis@6.2.1)(utf-8-validate@6.0.6)':
     dependencies:
-      '@effect/platform-node-shared': 4.1.5(patch_hash=6ec0524d783ab206ff5ced813b1fed6c258298b7e60dcbe4cd8ea7ca9d4af1d3)(bufferutil@4.1.0)(effect@4.1.5(patch_hash=4efcfa75f4af910e670008caaea1aa2ce73194092a2bcc3e9be61658a6b88187))(utf-8-validate@6.0.6)
+      '@effect/platform-node-shared': 4.1.5(patch_hash=e9828d864452fc80f3e07ffdf1ecd9d2b4ca180f0724f042b7b70eb261204675)(bufferutil@4.1.0)(effect@4.1.5(patch_hash=4efcfa75f4af910e670008caaea1aa2ce73194092a2bcc3e9be61658a6b88187))(utf-8-validate@6.0.6)
       effect: 4.1.5(patch_hash=4efcfa75f4af910e670008caaea1aa2ce73194092a2bcc3e9be61658a6b88187)
       redis: 6.2.1
       undici: 8.13.1

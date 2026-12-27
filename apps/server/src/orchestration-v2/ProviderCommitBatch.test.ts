@@ -1,6 +1,8 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { MessageId, ProviderDriverKind, ProviderTurnId, ThreadId } from "@hobotnica/contracts";
 import * as KeyedLock from "../lib/KeyedLock.ts";
+import * as SqliteClient from "../lib/nodeSqliteClient.ts";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -8,7 +10,10 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as ProviderCommitBatch from "./ProviderCommitBatch.ts";
@@ -337,6 +342,84 @@ it.effect.each(["job", "commit"] as const)(
         Exit.fail("original error"),
       );
     }),
+);
+
+const commitJobs = Effect.fn("test.commitJobs")(function* (
+  coordinator: Effect.Success<ReturnType<typeof ProviderCommitBatch.make>>,
+  jobs: ReadonlyArray<Effect.Effect<unknown, unknown>>,
+) {
+  // Each stream waits for its snapshot's outcome, and queues it before the worker takes a batch.
+  return yield* Effect.forEach(
+    jobs,
+    (job) =>
+      coordinator
+        .consume(Stream.make(event(0)), () => Effect.asVoid(job), Effect.succeed(false))
+        .pipe(Effect.exit),
+    { concurrency: "unbounded" },
+  );
+});
+
+it.effect.each([false, true])(
+  "aborts the shared transaction when a full database ends it (worker=%s)",
+  (writerWorker) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-commit-batch-" });
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`PRAGMA journal_mode = WAL`;
+        yield* sql`CREATE TABLE blobs(value BLOB)`;
+        yield* sql`PRAGMA max_page_count = 20`;
+        const transaction = (work: Effect.Effect<void, ProviderCommitBatch.CommitBatchError>) =>
+          sql
+            .withTransaction(work)
+            .pipe(
+              Effect.mapError((cause) =>
+                ProviderCommitBatch.isCommitBatchError(cause)
+                  ? cause
+                  : new ProviderCommitBatch.CommitBatchError({ cause }),
+              ),
+            );
+        let commits = 0;
+        const coordinator = yield* ProviderCommitBatch.make(
+          (work) =>
+            Effect.suspend(() => {
+              commits++;
+              return transaction(work);
+            }),
+          true,
+          transaction,
+        );
+        const exits = yield* commitJobs(
+          coordinator,
+          [100, 200_000, 150].map((bytes) => sql`INSERT INTO blobs VALUES (randomblob(${bytes}))`),
+        );
+        // The first job shared the lost transaction; the third had not run, so it gets a new one.
+        assert.deepEqual(exits.map(Exit.isSuccess), [false, false, true]);
+        assert.isTrue(Exit.hasFails(exits[1]!), String(exits[1]));
+        assert.include(String(exits[0]), "database or disk is full");
+        assert.equal(commits, 2);
+        assert.deepEqual(yield* sql`SELECT length(value) FROM blobs`.values, [[150]]);
+      }).pipe(
+        Effect.provide(
+          SqliteClient.layer({ filename: path.join(directory, "state.sqlite"), writerWorker }),
+        ),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("keeps the shared transaction when a job dies and its savepoint rolls back", () =>
+  Effect.gen(function* () {
+    let commits = 0;
+    const coordinator = yield* ProviderCommitBatch.make((work) => {
+      commits++;
+      return work;
+    }, true);
+    const exits = yield* commitJobs(coordinator, [Effect.void, Effect.die("bug"), Effect.void]);
+    assert.deepEqual(exits.map(Exit.isSuccess), [true, false, true]);
+    assert.equal(commits, 1);
+  }),
 );
 
 it.effect("keeps a transaction failure when rolling back one failed snapshot", () =>

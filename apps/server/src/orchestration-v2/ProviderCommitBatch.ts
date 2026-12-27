@@ -88,6 +88,8 @@ interface Job {
   readonly queuedAt: number;
   readonly bytes: number;
   readonly execute: Effect.Effect<void, CommitBatchError>;
+  /** Whether `exit` died from something `execute` did not raise, such as a failed savepoint rollback. */
+  readonly diedOutside: (exit: Exit.Exit<void, CommitBatchError>) => boolean;
   readonly settle: (
     exit: Exit.Exit<void, CommitBatchError>,
     preserveFailure: boolean,
@@ -208,6 +210,13 @@ export const make = Effect.fn("ProviderCommitBatch.make")(function* (
         ),
         Effect.asVoid,
       ),
+      diedOutside: (exit) => {
+        if (Exit.isSuccess(exit)) return false;
+        const own = ownFailure?.reasons.filter(Cause.isDieReason) ?? [];
+        return exit.cause.reasons
+          .filter(Cause.isDieReason)
+          .some((reason) => !own.some(({ defect }) => defect === reason.defect));
+      },
       settle: Effect.fnUntraced(function* (
         exit: Exit.Exit<void, CommitBatchError>,
         preserveFailure: boolean,
@@ -343,7 +352,11 @@ export const make = Effect.fn("ProviderCommitBatch.make")(function* (
             outcomes.set(job, outcome);
             if (Exit.isFailure(outcome)) {
               job.stream.owner.active = false;
-              if (units.length === 1) return yield* Effect.failCause(outcome.cause);
+              // Without its savepoint undone, the shared transaction may hold part of this job or
+              // be gone, so nothing in it can commit. Units not yet run get a new transaction.
+              if (units.length === 1 || job.diedOutside(outcome)) {
+                return yield* Effect.failCause(outcome.cause);
+              }
             }
           }
         });

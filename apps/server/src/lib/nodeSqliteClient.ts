@@ -229,10 +229,18 @@ const connectionSettings = [
   "wal_autocheckpoint",
   "writable_schema",
 ];
+// Each alternative has one way to match, so a long run of comments cannot backtrack exponentially.
+const sqlGap = String.raw`(?:\s|--[^\n]*(?:\n|$)|/\*(?:[^*]|\*(?!/))*\*/)*`;
+// Only statements SQLite accepted are matched, so the quotes around a name need no pairing here.
+const sqlName = (name: string) => String.raw`["'\x60\[]?(${name})["'\x60\]]?`;
+// Captures the optional schema and the setting name without their quotes.
 const settingPragma = new RegExp(
-  `^\\s*PRAGMA\\s+((?:\\w+\\s*\\.\\s*)?(?:${connectionSettings.join("|")}))\\s*[=(]`,
+  `^${sqlGap}PRAGMA\\b${sqlGap}(?:${sqlName("\\w+")}${sqlGap}\\.${sqlGap})?${sqlName(connectionSettings.join("|"))}${sqlGap}[=(]`,
   "i",
 );
+
+// Transaction controls the client issues itself: one starts a transaction, the other ends a lost one.
+const transactionControl = /^\s*(?:BEGIN\b|ROLLBACK\s*$)/i;
 
 // One thread history page can read more than SQLite's default 2 MiB cache holds.
 // Every pooled reader can fill its own cache, so this multiplies by the pool size.
@@ -269,8 +277,12 @@ try {
 } catch (error) {
   parentPort.postMessage({ type: "unavailable", ...describe(error) });
 }
+const settingName = (sql) => {
+  const match = ${settingPragma}.exec(sql);
+  return match === null ? "" : ((match[1] ? match[1] + "." : "") + match[2]).toLowerCase();
+};
 const reportSetting = (entry, sql) => {
-  entry.setting ??= ${settingPragma}.exec(sql)?.[1].toLowerCase() ?? "";
+  entry.setting ??= settingName(sql);
   if (entry.setting === "") return;
   // SQLite silently ignores this one inside a transaction, so report the value in effect.
   const applied = entry.setting.endsWith("foreign_keys")
@@ -278,6 +290,10 @@ const reportSetting = (entry, sql) => {
     : sql;
   parentPort.postMessage({ type: "setting", name: entry.setting, sql: applied });
 };
+// Mirrors the in-process client: see transactionLost. Requests already queued here when the
+// transaction ends must fail too, so the parent cannot be the one to check.
+let inTransaction = false;
+let lostTo;
 const statements = new Map();
 const prepare = (sql, cached) => {
   if (!cached) return { statement: db.prepare(sql) };
@@ -297,11 +313,17 @@ parentPort.on("message", (request) => {
     return;
   }
   const { id, sql, params, cached, values, raw, safeIntegers, received, savepoints } = request;
+  const control = !cached && ${transactionControl}.test(sql);
   let operation = "open";
   let iterator;
   try {
     if (db === undefined) throw new Error("database connection is unavailable");
     operation = "execute";
+    if (control) lostTo = undefined;
+    if (lostTo !== undefined) {
+      parentPort.postMessage({ id, error: { operation, ...lostTo }, transaction: "lost" });
+      return;
+    }
     for (const savepoint of savepoints) db.exec(savepoint);
     operation = "prepare";
     const entry = prepare(sql, cached);
@@ -358,7 +380,14 @@ parentPort.on("message", (request) => {
     } catch {}
     // A failed iterator can report its previous SQLite error when the statement is reused.
     statements.delete(sql);
-    parentPort.postMessage({ id, error: { operation, ...describe(error) } });
+    if (!control && inTransaction && !db.isTransaction) lostTo = describe(error);
+    parentPort.postMessage({
+      id,
+      error: { operation, ...describe(error) },
+      transaction: lostTo === undefined ? undefined : "ended",
+    });
+  } finally {
+    inTransaction = (control || inTransaction) && db !== undefined && db.isTransaction;
   }
 });
 `;
@@ -393,6 +422,8 @@ type WorkerReply =
   | {
       readonly id: number;
       readonly error: WorkerFailure & { readonly operation: "open" | "prepare" | "execute" };
+      /** "ended": this error made SQLite end the transaction. "lost": an earlier one, given here, did. */
+      readonly transaction?: "ended" | "lost" | undefined;
     };
 
 const workerFailureMessages = {
@@ -404,14 +435,23 @@ const workerFailureMessages = {
 const failed = (cause: unknown, message: string, operation: string) =>
   new SqlError({ reason: classifyError(cause, message, operation) });
 
-const failedWith = (
-  { message, code, errcode, errstr }: WorkerFailure,
-  operation: keyof typeof workerFailureMessages,
-) =>
+const workerError = ({ message, code, errcode, errstr }: WorkerFailure) =>
+  Object.assign(new Error(message), { code, errcode, errstr });
+
+const failedWith = (failure: WorkerFailure, operation: keyof typeof workerFailureMessages) =>
+  failed(workerError(failure), workerFailureMessages[operation], operation);
+
+// SQLite ends the whole transaction itself on errors like SQLITE_FULL or SQLITE_IOERR. Later
+// statements would then commit on their own, and a SAVEPOINT would start a new transaction, so
+// every statement fails with this until the client's own ROLLBACK or its next BEGIN.
+const transactionLost = (cause: unknown) =>
   failed(
-    Object.assign(new Error(message), { code, errcode, errstr }),
-    workerFailureMessages[operation],
-    operation,
+    new Error(
+      `SQLite already rolled back this transaction: ${cause instanceof Error ? cause.message : String(cause)}`,
+      { cause },
+    ),
+    workerFailureMessages.execute,
+    "execute",
   );
 
 const isNoTransactionError = (error: SqlError): boolean => {
@@ -477,6 +517,8 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
     });
     // Materialize nested savepoints with the next statement; empty jobs need no worker round trip.
     const pendingSavepoints: string[] = [];
+    // Savepoints are answered here, so they need the worker's word that their transaction is gone.
+    let lostTransaction: { readonly cause: unknown } | undefined;
     let announce: (startup: WorkerStartup) => void = () => {};
     const started = new Promise<WorkerStartup>((resolve) => {
       announce = resolve;
@@ -561,12 +603,19 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
             endsTransaction,
             received,
             rows: [],
-            resume: (reply) =>
+            resume: (reply) => {
+              if ("rows" in reply) return resume(Effect.succeed(reply.rows));
+              if (reply.transaction !== undefined) {
+                lostTransaction = { cause: workerError(reply.error) };
+              }
               resume(
-                "rows" in reply
-                  ? Effect.succeed(reply.rows)
-                  : Effect.fail(failedWith(reply.error, reply.error.operation)),
-              ),
+                Effect.fail(
+                  reply.transaction === "lost"
+                    ? transactionLost(workerError(reply.error))
+                    : failedWith(reply.error, reply.error.operation),
+                ),
+              );
+            },
           });
           if (pending.size === 1) worker.ref();
           const cached = input.cached && !hasLargeBinding(input.params);
@@ -616,6 +665,10 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
         // Read snapshots need deferred BEGIN; readonly connections reject IMMEDIATE and EXCLUSIVE.
         const statement = readOnly && /^\s*BEGIN\b/i.test(sql) ? "BEGIN" : sql;
         const effect = Effect.suspend(() => {
+          if (transactionControl.test(statement)) lostTransaction = undefined;
+          if (lostTransaction !== undefined) {
+            return Effect.fail(transactionLost(lostTransaction.cause));
+          }
           if (!readOnly && /^SAVEPOINT effect_sql_\d+$/.test(statement)) {
             pendingSavepoints.push(statement);
             return Effect.succeed([]);
@@ -970,6 +1023,9 @@ const make = Effect.fn("makeWithDatabase")(function* (
           }),
       }).pipe(Effect.orDie),
     );
+    // Set only by the client's own BEGIN, so callers that run a raw one keep managing it themselves.
+    let inTransaction = false;
+    let lostTo: { readonly cause: unknown } | undefined;
     const statementReaderCache = new WeakMap<NodeSqlite.StatementSync, boolean>();
     const hasRows = (statement: NodeSqlite.StatementSync): boolean => {
       const cached = statementReaderCache.get(statement);
@@ -1003,8 +1059,11 @@ const make = Effect.fn("makeWithDatabase")(function* (
       statement: NodeSqlite.StatementSync,
       params: ReadonlyArray<unknown>,
       mode: "rows" | "raw" | "values" = "rows",
+      control = false,
     ) =>
       Effect.withFiber<ReadonlyArray<any>, SqlError>((fiber) => {
+        if (control) lostTo = undefined;
+        if (lostTo !== undefined) return Effect.fail(transactionLost(lostTo.cause));
         let arrays = false;
         let result: Exit.Exit<ReadonlyArray<unknown>, SqlError>;
         try {
@@ -1024,12 +1083,14 @@ const make = Effect.fn("makeWithDatabase")(function* (
             );
           }
         } catch (cause) {
+          if (!control && inTransaction && !db.isTransaction) lostTo = { cause };
           result = Exit.fail(
             new SqlError({
               reason: classifyError(cause, "Failed to execute statement", "execute"),
             }),
           );
         }
+        inTransaction = (control || inTransaction) && db.isTransaction;
         if (arrays) {
           try {
             statement.setReturnArrays(false);
@@ -1075,7 +1136,11 @@ const make = Effect.fn("makeWithDatabase")(function* (
       executeUnprepared(sql, params, rowTransform) {
         const effect = quietRollback(
           sql,
-          prepare(sql).pipe(Effect.flatMap((statement) => runStatement(statement, params ?? []))),
+          prepare(sql).pipe(
+            Effect.flatMap((statement) =>
+              runStatement(statement, params ?? [], "rows", transactionControl.test(sql)),
+            ),
+          ),
         );
         return rowTransform ? Effect.map(effect, rowTransform) : effect;
       },
@@ -1129,13 +1194,14 @@ const make = Effect.fn("makeWithDatabase")(function* (
   interface Target {
     readonly name: Acquired["connection"];
     readonly lock: Semaphore.Semaphore;
-    readonly connection: Connection;
+    /** Run only while holding `lock`: the write ahead may have stopped the writer it started on. */
+    readonly connection: Effect.Effect<Connection, SqlError>;
   }
-  const writer = Effect.map(writerConnection, (connection): Target => ({
+  const writer = Effect.succeed<Target>({
     name: "writer",
     lock: semaphore,
-    connection,
-  }));
+    connection: writerConnection,
+  });
   let activeWriter: ConnectionOwner | undefined;
   // Callers must run route uninterruptibly and pass `claimed` a finalizer that runs `release` once.
   // Waits use the caller's `restore`, not readOnly's, which may have been captured outside a mask.
@@ -1143,7 +1209,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
     claimed: (release: Effect.Effect<void>) => Effect.Effect<void>,
     restore: typeof Effect.interruptible,
   ) =>
-    Effect.withFiber((fiber): Effect.Effect<Target, SqlError> => {
+    Effect.withFiber((fiber): Effect.Effect<Target> => {
       if (readers.length === 0 || readerPool.unavailable || !Context.get(fiber.context, ReadOnly)) {
         return writer;
       }
@@ -1174,7 +1240,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
                 : Effect.succeed<Target>({
                     name: "reader",
                     lock: reader.lock,
-                    connection: readerConnection,
+                    connection: Effect.succeed(readerConnection),
                   }),
           ),
       );
@@ -1208,7 +1274,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
     target: Target,
     use: (connection: Connection) => Effect.Effect<A, E, R>,
     start: bigint,
-  ): Effect.Effect<A, E, R> =>
+  ): Effect.Effect<A, E | SqlError, R> =>
     Effect.withFiber((fiber) => {
       const clock = fiber.getRef(Clock.Clock);
       const ownerAtWaitStart = target.name === "writer" ? activeWriter : undefined;
@@ -1221,7 +1287,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
         ) {
           annotateAcquired(fiber, acquired(target, clock, start), ownerAtWaitStart);
         }
-        return use(target.connection);
+        return Effect.flatMap(target.connection, use);
       });
       const useOwnedConnection =
         target.name === "writer"
@@ -1261,7 +1327,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
             }).pipe(Effect.andThen(target.lock.release(1))),
           );
         });
-        return Effect.as(
+        return Effect.andThen(
           // A scheduler yield after taking the permit must not precede its release finalizer.
           Effect.provideService(acquire, Scheduler.PreventSchedulerYield, true),
           target.connection,
