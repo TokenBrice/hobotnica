@@ -543,7 +543,11 @@ describe("AcpAdapterV2", () => {
         assert.equal(whitespaceCommand.prompt, "  /repro-skill");
         assert.equal(whitespaceCommand.textBlockCount, 1);
         assert.notInclude(whitespaceCommand.prompt, "<hobotnica_instructions>");
-        const firstDefault = yield* runTurn(2, defaultPolicy, "First default request.");
+        const firstDefault = yield* runTurn(
+          2,
+          defaultPolicy,
+          "/home/user/app.ts crashes on startup.",
+        );
         assert.equal(firstDefault.textBlockCount, 2);
         assert.include(firstDefault.prompt, "Hobotnica interaction mode: Default");
         assert.notInclude(firstDefault.prompt, "## Hobotnica browser");

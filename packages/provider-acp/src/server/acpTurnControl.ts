@@ -1,5 +1,5 @@
 import type { OrchestrationV2ProviderThread } from "@hobotnica/contracts";
-import { modelSelectionsEqual } from "@hobotnica/shared/model";
+import { modelSelectionsEqual, SLASH_COMMAND_PATTERN } from "@hobotnica/shared/model";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -515,11 +515,10 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
         yield* Ref.set(activeSessionId, activated.sessionId);
         yield* Ref.set(loadingSessionId, null);
         yield* ctx.ops.setActiveSessionSetup(activated);
-        yield* ctx.ops.configureSession(
-          activated,
-          turnInput.modelSelection,
-          turnInput.runtimePolicy,
-        );
+        // A reopened session can lack a usable model list. Reactivate on the next send.
+        yield* ctx.ops
+          .configureSession(activated, turnInput.modelSelection, turnInput.runtimePolicy)
+          .pipe(Effect.onError(() => Ref.set(activeSessionId, null)));
         yield* Ref.set(activeSelection, turnInput.modelSelection);
         yield* Ref.set(activeInteractionMode, turnInput.runtimePolicy.interactionMode);
       } else {
@@ -935,7 +934,7 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
   const steerWithPrompt = Effect.fn("AcpAdapterV2.steerWithPrompt")(function* (
     turnInput: ProviderAdapter.ProviderAdapterV2SteerInput,
   ) {
-    const isNativeSlashCommand = turnInput.message.text.trimStart().startsWith("/");
+    const isNativeSlashCommand = SLASH_COMMAND_PATTERN.test(turnInput.message.text.trimStart());
     const text = yield* providerMessageTextWithAttachmentPaths({
       text: turnInput.message.text,
       attachments: turnInput.message.attachments,

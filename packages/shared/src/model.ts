@@ -385,6 +385,9 @@ export function resolvePromptInjectedEffort(
   return null;
 }
 
+// Command names allow any token without a second slash.
+export const SLASH_COMMAND_PATTERN = /^\/[^\s/]+(?:\s|$)/u;
+
 export function applyClaudePromptEffortPrefix(
   text: string,
   effort: string | null | undefined,
@@ -393,8 +396,8 @@ export function applyClaudePromptEffortPrefix(
   if (!trimmed) {
     return trimmed;
   }
-  // Prefixing slash commands prevents Claude invocation; command names allow any token without a second slash.
-  if (effort !== "ultrathink" || /^\/[^\s/]+(?:\s|$)/u.test(trimmed)) {
+  // Prefixing slash commands prevents Claude invocation.
+  if (effort !== "ultrathink" || SLASH_COMMAND_PATTERN.test(trimmed)) {
     return trimmed;
   }
   if (trimmed.startsWith("Ultrathink:")) {

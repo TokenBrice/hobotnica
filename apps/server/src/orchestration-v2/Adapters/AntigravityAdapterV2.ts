@@ -44,6 +44,7 @@ import {
   readAntigravitySubagentTranscript,
 } from "../../provider/acp/AntigravityChildWork.ts";
 import { readAntigravityClientTextFile } from "../../provider/acp/AntigravityClientFiles.ts";
+import { antigravitySessionBelongsToOtherWorkspace } from "../../provider/acp/AntigravitySessionFiles.ts";
 import { watchAntigravityPromptOutcome } from "../../provider/acp/AntigravityTurnOutcome.ts";
 import {
   antigravityApprovalOptions,
@@ -210,17 +211,39 @@ export function makeAntigravityAcpAdapterFlavor(
             return update === undefined ? Effect.void : updates.withPermit(handler(update));
           });
         },
-        start: () =>
-          runtime.start().pipe(
-            Effect.tap(
-              (started) =>
-                options.onSessionStarted?.(started, input.cwd, {
-                  resumed:
-                    input.resumeSessionId !== undefined &&
-                    started.sessionId === input.resumeSessionId,
-                }) ?? Effect.void,
-            ),
+        start: Effect.fn("AntigravityAdapterV2.start")(
+          function* () {
+            const { resumeSessionId } = input;
+            if (
+              resumeSessionId !== undefined &&
+              profileDirectory !== undefined &&
+              (yield* antigravitySessionBelongsToOtherWorkspace({
+                profileDirectory,
+                sessionId: resumeSessionId,
+                cwd: input.cwd,
+              }).pipe(
+                Effect.provideService(FileSystem.FileSystem, options.fileSystem),
+                Effect.provideService(Path.Path, options.path),
+              ))
+            ) {
+              // A failed resume makes the adapter start a fresh session with the thread's history.
+              return yield* new EffectAcpErrors.AcpRequestError({
+                code: -32602,
+                method: "session/resume",
+                errorMessage: "The Antigravity session belongs to another workspace.",
+              });
+            }
+            return yield* runtime.start();
+          },
+          Effect.tap(
+            (started) =>
+              options.onSessionStarted?.(started, input.cwd, {
+                resumed:
+                  input.resumeSessionId !== undefined &&
+                  started.sessionId === input.resumeSessionId,
+              }) ?? Effect.void,
           ),
+        ),
       } satisfies typeof runtime;
     },
     Effect.provideService(SecureRandom.SecureRandom, options.random),
@@ -255,6 +278,7 @@ export function makeAntigravityAcpAdapterFlavor(
         Effect.provideService(Path.Path, options.path),
       ),
     // Loading history replays tool calls; resume avoids replay.
+    preferResumeSession: true,
     subagentsIdleOnTurnCompletion: true,
     // A finished background command or timer wakes the agent with no prompt open: it streams a
     // reply and asks for permissions, and no prompt response ever ends that reply.

@@ -1,3 +1,4 @@
+import { SLASH_COMMAND_PATTERN } from "@hobotnica/shared/model";
 import { makeMatchedRosterContext } from "./MatchedRosterContext.ts";
 import { projectComposerContextForProvider } from "@hobotnica/shared/composerContextReferences";
 import { expandAssistantCitationsForProvider } from "@hobotnica/shared/assistantCitations";
@@ -282,7 +283,7 @@ export const layer: Layer.Layer<
       }
       if (
         providerMessage.attachments.length === 0 &&
-        providerMessage.text.trimStart().startsWith("/")
+        SLASH_COMMAND_PATTERN.test(providerMessage.text.trimStart())
       ) {
         const isEmptyCompaction =
           providerMessage.text.trim().toLowerCase() === "/compact" && !projection.hasConversation;

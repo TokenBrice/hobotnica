@@ -139,6 +139,8 @@ export interface AcpAdapterV2Flavor {
   readonly awaitPromptAdmission?: Effect.Effect<void>;
   /** The flavor's runtime refuses a version the policy rates broken when it starts. */
   readonly checksVersionAtHandshake?: boolean;
+  /** Prefer session/resume when the agent also offers session/load. */
+  readonly preferResumeSession?: boolean;
   /**
    * Runs before `session/prompt`. The check reports a failure hidden by a clean stop, or
    * by silence when the inactivity watchdog retires the prompt (`retired`). A failure

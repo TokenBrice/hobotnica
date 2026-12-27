@@ -1,3 +1,4 @@
+import { SLASH_COMMAND_PATTERN } from "@hobotnica/shared/model";
 import type { ChatAttachment } from "@hobotnica/contracts";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
@@ -161,7 +162,7 @@ export function makeAcpPromptPartsOps(ctx: AcpSessionContext) {
       resolveAttachmentPath: host.resolveAttachmentPath,
       resolveExtractedTextPath: host.resolveExtractedTextPath,
     });
-    const isNativeSlashCommand = userText.trimStart().startsWith("/");
+    const isNativeSlashCommand = SLASH_COMMAND_PATTERN.test(userText.trimStart());
     const attachmentBlocks = yield* promptAttachmentBlocks(
       messageText,
       turnInput.message.attachments,
@@ -176,13 +177,15 @@ export function makeAcpPromptPartsOps(ctx: AcpSessionContext) {
       deliveredContext,
       isNativeSlashCommand,
     );
-    const text = hobotnicaAcpPromptWithInstructions({
-      prompt: messageText,
-      state: instructionState,
-      ...(previousInstructionState === undefined || compactionMarker !== undefined
-        ? {}
-        : { previousState: previousInstructionState }),
-    });
+    const text = isNativeSlashCommand
+      ? messageText
+      : hobotnicaAcpPromptWithInstructions({
+          prompt: messageText,
+          state: instructionState,
+          ...(previousInstructionState === undefined || compactionMarker !== undefined
+            ? {}
+            : { previousState: previousInstructionState }),
+        });
     const baseRuntimeInfoInput = {
       harness: flavor.runtimeHarness ?? driver,
       model: turnInput.modelSelection.model,

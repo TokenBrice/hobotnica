@@ -96,8 +96,6 @@ export function hobotnicaAcpPromptWithInstructions(input: {
   readonly state: HobotnicaAcpInstructionState;
   readonly previousState?: HobotnicaAcpInstructionState;
 }): string {
-  // Native slash commands must remain at the start of the prompt.
-  if (input.prompt.trimStart().startsWith("/")) return input.prompt;
   if (
     input.previousState?.interactionMode === input.state.interactionMode &&
     input.previousState.hasHobotnicaMcp === input.state.hasHobotnicaMcp &&

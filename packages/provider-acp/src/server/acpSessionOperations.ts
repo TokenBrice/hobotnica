@@ -1,3 +1,4 @@
+import { SLASH_COMMAND_PATTERN } from "@hobotnica/shared/model";
 import type { ModelSelection, OrchestrationV2ProviderThread } from "@hobotnica/contracts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -239,7 +240,9 @@ export function makeAcpSessionOperations(
               yield* ctx.ops.setActiveSessionSetup(activated);
               const nextSelection = threadInput.modelSelection ?? input.modelSelection;
               const nextRuntimePolicy = threadInput.runtimePolicy ?? input.runtimePolicy;
-              yield* ctx.ops.configureSession(activated, nextSelection, nextRuntimePolicy);
+              yield* ctx.ops
+                .configureSession(activated, nextSelection, nextRuntimePolicy)
+                .pipe(Effect.onError(() => Ref.set(activeSessionId, null)));
               yield* Ref.set(activeSelection, nextSelection);
               yield* Ref.set(activeInteractionMode, nextRuntimePolicy.interactionMode);
             }
@@ -312,7 +315,7 @@ export function makeAcpSessionOperations(
           resolveExtractedTextPath: host.resolveExtractedTextPath,
         });
         const images = yield* ctx.ops.imageAttachmentBlocks(turnInput.message.attachments);
-        const isNativeSlashCommand = turnInput.message.text.trimStart().startsWith("/");
+        const isNativeSlashCommand = SLASH_COMMAND_PATTERN.test(turnInput.message.text.trimStart());
         const compactionMarker = (yield* Ref.get(compactionMarkers)).get(context.nativeThreadId);
         const seenAppContext =
           context.appContextOffered ??

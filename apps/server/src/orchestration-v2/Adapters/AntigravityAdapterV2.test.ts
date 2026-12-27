@@ -1,3 +1,5 @@
+import * as HostProcess from "@hobotnica/shared/HostProcess";
+import * as Option from "effect/Option";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -572,6 +574,74 @@ describe("AntigravityAdapterV2 client file system", () => {
 });
 
 describe("AntigravityAdapterV2 workspace changes", () => {
+  it.effect.each(["same", "other", "unknown"] as const)(
+    "reopens a native session with %s workspace metadata",
+    (workspace) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* fs.makeTempDirectoryScoped();
+        const profileDirectory = yield* fs.makeTempDirectoryScoped();
+        const conversations = path.join(profileDirectory, "antigravity-acp", "conversations");
+        yield* fs.makeDirectory(conversations, { recursive: true });
+        const sessionId = "047c62f6-607b-44db-bfbe-f83b67e9e8b1";
+        if (workspace !== "unknown") {
+          yield* fs.writeFileString(
+            path.join(conversations, `${sessionId}.meta`),
+            JSON.stringify({
+              cwd: workspace === "same" ? cwd : yield* fs.makeTempDirectoryScoped(),
+            }),
+          );
+        }
+        const command = yield* HostProcess.ExecutablePath;
+        const mockAgentPath = yield* bundledMockAgentPath;
+        const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const random = yield* SecureRandom.SecureRandom;
+        const instanceId = ProviderInstanceId.make("antigravity-move-test");
+        const attempts: Array<string | undefined> = [];
+        const adapter = yield* makeAntigravityAdapterV2({
+          instanceId,
+          profileDirectory,
+          selfInvocation: yield* resolveSelfInvocation(),
+          makeRuntime: (input) => {
+            attempts.push(input.resumeSessionId);
+            return makeAntigravityAcpRuntime({
+              ...input,
+              childProcessSpawner,
+              spawn: {
+                command,
+                args: [mockAgentPath],
+                cwd: input.cwd,
+                env: toMockAgentEnv({ antigravity: true }),
+              },
+            }).pipe(Effect.provideService(SecureRandom.SecureRandom, random));
+          },
+          withProcess: (_stop, task) => task,
+          defaultModel: Effect.undefined,
+        });
+        const threadId = ThreadId.make("antigravity-move");
+        const modelSelection = { instanceId, model: "gemini-test-low" };
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd,
+        });
+        const session = yield* adapter.openSession({
+          threadId,
+          modelSelection,
+          runtimePolicy,
+          providerSessionId: ProviderSessionId.make("antigravity-move-session"),
+          initialNativeThreadId: sessionId,
+        });
+        const thread = yield* session.ensureThread({ threadId, modelSelection, runtimePolicy });
+        assert.deepEqual(attempts, workspace === "other" ? [sessionId, undefined] : [sessionId]);
+        assert.equal(
+          thread.nativeThreadRef?.nativeId,
+          workspace === "other" ? "mock-session-1" : sessionId,
+        );
+      }).pipe(Effect.provide(layerSession)),
+  );
+
   it.effect("confines file requests to the workspace of the turn in progress", () =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -3857,6 +3927,105 @@ describe("AntigravityAdapterV2 runtime mode ceiling", () => {
         Stream.runHead,
       );
       assert.equal((yield* runtime!.getModeState)?.currentModeId, "default");
+    }).pipe(Effect.provide(layerSession), Effect.scoped),
+  );
+});
+
+describe("AntigravityAdapterV2 runtime restart", () => {
+  it.effect("uses resume after a restart and reactivates after a rejected model", () =>
+    Effect.gen(function* () {
+      const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const command = yield* HostProcess.ExecutablePath;
+      const crypto = yield* SecureRandom.SecureRandom;
+      const mockAgentPath = yield* bundledMockAgentPath;
+      type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
+      const activations: Array<"load" | "resume"> = [];
+      let terminate: AntigravityAdapterV2RuntimeInput["onTermination"];
+      const instanceId = ProviderInstanceId.make("antigravity-restart-test");
+      const adapter = yield* makeAntigravityAdapterV2({
+        instanceId,
+        selfInvocation: yield* resolveSelfInvocation(),
+        makeRuntime: (input) => {
+          terminate = input.onTermination;
+          return makeAntigravityAcpRuntime({
+            ...input,
+            childProcessSpawner,
+            spawn: {
+              command,
+              args: [mockAgentPath],
+              cwd: input.cwd,
+              env: toMockAgentEnv({ antigravity: true }),
+            },
+          }).pipe(
+            Effect.provideService(SecureRandom.SecureRandom, crypto),
+            Effect.map((runtime): RuntimeService => ({
+              ...runtime,
+              getConfigOptions: Effect.suspend(() =>
+                activations.length === 1 ? Effect.succeed([]) : runtime.getConfigOptions,
+              ),
+              loadSession: (sessionId, options) =>
+                Effect.sync(() => void activations.push("load")).pipe(
+                  Effect.andThen(runtime.loadSession(sessionId, options)),
+                ),
+              resumeSession: (sessionId, options) =>
+                Effect.sync(() => void activations.push("resume")).pipe(
+                  Effect.andThen(runtime.resumeSession(sessionId, options)),
+                ),
+            })),
+          );
+        },
+        withProcess: (_stop, task) => task,
+        defaultModel: Effect.undefined,
+      });
+      const threadId = ThreadId.make("thread-antigravity-restart");
+      const modelSelection = { instanceId, model: "gemini-test-low" } as const;
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: yield* HostProcess.WorkingDirectory,
+      });
+      const session = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("provider-session-antigravity-restart"),
+        modelSelection,
+        runtimePolicy,
+      });
+      const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+      yield* session.events.pipe(
+        Stream.runForEach((event) => Queue.offer(events, event)),
+        Effect.forkScoped,
+      );
+      const providerThread = yield* session.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const send = (ordinal: number) =>
+        Effect.gen(function* () {
+          yield* session.startTurn(
+            makeTurnInput({
+              threadId,
+              providerThread,
+              instanceId,
+              runtimePolicy,
+              modelSelection,
+              now: yield* DateTime.now,
+              ordinal,
+            }),
+          );
+          const terminal = yield* Stream.fromQueue(events).pipe(
+            Stream.filter((event) => event.type === "turn.terminal"),
+            Stream.runHead,
+          );
+          return Option.map(terminal, (event) => event.status);
+        });
+      assert.deepEqual(yield* send(1), Option.some("completed"));
+      yield* terminate!(
+        new EffectAcpErrors.AcpTransportError({ detail: "agent exited", cause: "exit" }),
+      );
+      assert.instanceOf(yield* Effect.flip(send(2)), ProviderAdapter.ProviderAdapterTurnStartError);
+      assert.deepEqual(yield* send(3), Option.some("completed"));
+      assert.deepEqual(activations, ["resume", "resume"]);
     }).pipe(Effect.provide(layerSession), Effect.scoped),
   );
 });

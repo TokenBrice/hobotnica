@@ -175,7 +175,10 @@ export function makeAcpSessionConfigurationOps(ctx: AcpSessionContext) {
             const activationOptions = yield* ctx.ops.activateMcpContext(mcpContext);
             // An HTTP MCP fallback may have spawned yet another runtime.
             const current = yield* dispatch;
-            if (current.canLoadSession) {
+            if (
+              current.canLoadSession &&
+              !(current.canResumeSession && flavor.preferResumeSession)
+            ) {
               return yield* ctx.cell.runtime.loadSession(sessionId, activationOptions);
             }
             if (!current.canResumeSession) return null;
