@@ -592,6 +592,7 @@ interface CodexSessionAdapter {
 interface CodexSessionCell {
   // Buffered events drain before the session manager drops the runtime. Refuse work meanwhile.
   retired: boolean;
+  compactionKeepsAdditionalContext: boolean;
   reportedStartupPhase: { readonly phase: string; readonly threadId: ThreadId } | undefined;
 }
 
@@ -601,7 +602,11 @@ export function makeCodexStartupContext(
   adapter: CodexSessionAdapter,
   input: ProviderAdapter.ProviderAdapterV2OpenSessionInput,
 ) {
-  const cell: CodexSessionCell = { retired: false, reportedStartupPhase: undefined };
+  const cell: CodexSessionCell = {
+    retired: false,
+    compactionKeepsAdditionalContext: false,
+    reportedStartupPhase: undefined,
+  };
   return Effect.gen(function* () {
     const additionalContextByThread = yield* Ref.make(
       new Map<string, NonNullable<CodexTurnStartParams["additionalContext"]>>(),

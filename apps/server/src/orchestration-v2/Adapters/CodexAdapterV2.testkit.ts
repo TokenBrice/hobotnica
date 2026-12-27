@@ -308,6 +308,7 @@ export function makeCodexReplayTurn(input: {
 }
 
 export function codexReplayPreamble(input: {
+  readonly cliVersion?: string;
   readonly nativeThreadId: string;
   readonly nativeTurnId: string;
   readonly prompt: string;
@@ -344,7 +345,7 @@ export function codexReplayPreamble(input: {
       frame: {
         id: 1,
         result: {
-          userAgent: "Hobotnica/0.156.1",
+          userAgent: `Hobotnica/${input.cliVersion ?? "0.156.1"}`,
           codexHome: "/tmp/codex-home",
           platformFamily: "unix",
           platformOs: "macos",

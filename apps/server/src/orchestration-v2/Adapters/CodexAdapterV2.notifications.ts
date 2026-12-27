@@ -987,7 +987,7 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
         next.delete(payload.threadId);
         return [true, next] as const;
       });
-      if (compacted)
+      if (compacted && !ctx.cell.compactionKeepsAdditionalContext)
         // Fork requests off the notification reader so it can read their responses.
         yield* ops
           .restoreAdditionalContext(payload.threadId)

@@ -20,7 +20,7 @@ export const makeCodexInputArtifacts = (ctx: CodexSessionContext) => {
   const { serverConfig, fileSystem } = adapterOptions;
   const { additionalContextByThread } = ctx.state;
 
-  // Codex drops client developer messages during compaction but only resends additionalContext
+  // Codex before 0.171 drops client developer messages during compaction but only resends additionalContext
   // when it changes. Restore after turn/completed: items injected mid-turn make the turn sample again.
   const restoreAdditionalContext = Effect.fn("CodexAdapterV2.restoreAdditionalContext")(
     function* (threadId: string) {

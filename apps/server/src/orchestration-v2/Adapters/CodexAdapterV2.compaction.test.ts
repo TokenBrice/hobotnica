@@ -26,7 +26,7 @@ import {
 import { provideAdapterTestServices } from "./adapterTestServices.testkit.ts";
 
 describe("CodexAdapterV2 post-settle continuation", () => {
-  it.effect("preserves T3 context on the wire and restores it after compaction", () =>
+  const replayCompaction = ({ cliVersion, restore }: { cliVersion: string; restore: boolean }) =>
     Effect.gen(function* () {
       const nativeThreadId = "context-thread";
       const nativeTurnId = "context-turn";
@@ -48,7 +48,12 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         params.additionalContext?.hobotnica_orchestration_01?.value ?? "",
         "delegate_task",
       );
-      const entries = codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "work" });
+      const entries = codexReplayPreamble({
+        nativeThreadId,
+        nativeTurnId,
+        prompt: "work",
+        cliVersion,
+      });
       const transcript = makeCodexReplayTranscript({
         scenario: "restore-context",
         entries: [
@@ -82,23 +87,27 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               },
             },
           },
-          {
-            type: "expect_outbound",
-            label: "restore context",
-            frame: {
-              id: 4,
-              method: "thread/inject_items",
-              params: {
-                threadId: nativeThreadId,
-                items: Object.entries(params.additionalContext ?? {}).map(([key, entry]) => ({
-                  type: "message",
-                  role: "developer",
-                  content: [{ type: "input_text", text: `<${key}>${entry.value}</${key}>` }],
-                })),
-              },
-            },
-          },
-          { type: "emit_inbound", label: "restored", frame: { id: 4, result: {} } },
+          ...(restore
+            ? [
+                {
+                  type: "expect_outbound" as const,
+                  label: "restore context",
+                  frame: {
+                    id: 4,
+                    method: "thread/inject_items",
+                    params: {
+                      threadId: nativeThreadId,
+                      items: Object.entries(params.additionalContext ?? {}).map(([key, entry]) => ({
+                        type: "message",
+                        role: "developer",
+                        content: [{ type: "input_text", text: `<${key}>${entry.value}</${key}>` }],
+                      })),
+                    },
+                  },
+                },
+                { type: "emit_inbound" as const, label: "restored", frame: { id: 4, result: {} } },
+              ]
+            : []),
         ],
       });
       // Codex queues items injected mid-turn as pending input and samples again.
@@ -162,15 +171,21 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         modelSelection,
       });
       yield* harness.firstTerminal;
-      yield* Deferred.await(restoreRequested);
+      if (restore) yield* Deferred.await(restoreRequested);
       assert.equal(harness.terminalEvents()[0]?.status, "completed");
-      assert.deepEqual(
-        wireOrder,
-        ["item/completed", "turn/completed", "thread/inject_items"],
-        "restored T3 context while the compacting native turn was still running",
-      );
-    }).pipe(provideAdapterTestServices),
-  );
+      assert.deepEqual(wireOrder, [
+        "item/completed",
+        "turn/completed",
+        ...(restore ? ["thread/inject_items"] : []),
+      ]);
+    }).pipe(provideAdapterTestServices);
+
+  it.effect.each([
+    { cliVersion: "0.170.0", restore: true },
+    { cliVersion: "unknown", restore: true },
+    { cliVersion: "0.171.0", restore: false },
+    { cliVersion: "1.0.0", restore: false },
+  ])("sends initial context and restores it only if lost by Codex $cliVersion", replayCompaction);
 
   it.effect("compacts Codex with the native RPC and completes the compaction turn", () =>
     Effect.gen(function* () {
