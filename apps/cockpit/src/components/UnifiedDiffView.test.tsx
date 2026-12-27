@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { QuoteInReplyContext } from "./QuoteIntoDraft.tsx";
 import { UnifiedDiffView, type UnifiedDiffViewProps } from "./UnifiedDiffView.tsx";
-import { useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
+import { makeProjection, useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
 
 async function flushDiffHighlight(): Promise<void> {
   await act(async () => {
@@ -304,6 +304,78 @@ describe("UnifiedDiffView quote in reply", () => {
     expect(draft()).toContain("> `src/a.txt:1`");
     expect(draft()).not.toContain("before");
     globalThis.getSelection()!.removeAllRanges();
+  });
+
+  it("does not offer a partial quote of raw file contents from stored history", () => {
+    render({ diffStr: "function f() {\n\n  return 1;\n}\n", fileName: "f.ts" });
+    expect(buttons()).toHaveLength(0);
+    render({ diffStr: "--- a/f.ts\n+++ b/f.ts\n-old\n+new\n\\ No newline at end of file" });
+    expect(buttons()).toHaveLength(1);
+  });
+
+  it("attributes each Codex hunk to its own worktree-relative path, including selections", () => {
+    useCockpitStore.setState((state) => ({
+      draftsByThreadId: {},
+      activeThread: {
+        ...state.activeThread,
+        threadId: THREAD_ID,
+        projection: makeProjection(THREAD_ID, {}, { worktreePath: "/w" }),
+      },
+    }));
+    render({
+      fileName: "src/a.ts",
+      diffStr: [
+        'diff --git "a//w/src/a.ts" "b//w/src/a.ts"',
+        "--- /dev/null",
+        '+++ "b//w/src/a.ts"',
+        "@@ -0,0 +1,1 @@",
+        "+first",
+        'diff --git "a//w/src/old.ts" "b//w/src/b file.ts"',
+        '--- "a//w/src/old.ts"',
+        '+++ "b//w/src/b file.ts"',
+        "@@ -5 +5,2 @@",
+        " context",
+        "+second",
+        "@@ -10 +11 @@",
+        "-before",
+        "+after",
+      ].join("\n"),
+    });
+    expect(buttons().map((button) => button.getAttribute("aria-label"))).toEqual([
+      "Quote src/a.ts:1 in reply",
+      "Quote src/b file.ts:5-6 in reply",
+      "Quote src/b file.ts:11 in reply",
+    ]);
+    selectLines("second", "second");
+    act(() => buttons()[1]!.click());
+    globalThis.getSelection()!.removeAllRanges();
+    expect(draft()).toContain("> `src/b file.ts:6`");
+    expect(draft()).toContain("> +second");
+    expect(draft()).not.toContain("context");
+  });
+
+  it("uses the decoded old path of a deleted file", () => {
+    render({
+      fileName: "src/a.txt",
+      diffStr: '--- "a/src/caf\\303\\251.txt"\n+++ /dev/null\n@@ -8 +0,0 @@\n-gone',
+    });
+    expect(buttons()[0]?.getAttribute("aria-label")).toBe("Quote src/café.txt:8 in reply");
+  });
+
+  it("redacts a private key before selecting lines in a hunk", () => {
+    useCockpitStore.setState({ draftsByThreadId: {} });
+    render({
+      fileName: "key.txt",
+      diffStr:
+        "@@ -0,0 +1,4 @@\n+-----BEGIN PRIVATE KEY-----\n+hiddenBody\n+-----END PRIVATE KEY-----\n+safe",
+    });
+    selectLines("hiddenBody", "safe");
+    act(() => buttons()[0]!.click());
+    globalThis.getSelection()!.removeAllRanges();
+    expect(draft()).not.toContain("hiddenBody");
+    expect(draft()).toContain("> `key.txt:2-4`");
+    expect(draft()).toContain("> +[private key removed]");
+    expect(draft()).toContain("> +safe");
   });
 
   it("quotes a change without hunk headers from the toolbar, without snippet line numbers", () => {

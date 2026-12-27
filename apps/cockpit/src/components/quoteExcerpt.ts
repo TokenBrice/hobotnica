@@ -26,11 +26,12 @@ export interface QuoteExcerpt {
 
 const MAX_QUOTE_CHARS = 6_000;
 
+const PRIVATE_KEY =
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/gu;
+const SECRET_ASSIGNMENT =
+  /(?<![\w-])(?=[\w-]*(?:password|passwd|secret|token|(?:api|access|private)[_-]?key))([\w-]+["']?[ \t]*[:=][ \t]*)(?:\[(?:secret|private key|signed URL) removed\]|"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s"',;}\]]+)/giu;
 const SECRET_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
-  [
-    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/gu,
-    "[private key removed]",
-  ],
+  [/\bglpat-[A-Za-z0-9_-]{16,}/gu, "[secret removed]"],
   [/\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}/gu, "[secret removed]"],
   [/\bgh[pousr]_[A-Za-z0-9]{20,}/gu, "[secret removed]"],
   [/\bgithub_pat_[A-Za-z0-9_]{20,}/gu, "[secret removed]"],
@@ -38,20 +39,12 @@ const SECRET_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/gu, "[secret removed]"],
   [/\bAIza[0-9A-Za-z_-]{35}\b/gu, "[secret removed]"],
   [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/gu, "[token removed]"],
-  [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{16,}/gu, "$1 [secret removed]"],
-  [
-    /\b([A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY)[A-Z0-9_]*)(\s*[:=]\s*)(["']?)[^\s"']{6,}\3/gu,
-    "$1$2$3[secret removed]$3",
-  ],
-  [
-    /\b((?:password|passwd|secret|token|api[_-]?key)\w*["']?\s*[:=]\s*)(["'])[^"'\s]{8,}\2/giu,
-    "$1$2[secret removed]$2",
-  ],
+  [/\b(Bearer|Basic)[ \t]+[A-Za-z0-9._~+/=-]{16,}/gu, "$1 [secret removed]"],
 ];
 
 const SIGNED_QUERY_PARAM =
-  /(?:^|[?&#])(?:x-amz-(?:signature|credential|security-token)|x-goog-(?:signature|credential)|signature|sig|se|sp|sv|token|access_token|auth|key|expires|policy|key-pair-id|hmac)=/iu;
-const URL_PATTERN = /\b(?:https?|wss?):\/\/[^\s<>()"'`\]]+/giu;
+  /(?:^|[?&#])(?:x-amz-(?:signature|credential|security-token)|x-goog-(?:signature|credential)|signature|sig|se|sp|sv|token|access_token|auth|api_?key|key|expires|policy|key-pair-id|hmac)=/iu;
+const URL_PATTERN = /\b[a-z][a-z0-9+.-]*:\/\/[^\s<>()"'`\]]+/giu;
 
 function redactUrl(url: string): string {
   let parsed: URL;
@@ -66,10 +59,21 @@ function redactUrl(url: string): string {
     : url;
 }
 
-function redactSecrets(text: string): string {
-  let next = text;
+function redactSecrets(text: string, preserveLines = false): string {
+  // Preserve line boundaries so a selected diff row still maps to the same redacted row.
+  let next = text.replace(PRIVATE_KEY, (key) =>
+    preserveLines
+      ? key.split("\n").fill("[private key removed]").join("\n")
+      : "[private key removed]",
+  );
+  next = next.replace(URL_PATTERN, redactUrl);
+  next = next.replace(SECRET_ASSIGNMENT, (match, prefix: string) => {
+    const first = match[prefix.length];
+    const quote = first === '"' || first === "'" ? first : "";
+    return prefix + quote + "[secret removed]" + quote;
+  });
   for (const [pattern, replacement] of SECRET_PATTERNS) next = next.replace(pattern, replacement);
-  return next.replace(URL_PATTERN, redactUrl);
+  return next;
 }
 
 /** Strips content that must never leave its own thread: secrets, signed URLs, embedded controls and file embeds. */
@@ -130,7 +134,19 @@ export function collectQuoteExcerpts(
   t: Translator = getT("timeline"),
 ): ReadonlyArray<QuoteExcerpt> {
   const excerpts: QuoteExcerpt[] = [];
-  const selected = selection === null ? "" : sanitizeQuoteText(selection);
+  const redacted = redactSecrets(markdown);
+  let selected = selection === null ? "" : sanitizeQuoteText(selection);
+  // A rendered selection can omit the assignment name or both delimiters of a private key.
+  if (selected && redacted !== markdown) {
+    const inKey = Array.from(markdown.matchAll(PRIVATE_KEY)).some(([key]) =>
+      key.includes(selected),
+    );
+    if (inKey || (redacted.includes("[private key removed]") && !redacted.includes(selected))) {
+      selected = "[private key removed]";
+    } else if (markdown.includes(selected) && !redacted.includes(selected)) {
+      selected = "[secret removed]";
+    }
+  }
   if (selected !== "") {
     excerpts.push({
       key: "selection",
@@ -139,7 +155,7 @@ export function collectQuoteExcerpts(
       text: clampExcerpt(selected),
     });
   }
-  const reply = sanitizeQuoteText(markdown);
+  const reply = sanitizeQuoteText(redacted);
   if (reply !== "") {
     excerpts.push({
       key: "reply",
@@ -148,7 +164,7 @@ export function collectQuoteExcerpts(
       text: clampExcerpt(reply),
     });
   }
-  for (const [index, block] of extractCodeBlocks(markdown).entries()) {
+  for (const [index, block] of extractCodeBlocks(redacted).entries()) {
     const text = sanitizeQuoteText(block.text);
     if (text === "") continue;
     const language = block.language === "" ? t("code") : block.language;
@@ -218,16 +234,30 @@ export function formatDiffReference(
 
 /** A file reference and a fenced diff. Code keeps its markup and blank lines; only secrets go. */
 export function buildDiffExcerpt(
-  reference: string | null,
+  fileName: string | null | undefined,
   lines: ReadonlyArray<ParsedDiffLine>,
+  { start = 0, end = lines.length, includeLineNumbers = true } = {},
 ): string | null {
-  const code = lines.filter(isDiffCode);
-  if (code.length === 0) return null;
-  let body = redactSecrets(code.map(({ prefix, text }) => prefix + text).join("\n"));
-  if (body.length > MAX_QUOTE_CHARS) {
-    const lineEnd = body.lastIndexOf("\n", MAX_QUOTE_CHARS);
-    body = `${body.slice(0, lineEnd > 0 ? lineEnd : MAX_QUOTE_CHARS)}\n…`;
+  const redacted = redactSecrets(lines.map(({ text }) => text).join("\n"), true).split("\n");
+  const kept: ParsedDiffLine[] = [];
+  let body = "";
+  for (let index = start; index < Math.min(end, lines.length); index += 1) {
+    const line = lines[index]!;
+    if (!isDiffCode(line)) continue;
+    const row = line.prefix + redacted[index]!;
+    if (body.length + (body ? 1 : 0) + row.length > MAX_QUOTE_CHARS) {
+      if (!body) {
+        body = row.slice(0, MAX_QUOTE_CHARS);
+        kept.push(line);
+      }
+      body += "\n…";
+      break;
+    }
+    body += (body ? "\n" : "") + row;
+    kept.push(line);
   }
+  if (kept.length === 0) return null;
+  const reference = formatDiffReference(fileName, includeLineNumbers ? kept : []);
   const longestRun = Math.max(0, ...(body.match(/`+/gu) ?? []).map((run) => run.length));
   const fence = "`".repeat(Math.max(3, longestRun + 1));
   const block = `${fence}diff\n${body}\n${fence}`;

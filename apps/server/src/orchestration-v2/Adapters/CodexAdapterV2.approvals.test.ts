@@ -1046,6 +1046,29 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       }).pipe(Effect.scoped, provideAdapterTestServices),
     );
 
+    it.effect("wraps single additions and deletions as patches and preserves updates", () =>
+      Effect.gen(function* () {
+        const addition = { ...addA, diff: "function f() {\n\n  return 1;\n}\n" };
+        const { harness } = yield* startApprovalTurn("file-change-single", [
+          fileChange("completed", nativeTurnId, "create", [addition]),
+          fileChange("completed", nativeTurnId, "delete", [deleteE]),
+          fileChange("completed", nativeTurnId, "update", [updateB]),
+          turnCompleted(nativeTurnId),
+        ]);
+        yield* harness.firstTerminal;
+        const patches = harness.events.flatMap((event) =>
+          event.type === "turn_item.updated" && event.turnItem.type === "file_change"
+            ? [event.turnItem.diffStr]
+            : [],
+        );
+        assert.deepEqual(patches, [
+          'diff --git "a//w/a.ts" "b//w/a.ts"\n--- /dev/null\n+++ "b//w/a.ts"\n@@ -0,0 +1,4 @@\n+function f() {\n+\n+  return 1;\n+}\n',
+          'diff --git "a//w/e.ts" "b//w/e.ts"\n--- "a//w/e.ts"\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-gone\n\\ No newline at end of file\n',
+          updateB.diff,
+        ]);
+      }).pipe(Effect.scoped, provideAdapterTestServices),
+    );
+
     it.effect("keeps every path of a completed multi-file patch", () =>
       Effect.gen(function* () {
         const { harness } = yield* startApprovalTurn("file-change-multi-path", [

@@ -490,6 +490,36 @@ describe("Timeline Quote in reply", () => {
     expect(draft()!.endsWith("Why?")).toBe(true);
   });
 
+  it("redacts a selection inside a private key for both local and sibling drafts", () => {
+    const key = "-----BEGIN PRIVATE KEY-----\nprivateBodyLine\n-----END PRIVATE KEY-----";
+    seedStore([
+      row({
+        ...ASSISTANT_ROW.item,
+        text: "```\n" + key + "\n```",
+      } as WireOrchestrationV2ProjectedTurnItem["item"]),
+    ]);
+    act(() =>
+      root.render(
+        <Timeline
+          threadId={SOURCE_ID}
+          onOpenImage={vi.fn()}
+          quoteTargets={[TARGETS[0]!]}
+          onQuoteTarget={vi.fn()}
+        />,
+      ),
+    );
+    selectText("privateBodyLine");
+    act(() => buttons()[0]!.click());
+    expect(draft()).toBe("> [private key removed]\n\n");
+
+    selectText("privateBodyLine");
+    act(() => container.querySelector<HTMLButtonElement>("[data-quote-quick]")!.click());
+    globalThis.getSelection()!.removeAllRanges();
+    const sibling = useCockpitStore.getState().draftsByThreadId[SAME_PROJECT_ID]?.text;
+    expect(sibling).toContain("> [private key removed]");
+    expect(sibling).not.toContain("privateBodyLine");
+  });
+
   it("keeps the selection from the press even when the click clears it", () => {
     seedStore([PLAN_ROW, ASSISTANT_ROW]);
     render(vi.fn());

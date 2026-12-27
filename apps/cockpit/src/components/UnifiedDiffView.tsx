@@ -8,6 +8,9 @@ import {
   splitHighlightedCodeLines,
   useHighlightsEngine,
 } from "../markdown/highlightedCode.ts";
+import { rootSession } from "../state/chatWorkspace.ts";
+import { useCockpitStore } from "../state/cockpitStore.ts";
+import { relativizePath } from "./commandRowShared.tsx";
 import { QuoteInReplyButton, useQuoteInReply } from "./QuoteIntoDraft.tsx";
 import { buildDiffExcerpt, formatDiffReference } from "./quoteExcerpt.ts";
 
@@ -271,6 +274,9 @@ function highlightDiffLines(
 }
 const HUNK_HEADER_PATTERN = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/u;
 const DIFF_META_PREFIXES = [
+  "--- ",
+  "+++ ",
+  "\\ No newline",
   "diff --git ",
   "index ",
   "new file mode ",
@@ -456,12 +462,7 @@ export function parseUnifiedDiffLines(options: {
       continue;
     }
 
-    if (
-      !inHunk &&
-      (line.startsWith("--- ") ||
-        line.startsWith("+++ ") ||
-        DIFF_META_PREFIXES.some((prefix) => line.startsWith(prefix)))
-    ) {
+    if (!inHunk && DIFF_META_PREFIXES.some((prefix) => line.startsWith(prefix))) {
       parsed.push({
         key: `meta-${seq++}`,
         kind: "meta",
@@ -550,25 +551,73 @@ interface LineSpan {
   readonly end: number;
 }
 
-/** Each hunk's code lines, keyed by its header index. A diff without headers is one span at -1. */
-function findHunkSpans(lines: ReadonlyArray<ParsedDiffLine>): ReadonlyMap<number, LineSpan> {
-  const spans = new Map<number, LineSpan>();
+interface HunkSpan extends LineSpan {
+  readonly path: string | null;
+}
+
+function diffHeaderPath(header: string, projectRoot: string | null): string | null {
+  let path = header.slice(4).split("\t", 1)[0]!.trim();
+  if (path.startsWith('"')) {
+    // Codex uses JSON strings. Git also writes octal UTF-8 bytes and C control escapes.
+    try {
+      const json = path.replace(/\\\\|\\[av]|(?:\\[0-7]{3})+/gu, (escape) => {
+        if (escape === "\\\\") return escape;
+        if (escape === "\\a") return "\\u0007";
+        if (escape === "\\v") return "\\u000b";
+        const bytes = escape
+          .slice(1)
+          .split("\\")
+          .map((octal) => Number.parseInt(octal, 8));
+        return JSON.stringify(new TextDecoder().decode(Uint8Array.from(bytes))).slice(1, -1);
+      });
+      path = JSON.parse(json) as string;
+    } catch {
+      return null;
+    }
+  }
+  if (!path || path === "/dev/null") return null;
+  return relativizePath(path.replace(/^[ab]\//u, ""), projectRoot);
+}
+
+/** Each hunk's code lines, keyed by its header index. A headerless patch has one span at -1. */
+function findHunkSpans(
+  lines: ReadonlyArray<ParsedDiffLine>,
+  projectRoot: string | null,
+): ReadonlyMap<number, HunkSpan> {
+  const spans = new Map<number, HunkSpan>();
   let header: number | null = null;
+  let path: string | null = null;
+  let hasCode = false;
+  let hasRawContent = false;
   const close = (end: number) => {
-    if (header !== null && end > header + 1) spans.set(header, { start: header + 1, end });
+    if (header !== null && end > header + 1) spans.set(header, { start: header + 1, end, path });
     header = null;
   };
   for (const [index, { kind, text }] of lines.entries()) {
     if (kind === "hunk") {
       close(index);
       header = index;
-    } else if (kind === "meta" && text.startsWith("diff --git ")) {
-      close(index);
+    } else if (kind === "meta") {
+      if (text.startsWith("diff --git ")) {
+        close(index);
+        path = null;
+      } else if (text.startsWith("--- ")) {
+        close(index);
+        path = diffHeaderPath(text, projectRoot);
+      } else if (text.startsWith("+++ ")) {
+        close(index);
+        path = diffHeaderPath(text, projectRoot) ?? path;
+      } else if (!DIFF_META_PREFIXES.some((prefix) => text.startsWith(prefix))) {
+        hasRawContent = true;
+      }
+    } else {
+      hasCode = true;
     }
   }
   close(lines.length);
-  if (spans.size === 0 && lines.some(({ kind }) => kind !== "meta" && kind !== "hunk")) {
-    spans.set(-1, { start: 0, end: lines.length });
+  // Older Codex additions contain raw text. Filtering their "meta" lines loses source code.
+  if (spans.size === 0 && hasCode && !hasRawContent) {
+    spans.set(-1, { start: 0, end: lines.length, path });
   }
   return spans;
 }
@@ -611,7 +660,17 @@ export const UnifiedDiffView = memo(function UnifiedDiffView({
   const { copied, copy } = useCopyFeedback(1_600);
   const [showFull, setShowFull] = useState(false);
   const diffRef = useRef<HTMLDivElement | null>(null);
-  const { quote, receipt } = useQuoteInReply();
+  const { quote, receipt, threadId } = useQuoteInReply();
+  const projectRoot = useCockpitStore((state) => {
+    if (threadId === null) return null;
+    const thread =
+      rootSession(state, threadId).projection?.thread ?? state.shell.threadsById[threadId];
+    return (
+      thread?.worktreePath ??
+      (thread && state.shell.projectsById[thread.projectId]?.workspaceRoot) ??
+      null
+    );
+  });
   const canQuote = quote !== null;
 
   const parsedLines = useMemo(
@@ -620,8 +679,8 @@ export const UnifiedDiffView = memo(function UnifiedDiffView({
   );
 
   const hunkSpans = useMemo(
-    () => (canQuote ? findHunkSpans(parsedLines) : null),
-    [canQuote, parsedLines],
+    () => (canQuote ? findHunkSpans(parsedLines, projectRoot) : null),
+    [canQuote, parsedLines, projectRoot],
   );
 
   const stats = useMemo(() => {
@@ -713,16 +772,13 @@ export const UnifiedDiffView = memo(function UnifiedDiffView({
 
   const pathParts = fileName ? splitDiffPath(fileName) : null;
 
-  const quoteLines = (span: LineSpan) => {
-    const lines = parsedLines.slice(span.start, span.end);
-    // Without a unified diff the line numbers count from the edited snippet, not from the file.
-    const reference = formatDiffReference(fileName, diffStr ? lines : []);
-    return { reference, lines };
-  };
   const renderQuoteButton = (header: number, className: string) => {
     const span = hunkSpans?.get(header);
     if (quote === null || span === undefined) return null;
-    const { reference } = quoteLines(span);
+    const path = span.path ?? fileName;
+    const lines = parsedLines.slice(span.start, span.end);
+    // Without a unified diff the line numbers count from the edited snippet, not from the file.
+    const reference = formatDiffReference(path, diffStr ? lines : []);
     return (
       <QuoteInReplyButton
         label={
@@ -730,12 +786,12 @@ export const UnifiedDiffView = memo(function UnifiedDiffView({
         }
         readExcerpt={() => {
           const selected = readSelectedLines(diffRef.current);
-          const narrowed = selected && {
-            start: Math.max(span.start, selected.start),
-            end: Math.min(span.end, selected.end),
-          };
-          const chosen = quoteLines(narrowed && narrowed.start < narrowed.end ? narrowed : span);
-          return buildDiffExcerpt(chosen.reference, chosen.lines);
+          const intersects = selected && selected.start < span.end && selected.end > span.start;
+          return buildDiffExcerpt(path, lines, {
+            includeLineNumbers: Boolean(diffStr),
+            start: intersects ? Math.max(0, selected.start - span.start) : 0,
+            end: intersects ? selected.end - span.start : lines.length,
+          });
         }}
         onQuote={quote}
         className={className}

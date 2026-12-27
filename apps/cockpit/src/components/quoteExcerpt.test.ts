@@ -52,6 +52,30 @@ describe("quote excerpts", () => {
     expect(sanitized).toContain("[private key removed]");
   });
 
+  it.each([
+    ['clientSecret = "very secret value"', 'clientSecret = "[secret removed]"'],
+    ["accessToken: 'abc'", "accessToken: '[secret removed]'"],
+    ['"refresh_token": "example-123"', '"refresh_token": "[secret removed]"'],
+    ['db_password: "pw"', 'db_password: "[secret removed]"'],
+    ["password: x", "password: [secret removed]"],
+    ["service-api-key: xyz", "service-api-key: [secret removed]"],
+    ["https://example.org/?api_key=abc", "[signed URL removed]"],
+    ["https://example.org/?apikey=abc", "[signed URL removed]"],
+    ["postgres://user:pass@db.example.org/demo", "[signed URL removed]"],
+    ["git+ssh://user:pass@server/path", "[signed URL removed]"],
+    ["glpat-abcdefghijklmnopqrst", "[secret removed]"],
+  ])("filters %s from excerpts", (source, expected) => {
+    expect(sanitizeQuoteText(source)).toBe(expected);
+  });
+
+  it("filters selections using the surrounding reply before narrowing", () => {
+    const reply = "Notes\nclientSecret = 'example-value'\nOther text";
+    expect(pickReplyExcerpt(reply, "example-value")).toBe("[secret removed]");
+    expect(pickReplyExcerpt(reply, "Other text")).toBe("Other text");
+    const pem = "Example\n-----BEGIN PRIVATE KEY-----\nExample\n-----END PRIVATE KEY-----";
+    expect(pickReplyExcerpt(pem, "Example")).toBe("[private key removed]");
+  });
+
   it("offers the selection first, then the whole reply, then each fenced code block", () => {
     const markdown = [
       "The parser drops trailing commas.",
@@ -210,7 +234,7 @@ describe("same-thread quotes", () => {
         "+const key = 'ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ012345';",
       ].join("\n"),
     });
-    expect(buildDiffExcerpt("src/a.tsx:1-6", lines)).toBe(
+    expect(buildDiffExcerpt("src/a.tsx", lines)).toBe(
       [
         "`src/a.tsx:1-6`",
         "",
@@ -229,7 +253,9 @@ describe("same-thread quotes", () => {
 
   it("cuts a long hunk at a line end and still closes the fence", () => {
     const lines = parseUnifiedDiffLines({ newStr: Array(900).fill("x".repeat(20)).join("\n") });
-    const excerpt = buildDiffExcerpt(null, lines)!;
+    const excerpt = buildDiffExcerpt("src/big.ts", lines)!;
+    expect(excerpt.split("\n")[0]).toBe("`src/big.ts:1-272`");
+    expect(excerpt.split("\n").filter((line) => line.startsWith("+"))).toHaveLength(272);
     expect(excerpt.length).toBeLessThan(6_100);
     expect(excerpt.endsWith(`\n+${"x".repeat(20)}\n…\n\`\`\``)).toBe(true);
   });

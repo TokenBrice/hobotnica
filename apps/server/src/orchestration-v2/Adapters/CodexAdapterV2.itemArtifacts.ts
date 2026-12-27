@@ -59,7 +59,10 @@ export const makeCodexItemArtifacts = (ctx: CodexSessionContext) => {
       ...turnItemFields,
       type: "file_change",
       fileName: firstChange.path,
-      diffStr: item.changes.length > 1 ? codexMultiFilePatch(item.changes) : firstChange.diff,
+      diffStr:
+        item.changes.length > 1 || firstChange.kind.type !== "update"
+          ? codexMultiFilePatch(item.changes)
+          : firstChange.diff,
       changes: item.changes.map((change) => {
         const movePath = change.kind.type === "update" ? change.kind.move_path : undefined;
         return movePath

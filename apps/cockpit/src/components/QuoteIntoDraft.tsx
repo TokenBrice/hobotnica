@@ -173,13 +173,15 @@ function useQuoteReceipt() {
 
 /** Quote in reply: `quote` is null where the surrounding view has no composer of its own. */
 export function useQuoteInReply(): {
+  readonly threadId: string | null;
   readonly quote: ((excerpt: string) => void) | null;
   readonly receipt: ReactNode;
 } {
   const context = useContext(QuoteInReplyContext);
   const { append, node } = useQuoteReceipt();
-  if (context === null) return { quote: null, receipt: null };
+  if (context === null) return { threadId: null, quote: null, receipt: null };
   return {
+    threadId: context.threadId,
     quote: (excerpt) => {
       append(context.threadId, null, buildReplyQuoteBlock(excerpt));
       context.onQuoteTarget(context.threadId);
