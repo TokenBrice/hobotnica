@@ -117,11 +117,16 @@ export const makeStatus = Effect.fnUntraced(function* ({ ctx, ops }: GitVcsDrive
     },
   );
 
-  const readStatusDetailsRemote = Effect.fn("readStatusDetailsRemote")(function* (
+  const statusDetailsRemote = Effect.fn("statusDetailsRemote")(function* (
     cwd: string,
-    refreshUpstream: boolean,
-    includeAheadOfDefault = true,
+    options: GitVcsDriver.GitRemoteStatusOptions = {},
+    forPush = false,
   ) {
+    const includeAheadOfDefault = options.includeAheadOfDefault !== false;
+    const requireDivergence = forPush || options.requireUpstreamDivergence === true;
+    const refreshUpstream = options.refreshUpstream !== false;
+    // A checkout may change during the fetch. Read the branch afterwards for push decisions.
+    if (refreshUpstream && requireDivergence) yield* refreshStatusUpstream(cwd);
     const branchResult = yield* ops
       .executeGitWithStableDiagnostics(
         "GitVcsDriver.statusDetailsRemote.branch",
@@ -172,7 +177,7 @@ export const makeStatus = Effect.fnUntraced(function* ({ ctx, ops }: GitVcsDrive
       headRef = trimAsciiWhitespace(branchResult.stdout);
     }
     let upstreamRemoteName: string | undefined;
-    if (refreshUpstream) {
+    if (refreshUpstream && !requireDivergence) {
       // A detached HEAD prints `HEAD`, which has no upstream to refresh.
       yield* ops.refreshStatusUpstreamIfStale(cwd, headRef.startsWith("refs/") ? headRef : "").pipe(
         Effect.map((remoteName) => {
@@ -204,14 +209,25 @@ export const makeStatus = Effect.fnUntraced(function* ({ ctx, ops }: GitVcsDrive
         ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"],
         { allowNonZeroExit: true },
       );
-      if (divergence.exitCode === 0) {
-        const [aheadRaw, behindRaw] = divergence.stdout.trim().split(/\s+/);
-        const parsedAhead = Number.parseInt(aheadRaw ?? "0", 10);
-        const parsedBehind = Number.parseInt(behindRaw ?? "0", 10);
-        aheadCount = Number.isFinite(parsedAhead) ? Math.max(0, parsedAhead) : 0;
-        behindCount = Number.isFinite(parsedBehind) ? Math.max(0, parsedBehind) : 0;
+      const counts = /^(\d+)\s+(\d+)$/.exec(divergence.stdout.trim());
+      if (divergence.exitCode === 0 && counts) {
+        aheadCount = Number(counts[1]);
+        behindCount = Number(counts[2]);
+      } else if (requireDivergence) {
+        return yield* new GitCommandError({
+          ...gitCommandContext({
+            operation: "GitVcsDriver.statusDetailsRemote.divergence",
+            cwd,
+            args: ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"],
+          }),
+          detail: `Could not compare ${branch ?? "HEAD"} with ${upstreamRef}.`,
+          exitCode: divergence.exitCode,
+          stdoutLength: divergence.stdout.length,
+          stderrLength: divergence.stderr.length,
+        });
       }
-    } else if (branch) {
+    } else if (branch && (includeAheadOfDefault || forPush)) {
+      // A push without an upstream still needs to decide whether there is anything to publish.
       aheadCount = yield* ops
         .computeAheadCountAgainstBase(cwd, branch)
         .pipe(Effect.orElseSucceed(() => 0));
@@ -939,14 +955,6 @@ export const makeStatus = Effect.fnUntraced(function* ({ ctx, ops }: GitVcsDrive
     return yield* readStatusDetailsLocal(cwd);
   });
 
-  const statusDetailsRemote: GitVcsDriver.GitVcsDriver["Service"]["statusDetailsRemote"] =
-    Effect.fn("statusDetailsRemote")(function* (cwd, options) {
-      return yield* readStatusDetailsRemote(
-        cwd,
-        options?.refreshUpstream !== false,
-        options?.includeAheadOfDefault !== false,
-      );
-    });
   const upstreamDivergence: GitVcsDriver.GitVcsDriver["Service"]["upstreamDivergence"] = Effect.fn(
     "GitVcsDriver.upstreamDivergence",
   )(function* (cwd) {
@@ -965,22 +973,20 @@ export const makeStatus = Effect.fnUntraced(function* ({ ctx, ops }: GitVcsDrive
     upstreamDivergence,
     primaryRemoteExistsCache,
     invalidateStatusStaticCaches,
-    readStatusDetailsRemote,
     readStatusPoll,
     statusDetailsLocal,
-    refreshStatusUpstream,
     statusDetails,
     statusDetailsRemote,
+    readStatusForPush: (cwd) => statusDetailsRemote(cwd, { includeAheadOfDefault: false }, true),
   } satisfies Pick<
     GitVcsDriverCoreOps,
     | "upstreamDivergence"
     | "primaryRemoteExistsCache"
     | "invalidateStatusStaticCaches"
-    | "readStatusDetailsRemote"
     | "readStatusPoll"
     | "statusDetailsLocal"
-    | "refreshStatusUpstream"
     | "statusDetails"
     | "statusDetailsRemote"
+    | "readStatusForPush"
   >;
 });

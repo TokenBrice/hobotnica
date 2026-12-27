@@ -7,10 +7,11 @@ import * as TestClock from "effect/testing/TestClock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { expect } from "vite-plus/test";
-import { ProjectId } from "@hobotnica/contracts";
+import { ProjectId, SourceControlProviderError } from "@hobotnica/contracts";
 import * as GitManager from "./GitManager.ts";
 import {
   created,
+  createFakeSourceControlProvider,
   makeTempDir,
   runGit,
   initRepo,
@@ -424,6 +425,84 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       });
       expect(otherBaseActions).toEqual([]);
 
+      const complete = { ...intoDevelop, headSha: yield* localHead() };
+      const { service: listing, calls } = createFakeSourceControlProvider({
+        createdPullRequest: complete,
+        prListOtherwise: [open],
+      });
+      let refusal: string | undefined;
+      const direct = yield* makeManager({
+        sourceControlProvider: {
+          ...listing,
+          isDuplicateChangeRequestError: (error) => error.detail === "Duplicate",
+          createChangeRequest: (input) =>
+            listing.createChangeRequest(input).pipe(
+              Effect.flatMap((reply) =>
+                refusal === undefined
+                  ? Effect.succeed(reply)
+                  : Effect.fail(
+                      new SourceControlProviderError({
+                        provider: listing.kind,
+                        operation: "createChangeRequest",
+                        cwd: repoDir,
+                        detail: refusal,
+                      }),
+                    ),
+              ),
+            ),
+        },
+      });
+      const createInto = (baseBranch?: string) =>
+        direct.manager.createPullRequest({
+          cwd: repoDir,
+          projectId: ProjectId.make("project-1"),
+          title: "Requested title",
+          body: "Body",
+          ...(baseBranch === undefined ? {} : { baseBranch }),
+        });
+      expect(yield* createInto("develop")).toMatchObject({
+        status: "created",
+        number: 8,
+        title: complete.title,
+        headSha: complete.headSha,
+      });
+      expect(calls.map((call) => call.operation)).toEqual(["createChangeRequest"]);
+      refusal = "Duplicate";
+      calls.length = 0;
+      expect(yield* createInto("main")).toMatchObject({ status: "opened_existing", number: 7 });
+      expect(calls.map((call) => call.operation)).toEqual([
+        "createChangeRequest",
+        "listChangeRequests",
+      ]);
+      expect(yield* Effect.flip(createInto("develop"))).toMatchObject({
+        cause: { operation: "createChangeRequest", detail: "Duplicate" },
+      });
+      refusal = "Rate limited";
+      calls.length = 0;
+      expect(yield* Effect.flip(createInto("main"))).toMatchObject({
+        cause: { operation: "createChangeRequest", detail: "Rate limited" },
+      });
+      expect(calls.map((call) => call.operation)).toEqual(["createChangeRequest"]);
+      calls.length = 0;
+      expect(yield* createInto()).toMatchObject({ status: "opened_existing", number: 7 });
+      expect(created(calls)).toEqual([]);
+
+      const partial = yield* makeManager({
+        providerScenario: {
+          createdPullRequest: { number: 8, url: complete.url },
+          failListingAfterCreate: true,
+        },
+      });
+      expect(
+        yield* partial.manager.createPullRequest({
+          cwd: repoDir,
+          projectId: ProjectId.make("project-1"),
+          title: "Feature",
+          body: "Body",
+          baseBranch: "develop",
+        }),
+      ).toMatchObject({ status: "created", number: 8, url: complete.url, headSha: null });
+
       const unlisted = yield* makeManager({
         providerScenario: { prListSequence: [[], []], createsDraftChangeRequests: false },
       });
@@ -480,6 +559,16 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       });
       expect(yield* remoteHead("feature/unpushed")).toBe(yield* localHead());
       expect(yield* createLimited).toMatchObject({ push: "not_needed" });
+
+      yield* runGit(repoDir, [
+        "update-ref",
+        "refs/remotes/origin/feature/unpushed",
+        "HEAD:README.md",
+      ]);
+      expect(yield* createLimited).toMatchObject({
+        _tag: "GitCommandError",
+        detail: "Could not compare feature/unpushed with origin/feature/unpushed.",
+      });
     }),
   );
 

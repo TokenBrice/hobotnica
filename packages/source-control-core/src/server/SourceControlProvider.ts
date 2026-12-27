@@ -149,6 +149,8 @@ export class SourceControlProvider extends Context.Service<
     }) => Effect.Effect<void>;
     /** True when `createChangeRequest` opens the change request as a draft when asked. */
     readonly createsDraftChangeRequests?: boolean;
+    /** A host that refuses a second open PR for the same head and base identifies its refusal. */
+    readonly isDuplicateChangeRequestError?: (error: SourceControlProviderError) => boolean;
     readonly listChangeRequests: (input: {
       readonly cwd: string;
       readonly context?: SourceControlProviderContext;
@@ -179,7 +181,7 @@ export class SourceControlProvider extends Context.Service<
       /** Honored only by a provider with `createsDraftChangeRequests`. */
       readonly draft?: boolean;
     }) => Effect.Effect<
-      Pick<ChangeRequest, "number" | "url" | "headSha"> | void,
+      ChangeRequest | Pick<ChangeRequest, "number" | "url" | "headSha"> | void,
       SourceControlProviderError
     >;
     readonly getRepositoryCloneUrls: (input: {

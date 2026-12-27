@@ -466,27 +466,28 @@ describe("GitHubSourceControlProvider repository resolution", () => {
   );
 });
 
+const restNode = (number: number, mergedAt: string | null) => ({
+  number,
+  title: `PR ${number}`,
+  html_url: `https://github.com/acme/web/pull/${number}`,
+  state: mergedAt === null ? "open" : "closed",
+  merged_at: mergedAt,
+  closed_at: mergedAt,
+  updated_at: "2026-01-02T00:00:00Z",
+  base: { ref: "main", repo: { full_name: "acme/web" } },
+  head: {
+    ref: "main",
+    sha: "f".repeat(40),
+    repo: { name: "web", full_name: "me/web", owner: { login: "me", type: "User" } },
+  },
+});
+
 describe("GitHubSourceControlProvider change request lookups by head", () => {
   const remotes = remotesOutput(["origin", "git@github.com:acme/web.git"]);
 
   it.effect("filters an owner:branch selector by owner through REST", () => {
     const paths: string[] = [];
     const reserves: Array<boolean | undefined> = [];
-    const restNode = (number: number, mergedAt: string | null) => ({
-      number,
-      title: `PR ${number}`,
-      html_url: `https://github.com/acme/web/pull/${number}`,
-      state: mergedAt === null ? "open" : "closed",
-      merged_at: mergedAt,
-      closed_at: mergedAt,
-      updated_at: "2026-01-02T00:00:00Z",
-      base: { ref: "main", repo: { full_name: "acme/web" } },
-      head: {
-        ref: "main",
-        sha: "f".repeat(40),
-        repo: { name: "web", full_name: "me/web", owner: { login: "me", type: "User" } },
-      },
-    });
     const { layer, graphqlCalls } = harness({
       remotes,
       api: {
@@ -605,6 +606,7 @@ describe("GitHubSourceControlProvider.getChangeRequest", () => {
 
 describe("GitHubSourceControlProvider writes", () => {
   it.effect("creates a cross-repository pull request with an owner:branch head", () => {
+    let rejection: string | undefined;
     const requests: Array<GitHubRest.GitHubRestInput> = [];
     const { layer } = harness({
       remotes: remotesOutput(
@@ -613,10 +615,24 @@ describe("GitHubSourceControlProvider writes", () => {
       ),
       api: {
         rest: (input) =>
-          Effect.sync(() => {
-            requests.push(input);
-            return restResponse({ number: 1 }, 201);
-          }),
+          rejection === undefined
+            ? Effect.sync(() => {
+                requests.push(input);
+                return restResponse(
+                  requests.length === 1
+                    ? { number: 1, html_url: "https://github.com/acme/web/pull/1" }
+                    : restNode(9, null),
+                  201,
+                );
+              })
+            : Effect.fail(
+                new GitHubRequestPolicy.GitHubApiResponseError({
+                  host: input.host,
+                  operation: input.operation,
+                  status: 422,
+                  githubErrors: [rejection],
+                }),
+              ),
       },
     });
     return Effect.gen(function* () {
@@ -624,13 +640,14 @@ describe("GitHubSourceControlProvider writes", () => {
       const bodyFile = yield* fs.makeTempFileScoped({ suffix: ".md" });
       yield* fs.writeFileString(bodyFile, "Body");
       const gh = yield* GitHubSourceControlProvider.make;
-      yield* gh.createChangeRequest({
+      const create = gh.createChangeRequest({
         cwd: "/repo",
         baseRefName: "main",
         headSelector: "me:feature",
         title: "Title",
         bodyFile,
       });
+      const partial = yield* create;
       assert.strictEqual(requests[0]!.method, "POST");
       assert.strictEqual(requests[0]!.path, "repos/acme/web/pulls");
       assert.strictEqual(requests[0]!.allowReserve, true);
@@ -641,7 +658,7 @@ describe("GitHubSourceControlProvider writes", () => {
         body: "Body",
         maintainer_can_modify: true,
       });
-      yield* gh.createChangeRequest({
+      const opened = yield* gh.createChangeRequest({
         cwd: "/repo",
         baseRefName: "main",
         headSelector: "me:feature",
@@ -649,7 +666,19 @@ describe("GitHubSourceControlProvider writes", () => {
         bodyFile,
         draft: true,
       });
+      assert.include(partial, { number: 1, url: "https://github.com/acme/web/pull/1" });
+      assert.include(opened, {
+        number: 9,
+        title: "PR 9",
+        headSha: "f".repeat(40),
+        headRefName: "main",
+        baseRefName: "main",
+      });
       assert.strictEqual((requests[1]!.body as { draft?: unknown }).draft, true);
+      rejection = "A pull request already exists for me:feature.";
+      assert.strictEqual(gh.isDuplicateChangeRequestError?.(yield* Effect.flip(create)), true);
+      rejection = "No commits between main and me:feature.";
+      assert.strictEqual(gh.isDuplicateChangeRequestError?.(yield* Effect.flip(create)), false);
     }).pipe(Effect.provide(Layer.merge(layer, NodeServices.layer)));
   });
 

@@ -175,12 +175,9 @@ export interface GitVcsDriverCoreOps extends Omit<DriverService, "readStatusRefr
     cwd: string,
     refName: string,
   ) => Effect.Effect<number, GitCommandError>;
-  readonly readStatusDetailsRemote: (
+  readonly readStatusForPush: (
     cwd: string,
-    refreshUpstream: boolean,
-    includeAheadOfDefault?: boolean,
-  ) => Effect.Effect<Readonly<GitVcsDriver.GitRemoteStatusDetails>, GitCommandError>;
-  readonly refreshStatusUpstream: (cwd: string) => Effect.Effect<void>;
+  ) => Effect.Effect<GitVcsDriver.GitRemoteStatusDetails, GitCommandError>;
   readonly readEmptyTreeHash: (cwd: string) => Effect.Effect<string, GitCommandError>;
   readonly readBranchChangeTotals: (
     cwd: string,

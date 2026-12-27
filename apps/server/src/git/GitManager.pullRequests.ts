@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import {
   type ChangeRequest,
@@ -333,7 +334,12 @@ export function makePullRequests({ ctx, ops }: GitManagerSession) {
     }) => Effect.Effect<{ readonly title: string; readonly body: string }, E>,
   ) {
     const provider = yield* sourceControlProvider(cwd);
-    const details = yield* gitCore.statusDetails(cwd);
+    // The caller just refreshed the upstream or pushed the branch.
+    const details = yield* gitCore.statusDetailsRemote(cwd, {
+      refreshUpstream: false,
+      includeAheadOfDefault: false,
+      requireUpstreamDivergence: true,
+    });
     const branch = details.branch ?? fallbackBranch;
     if (!branch) {
       return yield* new GitManagerError({
@@ -357,34 +363,47 @@ export function makePullRequests({ ctx, ops }: GitManagerSession) {
       pushRemoteRef ? { branch, ...pushRemoteRef } : { branch, upstreamRef: details.upstreamRef },
     );
 
-    const existing = yield* ops.findOpenPr(cwd, headContext, undefined, requestedBase);
-    if (existing) {
-      return {
-        status: "opened_existing" as const,
-        url: existing.url,
-        number: existing.number,
-        headSha: existing.headSha ?? null,
-        baseBranch: existing.baseRefName,
-        headBranch: existing.headRefName,
-        title: existing.title,
-      };
+    const findExisting = ops.findOpenPr(cwd, headContext, undefined, requestedBase).pipe(
+      Effect.map((existing) =>
+        existing === null
+          ? null
+          : {
+              status: "opened_existing" as const,
+              url: existing.url,
+              number: existing.number,
+              headSha: existing.headSha ?? null,
+              baseBranch: existing.baseRefName,
+              headBranch: existing.headRefName,
+              title: existing.title,
+            },
+      ),
+    );
+    // A separate push remote can leave the upstream behind. Without an explicit base,
+    // an open PR into any base counts, even if the host would accept a second PR.
+    const hasUnpushedCommits = !pushRemoteRef && details.aheadCount > 0;
+    const createFirst =
+      requestedBase !== undefined &&
+      !hasUnpushedCommits &&
+      provider.isDuplicateChangeRequestError !== undefined;
+    if (!createFirst) {
+      const existing = yield* findExisting;
+      if (existing) return existing;
     }
-
-    // A PR opened from the remote branch would leave out commits not pushed yet. The ahead
-    // count is against the upstream, which a push to a separate push remote leaves behind.
-    if (!pushRemoteRef && details.aheadCount > 0) {
+    if (hasUnpushedCommits) {
       return yield* new GitManagerError({
         operation: "createPullRequest",
         cwd,
         detail: `The branch has ${details.aheadCount} unpushed commit${details.aheadCount === 1 ? "" : "s"}. Push before opening the PR.`,
       });
     }
-    const resolved = yield* resolvePrBase(cwd, branch, details.upstreamRef, headContext);
-    const baseBranch = requestedBase ?? resolved.baseBranch;
+    const { baseBranch, baseRef } =
+      requestedBase === undefined
+        ? yield* resolvePrBase(cwd, branch, details.upstreamRef, headContext)
+        : { baseBranch: requestedBase, baseRef: requestedBase };
     const generated = yield* content({
       provider,
       baseBranch,
-      baseRef: requestedBase ?? resolved.baseRef,
+      baseRef,
       headBranch: headContext.headBranch,
     });
     const bodyFile = path.join(
@@ -402,7 +421,7 @@ export function makePullRequests({ ctx, ops }: GitManagerSession) {
           }),
       ),
     );
-    const creation = yield* provider
+    const response = yield* provider
       .createChangeRequest({
         cwd,
         baseRefName: baseBranch,
@@ -421,17 +440,28 @@ export function makePullRequests({ ctx, ops }: GitManagerSession) {
         bodyFile,
         ...(draft ? { draft: true } : {}),
       })
-      .pipe(Effect.ensuring(fileSystem.remove(bodyFile).pipe(Effect.ignore)));
+      .pipe(Effect.ensuring(fileSystem.remove(bodyFile).pipe(Effect.ignore)), Effect.result);
+    if (Result.isFailure(response)) {
+      if (createFirst && provider.isDuplicateChangeRequestError?.(response.failure)) {
+        const existing = yield* findExisting.pipe(Effect.orElseSucceed(() => null));
+        if (existing) return existing;
+      }
+      return yield* response.failure;
+    }
+    const creation = response.success;
 
     // The PR already exists at this point, so a failed lookup only loses its metadata.
-    const created = yield* ops.findOpenPr(cwd, headContext, undefined, baseBranch).pipe(
-      Effect.catch((error) =>
-        Effect.logWarning("GitManager.runPrStep lookup after create failed", {
-          provider: provider.kind,
-          errorTag: error._tag,
-        }).pipe(Effect.as(null)),
-      ),
-    );
+    const created =
+      creation && "baseRefName" in creation && creation.headSha
+        ? creation
+        : yield* ops.findOpenPr(cwd, headContext, undefined, baseBranch).pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("GitManager.runPrStep lookup after create failed", {
+                provider: provider.kind,
+                errorTag: error._tag,
+              }).pipe(Effect.as(null)),
+            ),
+          );
     return {
       status: "created" as const,
       ...createdHead(creation, created),
@@ -457,7 +487,10 @@ export function makePullRequests({ ctx, ops }: GitManagerSession) {
   const pushAndOpenPullRequest = Effect.fn("GitManager.pushAndOpenPullRequest")(function* (
     input: Parameters<GitManager["Service"]["createPullRequest"]>[0],
   ) {
-    const status = yield* gitCore.statusDetails(input.cwd);
+    const status = yield* gitCore.statusDetailsRemote(input.cwd, {
+      includeAheadOfDefault: false,
+      requireUpstreamDivergence: true,
+    });
     const needsPush = yield* createPrNeedsPush(input.cwd, status);
     if (needsPush && status.branch) {
       yield* ensurePrHeadIsNotBase(

@@ -159,9 +159,7 @@ export function makePushPull(
   const pushCurrentBranch: GitVcsDriver.GitVcsDriver["Service"]["pushCurrentBranch"] = Effect.fn(
     "pushCurrentBranch",
   )(function* (cwd, fallbackBranch) {
-    // Refresh first so the branch, upstream and divergence reads below stay close together.
-    yield* ops.refreshStatusUpstream(cwd);
-    const details = yield* ops.readStatusDetailsRemote(cwd, false, false);
+    const details = yield* ops.readStatusForPush(cwd);
     const branch = details.branch ?? fallbackBranch;
     if (!branch) {
       return yield* new GitCommandError({

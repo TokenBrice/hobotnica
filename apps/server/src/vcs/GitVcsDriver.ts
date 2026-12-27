@@ -233,8 +233,10 @@ export interface GitWorktreeBaseRemote {
 
 export interface GitRemoteStatusOptions {
   readonly refreshUpstream?: boolean;
-  /** False skips the base-branch lookup and reports `aheadOfDefaultCount` as 0. */
+  /** False skips comparisons with the base, including `aheadCount` without an upstream. */
   readonly includeAheadOfDefault?: boolean;
+  /** Never treat an unreadable divergence as evidence that no push is needed. */
+  readonly requireUpstreamDivergence?: boolean;
 }
 
 /**

@@ -422,7 +422,8 @@ function repositoryCloneUrls(
 
 const decodeViewerLogin = decodeJsonResult(Schema.Struct({ login: TrimmedNonEmptyString }));
 
-const decodeCreatedPullRequest = decodeJsonResult(
+const decodeJsonBody = decodeJsonResult(Schema.Unknown);
+const decodeCreatedPullRequest = Schema.decodeUnknownOption(
   Schema.Struct({
     number: Schema.Int.check(Schema.isGreaterThan(0)),
     html_url: TrimmedNonEmptyString,
@@ -526,6 +527,11 @@ function toPullRequestRecord(node: PullRequestNode): NormalizedGitHubPullRequest
     headRefName,
     updatedAt: Option.some(DateTime.toUtc(updatedAt.value)),
   });
+}
+
+function restPullRequestRecord(entry: unknown) {
+  const node = Option.getOrNull(decodePullRequestNode(restPullRequestNode(entry)));
+  return node === null ? null : toPullRequestRecord(node);
 }
 
 const contextHost = (context: SourceControlProvider.SourceControlProviderContext | undefined) =>
@@ -666,11 +672,7 @@ export const make = Effect.gen(function* () {
         return yield* failure("GitHub returned an invalid change request list.", decoded.failure);
       }
       return decoded.success
-        .flatMap((entry) => {
-          const node = Option.getOrNull(decodePullRequestNode(restPullRequestNode(entry)));
-          const record = node === null ? null : toPullRequestRecord(node);
-          return record === null ? [] : [record];
-        })
+        .flatMap((entry) => restPullRequestRecord(entry) ?? [])
         .filter((row) => input.state === "all" || row.state === input.state)
         .slice(0, limit);
     }
@@ -956,6 +958,10 @@ export const make = Effect.gen(function* () {
       );
     }),
     createsDraftChangeRequests: true,
+    isDuplicateChangeRequestError: ({ cause }) =>
+      Schema.is(GitHubRequestPolicy.GitHubApiResponseError)(cause) &&
+      cause.status === 422 &&
+      cause.githubErrors?.some((message) => /pull request already exists/i.test(message)) === true,
     createChangeRequest: Effect.fn("GitHubSourceControlProvider.createChangeRequest")(
       function* (input) {
         const locator = yield* resolveRepository(input);
@@ -982,9 +988,14 @@ export const make = Effect.gen(function* () {
             ...(input.draft === true ? { draft: true } : {}),
           },
         });
-        const created = decodeCreatedPullRequest(response.body);
-        if (Result.isSuccess(created)) {
-          const { number, html_url: url, head } = created.success;
+        // Creation succeeded. Preserve the identity even when GitHub omitted the rest of the row.
+        const decoded = decodeJsonBody(response.body);
+        if (Result.isFailure(decoded)) return;
+        const record = restPullRequestRecord(decoded.success);
+        if (record !== null) return toChangeRequest(record);
+        const created = decodeCreatedPullRequest(decoded.success);
+        if (Option.isSome(created)) {
+          const { number, html_url: url, head } = created.value;
           return { number, url, headSha: head?.sha };
         }
       },
