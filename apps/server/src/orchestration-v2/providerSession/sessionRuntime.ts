@@ -21,6 +21,7 @@ import {
 } from "./sessionTypes.ts";
 import {
   busyTurnKey,
+  cancelIdleFiber,
   observeActivity,
   withActivityError,
   type makeSessionLifetime,
@@ -54,7 +55,7 @@ export const makeSessionRuntime = ({
   readonly records: Pick<ReturnType<typeof makeReleaseRecords>, "writeThreadEvents">;
   readonly lifetime: Pick<
     ReturnType<typeof makeSessionLifetime>,
-    "touchActivity" | "markBusy" | "markIdle" | "holdThreadLoaded"
+    "touchActivity" | "markBusy" | "markIdle" | "holdThreadLoaded" | "holdForAttachment"
   >;
 }) => {
   const {
@@ -82,8 +83,11 @@ export const makeSessionRuntime = ({
         updated.set(sessionKey(input.providerSessionId), {
           ...entry,
           attachedThreadIds: new Set([...entry.attachedThreadIds, input.threadId]),
+          // Invalidate the timer atomically, even if its idle probe is already underway.
+          idleGeneration: entry.idleGeneration + 1,
+          idleFiber: null,
         });
-        return [entry.runtime, updated] as const;
+        return [entry, updated] as const;
       }),
     );
 
@@ -170,6 +174,7 @@ export const makeSessionRuntime = ({
   }) =>
     Effect.suspend(() => {
       let attachedTo: ProviderAdapter.ProviderAdapterV2SessionRuntime | undefined;
+      let releaseHold: Effect.Effect<void> = Effect.void;
       let preparedForCleanup: PreparedMcpCredential | undefined;
       let reservationDropped = false;
       const dropReservation = () => {
@@ -182,16 +187,21 @@ export const makeSessionRuntime = ({
       const attach = Effect.gen(function* () {
         const attached = yield* attachThread(input).pipe(
           // Record without interruption so cleanup undoes only this call's attachment.
-          Effect.tap((runtime) => Effect.sync(() => (attachedTo = runtime))),
+          Effect.tap((entry) =>
+            Effect.sync(() => {
+              if (entry === undefined) return;
+              attachedTo = entry.runtime;
+              releaseHold = lifetime.holdForAttachment(entry.runtime);
+            }),
+          ),
           Effect.uninterruptible,
         );
         if (attached !== undefined) {
-          const attachedEntry = (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId));
-          if (attachedEntry === undefined) return;
+          yield* cancelIdleFiber(attached.idleFiber);
           const prepared = yield* prepareMcpSession(
             input.threadId,
             input.providerInstanceId,
-            attachedEntry.openedWorkspaceAccess,
+            attached.openedWorkspaceAccess,
           );
           preparedForCleanup = prepared;
           if (prepared.mcpCredentialId !== undefined) {
@@ -199,7 +209,7 @@ export const makeSessionRuntime = ({
             yield* Ref.update(sessions, (current) => {
               const key = sessionKey(input.providerSessionId);
               const entry = current.get(key);
-              if (entry === undefined) return current;
+              if (entry?.runtime !== attached.runtime) return current;
               const mcpCredentialIdByThread = new Map(entry.mcpCredentialIdByThread);
               mcpCredentialIdByThread.set(input.threadId, mcpCredentialId);
               const updated = new Map(current);
@@ -208,7 +218,7 @@ export const makeSessionRuntime = ({
             });
           }
           const entry = (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId));
-          if (entry !== undefined) {
+          if (entry?.runtime === attached.runtime) {
             yield* withActivityError(
               input.providerSessionId,
               writeThreadEvents({
@@ -252,6 +262,7 @@ export const makeSessionRuntime = ({
                 ),
               ),
         ),
+        Effect.ensuring(Effect.suspend(() => releaseHold)),
       );
       return threadAttachment
         .withLock(threadAttachmentKey(input), attach)
@@ -334,7 +345,7 @@ export const makeSessionRuntime = ({
               Exit.isFailure(exit)
                 ? observeActivity(
                     providerSessionId,
-                    markIdle(providerSessionId, input.providerThread.id, input.runOrdinal),
+                    markIdle(providerSessionId, input.providerThread.id, input.runOrdinal, runtime),
                   ).pipe(
                     // A failed start can leave its native thread gone (Claude rejecting a
                     // resume), so the next start must ask the adapter to resume it again.

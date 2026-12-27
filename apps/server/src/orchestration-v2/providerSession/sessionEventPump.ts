@@ -402,7 +402,12 @@ export const makeSessionEventPump = ({
       return observeActivity(
         entry.runtime.providerSessionId,
         event.type === "turn.terminal"
-          ? markIdle(entry.runtime.providerSessionId, event.providerThreadId, event.runOrdinal)
+          ? markIdle(
+              entry.runtime.providerSessionId,
+              event.providerThreadId,
+              event.runOrdinal,
+              entry.runtime,
+            )
           : metadataOnly
             ? Effect.void
             : touchActivity(entry.runtime.providerSessionId, { providerActivity: true }),

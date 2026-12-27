@@ -289,7 +289,9 @@ export const layerWithOptions = (
                   providerInstanceId: existing.runtime.instanceId,
                 });
                 yield* touchActivity(input.providerSessionId);
-                return existing.exposedRuntime;
+                const live = (yield* Ref.get(sessions)).get(key);
+                if (live?.runtime === existing.runtime) return existing.exposedRuntime;
+                // The session was released before the attachment could hold it. Reopen below.
               }
 
               const adapter = yield* registry.get(input.modelSelection.instanceId).pipe(

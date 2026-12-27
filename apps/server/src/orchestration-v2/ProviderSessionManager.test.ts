@@ -152,6 +152,7 @@ const layerFlakyReleaseEventSink = (flaky: FlakyReleaseWrites) =>
 
 const layerPausingAttachEventSink = (pause: {
   readonly armed: Ref.Ref<boolean>;
+  readonly resume?: Deferred.Deferred<void>;
   readonly paused: Deferred.Deferred<void>;
 }) =>
   Layer.effect(
@@ -165,7 +166,8 @@ const layerPausingAttachEventSink = (pause: {
             const attach = input.events.some((event) => event.type === "provider-session.attached");
             if (attach && (yield* Ref.getAndSet(pause.armed, false))) {
               yield* Deferred.succeed(pause.paused, undefined);
-              return yield* Effect.never;
+              if (pause.resume === undefined) return yield* Effect.never;
+              yield* Deferred.await(pause.resume);
             }
             return yield* delegate.write(input);
           }),
@@ -3097,6 +3099,65 @@ it.effect("ProviderSessionManagerV2 revokes MCP credentials when release persist
       ),
     );
   }),
+);
+
+it.effect.each(["complete", "interrupt"] as const)(
+  "keeps a shared session live across the idle deadline until attachment ends (%s)",
+  (outcome) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const armed = yield* Ref.make(false);
+      const paused = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void>();
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        const first = ThreadId.make("thread-provider-session-manager-attach-idle-a");
+        const second = ThreadId.make("thread-provider-session-manager-attach-idle-b");
+        const providerSessionId = idAllocator.derive.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({ idAllocator, threadId: first, now }),
+            yield* makeThreadCreatedEvent({ idAllocator, threadId: second, now }),
+          ],
+        });
+        const runtime = yield* manager.open({
+          threadId: first,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        yield* TestClock.adjust(900);
+        yield* Ref.set(armed, true);
+        const opening = yield* manager
+          .open({ threadId: second, providerSessionId, modelSelection, runtimePolicy })
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.await(paused);
+        yield* TestClock.adjust(200);
+        assert.isTrue(yield* manager.isLive(providerSessionId));
+        // Other callers can refresh the idle timer while the attachment write is still pending.
+        assert.isTrue(Option.isSome(yield* manager.get(providerSessionId)));
+        yield* TestClock.adjust("1 second");
+        assert.isTrue(yield* manager.isLive(providerSessionId));
+        if (outcome === "complete") {
+          yield* Deferred.succeed(resume, undefined);
+          assert.strictEqual(yield* Fiber.join(opening), runtime);
+        } else {
+          yield* Fiber.interrupt(opening);
+        }
+        assert.isTrue(yield* manager.isLive(providerSessionId));
+        yield* TestClock.adjust("1 second");
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+      }).pipe(
+        Effect.provide(
+          layerTest({ state, idleTimeoutMs: 1_000, pauseAttachWrite: { armed, paused, resume } }),
+        ),
+      );
+    }),
 );
 
 it.effect(

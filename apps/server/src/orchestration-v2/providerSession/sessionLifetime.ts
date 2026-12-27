@@ -151,6 +151,7 @@ export const makeSessionLifetime = ({
           ? DEFAULT_IDLE_TIMEOUT_MS
           : NO_NATIVE_RESUME_IDLE_TIMEOUT_MS),
     );
+  const attaching = new WeakMap<LiveSessionEntry["runtime"], number>();
   const maxIdlePinMs = Math.max(0, options.maxIdlePinMs ?? DEFAULT_MAX_IDLE_PIN_MS);
 
   // A request the event pump is persisting for this runtime lands before
@@ -176,7 +177,9 @@ export const makeSessionLifetime = ({
           }
           if (
             input.onlyIfIdleGeneration !== undefined &&
-            (existing.busyTurns.size > 0 || existing.idleGeneration !== input.onlyIfIdleGeneration)
+            (existing.busyTurns.size > 0 ||
+              attaching.has(existing.runtime) ||
+              existing.idleGeneration !== input.onlyIfIdleGeneration)
           ) {
             return ["kept", current] as const;
           }
@@ -528,12 +531,20 @@ export const makeSessionLifetime = ({
   // frequent, so keep this untraced.
   const scheduleIdleReleaseInternal = Effect.fnUntraced(function* (
     providerSessionId: ProviderSessionId,
-    options?: { readonly providerActivity?: boolean },
+    options?: {
+      readonly providerActivity?: boolean;
+      readonly runtime?: LiveSessionEntry["runtime"];
+    },
   ) {
     const key = sessionKey(providerSessionId);
     const current = yield* Ref.get(sessions);
     const entry = current.get(key);
-    if (entry === undefined || entry.busyTurns.size > 0) {
+    if (
+      entry === undefined ||
+      entry.busyTurns.size > 0 ||
+      attaching.has(entry.runtime) ||
+      (options?.runtime !== undefined && options.runtime !== entry.runtime)
+    ) {
       return;
     }
 
@@ -543,10 +554,15 @@ export const makeSessionLifetime = ({
       Effect.andThen(releaseIfStillIdle({ providerSessionId, generation })),
       Effect.forkIn(layerScope),
     );
-    yield* Ref.update(sessions, (latest) => {
+    const registered = yield* Ref.modify(sessions, (latest) => {
       const latestEntry = latest.get(key);
-      if (latestEntry === undefined || latestEntry.busyTurns.size > 0) {
-        return latest;
+      if (
+        latestEntry?.runtime !== entry.runtime ||
+        latestEntry.idleGeneration !== entry.idleGeneration ||
+        latestEntry.busyTurns.size > 0 ||
+        attaching.has(entry.runtime)
+      ) {
+        return [false, latest] as const;
       }
       const updated = new Map(latest);
       updated.set(key, {
@@ -555,9 +571,25 @@ export const makeSessionLifetime = ({
         idleFiber,
         ...(options?.providerActivity === true ? { pinnedSinceMs: null } : {}),
       });
-      return updated;
+      return [true, updated] as const;
     });
+    if (!registered) yield* cancelIdleFiber(idleFiber);
   });
+
+  // Sibling activity can restart the timer while an attachment is still being persisted.
+  // The last attachment to finish (or roll back) restores idle release for this runtime only.
+  const holdForAttachment = (runtime: LiveSessionEntry["runtime"]) => {
+    attaching.set(runtime, (attaching.get(runtime) ?? 0) + 1);
+    return Effect.suspend(() => {
+      const remaining = (attaching.get(runtime) ?? 1) - 1;
+      if (remaining > 0) {
+        attaching.set(runtime, remaining);
+        return Effect.void;
+      }
+      attaching.delete(runtime);
+      return scheduleIdleReleaseInternal(runtime.providerSessionId, { runtime });
+    });
+  };
 
   const scheduleIdleRelease = (providerSessionId: ProviderSessionId) =>
     withActivityError(providerSessionId, scheduleIdleReleaseInternal(providerSessionId));
@@ -603,15 +635,16 @@ export const makeSessionLifetime = ({
     providerSessionId: ProviderSessionId,
     providerThreadId: ProviderThreadId,
     runOrdinal: number,
+    runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime,
   ) =>
     withActivityError(
       providerSessionId,
       Effect.gen(function* () {
         const key = sessionKey(providerSessionId);
-        yield* Ref.update(sessions, (current) => {
+        const matched = yield* Ref.modify(sessions, (current) => {
           const entry = current.get(key);
-          if (entry === undefined) {
-            return current;
+          if (entry?.runtime !== runtime) {
+            return [false, current] as const;
           }
           const busyTurns = new Set(entry.busyTurns);
           busyTurns.delete(busyTurnKey(providerThreadId, runOrdinal));
@@ -620,10 +653,11 @@ export const makeSessionLifetime = ({
             ...entry,
             busyTurns,
           });
-          return updated;
+          return [true, updated] as const;
         });
-        yield* scheduleIdleReleaseInternal(providerSessionId);
-        yield* scheduleThreadUnload(providerSessionId, providerThreadId);
+        if (!matched) return;
+        yield* scheduleIdleReleaseInternal(providerSessionId, { runtime });
+        yield* scheduleThreadUnload(providerSessionId, providerThreadId, runtime);
       }),
     );
 
@@ -689,9 +723,10 @@ export const makeSessionLifetime = ({
   const scheduleThreadUnload = Effect.fn("ProviderSessionManager.scheduleThreadUnload")(function* (
     providerSessionId: ProviderSessionId,
     providerThreadId: ProviderThreadId,
+    runtime: LiveSessionEntry["runtime"],
   ) {
     const entry = (yield* Ref.get(sessions)).get(sessionKey(providerSessionId));
-    if (entry === undefined || hasBusyTurn(entry, providerThreadId)) return;
+    if (entry?.runtime !== runtime || hasBusyTurn(entry, providerThreadId)) return;
     const pending = entry.idleThreadUnloads.get(providerThreadId);
     if (pending === undefined) return;
     const generation = pending.generation + 1;
@@ -882,6 +917,7 @@ export const makeSessionLifetime = ({
     touchActivity,
     markBusy,
     markIdle,
+    holdForAttachment,
     holdThreadLoaded,
   };
 };

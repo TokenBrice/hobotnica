@@ -22,7 +22,7 @@ import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapte
 import { makeReleaseRecords } from "./releaseRecords.ts";
 import { makeSessionRuntime } from "./sessionRuntime.ts";
 import { makeSessionEventPump } from "./sessionEventPump.ts";
-import { makeSessionLifetime } from "./sessionLifetime.ts";
+import { busyTurnKey, makeSessionLifetime } from "./sessionLifetime.ts";
 import type { LiveSessionEntry } from "./sessionTypes.ts";
 
 const threadId = ThreadId.make("thread");
@@ -262,6 +262,38 @@ it.effect.each(["transient", "persistent", "settled", "timeout", "read failure"]
       );
       assert.equal(yield* Deferred.isDone(released), scenario === "persistent");
     }),
+);
+
+it.effect("ignores a late terminal from a replaced runtime for the same busy turn", () =>
+  Effect.gen(function* () {
+    const old = yield* makeEntry;
+    const replacement: LiveSessionEntry = {
+      ...(yield* makeEntry),
+      busyTurns: new Set<string>(),
+      idleGeneration: 0,
+      idleFiber: null,
+      idleThreadUnloads: new Map(),
+    };
+    const sessions = yield* Ref.make(new Map([[String(providerSessionId), replacement]]));
+    const lifetime = makeSessionLifetime({
+      options: { idleTimeoutMs: 1000 },
+      layerScope: yield* Effect.scope,
+      sessions,
+      credentials: {},
+      subscribers: {},
+      records: {},
+    } as unknown as Parameters<typeof makeSessionLifetime>[0]);
+    const key = busyTurnKey(providerThreadId, 1);
+    yield* lifetime.markBusy(providerSessionId, key, replacement.runtime);
+    yield* lifetime.markIdle(providerSessionId, providerThreadId, 1, old.runtime);
+    const current = (yield* Ref.get(sessions)).get(providerSessionId)!;
+    assert.isTrue(current.busyTurns.has(key));
+    assert.isNull(current.idleFiber);
+    yield* lifetime.markIdle(providerSessionId, providerThreadId, 1, replacement.runtime);
+    const idle = (yield* Ref.get(sessions)).get(providerSessionId)!;
+    assert.equal(idle.busyTurns.size, 0);
+    assert.isNotNull(idle.idleFiber);
+  }),
 );
 
 const minutesPastPinCap = 5 * 60;
