@@ -641,6 +641,10 @@ export interface RunExecutionServiceV2StartRootRunInput {
     ReadonlyArray<InheritedBackgroundTurnItemRoute>,
     unknown
   >;
+  /** Work can end between the snapshot in `providerThread` and the turn's start. */
+  readonly loadPendingBackgroundTasks?: () => Effect.Effect<
+    OrchestrationV2ProviderThread["pendingBackgroundTasks"]
+  >;
   readonly relatedThreadIds?: ReadonlyArray<ThreadId>;
   readonly relatedProviderThreadIds?: ReadonlyArray<ProviderThreadId>;
   readonly shouldStartProviderTurn?: () => Effect.Effect<boolean, ProjectionStoreV2Error>;
@@ -1146,6 +1150,11 @@ export const layer: Layer.Layer<
           failure,
           threadDisposition: "reusable",
         });
+        const loadProviderThread = Effect.gen(function* () {
+          if (input.loadPendingBackgroundTasks === undefined) return input.providerThread;
+          const pendingBackgroundTasks = yield* input.loadPendingBackgroundTasks();
+          return { ...input.providerThread, pendingBackgroundTasks };
+        });
         const responseStreamingMode = yield* Effect.gen(function* () {
           const responseStreamingMode = yield* serverSettings.getSettings.pipe(
             Effect.map(
@@ -1175,7 +1184,7 @@ export const layer: Layer.Layer<
                 run: input.run,
                 rootNode: input.rootNode,
                 checkpointScope: input.checkpointScope,
-                providerThread: input.providerThread,
+                providerThread: yield* loadProviderThread,
                 attempt: input.attempt,
                 terminal: makeFailedTerminalEvent(
                   makeProviderFailure({
@@ -2235,6 +2244,11 @@ export const layer: Layer.Layer<
           }),
         );
         yield* touchMcpCredential;
+        const providerThread = yield* loadProviderThread;
+        // A snapshot this run already ingested is newer than the reloaded roster.
+        yield* Ref.update(latestProviderThread, (latest) =>
+          latest === input.providerThread ? providerThread : latest,
+        );
         const turnInput = {
           appThread: input.appThread,
           threadId: input.run.threadId,
@@ -2251,12 +2265,12 @@ export const layer: Layer.Layer<
               }),
           attemptId: input.attemptId,
           rootNodeId: input.rootNode.id,
-          providerThread: input.providerThread,
+          providerThread,
           message: input.message,
           modelSelection: input.modelSelection,
           runtimePolicy: input.runtimePolicy,
         };
-        // Check after the context read: ingestion can settle the run while
+        // Check after the roster read: ingestion or a Stop can settle the run while
         // it awaits. A failed ownership read fails the start below.
         const shouldStart =
           input.shouldStartProviderTurn === undefined

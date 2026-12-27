@@ -67,6 +67,7 @@ export {
   ProviderBatchProjectionState,
   type ShellSnapshotOptions,
   type ThreadSubagentPageRow,
+  decodeProviderThreadPayload,
   encodeProviderThreadPayload,
   encodeSubagentPayload,
   encodeTurnItemPayload,

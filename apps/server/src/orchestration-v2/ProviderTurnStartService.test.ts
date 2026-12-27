@@ -3500,6 +3500,73 @@ effectIt.effect.each([
   }),
 );
 
+effectIt.effect("starts a turn from the merged roster and rereads only its provider thread", () =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({
+      text: "Continue",
+      previousTurn: { runStatus: "completed", turnStatus: "completed" },
+    });
+    const task = (taskId: string) => ({ taskId, kind: "command" as const });
+    const setRoster = (pendingBackgroundTasks: ReadonlyArray<ReturnType<typeof task>>) => {
+      const projection = harness.projection();
+      harness.setProjection({
+        ...projection,
+        providerThreads: projection.providerThreads.map((thread) => ({
+          ...thread,
+          pendingBackgroundTasks,
+        })),
+      });
+    };
+    const snapshot = [task("ended"), task("build"), task("watcher")];
+    setRoster(snapshot);
+    const write = harness.writeIfRunCurrent.getMockImplementation()!;
+    harness.writeIfRunCurrent.mockImplementation((input) =>
+      write(input).pipe(
+        Effect.map((result) => ({
+          ...result,
+          storedEvents: input.events.map((event, index) => ({
+            sequence: index + 1,
+            event:
+              event.type === "provider-thread.updated"
+                ? {
+                    ...event,
+                    payload: {
+                      ...event.payload,
+                      pendingBackgroundTasks: [task("build"), task("watcher")],
+                    },
+                  }
+                : event,
+          })) as never,
+        })),
+      ),
+    );
+
+    yield* harness.start;
+
+    expect(harness.writeIfRunCurrent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        expectedStatus: "starting",
+        loadedFromBackgroundTasks: snapshot,
+      }),
+    );
+    const input = harness.startRootRun.mock.calls[0]![0];
+    expect(input.providerThread.pendingBackgroundTasks).toEqual([task("build"), task("watcher")]);
+
+    setRoster([task("watcher")]);
+    harness.getThreadRecords.mockClear();
+    expect(yield* input.loadPendingBackgroundTasks!()).toEqual([task("watcher")]);
+    expect(harness.getThreadRecords.mock.calls).toEqual([
+      [input.run.threadId, ["providerThreads"], { providerThreadIds: [input.providerThread.id] }],
+    ]);
+    harness.getThreadRecords.mockReturnValueOnce(
+      Effect.fail(
+        new ProjectionStoreReadError({ threadId: input.run.threadId, cause: "unavailable" }),
+      ),
+    );
+    expect(yield* input.loadPendingBackgroundTasks!()).toEqual([task("build"), task("watcher")]);
+  }),
+);
+
 effectIt.effect("starts another provider in the same checkout while a turn is pending", () =>
   Effect.gen(function* () {
     const worktreePath = "/tmp/provider-start-shared-checkout";

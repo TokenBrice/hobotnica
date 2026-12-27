@@ -902,6 +902,87 @@ it.effect("rechecks run ownership immediately before calling the provider", () =
   }).pipe(Effect.provide(layerRunExecutionTest)),
 );
 
+it.effect.each(["starts", "stopped"] as const)(
+  "rereads background work, then ownership, before calling the provider: %s",
+  (outcome) =>
+    Effect.gen(function* () {
+      const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
+      const id = `run-execution-roster-${outcome}`;
+      const threadId = ThreadId.make(`thread:${id}`);
+      const attemptId = RunAttemptId.make(`attempt:${id}`);
+      const providerInstanceId = ProviderInstanceId.make("codex");
+      const task = (taskId: string) => ({ taskId, kind: "command" as const });
+      const turns: Array<ProviderAdapter.ProviderAdapterV2TurnInput> = [];
+      let stopped = false;
+
+      yield* runExecution.startRootRun({
+        commandId: CommandId.make(`command:${id}`),
+        appThread: rootAppThread(threadId),
+        providerSessionId: ProviderSessionId.make(`session:${id}`),
+        session: {
+          events: Stream.never,
+          startTurn: (turn: ProviderAdapter.ProviderAdapterV2TurnInput) =>
+            Effect.sync(() => {
+              turns.push(turn);
+            }),
+        } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime,
+        run: {
+          id: RunId.make(`run:${id}`),
+          threadId,
+          ordinal: 2,
+          providerInstanceId,
+        } as OrchestrationV2Run,
+        rootNode: { id: NodeId.make(`node:${id}`) } as OrchestrationV2ExecutionNode,
+        checkpointScope: {
+          id: CheckpointScopeId.make(`checkpoint-scope:${id}`),
+        } as OrchestrationV2CheckpointScope,
+        providerThread: {
+          id: ProviderThreadId.make(`provider-thread:${id}`),
+          driver,
+          lastRunOrdinal: 2,
+          pendingBackgroundTasks: [task("finished"), task("running")],
+        } as unknown as OrchestrationV2ProviderThread,
+        attempt: { id: attemptId, providerTurnId: null } as OrchestrationV2RunAttempt,
+        attemptId,
+        providerTurnOrdinal: 1,
+        // Stop lands while the roster is read.
+        loadPendingBackgroundTasks: () =>
+          Effect.sync(() => {
+            stopped = outcome === "stopped";
+            return [task("running")];
+          }),
+        shouldStartProviderTurn: () => Effect.sync(() => !stopped),
+        message: {
+          messageId: MessageId.make(`message:${id}`),
+          text: "Also check the migration.",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+        },
+        modelSelection: { instanceId: providerInstanceId, model: "gpt-5.4" },
+        runtimePolicy: {
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: process.cwd(),
+          approvalPolicy: "never",
+          sandboxPolicy: {
+            type: "readOnly",
+            access: { type: "fullAccess" },
+            networkAccess: false,
+          },
+        },
+      });
+
+      assert.deepEqual(
+        turns.map(({ providerThread }) => [
+          providerThread.lastRunOrdinal,
+          providerThread.pendingBackgroundTasks,
+        ]),
+        outcome === "stopped" ? [] : [[2, [task("running")]]],
+      );
+    }).pipe(Effect.provide(layerRunExecutionTest)),
+);
+
 it.effect("fails the run when its ownership check cannot be read before calling the provider", () =>
   Effect.gen(function* () {
     const guardCalls = yield* Ref.make(0);
