@@ -3,6 +3,7 @@ import {
   EventId,
   MessageId,
   NodeId,
+  OrchestrationV2DomainEventJson,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -113,7 +114,7 @@ layer("OrchestrationEventStore", (it) => {
       const id = NodeId.make("node:subagent-prompt");
       const driver = ProviderDriverKind.make("claudeAgent");
       const providerInstanceId = ProviderInstanceId.make("claudeAgent");
-      const prompt = "Audit the repository. ".repeat(200);
+      const prompt = "Audit the repository. 🦊 ".repeat(200);
       const subagent = (index: number, progress: string, nextPrompt = prompt) =>
         ({
           id: EventId.make(`event:subagent-prompt:subagent:${index}`),
@@ -176,7 +177,8 @@ layer("OrchestrationEventStore", (it) => {
         subagent(3, "Retrying", "Audit again."),
         item(3, "Retrying", "Audit again."),
       ];
-      yield* store.appendAgentEvents({ events });
+      const appended = yield* store.appendAgentEvents({ events });
+      assert.strictEqual(appended[2]!.event, events[2]);
 
       const stored = yield* sql<{ readonly payload_json: string }>`
         SELECT payload_json FROM orchestration_events
@@ -199,12 +201,17 @@ layer("OrchestrationEventStore", (it) => {
         throughSequence: yield* store.latestApplicationSequence,
         maxEvents: events.length,
       });
-      assert.isAbove(stats.rawPayloadBytes, prompt.length * 6);
+      const encode = Schema.encodeSync(OrchestrationV2DomainEventJson);
+      const expectedBytes = events.reduce(
+        (sum, event) => sum + Buffer.byteLength(JSON.stringify(encode(event).payload)),
+        0,
+      );
+      assert.equal(stats.rawPayloadBytes, expectedBytes);
       const applicationStats = yield* store.getReplayStats({
         afterSequence,
         throughSequence: yield* store.latestApplicationSequence,
       });
-      assert.isAbove(applicationStats.rawPayloadBytes, prompt.length * 6);
+      assert.equal(applicationStats.rawPayloadBytes, expectedBytes);
     }),
   );
 
@@ -795,7 +802,11 @@ layer("OrchestrationEventStore", (it) => {
         payload: oversizedPayload,
       });
       yield* insert({ id: "measured-legacy", payload: oversizedPayload, version: 1 });
-      const head = yield* insert({ id: "measured-replay-02", payload: oversizedPayload });
+      const head = yield* insert({
+        id: "measured-replay-02",
+        type: "subagent.updated",
+        payload: oversizedPayload,
+      });
       const later = yield* insert({ id: "measured-replay-003", payload: "{}" });
       const range = { threadId, afterSequence: baseline, throughSequence: head, maxEvents: 128 };
       assert.deepEqual(yield* store.getAgentReplayStats(range), {
