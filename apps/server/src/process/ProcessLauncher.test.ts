@@ -1,5 +1,6 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeEvents from "node:events";
+import type * as NodeNet from "node:net";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
@@ -14,29 +15,86 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { vi } from "vite-plus/test";
 
 import * as ProcessLauncher from "./ProcessLauncher.ts";
+import type { LauncherEvent } from "./processLauncherWorker.ts";
 
 vi.mock("node:child_process", { spy: true });
 
-it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+const startLauncher = Effect.fn("test.startLauncher")(function* () {
+  const context = yield* ProcessLauncher.make();
+  const spawner = Context.get(context, ChildProcessSpawner.ChildProcessSpawner);
+  const pid = yield* Context.get(context, ProcessLauncher.ProcessLauncher).currentPid;
+  const worker = vi
+    .mocked(NodeChildProcess.spawn)
+    .mock.results.find((result) => result.type === "return" && result.value.pid === pid);
+  if (worker?.type !== "return") throw new Error("Launcher did not start");
+  return { spawner, worker: worker.value };
+});
+
+it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+  "closes every launcher socket when large child output goes unread",
+  () =>
+    Effect.gen(function* () {
+      const { spawner, worker } = yield* startLauncher();
+      const sockets: NodeNet.Socket[] = [];
+      const closed: Promise<unknown>[] = [];
+      worker.on("message", (event: LauncherEvent, socket: NodeNet.Socket | undefined) => {
+        if (event.type === "stdio" && socket) {
+          sockets.push(socket);
+          closed.push(NodeEvents.once(socket, "close"));
+        }
+      });
+      const outputBytes = 208 * 1024;
+      const command = ChildProcess.make(
+        yield* HostProcess.ExecutablePath,
+        [
+          "-e",
+          `const fs = require("node:fs");
+           for (const fd of [1, 2, 3]) fs.writeFileSync(fd, "x".repeat(${outputBytes}));`,
+        ],
+        { additionalFds: { fd3: { type: "output" } } },
+      );
+      for (const readBeforeClose of [false, true]) {
+        const scope = yield* Scope.fork(yield* Effect.scope);
+        const child = yield* spawner.spawn(command).pipe(Scope.provide(scope));
+        const outputs = [child.stdout, child.stderr, child.getOutputFd(3)];
+        expect(yield* child.exitCode).toBe(0);
+        if (readBeforeClose) {
+          for (const output of outputs) {
+            expect(yield* output.pipe(Stream.decodeText(), Stream.mkString)).toHaveLength(
+              outputBytes,
+            );
+          }
+        }
+        yield* Scope.close(scope, Exit.void);
+        expect(sockets.filter((socket) => !socket.destroyed)).toHaveLength(0);
+        yield* Effect.promise(() => Promise.all(closed));
+        if (!readBeforeClose) {
+          for (const output of outputs) {
+            const error = yield* Effect.flip(Stream.runDrain(output));
+            expect(error.reason.cause).toMatchObject({ message: "Child process scope closed" });
+          }
+        }
+      }
+      expect(sockets).toHaveLength(8);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
   "leaves unreferenced apps alive on launcher shutdown and kills managed children",
   () =>
     Effect.gen(function* () {
       const launcherScope = yield* Scope.fork(yield* Effect.scope);
-      const context = yield* ProcessLauncher.make().pipe(Scope.provide(launcherScope));
-      const spawner = Context.get(context, ChildProcessSpawner.ChildProcessSpawner);
-      const pid = yield* Context.get(context, ProcessLauncher.ProcessLauncher).currentPid;
-      const worker = vi
-        .mocked(NodeChildProcess.spawn)
-        .mock.results.find((result) => result.type === "return" && result.value.pid === pid);
-      if (worker?.type !== "return") throw new Error("Launcher did not start");
-      const exited = NodeEvents.once(worker.value, "exit");
+      const { spawner, worker } = yield* startLauncher().pipe(Scope.provide(launcherScope));
+      const exited = NodeEvents.once(worker, "exit");
       const managed = yield* spawner.spawn(
         ChildProcess.make("/bin/sh", ["-c", "read value || echo survived"], { detached: true }),
       );
       const ref = yield* managed.unref;
       yield* ref;
-      const app = yield* spawner.spawn(ChildProcess.make("/bin/cat", [], { detached: true }));
-      yield* Effect.asVoid(app.unref);
+      const app = yield* spawner.spawn(ChildProcess.make("/bin/cat", [], { detached: true })).pipe(
+        Effect.tap((child) => child.unref),
+        Effect.scoped,
+      );
 
       yield* Scope.close(launcherScope, Exit.void);
       yield* Effect.promise(() => exited);

@@ -32,10 +32,10 @@ index 213be4fa2647d800b320fa483c9ede801366fd73..bb7a2bb97e976f85af4760a7299db395
   * Result of flattening a pipeline of commands.
   *
 diff --git a/dist/NodeChildProcessSpawner.js b/dist/NodeChildProcessSpawner.js
-index 08d50b16dfe564551f1bffc7cae2d3b53805e172..fbecacc8b39a9eab7725a799aa5019c36bcc32ab 100644
+index 1e1123a7e7f4df662d656d2128cb9f70349a467f..60b9df94f67a2988ce3312cdd0c322c14f9ce675 100644
 --- a/dist/NodeChildProcessSpawner.js
 +++ b/dist/NodeChildProcessSpawner.js
-@@ -81,16 +81,26 @@ const isProcessAlive = (command, childProcess) => {
+@@ -82,16 +82,26 @@ const isProcessAlive = (command, childProcess) => {
      return isUnsignallableProcessGroup(error);
    }
  };
@@ -72,7 +72,46 @@ index 08d50b16dfe564551f1bffc7cae2d3b53805e172..fbecacc8b39a9eab7725a799aa5019c3
    const fs = yield* FileSystem.FileSystem;
    const path = yield* Path.Path;
    const resolveWorkingDirectory = Effect.fnUntraced(function* (options) {
-@@ -335,7 +345,7 @@ const make = /*#__PURE__*/Effect.gen(function* () {
+@@ -201,7 +211,7 @@ const make = /*#__PURE__*/Effect.gen(function* () {
+   // Runs a user-provided input stream into its sink, recording a failure of
+   // the source stream so that it can be surfaced by the process exit code
+   const runInputStream = (stream, sink, inputFailure) => Effect.forkScoped(Stream.run(Stream.tapError(stream, error => Deferred.fail(inputFailure, error)), sink));
+-  const setupAdditionalFds = Effect.fnUntraced(function* (command, childProcess, additionalFds, inputFailure) {
++  const setupAdditionalFds = Effect.fnUntraced(function* (command, childProcess, additionalFds, inputFailure, makeOutputBuffer) {
+     if (additionalFds.length === 0) {
+       return {
+         getInputFd: () => Sink.drain,
+@@ -230,7 +240,7 @@ const make = /*#__PURE__*/Effect.gen(function* () {
+     const setupOutput = (fd, nodeStream, sink) => {
+       let stream = Stream.empty;
+       if (nodeStream && "read" in nodeStream) {
+-        const passThrough = new PassThrough();
++        const passThrough = makeOutputBuffer(nodeStream);
+         // Retain errors raised before anyone reads, e.g. a failed write on a
+         // duplex fd, so they neither go uncaught nor leave later readers hanging
+         let error = undefined;
+@@ -302,9 +312,9 @@ const make = /*#__PURE__*/Effect.gen(function* () {
+     }
+     return Effect.succeed(sink);
+   });
+-  const setupChildOutputStreams = (command, childProcess, stdoutConfig, stderrConfig) => {
++  const setupChildOutputStreams = (command, childProcess, stdoutConfig, stderrConfig, makeOutputBuffer) => {
+     let stdout = childProcess.stdout ? (() => {
+-      const passThrough = new PassThrough();
++      const passThrough = makeOutputBuffer(childProcess.stdout);
+       childProcess.stdout.on("error", error => passThrough.destroy(error));
+       childProcess.stdout.pipe(passThrough);
+       return NodeStream.fromReadable({
+@@ -313,7 +323,7 @@ const make = /*#__PURE__*/Effect.gen(function* () {
+       });
+     })() : Stream.empty;
+     let stderr = childProcess.stderr ? (() => {
+-      const passThrough = new PassThrough();
++      const passThrough = makeOutputBuffer(childProcess.stderr);
+       childProcess.stderr.on("error", error => passThrough.destroy(error));
+       childProcess.stderr.pipe(passThrough);
+       return NodeStream.fromReadable({
+@@ -336,7 +346,7 @@ const make = /*#__PURE__*/Effect.gen(function* () {
    };
    const spawn = (command, spawnOptions) => Effect.callback(resume => {
      const deferred = Deferred.makeUnsafe();
@@ -81,7 +120,53 @@ index 08d50b16dfe564551f1bffc7cae2d3b53805e172..fbecacc8b39a9eab7725a799aa5019c3
      handle.on("error", error => {
        // Node copies the arguments into `spawnargs`.
        if (command.args.some(Redacted.isRedacted)) {
-@@ -665,7 +675,8 @@ const make = /*#__PURE__*/Effect.gen(function* () {
+@@ -482,6 +492,14 @@ const make = /*#__PURE__*/Effect.gen(function* () {
+           const stderrConfig = resolveOutputOption(cmd.options, "stderr");
+           const resolvedAdditionalFds = resolveAdditionalFds(cmd.options);
+           let isReferenced = true;
++          const outputBuffers = [];
++          const makeOutputBuffer = source => {
++            const buffer = new PassThrough();
++            // The scope can close before any reader has installed an error listener.
++            buffer.on("error", () => {});
++            outputBuffers.push([source, buffer]);
++            return buffer;
++          };
+           const cwd = yield* resolveWorkingDirectory(cmd.options);
+           const env = resolveEnvironment(cmd.options);
+           const stdio = buildStdioArray(stdinConfig, stdoutConfig, stderrConfig, resolvedAdditionalFds);
+@@ -514,7 +532,15 @@ const make = /*#__PURE__*/Effect.gen(function* () {
+           }, process.platform)), ([childProcess, exitSignal], exit) => Effect.all([Scope.close(inputScope, exit), releaseProcess(childProcess, exitSignal)], {
+             concurrency: "unbounded",
+             discard: true
+-          }));
++          }).pipe(Effect.ensuring(Effect.sync(() => {
++            if (!isReferenced) return;
++            // A full, unread buffer pauses its source indefinitely, even after child exit.
++            for (const [source, buffer] of outputBuffers) {
++              source.unpipe(buffer);
++              if (!buffer.destroyed) buffer.destroy(new Error("Child process scope closed"));
++            }
++            for (const stream of childProcess.stdio) stream?.destroy();
++          }))));
+           const pid = ProcessId(childProcess.pid);
+           // A non-detached child leaves no process group of its own to clean up.
+           if (cmd.options.detached !== false) {
+@@ -543,11 +569,11 @@ const make = /*#__PURE__*/Effect.gen(function* () {
+             all,
+             stderr,
+             stdout
+-          } = setupChildOutputStreams(cmd, childProcess, stdoutConfig, stderrConfig);
++          } = setupChildOutputStreams(cmd, childProcess, stdoutConfig, stderrConfig, makeOutputBuffer);
+           const {
+             getInputFd,
+             getOutputFd
+-          } = yield* Scope.provide(inputScope)(setupAdditionalFds(cmd, childProcess, resolvedAdditionalFds, inputFailure));
++          } = yield* Scope.provide(inputScope)(setupAdditionalFds(cmd, childProcess, resolvedAdditionalFds, inputFailure, makeOutputBuffer));
+           const isRunning = Effect.map(Deferred.isDone(exitSignal), done => !done);
+           // A failed input stream truncates the input of the child process, so
+           // its failure takes precedence over the exit status and is surfaced
+@@ -676,7 +702,8 @@ const make = /*#__PURE__*/Effect.gen(function* () {
   * @category layers
   * @since 4.0.0
   */
