@@ -1137,7 +1137,10 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
         else if (id !== null) rootThreadsById[id] = next;
       }
       // Retained only now, so a full cache cannot evict the root being restored.
-      for (const session of released) warmRoots.retain(session);
+      // A disconnect clears the cache, and an offline root has no live cursor to come back to.
+      if (ctx.connectedClient() !== null) {
+        for (const session of released) warmRoots.retain(session);
+      }
       if (switchingRootThread) {
         pendingFocus = null;
         leaveInspectedChild();
@@ -1823,7 +1826,8 @@ export function createCockpitStore(deps: CockpitStoreDependencies = {}) {
       dispatchCommand: async (command) => {
         if (
           command.type === "runtime-request.respond" ||
-          command.type === "thread.user-input.dismiss"
+          command.type === "thread.user-input.dismiss" ||
+          command.type === "thread.delegatedTask.resume"
         ) {
           assertRequestsSynchronized(get(), command.threadId);
         }

@@ -12,7 +12,11 @@ import type {
 import type { Translator } from "../i18n/index.ts";
 import type { AttentionInboxRow } from "./attentionInbox.ts";
 import { rootSession } from "./chatWorkspace.ts";
-import { isLiveShellThread, type ChildPendingOperatorAction } from "./shellReducer.ts";
+import {
+  findChildAttentionOwner,
+  isLiveShellThread,
+  type ChildPendingOperatorAction,
+} from "./shellReducer.ts";
 import { syncingRequestRefusalMessage } from "./store/warmRootCache.ts";
 import type { CockpitStoreState } from "./store/types.ts";
 import type { ApprovalStrikeCandidate } from "./triageBlastRadius.ts";
@@ -65,22 +69,46 @@ const approvalItemsByProjection = new WeakMap<
   ReadonlyMap<string, WireOrchestrationV2ApprovalRequestTurnItem>
 >();
 
+type RequestSyncState = Pick<CockpitStoreState, "activeThread" | "rootThreadsById" | "shell">;
+
 /**
- * Whether `threadId` shows a cached projection that has not caught up. Its pending requests may
- * already be answered, so approval controls stay disabled until the thread synchronizes.
+ * Whether `threadId`, or the root that owns it, shows a cached projection that has not caught up.
+ * Its pending requests may already be answered, so they stay locked until the root synchronizes.
  */
-export function isAwaitingRequestSync(
-  state: Pick<CockpitStoreState, "activeThread" | "rootThreadsById">,
+export function isAwaitingRequestSync(state: RequestSyncState, threadId: string): boolean {
+  const isWarming = (id: string | null) => id !== null && rootSession(state, id).warming === true;
+  if (isWarming(threadId)) return true;
+  const thread = state.shell.threadsById[threadId];
+  if (
+    thread?.lineage.relationshipToParent === "subagent" &&
+    (isWarming(thread.lineage.rootThreadId) ||
+      isWarming(findChildAttentionOwner(state.shell.threadsById, thread)))
+  ) {
+    return true;
+  }
+  // The shell may not list the child, while the warming root's own projection still does.
+  return [state.activeThread, ...Object.values(state.rootThreadsById)].some(
+    (root) =>
+      root.warming === true &&
+      root.projection?.subagents.some((subagent) => subagent.childThreadId === threadId) === true,
+  );
+}
+
+/** Whether a request of `threadId`, shown under `rootThreadId`, is current enough to answer. */
+export function isRequestSynchronized(
+  state: RequestSyncState,
+  rootThreadId: string,
   threadId: string,
 ): boolean {
-  return rootSession(state, threadId).warming === true;
+  return threadId === rootThreadId
+    ? rootSession(state, rootThreadId).synchronized
+    : state.shell.synchronized &&
+        rootSession(state, rootThreadId).warming !== true &&
+        !isAwaitingRequestSync(state, threadId);
 }
 
 /** Refuses an answer to a pending request while its thread is still catching up. */
-export function assertRequestsSynchronized(
-  state: Pick<CockpitStoreState, "activeThread" | "rootThreadsById">,
-  threadId: string,
-): void {
+export function assertRequestsSynchronized(state: RequestSyncState, threadId: string): void {
   if (isAwaitingRequestSync(state, threadId)) {
     throw new Error(syncingRequestRefusalMessage());
   }

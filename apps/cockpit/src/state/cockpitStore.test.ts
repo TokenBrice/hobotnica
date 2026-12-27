@@ -698,6 +698,9 @@ describe("cockpitStore", () => {
       } as const;
       const refusal = "This thread is still syncing. Try again in a moment.";
       await expect(store.getState().dispatchCommand(respond)).rejects.toThrow(refusal);
+      await expect(store.getState().resumeDelegatedTask("a", "task-1", "run-1")).rejects.toThrow(
+        refusal,
+      );
       await expect(
         store.getState().dispatchCommand({
           type: "thread.user-input.dismiss",
@@ -731,6 +734,80 @@ describe("cockpitStore", () => {
         exit: { _tag: "Success", value: { sequence: 13 } },
       });
       await accepted;
+      store.getState().reset();
+    });
+
+    it("refuses to answer a child's requests until its warm root catches up", async () => {
+      const { store, ws, send, open } = await setup();
+      const child = makeThreadShell("child", {
+        lineage: {
+          parentThreadId: "a",
+          relationshipToParent: "subagent",
+          rootThreadId: "a",
+        },
+      });
+      store.setState((state) => ({
+        shell: {
+          ...state.shell,
+          threadsById: { ...state.shell.threadsById, a: makeThreadShell("a"), child },
+        },
+      }));
+      open("a", 10);
+      open("b", 20);
+      store.getState().selectThread("a");
+      const refusal = "This thread is still syncing. Try again in a moment.";
+      const respond = {
+        type: "runtime-request.respond",
+        commandId: "cmd-respond",
+        threadId: "child",
+        requestId: "req-1",
+        decision: "accept",
+      } as const;
+      await expect(store.getState().dispatchCommand(respond)).rejects.toThrow(refusal);
+      await expect(
+        store.getState().dispatchCommand({
+          type: "thread.user-input.dismiss",
+          commandId: "cmd-dismiss",
+          threadId: "child",
+          requestId: "req-1",
+        }),
+      ).rejects.toThrow(refusal);
+      await expect(
+        store.getState().answerSecretRequest({
+          threadId: "child",
+          turnItemId: "secret-1",
+          answer: { type: "decline" },
+        }),
+      ).rejects.toThrow(refusal);
+      const commands = () => ws.findRequests("orchestration.dispatchCommand");
+      expect(commands()).toHaveLength(0);
+      expect(ws.findRequests("secrets.answerRequest")).toHaveLength(0);
+
+      send(ws, "a", [{ kind: "synchronized" }]);
+      const accepted = store.getState().dispatchCommand(respond);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(commands()).toHaveLength(1);
+      ws.receiveJson({
+        _tag: "Exit",
+        requestId: commands()[0]!.id,
+        exit: { _tag: "Success", value: { sequence: 13 } },
+      });
+      await accepted;
+      store.getState().reset();
+    });
+
+    it("does not cache a warming root that is left while disconnected", async () => {
+      const { store, ws, open } = await setup();
+      open("a", 10);
+      open("b", 20);
+      store.getState().selectThread("a");
+      ws.dropConnection();
+      expect(store.getState().activeThread).toMatchObject({ threadId: "a", warming: true });
+
+      store.getState().selectThread("b");
+      store.getState().selectThread("a");
+      expect(store.getState().activeThread.projection).toBeNull();
+      expect(store.getState().activeThread).not.toHaveProperty("warming");
       store.getState().reset();
     });
 

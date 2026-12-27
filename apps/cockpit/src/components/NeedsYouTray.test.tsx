@@ -39,6 +39,7 @@ import { trayCardKey } from "../state/triageBlastRadius.ts";
 import { DelegationWaveCard } from "./DelegationWaveCard.tsx";
 import { FleetRail } from "./FleetRail.tsx";
 import { LiveChildInspector } from "./LiveChildInspector.tsx";
+import { PausedTaskContinue } from "./PausedTaskContinue.tsx";
 import {
   PARENT_THREAD_ID,
   PARENT_WAVE_ID,
@@ -150,6 +151,7 @@ describe("NeedsYouTray question box", () => {
         activeThreadId: threadId,
         activeThread: {
           ...createInitialActiveThreadState(),
+          synchronized: true,
           threadId,
           projection: { ...question, runtimeRequests: [], turnItems: [item] },
         },
@@ -469,6 +471,7 @@ describe("NeedsYouTray question box", () => {
       activeThreadId: "thread-1",
       activeThread: {
         ...createInitialActiveThreadState(),
+        synchronized: true,
         threadId: "thread-1",
         projection: {
           ...makeQuestionProjection([]),
@@ -816,6 +819,7 @@ describe("NeedsYouTray question box", () => {
       activeThreadId: "thread-1",
       activeThread: {
         ...createInitialActiveThreadState(),
+        synchronized: true,
         threadId: "thread-1",
         projection: makeQuestionProjection([
           { id: "details", header: "Details", question: "What happened?", options: [] },
@@ -1214,6 +1218,125 @@ describe("NeedsYouTray card stability", () => {
     act(() => synchronize(true));
     await act(async () => button("Approve").click());
     expect(dispatchCommand).toHaveBeenCalledOnce();
+  });
+
+  describe("while a warm root catches up", () => {
+    const question = {
+      ...makeQuestionProjection([{ id: "db", header: "Database", question: "Which?", options: [] }])
+        .turnItems[0]!,
+      id: "item-q",
+      requestId: "req-q",
+    } as WireOrchestrationV2TurnItem;
+    const setWarming = (warming: boolean) =>
+      useCockpitStore.setState(({ activeThread: { warming: _warming, ...activeThread } }) => ({
+        activeThread: {
+          ...activeThread,
+          synchronized: !warming,
+          ...(warming ? { warming } : {}),
+        },
+      }));
+    const type = (selector: string, value: string) =>
+      act(() => setNativeInputValue(container.querySelector<HTMLInputElement>(selector)!, value));
+    const seed = (owner: "root" | "child", kind: "question" | "secret") => {
+      const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 2 });
+      const answerSecretRequest = vi.fn().mockResolvedValue(undefined);
+      const threadId = owner === "root" ? "thread-1" : "child";
+      const item = { ...(kind === "question" ? question : secret("req-s")), threadId };
+      useCockpitStore.setState({
+        dispatchCommand,
+        answerSecretRequest,
+        getTurnItem: vi.fn().mockResolvedValue({ item }),
+        shell: {
+          ...createInitialShellState(),
+          threadsById: {
+            "thread-1": makeThreadShell("thread-1"),
+            ...(owner === "root"
+              ? {}
+              : {
+                  child: makeThreadShell("child", {
+                    lineage: {
+                      parentThreadId: "thread-1",
+                      relationshipToParent: "subagent",
+                      rootThreadId: "thread-1",
+                    },
+                    pendingOperatorActions: [
+                      {
+                        kind,
+                        id: kind === "question" ? "req-q" : item.id,
+                        summary: "Waiting",
+                        createdAt: T0,
+                      },
+                    ],
+                    pendingOperatorActionCount: 1,
+                  }),
+                }),
+          },
+        },
+      });
+      show([], owner === "root" ? [item] : []);
+      if (owner === "root" && kind === "question") {
+        useCockpitStore.setState((state) => ({
+          activeThread: {
+            ...state.activeThread,
+            projection: {
+              ...state.activeThread.projection!,
+              runtimeRequests: [{ ...request("req-q"), kind: "user_input" }],
+            },
+          },
+        }));
+      }
+      return { threadId, dispatchCommand, answerSecretRequest };
+    };
+
+    it.each(["root", "child"] as const)("locks a %s question and its draft", async (owner) => {
+      const { threadId, dispatchCommand } = seed(owner, "question");
+      await renderTray();
+      type('input[type="text"]', "SQLite");
+      expect([button("Submit").disabled, button("Dismiss").disabled]).toEqual([false, false]);
+
+      // A click can land after the store changes and before React repaints.
+      const [submit, dismiss] = [button("Submit"), button("Dismiss")];
+      await act(async () => {
+        setWarming(true);
+        submit.click();
+        dismiss.click();
+      });
+      expect([button("Submit").disabled, button("Dismiss").disabled]).toEqual([true, true]);
+      expect(dispatchCommand).not.toHaveBeenCalled();
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      expect(container.querySelector<HTMLInputElement>('input[type="text"]')?.value).toBe("SQLite");
+
+      act(() => setWarming(false));
+      await act(async () => button("Submit").click());
+      expect(dispatchCommand).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ threadId, requestId: "req-q", answers: { db: "SQLite" } }),
+      );
+    });
+
+    it.each(["root", "child"] as const)("locks a %s secret and keeps its value", async (owner) => {
+      const { threadId, answerSecretRequest } = seed(owner, "secret");
+      await renderTray();
+      type('input[type="password"]', "hunter2");
+      expect([button("Submit").disabled, button("Decline").disabled]).toEqual([false, false]);
+
+      const [submit, decline] = [button("Submit"), button("Decline")];
+      await act(async () => {
+        setWarming(true);
+        submit.click();
+        decline.click();
+      });
+      expect([button("Submit").disabled, button("Decline").disabled]).toEqual([true, true]);
+      expect(answerSecretRequest).not.toHaveBeenCalled();
+      expect(container.querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe(
+        "hunter2",
+      );
+
+      act(() => setWarming(false));
+      await act(async () => button("Submit").click());
+      expect(answerSecretRequest).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ threadId, answer: { type: "save", secret: "hunter2" } }),
+      );
+    });
   });
 
   it("skips tray renders when unrelated threads and tool items change", () => {
@@ -1770,6 +1893,7 @@ describe("paused delegated tasks", () => {
       },
       activeThread: {
         ...createInitialActiveThreadState(),
+        synchronized: true,
         threadId: PARENT_THREAD_ID,
         projection: makeParentProjection(extra),
       },
@@ -2023,6 +2147,47 @@ describe("paused delegated tasks", () => {
       await Promise.resolve();
     });
     expect(stopSubagent).toHaveBeenCalledWith(PARENT_THREAD_ID, { subagentId: "sub-p1" });
+  });
+
+  it("locks Continue and Stop while the parent catches up, including a click before repaint", async () => {
+    const resume = seedPaused({ p1: makePause() });
+    const stopSubagent = vi.fn().mockResolvedValue(undefined);
+    useCockpitStore.setState({ stopSubagent });
+    act(() => root.render(<NeedsYouTray threadId={PARENT_THREAD_ID} />));
+    const buttons = () => ["Continue", "Stop"].map((label) => findButton(container, label)!);
+    const setSync = (sync: { readonly synchronized: boolean; readonly warming?: boolean }) =>
+      useCockpitStore.setState((state) => ({ activeThread: { ...state.activeThread, ...sync } }));
+    expect(buttons().map((button) => button.disabled)).toEqual([false, false]);
+
+    const stale = buttons();
+    await act(async () => {
+      setSync({ synchronized: false, warming: true });
+      for (const button of stale) button.click();
+    });
+    expect(buttons().map((button) => button.disabled)).toEqual([true, true]);
+    act(() => setSync({ synchronized: false, warming: false }));
+    expect(buttons().map((button) => button.disabled)).toEqual([true, true]);
+    expect(resume).not.toHaveBeenCalled();
+    expect(stopSubagent).not.toHaveBeenCalled();
+  });
+
+  it("lets the synchronized shell vouch for a paused task whose parent no pane holds", () => {
+    seedPaused({ p1: makePause() });
+    useCockpitStore.setState((state) => ({
+      shell: { ...state.shell, synchronized: true },
+      activeThread: { ...createInitialActiveThreadState(), threadId: "other" },
+    }));
+    const pause = makePause();
+    act(() =>
+      root.render(
+        <PausedTaskContinue parentThreadId={PARENT_THREAD_ID} taskId="sub-p1" pause={pause} />,
+      ),
+    );
+    expect(findButton(container, "Continue")?.disabled).toBe(false);
+    act(() =>
+      useCockpitStore.setState((state) => ({ shell: { ...state.shell, synchronized: false } })),
+    );
+    expect(findButton(container, "Continue")?.disabled).toBe(true);
   });
 
   it("FleetRail shows a Paused badge, N paused in the clipped wave counts, and turn progress only with an explicit limit", () => {
@@ -2417,6 +2582,7 @@ describe("NeedsYouTray operator requests", () => {
       activeThreadId: "thread-1",
       activeThread: {
         ...createInitialActiveThreadState(),
+        synchronized: true,
         threadId: "thread-1",
         projection,
       },

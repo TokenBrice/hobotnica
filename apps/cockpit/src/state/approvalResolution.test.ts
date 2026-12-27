@@ -1,6 +1,7 @@
 import type {
   WireOrchestrationV2ApprovalRequestTurnItem,
   WireOrchestrationV2RuntimeRequest,
+  WireOrchestrationV2Subagent,
   WireOrchestrationV2ThreadProjection,
   WireOrchestrationV2ThreadShell,
   WireOrchestrationV2UserInputRequestTurnItem,
@@ -9,9 +10,12 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { sourceText } from "../i18n/index.ts";
 import type { AttentionInboxRow } from "./attentionInbox.ts";
-import type { ChildPendingOperatorAction } from "./shellReducer.ts";
+import { createInitialShellState, type ChildPendingOperatorAction } from "./shellReducer.ts";
 import { createInitialActiveThreadState } from "./threadSync.ts";
-import { makeThreadShell } from "../testUtils/cockpitFixtures.ts";
+import {
+  makeProjection as makeFixtureProjection,
+  makeThreadShell,
+} from "../testUtils/cockpitFixtures.ts";
 import {
   APPROVAL_KIND_LABEL,
   assertRequestsSynchronized,
@@ -23,6 +27,7 @@ import {
   formatTrayCardKindLabel,
   indexApprovalItems,
   isAwaitingRequestSync,
+  isRequestSynchronized,
   isSafeInlineApproval,
   isCheckCurrent,
   matchesReviewedTarget,
@@ -497,13 +502,26 @@ describe("approvalResolution", () => {
 });
 
 describe("requests of a warm thread", () => {
+  const thread = (threadId: string, warming: boolean) => ({
+    ...createInitialActiveThreadState(),
+    threadId,
+    ...(warming ? { warming } : {}),
+  });
+  const childShell = (
+    id: string,
+    parentThreadId: string,
+    rootThreadId: string,
+    relationshipToParent: "subagent" | "fork" = "subagent",
+  ) => makeThreadShell(id, { lineage: { parentThreadId, relationshipToParent, rootThreadId } });
+  const shellOf = (...threads: ReadonlyArray<ReturnType<typeof makeThreadShell>>) => ({
+    ...createInitialShellState(),
+    synchronized: true,
+    threadsById: Object.fromEntries(threads.map((shell) => [shell.id, shell])),
+  });
+
   it("holds answers only for the thread that is still catching up", () => {
-    const thread = (threadId: string, warming: boolean) => ({
-      ...createInitialActiveThreadState(),
-      threadId,
-      ...(warming ? { warming } : {}),
-    });
     const state = {
+      shell: shellOf(),
       activeThread: thread("active", true),
       rootThreadsById: { warm: thread("warm", true), reconnecting: thread("reconnecting", false) },
     };
@@ -514,5 +532,35 @@ describe("requests of a warm thread", () => {
     ).toEqual(["active", "warm"]);
     expect(() => assertRequestsSynchronized(state, "warm")).toThrow("still syncing");
     expect(() => assertRequestsSynchronized(state, "reconnecting")).not.toThrow();
+  });
+
+  it("holds a child's answers while its owning root catches up", () => {
+    const projection = makeFixtureProjection("warm", {
+      subagents: [{ childThreadId: "unlisted" } as WireOrchestrationV2Subagent],
+    });
+    const state = {
+      shell: shellOf(
+        makeThreadShell("warm"),
+        makeThreadShell("current"),
+        childShell("child", "warm", "warm"),
+        childShell("grandchild", "child", "warm"),
+        childShell("orphan", "warm", "missing-root"),
+        childShell("fork", "warm", "warm", "fork"),
+        childShell("other-child", "current", "current"),
+      ),
+      activeThread: thread("current", false),
+      rootThreadsById: { warm: { ...thread("warm", true), projection } },
+    };
+    const ids = ["child", "grandchild", "orphan", "unlisted", "fork", "other-child"];
+    expect(ids.filter((id) => isAwaitingRequestSync(state, id))).toEqual([
+      "child",
+      "grandchild",
+      "orphan",
+      "unlisted",
+    ]);
+    expect(() => assertRequestsSynchronized(state, "child")).toThrow("still syncing");
+    expect(isRequestSynchronized(state, "warm", "child")).toBe(false);
+    expect(isRequestSynchronized(state, "current", "other-child")).toBe(true);
+    expect(isRequestSynchronized(state, "current", "current")).toBe(false);
   });
 });

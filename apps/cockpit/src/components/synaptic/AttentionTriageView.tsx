@@ -29,6 +29,7 @@ import { useT, type Translator } from "../../i18n/index.ts";
 import {
   confirmsReview,
   inboxRowBaseSignature,
+  isAwaitingRequestSync,
   isCheckCurrent,
   matchesReviewedTarget,
   reconcileChecks,
@@ -48,6 +49,7 @@ import {
 } from "../../state/cockpitHelpers.ts";
 import { useCockpitStore, type CockpitStoreState } from "../../state/cockpitStore.ts";
 import { useSharedClock } from "../../state/elapsedTimer.ts";
+import { syncingRequestRefusalMessage } from "../../state/store/warmRootCache.ts";
 import { SHORTCUT } from "../../state/workspaceShortcuts.ts";
 import { getContextMenuState } from "../../state/contextMenu.ts";
 import type { NeuralTape } from "../../state/neuralTape.ts";
@@ -412,12 +414,13 @@ type DetachedSelection =
       readonly tone: Tone;
     };
 
-/** Every thread projection the cockpit holds right now: open panes and the inspected child. */
-const selectLoadedProjections = (state: CockpitStoreState) => [
-  state.activeThread.projection,
-  state.inspectedChild.activeThread.projection,
-  ...Object.values(state.rootThreadsById).map((thread) => thread.projection),
-];
+/** Open panes and the inspected child, except cached projections that have not caught up yet. */
+const selectLoadedProjections = (state: CockpitStoreState) =>
+  [
+    state.activeThread,
+    state.inspectedChild.activeThread,
+    ...Object.values(state.rootThreadsById),
+  ].map((thread) => (thread.warming === true ? null : thread.projection));
 
 /** A batch confirmation is bound to the exact approval set, filter and deck it was armed on. */
 interface ArmedStrike {
@@ -522,6 +525,15 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
   const isCandidateChecked = (key: string) =>
     isCheckCurrent(checkedByKey.get(key), candidateByKey.get(key));
   const checked = candidates.filter((candidate) => isCandidateChecked(candidate.key));
+  const syncingThreadIds = useCockpitStore(
+    useShallow((state) =>
+      candidates.flatMap(({ threadId }) =>
+        isAwaitingRequestSync(state, threadId) ? [threadId] : [],
+      ),
+    ),
+  );
+  const isAnySyncing = (targets: ReadonlyArray<{ readonly threadId: string }>) =>
+    targets.some((target) => syncingThreadIds.includes(target.threadId));
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- remembers reviews before their projection unloads and forgets checks whose request changed, so an earlier check can never come back
   useEffect(() => {
@@ -710,6 +722,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
     const liveRowsByKey = new Map(deriveAttentionInbox(state.shell).map((row) => [row.key, row]));
     return targets.flatMap((target) => {
       if (isSyntheticRequestId(target.requestId)) return [];
+      if (isAwaitingRequestSync(state, target.threadId)) return [];
       const row = liveRowsByKey.get(target.key);
       const live = row ? reviewApproval(row, loaded, reviewsRef.current.get(target.key)) : null;
       if (!matchesReviewedTarget(target, live)) return [];
@@ -734,6 +747,15 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
     });
   };
 
+  /** Refuses the whole set while any target is still catching up, keeping every check. */
+  const refuseSyncing = (threadIds: ReadonlyArray<string>): boolean => {
+    const state = useCockpitStore.getState();
+    if (!threadIds.some((threadId) => isAwaitingRequestSync(state, threadId))) return false;
+    setArmed(null);
+    setNotice({ error: syncingRequestRefusalMessage() });
+    return true;
+  };
+
   const respond = async (
     targets: ReadonlyArray<StrikeTarget>,
     decision: WireProviderApprovalDecision,
@@ -743,6 +765,8 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
     const state = useCockpitStore.getState();
     const nonPending = targets.filter((target) => !inFlightStrikesRef.current.has(target.key));
     if (nonPending.length === 0) return;
+    const targetThreadIds = nonPending.map((target) => target.threadId);
+    if (refuseSyncing(targetThreadIds)) return;
     let live = verifyTargets(nonPending, decision);
     if (live.length === 0 || (nonPending.length > 1 && live.length !== nonPending.length)) {
       refuseChangedStrike();
@@ -777,6 +801,10 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
       } catch (error) {
         release();
         setNotice({ error: error instanceof Error ? error.message : String(error) });
+        return;
+      }
+      if (refuseSyncing(targetThreadIds)) {
+        release();
         return;
       }
       const verified = verifyTargets(nonPending, decision);
@@ -840,7 +868,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
     const row = deriveAttentionInbox(state.shell).find(
       (candidate) => trayCardKeyOfRow(candidate) === cardKey,
     );
-    if (!row) return false;
+    if (!row || isAwaitingRequestSync(state, row.thread.id)) return false;
     const reviewed = candidateByKey.get(row.key);
     return (
       reviewed !== undefined &&
@@ -857,6 +885,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
 
   const approveSelected = () => {
     if (selectedItem?.type !== "inbox" || selectedRow?.action?.kind !== "approval") return;
+    if (refuseSyncing([selectedRow.thread.id])) return;
     const verdict = verdictByKey.get(selectedRow.key);
     if (!verdict?.safe) {
       setNotice({ copy: STRIKE_BLOCK_NOTICE[verdict?.reason ?? "unverified"] });
@@ -919,7 +948,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
    * second press fires only for the exact set that was armed, under the same filter and deck.
    */
   const strikeBatch = (id: string, targets: ReadonlyArray<StrikeTarget>) => {
-    if (targets.length === 0) return;
+    if (targets.length === 0 || refuseSyncing(targets.map((target) => target.threadId))) return;
     if (requiresBatchConfirm(targets.length) && !isArmed(id, targets)) {
       setArmed(armFor(id, targets));
       return;
@@ -1362,6 +1391,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
                       data-size="sm"
                       data-variant={isArmed(batch.id, targets) ? "session" : "approve"}
                       data-batch-strike={command}
+                      disabled={isAnySyncing(targets)}
                       aria-label={`${strikeLabel(batch.id, targets)}: ${command}`}
                       onClick={() => strikeBatch(batch.id, targets)}
                     >
@@ -1385,6 +1415,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
                         className="hud-strike-btn"
                         data-size="sm"
                         data-variant={isArmed("selection", checkedTargets) ? "session" : "approve"}
+                        disabled={isAnySyncing(checked)}
                         aria-label={t("{label}: selected approvals", {
                           label: strikeLabel("selection", checkedTargets),
                         })}
@@ -1398,6 +1429,7 @@ export function AttentionTriageView({ onOpenThread }: AttentionTriageViewProps) 
                       className="hud-strike-btn"
                       data-size="sm"
                       data-variant="deny"
+                      disabled={isAnySyncing(checked)}
                       aria-label={t("DENY {count}: selected approvals", {
                         count: checked.length,
                       })}

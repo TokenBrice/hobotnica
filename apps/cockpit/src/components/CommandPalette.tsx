@@ -58,7 +58,7 @@ import { useT, type Translator } from "../i18n/index.ts";
 import "../styles/cyber-hud.css";
 import "../styles/hud-palette.css";
 import "../styles/kbd.css";
-import { resolveInlineApproval } from "../state/approvalResolution.ts";
+import { isAwaitingRequestSync, resolveInlineApproval } from "../state/approvalResolution.ts";
 import { deriveAttentionInbox, jumpToOldestAttention } from "../state/attentionInbox.ts";
 import {
   formatCompactTokens,
@@ -67,7 +67,7 @@ import {
   resolvePreferredEditor,
 } from "../state/cockpitHelpers.ts";
 import { useThreadSearch } from "./useThreadSearch.ts";
-import { useCockpitStore } from "../state/cockpitStore.ts";
+import { useCockpitStore, type CockpitStoreState } from "../state/cockpitStore.ts";
 import { useSharedClock } from "../state/elapsedTimer.ts";
 import { resolveCouncilSeatKeys } from "../state/store/uiSlice.ts";
 import { selectFleetAgentsForThread } from "../state/fleetReducer.ts";
@@ -304,6 +304,18 @@ async function dispatchRosterMission(
   );
   close();
 }
+
+/** The active root while its details are current enough to answer inline. */
+const selectApprovableRoot = ({ activeThread }: CockpitStoreState) =>
+  activeThread.warming === true || !activeThread.synchronized ? null : activeThread.projection;
+
+/** The inspected child, unless the root that owns it is still catching up. */
+const selectApprovableChild = (state: CockpitStoreState) => {
+  const { projection } = state.inspectedChild.activeThread;
+  return projection !== null && isAwaitingRequestSync(state, projection.thread.id)
+    ? null
+    : projection;
+};
 
 function approvalRowIdFrom(node: EventTarget | null): string | null {
   return node instanceof Element
@@ -584,6 +596,8 @@ export function CommandPalette({
   const inspectedProjection = useCockpitStore(
     (state) => state.inspectedChild.activeThread.projection,
   );
+  const approvableRoot = useCockpitStore(selectApprovableRoot);
+  const approvableChild = useCockpitStore(selectApprovableChild);
   const localRosters = useCockpitStore((state) => state.settings?.teamRosters ?? EMPTY_ROSTERS);
   const rosterProjectId = useCockpitStore(
     (state) =>
@@ -893,8 +907,8 @@ export function CommandPalette({
         mode,
         parsedTerm: parsed.term,
         shell,
-        activeProjection,
-        inspectedProjection,
+        activeProjection: approvableRoot,
+        inspectedProjection: approvableChild,
         onRunApproval: (row, toTriage) => {
           setCommandPaletteOpen(false);
           const store = useCockpitStore.getState();
@@ -911,7 +925,7 @@ export function CommandPalette({
         },
         t,
       }),
-    [activeProjection, inspectedProjection, mode, parsed.term, setCommandPaletteOpen, shell, t],
+    [approvableChild, approvableRoot, mode, parsed.term, setCommandPaletteOpen, shell, t],
   );
 
   const contextEntries = useMemo(
@@ -1225,8 +1239,8 @@ export function CommandPalette({
     const liveRow = deriveAttentionInbox(store.shell).find((row) => row.key === entry.row.key);
     if (liveRow === undefined) return;
     const verified = resolveInlineApproval(liveRow, [
-      store.activeThread.projection,
-      store.inspectedChild.activeThread.projection,
+      selectApprovableRoot(store),
+      selectApprovableChild(store),
     ]);
     if (
       verified === null ||

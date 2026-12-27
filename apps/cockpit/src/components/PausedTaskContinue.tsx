@@ -2,8 +2,18 @@ import type { WireDelegatedTaskPause } from "@hobotnica/contracts/cockpitWireTyp
 import { useState, type FormEvent } from "react";
 
 import { useT } from "../i18n/index.ts";
-import { useCockpitStore } from "../state/cockpitStore.ts";
+import { isAwaitingRequestSync } from "../state/approvalResolution.ts";
+import { rootSession } from "../state/chatWorkspace.ts";
+import { useCockpitStore, type CockpitStoreState } from "../state/cockpitStore.ts";
 import { describePausedContinueBlock, formatTurnProgress } from "../state/subagentFormat.ts";
+
+/** A parent that no pane holds, such as a nested seat's, has only the shell to vouch for it. */
+function isPauseCurrent(state: CockpitStoreState, parentThreadId: string): boolean {
+  const parent = rootSession(state, parentThreadId);
+  return parent.threadId === null
+    ? state.shell.synchronized && !isAwaitingRequestSync(state, parentThreadId)
+    : parent.synchronized;
+}
 
 export interface PausedTaskContinueProps {
   readonly parentThreadId: string;
@@ -24,6 +34,7 @@ export function PausedTaskContinue({
   const resumeDelegatedTask = useCockpitStore((state) => state.resumeDelegatedTask);
   const stopSubagent = useCockpitStore((state) => state.stopSubagent);
   const pending = useCockpitStore((state) => state.resumingTaskIds[taskId] === true);
+  const current = useCockpitStore((state) => isPauseCurrent(state, parentThreadId));
   const [stopping, setStopping] = useState(false);
   const [prompt, setPrompt] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -32,6 +43,7 @@ export function PausedTaskContinue({
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     if (blocked !== null || pending || stopping) return;
+    if (!isPauseCurrent(useCockpitStore.getState(), parentThreadId)) return;
     setError(null);
     try {
       await resumeDelegatedTask(parentThreadId, taskId, pause.sourceRunId, prompt);
@@ -43,6 +55,7 @@ export function PausedTaskContinue({
 
   const handleStop = async () => {
     if (stopping || pending) return;
+    if (!isPauseCurrent(useCockpitStore.getState(), parentThreadId)) return;
     setStopping(true);
     setError(null);
     try {
@@ -72,7 +85,7 @@ export function PausedTaskContinue({
       ) : null}
       <button
         type="submit"
-        disabled={blocked !== null || pending || stopping}
+        disabled={!current || blocked !== null || pending || stopping}
         title={
           blocked ??
           t("Continue in its original session ({count} left)", {
@@ -101,7 +114,7 @@ export function PausedTaskContinue({
       {form}
       <button
         type="button"
-        disabled={stopping || pending}
+        disabled={!current || stopping || pending}
         onClick={() => void handleStop()}
         className="shrink-0 cursor-pointer rounded-[var(--radius-control)] border border-[var(--hairline-subtle)] px-2 py-0.5 text-2xs font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--status-failed)]/40 hover:bg-[var(--status-failed-surface)] hover:text-[var(--status-failed)] disabled:cursor-not-allowed disabled:opacity-50"
       >

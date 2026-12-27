@@ -767,6 +767,7 @@ describe("CommandPalette GHOST//CMD operator verbs", () => {
       activeThreadId: THREAD_ID,
       activeThread: {
         ...createInitialActiveThreadState(),
+        synchronized: true,
         threadId: THREAD_ID,
         projection: options.projection ?? null,
       },
@@ -1027,6 +1028,7 @@ describe("CommandPalette GHOST//CMD operator verbs", () => {
       useCockpitStore.setState({
         activeThread: {
           ...createInitialActiveThreadState(),
+          synchronized: true,
           threadId: THREAD_ID,
           projection: makeProjection(THREAD_ID, {
             runtimeRequests: [request],
@@ -1037,6 +1039,91 @@ describe("CommandPalette GHOST//CMD operator verbs", () => {
     });
     type("!");
     expect(container.querySelectorAll('button[aria-label^="Approve "]')).toHaveLength(0);
+  });
+
+  it("!ap withholds inline decisions while the approval's root is still catching up", async () => {
+    const spies = operatorSpies();
+    const approvalOf = (threadId: string) =>
+      makeProjection(threadId, {
+        runtimeRequests: [
+          {
+            id: `req-${threadId}`,
+            kind: "command",
+            createdAt: FIXTURE_T0,
+            status: "pending",
+            nodeId: "node-1",
+            providerTurnId: null,
+            nativeRequestRef: null,
+            responseCapability: { type: "live", providerSessionId: "session-1" },
+            resolvedAt: null,
+          },
+        ],
+        turnItems: [
+          {
+            type: "approval_request",
+            id: `item-${threadId}`,
+            runId: null,
+            status: "waiting",
+            startedAt: FIXTURE_T0,
+            updatedAt: FIXTURE_T0,
+            threadId,
+            title: `Run for ${threadId}`,
+            requestId: `req-${threadId}`,
+            nodeId: "node-1",
+            providerTurnId: null,
+            providerThreadId: null,
+            completedAt: null,
+            ordinal: 1,
+            nativeItemRef: null,
+            parentItemId: null,
+            requestKind: "command",
+          },
+        ],
+      });
+    const pendingRuntimeRequest = (id: string) => ({
+      kind: "command" as const,
+      id: `req-${id}`,
+      createdAt: FIXTURE_T0,
+    });
+    seed({
+      threads: [
+        makeThreadShell(THREAD_ID, { pendingRuntimeRequest: pendingRuntimeRequest(THREAD_ID) }),
+        makeThreadShell("child-1", {
+          lineage: {
+            parentThreadId: THREAD_ID,
+            relationshipToParent: "subagent",
+            rootThreadId: THREAD_ID,
+          },
+          pendingRuntimeRequest: pendingRuntimeRequest("child-1"),
+        }),
+      ],
+      projection: approvalOf(THREAD_ID),
+      inspectedProjection: approvalOf("child-1"),
+    });
+    mount();
+    type("!ap");
+    const approves = () => [
+      ...container.querySelectorAll<HTMLButtonElement>('button[aria-label^="Approve "]'),
+    ];
+    const setSync = (sync: { readonly synchronized: boolean; readonly warming: boolean }) =>
+      useCockpitStore.setState((state) => ({ activeThread: { ...state.activeThread, ...sync } }));
+    expect(approves()).toHaveLength(2);
+
+    // A click can land after the store changes and before React repaints.
+    const stale = approves();
+    await act(async () => {
+      setSync({ synchronized: false, warming: true });
+      for (const button of stale) button.click();
+    });
+    expect(approves()).toHaveLength(0);
+    expect(spies.dispatchCommand).not.toHaveBeenCalled();
+    expect(useCockpitStore.getState().lastError).toBeNull();
+
+    // A plain reconnect leaves only the root's own details unproven.
+    act(() => setSync({ synchronized: false, warming: false }));
+    expect(approves()).toHaveLength(1);
+    act(() => setSync({ synchronized: true, warming: false }));
+    expect(approves()).toHaveLength(2);
   });
 
   it("ctx ranks threads with known context usage on an LED meter", () => {

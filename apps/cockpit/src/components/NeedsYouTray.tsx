@@ -54,6 +54,7 @@ import {
   deriveRuntimeRequestTurnItemId,
   formatTrayCardKindLabel,
   getWarnedApprovalOptions,
+  isRequestSynchronized,
   resolveChildActionItemId,
   toChildCardRuntimeRequest,
   toStrikeApprovalKind,
@@ -544,9 +545,7 @@ function ApprovalCard({
   const t = useT("approvals");
   const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
   const isSynchronized = (state: CockpitStoreState) =>
-    threadId === rootThreadId
-      ? rootSession(state, rootThreadId).synchronized
-      : state.shell.synchronized && rootSession(state, rootThreadId).warming !== true;
+    isRequestSynchronized(state, rootThreadId, threadId);
   const synchronized = useCockpitStore(isSynchronized);
   const feedbackKey = approvalItemKey(threadId, request.id);
   const [feedback, setFeedback] = useState(() => approvalFeedbackDrafts.get(feedbackKey) ?? "");
@@ -815,6 +814,7 @@ function ApprovalCard({
 function TrayResponseFooter({
   error,
   busy,
+  synchronized,
   onRetry,
   onDismiss,
   dismissLabel = "Dismiss",
@@ -822,6 +822,8 @@ function TrayResponseFooter({
 }: {
   readonly error: string | null;
   readonly busy: boolean;
+  /** Answers stay locked until the request is known to be current; Retry only reads. */
+  readonly synchronized: boolean;
   readonly onRetry?: (() => void) | undefined;
   readonly onDismiss: () => void;
   readonly dismissLabel?: "Dismiss" | "Decline";
@@ -852,7 +854,7 @@ function TrayResponseFooter({
         ) : null}
         <button
           type="button"
-          disabled={busy}
+          disabled={!synchronized || busy}
           onClick={onDismiss}
           data-variant={dismissLabel === "Decline" ? "deny" : "ghost"}
           className="hud-strike-btn"
@@ -866,6 +868,7 @@ function TrayResponseFooter({
 }
 
 function QuestionCard({
+  rootThreadId,
   threadId,
   request,
   item,
@@ -876,6 +879,7 @@ function QuestionCard({
   itemLoadError,
   onRetryLoad,
 }: {
+  readonly rootThreadId: string;
   readonly threadId: string;
   readonly request: WireOrchestrationV2RuntimeRequest;
   readonly item: WireOrchestrationV2UserInputRequestTurnItem | null;
@@ -888,6 +892,9 @@ function QuestionCard({
 }) {
   const t = useT("approvals");
   const dispatchCommand = useCockpitStore((state) => state.dispatchCommand);
+  const isSynchronized = (state: CockpitStoreState) =>
+    isRequestSynchronized(state, rootThreadId, threadId);
+  const synchronized = useCockpitStore(isSynchronized);
   const questions = item?.questions ?? [];
   const [questionIndex, setQuestionIndex] = useState(0);
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -1061,7 +1068,7 @@ function QuestionCard({
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (busy || hasUnfinishedUploads) return;
+    if (busy || hasUnfinishedUploads || !isSynchronized(useCockpitStore.getState())) return;
     const missing = validateQuestionDrafts(questions, drafts, attachmentAnswerIds);
     if (missing.length > 0) {
       const firstMissingIndex = questions.findIndex((q) => q.id === missing[0]);
@@ -1095,6 +1102,7 @@ function QuestionCard({
   };
 
   const handleDismiss = async () => {
+    if (!isSynchronized(useCockpitStore.getState())) return;
     setValidationError(null);
     await submitOnce(submissionKey, async () => {
       await dispatchCommand({
@@ -1125,6 +1133,7 @@ function QuestionCard({
         <TrayResponseFooter
           error={validationError ?? submissionError}
           busy={busy}
+          synchronized={synchronized}
           onRetry={isUnavailable ? onRetryLoad : undefined}
           onDismiss={() => void handleDismiss()}
         />
@@ -1409,6 +1418,7 @@ function QuestionCard({
       <TrayResponseFooter
         error={validationError ?? submissionError}
         busy={busy}
+        synchronized={synchronized}
         onDismiss={() => void handleDismiss()}
       >
         <div className="flex items-center gap-1.5">
@@ -1424,7 +1434,7 @@ function QuestionCard({
           ) : null}
           <button
             type="submit"
-            disabled={busy || hasUnfinishedUploads}
+            disabled={!synchronized || busy || hasUnfinishedUploads}
             data-variant={promoteNext ? "neutral" : "submit"}
             className="hud-strike-btn"
           >
@@ -1437,6 +1447,7 @@ function QuestionCard({
 }
 
 function SecretRequestCard({
+  rootThreadId,
   threadId,
   turnItemId,
   draft,
@@ -1449,6 +1460,7 @@ function SecretRequestCard({
   itemLoadError,
   onRetryLoad,
 }: {
+  readonly rootThreadId: string;
   readonly threadId: string;
   readonly turnItemId: string;
   readonly draft: SecretDraft;
@@ -1464,6 +1476,9 @@ function SecretRequestCard({
   const t = useT("approvals");
   const answerSecretRequest = useCockpitStore((state) => state.answerSecretRequest);
   const openExternal = useCockpitStore((state) => state.openExternal);
+  const isSynchronized = (state: CockpitStoreState) =>
+    isRequestSynchronized(state, rootThreadId, threadId);
+  const synchronized = useCockpitStore(isSynchronized);
 
   const { single: singleValue, fields: fieldValues } = draft;
   const [showSingle, setShowSingle] = useState(false);
@@ -1476,9 +1491,10 @@ function SecretRequestCard({
   const answer =
     item === null ? null : buildSecretRequestAnswerPayload(item, singleValue, fieldValues);
 
-  const submitAnswer = (payload: WireSecretRequestAnswer) => {
+  const submitAnswer = async (payload: WireSecretRequestAnswer) => {
+    if (!isSynchronized(useCockpitStore.getState())) return;
     setIncomplete(false);
-    return submitOnce(submissionKey, async () => {
+    await submitOnce(submissionKey, async () => {
       await answerSecretRequest({
         threadId,
         turnItemId: item?.id ?? turnItemId,
@@ -1527,6 +1543,7 @@ function SecretRequestCard({
         <TrayResponseFooter
           error={errorText}
           busy={busy}
+          synchronized={synchronized}
           onRetry={isUnavailable ? onRetryLoad : undefined}
           onDismiss={() => void handleDecline()}
           dismissLabel="Decline"
@@ -1657,12 +1674,13 @@ function SecretRequestCard({
       <TrayResponseFooter
         error={errorText}
         busy={busy}
+        synchronized={synchronized}
         onDismiss={() => void handleDecline()}
         dismissLabel="Decline"
       >
         <button
           type="submit"
-          disabled={busy || answer === null}
+          disabled={!synchronized || busy || answer === null}
           data-variant="submit"
           className="hud-strike-btn"
         >
@@ -2414,6 +2432,7 @@ export function NeedsYouTray({
         return (
           <QuestionCard
             key={action.requestId}
+            rootThreadId={threadId}
             threadId={threadId}
             request={action.runtimeRequest}
             item={action.item}
@@ -2431,6 +2450,7 @@ export function NeedsYouTray({
       }
       return (
         <SecretRequestCard
+          rootThreadId={threadId}
           threadId={threadId}
           turnItemId={action.turnItemId}
           {...secretDraftProps(card)}
@@ -2456,6 +2476,7 @@ export function NeedsYouTray({
       const loadInfo = resolveLoadInfo(key, secretItem !== null);
       return (
         <SecretRequestCard
+          rootThreadId={threadId}
           threadId={child.threadId}
           turnItemId={itemId}
           {...secretDraftProps(card)}
@@ -2478,6 +2499,7 @@ export function NeedsYouTray({
       return (
         <QuestionCard
           key={card.cardId}
+          rootThreadId={threadId}
           threadId={child.threadId}
           request={cardRequest}
           item={questionItem}

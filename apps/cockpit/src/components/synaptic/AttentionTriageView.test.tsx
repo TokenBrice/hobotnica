@@ -1003,6 +1003,89 @@ describe("AttentionTriageView", () => {
       ]);
     });
 
+    const setWarming = (warming: boolean) =>
+      useCockpitStore.setState(({ activeThread: { warming: _warming, ...activeThread } }) => ({
+        activeThread: {
+          ...activeThread,
+          synchronized: !warming,
+          ...(warming ? { warming } : {}),
+        },
+      }));
+    const SYNCING = "still syncing";
+
+    it("refuses a whole selection while one of its roots is catching up", async () => {
+      const getTurnItem = vi.fn().mockResolvedValue({ item: first });
+      const dispatchCommand = await checkBothRoots(getTurnItem);
+      const strikes = () => ["APPROVE 2", "DENY 2"].map((label) => findButtonByText(bar(), label)!);
+      expect(strikes().map((strike) => strike.disabled)).toEqual([false, false]);
+
+      // A click can land after the store changes and before React repaints.
+      const stale = strikes();
+      act(() => {
+        setWarming(true);
+        for (const strike of stale) strike.click();
+      });
+      await flushMicrotasks();
+      expect(strikes().map((strike) => strike.disabled)).toEqual([true, true]);
+      press("a");
+      press("d");
+      await flushMicrotasks();
+      expect(stage()?.textContent).toContain(SYNCING);
+      expect(getTurnItem).not.toHaveBeenCalled();
+      expect(dispatchCommand).not.toHaveBeenCalled();
+      expect(checks()).toEqual(["true", "true"]);
+
+      act(() => setWarming(false));
+      act(() => findButtonByText(bar(), "APPROVE 2")!.click());
+      await flushMicrotasks();
+      expect(responses(dispatchCommand)).toHaveLength(2);
+    });
+
+    it("refuses the selection when a root starts catching up during the fresh read", async () => {
+      const read = Promise.withResolvers<{ item: typeof first }>();
+      const dispatchCommand = await checkBothRoots(vi.fn().mockReturnValue(read.promise));
+      act(() => findButtonByText(bar(), "APPROVE 2")!.click());
+      act(() => setWarming(true));
+      read.resolve({ item: first });
+      await flushMicrotasks();
+      expect(dispatchCommand).not.toHaveBeenCalled();
+      expect(stage()?.textContent).toContain(SYNCING);
+      expect(checks()).toEqual(["true", "true"]);
+    });
+
+    it("refuses a child's strike from the keyboard and the deck while its root catches up", async () => {
+      trayMode.real = true;
+      const dispatchCommand = vi.fn().mockResolvedValue({ sequence: 1 });
+      const item = { ...first, threadId: "child-1" };
+      seedShell([
+        makeThreadShell("thread-1", { worktreePath: null }),
+        makeChildShell("child-1", {
+          runtimeMode: "approval-required",
+          pendingOperatorActions: [pending("approval", "req-1", first.prompt!, at(0))],
+          pendingOperatorActionCount: 1,
+          pendingRuntimeRequest: { id: "req-1", kind: "command", createdAt: T0 },
+        }),
+      ]);
+      useCockpitStore.setState({
+        dispatchCommand,
+        getTurnItem: vi.fn().mockResolvedValue({ item }),
+      });
+      render();
+      await load("child-1", item);
+      await load("thread-1", first);
+      act(() => setWarming(true));
+      const deckButtons = () => [
+        ...container.querySelectorAll<HTMLButtonElement>(".hud-strike-actions button"),
+      ];
+      expect(deckButtons().length).toBeGreaterThan(0);
+      expect(deckButtons().every((button) => button.disabled)).toBe(true);
+      press("a");
+      press("d");
+      await flushMicrotasks();
+      expect(stage()?.textContent).toContain(SYNCING);
+      expect(dispatchCommand).not.toHaveBeenCalled();
+    });
+
     it("approves nothing and keeps the checks when the fresh read fails", async () => {
       const dispatchCommand = await checkBothRoots(
         vi.fn().mockRejectedValue(new Error("Socket closed")),
