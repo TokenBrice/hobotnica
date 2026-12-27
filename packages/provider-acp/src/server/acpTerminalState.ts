@@ -60,13 +60,28 @@ export function makeAcpTerminalStateOps(ctx: AcpSessionContext) {
       const command = agentTerminalsById.get(sessionScopedId(sessionId, terminalId))?.command;
       return command === undefined ? [] : [command];
     });
+  // Later readers need only the command and exit status of an ended terminal.
+  const releaseAgentTerminalOutput = (terminalKey: string): void => {
+    const terminal = agentTerminalsById.get(terminalKey);
+    if (terminal?.exitStatus === undefined || terminal.outputBytes === 0) return;
+    agentTerminalsById.set(terminalKey, { ...terminal, output: "", outputBytes: 0 });
+  };
+  const releaseEndedTerminalOutput = (): void => {
+    for (const terminalKey of agentTerminalsById.keys()) releaseAgentTerminalOutput(terminalKey);
+  };
   return {
     sessionScopedId,
     rememberEmbeddedTerminals,
     embeddedTerminalCommands,
+    releaseAgentTerminalOutput,
+    releaseEndedTerminalOutput,
   } satisfies Pick<
     AcpOps,
-    "sessionScopedId" | "rememberEmbeddedTerminals" | "embeddedTerminalCommands"
+    | "sessionScopedId"
+    | "rememberEmbeddedTerminals"
+    | "embeddedTerminalCommands"
+    | "releaseAgentTerminalOutput"
+    | "releaseEndedTerminalOutput"
   >;
 }
 
@@ -89,7 +104,10 @@ export function makeAcpAgentTerminalProjectionOps(ctx: AcpSessionContext) {
     const before = agentTerminalsById.get(terminalKey);
     const next = applyAcpAgentTerminalUpdate(before, update);
     agentTerminalsById.set(terminalKey, next);
-    if (context === null || notification.sessionId !== context.nativeThreadId) return true;
+    if (context === null || notification.sessionId !== context.nativeThreadId) {
+      ctx.ops.releaseAgentTerminalOutput(terminalKey);
+      return true;
+    }
     const status =
       next.exitStatus === undefined
         ? ("inProgress" as const)
@@ -102,12 +120,22 @@ export function makeAcpAgentTerminalProjectionOps(ctx: AcpSessionContext) {
       ? [...embeddedToolCallIds]
       : [`acp-agent-terminal:${update.terminalId}`];
     const output = next.output.slice(-MAX_AGENT_TERMINAL_OUTPUT_CHARS);
+    // An exit alone says nothing about output, which may be released or come from another terminal.
+    const reportsOutput =
+      output.length > 0 || (update.sessionUpdate === "terminal_update" && "output" in update);
     const chunk =
       update.sessionUpdate === "terminal_output_chunk" && next.exitStatus === undefined
         ? decodeAcpAgentTerminalChunk(before, update)
         : undefined;
     for (const toolCallId of projectedToolCallIds) {
       const existing = context.tools.get(toolCallId);
+      // It ended before this turn, and the turn it ran in has its row.
+      if (
+        existing === undefined &&
+        before?.exitStatus !== undefined &&
+        next.exitStatus !== undefined
+      )
+        continue;
       // A tool linked after its terminal started still needs a stored update to show the command.
       if (
         chunk !== undefined &&
@@ -115,7 +143,8 @@ export function makeAcpAgentTerminalProjectionOps(ctx: AcpSessionContext) {
         (next.command === undefined || existing.command === next.command)
       ) {
         const grown = ctx.ops.setToolOutputText(existing, output);
-        if (yield* ctx.ops.streamCommandOutput(context, grown, chunk)) continue;
+        if (yield* ctx.ops.streamCommandOutput(context, grown, chunk, `terminal:${terminalKey}`))
+          continue;
         // A tool can end while the terminal it started keeps printing.
         if (
           !context.finalized &&
@@ -136,17 +165,15 @@ export function makeAcpAgentTerminalProjectionOps(ctx: AcpSessionContext) {
           ...(next.command === undefined ? {} : { command: next.command }),
           data: { toolCallId },
         } satisfies AcpToolCallState);
+      const projected: AcpToolCallState = {
+        ...seeded,
+        // An agent-reported tool owns its status; terminal state only drives the synthetic one.
+        status: (linked ? existing?.status : undefined) ?? status,
+        ...(next.command === undefined ? {} : { command: next.command }),
+      };
       yield* ctx.cell.emitTool(
         context,
-        ctx.ops.setToolOutputText(
-          {
-            ...seeded,
-            // An agent-reported tool owns its status; terminal state only drives the synthetic one.
-            status: (linked ? existing?.status : undefined) ?? status,
-            ...(next.command === undefined ? {} : { command: next.command }),
-          },
-          output,
-        ),
+        reportsOutput ? ctx.ops.setToolOutputText(projected, output) : projected,
         // A deferred finalize can have closed the row while the terminal still prints.
         context.finalized &&
           (linked || next.exitStatus === undefined) &&

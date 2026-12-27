@@ -580,7 +580,8 @@ export function routeProviderEvent(
       return [state.ownedProviderTurns.has(event.providerTurnId), state];
     case "background_work.lost":
     case "command_output.delta":
-      // The session manager handles these itself; runs never see them.
+    case "output.flushed":
+      // Handled by the session manager, or by the consumer before routing.
       return [false, state];
     case "turn.terminal":
       return event.providerTurnId === state.rootProviderTurnId
@@ -2020,9 +2021,11 @@ export const layer: Layer.Layer<
             (event) =>
               event.type === "idle_flush"
                 ? flushIdleAssistantText(event.at)
-                : Effect.gen(function* () {
-                    yield* ingestEvent(yield* routeEvent(event));
-                  }),
+                : event.type === "output.flushed"
+                  ? event.acknowledge
+                  : Effect.gen(function* () {
+                      yield* ingestEvent(yield* routeEvent(event));
+                    }),
             shouldStopProviderEventIngestion,
             Ref.get(rootTerminalSeen).pipe(Effect.map((seen) => !seen)),
             {

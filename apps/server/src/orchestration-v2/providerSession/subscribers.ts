@@ -13,6 +13,11 @@ export const makeSubscribers = Effect.gen(function* () {
     Queue.Queue<ProviderSessionEventSignal, Cause.Done>,
     Effect.Effect<void>
   >();
+  /** Flush markers each subscriber has yet to reach. */
+  const unreachedFlushes = new WeakMap<
+    Queue.Queue<ProviderSessionEventSignal, Cause.Done>,
+    Set<Effect.Effect<void>>
+  >();
 
   const publishToSubscribers = (
     subscribers: Ref.Ref<ReadonlyMap<number, Queue.Queue<ProviderSessionEventSignal, Cause.Done>>>,
@@ -25,6 +30,31 @@ export const makeSubscribers = Effect.gen(function* () {
         }),
       ),
     );
+
+  /** Runs the marker's acknowledgement once every current subscriber reached it or closed. */
+  const publishFlushMarker = Effect.fn("ProviderSessionManager.publishFlushMarker")(function* (
+    subscribers: LiveSessionEntry["eventSubscribers"],
+    marker: Extract<ProviderAdapter.ProviderAdapterV2Event, { readonly type: "output.flushed" }>,
+  ) {
+    const queues = [...(yield* Ref.get(subscribers)).values()];
+    let waiting = queues.length;
+    if (waiting === 0) return yield* marker.acknowledge;
+    for (const queue of queues) {
+      const unreached = unreachedFlushes.get(queue) ?? new Set();
+      unreachedFlushes.set(queue, unreached);
+      const acknowledge: Effect.Effect<void> = Effect.suspend(() => {
+        if (!unreached.delete(acknowledge)) return Effect.void;
+        waiting -= 1;
+        return waiting === 0 ? marker.acknowledge : Effect.void;
+      });
+      unreached.add(acknowledge);
+      const offered = yield* Queue.offer(queue, {
+        type: "event",
+        event: { ...marker, acknowledge },
+      });
+      if (!offered) yield* acknowledge;
+    }
+  });
 
   const failSubscribers = Effect.fn("ProviderSessionManager.failSubscribers")(function* (
     entry: LiveSessionEntry,
@@ -111,6 +141,13 @@ export const makeSubscribers = Effect.gen(function* () {
             ? Queue.clear(queue).pipe(Effect.andThen(Queue.end(queue)), Effect.asVoid)
             : Effect.void,
         ),
+        Effect.andThen(
+          Effect.suspend(() =>
+            Effect.forEach([...(unreachedFlushes.get(queue) ?? [])], (reached) => reached, {
+              discard: true,
+            }),
+          ),
+        ),
         // Detached so the consumer's run failure is not ordered behind release cleanup.
         Effect.andThen(
           Effect.suspend(() => {
@@ -132,6 +169,7 @@ export const makeSubscribers = Effect.gen(function* () {
 
   return {
     publishToSubscribers,
+    publishFlushMarker,
     failSubscribers,
     interruptSubscribers,
     endSubscribers,

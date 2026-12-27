@@ -20,6 +20,7 @@ import {
   RunId,
   ThreadId,
   TurnItemId,
+  ProviderTurnId,
 } from "@hobotnica/contracts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -481,6 +482,9 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     readonly spawnBeforeOpen?: boolean;
     readonly scopeCloseReached?: Deferred.Deferred<void>;
     readonly eventStreamsEnded?: Queue.Queue<ProviderSessionId>;
+    readonly flushOutput?: (
+      events: Queue.Queue<ProviderAdapter.ProviderAdapterV2Event, Cause.Done>,
+    ) => NonNullable<ProviderAdapter.ProviderAdapterV2SessionRuntime["flushOutput"]>;
   } = {},
 ) {
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
@@ -590,6 +594,9 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
             : {
                 hasPendingBackgroundWorkForThread: () => options.hasPendingBackgroundWorkForThread!,
               }),
+          ...(options.flushOutput === undefined
+            ? {}
+            : { flushOutput: options.flushOutput(events) }),
           ensureThread: () => unimplemented("ensureThread unused in test"),
           resumeThread: (threadInput) =>
             Ref.update(state, (current) => ({
@@ -669,6 +676,7 @@ function layerTest(input: {
   readonly spawnBeforeOpen?: boolean;
   readonly scopeCloseReached?: Deferred.Deferred<void>;
   readonly eventStreamsEnded?: Queue.Queue<ProviderSessionId>;
+  readonly flushOutput?: NonNullable<Parameters<typeof makeProviderAdapter>[1]>["flushOutput"];
   readonly releaseRecorded?: Deferred.Deferred<void>;
   readonly serverSettingsLayer?: ReturnType<typeof ServerSettings.layerTest>;
   readonly projectServiceLayer?: Layer.Layer<ProjectService.ProjectService>;
@@ -726,6 +734,7 @@ function layerTest(input: {
       ...(input.eventStreamsEnded === undefined
         ? {}
         : { eventStreamsEnded: input.eventStreamsEnded }),
+      ...(input.flushOutput === undefined ? {} : { flushOutput: input.flushOutput }),
     }).pipe(Effect.map(ProviderAdapterRegistryTestkit.layerSingle)),
   );
   const layerConfiguredMcpRegistry =
@@ -1750,6 +1759,129 @@ it.effect("ProviderSessionManagerV2 resumes a thread natively again after its st
               detail: "query ended before the turn could start",
             }),
           ),
+        }),
+      ),
+    );
+  }),
+);
+
+const openForFlush = Effect.gen(function* () {
+  const eventSink = yield* EventSink.EventSinkV2;
+  const idAllocator = yield* IdAllocator.IdAllocatorV2;
+  const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+  const threadId = ThreadId.make("thread-provider-session-manager-flush");
+  const providerSessionId = idAllocator.derive.providerSession({
+    providerInstanceId: modelSelection.instanceId,
+  });
+  yield* eventSink.write({
+    events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now: yield* DateTime.now })],
+  });
+  const runtime = yield* manager.open({
+    threadId,
+    providerSessionId,
+    modelSelection,
+    runtimePolicy,
+  });
+  assert.isDefined(runtime.subscribeEvents);
+  return { manager, providerSessionId, subscribeEvents: runtime.subscribeEvents };
+});
+
+it.effect(
+  "ProviderSessionManagerV2 delivers flushed output before a release ends subscribers",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const { manager, providerSessionId, subscribeEvents } = yield* openForFlush;
+        const subscription = yield* subscribeEvents;
+        const seen: Array<string> = [];
+        const consumer = yield* subscription.events.pipe(
+          Stream.runForEach((event) =>
+            Effect.sync(() => seen.push(event.type)).pipe(
+              Effect.andThen(event.type === "output.flushed" ? event.acknowledge : Effect.void),
+            ),
+          ),
+          Effect.exit,
+          Effect.forkChild({ startImmediately: true }),
+        );
+        yield* manager.release({ providerSessionId, reason: "manual_shutdown" });
+        assert.isTrue(Exit.isFailure(yield* Fiber.join(consumer)));
+        assert.deepEqual(seen, ["background_work.updated", "output.flushed"]);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            flushOutput: (events) => (marker) =>
+              Queue.offerAll(events, [
+                {
+                  type: "background_work.updated",
+                  driver: CODEX_DRIVER,
+                  providerTurnId: ProviderTurnId.make("provider-turn:flush"),
+                  pending: false,
+                },
+                marker,
+              ]).pipe(Effect.asVoid),
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect("ProviderSessionManagerV2 waits for a flush only while a subscriber can reach it", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const flushes = yield* Queue.unbounded<void>();
+    yield* Effect.gen(function* () {
+      const { manager, providerSessionId, subscribeEvents } = yield* openForFlush;
+      // Nobody stores events, so there is nothing to wait for.
+      yield* manager.flushOutput(providerSessionId);
+      assert.equal(yield* Queue.size(flushes), 0);
+
+      // Neither subscriber reads. One closing must not count for the other.
+      const [first, second] = [yield* subscribeEvents, yield* subscribeEvents];
+      const flushing = yield* manager
+        .flushOutput(providerSessionId)
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Queue.take(flushes);
+      yield* first.close;
+      assert.isUndefined(flushing.pollUnsafe());
+      yield* second.close;
+      yield* Fiber.join(flushing);
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          flushOutput: (events) => (marker) =>
+            Queue.offer(events, marker).pipe(
+              Effect.andThen(Queue.offer(flushes, undefined)),
+              Effect.asVoid,
+            ),
+        }),
+      ),
+    );
+  }),
+);
+
+it.effect("ProviderSessionManagerV2 releases a session whose output flush never ends", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const flushing = yield* Deferred.make<void>();
+    yield* Effect.gen(function* () {
+      const { manager, providerSessionId, subscribeEvents } = yield* openForFlush;
+      yield* subscribeEvents;
+      const release = yield* manager
+        .release({ providerSessionId, reason: "manual_shutdown" })
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(flushing);
+      yield* TestClock.adjust("2 seconds");
+      yield* Fiber.join(release);
+      assert.equal((yield* Ref.get(state)).closeCount, 1);
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          flushOutput: () => () =>
+            Deferred.succeed(flushing, undefined).pipe(Effect.andThen(Effect.never)),
         }),
       ),
     );

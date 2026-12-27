@@ -136,6 +136,11 @@ export interface ProviderSessionManagerV2Shape {
     readonly revokeMcpCredential?: boolean;
   }) => Effect.Effect<void, ProviderSessionManagerV2Error>;
   /**
+   * Stores output the adapter still holds back, waiting a bounded time for it to be ingested.
+   * Call before settling a thread's rows, outside the thread lock that ingestion takes.
+   */
+  readonly flushOutput: (providerSessionId: ProviderSessionId) => Effect.Effect<void>;
+  /**
    * Releases the session unless, at the moment of removal, a turn is busy on it other than one
    * of `ownProviderThreadIds` from a run up to `throughRunOrdinal`. Checked atomically with turn
    * starts. Succeeds with whether it was released.

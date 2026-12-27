@@ -28,6 +28,9 @@ Core wire invariants:
   [`CommandOutputHub`](../../apps/server/src/orchestration-v2/CommandOutputHub.ts) ahead of event
   ingestion, and clients subscribe only while a command row is expanded. Never route output deltas
   through `turn_item.updated`—a busy command would flood the event store and stall every thread.
+  An adapter that keeps streamed output out of stored rows implements `flushOutput`, which the
+  session manager awaits (bounded) before Force stop settles those rows or a release drops the
+  session's consumers.
 - **Incremental shell sync.** Initial shells send active navigation rows only (omitting archived
   rows, idle subagents, and older settled threads), and resumes send deltas rather than full
   snapshots.

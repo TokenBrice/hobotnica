@@ -80,6 +80,19 @@ function subagentTranscriptRepliesSettled(subagent: ActiveAcpSubagent): boolean 
   return kinds.length > 0 && kinds.every((kind) => kind === "assistant_message");
 }
 
+/** How a child's still-open tools end when the child does. */
+function endedChildToolStatus(
+  status: OrchestrationV2Subagent["status"],
+): "completed" | "failed" | "interrupted" {
+  if (status === "completed" || status === "idle") return "completed";
+  return status === "failed" ? "failed" : "interrupted";
+}
+
+const toolIsOpen = (tool: AcpToolCallState | undefined): boolean => {
+  const status = toolStatus(tool?.status);
+  return status === "running" || status === "pending" || status === "waiting";
+};
+
 export function acpSubagentHasPendingBackgroundWork(subagent: ActiveAcpSubagent): boolean {
   return (
     acpSubagentStatusBlocksTurnSettlement(subagent.task.status) || !subagent.terminalStatusProjected
@@ -251,7 +264,20 @@ export function makeAcpSubagentOps(ctx: AcpSessionContext) {
         data: { content: appendToolContentText(previous?.data.content, text) },
       };
     }
-    const merged = mergeToolCallState(previous, toolCall);
+    let merged = mergeToolCallState(previous, toolCall);
+    // An ended child never reports these tools again, and an open one keeps its run ingesting.
+    if (
+      projectedStatus === undefined &&
+      toolIsOpen(merged) &&
+      acpSubagentStatusIsTerminal(subagent.task.status)
+    ) {
+      if (previous?.status !== undefined && !toolIsOpen(previous)) {
+        merged = { ...merged, status: previous.status };
+      } else {
+        projectedStatus = endedChildToolStatus(subagent.task.status);
+        merged = { ...merged, status: projectedStatus === "completed" ? "completed" : "failed" };
+      }
+    }
     projectedStatus ??= owner === undefined ? undefined : stoppedToolStatus(owner, merged);
     if (merged.status !== "failed") subagent.interruptedToolIds.delete(key);
     if (projectedStatus === "interrupted") subagent.interruptedToolIds.add(key);
@@ -332,21 +358,19 @@ export function makeAcpSubagentOps(ctx: AcpSessionContext) {
     }
   });
 
-  const terminalizeSubagentTools = Effect.fnUntraced(function* (subagent: ActiveAcpSubagent) {
+  const terminalizeSubagentTools = Effect.fnUntraced(function* (
+    subagent: ActiveAcpSubagent,
+    status: "completed" | "failed" | "interrupted" = "interrupted",
+  ) {
     for (const [key, tool] of subagent.toolState.tools) {
-      if (
-        toolStatus(tool.status) !== "running" &&
-        toolStatus(tool.status) !== "pending" &&
-        toolStatus(tool.status) !== "waiting"
-      )
-        continue;
+      if (!toolIsOpen(tool)) continue;
       const sessionId = subagent.toolSessionIds.get(key);
       if (sessionId !== undefined)
         yield* projectSubagentTool(
           subagent,
           sessionId,
-          { ...tool, status: "failed" },
-          "interrupted",
+          { ...tool, status: status === "completed" ? "completed" : "failed" },
+          status,
         );
     }
   });
@@ -1035,6 +1059,7 @@ export function makeAcpSubagentOps(ctx: AcpSessionContext) {
       yield* stopSubagentTranscriptFollower(subagent);
       yield* drainSubagentTranscript(subagent, true);
       yield* startSubagentTrailingTranscriptDrain(subagent, taskStatus);
+      yield* terminalizeSubagentTools(subagent, endedChildToolStatus(taskStatus));
       yield* flushSubagentTools(subagent);
     }
 
@@ -1193,6 +1218,7 @@ export function makeAcpSubagentCarryoverOps(ctx: AcpSessionContext) {
       yield* ctx.ops.stopSubagentTranscriptFollower(subagent);
       yield* ctx.ops.drainSubagentTranscript(subagent, true);
       yield* ctx.ops.startSubagentTrailingTranscriptDrain(subagent, status);
+      yield* ctx.ops.terminalizeSubagentTools(subagent, endedChildToolStatus(status));
       yield* ctx.ops.flushSubagentTools(subagent);
     }
     yield* ctx.ops.flushSubagentAssistant(subagent);

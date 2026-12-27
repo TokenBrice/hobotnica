@@ -182,6 +182,7 @@ export const layerWithOptions = (
       const {
         closeScopeWithin,
         releaseEntry,
+        flushOutput,
         releaseUnlessBusy,
         scheduleIdleRelease,
         touchActivity,
@@ -473,6 +474,7 @@ export const layerWithOptions = (
             ),
           ),
         release: releaseEntry,
+        flushOutput,
         releaseUnlessBusy,
         otherWorkingThreads: Effect.fn("ProviderSessionManager.otherWorkingThreads")(
           function* (input) {

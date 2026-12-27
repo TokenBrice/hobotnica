@@ -38,7 +38,7 @@ import {
 } from "@hobotnica/contracts";
 import * as Context from "effect/Context";
 import * as Schema from "effect/Schema";
-import type * as Effect from "effect/Effect";
+import * as Effect from "effect/Effect";
 import type * as Scope from "effect/Scope";
 import type * as Stream from "effect/Stream";
 
@@ -221,6 +221,15 @@ export const ProviderAdapterV2Event = Schema.Union([
     /** In-process recovery after hub eviction. Includes this chunk; never sent to clients. */
     snapshot: Schema.optional(
       Schema.declare<() => string>((value): value is () => string => typeof value === "function"),
+    ),
+  }),
+  /** In-process marker that follows everything `flushOutput` emitted. Never stored. */
+  Schema.Struct({
+    type: Schema.Literal("output.flushed"),
+    driver: ProviderDriverKind,
+    /** Run by each consumer once it has stored the events before the marker. */
+    acknowledge: Schema.declare<Effect.Effect<void>>((value): value is Effect.Effect<void> =>
+      Effect.isEffect(value),
     ),
   }),
   Schema.Struct({
@@ -670,6 +679,13 @@ export interface ProviderAdapterV2SessionRuntime {
   readonly events: Stream.Stream<ProviderAdapterV2Event, ProviderAdapterV2Error>;
   /** Manager runtimes broadcast independent subscriptions; adapters may expose only a single-consumer stream. */
   readonly subscribeEvents?: Effect.Effect<ProviderAdapterV2EventSubscription>;
+  /**
+   * Emits output that stored rows do not have yet, then `marker`. Settling or releasing a session
+   * reads those rows and drops its consumers, so the session manager calls this first.
+   */
+  readonly flushOutput?: (
+    marker: Extract<ProviderAdapterV2Event, { readonly type: "output.flushed" }>,
+  ) => Effect.Effect<void>;
   readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
   /** Root-subscription probe; replacement checks opt in to subagents owned by the live process. */
   readonly hasPendingBackgroundWorkForThread?: (

@@ -1512,6 +1512,13 @@ const make = Effect.gen(function* () {
         ),
       );
       if (restart !== undefined) sessionIds.add(restart.providerSessionId);
+      // Settling ends the rows as stored. A killed process has already closed its own output.
+      if (!killed) {
+        yield* Effect.forEach(sessionIds, sessions.flushOutput, {
+          concurrency: "unbounded",
+          discard: true,
+        });
+      }
       // A run that already ended may still hold background work; settling it is a no-op otherwise.
       const run = target;
       if (run !== undefined) {

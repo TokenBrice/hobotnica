@@ -368,6 +368,8 @@ export function makeAcpTurnFinalizeOps(ctx: AcpSessionContext) {
       }
     }
     yield* Ref.set(activeTurn, null);
+    // Until now, a late chunk or repeated update could still rewrite the turn's row.
+    ctx.ops.releaseEndedTerminalOutput();
     if (settledStatus === "completed" && !directStopQuarantine) {
       yield* ctx.ops.detachBackgroundCommands(context);
     }

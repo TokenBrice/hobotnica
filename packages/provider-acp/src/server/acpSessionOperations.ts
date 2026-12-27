@@ -7,7 +7,6 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
-import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -94,7 +93,18 @@ export function makeAcpSessionOperations(
     get canResumeAfterRestart() {
       return ctx.cell.negotiated.canLoadSession || ctx.cell.negotiated.canResumeSession;
     },
-    events: Stream.fromEffectRepeat(Queue.take(events)),
+    events: Stream.fromEffectRepeat(events.take),
+    flushOutput: Effect.fn("AcpAdapterV2.flushOutput")(function* (marker) {
+      const turn = yield* Ref.get(activeTurn);
+      // A turn already being finalized stores its own output.
+      if (turn?.finalized === true) yield* Deferred.await(turn.completed);
+      else if (turn !== null) {
+        yield* runtimeCallbackPermit.withPermit(
+          Effect.suspend(() => (turn.finalized ? Effect.void : ctx.ops.flushToolOutput(turn))),
+        );
+      }
+      yield* ctx.ops.emitProviderEvent(marker);
+    }),
     ...(flavor.getModelContextWindow === undefined
       ? {}
       : {

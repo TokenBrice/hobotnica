@@ -86,8 +86,16 @@ interface AgentControl {
   readonly emitChild: (...updates: ReadonlyArray<Update>) => Effect.Effect<void>;
 }
 
+type Delta = Extract<Event, { readonly type: "command_output.delta" }>;
+
+/** What a viewer shows after each delta. How many chunks share a delta depends on the reader. */
+const liveTexts = (deltas: ReadonlyArray<Delta>) => {
+  let text = "";
+  return deltas.map(({ chunk, replace }) => (text = replace === true ? chunk : text + chunk));
+};
+
 const openHarness = Effect.fnUntraced(function* (input: {
-  readonly onPrompt: (agent: AgentControl) => ReturnType<Runtime["prompt"]>;
+  readonly onPrompt: (agent: AgentControl, turn: number) => ReturnType<Runtime["prompt"]>;
   readonly cancel?: Effect.Effect<void>;
   readonly flavor?: Partial<AcpAdapterV2Flavor>;
   readonly onFinalizeScheduled?: (delay: Duration.Input) => Effect.Effect<void>;
@@ -98,6 +106,7 @@ const openHarness = Effect.fnUntraced(function* (input: {
   const threadId = ThreadId.make("thread-acp-command-output");
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+  let prompts = 0;
   let notify: Parameters<Runtime["handleSessionUpdate"]>[0] = () => Effect.void;
   let terminate: AcpAdapterV2RuntimeInput["onTermination"] = () => Effect.void;
   const emitTo =
@@ -120,7 +129,7 @@ const openHarness = Effect.fnUntraced(function* (input: {
         (options?.dispatched === undefined
           ? Effect.void
           : Deferred.succeed(options.dispatched, undefined)
-        ).pipe(Effect.andThen(input.onPrompt(agent))),
+        ).pipe(Effect.andThen(Effect.suspend(() => input.onPrompt(agent, ++prompts)))),
       cancel: input.cancel ?? runtime.cancel,
       terminateProcessGroup: Effect.void,
     }),
@@ -157,15 +166,20 @@ const openHarness = Effect.fnUntraced(function* (input: {
     events: queue,
   });
   const { runtime, providerThread, runtimePolicy } = opened;
-  yield* runtime.startTurn(
-    makeTurnInput({
-      threadId,
-      providerThread,
-      instanceId,
-      runtimePolicy,
-      now: yield* DateTime.now,
-    }),
-  );
+  const startTurn = (ordinal: number) =>
+    Effect.gen(function* () {
+      yield* runtime.startTurn(
+        makeTurnInput({
+          threadId,
+          providerThread,
+          instanceId,
+          runtimePolicy,
+          now: yield* DateTime.now,
+          ordinal,
+        }),
+      );
+    });
+  yield* startTurn(1);
   /** Records events up to the first that matches. */
   const until = Effect.fnUntraced(function* (matches: (event: Event) => boolean) {
     while (true) {
@@ -178,6 +192,7 @@ const openHarness = Effect.fnUntraced(function* (input: {
     agent,
     events,
     until,
+    startTurn,
     awaitTerminal: until((event) => event.type === "turn.terminal"),
     crash: Effect.suspend(() =>
       terminate(new EffectAcpErrors.AcpTransportError({ detail: "agent exited", cause: "exit" })),
@@ -267,16 +282,11 @@ describe("AcpAdapterV2 command output", () => {
         );
         assert.equal(acp.commands().at(-1)?.output, tail);
         const frames = acp.deltas();
-        assert.deepEqual(
-          frames.map((frame) => frame.chunk),
-          chunks,
-        );
-        assert.deepEqual(
-          frames.filter((frame) => frame.replace),
-          [frames[0]!],
-        );
-        assert.equal(frames[1]?.snapshot?.(), chunks.slice(0, 2).join(""));
-        assert.equal(frames.at(-1)?.snapshot?.(), tail);
+        assert.isTrue(frames[0]?.replace);
+        assert.equal(liveTexts(frames).at(-1)?.slice(-TAIL_CHARS), tail);
+        for (const frame of frames) {
+          if (frame.snapshot !== undefined) assert.isTrue(frame.snapshot().endsWith(frame.chunk));
+        }
         assert.isTrue(frames.every((frame) => frame.itemId === acp.commands()[0]?.id));
       }).pipe(Effect.provide(layerTest)),
   );
@@ -329,16 +339,9 @@ describe("AcpAdapterV2 command output", () => {
       });
       yield* acp.awaitTerminal;
       assert.equal(acp.terminalStatus(), "failed");
-      assert.deepEqual(
-        acp.deltas().map(({ chunk, replace }) => [chunk, replace]),
-        [
-          ["old", true],
-          ["new", true],
-          ["", true],
-          ["one\n", true],
-          ["two\n", undefined],
-        ],
-      );
+      const texts = liveTexts(acp.deltas());
+      assert.deepEqual(texts.slice(0, 2), ["old", "new"]);
+      assert.equal(texts.at(-1), "one\ntwo\n");
       assert.equal(acp.commands().at(-1)?.output, "one\ntwo\n");
     }).pipe(Effect.provide(layerTest)),
   );
@@ -503,7 +506,9 @@ describe("AcpAdapterV2 command output", () => {
         yield* Deferred.await(settled);
         // The held turn still reports; only the exit stores what it printed.
         yield* acp.until(
-          (event) => event.type === "command_output.delta" && event.chunk === "two\n",
+          (event) =>
+            event.type === "command_output.delta" &&
+            liveTexts(acp.deltas()).at(-1) === "one\ntwo\n",
         );
         assert.equal(acp.commands().at(-1)?.output, undefined);
         yield* acp.crash;
@@ -551,7 +556,135 @@ describe("AcpAdapterV2 command output", () => {
         assert.isAtLeast(flushed, 0);
         assert.isBelow(flushed, settled);
         assert.isBelow(settled, late);
+        // The child never completed the tool, and nothing after its end may reopen it.
+        const ended = items
+          .slice(settled)
+          .filter((item) => item.nativeItemRef?.nativeId?.endsWith(":tool:child-report") === true);
+        assert.isAtLeast(ended.length, 1);
+        assert.isTrue(ended.every((item) => item.status === status));
+        assert.equal(lastRow(items.slice(0, settled), ":tool:child-report")?.status, status);
       }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("ends a child's open tools with the child and lets a real result replace that", () =>
+    Effect.gen(function* () {
+      const acp = yield* openHarness({
+        flavor: { extractSubagentUpdate: extractWorker },
+        onPrompt: ({ emit, emitChild }) =>
+          emit(tool("worker", "other")).pipe(
+            Effect.andThen(
+              emitChild(tool("child-open", "other"), tool("child-result", "other"), {
+                ...tool("child-pending", "other"),
+                status: "pending",
+              } as Update),
+            ),
+            Effect.andThen(emit(toolStatus("worker", "completed"))),
+            Effect.andThen(
+              emitChild(
+                {
+                  sessionUpdate: "tool_call_update",
+                  toolCallId: "child-open",
+                  title: "Still going",
+                },
+                tool("child-late", "other"),
+                toolStatus("child-result", "failed"),
+                toolChunk("child-result", "why it failed"),
+              ),
+            ),
+            Effect.as(END_TURN),
+          ),
+      });
+      yield* acp.awaitTerminal;
+      assert.deepEqual(
+        ["child-open", "child-pending", "child-late", "child-result"].map(
+          (id) => lastRow(acp.items(), `:tool:${id}`)?.status,
+        ),
+        ["completed", "completed", "completed", "failed"],
+      );
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect.each([
+    { from: "another terminal", first: terminalChunk("first", "foo") },
+    { from: "content chunks", first: toolChunk("linked", "foo") },
+  ])("replaces live output when a command switches to a terminal from $from", ({ first }) =>
+    Effect.gen(function* () {
+      const read = yield* Deferred.make<void>();
+      const acp = yield* openHarness({
+        onPrompt: ({ emit }) =>
+          emit(
+            tool("linked", "execute", {
+              content: [
+                { type: "terminal", terminalId: "first" },
+                { type: "terminal", terminalId: "second" },
+              ],
+            }),
+            first,
+          ).pipe(
+            // A pending delta would absorb the next one.
+            Effect.andThen(Deferred.await(read)),
+            Effect.andThen(emit(terminalChunk("second", "ba"), terminalChunk("second", "r"))),
+            Effect.as(END_TURN),
+          ),
+      });
+      yield* acp.until((event) => event.type === "command_output.delta");
+      assert.deepEqual(liveTexts(acp.deltas()), ["foo"]);
+      yield* Deferred.succeed(read, undefined);
+      yield* acp.awaitTerminal;
+      assert.equal(liveTexts(acp.deltas()).at(-1), "bar");
+      assert.equal(acp.commands().at(-1)?.output, "bar");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("stores empty output when a command's exit clears what it printed", () =>
+    Effect.gen(function* () {
+      const acp = yield* openHarness({
+        onPrompt: ({ emit }) =>
+          emit(
+            terminal("cleared", { command: "clear" }),
+            terminalChunk("cleared", "old"),
+            terminal("cleared", { output: null, exitStatus: { exitCode: 0 } }),
+          ).pipe(Effect.as(END_TURN)),
+      });
+      yield* acp.awaitTerminal;
+      assert.equal(acp.commands().at(-1)?.status, "completed");
+      assert.strictEqual(acp.commands().at(-1)?.output, "");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("drops an ended terminal's output and ignores its repeated exit in later turns", () =>
+    Effect.gen(function* () {
+      const exit = { exitStatus: { exitCode: 0 } };
+      const relink = (terminalId: string) => [
+        tool(`relinked-${terminalId}`, "execute", { content: [{ type: "terminal", terminalId }] }),
+        terminal(terminalId, exit),
+      ];
+      const acp = yield* openHarness({
+        onPrompt: ({ emit }, turn) =>
+          (turn === 1
+            ? emit(
+                terminal("ended", { command: "make" }),
+                terminalChunk("ended", "first turn"),
+                terminal("ended", exit),
+                terminal("outlives", { command: "serve" }),
+                terminalChunk("outlives", "first turn"),
+              )
+            : emit(terminal("ended", exit), ...relink("ended"), ...relink("outlives"))
+          ).pipe(Effect.as(END_TURN)),
+      });
+      yield* acp.awaitTerminal;
+      const firstTurnRows = acp.commands().length;
+      // This one exits between turns.
+      yield* acp.agent.emit(terminal("outlives", exit));
+      yield* acp.startTurn(2);
+      yield* acp.until((event) => event.type === "turn.terminal");
+      const later = acp.commands().slice(firstTurnRows);
+      assert.isAbove(later.length, 0);
+      for (const row of later) {
+        assert.include(["relinked-ended", "relinked-outlives"], row.nativeItemRef?.nativeId);
+        assert.notInclude(row.output ?? "", "first turn");
+      }
+    }).pipe(Effect.provide(layerTest)),
   );
 
   it.effect("keeps output printed during finalization without reopening closed rows", () =>

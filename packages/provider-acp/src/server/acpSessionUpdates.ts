@@ -456,6 +456,7 @@ export function makeAcpSessionUpdateOps(ctx: AcpSessionContext) {
               context,
               boundStreamedOutput(next, 2 * MAX_AGENT_TERMINAL_OUTPUT_CHARS),
               text,
+              "content",
             )
           ) {
             break;

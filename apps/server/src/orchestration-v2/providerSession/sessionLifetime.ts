@@ -7,6 +7,7 @@ import type {
 import type * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -39,6 +40,7 @@ const DEFAULT_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
 const NO_NATIVE_RESUME_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 const DEFAULT_MAX_IDLE_PIN_MS = 4 * 60 * 60 * 1000;
 const RELEASE_SCOPE_CLOSE_TIMEOUT_MS = 30 * 1000;
+const OUTPUT_FLUSH_TIMEOUT_MS = 2 * 1000;
 
 const busyTurnPrefix = (providerThreadId: ProviderThreadId) => `${providerThreadId}#`;
 export const busyTurnKey = (providerThreadId: ProviderThreadId, runOrdinal: number) =>
@@ -249,6 +251,45 @@ export const makeSessionLifetime = ({
     return closeExit;
   });
 
+  // Runs before stored rows are settled and subscribers removed. A stuck adapter or consumer only
+  // costs the time bound.
+  const flushEntryOutput = Effect.fn("ProviderSessionManager.flushEntryOutput")(function* (
+    entry: LiveSessionEntry,
+  ) {
+    const { flushOutput, driver, providerSessionId } = entry.runtime;
+    if (flushOutput === undefined || (yield* Ref.get(entry.eventSubscribers)).size === 0) return;
+    const stored = yield* Deferred.make<void>();
+    const flushing = yield* flushOutput({
+      type: "output.flushed",
+      driver,
+      acknowledge: Effect.asVoid(Deferred.succeed(stored, undefined)),
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("orchestration-v2.provider-output-flush-failed", {
+          providerSessionId,
+          cause,
+        }).pipe(Effect.andThen(Deferred.succeed(stored, undefined))),
+      ),
+      Effect.forkDetach({ startImmediately: true }),
+    );
+    const outcome = yield* Deferred.await(stored).pipe(
+      Effect.timeoutOption(OUTPUT_FLUSH_TIMEOUT_MS),
+    );
+    if (Option.isSome(outcome)) return;
+    yield* Effect.logWarning("orchestration-v2.provider-output-flush-timeout", {
+      providerSessionId,
+      timeoutMs: OUTPUT_FLUSH_TIMEOUT_MS,
+    });
+    yield* Fiber.interrupt(flushing).pipe(Effect.forkDetach);
+  });
+
+  const flushOutput: ProviderSessionManagerV2Shape["flushOutput"] = Effect.fn(
+    "ProviderSessionManager.flushOutput",
+  )(function* (providerSessionId) {
+    const entry = (yield* Ref.get(sessions)).get(sessionKey(providerSessionId));
+    if (entry !== undefined) yield* flushEntryOutput(entry);
+  });
+
   const releaseEntry = (input: {
     readonly providerSessionId: ProviderSessionId;
     readonly reason: ProviderSessionReleaseReason;
@@ -279,6 +320,16 @@ export const makeSessionLifetime = ({
               });
               if (input.cancelIdleFiber !== false) {
                 yield* cancelIdleFiber(entry.idleFiber);
+              }
+              // Without a live pump the marker never arrives. After `keepIfBusyOtherThan` settled
+              // its own turns, flushed rows would reopen them, so that caller flushes first.
+              if (
+                input.reason !== "server_shutdown" &&
+                input.gracefulSubscribers !== true &&
+                input.eventStreamCause === undefined &&
+                input.keepIfBusyOtherThan === undefined
+              ) {
+                yield* flushEntryOutput(entry);
               }
               // Queued events can persist tool calls after the release-time scan.
               const afterDrain = Effect.forEach(
@@ -824,6 +875,7 @@ export const makeSessionLifetime = ({
 
   return {
     closeScopeWithin,
+    flushOutput,
     releaseUnlessBusy,
     releaseEntry,
     scheduleIdleRelease,

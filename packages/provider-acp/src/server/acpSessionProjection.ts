@@ -2,7 +2,6 @@ import type { OrchestrationV2ProviderThread, ThreadTokenUsageSnapshot } from "@h
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
-import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import type * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
@@ -70,8 +69,7 @@ export function makeAcpSessionProjectionOps(ctx: AcpSessionContext) {
     activeTurn,
   } = ctx.state;
 
-  const emitProviderEvent = (event: ProviderAdapter.ProviderAdapterV2Event) =>
-    Queue.offer(events, event).pipe(Effect.asVoid);
+  const emitProviderEvent = (event: ProviderAdapter.ProviderAdapterV2Event) => events.offer(event);
   const withModelContextWindow = Effect.fnUntraced(function* (
     sessionId: string,
     usage: ThreadTokenUsageSnapshot,

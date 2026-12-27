@@ -32,7 +32,6 @@ import * as Exit from "effect/Exit";
 import type * as FileSystem from "effect/FileSystem";
 import type * as Fiber from "effect/Fiber";
 import type * as Option from "effect/Option";
-import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
@@ -51,6 +50,7 @@ import {
   type AcpToolCallState,
 } from "./runtimeModel.ts";
 import type * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
+import { makeAcpEventQueue } from "./acpEventQueue.ts";
 import type { HobotnicaAcpInstructionState } from "@hobotnica/provider-core/server/orchestrationInstructions";
 import type * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import type { BackgroundWorkReport } from "@hobotnica/provider-core/server/notification";
@@ -145,6 +145,11 @@ export interface ActiveAcpTurn {
   readonly liveCommandRows: Map<string, "stored" | "streaming">;
   /** Characters of tool output that arrived since the tool's row was stored; see `holdsOutput`. */
   readonly heldOutput: Map<string, number>;
+  /**
+   * What each command row's live output was last taken from: a terminal, content chunks or the
+   * stored row. Viewers may hold a live tail of every row listed here.
+   */
+  readonly liveOutputSources: Map<string, string>;
   readonly subagents: Map<string, ActiveAcpSubagent>;
   readonly subagentsBySessionId: Map<string, ActiveAcpSubagent>;
   readonly pendingSubagentNotifications: Map<string, Array<EffectAcpSchema.SessionNotification>>;
@@ -343,6 +348,9 @@ export interface AcpOps {
     sessionId: string,
     toolCallId: string,
   ) => ReadonlyArray<string>;
+  /** Drops an ended terminal's output, keeping its command and exit status. */
+  readonly releaseAgentTerminalOutput: (terminalKey: string) => void;
+  readonly releaseEndedTerminalOutput: () => void;
   readonly steerInjection: (steerId: string) => Deferred.Deferred<void>;
   readonly extractSubagentUpdate: (
     tool: AcpToolCallState,
@@ -483,7 +491,11 @@ export interface AcpOps {
     projectedStatus?: ProjectedToolStatus,
     owner?: ActiveAcpTurn,
   ) => Effect.Effect<void>;
-  readonly terminalizeSubagentTools: (subagent: ActiveAcpSubagent) => Effect.Effect<void>;
+  /** Closes the child's open tools, by default as interrupted. */
+  readonly terminalizeSubagentTools: (
+    subagent: ActiveAcpSubagent,
+    status?: "completed" | "failed" | "interrupted",
+  ) => Effect.Effect<void>;
   /** Stores the child tool output that `holdsOutput` kept back. */
   readonly flushSubagentTools: (subagent: ActiveAcpSubagent) => Effect.Effect<void>;
   readonly drainSubagentTranscript: (
@@ -510,11 +522,13 @@ export interface AcpOps {
   /**
    * Sends a chunk to viewers of a running command row without storing the row again. `toolCall`
    * holds the output so far. False when the row is not live, so the caller must store it.
+   * `source` names what printed the chunk; output from another source replaces the live tail.
    */
   readonly streamCommandOutput: (
     context: ActiveAcpTurn,
     toolCall: AcpToolCallState,
     chunk: string,
+    source: string,
   ) => Effect.Effect<boolean>;
   /** Stores all output of the turn and its children that was only streamed or held. */
   readonly flushToolOutput: (context: ActiveAcpTurn) => Effect.Effect<void>;
@@ -822,7 +836,7 @@ function* allocateAcpSessionState(
   const toolCallIdsByAgentTerminalId = new Map<string, Set<string>>();
   const agentTerminalsById = new Map<string, AcpAgentTerminalState>();
   cell.latestRuntimePolicy = input.runtimePolicy;
-  const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+  const events = yield* makeAcpEventQueue;
   const activeTurn = yield* Ref.make<ActiveAcpTurn | null>(null);
   // Keyed by the agent's steer id; an injection can arrive before its send returns.
   const steerInjections = new Map<string, Deferred.Deferred<void>>();

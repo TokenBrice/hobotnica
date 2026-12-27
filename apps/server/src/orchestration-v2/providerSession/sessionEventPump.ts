@@ -78,7 +78,10 @@ export const makeSessionEventPump = ({
   readonly layerScope: Scope.Scope;
   readonly sessions: Ref.Ref<Map<string, LiveSessionEntry>>;
   readonly shutdownSignal: { readonly received: boolean };
-  readonly subscribers: Pick<Effect.Success<typeof makeSubscribers>, "publishToSubscribers">;
+  readonly subscribers: Pick<
+    Effect.Success<typeof makeSubscribers>,
+    "publishToSubscribers" | "publishFlushMarker"
+  >;
   readonly records: Pick<
     ReturnType<typeof makeReleaseRecords>,
     "writeProviderSessionEvents" | "writeReleasedWorkNote"
@@ -88,7 +91,7 @@ export const makeSessionEventPump = ({
     "releaseEntry" | "touchActivity" | "markIdle"
   >;
 }) => {
-  const { publishToSubscribers } = subscribers;
+  const { publishToSubscribers, publishFlushMarker } = subscribers;
   const { writeProviderSessionEvents, writeReleasedWorkNote } = records;
   const { releaseEntry, touchActivity, markIdle } = lifetime;
 
@@ -352,6 +355,9 @@ export const makeSessionEventPump = ({
                   .pipe(Effect.ignoreCause),
           ),
         );
+      }
+      if (nativeEvent.type === "output.flushed") {
+        return publishFlushMarker(entry.eventSubscribers, nativeEvent);
       }
       // A query process can exit under a live session, after the run's last event.
       if (nativeEvent.type === "background_work.lost") {

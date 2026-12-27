@@ -674,6 +674,7 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
         toolStartedAt: new Map(),
         liveCommandRows: new Map(),
         heldOutput: new Map(),
+        liveOutputSources: new Map(),
         subagents: new Map(),
         subagentsBySessionId: new Map(),
         pendingSubagentNotifications: new Map(),

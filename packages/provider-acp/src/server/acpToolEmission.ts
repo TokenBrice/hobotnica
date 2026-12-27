@@ -572,6 +572,12 @@ export function makeAcpToolEmissionOps(ctx: AcpSessionContext) {
       (turnItem.status === "running" || turnItem.status === "pending");
     if (liveCommand) context.liveCommandRows.set(toolCall.toolCallId, "stored");
     else context.liveCommandRows.delete(toolCall.toolCallId);
+    if (turnItem.type === "command_execution" && turnItem.output === undefined) {
+      // Viewers read a settled row without output as "keep the live tail", so say it is empty.
+      if (!liveCommand && context.liveOutputSources.has(toolCall.toolCallId)) {
+        turnItem = { ...turnItem, output: "" };
+      }
+    } else if (liveCommand) context.liveOutputSources.set(toolCall.toolCallId, "stored");
     yield* ctx.ops.emitProviderEvent({ type: "turn_item.updated", driver, turnItem });
     // A retained live tail, also one from before the row reopened, would hide the stored output.
     if (
@@ -598,6 +604,7 @@ export function makeAcpToolEmissionOps(ctx: AcpSessionContext) {
     context: ActiveAcpTurn,
     toolCall: AcpToolCallState,
     chunk: string,
+    source: string,
   ) {
     const row = context.liveCommandRows.get(toolCall.toolCallId);
     // The final flush may already have passed this row.
@@ -610,13 +617,16 @@ export function makeAcpToolEmissionOps(ctx: AcpSessionContext) {
       ).slice(-MAX_AGENT_TERMINAL_OUTPUT_CHARS);
     context.tools.set(toolCall.toolCallId, toolCall);
     context.liveCommandRows.set(toolCall.toolCallId, "streaming");
+    const continues =
+      row === "streaming" && context.liveOutputSources.get(toolCall.toolCallId) === source;
+    context.liveOutputSources.set(toolCall.toolCallId, source);
     yield* ctx.ops.emitProviderEvent({
       type: "command_output.delta",
       driver,
       threadId: context.input.threadId,
       itemId: ctx.ops.providerTurnItemId(`${context.nativeThreadId}:tool:${toolCall.toolCallId}`),
-      // The first chunk after a stored update carries what the row already showed.
-      ...(row === "streaming" ? { chunk, snapshot } : { chunk: snapshot(), replace: true }),
+      // The first chunk after a stored update or from another source carries the whole output.
+      ...(continues ? { chunk, snapshot } : { chunk: snapshot(), replace: true }),
     });
     yield* ctx.ops.rearmDeferredFinalize(context);
     return true;

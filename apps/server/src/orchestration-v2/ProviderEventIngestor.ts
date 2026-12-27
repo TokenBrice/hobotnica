@@ -598,7 +598,8 @@ export const layer: Layer.Layer<
               return [];
             case "background_work.lost":
             case "command_output.delta":
-              // The session manager handles these before ingestion.
+            case "output.flushed":
+              // Handled before ingestion.
               return [];
             case "turn.terminal":
               const dismissed = yield* dismissNativeUserInputs(
