@@ -428,6 +428,7 @@ describe("App-level status banner", () => {
       compareOpen: true,
       activeThread: {
         ...createInitialActiveThreadState(),
+        synchronized: true,
         threadId: "thread-1",
         projection: makeBlockingProjection(),
       },
@@ -616,6 +617,7 @@ describe("operator surfaces while draining", () => {
       activeThreadId: "thread-1",
       activeThread: {
         ...createInitialActiveThreadState(),
+        synchronized: true,
         threadId: "thread-1",
         projection: makeBlockingProjection({
           runs: [run],
@@ -654,6 +656,7 @@ describe("operator surfaces while draining", () => {
       activeThreadId: "thread-1",
       activeThread: {
         ...createInitialActiveThreadState(),
+        synchronized: true,
         threadId: "thread-1",
         projection: makeBlockingProjection({
           runtimeRequests: [
