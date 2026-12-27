@@ -853,6 +853,47 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
     }),
   );
 
+  it.effect("checks a reported child's own queued and dequeued task wakes", () =>
+    Effect.gen(function* () {
+      const report = { id: "report", sender: CHILD, timestamp: "2026-12-06T23:14:05Z" };
+      const reply = {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: report.timestamp,
+      };
+      const queued = (priority: string) =>
+        detachedChildProfile({
+          parentMessages: [report],
+          childMessages: [{ ...taskWake, priority }],
+          unread: [taskWake.id],
+          lastStep: reply,
+        });
+      expect(yield* childAtWork(yield* queued("MESSAGE_PRIORITY_LOW"))).toEqual(STOPPED);
+      expect(yield* childAtWork(yield* queued("MESSAGE_PRIORITY_HIGH"))).toEqual(AT_WORK);
+      const dequeued = (priority: string, created_at: string) =>
+        detachedChildProfile({
+          parentMessages: [report],
+          childMessages: [{ ...taskWake, priority }],
+          lastStep: {
+            ...launchStep,
+            step_index: 2,
+            created_at,
+            content: `priority=${priority} task-2 finished`,
+          },
+        });
+      expect(yield* childAtWork(yield* dequeued("MESSAGE_PRIORITY_LOW", BEFORE_STOP))).toEqual(
+        STOPPED,
+      );
+      expect(
+        yield* childAtWork(yield* dequeued("MESSAGE_PRIORITY_HIGH", launchStep.created_at)),
+      ).toEqual(STOPPED);
+      expect(yield* childAtWork(yield* dequeued("MESSAGE_PRIORITY_HIGH", BEFORE_STOP))).toEqual(
+        AT_WORK,
+      );
+    }),
+  );
+
   it.effect("counts a reported child the parent messaged again as at work under its launch", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -1049,9 +1090,9 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
       }),
   );
 
-  it.effect(
-    "keeps a coordinator at work while a grandchild the root woke directly after its idle notice still runs",
-    () =>
+  it.effect.each([false, true])(
+    "keeps a coordinator at work after a direct grandchild wake (root stopped first: %s)",
+    (stopped) =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
@@ -1128,7 +1169,19 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
         );
         // The coordinator's report is interim while its child is at work.
         expect(yield* childAtWork(profile)).toEqual(AT_WORK);
-        yield* idleNotice("interviewer-idle", "2026-12-06T23:15:00Z");
+        if (stopped) {
+          // The root stop applies to both branches, even without a local notice from the coordinator.
+          yield* write(
+            [grandchild, ".system_generated", "logs", "transcript.jsonl"],
+            JSON.stringify({ ...launchStep, created_at: BEFORE_STOP }),
+          );
+          yield* write(
+            [ROOT, ".system_generated", "messages", "stop.json"],
+            JSON.stringify(stopNotice("server restart")),
+          );
+          expect(yield* childAtWork(profile)).toEqual(STOPPED);
+        }
+        yield* idleNotice("interviewer-idle", "2026-12-06T23:14:03Z");
         expect(yield* childAtWork(profile)).toEqual(STOPPED);
         yield* write(
           [grandchild, ".system_generated", "messages", "answers.json"],

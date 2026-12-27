@@ -1154,9 +1154,12 @@ function proxiedMcpCall(
 ): { readonly tool: string; readonly input: Record<string, unknown> } | undefined {
   if (!isRecord(rawInput)) return undefined;
   const call =
-    typeof rawInput.name === "string"
+    typeof rawInput.name === "string" && !PROXY_TOOL_NAME.test(rawInput.name)
       ? rawInput
-      : [rawInput.arguments, rawInput.tool_input, rawInput.Arguments].find(isRecord);
+      : [rawInput.arguments, rawInput.tool_input, rawInput.Arguments].find(
+          (value): value is Record<string, unknown> =>
+            isRecord(value) && typeof value.name === "string",
+        );
   const tool = call?.name;
   return typeof tool === "string" && KNOWN_HOBOTNICA_TOOLS.has(tool) && tool !== MCP_TOOL_CALL_PROXY
     ? { tool, input: isRecord(call?.arguments) ? call.arguments : {} }
@@ -1173,7 +1176,15 @@ export function proxiedMcpPermission(
   toolCall: EffectAcpSchema.RequestPermissionRequest["toolCall"],
 ): { readonly tool?: string } | undefined {
   const rawInput = isRecord(toolCall.rawInput) ? toolCall.rawInput : undefined;
-  const names = [toolCall.title, rawInput?.tool, rawInput?.tool_name, rawInput?.ToolName];
+  const names = [
+    toolCall.title,
+    toolCall.name,
+    toolCall._meta?.toolName,
+    rawInput?.tool,
+    rawInput?.tool_id,
+    rawInput?.tool_name,
+    rawInput?.ToolName,
+  ];
   if (!names.some((name) => typeof name === "string" && PROXY_TOOL_NAME.test(name)))
     return undefined;
   const target = proxiedMcpCall(rawInput);
@@ -1359,17 +1370,25 @@ export function embeddedTerminalIdsFromSessionUpdate(
   return terminalIds.length === 0 ? undefined : { toolCallId: update.toolCallId, terminalIds };
 }
 
+const isToolCallMeta = Schema.is(Schema.Record(Schema.String, Schema.Json));
+
 /** ACP lets a permission request name its tool call by ID only; omitted (not null) fields come from the tracked call. */
 export function withTrackedPermissionToolCall(
   params: EffectAcpSchema.RequestPermissionRequest,
   tracked: AcpToolCallState | undefined,
 ): EffectAcpSchema.RequestPermissionRequest {
   if (tracked === undefined) return params;
-  const { title, kind, rawInput } = params.toolCall;
+  const { title, kind, rawInput, name, _meta } = params.toolCall;
   return {
     ...params,
     toolCall: {
       ...params.toolCall,
+      ...(name === undefined && typeof tracked.data.name === "string"
+        ? { name: tracked.data.name }
+        : {}),
+      ...(_meta === undefined && isToolCallMeta(tracked.data.meta)
+        ? { _meta: tracked.data.meta }
+        : {}),
       ...(title === undefined && typeof tracked.data.title === "string"
         ? { title: tracked.data.title }
         : {}),

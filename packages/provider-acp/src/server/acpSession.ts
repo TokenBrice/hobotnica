@@ -258,9 +258,7 @@ export interface ActiveAcpSubagent {
   readonly launchModelSelection: ModelSelection;
   readonly transcriptDrainPermit: Semaphore.Semaphore;
   transcriptFollowerStop: Deferred.Deferred<void> | undefined;
-  transcriptFollowerStarted: boolean;
   transcriptTrailingDrainStop: Deferred.Deferred<void> | undefined;
-  transcriptTrailingDrainStarted: boolean;
 }
 
 export type AcpCarryoverSubagents = {
@@ -490,6 +488,7 @@ export interface AcpOps {
   readonly emitSubagent: (
     context: ActiveAcpTurn,
     reported: AcpAdapterV2SubagentUpdate,
+    source?: "activity",
   ) => Effect.Effect<void>;
   readonly toolOutputText: (toolCall: AcpToolCallState) => string;
   readonly setToolOutputText: (toolCall: AcpToolCallState, text: string) => AcpToolCallState;
@@ -502,7 +501,10 @@ export interface AcpOps {
     context: ActiveAcpTurn,
     ignoreTool?: (tool: AcpToolCallState) => boolean,
   ) => boolean;
-  readonly idleReportedSubagents: (context: ActiveAcpTurn) => Effect.Effect<void>;
+  readonly reconcileSubagents: (
+    context: ActiveAcpTurn,
+    mode?: "wake" | "settlement",
+  ) => Effect.Effect<void>;
   readonly hasSurvivingBackgroundWork: (context: ActiveAcpTurn) => boolean;
   readonly rearmDeferredFinalize: (context: ActiveAcpTurn) => Effect.Effect<void>;
   readonly markAwaitingBackgroundHydration: (

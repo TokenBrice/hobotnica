@@ -445,6 +445,11 @@ export function makeAcpDeferredFinalizeOps(ctx: AcpSessionContext) {
             context.backgroundFinalizeGeneration === generation &&
             !ctx.ops.hasDeferredBackgroundWork(context);
           if (!stillCurrent()) return false;
+          // A child may have woken during the debounce without a root session update.
+          if (flavor.subagentsOutlivingPrompt !== undefined) {
+            yield* ctx.ops.reconcileSubagents(context, "wake");
+            if (!stillCurrent()) return false;
+          }
           const pendingReply =
             !replyOpen && flavor.hasPendingReply !== undefined
               ? yield* flavor.hasPendingReply(context.nativeThreadId)

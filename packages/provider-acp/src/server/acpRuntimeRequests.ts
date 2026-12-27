@@ -63,7 +63,10 @@ const offeredApprovalOptions = (
   params: EffectAcpSchema.RequestPermissionRequest,
 ) =>
   flavor.approvalOptions?.(params) ??
-  (proxiedMcpPermission(params.toolCall) === undefined ? undefined : ONCE_ONLY_OPTIONS);
+  (proxiedMcpPermission(params.toolCall) !== undefined &&
+  params.options.some(({ kind }) => kind === "allow_once")
+    ? ONCE_ONLY_OPTIONS
+    : undefined);
 
 export function makeAcpRuntimeRequestOps(ctx: AcpSessionContext) {
   const { input } = ctx;

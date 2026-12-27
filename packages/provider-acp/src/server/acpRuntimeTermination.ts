@@ -326,6 +326,10 @@ export function makeAcpPromptInactivityOps(ctx: AcpSessionContext) {
     generation: number,
     timeoutMillis: number,
     checkPromptOutcome: PromptOutcomeCheck | undefined,
+    previousReply: {
+      readonly segment: ActiveAcpTurn["assistant"]["current"];
+      readonly length: number;
+    },
   ) {
     const retired = yield* ctx.ops.runRuntimeCallbackAtGeneration(
       generation,
@@ -346,11 +350,19 @@ export function makeAcpPromptInactivityOps(ctx: AcpSessionContext) {
         yield* Ref.set(runtimeRestartRequired, true);
         yield* ctx.ops.cancelPendingRuntimeRequests();
         yield* ctx.ops.terminalizeOpenForegroundTools(context, "failed");
+        // A steer can append to the previous prompt's open assistant segment.
+        const assistant = context.assistant.current;
+        const streamedReply =
+          assistant?.text.slice(assistant === previousReply.segment ? previousReply.length : 0) ??
+          "";
         // Bounded: it runs under the transition permit that Stop and the next turn wait on.
         const recorded =
           checkPromptOutcome === undefined
             ? undefined
-            : yield* checkPromptOutcome({ stopReason: "end_turn" }, { retired: true }).pipe(
+            : yield* checkPromptOutcome(
+                { stopReason: "end_turn" },
+                { retired: true, streamedReply },
+              ).pipe(
                 Effect.timeout(PROMPT_OUTCOME_CHECK_TIMEOUT),
                 Effect.catchCause((cause) =>
                   Effect.logError("failed to check a silent ACP prompt's outcome", {
@@ -398,6 +410,8 @@ export function makeAcpPromptInactivityOps(ctx: AcpSessionContext) {
     timeoutMillis: number,
     checkPromptOutcome: PromptOutcomeCheck | undefined,
   ) {
+    const segment = context.assistant.current;
+    const previousReply = { segment, length: segment?.text.length ?? 0 };
     yield* Deferred.await(context.promptDispatched);
     context.lastProgressAt = yield* Clock.currentTimeMillis;
     while (true) {
@@ -415,7 +429,7 @@ export function makeAcpPromptInactivityOps(ctx: AcpSessionContext) {
         continue;
       }
       const outcome = yield* runtimeTransitionPermit.withPermit(
-        retireInactivePrompt(context, generation, timeoutMillis, checkPromptOutcome),
+        retireInactivePrompt(context, generation, timeoutMillis, checkPromptOutcome, previousReply),
       );
       if (outcome !== "rearm") return;
     }

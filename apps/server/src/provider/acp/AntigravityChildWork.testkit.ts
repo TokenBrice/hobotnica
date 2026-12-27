@@ -46,8 +46,16 @@ export const invokeStep = (input: {
       ),
     ),
   );
-export const plannerStep = (callIds: ReadonlyArray<string>) =>
-  proto(field(20, proto(...callIds.map((id) => field(7, toolCall(id))))));
+export const plannerStep = (callIds: ReadonlyArray<string>, reply?: string) =>
+  proto(
+    field(
+      20,
+      proto(
+        ...(reply === undefined ? [] : [field(1, reply)]),
+        ...callIds.map((id) => field(7, toolCall(id))),
+      ),
+    ),
+  );
 
 export const transcriptLines = [
   // Trimmed from 1.4.5: the launch envelope around the prompt the parent record already holds.

@@ -69,9 +69,11 @@ export function makeAcpSessionUpdateOps(ctx: AcpSessionContext) {
       } else if (context.nativeThreadId === notification.sessionId) {
         if (update.sessionUpdate === "usage_update") {
           context.replyOpen = false;
-          if (context.promptSettled) yield* ctx.ops.idleReportedSubagents(context);
+          yield* ctx.ops.reconcileSubagents(context, context.promptSettled ? "settlement" : "wake");
           yield* ctx.ops.rearmDeferredFinalize(context);
         } else if (acpRootSessionUpdateIngestsOutput(notification)) {
+          if (!context.replyOpen && context.promptSettled)
+            yield* ctx.ops.reconcileSubagents(context, "wake");
           context.replyOpen = true;
         }
       }

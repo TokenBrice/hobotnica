@@ -55,3 +55,5 @@ ACP agents enforce their own sandbox and approval rules. When an agent requests 
 - **Auto** and **Full access**: Approves automatically.
 
 File reads and searches never wait for approval.
+
+When an agent requests approval through `tool_call`, the approval card names the target tool when available. A standing grant can cover every tool behind that proxy, so Hobotnica offers one-time approval when the agent supports it. If the agent only accepts a standing grant, review its scope before approving.

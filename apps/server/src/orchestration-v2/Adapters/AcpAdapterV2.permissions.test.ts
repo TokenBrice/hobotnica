@@ -451,6 +451,21 @@ describe("AcpAdapterV2", () => {
       optionId: " ",
     },
     {
+      label: "keeps the native standing option when a proxy has no one-time grant",
+      toolCall: {
+        toolCallId: "always-allow-tool",
+        title: "hobotnica__tool_call",
+        kind: "other",
+        rawInput: { name: "pull_request_merge", arguments: { number: 1 } },
+      },
+      prompt: "hobotnica__tool_call: pull_request_merge",
+      options: [
+        { optionId: "allow-always", name: "Always allow", kind: "allow_always" },
+        { optionId: "reject-once", name: "Reject", kind: "reject_once" },
+      ],
+      optionId: "allow-always",
+    },
+    {
       label: "never turns approval of one tool_call into a standing grant for the tools behind it",
       toolCall: {
         toolCallId: "always-allow-tool",
@@ -563,7 +578,7 @@ describe("AcpAdapterV2", () => {
         assert.equal(card.turnItem.prompt, testCase.prompt);
         assert.deepEqual(
           card.turnItem.options?.map(({ decision }) => decision),
-          ["accept", "decline"],
+          optionId === "allow-once" ? ["accept", "decline"] : undefined,
         );
       }
       const responseFiber = yield* runtime

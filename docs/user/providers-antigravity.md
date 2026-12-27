@@ -18,7 +18,7 @@ Hobotnica runs Google's official Antigravity ACP agent (`AntigravityDriver`) on 
 - Google Gemini models and thinking levels come from your Antigravity account (third-party models are omitted so they run through their native providers).
 - Use `/plan` for planning, `/compact` to summarize (if supported by your runtime), or `/clear` for a fresh session.
 - **Native goals**: Send `/goal <objective>` when supported by your runtime. Use `/stop` (or the stop button) to interrupt, then tell Antigravity to stop pursuing it before starting new work.
-- **Subagents**: Batched provider-native subagent activity appears read-only in the **Fleet Rail** (`Ctrl+D`).
+- **Subagents**: Batched provider-native subagent activity appears read-only in the **Fleet Rail** (`Ctrl+D`). During a turn, an idle subagent returns to **Running** when a message or background task wakes it.
 - **Max concurrent subagents**: Set `maxConcurrentDelegatedSessions` (`1`–`64`, default `32`) in the Antigravity instance config in `userdata/settings.json` to control how many delegated turns run at once on that instance. Excess seats wait durably in the outbox and show as **QUEUED** until a slot opens.
 - When you move a thread to another worktree, Hobotnica opens a fresh Antigravity session with the thread history if the saved session belongs to the previous checkout.
 - Antigravity creates empty `.gemini/skills` and `.agents/skills` directories in workspaces on start (untracked by Git).
@@ -35,6 +35,7 @@ Add a separate Antigravity instance under `providerInstances` in `userdata/setti
 
 ## Troubleshooting
 
+- If Antigravity falls silent for 15 minutes outside active work, Hobotnica restarts the agent. The turn counts as complete only when the session log confirms the final reply you received and no tools remain to run. Otherwise, send a message to continue.
 - If the connection drops or Antigravity returns a transient 404 after the model has replied, Hobotnica asks it to continue once on runtimes that support steering. Stop and quota errors prevent this retry.
 - If saved media is invalid or exceeds Antigravity's request limit, the next message opens a fresh session with the thread history.
 - Click **Refresh** on the Antigravity card (or **Refresh All** in **Settings → Providers & Auth**) to reload models and access.

@@ -1671,6 +1671,8 @@ describe("extractMcpToolCallIdentity", () => {
       );
     for (const [title, rawInput] of [
       ["tool_call", call],
+      ["tool_call", { name: "tool_call", arguments: call }],
+      ["tool_call", { name: "tool_call", tool_input: call }],
       ["mcp__hobotnica__tool_call", call],
       ["hobotnica__tool_call", { tool_name: "hobotnica__tool_call", tool_input: call }],
       ["mcp.hobotnica.tool_call", { server: "hobotnica", tool: "tool_call", arguments: call }],
@@ -1694,6 +1696,9 @@ describe("extractMcpToolCallIdentity", () => {
     const call = { name: "pull_request_merge", arguments: { number: 1 } };
     for (const toolCall of [
       { title: "tool_call", rawInput: call },
+      { title: "MCP", name: "tool_call", rawInput: call },
+      { title: "MCP", _meta: { toolName: "mcp__hobotnica__tool_call" }, rawInput: call },
+      { title: "MCP", rawInput: { tool_id: "tool_call", name: "tool_call", arguments: call } },
       { title: "Allow mcp__hobotnica__tool_call?", rawInput: call },
       { title: "Run mcp_hobotnica_tool_call?", rawInput: call },
       { title: "MCP", rawInput: { tool_name: "hobotnica__tool_call", tool_input: call } },
@@ -1701,6 +1706,20 @@ describe("extractMcpToolCallIdentity", () => {
       expect(proxiedMcpPermission({ toolCallId: "p", ...toolCall }), toolCall.title).toEqual({
         tool: "pull_request_merge",
       });
+    }
+    for (const identity of [{ name: "tool_call" }, { _meta: { toolName: "tool_call" } }]) {
+      const tracked = toolCallFromUpdate({
+        sessionUpdate: "tool_call",
+        toolCallId: "p",
+        title: "MCP",
+        ...identity,
+        rawInput: call,
+      });
+      const params = withTrackedPermissionToolCall(
+        { sessionId: "s", options: [], toolCall: { toolCallId: "p" } },
+        tracked,
+      );
+      expect(proxiedMcpPermission(params.toolCall)).toEqual({ tool: "pull_request_merge" });
     }
     expect(
       proxiedMcpPermission({ toolCallId: "p", title: "tool_call", rawInput: { name: "nope" } }),

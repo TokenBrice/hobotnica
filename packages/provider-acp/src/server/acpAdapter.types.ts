@@ -272,9 +272,8 @@ export interface AcpAdapterV2Flavor {
   ) => Effect.Effect<void>;
   readonly subagentsIdleOnTurnCompletion?: boolean;
   /**
-   * Subagents the agent goes on running after its prompt, with no update when one ends. Asked
-   * when the prompt ends and when a reply the agent started by itself ends; the native task ids
-   * it returns hold the turn open and the rest become idle.
+   * Reports active native launches, including idle children that woke again. Settlement checks
+   * also idle running launches absent from the result. Wake checks only reopen proven activity.
    */
   readonly subagentsOutlivingPrompt?: (input: {
     readonly sessionId: string;
@@ -552,5 +551,5 @@ export interface AcpPromptOutcomeFailure {
 
 export type PromptOutcomeCheck = (
   result: EffectAcpSchema.PromptResponse,
-  options?: { readonly retired?: boolean },
+  options?: { readonly retired?: boolean; readonly streamedReply?: string },
 ) => Effect.Effect<AcpPromptOutcomeFailure | "completed" | undefined>;

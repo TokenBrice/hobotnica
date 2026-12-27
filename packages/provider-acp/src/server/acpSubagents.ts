@@ -666,13 +666,12 @@ export function makeAcpSubagentOps(ctx: AcpSessionContext) {
   ) {
     if (
       flavor.readSubagentTranscript === undefined ||
-      subagent.transcriptTrailingDrainStarted ||
+      subagent.transcriptTrailingDrainStop !== undefined ||
       (status !== "idle" && status !== "completed") ||
       subagentTranscriptRepliesSettled(subagent)
     ) {
       return;
     }
-    subagent.transcriptTrailingDrainStarted = true;
     trailingTranscriptDrains.add(subagent);
     const stop = yield* Deferred.make<void>();
     subagent.transcriptTrailingDrainStop = stop;
@@ -688,6 +687,7 @@ export function makeAcpSubagentOps(ctx: AcpSessionContext) {
         if (stopped) break;
         if (subagent.task.status !== "idle" && subagent.task.status !== "completed") break;
         const { changed } = yield* drainSubagentTranscript(subagent, true);
+        if (subagent.transcriptTrailingDrainStop !== stop) break;
         if (changed && subagent.task.result === null && subagent.assistantText.length > 0) {
           const now = yield* DateTime.now;
           subagent.task = {
@@ -708,6 +708,7 @@ export function makeAcpSubagentOps(ctx: AcpSessionContext) {
       // Re-emitting the settled subagent makes the run re-check its pending work.
       Effect.ensuring(
         Effect.suspend(() => {
+          if (subagent.transcriptTrailingDrainStop !== stop) return Effect.void;
           trailingTranscriptDrains.delete(subagent);
           return ctx.ops.emitProviderEvent({
             type: "subagent.updated",
@@ -723,10 +724,12 @@ export function makeAcpSubagentOps(ctx: AcpSessionContext) {
   const startSubagentTranscriptFollower = Effect.fnUntraced(function* (
     subagent: ActiveAcpSubagent,
   ): Effect.fn.Return<void> {
-    if (flavor.readSubagentTranscript === undefined || subagent.transcriptFollowerStarted) {
+    if (
+      flavor.readSubagentTranscript === undefined ||
+      subagent.transcriptFollowerStop !== undefined
+    ) {
       return;
     }
-    subagent.transcriptFollowerStarted = true;
     const stop = yield* Deferred.make<void>();
     subagent.transcriptFollowerStop = stop;
     yield* Effect.gen(function* () {
@@ -736,7 +739,11 @@ export function makeAcpSubagentOps(ctx: AcpSessionContext) {
         if (settled && acpSubagentStatusBlocksTurnSettlement(subagent.task.status)) {
           yield* runtimeCallbackPermit.withPermit(
             Effect.gen(function* () {
-              if (!acpSubagentStatusBlocksTurnSettlement(subagent.task.status)) return;
+              if (
+                subagent.transcriptFollowerStop !== stop ||
+                !acpSubagentStatusBlocksTurnSettlement(subagent.task.status)
+              )
+                return;
               const nativeTaskId =
                 subagent.task.nativeTaskRef?.nativeId ?? String(subagent.task.id);
               const context = yield* Ref.get(activeTurn);
@@ -789,6 +796,7 @@ export function makeAcpSubagentOps(ctx: AcpSessionContext) {
   const emitSubagent = Effect.fnUntraced(function* (
     context: ActiveAcpTurn,
     reported: AcpAdapterV2SubagentUpdate,
+    source?: "activity",
   ) {
     const update: AcpAdapterV2SubagentUpdate =
       context.interrupted && reported.status === "failed"
@@ -806,7 +814,16 @@ export function makeAcpSubagentOps(ctx: AcpSessionContext) {
       acpSubagentStatusIsTerminal(existing.task.status) &&
       !updateIsTerminal
     ) {
-      return;
+      // Only a fresh activity scan can reopen an idle launch. Replayed spawn ACKs cannot.
+      if (source !== "activity" || existing.task.status !== "idle" || update.status !== "running")
+        return;
+      yield* stopSubagentTranscriptFollower(existing);
+      existing.transcriptFollowerStop = undefined;
+      existing.transcriptTrailingDrainStop = undefined;
+      trailingTranscriptDrains.delete(existing);
+      existing.terminalStatusProjected = false;
+      existing.assistantText = "";
+      existing.task = { ...existing.task, result: null };
     }
     if (
       existing !== undefined &&
@@ -899,9 +916,7 @@ export function makeAcpSubagentOps(ctx: AcpSessionContext) {
       transcriptExecutedModels: new Map(),
       transcriptDrainPermit: yield* Semaphore.make(1),
       transcriptFollowerStop: undefined,
-      transcriptFollowerStarted: false,
       transcriptTrailingDrainStop: undefined,
-      transcriptTrailingDrainStarted: false,
     };
     subagent.task = task;
     context.subagents.set(nativeTaskId, subagent);

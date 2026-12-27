@@ -394,7 +394,7 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
                 });
                 return;
               }
-              yield* ctx.ops.idleReportedSubagents(context);
+              yield* ctx.ops.reconcileSubagents(context);
               if (context.finalized) return;
               const deferredBackgroundWork =
                 ctx.cell.defersFinalizeForBackgroundWork &&
@@ -809,7 +809,7 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
         context.promptSettled = true;
         context.promptSettledStatus = "completed";
         // The replayed reply ended before the prompt counted as settled.
-        yield* ctx.ops.idleReportedSubagents(context);
+        yield* ctx.ops.reconcileSubagents(context);
         if (drainedWakeCount === 0) {
           if (continuationWasRequested && ctx.cell.defersFinalizeForBackgroundWork) {
             if (ctx.ops.hasDeferredBackgroundWork(context)) {

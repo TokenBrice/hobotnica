@@ -56,6 +56,7 @@ import {
   makeAntigravityAcpRuntime,
   withAntigravitySessionModes,
 } from "../../provider/acp/AntigravityAcpSupport.ts";
+import { plannerStep } from "../../provider/acp/AntigravityChildWork.testkit.ts";
 import { normalizeAntigravitySessionUpdate } from "../../provider/acp/AntigravityProtocol.ts";
 import { ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE } from "../../provider/antigravityAuthSupport.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
@@ -579,9 +580,14 @@ describe("AntigravityAdapterV2 client file system", () => {
 });
 
 describe("AntigravityAdapterV2 workspace changes", () => {
-  it.effect.each(["same", "other", "unknown"] as const)(
-    "reopens a native session with %s workspace metadata",
-    (workspace) =>
+  it.effect.each([
+    { workspace: "same", method: "resume" },
+    { workspace: "unknown", method: "resume" },
+    { workspace: "other", method: "resume" },
+    { workspace: "other", method: "load" },
+  ] as const)(
+    "checks $workspace workspace metadata on native session $method",
+    ({ workspace, method }) =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
@@ -619,7 +625,26 @@ describe("AntigravityAdapterV2 workspace changes", () => {
                 cwd: input.cwd,
                 env: toMockAgentEnv({ antigravity: true }),
               },
-            }).pipe(Effect.provideService(SecureRandom.SecureRandom, random));
+            }).pipe(
+              Effect.provideService(SecureRandom.SecureRandom, random),
+              Effect.map((runtime) => ({
+                ...runtime,
+                start: () =>
+                  runtime.start().pipe(
+                    Effect.map((started) =>
+                      method === "resume"
+                        ? started
+                        : {
+                            ...started,
+                            initializeResult: {
+                              ...started.initializeResult,
+                              agentCapabilities: { loadSession: true },
+                            },
+                          },
+                    ),
+                  ),
+              })),
+            );
           },
           withProcess: (_stop, task) => task,
           defaultModel: Effect.undefined,
@@ -644,6 +669,25 @@ describe("AntigravityAdapterV2 workspace changes", () => {
           thread.nativeThreadRef?.nativeId,
           workspace === "other" ? "mock-session-1" : sessionId,
         );
+        if (workspace === "other") {
+          const oldThread = {
+            ...thread,
+            nativeThreadRef: { ...thread.nativeThreadRef!, nativeId: sessionId },
+          };
+          // The first failure is cached. The second activation runs on the fallback runtime.
+          for (const expectedMethod of ["session/resume", `session/${method}`]) {
+            const failure = yield* Effect.flip(session.resumeThread({ providerThread: oldThread }));
+            const cause =
+              failure instanceof ProviderAdapter.ProviderAdapterResumeThreadError
+                ? failure.cause
+                : undefined;
+            assert.isTrue(
+              cause instanceof EffectAcpErrors.AcpRequestError &&
+                cause.code === -32602 &&
+                cause.method === expectedMethod,
+            );
+          }
+        }
       }).pipe(Effect.provide(layerSession)),
   );
 
@@ -803,7 +847,34 @@ describe("AntigravityAdapterV2 workspace changes", () => {
 
 describe("AntigravityAdapterV2 silent prompts", () => {
   // regression: #44286 agy finished the reply but never answered session/prompt
-  it.effect("completes a silent prompt whose session log already records the finished reply", () =>
+  const reply = "The README describes Hobotnica.";
+  it.effect.each([
+    { kind: "final reply", payload: plannerStep([], reply), streamed: true, status: "completed" },
+    {
+      kind: "tool calls only",
+      payload: plannerStep(["call_read"]),
+      streamed: false,
+      status: "failed",
+    },
+    {
+      kind: "text with outstanding calls",
+      payload: plannerStep(["call_read"], reply),
+      streamed: true,
+      status: "failed",
+    },
+    {
+      kind: "mismatched reply",
+      payload: plannerStep([], "Different reply."),
+      streamed: true,
+      status: "failed",
+    },
+    {
+      kind: "unstreamed final reply",
+      payload: plannerStep([], reply),
+      streamed: false,
+      status: "failed",
+    },
+  ])("treats DONE $kind as $status", ({ payload, streamed, status }) =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const fileSystem = yield* FileSystem.FileSystem;
@@ -816,21 +887,21 @@ describe("AntigravityAdapterV2 silent prompts", () => {
       });
       const conversations = path.join(profileDirectory, "antigravity-acp", "conversations");
       yield* fileSystem.makeDirectory(conversations, { recursive: true });
-      const appendStep = (type: number, status: number, payload: string) => {
+      const appendStep = (type: number, stepStatus: number, body: Uint8Array) => {
         const database = new NodeSqlite.DatabaseSync(path.join(conversations, "mock-session-1.db"));
         try {
           database.exec(
-            "CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB)",
+            "CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_format INTEGER DEFAULT 0, step_payload BLOB)",
           );
           database
             .prepare("INSERT INTO steps (step_type, status, step_payload) VALUES (?, ?, ?)")
-            .run(type, status, Buffer.from(payload));
+            .run(type, stepStatus, body);
         } finally {
           database.close();
         }
       };
       // USER_INPUT before the prompt, so the outcome check reads only this turn's steps.
-      appendStep(14, 3, "Summarize the README.");
+      appendStep(14, 3, Buffer.from("Summarize the README."));
       type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
       let sessionUpdate: Parameters<RuntimeService["handleSessionUpdate"]>[0] | undefined;
       const replied = yield* Deferred.make<void>();
@@ -857,23 +928,25 @@ describe("AntigravityAdapterV2 silent prompts", () => {
                 Effect.sync(() => {
                   sessionUpdate = handler;
                 }).pipe(Effect.andThen(runtime.handleSessionUpdate(handler))),
-              // The reply streams and the session log records it DONE; session/prompt never answers.
+              // The log records a DONE step but session/prompt never answers.
               prompt: (request, promptOptions) =>
                 Effect.gen(function* () {
                   const fiber = yield* runtime
                     .prompt(request, promptOptions)
                     .pipe(Effect.forkChild);
                   yield* Deferred.await(promptOptions!.dispatched!);
-                  yield* sessionUpdate!(
-                    normalizeAntigravitySessionUpdate({
-                      sessionId: "mock-session-1",
-                      update: {
-                        sessionUpdate: "agent_message_chunk",
-                        content: { type: "text", text: "The README describes Hobotnica." },
-                      },
-                    }),
-                  );
-                  appendStep(15, 3, "The README describes Hobotnica.");
+                  if (streamed) {
+                    yield* sessionUpdate!(
+                      normalizeAntigravitySessionUpdate({
+                        sessionId: "mock-session-1",
+                        update: {
+                          sessionUpdate: "agent_message_chunk",
+                          content: { type: "text", text: reply },
+                        },
+                      }),
+                    );
+                  }
+                  appendStep(15, 3, payload);
                   yield* Deferred.succeed(replied, undefined);
                   return yield* Fiber.join(fiber);
                 }),
@@ -924,7 +997,7 @@ describe("AntigravityAdapterV2 silent prompts", () => {
       const ended = Option.getOrUndefined(yield* Fiber.join(terminal));
       assert.equal(
         ended?.type === "turn.terminal" && ended.status,
-        "completed",
+        status,
         ended?.type === "turn.terminal" ? ended.failure?.message : undefined,
       );
     }).pipe(Effect.provide(layerSession), Effect.scoped),
@@ -1543,6 +1616,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
   options?: {
     readonly profileDirectory?: string;
     readonly initialToolCalls?: ReadonlyArray<EffectAcpSchema.SessionUpdate>;
+    readonly beforePromptEnd?: Effect.Effect<void>;
     /** The parent thread's thinking level; the agent then offers one. */
     readonly thoughtLevel?: string;
   },
@@ -1647,6 +1721,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
                 content: { type: "text", text: "I'll render once the fetch finishes." },
               });
               yield* send(usage);
+              if (options?.beforePromptEnd !== undefined) yield* options.beforePromptEnd;
               if (steering?.holdsFirstPrompt === true) yield* Deferred.await(steered);
               return { stopReason: "end_turn" as const };
             }),
@@ -2660,6 +2735,83 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
         "the reply about the report is part of the run",
       );
       assert.lengthOf(offers, 0, "the open run needs no continuation");
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("reopens a child at prompt settlement and follows it through another wake", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const profile = yield* fs.makeTempDirectoryScoped();
+      const write = (session: string, kind: string, name: string, value: unknown) => {
+        const directory = path.join(
+          profile,
+          "antigravity-acp",
+          "brain",
+          session,
+          ".system_generated",
+          kind,
+        );
+        return fs
+          .makeDirectory(directory, { recursive: true })
+          .pipe(
+            Effect.andThen(fs.writeFileString(path.join(directory, name), JSON.stringify(value))),
+          );
+      };
+      const root = "mock-session-1";
+      const report = (timestamp: string) =>
+        write(root, "messages", "report.json", { sender: "child-1", timestamp });
+      const wake = (timestamp: string, sender = root) =>
+        write("child-1", "messages", "wake.json", {
+          sender,
+          timestamp,
+          priority: "MESSAGE_PRIORITY_HIGH",
+        });
+      yield* write(root, "subagents", "child-1.json", {});
+      yield* write("child-1", "messages", "launch.json", {
+        sender: root,
+        sourceMetadata: { tool: { toolCall: { id: "call_research", name: "invoke_subagent" } } },
+      });
+      yield* report("2026-12-06T23:14:01Z");
+      const release = yield* Deferred.make<void>();
+      const { startTurn, until, throughPromptSettled, send, usage, scheduledFinalizes } =
+        yield* openSessionWithRunningCommand({}, profile, undefined, {
+          beforePromptEnd: Deferred.await(release),
+        });
+      const childStatus = (status: string) => (event: ProviderAdapter.ProviderAdapterV2Event) =>
+        event.type === "subagent.updated" && event.subagent.status === status;
+      yield* startTurn(1, false);
+      yield* until(childStatus("idle"));
+      yield* wake("2026-12-06T23:14:02Z");
+      yield* Deferred.succeed(release, undefined);
+      const settled = yield* throughPromptSettled;
+      assert.isTrue(settled.some(childStatus("running")));
+      assert.isFalse(settled.some((event) => event.type === "app_thread.created"));
+      yield* report("2026-12-06T23:14:03Z");
+      yield* TestClock.adjust("2 seconds");
+      yield* until(childStatus("idle"));
+      yield* Queue.take(scheduledFinalizes);
+      yield* wake("2026-12-06T23:14:04Z");
+      yield* send(usage);
+      yield* until(childStatus("running"));
+      yield* report("2026-12-06T23:14:05Z");
+      yield* TestClock.adjust("2 seconds");
+      yield* until(childStatus("idle"));
+      yield* Queue.take(scheduledFinalizes);
+      // A task can wake the child during the quiet window without a parent ACP update.
+      yield* wake("2026-12-06T23:14:06Z", "child-1/task-2");
+      yield* TestClock.adjust("3 seconds");
+      const rechecked = yield* until(
+        (event) => childStatus("running")(event) || event.type === "turn.terminal",
+      );
+      assert.isTrue(rechecked.some(childStatus("running")));
+      yield* report("2026-12-06T23:14:07Z");
+      yield* TestClock.adjust("2 seconds");
+      yield* until(childStatus("idle"));
+      yield* Queue.take(scheduledFinalizes);
+      yield* TestClock.adjust("3 seconds");
+      const terminal = (yield* until((event) => event.type === "turn.terminal")).at(-1);
+      assert.equal(terminal?.type === "turn.terminal" && terminal.status, "completed");
     }).pipe(Effect.provide(layerSession)),
   );
 

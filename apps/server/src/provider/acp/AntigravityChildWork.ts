@@ -35,6 +35,7 @@ import {
 const STEP_METADATA = 5;
 const METADATA_TOOL_CALL = 4;
 const STEP_PLANNER_RESPONSE = 20;
+const PLANNER_REPLY_TEXT = 1;
 const PLANNER_TOOL_CALLS = 7;
 const STEP_INVOKE_SUBAGENT = 143;
 const INVOKE_SPECS = 9;
@@ -325,6 +326,13 @@ const decodeInvokeRecord = safely((payload): InvokeRecord | undefined => {
     })),
     children,
   };
+});
+
+// A DONE response may still be asking the harness to execute tools.
+export const antigravityFinalPlannerReply = safely((payload) => {
+  const planner = message(payload, STEP_PLANNER_RESPONSE);
+  if (planner === undefined || message(planner, PLANNER_TOOL_CALLS) !== undefined) return undefined;
+  return text(planner, PLANNER_REPLY_TEXT)?.trim() || undefined;
 });
 
 const plannerInvokeCallIds = safely((payload): ReadonlyArray<string> => {
@@ -1719,6 +1727,7 @@ const decodeInboxPriorityMessage = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
       id: Schema.optional(Schema.String),
+      timestamp: Schema.optional(Schema.String),
       priority: Schema.optional(Schema.String),
     }),
   ),
@@ -1729,6 +1738,7 @@ async function readUnreadWakingInboxMessage(
   profileRoot: string,
   sessionId: string,
   budget: InboxBudget,
+  after?: number,
 ): Promise<boolean | undefined> {
   const directory = ["antigravity-acp", "brain", sessionId, ".system_generated", "messages"];
   const inbox = await antigravityManagedPath(profileRoot, directory, "directory");
@@ -1762,7 +1772,11 @@ async function readUnreadWakingInboxMessage(
       continue;
     }
     if (decoded.value.id !== undefined && readReceipts[decoded.value.id] === true) continue;
-    if (decoded.value.priority === HIGH_PRIORITY_MESSAGE) return true;
+    if (
+      decoded.value.priority === HIGH_PRIORITY_MESSAGE &&
+      (after === undefined || messageTime(decoded.value, Number.POSITIVE_INFINITY) > after)
+    )
+      return true;
   }
   return unreadable ? undefined : false;
 }
@@ -1857,6 +1871,12 @@ const RUNNING_STEP_STATUSES = new Set(["RUNNING", "PENDING", "IN_PROGRESS"]);
 const isRunningStep = (step: TranscriptStep) =>
   RUNNING_STEP_STATUSES.has(step.status?.trim().toUpperCase() ?? "");
 
+const isWakingStep = (step: TranscriptStep) =>
+  step.type === "SYSTEM_MESSAGE" &&
+  (step.content === undefined ||
+    step.content.includes(`priority=${HIGH_PRIORITY_MESSAGE}`) ||
+    !step.content.includes(`priority=${LOW_PRIORITY_MESSAGE}`));
+
 /**
  * True when `agy` still owes a reply: to a queued or dequeued high-priority wake, or to a tool
  * result that compaction followed. A bare tool result does not count, because a released command
@@ -1880,12 +1900,7 @@ export const readAntigravityPendingReply = Effect.fn("readAntigravityPendingRepl
       if (lastStep.compacted && !NON_TOOL_RESULT_STEP_TYPES.has(lastStep.type)) {
         return lastStep.status === "DONE" || lastStep.status === "ERROR" || isRunningStep(lastStep);
       }
-      if (lastStep.type !== "SYSTEM_MESSAGE") return false;
-      return (
-        lastStep.content === undefined ||
-        lastStep.content.includes(`priority=${HIGH_PRIORITY_MESSAGE}`) ||
-        !lastStep.content.includes(`priority=${LOW_PRIORITY_MESSAGE}`)
-      );
+      return isWakingStep(lastStep);
     };
     return yield* Effect.tryPromise({
       try: read,
@@ -1894,7 +1909,7 @@ export const readAntigravityPendingReply = Effect.fn("readAntigravityPendingRepl
   },
 );
 
-const messageTime = (message: ChildMessage, missing: number) => {
+const messageTime = (message: Pick<ChildMessage, "timestamp">, missing: number) => {
   const time = message.timestamp === undefined ? Number.NaN : Date.parse(message.timestamp);
   return Number.isNaN(time) ? missing : time;
 };
@@ -1947,23 +1962,30 @@ async function readInboxSenders(
   );
 }
 
-/**
- * A reported child is at work again once its parent, or any agent above it, writes to it
- * (e.g. `send_message`) after its report.
- */
-function instructedSinceReport(
-  reported: ReadonlyMap<string, number>,
+async function activeSinceReport(
+  profileRoot: string,
   childId: string,
   childInbox: ReadonlyArray<ChildMessage>,
   ancestorIds: ReadonlyArray<string>,
+  lastReport: number | undefined,
+  scan: ChildScan,
 ) {
-  const lastReport = reported.get(childId);
   if (lastReport === undefined) return true;
-  return childInbox.some(
-    (message) =>
-      ancestorIds.includes(message.sender) &&
-      messageTime(message, Number.NEGATIVE_INFINITY) > lastReport,
-  );
+  if (
+    childInbox.some(
+      (message) =>
+        message.priority !== LOW_PRIORITY_MESSAGE &&
+        ancestorIds.includes(message.sender) &&
+        messageTime(message, Number.NEGATIVE_INFINITY) > lastReport,
+    )
+  )
+    return true;
+  // A child can wake on its own background task. A dequeued wake survives in the transcript.
+  if (await readUnreadWakingInboxMessage(profileRoot, childId, scan, lastReport)) return true;
+  const step = await readLastTranscriptLine(profileRoot, childId, true).catch(() => undefined);
+  if (step === undefined || !isWakingStep(step)) return false;
+  const at = parseTranscriptTimestamp(step.created_at);
+  return at !== undefined && DateTime.toEpochMillis(at) > lastReport;
 }
 
 const MAX_DESCENDANT_DEPTH = 4;
@@ -1986,39 +2008,44 @@ async function readChildInbox(profileRoot: string, childId: string, scan: ChildS
   }
 }
 
-// An interim report can arrive while the reporting child's own agents are still running.
-async function hasDescendantAtWork(
+// A stop applies to every descendant, but a later wake only needs to reach its own branch.
+async function branchAtWork(
   profileRoot: string,
   ancestorIds: ReadonlyArray<string>,
-  parentMessages: ReadonlyArray<ChildMessage>,
+  childId: string,
+  messages: ReadonlyArray<ChildMessage>,
+  parent: ParentInbox,
   scan: ChildScan,
-  depth = 0,
 ): Promise<boolean> {
-  if (depth >= MAX_DESCENDANT_DEPTH) return false;
-  const parentId = ancestorIds.at(-1);
-  if (parentId === undefined) return false;
-  const childIds = await listDetachedChildIds(profileRoot, parentId);
-  if (!childIds?.length) return false;
-  const parent: ParentInbox = { reported: new Map(), stoppedAt: undefined };
-  for (const message of parentMessages) recordReport(parent, message);
-  for (const childId of childIds) {
-    if (ancestorIds.includes(childId)) continue;
+  if (
+    (await activeSinceReport(
+      profileRoot,
+      childId,
+      messages,
+      ancestorIds,
+      parent.reported.get(childId),
+      scan,
+    )) &&
+    !(await stoppedByNotice(profileRoot, childId, messages, parent.stoppedAt, scan))
+  )
+    return true;
+  if (ancestorIds.length > MAX_DESCENDANT_DEPTH) return false;
+  const descendants = await listDetachedChildIds(profileRoot, childId);
+  if (!descendants?.length) return false;
+  const inbox: ParentInbox = { reported: new Map(), stoppedAt: parent.stoppedAt };
+  for (const message of messages) recordReport(inbox, message);
+  const ancestors = [...ancestorIds, childId];
+  for (const id of descendants) {
+    if (ancestors.includes(id)) continue;
     if (scan.descendants <= 0) throw new InboxBudgetExceeded();
     scan.descendants -= 1;
-    const record = await readDetachedSubagent(profileRoot, parentId, childId);
+    const record = await readDetachedSubagent(profileRoot, childId, id);
     if (record === undefined || record.state === "SUBAGENT_STATE_KILLED") continue;
-    const messages = await readChildInbox(profileRoot, childId, scan);
-    if (messages === undefined) continue;
-    const working =
-      instructedSinceReport(parent.reported, childId, messages, ancestorIds) ||
-      (await hasDescendantAtWork(
-        profileRoot,
-        [...ancestorIds, childId],
-        messages,
-        scan,
-        depth + 1,
-      ));
-    if (working && !(await stoppedByNotice(profileRoot, childId, messages, parent.stoppedAt, scan)))
+    const childMessages = await readChildInbox(profileRoot, id, scan);
+    if (
+      childMessages !== undefined &&
+      (await branchAtWork(profileRoot, ancestors, id, childMessages, inbox, scan))
+    )
       return true;
   }
   return false;
@@ -2051,14 +2078,9 @@ async function detachedChildAtWork(
       ? "settled"
       : messages;
   }
-  if (
-    !instructedSinceReport(parent.reported, childId, messages, [rootSessionId]) &&
-    !(await hasDescendantAtWork(profileRoot, [rootSessionId, childId], messages, scan))
-  )
-    return "settled";
-  return (await stoppedByNotice(profileRoot, childId, messages, parent.stoppedAt, scan))
-    ? "settled"
-    : messages;
+  return (await branchAtWork(profileRoot, [rootSessionId], childId, messages, parent, scan))
+    ? messages
+    : "settled";
 }
 
 async function areDetachedChildrenSettled(

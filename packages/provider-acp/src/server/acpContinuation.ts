@@ -176,36 +176,47 @@ export function makeAcpBackgroundSettlementOps(ctx: AcpSessionContext) {
     return false;
   };
 
-  const idleReportedSubagents = Effect.fn("AcpAdapterV2.idleReportedSubagents")(function* (
+  const reconcileSubagents = Effect.fn("AcpAdapterV2.reconcileSubagents")(function* (
     context: ActiveAcpTurn,
+    mode: "wake" | "settlement" = "settlement",
   ) {
-    if (flavor.subagentsOutlivingPrompt === undefined) return;
+    if (flavor.subagentsOutlivingPrompt === undefined || context.interrupted || context.finalized)
+      return;
     const nativeTaskId = (subagent: ActiveAcpSubagent) =>
       subagent.task.nativeTaskRef?.nativeId ?? String(subagent.task.id);
-    const running = [...context.subagents.values()].filter((subagent) =>
-      acpSubagentStatusBlocksTurnSettlement(subagent.task.status),
+    const launches = [...context.subagents.values()].filter(
+      (subagent) =>
+        subagent.task.status === "idle" ||
+        (mode === "settlement" && acpSubagentStatusBlocksTurnSettlement(subagent.task.status)),
     );
-    if (running.length === 0) return;
+    if (launches.length === 0) return;
     const atWork = yield* flavor.subagentsOutlivingPrompt({
       sessionId: context.nativeThreadId,
-      nativeTaskIds: running.map(nativeTaskId),
+      nativeTaskIds: launches.map(nativeTaskId),
     });
-    if (context.finalized) return;
-    for (const subagent of running) {
+    if (context.finalized || context.interrupted) return;
+    for (const subagent of launches) {
+      const id = nativeTaskId(subagent);
+      const active = atWork.includes(id);
+      if (active && subagent.task.status !== "idle") continue;
       if (
-        atWork.includes(nativeTaskId(subagent)) ||
-        !acpSubagentStatusBlocksTurnSettlement(subagent.task.status)
+        !active &&
+        (mode === "wake" || !acpSubagentStatusBlocksTurnSettlement(subagent.task.status))
       )
         continue;
-      yield* ctx.ops.emitSubagent(context, {
-        nativeTaskId: nativeTaskId(subagent),
-        prompt: subagent.task.prompt,
-        title: subagent.task.title,
-        model: subagent.task.model,
-        status: "idle",
-        childSessionId: subagent.childSessionId,
-        result: null,
-      });
+      yield* ctx.ops.emitSubagent(
+        context,
+        {
+          nativeTaskId: id,
+          prompt: subagent.task.prompt,
+          title: subagent.task.title,
+          model: subagent.task.model,
+          status: active ? "running" : "idle",
+          childSessionId: subagent.childSessionId,
+          result: null,
+        },
+        "activity",
+      );
     }
   });
 
@@ -275,7 +286,7 @@ export function makeAcpBackgroundSettlementOps(ctx: AcpSessionContext) {
     });
   return {
     hasDeferredBackgroundWork,
-    idleReportedSubagents,
+    reconcileSubagents,
     hasSurvivingBackgroundWork,
     rearmDeferredFinalize,
     markAwaitingBackgroundHydration,
@@ -284,7 +295,7 @@ export function makeAcpBackgroundSettlementOps(ctx: AcpSessionContext) {
   } satisfies Pick<
     AcpOps,
     | "hasDeferredBackgroundWork"
-    | "idleReportedSubagents"
+    | "reconcileSubagents"
     | "hasSurvivingBackgroundWork"
     | "rearmDeferredFinalize"
     | "markAwaitingBackgroundHydration"
