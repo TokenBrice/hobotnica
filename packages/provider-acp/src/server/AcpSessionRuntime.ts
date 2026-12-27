@@ -381,6 +381,7 @@ interface EnsureActiveAssistantSegmentResult {
 }
 
 interface AcpActivePrompt {
+  readonly sessionId: string;
   readonly fiber: Fiber.Fiber<EffectAcpSchema.PromptResponse, EffectAcpErrors.AcpError>;
   readonly completed: Deferred.Deferred<void>;
   /** Settles once the prompt is queued to the agent, or its call has ended without that. */
@@ -450,7 +451,15 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
   const promptSerializationSemaphore = yield* Semaphore.make(1);
   const sessionLoadSemaphore = yield* Semaphore.make(1);
   const promptDispatchSemaphore = yield* Semaphore.make(1);
-  const activePromptRef = yield* Ref.make<Option.Option<AcpActivePrompt>>(Option.none());
+  // Prompts the agent has not answered. A steer releases its prompt early, but it stays here.
+  const inFlightPrompts = new Set<AcpActivePrompt>();
+  const finishPrompt = (prompt: AcpActivePrompt) =>
+    Effect.suspend(() => {
+      inFlightPrompts.delete(prompt);
+      return Deferred.succeed(prompt.completed, undefined).pipe(Effect.asVoid);
+    });
+  const inFlightPromptsForSession = (sessionId: string) =>
+    [...inFlightPrompts].filter((prompt) => prompt.sessionId === sessionId);
   const assistantUpdatesOpenRef = yield* Ref.make(true);
   const sessionLoadGateRef = yield* Ref.make<Option.Option<SessionLoadGate>>(Option.none());
   // When replay idle makes a loaded session usable first, the agent's real
@@ -819,17 +828,21 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           Option.isSome(gate) &&
           gate.value.active &&
           notification.sessionId === gate.value.sessionId;
+        if (loadingThisSession) {
+          const lastUpdateAtNanos = yield* Clock.monotonicTimeNanos;
+          yield* Ref.update(
+            sessionLoadGateRef,
+            Option.map((current) => ({ ...current, lastUpdateAtNanos })),
+          );
+        }
         if (
           loadingThisSession &&
           sessionUpdateCountsAsLoadReplayActivity(notification, gate.value.sessionId)
         ) {
           const lastActivityAtMillis = yield* Clock.currentTimeMillis;
-          yield* Ref.set(
+          yield* Ref.update(
             sessionLoadGateRef,
-            Option.some({
-              ...gate.value,
-              lastActivityAtMillis,
-            }),
+            Option.map((current) => ({ ...current, lastActivityAtMillis })),
           );
         }
         if (sessionUpdateIsReplay(notification)) {
@@ -1159,6 +1172,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             active: true,
             sessionId: loadPayload.sessionId,
             lastActivityAtMillis: undefined,
+            lastUpdateAtNanos: yield* Clock.monotonicTimeNanos,
             idleGap: sessionLoadReplayIdleGap,
             initializeResult,
           }),
@@ -1172,11 +1186,27 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             status: "started",
           });
 
+          // A long history can replay for longer than the timeout, so it counts from the loading
+          // session's last update, not from the request. A cleared gate stops extending it.
+          const replayWentQuiet = Effect.gen(function* () {
+            let lastUpdateAtNanos = yield* Clock.monotonicTimeNanos;
+            while (true) {
+              const gate = yield* Ref.get(sessionLoadGateRef);
+              if (Option.isSome(gate) && gate.value.sessionId === loadPayload.sessionId) {
+                lastUpdateAtNanos = gate.value.lastUpdateAtNanos;
+              }
+              const quietNanos = (yield* Clock.monotonicTimeNanos) - lastUpdateAtNanos;
+              const remainingNanos = Duration.toNanosUnsafe(sessionLoadTimeout) - quietNanos;
+              if (remainingNanos <= 0n) return Option.none();
+              yield* Effect.sleep(Duration.nanos(remainingNanos));
+            }
+          });
           // Forked so a replay-idle win leaves the request running; the timeout
           // still bounds it and the runtime scope cancels it on shutdown.
-          const responseFiber = yield* acp.agent
-            .loadSession(loadPayload)
-            .pipe(Effect.timeoutOption(sessionLoadTimeout), Effect.forkIn(runtimeScope));
+          const responseFiber = yield* Effect.raceFirst(
+            acp.agent.loadSession(loadPayload).pipe(Effect.map(Option.some)),
+            replayWentQuiet,
+          ).pipe(Effect.forkIn(runtimeScope));
           const awaitResponse = Fiber.join(responseFiber).pipe(
             Effect.map(Option.map((response) => ({ response, provisional: false }))),
           );
@@ -1195,10 +1225,9 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
                 })
               : awaitResponse;
           const loaded = yield* loadOrReplayIdle.pipe(
-            Effect.timeoutOption(sessionLoadTimeout),
             Effect.flatMap((result) =>
               Effect.fromOption(
-                Option.flatten(result),
+                result,
                 () =>
                   new EffectAcpErrors.AcpTransportError({
                     operation: "call-rpc",
@@ -1642,7 +1671,11 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     const acknowledge = yield* Deferred.make<void>();
     yield* notificationSemaphore.withPermit(
       Effect.gen(function* () {
-        if (Option.isNone(yield* Ref.get(activePromptRef))) {
+        const startState = yield* Ref.get(startStateRef);
+        if (
+          startState._tag !== "Started" ||
+          inFlightPromptsForSession(startState.result.sessionId).length === 0
+        ) {
           yield* Ref.set(assistantUpdatesOpenRef, false);
           yield* closeActiveAssistantSegment({ queue: eventQueue, assistantSegmentRef });
         }
@@ -1674,44 +1707,74 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
 
   const cancel = Effect.gen(function* () {
     const started = yield* getStartedState;
-    const activePrompt = yield* Ref.get(activePromptRef);
-    const cancelPayload = {
-      sessionId: started.sessionId,
-      ...(options.cancelMeta === undefined ? {} : { _meta: options.cancelMeta }),
-    } satisfies EffectAcpSchema.CancelNotification;
+    const activePrompts = inFlightPromptsForSession(started.sessionId);
+    const sendCancel = Effect.raceFirst(
+      acp.agent.cancel({
+        sessionId: started.sessionId,
+        ...(options.cancelMeta === undefined ? {} : { _meta: options.cancelMeta }),
+      }),
+      Deferred.await(runtimeClosed).pipe(
+        Effect.andThen(Ref.get(terminationErrorRef)),
+        Effect.flatMap((error) =>
+          Effect.fail(
+            Option.getOrElse(
+              error,
+              () =>
+                new EffectAcpErrors.AcpTransportError({
+                  operation: "call-rpc",
+                  method: "session/cancel",
+                  detail: "The ACP runtime closed before session/cancel completed.",
+                  cause: undefined,
+                }),
+            ),
+          ),
+        ),
+      ),
+    );
+    // An agent drops a cancel that reaches it before the prompt it targets.
+    const promptsQueued = Effect.forEach(activePrompts, awaitPromptQueued, {
+      concurrency: "unbounded",
+      discard: true,
+    });
     if (!waitForPromptOnCancel) {
       if (options.interruptPromptOnCancel === false) {
-        if (Option.isSome(activePrompt)) {
-          yield* awaitPromptQueued(activePrompt.value).pipe(
-            Effect.timeoutOption(options.cancelTimeout ?? defaultCancelTimeout),
-          );
-        }
-        return yield* acp.agent.cancel(cancelPayload);
+        yield* promptsQueued.pipe(
+          Effect.timeoutOption(options.cancelTimeout ?? defaultCancelTimeout),
+        );
+        return yield* sendCancel;
       }
-      if (Option.isSome(activePrompt)) {
-        yield* Fiber.interrupt(activePrompt.value.fiber).pipe(Effect.ignore);
-      }
+      yield* Effect.forEach(
+        activePrompts,
+        (prompt) =>
+          Fiber.interrupt(prompt.fiber).pipe(Effect.ignore, Effect.andThen(finishPrompt(prompt))),
+        { concurrency: "unbounded", discard: true },
+      );
       // Write cancel before a replacement prompt can reach the agent.
-      yield* acp.agent.cancel(cancelPayload).pipe(Effect.ignore);
+      yield* sendCancel.pipe(Effect.ignore);
       return;
     }
 
     const completed = yield* Effect.gen(function* () {
-      if (Option.isNone(activePrompt)) {
-        yield* acp.agent.cancel(cancelPayload);
+      if (activePrompts.length === 0) {
+        yield* sendCancel;
         return Exit.void;
       }
-      // Queue cancel after its prompt, and keep the lane until the native prompt ends.
-      yield* awaitPromptQueued(activePrompt.value);
-      if (activePrompt.value.fiber.pollUnsafe() === undefined) {
-        yield* acp.agent.cancel(cancelPayload);
+      // Queue cancel after its prompts, and keep the lane until the native prompts end.
+      yield* promptsQueued;
+      if (activePrompts.some((prompt) => prompt.fiber.pollUnsafe() === undefined)) {
+        yield* sendCancel;
       }
-      const result = yield* Fiber.await(activePrompt.value.fiber);
-      yield* Deferred.await(activePrompt.value.completed);
+      const results = yield* Effect.forEach(activePrompts, (prompt) =>
+        Fiber.await(prompt.fiber).pipe(
+          Effect.tap(() =>
+            Effect.raceFirst(Deferred.await(prompt.completed), Deferred.await(runtimeClosed)),
+          ),
+        ),
+      );
       if (Option.isNone(yield* Ref.get(terminationErrorRef))) {
         yield* drainEvents;
       }
-      return Exit.asVoid(result);
+      return Exit.asVoid(results.find(Exit.isFailure) ?? Exit.void);
     }).pipe(Effect.timeoutOption(options.cancelTimeout ?? defaultCancelTimeout));
     if (Option.isNone(completed)) {
       const error = new EffectAcpErrors.AcpTransportError({
@@ -1987,8 +2050,13 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
                     );
                   }),
                 ).pipe(Effect.forkIn(runtimeScope));
-                const active = { fiber, completed, queued } satisfies AcpActivePrompt;
-                yield* Ref.set(activePromptRef, Option.some(active));
+                const active = {
+                  sessionId: started.sessionId,
+                  fiber,
+                  completed,
+                  queued,
+                } satisfies AcpActivePrompt;
+                inFlightPrompts.add(active);
                 if (promptOptions?.dispatched) {
                   yield* Deferred.succeed(promptOptions.dispatched, undefined);
                 }
@@ -2014,8 +2082,10 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             (activePrompt, result) =>
               Effect.gen(function* () {
                 if (Exit.isSuccess(result) && result.value._tag === "Released") {
-                  yield* Ref.set(activePromptRef, Option.none());
-                  yield* Deferred.succeed(activePrompt.completed, undefined);
+                  yield* Fiber.await(activePrompt.fiber).pipe(
+                    Effect.andThen(finishPrompt(activePrompt)),
+                    Effect.forkIn(runtimeScope),
+                  );
                   return;
                 }
                 if (
@@ -2032,8 +2102,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
                   );
                 }
                 yield* Fiber.interrupt(activePrompt.fiber).pipe(Effect.ignore);
-                yield* Ref.set(activePromptRef, Option.none());
-                yield* Deferred.succeed(activePrompt.completed, undefined);
+                yield* finishPrompt(activePrompt);
               }),
           ),
         )
@@ -2044,12 +2113,9 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
               : joinPrompt(outcome.fiber),
           ),
         ),
-    // A cancel that waits for its prompt holds the dispatch permit, so a next prompt cannot reach
-    // the agent ahead of it and take the cancel meant for the prompt before.
-    cancel:
-      waitForPromptOnCancel || options.interruptPromptOnCancel === false
-        ? promptDispatchSemaphore.withPermit(cancel)
-        : cancel,
+    // Cancel holds the dispatch permit, so a next prompt cannot reach the agent ahead of it and
+    // take the cancel meant for the prompt before.
+    cancel: promptDispatchSemaphore.withPermit(cancel),
     ...(privateProcess !== undefined && options.ownDetachedProcessGroup === true
       ? { terminateProcessGroup: privateProcess.terminateProcessGroup }
       : {}),

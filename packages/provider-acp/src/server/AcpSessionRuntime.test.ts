@@ -336,6 +336,118 @@ it.effect("retires the child when a native cancellation never finishes", () =>
   }),
 );
 
+it.effect("a cancel waits for a prompt a steer released, not only the newest one", () =>
+  Effect.gen(function* () {
+    const { runtime, outgoing, reply } = yield* openRuntime();
+    const text = (value: string) => ({ prompt: [{ type: "text" as const, text: value }] });
+    const released = yield* Deferred.make<void>();
+    const first = yield* runtime.prompt(text("One"), { released }).pipe(Effect.forkChild);
+    const firstRequest = yield* Queue.take(outgoing);
+    yield* Deferred.succeed(released, undefined);
+    const second = yield* runtime.prompt(text("Two")).pipe(Effect.forkChild);
+    const secondRequest = yield* Queue.take(outgoing);
+    assert.equal(secondRequest.method, "session/prompt");
+
+    const stop = yield* runtime.cancel.pipe(Effect.forkChild({ startImmediately: true }));
+    assert.equal((yield* Queue.take(outgoing)).method, "session/cancel");
+    const third = yield* runtime.prompt(text("Three")).pipe(Effect.forkChild);
+    yield* reply(secondRequest.id!, { stopReason: "cancelled" });
+    assert.equal((yield* Fiber.join(second)).stopReason, "cancelled");
+    assert.isUndefined(stop.pollUnsafe());
+    assert.equal(yield* Queue.size(outgoing), 0, "the next prompt waits for the cancel");
+
+    yield* reply(firstRequest.id!, { stopReason: "cancelled" });
+    assert.equal((yield* Fiber.join(first)).stopReason, "cancelled");
+    yield* Fiber.join(stop);
+    const thirdRequest = yield* Queue.take(outgoing);
+    assert.equal(thirdRequest.method, "session/prompt");
+    yield* reply(thirdRequest.id!, { stopReason: "end_turn" });
+    yield* Fiber.join(third);
+  }),
+);
+
+it.effect("an interrupting cancel reaches the agent before the next prompt", () =>
+  Effect.gen(function* () {
+    const peer = yield* makePeer();
+    const cancelLogged = yield* Deferred.make<void>();
+    const releaseCancel = yield* Deferred.make<void>();
+    const runtime = yield* peer
+      .makeRuntime({
+        cancelBehavior: "interrupt",
+        protocolLogging: {
+          logOutgoing: true,
+          logger: (event) =>
+            event.stage === "raw" && String(event.payload).includes("session/cancel")
+              ? Deferred.succeed(cancelLogged, undefined).pipe(
+                  Effect.andThen(Deferred.await(releaseCancel)),
+                )
+              : Effect.void,
+        },
+      })
+      .pipe(Effect.provide(NodeCrypto.layer));
+    yield* runtime.start();
+    const text = (value: string) => ({ prompt: [{ type: "text" as const, text: value }] });
+    const first = yield* runtime.prompt(text("One")).pipe(Effect.forkChild);
+    assert.equal((yield* Queue.take(peer.outgoing)).method, "session/prompt");
+    const stop = yield* runtime.cancel.pipe(Effect.forkChild);
+    yield* Deferred.await(cancelLogged);
+    assert.equal((yield* Fiber.join(first)).stopReason, "cancelled");
+    const next = yield* runtime
+      .prompt(text("Two"))
+      .pipe(Effect.forkChild({ startImmediately: true }));
+    yield* Deferred.succeed(releaseCancel, undefined);
+    yield* Fiber.join(stop);
+    assert.equal((yield* Queue.take(peer.outgoing)).method, "session/cancel");
+    const request = yield* Queue.take(peer.outgoing);
+    assert.equal(request.method, "session/prompt");
+    yield* peer.reply(request.id!, { stopReason: "end_turn" });
+    yield* Fiber.join(next);
+  }),
+);
+
+it.effect.each([
+  { name: "keeps waiting for session/load while history replays", replays: true },
+  { name: "fails session/load once replay goes quiet", replays: false },
+])("$name", ({ replays }) =>
+  Effect.gen(function* () {
+    const peer = yield* makePeer({}, () => ({ agentCapabilities: { loadSession: true } }));
+    const received = yield* Queue.unbounded<void>();
+    const runtime = yield* peer
+      .makeRuntime({ resumeSessionId: "long" })
+      .pipe(Effect.provide(NodeCrypto.layer));
+    // Registered after the runtime's own handler, so the update already counted.
+    yield* runtime.handleSessionUpdate(() => Queue.offer(received, undefined).pipe(Effect.asVoid));
+    const startup = yield* runtime.start().pipe(Effect.forkChild);
+    const load = yield* Queue.take(peer.outgoing);
+    assert.equal(load.method, "session/load");
+    if (!replays) {
+      yield* TestClock.adjust("89 seconds");
+      assert.isUndefined(startup.pollUnsafe());
+      yield* TestClock.adjust("1 second");
+      const error = yield* Fiber.join(startup).pipe(Effect.flip);
+      assert.include(error.message, "session/load timed out");
+      return;
+    }
+    for (let step = 0; step < 4; step++) {
+      yield* TestClock.adjust("60 seconds");
+      yield* peer.send({
+        method: "session/update",
+        params: {
+          sessionId: "long",
+          update: {
+            sessionUpdate: "user_message_chunk",
+            content: { type: "text", text: "replayed history" },
+          },
+        },
+      });
+      yield* Queue.take(received);
+      assert.isUndefined(startup.pollUnsafe());
+    }
+    yield* peer.reply(load.id!, {});
+    assert.equal((yield* Fiber.join(startup)).sessionId, "long");
+  }),
+);
+
 it.effect(
   "pauses prompt inactivity during a foreground tool and resets it when the tool ends",
   () =>

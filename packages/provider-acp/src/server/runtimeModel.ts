@@ -1588,6 +1588,8 @@ export interface SessionLoadGate {
   readonly active: boolean;
   readonly sessionId: string;
   readonly lastActivityAtMillis: number | undefined;
+  /** Monotonic time of the loading session's last update; the load times out once it goes quiet. */
+  readonly lastUpdateAtNanos: bigint;
   readonly idleGap: Duration.Duration;
   readonly initializeResult: EffectAcpSchema.InitializeResponse;
   readonly candidateConfigOptions?: ReadonlyArray<EffectAcpSchema.SessionConfigOption>;
