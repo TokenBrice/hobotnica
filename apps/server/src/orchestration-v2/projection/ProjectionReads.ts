@@ -6,6 +6,10 @@ import {
   type ThreadId,
   TurnItemId,
 } from "@hobotnica/contracts";
+import {
+  DEFAULT_HANDOFF_TOKEN_CAP,
+  handoffTokenCapConfig,
+} from "@hobotnica/provider-core/server/handoffBudget";
 import * as Effect from "effect/Effect";
 import { readRunLedger } from "../RunLedger.ts";
 import {
@@ -286,16 +290,21 @@ export const makeProjectionReads = (ctx: ProjectionServices) => {
       sql.withTransaction(effect).pipe(Effect.mapError(controlReadError(threadId))),
   );
 
+  const handoffTokenCap = handoffTokenCapConfig.pipe(
+    Effect.orElseSucceed(() => DEFAULT_HANDOFF_TOKEN_CAP),
+  );
+
   const readBoundedHistory = Effect.fnUntraced(function* (
     threadId: ThreadId,
     types: "rendered" | "all",
     runIds: ReadonlyArray<RunId | null> | undefined,
   ) {
+    const tokenCap = yield* handoffTokenCap;
     const items: Array<HandoffHistoryItem> = [];
     yield* visitHistory(
       threadId,
       { types, runIds, leaveUnread: (item) => items.push(item) },
-      (item) => items.push(compactHandoffItem(item)),
+      (item) => items.push(compactHandoffItem(item, tokenCap)),
     );
     return items;
   });
@@ -310,9 +319,10 @@ export const makeProjectionReads = (ctx: ProjectionServices) => {
 
   const getHandoffItems: ProjectionStoreV2Shape["getHandoffItems"] = Effect.fnUntraced(
     function* (threadId, runIds) {
+      const tokenCap = yield* handoffTokenCap;
       const items: Array<OrchestrationV2TurnItem> = [];
       yield* visitHistory(threadId, { types: "all", runIds }, (item) =>
-        items.push(compactHandoffItem(item)),
+        items.push(compactHandoffItem(item, tokenCap)),
       );
       return items;
     },

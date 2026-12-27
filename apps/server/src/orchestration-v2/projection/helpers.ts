@@ -75,10 +75,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
 import { MCP_APP_OUTPUT_KEY } from "@hobotnica/shared/mcpApp";
-import {
-  DEFAULT_HANDOFF_TOKEN_CAP,
-  HANDOFF_COMMAND_OUTPUT_CHARS,
-} from "@hobotnica/provider-core/server/handoffBudget";
+import { HANDOFF_COMMAND_OUTPUT_CHARS } from "@hobotnica/provider-core/server/handoffBudget";
 import { ProjectionStoreReadError, ProjectionStoreV2Error } from "./errors.ts";
 
 export type ProjectionRecoveryKind =
@@ -1109,20 +1106,21 @@ const limitCommandInput = (text: string) =>
         `${text.slice(0, HANDOFF_COMMAND_INPUT_CHARS).replace(/[\uD800-\uDBFF]$/u, "")}\n[truncated]`,
       );
 
-// Handoffs render these texts. One this long never fits whole at the default cap, and the
-// excerpt that replaces it keeps both ends, so only its middle can go early.
-const HANDOFF_SUBAGENT_TEXT_CHARS = DEFAULT_HANDOFF_TOKEN_CAP;
-
-const limitSubagentText = (text: string) => {
-  if (text.length <= HANDOFF_SUBAGENT_TEXT_CHARS) return text;
-  const half = HANDOFF_SUBAGENT_TEXT_CHARS / 2;
+// The budget counts at least one token per character, so a text longer than the token cap never
+// fits whole. The excerpt that replaces it keeps both ends, so only its middle can go early.
+const limitSubagentText = (text: string, tokenCap: number) => {
+  if (text.length <= tokenCap) return text;
+  const half = Math.floor(tokenCap / 2);
   const head = text.slice(0, half).replace(/[\uD800-\uDBFF]$/u, "");
   const tail = text.slice(-half).replace(/^[\uDC00-\uDFFF]/u, "");
   return copyText(`${head}\n[Middle of subagent text omitted.]\n${tail}`);
 };
 
 /** Drops the bodies no handoff or digest renders and shortens the ones they do. */
-export function compactHandoffItem(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
+export function compactHandoffItem(
+  item: OrchestrationV2TurnItem,
+  tokenCap: number,
+): OrchestrationV2TurnItem {
   switch (item.type) {
     case "command_execution": {
       // One extra unit lets limitCommandOutput still see that the output was cut.
@@ -1151,13 +1149,15 @@ export function compactHandoffItem(item: OrchestrationV2TurnItem): Orchestration
     }
     case "reasoning":
       return { ...item, text: "" };
-    case "subagent":
-      return {
-        ...item,
-        prompt: limitSubagentText(item.prompt),
-        result: item.result === null ? null : limitSubagentText(item.result),
-        ...(item.progress === undefined ? {} : { progress: limitSubagentText(item.progress) }),
-      };
+    case "subagent": {
+      // `historicalMessage` renders only the first of result, progress and prompt that is set.
+      const { progress, ...subagent } = item;
+      if (item.result !== null)
+        return { ...subagent, prompt: "", result: limitSubagentText(item.result, tokenCap) };
+      if (progress !== undefined)
+        return { ...subagent, prompt: "", progress: limitSubagentText(progress, tokenCap) };
+      return { ...subagent, prompt: limitSubagentText(item.prompt, tokenCap) };
+    }
     default:
       return item;
   }

@@ -16,6 +16,7 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
 } from "@hobotnica/contracts";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -697,7 +698,7 @@ it.effect("bounds handoff history while summing complete items", () =>
     });
     assert.deepEqual(
       all.find((item) => item.id === shortResult.id),
-      shortResult,
+      { ...shortResult, prompt: "" },
     );
     for (const label of ["result", "progress", "prompt"]) {
       const item = all.find((candidate) => candidate.id === label);
@@ -705,6 +706,21 @@ it.effect("bounds handoff history while summing complete items", () =>
       assert.include(text, `${label} head`);
       assert.include(text, `${label} tail`);
       assert.isBelow(text.length, 17_000);
+      assert.isBelow(JSON.stringify(item).length, 17_000, "only the rendered text is kept");
+    }
+
+    const raised = yield* store
+      .getBoundedHandoffItems(threadId)
+      .pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromUnknown({ HOBOTNICA_CONTEXT_HANDOFF_TOKEN_CAP: 64_000 }),
+        ),
+      );
+    for (const label of ["result", "progress", "prompt"]) {
+      const item = raised.find((candidate) => candidate.id === label);
+      assert.ok(item !== undefined && !("unread" in item));
+      assert.include(historicalMessage(item)!.text, long(label), "a text within the cap is whole");
     }
 
     const bounded = yield* store.getBoundedHandoffItems(threadId);
