@@ -478,6 +478,71 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     expect(loadOlderHistory).toHaveBeenCalledTimes(2);
   });
 
+  it("links notices and thread tool calls to the thread they are about", () => {
+    const threadId = "thread-links";
+    const base = makeUserRow(threadId, "base", 0, "");
+    const row = (id: string, ordinal: number, item: object) =>
+      ({
+        ...base,
+        sourceItemId: id,
+        item: { ...base.item, id, ordinal, ...item },
+      }) as unknown as WireOrchestrationV2ProjectedTurnItem;
+    const launch = (output: unknown, status = "completed") => ({
+      type: "dynamic_tool",
+      toolName: "mcp__hobotnica__hobotnica_thread_launch",
+      title: null,
+      input: {},
+      status,
+      output,
+    });
+    const selectThread = vi.fn();
+    const show = (rows: ReadonlyArray<WireOrchestrationV2ProjectedTurnItem>) =>
+      act(() =>
+        useCockpitStore.setState({
+          synapseNarrativeFocus: false,
+          activeThreadId: threadId,
+          activeThread: {
+            ...createInitialActiveThreadState(),
+            threadId,
+            projection: makeTimelineProjection(threadId, [...rows]),
+          },
+          selectThread,
+        }),
+      );
+    const links = () =>
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>('button[aria-label^="Open thread"]'),
+      );
+    const notice = row("notice", 1, {
+      type: "notification",
+      source: { kind: "delegated_task", taskIds: ["task"], childThreadId: "child" },
+      outcome: "completed",
+      summary: 'Delegated task "Audit" finished',
+    });
+    const running = row("launch", 2, launch(undefined, "running"));
+    show([notice, running]);
+    act(() => root.render(<Timeline threadId={threadId} onOpenImage={vi.fn()} />));
+    expect(links()).toHaveLength(1);
+    const launchRow = container.querySelector('[data-scroll-anchor="thread-links:launch"] button');
+
+    show([notice, row("launch", 2, launch({ threadId: "launched" }))]);
+    expect(container.querySelector('[data-scroll-anchor="thread-links:launch"] button')).toBe(
+      launchRow,
+    );
+    act(() => links().forEach((link) => link.click()));
+    expect(selectThread.mock.calls).toEqual([["child"], ["launched"]]);
+
+    // Opening the row swaps the compact output for the provider's own envelope.
+    const envelope = { content: [{ type: "text", text: '{"threadId":"launched"}' }] };
+    show([row("launch", 2, launch(envelope))]);
+    expect(links()).toHaveLength(1);
+    show([
+      row("self", 2, launch({ threadId })),
+      row("failed", 3, launch({ isError: true, threadId: "launched" })),
+    ]);
+    expect(links()).toHaveLength(0);
+  });
+
   it("offers to show one earlier item in a 601-row timeline", () => {
     const threadId = "thread-live-one-hidden";
     const rows = [

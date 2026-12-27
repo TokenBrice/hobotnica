@@ -167,6 +167,11 @@ function backgroundNotice(summary: string, kind: SourceKind, t: Translator) {
   );
 }
 
+/** The child thread a notice is about, when its source names one. */
+export function noticeThreadId({ source }: Pick<WireOrchestrationV2Notification, "source">) {
+  return "childThreadId" in source ? (source.childThreadId ?? null) : null;
+}
+
 export function displayWorkNotice(item: WireOrchestrationV2Notification, t: Translator) {
   const { source, summary } = item;
   if (t === sourceText) return summary;

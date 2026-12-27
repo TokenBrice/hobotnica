@@ -94,6 +94,7 @@ import {
 } from "./QuoteIntoDraft.tsx";
 import { pickReplyExcerpt, type QuoteTarget } from "./quoteExcerpt.ts";
 import { groupToolRuns, useToolExpansion } from "./toolRowGrouping.ts";
+import { MessageSenderLink, RelatedThreadRow } from "./TimelineSourceThread.tsx";
 
 const DelegationWaveCard = retryableLazy(() =>
   import("./DelegationWaveCard.tsx").then((mod) => ({ default: mod.DelegationWaveCard })),
@@ -353,18 +354,14 @@ const UserMessageRow = memo(function UserMessageRow({
 }) {
   const t = useT("timeline");
   const selectThread = useCockpitStore((state) => state.selectThread);
-  const senderThreadId = item.linkedSender?.threadId ?? item.senderThreadId ?? null;
-  const senderTitleFromStore = useCockpitStore((state) =>
-    senderThreadId ? (state.shell.threadsById[senderThreadId]?.title ?? null) : null,
-  );
-  const senderTitle = item.linkedSender?.title ?? senderTitleFromStore;
 
   const isSteer = item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer";
   const hasProvenanceChips =
     isSteer ||
     Boolean(item.freshContext) ||
     Boolean(item.scheduledTaskId) ||
-    senderThreadId !== null ||
+    item.linkedSender !== undefined ||
+    item.senderThreadId !== undefined ||
     Boolean(item.workflowScript) ||
     item.modelSwitch !== undefined;
   const relativeAge = formatRelativeAge(item.updatedAt);
@@ -508,16 +505,7 @@ const UserMessageRow = memo(function UserMessageRow({
           ) : null}
           {item.freshContext ? <HudTag tone="muted">{t("fresh context")}</HudTag> : null}
           {item.scheduledTaskId ? <HudTag tone="muted">{t("scheduled")}</HudTag> : null}
-          {senderThreadId !== null ? (
-            <button
-              type="button"
-              data-tone="brand"
-              onClick={() => selectThread(senderThreadId)}
-              className="hud-stamp hud-tag"
-            >
-              {senderTitle ? t("from {sender}", { sender: senderTitle }) : t("from thread")}
-            </button>
-          ) : null}
+          <MessageSenderLink message={item} />
           {item.workflowScript ? <HudTag tone="muted">{t("workflow")}</HudTag> : null}
           {item.modelSwitch ? <ModelSwitchTag {...item.modelSwitch} /> : null}
         </div>
@@ -946,23 +934,25 @@ const TimelineRow = memo(function TimelineRow({
         />
       ) : (
         <>
-          <CommandRow
-            threadId={owningThreadId}
-            sourceThreadId={row.sourceThreadId}
-            item={row.item}
-            projectRoot={projectRoot}
-            recoveredFailure={recoveredFailure}
-            onExpandedChange={(expanded) => {
-              setCommandExpanded(expanded);
-              onToolExpansion(anchorKey, expanded);
-            }}
-            subtle={isCompletedCapabilitiesLookup}
-            showRawToolName={showRawDelegationTools}
-            planDeltaLabel={planDeltaLabel}
-            onJumpToPlan={row.item.type === "todo_list" ? onJumpToPlan : undefined}
-            onOpenImage={onOpenImage}
-            onForwardedShortcut={onForwardedShortcut}
-          />
+          <RelatedThreadRow item={row.item}>
+            <CommandRow
+              threadId={owningThreadId}
+              sourceThreadId={row.sourceThreadId}
+              item={row.item}
+              projectRoot={projectRoot}
+              recoveredFailure={recoveredFailure}
+              onExpandedChange={(expanded) => {
+                setCommandExpanded(expanded);
+                onToolExpansion(anchorKey, expanded);
+              }}
+              subtle={isCompletedCapabilitiesLookup}
+              showRawToolName={showRawDelegationTools}
+              planDeltaLabel={planDeltaLabel}
+              onJumpToPlan={row.item.type === "todo_list" ? onJumpToPlan : undefined}
+              onOpenImage={onOpenImage}
+              onForwardedShortcut={onForwardedShortcut}
+            />
+          </RelatedThreadRow>
           {showFailedPreview ? (
             <FailedToolOutputPreview threadId={owningThreadId} item={row.item} />
           ) : null}
@@ -1439,19 +1429,21 @@ const WorkLogGroupRow = memo(function WorkLogGroupRow({
             }
             return (
               <div key={rowKey} data-scroll-anchor={rowKey}>
-                <CommandRow
-                  key={focusedRowKey === rowKey ? `${rowKey}:open` : rowKey}
-                  threadId={owningThreadId}
-                  sourceThreadId={row.sourceThreadId}
-                  item={row.item}
-                  projectRoot={projectRoot}
-                  defaultExpanded={focusedRowKey === rowKey}
-                  recoveredFailure={recoveredFailureKeys.has(rowKey)}
-                  planDeltaLabel={planDeltaLabels[index]}
-                  onJumpToPlan={row.item.type === "todo_list" ? onJumpToPlan : undefined}
-                  onOpenImage={onOpenImage}
-                  onForwardedShortcut={onForwardedShortcut}
-                />
+                <RelatedThreadRow item={row.item}>
+                  <CommandRow
+                    key={focusedRowKey === rowKey ? `${rowKey}:open` : rowKey}
+                    threadId={owningThreadId}
+                    sourceThreadId={row.sourceThreadId}
+                    item={row.item}
+                    projectRoot={projectRoot}
+                    defaultExpanded={focusedRowKey === rowKey}
+                    recoveredFailure={recoveredFailureKeys.has(rowKey)}
+                    planDeltaLabel={planDeltaLabels[index]}
+                    onJumpToPlan={row.item.type === "todo_list" ? onJumpToPlan : undefined}
+                    onOpenImage={onOpenImage}
+                    onForwardedShortcut={onForwardedShortcut}
+                  />
+                </RelatedThreadRow>
               </div>
             );
           })}

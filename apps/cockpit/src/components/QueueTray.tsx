@@ -1,5 +1,8 @@
 import { rootSession } from "../state/chatWorkspace.ts";
-import type { WireChatAttachment } from "@hobotnica/contracts/cockpitWireTypes";
+import type {
+  WireChatAttachment,
+  WireOrchestrationV2UserMessageTurnItem,
+} from "@hobotnica/contracts/cockpitWireTypes";
 import {
   ArrowDown,
   ArrowUp,
@@ -27,7 +30,8 @@ import {
 import { beginDraftSubmission, endDraftSubmission } from "../state/boardFeedbackContext.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { selectActiveRun, selectQueuedRuns } from "../state/threadSync.ts";
-import { displayWorkNotice } from "./workNotice.ts";
+import { MessageSenderLink, OpenThreadLink } from "./TimelineSourceThread.tsx";
+import { displayWorkNotice, noticeThreadId } from "./workNotice.ts";
 
 const COLLAPSED_VISIBLE_QUEUE_COUNT = 2;
 
@@ -281,6 +285,16 @@ export function QueueTray({ threadId }: QueueTrayProps) {
             const noticeLabel = queued.notification
               ? displayWorkNotice(queued.notification, tTimeline)
               : null;
+            const noticeThread = queued.notification ? noticeThreadId(queued.notification) : null;
+            const message =
+              projection.messages.find((entry) => entry.id === run.userMessageId) ??
+              projection.turnItems.find(
+                (entry): entry is WireOrchestrationV2UserMessageTurnItem =>
+                  entry.type === "user_message" && entry.messageId === run.userMessageId,
+              );
+            const fromOtherThread =
+              message?.linkedSender !== undefined ||
+              (message?.senderThreadId !== undefined && message.senderThreadId !== threadId);
             const isBlankText = noticeLabel === null && trimmedText.length === 0;
             const displayText =
               noticeLabel ??
@@ -369,6 +383,13 @@ export function QueueTray({ threadId }: QueueTrayProps) {
                       >
                         {displayText}
                       </span>
+                      {noticeThread !== null ? (
+                        <OpenThreadLink threadId={noticeThread} />
+                      ) : message && fromOtherThread ? (
+                        <span className="flex max-w-[40%] shrink-0">
+                          <MessageSenderLink message={message} />
+                        </span>
+                      ) : null}
                     </div>
 
                     <div className="hud-queue-actions flex shrink-0 items-stretch">

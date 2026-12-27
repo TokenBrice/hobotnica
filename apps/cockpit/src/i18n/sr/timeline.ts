@@ -18,6 +18,7 @@ export default {
   scheduled: "заказано",
   "from {sender}": "из {sender}",
   "from thread": "из нити",
+  "Open thread {title}": "Отвори нит {title}",
   workflow: "ток рада",
   "Copy user message": "Копирај корисничку поруку",
   "Copy assistant response": "Копирај одговор асистента",

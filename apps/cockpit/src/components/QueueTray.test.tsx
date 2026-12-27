@@ -216,6 +216,60 @@ describe("QueueTray", () => {
     );
   });
 
+  it("opens the thread a queued message or notice came from", () => {
+    const queue = makeQueue(["sent", "notice", "typed", "linked"]);
+    const [sent, notice, typed, linked] = queue.messages;
+    const projection = {
+      ...queue,
+      messages: [
+        { ...sent!, createdBy: "agent" as const, senderThreadId: "sender" },
+        {
+          ...notice!,
+          createdBy: "agent" as const,
+          senderThreadId: "sender",
+          notification: {
+            source: { kind: "subagent" as const, childThreadId: "child" },
+            outcome: "completed" as const,
+            summary: 'Subagent "Audit" finished',
+          },
+        },
+        typed!,
+        {
+          ...linked!,
+          createdBy: "agent" as const,
+          linkedSender: { environmentId: "laptop", threadId: "far", title: "Far thread" },
+        },
+      ],
+    };
+    const selectThread = vi.fn();
+    useCockpitStore.setState((state) => ({
+      activeThreadId: "thread-1",
+      activeThread: { ...createInitialActiveThreadState(), threadId: "thread-1", projection },
+      shell: {
+        ...state.shell,
+        threadsById: {
+          sender: { ...projection.thread, id: "sender", title: "Release lead" },
+          child: { ...projection.thread, id: "child", title: "Audit" },
+        } as unknown as typeof state.shell.threadsById,
+      },
+      selectThread,
+    }));
+    act(() => root.render(<QueueTray threadId="thread-1" />));
+    act(() => findButtonByText(container, "Show 2 more queued")!.click());
+
+    const links = Array.from(container.querySelectorAll<HTMLButtonElement>("li button")).filter(
+      (button) => button.title.startsWith("Open thread"),
+    );
+    expect(links.map((link) => [link.textContent, link.title])).toEqual([
+      ["from Release lead", "Open thread Release lead"],
+      ["Open thread", "Open thread Audit"],
+    ]);
+    act(() => links.forEach((link) => link.click()));
+    expect(selectThread.mock.calls).toEqual([["sender"], ["child"]]);
+    // Another environment's thread is named, but this cockpit cannot open it.
+    expect(container.querySelectorAll("li")[3]!.textContent).toContain("from Far thread");
+  });
+
   it("does not send a queued message that left the live queue before the click", async () => {
     const dispatchCommand = renderQueue(["a", "b"]);
     await act(async () => {
