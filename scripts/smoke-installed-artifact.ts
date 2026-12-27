@@ -7,7 +7,10 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTimersPromises from "node:timers/promises";
 import ts from "typescript-legacy";
-import { selectCliRuntimeExternalDependencies } from "./lib/cli-external-packages.ts";
+import {
+  findInlinedExternalPackages,
+  selectCliRuntimeExternalDependencies,
+} from "./lib/cli-external-packages.ts";
 import { readClientSourceMap, verifyClientBundleBudgets } from "./lib/cockpit-budgets.ts";
 import { COCKPIT_ALLOWED_SHARED_SOURCES } from "./lib/cockpitAllowedShared.ts";
 import { deriveRuntimeLockfile } from "./lib/stage-runtime-deps.ts";
@@ -33,80 +36,161 @@ function assertCondition(condition: unknown, message: string): asserts condition
   }
 }
 
+const NODE_MODULE_STUB = "/node-module.d.ts";
+
+/**
+ * Chunks are checked as one program: minified loaders lose their names, reach other chunks through
+ * renamed exports of the bundler runtime, and share short names with unrelated nested bindings.
+ */
+function createChunkProgram(chunks: ReadonlyMap<string, string>): ts.Program {
+  const files = new Map([
+    [NODE_MODULE_STUB, "export declare function createRequire(path: string): unknown;"],
+  ]);
+  for (const [filename, source] of chunks) files.set(`/${filename}`, source);
+  const options: ts.CompilerOptions = {
+    allowJs: true,
+    module: ts.ModuleKind.ESNext,
+    noLib: true,
+    target: ts.ScriptTarget.ESNext,
+    types: [],
+  };
+  return ts.createProgram([...files.keys()], options, {
+    fileExists: (name) => files.has(name),
+    getCanonicalFileName: (name) => name,
+    getCurrentDirectory: () => "/",
+    getDefaultLibFileName: () => "/lib.d.ts",
+    getNewLine: () => "\n",
+    getSourceFile: (name, languageVersion) => {
+      const source = files.get(name);
+      return source === undefined
+        ? undefined
+        : ts.createSourceFile(name, source, languageVersion, true);
+    },
+    readFile: (name) => files.get(name),
+    resolveModuleNameLiterals: (literals, containingFile) =>
+      literals.map(({ text }) => {
+        if (text === "node:module" || text === "module") {
+          return {
+            resolvedModule: { resolvedFileName: NODE_MODULE_STUB, extension: ts.Extension.Dts },
+          };
+        }
+        const resolvedFileName = NodePath.posix.join(NodePath.posix.dirname(containingFile), text);
+        return {
+          resolvedModule:
+            text.startsWith(".") && files.has(resolvedFileName)
+              ? { resolvedFileName, extension: ts.Extension.Mjs }
+              : undefined,
+        };
+      }),
+    useCaseSensitiveFileNames: () => true,
+    writeFile: () => undefined,
+  });
+}
+
 export function verifyExternalImports(
-  filename: string,
-  source: string,
+  chunks: ReadonlyMap<string, string>,
   dependencies: ReadonlySet<string>,
 ): void {
-  const tree = ts.createSourceFile(filename, source, ts.ScriptTarget.ESNext, true);
-  const loaders = new Set(["require", "__require"]);
-  const imports: Array<{ loader: string; specifier: string }> = [];
+  const program = createChunkProgram(chunks);
+  const checker = program.getTypeChecker();
 
-  function record(loader: string, specifier: ts.Node | undefined) {
-    if (specifier && ts.isStringLiteralLike(specifier)) {
-      imports.push({ loader, specifier: specifier.text });
-    }
-  }
+  const declarationOf = (identifier: ts.Identifier): ts.Declaration | undefined => {
+    const symbol = checker.getSymbolAtLocation(identifier);
+    if (!symbol) return undefined;
+    const target = symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
+    return target.valueDeclaration;
+  };
 
   const isCreateRequireFactory = (node: ts.Expression): boolean => {
     const callee = ts.isPropertyAccessExpression(node) ? node.name : node;
-    return ts.isIdentifier(callee) && /^createRequire(?:\$\d+)?$/.test(callee.text);
+    if (!ts.isIdentifier(callee)) return false;
+    if (/^createRequire(?:\$\d+)?$/.test(callee.text)) return true;
+    return callee === node && declarationOf(callee)?.getSourceFile().fileName === NODE_MODULE_STUB;
   };
 
-  function visit(node: ts.Node) {
-    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
-      record("import", node.moduleSpecifier);
-    }
-    if (
-      ts.isVariableDeclaration(node) &&
-      ts.isIdentifier(node.name) &&
-      node.initializer &&
-      ts.isCallExpression(node.initializer) &&
-      isCreateRequireFactory(node.initializer.expression)
-    ) {
-      loaders.add(node.name.text);
-    }
-    if (ts.isCallExpression(node)) {
-      const loader = node.expression;
-      if (loader.kind === ts.SyntaxKind.ImportKeyword) record("import", node.arguments[0]);
-      if (ts.isCallExpression(loader) && isCreateRequireFactory(loader.expression)) {
-        record("require", node.arguments[0]);
-      }
-      if (ts.isIdentifier(loader)) {
-        const arg = node.arguments[0];
-        if (
-          loader.text === "__require" &&
-          arg &&
-          ts.isStringLiteralLike(arg) &&
-          (arg.text === "bufferutil" || arg.text === "utf-8-validate")
-        ) {
-          // ws catches missing native accelerators and falls back to JavaScript.
-          const block = ts.findAncestor(node.parent, ts.isStatement)?.parent;
-          if (
-            block &&
-            ts.isTryStatement(block.parent) &&
-            block === block.parent.tryBlock &&
-            block.parent.catchClause?.block.statements.length === 0
-          )
-            return;
-        }
-        record(loader.text, arg);
-      }
-    }
-    ts.forEachChild(node, visit);
-  }
+  // Rolldown declares its shared loader as `(() => createRequire(import.meta.url))()`.
+  const createsLoader = (node: ts.Expression): boolean => {
+    const call = ts.skipParentheses(node);
+    if (!ts.isCallExpression(call)) return false;
+    const callee = ts.skipParentheses(call.expression);
+    return ts.isArrowFunction(callee) && !ts.isBlock(callee.body)
+      ? createsLoader(callee.body)
+      : isCreateRequireFactory(callee);
+  };
 
-  visit(tree);
-  for (const { loader, specifier } of imports) {
-    if (loader !== "import" && !loaders.has(loader)) continue;
-    if (NodeModule.isBuiltin(specifier) || /^(?:[./#]|[a-z]+:)/i.test(specifier)) continue;
-    const segments = specifier.split("/");
-    const name = segments.slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
+  const isLoader = (node: ts.Expression): boolean => {
+    if (!ts.isIdentifier(node)) return createsLoader(node);
+    if (node.text === "require" || node.text === "__require") return true;
+    const declaration = declarationOf(node);
+    return (
+      declaration !== undefined &&
+      ts.isVariableDeclaration(declaration) &&
+      declaration.initializer !== undefined &&
+      createsLoader(declaration.initializer)
+    );
+  };
+
+  // ws catches missing native accelerators and falls back to JavaScript.
+  const isOptionalAccelerator = (call: ts.CallExpression, specifier: string): boolean => {
+    if (specifier !== "bufferutil" && specifier !== "utf-8-validate") return false;
+    const block = ts.findAncestor(call.parent, ts.isStatement)?.parent;
+    return (
+      block !== undefined &&
+      ts.isTryStatement(block.parent) &&
+      block === block.parent.tryBlock &&
+      block.parent.catchClause?.block.statements.length === 0
+    );
+  };
+
+  function verify(filename: string, specifier: ts.Node | undefined) {
+    if (!specifier || !ts.isStringLiteralLike(specifier)) return;
+    const { text } = specifier;
+    if (NodeModule.isBuiltin(text) || /^(?:[./#]|[a-z]+:)/i.test(text)) return;
+    const name = text
+      .split("/")
+      .slice(0, text.startsWith("@") ? 2 : 1)
+      .join("/");
     assertCondition(
       dependencies.has(name),
-      `${filename} imports unstaged runtime dependency ${specifier}`,
+      `${filename} imports unstaged runtime dependency ${text}`,
     );
   }
+
+  for (const filename of chunks.keys()) {
+    const tree = program.getSourceFile(`/${filename}`);
+    assertCondition(tree, `Could not parse ${filename}`);
+    const visit = (node: ts.Node): void => {
+      if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+        verify(filename, node.moduleSpecifier);
+      }
+      if (ts.isCallExpression(node)) {
+        const [arg] = node.arguments;
+        if (
+          arg &&
+          ts.isStringLiteralLike(arg) &&
+          (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+            (isLoader(node.expression) && !isOptionalAccelerator(node, arg.text)))
+        ) {
+          verify(filename, arg);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(tree);
+  }
+}
+
+/** Inlined native loaders resolve relative to the bundle and break or fall back to slower JS. */
+export function verifyNoInlinedExternals(modulePaths: Iterable<string>): void {
+  const { moduleCount, inlined } = findInlinedExternalPackages(modulePaths);
+  assertCondition(
+    moduleCount > 0,
+    "No source-mapped modules found in dist/*.mjs.map; the inlined-package scan checked nothing",
+  );
+  assertCondition(
+    inlined.length === 0,
+    `Server bundle inlines packages that must stay external: ${inlined.join(", ")}`,
+  );
 }
 
 function stageRuntimeDependencies(stageRoot: string, declared: Readonly<Record<string, string>>) {
@@ -656,13 +740,22 @@ async function main(): Promise<void> {
   try {
     NodeFS.cpSync(serverDistSource, stagedDist, { recursive: true });
     const dependencies = stageRuntimeDependencies(stageRoot, serverPackageJson.dependencies);
-    for (const filename of NodeFS.readdirSync(stagedDist).filter((name) => name.endsWith(".mjs"))) {
-      verifyExternalImports(
-        filename,
-        NodeFS.readFileSync(NodePath.join(stagedDist, filename), "utf8"),
-        dependencies,
-      );
-    }
+    const distFiles = NodeFS.readdirSync(stagedDist);
+    verifyExternalImports(
+      new Map(
+        distFiles
+          .filter((name) => name.endsWith(".mjs"))
+          .map((name) => [name, NodeFS.readFileSync(NodePath.join(stagedDist, name), "utf8")]),
+      ),
+      dependencies,
+    );
+    // Minification drops region comments, so module paths survive only in the source maps.
+    verifyNoInlinedExternals(
+      distFiles
+        .filter((name) => name.endsWith(".mjs.map"))
+        .flatMap((name) => readClientSourceMap(NodePath.join(stagedDist, name)).sources)
+        .filter((source): source is string => typeof source === "string"),
+    );
     NodeFS.mkdirSync(stagedBinDir, { recursive: true });
     NodeFS.mkdirSync(tempHome, { recursive: true });
 

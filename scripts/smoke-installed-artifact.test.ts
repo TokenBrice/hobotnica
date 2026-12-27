@@ -5,6 +5,7 @@ import {
   stopChildProcess,
   verifyExternalImports,
   verifyHttpEndpoint,
+  verifyNoInlinedExternals,
   waitForHttpReady,
 } from "./smoke-installed-artifact.ts";
 
@@ -21,13 +22,49 @@ it("rejects omitted externals even when imports are lazy or use createRequire", 
     const unrelated = 'import("missing")';
   `;
   const deps = new Set(["@scope/runtime", "playwright-core", "undici", "inline-dep"]);
-  expect(() => verifyExternalImports("server.mjs", source, deps)).not.toThrow();
+  const chunks = new Map([["server.mjs", source]]);
+  expect(() => verifyExternalImports(chunks, deps)).not.toThrow();
   for (const missing of deps) {
     const staged = new Set([...deps].filter((name) => name !== missing));
-    expect(() => verifyExternalImports("server.mjs", source, staged)).toThrow(
+    expect(() => verifyExternalImports(chunks, staged)).toThrow(
       `server.mjs imports unstaged runtime dependency ${missing}`,
     );
   }
+});
+
+it("follows minified loader aliases across chunks without flagging shadowed names", () => {
+  const chunks = new Map([
+    [
+      "rolldown-runtime.mjs",
+      'import{createRequire as e}from"node:module";var t=(e,t)=>()=>e(t),s=(()=>e(import.meta.url))();export{s as r,t as n};',
+    ],
+    [
+      "server.mjs",
+      [
+        'import{n as e,r as t}from"./rolldown-runtime.mjs";import{createRequire as r}from"node:module";import*as n from"node:module";',
+        "const i=r(import.meta.url),a=n.createRequire(import.meta.url);",
+        "try{t(`bufferutil`).mask}catch{}",
+        "export const o=()=>[t(`shared-dep`),i(`local-dep`),a(`namespace-dep`),r(import.meta.url)(`inline-dep`)];",
+        "export const c=t=>t(`click`),l=e(i=>i(`event`)),u=e(`not-a-module`);",
+      ].join(""),
+    ],
+  ]);
+  const deps = new Set(["shared-dep", "local-dep", "namespace-dep", "inline-dep"]);
+  expect(() => verifyExternalImports(chunks, deps)).not.toThrow();
+  for (const missing of deps) {
+    const staged = new Set([...deps].filter((name) => name !== missing));
+    expect(() => verifyExternalImports(chunks, staged)).toThrow(
+      `server.mjs imports unstaged runtime dependency ${missing}`,
+    );
+  }
+});
+
+it("rejects inlined externals and a source-map scan that saw no modules", () => {
+  expect(() => verifyNoInlinedExternals(["../src/bin.ts"])).not.toThrow();
+  expect(() => verifyNoInlinedExternals([])).toThrow("No source-mapped modules found");
+  expect(() =>
+    verifyNoInlinedExternals(["../../../node_modules/playwright-core/index.js"]),
+  ).toThrow("must stay external: playwright-core");
 });
 
 it("isolates the staged server and CLI from inherited routing and bootstrap settings", () => {

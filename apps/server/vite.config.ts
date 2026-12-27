@@ -75,7 +75,15 @@ export default mergeConfig(
       entry: ["src/bin.ts", "src/claude-history-worker.ts", "src/process-launcher.ts"],
       outDir: "dist",
       sourcemap: true,
+      // V8 keeps every loaded module's source resident.
+      minify: true,
       clean: true,
+      outputOptions: {
+        // One non-ASCII character makes V8 store a chunk's whole source as UTF-16.
+        charset: "ascii",
+        // outboundHttp.ts compares `constructor.name`.
+        keepNames: true,
+      },
       // jsonc-parser's UMD main requires its own files at runtime, which the bundle cannot follow.
       alias: { "jsonc-parser": "jsonc-parser/lib/esm/main.js" },
       deps: {
