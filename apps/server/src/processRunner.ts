@@ -1,11 +1,14 @@
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import type * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -22,6 +25,8 @@ export interface ProcessRunInput {
   readonly cwd?: string | undefined;
   readonly spawnCwd?: string | undefined;
   readonly timeout?: Duration.Input | undefined;
+  /** Waiting for an earlier poll to finish cleanup counts against this run's timeout. */
+  readonly pollSemaphore?: Semaphore.Semaphore | undefined;
   readonly env?: NodeJS.ProcessEnv | undefined;
   readonly extendEnv?: boolean | undefined;
   readonly stdin?: string | undefined;
@@ -148,6 +153,8 @@ export class ProcessRunner extends Context.Service<
 const DEFAULT_TIMEOUT = "60 seconds";
 // Keep SIGTERM-ignoring helpers from blocking timeouts or graceful shutdown.
 const FORCE_KILL_AFTER = "1 second";
+// Allow for SIGTERM grace and the spawner's wait after SIGKILL.
+const RELEASE_AFTER_TIMEOUT = "3 seconds";
 const DEFAULT_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 
 const collectText = Effect.fnUntraced(function* (input: {
@@ -232,9 +239,24 @@ function finalizeRunProcess<R>(
   const timeout = Duration.fromInputUnsafe(input.timeout ?? DEFAULT_TIMEOUT);
   const timeoutBehavior = input.timeoutBehavior ?? "error";
 
-  return effect.pipe(
-    Effect.scoped,
-    Effect.timeoutOption(timeout),
+  const timed = Effect.uninterruptibleMask((restore) =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.make();
+      const exit = yield* restore(
+        effect.pipe(Scope.provide(scope), Effect.timeoutOption(timeout)),
+      ).pipe(Effect.exit);
+      if (Exit.isSuccess(exit) && Option.isNone(exit.value)) {
+        // A child in uninterruptible sleep can survive SIGKILL and block the spawner's release.
+        const release = yield* Scope.close(scope, exit).pipe(Effect.forkDetach);
+        yield* Fiber.await(release).pipe(Effect.timeoutOption(RELEASE_AFTER_TIMEOUT));
+      } else {
+        yield* Scope.close(scope, exit);
+      }
+      return yield* exit;
+    }),
+  );
+
+  return timed.pipe(
     Effect.flatMap((result) => {
       if (Option.isSome(result)) {
         return Effect.succeed(result.value);
@@ -271,6 +293,8 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
   input: ProcessRunInput,
 ): Effect.fn.Return<ProcessRunOutput, ProcessRunError, Scope.Scope> {
   yield* Effect.annotateCurrentSpan("process.command", commandName(input.command));
+  // Scope finalizers run in reverse order. Hold the permit through detached child cleanup.
+  if (input.pollSemaphore) yield* input.pollSemaphore.takeScoped(1);
   const maxOutputBytes = input.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
   const outputMode = input.outputMode ?? "error";
   const truncatedMarker = input.truncatedMarker ?? "";
@@ -337,9 +361,11 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
                 cause,
               }),
           ),
+          // A child can exit before consuming stdin. Prefer its status and stderr when available.
+          Effect.catch((error) => child.exitCode.pipe(Effect.mapError(() => error))),
         );
 
-  const [stdout, stderr] = yield* Effect.all(
+  const [stdout, stderr, earlyExit] = yield* Effect.all(
     [
       collectText({
         command: input.command,
@@ -370,19 +396,22 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
     { concurrency: "unbounded" },
   );
 
-  const exitCode = yield* child.exitCode.pipe(
-    Effect.mapError(
-      (cause) =>
-        new ProcessReadError({
-          command: input.command,
-          argumentCount: input.args.length,
-          cwd: input.cwd,
-          spawnCwd: input.spawnCwd,
-          stream: "exitCode",
-          cause,
-        }),
-    ),
-  );
+  const exitCode =
+    typeof earlyExit === "number"
+      ? earlyExit
+      : yield* child.exitCode.pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProcessReadError({
+                command: input.command,
+                argumentCount: input.args.length,
+                cwd: input.cwd,
+                spawnCwd: input.spawnCwd,
+                stream: "exitCode",
+                cause,
+              }),
+          ),
+        );
 
   return {
     stdout: stdout.text,

@@ -14,6 +14,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as PlatformError from "effect/PlatformError";
+import * as Semaphore from "effect/Semaphore";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -42,7 +43,7 @@ function makeHandle(input: {
   readonly stderr?: string | Stream.Stream<Uint8Array>;
   readonly code?: number;
   readonly stdin?: ChildProcessSpawner.ChildProcessHandle["stdin"];
-  readonly exitCode?: Effect.Effect<ChildProcessSpawner.ExitCode>;
+  readonly exitCode?: Effect.Effect<ChildProcessSpawner.ExitCode, PlatformError.PlatformError>;
 }) {
   return ChildProcessSpawner.makeHandle({
     pid: ChildProcessSpawner.ProcessId(1),
@@ -303,6 +304,89 @@ describe("runProcess", () => {
       expect(result.code).toBe(0);
     }),
   );
+
+  it.effect.each([true, false])(
+    "handles a broken stdin pipe with exit code available: %s",
+    (available) =>
+      Effect.gen(function* () {
+        const brokenPipe = PlatformError.systemError({
+          _tag: "Unknown",
+          module: "Stream",
+          method: "write",
+        });
+        const spawner = makeSpawner(() =>
+          Effect.succeed(
+            makeHandle({
+              stdin: Sink.fail(brokenPipe),
+              stderr: "invalid arguments\n",
+              exitCode: available
+                ? Effect.succeed(ChildProcessSpawner.ExitCode(3))
+                : Effect.fail(
+                    PlatformError.systemError({
+                      _tag: "Unknown",
+                      module: "ChildProcess",
+                      method: "exitCode",
+                    }),
+                  ),
+            }),
+          ),
+        );
+        const stdin = "x".repeat(256 * 1024);
+        const run = runWith(spawner)({ command: "fake", args: [], stdin });
+        if (available) {
+          expect(yield* run).toMatchObject({ code: 3, stderr: "invalid arguments\n" });
+        } else {
+          expect(yield* Effect.flip(run)).toMatchObject({
+            _tag: "ProcessStdinError",
+            cause: brokenPipe,
+            stdinBytes: stdin.length,
+          });
+        }
+      }),
+  );
+
+  it.effect("bounds timeout cleanup while holding the poll permit until the child exits", () =>
+    Effect.gen(function* () {
+      const closing = yield* Deferred.make<void>();
+      const exited = yield* Deferred.make<void>();
+      let spawns = 0;
+      const spawner = ChildProcessSpawner.make(() =>
+        Effect.suspend(() => {
+          spawns++;
+          if (spawns > 1) return Effect.succeed(makeHandle({}));
+          return Effect.acquireRelease(Effect.succeed(makeHandle({ exitCode: Effect.never })), () =>
+            Deferred.succeed(closing, undefined).pipe(Effect.andThen(Deferred.await(exited))),
+          );
+        }),
+      );
+      const run = runWith(spawner);
+      const poll = {
+        command: "ps",
+        args: [],
+        timeout: "1 second",
+        pollSemaphore: yield* Semaphore.make(1),
+      } satisfies ProcessRunner.ProcessRunInput;
+      yield* Effect.gen(function* () {
+        const pending = yield* run(poll).pipe(Effect.flip, Effect.forkChild);
+        yield* TestClock.adjust("1 second");
+        yield* Deferred.await(closing);
+        yield* TestClock.adjust(2999);
+        expect(pending.pollUnsafe()).toBeUndefined();
+        yield* TestClock.adjust(1);
+        const exit = pending.pollUnsafe();
+        expect(exit && Exit.isSuccess(exit) ? exit.value._tag : exit).toBe("ProcessTimeoutError");
+
+        const retry = yield* run({ ...poll, timeoutBehavior: "timedOutResult" }).pipe(
+          Effect.forkChild,
+        );
+        yield* TestClock.adjust("1 second");
+        expect((yield* Fiber.join(retry)).timedOut).toBe(true);
+        expect(spawns).toBe(1);
+      }).pipe(Effect.ensuring(Deferred.succeed(exited, undefined)));
+      expect((yield* run(poll)).timedOut).toBe(false);
+      expect(spawns).toBe(2);
+    }),
+  );
 });
 
 // The server's spawner stack, as server.ts builds it.
@@ -435,17 +519,19 @@ describe("ProcessRunner.layer", () => {
   );
 
   it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
-    "runs in the server's working directory and fails stdin a command never reads",
+    "runs in the server's working directory and retains diagnostics when a child ignores stdin",
     () =>
       Effect.gen(function* () {
         const runner = yield* ProcessRunner.ProcessRunner;
         const result = yield* runner.run({ command: "pwd", args: [] });
-        const error = yield* runner
-          .run({ command: "true", args: [], stdin: "x".repeat(16 * 1024 * 1024) })
-          .pipe(Effect.flip);
+        const earlyExit = yield* runner.run({
+          command: "sh",
+          args: ["-c", "echo boom >&2; exit 3"],
+          stdin: "x".repeat(256 * 1024),
+        });
 
         expect(result.stdout.trim()).toBe(process.cwd());
-        expect(error._tag).toBe("ProcessStdinError");
+        expect(earlyExit).toMatchObject({ code: 3, stderr: "boom\n" });
       }).pipe(Effect.provide(layerLaunched.pipe(Layer.provide(NodeServices.layer)))),
   );
 
