@@ -145,7 +145,6 @@ export function makeAcpTurnFinalizeOps(ctx: AcpSessionContext) {
       Effect.gen(function* () {
         yield* Ref.update(continuationGeneration, (value) => value + 1);
         yield* Ref.set(stoppedRunQuarantine, true);
-        yield* Ref.set(interruptedToolCallIds, null);
         yield* Ref.set(wakeBuffer, []);
         yield* Ref.set(wakeReports, noWakeReports);
         yield* Ref.set(continuationRequested, false);
@@ -247,13 +246,12 @@ export function makeAcpTurnFinalizeOps(ctx: AcpSessionContext) {
       });
       if (
         context.interrupted &&
-        !directStopQuarantine &&
         options?.keepsBackgroundWork !== true &&
-        ctx.cell.postSettleContinuationEnabled &&
         ctx.cell.rootForegroundWork === undefined
       ) {
         // Ended tools count too: an agent can report the same end before and after its prompt returns.
-        const ids = new Set<string>();
+        const tracked = yield* Ref.get(interruptedToolCallIds);
+        const ids = new Set(tracked?.sessionId === context.nativeThreadId ? tracked.ids : []);
         for (const tool of context.tools.values()) {
           if (ctx.ops.extractSubagentUpdate(tool) === undefined) ids.add(tool.toolCallId);
         }

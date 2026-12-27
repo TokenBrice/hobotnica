@@ -18,6 +18,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import { AcpRequestError } from "effect-acp/errors";
 import {
   ACP_TEST_DRIVER,
   bundledMockAgentPath,
@@ -43,7 +44,7 @@ const open = Effect.fnUntraced(function* (input: {
   readonly onPrompt?: (
     ordinal: number,
     extension: AcpAdapterV2ExtensionContext,
-  ) => Effect.Effect<StopReason>;
+  ) => Effect.Effect<StopReason, AcpRequestError>;
   readonly afterPromptWireSettled?: () => Effect.Effect<void>;
 }) {
   const instanceId = ProviderInstanceId.make("acp-test-instruction-delivery");
@@ -229,7 +230,7 @@ describe("AcpAdapterV2 instruction delivery", () => {
 
   /** The agent goes idle, which settles the turn, before it answers `session/prompt`. */
   const settleBefore =
-    (replies: ReadonlyArray<Deferred.Deferred<StopReason>>) =>
+    <E extends AcpRequestError = never>(replies: ReadonlyArray<Deferred.Deferred<StopReason, E>>) =>
     (ordinal: number, extension: AcpAdapterV2ExtensionContext) =>
       Effect.gen(function* () {
         const reply = replies[ordinal - 1];
@@ -273,6 +274,46 @@ describe("AcpAdapterV2 instruction delivery", () => {
       yield* acp.untilSessionReport;
       assert.isUndefined(acp.delivered());
       assert.include(yield* acp.turn(2, "two"), INSTRUCTIONS);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("resends instructions after a reopen when a settled turn's prompt call fails", () =>
+    Effect.gen(function* () {
+      const stored = yield* Effect.gen(function* () {
+        const reply = yield* Deferred.make<StopReason, AcpRequestError>();
+        const acp = yield* open({ onPrompt: settleBefore([reply]) });
+        yield* acp.turn(1, "one");
+        assert.isDefined(acp.delivered());
+
+        yield* Deferred.fail(reply, AcpRequestError.internalError("Prompt rejected"));
+        yield* acp.untilSessionReport;
+        assert.isUndefined(acp.delivered());
+        return acp.current();
+      }).pipe(Effect.scoped);
+
+      const reopened = yield* open({ stored });
+      const resent = yield* reopened.turn(2, "two");
+      assert.include(resent, INSTRUCTIONS);
+      assert.include(resent, RUNTIME_INFO);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("a late prompt failure keeps a newer turn's delivered instructions", () =>
+    Effect.gen(function* () {
+      const reply = yield* Deferred.make<StopReason, AcpRequestError>();
+      const acp = yield* open({ onPrompt: settleBefore([reply]) });
+      assert.include(yield* acp.turn(1, "one"), DEFAULT_MODE);
+      assert.include(yield* acp.turn(2, "two", "plan"), PLAN_MODE);
+      const record = acp.delivered();
+      assert.isDefined(record?.instructions);
+
+      yield* Deferred.fail(reply, AcpRequestError.internalError("Prompt rejected"));
+      yield* acp.untilSessionReport;
+      // The plan block belongs to turn 2; only the runtime notes turn 1 carried are resent.
+      const third = yield* acp.turn(3, "three", "plan");
+      assert.notInclude(third, PLAN_MODE);
+      assert.include(third, RUNTIME_INFO);
+      assert.deepEqual(acp.delivered(), record);
     }).pipe(Effect.provide(layerTest)),
   );
 });

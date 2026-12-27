@@ -2355,6 +2355,69 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 
+  it.effect("keeps the retry budget armed while only subagent frames arrive", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarnessWithOptions({
+        close: (sdkMessages) => Queue.shutdown(sdkMessages),
+      });
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-claude-retry-budget-subagent"),
+          text: "Summarize the repo.",
+          attachments: [],
+        }),
+      );
+      yield* harness.offerAndWait(apiRetryFrame("root-retry"));
+      yield* TestClock.adjust("5 minutes");
+      yield* harness.offerAndWait(
+        usageStreamFrame({ type: "message_start", message: { id: "child-message" } }, "child-tool"),
+      );
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "assistant",
+          message: {
+            model: "claude-sonnet-5-6",
+            id: "child-message",
+            type: "message",
+            role: "assistant",
+            content: [{ type: "text", text: "Still reading." }],
+            stop_reason: null,
+            stop_sequence: null,
+            usage: {
+              input_tokens: 1,
+              output_tokens: 1,
+              cache_creation_input_tokens: 0,
+              cache_read_input_tokens: 0,
+            },
+          },
+          parent_tool_use_id: "child-tool",
+          uuid: "child-assistant",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      const retryStatuses = harness.events.flatMap((event) =>
+        event.type === "turn_item.updated" &&
+        event.turnItem.type === "error" &&
+        event.turnItem.retry !== undefined
+          ? [event.turnItem.status]
+          : [],
+      );
+      assert.deepEqual(retryStatuses, ["running"]);
+      assert.lengthOf(harness.terminalEvents(), 0);
+
+      // The budget still counts from the root's last attempt.
+      yield* TestClock.adjust("5 minutes");
+      const terminal = yield* Queue.take(harness.terminalReceipts);
+      assert.equal(terminal.status, "failed");
+      if (terminal.status !== "failed") return;
+      assert.equal(terminal.failure.code, "api_error_503");
+      assert.equal(terminal.retry?.attempt, 1);
+    }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+
   it.effect("keeps a turn whose API retries keep arriving past the retry budget", () =>
     Effect.gen(function* () {
       const harness = yield* makeWakeHarnessWithOptions({

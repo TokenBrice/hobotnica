@@ -827,7 +827,8 @@ export function makeClaudeFrames(ctx: ClaudeSessionContext) {
     }
 
     if (message.type === "assistant" && input.replayed !== true) {
-      if (message.message.model !== "<synthetic>") {
+      // A subagent's frames say nothing about the root request that is retrying.
+      if (message.parent_tool_use_id == null && message.message.model !== "<synthetic>") {
         const now = yield* DateTime.now;
         yield* ctx.ops.completeProviderRetry(context, now);
       }
@@ -1797,6 +1798,7 @@ export function makeClaudeFrames(ctx: ClaudeSessionContext) {
       context !== null &&
       liveQuery?.query === input.query &&
       message.type === "stream_event" &&
+      message.parent_tool_use_id == null &&
       message.event.type === "message_start"
     ) {
       yield* ctx.ops.completeProviderRetry(context, yield* DateTime.now);

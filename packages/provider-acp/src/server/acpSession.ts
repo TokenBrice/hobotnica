@@ -961,7 +961,8 @@ function* allocateAcpSessionState(
   const continuationClosed = yield* Ref.make(false);
   // Quarantine stopped-run events so they cannot wake or attach to later runs.
   const stoppedRunQuarantine = yield* Ref.make(false);
-  // Tools of a turn that a steering restart ended; their late or repeated end must not wake the thread.
+  // Tools of interrupted turns, kept for the whole native session: their late or repeated end must
+  // neither wake the thread nor project into a later run.
   const interruptedToolCallIds = yield* Ref.make<{
     readonly sessionId: string;
     readonly ids: ReadonlySet<string>;

@@ -187,7 +187,6 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
     deliveredAppContext,
     carryoverSubagents,
     stoppedRunQuarantine,
-    interruptedToolCallIds,
     providerThreadByNativeSessionId,
     runtimeCallbackPermit,
     runtimeCallbackGeneration,
@@ -435,18 +434,22 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
             settle.generation,
             Effect.gen(function* () {
               rollbackOfferedAppContext();
-              if (context.finalized || superseded()) return;
               const error = Cause.findError(cause);
+              // An agent that answered with an error may still finish tools it started,
+              // never pending ones; any other failure means its process or pipe is gone.
+              const agentAnswered =
+                Result.isSuccess(error) && error.success._tag === "AcpRequestError";
+              // An idle report can settle the turn, and count its instructions as read, first.
+              if (agentAnswered && settle.promptParts !== null) {
+                yield* ctx.ops.rejectOpeningInstructions(context);
+              }
+              if (context.finalized || superseded()) return;
               const interrupted = context.interrupted;
               const failure = Cause.squash(cause);
               // A resumed prompt stands in for an outcome failure, which always restarts.
               if (!interrupted && context.outcomeResumed) {
                 yield* Ref.set(runtimeRestartRequired, true);
               }
-              // An agent that answered with an error may still finish tools it started,
-              // never pending ones; any other failure means its process or pipe is gone.
-              const agentAnswered =
-                Result.isSuccess(error) && error.success._tag === "AcpRequestError";
               // Some agents reuse the auth-required code for busy refusals.
               const busyFailure =
                 Result.isSuccess(error) && isBusyPromptError(error.success)
@@ -729,7 +732,6 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
       }
       yield* Ref.set(activeTurn, context);
       yield* Ref.set(stoppedRunQuarantine, false);
-      yield* Ref.set(interruptedToolCallIds, null);
       const runningTurn = ctx.ops.providerTurnPayload(context, "running", null);
       yield* ctx.ops.emitProviderEvent({
         type: "provider_turn.updated",

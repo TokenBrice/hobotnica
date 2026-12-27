@@ -1259,6 +1259,142 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect.each([
+    { stop: "a steering restart", requestRuntimeRestart: false, wakes: true },
+    { stop: "a direct Stop", requestRuntimeRestart: true, wakes: true },
+    { stop: "a steering restart without idle wakes", requestRuntimeRestart: false, wakes: false },
+  ])(
+    "keeps late tool ends of runs interrupted by $stop out of later runs",
+    ({ requestRuntimeRestart, wakes }) =>
+      Effect.gen(function* () {
+        type Runtime = AcpSessionRuntime.AcpSessionRuntime["Service"];
+        const instanceId = ProviderInstanceId.make("acp-test");
+        const cancels = yield* Queue.unbounded<void>();
+        const toolsStarted = yield* Queue.unbounded<void>();
+        const offers = yield* Queue.unbounded<string>();
+        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+        let sessionUpdate: Parameters<Runtime["handleSessionUpdate"]>[0] | undefined;
+        let promptOrdinal = 0;
+        const tool = (
+          sessionUpdateType: "tool_call" | "tool_call_update",
+          toolCallId: string,
+          status: "in_progress" | "completed" | "failed",
+        ) =>
+          Effect.suspend(() =>
+            sessionUpdate!({
+              sessionId: "mock-session-1",
+              update: { sessionUpdate: sessionUpdateType, toolCallId, title: toolCallId, status },
+            }),
+          );
+        const adapter = yield* makeAcpAdapterV2({
+          instanceId,
+          flavor: {
+            driver: ACP_TEST_DRIVER,
+            capabilities: AcpProviderCapabilitiesV2,
+            enablePostSettleContinuation: wakes,
+            makeRuntime: makeMockRuntime({
+              childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
+              mockAgentPath: yield* bundledMockAgentPath,
+              wrapRuntime: (runtime) => ({
+                ...runtime,
+                handleSessionUpdate: (next) =>
+                  Effect.sync(() => {
+                    sessionUpdate = next;
+                  }).pipe(Effect.andThen(runtime.handleSessionUpdate(next))),
+                cancel: Queue.offer(cancels, undefined).pipe(Effect.asVoid),
+                prompt: (_payload, promptOptions) =>
+                  Effect.gen(function* () {
+                    promptOrdinal += 1;
+                    if (promptOptions?.dispatched) {
+                      yield* Deferred.succeed(promptOptions.dispatched, undefined);
+                    }
+                    if (promptOrdinal <= 2) {
+                      yield* tool("tool_call", `run-${promptOrdinal}-a`, "in_progress");
+                      yield* tool("tool_call", `run-${promptOrdinal}-b`, "in_progress");
+                      yield* Queue.offer(toolsStarted, undefined);
+                      yield* Queue.take(cancels);
+                      return { stopReason: "cancelled" as const };
+                    }
+                    // The ends of both interrupted runs' tools arrive while this run is active.
+                    yield* tool("tool_call_update", "run-1-a", "completed");
+                    yield* tool("tool_call_update", "run-2-a", "failed");
+                    yield* tool("tool_call", "own", "in_progress");
+                    yield* tool("tool_call_update", "own", "completed");
+                    // A fresh start reuses the id for a new tool.
+                    yield* tool("tool_call", "run-1-a", "in_progress");
+                    yield* tool("tool_call_update", "run-1-a", "completed");
+                    return { stopReason: "end_turn" as const };
+                  }),
+              }),
+            }),
+          },
+          selfInvocation: yield* resolveSelfInvocation(),
+          continuationRequests: {
+            offer: (request) => Queue.offer(offers, String(request.threadId)).pipe(Effect.asVoid),
+          },
+        });
+        const threadId = ThreadId.make("thread-acp-late-tools-next-run");
+        const { runtime, providerThread, runtimePolicy } = yield* openAcpTestSession(adapter, {
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-acp-late-tools-next-run"),
+          events,
+        });
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const startTurn = Effect.fnUntraced(function* (ordinal: number) {
+          const turn = makeTurnInput({
+            threadId,
+            providerThread,
+            instanceId,
+            runtimePolicy,
+            now: yield* DateTime.now,
+            ordinal,
+          });
+          yield* runtime.startTurn(turn);
+          return turn;
+        });
+        /** Tool titles and statuses the events up to the next terminal projected, in order. */
+        const toolsUntilTerminal = Effect.gen(function* () {
+          const tools: Array<string> = [];
+          while (true) {
+            const event = yield* Queue.take(events);
+            if (event.type === "turn.terminal") return tools;
+            if (event.type === "turn_item.updated" && event.turnItem.nativeItemRef !== null)
+              tools.push(`${event.turnItem.title}:${event.turnItem.status}`);
+          }
+        });
+
+        for (const ordinal of [1, 2]) {
+          yield* startTurn(ordinal);
+          yield* Queue.take(toolsStarted);
+          yield* runtime.interruptTurn({
+            providerThread,
+            providerTurnId: idAllocator.derive.providerTurn({
+              driver: ACP_TEST_DRIVER,
+              nativeTurnId: acpScopedNativeId(instanceId, `mock-session-1:turn:${ordinal}`),
+            }),
+            requestRuntimeRestart,
+          });
+          yield* toolsUntilTerminal;
+        }
+
+        yield* startTurn(3);
+        assert.deepEqual(yield* toolsUntilTerminal, [
+          "own:running",
+          "own:completed",
+          "run-1-a:running",
+          "run-1-a:completed",
+        ]);
+
+        yield* tool("tool_call_update", "run-1-b", "completed");
+        yield* tool("tool_call_update", "run-2-a", "failed");
+        yield* tool("tool_call_update", "run-2-b", "completed");
+        assert.equal(yield* Queue.size(offers), 0, "interrupted tools must not wake the thread");
+        yield* tool("tool_call", "run-2-b", "in_progress");
+        yield* tool("tool_call_update", "run-2-b", "completed");
+        assert.equal(yield* Queue.size(offers), wakes ? 1 : 0);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.live("direct Stop quarantine drops late background task mutations from the stopped run", () =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;

@@ -991,6 +991,23 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
     }
   });
 
+  // Closing the scope interrupts the reader and writer without a termination, so callers in an
+  // outer scope would wait forever. Registered before both fibers, so it runs after they stop.
+  yield* Effect.addFinalizer(() =>
+    Ref.getAndSet(terminationHandled, true).pipe(
+      Effect.flatMap((handled) => {
+        if (handled) return Effect.void;
+        const error = new AcpError.AcpTransportError({
+          detail: "The ACP connection was closed",
+          cause: "Connection scope closed",
+        });
+        return Deferred.fail(terminationFailure, error).pipe(
+          Effect.andThen(failAllExtPending(error)),
+        );
+      }),
+    ),
+  );
+
   // A descendant can inherit stdout. Keep reading final replies briefly after the agent exits.
   const input =
     exitStatus === undefined

@@ -1914,6 +1914,33 @@ it.layer(NodeServices.layer)("effect-acp protocol", (it) => {
     }),
   );
 
+  it.effect("fails pending and later requests when the connection scope closes before EOF", () =>
+    Effect.gen(function* () {
+      const { stdio, output } = yield* makeInMemoryStdio();
+      const terminations = yield* Queue.unbounded<AcpError.AcpError>();
+      const connection = yield* Scope.make();
+      const transport = yield* AcpProtocol.makeAcpPatchedProtocol({
+        stdio,
+        serverRequestMethods: new Set(),
+        onTermination: (error) => Queue.offer(terminations, error).pipe(Effect.asVoid),
+      }).pipe(Scope.provide(connection));
+      const pending = yield* transport
+        .request("x/test", {})
+        .pipe(Effect.asVoid, Effect.flip, Effect.forkScoped);
+      yield* Queue.take(output);
+
+      yield* Scope.close(connection, Exit.void);
+
+      const error = yield* Fiber.join(pending);
+      assert.instanceOf(error, AcpError.AcpTransportError);
+      assert.include(error.message, "The ACP connection was closed");
+      const later = yield* transport.request("x/later", {}).pipe(Effect.asVoid, Effect.flip);
+      assert.strictEqual(later, error);
+      // The owner closed the connection, so nothing reports a lost transport.
+      assert.equal(yield* Queue.size(terminations), 0);
+    }),
+  );
+
   it.effect("fails pending requests when the connection closes while its end is classified", () =>
     Effect.gen(function* () {
       const { stdio, input, output } = yield* makeInMemoryStdio();

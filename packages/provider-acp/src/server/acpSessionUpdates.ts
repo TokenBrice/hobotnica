@@ -56,7 +56,7 @@ export function makeAcpSessionUpdateOps(ctx: AcpSessionContext) {
     advertisedCommandNames,
   } = ctx.state;
 
-  const suppressInterruptedToolWake = Effect.fnUntraced(function* (
+  const isInterruptedToolUpdate = Effect.fnUntraced(function* (
     notification: EffectAcpSchema.SessionNotification,
   ) {
     const update = notification.update;
@@ -76,6 +76,8 @@ export function makeAcpSessionUpdateOps(ctx: AcpSessionContext) {
       update.sessionUpdate === "tool_call" &&
       !acpPostSettleContinuationOfferEvidence(notification, flavor)
     ) {
+      // A stopped run's own tail is not a reuse; its end can still arrive in the next run.
+      if (yield* Ref.get(stoppedRunQuarantine)) return false;
       const ids = new Set(tracked.ids);
       ids.delete(update.toolCallId);
       yield* Ref.set(interruptedToolCallIds, { ...tracked, ids });
@@ -92,6 +94,13 @@ export function makeAcpSessionUpdateOps(ctx: AcpSessionContext) {
     yield* ctx.ops.projectExtractedContextUsage(notification, true);
     if (yield* ctx.ops.projectAgentTerminalUpdate(notification, context)) return;
     if (yield* ctx.ops.projectDetachedBackgroundCommand(notification, context)) return;
+    if (
+      (yield* isInterruptedToolUpdate(notification)) &&
+      // Without idle wakes, an idle session only records the update in its history.
+      (context !== null || ctx.cell.postSettleContinuationEnabled)
+    ) {
+      return;
+    }
     if (flavor.replyEndsWithUsageUpdate === true) {
       if (context === null) {
         // A reply can end before its continuation run starts; replay its end with its output.
@@ -177,7 +186,6 @@ export function makeAcpSessionUpdateOps(ctx: AcpSessionContext) {
       if (yield* Ref.get(stoppedRunQuarantine)) {
         return;
       }
-      if (yield* suppressInterruptedToolWake(notification)) return;
       const bufferOutcome = yield* ctx.ops.bufferPostSettleWake(notification);
       // Completed roots retain subscribers and can project terminals now; interrupted roots may lack runId ownership.
       const carryover = yield* Ref.get(carryoverSubagents);

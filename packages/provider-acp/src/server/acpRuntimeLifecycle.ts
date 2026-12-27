@@ -455,6 +455,7 @@ export function makeAcpRuntimeLifecycleOps(ctx: AcpSessionContext) {
     yield* ctx.ops.resetPublishedCatalogKey;
     yield* Ref.set(activeSelection, null);
     yield* Ref.set(activeInteractionMode, null);
+    yield* Ref.set(interruptedToolCallIds, null);
     // A failed prompt may have been dropped, so the fresh runtime sends T3's notes again.
     yield* Ref.set(deliveredInstructions, new Map());
     yield* Ref.set(deliveredAppContext, new Map());
