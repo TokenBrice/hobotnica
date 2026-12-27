@@ -2097,6 +2097,48 @@ describe("Timeline scroll discipline, memoization, and fork sourceThreadId routi
     expect(currentScrollTop).toBe(120 + (1550 - 1000));
   });
 
+  it("quotes a diff hunk of an expanded file change into this thread's draft", async () => {
+    await Promise.all([import("./CommandRowExpanded.tsx"), import("./UnifiedDiffView.tsx")]);
+    const threadId = "thread-quote-hunk";
+    const user = makeUserRow(threadId, "change-1", 1, "");
+    const change = {
+      ...user,
+      item: {
+        ...user.item,
+        type: "file_change" as const,
+        fileName: "/repo/notes.txt",
+        additions: 1,
+        deletions: 0,
+        diffStr: "@@ -7,1 +7,2 @@\n keep\n+added",
+      },
+    } as unknown as WireOrchestrationV2ProjectedTurnItem;
+    useCockpitStore.setState({
+      synapseNarrativeFocus: false,
+      draftsByThreadId: {},
+      activeThreadId: threadId,
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        projection: makeTimelineProjection(threadId, [change]),
+      },
+    });
+    const onQuoteTarget = vi.fn();
+    act(() =>
+      root.render(
+        <Timeline threadId={threadId} onOpenImage={vi.fn()} onQuoteTarget={onQuoteTarget} />,
+      ),
+    );
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>("[data-scroll-anchor] button")!.click();
+      await flushMicrotasks();
+    });
+    act(() => container.querySelector<HTMLButtonElement>("[data-quote-in-reply]")!.click());
+
+    const draft = useCockpitStore.getState().draftsByThreadId[threadId]!.text;
+    expect(draft).toContain("notes.txt:7-8`\n>\n> ```diff\n>  keep\n> +added\n> ```");
+    expect(onQuoteTarget).toHaveBeenCalledExactlyOnceWith(threadId);
+  });
+
   it("renders lazy UnifiedDiffView on file_change, single-well CommandExecutionExpanded with droppedLines banner, and hides redundant bars on completed send_to_user", async () => {
     await Promise.all([import("./CommandRowExpanded.tsx"), import("./UnifiedDiffView.tsx")]);
     const threadId = "thread-cmd-craft";

@@ -83,11 +83,16 @@ import { MarkdownContent, scheduleWordsMarkdownPrefetch } from "./MarkdownConten
 import { MessageAttachments } from "./MessageAttachments.tsx";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 import {
+  QuoteInReplyButton,
+  QuoteInReplyContext,
   QuoteIntoContext,
+  readSelectionWithin,
+  useQuoteInReply,
   useQuoteIntoDraft,
+  type QuoteInReplyContextValue,
   type QuoteIntoContextValue,
 } from "./QuoteIntoDraft.tsx";
-import type { QuoteTarget } from "./quoteExcerpt.ts";
+import { pickReplyExcerpt, type QuoteTarget } from "./quoteExcerpt.ts";
 import { groupToolRuns, useToolExpansion } from "./toolRowGrouping.ts";
 
 const DelegationWaveCard = retryableLazy(() =>
@@ -114,6 +119,7 @@ export interface TimelineProps {
   readonly onForwardedShortcut?: ((shortcut: ForwardedShortcutEvent) => void) | undefined;
   /** Drafts of other open threads that assistant prose may be quoted into; the parent scopes them. */
   readonly quoteTargets?: ReadonlyArray<QuoteTarget> | undefined;
+  /** Focuses the composer a quote went into. Without it, this timeline offers no quoting. */
   readonly onQuoteTarget?: ((threadId: string) => void) | undefined;
   readonly findOpen?: boolean | undefined;
   readonly findFocusNonce?: number | undefined;
@@ -574,6 +580,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
     proseRef,
     disabled: isNarration || Boolean(item.streaming),
   });
+  const reply = useQuoteInReply();
 
   const relativeAge = formatRelativeAge(item.updatedAt);
 
@@ -646,6 +653,14 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
               )}
               {copied ? t("Copied") : t("Copy")}
             </button>
+            {reply.quote !== null && !item.streaming && item.text.trim() !== "" ? (
+              <QuoteInReplyButton
+                readExcerpt={() =>
+                  pickReplyExcerpt(item.text, readSelectionWithin(proseRef.current))
+                }
+                onQuote={reply.quote}
+              />
+            ) : null}
             {quote.trigger}
             {relativeAge ? (
               <RelativeAgeBadge iso={item.updatedAt} relativeAge={relativeAge} />
@@ -653,6 +668,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
           </div>
         </div>
       ) : null}
+      {reply.receipt}
       {quote.panel}
     </div>
   );
@@ -1914,6 +1930,18 @@ function createStableSelector<T>(same: (previous: T, next: T) => boolean) {
   };
 }
 
+const EMPTY_QUOTE_TARGETS: ReadonlyArray<QuoteTarget> = [];
+
+function sameQuoteTargets(
+  previous: ReadonlyArray<QuoteTarget>,
+  next: ReadonlyArray<QuoteTarget>,
+): boolean {
+  return (
+    previous.length === next.length &&
+    previous.every((target, index) => shallow(target, next[index]))
+  );
+}
+
 // The batch comparison may skip these: find and scroll anchors read them from the entries.
 function sameReusableEntry(previous: TimelineDisplayEntry, next: TimelineDisplayEntry): boolean {
   if (!sameDisplayEntry(previous, next)) return false;
@@ -2646,12 +2674,22 @@ export const Timeline = memo(function Timeline({
   };
 
   const effectiveRightColumnVisible = rightColumnVisible ?? fleetVisible;
+  // The parent rebuilds its targets on every shell update; equal ones must not reach each reply.
+  const [keepTargets] = useState(() => createStableSelector(sameQuoteTargets));
+  const stableTargets = useMemo(
+    () => keepTargets(quoteTargets ?? EMPTY_QUOTE_TARGETS),
+    [keepTargets, quoteTargets],
+  );
   const quoteContext = useMemo<QuoteIntoContextValue | null>(
     () =>
-      quoteTargets !== undefined && quoteTargets.length > 0 && onQuoteTarget !== undefined
-        ? { sourceThreadId: threadId, targets: quoteTargets, onQuoteTarget }
+      stableTargets.length > 0 && onQuoteTarget !== undefined
+        ? { sourceThreadId: threadId, targets: stableTargets, onQuoteTarget }
         : null,
-    [onQuoteTarget, quoteTargets, threadId],
+    [onQuoteTarget, stableTargets, threadId],
+  );
+  const replyContext = useMemo<QuoteInReplyContextValue | null>(
+    () => (onQuoteTarget === undefined ? null : { threadId, onQuoteTarget }),
+    [onQuoteTarget, threadId],
   );
 
   const resolveRowProviderColorVar = useCallback(
@@ -3036,117 +3074,123 @@ export const Timeline = memo(function Timeline({
   }, [displayEntries, hiddenCount]);
 
   return (
-    <QuoteIntoContext.Provider value={quoteContext}>
-      <div
-        data-thread-timeline=""
-        className="relative flex min-h-[min(160px,28vh)] flex-1 flex-col"
-      >
-        {findOpen && onCloseFind ? (
-          <Suspense fallback={null}>
-            <TimelineFindBar
-              rows={visibleRows}
-              focusNonce={findFocusNonce}
-              hasMoreHistory={hasMoreHistory}
-              loadingOlderHistory={loadingOlderHistory}
-              onLoadOlderHistory={handleLoadOlder}
-              onJumpToRow={handleFindJumpToRow}
-              onActiveMatchChange={handleActiveMatchChange}
-              onOpenAllThreadsSearch={onOpenAllThreadsSearch}
-              onClose={() => {
-                setActiveFindMatch(null);
-                setJumpRowKey(null);
-                onCloseFind();
-              }}
-            />
-          </Suspense>
-        ) : null}
+    <QuoteInReplyContext.Provider value={replyContext}>
+      <QuoteIntoContext.Provider value={quoteContext}>
         <div
-          ref={scrollerRef}
-          onScroll={handleScroll}
-          onKeyDown={handleTimelineKeyDown}
-          tabIndex={0}
-          role="region"
-          aria-label={t("Thread history")}
-          className="timeline-scroller min-h-0 flex-1 overflow-x-hidden overflow-y-auto scrollbar-gutter-both px-4 pt-4 pb-10"
+          data-thread-timeline=""
+          className="relative flex min-h-[min(160px,28vh)] flex-1 flex-col"
         >
-          <div ref={contentRef} className="mx-auto w-full max-w-[var(--stream-measure)]">
-            {hasMoreHistory && hiddenCount === 0 ? (
-              <div className="flex justify-center pb-3">
-                <button
-                  type="button"
-                  disabled={loadingOlderHistory}
-                  onClick={handleLoadOlder}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--hairline-strong)] bg-[var(--surface-panel)] px-3 py-1 text-xs text-[var(--ink-secondary)] hover:border-[var(--ink-secondary)] hover:text-[var(--ink-primary)] disabled:opacity-50"
-                >
-                  <History className="h-3.5 w-3.5" />
-                  {loadingOlderHistory
-                    ? t("Loading earlier history...")
-                    : t("Load earlier history")}
-                </button>
-              </div>
-            ) : null}
+          {findOpen && onCloseFind ? (
+            <Suspense fallback={null}>
+              <TimelineFindBar
+                rows={visibleRows}
+                focusNonce={findFocusNonce}
+                hasMoreHistory={hasMoreHistory}
+                loadingOlderHistory={loadingOlderHistory}
+                onLoadOlderHistory={handleLoadOlder}
+                onJumpToRow={handleFindJumpToRow}
+                onActiveMatchChange={handleActiveMatchChange}
+                onOpenAllThreadsSearch={onOpenAllThreadsSearch}
+                onClose={() => {
+                  setActiveFindMatch(null);
+                  setJumpRowKey(null);
+                  onCloseFind();
+                }}
+              />
+            </Suspense>
+          ) : null}
+          <div
+            ref={scrollerRef}
+            onScroll={handleScroll}
+            onKeyDown={handleTimelineKeyDown}
+            tabIndex={0}
+            role="region"
+            aria-label={t("Thread history")}
+            className="timeline-scroller min-h-0 flex-1 overflow-x-hidden overflow-y-auto scrollbar-gutter-both px-4 pt-4 pb-10"
+          >
+            <div ref={contentRef} className="mx-auto w-full max-w-[var(--stream-measure)]">
+              {hasMoreHistory && hiddenCount === 0 ? (
+                <div className="flex justify-center pb-3">
+                  <button
+                    type="button"
+                    disabled={loadingOlderHistory}
+                    onClick={handleLoadOlder}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--hairline-strong)] bg-[var(--surface-panel)] px-3 py-1 text-xs text-[var(--ink-secondary)] hover:border-[var(--ink-secondary)] hover:text-[var(--ink-primary)] disabled:opacity-50"
+                  >
+                    <History className="h-3.5 w-3.5" />
+                    {loadingOlderHistory
+                      ? t("Loading earlier history...")
+                      : t("Load earlier history")}
+                  </button>
+                </div>
+              ) : null}
 
-            {hiddenCount > 0 ? (
-              <div className="flex justify-center pb-3">
-                <button
-                  type="button"
-                  onClick={handleShowEarlier}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--hairline-strong)] bg-[var(--surface-panel)] px-3 py-1 text-xs text-[var(--ink-secondary)] hover:border-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                >
-                  <History className="h-3.5 w-3.5" />
-                  {t(
-                    hiddenCount === 1 ? "Show earlier {count} item" : "Show earlier {count} items",
-                    {
-                      count: hiddenCount,
-                    },
-                  )}
-                </button>
-              </div>
-            ) : null}
+              {hiddenCount > 0 ? (
+                <div className="flex justify-center pb-3">
+                  <button
+                    type="button"
+                    onClick={handleShowEarlier}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--hairline-strong)] bg-[var(--surface-panel)] px-3 py-1 text-xs text-[var(--ink-secondary)] hover:border-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                  >
+                    <History className="h-3.5 w-3.5" />
+                    {t(
+                      hiddenCount === 1
+                        ? "Show earlier {count} item"
+                        : "Show earlier {count} items",
+                      {
+                        count: hiddenCount,
+                      },
+                    )}
+                  </button>
+                </div>
+              ) : null}
 
-            {activeThreadError ? (
-              <div
-                role="alert"
-                className="rounded-[var(--radius-card)] border border-[var(--status-failed)]/30 border-l-2 border-l-[var(--status-failed)] bg-[var(--status-failed-surface)]/40 px-3 py-2 text-xs break-words text-[var(--status-failed)]"
-              >
-                {activeThreadError}
-              </div>
-            ) : null}
-            {projection === null ? (
-              activeThreadError ? null : (
-                <p role="status" className="py-6 text-center text-xs text-[var(--ink-muted)]">
-                  {t("Synchronizing thread stream...")}
+              {activeThreadError ? (
+                <div
+                  role="alert"
+                  className="rounded-[var(--radius-card)] border border-[var(--status-failed)]/30 border-l-2 border-l-[var(--status-failed)] bg-[var(--status-failed-surface)]/40 px-3 py-2 text-xs break-words text-[var(--status-failed)]"
+                >
+                  {activeThreadError}
+                </div>
+              ) : null}
+              {projection === null ? (
+                activeThreadError ? null : (
+                  <p role="status" className="py-6 text-center text-xs text-[var(--ink-muted)]">
+                    {t("Synchronizing thread stream...")}
+                  </p>
+                )
+              ) : visibleRows.length === 0 ? (
+                <p className="py-6 text-center text-xs text-[var(--ink-muted)]">
+                  {t("No messages on this thread yet. Send a prompt below to start.")}
                 </p>
-              )
-            ) : visibleRows.length === 0 ? (
-              <p className="py-6 text-center text-xs text-[var(--ink-muted)]">
-                {t("No messages on this thread yet. Send a prompt below to start.")}
-              </p>
-            ) : (
-              batches.map(({ key, entries, firstSpacing }) => (
-                <TimelineRowBatch
-                  key={key}
-                  entries={entries}
-                  marker={
-                    marker && entries.some((entry) => entry.key === marker.key) ? marker : undefined
-                  }
-                  liveTail={
-                    layoutRows !== visibleRows && entries === batches.at(-1)?.entries
-                      ? lastRow
-                      : undefined
-                  }
-                  firstSpacing={firstSpacing}
-                  renderEntry={renderEntry}
-                />
-              ))
-            )}
+              ) : (
+                batches.map(({ key, entries, firstSpacing }) => (
+                  <TimelineRowBatch
+                    key={key}
+                    entries={entries}
+                    marker={
+                      marker && entries.some((entry) => entry.key === marker.key)
+                        ? marker
+                        : undefined
+                    }
+                    liveTail={
+                      layoutRows !== visibleRows && entries === batches.at(-1)?.entries
+                        ? lastRow
+                        : undefined
+                    }
+                    firstSpacing={firstSpacing}
+                    renderEntry={renderEntry}
+                  />
+                ))
+              )}
+            </div>
           </div>
-        </div>
 
-        {projection !== null && !waitingForAnchor ? (
-          <ReadingControls changes={marker ? changes : null} follow={readingFollow} />
-        ) : null}
-      </div>
-    </QuoteIntoContext.Provider>
+          {projection !== null && !waitingForAnchor ? (
+            <ReadingControls changes={marker ? changes : null} follow={readingFollow} />
+          ) : null}
+        </div>
+      </QuoteIntoContext.Provider>
+    </QuoteInReplyContext.Provider>
   );
 });

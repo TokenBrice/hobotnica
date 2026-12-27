@@ -1,4 +1,4 @@
-import { Quote, Undo2, X } from "lucide-react";
+import { Quote, Reply, Undo2, X } from "lucide-react";
 import {
   createContext,
   useContext,
@@ -18,6 +18,7 @@ import { useCockpitStore } from "../state/cockpitStore.ts";
 import {
   appendQuoteToDraft,
   buildQuoteBlock,
+  buildReplyQuoteBlock,
   collectQuoteExcerpts,
   type QuoteSource,
   type QuoteTarget,
@@ -31,6 +32,14 @@ export interface QuoteIntoContextValue {
 
 export const QuoteIntoContext = createContext<QuoteIntoContextValue | null>(null);
 
+export interface QuoteInReplyContextValue {
+  readonly threadId: string;
+  readonly onQuoteTarget: (threadId: string) => void;
+}
+
+/** The thread whose composer sits below this content; null where there is no draft to quote into. */
+export const QuoteInReplyContext = createContext<QuoteInReplyContextValue | null>(null);
+
 interface OpenPicker {
   readonly source: QuoteSource & { readonly projectId: string | null };
   readonly markdown: string;
@@ -39,12 +48,13 @@ interface OpenPicker {
 
 interface QuoteReceipt {
   readonly targetThreadId: string;
-  readonly targetTitle: string;
+  /** Null when the quote went into the draft of its own thread. */
+  readonly targetTitle: string | null;
   readonly previousText: string;
   readonly nextText: string;
 }
 
-function readSelectionWithin(container: HTMLElement | null): string | null {
+export function readSelectionWithin(container: HTMLElement | null): string | null {
   const selection = globalThis.getSelection?.();
   if (container === null || !selection || selection.rangeCount === 0 || selection.isCollapsed) {
     return null;
@@ -107,6 +117,115 @@ function BranchLabel({
   );
 }
 
+/** Appends quotes to drafts and offers Undo until that draft changes. It never sends. */
+function useQuoteReceipt() {
+  const t = useT("timeline");
+  const [receipt, setReceipt] = useState<QuoteReceipt | null>(null);
+  const canUndo = useCockpitStore(
+    (state) =>
+      receipt !== null &&
+      (state.draftsByThreadId[receipt.targetThreadId]?.text ?? "") === receipt.nextText,
+  );
+
+  const append = (targetThreadId: string, targetTitle: string | null, block: string) => {
+    let previousText = "";
+    let nextText = "";
+    useCockpitStore.getState().updateThreadDraft(targetThreadId, (current) => {
+      previousText = current.text;
+      nextText = appendQuoteToDraft(current.text, block);
+      return { ...current, text: nextText };
+    });
+    setReceipt({ targetThreadId, targetTitle, previousText, nextText });
+  };
+
+  const undo = () => {
+    if (receipt === null) return;
+    const { draftsByThreadId, updateThreadDraft } = useCockpitStore.getState();
+    if ((draftsByThreadId[receipt.targetThreadId]?.text ?? "") === receipt.nextText) {
+      updateThreadDraft(receipt.targetThreadId, (current) =>
+        current.text === receipt.nextText ? { ...current, text: receipt.previousText } : current,
+      );
+    }
+    setReceipt(null);
+  };
+
+  const node =
+    receipt !== null && canUndo ? (
+      <p role="status" className="quote-into-receipt">
+        <span>
+          {receipt.targetTitle === null ? (
+            t("Quoted in your draft. Nothing is sent.")
+          ) : (
+            <>
+              {t("Quoted into")} <strong>{receipt.targetTitle}</strong>
+            </>
+          )}
+        </span>
+        <button type="button" onClick={undo} className="quote-into-button">
+          <Undo2 className="h-3 w-3" />
+          {t("Undo")}
+        </button>
+      </p>
+    ) : null;
+
+  return { append, node };
+}
+
+/** Quote in reply: `quote` is null where the surrounding view has no composer of its own. */
+export function useQuoteInReply(): {
+  readonly quote: ((excerpt: string) => void) | null;
+  readonly receipt: ReactNode;
+} {
+  const context = useContext(QuoteInReplyContext);
+  const { append, node } = useQuoteReceipt();
+  if (context === null) return { quote: null, receipt: null };
+  return {
+    quote: (excerpt) => {
+      append(context.threadId, null, buildReplyQuoteBlock(excerpt));
+      context.onQuoteTarget(context.threadId);
+    },
+    receipt: node,
+  };
+}
+
+export function QuoteInReplyButton({
+  readExcerpt,
+  onQuote,
+  label,
+  className = "px-1.5 py-0.5",
+}: {
+  /** Called on press, while the text selection still exists. */
+  readonly readExcerpt: () => string | null;
+  readonly onQuote: (excerpt: string) => void;
+  /** Names an icon-only button; without it the button shows its text. */
+  readonly label?: string | undefined;
+  readonly className?: string | undefined;
+}) {
+  const t = useT("timeline");
+  const pressed = useRef<string | null>(null);
+  return (
+    <button
+      type="button"
+      data-quote-in-reply=""
+      onPointerDown={() => {
+        pressed.current = readExcerpt();
+      }}
+      onClick={(event) => {
+        // A keyboard click has no press of its own, so an abandoned one must not leak into it.
+        const excerpt = (event.detail === 0 ? null : pressed.current) ?? readExcerpt();
+        pressed.current = null;
+        if (excerpt !== null) onQuote(excerpt);
+      }}
+      title={label}
+      aria-label={label}
+      className={`inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] text-2xs text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] ${className}`}
+    >
+      <Reply className="h-3 w-3" />
+      {label === undefined ? t("Quote in reply") : null}
+    </button>
+  );
+}
+
 /**
  * Quote into… for one assistant reply: returns the footer trigger and the inline picker or Undo
  * receipt rendered below the footer. Renders nothing without targets from the parent.
@@ -126,14 +245,11 @@ export function useQuoteIntoDraft({
   const [excerptKey, setExcerptKey] = useState<string | null>(null);
   const [targetId, setTargetId] = useState<string | null>(null);
   const [staleTargetError, setStaleTargetError] = useState(false);
-  const [receipt, setReceipt] = useState<QuoteReceipt | null>(null);
+  const { append, node: receipt } = useQuoteReceipt();
   const pointerSelection = useRef<string | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const panelRef = useRef<HTMLElement | null>(null);
   const panelId = useId();
-  const receiptDraftText = useCockpitStore((state) =>
-    receipt === null ? null : (state.draftsByThreadId[receipt.targetThreadId]?.text ?? ""),
-  );
 
   // oxlint-disable-next-line hobotnica/no-unreasoned-state-sync -- moves DOM focus into the picker once it has mounted
   useEffect(() => {
@@ -193,14 +309,7 @@ export function useQuoteIntoDraft({
     const chosen = initialExcerpts[0];
     if (!chosen) return;
     const quickBlock = buildQuoteBlock(readQuoteSource(sourceThreadId), chosen.text);
-    let previousText = "";
-    let nextText = "";
-    useCockpitStore.getState().updateThreadDraft(live.threadId, (current) => {
-      previousText = current.text;
-      nextText = appendQuoteToDraft(current.text, quickBlock);
-      return { ...current, text: nextText };
-    });
-    setReceipt({ targetThreadId: live.threadId, targetTitle: live.title, previousText, nextText });
+    append(live.threadId, live.title, quickBlock);
     setPicker(null);
     setStaleTargetError(false);
     onQuoteTarget(live.threadId);
@@ -219,28 +328,10 @@ export function useQuoteIntoDraft({
       setStaleTargetError(true);
       return;
     }
-    let previousText = "";
-    let nextText = "";
-    useCockpitStore.getState().updateThreadDraft(live.threadId, (current) => {
-      previousText = current.text;
-      nextText = appendQuoteToDraft(current.text, block);
-      return { ...current, text: nextText };
-    });
-    setReceipt({ targetThreadId: live.threadId, targetTitle: live.title, previousText, nextText });
+    append(live.threadId, live.title, block);
     setPicker(null);
     setStaleTargetError(false);
     onQuoteTarget(live.threadId);
-  };
-
-  const undo = () => {
-    if (receipt === null) return;
-    const { draftsByThreadId, updateThreadDraft } = useCockpitStore.getState();
-    if ((draftsByThreadId[receipt.targetThreadId]?.text ?? "") === receipt.nextText) {
-      updateThreadDraft(receipt.targetThreadId, (current) =>
-        current.text === receipt.nextText ? { ...current, text: receipt.previousText } : current,
-      );
-    }
-    setReceipt(null);
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
@@ -288,8 +379,6 @@ export function useQuoteIntoDraft({
       </button>
     </>
   );
-
-  const canUndo = receipt !== null && receiptDraftText === receipt.nextText;
 
   const panel =
     picker !== null ? (
@@ -411,17 +500,9 @@ export function useQuoteIntoDraft({
           </button>
         </div>
       </section>
-    ) : canUndo ? (
-      <p role="status" className="quote-into-receipt">
-        <span>
-          {t("Quoted into")} <strong>{receipt.targetTitle}</strong>
-        </span>
-        <button type="button" onClick={undo} className="quote-into-button">
-          <Undo2 className="h-3 w-3" />
-          {t("Undo")}
-        </button>
-      </p>
-    ) : null;
+    ) : (
+      receipt
+    );
 
   return { trigger, panel };
 }

@@ -2,7 +2,9 @@ import { act } from "react";
 import type { Root } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { UnifiedDiffView } from "./UnifiedDiffView.tsx";
+import { useCockpitStore } from "../state/cockpitStore.ts";
+import { QuoteInReplyContext } from "./QuoteIntoDraft.tsx";
+import { UnifiedDiffView, type UnifiedDiffViewProps } from "./UnifiedDiffView.tsx";
 import { useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
 
 async function flushDiffHighlight(): Promise<void> {
@@ -213,5 +215,102 @@ describe("UnifiedDiffView syntax highlighting", () => {
     act(() => wrapBtn.click());
     expect(diffEl.dataset.wrapped).toBe("true");
     expect(diffEl.dataset.wrapAuto).toBeUndefined();
+  });
+});
+
+describe("UnifiedDiffView quote in reply", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  useCockpitTestRoot((view) => ({ container, root } = view));
+
+  const THREAD_ID = "thread-diff";
+  const DIFF = [
+    "diff --git a/src/a.ts b/src/a.ts",
+    "@@ -1,2 +1,2 @@",
+    " const keep = 1;",
+    "-const before = 2;",
+    "+const after = 2;",
+    "@@ -40,1 +40,2 @@",
+    " tail();",
+    "+more();",
+  ].join("\n");
+  const buttons = () =>
+    Array.from(container.querySelectorAll<HTMLButtonElement>("[data-quote-in-reply]"));
+  const draft = () => useCockpitStore.getState().draftsByThreadId[THREAD_ID]?.text ?? "";
+  const render = (props: UnifiedDiffViewProps, onQuoteTarget = vi.fn()) => {
+    act(() =>
+      root.render(
+        <QuoteInReplyContext.Provider value={{ threadId: THREAD_ID, onQuoteTarget }}>
+          <UnifiedDiffView {...props} />
+        </QuoteInReplyContext.Provider>,
+      ),
+    );
+    return onQuoteTarget;
+  };
+  const selectLines = (from: string, to: string, endOffset = 1) => {
+    const code = Array.from(container.querySelectorAll(".cockpit-diff-code"));
+    const node = (text: string) => code.find((el) => el.textContent === text)!;
+    const range = document.createRange();
+    range.setStart(node(from), 0);
+    range.setEnd(node(to), endOffset);
+    globalThis.getSelection()!.removeAllRanges();
+    globalThis.getSelection()!.addRange(range);
+  };
+
+  it("offers nothing outside a thread with a composer", () => {
+    act(() => root.render(<UnifiedDiffView diffStr={DIFF} fileName="src/a.txt" />));
+    expect(buttons()).toHaveLength(0);
+  });
+
+  it("appends one hunk with its file and line range, and undoes it", () => {
+    useCockpitStore.setState({ draftsByThreadId: {} });
+    const onQuoteTarget = render({ diffStr: DIFF, fileName: "src/a.txt" });
+    expect(buttons().map((button) => button.getAttribute("aria-label"))).toEqual([
+      "Quote src/a.txt:1-2 in reply",
+      "Quote src/a.txt:40-41 in reply",
+    ]);
+
+    act(() => buttons()[1]!.click());
+    expect(draft()).toBe(
+      ["> `src/a.txt:40-41`", ">", "> ```diff", ">  tail();", "> +more();", "> ```", "", ""].join(
+        "\n",
+      ),
+    );
+    expect(onQuoteTarget).toHaveBeenCalledExactlyOnceWith(THREAD_ID);
+
+    const receipt = container.querySelector(".quote-into-receipt")!;
+    act(() => receipt.querySelector("button")!.click());
+    expect(draft()).toBe("");
+    expect(container.querySelector(".quote-into-receipt")).toBeNull();
+  });
+
+  it("narrows to lines selected in that hunk and ignores a selection in another", () => {
+    useCockpitStore.setState({ draftsByThreadId: {} });
+    render({ diffStr: DIFF, fileName: "src/a.txt" });
+    selectLines("tail();", "tail();");
+    act(() => buttons()[1]!.click());
+    expect(draft()).toContain("> `src/a.txt:40`");
+    expect(draft()).not.toContain("more();");
+
+    act(() => buttons()[0]!.click());
+    expect(draft()).toContain("> `src/a.txt:1-2`");
+    expect(draft()).toContain("> -const before = 2;");
+
+    // A range that stops at the start of the next line does not include that line.
+    useCockpitStore.setState({ draftsByThreadId: {} });
+    selectLines("const keep = 1;", "const before = 2;", 0);
+    act(() => buttons()[0]!.click());
+    expect(draft()).toContain("> `src/a.txt:1`");
+    expect(draft()).not.toContain("before");
+    globalThis.getSelection()!.removeAllRanges();
+  });
+
+  it("quotes a change without hunk headers from the toolbar, without snippet line numbers", () => {
+    useCockpitStore.setState({ draftsByThreadId: {} });
+    render({ oldStr: "a", newStr: "b", fileName: "src/a.txt" });
+    expect(buttons()).toHaveLength(1);
+    act(() => buttons()[0]!.click());
+    expect(draft()).toContain("> `src/a.txt`\n>\n> ```diff\n> -a\n> +b\n> ```");
   });
 });

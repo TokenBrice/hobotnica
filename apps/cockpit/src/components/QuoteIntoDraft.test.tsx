@@ -416,6 +416,113 @@ describe("Timeline Quote into…", () => {
   });
 });
 
+describe("Timeline Quote in reply", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  useCockpitTestRoot((view) => ({ container, root } = view));
+  installMockResizeObserver();
+
+  const PLAN_ROW = row({
+    ...baseItem("p-1", 3),
+    type: "proposed_plan",
+    planId: "plan-1",
+    markdown: "1. Fix the parser\n2. Ship it",
+    streaming: false,
+  } as WireOrchestrationV2ProjectedTurnItem["item"]);
+  const render = (onQuoteTarget?: (threadId: string) => void) =>
+    act(() =>
+      root.render(
+        <Timeline threadId={SOURCE_ID} onOpenImage={vi.fn()} onQuoteTarget={onQuoteTarget} />,
+      ),
+    );
+  const buttons = () =>
+    Array.from(container.querySelectorAll<HTMLButtonElement>("[data-quote-in-reply]"));
+  const draft = () => useCockpitStore.getState().draftsByThreadId[SOURCE_ID]?.text;
+  const selectText = (text: string) => {
+    const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode();
+    while (node !== null && !node.textContent?.includes(text)) node = walker.nextNode();
+    const start = node!.textContent!.indexOf(text);
+    const range = document.createRange();
+    range.setStart(node!, start);
+    range.setEnd(node!, start + text.length);
+    globalThis.getSelection()!.removeAllRanges();
+    globalThis.getSelection()!.addRange(range);
+  };
+
+  it("appends a plain blockquote to the same thread's draft without sending, and undoes until edited", () => {
+    seedStore([USER_ROW, ASSISTANT_ROW]);
+    const dispatchCommand = vi.fn();
+    useCockpitStore.setState({ dispatchCommand } as never);
+    useCockpitStore
+      .getState()
+      .updateThreadDraft(SOURCE_ID, (current) => ({ ...current, text: "About this:" }));
+    const onQuoteTarget = vi.fn();
+    render(onQuoteTarget);
+
+    expect(buttons().map((button) => button.textContent)).toEqual(["Quote in reply"]);
+    act(() => buttons()[0]!.click());
+    expect(
+      draft()!.startsWith("About this:\n\n> Root cause: the parser drops trailing commas.\n>\n"),
+    ).toBe(true);
+    expect(draft()).not.toContain("> From ");
+    expect(draft()).not.toContain("X-Amz-Signature");
+    expect(onQuoteTarget).toHaveBeenCalledExactlyOnceWith(SOURCE_ID);
+    expect(dispatchCommand).not.toHaveBeenCalled();
+
+    const receipt = () => container.querySelector<HTMLElement>(".quote-into-receipt");
+    expect(receipt()?.textContent).toContain("Quoted in your draft. Nothing is sent.");
+    act(() => findButtonByText(receipt()!, "Undo")!.click());
+    expect(draft()).toBe("About this:");
+    expect(receipt()).toBeNull();
+
+    act(() => buttons()[0]!.click());
+    act(() =>
+      useCockpitStore
+        .getState()
+        .updateThreadDraft(SOURCE_ID, (current) => ({ ...current, text: `${current.text}Why?` })),
+    );
+    expect(receipt()).toBeNull();
+    expect(draft()!.endsWith("Why?")).toBe(true);
+  });
+
+  it("keeps the selection from the press even when the click clears it", () => {
+    seedStore([PLAN_ROW, ASSISTANT_ROW]);
+    render(vi.fn());
+    const [plan, reply] = buttons();
+    selectText("Ship it");
+    act(() => {
+      plan!.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      globalThis.getSelection()!.removeAllRanges();
+      plan!.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+    });
+    expect(draft()).toBe("> Ship it\n\n");
+
+    // A selection in the plan does not leak into a quote of the reply.
+    selectText("Ship it");
+    act(() => reply!.click());
+    expect(draft()).toContain("> Root cause:");
+    globalThis.getSelection()!.removeAllRanges();
+  });
+
+  it("quotes a whole settled plan, and offers nothing while it drafts or without a composer", () => {
+    seedStore([PLAN_ROW]);
+    render(vi.fn());
+    act(() => buttons()[0]!.click());
+    expect(draft()).toBe("> 1. Fix the parser\n> 2. Ship it\n\n");
+
+    render();
+    expect(buttons()).toHaveLength(0);
+
+    seedStore([
+      row({ ...PLAN_ROW.item, streaming: true } as WireOrchestrationV2ProjectedTurnItem["item"]),
+    ]);
+    render(vi.fn());
+    expect(buttons()).toHaveLength(0);
+  });
+});
+
 describe("Timeline narrative focus", () => {
   let container: HTMLDivElement;
   let root: Root;

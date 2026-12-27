@@ -320,6 +320,9 @@ export default {
   "Appends to the draft. Nothing is sent.": "Додаје се у нацрт. Ништа се не шаље.",
   "Add to draft": "Додај у нацрт",
   "Quoted into": "Цитирано у",
+  "Quote in reply": "Цитирај у одговору",
+  "Quote {reference} in reply": "Цитирај {reference} у одговору",
+  "Quoted in your draft. Nothing is sent.": "Цитирано у вашем нацрту. Ништа се не шаље.",
   "Selection · {count} chars": {
     one: "Избор · {count} знак",
     few: "Избор · {count} знака",

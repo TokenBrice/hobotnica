@@ -1,5 +1,6 @@
 import { getT, type Translator } from "../i18n/index.ts";
 import { appendMarkdownToDraftText } from "../state/gitHobotnicaDraft.ts";
+import type { ParsedDiffLine } from "./UnifiedDiffView.tsx";
 
 export interface QuoteTarget {
   readonly threadId: string;
@@ -65,6 +66,12 @@ function redactUrl(url: string): string {
     : url;
 }
 
+function redactSecrets(text: string): string {
+  let next = text;
+  for (const [pattern, replacement] of SECRET_PATTERNS) next = next.replace(pattern, replacement);
+  return next.replace(URL_PATTERN, redactUrl);
+}
+
 /** Strips content that must never leave its own thread: secrets, signed URLs, embedded controls and file embeds. */
 function sanitizeQuoteText(text: string): string {
   let next = text.replace(/\r\n?/gu, "\n");
@@ -77,9 +84,9 @@ function sanitizeQuoteText(text: string): string {
   next = next.replace(/!\[([^\]]*)\]\([^)]*\)/gu, (_match, alt: string) =>
     alt.trim() === "" ? "[image]" : `[image: ${alt.trim()}]`,
   );
-  for (const [pattern, replacement] of SECRET_PATTERNS) next = next.replace(pattern, replacement);
-  next = next.replace(URL_PATTERN, redactUrl);
-  return next.replace(/\n{3,}/gu, "\n\n").trim();
+  return redactSecrets(next)
+    .replace(/\n{3,}/gu, "\n\n")
+    .trim();
 }
 
 function clampExcerpt(text: string): string {
@@ -174,8 +181,57 @@ function formatQuoteProvenance(source: QuoteSource): string {
  * the excerpt stay inert in the destination draft.
  */
 export function buildQuoteBlock(source: QuoteSource, excerpt: string): string {
-  const lines = [formatQuoteProvenance(source), "", ...excerpt.split("\n")];
-  return lines.map((line) => (line.trim() === "" ? ">" : `> ${line}`)).join("\n");
+  return buildReplyQuoteBlock(`${formatQuoteProvenance(source)}\n\n${excerpt}`);
+}
+
+/** A quote that stays in its own thread needs no provenance line. */
+export function buildReplyQuoteBlock(excerpt: string): string {
+  return excerpt
+    .split("\n")
+    .map((line) => (line.trim() === "" ? ">" : `> ${line}`))
+    .join("\n");
+}
+
+/** The selection when there is one, otherwise the whole text; null when nothing can be quoted. */
+export function pickReplyExcerpt(markdown: string, selection: string | null): string | null {
+  return collectQuoteExcerpts(markdown, selection)[0]?.text ?? null;
+}
+
+const isDiffCode = ({ kind }: ParsedDiffLine) =>
+  kind === "add" || kind === "del" || kind === "context";
+
+/** `path:first-last` in the new file, or in the old file when every line was deleted. */
+export function formatDiffReference(
+  fileName: string | null | undefined,
+  lines: ReadonlyArray<ParsedDiffLine>,
+): string | null {
+  const path = fileName ? oneLine(fileName).replaceAll("`", "") : "";
+  if (path === "") return null;
+  const code = lines.filter(isDiffCode);
+  const added = code.flatMap(({ newLine }) => newLine ?? []);
+  const numbers = added.length > 0 ? added : code.flatMap(({ oldLine }) => oldLine ?? []);
+  const first = numbers[0];
+  if (first === undefined) return path;
+  const last = numbers.at(-1)!;
+  return first === last ? `${path}:${first}` : `${path}:${first}-${last}`;
+}
+
+/** A file reference and a fenced diff. Code keeps its markup and blank lines; only secrets go. */
+export function buildDiffExcerpt(
+  reference: string | null,
+  lines: ReadonlyArray<ParsedDiffLine>,
+): string | null {
+  const code = lines.filter(isDiffCode);
+  if (code.length === 0) return null;
+  let body = redactSecrets(code.map(({ prefix, text }) => prefix + text).join("\n"));
+  if (body.length > MAX_QUOTE_CHARS) {
+    const lineEnd = body.lastIndexOf("\n", MAX_QUOTE_CHARS);
+    body = `${body.slice(0, lineEnd > 0 ? lineEnd : MAX_QUOTE_CHARS)}\n…`;
+  }
+  const longestRun = Math.max(0, ...(body.match(/`+/gu) ?? []).map((run) => run.length));
+  const fence = "`".repeat(Math.max(3, longestRun + 1));
+  const block = `${fence}diff\n${body}\n${fence}`;
+  return reference === null ? block : `\`${reference}\`\n\n${block}`;
 }
 
 export function appendQuoteToDraft(existingText: string, block: string): string {

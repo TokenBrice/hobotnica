@@ -1,5 +1,5 @@
 import { Check, Copy, WrapText } from "lucide-react";
-import { memo, useMemo, useState } from "react";
+import { memo, useMemo, useRef, useState } from "react";
 import { useCopyFeedback } from "./useTimedFeedback.ts";
 import { useT } from "../i18n/index.ts";
 import type { HighlightsEngine } from "../markdown/highlightBridge.ts";
@@ -8,6 +8,8 @@ import {
   splitHighlightedCodeLines,
   useHighlightsEngine,
 } from "../markdown/highlightedCode.ts";
+import { QuoteInReplyButton, useQuoteInReply } from "./QuoteIntoDraft.tsx";
+import { buildDiffExcerpt, formatDiffReference } from "./quoteExcerpt.ts";
 
 import "../styles/diff.css";
 
@@ -542,6 +544,59 @@ function lineKindClass(kind: DiffLineKind): string {
   }
 }
 
+interface LineSpan {
+  readonly start: number;
+  /** Exclusive. */
+  readonly end: number;
+}
+
+/** Each hunk's code lines, keyed by its header index. A diff without headers is one span at -1. */
+function findHunkSpans(lines: ReadonlyArray<ParsedDiffLine>): ReadonlyMap<number, LineSpan> {
+  const spans = new Map<number, LineSpan>();
+  let header: number | null = null;
+  const close = (end: number) => {
+    if (header !== null && end > header + 1) spans.set(header, { start: header + 1, end });
+    header = null;
+  };
+  for (const [index, { kind, text }] of lines.entries()) {
+    if (kind === "hunk") {
+      close(index);
+      header = index;
+    } else if (kind === "meta" && text.startsWith("diff --git ")) {
+      close(index);
+    }
+  }
+  close(lines.length);
+  if (spans.size === 0 && lines.some(({ kind }) => kind !== "meta" && kind !== "hunk")) {
+    spans.set(-1, { start: 0, end: lines.length });
+  }
+  return spans;
+}
+
+function readSelectedLines(container: HTMLElement | null): LineSpan | null {
+  const selection = globalThis.getSelection?.();
+  if (container === null || !selection || selection.rangeCount === 0 || selection.isCollapsed) {
+    return null;
+  }
+  const range = selection.getRangeAt(0);
+  const rowOf = (node: Node) => {
+    const element = node instanceof Element ? node : node.parentElement;
+    const row = element?.closest<HTMLElement>("[data-diff-index]");
+    return row && container.contains(row) ? row : null;
+  };
+  const startRow = rowOf(range.startContainer);
+  const endRow = rowOf(range.endContainer);
+  if (startRow === null || endRow === null) return null;
+  const start = Number(startRow.dataset.diffIndex);
+  const last = Number(endRow.dataset.diffIndex);
+  if (last === start) return { start, end: start + 1 };
+  // Selecting to the end of a line can leave the range at the very start of the next one.
+  const lead = document.createRange();
+  lead.selectNodeContents(endRow.querySelector(".cockpit-diff-code") ?? endRow);
+  lead.setEnd(range.endContainer, range.endOffset);
+  return { start, end: lead.toString() === "" ? last : last + 1 };
+}
+
 export const UnifiedDiffView = memo(function UnifiedDiffView({
   diffStr,
   oldStr,
@@ -555,10 +610,18 @@ export const UnifiedDiffView = memo(function UnifiedDiffView({
   const wrapAuto = wrappedOverride === null;
   const { copied, copy } = useCopyFeedback(1_600);
   const [showFull, setShowFull] = useState(false);
+  const diffRef = useRef<HTMLDivElement | null>(null);
+  const { quote, receipt } = useQuoteInReply();
+  const canQuote = quote !== null;
 
   const parsedLines = useMemo(
     () => parseUnifiedDiffLines({ diffStr, oldStr, newStr }),
     [diffStr, newStr, oldStr],
+  );
+
+  const hunkSpans = useMemo(
+    () => (canQuote ? findHunkSpans(parsedLines) : null),
+    [canQuote, parsedLines],
   );
 
   const stats = useMemo(() => {
@@ -650,6 +713,36 @@ export const UnifiedDiffView = memo(function UnifiedDiffView({
 
   const pathParts = fileName ? splitDiffPath(fileName) : null;
 
+  const quoteLines = (span: LineSpan) => {
+    const lines = parsedLines.slice(span.start, span.end);
+    // Without a unified diff the line numbers count from the edited snippet, not from the file.
+    const reference = formatDiffReference(fileName, diffStr ? lines : []);
+    return { reference, lines };
+  };
+  const renderQuoteButton = (header: number, className: string) => {
+    const span = hunkSpans?.get(header);
+    if (quote === null || span === undefined) return null;
+    const { reference } = quoteLines(span);
+    return (
+      <QuoteInReplyButton
+        label={
+          reference === null ? t("Quote in reply") : t("Quote {reference} in reply", { reference })
+        }
+        readExcerpt={() => {
+          const selected = readSelectedLines(diffRef.current);
+          const narrowed = selected && {
+            start: Math.max(span.start, selected.start),
+            end: Math.min(span.end, selected.end),
+          };
+          const chosen = quoteLines(narrowed && narrowed.start < narrowed.end ? narrowed : span);
+          return buildDiffExcerpt(chosen.reference, chosen.lines);
+        }}
+        onQuote={quote}
+        className={className}
+      />
+    );
+  };
+
   return (
     <div className="group/diff rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-code)] shadow-[var(--edge-light)]">
       <div className="cockpit-diff-header flex h-7 items-center justify-between gap-2 rounded-t-[calc(var(--radius-card)-1px)] px-3 text-[11px] text-[var(--ink-muted)]">
@@ -717,6 +810,7 @@ export const UnifiedDiffView = memo(function UnifiedDiffView({
           >
             <WrapText className="h-3.5 w-3.5" />
           </button>
+          {renderQuoteButton(-1, "h-6 w-6 justify-center")}
           <button
             type="button"
             onClick={() => copy(copyPayload)}
@@ -738,6 +832,7 @@ export const UnifiedDiffView = memo(function UnifiedDiffView({
       </div>
 
       <div
+        ref={diffRef}
         data-wrapped={wrapped ? "true" : undefined}
         data-wrap-auto={wrapAuto ? "true" : undefined}
         className={`cockpit-diff overflow-auto rounded-b-[calc(var(--radius-card)-1px)] ${showFull ? "" : "max-h-96"}`}
@@ -754,7 +849,11 @@ export const UnifiedDiffView = memo(function UnifiedDiffView({
               : rawHighlightedHtml;
           const singleLineNum = line.kind === "del" ? line.oldLine : (line.newLine ?? line.oldLine);
           return (
-            <div key={line.key} className={`cockpit-diff-line ${lineKindClass(line.kind)}`}>
+            <div
+              key={line.key}
+              data-diff-index={index}
+              className={`cockpit-diff-line ${lineKindClass(line.kind)}`}
+            >
               {diffStr ? (
                 <>
                   <span className="cockpit-diff-gutter-old w-9 shrink-0 select-none px-1.5 text-right tabular-nums text-[var(--ink-muted)]">
@@ -769,13 +868,21 @@ export const UnifiedDiffView = memo(function UnifiedDiffView({
                 </>
               ) : null}
               {line.kind === "hunk" || line.kind === "meta" ? (
-                <span
-                  className={`cockpit-diff-code min-w-0 flex-1 px-2 ${
-                    wrapped ? "whitespace-pre-wrap break-words" : "whitespace-pre"
-                  }`}
-                >
-                  {line.text}
-                </span>
+                <>
+                  <span
+                    className={`cockpit-diff-code min-w-0 px-2 ${
+                      wrapped ? "whitespace-pre-wrap break-words" : "whitespace-pre"
+                    }`}
+                  >
+                    {line.text}
+                  </span>
+                  {line.kind === "hunk"
+                    ? renderQuoteButton(
+                        index,
+                        "h-[18px] shrink-0 select-none px-1 opacity-0 group-focus-within/diff:opacity-100 group-hover/diff:opacity-100 [@media(hover:none)]:opacity-100",
+                      )
+                    : null}
+                </>
               ) : (
                 <>
                   <span className="cockpit-diff-sign w-5 shrink-0 select-none text-center opacity-80">
@@ -815,6 +922,7 @@ export const UnifiedDiffView = memo(function UnifiedDiffView({
             : t("Show full diff ({count} lines)", { count: parsedLines.length })}
         </button>
       ) : null}
+      {receipt !== null ? <div className="px-3 pb-2">{receipt}</div> : null}
     </div>
   );
 });

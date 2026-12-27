@@ -194,7 +194,7 @@ describe("Timeline settled rows", () => {
           completedAt: FIXTURE_T0,
           updatedAt: FIXTURE_T0,
           ...item,
-        } as WireOrchestrationV2ProjectedTurnItem["item"],
+        } as unknown as WireOrchestrationV2ProjectedTurnItem["item"],
       });
       const failed = row("failed-1", 1, {
         type: "error",
@@ -294,6 +294,95 @@ describe("Timeline settled rows", () => {
     } finally {
       vi.doUnmock("./DelegationWaveCard.tsx");
       vi.doUnmock("./CommandRow.tsx");
+      vi.resetModules();
+    }
+  });
+
+  it("does not re-render replies when the parent rebuilds equal quote targets", async () => {
+    vi.resetModules();
+    const replyRenders = vi.fn();
+    vi.doMock("./MessageAttachments.tsx", () => ({
+      MessageAttachments: () => {
+        replyRenders();
+        return null;
+      },
+    }));
+    try {
+      const [{ Timeline: IsolatedTimeline }, { useCockpitStore: store }, threadSync] =
+        await Promise.all([
+          import("./Timeline.tsx"),
+          import("../state/cockpitStore.ts"),
+          import("../state/threadSync.ts"),
+        ]);
+      const threadId = "thread-quotes";
+      const item = {
+        id: "answer-1",
+        type: "assistant_message",
+        threadId,
+        runId: null,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: "completed",
+        title: null,
+        startedAt: FIXTURE_T0,
+        completedAt: FIXTURE_T0,
+        updatedAt: FIXTURE_T0,
+        createdBy: "agent",
+        creationSource: "provider",
+        messageId: "msg-1",
+        text: "Done",
+        attachments: [
+          { type: "image", id: "a", name: "a.png", mimeType: "image/png", sizeBytes: 1 },
+        ],
+        streaming: false,
+      } as unknown as WireOrchestrationV2ProjectedTurnItem["item"];
+      store.setState({
+        activeThreadId: threadId,
+        activeThread: {
+          ...threadSync.createInitialActiveThreadState(),
+          threadId,
+          projection: makeAutoProjection(threadId, {
+            visibleTurnItems: [
+              {
+                position: 1,
+                visibility: "local",
+                sourceThreadId: threadId,
+                sourceItemId: item.id,
+                item,
+              },
+            ],
+            turnItems: [item],
+          }),
+        },
+      });
+      const onOpenImage = vi.fn();
+      const onQuoteTarget = vi.fn();
+      const render = (title: string) =>
+        act(async () => {
+          root.render(
+            <IsolatedTimeline
+              threadId={threadId}
+              onOpenImage={onOpenImage}
+              onQuoteTarget={onQuoteTarget}
+              quoteTargets={[
+                { threadId: "b", projectId: "p", pane: 2, title, project: "P", branch: null },
+              ]}
+            />,
+          );
+        });
+      await render("Tests");
+      expect(replyRenders).toHaveBeenCalled();
+      replyRenders.mockClear();
+      await render("Tests");
+      expect(replyRenders).not.toHaveBeenCalled();
+      await render("Docs");
+      expect(replyRenders).toHaveBeenCalled();
+    } finally {
+      vi.doUnmock("./MessageAttachments.tsx");
       vi.resetModules();
     }
   });

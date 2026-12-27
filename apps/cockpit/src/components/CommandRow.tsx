@@ -23,7 +23,7 @@ import {
   Terminal,
   Wrench,
 } from "lucide-react";
-import { Suspense, memo, useState, type ComponentProps, type ReactNode } from "react";
+import { Suspense, memo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { useCopyFeedback } from "./useTimedFeedback.ts";
 import { useT, type Translator } from "../i18n/index.ts";
 
@@ -57,6 +57,8 @@ import { MarkdownContent } from "./MarkdownContent.tsx";
 import { MessageAttachments } from "./MessageAttachments.tsx";
 import { PanelErrorBoundary, retryableLazy } from "./PanelErrorBoundary.tsx";
 import { ProviderIcon } from "./ProviderIcons.tsx";
+import { QuoteInReplyButton, readSelectionWithin, useQuoteInReply } from "./QuoteIntoDraft.tsx";
+import { pickReplyExcerpt } from "./quoteExcerpt.ts";
 
 const HtmlRenderFrame = retryableLazy(() =>
   import("./HtmlRenderFrame.tsx").then((mod) => ({ default: mod.HtmlRenderFrame })),
@@ -407,6 +409,8 @@ function ProposedPlanCard({
   const t = useT("timeline");
   const [collapsed, setCollapsed] = useState(false);
   const { copied, copy } = useCopyFeedback();
+  const proseRef = useRef<HTMLDivElement | null>(null);
+  const reply = useQuoteInReply();
 
   return (
     <div className="rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] p-3.5 shadow-[var(--edge-light)]">
@@ -444,6 +448,14 @@ function ProposedPlanCard({
             )}
             {copied ? t("Copied") : t("Copy")}
           </button>
+          {reply.quote !== null && !item.streaming && item.markdown.trim() !== "" ? (
+            <QuoteInReplyButton
+              readExcerpt={() =>
+                pickReplyExcerpt(item.markdown, readSelectionWithin(proseRef.current))
+              }
+              onQuote={reply.quote}
+            />
+          ) : null}
           <button
             type="button"
             aria-expanded={!collapsed}
@@ -456,13 +468,16 @@ function ProposedPlanCard({
         </div>
       </div>
       {!collapsed ? (
-        <MarkdownContent
-          markdown={item.markdown}
-          streaming={item.streaming}
-          projectRoot={projectRoot}
-          onOpenImage={onOpenImage}
-        />
+        <div ref={proseRef} className="contents">
+          <MarkdownContent
+            markdown={item.markdown}
+            streaming={item.streaming}
+            projectRoot={projectRoot}
+            onOpenImage={onOpenImage}
+          />
+        </div>
       ) : null}
+      {reply.receipt}
     </div>
   );
 }

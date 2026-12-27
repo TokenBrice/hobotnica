@@ -2,7 +2,16 @@ import { matchRosters } from "@hobotnica/shared/rosterMatch";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { setLanguage } from "../i18n/index.ts";
-import { appendQuoteToDraft, buildQuoteBlock, collectQuoteExcerpts } from "./quoteExcerpt.ts";
+import {
+  appendQuoteToDraft,
+  buildDiffExcerpt,
+  buildQuoteBlock,
+  buildReplyQuoteBlock,
+  collectQuoteExcerpts,
+  formatDiffReference,
+  pickReplyExcerpt,
+} from "./quoteExcerpt.ts";
+import { parseUnifiedDiffLines } from "./UnifiedDiffView.tsx";
 
 const sanitizeQuoteText = (text: string) => collectQuoteExcerpts(text, null)[0]?.text ?? "";
 
@@ -166,5 +175,62 @@ describe("quote excerpts", () => {
         "Code · py · 5 lines",
       ]);
     });
+  });
+});
+
+describe("same-thread quotes", () => {
+  it("quotes the selection or the whole text as a plain blockquote without provenance", () => {
+    const markdown = "First line.\n\n/deploy @council now";
+    expect(pickReplyExcerpt(markdown, " First ")).toBe("First");
+    expect(pickReplyExcerpt("  \n", null)).toBeNull();
+    expect(buildReplyQuoteBlock(pickReplyExcerpt(markdown, null)!)).toBe(
+      "> First line.\n>\n> /deploy @council now",
+    );
+  });
+
+  it("names the new line range, or the old one when every line was deleted", () => {
+    const lines = parseUnifiedDiffLines({
+      diffStr: ["@@ -10,3 +20,3 @@", " keep", "-old", "+new", " end"].join("\n"),
+    });
+    expect(formatDiffReference("src/a.ts", lines)).toBe("src/a.ts:20-22");
+    expect(formatDiffReference("src/a.ts", lines.slice(2, 3))).toBe("src/a.ts:11");
+    expect(formatDiffReference("src/a.ts", [])).toBe("src/a.ts");
+    expect(formatDiffReference(null, lines)).toBeNull();
+  });
+
+  it("keeps markup, blank lines and indentation in diff code but removes secrets", () => {
+    const lines = parseUnifiedDiffLines({
+      diffStr: [
+        "@@ -1,1 +1,6 @@",
+        "   <button onClick={go}>Go</button>",
+        "+",
+        "+",
+        "+",
+        "+const fence = '```';",
+        "+const key = 'ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ012345';",
+      ].join("\n"),
+    });
+    expect(buildDiffExcerpt("src/a.tsx:1-6", lines)).toBe(
+      [
+        "`src/a.tsx:1-6`",
+        "",
+        "````diff",
+        "   <button onClick={go}>Go</button>",
+        "+",
+        "+",
+        "+",
+        "+const fence = '```';",
+        "+const key = '[secret removed]';",
+        "````",
+      ].join("\n"),
+    );
+    expect(buildDiffExcerpt("src/a.tsx", lines.slice(0, 1))).toBeNull();
+  });
+
+  it("cuts a long hunk at a line end and still closes the fence", () => {
+    const lines = parseUnifiedDiffLines({ newStr: Array(900).fill("x".repeat(20)).join("\n") });
+    const excerpt = buildDiffExcerpt(null, lines)!;
+    expect(excerpt.length).toBeLessThan(6_100);
+    expect(excerpt.endsWith(`\n+${"x".repeat(20)}\n…\n\`\`\``)).toBe(true);
   });
 });
