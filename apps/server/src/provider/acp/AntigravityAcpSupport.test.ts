@@ -742,6 +742,59 @@ it.layer(NodeServices.layer)("buildAntigravityPrompt", (it) => {
     }),
   );
 
+  it.effect("labels an image with the type its bytes have, not the declared one", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeAttachmentFixture();
+      const mislabelled = { ...imageAttachment, name: "screen.jpg", mimeType: "image/jpeg" };
+      const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      yield* fixture.write(mislabelled, bytes);
+      const prompt = yield* buildAntigravityPrompt({
+        input: "Explain this image.",
+        attachments: [mislabelled],
+        resolveAttachmentPath: fixture.resolve,
+        promptCapabilities: { image: true, audio: true, embeddedContext: true },
+      });
+
+      expect(prompt).toContainEqual({
+        type: "image",
+        data: bytes.toString("base64"),
+        mimeType: "image/png",
+      });
+    }),
+  );
+
+  // agy 1.6.0 rejects session/prompt with -32602 "total inline media exceeds 30MB limit" above this.
+  it.effect("keeps images past agy's 30 MiB of inline media on the file-path route", () =>
+    Effect.gen(function* () {
+      const mebibyte = 1024 * 1024;
+      const fixture = yield* makeAttachmentFixture();
+      const images = [8, 8, 8, 8, 6].map((size, index) => ({
+        ...imageAttachment,
+        id: `thread-00000000-0000-4000-8000-00000000010${index}`,
+        name: `shot${index}.png`,
+        sizeBytes: size * mebibyte,
+      }));
+      for (const image of images) {
+        const upload = yield* fixture.write(image, "");
+        yield* fixture.fs.truncate(upload.filePath, image.sizeBytes);
+      }
+
+      const prompt = yield* buildAntigravityPrompt({
+        input: "How many images did I attach?",
+        attachments: images,
+        resolveAttachmentPath: fixture.resolve,
+        promptCapabilities: { image: true, audio: true, embeddedContext: true },
+      });
+
+      // The fourth image would pass the limit; the fifth fills it exactly.
+      expect(
+        prompt.flatMap((block) =>
+          block.type === "image" ? [Buffer.byteLength(block.data, "base64") / mebibyte] : [],
+        ),
+      ).toEqual([8, 8, 8, 6]);
+    }),
+  );
+
   it.effect("keeps PDF overflow on the file-path route", () =>
     Effect.gen(function* () {
       const fixture = yield* makeAttachmentFixture();

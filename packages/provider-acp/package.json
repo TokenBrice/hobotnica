@@ -29,6 +29,10 @@
       "types": "./src/server/elicitationForm.ts",
       "import": "./src/server/elicitationForm.ts"
     },
+    "./server/imageMimeType": {
+      "types": "./src/server/imageMimeType.ts",
+      "import": "./src/server/imageMimeType.ts"
+    },
     "./server/mcpOverAcpBridge": {
       "types": "./src/server/mcpOverAcpBridge.ts",
       "import": "./src/server/mcpOverAcpBridge.ts"

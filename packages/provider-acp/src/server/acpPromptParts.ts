@@ -19,6 +19,7 @@ import {
   mergeAcpAppContext,
 } from "./acpAdapterHelpers.ts";
 import type { AcpOps, AcpSessionContext, ActiveAcpTurn } from "./acpSession.ts";
+import { imageMimeTypeFromBytes } from "./imageMimeType.ts";
 
 export function makeAcpCompactionOps(ctx: AcpSessionContext) {
   const { completedCompactionIds, compactionMarkers, deliveredAppContext, activeTurn } = ctx.state;
@@ -90,7 +91,7 @@ export function makeAcpPromptPartsOps(ctx: AcpSessionContext) {
       blocks.push({
         type: "image",
         data: Buffer.from(bytes).toString("base64"),
-        mimeType: attachment.mimeType,
+        mimeType: imageMimeTypeFromBytes(bytes) ?? attachment.mimeType,
       });
     }
     return blocks;

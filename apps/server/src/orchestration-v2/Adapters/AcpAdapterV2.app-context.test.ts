@@ -613,7 +613,10 @@ describe("AcpAdapterV2", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
-  it.live("sends an image to an agent without image prompts as a file path", () =>
+  it.live.each([
+    { name: "sends an image to an agent without image prompts as a file path", image: false },
+    { name: "labels an image with the type its bytes have, not the declared one", image: true },
+  ])("$name", ({ image }) =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const fileSystem = yield* FileSystem.FileSystem;
@@ -629,6 +632,7 @@ describe("AcpAdapterV2", () => {
         flavor: {
           driver: ACP_TEST_DRIVER,
           capabilities: AcpProviderCapabilitiesV2,
+          supportsImagePrompts: image,
           makeRuntime: makeMockRuntime({
             childProcessSpawner,
             mockAgentPath,
@@ -649,16 +653,14 @@ describe("AcpAdapterV2", () => {
       const screenshot = {
         type: "image",
         id: "screenshot-1",
-        name: "screenshot.png",
-        mimeType: "image/png",
+        name: "screenshot.jpg",
+        mimeType: "image/jpeg",
         sizeBytes: 8,
       } as const;
       const screenshotPath = host.resolveAttachmentPath(screenshot);
       if (screenshotPath === null) return assert.fail("expected a screenshot path");
-      yield* fileSystem.writeFile(
-        screenshotPath,
-        Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a),
-      );
+      const pngBytes = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
+      yield* fileSystem.writeFile(screenshotPath, pngBytes);
       const base = makeTurnInput({
         threadId,
         providerThread,
@@ -681,11 +683,19 @@ describe("AcpAdapterV2", () => {
       const blocks = sent[0] ?? [];
       assert.deepEqual(
         blocks.filter((block) => block.type !== "text"),
-        [],
+        image
+          ? [
+              {
+                type: "image",
+                data: Buffer.from(pngBytes).toString("base64"),
+                mimeType: "image/png",
+              },
+            ]
+          : [],
       );
       assert.include(
         blocks.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n"),
-        `[Attached image "screenshot.png" is saved at: ${screenshotPath}]`,
+        `[Attached image "screenshot.jpg" is saved at: ${screenshotPath}]`,
       );
     }).pipe(Effect.provide(layerTest)),
   );
