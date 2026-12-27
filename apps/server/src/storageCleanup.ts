@@ -18,7 +18,7 @@ import type {
 } from "@hobotnica/contracts";
 import { writeFileStringAtomically } from "@hobotnica/shared/atomicWrite";
 import { withLogRotationLock } from "@hobotnica/shared/logging";
-import { resolveWorktreeCleanup } from "@hobotnica/shared/projectSettings";
+import { resolveProjectSettings, resolveWorktreeCleanup } from "@hobotnica/shared/projectSettings";
 import { resolveWorktreeHobotnicaHome } from "@hobotnica/shared/devHome";
 import { makeDrainableWorker } from "./lib/DrainableWorker.ts";
 import * as Context from "effect/Context";
@@ -60,11 +60,13 @@ import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import { isNonRepositoryGitStderr, worktreeOperationMarkers } from "./vcs/GitVcsDriverCore.ts";
 import { isLinkedWorktree, removeLinkedWorktree } from "./vcs/worktreeRemoval.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
+import { makePruneWorktreePackages } from "./workspace/pruneWorktreePackages.ts";
 import {
   canonicalWorkspacePath,
   taskFolderWorkspaceRoots,
   withWorkspaceCleanupReservation,
   withWorkspaceLease,
+  workspaceRootsOverlap,
 } from "./workspace/workspaceLease.ts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as NodeSqliteClient from "./lib/nodeSqliteClient.ts";
@@ -114,6 +116,7 @@ class WorktreeDirectoryReadError extends Schema.TaggedError<WorktreeDirectoryRea
 }
 
 const DAY_MS = 86_400_000;
+const DEFAULT_PACKAGE_IDLE_DAYS = 7;
 // Give settle scripts time to open terminals that protect the worktree.
 const SETTLE_SCRIPT_GRACE_MS = 60_000;
 
@@ -356,6 +359,7 @@ export const make = Effect.gen(function* () {
       ),
     );
   const taskFolders = yield* TaskFolders.TaskFolders;
+  const prunePackages = yield* makePruneWorktreePackages;
 
   const isWindows = yield* HostProcess.isWindows;
   const pathKey = (target: string) => {
@@ -378,7 +382,9 @@ export const make = Effect.gen(function* () {
   const sharedPnpmVirtualStore = Effect.fnUntraced(
     function* (root: string) {
       const nodeModules = path.join(root, "node_modules");
-      const text = yield* fs.readFileString(path.join(nodeModules, ".modules.yaml"));
+      const manifestPath = path.join(nodeModules, ".modules.yaml");
+      if ((yield* fs.lstat(manifestPath)).type !== "File") return null;
+      const text = yield* fs.readFileString(manifestPath);
       const manifest = yield* decodePnpmModulesManifest(
         yield* Effect.try({
           try: () => parseYaml(text),
@@ -404,15 +410,21 @@ export const make = Effect.gen(function* () {
     function* (
       worktreePath: string,
       inspectRepositories: boolean | "plain-folder" | "markers-only" = false,
+      packages?: { folders: string[]; cutoff: number },
     ) {
       const root = yield* fs.realPath(worktreePath);
       const markersOnly = inspectRepositories === "markers-only";
-      const skipped = markersOnly ? null : yield* sharedPnpmVirtualStore(root);
+      const device = packages ? (yield* fs.lstat(root)).dev : undefined;
+      const skipped =
+        markersOnly || (packages && !packages.folders.includes(path.join(root, "node_modules")))
+          ? null
+          : yield* sharedPnpmVirtualStore(root);
       const incomplete = { bytes: null, reason: "worktree could not be fully inspected" };
       // A plain folder is not a checkout, so a repository at its root counts like one below it.
       const repositories = new Set(inspectRepositories === "plain-folder" ? [] : [pathKey(root)]);
       const moduleStores: string[] = [];
       if (
+        !packages &&
         (inspectRepositories === true || markersOnly) &&
         (yield* fs.exists(path.join(root, ".gitmodules")))
       ) {
@@ -466,7 +478,7 @@ export const make = Effect.gen(function* () {
         },
         Effect.orElseSucceed(() => false),
       );
-      const pending = [root];
+      const pending = [...(packages?.folders ?? [root])];
       let entries = 1;
       let bytes = 0;
       while (pending.length > 0) {
@@ -478,8 +490,15 @@ export const make = Effect.gen(function* () {
             const inStore = skipped !== null && (target === skipped || inside(skipped, target));
             if (inStore && !inspectRepositories) return empty;
             // The final pass only queues directories from readdir, avoiding a second stat per file.
-            const stat = markersOnly ? null : yield* fs.lstat(target);
+            const stat = markersOnly && !packages ? null : yield* fs.lstat(target);
             if (stat?.type === "SymbolicLink") return empty;
+            if (
+              packages &&
+              stat &&
+              (stat.dev !== device ||
+                !Option.exists(stat.mtime, (mtime) => mtime.getTime() < packages.cutoff))
+            )
+              return null;
             if ((yield* fs.realPath(target)) !== target) return null;
             if (stat === null || stat.type === "Directory") {
               if (!inStore && !markersOnly) {
@@ -511,7 +530,7 @@ export const make = Effect.gen(function* () {
           if (result === null) return incomplete;
           if (inspectRepositories && isNestedRepository(result.target, result.names)) {
             const names = yield* Effect.filter(result.names, (name) =>
-              name.toLowerCase() === ".git"
+              !packages && name.toLowerCase() === ".git"
                 ? Effect.map(isDanglingGitfile(result.target, name), (dangling) => !dangling)
                 : Effect.succeed(true),
             );
@@ -1104,8 +1123,6 @@ export const make = Effect.gen(function* () {
     now: number,
     entries: StorageCleanupReportEntry[],
   ) {
-    if (!anyWorktreePolicy(serverSettings, worktreeCleanupEnabled))
-      return { waiting: false, kept: [] };
     let waiting = false;
     const kept: string[] = [];
     const roots: Array<string> = [];
@@ -1183,10 +1200,12 @@ export const make = Effect.gen(function* () {
       ) {
         const reason =
           (yield* worktreePathReason(checkoutPath)) ??
-          ((yield* branchChanged(checkoutPath, branch)) ? "repository or branch changed" : null) ??
-          (yield* localChangesReason(checkoutPath, rules));
+          ((yield* branchChanged(checkoutPath, branch)) ? "repository or branch changed" : null);
         if (reason !== null) return { keep: reason, force: false, bytes: null };
         const head = yield* git.resolveCommit({ cwd: checkoutPath, revision: "HEAD" });
+        const changes = yield* localChangesReason(checkoutPath, rules);
+        if (changes !== null)
+          return { keep: changes, force: false, bytes: null, pruneAt: head.commitSha };
         const { bytes, reason: measureReason } = yield* measureWorktreeBounded(checkoutPath, true);
         if (measureReason !== null) return { keep: measureReason, force: false, bytes };
         // Measuring takes time, and what follows deletes ignored files under these rules.
@@ -1296,7 +1315,19 @@ export const make = Effect.gen(function* () {
     ];
     for (const thread of candidates) {
       const settings = resolveWorktreeCleanup(serverSettings, thread.projectId);
-      if (!worktreeCleanupEnabled(settings)) continue;
+      // Default package retention never enables removal of a checkout. An explicit off still wins.
+      const packagesOnly = !worktreeCleanupEnabled(settings);
+      const policy = resolveProjectSettings(serverSettings, thread.projectId).settings
+        .worktreeCleanup;
+      const cutoff = now - (settings.worktreeAfterDays ?? DEFAULT_PACKAGE_IDLE_DAYS) * DAY_MS;
+      if (
+        packagesOnly &&
+        (policy !== null ||
+          "workspaceRoot" in thread ||
+          thread.branch === null ||
+          storageCleanupActivityAt(thread) >= cutoff)
+      )
+        continue;
       const worktreePath = path.resolve(thread.worktreePath!);
       const worktreeKey = yield* canonical(worktreePath);
       if (overlapsRelease(worktreeKey)) continue;
@@ -1423,9 +1454,10 @@ export const make = Effect.gen(function* () {
               : "no rules apply",
           );
         // Only Git-based rules can make a not-yet-due worktree eligible, so skip Git otherwise.
-        if (!eligible && !unchangedApplies && !settings.worktreeOnMerge) return keep(notDueReason);
+        if (!packagesOnly && !eligible && !unchangedApplies && !settings.worktreeOnMerge)
+          return keep(notDueReason);
         // Re-read this path's threads and sessions so new activity cancels removal; full per-worktree snapshots take seconds.
-        const blockedSinceCheck = Effect.fnUntraced(function* () {
+        const blockedSinceCheck = Effect.fnUntraced(function* (pruning = false) {
           const latestProjects = yield* projectStore.listShells();
           if (yield* containsProjectRoot(guardedPaths, [project, ...latestProjects]))
             return "contains a project checkout";
@@ -1433,6 +1465,21 @@ export const make = Effect.gen(function* () {
           const bindingKeys = yield* Effect.forEach(bindings, (binding) =>
             canonical(binding.worktreePath),
           );
+          if (pruning) {
+            if (
+              bindings.some(
+                (binding, index) =>
+                  binding.threadId !== thread.id &&
+                  workspaceRootsOverlap(path, guardedPaths, [
+                    binding.worktreePath,
+                    bindingKeys[index]!,
+                  ]),
+              )
+            )
+              return "another thread uses this workspace";
+            if (scripts?.isActive && (yield* scripts.isActive(thread.id, "setup")))
+              return "setup script is running";
+          }
           const latest = bindings.filter((_binding, index) => bindingKeys[index] === worktreeKey);
           if (deleted) {
             if (
@@ -1498,6 +1545,7 @@ export const make = Effect.gen(function* () {
                 previous === undefined ||
                 shell.branch !== thread.branch ||
                 !Equal.equals(shell.settledAt, previous.settledAt) ||
+                (pruning && !Equal.equals(shell.lastVisitedAt, previous.lastVisitedAt)) ||
                 (shell.settledAt !== null && !Equal.equals(shell.updatedAt, previous.updatedAt)) ||
                 !storageCleanupThreadIdle(shell, now, serverSettings) ||
                 latestKeys[index] !== worktreeKey ||
@@ -1555,6 +1603,62 @@ export const make = Effect.gen(function* () {
             )
           );
         });
+        const prune = Effect.fnUntraced(function* (
+          checkout: string,
+          repository: string,
+          checkedHead?: string,
+        ) {
+          const branch = thread.branch;
+          if (
+            branch === null ||
+            members.length !== 1 ||
+            storageCleanupActivityAt(thread) >= cutoff ||
+            (thread.lastVisitedAt != null &&
+              DateTime.toEpochMillis(thread.lastVisitedAt) >= cutoff) ||
+            (yield* worktreePathReason(checkout)) !== null
+          )
+            return 0;
+          return yield* prunePackages({
+            checkout,
+            repository,
+            workspace: guardedPath,
+            branch,
+            cutoff,
+            roots: taskFolder === null ? worktreePaths : taskFolderWorkspaceRoots(taskFolder),
+            ...(checkedHead === undefined ? {} : { checkedHead }),
+            blocked: Effect.gen(function* () {
+              canonicalPaths.clear();
+              const latest = yield* settingsService.getSettings;
+              return (
+                (yield* blockedSinceCheck(true)) !== null ||
+                (yield* settingsChangedSinceCheck) ||
+                !Equal.equals(
+                  resolveProjectSettings(latest, thread.projectId).settings.worktreeCleanup,
+                  policy,
+                ) ||
+                latest.worktreesDirectory !== serverSettings.worktreesDirectory ||
+                !Equal.equals(
+                  latest.previousWorktreesDirectories,
+                  serverSettings.previousWorktreesDirectories,
+                ) ||
+                (yield* worktreePathReason(checkout)) !== null ||
+                (yield* branchChanged(checkout, branch))
+              );
+            }).pipe(Effect.orElseSucceed(() => true)),
+            inspect: (folders, final) =>
+              measureWorktree(checkout, final ? "markers-only" : "plain-folder", {
+                folders,
+                cutoff,
+              }).pipe(Effect.map(({ bytes, reason }) => (reason === null ? bytes : null))),
+          });
+        });
+        const prunedReason = "Deleted ignored node_modules to free disk space";
+        if (packagesOnly) {
+          if (taskFolder !== null && !taskFolder.projectIsWorktree) return;
+          const bytes = yield* prune(worktreePath, project.workspaceRoot);
+          if (bytes > 0) entries.push({ ...entry, reason: prunedReason, bytes });
+          return;
+        }
         if (scratch) {
           const threadIds = group.map((member) => member.id);
           const blocked =
@@ -1599,7 +1703,9 @@ export const make = Effect.gen(function* () {
             return keep("links a plain project folder that cannot be restored");
           const blockedTaskFolder = yield* blockedSinceCheck();
           if (blockedTaskFolder !== null) return keep(blockedTaskFolder);
-          return yield* withRemovalLease(
+          const pruneCandidates = new Map<string, { repository: string; head: string }>();
+          const changed: { path: string; reason: string }[] = [];
+          yield* withRemovalLease(
             worktreePath,
             Effect.gen(function* () {
               const blockedSinceLease = yield* blockedSinceCheck();
@@ -1619,8 +1725,14 @@ export const make = Effect.gen(function* () {
                     settings,
                     settingsChangedSinceCheck,
                   ).pipe(
-                    Effect.tap(({ bytes, admin }) =>
+                    Effect.tap((inspected) =>
                       Effect.sync(() => {
+                        const { bytes, admin } = inspected;
+                        if ("pruneAt" in inspected && inspected.pruneAt !== undefined)
+                          pruneCandidates.set(checkout.worktreePath, {
+                            repository: checkout.repositoryPath,
+                            head: inspected.pruneAt,
+                          });
                         checkoutBytes.set(checkout.worktreePath, bytes);
                         if (admin !== undefined) admins.set(checkout.worktreePath, admin);
                       }),
@@ -1638,6 +1750,10 @@ export const make = Effect.gen(function* () {
                   bytes: checkoutBytes.get(removedPath) ?? null,
                 });
               for (const keptCheckout of result.kept) {
+                if (pruneCandidates.has(keptCheckout.path)) {
+                  changed.push(keptCheckout);
+                  continue;
+                }
                 entries.push({
                   ...entry,
                   path: keptCheckout.path,
@@ -1658,6 +1774,18 @@ export const make = Effect.gen(function* () {
             }),
             [worktreePath, ...taskFolderWorkspaceRoots(taskFolder)],
           );
+          // Package measurement can be slow. Release the task-folder lease and recheck before pruning.
+          for (const checkout of changed) {
+            const { repository, head } = pruneCandidates.get(checkout.path)!;
+            const bytes = yield* prune(checkout.path, repository, head);
+            entries.push({
+              ...entry,
+              path: checkout.path,
+              bytes: bytes || null,
+              reason: sentence(checkout.reason) + (bytes ? ". " + prunedReason : ""),
+            });
+          }
+          return;
         }
         const pathReason = yield* worktreePathReason(worktreePath);
         if (pathReason !== null) return keep(pathReason);
@@ -1821,7 +1949,13 @@ export const make = Effect.gen(function* () {
         if (!eligible) return keep(notDueReason);
         // A full status walks the whole checkout, so only a removable worktree pays for it.
         const changes = yield* localChangesReason(worktreePath, settings);
-        if (changes !== null) return keep(changes);
+        if (changes !== null) {
+          const bytes = yield* prune(worktreePath, project.workspaceRoot, head.commitSha);
+          if (bytes === 0) return keep(changes);
+          if (deleted && settings.worktreeOnDelete) kept.push(worktreePath);
+          entries.push({ ...entry, reason: sentence(changes) + ". " + prunedReason, bytes });
+          return;
+        }
         const blocked = yield* blockedSinceCheck();
         if (blocked !== null) return keep(blocked);
         // Keep the full size measurement outside the lease so provider startup need not wait for it.
@@ -2074,9 +2208,10 @@ export const make = Effect.gen(function* () {
     let bytesFreed = 0;
     for (const entry of entries) {
       counts[entry.outcome]++;
-      if (entry.outcome !== "kept") bytesFreed += entry.bytes ?? 0;
+      // For a kept checkout, only bytes actually reclaimed from packages are reported.
+      bytesFreed += entry.bytes ?? 0;
     }
-    if (counts.removed > 0 || counts.failed > 0) {
+    if (counts.removed > 0 || counts.failed > 0 || bytesFreed > 0) {
       yield* Effect.logInfo("storage cleanup finished", { ...counts, bytesFreed });
     }
     const result: SweepResult = { entries, counts, bytesFreed };

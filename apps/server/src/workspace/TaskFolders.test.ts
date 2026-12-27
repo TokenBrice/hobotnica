@@ -741,6 +741,7 @@ it.effect.each([
   "unreadable cwd",
   "stat permission denied",
   "still in the workspace",
+  "inside node_modules",
   "listing denied",
   "stat unknown",
   "readlink busy",
@@ -769,7 +770,8 @@ it.effect.each([
           projectStart: { refName: "main", baseRefName: "main" },
         });
         state.thread = { worktreePath, branch: "merged" };
-        cwdOverride = worktreePath;
+        cwdOverride =
+          scenario === "inside node_modules" ? `${worktreePath}/node_modules/tool` : worktreePath;
         const cleanup = yield* folders
           .cleanupMerged({
             threadId,
@@ -800,6 +802,7 @@ it.effect.each([
             assert.equal(cleanup.checkouts[0]?.status, "removed", JSON.stringify(cleanup));
             assert.isFalse(yield* fileSystem.exists(worktreePath));
             break;
+          case "inside node_modules":
           case "still in the workspace":
             assert.equal(cleanup.checkouts[0]?.status, "kept", JSON.stringify(cleanup));
             assert.equal(
@@ -925,12 +928,13 @@ it.effect.each([
                             method: "readLink",
                           }),
                         )
-                      : scenario === "still in the workspace"
+                      : scenario === "still in the workspace" || scenario === "inside node_modules"
                         ? Effect.succeed(cwdOverride ?? "")
                         : fs.readLink(target)
               : fs.readLink(target),
           readFileString: (target, encoding) =>
-            target === "/proc/42/comm" && scenario === "still in the workspace"
+            target === "/proc/42/comm" &&
+            (scenario === "still in the workspace" || scenario === "inside node_modules")
               ? Effect.succeed("bash\n")
               : fs.readFileString(target, encoding),
         }),

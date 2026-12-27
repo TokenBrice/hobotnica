@@ -14,12 +14,15 @@ import {
   ThreadId,
 } from "@hobotnica/contracts";
 import { copyTemplateGitRepo } from "@hobotnica/provider-testing/templateGitRepo";
+import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import { TestClock } from "effect/testing";
@@ -45,6 +48,7 @@ import {
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import * as TaskFolderStore from "./workspace/TaskFolderStore.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
+import { withTurnStartReservation, withWorkspaceLease } from "./workspace/workspaceLease.ts";
 import { layerTaskFoldersWithGit } from "./workspace/TaskFolders.testkit.ts";
 
 describe("V2 storage cleanup eligibility", () => {
@@ -349,11 +353,350 @@ it.live("keeps an ignored repository inside a registered submodule", () =>
   ),
 );
 
-it.live("removes a task folder's clean worktrees and keeps the one with uncommitted work", () =>
+// Model an old install with 64 MiB allocated, independently of the host clock and filesystem.
+const installedFixture = Effect.fnUntraced(function* (defaults = true) {
+  yield* TestClock.setTime(NOW_MS);
+  const fs = yield* FileSystem.FileSystem;
+  let onWalk: Effect.Effect<void> = Effect.void;
+  let onMove: Effect.Effect<void> = Effect.void;
+  let touched = "";
+  let cwd: string | undefined;
+  const fixture = yield* cleanupFixture(
+    defaults ? DEFAULT_SERVER_SETTINGS.storageCleanup : undefined,
+  ).pipe(
+    Effect.provideService(HostProcess.Platform, "linux"),
+    Effect.provideService(FileSystem.FileSystem, {
+      ...fs,
+      readDirectory: (target, options) =>
+        target === "/proc" ? Effect.succeed(cwd ? ["42"] : []) : fs.readDirectory(target, options),
+      stat: (target) =>
+        target === "/proc/42"
+          ? fs.stat("/proc").pipe(Effect.map((info) => ({ ...info, uid: Option.some(123) })))
+          : fs.stat(target),
+      readLink: (target) =>
+        target === "/proc/42/cwd" && cwd ? Effect.succeed(cwd) : fs.readLink(target),
+      rename: (from, to) =>
+        fs
+          .rename(from, to)
+          .pipe(Effect.tap(() => (from.endsWith("/node_modules") ? onMove : Effect.void))),
+      lstat: (target) =>
+        Effect.gen(function* () {
+          const info = yield* fs.lstat(target);
+          const large = target.endsWith("/large.bin");
+          if (large) yield* onWalk;
+          return {
+            ...info,
+            mtime: Option.some(new Date(target === touched ? NOW_MS : NOW_MS - 20 * DAY_MS)),
+            blocks: large ? Option.some(131072n) : info.blocks,
+          };
+        }),
+    }),
+    Effect.provideService(HostProcess.UserId, 123),
+  );
+  const { worktree } = fixture;
+  const install = Effect.fnUntraced(function* (folder: string) {
+    yield* fs.makeDirectory(folder + "/node_modules", { recursive: true });
+    yield* fs.writeFileString(folder + "/node_modules/large.bin", "installed");
+  });
+  yield* install(worktree);
+  yield* fs.writeFileString(worktree + "/tracked.txt", "local edit");
+  return {
+    ...fixture,
+    install,
+    onMeasure: (effect: Effect.Effect<void>) => {
+      onWalk = effect;
+    },
+    onStage: (effect: Effect.Effect<void>) => {
+      onMove = effect;
+    },
+    touch: (target: string) => {
+      touched = target;
+    },
+    useDirectory: (target: string) => {
+      cwd = target;
+    },
+  };
+});
+
+describe("idle worktree package cleanup", () => {
+  it.effect(
+    "prunes only ignored installs by default, keeping Git state, source, and external targets",
+    () =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          const { fs, repo, worktree, service, command, install } = yield* installedFixture();
+          yield* install(repo);
+          yield* install(worktree + "/packages/a");
+          yield* fs.symlink(repo, worktree + "/node_modules/link");
+          yield* fs.writeFileString(worktree + "/notes.txt", "untracked");
+          yield* fs.writeFileString(worktree + "/.env", "ignored");
+          yield* fs.writeFileString(
+            worktree + "/.gitignore",
+            "node_modules/\n.env\n!fixtures/node_modules/\n",
+          );
+          yield* fs.makeDirectory(worktree + "/fixtures/node_modules", { recursive: true });
+          yield* fs.writeFileString(worktree + "/fixtures/node_modules/.env", "private");
+          yield* install(worktree + "/vendor");
+          yield* command(worktree, ["add", "-f", "vendor"]);
+          yield* command(worktree, ["commit", "-m", "vendor"]);
+          yield* command(worktree, ["rm", "-r", "--cached", "vendor"]);
+          yield* install(worktree + "/staged");
+          yield* command(worktree, ["add", "-f", "staged"]);
+          const status = () => command(worktree, ["status", "--porcelain"]);
+          const before = (yield* status()).stdout;
+          const report = yield* service.sweepNow;
+          expect(report.entries[0]).toMatchObject({
+            outcome: "kept",
+            reason: expect.stringContaining("node_modules"),
+          });
+          expect(report.bytesFreed).toBeGreaterThanOrEqual(128 * 1024 * 1024);
+          expect(yield* fs.exists(worktree + "/node_modules")).toBe(false);
+          expect(yield* fs.exists(worktree + "/packages/a/node_modules")).toBe(false);
+          expect((yield* status()).stdout).toBe(before);
+          expect(yield* fs.readFileString(worktree + "/tracked.txt")).toBe("local edit");
+          for (const file of [
+            "notes.txt",
+            ".env",
+            "fixtures/node_modules/.env",
+            "vendor/node_modules/large.bin",
+            "staged/node_modules/large.bin",
+          ])
+            expect(yield* fs.exists(worktree + "/" + file)).toBe(true);
+          expect(yield* fs.readFileString(repo + "/node_modules/large.bin")).toBe("installed");
+          expect((yield* service.sweepNow).bytesFreed).toBe(0);
+        }),
+      ),
+  );
+
+  it.effect("waits seven idle days without enabling full checkout removal", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { fs, worktree, service, setThreads, command } = yield* installedFixture();
+        yield* command(worktree, ["restore", "tracked.txt"]);
+        setThreads([
+          shell({
+            branch: "feature",
+            worktreePath: worktree,
+            latestRunCompletedAt: at(-7 * DAY_MS),
+          }),
+        ]);
+        yield* service.sweepNow;
+        expect(yield* fs.exists(worktree + "/node_modules")).toBe(true);
+        yield* TestClock.adjust("1 second");
+        yield* service.sweepNow;
+        expect(yield* fs.exists(worktree + "/node_modules")).toBe(false);
+        expect(yield* fs.exists(worktree + "/tracked.txt")).toBe(true);
+      }),
+    ),
+  );
+
+  it.effect.each([
+    "active",
+    "recent visit",
+    "recent directory",
+    "recent package",
+    "session",
+    "process",
+    "locked",
+    "off",
+    "missing gitfile",
+    "copied gitfile",
+    "nested git",
+    "bare git",
+    "unignored",
+    "symlink",
+    "symlinked worktree",
+    "main",
+    "small",
+  ] as const)("keeps packages for %s", (scenario) =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const fixture = yield* installedFixture();
+        const { fs, worktree, repo, command, setThreads, service, install } = fixture;
+        const thread = shell({ branch: "feature", worktreePath: worktree });
+        let root = worktree;
+        switch (scenario) {
+          case "active":
+            setThreads([{ ...thread, activeRunId: RunId.make("run") }]);
+            break;
+          case "recent visit":
+            setThreads([{ ...thread, lastVisitedAt: at(-DAY_MS) }]);
+            break;
+          case "recent directory":
+            fixture.touch(worktree);
+            break;
+          case "recent package":
+            fixture.touch(worktree + "/node_modules/large.bin");
+            break;
+          case "session":
+            fixture.setOpenSessionCwd(worktree);
+            break;
+          case "process":
+            fixture.useDirectory(worktree + "/node_modules");
+            break;
+          case "locked":
+            yield* command(repo, ["worktree", "lock", worktree]);
+            break;
+          case "off":
+            fixture.setSettings({ worktreeCleanup: { mode: "off" } });
+            break;
+          case "missing gitfile":
+            yield* fs.remove(worktree + "/.git");
+            break;
+          case "copied gitfile":
+            root = worktree + "-copy";
+            yield* fs.copy(worktree, root);
+            setThreads([{ ...thread, worktreePath: root }]);
+            break;
+          case "nested git":
+            yield* fs.writeFileString(worktree + "/node_modules/.git", "gitdir: missing");
+            break;
+          case "bare git":
+            yield* command(worktree, ["init", "--bare", "node_modules/nested"]);
+            break;
+          case "unignored":
+            yield* fs.writeFileString(worktree + "/.gitignore", "");
+            break;
+          case "symlink":
+            yield* install(repo);
+            yield* fs.remove(worktree + "/node_modules", { recursive: true });
+            yield* fs.symlink(repo + "/node_modules", worktree + "/node_modules");
+            break;
+          case "symlinked worktree":
+            yield* fs.symlink(worktree, worktree + "-link");
+            setThreads([{ ...thread, worktreePath: worktree + "-link" }]);
+            break;
+          case "main":
+            root = repo;
+            yield* install(root);
+            setThreads([{ ...thread, worktreePath: root, branch: "main" }]);
+            break;
+          case "small":
+            yield* fs.rename(
+              worktree + "/node_modules/large.bin",
+              worktree + "/node_modules/small.bin",
+            );
+            break;
+        }
+        const report = yield* service.sweepNow;
+        expect(report.bytesFreed).toBe(0);
+        expect(
+          yield* fs.readFileString(
+            root + "/node_modules/" + (scenario === "small" ? "small.bin" : "large.bin"),
+          ),
+        ).toBe("installed");
+      }),
+    ),
+  );
+
+  it.effect("skips a held workspace lease and an overlapping turn startup", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { fs, worktree, service } = yield* installedFixture();
+        const path = yield* Path.Path;
+        yield* withWorkspaceLease(worktree, service.sweepNow);
+        expect(yield* fs.exists(worktree + "/node_modules/large.bin")).toBe(true);
+        yield* withTurnStartReservation(fs, path, worktree + "/node_modules", service.sweepNow);
+        expect(yield* fs.exists(worktree + "/node_modules/large.bin")).toBe(true);
+        yield* service.sweepNow;
+        expect(yield* fs.exists(worktree + "/node_modules")).toBe(false);
+      }),
+    ),
+  );
+
+  it.effect("restores a staged install if a lock appears before deletion", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { fs, worktree, repo, command, service, onStage } = yield* installedFixture();
+        let staged = false;
+        onStage(
+          Effect.gen(function* () {
+            staged = true;
+            yield* command(repo, ["worktree", "lock", worktree]);
+          }).pipe(Effect.orDie),
+        );
+        const report = yield* service.sweepNow;
+        expect(staged).toBe(true);
+        expect(report.bytesFreed).toBe(0);
+        expect(yield* fs.readFileString(worktree + "/node_modules/large.bin")).toBe("installed");
+        expect(
+          (yield* fs.readDirectory(worktree)).some((name) => name.startsWith(".hobotnica-prune-")),
+        ).toBe(false);
+      }),
+    ),
+  );
+
+  it.effect.each([
+    "switch",
+    "merge",
+    "lock",
+    "new run",
+    "recent install",
+    "session",
+    "stage",
+    "nested git",
+    "symlink",
+  ] as const)("rechecks after a %s during measurement", (scenario) =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const fixture = yield* installedFixture(false);
+        const { fs, worktree, repo, command, service } = fixture;
+        let measured = false;
+        if (scenario === "merge")
+          yield* command(repo, ["commit", "--allow-empty", "-m", "main moved"]);
+        fixture.onMeasure(
+          Effect.gen(function* () {
+            if (measured) return;
+            measured = true;
+            switch (scenario) {
+              case "switch":
+                yield* command(worktree, ["switch", "-c", "other"]);
+                break;
+              case "merge":
+                yield* command(worktree, ["merge", "--no-ff", "--no-commit", "main"]);
+                break;
+              case "lock":
+                yield* command(repo, ["worktree", "lock", worktree]);
+                break;
+              case "recent install":
+                fixture.touch(worktree + "/node_modules");
+                break;
+              case "new run":
+                fixture.setThreads([
+                  shell({ worktreePath: worktree, branch: "feature", status: "running" }),
+                ]);
+                break;
+              case "session":
+                fixture.setOpenSessionCwd(worktree);
+                break;
+              case "stage":
+                yield* command(worktree, ["add", "-f", "node_modules"]);
+                break;
+              case "nested git":
+                yield* fs.writeFileString(worktree + "/node_modules/.git", "gitdir: elsewhere");
+                break;
+              case "symlink":
+                yield* fs.rename(worktree + "/node_modules", repo + "/node_modules");
+                yield* fs.symlink(repo + "/node_modules", worktree + "/node_modules");
+                break;
+            }
+          }).pipe(Effect.orDie),
+        );
+        const report = yield* service.sweepNow;
+        expect(measured).toBe(true);
+        expect(report.bytesFreed).toBe(0);
+        expect(yield* fs.readFileString(worktree + "/node_modules/large.bin")).toBe("installed");
+        expect(yield* fs.readFileString(worktree + "/tracked.txt")).toBe("local edit");
+      }),
+    ),
+  );
+});
+
+it.effect("removes a task folder's clean worktrees and keeps the one with uncommitted work", () =>
   runCleanupTest(
     Effect.gen(function* () {
-      const { service, fs, repo, command, setPolicy, setTaskFolders, setThreads } =
-        yield* cleanupFixture();
+      const { service, fs, repo, command, setPolicy, setTaskFolders, setThreads, install } =
+        yield* installedFixture(false);
       const trackedRepository = Effect.fnUntraced(function* (name: string) {
         const folder = `${repo}/dist/${name}`;
         yield* copyTemplateGitRepo(folder, cleanupFixtureGitTemplate);
@@ -388,6 +731,7 @@ it.live("removes a task folder's clean worktrees and keeps the one with uncommit
       yield* store.put({ ...(yield* store.findContaining(root))!, repositories });
       // A nested worktree's uncommitted work must survive its thread's cleanup.
       yield* fs.writeFileString(`${root}/dist/api/tracked.txt`, "uncommitted\n");
+      yield* install(root + "/dist/api");
       setTaskFolders(taskFolders);
       setThreads([shell({ branch: "task", worktreePath: root })]);
 
@@ -403,7 +747,8 @@ it.live("removes a task folder's clean worktrees and keeps the one with uncommit
         {
           path: `${root}/dist/api`,
           outcome: "kept",
-          reason: "Has uncommitted changes (1 file)",
+          reason:
+            "Has uncommitted changes (1 file). Deleted ignored node_modules to free disk space",
         },
         { path: `${root}/dist/web`, outcome: "removed", reason: expect.any(String) },
       ]);
@@ -411,6 +756,7 @@ it.live("removes a task folder's clean worktrees and keeps the one with uncommit
         report.entries.find((entry) => entry.path === `${root}/dist/web`)?.bytes,
       ).toBeGreaterThan(0);
       expect(yield* fs.readFileString(`${root}/dist/api/tracked.txt`)).toBe("uncommitted\n");
+      expect(yield* fs.exists(`${root}/dist/api/node_modules`)).toBe(false);
       expect(yield* fs.exists(`${root}/dist/web`)).toBe(false);
       // The thread is alive, so the record keeps the whole layout for when it resumes.
       expect((yield* taskFolders.find(root))?.repositories).toHaveLength(2);

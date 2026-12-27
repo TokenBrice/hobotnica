@@ -54,6 +54,7 @@ Server-level and project-level worktree options live in `userdata/settings.json`
 - **Sparse checkout**: Set `"worktreeSparsePatternsPath"` in `hobotnica.json` to a repo-relative Git sparse-checkout pattern file (non-cone syntax; Git 2.35+).
 - **Worktree location**: Set `"worktreesDirectory"` in `userdata/settings.json` to store new worktrees in a custom absolute path (default `<hobotnica-home>/worktrees`).
 - **Automatic cleanup**: Configure worktree retention rules in `userdata/settings.json` (inactive days, days after settlement, merged PRs, and local-change protection). Active sessions and shared worktrees are never auto-deleted.
+- On Linux, Hobotnica can remove **installed packages** after seven idle days by default. It removes only Git-ignored `node_modules` folders from managed worktrees and keeps the checkout and local changes. It skips installs below 50 MiB, recent installs, locked worktrees and worktrees in use. If you configure worktree removal rules, package cleanup applies when those rules are due but local changes keep the checkout. Set `"worktreeCleanup": { "mode": "off" }` to disable both. Run your package manager’s install command when you return to a pruned worktree.
 
 ## Keep the default branch current
 
