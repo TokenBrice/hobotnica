@@ -3,7 +3,9 @@ import {
   ProviderInstanceId,
   ProviderInteractionMode,
   RuntimeMode,
+  RuntimeRequestId,
   ThreadId,
+  orchestratorMcpQuestionBlocksSend,
 } from "@hobotnica/contracts";
 import * as Schema from "effect/Schema";
 import { isEventSinkStreamOverflow } from "../EventSink.ts";
@@ -137,6 +139,16 @@ export class OrchestratorProviderSelectionBusyError extends Schema.TaggedError<O
   }
 }
 
+/** An agent's steer into a turn that waits on a live question, which the message never reaches. */
+export class OrchestratorSteerBlockedByQuestionError extends Schema.TaggedError<OrchestratorSteerBlockedByQuestionError>()(
+  "OrchestratorSteerBlockedByQuestionError",
+  { commandId: CommandId, threadId: ThreadId, requestIds: Schema.Array(RuntimeRequestId) },
+) {
+  override get message(): string {
+    return orchestratorMcpQuestionBlocksSend(this.threadId, this.requestIds);
+  }
+}
+
 export class OrchestratorCommandPreviouslyRejectedError extends Schema.TaggedError<OrchestratorCommandPreviouslyRejectedError>()(
   "OrchestratorCommandPreviouslyRejectedError",
   {
@@ -177,5 +189,6 @@ export const OrchestratorV2Error = Schema.Union([
   OrchestratorSubagentThreadReadOnlyError,
   OrchestratorThreadAboveModeLimitError,
   OrchestratorProviderSelectionBusyError,
+  OrchestratorSteerBlockedByQuestionError,
 ]);
 export type OrchestratorV2Error = typeof OrchestratorV2Error.Type;

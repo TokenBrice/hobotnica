@@ -293,19 +293,17 @@ describe("OrchestratorMcpService thread lookup", () => {
     }),
   );
 
-  it.effect("tells an agent steering a finished thread to start a new turn instead", () =>
+  it.effect("tells an agent restarting a finished thread to start a new turn instead", () =>
     Effect.gen(function* () {
       const sent = yield* Ref.make(0);
       return yield* Effect.gen(function* () {
         const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
-        for (const mode of ["steer", "restart"] as const) {
-          const error = yield* mcp
-            .sendToThread(client, { threadId: launched.id, message: "hello", mode })
-            .pipe(Effect.flip);
-          assert.equal(error.code, "thread_not_sendable");
-          assert.include(error.message, 'mode: "auto"');
-          assert.include(error.message, '"queue"');
-        }
+        const error = yield* mcp
+          .sendToThread(client, { threadId: launched.id, message: "hello", mode: "restart" })
+          .pipe(Effect.flip);
+        assert.equal(error.code, "thread_not_sendable");
+        assert.include(error.message, 'mode: "auto"');
+        assert.include(error.message, '"queue"');
       }).pipe(
         Effect.provide(
           service([launched], sent, {
@@ -314,13 +312,78 @@ describe("OrchestratorMcpService thread lookup", () => {
               Effect.fail(
                 new ThreadManagementService.ThreadManagementNoSteerableRunError({
                   threadId: input.threadId,
-                  mode: input.mode === "restart" ? "restart" : "steer",
                 }),
               ),
           }),
         ),
       );
     }),
+  );
+
+  it.effect.each(["queued", "started"] as const)(
+    "tells an agent that asked to queue how to deliver a %s message sooner",
+    (delivery) =>
+      Effect.gen(function* () {
+        const target = liveThreadShell(ThreadId.make("thread:queue-target"));
+        const callerThread = liveThreadShell(ThreadId.make("thread:queue-caller"));
+        const scopeFor = (subagent: boolean): McpInvocationScope => ({
+          ...client,
+          client: undefined,
+          thread: {
+            threadId: callerThread.id,
+            providerSessionId: "session:queue-caller",
+            providerInstanceId: callerThread.providerInstanceId,
+            ...(subagent ? { subagent } : {}),
+          },
+        });
+        const sent = yield* Ref.make(0);
+        yield* Effect.gen(function* () {
+          const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const next = (
+            scope: McpInvocationScope,
+            extra: Partial<Parameters<typeof mcp.sendToThread>[1]> = {},
+          ) =>
+            mcp
+              .sendToThread(scope, {
+                threadId: target.id,
+                message: "hello",
+                mode: "queue",
+                ...extra,
+              })
+              .pipe(Effect.map((result) => result.next));
+          const promote = JSON.stringify({
+            action: "promote_to_steer",
+            threadId: target.id,
+            queuedRunId: "run:queued",
+          });
+          const own = yield* next(scopeFor(false));
+          const subagent = yield* next(scopeFor(true));
+          if (delivery === "queued") {
+            assert.include(own, promote);
+            // hobotnica_queue is hidden from subagents.
+            assert.notInclude(subagent, "hobotnica_queue");
+          } else {
+            assert.include(own, "had no effect");
+          }
+          for (const text of [own, subagent]) assert.include(text, "Omit `mode`");
+          assert.isUndefined(yield* next(scopeFor(false), { mode: "auto" }));
+          assert.isUndefined(yield* next(scopeFor(false), { freshContext: true }));
+          assert.isUndefined(yield* next(scopeFor(false), { outputSchema: { type: "object" } }));
+          assert.isUndefined(yield* next(scopeFor(false), { threadId: callerThread.id }));
+        }).pipe(
+          Effect.provide(
+            service([target, callerThread], sent, {
+              getThreadRecords: () => Effect.succeed(idleThreadProjection(callerThread)),
+              getProjectThreadRecords: () => Effect.succeed(idleThreadProjection(target)),
+              sendToThread: () =>
+                Effect.succeed({
+                  run: { id: RunId.make("run:queued"), status: "queued" },
+                  delivery,
+                } as never),
+            }),
+          ),
+        );
+      }),
   );
 
   it.effect("records the linked environment's thread that sent a message", () =>

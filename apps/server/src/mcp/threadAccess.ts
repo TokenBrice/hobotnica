@@ -5,8 +5,10 @@ import type {
 import {
   CommandId,
   type EnvironmentId,
+  isProviderNativeSubagentThread,
   type NodeId,
   OrchestratorMcpFailure,
+  orchestratorMcpReadOnlySubagentSend,
   type ProjectId,
   type ProviderInstanceId,
   type ProviderInteractionMode,
@@ -30,6 +32,8 @@ import {
   type DispatchRejectionReason,
   OrchestratorCommandPreviouslyRejectedError,
   OrchestratorDispatchError,
+  OrchestratorSteerBlockedByQuestionError,
+  OrchestratorSubagentThreadReadOnlyError,
 } from "../orchestration-v2/orchestrator/errors.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -257,6 +261,21 @@ export const dispatchRejectionFailure = (
   });
 };
 
+/** Refusals of the target itself, each with a message that tells the agent what to do instead. */
+export const isUnsendableThreadError = Schema.is(
+  Schema.Union([OrchestratorSteerBlockedByQuestionError, OrchestratorSubagentThreadReadOnlyError]),
+);
+
+export const unsendableThreadFailure = (error: {
+  readonly _tag: string;
+  readonly message: string;
+}) =>
+  new OrchestratorMcpFailure({
+    code: "thread_not_sendable",
+    message: error.message,
+    causeTag: error._tag,
+  });
+
 export const dispatchFailure = (
   error: OrchestratorV2Error | ThreadManagement.ThreadManagementProviderInstanceDisabledError,
   { supportsClientRequestId = false } = {},
@@ -264,16 +283,18 @@ export const dispatchFailure = (
   error._tag === "ThreadManagementProviderInstanceDisabledError" ||
   error._tag === "OrchestratorProviderSelectionBusyError"
     ? new OrchestratorMcpFailure({ code: "invalid_request", message: error.message })
-    : (error._tag === "OrchestratorDispatchError" ||
-          error._tag === "OrchestratorCommandRejectedError") &&
-        typeof error.cause === "string" &&
-        error.cause.length > 0
-      ? dispatchRejectionFailure(
-          error,
-          Array.from(error.cause).slice(0, 1000).join(""),
-          supportsClientRequestId,
-        )
-      : unavailable();
+    : isUnsendableThreadError(error)
+      ? unsendableThreadFailure(error)
+      : (error._tag === "OrchestratorDispatchError" ||
+            error._tag === "OrchestratorCommandRejectedError") &&
+          typeof error.cause === "string" &&
+          error.cause.length > 0
+        ? dispatchRejectionFailure(
+            error,
+            Array.from(error.cause).slice(0, 1000).join(""),
+            supportsClientRequestId,
+          )
+        : unavailable();
 
 export interface CallerLimits {
   readonly runtimeMode: RuntimeMode;
@@ -344,6 +365,24 @@ export const assertTargetWithinLimits = (
         }),
     ),
   );
+
+/** Sends refuse provider-run subagents before any dispatch or claim, so the refusal can name the parent. */
+export const assertSendableThread = (
+  target: Pick<OrchestrationV2ThreadShell, "id" | "lineage" | "creationSource">,
+  callerId: ThreadId | undefined,
+) =>
+  isProviderNativeSubagentThread(target)
+    ? Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "thread_not_sendable",
+          message: orchestratorMcpReadOnlySubagentSend({
+            threadId: target.id,
+            parentThreadId: target.lineage.parentThreadId,
+            callerIsParent: callerId === target.lineage.parentThreadId,
+          }),
+        }),
+      )
+    : Effect.void;
 
 export const callerOwnsRun = (
   archivedAt: OrchestrationV2ThreadShell["archivedAt"],

@@ -164,8 +164,7 @@ const RequestSecretTool = Tool.make("request_secret", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const ThreadListTool = Tool.make("hobotnica_thread_list", {
-  description:
-    "List threads newest first (project or allProjects; includeSubagents for children). Page: cursor.",
+  description: "List threads newest first. Page: cursor.",
   parameters: OrchestratorMcpThreadListInput,
   success: OrchestratorMcpThreadListResult,
   failure: OrchestratorMcpFailure,
@@ -205,7 +204,8 @@ const ThreadUpdateTool = Tool.make("hobotnica_thread_update", {
   .annotate(Tool.Idempotent, false);
 
 const ThreadSendTool = Tool.make("hobotnica_thread_send", {
-  description: "Message a thread. New review/re-check: delegate_task; paused child: task_resume.",
+  description:
+    "Message a thread (if readOnly, its parent). mode queue: later work only. New review: delegate_task; paused child: task_resume.",
   parameters: OrchestratorMcpThreadSendInput,
   success: OrchestratorMcpThreadSendResult,
   failure: OrchestratorMcpFailure,

@@ -20,6 +20,8 @@ import {
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   isTerminalDelegatedTaskStatus,
   latestProviderTurnForAttempt,
+  liveQuestionRequestIds,
+  orchestratorMcpThreadReadOnly,
 } from "@hobotnica/contracts";
 import { backgroundWorkHoldsCompletion } from "@hobotnica/shared/orchestrationV2PendingBackgroundWork";
 import { threadPullRequestUpdatedAtMs } from "@hobotnica/shared/threadPullRequests";
@@ -143,6 +145,7 @@ export function listItemFromShell(
     ...threadBackgroundWork(shell),
     parentThreadId: shell.lineage.parentThreadId,
     relationshipToParent: shell.lineage.relationshipToParent,
+    ...orchestratorMcpThreadReadOnly(shell),
     ...(shell.delegatedFrom == null ? {} : { delegatedFrom: shell.delegatedFrom }),
     itemCount: shell.visibleItemCount,
     createdAt: DateTime.formatIso(shell.createdAt),
@@ -152,7 +155,10 @@ export function listItemFromShell(
 
 export function threadDetail(
   scope: McpInvocationScope,
-  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "runtimeRequests">,
+  projection: Pick<
+    OrchestrationV2ThreadProjection,
+    "thread" | "runs" | "runtimeRequests" | "providerTurns"
+  >,
   runCount: number,
   itemCount: number,
   shell: OrchestrationV2ThreadShell,
@@ -160,6 +166,7 @@ export function threadDetail(
 ): OrchestratorMcpThreadDetail {
   const latest = ThreadManagementService.latestRun(projection);
   const active = ThreadManagementService.latestActiveRun(projection);
+  const pendingQuestionRequestIds = liveQuestionRequestIds(projection);
   return {
     threadId: projection.thread.id,
     projectId: projection.thread.projectId,
@@ -195,6 +202,7 @@ export function threadDetail(
     worktreePath: projection.thread.worktreePath,
     parentThreadId: projection.thread.lineage.parentThreadId,
     relationshipToParent: projection.thread.lineage.relationshipToParent,
+    ...orchestratorMcpThreadReadOnly(projection.thread),
     ...(projection.thread.delegatedFrom == null
       ? {}
       : { delegatedFrom: projection.thread.delegatedFrom }),
@@ -203,6 +211,7 @@ export function threadDetail(
     pendingRequestCount: projection.runtimeRequests.filter(
       (request) => request.status === "pending",
     ).length,
+    ...(pendingQuestionRequestIds.length === 0 ? {} : { pendingQuestionRequestIds }),
     archived: projection.thread.archivedAt !== null,
     ...threadSettlement(projection.thread),
     ...threadBackgroundWork(shell),

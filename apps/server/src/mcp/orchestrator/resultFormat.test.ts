@@ -4,6 +4,10 @@ import {
   ContextTransferId,
   EnvironmentId,
   NodeId,
+  ProviderSessionId,
+  ProviderThreadId,
+  ProviderTurnId,
+  type OrchestrationV2RuntimeRequest,
   OrchestratorMcpTaskBatchStatusResult,
   OrchestratorMcpTaskStatusResult,
   OrchestratorMcpWaveStatusResult,
@@ -15,7 +19,13 @@ import {
   type OrchestratorMcpCompactTaskResult,
   type OrchestratorMcpDelegateTaskResult,
 } from "@hobotnica/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
+import {
+  makeScope,
+  makeThreadProjection,
+  makeThreadShell,
+} from "../OrchestratorMcpService.testkit.ts";
 import {
   WAVE_PAGE_NEXT_PAGE,
   WAVE_PAGE_NEXT_PAGE_DETAIL,
@@ -25,8 +35,10 @@ import {
   compactTaskResult,
   compactWaveMemberWithin,
   jsonBytes,
+  listItemFromShell,
   oversizedBatchTask,
   pausedTaskNext,
+  threadDetail,
   waveMemberWithin,
   toolResultBytes,
   wavePageUnlisted,
@@ -498,5 +510,91 @@ describe("paused task hints", () => {
       canContinueInSession: true,
       remainingContinuations: 2,
     });
+  });
+});
+
+describe("thread rows", () => {
+  const threadId = ThreadId.make("thread:result-format:row");
+  const at = DateTime.makeUnsafe(0);
+  const threadScope = makeScope({
+    environmentId: EnvironmentId.make("env"),
+    requestNamespace: "provider-session:result-format",
+    thread: {
+      threadId: ThreadId.make("thread:result-format:caller"),
+      providerSessionId: "session",
+      providerInstanceId: ProviderInstanceId.make("codex"),
+    },
+  });
+
+  it("mark only a provider-run subagent as read-only", () => {
+    for (const creationSource of ["provider", "mcp"] as const) {
+      const lineage = {
+        rootThreadId: childThreadId,
+        parentThreadId: childThreadId,
+        relationshipToParent: "subagent",
+      } as const;
+      const shell = makeThreadShell({ id: threadId, creationSource, lineage });
+      const projection = makeThreadProjection({
+        thread: { id: threadId, creationSource, lineage },
+      });
+      const expected = creationSource === "provider" ? true : undefined;
+      assert.equal(listItemFromShell(threadScope, shell).readOnly, expected);
+      assert.equal(threadDetail(threadScope, projection, 0, 0, shell, true).readOnly, expected);
+    }
+  });
+
+  it("name the live questions the running turn waits on", () => {
+    const running = ProviderTurnId.make("turn:running");
+    const request = (
+      id: string,
+      overrides: Partial<OrchestrationV2RuntimeRequest> = {},
+    ): OrchestrationV2RuntimeRequest => ({
+      id: RuntimeRequestId.make(id),
+      nodeId: taskId,
+      providerTurnId: running,
+      nativeRequestRef: null,
+      kind: "user_input",
+      status: "pending",
+      responseCapability: { type: "live", providerSessionId: ProviderSessionId.make("session") },
+      createdAt: at,
+      resolvedAt: null,
+      ...overrides,
+    });
+    const detail = (runtimeRequests: ReadonlyArray<OrchestrationV2RuntimeRequest>) =>
+      threadDetail(
+        threadScope,
+        makeThreadProjection({
+          thread: { id: threadId },
+          providerTurns: [
+            {
+              id: running,
+              providerThreadId: ProviderThreadId.make("provider-thread"),
+              nodeId: taskId,
+              runAttemptId: null,
+              nativeTurnRef: null,
+              ordinal: 1,
+              status: "running",
+              startedAt: at,
+              completedAt: null,
+            },
+          ],
+          runtimeRequests,
+        }),
+        0,
+        0,
+        makeThreadShell({ id: threadId }),
+        true,
+      );
+    const others = [
+      request("answered", { status: "resolved" }),
+      request("approval", { kind: "command" }),
+      request("message", { responseCapability: { type: "message" } }),
+      request("ended", { providerTurnId: ProviderTurnId.make("turn:ended") }),
+      request("session", { providerTurnId: null }),
+    ];
+    assert.deepEqual(detail([...others, request("open")]).pendingQuestionRequestIds, [
+      RuntimeRequestId.make("open"),
+    ]);
+    assert.isUndefined(detail(others).pendingQuestionRequestIds);
   });
 });

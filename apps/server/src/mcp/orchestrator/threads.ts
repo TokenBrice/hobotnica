@@ -10,6 +10,7 @@ import {
   type OrchestratorMcpThreadSendResult,
   type OrchestratorMcpThreadWaitResult,
   type ThreadId,
+  orchestratorMcpQueueSendNext,
 } from "@hobotnica/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -22,9 +23,12 @@ import * as ThreadManagementService from "../../orchestration-v2/ThreadManagemen
 import { userFacingDispatchErrorMessage } from "../../orchestration-v2/UserFacingErrors.ts";
 import { type McpThreadInvocationScope, threadLinkFor } from "../McpInvocationContext.ts";
 import {
+  assertSendableThread,
   assertTargetWithinLimits,
   callerTargetRequired,
+  isUnsendableThreadError,
   type SiblingSeats,
+  unsendableThreadFailure,
   WAVE_NOTICE_MESSAGE_PREFIX,
 } from "../threadAccess.ts";
 import {
@@ -644,6 +648,7 @@ export const makeThreads = (
     const { parent, limits, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
     yield* assertLiveCallerForOtherThread(scope, parent, target);
     yield* assertTargetWithinLimits(limits, target.thread);
+    yield* assertSendableThread(target.thread, parent?.thread.id);
 
     const mode = input.mode ?? "auto";
     const key = yield* requestKey(input.clientRequestId);
@@ -679,10 +684,12 @@ export const makeThreads = (
         Effect.mapError((error) =>
           isThreadManagementError(error)
             ? threadManagementFailure(error)
-            : failure(
-                "orchestration_error",
-                `Unable to send to thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
-              ),
+            : isUnsendableThreadError(error)
+              ? unsendableThreadFailure(error)
+              : failure(
+                  "orchestration_error",
+                  `Unable to send to thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+                ),
         ),
       );
     return {
@@ -693,6 +700,22 @@ export const makeThreads = (
       ...(result.run.delegatedTaskId === undefined ? {} : { taskId: result.run.delegatedTaskId }),
       status: result.run.status,
       delivery: result.delivery,
+      ...(result.read === undefined ? {} : { read: result.read }),
+      // Fresh and result-asking sends always wait for their own turn, so nothing can deliver them sooner.
+      ...(mode === "queue" &&
+      !input.freshContext &&
+      input.outputSchema === undefined &&
+      input.threadId !== parent?.thread.id
+        ? {
+            next: orchestratorMcpQueueSendNext(
+              result.delivery,
+              // `hobotnica_queue` is hidden from subagents.
+              scope.thread?.subagent === true
+                ? undefined
+                : { threadId: input.threadId, queuedRunId: result.run.id },
+            ),
+          }
+        : {}),
     } satisfies OrchestratorMcpThreadSendResult;
   });
 

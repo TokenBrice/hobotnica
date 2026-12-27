@@ -1387,12 +1387,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             command.type === "thread.worktree-cleanup.record"
           )
             return yield* cause;
-          // Refusals depend on modes the user can change; a recorded rejection would block the retry.
+          // Refusals depend on modes or an open question the user can change; a recorded rejection
+          // would block the retry.
           if (
             command.type === "thread.quota.switch" ||
             command.type === "wave.member.launch" ||
             (command.type === "thread.delegatedTask.resume" && command.automatic === true) ||
-            cause._tag === "OrchestratorThreadAboveModeLimitError"
+            cause._tag === "OrchestratorThreadAboveModeLimitError" ||
+            cause._tag === "OrchestratorSteerBlockedByQuestionError"
           ) {
             return yield* cause;
           }

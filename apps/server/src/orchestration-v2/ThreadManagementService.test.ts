@@ -284,9 +284,11 @@ it.effect(
 );
 
 it.effect.each([
-  { label: "fails a send that starts a turn", running: false },
-  { label: "still steers a running turn", running: true },
-])("sending with a missing worktree $label", ({ running }) => {
+  { label: "fails a send that starts a turn", running: false, mode: "auto" },
+  { label: "fails a steer with no turn to join", running: false, mode: "steer" },
+  { label: "still steers a running turn", running: true, mode: "auto" },
+  { label: "keeps an explicit steer's intent", running: true, mode: "steer" },
+] as const)("sending with a missing worktree $label", ({ running, mode }) => {
   const projectId = ProjectId.make("project:thread-management:worktree-gone");
   const threadId = ThreadId.make("thread:thread-management:worktree-gone");
   const dispatched: Array<string> = [];
@@ -358,6 +360,7 @@ it.effect.each([
         dispatch: (command) =>
           Effect.sync(() => {
             dispatched.push(command.type);
+            expect(command).toMatchObject({ deliveryIntent: mode });
             return { sequence: 1, storedEvents: [] } as never;
           }),
       }),
@@ -376,7 +379,7 @@ it.effect.each([
         messageId: MessageId.make("message:thread-management:worktree-gone"),
         text: "Reply with ok.",
         attachments: [],
-        mode: "auto",
+        mode,
         createdBy: "agent",
         creationSource: "mcp",
       }),

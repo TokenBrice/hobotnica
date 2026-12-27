@@ -47,7 +47,13 @@ import {
   stableCommandId,
   threadManagementFailure,
 } from "../../orchestrator/access.ts";
-import { dispatchFailure, newCommandId, readThread, unavailable } from "../../threadAccess.ts";
+import {
+  assertSendableThread,
+  dispatchFailure,
+  newCommandId,
+  readThread,
+  unavailable,
+} from "../../threadAccess.ts";
 import { AttachmentToolkit } from "./tools.ts";
 
 export function resolveAttachmentReferences(
@@ -240,6 +246,7 @@ export const layer = McpToolAccess.toLayer(
         (input) =>
           Effect.gen(function* () {
             const { caller, projection, scope, threads } = yield* readThread(input.threadId);
+            yield* assertSendableThread(projection.thread, caller?.id);
             if (projection.thread.archivedAt !== null)
               return yield* new OrchestratorMcpFailure({
                 code: "invalid_request",

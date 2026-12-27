@@ -20,7 +20,7 @@ import { AttachmentToolkit } from "./tools.ts";
 it.effect("reads destination messages only when a fresh send references stored files", () =>
   Effect.gen(function* () {
     const threadId = ThreadId.make("thread:test");
-    const shell = liveThreadShell(threadId);
+    let shell = liveThreadShell(threadId);
     let historyReads = 0;
     let replay = false;
     const threads = Layer.mock(ThreadManagementService)({
@@ -74,6 +74,17 @@ it.effect("reads destination messages only when a fresh send references stored f
     expect(historyReads).toBe(0);
     replay = false;
     expect(yield* send({ attachments })).toMatchObject({ code: "invalid_request" });
+    expect(historyReads).toBe(1);
+    const parentThreadId = ThreadId.make("thread:parent");
+    shell = {
+      ...shell,
+      creationSource: "provider",
+      lineage: { ...shell.lineage, parentThreadId, relationshipToParent: "subagent" },
+    };
+    expect(yield* send({ attachments, clientRequestId: "native" })).toMatchObject({
+      code: "thread_not_sendable",
+      message: expect.stringContaining(`message its parent thread ${parentThreadId}`),
+    });
     expect(historyReads).toBe(1);
   }).pipe(
     Effect.provide(

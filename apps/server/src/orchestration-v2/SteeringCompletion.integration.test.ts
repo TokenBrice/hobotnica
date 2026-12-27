@@ -4402,7 +4402,33 @@ it.effect("replays an accepted steer after its target turn completes", () =>
       } as const;
       const accepted = yield* threadManagement.sendToThread(input);
       assert.equal(accepted.delivery, "steered");
+      assert.equal(accepted.read, false);
       yield* worker.drain();
+
+      const read = yield* orchestrator.streamDomainEvents.pipe(
+        Stream.filter(
+          (event) =>
+            event.type === "turn-item.updated" &&
+            event.payload.type === "user_message" &&
+            event.payload.messageId === input.messageId &&
+            event.payload.status === "completed",
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* TestClock.adjust("1 second");
+      for (const status of ["pending", "completed"] as const) {
+        yield* Queue.offer(events, {
+          type: "steer.updated",
+          driver,
+          threadId,
+          runId: accepted.run.id,
+          messageId: input.messageId,
+          status,
+        });
+      }
+      yield* Fiber.join(read);
 
       const waiting = yield* orchestrator.streamDomainEvents.pipe(
         Stream.filter(
@@ -4437,23 +4463,24 @@ it.effect("replays an accepted steer after its target turn completes", () =>
       const replayed = yield* threadManagement.sendToThread(input);
       assert.equal(replayed.dispatch.replayed, true);
       assert.equal(replayed.delivery, accepted.delivery);
+      assert.equal(replayed.read, true);
       assert.equal(replayed.message.id, accepted.message.id);
       assert.equal(replayed.run.id, accepted.run.id);
       assert.equal(replayed.run.status, "completed");
 
-      const fresh = yield* threadManagement
-        .sendToThread({
-          ...input,
-          commandId: CommandId.make("fresh-steer"),
-          messageId: MessageId.make("message:fresh-steer"),
-        })
-        .pipe(Effect.flip);
-      assert.equal(fresh._tag, "ThreadManagementNoSteerableRunError");
+      const fresh = yield* threadManagement.sendToThread({
+        ...input,
+        commandId: CommandId.make("fresh-steer"),
+        messageId: MessageId.make("message:fresh-steer"),
+      });
+      assert.equal(fresh.delivery, "started");
+      assert.isUndefined(fresh.read);
+      assert.notEqual(fresh.run.id, accepted.run.id);
       yield* worker.drain();
       assert.deepEqual(steered, [
         `[Hobotnica: this message came through Hobotnica's tools, not from the user typing in this chat.]\n\n${input.text}`,
       ]);
-      assert.lengthOf(started, 1);
+      assert.lengthOf(started, 2);
     }).pipe(
       Effect.provide(
         ThreadManagementServiceTestkit.layer.pipe(
@@ -4463,6 +4490,133 @@ it.effect("replays an accepted steer after its target turn completes", () =>
         ),
       ),
     );
+  }),
+);
+
+// A manager relayed a user's answer with hobotnica_thread_send while the worker's turn waited on
+// a question; the send reported steered and the worker stayed blocked.
+it.effect("refuses an agent's steer into a turn blocked on a live question", () =>
+  Effect.gen(function* () {
+    const { events, started, steered, layer, startFirstTurn } =
+      yield* nextTurnSelectionHarness("steer-question");
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const locks = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+      const threadId = yield* startFirstTurn;
+      const now = yield* DateTime.now;
+      const requestId = RuntimeRequestId.make("request:question");
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      const turn = projection.providerTurns[0]!;
+      const stored = yield* orchestrator.streamDomainEvents.pipe(
+        Stream.filter((event) => event.type === "runtime-request.updated"),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      const offered = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const holder = yield* locks
+        .withLock(
+          threadId,
+          Deferred.succeed(offered, undefined).pipe(Effect.andThen(Deferred.await(release))),
+        )
+        .pipe(Effect.forkScoped({ startImmediately: true }));
+      yield* Deferred.await(offered);
+      yield* Queue.offer(events, {
+        type: "runtime_request.updated",
+        driver,
+        threadId,
+        runtimeRequest: {
+          id: requestId,
+          nodeId: turn.nodeId,
+          providerTurnId: turn.id,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: {
+            type: "live",
+            providerSessionId: projection.providerSessions[0]!.id,
+          },
+          createdAt: now,
+          resolvedAt: null,
+        },
+      });
+      // The question waits for the thread lock, so a steer planned under it cannot miss one.
+      yield* Effect.yieldNow.pipe(Effect.repeat({ times: 200 }));
+      assert.deepEqual((yield* orchestrator.getThreadProjection(threadId)).runtimeRequests, []);
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(holder);
+      yield* Fiber.join(stored);
+
+      const send = (
+        name: string,
+        source: "mcp" | "web",
+        type: "steer_active" | "queue_after_active" = "steer_active",
+      ) =>
+        ({
+          type: "message.dispatch",
+          commandId: CommandId.make(name),
+          threadId,
+          messageId: MessageId.make(`message:${name}`),
+          text: "Use Postgres.",
+          attachments: [],
+          dispatchMode:
+            type === "steer_active" ? { type, targetRunId: started[0]!.runId } : { type },
+          createdBy: source === "mcp" ? "agent" : "user",
+          creationSource: source,
+        }) as const;
+      const refused = yield* orchestrator.dispatch(send("relay", "mcp")).pipe(Effect.flip);
+      assert.ok(refused._tag === "OrchestratorSteerBlockedByQuestionError");
+      assert.deepEqual(refused.requestIds, [requestId]);
+      assert.include(refused.message, "hobotnica_pending_request");
+      yield* worker.drain();
+      assert.deepEqual(steered, []);
+      assert.isFalse(
+        (yield* orchestrator.getThreadProjection(threadId)).messages.some(
+          (message) => message.id === MessageId.make("message:relay"),
+        ),
+      );
+
+      // The user's own steer, an agent's queued message and its promotion are unchanged.
+      yield* orchestrator.dispatch(send("user", "web"));
+      yield* orchestrator.dispatch(send("queued", "mcp", "queue_after_active"));
+      yield* worker.drain();
+      assert.lengthOf(steered, 1);
+      const queued = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+        (run) => run.userMessageId === MessageId.make("message:queued"),
+      )!;
+      assert.equal(queued.status, "queued");
+      yield* orchestrator.dispatch({
+        type: "queued-message.promote-to-steer",
+        commandId: CommandId.make("promote"),
+        threadId,
+        queuedRunId: queued.id,
+        targetRunId: started[0]!.runId,
+      });
+      yield* worker.drain();
+      assert.lengthOf(steered, 2);
+
+      // The refusal records no receipt, so the same send goes through once the question is closed.
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [
+          {
+            id: EventId.make("question-answered"),
+            type: "runtime-request.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              ...(yield* orchestrator.getThreadProjection(threadId)).runtimeRequests[0]!,
+              status: "resolved",
+              resolvedAt: now,
+            },
+          },
+        ],
+      });
+      yield* orchestrator.dispatch(send("relay", "mcp"));
+      yield* worker.drain();
+      assert.lengthOf(steered, 3);
+    }).pipe(Effect.provide(layer));
   }),
 );
 

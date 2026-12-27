@@ -12,6 +12,7 @@ import {
   type OrchestrationV2RunAttempt,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
+  liveQuestionRequestIds,
   parseGoalCommand,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type ProviderSessionId,
@@ -45,7 +46,11 @@ import { isNativeMaintenanceCommand } from "../CommandPolicy.ts";
 import { notificationTurnItem } from "@hobotnica/provider-core/server/notification";
 import { restartEffectId, type PendingOrchestrationEffectV2 } from "../EffectOutbox.ts";
 import { DispatchModeLimit, exceededDispatchModeLimit } from "../DispatchModeLimit.ts";
-import { OrchestratorCommandRejectedError, reject } from "./errors.ts";
+import {
+  OrchestratorCommandRejectedError,
+  OrchestratorSteerBlockedByQuestionError,
+  reject,
+} from "./errors.ts";
 import {
   consumedProviderHandoffTransfer,
   contextSourcePointForRun,
@@ -157,6 +162,7 @@ export const makeMessageSteering = (ctx: MessageSteeringDeps) => {
       | "nodes"
       | "thread"
       | "turnItems"
+      | "runtimeRequests"
     >;
     readonly modelSelection: ModelSelection;
     readonly targetRunId: OrchestrationV2Run["id"];
@@ -383,6 +389,20 @@ export const makeMessageSteering = (ctx: MessageSteeringDeps) => {
         input.command.threadId,
         turnStartedModes(input.projection.attempts, targetRun),
       );
+      // An agent's steer never reaches a live question the turn waits on; queued promotions still steer.
+      if (input.command.type === "message.dispatch" && input.creationSource === "mcp") {
+        const requestIds = liveQuestionRequestIds({
+          runtimeRequests: input.projection.runtimeRequests,
+          providerTurns: [providerTurn],
+        });
+        if (requestIds.length > 0) {
+          return yield* new OrchestratorSteerBlockedByQuestionError({
+            commandId: input.command.commandId,
+            threadId: input.command.threadId,
+            requestIds,
+          });
+        }
+      }
       const instanceChanged =
         input.projection.thread.providerInstanceId !== input.modelSelection.instanceId;
       // Only a user's steer carries the picker's selection; the adapter applies it to the live turn.
