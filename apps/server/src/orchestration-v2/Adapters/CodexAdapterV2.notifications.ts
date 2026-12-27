@@ -470,6 +470,8 @@ export const makeCodexNotifications = (ctx: CodexSessionContext) => {
   // their command items, while the shared provider session stays alive.
   const onThreadClosed: CodexOps["onThreadClosed"] = (payload) =>
     Effect.gen(function* () {
+      ctx.state.deferredThreadNames.delete(payload.threadId);
+      ctx.state.appliedThreadNames.delete(payload.threadId);
       const closing = threadClosings.get(payload.threadId);
       threadClosings.delete(payload.threadId);
       if (closing !== undefined) yield* Deferred.succeed(closing, undefined);

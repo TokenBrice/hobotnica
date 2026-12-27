@@ -599,11 +599,8 @@ export const makeCodexSubagents = (ctx: CodexSessionContext) => {
             Effect.filterOrElse(
               (response) => !(response === null),
               (_response) =>
-                client.raw
-                  .request("thread/resume", {
-                    threadId: input.nativeThreadId,
-                    excludeTurns: true,
-                  })
+                ops
+                  .requestThreadResume(input.nativeThreadId, { excludeTurns: true })
                   .pipe(Effect.flatMap(decodeCodexChildModel)),
             ),
             Effect.timeout("5 seconds"),

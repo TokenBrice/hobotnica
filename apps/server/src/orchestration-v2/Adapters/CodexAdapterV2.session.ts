@@ -181,6 +181,7 @@ export interface CodexOps {
   readonly emitMcpStartupFailures: (context: ActiveCodexTurnContext) => Effect.Effect<void>;
 
   readonly applyThreadName: (threadId: string, name: string) => Effect.Effect<void>;
+  readonly requestThreadResume: CodexOps["resumeNativeThread"];
   readonly resumeNativeThread: (
     threadId: string,
     params: Record<string, unknown>,
@@ -691,6 +692,7 @@ export function makeCodexSessionState(ctx: CodexStartupContext) {
     // `codex resume` and the Codex app list the native name. A failed rename, including on a
     // Codex without thread/name/set, is forgotten so the next turn sends it again.
     const appliedThreadNames = new Map<string, string>();
+    const deferredThreadNames = new Map<string, string>();
     /** Retain settled contexts while background commands run so late item events still project. */
     const settledTurns = yield* Ref.make(new Map<string, ActiveCodexTurnContext>());
     const runningCommandItemsByTurn = yield* Ref.make(
@@ -762,6 +764,7 @@ export function makeCodexSessionState(ctx: CodexStartupContext) {
       threadClosings,
       sessionApprovals,
       appliedThreadNames,
+      deferredThreadNames,
       settledTurns,
       runningCommandItemsByTurn,
       runningDynamicToolsByTurn,

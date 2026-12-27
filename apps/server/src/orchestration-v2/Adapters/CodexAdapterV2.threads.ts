@@ -119,14 +119,21 @@ export const decodeCodexChildThread = Schema.decodeUnknownEffect(
 );
 
 export const makeCodexThreads = (ctx: CodexSessionContext) => {
-  const { client, adapterOptions } = ctx.adapter;
-  const { appliedThreadNames, threadClosings, activeTurns } = ctx.state;
+  const { client, adapterOptions, scope } = ctx.adapter;
+  const { appliedThreadNames, deferredThreadNames, threadClosings, activeTurns } = ctx.state;
+  // Codex queues turn/start behind thread/name/set, which waits for all native resumes.
+  let nativeResumesInFlight = 0;
 
   const applyThreadName = Effect.fn("CodexAdapterV2.applyThreadName")(function* (
     threadId: string,
     name: string,
   ) {
+    deferredThreadNames.delete(threadId);
     if (appliedThreadNames.get(threadId) === name) return;
+    if (nativeResumesInFlight > 0) {
+      deferredThreadNames.set(threadId, name);
+      return;
+    }
     const renamed = yield* client
       .request("thread/name/set", { threadId, name })
       .pipe(Effect.timeout("10 seconds"), Effect.isSuccess);
@@ -134,13 +141,33 @@ export const makeCodexThreads = (ctx: CodexSessionContext) => {
     else appliedThreadNames.delete(threadId);
   });
 
+  const requestThreadResume: CodexOps["requestThreadResume"] = (threadId, params) =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => nativeResumesInFlight++),
+      () => client.raw.request("thread/resume", { threadId, ...params }),
+      () =>
+        Effect.suspend(() => {
+          nativeResumesInFlight--;
+          if (nativeResumesInFlight > 0 || deferredThreadNames.size === 0) return Effect.void;
+          // A newer title or thread/closed can supersede a queued rename before it is sent.
+          return Effect.forEach(
+            [...deferredThreadNames.keys()],
+            (id) => {
+              const name = deferredThreadNames.get(id);
+              return name === undefined ? Effect.void : applyThreadName(id, name);
+            },
+            { discard: true },
+          ).pipe(Effect.forkIn(scope), Effect.asVoid);
+        }),
+    );
+
   // Codex refuses to resume a session archived elsewhere until it is unarchived, and
   // one it is still unloading after thread/unsubscribe until it emits thread/closed.
   const resumeNativeThread = Effect.fn("CodexAdapterV2.resumeNativeThread")(function* (
     threadId: string,
     params: Record<string, unknown>,
   ) {
-    const resume = client.raw.request("thread/resume", { threadId, ...params });
+    const resume = requestThreadResume(threadId, params);
     return yield* resume.pipe(
       Effect.catchTags({
         CodexAppServerRequestError: (cause) => {
@@ -189,8 +216,13 @@ export const makeCodexThreads = (ctx: CodexSessionContext) => {
     }
   });
 
-  return { applyThreadName, resumeNativeThread, applyServiceTier } satisfies Pick<
+  return {
+    applyThreadName,
+    requestThreadResume,
+    resumeNativeThread,
+    applyServiceTier,
+  } satisfies Pick<
     CodexOps,
-    "applyThreadName" | "resumeNativeThread" | "applyServiceTier"
+    "applyThreadName" | "requestThreadResume" | "resumeNativeThread" | "applyServiceTier"
   >;
 };

@@ -430,6 +430,97 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     }).pipe(provideAdapterTestServices),
   );
 
+  it.effect("coalesces names until the last resume ends and discards closed threads", () =>
+    Effect.gen(function* () {
+      const nativeThreadId = "slow-resume";
+      const started = yield* Queue.unbounded<void>();
+      const release = yield* Deferred.make<void>();
+      const renamed = yield* Deferred.make<void>();
+      const names: unknown[] = [];
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: "rename-during-resume",
+          entries: [
+            ...codexReplayPreamble({
+              nativeThreadId,
+              nativeTurnId: "unused",
+              prompt: "unused",
+            }).slice(0, 5),
+            ...[3, 4].flatMap((id) => [
+              {
+                type: "expect_outbound" as const,
+                frame: { id, method: "config/read", params: { includeLayers: false } },
+              },
+              { type: "emit_inbound" as const, frame: { id, result: { config: {}, origins: {} } } },
+            ]),
+            {
+              type: "expect_outbound",
+              frame: {
+                id: 5,
+                method: "thread/resume",
+                params: {
+                  threadId: nativeThreadId,
+                  excludeTurns: true,
+                  config: CODEX_THREAD_CONFIG,
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              frame: { method: "thread/closed", params: { threadId: "closed" } },
+            },
+            {
+              type: "emit_inbound",
+              frame: { id: 5, result: { thread: { id: nativeThreadId, updatedAt: 1782622450 } } },
+            },
+            {
+              type: "expect_outbound",
+              frame: {
+                id: 6,
+                method: "thread/name/set",
+                params: { threadId: "other", name: "Latest" },
+              },
+            },
+            { type: "emit_inbound", frame: { id: 6, result: {} } },
+          ],
+        }),
+        undefined,
+        (method, params) => {
+          if (method === "thread/resume")
+            return Queue.offer(started, undefined).pipe(Effect.andThen(Deferred.await(release)));
+          if (method === "thread/name/set")
+            return Effect.sync(() => names.push(params)).pipe(
+              Effect.andThen(Deferred.succeed(renamed, undefined)),
+              Effect.asVoid,
+            );
+          return Effect.void;
+        },
+      );
+      const thread = (nativeId: string) => ({
+        ...harness.providerThread,
+        nativeThreadRef: { driver: CODEX_DRIVER_KIND, nativeId, strength: "strong" as const },
+      });
+      const resume = (nativeId: string) =>
+        harness.runtime.resumeThread({ providerThread: thread(nativeId) }).pipe(Effect.forkChild);
+      const rename = (id: string, title: string) =>
+        harness.runtime.applyThreadTitle!({ providerThread: thread(id), title });
+      const first = yield* resume(nativeThreadId);
+      yield* Queue.take(started);
+      const second = yield* resume("interrupted");
+      yield* Queue.take(started);
+      yield* rename("closed", "Discard");
+      yield* rename("other", "Initial");
+      assert.deepEqual(names, []);
+      yield* Fiber.interrupt(second);
+      yield* rename("other", "Latest");
+      assert.deepEqual(names, []);
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(first);
+      yield* Deferred.await(renamed);
+      assert.deepEqual(names, [{ threadId: "other", name: "Latest" }]);
+    }).pipe(provideAdapterTestServices),
+  );
+
   // regression: #15389 archived native Codex sessions resume via thread/unarchive
   it.effect.each(
     (
