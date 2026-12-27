@@ -1,8 +1,11 @@
+import * as NodeEvents from "node:events";
 import type { CDPSession, Page } from "playwright-core";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import * as ServerBrowserPage from "./ServerBrowserPage.ts";
 import { SessionControl } from "./SessionControl.ts";
+
+const eventPage = () => new NodeEvents.EventEmitter() as unknown as Page;
 
 describe("JPEG screenshot dimensions", () => {
   const encode = (bytes: number[]) => Buffer.from(bytes).toString("base64");
@@ -201,7 +204,7 @@ describe("snapshot deadline diagnostics", () => {
   });
 
   it("falls back to values when a requested option has not loaded yet", async () => {
-    const page = {
+    const page = Object.assign(eventPage(), {
       locator: () => ({
         evaluate: async () => [
           { value: "a", label: "Room 1" },
@@ -209,7 +212,7 @@ describe("snapshot deadline diagnostics", () => {
         ],
         selectOption: async (values: string[]) => values,
       }),
-    } as unknown as Page;
+    });
     await expect(
       ServerBrowserPage.select(page, { selector: "select", values: ["Room  1", "late"] }),
     ).resolves.toEqual({ selected: ["b", "late"] });
@@ -220,7 +223,7 @@ describe("snapshot deadline diagnostics", () => {
     try {
       const selectTimeouts: Array<number | undefined> = [];
       const pageFor = (lookupAdvanceMs: number) =>
-        ({
+        Object.assign(eventPage(), {
           locator: () => ({
             evaluate: async () => {
               vi.advanceTimersByTime(lookupAdvanceMs);
@@ -231,7 +234,7 @@ describe("snapshot deadline diagnostics", () => {
               return values.map(({ value }) => value);
             },
           }),
-        }) as unknown as Page;
+        });
 
       const selected = await ServerBrowserPage.select(pageFor(6_500), {
         selector: "#pick",
@@ -359,7 +362,7 @@ describe("server browser capture deadlines", () => {
           outcome = cause;
         });
       const evaluation = control.agent("agent", () =>
-        ServerBrowserPage.evaluate(cdp, { expression: "document.title" }, 1_000),
+        ServerBrowserPage.evaluate(eventPage(), cdp, { expression: "document.title" }, 1_000),
       );
 
       await vi.advanceTimersByTimeAsync(3_000);
@@ -426,6 +429,23 @@ describe("server browser drag", () => {
 });
 
 describe("server browser action timeout", () => {
+  it("removes the dialog listener if a key press never answers", async () => {
+    vi.useFakeTimers();
+    try {
+      const events = Object.assign(new NodeEvents.EventEmitter(), {
+        keyboard: { press: () => new Promise<never>(() => {}) },
+      });
+      const rejected = expect(
+        ServerBrowserPage.press(events as unknown as Page, { key: "Enter" }, 300),
+      ).rejects.toMatchObject({ tag: "PreviewAutomationTimeoutError" });
+      await vi.advanceTimersByTimeAsync(300);
+      await rejected;
+      expect(events.listenerCount("dialog")).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([{}, { locator: "#list" }])(
     "releases control when a scroll stalls %o",
     async (target) => {
@@ -467,7 +487,7 @@ describe("server browser action timeout", () => {
       // A target that appears late gets only what is left of the click's timeout.
       action: "click",
       act: (page: Page) => ServerBrowserPage.click(page, { selector: "#a", timeoutMs: 9_000 }),
-      last: ["#a.click 1", "dialog once", "dialog off"],
+      last: ["dialog once", "#a.click 1", "dialog off"],
     },
   ])("gives the $action's steps one shared timeout", async ({ act, last }) => {
     let now = 0;
@@ -621,7 +641,7 @@ describe("server browser evaluate", () => {
       }),
     } as unknown as CDPSession;
     await expect(
-      ServerBrowserPage.evaluate(cdp, { expression: "throw value" }, 1000),
+      ServerBrowserPage.evaluate(eventPage(), cdp, { expression: "throw value" }, 1000),
     ).rejects.toMatchObject({ message: `Uncaught ${value}` });
   });
 
@@ -651,43 +671,59 @@ describe("server browser evaluate", () => {
       },
     } as unknown as CDPSession;
     await expect(
-      ServerBrowserPage.evaluate(cdp, { expression: "await 0" }, 1000),
+      ServerBrowserPage.evaluate(eventPage(), cdp, { expression: "await 0" }, 1000),
     ).rejects.toMatchObject({ message: "failed" });
     expect(released).toEqual(["syntax", "result", "error"]);
   });
 
-  it("does not retry a parse error that arrives after the timeout", async () => {
-    vi.useFakeTimers();
-    try {
-      const classic = Promise.withResolvers<unknown>();
-      const send = vi.fn((method: string) =>
-        method === "Runtime.evaluate" ? classic.promise : Promise.resolve({}),
-      );
-      const cdp = { send } as unknown as CDPSession;
-      const evaluation = ServerBrowserPage.evaluate(cdp, { expression: "await 0; 1" }, 10);
-      const rejected = expect(evaluation).rejects.toMatchObject({
-        tag: "PreviewAutomationTimeoutError",
-      });
-      await vi.advanceTimersByTimeAsync(10);
-      await rejected;
-      classic.resolve({
-        result: { type: "object", objectId: "late" },
-        exceptionDetails: {
-          text: "Uncaught",
-          scriptId: "4",
-          exception: { type: "object", className: "SyntaxError" },
-        },
-      });
-      await vi.advanceTimersByTimeAsync(0);
-      expect(send.mock.calls.map(([method]) => method)).toEqual([
-        "Runtime.evaluate",
-        "Runtime.terminateExecution",
-        "Runtime.releaseObject",
-      ]);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+  it.each(["timeout", "dialog"])(
+    "does not retry a parse error that arrives after a %s",
+    async (end) => {
+      vi.useFakeTimers();
+      try {
+        const classic = Promise.withResolvers<unknown>();
+        const send = vi.fn((method: string) =>
+          method === "Runtime.evaluate" ? classic.promise : Promise.resolve({}),
+        );
+        const cdp = { send } as unknown as CDPSession;
+        const events = new NodeEvents.EventEmitter();
+        const evaluation = ServerBrowserPage.evaluate(
+          events as unknown as Page,
+          cdp,
+          { expression: "await 0; 1" },
+          10,
+        );
+        const rejected = expect(evaluation).rejects.toMatchObject(
+          end === "timeout"
+            ? {
+                tag: "PreviewAutomationTimeoutError",
+              }
+            : { reason: "dialogPending" },
+        );
+        if (end === "dialog") events.emit("dialog");
+        else await vi.advanceTimersByTimeAsync(10);
+        await rejected;
+        expect(events.listenerCount("dialog")).toBe(0);
+        expect(vi.getTimerCount()).toBe(0);
+        classic.resolve({
+          result: { type: "object", objectId: "late" },
+          exceptionDetails: {
+            text: "Uncaught",
+            scriptId: "4",
+            exception: { type: "object", className: "SyntaxError" },
+          },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(send.mock.calls.map(([method]) => method)).toEqual([
+          "Runtime.evaluate",
+          ...(end === "timeout" ? ["Runtime.terminateExecution"] : []),
+          "Runtime.releaseObject",
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 });
 
 describe("server browser type", () => {
@@ -766,12 +802,40 @@ describe("server browser type", () => {
 describe("server browser unresponsive script", () => {
   it("leaves a page that answers alone", async () => {
     const send = vi.fn(async (_method: string) => ({}));
-    await ServerBrowserPage.stopUnresponsiveScript({ send } as unknown as CDPSession);
+    await ServerBrowserPage.stopUnresponsiveScript(eventPage(), { send } as unknown as CDPSession);
     expect(send.mock.calls.map(([method]) => method)).toEqual(["Runtime.evaluate"]);
   });
 });
 
 describe("server browser wait", () => {
+  it("probes sibling frames together and ignores hidden matches while one stalls", async () => {
+    vi.useFakeTimers();
+    try {
+      const main = { evaluate: async () => false };
+      const stalled = { evaluate: () => new Promise<never>(() => {}) };
+      const visible = vi.fn(async () => false);
+      const child = {
+        evaluate: async () => true,
+        parentFrame: () => main,
+        frameElement: async () => ({ isVisible: visible, [Symbol.asyncDispose]: async () => {} }),
+      };
+      const page = {
+        mainFrame: () => main,
+        frames: () => [main, stalled, child],
+      } as unknown as Page;
+      const waiting = ServerBrowserPage.waitFor(page, { text: "Ready", timeoutMs: 1500 });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(visible).toHaveBeenCalledTimes(1);
+      visible.mockResolvedValue(true);
+      await vi.advanceTimersByTimeAsync(600);
+      await waiting;
+      expect(visible).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("ends at its timeout when a check never answers", async () => {
     // As on a desktop tab whose Playwright utility world never answers.
     const page = {

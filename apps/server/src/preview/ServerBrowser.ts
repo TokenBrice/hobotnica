@@ -1424,7 +1424,9 @@ const make = Effect.gen(function* () {
 
   /** A pending dialog also leaves the probe unanswered, but its script is waiting, not stuck. */
   const leaveBusyPage = (tab: ServerTab, cdp: CDPSession, budgetMs?: number) =>
-    tab.dialog ? Promise.resolve() : ServerBrowserPage.stopUnresponsiveScript(cdp, budgetMs);
+    tab.dialog
+      ? Promise.resolve()
+      : ServerBrowserPage.stopUnresponsiveScript(tab.page, cdp, budgetMs);
 
   const navigate = async (
     tab: ServerTab,
@@ -1435,9 +1437,10 @@ const make = Effect.gen(function* () {
     const startedAt = performance.now();
     const remaining = () => Math.max(1, timeout - (performance.now() - startedAt));
     await leaveBusyPage(tab, tab.cdp, timeout / 2);
-    const navigation = tab.page.goto(url, { timeout: remaining(), waitUntil: "commit" });
+    if (tab.dialog) throw ServerBrowserPage.dialogPending();
+    const navigation = () => tab.page.goto(url, { timeout: remaining(), waitUntil: "commit" });
     if (readiness === "none") {
-      tab.control.track(navigation);
+      tab.control.track(navigation());
       return;
     }
     // Once the target commits, a stalled subresource only delays readiness; report the loading tab.
@@ -1449,22 +1452,26 @@ const make = Effect.gen(function* () {
         .catch((cause: unknown) => {
           if (!(cause instanceof Error && cause.name === "TimeoutError")) throw cause;
         });
-    await navigation.then(ready).catch((cause: unknown) => {
-      const message = cause instanceof Error ? cause.message : String(cause);
-      if (message.includes("Download is starting")) {
-        throw new ServerBrowserPage.ServerBrowserOperationError({
-          tag: "PreviewAutomationExecutionError",
-          message: `${url} is a file this browser cannot show, so it was downloaded instead. preview_status lists it under downloads.`,
+    const loaded = () =>
+      navigation()
+        .then(ready)
+        .catch((cause: unknown) => {
+          const message = cause instanceof Error ? cause.message : String(cause);
+          if (message.includes("Download is starting")) {
+            throw new ServerBrowserPage.ServerBrowserOperationError({
+              tag: "PreviewAutomationExecutionError",
+              message: `${url} is a file this browser cannot show, so it was downloaded instead. preview_status lists it under downloads.`,
+            });
+          }
+          if (/ERR_[A-Z_]+/.test(message)) {
+            throw new ServerBrowserPage.ServerBrowserOperationError({
+              tag: "PreviewAutomationExecutionError",
+              message: `${ServerBrowserPage.parseNetError(message).description}: navigation to ${url} failed.`,
+            });
+          }
+          throw ServerBrowserPage.toOperationError(cause, timeout);
         });
-      }
-      if (/ERR_[A-Z_]+/.test(message)) {
-        throw new ServerBrowserPage.ServerBrowserOperationError({
-          tag: "PreviewAutomationExecutionError",
-          message: `${ServerBrowserPage.parseNetError(message).description}: navigation to ${url} failed.`,
-        });
-      }
-      throw ServerBrowserPage.toOperationError(cause, timeout);
-    });
+    await ServerBrowserPage.orDialog(tab.page, loaded, constVoid);
     assertNavigationSucceeded(tab);
   };
 
@@ -1681,12 +1688,7 @@ const make = Effect.gen(function* () {
             ),
           ));
         onTarget(tab);
-        if (existing?.dialog)
-          throw new BrowserControlInterrupted({
-            message:
-              "A browser dialog is pending. Read preview_status and use preview_dialog first.",
-            reason: "dialogPending",
-          });
+        if (existing?.dialog) throw ServerBrowserPage.dialogPending();
         // A failed open returns no tabId; a leftover hidden tab would block later reuse.
         const closeUnreturned = async () => {
           await runPromise(manager.close({ threadId: tab.threadId, tabId: tab.tabId }));
@@ -1697,33 +1699,35 @@ const make = Effect.gen(function* () {
           request.agentSessionId,
           async () => {
             admitted = true;
-            if (tab.dialog)
-              throw new BrowserControlInterrupted({
-                message:
-                  "A browser dialog is pending. Read preview_status and use preview_dialog first.",
-                reason: "dialogPending",
-              });
+            if (existing && tab.dialog) throw ServerBrowserPage.dialogPending();
             // Time spent queued or launching counts against the caller's deadline.
             if (existing) {
               if (url) await navigate(tab, url, "load", navigationTimeoutMs(deadlineMs));
             } else {
-              await Promise.resolve(tab.initialNavigation)
-                .then(async () => {
-                  if (url) {
-                    await tab.page
-                      .waitForLoadState("load", { timeout: navigationTimeoutMs(deadlineMs) })
-                      .catch(constVoid);
-                  }
-                  assertNavigationSucceeded(tab);
-                })
-                .catch(async (cause: unknown) => {
-                  // Playwright rejects downloads too; their tab must survive to save the file.
-                  if (cause instanceof Error && cause.message.includes("Download is starting")) {
-                    throw cause;
-                  }
-                  await closeUnreturned();
+              try {
+                const initial = tab.initialNavigation;
+                if (initial && !tab.dialog) {
+                  await ServerBrowserPage.orDialog(tab.page, () => initial, constVoid);
+                }
+                if (url && !tab.dialog) {
+                  await ServerBrowserPage.orDialog(
+                    tab.page,
+                    () =>
+                      tab.page.waitForLoadState("load", {
+                        timeout: navigationTimeoutMs(deadlineMs),
+                      }),
+                    constVoid,
+                  ).catch(constVoid);
+                }
+                assertNavigationSucceeded(tab);
+              } catch (cause) {
+                // Playwright rejects downloads too; their tab must survive to save the file.
+                if (cause instanceof Error && cause.message.includes("Download is starting")) {
                   throw cause;
-                });
+                }
+                await closeUnreturned();
+                throw cause;
+              }
             }
             const reveal = open.open ?? open.show;
             if (reveal !== false) {
@@ -1779,12 +1783,7 @@ const make = Effect.gen(function* () {
     return tab.control.agent(
       agentSessionId,
       async () => {
-        if (tab.dialog)
-          throw new BrowserControlInterrupted({
-            message:
-              "A browser dialog is pending. Read preview_status and use preview_dialog first.",
-            reason: "dialogPending",
-          });
+        if (tab.dialog) throw ServerBrowserPage.dialogPending();
         const generation = tab.control.generation;
         try {
           const popup = tab.popup;
@@ -1839,6 +1838,7 @@ const make = Effect.gen(function* () {
     const fields = typeof result === "object" && result !== null ? result : {};
     // The action already happened: report a failed look separately so a retry cannot repeat it.
     try {
+      if (tab.dialog) throw ServerBrowserPage.dialogPending();
       const observed = await executeTabOperation(
         tab,
         { ...request, operation: "snapshot", input: snapshot },
@@ -2001,6 +2001,7 @@ const make = Effect.gen(function* () {
         );
       case "evaluate":
         return ServerBrowserPage.evaluate(
+          tab.page,
           tab.cdp,
           input as PreviewAutomationEvaluateInput,
           remainingMs(deadlineMs),

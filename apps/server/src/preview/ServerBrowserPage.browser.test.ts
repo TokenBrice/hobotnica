@@ -47,8 +47,9 @@ describe.skipIf(missingBrowser)("server browser element refs", () => {
     await context.close();
   });
 
-  const takeSnapshot = () =>
+  const takeSnapshot = (includeBoxes = false) =>
     ServerBrowserPage.snapshot({
+      includeBoxes,
       page,
       cdp,
       renderScale: 1,
@@ -229,6 +230,25 @@ describe.skipIf(missingBrowser)("server browser element refs", () => {
       "inside iframe",
     );
     expect(await page.getByRole("textbox", { name: "parent" }).inputValue()).toBe("");
+  });
+
+  it("waits for text shown inside an iframe", async () => {
+    await page.setContent('<iframe srcdoc="<p>Hello</p>"></iframe>');
+    await page.frameLocator("iframe").getByText("Hello").waitFor();
+    await ServerBrowserPage.waitFor(page, { text: "Hello", timeoutMs: 1_000 });
+  });
+
+  it("reports iframe element boxes where a click by coordinates reaches them", async () => {
+    await page.setContent(
+      `<body style="margin:0"><header style="height:48px"></header>
+      <iframe style="border:4px solid black;padding:5px;transform:scale(1.2);transform-origin:top left" srcdoc="<body style='margin:0'><button onclick='top.hit=1'>Save</button>"></iframe>`,
+    );
+    await page.frameLocator("iframe").getByRole("button").waitFor();
+    const { accessibilityTree } = await takeSnapshot(true);
+    const box = /button "Save".*\[box=([^\]]+)\]/.exec(String(accessibilityTree))?.[1];
+    const [x, y, width, height] = box!.split(",").map(Number) as [number, number, number, number];
+    await ServerBrowserPage.click(page, { x: x + width / 2, y: y + height / 2 });
+    expect(await page.evaluate("window.hit")).toBe(1);
   });
 
   it("types after a click by coordinates into a shadow-root field, and refuses a field inside an editable frame", async () => {
@@ -425,6 +445,7 @@ describe.skipIf(missingBrowser)("server browser element refs", () => {
   it("evaluates top-level await and returns the last expression's value", async () => {
     await page.setContent("<title>Ready</title>");
     const result = await ServerBrowserPage.evaluate(
+      page,
       cdp,
       { expression: "await Promise.resolve(); document.title" },
       5_000,
@@ -437,12 +458,13 @@ describe.skipIf(missingBrowser)("server browser element refs", () => {
       expression: "({ answer: 42, nested: { ready: true } })",
       returnByValue: false,
     });
-    const result = await ServerBrowserPage.evaluate(cdp, input, 5_000);
+    const result = await ServerBrowserPage.evaluate(page, cdp, input, 5_000);
     expect(result).toEqual({ answer: 42, nested: { ready: true } });
   });
 
   it("still awaits the promise an async function returns", async () => {
     const result = await ServerBrowserPage.evaluate(
+      page,
       cdp,
       { expression: "(async () => { await 0; return 1 })()" },
       5_000,
@@ -452,6 +474,7 @@ describe.skipIf(missingBrowser)("server browser element refs", () => {
 
   it("does not rerun an expression whose SyntaxError is thrown at runtime", async () => {
     const evaluation = ServerBrowserPage.evaluate(
+      page,
       cdp,
       { expression: "window.runs = (window.runs ?? 0) + 1; new Function('await 0')" },
       5_000,
@@ -468,6 +491,7 @@ describe.skipIf(missingBrowser)("server browser element refs", () => {
     });
     await page.goto("http://preview.test/");
     const evaluation = ServerBrowserPage.evaluate(
+      page,
       cdp,
       {
         expression:
@@ -485,6 +509,7 @@ describe.skipIf(missingBrowser)("server browser element refs", () => {
     );
     await page.goto("http://preview.test/");
     const result = await ServerBrowserPage.evaluate(
+      page,
       cdp,
       { expression: "await 0; location.reload(); ({ clicked: true })" },
       5_000,

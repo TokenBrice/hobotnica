@@ -125,6 +125,8 @@ function makeContext(onClose?: (context: BrowserContext) => void) {
   let contextClosed = false;
   const page = {
     on: (name: string, callback: (...args: unknown[]) => void) => events.on(name, callback),
+    off: (name: string, callback: (...args: unknown[]) => void) => events.off(name, callback),
+    listenerCount: (name: string) => events.listenerCount(name),
     once: (name: string, callback: (...args: unknown[]) => void) => events.once(name, callback),
     emit: (name: string, ...args: unknown[]) => events.emit(name, ...args),
     emitAsync: (name: string, ...args: unknown[]) =>
@@ -821,6 +823,109 @@ it.effect(
     ).pipe(Effect.provide(layer)),
 );
 
+const showDialog = (page: ReturnType<typeof makeContext>["page"]) => {
+  const answer = Promise.withResolvers<void>();
+  page.emit("dialog", {
+    type: () => "alert",
+    message: () => "Continue?",
+    defaultValue: () => "",
+    accept: async () => answer.resolve(),
+  });
+  return answer.promise;
+};
+
+it.effect.each([
+  { operation: "open", stage: "commit" },
+  { operation: "navigate", stage: "commit" },
+  { operation: "open", stage: "load" },
+  { operation: "navigate", stage: "load" },
+] as const)("$operation reports a dialog blocking navigation at $stage", ({ operation, stage }) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker } = yield* ready;
+      initialNavigation = async () => {
+        const page = contexts.at(-1)!.page;
+        if (stage === "commit") return showDialog(page);
+        page.waitForLoadState.mockImplementationOnce(() => showDialog(page));
+      };
+      const status = yield* broker.invoke<PreviewAutomationStatus>({
+        scope,
+        operation,
+        input: { url: "http://localhost:5173/", reuseExistingTab: false, show: false },
+      });
+      expect(status.dialog).toMatchObject({ type: "alert", message: "Continue?" });
+      const page = contexts.at(-1)!.page;
+      expect(page.listenerCount("dialog")).toBe(1);
+      if (stage === "commit") expect(page.title).not.toHaveBeenCalled();
+      yield* broker.invoke({
+        scope,
+        tabId: PreviewTabId.make(status.tabId!),
+        operation: "dialog",
+        input: { accept: true },
+      });
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("navigation stops if a dialog appears during the renderer probe", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker, tabId } = yield* ready;
+      const { page, sessions } = contexts[0]!;
+      const session = sessions[0]!;
+      const send = session.send.getMockImplementation()!;
+      session.send.mockImplementation(async (method, input) => {
+        if (method === "Runtime.evaluate" && (input as { expression: string }).expression === "0") {
+          await showDialog(page);
+        }
+        return send(method, input);
+      });
+      const failure = yield* broker
+        .invoke<void>({
+          scope,
+          tabId,
+          operation: "navigate",
+          input: { url: "http://localhost:5173/" },
+        })
+        .pipe(Effect.flip);
+      expect(failure).toMatchObject({ reason: "dialogPending" });
+      expect(page.goto).not.toHaveBeenCalled();
+      expect(session.send).not.toHaveBeenCalledWith("Runtime.terminateExecution");
+      yield* broker.invoke({ scope, tabId, operation: "dialog", input: { accept: true } });
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect.each([
+  { operation: "press" as const, input: { key: "Enter" } },
+  { operation: "fill" as const, input: { selector: "input", text: "hi" } },
+  { operation: "select" as const, input: { selector: "select", values: ["a"] } },
+])("$operation skips a follow-up snapshot blocked by a dialog", ({ operation, input }) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker, tabId } = yield* ready;
+      const page = contexts[0]!.page;
+      const act = () => showDialog(page);
+      Object.assign(page, { keyboard: { press: act } });
+      page.locator.mockImplementation(() => ({
+        fill: act,
+        evaluate: async () => [{ value: "a", label: "A" }],
+        selectOption: act,
+      }));
+      const result = yield* broker.invoke({
+        scope,
+        tabId,
+        operation,
+        input: { ...input, snapshot: {} },
+      });
+      expect(result).toMatchObject({ snapshotError: expect.stringContaining("preview_dialog") });
+      expect(page.ariaSnapshot).not.toHaveBeenCalled();
+      expect(page.listenerCount("dialog")).toBe(1);
+      yield* broker.invoke({ scope, tabId, operation: "dialog", input: { accept: true } });
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
 it.effect("reports a pending dialog without evaluating the page and resolves it explicitly", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -842,13 +947,13 @@ it.effect("reports a pending dialog without evaluating the page and resolves it 
         return resolvedEvaluation.promise;
       });
       const blockedAction = yield* broker
-        .invoke({
+        .invoke<void>({
           scope,
           tabId,
           operation: "evaluate",
           input: { expression: 'confirm("Delete row?")' },
         })
-        .pipe(Effect.forkScoped);
+        .pipe(Effect.flip, Effect.forkScoped);
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => resolvedEvaluation.resolve({ result: { value: true } })),
       );
@@ -863,6 +968,10 @@ it.effect("reports a pending dialog without evaluating the page and resolves it 
         dismiss: vi.fn(async () => {}),
       };
       page.emit("dialog", dialog);
+      expect(yield* Fiber.join(blockedAction)).toMatchObject({
+        _tag: "PreviewAutomationControlInterruptedError",
+        reason: "dialogPending",
+      });
       page.title.mockClear();
       const status = yield* broker.invoke<PreviewAutomationStatus>({
         scope,
@@ -887,7 +996,6 @@ it.effect("reports a pending dialog without evaluating the page and resolves it 
       });
       expect(page.goto).toHaveBeenCalledTimes(1);
       yield* broker.invoke({ scope, tabId, operation: "dialog", input: { accept: true } });
-      expect(yield* Fiber.join(blockedAction)).toBe(true);
       expect(dialog.accept).toHaveBeenCalledTimes(1);
       const resolved = yield* broker.invoke<PreviewAutomationStatus>({
         scope,
