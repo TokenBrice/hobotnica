@@ -7,6 +7,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   EnvironmentId,
+  IssueUnavailableError,
   OrchestratorMcpFailure,
   PreviewTabId,
   ProjectId,
@@ -32,6 +33,7 @@ import {
   HttpClientRequest,
   HttpRouter,
   HttpServer,
+  HttpServerRequest,
   HttpServerResponse,
 } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
@@ -55,6 +57,8 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as GitManager from "../git/GitManager.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as PreviewManager from "../preview/Manager.ts";
+import * as IssueService from "../issue/IssueService.ts";
+import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as McpProviderSessions from "@hobotnica/provider-core/server/McpProviderSessions";
 import * as ServerConfig from "../config.ts";
@@ -71,6 +75,8 @@ import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";
+import * as IssuesHandlers from "./toolkits/issues/handlers.ts";
+import { IssuesToolkit } from "./toolkits/issues/tools.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import { PreviewToolkit } from "./toolkits/preview/tools.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
@@ -2439,6 +2445,133 @@ it.effect(
         ).toEqual([]);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("shares one second of discovery across MCP requests and caches late answers", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const forgeAnswer = yield* Deferred.make<boolean>();
+      const issueAnswer = yield* Deferred.make<void>();
+      let forgeLookups = 0;
+      let issueLookups = 0;
+      const scope: McpInvocationContext.McpThreadInvocationScope = {
+        ...invocation,
+        capabilities: new Set(["pull-requests", "issues"]),
+      };
+      const http = yield* HttpRouter.toHttpEffect(
+        McpHttpServer.layerMcpTransport(
+          Layer.merge(
+            McpHttpServer.layerPullRequestsToolkit,
+            McpHttpServer.toolkitRegistration(IssuesToolkit, IssuesHandlers.layer),
+          ),
+        ).pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              ServerSettings.layerTest(),
+              McpToolAccessTestkit.liveThreadsLayer,
+              Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+                resolve: () => Effect.succeed(scope),
+              }),
+              Layer.mock(ProjectService.ProjectService)({}),
+              Layer.mock(GitManager.GitManager)({}),
+              Layer.mock(Orchestrator.OrchestratorV2)({}),
+              Layer.mock(ThreadIssueService.ThreadIssueService)({}),
+              Layer.mock(ProjectionStore.ProjectionStoreV2)({
+                getThreadShell: (id) =>
+                  Effect.succeed(McpToolAccessTestkit.liveThreadShell(id, { activeRunId: null })),
+              }),
+              Layer.mock(PullRequestService.PullRequestService)({
+                servesProject: () =>
+                  ++forgeLookups === 1 ? Deferred.await(forgeAnswer) : Effect.succeed(true),
+              }),
+              Layer.mock(IssueService.IssueService)({
+                projectScope: () => {
+                  issueLookups++;
+                  return Deferred.await(issueAnswer).pipe(
+                    Effect.andThen(
+                      Effect.fail(new IssueUnavailableError({ reason: "tracker-unsupported" })),
+                    ),
+                  );
+                },
+              }),
+              NodeServices.layer,
+              NodeCrypto.layer,
+            ),
+          ),
+        ),
+      );
+      const version = "2026-07-28";
+      const post = (method: "initialize" | "tools/list") =>
+        http.pipe(
+          Effect.provideService(
+            HttpServerRequest.HttpServerRequest,
+            HttpServerRequest.fromWeb(
+              new Request("http://127.0.0.1/mcp", {
+                method: "POST",
+                headers: {
+                  accept: "application/json, text/event-stream",
+                  authorization: "Bearer discovery",
+                  "content-type": "application/json",
+                  ...(method === "initialize"
+                    ? {}
+                    : { "mcp-method": method, "mcp-protocol-version": version }),
+                },
+                body: JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: 1,
+                  method,
+                  params:
+                    method === "initialize"
+                      ? client.initializePayload
+                      : {
+                          _meta: {
+                            "io.modelcontextprotocol/protocolVersion": version,
+                            "io.modelcontextprotocol/clientCapabilities": {},
+                            "io.modelcontextprotocol/clientInfo": client.clientInfo,
+                          },
+                        },
+                }),
+              }),
+            ),
+          ),
+        );
+      const abandoned = yield* post("initialize").pipe(Effect.forkChild);
+      yield* TestClock.adjust(500);
+      expect([forgeLookups, issueLookups]).toEqual([1, 1]);
+      yield* Fiber.interrupt(abandoned);
+      const retry = yield* post("initialize").pipe(Effect.forkChild);
+      yield* TestClock.adjust(499);
+      expect(retry.pollUnsafe()).toBeUndefined();
+      yield* TestClock.adjust(1);
+      const initialized = yield* Fiber.join(retry);
+      expect(initialized.status).toBe(200);
+      const list = Effect.fnUntraced(function* () {
+        const response = yield* post("tools/list");
+        const body = yield* Effect.promise(() => HttpServerResponse.toWeb(response).json()).pipe(
+          Effect.flatMap(
+            Schema.decodeUnknownEffect(Schema.Struct({ result: McpSchema.ListToolsResult })),
+          ),
+        );
+        return body.result.tools.map((tool) => tool.name);
+      });
+
+      expect(yield* list()).toEqual(expect.arrayContaining(["pull_request_read", "read_issue"]));
+      yield* Deferred.succeed(forgeAnswer, false);
+      yield* TestClock.adjust(0);
+      const partial = yield* list();
+      expect(partial).not.toContain("pull_request_read");
+      expect(partial).toContain("read_issue");
+      yield* Deferred.succeed(issueAnswer, undefined);
+      yield* TestClock.adjust(0);
+      expect(yield* list()).not.toContain("read_issue");
+      yield* TestClock.adjust(59_999);
+      expect(yield* list()).not.toContain("pull_request_read");
+      expect([forgeLookups, issueLookups]).toEqual([1, 1]);
+      yield* TestClock.adjust(1);
+      expect(yield* list()).toContain("pull_request_read");
+      expect([forgeLookups, issueLookups]).toEqual([2, 2]);
+    }),
+  ),
 );
 
 it.effect("inserts list_changed only at the matching complete SSE event", () =>

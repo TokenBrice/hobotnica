@@ -3,6 +3,7 @@ import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -298,6 +299,8 @@ const exceedsBodyLimit = (request: HttpServerRequest.HttpServerRequest) =>
           ),
         );
 
+const DISCOVERY_WAIT_NANOS = Duration.toNanosUnsafe(Duration.seconds(1));
+
 const makeMcpAuthMiddleware = Effect.gen(function* () {
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
   const localAuth = yield* Effect.serviceOption(LocalAuth.LocalAuth);
@@ -334,6 +337,72 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
           Effect.orElseSucceed(() => undefined),
         ),
   );
+  const lookupScope = yield* Effect.scope;
+  const clock = yield* Clock.Clock;
+  interface Discovery {
+    readonly waitUntil: bigint;
+    forge?: Deferred.Deferred<boolean | undefined>;
+    issueTracker?: Deferred.Deferred<boolean | undefined>;
+  }
+  const inFlight = new Map<ThreadId, Discovery>();
+
+  // A cancelled handshake must leave both lookups running. Retries share the original
+  // deadline and keep unanswered tools visible until the cache has a definitive answer.
+  const lookupCapability = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    key: "forge" | "issueTracker",
+    cache: typeof forgeOfThread,
+    waitUntil: bigint,
+  ) {
+    const cached = yield* Cache.getSuccess(cache, threadId);
+    if (Option.isSome(cached)) return cached.value;
+
+    const { result, deadline } = yield* Effect.uninterruptible(
+      Effect.gen(function* () {
+        const entry: Discovery = inFlight.get(threadId) ?? { waitUntil };
+        const existing = entry[key];
+        if (existing) return { result: existing, deadline: entry.waitUntil };
+
+        const result = Deferred.makeUnsafe<boolean | undefined>();
+        entry[key] = result;
+        inFlight.set(threadId, entry);
+        const fiber = yield* Effect.forkIn(Cache.get(cache, threadId), lookupScope);
+        fiber.addObserver((exit) => {
+          delete entry[key];
+          if (!entry.forge && !entry.issueTracker) inFlight.delete(threadId);
+          Deferred.doneUnsafe(
+            result,
+            Effect.succeed(exit._tag === "Success" ? exit.value : undefined),
+          );
+        });
+        return { result, deadline: entry.waitUntil };
+      }),
+    );
+    const completed = yield* Deferred.poll(result);
+    if (Option.isSome(completed)) return yield* completed.value;
+    const remaining = deadline - clock.monotonicTimeNanosUnsafe();
+    if (remaining <= 0n) return undefined;
+    return yield* Deferred.await(result).pipe(
+      Effect.timeoutOption(Duration.nanos(remaining)),
+      Effect.map(Option.getOrUndefined),
+    );
+  });
+
+  const discover = Effect.fnUntraced(function* (threadId: ThreadId) {
+    const waitUntil = clock.monotonicTimeNanosUnsafe() + DISCOVERY_WAIT_NANOS;
+    return yield* Effect.all(
+      {
+        forge: Option.isNone(pullRequests)
+          ? Effect.undefined
+          : lookupCapability(threadId, "forge", forgeOfThread, waitUntil),
+        issueTracker: Option.isNone(issues)
+          ? Effect.undefined
+          : lookupCapability(threadId, "issueTracker", issueTrackerOfThread, waitUntil),
+      },
+      { concurrency: "unbounded" },
+    );
+  });
+
   const runScope = Effect.fn("McpHttpServer.runScope")(
     function* (threadId: ThreadId) {
       if (Option.isNone(projections)) {
@@ -412,14 +481,10 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       return unauthorized(token.length > 0);
     }
     const origin = Option.getOrUndefined(Option.map(requestUrl(request), (url) => url.origin));
-    const forge =
+    const { forge, issueTracker } =
       invocation.thread === undefined
-        ? undefined
-        : yield* Cache.get(forgeOfThread, invocation.thread.threadId);
-    const issueTracker =
-      invocation.thread === undefined
-        ? undefined
-        : yield* Cache.get(issueTrackerOfThread, invocation.thread.threadId);
+        ? { forge: undefined, issueTracker: undefined }
+        : yield* discover(invocation.thread.threadId);
     const run =
       invocation.thread === undefined ? undefined : yield* runScope(invocation.thread.threadId);
     const submitOutput = run?.submitOutput;
