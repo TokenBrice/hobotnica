@@ -3458,6 +3458,98 @@ it.effect("interrupts a provider turn that starts after Stop settled its attempt
   }),
 );
 
+// A failed ownership read used to count as owned, so a stopped turn kept running.
+it.effect.each([
+  { stopped: true, failedReads: 2, reads: 3, run: "stale" },
+  { stopped: false, failedReads: 2, reads: 3, run: "completed" },
+  { stopped: true, failedReads: Infinity, reads: 3, run: "failed" },
+] as const)(
+  "handles $failedReads failed ownership reads of a stored turn (stopped: $stopped)",
+  ({ stopped, failedReads, reads, run }) =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const key = `ownership-read-${String(stopped)}-${failedReads}`;
+      const ids = backgroundScenarioIds(key);
+      const accepted = yield* Deferred.make<void>();
+      const interrupted = yield* Deferred.make<ProviderAdapter.ProviderAdapterV2InterruptInput>();
+      const calls: Array<string> = [];
+      let promptSent = false;
+      let remaining: number = failedReads;
+      const { observed } = yield* captureRootRunTermination({
+        key,
+        initialProviderTurnId: null,
+        shouldFinalizeRun: () => Effect.succeed(run !== "stale"),
+        shouldStartProviderTurn: () =>
+          Effect.suspend(() => {
+            if (!promptSent) return Effect.succeed(true);
+            calls.push("read");
+            if (remaining === 0) return Effect.succeed(!stopped);
+            remaining -= 1;
+            return Effect.fail(
+              new ProjectionStoreReadError({
+                threadId: ids.threadId,
+                cause: new Error("database is locked"),
+              }),
+            );
+          }),
+        ingestNormalized: ({ event }) =>
+          Effect.sync(() => {
+            if (event.type === "provider_turn.updated")
+              calls.push(`store:${event.providerTurn.status}`);
+            return [];
+          }),
+        startTurn: () =>
+          Effect.sync(() => {
+            promptSent = true;
+          }).pipe(Effect.andThen(Deferred.succeed(accepted, undefined)), Effect.asVoid),
+        events: () =>
+          Stream.fromEffect(
+            Deferred.await(accepted).pipe(
+              Effect.as({
+                type: "provider_turn.updated" as const,
+                driver,
+                providerTurn: {
+                  id: ids.rootProviderTurnId,
+                  providerThreadId: ids.providerThreadId,
+                  nodeId: ids.rootNodeId,
+                  runAttemptId: ids.attemptId,
+                  nativeTurnRef: null,
+                  ordinal: 1,
+                  status: "running" as const,
+                  startedAt: now,
+                  completedAt: null,
+                },
+              }),
+            ),
+          ).pipe(
+            Stream.concat(
+              Stream.fromEffect(
+                stopped
+                  ? Deferred.await(interrupted).pipe(
+                      Effect.as(rootTerminalEvent(ids, "interrupted")),
+                    )
+                  : Effect.succeed(rootTerminalEvent(ids, "completed")),
+              ),
+            ),
+          ),
+        interruptTurn: (input) => Deferred.succeed(interrupted, input).pipe(Effect.asVoid),
+      });
+
+      assert.deepEqual(calls, ["store:running", ...Array.from({ length: reads }, () => "read")]);
+      assert.equal(yield* Deferred.isDone(interrupted), stopped);
+      if (stopped) {
+        const call = yield* Deferred.await(interrupted);
+        assert.equal(call.providerTurnId, ids.rootProviderTurnId);
+        // Only failed ingestion replaces the runtime; an ordinary Stop keeps it.
+        assert.equal(call.requestRuntimeRestart === true, run === "failed");
+      }
+      assert.deepEqual(
+        observed.filter((entry) => entry.startsWith("run:")),
+        run === "stale" ? [] : [`run:${run}`],
+      );
+    }),
+);
+
 it.effect("fails the run when its event stream ends without a root terminal", () =>
   Effect.gen(function* () {
     const { observed, finalEvents } = yield* captureRootRunTermination({

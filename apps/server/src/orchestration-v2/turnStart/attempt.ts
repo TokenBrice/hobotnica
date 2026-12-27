@@ -146,7 +146,10 @@ export const makeAttempt = ({
             // A late terminal must not answer a Stop addressed to a newer attempt of this run.
             input.rootNodeId,
           )
-          .pipe(Effect.catchCause(() => Effect.succeed(false))),
+          .pipe(
+            Effect.retry({ times: 2 }),
+            Effect.catchCause(() => Effect.succeed(false)),
+          ),
       hasWorkspaceMoved: () =>
         projectionStore.getThreadRecords(input.threadId, []).pipe(
           Effect.map((current) => current.thread.worktreePath !== input.worktreePath),
@@ -176,6 +179,7 @@ export const makeAttempt = ({
               const request = turnItems.find((item) => item.type === "run_interrupt_request");
               return request?.type === "run_interrupt_request" ? request.message : undefined;
             }),
+            Effect.retry({ times: 2 }),
             Effect.catchCause(() => Effect.undefined),
           ),
     };
