@@ -1,3 +1,8 @@
+import { stableStringify } from "@hobotnica/shared/relaySigning";
+import * as Digest from "effect/crypto/Digest";
+import type { Tool } from "effect/ai";
+import * as KeyedLock from "../../../lib/KeyedLock.ts";
+import { ATTACHMENT_SEND_MESSAGE_PREFIX } from "../../../orchestration-v2/Orchestrator.ts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { isNetworkPath } from "@hobotnica/shared/path";
 import { imageMimeType } from "@hobotnica/shared/image";
@@ -27,6 +32,7 @@ import { attachmentFileExtension, createPendingAttachmentId } from "../../../att
 import {
   ATTACHMENT_UPLOAD_URL_TTL_MS,
   type ChatAttachment,
+  type CommandId,
   ChatAttachmentId,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
@@ -55,6 +61,33 @@ import {
   unavailable,
 } from "../../threadAccess.ts";
 import { AttachmentToolkit } from "./tools.ts";
+
+const attachmentSendIds = Effect.fn("AttachmentToolkit.sendIds")(function* (
+  scope: McpInvocationContext.McpInvocationScope,
+  threadId: string,
+  input: Tool.Parameters<typeof AttachmentToolkit.tools.hobotnica_thread_send_attachments>,
+) {
+  if (input.clientRequestId === undefined) {
+    const commandId = yield* newCommandId();
+    return { commandId, messageId: MessageId.make(commandId) };
+  }
+  const requestKey = input.clientRequestId;
+  const commandId = stableCommandId({ scope, requestKey, operation: "thread-send-attachments" });
+  // Fingerprint before staging and claiming replace the caller's paths and upload IDs.
+  const bytes = new TextEncoder().encode(
+    stableStringify([
+      commandId,
+      threadId,
+      input.message ?? "",
+      input.attachments ?? [],
+      input.localPaths ?? [],
+    ]),
+  );
+  const digest = yield* Digest.Digest.use((crypto) => crypto.digestHex(Digest.sha256, bytes)).pipe(
+    Effect.provide(Digest.layerWebCrypto),
+  );
+  return { commandId, messageId: MessageId.make(`${ATTACHMENT_SEND_MESSAGE_PREFIX}${digest}`) };
+});
 
 export function resolveAttachmentReferences(
   requested: ReadonlyArray<ChatAttachment>,
@@ -203,6 +236,7 @@ export const layer = McpToolAccess.toLayer(
   AttachmentToolkit,
   Effect.gen(function* () {
     const assetSigner = yield* AssetSigner.AssetSigner;
+    const sends = yield* KeyedLock.make<CommandId>();
     const uploadOwners = new Map<string, { readonly owner: string; readonly issuedAt: number }>();
     return {
       // A pending upload belongs to its caller until a send claims it, so
@@ -252,15 +286,11 @@ export const layer = McpToolAccess.toLayer(
                 code: "invalid_request",
                 message: "Unarchive the target thread before sending attachments.",
               });
-            const commandId =
-              input.clientRequestId === undefined
-                ? yield* newCommandId()
-                : stableCommandId({
-                    scope,
-                    requestKey: input.clientRequestId,
-                    operation: `thread-send-attachments:${projection.thread.id}`,
-                  });
-            const messageId = MessageId.make(commandId);
+            const { commandId, messageId } = yield* attachmentSendIds(
+              scope,
+              projection.thread.id,
+              input,
+            );
             const send = {
               projectId: projection.thread.projectId,
               threadId: projection.thread.id,
@@ -273,9 +303,24 @@ export const layer = McpToolAccess.toLayer(
               creationSource: "mcp",
             } as const;
             const pendingIds: string[] = [];
-            const result = yield* Effect.gen(function* () {
-              if (input.clientRequestId !== undefined && (yield* threads.hasReceipt(commandId)))
-                return yield* threads.sendToThread({ ...send, attachments: [] });
+            const attempt = Effect.gen(function* () {
+              if (input.clientRequestId !== undefined) {
+                if (yield* threads.hasReceipt(commandId))
+                  return yield* threads.sendToThread({ ...send, attachments: [] });
+                // Replaying a pre-upgrade key must not send its message a second time.
+                const legacy = stableCommandId({
+                  scope,
+                  requestKey: input.clientRequestId,
+                  operation: `thread-send-attachments:${projection.thread.id}`,
+                });
+                if (yield* threads.hasReceipt(legacy))
+                  return yield* threads.sendToThread({
+                    ...send,
+                    commandId: legacy,
+                    messageId: MessageId.make(legacy),
+                    attachments: [],
+                  });
+              }
               const requested = input.attachments ?? [];
               const uploaded = requested.every(Claims.attachmentIsPendingUpload)
                 ? requested
@@ -391,21 +436,31 @@ export const layer = McpToolAccess.toLayer(
                 ),
               ),
               Effect.mapError((error) =>
-                error._tag === "OrchestratorMcpFailure"
-                  ? error
-                  : error._tag === "AttachmentClaimError"
-                    ? new OrchestratorMcpFailure({
-                        code: "orchestration_error",
-                        message: error.message,
-                      })
-                    : isThreadManagementError(error)
-                      ? threadManagementFailure(error)
-                      : dispatchFailure(error, { supportsClientRequestId: true }),
+                error._tag === "OrchestratorCommandIdConflictError"
+                  ? new OrchestratorMcpFailure({
+                      code: "invalid_request",
+                      message:
+                        "This clientRequestId already identifies another send. Use a new key for a new message.",
+                    })
+                  : error._tag === "OrchestratorMcpFailure"
+                    ? error
+                    : error._tag === "AttachmentClaimError"
+                      ? new OrchestratorMcpFailure({
+                          code: "orchestration_error",
+                          message: error.message,
+                        })
+                      : isThreadManagementError(error)
+                        ? threadManagementFailure(error)
+                        : dispatchFailure(error, { supportsClientRequestId: true }),
               ),
             );
+            // Claims precede the thread dispatch lock. Only one attempt needs to read or stage the files.
+            const result = yield* input.clientRequestId === undefined
+              ? attempt
+              : sends.withLock(commandId, attempt);
             return {
               threadId: projection.thread.id,
-              messageId,
+              messageId: result.message.id,
               runId: result.run.id,
               status: result.run.status,
             };

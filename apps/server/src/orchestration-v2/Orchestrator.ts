@@ -89,6 +89,7 @@ import { QUOTA_SWITCH_COOLDOWN_MS } from "./QuotaRoutingService.ts";
 import { attachmentIsPendingUpload } from "./AttachmentClaims.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
+  DispatchRejectionReason,
   OrchestratorCommandIdConflictError,
   OrchestratorCommandPreviouslyRejectedError,
   OrchestratorCommandRejectedError,
@@ -146,9 +147,51 @@ type ReceiptCommand = (OrchestrationV2ServerCommand | DelegationReceiptCommand) 
   readonly delegationFingerprint?: string;
 };
 
+export const ATTACHMENT_SEND_MESSAGE_PREFIX = "message:mcp:attachments:";
+
+const attachmentSendFingerprint = (command: ReceiptCommand) =>
+  command.type === "message.dispatch" &&
+  command.creationSource === "mcp" &&
+  command.messageId.startsWith(ATTACHMENT_SEND_MESSAGE_PREFIX)
+    ? command.messageId.slice(ATTACHMENT_SEND_MESSAGE_PREFIX.length)
+    : undefined;
+
+// Rejections have no message to look up after the pending upload is gone.
+const decodeAttachmentRejection = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      cause: Schema.String,
+      reason: Schema.optional(DispatchRejectionReason),
+    }),
+  ),
+);
+
+function receiptError(command: ReceiptCommand, error: OrchestratorV2Error) {
+  if (
+    attachmentSendFingerprint(command) !== undefined &&
+    (error._tag === "OrchestratorCommandRejectedError" ||
+      error._tag === "OrchestratorDispatchError") &&
+    typeof error.cause === "string"
+  ) {
+    return JSON.stringify({
+      cause: error.cause,
+      reason: error._tag === "OrchestratorDispatchError" ? error.reason : undefined,
+    });
+  }
+  if (
+    error._tag === "OrchestratorDispatchError" &&
+    error.reason !== undefined &&
+    typeof error.cause === "string"
+  )
+    return error.cause;
+  return error instanceof Error ? error.message : String(error);
+}
+
 // The receipt's type and fingerprint commit atomically, including on a race with another caller.
 // Historical delegations have just the command type.
 function receiptType(command: ReceiptCommand) {
+  const fingerprint = attachmentSendFingerprint(command);
+  if (fingerprint !== undefined) return `${command.type}:sha256:${fingerprint}`;
   return command.type === "delegated_task.request" && command.delegationFingerprint !== undefined
     ? `${command.type}:sha256:${command.delegationFingerprint}`
     : command.type;
@@ -1140,7 +1183,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       return;
     }
-    if (receipt.threadId !== dispatchThreadId || receipt.commandType !== command.type) {
+    const expectedType = command.type === "message.dispatch" ? receiptType(command) : command.type;
+    if (receipt.threadId !== dispatchThreadId || receipt.commandType !== expectedType) {
       return yield* new OrchestratorCommandIdConflictError({
         commandId: command.commandId,
         commandType: command.type,
@@ -1155,6 +1199,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   )(function* (command: ReceiptCommand, receipt: CommandReceiptV2) {
     yield* validateCommandReceipt(command, receipt);
     if (receipt.status === "rejected") {
+      if (attachmentSendFingerprint(command) !== undefined) {
+        const refusal = Option.getOrUndefined(decodeAttachmentRejection(receipt.error));
+        if (refusal !== undefined) {
+          return yield* refusal.reason === undefined
+            ? new OrchestratorCommandRejectedError({
+                commandId: command.commandId,
+                commandType: command.type,
+                cause: refusal.cause,
+              })
+            : reject(command, refusal.reason, refusal.cause);
+        }
+      }
       return yield* new OrchestratorCommandPreviouslyRejectedError({
         commandId: command.commandId,
         commandType: command.type,
@@ -1438,15 +1494,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               threadId: commandThreadId(command),
               commandType: receiptType(command),
               rejectedAt,
-              // A decided refusal keeps its reason text so a replay can explain itself.
-              error:
-                cause._tag === "OrchestratorDispatchError" &&
-                cause.reason !== undefined &&
-                typeof cause.cause === "string"
-                  ? cause.cause
-                  : cause instanceof Error
-                    ? cause.message
-                    : String(cause),
+              error: receiptError(command, cause),
             })
             .pipe(mapDispatchError(command), Effect.mapError(beforeCommit));
           yield* validateCommandReceipt(command, receipt);

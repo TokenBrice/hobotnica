@@ -1,6 +1,7 @@
 import {
   MAX_WAVE_SEATS,
   type RunId,
+  type OrchestrationV2Run,
   type NodeId,
   type OrchestratorMcpFailure,
   type OrchestratorMcpDelegateTaskResult,
@@ -693,6 +694,20 @@ export const makeTaskStatus = (
                 ),
               ),
             );
+    // Stop preserves queued turns for Resume. Cancel only the task's turns and its parent's follow-ups.
+    const queuedTaskRuns = Effect.fnUntraced(function* (runs: ReadonlyArray<OrchestrationV2Run>) {
+      const queued = runs.filter((run) => run.status === "queued");
+      const bound = (run: OrchestrationV2Run) =>
+        run.delegatedTaskId === taskId || run.id === current.childRunId;
+      const messageIds = queued.filter((run) => !bound(run)).map((run) => run.userMessageId);
+      if (messageIds.length === 0) return queued;
+      const messages = yield* threadManagement
+        .getMessagesById(childThreadId, messageIds)
+        .pipe(Effect.mapError(threadManagementFailure));
+      return queued.filter(
+        (run) => bound(run) || messages.get(run.userMessageId)?.senderThreadId === parentId,
+      );
+    });
     const stopChild = Effect.gen(function* () {
       const commandId = stableCommandId({ scope, requestKey: key, operation: "cancel-task" });
       const reason = agentStopReason(input.reason);
@@ -725,16 +740,9 @@ export const makeTaskStatus = (
           ),
         );
       const stopped = yield* threadManagement
-        .getThreadRecords(childThreadId, ["runs"])
+        .getThreadRecords(childThreadId, ["runs"], { runStatuses: ["queued"] })
         .pipe(Effect.mapError(threadManagementFailure));
-      for (const run of stopped.runs) {
-        if (
-          run.status !== "queued" ||
-          (run.delegatedTaskId !== taskId && run.id !== current.childRunId)
-        )
-          continue;
-        // Stop preserves the queue for Resume. Cancelling a task must also
-        // remove that task's queued turn, including a previously held one.
+      for (const run of yield* queuedTaskRuns(stopped.runs)) {
         yield* threadManagement
           .dispatch({
             type: "queued-run.cancel",
@@ -818,11 +826,7 @@ export const makeTaskStatus = (
       current.workState !== "waiting_for_children" &&
       !(hasBoundChildRun && cancellableWhileBound) &&
       ThreadManagementService.latestActiveRun(child) === undefined &&
-      !child.runs.some(
-        (run) =>
-          run.status === "queued" &&
-          (run.delegatedTaskId === taskId || run.id === current.childRunId),
-      )
+      (yield* queuedTaskRuns(child.runs)).length === 0
     ) {
       if (yield* cancelOrphan) return { taskId, status: "cancelled" };
       return yield* failure(

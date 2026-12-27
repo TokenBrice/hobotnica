@@ -294,7 +294,13 @@ export const dispatchFailure = (
             Array.from(error.cause).slice(0, 1000).join(""),
             supportsClientRequestId,
           )
-        : unavailable();
+        : error._tag === "OrchestratorCommandPreviouslyRejectedError"
+          ? dispatchRejectionFailure(
+              error,
+              Array.from(error.detail).slice(0, 1000).join(""),
+              supportsClientRequestId,
+            )
+          : unavailable();
 
 export interface CallerLimits {
   readonly runtimeMode: RuntimeMode;
