@@ -32,7 +32,7 @@ index 8326d81..2a3c3cf 100644
      readonly currentPid: Effect.Effect<Option.Option<ProcessId>>;
  }>;
 diff --git a/dist/NodeChildProcessSpawner.js b/dist/NodeChildProcessSpawner.js
-index 61de16b..6801f96 100644
+index 61de16b..a9bf4c3 100644
 --- a/dist/NodeChildProcessSpawner.js
 +++ b/dist/NodeChildProcessSpawner.js
 @@ -77,7 +77,7 @@ const handleInputErrors = writable => {
@@ -121,7 +121,7 @@ index 61de16b..6801f96 100644
            const [childProcess, exitSignal] = yield* Effect.acquireRelease(spawn(spawnProcess, cmd, buildSpawnOptions(cmd.options, {
              cwd,
              env,
-@@ -589,12 +623,10 @@ const makeWith = /*#__PURE__*/Effect.fnUntraced(function* (prepareSpawn, support
+@@ -589,12 +623,21 @@ const makeWith = /*#__PURE__*/Effect.fnUntraced(function* (prepareSpawn, support
            }).pipe(Effect.ensuring(Effect.sync(() => {
              // Unread output keeps its stream open after the child exits. This
              // includes lost children, since closing their stdio needs no PID.
@@ -132,13 +132,24 @@ index 61de16b..6801f96 100644
 -            for (const buffer of buffers) buffer.destroy(error);
 -            for (const stream of childProcess.stdio) stream?.destroy();
 +            if (isReferenced) releaseOutputs(childProcess, false);
-+            // An unreferenced child outlives its scope with its pipes open, but not its own exit.
-+            else if (hasExited(childProcess)) releaseOutputs(childProcess, true);
-+            else childProcess.once("exit", () => releaseOutputs(childProcess, true));
++            // An unreferenced child keeps its pipes until it exits or its launcher is lost.
++            else if (hasExited(childProcess) || childProcess.lost === true) releaseOutputs(childProcess, true);
++            else {
++              let released = false;
++              const release = () => {
++                if (released) return;
++                released = true;
++                childProcess.removeListener("exit", release);
++                childProcess.removeListener("lost", release);
++                releaseOutputs(childProcess, true);
++              };
++              childProcess.once("exit", release);
++              childProcess.once("lost", release);
++            }
            }))));
            const pid = ProcessId(childProcess.pid);
            const reref = Effect.sync(() => {
-@@ -757,6 +789,17 @@ const makeWith = /*#__PURE__*/Effect.fnUntraced(function* (prepareSpawn, support
+@@ -757,6 +800,17 @@ const makeWith = /*#__PURE__*/Effect.fnUntraced(function* (prepareSpawn, support
   * @since 4.0.0
   */
  export const layer = /*#__PURE__*/Layer.effect(ChildProcessSpawner, /*#__PURE__*/makeWith(/*#__PURE__*/Effect.succeed(spawnDirect), true));

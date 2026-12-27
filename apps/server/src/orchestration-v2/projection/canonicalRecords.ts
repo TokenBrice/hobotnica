@@ -113,15 +113,42 @@ export const makeCanonicalRecords = (ctx: Deps) => {
           AND todo_run.status IN ('queued','preparing','starting','running','waiting')
       ))`;
 
-  const turnItemMatch = (threadId: ThreadId, filter: ProjectionRecordFilter | undefined) => sql`
-      ${threadColumn(filter?.turnItemNodeIds)} = ${threadId}
+  const turnItemSelection = (threadId: ThreadId, filter: ProjectionRecordFilter | undefined) => {
+    const byRun = filter?.turnItemRunId !== undefined || filter?.turnItemRunIds !== undefined;
+    const match = sql`
+      ${byRun ? sql`thread_id` : threadColumn(filter?.turnItemNodeIds)} = ${threadId}
         ${filter?.turnItemRequestIds === undefined ? sql`` : sql`AND ${displayJsonField("payload_json", "$.requestId")} IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemRequestIds)}))`}
         ${filter?.turnItemTypes === undefined ? sql`` : sql`AND type IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemTypes)}))`}
         ${filter?.turnItemStatuses === undefined ? sql`` : sql`AND status IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemStatuses)}))`}
         ${filter?.turnItemRunId === undefined ? sql`` : sql`AND run_id = ${filter.turnItemRunId}`}
         ${filter?.turnItemNodeIds === undefined ? sql`` : sql`AND node_id IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemNodeIds)}))`}
-        ${filter?.turnItemRunIds === undefined ? sql`` : sql`AND (run_id IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemRunIds.filter((id): id is RunId => id !== null))})) OR (${filter.turnItemRunIds.includes(null) ? 1 : 0} = 1 AND run_id IS NULL))`}
     `;
+    if (filter?.turnItemRunIds !== undefined) {
+      // IS seeks both keys even for a null run. An OR for null would only seek the thread.
+      // The rowid set also keeps repeated run IDs from duplicating items.
+      return sql`WHERE rowid IN (
+        SELECT item.rowid FROM (SELECT value AS wanted_run_id FROM json_each(${JSON.stringify(filter.turnItemRunIds)}))
+        CROSS JOIN orchestration_v2_projection_turn_items AS item
+          INDEXED BY orchestration_v2_projection_turn_items_thread_run_idx
+        WHERE run_id IS wanted_run_id AND ${match}
+      )`;
+    }
+    if (byRun) {
+      return sql`INDEXED BY orchestration_v2_projection_turn_items_thread_run_idx WHERE ${match}`;
+    }
+    if (
+      filter?.turnItemNodeIds !== undefined ||
+      (filter?.turnItemTypes === undefined && filter?.turnItemStatuses === undefined)
+    ) {
+      return sql`WHERE ${match}`;
+    }
+    // Filter in the covering index before fetching payloads and sorting the matches.
+    return sql`WHERE rowid IN (
+      SELECT rowid FROM orchestration_v2_projection_turn_items
+        INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
+      WHERE ${match}
+    )`;
+  };
 
   // An id filter reads by primary key. `+` keeps SQLite off the thread index, which walks
   // every row of the thread to find the few ids.
@@ -445,15 +472,7 @@ export const makeCanonicalRecords = (ctx: Deps) => {
             ? yield* sql<WindowPayloadRow>`
                 SELECT turn_item_id, payload_json
                 FROM orchestration_v2_projection_turn_items
-                ${
-                  filter?.turnItemTypes === undefined && filter?.turnItemStatuses === undefined
-                    ? sql`WHERE ${turnItemMatch(threadId, filter)}`
-                    : // Matches on the type/status index and fetches only those payloads. Sorted, SQLite would walk the thread by ordinal instead.
-                      sql`WHERE rowid IN (
-                    SELECT rowid FROM orchestration_v2_projection_turn_items
-                    WHERE ${turnItemMatch(threadId, filter)}
-                  )`
-                }
+                ${turnItemSelection(threadId, filter)}
                 ORDER BY ordinal ASC, turn_item_id ASC
               `.pipe(
                 Effect.flatMap(Effect.forEach(decodeItem)),
@@ -923,6 +942,13 @@ export const makeCanonicalRecords = (ctx: Deps) => {
             ? sql<PayloadRow>`
             SELECT payload_json
             FROM orchestration_v2_projection_provider_turns
+              ${
+                filter?.runningProviderTurnsOnly === true &&
+                filter.providerTurnIds === undefined &&
+                filter.providerTurnAttemptIds === undefined
+                  ? sql`INDEXED BY orchestration_v2_projection_provider_turns_running_idx`
+                  : sql``
+              }
             WHERE ${threadColumn(filter?.providerTurnIds ?? filter?.providerTurnAttemptIds)} = ${threadId}
               ${filter?.runningProviderTurnsOnly === true ? sql`AND status = 'running'` : sql``}
               ${filter?.providerTurnIds === undefined ? sql`` : sql`AND provider_turn_id IN (SELECT value FROM json_each(${encodeIdList(filter.providerTurnIds)}))`}

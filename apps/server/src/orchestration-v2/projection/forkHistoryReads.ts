@@ -467,7 +467,13 @@ export const makeForkHistoryReads = (ctx: Deps) => {
         thread,
         Effect.fnUntraced(function* (_store, threadId, runs) {
           for (const run of runs.toReversed()) {
-            if (!run.freshContext || run.status === "queued" || cancelledBeforeStart(run)) continue;
+            if (
+              !run.freshContext ||
+              run.status === "queued" ||
+              run.status === "rolled_back" ||
+              cancelledBeforeStart(run)
+            )
+              continue;
             const prompt = yield* sql<{ scheduled: number | null }>`
                 SELECT json_extract(delegated_metadata, '$.scheduled') AS scheduled
                 FROM orchestration_v2_projection_turn_items ${delegatedHistoryIndex}

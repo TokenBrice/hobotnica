@@ -1,7 +1,9 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeEvents from "node:events";
 import type * as NodeNet from "node:net";
+import * as NodeStream from "node:stream";
 
+import * as NodeChildProcessSpawner from "@effect/platform-node-shared/NodeChildProcessSpawner";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
@@ -30,6 +32,53 @@ const startLauncher = Effect.fn("test.startLauncher")(function* () {
   if (worker?.type !== "return") throw new Error("Launcher did not start");
   return { spawner, worker: worker.value };
 });
+
+it.effect("releases unreferenced pipes once whether the child is lost before or after close", () =>
+  Effect.gen(function* () {
+    for (const order of ["lost then close", "close then lost", "close then exit"]) {
+      const stdout = new NodeStream.PassThrough();
+      const child = Object.assign(new NodeEvents.EventEmitter(), {
+        pid: 1,
+        exitCode: null,
+        signalCode: null,
+        lost: false,
+        stdin: null,
+        stdout,
+        stderr: null,
+        stdio: [null, stdout, null],
+        ref: vi.fn(),
+        unref: vi.fn(),
+        kill: vi.fn(() => false),
+      });
+      const layer = NodeChildProcessSpawner.layerWithSpawn(() => {
+        queueMicrotask(() => child.emit("spawn"));
+        return child;
+      });
+      const scope = yield* Scope.fork(yield* Effect.scope);
+      const handle = yield* ChildProcess.make("fixture", [], { detached: false }).pipe(
+        Effect.provide(layer),
+        Scope.provide(scope),
+      );
+      yield* handle.unref;
+      const listeners = () => [child.listenerCount("exit"), child.listenerCount("lost")];
+      const initial = listeners();
+      const lose = () => {
+        child.lost = true;
+        child.emit("lost", new Error("Launcher disconnected"));
+      };
+      if (order === "lost then close") lose();
+      yield* Scope.close(scope, Exit.void);
+      if (order !== "lost then close") {
+        expect(stdout.destroyed).toBe(false);
+        if (order === "close then lost") lose();
+        else child.emit("exit", 0, null);
+      }
+      expect(stdout.destroyed).toBe(true);
+      expect(listeners()).toEqual(initial);
+      expect(child.kill).not.toHaveBeenCalled();
+    }
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
 
 it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
   "closes every launcher socket when large child output goes unread",

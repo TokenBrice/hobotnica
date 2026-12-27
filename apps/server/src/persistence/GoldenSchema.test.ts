@@ -18,7 +18,9 @@ import {
   ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
+  RunAttemptId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   TurnItemId,
 } from "@hobotnica/contracts";
@@ -284,6 +286,7 @@ const checkPlan = Effect.fnUntraced(function* <A, E>(
   operation: Effect.Effect<A, E>,
   index: string,
   queryFragment = "",
+  ...otherSeeks: string[]
 ) {
   const sql = yield* SqlClient.SqlClient;
   const statements: Array<ReturnType<Statement.Statement<unknown>["compile"]>> = [];
@@ -302,9 +305,98 @@ const checkPlan = Effect.fnUntraced(function* <A, E>(
   );
   const scan = plan.find((row) => row.detail.includes(index));
   assert.isDefined(scan, JSON.stringify(plan));
+  for (const seek of otherSeeks) {
+    assert.isTrue(
+      plan.some(({ detail }) => detail.includes(seek)),
+      JSON.stringify(plan),
+    );
+  }
   // Delegated admission ranks its own queues in separate subqueries.
   const siblings = plan.filter((row) => row.parent === scan!.parent);
   return siblings.map((row) => row.detail).join("\n");
+});
+
+const checkRecordPlans = Effect.fnUntraced(function* (
+  threadId: ThreadId,
+  runId: RunId,
+  otherRunId: RunId,
+) {
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  const sql = yield* SqlClient.SqlClient;
+  const byId = { providerTurnIds: [ProviderTurnId.make("turn:golden")] };
+  const byAttempt = { providerTurnAttemptIds: [RunAttemptId.make("attempt:golden")] };
+  const byThread = { providerTurnThreadIds: [ProviderThreadId.make("provider-thread:golden")] };
+  const usage = { latestProviderTurnUsageOnly: true } as const;
+  const recent = {
+    sinceLastCompaction: { keepMessageId: MessageId.make("msg:golden-idx:1"), keepRunIds: [] },
+  };
+  for (const specific of [undefined, byId, byAttempt, { ...byId, ...byAttempt }]) {
+    for (const threads of [undefined, byThread]) {
+      for (const extra of [undefined, usage, recent, { ...usage, ...recent }]) {
+        const seek = threads ? "thread_id=? AND provider_thread_id=?" : "thread_id=?";
+        const plan = yield* checkPlan(
+          store.getThreadRecords(threadId, ["providerTurns"], {
+            runningProviderTurnsOnly: true,
+            ...specific,
+            ...threads,
+            ...extra,
+          }),
+          specific
+            ? "SEARCH orchestration_v2_projection_provider_turns "
+            : `provider_turns_running_idx (${seek})`,
+          "FROM orchestration_v2_projection_provider_turns",
+        );
+        if (specific) assert.notInclude(plan, "provider_turns_running_idx");
+      }
+    }
+  }
+
+  yield* sql`
+    UPDATE orchestration_v2_projection_turn_items
+    SET run_id = NULL, payload_json = json_set(payload_json, '$.runId', NULL)
+    WHERE run_id = ${otherRunId} AND type = 'user_message'
+  `;
+  const { turnItems } = yield* store.getThreadRecords(threadId, ["turnItems"]);
+  const byNode = { turnItemNodeIds: [NodeId.make("node:golden-idx:1")] };
+  const byRequest = { turnItemRequestIds: [RuntimeRequestId.make("request:golden")] };
+  const runLists = [undefined, [runId], [null], [runId, otherRunId], [runId, null, runId]] as const;
+  for (const single of [false, true]) {
+    for (const runs of runLists) {
+      for (const [types, statuses, keys] of [
+        [false, false, ""],
+        [false, true, "thread_id=?"],
+        [true, false, "thread_id=? AND type=?"],
+        [true, true, "thread_id=? AND type=? AND status=?"],
+      ] as const) {
+        if (!single && !runs && !types && !statuses) continue;
+        const filter: ProjectionStore.ProjectionRecordFilter = {
+          ...(single && { turnItemRunId: runId }),
+          ...(runs && { turnItemRunIds: runs }),
+          ...(types && { turnItemTypes: ["user_message"] as const }),
+          ...(statuses && { turnItemStatuses: ["completed"] as const }),
+        };
+        const expected = turnItems.filter(
+          (item) =>
+            (!single || item.runId === runId) &&
+            (!runs || runs.some((id) => id === item.runId)) &&
+            (!types || item.type === "user_message") &&
+            (!statuses || item.status === "completed"),
+        );
+        const read = (extra: ProjectionStore.ProjectionRecordFilter) =>
+          store.getThreadRecords(threadId, ["turnItems"], { ...filter, ...extra });
+        yield* checkPlan(
+          read({}).pipe(Effect.map((records) => assert.deepEqual(records.turnItems, expected))),
+          single || runs
+            ? "turn_items_thread_run_idx (thread_id=? AND run_id=?)"
+            : `COVERING INDEX orchestration_v2_projection_turn_items_thread_type_idx (${keys})`,
+          "SELECT turn_item_id, payload_json",
+        );
+        assert.deepEqual((yield* read(byNode)).turnItems, expected);
+        assert.isEmpty((yield* read(byRequest)).turnItems);
+        assert.isEmpty((yield* read({ ...byNode, ...byRequest })).turnItems);
+      }
+    }
+  }
 });
 
 describe("GoldenSchema", () => {
@@ -758,6 +850,11 @@ describe("GoldenSchema", () => {
         yield* maintenance.pruneEventStore();
         yield* maintenance.purgeDeletedThread(deletedThreadId);
 
+        // Match Sqlite.layerSetup after it discards stale planner statistics.
+        yield* sql`ANALYZE`;
+        yield* sql`DELETE FROM sqlite_stat1`;
+        yield* sql`ANALYZE sqlite_schema`;
+
         // 3. ProjectionStoreV2 INDEXED BY queries across all dynamic filter/window/shell/recovery paths.
         yield* projectionStore.getThreadRecords(
           threadId,
@@ -776,7 +873,11 @@ describe("GoldenSchema", () => {
         yield* projectionStore.getThreadRecords(threadId, ["messages"]);
         yield* projectionStore.getTurnStartContext(threadId, runCompletedId);
         yield* projectionStore.getRuntimeRecoveryProjection(threadId);
-        yield* projectionStore.getShellSnapshot();
+        yield* checkPlan(
+          projectionStore.getShellSnapshot(),
+          "SEARCH compaction USING INDEX orchestration_v2_projection_turn_items_thread_type_idx (thread_id=? AND type=? AND status=?)",
+          "AS latest_run_stop_requested",
+        );
         yield* projectionStore.getSettlementCandidates();
         yield* projectionStore.listActiveShellIndex();
         yield* ProjectionStore.listActivePendingOperatorActions;
@@ -784,6 +885,15 @@ describe("GoldenSchema", () => {
         yield* KeepAwake.hasActiveWork;
 
         // 4. Local timeline window & history paging INDEXED BY queries.
+        yield* checkPlan(
+          projectionStore.getThreadSnapshotWindow(threadId, {
+            rowLimit: 2,
+            userTurnLimit: 1,
+            deferWork: true,
+          }),
+          "SEARCH first USING INDEX orchestration_v2_projection_turn_items_run_ordinal_idx (run_id=?)",
+          "MIN(first.ordinal)",
+        );
         const snapshotWindow = yield* projectionStore.getThreadSnapshotWindow(threadId, {
           rowLimit: 2,
         });
@@ -829,15 +939,36 @@ describe("GoldenSchema", () => {
             contextForkSource: { threadId, runId: runCompletedId },
           },
         });
-        const delegated = yield* projectionStore.getTimelinePage(delegatedThreadId, { limit: 0 });
-        assert.equal(delegated.totalItems, 1);
+        const clear = (yield* projectionStore.getThreadRecords(threadId, ["runs"], {
+          runIds: [runNotifId],
+        })).runs[0]!;
+        for (const status of ["completed", "rolled_back"] as const) {
+          yield* projectionStore.apply({
+            id: EventId.make(`event:golden-idx:clear:${status}`),
+            type: "run.updated",
+            threadId,
+            runId: clear.id,
+            occurredAt: now,
+            payload: { ...clear, freshContext: true, status },
+          });
+          const delegated = yield* projectionStore.getTimelinePage(delegatedThreadId, { limit: 0 });
+          assert.equal(delegated.totalItems, status === "completed" ? 0 : 1);
+        }
+        const restored = yield* projectionStore.getTimelinePage(delegatedThreadId, { limit: 1 });
+        assert.deepEqual(
+          restored.items.map(({ item }) => item.runId),
+          [runCompletedId],
+        );
         yield* checkPlan(
           projectionStore.getDelegatedForkHistory(
             yield* projectionStore.getThread(delegatedThreadId),
           ),
           "idx_orchestration_events_agent_stream_sequence (stream_id=?)",
           "WITH pinned_items",
+          // COUNT can use a covering seek while the item ID lookup still walks the whole thread.
+          "USING INDEX orchestration_v2_projection_turn_items_thread_run_idx (thread_id=? AND run_id=?)",
         );
+        yield* checkRecordPlans(threadId, runCompletedId, runNotifId);
 
         const timeouts = yield* projectionStore.taskTimeouts;
         yield* timeouts.apply(

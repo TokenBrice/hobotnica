@@ -103,6 +103,7 @@ export const makeProjectionTimeline = Effect.fnUntraced(function* (ctx: Projecti
     sql<{ readonly items: number; readonly revision: number | null }>`
         WITH pinned_items AS (
           SELECT turn_item_id FROM orchestration_v2_projection_turn_items
+            INDEXED BY orchestration_v2_projection_turn_items_thread_run_idx
           WHERE thread_id = ${threadId}
             AND run_id IN (SELECT value FROM json_each(${encodeIdList(runIds)}))
         )

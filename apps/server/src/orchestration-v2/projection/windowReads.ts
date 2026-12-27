@@ -256,6 +256,7 @@ export const makeWindowReads = (ctx: Deps) => {
                     ),
                     (
                       SELECT MIN(first.ordinal) FROM orchestration_v2_projection_turn_items AS first
+                        INDEXED BY orchestration_v2_projection_turn_items_run_ordinal_idx
                       WHERE first.thread_id = ${threadId} AND first.run_id = tail_runs.run_id
                     ),
                     tail.ordinal
@@ -401,6 +402,7 @@ export const makeWindowReads = (ctx: Deps) => {
             AND ${isIdleCompactionMessage("prompt")}
         ) AND NOT EXISTS (
           SELECT 1 FROM orchestration_v2_projection_turn_items compaction
+            INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
           WHERE compaction.thread_id = ${run}.thread_id AND compaction.run_id = ${run}.run_id
             AND compaction.type = 'compaction'
             AND compaction.status = 'failed'
