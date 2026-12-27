@@ -2447,11 +2447,12 @@ it.effect(
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("shares one second of discovery across MCP requests and caches late answers", () =>
+it.effect("shares one second of discovery, caches late answers and retries hung lookups", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const forgeAnswer = yield* Deferred.make<boolean>();
       const issueAnswer = yield* Deferred.make<void>();
+      let hungLookupInterrupted = false;
       let forgeLookups = 0;
       let issueLookups = 0;
       const scope: McpInvocationContext.McpThreadInvocationScope = {
@@ -2481,8 +2482,19 @@ it.effect("shares one second of discovery across MCP requests and caches late an
                   Effect.succeed(McpToolAccessTestkit.liveThreadShell(id, { activeRunId: null })),
               }),
               Layer.mock(PullRequestService.PullRequestService)({
-                servesProject: () =>
-                  ++forgeLookups === 1 ? Deferred.await(forgeAnswer) : Effect.succeed(true),
+                servesProject: () => {
+                  forgeLookups++;
+                  if (forgeLookups === 1) return Deferred.await(forgeAnswer);
+                  if (forgeLookups === 2)
+                    return Effect.never.pipe(
+                      Effect.onInterrupt(() =>
+                        Effect.sync(() => {
+                          hungLookupInterrupted = true;
+                        }),
+                      ),
+                    );
+                  return Effect.succeed(false);
+                },
               }),
               Layer.mock(IssueService.IssueService)({
                 projectScope: () => {
@@ -2568,8 +2580,15 @@ it.effect("shares one second of discovery across MCP requests and caches late an
       expect(yield* list()).not.toContain("pull_request_read");
       expect([forgeLookups, issueLookups]).toEqual([1, 1]);
       yield* TestClock.adjust(1);
-      expect(yield* list()).toContain("pull_request_read");
+      const refresh = yield* list().pipe(Effect.forkChild);
+      yield* TestClock.adjust("1 second");
+      expect(yield* Fiber.join(refresh)).toContain("pull_request_read");
+      expect(hungLookupInterrupted).toBe(false);
       expect([forgeLookups, issueLookups]).toEqual([2, 2]);
+      yield* TestClock.adjust("9 seconds");
+      expect(hungLookupInterrupted).toBe(true);
+      expect(yield* list()).not.toContain("pull_request_read");
+      expect([forgeLookups, issueLookups]).toEqual([3, 2]);
     }),
   ),
 );

@@ -136,7 +136,10 @@ interface ServerTab {
   usedAt: number;
   /** Includes queued requests and metadata reads that do not need a painted page. */
   activeRequests: number;
-  painting: "active" | "checking" | { readonly resume: () => void };
+  painting:
+    | "active"
+    | "checking"
+    | { readonly resume: () => Promise<void>; restoring?: Promise<void> };
   neededAt: number;
   working: number;
   caughtUp: Promise<unknown>;
@@ -1303,7 +1306,7 @@ const make = Effect.gen(function* () {
             tab.painting = "active";
             return;
           }
-          setPainting(false);
+          void setPainting(false).catch(constVoid);
           tab.painting = { resume: () => setPainting(true) };
         });
     }
@@ -1318,10 +1321,19 @@ const make = Effect.gen(function* () {
     tab.neededAt = Date.now();
     if (agent) tab.usedAt = tab.neededAt;
     try {
-      if (typeof tab.painting === "object") {
-        tab.painting.resume();
-        tab.painting = "active";
-        if (!tab.dialog) tab.caughtUp = ServerBrowserPage.catchUp(tab.page, tab.cdp);
+      const paused = tab.painting;
+      if (typeof paused === "object") {
+        // Observers can enter during an action. Share restoration and start catch-up once.
+        paused.restoring ??= paused
+          .resume()
+          .then(() => {
+            tab.painting = "active";
+            if (!tab.dialog) tab.caughtUp = ServerBrowserPage.catchUp(tab.page, tab.cdp);
+          })
+          .finally(() => {
+            delete paused.restoring;
+          });
+        await paused.restoring;
       }
       if (agent && !tab.dialog) await tab.caughtUp;
       return await run();

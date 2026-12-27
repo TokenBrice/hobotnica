@@ -429,8 +429,10 @@ const decodeCreatedPullRequest = Schema.decodeUnknownOption(
   Schema.Struct({
     number: Schema.Int.check(Schema.isGreaterThan(0)),
     html_url: TrimmedNonEmptyString,
-    head: Schema.optional(Schema.Struct({ sha: Schema.String })),
   }),
+);
+const decodeCreatedHead = Schema.decodeUnknownOption(
+  Schema.Struct({ head: Schema.Struct({ sha: TrimmedNonEmptyString }) }),
 );
 const decodeRestPullRequests = decodeJsonResult(Schema.Array(Schema.Unknown));
 const decodeRestPullRequest = Schema.decodeUnknownOption(
@@ -997,8 +999,9 @@ export const make = Effect.gen(function* () {
         if (record !== null) return toChangeRequest(record);
         const created = decodeCreatedPullRequest(decoded.success);
         if (Option.isSome(created)) {
-          const { number, html_url: url, head } = created.value;
-          return { number, url, headSha: head?.sha };
+          const { number, html_url: url } = created.value;
+          const headSha = Option.getOrUndefined(decodeCreatedHead(decoded.success))?.head.sha;
+          return { number, url, headSha };
         }
       },
       (effect, input) =>

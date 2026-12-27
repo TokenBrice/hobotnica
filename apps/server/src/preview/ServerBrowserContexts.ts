@@ -229,10 +229,11 @@ const windowFor = (page: Page) => {
   return reading;
 };
 
+const WINDOW_RESTORE_TIMEOUT_MS = 1_000;
+
 /** Background a headless page without freezing its network or timers. */
 export const pagePainting = async (page: Page) => {
-  const session = focusSession(page);
-  if (!session) return undefined;
+  if (!focusSession(page)) return undefined;
   const siblings = page
     .context()
     .pages()
@@ -250,18 +251,31 @@ export const pagePainting = async (page: Page) => {
   )
     return undefined;
 
-  const focus = (enabled: boolean) =>
-    session.send("Emulation.setFocusEmulationEnabled", { enabled }).catch(constVoid);
-  const setWindow = (windowState: "normal" | "minimized") =>
-    session.send("Browser.setWindowBounds", { windowId, bounds: { windowState } });
-  // Dispatch both commands before the next action can send input or ask for a frame.
-  return (painting: boolean) => {
-    if (painting) {
-      void setWindow("normal").catch(constVoid);
-      void focus(true);
-    } else {
-      void focus(false);
-      void setWindow("minimized").catch(() => focus(true));
+  return async (painting: boolean) => {
+    const session = focusSession(page);
+    if (!session) throw new Error("The browser window session is unavailable.");
+    const focus = (enabled: boolean) =>
+      session.send("Emulation.setFocusEmulationEnabled", { enabled });
+    const setWindow = (windowState: "normal" | "minimized") =>
+      session.send("Browser.setWindowBounds", { windowId, bounds: { windowState } });
+    if (!painting) {
+      void focus(false).catch(constVoid);
+      await setWindow("minimized").catch(() => focus(true));
+      return;
+    }
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () =>
+          reject(new DOMException("The browser window did not restore in time.", "TimeoutError")),
+        WINDOW_RESTORE_TIMEOUT_MS,
+      );
+    });
+    try {
+      await Promise.race([Promise.all([setWindow("normal"), focus(true)]), expired]);
+    } finally {
+      clearTimeout(timer);
     }
   };
 };

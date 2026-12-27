@@ -363,21 +363,22 @@ export function makePullRequests({ ctx, ops }: GitManagerSession) {
       pushRemoteRef ? { branch, ...pushRemoteRef } : { branch, upstreamRef: details.upstreamRef },
     );
 
-    const findExisting = ops.findOpenPr(cwd, headContext, undefined, requestedBase).pipe(
-      Effect.map((existing) =>
-        existing === null
-          ? null
-          : {
-              status: "opened_existing" as const,
-              url: existing.url,
-              number: existing.number,
-              headSha: existing.headSha ?? null,
-              baseBranch: existing.baseRefName,
-              headBranch: existing.headRefName,
-              title: existing.title,
-            },
-      ),
-    );
+    const findExisting = (ownerHeadSelector?: string) =>
+      ops.findOpenPr(cwd, headContext, ownerHeadSelector, requestedBase).pipe(
+        Effect.map((existing) =>
+          existing === null
+            ? null
+            : {
+                status: "opened_existing" as const,
+                url: existing.url,
+                number: existing.number,
+                headSha: existing.headSha ?? null,
+                baseBranch: existing.baseRefName,
+                headBranch: existing.headRefName,
+                title: existing.title,
+              },
+        ),
+      );
     // A separate push remote can leave the upstream behind. Without an explicit base,
     // an open PR into any base counts, even if the host would accept a second PR.
     const hasUnpushedCommits = !pushRemoteRef && details.aheadCount > 0;
@@ -386,7 +387,7 @@ export function makePullRequests({ ctx, ops }: GitManagerSession) {
       !hasUnpushedCommits &&
       provider.isDuplicateChangeRequestError !== undefined;
     if (!createFirst) {
-      const existing = yield* findExisting;
+      const existing = yield* findExisting();
       if (existing) return existing;
     }
     if (hasUnpushedCommits) {
@@ -443,7 +444,12 @@ export function makePullRequests({ ctx, ops }: GitManagerSession) {
       .pipe(Effect.ensuring(fileSystem.remove(bodyFile).pipe(Effect.ignore)), Effect.result);
     if (Result.isFailure(response)) {
       if (createFirst && provider.isDuplicateChangeRequestError?.(response.failure)) {
-        const existing = yield* findExisting.pipe(Effect.orElseSucceed(() => null));
+        // Forks with the same head name can fill the host's entire first page.
+        const existing = yield* findExisting(
+          headContext.headRepositoryOwnerLogin
+            ? `${headContext.headRepositoryOwnerLogin}:${headContext.headBranch}`
+            : undefined,
+        ).pipe(Effect.orElseSucceed(() => null));
         if (existing) return existing;
       }
       return yield* response.failure;

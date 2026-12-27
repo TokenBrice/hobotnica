@@ -245,6 +245,64 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
     }),
   );
 
+  it.effect("recovers a duplicate PR for the requested base when forks fill the first page", () =>
+    Effect.gen(function* () {
+      const cwd = yield* makeTempDir("t3code-git-manager-");
+      yield* initRepo(cwd);
+      const origin = yield* createBareRemote();
+      yield* runGit(cwd, ["remote", "add", "origin", origin]);
+      yield* runGit(cwd, ["push", "-u", "origin", "main"]);
+      yield* configureVisibleRemoteUrlWithLocalRewrite(
+        cwd,
+        "origin",
+        "git@github.com:acme/web.git",
+        origin,
+      );
+      const open = {
+        number: 101,
+        title: "Release",
+        url: "https://github.com/acme/web/pull/101",
+        headRefName: "main",
+        baseRefName: "release",
+        headRepositoryOwnerLogin: "acme",
+      };
+      const { service } = createFakeSourceControlProvider({
+        prListByHeadSelector: {
+          main: Array.from({ length: 100 }, (_, i) => ({
+            ...open,
+            number: i + 1,
+            headRepositoryOwnerLogin: `fork${i}`,
+          })),
+          "acme:main": [{ ...open, number: 102, baseRefName: "develop" }, open],
+        },
+      });
+      const { manager } = yield* makeManager({
+        sourceControlProvider: {
+          ...service,
+          isDuplicateChangeRequestError: (error) => error.detail === "Duplicate",
+          createChangeRequest: () =>
+            Effect.fail(
+              new SourceControlProviderError({
+                provider: service.kind,
+                operation: "createChangeRequest",
+                cwd,
+                detail: "Duplicate",
+              }),
+            ),
+        },
+      });
+      expect(
+        yield* manager.createPullRequest({
+          cwd,
+          projectId: ProjectId.make("project-1"),
+          title: "Release",
+          body: "Body",
+          baseBranch: "release",
+        }),
+      ).toMatchObject({ status: "opened_existing", number: 101, baseBranch: "release" });
+    }),
+  );
+
   it.effect("createPullRequest pushes the branch before opening its PR", () =>
     Effect.gen(function* () {
       const repoDir = yield* makeTempDir("t3code-git-manager-");

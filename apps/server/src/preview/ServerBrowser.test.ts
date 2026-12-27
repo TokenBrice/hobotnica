@@ -2107,6 +2107,46 @@ it.effect("Linux pauses painting after two idle minutes and wakes before agent w
   ).pipe(Effect.provide(layer), Effect.provideService(HostProcess.Platform, "linux")),
 );
 
+it.effect("Linux retries a failed restore through the current CDP session before input", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker, tabId, page, sweep, send } = yield* paintingFixture;
+      yield* sweep(2);
+      const click = vi.fn(async () => {});
+      Object.assign(page, { mouse: { click } });
+      const action = broker.invoke({ scope, tabId, operation: "click", input: { x: 10, y: 20 } });
+      send.mockRejectedValueOnce(new Error("Session detached"));
+      expect(yield* action.pipe(Effect.result)).toMatchObject({ _tag: "Failure" });
+      expect(click).not.toHaveBeenCalled();
+
+      const restore = Promise.withResolvers<void>();
+      const restoring = Promise.withResolvers<void>();
+      const current = vi.fn(async (method: string, _params?: unknown) => {
+        if (method === "Browser.setWindowBounds") {
+          restoring.resolve();
+          await restore.promise;
+        }
+      });
+      Object.assign(page, {
+        _connection: {
+          toImpl: () => ({ delegate: { _mainFrameSession: { _client: { send: current } } } }),
+        },
+      });
+      const retry = yield* action.pipe(Effect.forkChild);
+      yield* Effect.promise(() => restoring.promise);
+      expect(current).toHaveBeenCalledWith("Browser.setWindowBounds", {
+        windowId: 1,
+        bounds: { windowState: "normal" },
+      });
+      expect(click).not.toHaveBeenCalled();
+      restore.resolve();
+      yield* Fiber.join(retry);
+      expect(current).toHaveBeenCalledWith("Emulation.setFocusEmulationEnabled", { enabled: true });
+      expect(click).toHaveBeenCalledOnce();
+    }),
+  ).pipe(Effect.provide(layer), Effect.provideService(HostProcess.Platform, "linux")),
+);
+
 it.effect("shared and fullscreen windows keep painting and dialog handling skips catch-up", () =>
   Effect.scoped(
     Effect.gen(function* () {

@@ -300,6 +300,7 @@ const exceedsBodyLimit = (request: HttpServerRequest.HttpServerRequest) =>
         );
 
 const DISCOVERY_WAIT_NANOS = Duration.toNanosUnsafe(Duration.seconds(1));
+const DISCOVERY_LOOKUP_TIMEOUT = Duration.seconds(10);
 
 const makeMcpAuthMiddleware = Effect.gen(function* () {
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
@@ -366,7 +367,11 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         const result = Deferred.makeUnsafe<boolean | undefined>();
         entry[key] = result;
         inFlight.set(threadId, entry);
-        const fiber = yield* Effect.forkIn(Cache.get(cache, threadId), lookupScope);
+        // Time out the sole cache waiter so interruption evicts the unfinished lookup.
+        const fiber = yield* Cache.get(cache, threadId).pipe(
+          Effect.timeout(DISCOVERY_LOOKUP_TIMEOUT),
+          Effect.forkIn(lookupScope),
+        );
         fiber.addObserver((exit) => {
           delete entry[key];
           if (!entry.forge && !entry.issueTracker) inFlight.delete(threadId);

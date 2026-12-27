@@ -605,6 +605,32 @@ describe("GitHubSourceControlProvider.getChangeRequest", () => {
 });
 
 describe("GitHubSourceControlProvider writes", () => {
+  it.effect("keeps a created PR identity when GitHub returns a partial head", () => {
+    const identity = { number: 42, html_url: "https://github.com/acme/web/pull/42" };
+    let head: unknown = {};
+    const { layer } = harness({
+      remotes: remotesOutput(["origin", "git@github.com:acme/web.git"]),
+      api: { rest: () => Effect.sync(() => restResponse({ ...identity, head }, 201)) },
+    });
+    return Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const gh = yield* GitHubSourceControlProvider.make;
+      const create = gh.createChangeRequest({
+        cwd: "/repo",
+        baseRefName: "main",
+        headSelector: "feature",
+        title: "Title",
+        bodyFile: yield* fs.makeTempFileScoped({ suffix: ".md" }),
+      });
+      const expected = { number: 42, url: identity.html_url };
+      assert.include(yield* create, expected);
+      head = { sha: null };
+      assert.include(yield* create, expected);
+      head = { sha: "a".repeat(40) };
+      assert.include(yield* create, { ...expected, headSha: "a".repeat(40) });
+    }).pipe(Effect.provide(Layer.merge(layer, NodeServices.layer)));
+  });
+
   it.effect("creates a cross-repository pull request with an owner:branch head", () => {
     let rejection: string | undefined;
     const requests: Array<GitHubRest.GitHubRestInput> = [];
