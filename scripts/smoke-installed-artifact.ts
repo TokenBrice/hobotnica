@@ -199,6 +199,71 @@ export function verifyNoInlinedExternals(modulePaths: Iterable<string>): void {
   );
 }
 
+function isGeneratedFacade(filename: string, source: string): boolean {
+  const { statements } = ts.createSourceFile(filename, source, ts.ScriptTarget.ESNext);
+  const imports = new Set<string>();
+  return (
+    statements.length > 0 &&
+    statements.every((statement) => {
+      if (ts.isExportDeclaration(statement)) return true;
+      if (ts.isImportDeclaration(statement)) {
+        const clause = statement.importClause;
+        if (clause?.name) imports.add(clause.name.text);
+        const bindings = clause?.namedBindings;
+        if (bindings && ts.isNamespaceImport(bindings)) imports.add(bindings.name.text);
+        if (bindings && ts.isNamedImports(bindings)) {
+          for (const element of bindings.elements) imports.add(element.name.text);
+        }
+        return true;
+      }
+      // Rolldown wraps CommonJS entries with 'import {t as e} ...; export default e();'.
+      if (!ts.isExportAssignment(statement) || statement.isExportEquals) return false;
+      const exported = statement.expression;
+      if (ts.isIdentifier(exported)) return imports.has(exported.text);
+      return (
+        ts.isCallExpression(exported) &&
+        exported.arguments.length === 0 &&
+        ts.isIdentifier(exported.expression) &&
+        imports.has(exported.expression.text)
+      );
+    })
+  );
+}
+
+export function verifyServerChunks(stagedDist: string, dependencies: ReadonlySet<string>): void {
+  const chunks = new Map<string, string>();
+  const modulePaths: string[] = [];
+  for (const filename of NodeFS.readdirSync(stagedDist)) {
+    if (!filename.endsWith(".mjs")) continue;
+    const path = NodePath.join(stagedDist, filename);
+    const source = NodeFS.readFileSync(path, "utf8");
+    const offset = source.search(/\P{ASCII}/u);
+    if (offset !== -1) {
+      const excerpt = source.slice(Math.max(0, offset - 30), offset + 30);
+      throw new Error(
+        `smoke:artifact failed: ${filename} contains non-ASCII at byte offset ${offset}: ${JSON.stringify(excerpt)}`,
+      );
+    }
+    chunks.set(filename, source);
+
+    // Minification drops region comments, so module paths survive only in the source maps.
+    const mapPath = `${path}.map`;
+    const sources = NodeFS.existsSync(mapPath) ? readClientSourceMap(mapPath).sources : [];
+    const paths = sources.filter(
+      (entry): entry is string => typeof entry === "string" && entry.trim().length > 0,
+    );
+    assertCondition(
+      paths.length > 0 ||
+        /^rolldown-runtime(?:-[\w-]+)?\.mjs$/.test(filename) ||
+        isGeneratedFacade(filename, source),
+      `Missing or empty ${filename}.map; cannot check this chunk for inlined packages`,
+    );
+    modulePaths.push(...paths);
+  }
+  verifyNoInlinedExternals(modulePaths);
+  verifyExternalImports(chunks, dependencies);
+}
+
 function stageRuntimeDependencies(stageRoot: string, declared: Readonly<Record<string, string>>) {
   const installHint = "Run `vp i` first to populate the local pnpm store.";
   const modulesFile = NodePath.join(repoRoot, "node_modules", ".modules.yaml");
@@ -746,22 +811,7 @@ async function main(): Promise<void> {
   try {
     NodeFS.cpSync(serverDistSource, stagedDist, { recursive: true });
     const dependencies = stageRuntimeDependencies(stageRoot, serverPackageJson.dependencies);
-    const distFiles = NodeFS.readdirSync(stagedDist);
-    verifyExternalImports(
-      new Map(
-        distFiles
-          .filter((name) => name.endsWith(".mjs"))
-          .map((name) => [name, NodeFS.readFileSync(NodePath.join(stagedDist, name), "utf8")]),
-      ),
-      dependencies,
-    );
-    // Minification drops region comments, so module paths survive only in the source maps.
-    verifyNoInlinedExternals(
-      distFiles
-        .filter((name) => name.endsWith(".mjs.map"))
-        .flatMap((name) => readClientSourceMap(NodePath.join(stagedDist, name)).sources)
-        .filter((source): source is string => typeof source === "string"),
-    );
+    verifyServerChunks(stagedDist, dependencies);
     NodeFS.mkdirSync(stagedBinDir, { recursive: true });
     NodeFS.mkdirSync(tempHome, { recursive: true });
 

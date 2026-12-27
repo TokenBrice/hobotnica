@@ -1,7 +1,7 @@
 import "vite-plus/test/config";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- tsdown needs the asset path when it reads this config.
 import * as NodePath from "node:path";
-import { defineConfig, mergeConfig } from "vite-plus";
+import { defineConfig, mergeConfig, parseSync } from "vite-plus";
 
 import baseConfig from "../../vite.config.ts";
 import { resolveTaggedSourceVersion } from "../../scripts/lib/tagged-source-version.ts";
@@ -71,7 +71,32 @@ export default mergeConfig(
             };
           },
         },
+        {
+          // Rolldown's ASCII charset leaves legal comments verbatim. Only edit parsed comments.
+          name: "hobotnica:ascii-comments",
+          renderChunk(code, chunk, _options, meta) {
+            if (!/\P{ASCII}/u.test(code)) return;
+            const { magicString } = meta;
+            if (!magicString) throw new Error("ASCII comments require nativeMagicString");
+            for (const { start, end } of parseSync(chunk.fileName, code).comments) {
+              const comment = code.slice(start, end);
+              const escaped = comment
+                .replace(/[\u2028\u2029]/g, "\n")
+                .replace(
+                  /[\u0080-\uffff]/g,
+                  (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`,
+                );
+              if (comment !== escaped) magicString.overwrite(start, end, escaped);
+            }
+            if (!magicString.hasChanged()) return;
+            return {
+              code: magicString.toString(),
+              map: magicString.generateMap({ source: chunk.fileName, hires: true }).toString(),
+            };
+          },
+        },
       ],
+      inputOptions: { experimental: { nativeMagicString: true } },
       entry: ["src/bin.ts", "src/claude-history-worker.ts", "src/process-launcher.ts"],
       outDir: "dist",
       sourcemap: true,

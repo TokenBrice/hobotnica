@@ -1,11 +1,17 @@
 import * as NodeChildProcess from "node:child_process";
-import { expect, it, vi } from "vite-plus/test";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import { vi } from "vite-plus/test";
 import {
   stagedEnvironment,
   stopChildProcess,
   verifyExternalImports,
   verifyHttpEndpoint,
   verifyNoInlinedExternals,
+  verifyServerChunks,
   waitForHttpReady,
 } from "./smoke-installed-artifact.ts";
 
@@ -65,6 +71,68 @@ it("rejects inlined externals and a source-map scan that saw no modules", () => 
   expect(() =>
     verifyNoInlinedExternals(["../../../node_modules/playwright-core/index.js"]),
   ).toThrow("must stay external: playwright-core");
+});
+
+it.layer(NodeServices.layer)("server chunks", (it) => {
+  const fixture = Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const dist = yield* fs.makeTempDirectoryScoped();
+    const write = (name: string, source: string) =>
+      fs.writeFileString(path.join(dist, name), source);
+    yield* write("bin.mjs", "export const bin = 1;");
+    yield* write("bin.mjs.map", JSON.stringify({ sources: ["../src/bin.ts"] }));
+    return { write, verify: () => verifyServerChunks(dist, new Set()) };
+  });
+
+  it.effect("requires each implementation's own map even when another chunk has sources", () =>
+    Effect.gen(function* () {
+      const { write, verify } = yield* fixture;
+      yield* write("server-abc.mjs", 'import "./bin.mjs";export const start = () => 1;');
+      expect(verify).toThrow("server-abc.mjs.map");
+      yield* write("server-abc.mjs.map", JSON.stringify({ sources: [] }));
+      expect(verify).toThrow("server-abc.mjs.map");
+      yield* write("server-abc.mjs.map", JSON.stringify({ sources: [null, ""] }));
+      expect(verify).toThrow("server-abc.mjs.map");
+      yield* write(
+        "server-abc.mjs.map",
+        JSON.stringify({ sources: ["../node_modules/playwright-core/index.js"] }),
+      );
+      expect(verify).toThrow("must stay external: playwright-core");
+      yield* write("server-abc.mjs.map", JSON.stringify({ sources: ["../src/server.ts"] }));
+      expect(verify).not.toThrow();
+    }),
+  );
+
+  it.effect(
+    "allows the generated runtime, re-exports and CommonJS loader facades without maps",
+    () =>
+      Effect.gen(function* () {
+        const { write, verify } = yield* fixture;
+        yield* write("rolldown-runtime-BwNVDSsU.mjs", "var t=Object.create;export{t};");
+        yield* write(
+          "upgrade-abc.mjs",
+          '#!/usr/bin/env node\nexport{bin as start}from"./bin.mjs";',
+        );
+        yield* write(
+          "undici-abc.mjs",
+          'import{bin as e}from"./bin.mjs";export default e();export{};',
+        );
+        expect(verify).not.toThrow();
+        yield* write("undici-abc.mjs", 'import{bin as e}from"./bin.mjs";export default wrap(e);');
+        expect(verify).toThrow("undici-abc.mjs.map");
+      }),
+  );
+
+  it.effect("reports the first non-ASCII byte even in a legal comment on a mapless facade", () =>
+    Effect.gen(function* () {
+      const { write, verify } = yield* fixture;
+      yield* write("undici-abc.mjs", '/*! Jimmy Wärting */ export * from "./bin.mjs";');
+      expect(verify).toThrow(/undici-abc\.mjs.*non-ASCII.*offset 11.*Jimmy Wärting/);
+      yield* write("undici-abc.mjs", '/*! Jimmy W\\u00e4rting */ export * from "./bin.mjs";');
+      expect(verify).not.toThrow();
+    }),
+  );
 });
 
 it("isolates the staged server and CLI from inherited routing and bootstrap settings", () => {
