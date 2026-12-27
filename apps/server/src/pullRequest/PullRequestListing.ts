@@ -284,6 +284,7 @@ export const makePullRequestListing = (
             viewer,
             limit,
             query: input.query,
+            brief: input.brief,
             ...(cursor === undefined
               ? {}
               : {

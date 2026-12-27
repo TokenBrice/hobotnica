@@ -79,7 +79,10 @@ export class PullRequestService extends Context.Service<
   PullRequestService,
   {
     readonly list: (
-      input: PullRequestListInput,
+      input: PullRequestListInput & {
+        /** Agent lists omit row details such as mergeability, labels, stats and stack badges. */
+        readonly brief?: boolean;
+      },
     ) => Effect.Effect<PullRequestListResult, PullRequestError>;
     readonly withRoutingCredential: <A, E, R>(
       input: PullRequestRef,

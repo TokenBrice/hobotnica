@@ -2716,7 +2716,7 @@ it.effect("a listing narrowed to some projects is its own cache entry", () =>
       providers: [
         fakePullRequestProvider(SourceControlProviderKind.make("github"), {
           listChangeRequests: (input) => {
-            asked.push(input.repository);
+            asked.push(input.brief ? `brief ${input.repository}` : input.repository);
             return Effect.succeed({
               items: [changeRequest(1, "2026-07-02T00:00:00Z")],
               truncated: false,
@@ -2738,6 +2738,11 @@ it.effect("a listing narrowed to some projects is its own cache entry", () =>
 
     yield* service.list({ state: "open", projectIds: ["p2" as ProjectId] });
     assert.strictEqual(asked.length, 3);
+    const brief = service.list({ state: "open", projectIds: ["p2" as ProjectId], brief: true });
+    yield* brief;
+    yield* brief;
+    yield* service.list({ state: "open", projectIds: ["p2" as ProjectId] });
+    assert.deepStrictEqual(asked.slice(3), ["brief acme/docs"]);
   }),
 );
 

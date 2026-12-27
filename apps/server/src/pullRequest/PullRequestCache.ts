@@ -14,7 +14,6 @@ import {
   type PullRequestDetail,
   type PullRequestDiffInput,
   type PullRequestDiffResult,
-  type PullRequestListInput,
   type PullRequestRef,
   type PullRequestState,
   PullRequestStack,
@@ -286,18 +285,29 @@ export const makePullRequestCache = Effect.fn("PullRequestService.makeCache")(fu
 
   const listCache = yield* Cache.makeWith(
     (key: string) => {
-      const [, state, involvement, projectId, projectIds, host, limit, query, cursorEntries] =
-        JSON.parse(key) as [
-          number,
-          string,
-          string | null,
-          string | null,
-          ReadonlyArray<string> | null,
-          string | null,
-          number | null,
-          string | null,
-          ReadonlyArray<[string, string]> | null,
-        ];
+      const [
+        ,
+        state,
+        involvement,
+        projectId,
+        projectIds,
+        host,
+        limit,
+        query,
+        brief,
+        cursorEntries,
+      ] = JSON.parse(key) as [
+        number,
+        string,
+        string | null,
+        string | null,
+        ReadonlyArray<string> | null,
+        string | null,
+        number | null,
+        string | null,
+        boolean,
+        ReadonlyArray<[string, string]> | null,
+      ];
       return listUncached({
         state,
         ...(involvement === null ? {} : { involvement }),
@@ -306,8 +316,9 @@ export const makePullRequestCache = Effect.fn("PullRequestService.makeCache")(fu
         ...(host === null ? {} : { host }),
         ...(limit === null ? {} : { limit }),
         ...(query === null ? {} : { query }),
+        brief,
         ...(cursorEntries === null ? {} : { cursors: Object.fromEntries(cursorEntries) }),
-      } as PullRequestListInput);
+      } as Parameters<Service["list"]>[0]);
     },
     {
       capacity: LIST_CACHE_CAPACITY,
@@ -324,6 +335,7 @@ export const makePullRequestCache = Effect.fn("PullRequestService.makeCache")(fu
       input.host ?? null,
       input.limit ?? null,
       input.query ?? null,
+      input.brief === true,
       input.cursors === undefined
         ? null
         : Object.entries(input.cursors).toSorted(([left], [right]) => left.localeCompare(right)),

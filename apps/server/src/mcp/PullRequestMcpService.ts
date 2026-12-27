@@ -1493,6 +1493,7 @@ const make = Effect.gen(function* () {
           projectId: thread.projectId,
           state: input.state ?? "open",
           involvement: input.involvement ?? "all",
+          brief: true,
           limit: input.limit ?? 30,
           ...(input.query === undefined ? {} : { query: input.query }),
           ...(input.cursor === undefined

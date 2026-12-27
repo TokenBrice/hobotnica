@@ -32,7 +32,7 @@ fragment PullRequestRow on PullRequest {
   baseRefName
   state
   isDraft
-  mergeable
+  mergeable @skip(if: $brief)
   reviewDecision
   latestReviews(first: 20) {
     nodes {
@@ -51,7 +51,7 @@ fragment PullRequestRow on PullRequest {
   repository {
     nameWithOwner
   }
-  reviewRequests(first: 20) {
+  reviewRequests(first: 20) @skip(if: $skipReviewRequests) {
     nodes {
       requestedReviewer {
         ... on User {
@@ -63,7 +63,7 @@ fragment PullRequestRow on PullRequest {
       }
     }
   }
-  labels(first: 20) {
+  labels(first: 20) @skip(if: $brief) {
     nodes {
       name
       color
@@ -92,6 +92,8 @@ query PullRequestSearch(
   $after: String
   $stacks: Boolean!
   $stats: Boolean!
+  $brief: Boolean!
+  $skipReviewRequests: Boolean!
 ) {
   search(query: $q, type: ISSUE, first: $first, after: $after) {
     pageInfo {
@@ -114,6 +116,8 @@ query PullRequestList(
   $after: String
   $stacks: Boolean!
   $stats: Boolean!
+  $brief: Boolean!
+  $skipReviewRequests: Boolean!
 ) {
   repository(owner: $owner, name: $name) {
     pullRequests(

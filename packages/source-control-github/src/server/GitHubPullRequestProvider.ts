@@ -393,6 +393,7 @@ export const make = Effect.gen(function* () {
           viewer: input.viewer,
           limit: input.limit,
           query: input.query,
+          brief: input.brief,
           cursor: input.cursor,
         })
         .pipe(

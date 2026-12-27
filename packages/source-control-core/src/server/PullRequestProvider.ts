@@ -327,6 +327,7 @@ export interface PullRequestProviderApi {
       /** Hosts may ignore unsupported search; the caller filters returned rows. */
       readonly query?: string | undefined;
       readonly cursor?: ProviderListCursor | undefined;
+      readonly brief?: boolean | undefined;
     },
   ) => Effect.Effect<ProviderChangeRequestPage, PullRequestProviderError>;
 

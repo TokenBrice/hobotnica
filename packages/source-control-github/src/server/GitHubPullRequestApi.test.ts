@@ -1425,6 +1425,45 @@ layer("GitHubPullRequestApi.layer", (it) => {
     }),
   );
 
+  it.effect("keeps review and check verdicts on brief searches without enriching stacks", () =>
+    Effect.gen(function* () {
+      const [row] = rows(1, 1, () => ({
+        checks: "SUCCESS",
+        latestReviews: { nodes: [{ state: "APPROVED", isMinimized: false, author: null }] },
+      }));
+      const nodes = [
+        { ...row, mergeable: undefined, labels: undefined, reviewRequests: undefined },
+      ];
+      mockedExecute.mockReturnValueOnce(
+        Effect.succeed(
+          output(
+            encodeJson({
+              data: { search: { pageInfo: lastPage, nodes } },
+            }),
+          ),
+        ),
+      );
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      const batch = yield* cli.listPullRequests({
+        cwd: "/w",
+        repository: "acme/web",
+        host: "github.com",
+        state: "open",
+        involvement: "reviewing",
+        viewer: "bilal",
+        limit: 10,
+        brief: true,
+      });
+      expect(searchOfCall(0)).toContain("review-requested:bilal");
+      expect(varsAt(0)).toMatchObject({ brief: true, stats: false, skipReviewRequests: true });
+      expect(batch.items).toMatchObject([
+        { number: 1, reviewDecision: "approved", checksState: "passing" },
+      ]);
+      expect(mockedStackMemberships).not.toHaveBeenCalled();
+      expect(mockedExecute).toHaveBeenCalledTimes(1);
+    }),
+  );
+
   it.effect("reports truncation from the extra row, counted before decoding", () =>
     Effect.gen(function* () {
       mockedExecute.mockReturnValueOnce(Effect.succeed(output(pullRequests(11, 1))));
@@ -1440,6 +1479,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
         limit: 10,
       });
 
+      expect(varsAt(0)).toMatchObject({ brief: false, stats: true, skipReviewRequests: false });
       assert.strictEqual(batch.items.length, 10);
       assert.isTrue(batch.truncated);
     }),
@@ -1881,11 +1921,15 @@ layer("GitHubPullRequestApi.layer", (it) => {
       mockedExecute.mockReturnValueOnce(
         Effect.succeed(
           output(
-            listedPullRequests(4, 1, (number) => ({
+            listedPullRequests(5, 1, (number) => ({
+              mergeable: undefined,
+              labels: undefined,
               state: number === 4 ? "OPEN" : "CLOSED",
               ...(number === 3 ? { mergedAt: "2026-07-03T00:00:00Z" } : {}),
               reviewRequests:
-                number === 2 ? [{ slug: "platform", name: "Platform" }] : [{ login: "bilal" }],
+                number === 2
+                  ? [{ slug: "platform", name: "Platform" }]
+                  : [{ login: number === 5 ? "other" : "bilal" }],
             })),
           ),
         ),
@@ -1900,11 +1944,56 @@ layer("GitHubPullRequestApi.layer", (it) => {
         involvement: "reviewing",
         viewer: "bilal",
         limit: 10,
+        brief: true,
       });
 
       expect(batch.items.map((item) => item.number)).toEqual([1, 2]);
       expect(searchOfCall(1)).toBeUndefined();
+      expect(varsAt(1)).toMatchObject({ brief: true, stats: false, skipReviewRequests: false });
+      expect(mockedStackMemberships).not.toHaveBeenCalled();
       assert.isFalse(batch.continues);
+    }),
+  );
+
+  it.effect("filters authors on brief repository rows without requesting reviewers", () =>
+    Effect.gen(function* () {
+      mockedExecute.mockReturnValueOnce(Effect.succeed(emptySearch()));
+      const nodes = rows(2, 1, (number) => ({
+        author: {
+          __typename: "User",
+          login: number === 1 ? "other" : "Bilal",
+          name: null,
+          avatarUrl: "https://example.com/avatar",
+        },
+      })).map((row) => ({
+        ...row,
+        labels: undefined,
+        mergeable: undefined,
+        reviewRequests: undefined,
+      }));
+      mockedExecute.mockReturnValueOnce(
+        Effect.succeed(
+          output(
+            encodeJson({
+              data: { repository: { pullRequests: { pageInfo: lastPage, nodes } } },
+            }),
+          ),
+        ),
+      );
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      const batch = yield* cli.listPullRequests({
+        cwd: "/w",
+        repository: "acme/web",
+        host: "github.com",
+        state: "open",
+        involvement: "authored",
+        viewer: "bilal",
+        limit: 10,
+        brief: true,
+      });
+      expect(searchOfCall(0)).toContain("author:bilal");
+      expect(varsAt(1)).toMatchObject({ brief: true, stats: false, skipReviewRequests: true });
+      expect(batch.items.map((item) => item.number)).toEqual([2]);
     }),
   );
 

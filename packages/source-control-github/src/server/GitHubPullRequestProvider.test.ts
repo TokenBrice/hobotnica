@@ -1119,8 +1119,10 @@ describe("listChangeRequests", () => {
         make.pipe(
           Effect.provide(
             Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
-              listPullRequests: () =>
-                Effect.succeed({ items: [teamOnly], truncated: false, continues }),
+              listPullRequests: (input) => {
+                expect(input.brief).toBe(true);
+                return Effect.succeed({ items: [teamOnly], truncated: false, continues });
+              },
             }),
           ),
           Effect.flatMap((provider) =>
@@ -1132,6 +1134,7 @@ describe("listChangeRequests", () => {
               involvement,
               viewer: "Viewer",
               limit: 50,
+              brief: true,
             }),
           ),
         );

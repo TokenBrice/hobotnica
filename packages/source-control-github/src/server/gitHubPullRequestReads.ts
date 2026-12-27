@@ -491,7 +491,8 @@ export const makePullRequestReads = Effect.fn("GitHubPullRequestApi.makeReads")(
         endCursor: page.endCursor,
         pageInfo: { hasNextPage: page.endCursor !== null, endCursor: page.endCursor },
       });
-      const stacks = input.host.toLowerCase() === "github.com";
+      const brief = input.brief === true;
+      const stacks = !brief && input.host.toLowerCase() === "github.com";
       // Search cannot exclude numbers, so the rows already delivered at the boundary come back
       // first; read past them so they do not use up the limit.
       const seenAt = new Set(input.cursor?.seenAt ?? []);
@@ -510,7 +511,9 @@ export const makePullRequestReads = Effect.fn("GitHubPullRequestApi.makeReads")(
                   after,
                   // Stack badges come from their own batched read below, for the rows that stay.
                   stacks: false,
-                  stats: true,
+                  stats: !brief,
+                  brief,
+                  skipReviewRequests: brief,
                 })
                 .pipe(Effect.map((result) => toPage(toPullRequestRows(result.search))))
             : client
@@ -521,7 +524,10 @@ export const makePullRequestReads = Effect.fn("GitHubPullRequestApi.makeReads")(
                   first: pageRows(rows),
                   after,
                   stacks: false,
-                  stats: true,
+                  stats: !brief,
+                  brief,
+                  // The fallback filters review requests locally, including team requests.
+                  skipReviewRequests: brief && input.involvement !== "reviewing",
                 })
                 .pipe(
                   Effect.map((result) =>
