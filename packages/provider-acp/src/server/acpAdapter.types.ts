@@ -142,18 +142,13 @@ export interface AcpAdapterV2Flavor {
   /** Prefer session/resume when the agent also offers session/load. */
   readonly preferResumeSession?: boolean;
   /**
-   * Runs before `session/prompt`. The check reports a failure hidden by a clean stop, or
-   * by silence when the inactivity watchdog retires the prompt (`retired`). A failure
-   * restarts the runtime; a `broken` thread's next turn starts a fresh session.
+   * Detects hidden failures and completed replies on silent prompts. Steers pass the first
+   * prompt's check so the provider can consider evidence from the whole turn.
    */
   readonly watchPromptOutcome?: (
     sessionId: string,
-  ) => Effect.Effect<
-    (
-      result: EffectAcpSchema.PromptResponse,
-      options?: { readonly retired?: boolean },
-    ) => Effect.Effect<AcpPromptOutcomeFailure | undefined>
-  >;
+    turnStart?: PromptOutcomeCheck,
+  ) => Effect.Effect<PromptOutcomeCheck>;
   readonly requiresSignIn?: (cause: unknown) => boolean;
   readonly driver: ProviderDriverKind;
   readonly capabilities: OrchestrationV2ProviderCapabilities;
@@ -549,3 +544,8 @@ export interface AcpPromptOutcomeFailure {
   /** The native session can carry on: the turn resends this prompt once before failing. */
   readonly resumeWith?: string;
 }
+
+export type PromptOutcomeCheck = (
+  result: EffectAcpSchema.PromptResponse,
+  options?: { readonly retired?: boolean },
+) => Effect.Effect<AcpPromptOutcomeFailure | "completed" | undefined>;

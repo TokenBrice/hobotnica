@@ -32,7 +32,7 @@ import {
   mergeAcpAppContext,
   nativeThreadId,
 } from "./acpAdapterHelpers.ts";
-import type { AcpAdapterV2Flavor } from "./acpAdapter.types.ts";
+import type { PromptOutcomeCheck } from "./acpAdapter.types.ts";
 import {
   acpIsProviderContinuationMessage,
   acpIsAppOwnedWakeTurn,
@@ -209,9 +209,7 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
     ) => Effect.Effect<EffectAcpSchema.PromptResponse, AcpPromptError>,
     settle: {
       readonly generation: number;
-      readonly checkPromptOutcome:
-        | Effect.Success<ReturnType<NonNullable<AcpAdapterV2Flavor["watchPromptOutcome"]>>>
-        | undefined;
+      readonly checkPromptOutcome: PromptOutcomeCheck | undefined;
       readonly promptParts: Effect.Success<ReturnType<typeof ctx.ops.resolvePromptParts>> | null;
       readonly appContext?:
         | {
@@ -309,7 +307,7 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
               const reportedCap = context.interrupted
                 ? undefined
                 : ctx.ops.turnLimitFailure(result.stopReason, result.error?.data, result._meta);
-              const hiddenFailure =
+              const outcome =
                 settle.checkPromptOutcome === undefined ||
                 reportedCap !== undefined ||
                 context.interrupted ||
@@ -317,10 +315,13 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
                 result.stopReason === "cancelled"
                   ? undefined
                   : yield* settle.checkPromptOutcome(result);
+              const hiddenFailure = outcome === "completed" ? undefined : outcome;
               const resumeWith = hiddenFailure?.resumeWith;
               if (
                 hiddenFailure !== undefined &&
                 resumeWith !== undefined &&
+                hiddenFailure.failure.class !== "usage_limit" &&
+                !context.interrupted &&
                 ctx.cell.negotiated.steersWithPrompt &&
                 !context.outcomeResumed
               ) {
@@ -694,6 +695,7 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
         foregroundIdle: yield* Deferred.make<void>(),
         promptSequence: 0,
         outcomeResumed: false,
+        turnOutcomeCheck: undefined,
         promptSentAt: null,
         promptUsage: undefined,
         reportedPromptUsageSegments: 0,
@@ -834,6 +836,7 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
         flavor.watchPromptOutcome === undefined
           ? undefined
           : yield* flavor.watchPromptOutcome(requestedSessionId);
+      context.turnOutcomeCheck = checkPromptOutcome;
       const promptGeneration = yield* Ref.get(runtimeCallbackGeneration);
       const promptOptions = {
         dispatched: context.promptDispatched,
@@ -963,7 +966,7 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
         const checkPromptOutcome =
           flavor.watchPromptOutcome === undefined
             ? undefined
-            : yield* flavor.watchPromptOutcome(context.nativeThreadId);
+            : yield* flavor.watchPromptOutcome(context.nativeThreadId, context.turnOutcomeCheck);
         const dispatched = yield* Deferred.make<void, never>();
         const dispatchFailed = yield* Deferred.make<
           never,
@@ -1011,6 +1014,7 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
               ...attachmentBlocks,
             ];
             // The steer prompt carries the turn on, also past a prompt that already settled.
+            context.turnOutcomeCheck ??= checkPromptOutcome;
             const released = context.foregroundIdle;
             context.foregroundIdle = yield* Deferred.make<void>();
             if (yield* Deferred.isDone(context.promptWireSettled)) {

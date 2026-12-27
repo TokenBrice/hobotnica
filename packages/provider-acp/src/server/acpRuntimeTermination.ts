@@ -18,7 +18,8 @@ import { toolStatus } from "./acpToolProjection.ts";
 import type { AcpMcpContext } from "./acpMcpLauncher.ts";
 import { acpSubagentStatusBlocksTurnSettlement } from "./acpAdapterHelpers.ts";
 import type { AcpAdapterV2RuntimeInput } from "./acpAdapter.types.ts";
-import type { AcpOps, AcpSessionContext, ActiveAcpTurn, PromptOutcomeCheck } from "./acpSession.ts";
+import type { AcpOps, AcpSessionContext, ActiveAcpTurn } from "./acpSession.ts";
+import type { PromptOutcomeCheck } from "./acpAdapter.types.ts";
 
 const ACP_PROMPT_INACTIVITY_SLICE_MILLIS = 60_000;
 
@@ -358,6 +359,10 @@ export function makeAcpPromptInactivityOps(ctx: AcpSessionContext) {
                   }).pipe(Effect.as(undefined)),
                 ),
               );
+        if (recorded === "completed") {
+          yield* ctx.ops.finalizeTurn(context, "completed");
+          return "retired" as const;
+        }
         const minutes = Math.max(1, Math.round(timeoutMillis / 60_000));
         yield* ctx.ops.finalizeTurn(
           context,

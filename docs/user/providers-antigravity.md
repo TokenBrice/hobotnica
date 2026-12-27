@@ -35,5 +35,7 @@ Add a separate Antigravity instance under `providerInstances` in `userdata/setti
 
 ## Troubleshooting
 
+- If the connection drops or Antigravity returns a transient 404 after the model has replied, Hobotnica asks it to continue once on runtimes that support steering. Stop and quota errors prevent this retry.
+- If saved media is invalid or exceeds Antigravity's request limit, the next message opens a fresh session with the thread history.
 - Click **Refresh** on the Antigravity card (or **Refresh All** in **Settings → Providers & Auth**) to reload models and access.
 - For `SUBSCRIPTION_REQUIRED` or account restriction errors, see [Google's account plans](https://antigravity.google/docs/plans).

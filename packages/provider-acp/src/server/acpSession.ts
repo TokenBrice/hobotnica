@@ -60,6 +60,7 @@ import type { AcpMcpContext } from "./acpMcpLauncher.ts";
 import type { AcpAppContextEntry } from "./acpAdapterHelpers.ts";
 import type {
   AcpAdapterV2Flavor,
+  PromptOutcomeCheck,
   AcpSubagentTranscriptEntry,
   AcpSubagentExecutedModel,
   AcpAdapterV2Options,
@@ -195,6 +196,7 @@ export interface ActiveAcpTurn {
   promptSequence: number;
   /** The turn already resent a prompt after a resumable outcome failure. */
   outcomeResumed: boolean;
+  turnOutcomeCheck: PromptOutcomeCheck | undefined;
   /** Clock millis just before `session/prompt` was handed to the runtime. */
   promptSentAt: number | null;
   promptUsage: EffectAcpSchema.Usage | undefined;
@@ -218,10 +220,6 @@ export function acpItemPlacement(context: ActiveAcpTurn): ProviderItemPlacement 
     providerTurnId: context.providerTurnId,
   };
 }
-
-export type PromptOutcomeCheck = Effect.Success<
-  ReturnType<NonNullable<AcpAdapterV2Flavor["watchPromptOutcome"]>>
->;
 
 export type AcpRuntimeTeardownState =
   | { readonly _tag: "Idle" }
