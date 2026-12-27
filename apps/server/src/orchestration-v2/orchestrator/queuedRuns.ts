@@ -37,7 +37,7 @@ import { makeRootRunScope } from "../RunScope.ts";
 import { isActiveRun } from "../CommandPolicy.ts";
 import { notificationTurnItem } from "@hobotnica/provider-core/server/notification";
 import { continuationStartRetryDelayMs } from "../RestartBackgroundNote.ts";
-import { isBufferedProviderNotification } from "../NotificationMailbox.ts";
+import { isBufferedProviderNotification, isDelegatedResultItem } from "../NotificationMailbox.ts";
 import { makeProviderFailure } from "@hobotnica/provider-core/server/failure";
 import { queuedRunsInDeliveryOrder } from "../QueuedRunOrder.ts";
 import { OrchestratorProjectionError, reject } from "./errors.ts";
@@ -138,6 +138,7 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
     quotaProviders,
     readCommandProjection,
     readSwitchHandoffItems,
+    reopenUnreadDelegatedSteers,
     prepareSwitchHandoff,
     runtimePolicy,
     scope,
@@ -1420,11 +1421,16 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
       turnItemStatuses: ["pending"],
       ...(runIds === undefined ? {} : { turnItemRunIds: runIds }),
     });
+    // An accepted result has no open delivery to requeue, so what it carried moves to a new one first.
+    const reopened = turnItems.some(isDelegatedResultItem)
+      ? yield* reopenUnreadDelegatedSteers(threadId, runIds)
+      : undefined;
     const unread = turnItems.filter(
       (item) =>
-        (item.type === "user_message" &&
+        reopened?.has(item.id) !== true &&
+        ((item.type === "user_message" &&
           (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer")) ||
-        (item.type === "notification" && item.runId !== null),
+          (item.type === "notification" && item.runId !== null)),
     );
     if (unread.length === 0) return;
     const unreadRunIds = [
@@ -1497,8 +1503,7 @@ export const makeQueuedRuns = (ctx: QueuedRunsDeps) => {
         ]);
         continue;
       }
-      // Delegated completion cohorts own their own acceptance/re-offer lifecycle; if already
-      // accepted or disposed, settle the pending notification item instead of failing dispatch.
+      // The open delivery is requeued below as it is. Anything else left here is no longer owed.
       if (item.type === "notification" && message.delegatedCompletion !== undefined) {
         const parentRun = projection.runs.find(
           (candidate) => candidate.id === message.delegatedCompletion?.parentRunId,

@@ -3,6 +3,7 @@ import {
   type MessageId,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ThreadProjection,
+  type OrchestrationV2TurnItem,
 } from "@hobotnica/contracts";
 
 export function isBufferedProviderNotification(
@@ -16,6 +17,15 @@ export function isBufferedProviderNotification(
     message.creationSource === "provider" &&
     message.notification !== undefined &&
     message.delegatedCompletion === undefined
+  );
+}
+
+/** A task's question or pause notice shares the source kind, but only it reports `updated`. */
+export function isDelegatedResultItem(item: OrchestrationV2TurnItem): boolean {
+  return (
+    item.type === "notification" &&
+    item.source.kind === "delegated_task" &&
+    item.outcome !== "updated"
   );
 }
 

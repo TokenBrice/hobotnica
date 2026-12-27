@@ -95,15 +95,14 @@ function legalEdge(
           matches({ _tag: "AutoResumeFailed" }))
       );
     case "Settled":
-      if (
-        current.delivery._tag === "Owed" &&
-        matches({
-          _tag: "Delivery",
-          op: "deliveryRunCancelled",
-          reserveAgain: current.delivery.state === "claimed",
-        })
-      )
-        return true;
+      if (current.delivery._tag === "Owed") {
+        const reserveAgain = current.delivery.state === "claimed";
+        if (
+          matches({ _tag: "Delivery", op: "deliveryRunCancelled", reserveAgain }) ||
+          matches({ _tag: "Delivery", op: "droppedUnread", reserveAgain })
+        )
+          return true;
+      }
       if (matches({ _tag: "ExplicitCancel" })) return true;
       return [
         undefined,

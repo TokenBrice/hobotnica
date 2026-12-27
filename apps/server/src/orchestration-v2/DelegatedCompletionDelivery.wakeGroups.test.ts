@@ -21,6 +21,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/codexIdentity.ts";
 import * as EventSink from "./EventSink.ts";
 import * as WakeGroups from "./WakeGroups.ts";
+import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
 import { restartStopRequested } from "./RestartContinuation.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
@@ -376,6 +377,126 @@ describe("ad hoc wake groups and execution timeouts", () => {
       });
       assert.equal((yield* groups.get(parentThreadId, nextRun.id, "Batch"))?.state, "open");
       assert.equal((yield* group)?.state, "settled_delivered");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("owes an accepted group notice again when the provider dropped it unread", () =>
+    Effect.gen(function* () {
+      const {
+        orchestrator,
+        sink,
+        projection,
+        groups,
+        group,
+        parentThreadId,
+        parentRunId,
+        parentNodeId,
+        request,
+        delegate,
+        setChildRun,
+        settle,
+      } = yield* setup;
+      const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+      const member = yield* delegate(request("dropped"));
+      const child = member.childThreadId!;
+      yield* settle(child, yield* setChildRun(child, "completed"));
+      const cohort = projection
+        .getRun(parentThreadId, parentRunId)
+        .pipe(Effect.map((run) => run!.delegatedCompletion!));
+      const first = (yield* cohort).delivery!;
+      const itemId = IdAllocator.derive.userTurnItem({ messageId: first.messageId });
+      const now = yield* DateTime.now;
+      yield* sink.write({
+        events: [
+          testEvents.messageUpdated({
+            id: "event:dropped-group:message",
+            runId: parentRunId,
+            occurredAt: now,
+            payload: messageFixture({
+              id: first.messageId,
+              threadId: parentThreadId,
+              runId: parentRunId,
+              text: first.waveNotice!.text,
+              createdBy: "agent",
+              creationSource: "server",
+              createdAt: now,
+              delegatedCompletion: {
+                parentRunId,
+                generation: first.generation,
+                taskIds: [],
+                waveNoticeId: first.waveNotice!.id,
+              },
+            }),
+          }),
+          testEvents.turnItemUpdated({
+            id: "event:dropped-group:item",
+            runId: parentRunId,
+            occurredAt: now,
+            payload: turnItemFixture({
+              id: itemId,
+              threadId: parentThreadId,
+              runId: parentRunId,
+              nodeId: parentNodeId,
+              ordinal: 1,
+              status: "pending",
+              startedAt: now,
+              completedAt: null,
+              updatedAt: now,
+              type: "notification",
+              source: { kind: "delegated_task", taskIds: [] },
+              outcome: "unknown",
+              summary: "Wake group Batch settled",
+            }),
+          }),
+        ],
+      });
+      const accept = (name: string) =>
+        orchestrator.dispatch({
+          type: "notification.delivery.accept",
+          commandId: CommandId.make(`command:dropped-group:${name}`),
+          threadId: parentThreadId,
+          messageId: first.messageId,
+        });
+      yield* accept("first");
+      assert.equal((yield* group)?.state, "settled_delivered");
+      assert.isNull((yield* cohort).delivery);
+
+      yield* recovery.reconcile("startup");
+      yield* orchestrator.recoverDelegatedTasks;
+      yield* orchestrator.recoverDelegatedTasks;
+      const second = (yield* cohort).delivery!;
+      assert.deepEqual(second, { ...first, generation: first.generation + 1 });
+      assert.deepEqual((yield* cohort).pendingWaveNotices, []);
+      // The group holds this thread's own result until the notice is delivered.
+      assert.equal((yield* group)?.state, "settled_notice_owed");
+      assert.isTrue(yield* groups.hasOutstandingWakeGroup(parentThreadId));
+      const dropped = yield* orchestrator.getThreadProjection(parentThreadId);
+      assert.equal(dropped.turnItems.find((row) => row.id === itemId)?.status, "interrupted");
+
+      yield* orchestrator.dispatch(
+        commands.messageDispatch({
+          createdBy: "agent",
+          creationSource: "server",
+          commandId: CommandId.make("command:dropped-group:again"),
+          threadId: parentThreadId,
+          messageId: second.messageId,
+          text: "",
+          dispatchMode: { type: "queue_after_active" },
+          delegatedCompletion: { parentRunId, generation: second.generation, taskIds: [] },
+        }),
+      );
+      const resent = (yield* orchestrator.getThreadProjection(parentThreadId)).messages.filter(
+        (message) => message.id === first.messageId,
+      );
+      assert.deepEqual(
+        resent.map((message) => message.text),
+        [first.waveNotice!.text],
+      );
+      assert.notEqual(resent[0]?.runId, parentRunId);
+      yield* accept("second");
+      assert.equal((yield* group)?.state, "settled_delivered");
+      yield* orchestrator.recoverDelegatedTasks;
+      assert.isNull((yield* cohort).delivery);
     }).pipe(Effect.provide(layerTest)),
   );
 

@@ -51,7 +51,8 @@ high-level flow (commands, events, projections, outbox) is in
 - **Wake groups share the seat cap.** [`WakeGroups.ts`](../../apps/server/src/orchestration-v2/WakeGroups.ts)
   caps members at `MAX_WAVE_SEATS` and refuses admission to a closed group. A group moves from `open`
   to `settled_notice_owed` and then `settled_delivered` or `disposed`, so its settled notice is owed
-  exactly once.
+  exactly once. The one way back is a notice the provider accepted but dropped unread, which is owed
+  again under the same ID.
 - **`fork_latest_stable` pins history once.** The `contextMode` literal
   ([`orchestratorMcp.ts`](../../packages/contracts/src/orchestratorMcp.ts)) makes the orchestrator
   pin completed history before the requesting run at dispatch. A wave pins once and reuses that pin
@@ -107,6 +108,12 @@ default to one automatic continuation; 0 disables it; stored tasks and wave seat
   child and run `recoverDelegatedTask` under the parent lock, so the task settles and plans its
   wake before any restart
   ([`OrchestratorMcpService.lostCompletion.test.ts`](../../apps/server/src/mcp/OrchestratorMcpService.lostCompletion.test.ts)).
+- **An accepted wake is owed until it is read.** Acceptance clears a steered wake's delivery, so only
+  its pending notification item records that the provider has not read it. When the host run ends,
+  live or across a restart, `reopenUnreadDelegatedSteers` moves what the wake carried to a new
+  delivery and marks the item interrupted in the same commit. It skips results already acknowledged,
+  runs that Stop reached and closed cohorts, and recovery runs it before child results settle
+  ([`DelegatedCompletionDelivery.restart.test.ts`](../../apps/server/src/orchestration-v2/DelegatedCompletionDelivery.restart.test.ts)).
 
 ## Quota routing
 

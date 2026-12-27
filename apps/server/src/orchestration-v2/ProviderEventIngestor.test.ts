@@ -1468,6 +1468,46 @@ layer("ProviderEventIngestorV2", (it) => {
         }))?.status,
         "completed",
       );
+
+      // Only a delegated result stays owed after the provider drops it; a task's question does not.
+      for (const [outcome, status] of [
+        ["completed", "pending"],
+        ["updated", "cancelled"],
+      ] as const) {
+        const resultMessageId = MessageId.make(`steer-delegated-${outcome}`);
+        const result = turnItemFixture({
+          id: idAllocator.derive.userTurnItem({ messageId: resultMessageId }),
+          threadId: threadEvent.threadId,
+          runId,
+          nodeId: null,
+          ordinal: 3,
+          status: "completed",
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          type: "notification",
+          source: { kind: "delegated_task", taskIds: [] },
+          outcome,
+          summary: "Delegated task notice",
+        });
+        yield* ingest({ type: "turn_item.updated", driver: CODEX_DRIVER, turnItem: result });
+        for (const update of ["pending", "cancelled"] as const) {
+          yield* ingest({
+            type: "steer.updated",
+            driver: CODEX_DRIVER,
+            threadId: threadEvent.threadId,
+            runId,
+            messageId: resultMessageId,
+            status: update,
+          });
+        }
+        const dropped = yield* projectionStore.getTurnItem({
+          threadId: threadEvent.threadId,
+          itemId: result.id,
+        });
+        assert.equal(dropped?.status, status);
+        assert.equal(dropped?.completedAt === null, status === "pending");
+      }
     }),
   );
 

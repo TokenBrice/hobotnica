@@ -80,6 +80,9 @@ export const make = (sql: SqlClient.SqlClient) => {
               (state = 'open' AND ${state} = 'settled_notice_owed')
               OR (state = 'settled_notice_owed' AND ${state} = 'settled_delivered')
               OR (state IN ('open', 'settled_notice_owed') AND ${state} = 'disposed')
+              -- The provider dropped the accepted notice unread, so that same notice is owed again.
+              OR (state = 'settled_delivered' AND ${state} = 'settled_notice_owed'
+                AND settled_notice_id = ${settledNoticeId ?? null})
             )
         `;
       } else if (

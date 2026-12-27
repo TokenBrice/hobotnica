@@ -17,6 +17,7 @@ import {
   type OrchestrationV2Subagent,
   isTerminalDelegatedTaskStatus,
   type OrchestrationV2ThreadProjection,
+  type OrchestrationV2TurnItem,
   ProviderInstanceId,
   RunId,
   ThreadId,
@@ -25,11 +26,12 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
-import { isUndeliveredMailboxSteer } from "../NotificationMailbox.ts";
+import { isDelegatedResultItem, isUndeliveredMailboxSteer } from "../NotificationMailbox.ts";
 import * as WaveCoordinator from "../WaveCoordinator.ts";
 import { reject } from "./errors.ts";
 import {
   delegatedCompletionWakeDetail,
+  delegatedTaskTerminalStatus,
   hasLiveRun,
   isLiveRun,
   queuedRunCancellationEvents,
@@ -38,6 +40,9 @@ import type { OrchestratorServices, ReceiptDispatch } from "./context.ts";
 import type { OrchestratorCore } from "./core.ts";
 
 type CompletionDeliveryDeps = OrchestratorServices & ReceiptDispatch & OrchestratorCore;
+
+const wakeGroupNoticeId = (parentRunId: RunId, wakeGroup: string) =>
+  `wake-group:${parentRunId}:${wakeGroup}`;
 
 /** Delegated completion delivery: offers, acknowledgements, cohorts and wake groups. */
 export const makeCompletionDelivery = (ctx: CompletionDeliveryDeps) => {
@@ -51,6 +56,7 @@ export const makeCompletionDelivery = (ctx: CompletionDeliveryDeps) => {
     mapDispatchError,
     projectionStore,
     wakeGroups,
+    writeSystemEvents,
   } = ctx;
 
   const completionDeliveryRun = (
@@ -178,7 +184,7 @@ export const makeCompletionDelivery = (ctx: CompletionDeliveryDeps) => {
     const current = parentRun.delegatedCompletion;
     if (current !== undefined && current.disposition !== "open")
       return [wakeGroupUpdate(threadId, parentRun.id, group, "disposed", now)];
-    const noticeId = row.settled_notice_id ?? `wake-group:${parentRun.id}:${group}`;
+    const noticeId = row.settled_notice_id ?? wakeGroupNoticeId(parentRun.id, group);
     if (
       current?.delivery?.waveNotice?.id === noticeId ||
       current?.pendingWaveNotices?.some((notice) => notice.id === noticeId)
@@ -280,6 +286,265 @@ export const makeCompletionDelivery = (ctx: CompletionDeliveryDeps) => {
         },
       });
     });
+
+  /** Commits settled task states and, when no wake is outstanding, reserves one for what is owed. */
+  const settleDelegatedCompletionTasks = Effect.fn("Orchestrator.settleDelegatedCompletionTasks")(
+    function* (input: {
+      readonly projection: Pick<OrchestrationV2ThreadProjection, "thread" | "subagents">;
+      readonly parentRun: OrchestrationV2Run;
+      readonly cohort: OrchestrationV2DelegatedCompletionCohort;
+      readonly nextTaskStates: ReadonlyMap<
+        OrchestrationV2Subagent["id"],
+        OrchestrationV2Subagent["completionDelivery"]
+      >;
+      readonly now: DateTime.Utc;
+      readonly leadingEvents: ReadonlyArray<Omit<OrchestrationV2DomainEvent, "id">>;
+    }) {
+      const { projection, parentRun, cohort, now } = input;
+      const threadId = projection.thread.id;
+      const nextTaskStates = new Map(input.nextTaskStates);
+      const pendingTaskIds = projection.subagents
+        .filter(
+          (task) =>
+            task.origin === "app_owned" &&
+            task.runId === parentRun.id &&
+            lifecycleHasSettledResult(decodeDelegatedTaskRow(task)) &&
+            (task.completionDelivery?.state === "pending" ||
+              nextTaskStates.get(task.id)?.state === "pending"),
+        )
+        .map((task) => task.id);
+      const [waveNotice, ...pendingWaveNotices] = cohort.pendingWaveNotices ?? [];
+      const canReserveFollowUp =
+        cohort.delivery === null &&
+        cohort.disposition === "open" &&
+        projection.thread.archivedAt === null &&
+        projection.thread.deletedAt === null &&
+        (pendingTaskIds.length > 0 || waveNotice !== undefined);
+      const nextDelivery = !canReserveFollowUp
+        ? null
+        : waveNotice !== undefined
+          ? WaveCoordinator.noticeDelivery(cohort.nextGeneration, waveNotice)
+          : {
+              generation: cohort.nextGeneration,
+              messageId: yield* mapDelegatedCompletionError(
+                idAllocator.allocate.message({
+                  threadId,
+                  ordinal:
+                    (yield* mapDelegatedCompletionError(
+                      projectionStore.getMessageCount(threadId),
+                    )) + 1,
+                }),
+              ),
+              taskIds: pendingTaskIds,
+            };
+      for (const taskId of nextDelivery?.taskIds ?? []) {
+        nextTaskStates.set(taskId, { state: "claimed", observedByRunId: null });
+      }
+      const taskEvents = projection.subagents.flatMap((task) => {
+        const completionDelivery = nextTaskStates.get(task.id);
+        return completionDelivery === undefined
+          ? []
+          : [
+              {
+                type: "subagent.updated" as const,
+                threadId,
+                ...(task.runId === null ? {} : { runId: task.runId }),
+                nodeId: task.id,
+                driver: task.driver,
+                providerInstanceId: task.providerInstanceId,
+                occurredAt: now,
+                payload: { ...task, completionDelivery, updatedAt: now },
+              },
+            ];
+      });
+      yield* writeSystemEvents(
+        [
+          ...input.leadingEvents,
+          ...taskEvents,
+          {
+            type: "run.updated",
+            threadId,
+            runId: parentRun.id,
+            ...(parentRun.rootNodeId === null ? {} : { nodeId: parentRun.rootNodeId }),
+            providerInstanceId: parentRun.providerInstanceId,
+            occurredAt: now,
+            payload: {
+              ...parentRun,
+              delegatedCompletion: {
+                ...cohort,
+                ...(nextDelivery?.waveNotice === undefined ? {} : { pendingWaveNotices }),
+                nextGeneration: cohort.nextGeneration + (nextDelivery === null ? 0 : 1),
+                delivery: nextDelivery ?? cohort.delivery,
+              },
+            },
+          },
+        ],
+        [],
+        { updateDelegatedCompletionOnly: true },
+      );
+      if (nextDelivery !== null) {
+        yield* offerDelegatedCompletionDelivery(threadId, parentRun.id);
+      }
+    },
+  );
+
+  /**
+   * Acceptance clears a wake's delivery before the provider reads it, so once its host run ends only
+   * the pending item records that the result is still owed. Hands what an accepted wake carried to a
+   * new delivery and returns the items it settled. Callers hold the thread lock. A wake that Stop
+   * reached, whose cohort closed, or that is still the open delivery is left to its caller.
+   */
+  const reopenUnreadDelegatedSteers = Effect.fn("Orchestrator.reopenUnreadDelegatedSteers")(
+    function* (threadId: ThreadId, runIds?: ReadonlyArray<RunId>) {
+      const reopened = new Set<OrchestrationV2TurnItem["id"]>();
+      const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
+        turnItemTypes: ["notification"],
+        turnItemStatuses: ["pending"],
+        ...(runIds === undefined ? {} : { turnItemRunIds: runIds }),
+      });
+      const items = turnItems.filter(isDelegatedResultItem);
+      const hostRunIds = [
+        ...new Set(items.flatMap((item) => (item.runId === null ? [] : [item.runId]))),
+      ];
+      if (hostRunIds.length === 0) return reopened;
+      const hosts = yield* projectionStore.getThreadRecords(threadId, ["runs", "messages"], {
+        runIds: hostRunIds,
+        messageRunIds: hostRunIds,
+      });
+      const unread = [];
+      for (const host of hosts.runs) {
+        if (
+          !hostRunIds.includes(host.id) ||
+          delegatedTaskTerminalStatus(host.status) === null ||
+          (yield* projectionStore.hasRunInterruptRequest(threadId, host.id))
+        )
+          continue;
+        for (const message of hosts.messages) {
+          const ownership = message.delegatedCompletion;
+          if (
+            ownership === undefined ||
+            message.runId !== host.id ||
+            // The run's own prompt settles with the run.
+            host.userMessageId === message.id
+          )
+            continue;
+          const itemId = idAllocator.derive.userTurnItem({ messageId: message.id });
+          const item = items.find((row) => row.id === itemId && row.runId === host.id);
+          if (item !== undefined) unread.push({ item, message, ownership });
+        }
+      }
+      for (const parentRunId of new Set(unread.map(({ ownership }) => ownership.parentRunId))) {
+        const projection = yield* projectionStore.getThreadRecords(
+          threadId,
+          ["runs", "subagents"],
+          { runIds: [parentRunId], subagentRunIds: [parentRunId] },
+        );
+        const parentRun = projection.runs.find((run) => run.id === parentRunId);
+        const cohort = parentRun?.delegatedCompletion;
+        if (parentRun === undefined || cohort?.disposition !== "open") continue;
+        const parentStopped = yield* projectionStore.hasRunInterruptRequest(threadId, parentRunId);
+        const now = yield* DateTime.now;
+        const nextTaskStates = new Map<
+          OrchestrationV2Subagent["id"],
+          OrchestrationV2Subagent["completionDelivery"]
+        >();
+        const notices: Array<
+          NonNullable<OrchestrationV2DelegatedCompletionCohort["pendingWaveNotices"]>[number]
+        > = [];
+        const settledItems: Array<OrchestrationV2TurnItem> = [];
+        const groupEvents: Array<ReturnType<typeof wakeGroupUpdate>> = [];
+        for (const { item, message, ownership } of unread) {
+          if (ownership.parentRunId !== parentRunId || cohort.delivery?.messageId === message.id)
+            continue;
+          const noticeId = ownership.waveNoticeId;
+          if (noticeId !== undefined) {
+            if (parentStopped) continue;
+            const groupPrefix = wakeGroupNoticeId(parentRunId, "");
+            const wakeGroup = noticeId.startsWith(groupPrefix)
+              ? noticeId.slice(groupPrefix.length)
+              : undefined;
+            if (wakeGroup !== undefined) {
+              const row = yield* wakeGroups.get(threadId, parentRunId, wakeGroup);
+              if (row?.state !== "settled_delivered" || row.settled_notice_id !== noticeId)
+                continue;
+              groupEvents.push(
+                wakeGroupUpdate(
+                  threadId,
+                  parentRunId,
+                  wakeGroup,
+                  "settled_notice_owed",
+                  now,
+                  noticeId,
+                ),
+              );
+            }
+            notices.push({
+              id: noticeId,
+              text: message.text,
+              ...(wakeGroup === undefined ? {} : { wakeGroup }),
+            });
+            settledItems.push(item);
+            continue;
+          }
+          let owed = false;
+          for (const task of projection.subagents) {
+            if (
+              task.origin !== "app_owned" ||
+              task.runId !== parentRunId ||
+              !ownership.taskIds.includes(task.id)
+            )
+              continue;
+            const decision = transitionDelegatedTask(decodeDelegatedTaskRow(task), {
+              _tag: "Delivery",
+              op: "droppedUnread",
+              reserveAgain: false,
+            });
+            if (decision._tag !== "Next") continue;
+            owed = true;
+            nextTaskStates.set(
+              task.id,
+              encodeDelegatedTaskLifecycle(decision.next, task).completionDelivery,
+            );
+          }
+          if (owed) settledItems.push(item);
+        }
+        if (settledItems.length === 0) continue;
+        yield* settleDelegatedCompletionTasks({
+          projection,
+          parentRun,
+          cohort:
+            notices.length === 0
+              ? cohort
+              : {
+                  ...cohort,
+                  pendingWaveNotices: [...notices, ...(cohort.pendingWaveNotices ?? [])],
+                },
+          nextTaskStates,
+          now,
+          // Interrupted marks a wake as handed to a new one. It commits with what it hands over, so
+          // a crash can neither lose the result nor reopen it twice.
+          leadingEvents: [
+            ...settledItems.map((item) => ({
+              type: "turn-item.updated" as const,
+              threadId,
+              ...(item.runId === null ? {} : { runId: item.runId }),
+              ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+              occurredAt: now,
+              payload: {
+                ...item,
+                status: "interrupted" as const,
+                completedAt: now,
+                updatedAt: now,
+              },
+            })),
+            ...groupEvents,
+          ],
+        });
+        for (const item of settledItems) reopened.add(item.id);
+      }
+      return reopened;
+    },
+  );
 
   const offerDelegatedCompletionDeliveries =
     /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
@@ -1042,6 +1307,8 @@ export const makeCompletionDelivery = (ctx: CompletionDeliveryDeps) => {
     wakeGroupUpdate,
     planWakeGroupSettlement,
     offerDelegatedCompletionDelivery,
+    settleDelegatedCompletionTasks,
+    reopenUnreadDelegatedSteers,
     offerDelegatedCompletionDeliveries,
     offerChildTaskDeliveries,
     advanceDelegatedCompletionDelivery,

@@ -15,6 +15,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerSettings from "../serverSettings.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/codexIdentity.ts";
 import * as EventSink from "./EventSink.ts";
@@ -904,6 +905,167 @@ it.layer(layerTest)("delegated tasks across a server restart", (it) => {
         assert.deepEqual(delivery?.taskIds, [seeded.taskId]);
       }
     }),
+  );
+
+  it.effect.each([
+    { before: "nothing else", itemStatus: "interrupted", taskState: "claimed" },
+    { before: "its steer effect settling", itemStatus: "interrupted", taskState: "claimed" },
+    { before: "Stop", itemStatus: "cancelled", taskState: "delivered" },
+    { before: "a closed cohort", itemStatus: "cancelled", taskState: "delivered" },
+    { before: "a direct read", itemStatus: "cancelled", taskState: "acknowledged" },
+    { before: "the provider reading it", itemStatus: "completed", taskState: "delivered" },
+  ] as const)(
+    "sends an accepted result steer again only while it is still owed ($before)",
+    ({ before, itemStatus, taskState }) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+        const sql = yield* SqlClient.SqlClient;
+        const now = yield* DateTime.now;
+        const name = `unread-result-${before.replaceAll(" ", "-")}`;
+        const threadId = ThreadId.make(`thread:${name}`);
+        const runId = RunId.make(`run:${name}`);
+        const rootNodeId = NodeId.make(`node:${name}-root`);
+        const taskId = NodeId.make(`node:${name}-task`);
+        const messageId = MessageId.make(`message:${name}`);
+        const itemId = IdAllocator.derive.userTurnItem({ messageId });
+        const providerTurnId = ProviderTurnId.make(`provider-turn:${name}`);
+        yield* seedParentWithTerminalTask({
+          threadId,
+          projectId: ProjectId.make(`project:${name}`),
+          runId,
+          rootNodeId,
+          taskId,
+          deliveryState: before === "a direct read" ? "acknowledged" : "delivered",
+          completionWake: "always",
+          now,
+        });
+        const parentRun = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+        const item = {
+          threadId,
+          runId,
+          nodeId: rootNodeId,
+          providerThreadId: parentProviderThreadId(threadId),
+          providerTurnId,
+          startedAt: now,
+          completedAt: null,
+          updatedAt: now,
+        };
+        const steerEffectId = `effect:${name}:steer`;
+        yield* eventSink.writeWithEffects({
+          effects:
+            before === "its steer effect settling"
+              ? [
+                  {
+                    id: steerEffectId,
+                    commandId: CommandId.make(`command:${name}:steer`),
+                    threadId,
+                    request: {
+                      type: "provider-turn.steer",
+                      providerSessionId: ProviderSessionId.make(`provider-session:${name}`),
+                      providerThreadId: parentProviderThreadId(threadId),
+                      providerTurnId,
+                      messageId,
+                    },
+                  },
+                ]
+              : [],
+          events: [
+            testEvents.messageUpdated({
+              id: `event:${name}:message`,
+              runId,
+              occurredAt: now,
+              payload: messageFixture({
+                id: messageId,
+                threadId,
+                runId,
+                text: `Delegated task ${taskId} reached a terminal state.`,
+                createdBy: "agent",
+                creationSource: "server",
+                createdAt: now,
+                delegatedCompletion: { parentRunId: runId, generation: 1, taskIds: [taskId] },
+              }),
+            }),
+            testEvents.turnItemUpdated({
+              id: `event:${name}:item`,
+              runId,
+              occurredAt: now,
+              payload: turnItemFixture({
+                ...item,
+                id: itemId,
+                ordinal: 1,
+                status: before === "the provider reading it" ? "completed" : "pending",
+                type: "notification",
+                source: { kind: "delegated_task", taskIds: [taskId] },
+                outcome: "completed",
+                summary: "Delegated task finished",
+              }),
+            }),
+            ...(before === "Stop"
+              ? [
+                  testEvents.turnItemUpdated({
+                    id: `event:${name}:stop`,
+                    runId,
+                    occurredAt: now,
+                    payload: turnItemFixture({
+                      ...item,
+                      id: TurnItemId.make(`turn-item:${name}:stop`),
+                      ordinal: 2,
+                      status: "completed",
+                      type: "run_interrupt_request",
+                      message: "Stop",
+                    }),
+                  }),
+                ]
+              : []),
+            ...(before === "a closed cohort"
+              ? [
+                  testEvents.runUpdated({
+                    id: `event:${name}:closed`,
+                    threadId,
+                    runId,
+                    occurredAt: now,
+                    payload: {
+                      ...parentRun,
+                      delegatedCompletion: {
+                        disposition: "stopped",
+                        nextGeneration: 2,
+                        delivery: null,
+                      },
+                    },
+                  }),
+                ]
+              : []),
+          ],
+        });
+
+        yield* sql`
+          UPDATE orchestration_v2_effect_outbox SET status = 'running', attempt_count = 1
+          WHERE effect_id = ${steerEffectId}
+        `;
+
+        yield* recovery.reconcile("startup");
+        yield* orchestrator.recoverDelegatedTasks;
+        // The replacement owns the result now, so another recovery must not reserve one more.
+        yield* orchestrator.recoverDelegatedTasks;
+
+        const recovered = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(recovered.turnItems.find((row) => row.id === itemId)?.status, itemStatus);
+        assert.equal(
+          recovered.subagents.find((row) => row.id === taskId)?.completionDelivery?.state,
+          taskState,
+        );
+        const cohort = recovered.runs.find((row) => row.id === runId)?.delegatedCompletion;
+        if (taskState !== "claimed") {
+          assert.isNull(cohort?.delivery);
+          return;
+        }
+        assert.equal(cohort?.nextGeneration, 3);
+        assert.equal(cohort?.delivery?.generation, 2);
+        assert.notEqual(cohort?.delivery?.messageId, messageId);
+        assert.deepEqual(cohort?.delivery?.taskIds, [taskId]);
+      }),
   );
 
   it.effect("settles a cancelled child whose held wakes wait behind it", () =>

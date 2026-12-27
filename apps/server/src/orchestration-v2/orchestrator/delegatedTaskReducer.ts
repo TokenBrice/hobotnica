@@ -174,7 +174,7 @@ type DeliveryOperation =
   | { readonly op: "acknowledge" | "dispose"; readonly observedByRunId: RunId | null }
   | { readonly op: "claim" | "planPending" }
   | { readonly op: "delivered" }
-  | { readonly op: "deliveryRunCancelled"; readonly reserveAgain: boolean };
+  | { readonly op: "deliveryRunCancelled" | "droppedUnread"; readonly reserveAgain: boolean };
 
 export type DelegatedTaskSignal =
   | { readonly _tag: "SyncChild"; readonly status: ActiveStatus }
@@ -320,6 +320,9 @@ function updateDelivery(state: Known, operation: DeliveryOperation): Transition 
               ? claimed
               : pending,
       });
+    case "droppedUnread":
+      if (delivery._tag !== "Handed" || delivery.state !== "delivered") return unchanged;
+      return changed({ ...state, delivery: operation.reserveAgain ? claimed : pending });
   }
 }
 

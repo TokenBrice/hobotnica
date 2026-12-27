@@ -33,7 +33,7 @@ import {
   restartContinuationRun,
   restartStopRequested,
 } from "./RestartContinuation.ts";
-import { isBufferedProviderNotification } from "./NotificationMailbox.ts";
+import { isBufferedProviderNotification, isDelegatedResultItem } from "./NotificationMailbox.ts";
 import { truncateBoundedText } from "./subagentDiagnostics.ts";
 import { queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
 import {
@@ -422,7 +422,9 @@ export const make = Effect.gen(function* () {
           (!isUserSteer && !isSteeredNotification) ||
           item.runId === null ||
           item.providerTurnId !== steer.provider_turn_id ||
-          (item.status !== "completed" && item.status !== "pending")
+          (item.status !== "completed" && item.status !== "pending") ||
+          // The provider never reported reading this result, so the orchestrator still owes it.
+          (!steer.unclaimed && item.status === "pending" && isDelegatedResultItem(item))
         )
           continue;
         const event = {

@@ -155,7 +155,6 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
     hasOutstandingDelegationBarrier,
     idAllocator,
     loadProjectionForCommand,
-    mapDelegatedCompletionError,
     mapDispatchError,
     nextTurnItemOrdinal,
     offerDelegatedCompletionDelivery,
@@ -176,6 +175,7 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
     subagentCount,
     taskTimeouts,
     threadDispatch,
+    settleDelegatedCompletionTasks,
     wakeGroupUpdate,
     wakeGroups,
     writeSystemEvents,
@@ -3071,105 +3071,26 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         observedByRunId: null,
       });
     }
-    const pendingTaskIds = projection.subagents
-      .filter(
-        (task) =>
-          task.origin === "app_owned" &&
-          task.runId === parentRun.id &&
-          lifecycleHasSettledResult(decodeDelegatedTaskRow(task)) &&
-          (task.completionDelivery?.state === "pending" ||
-            nextTaskStates.get(task.id)?.state === "pending"),
-      )
-      .map((task) => task.id);
     const notice = delivery.waveNotice;
-    const [waveNotice, ...pendingWaveNotices] = cohort.pendingWaveNotices ?? [];
-    const canReserveFollowUp =
-      cohort.disposition === "open" &&
-      projection.thread.archivedAt === null &&
-      projection.thread.deletedAt === null &&
-      (pendingTaskIds.length > 0 || waveNotice !== undefined);
-    const nextDelivery = !canReserveFollowUp
-      ? null
-      : waveNotice !== undefined
-        ? WaveCoordinator.noticeDelivery(cohort.nextGeneration, waveNotice)
-        : {
-            generation: cohort.nextGeneration,
-            messageId: yield* mapDelegatedCompletionError(
-              idAllocator.allocate.message({
+    yield* settleDelegatedCompletionTasks({
+      projection,
+      parentRun,
+      cohort: { ...cohort, delivery: null },
+      nextTaskStates,
+      now,
+      leadingEvents:
+        notice?.wakeGroup === undefined
+          ? []
+          : [
+              wakeGroupUpdate(
                 threadId,
-                ordinal:
-                  (yield* mapDelegatedCompletionError(
-                    projectionStore.getMessageCount(projection.thread.id),
-                  )) + 1,
-              }),
-            ),
-            taskIds: pendingTaskIds,
-          };
-    if (nextDelivery !== null) {
-      for (const taskId of nextDelivery.taskIds) {
-        nextTaskStates.set(taskId, {
-          state: "claimed",
-          observedByRunId: null,
-        });
-      }
-    }
-    const updatedParentRun: OrchestrationV2Run = {
-      ...parentRun,
-      delegatedCompletion: {
-        ...cohort,
-        ...(nextDelivery?.waveNotice === undefined ? {} : { pendingWaveNotices }),
-        nextGeneration: nextDelivery === null ? cohort.nextGeneration : cohort.nextGeneration + 1,
-        delivery: nextDelivery,
-      },
-    };
-    const taskEvents = projection.subagents.flatMap((task) => {
-      const completionDelivery = nextTaskStates.get(task.id);
-      if (completionDelivery === undefined) {
-        return [];
-      }
-      return [
-        {
-          type: "subagent.updated" as const,
-          threadId,
-          ...(task.runId === null ? {} : { runId: task.runId }),
-          nodeId: task.id,
-          driver: task.driver,
-          providerInstanceId: task.providerInstanceId,
-          occurredAt: now,
-          payload: {
-            ...task,
-            completionDelivery,
-            updatedAt: now,
-          },
-        },
-      ];
+                parentRun.id,
+                notice.wakeGroup,
+                deliveryRun.status === "cancelled" ? "disposed" : "settled_delivered",
+                now,
+              ),
+            ],
     });
-    yield* writeSystemEvents([
-      ...(notice?.wakeGroup === undefined
-        ? []
-        : [
-            wakeGroupUpdate(
-              threadId,
-              parentRun.id,
-              notice.wakeGroup,
-              deliveryRun.status === "cancelled" ? "disposed" : "settled_delivered",
-              now,
-            ),
-          ]),
-      ...taskEvents,
-      {
-        type: "run.updated",
-        threadId,
-        runId: updatedParentRun.id,
-        ...(updatedParentRun.rootNodeId === null ? {} : { nodeId: updatedParentRun.rootNodeId }),
-        providerInstanceId: updatedParentRun.providerInstanceId,
-        occurredAt: now,
-        payload: updatedParentRun,
-      },
-    ]);
-    if (nextDelivery !== null) {
-      yield* offerDelegatedCompletionDelivery(threadId, parentRun.id);
-    }
   });
 
   return {

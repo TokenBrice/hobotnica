@@ -31,6 +31,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { isDelegatedResultItem } from "./NotificationMailbox.ts";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@hobotnica/provider-core/server/ProviderAdapter";
 import { makeProviderFailureTurnItem } from "@hobotnica/provider-core/server/failure";
@@ -549,9 +550,14 @@ export const layer: Layer.Layer<
                 threadId: input.event.threadId,
                 itemId: idAllocator.derive.userTurnItem({ messageId: input.event.messageId }),
               });
+              // A delegated result the provider dropped unread is still owed when the run ends.
+              const status =
+                input.event.status === "cancelled" && item !== null && isDelegatedResultItem(item)
+                  ? "pending"
+                  : input.event.status;
               if (
                 (item?.type !== "user_message" && item?.type !== "notification") ||
-                item.status === input.event.status ||
+                item.status === status ||
                 (item.status !== "pending" && item.status !== "completed")
               ) {
                 return [];
@@ -563,8 +569,8 @@ export const layer: Layer.Layer<
                   threadId: item.threadId,
                   payload: {
                     ...item,
-                    status: input.event.status,
-                    completedAt: input.event.status === "pending" ? null : occurredAt,
+                    status,
+                    completedAt: status === "pending" ? null : occurredAt,
                     updatedAt: occurredAt,
                   },
                   runId: item.runId,

@@ -94,6 +94,7 @@ export const makeDelegatedRecovery = Effect.fnUntraced(function* (ctx: Delegated
     projectionStore,
     readCommandProjection,
     releaseUnattendedHolds,
+    reopenUnreadDelegatedSteers,
     requeueUnreadSteers,
     retryContinuationStart,
     scope,
@@ -442,6 +443,28 @@ export const makeDelegatedRecovery = Effect.fnUntraced(function* (ctx: Delegated
   );
 
   const recoverDelegatedTasks = Effect.gen(function* () {
+    // A result this thread's agent never read keeps the thread working, so it is owed again before
+    // the thread's own result can settle for its parent. Unread steers are requeued last, below.
+    yield* projectionStore.getRecoveryThreadIds("unread-steers").pipe(
+      Effect.flatMap((threadIds) =>
+        Effect.forEach(
+          threadIds,
+          (threadId) =>
+            threadDispatch.withLock(threadId, reopenUnreadDelegatedSteers(threadId)).pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("Failed to reopen an unread delegated result during recovery", {
+                  threadId,
+                  cause,
+                }),
+              ),
+            ),
+          { discard: true },
+        ),
+      ),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Failed to inspect unread delegated results during recovery", { cause }),
+      ),
+    );
     yield* projectionStore.getRecoveryThreadIds("subagent-results").pipe(
       Effect.tap((threadIds) =>
         Effect.annotateCurrentSpan("recovery.subagentResultThreads", threadIds.length),

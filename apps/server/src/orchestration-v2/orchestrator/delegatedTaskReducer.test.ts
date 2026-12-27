@@ -337,6 +337,25 @@ describe("delegated task lifecycle codec", () => {
 });
 
 describe("delegated task lifecycle race decisions", () => {
+  it("owes a delivered result again only when its wake was dropped unread", () => {
+    const signal = { _tag: "Delivery", op: "droppedUnread", reserveAgain: false } as const;
+    const delivery = (state: "acknowledged" | "claimed" | "delivered" | "disposed") => ({
+      ...legacyTerminal,
+      completionDelivery: { state, observedByRunId: null },
+    });
+    assert.deepEqual(decide(delivery("delivered"), signal).next.delivery, {
+      _tag: "Owed",
+      state: "pending",
+      observedByRunId: null,
+    });
+    for (const state of ["acknowledged", "claimed", "disposed"] as const) {
+      assert.equal(
+        transitionDelegatedTask(decodeDelegatedTaskRow(delivery(state)), signal)._tag,
+        "Unchanged",
+      );
+    }
+  });
+
   it("offers a wake after auto-resume fails, and releases only a matching occurrence", () => {
     const paused = {
       ...decode(historical[0].row),
@@ -581,6 +600,8 @@ function* signals(model: Model): Iterable<readonly [DelegatedTaskSignal, Guards?
   yield [{ _tag: "Delivery", op: "delivered" }];
   yield [{ _tag: "Delivery", op: "deliveryRunCancelled", reserveAgain: false }];
   yield [{ _tag: "Delivery", op: "deliveryRunCancelled", reserveAgain: true }];
+  yield [{ _tag: "Delivery", op: "droppedUnread", reserveAgain: false }];
+  yield [{ _tag: "Delivery", op: "droppedUnread", reserveAgain: true }];
   yield [{ _tag: "Delivery", op: "acknowledge", observedByRunId: parent }];
   yield [{ _tag: "Delivery", op: "dispose", observedByRunId: null }];
 }
@@ -709,8 +730,8 @@ it("T2 checks the canonical lifecycle graph", () => {
   expect(canReach(settled, incomingCancel)).toBe(queue.length);
   expect({ states: queue.length, nextEdges, decisions, environmentEdges }).toEqual({
     states: 11_008,
-    nextEdges: 127_683,
-    decisions: 363_264,
+    nextEdges: 127_875,
+    decisions: 385_280,
     environmentEdges: 8_344,
   });
 });
