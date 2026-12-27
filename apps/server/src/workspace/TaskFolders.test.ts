@@ -315,6 +315,82 @@ it.effect.each(["branch collision", "failed hook", "failed hook that moved the b
     ),
 );
 
+it.effect.each([
+  "branch collision",
+  "replacement reservation",
+  "path collision",
+  "same-branch checkout",
+])("leaves a competing dirty checkout unclaimed after a %s", (scenario) => {
+  let afterMkdir = (_target: string): Effect.Effect<void> => Effect.void;
+  return withState(
+    (state) =>
+      Effect.gen(function* () {
+        const { fileSystem, path, tmp, run, repository, worktreeCount } = yield* fixture;
+        const project = yield* repository("shop");
+        state.workspaceRoot = project;
+        const folders = yield* TaskFolders.TaskFolders;
+        const plan = (yield* folders.plan({ projectId, forceTaskFolder: true }))!;
+        const root = path.join(tmp, "reserved-child");
+        const edited = path.join(root, "README.md");
+        const competingBranch = scenario === "path collision" ? "other" : "feature";
+        const add =
+          scenario === "same-branch checkout"
+            ? run(project, "worktree", "add", root, competingBranch)
+            : run(project, "worktree", "add", "-b", competingBranch, root);
+        const compete = add.pipe(
+          Effect.andThen(fileSystem.writeFileString(edited, "uncommitted")),
+          Effect.orDie,
+        );
+        const beforeBranch =
+          scenario === "branch collision" || scenario === "replacement reservation";
+        if (scenario === "replacement reservation") {
+          const store = yield* TaskFolderStore.TaskFolderStore;
+          const replace = store.findContaining(root).pipe(
+            Effect.flatMap((record) => store.put(record!)),
+            Effect.andThen(compete),
+            Effect.orDie,
+          );
+          afterMkdir = (target) => (target === root ? replace : Effect.void);
+        } else if (beforeBranch) {
+          afterMkdir = (target) => (target === root ? compete : Effect.void);
+        }
+        let claimed = false;
+        yield* folders
+          .create({
+            plan,
+            branch: "feature",
+            reservationPath: root,
+            projectStart: { refName: "main", baseRefName: "main" },
+            projectProgress: {
+              onBranchCreated: () => (beforeBranch ? Effect.void : compete),
+            },
+            onClaimed: () =>
+              Effect.sync(() => {
+                claimed = true;
+              }),
+          })
+          .pipe(Effect.flip);
+
+        if (claimed) yield* folders.remove({ root, force: true, forget: true });
+        assert.isTrue(yield* fileSystem.exists(edited));
+        assert.equal(yield* fileSystem.readFileString(edited), "uncommitted");
+        assert.equal(yield* run(root, "branch", "--show-current"), competingBranch);
+        assert.equal(yield* worktreeCount(project), 2);
+        assert.isFalse(claimed);
+        if (scenario === "replacement reservation") assert.isNotNull(yield* folders.find(root));
+        else assert.isNull(yield* folders.find(root));
+      }),
+    {
+      fileSystem: (fs) =>
+        FileSystem.FileSystem.of({
+          ...fs,
+          makeDirectory: (target, options) =>
+            fs.makeDirectory(target, options).pipe(Effect.tap(() => afterMkdir(target))),
+        }),
+    },
+  );
+});
+
 it.effect("removes a missing checkout by path and respects its lock and other registrations", () =>
   withState((state) =>
     Effect.gen(function* () {
@@ -347,6 +423,33 @@ it.effect("removes a missing checkout by path and respects its lock and other re
       assert.equal(yield* run(project, "branch", "--list", "feature"), "");
     }),
   ),
+);
+
+it.effect.each(["missing", "a plain directory"])(
+  "forgets a missing legacy checkout whose source is %s",
+  (source) =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { fileSystem, repository, worktreeCount } = yield* fixture;
+        const folders = yield* TaskFolders.TaskFolders;
+        const shop = yield* repository("shop");
+        const api = yield* repository("shop/api");
+        state.workspaceRoot = shop;
+        const { taskFolder } = yield* create("feature");
+        const checkout = yield* seedLegacyRepository(taskFolder, api, "feature");
+        yield* fileSystem.remove(checkout, { recursive: true });
+        yield* fileSystem.remove(api, { recursive: true });
+        if (source === "a plain directory") yield* fileSystem.makeDirectory(api);
+
+        const { root } = taskFolder;
+        assert.deepEqual(yield* folders.remove({ root, force: false, forget: true }), {
+          removed: [root],
+          kept: [],
+        });
+        assert.isNull(yield* folders.find(root));
+        assert.equal(yield* worktreeCount(shop), 1);
+      }),
+    ),
 );
 
 it.live("keeps a legacy repository worktree git will not remove and removes the rest", () =>

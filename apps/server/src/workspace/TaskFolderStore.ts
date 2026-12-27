@@ -41,6 +41,10 @@ export class TaskFolderStore extends Context.Service<
       target: string,
     ) => Effect.Effect<(StoredTaskFolder & { readonly realRoot: string }) | null, TaskFolderError>;
     readonly list: Effect.Effect<ReadonlyArray<TaskFolder>, TaskFolderError>;
+    /** Insert only. The returned rollback expires when any writer replaces the reservation. */
+    readonly reserve: (
+      taskFolder: StoredTaskFolder,
+    ) => Effect.Effect<Effect.Effect<void, TaskFolderError>, TaskFolderError>;
     readonly put: (taskFolder: StoredTaskFolder) => Effect.Effect<void, TaskFolderError>;
     readonly remove: (root: string) => Effect.Effect<void, TaskFolderError>;
   }
@@ -144,9 +148,7 @@ const make = Effect.gen(function* () {
     return rows[0] === undefined ? null : fromRow(rows[0]);
   });
 
-  const put: TaskFolderStore["Service"]["put"] = Effect.fn("TaskFolderStore.put")(function* (
-    taskFolder,
-  ) {
+  const insert = Effect.fnUntraced(function* (taskFolder: StoredTaskFolder, reserve: boolean) {
     const { primary, tracked } = taskFolder;
     const repositories = yield* encodeRepositories({
       entries: taskFolder.repositories,
@@ -155,20 +157,46 @@ const make = Effect.gen(function* () {
     });
     const realRoot = yield* realLocation(taskFolder.root);
     const createdAt = DateTime.formatIso(yield* DateTime.now);
-    yield* sql`
-        INSERT INTO task_folders (
-          root, real_root, project_id, project_root, anchor, project_path,
-          project_is_worktree, repositories_json, created_at, reserved_branch
-        ) VALUES (
-          ${taskFolder.root}, ${realRoot}, ${taskFolder.projectId}, ${taskFolder.projectRoot},
-          ${taskFolder.anchor}, ${taskFolder.projectPath},
-          ${taskFolder.projectIsWorktree ? 1 : 0}, ${repositories}, ${createdAt}, ${taskFolder.reservedBranch ?? null}
-        )
-        ON CONFLICT (root) DO UPDATE SET
-          project_path = excluded.project_path,
-          project_is_worktree = excluded.project_is_worktree,
-          repositories_json = excluded.repositories_json
+    // The token lives only in the initial envelope. A replay writing even an empty proof clears it.
+    const envelope = reserve
+      ? sql`json_set(${repositories}, '$.reservationId', hex(randomblob(16)))`
+      : sql`${repositories}`;
+    return sql`
+      INSERT INTO task_folders (
+        root, real_root, project_id, project_root, anchor, project_path,
+        project_is_worktree, repositories_json, created_at, reserved_branch
+      ) VALUES (
+        ${taskFolder.root}, ${realRoot}, ${taskFolder.projectId}, ${taskFolder.projectRoot},
+        ${taskFolder.anchor}, ${taskFolder.projectPath},
+        ${taskFolder.projectIsWorktree ? 1 : 0}, ${envelope}, ${createdAt}, ${taskFolder.reservedBranch ?? null}
+      )
+    `;
+  });
+
+  const reserve: TaskFolderStore["Service"]["reserve"] = Effect.fn("TaskFolderStore.reserve")(
+    function* (folder) {
+      const statement = yield* insert(folder, true);
+      const [row] = yield* sql<{ repositories: string }>`
+        ${statement} RETURNING repositories_json AS repositories
       `;
+      return sql`
+        DELETE FROM task_folders WHERE root = ${folder.root} AND repositories_json = ${row!.repositories}
+      `.pipe(Effect.asVoid, Effect.mapError(failed));
+    },
+    Effect.mapError(failed),
+  );
+
+  const put: TaskFolderStore["Service"]["put"] = Effect.fn("TaskFolderStore.put")(function* (
+    taskFolder,
+  ) {
+    const statement = yield* insert(taskFolder, false);
+    yield* sql`
+      ${statement}
+      ON CONFLICT (root) DO UPDATE SET
+        project_path = excluded.project_path,
+        project_is_worktree = excluded.project_is_worktree,
+        repositories_json = excluded.repositories_json
+    `;
   }, Effect.mapError(failed));
 
   return TaskFolderStore.of({
@@ -182,6 +210,7 @@ const make = Effect.gen(function* () {
       ),
       Effect.mapError(failed),
     ),
+    reserve,
     put,
     remove: Effect.fn("TaskFolderStore.remove")(function* (root) {
       yield* sql`DELETE FROM task_folders WHERE root = ${root}`.pipe(Effect.mapError(failed));

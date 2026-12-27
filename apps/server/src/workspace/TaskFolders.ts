@@ -135,7 +135,7 @@ export class TaskFolders extends Context.Service<
         readonly pinnedCommit?: string;
       };
       readonly projectProgress?: GitVcsDriver.CreateWorktreeProgress;
-      /** As soon as the folder is recorded, so a cancelled caller knows what to remove. */
+      /** Hand off cleanup only once a new checkout has been registered and recorded. */
       readonly onClaimed?: (taskFolder: TaskFolder, branch: string) => Effect.Effect<void>;
     }) => Effect.Effect<
       {
@@ -616,6 +616,16 @@ const make = Effect.gen(function* () {
       // Git can remove a missing checkout's registration by path. Pruning here could
       // also remove a sibling's registration before git worktree add locks it.
       const present = yield* exists(checkout.worktreePath);
+      if (!present) {
+        // A legacy repository has its own root. A project can instead start inside a repository.
+        const sourceGone = yield* Effect.gen(function* () {
+          if (!(yield* fileSystem.exists(checkout.repositoryPath))) return true;
+          if (yield* fileSystem.exists(path.join(checkout.repositoryPath, ".git"))) return false;
+          if (checkout.worktreePath !== taskFolder.projectPath) return true;
+          return (yield* git.detectRepository(checkout.repositoryPath)) === null;
+        }).pipe(Effect.orElseSucceed(() => false));
+        if (sourceGone) return true;
+      }
       const { keep, force } = present ? yield* verdict(checkout) : { keep: null, force: false };
       if (keep !== null) {
         kept.push({ path: checkout.worktreePath, reason: keep });
@@ -802,14 +812,22 @@ const make = Effect.gen(function* () {
         ...(primary === undefined ? {} : { primary }),
       });
       const createdBranchIn = new Map<string, string>();
+      const projectCheckout = {
+        repositoryPath: taskPlan.projectRoot,
+        worktreePath: empty.projectPath,
+      };
+      let releaseReservation: Effect.Effect<void, TaskFolderError> | undefined;
+      let checkoutClaimed = false;
       return yield* Effect.gen(function* () {
-        // Record ownership before mkdir or Git can leave filesystem state behind.
-        if (reservationPath !== undefined && reservation === null) yield* store.put(empty);
+        if (reservation === null) {
+          yield* store.reserve(empty).pipe(
+            Effect.map((release) => {
+              releaseReservation = release;
+            }),
+            Effect.uninterruptible,
+          );
+        }
         yield* fileSystem.makeDirectory(root, { recursive: true });
-        const projectCheckout = {
-          repositoryPath: taskPlan.projectRoot,
-          worktreePath: empty.projectPath,
-        };
         const recoveredProject =
           reservation !== null &&
           (yield* Effect.gen(function* () {
@@ -832,10 +850,6 @@ const make = Effect.gen(function* () {
           });
           if (commitSha !== input.projectStart.pinnedCommit) return yield* conflict;
         }
-        if (reservation === null) {
-          if (reservationPath === undefined) yield* store.put(empty);
-          if (input.onClaimed !== undefined) yield* input.onClaimed(empty, branch);
-        }
         yield* fileSystem.makeDirectory(path.dirname(empty.projectPath), { recursive: true });
         if (!recoveredProject) {
           const ref = yield* integrationRef(taskPlan.projectRoot, branch);
@@ -848,13 +862,27 @@ const make = Effect.gen(function* () {
               path: empty.projectPath,
             },
             createdBranchIn,
-            input.projectProgress,
+            reservation !== null
+              ? input.projectProgress
+              : {
+                  ...input.projectProgress,
+                  onWorktreeClaimed: (target) =>
+                    Effect.sync(() => {
+                      checkoutClaimed = true;
+                    }).pipe(
+                      Effect.andThen(
+                        input.projectProgress?.onWorktreeClaimed?.(target) ?? Effect.void,
+                      ),
+                    ),
+                },
             reservation !== null,
           );
           primary = checkoutProof(ref, branch, createdBranchIn.get(taskPlan.projectRoot));
         }
         const taskFolder = current();
         yield* store.put(taskFolder);
+        if (reservation === null && input.onClaimed !== undefined)
+          yield* input.onClaimed(empty, branch);
         return {
           taskFolder: publicFolder(taskFolder),
           branch,
@@ -862,36 +890,40 @@ const make = Effect.gen(function* () {
           createdBranchIn,
         };
       }).pipe(
-        Effect.onError(() => {
-          if (reservation !== null) return Effect.void;
-          // A branch collision stops before worktree add. Only the empty directory we
-          // claimed belongs to us, never a checkout that appeared there in the meantime.
-          const createdCommit = createdBranchIn.get(taskPlan.projectRoot);
-          if (createdCommit === undefined) {
-            return removeEmptyDirectory(root).pipe(
-              Effect.flatMap((removed) => (removed ? store.remove(root) : Effect.void)),
-              Effect.ignoreCause({ log: true }),
-            );
-          }
-          // Recorded first: a checkout the rollback cannot remove must still be known afterwards.
-          return store.put(current()).pipe(
-            Effect.ignoreCause({ log: true }),
-            Effect.andThen(removeLocked(current(), { force: true, forget: true })),
-            Effect.tap(({ kept }) =>
-              kept.length === 0
-                ? Effect.void
-                : Effect.logWarning("A failed task folder was not fully removed", {
-                    root,
-                    kept,
-                  }),
-            ),
-            Effect.ignoreCause({ log: true }),
-            // Git can create the branch but fail before registering a checkout to remove.
-            Effect.andThen(
-              deleteOwnedBranch(taskPlan.projectRoot, branch, createdCommit).pipe(Effect.ignore),
-            ),
-          );
-        }),
+        Effect.onError(() =>
+          Effect.gen(function* () {
+            if (releaseReservation === undefined) return;
+            const createdCommit = createdBranchIn.get(taskPlan.projectRoot);
+            const registered =
+              createdCommit !== undefined && (yield* unadoptable(projectCheckout, branch)) === null;
+            if (!checkoutClaimed || !registered) {
+              // A failed hook can leave a registration before Git hands it off. Only
+              // accept a clean removal in that case, never force out another checkout.
+              if (registered)
+                yield* removeCheckout(projectCheckout, false, undefined).pipe(Effect.ignore);
+              yield* removeEmptyDirectory(root).pipe(Effect.ignore);
+              yield* releaseReservation.pipe(Effect.ignoreCause({ log: true }));
+            } else {
+              yield* store.put(current()).pipe(
+                Effect.ignoreCause({ log: true }),
+                Effect.andThen(removeLocked(current(), { force: true, forget: true })),
+                Effect.tap(({ kept }) =>
+                  kept.length === 0
+                    ? Effect.void
+                    : Effect.logWarning("A failed task folder was not fully removed", {
+                        root,
+                        kept,
+                      }),
+                ),
+                Effect.ignoreCause({ log: true }),
+              );
+            }
+            if (createdCommit !== undefined)
+              yield* deleteOwnedBranch(taskPlan.projectRoot, branch, createdCommit).pipe(
+                Effect.ignore,
+              );
+          }),
+        ),
         Effect.mapError((cause) =>
           isTaskFolderError(cause)
             ? cause
