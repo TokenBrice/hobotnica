@@ -4,6 +4,7 @@ import { rootSession } from "../state/chatWorkspace.ts";
 import type {
   WireChatAttachment,
   WireModelSelection,
+  WireOrchestrationV2PendingBackgroundTask,
   WireOrchestrationV2Run,
   WireOrchestrationV2ThreadProjection,
   WireOrchestrationV2ThreadShell,
@@ -82,6 +83,7 @@ import {
   type CockpitSlashCommandDefinition,
 } from "../state/providerOptions.ts";
 import { triggerHudImpulse } from "../state/hudImpulse.ts";
+import { isListedOrchestratorThread } from "../state/shellReducer.ts";
 import { summarizeFleet } from "../state/subagentFormat.ts";
 import { rosterSeatCount } from "../state/teamRosters.ts";
 import { selectActiveRun, selectContextWindowUsage } from "../state/threadSync.ts";
@@ -521,6 +523,69 @@ function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function rootBackgroundTasks(shell: WireOrchestrationV2ThreadShell | undefined) {
+  return shell && isListedOrchestratorThread(shell) ? shell.pendingBackgroundTasks : undefined;
+}
+
+const BACKGROUND_TASK_LIMIT = 5;
+
+function taskPriority(task: WireOrchestrationV2PendingBackgroundTask) {
+  return task.needsUserAction ? 0 : task.awaited ? 1 : 2;
+}
+
+const BackgroundTaskDetails = memo(function BackgroundTaskDetails({
+  threadId,
+}: {
+  readonly threadId: string;
+}) {
+  const t = useT("composer");
+  const tasks = useCockpitStore(
+    useShallow((state) => rootBackgroundTasks(state.shell.threadsById[threadId])),
+  );
+  if (!tasks?.length) return null;
+  const visible = tasks
+    .toSorted((a, b) => taskPriority(a) - taskPriority(b))
+    .slice(0, BACKGROUND_TASK_LIMIT);
+  return (
+    <details className="border-b border-[var(--hairline-subtle)] px-3.5 py-1 text-2xs text-[var(--ink-secondary)]">
+      <summary className="cursor-pointer hover:text-[var(--ink-primary)]">
+        {t("Background tasks · {count}", { count: tasks.length })}
+      </summary>
+      <ul className="max-h-32 overflow-y-auto py-1">
+        {visible.map((task) => {
+          const label = task.description?.trim() || task.command?.trim() || task.taskId;
+          return (
+            <li
+              key={JSON.stringify([task.sourceThreadId, task.kind, task.taskId])}
+              className="flex items-center gap-2 py-0.5"
+            >
+              <span
+                className={
+                  task.needsUserAction
+                    ? "shrink-0 text-[var(--status-needs-you)]"
+                    : "shrink-0 text-[var(--ink-muted)]"
+                }
+              >
+                {task.needsUserAction
+                  ? t("Needs your input")
+                  : task.awaited
+                    ? t("Awaited")
+                    : t("In progress")}
+              </span>
+              <span className="truncate" title={label}>
+                {label}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+      {tasks.length > visible.length ? (
+        <span>{t("{count} more", { count: tasks.length - visible.length })}</span>
+      ) : null}
+    </details>
+  );
+});
+
 const WaitingActivity = memo(function WaitingActivity({ threadId }: { readonly threadId: string }) {
   const t = useT("composer");
   const fleetAgents = useCockpitStore((state) => selectThreadFleet(state, threadId));
@@ -539,6 +604,7 @@ const WaitingActivity = memo(function WaitingActivity({ threadId }: { readonly t
     useShallow((state) => {
       const shell = state.shell.threadsById[threadId];
       return {
+        hasBackgroundTasks: Boolean(rootBackgroundTasks(shell)?.length),
         blockedOnThreadWait: shell?.blockedOnThreadWait,
         activeSubagentCount: shell?.activeSubagentCount,
       };
@@ -546,6 +612,8 @@ const WaitingActivity = memo(function WaitingActivity({ threadId }: { readonly t
   );
   const fleetSummary = summarizeFleet(fleetAgents, childThreads);
   const activeAgents = fleetSummary.running + fleetSummary.queued + fleetSummary.needsYou;
+  if (activeAgents === 0 && shellThread.hasBackgroundTasks)
+    return t("Waiting on background tasks...");
   if (activeAgents === 0 && shellThread.blockedOnThreadWait !== true) {
     return t("Waiting for input...");
   }
@@ -2254,6 +2322,9 @@ export const Composer = memo(function Composer({
                 </div>
               ) : null}
             </div>
+          ) : null}
+          {waiting && !stopStatus && threadId !== null ? (
+            <BackgroundTaskDetails key={threadId} threadId={threadId} />
           ) : null}
           {isDragOver ? (
             <div className="flex items-center gap-1.5 border-b border-[var(--accent-brand)]/30 px-3.5 py-1.5 text-xs font-medium text-[var(--ink-primary)]">

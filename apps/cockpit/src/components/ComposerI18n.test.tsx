@@ -50,6 +50,51 @@ describe("Composer domain Serbian Cyrillic localization", () => {
     await switchLanguage("en");
   });
 
+  it("localizes open background task details and preserves provider descriptions", async () => {
+    const threadId = "waiting";
+    const shell = makeThreadShell(threadId, {
+      pendingBackgroundTasks: [
+        { kind: "command", taskId: "build", command: "vp build", awaited: true },
+        { kind: "subagent", taskId: "review", description: "Review PR", needsUserAction: true },
+      ],
+    });
+    useCockpitStore.setState({
+      shell: { ...useCockpitStore.getState().shell, threadsById: { [threadId]: shell } },
+      activeThread: {
+        ...createInitialActiveThreadState(),
+        threadId,
+        projection: makeProjection(threadId, {
+          runs: [{ ...makeActiveRun(threadId, "run"), status: "waiting" }],
+        }),
+      },
+    });
+    act(() =>
+      root.render(
+        <Composer
+          draftKey={threadId}
+          threadId={threadId}
+          providers={[]}
+          modelSelection={null}
+          interactionMode="default"
+          hasActiveRun
+          textareaRef={createRef<HTMLTextAreaElement>()}
+          onChangeModelSelection={vi.fn()}
+          onSubmitMessage={vi.fn()}
+        />,
+      ),
+    );
+    const details = container.querySelector("details")!;
+    act(() => details.querySelector("summary")!.click());
+    expect(details.textContent).toContain("Needs your input");
+    await switchLanguage("sr-Cyrl");
+    expect(details.open).toBe(true);
+    expect(details.textContent).toContain("Позадински задаци · 2");
+    expect(details.textContent).toContain("Потребан је ваш унос");
+    expect(details.textContent).toContain("Чека се завршетак");
+    expect(details.textContent).toContain("Review PR");
+    expect(details.textContent).toContain("vp build");
+  });
+
   it("live-switches Composer labels, permissions pill, slash commands, and active run status while preserving IDs and server text", async () => {
     const provider = makeClaudeProvider({
       slashCommands: [

@@ -226,6 +226,12 @@ export default {
   "{provider} default": "Подразумевано за {provider}",
   "Inherit model": "Наследи модел",
   worktree: "радно стабло",
+  "Background tasks · {count}": "Позадински задаци · {count}",
+  "Needs your input": "Потребан је ваш унос",
+  Awaited: "Чека се завршетак",
+  "In progress": "У току",
+  "{count} more": "Још {count}",
+  "Waiting on background tasks...": "Чека се завршетак позадинских задатака...",
   "Waiting for input...": "Чека се унос...",
   "Waiting on {count} agent · {done} done": "Чека {count} агента · завршено: {done}",
   "Waiting on {count} agents · {done} done": {

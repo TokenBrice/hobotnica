@@ -2199,6 +2199,71 @@ describe("Composer slash commands and layout", () => {
     expect(draftText()).toBe("/");
   });
 
+  it("discloses the five highest-priority background tasks only on a waiting root", () => {
+    const thread = makeThreadShell("slash", {
+      pendingBackgroundTasks: [
+        { kind: "command", taskId: "1", command: "vp test" },
+        { kind: "monitor", taskId: "2", description: "Watch builds" },
+        { kind: "background_task", taskId: "fallback" },
+        { kind: "command", taskId: "4", command: "hidden command" },
+        { kind: "subagent", taskId: "5", description: "Review changes", awaited: true },
+        {
+          kind: "subagent",
+          taskId: "6",
+          description: "Approve build",
+          awaited: true,
+          needsUserAction: true,
+        },
+      ],
+    });
+    const update = (shellThread = thread, status: "waiting" | "running" = "waiting") => {
+      act(() => {
+        useCockpitStore.setState({
+          activeThreadId: "slash",
+          activeThread: {
+            ...createInitialActiveThreadState(),
+            threadId: "slash",
+            projection: makeProjection("slash", {
+              runs: [{ ...makeActiveRun("slash", "run"), status }],
+            }),
+          },
+          shell: { ...createInitialShellState(), threadsById: { slash: shellThread } },
+        });
+      });
+    };
+    update();
+    render({ hasActiveRun: true });
+    const details = container.querySelector("details")!;
+    expect(container.textContent).toContain("Waiting on background tasks...");
+    expect(details.open).toBe(false);
+    expect(details.querySelector("summary")?.textContent).toBe("Background tasks · 6");
+    act(() => details.querySelector("summary")!.click());
+    expect(details.open).toBe(true);
+    expect(Array.from(details.querySelectorAll("li [title]"), (row) => row.textContent)).toEqual([
+      "Approve build",
+      "Review changes",
+      "vp test",
+      "Watch builds",
+      "fallback",
+    ]);
+    expect(details.textContent).toContain("1 more");
+    expect(details.textContent).not.toContain("hidden command");
+    update({ ...thread, pendingBackgroundTasks: [] });
+    expect(container.querySelector("details")).toBeNull();
+    expect(container.textContent).toContain("Waiting for input...");
+    update({
+      ...thread,
+      lineage: {
+        parentThreadId: "parent",
+        rootThreadId: "parent",
+        relationshipToParent: "subagent",
+      },
+    });
+    expect(container.querySelector("details")).toBeNull();
+    update(thread, "running");
+    expect(container.querySelector("details")).toBeNull();
+  });
+
   it("updates tool activity without rendering Composer for tool or unrelated shell updates", () => {
     const run = makeActiveRun("slash", "run");
     const projection = makeProjection("slash", { runs: [run] });
