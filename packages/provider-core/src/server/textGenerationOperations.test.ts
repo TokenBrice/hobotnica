@@ -28,25 +28,27 @@ it.effect("fails a thread title reply that is only the schema key", () =>
   }),
 );
 
-it.effect("decodes a strict JSON object after prose and rejects malformed or extra fields", () =>
-  Effect.gen(function* () {
-    const request = {
-      operation: "generateThreadTitle",
-      outputSchema: Schema.Struct({ title: Schema.String }),
-    } as const;
-    const result = yield* decodeJsonReply(
-      request,
-      "Stub",
-      'Example {title} or {}.\n{"title":"Fix login"}',
-    );
-    assert.deepEqual(result, { title: "Fix login" });
-    for (const text of [
-      '{"title":"Fix login",}',
-      '{"title":"Fix login","extra":true}',
-      '{"title":42}',
-    ]) {
-      const failure = yield* Effect.flip(decodeJsonReply(request, "Stub", text));
-      assert.equal(failure.detail, "Stub returned invalid structured output.");
-    }
-  }),
+it.effect(
+  "decodes a JSON object after prose, ignores extra fields and rejects malformed ones",
+  () =>
+    Effect.gen(function* () {
+      const request = {
+        operation: "generateThreadTitle",
+        outputSchema: Schema.Struct({ title: Schema.String }),
+      } as const;
+      const result = yield* decodeJsonReply(
+        request,
+        "Stub",
+        'Example {title} or {}.\n{"title":"Fix login"}',
+      );
+      assert.deepEqual(result, { title: "Fix login" });
+      assert.deepEqual(
+        yield* decodeJsonReply(request, "Stub", '{"title":"Fix login","extra":true}'),
+        { title: "Fix login" },
+      );
+      for (const text of ['{"title":"Fix login",}', '{"title":42}']) {
+        const failure = yield* Effect.flip(decodeJsonReply(request, "Stub", text));
+        assert.equal(failure.detail, "Stub returned invalid structured output.");
+      }
+    }),
 );

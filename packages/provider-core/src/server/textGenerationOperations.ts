@@ -44,7 +44,7 @@ export const decodeJsonReply = <S extends Schema.Top>(
   text: string,
 ) => {
   const decodeOutput = Schema.decodeEffect(Schema.fromJsonString(request.outputSchema));
-  return decodeOutput(extractJsonObject(text), { onExcessProperty: "error" }).pipe(
+  return decodeOutput(extractJsonObject(text)).pipe(
     Effect.mapError(
       (cause) =>
         new TextGenerationError({
