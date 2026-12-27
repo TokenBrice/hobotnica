@@ -1,4 +1,5 @@
 import type {
+  WireOrchestrationV2CommandExecutionTurnItem,
   WireOrchestrationV2FileChangeTurnItem,
   WireOrchestrationV2SubagentTurnItem,
 } from "@hobotnica/contracts/cockpitWireTypes";
@@ -6,6 +7,7 @@ import { act } from "react";
 import type { Root } from "react-dom/client";
 import { beforeAll, describe, expect, it, vi } from "vite-plus/test";
 
+import { setLanguage } from "../i18n/index.ts";
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { T0, T1, useCockpitTestRoot } from "../testUtils/cockpitFixtures.ts";
 import { CommandRowExpanded } from "./CommandRowExpanded.tsx";
@@ -192,5 +194,77 @@ describe("CommandRowExpanded subagent results", () => {
     await render(whole);
     expect(getTurnItem).not.toHaveBeenCalled();
     expect(container.textContent).not.toContain("truncated");
+  });
+});
+
+describe("CommandRowExpanded command clamp", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  useCockpitTestRoot((view) => ({ container, root } = view));
+
+  const { fileName: _file, additions: _additions, deletions: _deletions, ...base } = omitted;
+  const render = (input: string, id = "cmd-1") => {
+    const item: WireOrchestrationV2CommandExecutionTurnItem = {
+      ...base,
+      id,
+      type: "command_execution",
+      input,
+      output: "done",
+      exitCode: 0,
+    };
+    return act(async () => {
+      root.render(
+        <CommandRowExpanded kind="command_execution" threadId="thread-source" item={item} />,
+      );
+    });
+  };
+  const text = () => container.querySelector<HTMLElement>("[data-command-text]")!;
+  const toggle = () => container.querySelector<HTMLButtonElement>("button[aria-controls]");
+
+  it("clamps a command over four lines until Show all, and keeps its line breaks", async () => {
+    const command = ["cat <<'EOF'", "one", "two", "three", "EOF"].join("\n");
+    await render(command);
+    expect(text().textContent).toBe(`$ ${command}`);
+    expect(text().className).toContain("line-clamp-4");
+    expect(toggle()?.textContent).toBe("Show all");
+    expect(toggle()?.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle()?.getAttribute("aria-controls")).toBe(text().id);
+
+    act(() => toggle()!.click());
+    expect(text().className).not.toContain("line-clamp-4");
+    expect(toggle()?.textContent).toBe("Show less");
+    expect(toggle()?.getAttribute("aria-expanded")).toBe("true");
+    act(() => toggle()!.click());
+    expect(text().className).toContain("line-clamp-4");
+
+    // Another command starts clamped again.
+    act(() => toggle()!.click());
+    await render(command, "cmd-2");
+    expect(toggle()?.textContent).toBe("Show all");
+  });
+
+  it("offers no toggle for four lines or fewer, unless a wrapped line overflows", async () => {
+    await render("one\ntwo\nthree\nfour\n");
+    expect(toggle()).toBeNull();
+
+    const height = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(200);
+    try {
+      await render("one very long line", "cmd-long");
+      expect(toggle()?.textContent).toBe("Show all");
+    } finally {
+      height.mockRestore();
+    }
+  });
+
+  it("translates the toggle", async () => {
+    await setLanguage("sr-Cyrl");
+    try {
+      await render("1\n2\n3\n4\n5");
+      expect(toggle()?.textContent).toBe("Прикажи све");
+      act(() => toggle()!.click());
+      expect(toggle()?.textContent).toBe("Прикажи мање");
+    } finally {
+      await setLanguage("en");
+    }
   });
 });

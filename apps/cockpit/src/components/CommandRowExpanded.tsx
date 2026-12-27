@@ -12,6 +12,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -30,6 +31,7 @@ import { resolvePreferredEditor, type LightboxImage } from "../state/cockpitHelp
 import { useCockpitStore } from "../state/cockpitStore.ts";
 import { commandOutputKey } from "../state/store/commandOutput.ts";
 import { formatDurationMs } from "../state/elapsedTimer.ts";
+import { useObservedMeasurement } from "../state/useElementSize.ts";
 import {
   computeItemDurationMs,
   relativizePath,
@@ -252,6 +254,54 @@ function ViewedImagePreview({
   );
 }
 
+// Matches the line-clamp-4 class below.
+const COMMAND_CLAMP_LINES = 4;
+
+function ClampedCommand({ command }: { readonly command: string }) {
+  const t = useT("timeline");
+  const id = useId();
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  const [showAll, setShowAll] = useState(false);
+  const code = command.trimEnd();
+  const overLineLimit = code.split("\n").length > COMMAND_CLAMP_LINES;
+  // Long lines wrap, so a short command can still overflow the clamp.
+  const clipped = useObservedMeasurement({
+    enabled: !showAll && !overLineLimit,
+    resetKey: code,
+    initialValue: false,
+    measure: () => {
+      const box = boxRef.current;
+      return box ? box.scrollHeight > box.clientHeight + 1 : undefined;
+    },
+    equals: Object.is,
+    targets: () => [boxRef.current],
+  });
+  return (
+    <div className="min-w-0 flex-1 font-mono text-xs text-[var(--ink-primary)]">
+      <div
+        id={id}
+        ref={boxRef}
+        data-command-text=""
+        className={`whitespace-pre-wrap wrap-anywhere ${showAll ? "" : "line-clamp-4"}`}
+      >
+        <span className="select-none text-[var(--ink-muted)]">$ </span>
+        <span>{code}</span>
+      </div>
+      {overLineLimit || clipped ? (
+        <button
+          type="button"
+          aria-expanded={showAll}
+          aria-controls={id}
+          onClick={() => setShowAll((prev) => !prev)}
+          className="mt-0.5 cursor-pointer rounded-[var(--radius-control)] text-2xs text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+        >
+          {showAll ? t("Show less") : t("Show all")}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 function CommandExecutionExpanded({
   threadId,
   item,
@@ -339,11 +389,8 @@ function CommandExecutionExpanded({
 
   return (
     <div className="mt-1 ml-7 overflow-hidden rounded-[var(--radius-card)] border border-[var(--hairline-subtle)] bg-[var(--surface-panel)] shadow-[var(--edge-light)]">
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline-subtle)] px-3 py-1.5">
-        <div className="min-w-0 flex-1 truncate font-mono text-xs text-[var(--ink-primary)]">
-          <span className="select-none text-[var(--ink-muted)]">$ </span>
-          <span>{item.input}</span>
-        </div>
+      <div className="flex items-start justify-between gap-2 border-b border-[var(--hairline-subtle)] px-3 py-1.5">
+        <ClampedCommand key={item.id} command={item.input} />
         <div className="flex shrink-0 items-center gap-1">
           <button
             type="button"
