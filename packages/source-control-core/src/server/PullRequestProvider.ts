@@ -391,7 +391,11 @@ export interface PullRequestProviderApi {
       readonly number: number;
       readonly includeUpdateBranch?: boolean;
     },
-  ) => Effect.Effect<PullRequestViewerPermissions, PullRequestProviderError>;
+  ) => Effect.Effect<
+    /** `headSha` is the head in this same read, from a host whose answer includes it. */
+    PullRequestViewerPermissions & { readonly headSha?: string | null | undefined },
+    PullRequestProviderError
+  >;
 
   readonly getDiff: (
     input: ProviderRepositoryRef & {

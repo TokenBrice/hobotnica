@@ -25,11 +25,13 @@ import {
   searchPhrase,
   toPullRequestActivityPage,
   toPullRequestCheckContextsPage,
+  toPullRequestChecksRead,
   toPullRequestCore,
   toPullRequestRows,
   toPullRequestSummary,
   toPullRequestWatchFingerprint,
   toReviewThreadCommentsPage,
+  toHeadWorkflowRuns,
   toLaterReviewThreadPage,
   toReviewThreadPage,
   toStackMembership,
@@ -62,13 +64,20 @@ import {
   isGraphQlClientError,
   isRefusedRequestedReviewersOnly,
   toleratingMissingPullRef,
+  toleratingRefusedCheckSuites,
   type ApiContext,
 } from "./gitHubPullRequestApiContext.ts";
 import { parseRepositorySelector } from "./gitHubJsonHelpers.ts";
-import { PullRequestCore } from "./pullRequestReads.graphql.ts";
+import {
+  PullRequestCheckContexts,
+  PullRequestCore,
+  PullRequestOverview,
+} from "./pullRequestReads.graphql.ts";
 
 const { isNotFoundOnly } = GitHubGraphQlClient;
 const decodePullRequestCore = Schema.decodeUnknownEffect(PullRequestCore.result);
+const decodePullRequestOverview = Schema.decodeUnknownEffect(PullRequestOverview.result);
+const decodePullRequestCheckContexts = Schema.decodeUnknownEffect(PullRequestCheckContexts.result);
 
 /** A large pull request can produce a multi-megabyte patch; past this it is truncated. */
 const DIFF_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
@@ -191,6 +200,8 @@ function searchQuery(input: {
   ].join(" ");
 }
 
+type PullRequestRef = Parameters<GitHubPullRequestApi["Service"]["getPullRequestDetail"]>[0];
+
 export const makePullRequestReads = Effect.fn("GitHubPullRequestApi.makeReads")(function* (
   context: ApiContext,
 ) {
@@ -247,22 +258,23 @@ export const makePullRequestReads = Effect.fn("GitHubPullRequestApi.makeReads")(
       );
   };
 
-  /** Older Enterprise servers may lack `isRequired`. */
-  const asksRequired = (host: string) => host.toLowerCase() === "github.com";
+  /** Older Enterprise servers may lack `isRequired`, and number the Actions app differently. */
+  const isGitHubDotCom = (host: string) => host.toLowerCase() === "github.com";
 
   /**
-   * Every check context of the head commit, a page at a time, for a rollup the detail read cut at
+   * Every check context of the head commit, a page at a time, for a rollup the first read cut at
    * its first hundred. Each page names the head it read, so a push mid-walk fails rather than
    * mixing two revisions' checks. `rollupState` is the newest page's word on every context, which
    * says what a walk that stopped short left unread.
    */
   const readAllCheckContexts = Effect.fn("GitHubPullRequestApi.readAllCheckContexts")(function* (
-    input: Parameters<GitHubPullRequestApi["Service"]["getPullRequestDetail"]>[0],
+    input: PullRequestRef,
+    operation: string,
     allowReserve: boolean,
     first: NonNullable<ReturnType<typeof toPullRequestCheckContextsPage>>,
   ) {
     const { owner, name } = parseRepositorySelector(input.repository);
-    const target = { ...input, operation: "getPullRequestDetail", allowReserve };
+    const target = { ...input, operation, allowReserve };
     const contexts = [...first.contexts];
     let after = first.nextCursor;
     let rollupState = first.rollupState;
@@ -272,15 +284,16 @@ export const makePullRequestReads = Effect.fn("GitHubPullRequestApi.makeReads")(
           owner,
           name,
           number: input.number,
-          required: asksRequired(input.host),
+          required: isGitHubDotCom(input.host),
           after,
+          workflowRuns: false,
         })
         .pipe(graphql(target));
       const next = toPullRequestCheckContextsPage(result);
       if (next === null || next.headSha !== first.headSha) {
         return yield* readError(
           input.cwd,
-          "getPullRequestDetail",
+          operation,
           new Error("Pull request head changed while reading checks."),
         );
       }
@@ -321,59 +334,114 @@ export const makePullRequestReads = Effect.fn("GitHubPullRequestApi.makeReads")(
     },
   );
 
-  const getPullRequestDetail: GitHubPullRequestApi["Service"]["getPullRequestDetail"] = (input) => {
+  /** The first page of the head's checks, with its workflow runs on github.com. */
+  const readHeadChecks = (input: PullRequestRef) => {
+    const { owner, name } = parseRepositorySelector(input.repository);
+    const dotCom = isGitHubDotCom(input.host);
+    return client
+      .PullRequestCheckContexts({
+        owner,
+        name,
+        number: input.number,
+        required: dotCom,
+        after: null,
+        workflowRuns: dotCom,
+      })
+      .pipe(toleratingRefusedCheckSuites(decodePullRequestCheckContexts));
+  };
+
+  const getPullRequestChecks: GitHubPullRequestApi["Service"]["getPullRequestChecks"] = Effect.fn(
+    "GitHubPullRequestApi.getPullRequestChecks",
+  )(function* (input) {
+    const target = { ...input, operation: "getPullRequestChecks" };
+    const allowReserve = yield* SourceControlRateLimit.Interactive;
+    const result = yield* readHeadChecks(input).pipe(graphql({ ...target, allowReserve }));
+    const first = yield* found(target)(toPullRequestCheckContextsPage(result));
+    const all = first.hasNextPage
+      ? yield* readAllCheckContexts(input, target.operation, allowReserve, first)
+      : { contexts: first.contexts, truncated: false, rollupState: first.rollupState };
+    return yield* found(target)(toPullRequestChecksRead(result, all.contexts, all));
+  });
+
+  const getPullRequestDetail: GitHubPullRequestApi["Service"]["getPullRequestDetail"] = Effect.fn(
+    "GitHubPullRequestApi.getPullRequestDetail",
+  )(function* (input) {
     const { owner, name } = parseRepositorySelector(input.repository);
     const operation = "getPullRequestDetail";
-    const read = (requestedReviewers: number) =>
+    const dotCom = isGitHubDotCom(input.host);
+    const allowReserve = yield* SourceControlRateLimit.Interactive;
+    const subject = { owner, name, number: input.number };
+    const comparison = { headRef: `refs/pull/${input.number}/head`, baseOid: true };
+    const readWhole = readRequestedReviewers(input, 100, (requestedReviewers) =>
       client
         .PullRequestCore({
-          owner,
-          name,
-          number: input.number,
-          headRef: `refs/pull/${input.number}/head`,
-          required: asksRequired(input.host),
+          ...subject,
+          ...comparison,
+          required: dotCom,
           requestedReviewers,
-          mergeQueue: input.host.toLowerCase() === "github.com",
-          baseOid: true,
+          mergeQueue: dotCom,
         })
-        .pipe(toleratingMissingPullRef(decodePullRequestCore));
-    return SourceControlRateLimit.Interactive.pipe(
-      Effect.flatMap((allowReserve) =>
-        readRequestedReviewers(input, 100, read).pipe(
-          graphql({ ...input, operation, allowReserve }),
-          Effect.flatMap((result) => {
-            const firstChecksPage = toPullRequestCheckContextsPage(result);
-            return found({ ...input, operation })(toPullRequestCore(result)).pipe(
-              Effect.filterOrElse(
-                () => firstChecksPage?.hasNextPage !== true,
-                (core) =>
-                  readAllCheckContexts(input, allowReserve, firstChecksPage!).pipe(
-                    // A gate superseded, a suite still going or a page unread on the first page
-                    // may be answered by a later one, so the whole rollup alone says which.
-                    Effect.map((all) => {
-                      const {
-                        supersededGateIds: _superseded,
-                        checksInProgress: _inProgress,
-                        checksTruncated: _truncated,
-                        checksState: _state,
-                        ...rest
-                      } = core;
-                      return {
-                        ...rest,
-                        ...pullRequestChecksFromContexts(all.contexts, {
-                          truncated: all.truncated,
-                          rollupState: all.rollupState,
-                        }),
-                      };
-                    }),
-                  ),
-              ),
-            );
-          }),
-        ),
-      ),
+        .pipe(toleratingMissingPullRef(decodePullRequestCore)),
     );
-  };
+    // The same answer from three documents read side by side. Null when they saw different heads.
+    const readParts = Effect.fn("GitHubPullRequestApi.readDetailParts")(function* () {
+      const [overview, mergeState, checks] = yield* Effect.all(
+        [
+          readRequestedReviewers(input, 100, (requestedReviewers) =>
+            client
+              .PullRequestOverview({
+                ...subject,
+                ...comparison,
+                requestedReviewers,
+                mergeQueue: true,
+              })
+              .pipe(toleratingMissingPullRef(decodePullRequestOverview)),
+          ),
+          client.PullRequestMergeState(subject),
+          readHeadChecks(input),
+        ],
+        { concurrency: "unbounded" },
+      );
+      const pr = overview.repository?.pullRequest;
+      const state = mergeState.repository?.pullRequest;
+      const head = checks.repository?.pullRequest;
+      if (overview.repository == null || pr == null || state == null || head == null) return null;
+      if (state.headRefOid !== pr.headRefOid || head.headRefOid !== pr.headRefOid) return null;
+      const result: PullRequestCore.Result = {
+        repository: {
+          ...overview.repository,
+          pullRequest: { ...pr, ...state, commits: head.commits },
+        },
+      };
+      return { result, workflowRuns: toHeadWorkflowRuns(checks) };
+    });
+    const target = { ...input, operation, allowReserve };
+    const parts = dotCom ? yield* readParts().pipe(graphql(target)) : null;
+    const result = parts?.result ?? (yield* readWhole.pipe(graphql(target)));
+    const firstChecksPage = toPullRequestCheckContextsPage(result);
+    const core = {
+      ...(yield* found(target)(toPullRequestCore(result))),
+      ...(parts?.workflowRuns === undefined ? {} : { workflowRuns: parts.workflowRuns }),
+    };
+    if (firstChecksPage?.hasNextPage !== true) return core;
+    const all = yield* readAllCheckContexts(input, operation, allowReserve, firstChecksPage);
+    // A gate superseded, a suite still going or a page unread on the first page may be answered
+    // by a later one, so the whole rollup alone says which.
+    const {
+      supersededGateIds: _superseded,
+      checksInProgress: _inProgress,
+      checksTruncated: _truncated,
+      checksState: _state,
+      ...rest
+    } = core;
+    return {
+      ...rest,
+      ...pullRequestChecksFromContexts(all.contexts, {
+        truncated: all.truncated,
+        rollupState: all.rollupState,
+      }),
+    };
+  });
 
   /** Preserve policy errors; map not-found per lookup and other failures to read errors. */
   const batchedRead = <A, E, R>(
@@ -630,6 +698,7 @@ export const makePullRequestReads = Effect.fn("GitHubPullRequestApi.makeReads")(
     getPullRequestSummary,
     getPullRequestWatchFingerprint,
     getPullRequestDetail,
+    getPullRequestChecks,
     getPullRequestStack: Effect.fn("GitHubPullRequestApi.getPullRequestStack")(function (input) {
       const { owner, name } = parseRepositorySelector(input.repository);
       // Polled by the pull request sync for every linked pull request, so revalidate it.

@@ -378,6 +378,7 @@ export function makePullRequestMutations(
             name,
             number: input.number,
             headRef: `refs/pull/${input.number}/head`,
+            comparison: action === "update-branch",
           })
           .pipe(
             toleratingMissingPullRef(decodePullRequestActionState),

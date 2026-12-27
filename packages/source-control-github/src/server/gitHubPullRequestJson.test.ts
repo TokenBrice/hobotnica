@@ -18,6 +18,7 @@ import {
   toReviewThreadCommentsPage,
   toCanWrite,
   toReviewThreadPage,
+  toHeadWorkflowRuns,
   toViewerPermissions,
 } from "./gitHubPullRequestJson.ts";
 import { PullRequestWatchFingerprint } from "./pullRequestBatches.graphql.ts";
@@ -1695,11 +1696,17 @@ describe("viewer permission decoding", () => {
         decodeViewerPermissionsJson(
           viewerJson({
             viewerPermission: "READ",
-            pullRequest: { viewerCanUpdate: false, viewerDidAuthor: false, headRepository: null },
+            pullRequest: {
+              headRefOid: "abc123",
+              viewerCanUpdate: false,
+              viewerDidAuthor: false,
+              headRepository: null,
+            },
           }),
         ),
       ),
     ).toEqual({
+      headSha: "abc123",
       mergeCapabilities: { merge: true, squash: false, rebase: true },
       autoMergeAllowed: true,
       canWrite: false,
@@ -2229,5 +2236,39 @@ describe("pull request watch fingerprints", () => {
     expect(new Set([threaded, ...moved].map(({ remarks }) => remarks)).size).toBe(5);
     expect(moved.every(({ status }) => status === threaded.status)).toBe(true);
     expect(fingerprint({ ...base, threads: [open, open] })).toEqual(threaded);
+  });
+});
+
+describe("head workflow runs", () => {
+  const url = "https://github.com/acme/web/actions/runs/51531903326";
+  const run = { url, workflow: { name: "CI" } };
+  const suite = { status: "COMPLETED", conclusion: "SUCCESS", workflowRun: run };
+  const read = (suites: ReadonlyArray<Record<string, unknown>>, totalCount = suites.length) =>
+    toHeadWorkflowRuns({
+      repository: {
+        pullRequest: {
+          commits: { nodes: [{ commit: { checkSuites: { totalCount, nodes: suites } } }] },
+        },
+      },
+    } as unknown as Parameters<typeof toHeadWorkflowRuns>[0]);
+
+  // Undefined sends the caller to the runs API, which alone can tell these apart.
+  it.each([
+    { name: "a run the credential may not see", runs: read([{ ...suite, workflowRun: null }]) },
+    { name: "more suites than one page", runs: read([suite], 101) },
+  ])("does not vouch for $name", ({ runs }) => {
+    expect(runs).toBeUndefined();
+  });
+
+  it("reports a queued run that has no jobs yet and one held for approval", () => {
+    const queued = { ...suite, status: "QUEUED", conclusion: null };
+    expect(read([suite, queued])).toEqual({
+      awaitingApproval: false,
+      unfinished: [{ pullRequestNumbers: [], id: 51531903326, name: "CI", url }],
+    });
+    expect(read([{ ...suite, conclusion: "ACTION_REQUIRED" }])).toEqual({
+      awaitingApproval: true,
+      unfinished: [],
+    });
   });
 });

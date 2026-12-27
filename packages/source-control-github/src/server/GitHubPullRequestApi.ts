@@ -17,6 +17,7 @@ import {
 } from "@hobotnica/contracts";
 import * as GitHubPullRequestEvents from "./gitHubPullRequestEvents.ts";
 import {
+  type GitHubPullRequestChecksRead,
   type GitHubPullRequestCore,
   type GitHubPullRequestWatchFingerprint,
   type GitHubPullRequestActivity,
@@ -118,6 +119,14 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly host: string;
       readonly number: number;
     }) => Effect.Effect<GitHubPullRequestCore, GitHubPullRequestApiError>;
+
+    /** The state and checks alone, without the rest of the detail. */
+    readonly getPullRequestChecks: (input: {
+      readonly cwd: string;
+      readonly repository: string;
+      readonly host: string;
+      readonly number: number;
+    }) => Effect.Effect<GitHubPullRequestChecksRead, GitHubPullRequestApiError>;
 
     readonly listWorkflowRunsRequiringApproval: (input: {
       readonly cwd: string;

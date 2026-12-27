@@ -1186,7 +1186,26 @@ export interface GitHubPullRequestCore extends GitHubPullRequestDetail {
   readonly viewerAccess: GitHubViewerAccess & GitHubRepositoryAccess;
   readonly comparison: GitHubBaseComparison | null;
   readonly checksTruncated: boolean;
+  /** The head's workflow runs, when they came with the checks. Absent, they are still to be read. */
+  readonly workflowRuns?: GitHubHeadWorkflowRuns | undefined;
 }
+
+export interface GitHubHeadWorkflowRuns {
+  readonly awaitingApproval: boolean;
+  readonly unfinished: ReadonlyArray<GitHubWorkflowRunApproval>;
+}
+
+/** What a read of the checks alone answers. */
+export type GitHubPullRequestChecksRead = Pick<
+  GitHubPullRequestCore,
+  | "state"
+  | "headSha"
+  | "headBranch"
+  | "headRepositoryOwner"
+  | "isCrossRepository"
+  | "checks"
+  | "workflowRuns"
+>;
 
 type CoreRequestedReviewer = NonNullable<
   NonNullable<
@@ -1334,6 +1353,37 @@ export function decodeUnfinishedWorkflowRunsJson(raw: string): Result.Result<
   });
 }
 
+export const workflowRunIdOf = (url: string | null) =>
+  url?.match(/\/actions\/runs\/(\d+)(?:\/|$)/)?.[1] ?? null;
+
+/**
+ * The same runs from the check suites of the head commit. Undefined unless the suites are complete
+ * and name every run: GitHub withholds a run from a credential that cannot read Actions.
+ */
+export function toHeadWorkflowRuns(
+  result: PullRequestCheckContexts.Result,
+): GitHubHeadWorkflowRuns | undefined {
+  const suites = nodesOf(result.repository?.pullRequest?.commits)[0]?.commit.checkSuites;
+  const nodes = nodesOf(suites);
+  if (suites == null || nodes.length !== suites.totalCount) return undefined;
+  const unfinished: GitHubWorkflowRunApproval[] = [];
+  let awaitingApproval = false;
+  for (const { status, conclusion, workflowRun: run } of nodes) {
+    if (run === null) return undefined;
+    awaitingApproval ||= conclusion === "ACTION_REQUIRED";
+    if (!UNFINISHED_WORKFLOW_RUN_STATUSES.has(status.toLowerCase())) continue;
+    const id = Number(workflowRunIdOf(run.url));
+    if (!Number.isSafeInteger(id) || id <= 0) return undefined;
+    unfinished.push({
+      pullRequestNumbers: [],
+      id,
+      name: trimmed(run.workflow.name) ?? `Workflow run ${id}`,
+      url: run.url,
+    });
+  }
+  return { awaitingApproval, unfinished };
+}
+
 export function toPullRequestHeads(result: PullRequestHeads.Result): {
   readonly heads: ReadonlyArray<GitHubPullRequestHead>;
   readonly nextCursor: string | null;
@@ -1386,7 +1436,9 @@ function toCheckContexts(nodes: ReadonlyArray<CheckContext>): ReadonlyArray<GitH
   );
 }
 
-export function toPullRequestCheckContextsPage(result: PullRequestCheckContexts.Result): {
+export function toPullRequestCheckContextsPage(
+  result: PullRequestCheckContexts.Result | PullRequestCore.Result,
+): {
   readonly headSha: string;
   readonly contexts: ReadonlyArray<GitHubCheckContext>;
   /** GitHub's own rollup over every context of the head, which the page read cannot all reach. */
@@ -1404,6 +1456,25 @@ export function toPullRequestCheckContextsPage(result: PullRequestCheckContexts.
     rollupState: trimmed(rollup?.state),
     hasNextPage: contexts?.pageInfo.hasNextPage === true,
     nextCursor: nextCursorOf(contexts?.pageInfo),
+  };
+}
+
+/** The state and checks of the head, from every context read of it. */
+export function toPullRequestChecksRead(
+  result: PullRequestCheckContexts.Result,
+  contexts: ReadonlyArray<GitHubCheckContext>,
+  options: { readonly truncated: boolean; readonly rollupState: string | null },
+): GitHubPullRequestChecksRead | null {
+  const pr = result.repository?.pullRequest;
+  if (pr == null) return null;
+  return {
+    state: toState(pr),
+    headSha: pr.headRefOid,
+    headBranch: pr.headRefName,
+    headRepositoryOwner: trimmed(pr.headRepositoryOwner?.login),
+    isCrossRepository: pr.isCrossRepository,
+    checks: pullRequestChecksFromContexts(contexts, options).checks,
+    workflowRuns: toHeadWorkflowRuns(result),
   };
 }
 
@@ -1683,6 +1754,8 @@ export interface GitHubViewerAccess {
   readonly didAuthor: boolean;
   /** Permitted and update needed; false also covers current branches. Absent if unread. */
   readonly canUpdateBranch?: boolean;
+  /** The head this access was read with. */
+  readonly headSha?: string | null | undefined;
   /** Detail-only readiness; omitted by the lightweight action permission read. */
   readonly canMergeNow?: boolean;
 }
@@ -1702,6 +1775,7 @@ export function toViewerPermissions(
     canWrite: toCanWrite(repository.viewerPermission),
     canDeleteBranch: toCanWrite(repository.pullRequest?.headRepository?.viewerPermission),
     canTriage: toCanTriage(repository.viewerPermission),
+    headSha: repository.pullRequest?.headRefOid,
     ...toPullRequestViewerFields(repository.pullRequest),
   };
 }

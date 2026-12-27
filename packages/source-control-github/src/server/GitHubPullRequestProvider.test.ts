@@ -418,6 +418,25 @@ describe("gitHubViewerPermissions", () => {
               comments: [],
               commits: [],
             }),
+          // The runs that came with the checks say one waits, so only the approvals are read.
+          getPullRequestChecks: () =>
+            Effect.succeed({
+              state: "open",
+              isCrossRepository: true,
+              headRepositoryOwner: "octocat",
+              headSha: "abc123",
+              headBranch: "feat/page",
+              checks: [
+                {
+                  name: "manual gate",
+                  status: "action-required",
+                  description: null,
+                  url: "https://example.com/manual-gate",
+                },
+                { name: "build", status: "success", description: null, url: null },
+              ],
+              workflowRuns: { awaitingApproval: true, unfinished: [] },
+            }),
           listUnfinishedWorkflowRuns: () => Effect.succeed([]),
           listWorkflowRunsRequiringApproval: () =>
             Effect.succeed([
@@ -697,6 +716,53 @@ it.effect("adds unstarted same-repository workflow runs as pending, not as appro
   ),
 );
 
+it.effect("asks for no workflow runs when they came with the checks", () =>
+  Effect.gen(function* () {
+    const provider = yield* make;
+    const input = { cwd: "/w", repository: "acme/web", host: "github.com", number: 7 };
+    const detail = yield* provider.getChangeRequest(input);
+    expect(detail.checks).toMatchObject([
+      ...sameRepositoryChecks,
+      { name: "CI", status: "pending", synthetic: true },
+    ]);
+    expect(detail.workflowApprovalsRequired).toBe(0);
+    expect(detail).not.toHaveProperty("workflowRuns");
+    const readChecks = provider.getChangeRequestChecks;
+    if (readChecks === undefined) return yield* Effect.die("checks read missing");
+    expect(yield* readChecks(input)).toEqual({
+      state: "open",
+      checks: detail.checks,
+      workflowApprovalsRequired: 0,
+    });
+  }).pipe(
+    Effect.provide(
+      // The run lists are not mocked, so reading them would die.
+      Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+        revalidateChecks: (_input, read) => read,
+        ...(() => {
+          const read = () =>
+            Effect.succeed({
+              ...openDetail,
+              checks: sameRepositoryChecks,
+              workflowRuns: {
+                awaitingApproval: false,
+                unfinished: [
+                  {
+                    pullRequestNumbers: [],
+                    id: 202,
+                    name: "CI",
+                    url: "https://github.com/acme/web/actions/runs/202",
+                  },
+                ],
+              },
+            });
+          return { getPullRequestDetail: read, getPullRequestChecks: read };
+        })(),
+      }),
+    ),
+  ),
+);
+
 it.effect(
   "hands what the detail read says about checks still going to the change request alone",
   () =>
@@ -728,6 +794,7 @@ it.effect(
               checksTruncated: true,
               supersededGateIds: { "PR gate": "CR_2823" },
             }),
+          getPullRequestChecks: () => Effect.succeed({ ...openDetail, checks: [maskedGate] }),
           listUnfinishedWorkflowRuns: () => Effect.succeed([]),
           listWorkflowRunsRequiringApproval: () => Effect.succeed([]),
           getViewerAccess: () =>
@@ -879,6 +946,7 @@ describe("getViewerPermissions", () => {
       expect(permissions.actions).toContain("merge");
       expect(permissions.actions).toContain("update-branch");
       expect(permissions.updateMethods).toEqual(["merge", "rebase"]);
+      expect(permissions.headSha).toBe("abc123");
     }).pipe(
       Effect.provide(
         layerWithDetail(
