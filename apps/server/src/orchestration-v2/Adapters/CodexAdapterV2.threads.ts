@@ -20,6 +20,7 @@ import {
 } from "./codexIdentity.ts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Ref from "effect/Ref";
 import { getCodexServiceTierOptionValue } from "../../codexModelOptions.ts";
 import type { CodexOps, CodexSessionContext } from "./CodexAdapterV2.session.ts";
@@ -159,6 +160,10 @@ export const makeCodexThreads = (ctx: CodexSessionContext) => {
             { discard: true },
           ).pipe(Effect.forkIn(scope), Effect.asVoid);
         }),
+    ).pipe(
+      // A probe can stop waiting, but Codex keeps resuming until it replies or the session ends.
+      Effect.forkIn(scope, { startImmediately: true }),
+      Effect.flatMap(Fiber.join),
     );
 
   // Codex refuses to resume a session archived elsewhere until it is unarchived, and

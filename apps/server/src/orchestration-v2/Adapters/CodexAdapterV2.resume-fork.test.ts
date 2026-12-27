@@ -430,10 +430,10 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     }).pipe(provideAdapterTestServices),
   );
 
-  it.effect("coalesces names until the last resume ends and discards closed threads", () =>
+  it.effect("defers renames until the last resume replies despite caller cancellation", () =>
     Effect.gen(function* () {
       const nativeThreadId = "slow-resume";
-      const started = yield* Queue.unbounded<void>();
+      const started = yield* Deferred.make<void>();
       const release = yield* Deferred.make<void>();
       const renamed = yield* Deferred.make<void>();
       const names: unknown[] = [];
@@ -446,48 +446,42 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               nativeTurnId: "unused",
               prompt: "unused",
             }).slice(0, 5),
-            ...[3, 4].flatMap((id) => [
-              {
-                type: "expect_outbound" as const,
-                frame: { id, method: "config/read", params: { includeLayers: false } },
-              },
-              { type: "emit_inbound" as const, frame: { id, result: { config: {}, origins: {} } } },
-            ]),
-            {
-              type: "expect_outbound",
+            ...[nativeThreadId, "interrupted"].map((threadId, index) => ({
+              type: "expect_outbound" as const,
               frame: {
-                id: 5,
+                id: 3 + index,
                 method: "thread/resume",
-                params: {
-                  threadId: nativeThreadId,
-                  excludeTurns: true,
-                  config: CODEX_THREAD_CONFIG,
-                },
+                params: { threadId, excludeTurns: true, config: CODEX_THREAD_CONFIG },
               },
-            },
+            })),
             {
               type: "emit_inbound",
               frame: { method: "thread/closed", params: { threadId: "closed" } },
             },
             {
               type: "emit_inbound",
-              frame: { id: 5, result: { thread: { id: nativeThreadId, updatedAt: 1782622450 } } },
+              frame: { id: 3, result: { thread: { id: nativeThreadId, updatedAt: 1782622450 } } },
+            },
+            {
+              type: "emit_inbound",
+              label: "last resume",
+              frame: { id: 4, result: { thread: { id: "interrupted", updatedAt: 1782622450 } } },
             },
             {
               type: "expect_outbound",
               frame: {
-                id: 6,
+                id: 5,
                 method: "thread/name/set",
                 params: { threadId: "other", name: "Latest" },
               },
             },
-            { type: "emit_inbound", frame: { id: 6, result: {} } },
+            { type: "emit_inbound", frame: { id: 5, result: {} } },
           ],
         }),
         undefined,
         (method, params) => {
           if (method === "thread/resume")
-            return Queue.offer(started, undefined).pipe(Effect.andThen(Deferred.await(release)));
+            return Deferred.succeed(started, undefined).pipe(Effect.asVoid);
           if (method === "thread/name/set")
             return Effect.sync(() => names.push(params)).pipe(
               Effect.andThen(Deferred.succeed(renamed, undefined)),
@@ -495,6 +489,8 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             );
           return Effect.void;
         },
+        undefined,
+        (entry) => (entry.label === "last resume" ? Deferred.await(release) : Effect.void),
       );
       const thread = (nativeId: string) => ({
         ...harness.providerThread,
@@ -505,17 +501,18 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       const rename = (id: string, title: string) =>
         harness.runtime.applyThreadTitle!({ providerThread: thread(id), title });
       const first = yield* resume(nativeThreadId);
-      yield* Queue.take(started);
-      const second = yield* resume("interrupted");
-      yield* Queue.take(started);
+      yield* Deferred.await(started);
       yield* rename("closed", "Discard");
       yield* rename("other", "Initial");
+      const second = yield* resume("interrupted");
+      // The replay replies to the first request only after both writes.
+      yield* Fiber.join(first);
       assert.deepEqual(names, []);
-      yield* Fiber.interrupt(second);
       yield* rename("other", "Latest");
+      yield* Fiber.interrupt(second);
+      yield* TestClock.adjust(0);
       assert.deepEqual(names, []);
       yield* Deferred.succeed(release, undefined);
-      yield* Fiber.join(first);
       yield* Deferred.await(renamed);
       assert.deepEqual(names, [{ threadId: "other", name: "Latest" }]);
     }).pipe(provideAdapterTestServices),
