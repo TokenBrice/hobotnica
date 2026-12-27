@@ -22,6 +22,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
@@ -316,6 +317,7 @@ it.effect("a steer this build cannot decode leaves its thread for a later start"
         createdBy: "user",
         creationSource: "web",
         nodeId: null,
+        providerTurnId: ProviderTurnId.make("turn:steered"),
         ordinal: 1,
         status: "completed",
         startedAt: now,
@@ -351,7 +353,56 @@ it.effect("a steer this build cannot decode leaves its thread for a later start"
       SELECT DISTINCT stream_id FROM orchestration_events
     `;
     assert.deepEqual(written, [{ stream_id: readable }]);
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const steer = sql<{ readonly status: string; readonly attempt_count: number }>`
+      SELECT status, attempt_count FROM orchestration_v2_effect_outbox
+      WHERE effect_id = 'effect:unreadable-steer'
+    `;
+    // Never claimed, so a build that can read the item still knows the steer was not delivered.
+    assert.isTrue(Option.isNone(yield* outbox.claimNext({ workerId: "worker" })));
+    assert.deepEqual(yield* steer, [{ status: "pending", attempt_count: 0 }]);
+
+    yield* sql`
+      UPDATE orchestration_v2_projection_turn_items
+      SET payload_json = json_set(payload_json, '$.inputIntent', 'steer')
+      WHERE turn_item_id = ${itemId}
+    `;
+    const repaired = yield* recovery.reconcile("startup");
+
+    assert.equal(repaired.terminalizedRuns, 1);
+    assert.deepEqual(yield* projections.getRecoveryThreadIds("runtime"), []);
+    const projection = yield* projections.getThreadProjection(unreadable);
+    assert.notEqual(projection.runs[0]?.status, "running");
+    assert.equal(projection.turnItems.find((item) => item.id === itemId)?.status, "pending");
+    assert.deepEqual(yield* steer, [{ status: "cancelled", attempt_count: 0 }]);
   }).pipe(Effect.provide(layerRecoveryTest)),
+);
+
+it.effect.each(["startup", "shutdown"] as const)(
+  "%s recovers the other threads when one holds a run that is not JSON",
+  (trigger) =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const sql = yield* SqlClient.SqlClient;
+      const malformed = yield* createThread("a-malformed");
+      const readable = yield* createThread("b-readable");
+      const malformedRunId = yield* createRun(malformed, "running");
+      const readableRunId = yield* createRun(readable, "running");
+      yield* sql`
+        UPDATE orchestration_v2_projection_runs SET payload_json = '{'
+        WHERE run_id = ${malformedRunId}
+      `;
+
+      const summary = yield* recovery.reconcile(trigger);
+
+      assert.equal(summary.terminalizedRuns, 1);
+      assert.deepEqual(yield* projections.getRecoveryThreadIds("runtime"), [malformed]);
+      const recovered = yield* projections.getThreadProjection(readable);
+      assert.notEqual(recovered.runs.find((run) => run.id === readableRunId)?.status, "running");
+      assert.isTrue(Option.isNone(yield* outbox.claimNext({ workerId: "worker" })));
+    }).pipe(Effect.provide(layerRecoveryTest)),
 );
 
 it.effect("reads the other usage limits when one limited thread cannot be decoded", () =>

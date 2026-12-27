@@ -106,6 +106,7 @@ import {
   type RuntimeResponseCommand,
   commandThreadId,
   delegatedTasksStopEffect,
+  delegatedTaskTerminalStatus,
   metadataUpdateContinuation,
   queuedRunModelSelection,
   usageLimitHoldsQueue,
@@ -468,13 +469,30 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   ) {
     const projection = yield* getProjectionWithPendingEvents(command.threadId, events);
     const now = yield* DateTime.now;
-    const parentRunId = yield* acceptDelegatedCompletionDelivery({
-      command,
-      events,
-      projection,
-      messageId: command.messageId,
-      now,
-    });
+    // The end of a run hands its accepted wakes on. A wake accepted only after that, and still
+    // unread, stays the open delivery so it is sent again. Stop drops what its run left unread.
+    const hostRunId = projection.messages.find((row) => row.id === command.messageId)?.runId;
+    const hostEnded = projection.runs.some(
+      (run) => run.id === hostRunId && delegatedTaskTerminalStatus(run.status) !== null,
+    );
+    const itemId = idAllocator.derive.userTurnItem({ messageId: command.messageId });
+    const unreadAfterEnd =
+      hostEnded &&
+      projection.turnItems.some(
+        (item) => item.id === itemId && item.runId === hostRunId && item.status === "pending",
+      ) &&
+      !projection.turnItems.some(
+        (item) => item.runId === hostRunId && item.type === "run_interrupt_request",
+      );
+    const parentRunId = unreadAfterEnd
+      ? undefined
+      : yield* acceptDelegatedCompletionDelivery({
+          command,
+          events,
+          projection,
+          messageId: command.messageId,
+          now,
+        });
     if (parentRunId === undefined) {
       yield* emit(
         events,

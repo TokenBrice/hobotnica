@@ -332,10 +332,13 @@ export interface EffectOutboxV2Shape {
     claimed: boolean,
     settledCoUsers?: ReadonlyArray<SettlementScriptCoUser>,
   ) => Effect.Effect<boolean, EffectOutboxError>;
-  readonly reconcileAfterProcessLoss: Effect.Effect<
-    { readonly requeued: number; readonly cancelled: number },
-    EffectOutboxError
-  >;
+  /**
+   * Settles effects a previous process left behind. The process-bound ones of a quarantined thread
+   * keep their status and claims, and this process never claims or waits on them.
+   */
+  readonly reconcileAfterProcessLoss: (input?: {
+    readonly quarantinedThreadIds: ReadonlyArray<ThreadId>;
+  }) => Effect.Effect<{ readonly requeued: number; readonly cancelled: number }, EffectOutboxError>;
   readonly claimNext: (input: {
     readonly workerId: string;
     readonly excludeRestartContinuations?: boolean;
@@ -470,14 +473,20 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
       status = 'pending' AND attempt_count = 0 AND effect_type = 'provider-turn.start'
       AND EXISTS (
         SELECT 1 FROM orchestration_v2_projection_runs run
-        WHERE run.run_id = json_extract(orchestration_v2_effect_outbox.payload_json, '$.runId')
+        WHERE run.run_id = CASE WHEN json_valid(orchestration_v2_effect_outbox.payload_json)
+            THEN json_extract(orchestration_v2_effect_outbox.payload_json, '$.runId') END
           AND run.status = 'starting'
-          AND (
-            json_type(run.payload_json, '$.usageLimitContinuationOfRunId') = 'text'
-            OR json_type(run.payload_json, '$.delegatedAdmissionLimit') = 'integer'
-          )
+          AND CASE WHEN json_valid(run.payload_json)
+            THEN COALESCE(json_type(run.payload_json, '$.usageLimitContinuationOfRunId') = 'text', 0)
+              OR COALESCE(json_type(run.payload_json, '$.delegatedAdmissionLimit') = 'integer', 0)
+            ELSE 0 END
       )
     `;
+    let quarantinedEffectIds: ReadonlyArray<string> = [];
+    const notQuarantined = (column: Statement.Fragment) =>
+      quarantinedEffectIds.length === 0
+        ? sql`1 = 1`
+        : sql`${column} NOT IN ${sql.in(quarantinedEffectIds)}`;
     const settledSignals = new Map<string, Deferred.Deferred<void>>();
     const signalSettled = (effectIds: ReadonlyArray<string>) =>
       Effect.forEach(
@@ -530,11 +539,13 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             : sql`candidate.available_at <= ${availableBefore}`
         }
         AND candidate.status = 'pending'
+        AND ${notQuarantined(sql`candidate.effect_id`)}
         AND ${drainEligible("candidate")}
         AND NOT EXISTS (
           SELECT 1
           FROM orchestration_v2_effect_outbox AS active
           WHERE active.thread_id = candidate.thread_id
+            AND ${notQuarantined(sql`active.effect_id`)}
             AND (
               active.status = 'running'
               OR (
@@ -581,7 +592,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         }
       `;
 
-    // One malformed thread row must not make json_extract throw for every claim sharing this CTE.
+    // One malformed row must not make json_extract throw for every claim sharing this CTE.
     const delegatingParent = sql`COALESCE(
       CASE WHEN json_valid(thread.payload_json)
         THEN json_extract(thread.payload_json, '$.lineage.parentThreadId') END,
@@ -594,11 +605,13 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           json_extract(run.payload_json, '$.delegatedAdmissionLimit') AS admission_limit
         FROM orchestration_v2_effect_outbox AS start
         JOIN orchestration_v2_projection_runs AS run
-          ON run.run_id = json_extract(start.payload_json, '$.runId')
+          ON run.run_id = CASE WHEN json_valid(start.payload_json)
+            THEN json_extract(start.payload_json, '$.runId') END
         LEFT JOIN orchestration_v2_projection_threads AS thread ON thread.thread_id = run.thread_id
         WHERE start.status = 'pending' AND start.attempt_count = 0
           AND start.effect_type = 'provider-turn.start' AND run.status = 'starting'
-          AND json_type(run.payload_json, '$.delegatedAdmissionLimit') = 'integer'
+          AND CASE WHEN json_valid(run.payload_json)
+            THEN json_type(run.payload_json, '$.delegatedAdmissionLimit') = 'integer' ELSE 0 END
       ),
       delegated_parent_in_flight AS MATERIALIZED (
         SELECT run.provider_instance_id AS instance_id, ${delegatingParent} AS parent_id,
@@ -608,7 +621,8 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         WHERE run.status IN ('starting', 'running')
           -- Spelled as the partial recovery index's own WHERE, which the planner requires.
           AND run.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
-          AND json_type(run.payload_json, '$.delegatedAdmissionLimit') = 'integer'
+          AND CASE WHEN json_valid(run.payload_json)
+            THEN json_type(run.payload_json, '$.delegatedAdmissionLimit') = 'integer' ELSE 0 END
           AND run.run_id NOT IN (SELECT run_id FROM delegated_waiting)
         GROUP BY 1, 2
       ),
@@ -937,6 +951,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           WHERE thread_id = ${threadId}
             AND effect_type = 'provider-turn.steer'
             AND status IN ('pending', 'running')
+            AND ${notQuarantined(sql`effect_id`)}
           LIMIT 1
         `.pipe(
           NodeSqliteClient.readOnly,
@@ -1069,9 +1084,22 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             ),
           ),
       ),
-      reconcileAfterProcessLoss: Effect.gen(function* () {
-        const now = DateTime.formatIso(yield* DateTime.now);
-        const cancelledRows = yield* sql<{ readonly effect_id: string }>`
+      reconcileAfterProcessLoss: Effect.fn("EffectOutbox.reconcileAfterProcessLoss")(
+        function* (input) {
+          const quarantinedThreadIds = input?.quarantinedThreadIds ?? [];
+          const processBound = sql`status IN ('pending', 'running')
+          AND effect_type IN ${sql.in(PROCESS_BOUND_EFFECT_TYPES)}
+          AND NOT (${unclaimedHeldStart})`;
+          const quarantinedRows =
+            quarantinedThreadIds.length === 0
+              ? []
+              : yield* sql<{ readonly effect_id: string }>`
+                SELECT effect_id FROM orchestration_v2_effect_outbox
+                WHERE thread_id IN ${sql.in(quarantinedThreadIds)} AND ${processBound}
+              `;
+          quarantinedEffectIds = quarantinedRows.map((row) => row.effect_id);
+          const now = DateTime.formatIso(yield* DateTime.now);
+          const cancelledRows = yield* sql<{ readonly effect_id: string }>`
           UPDATE orchestration_v2_effect_outbox
           SET
             status = 'cancelled',
@@ -1079,12 +1107,10 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             completed_at = ${now},
             updated_at = ${now},
             last_error = 'Cancelled because the server process ended before the effect completed.'
-          WHERE status IN ('pending', 'running')
-            AND effect_type IN ${sql.in(PROCESS_BOUND_EFFECT_TYPES)}
-            AND NOT (${unclaimedHeldStart})
+          WHERE ${processBound} AND ${notQuarantined(sql`effect_id`)}
           RETURNING effect_id
         `;
-        const requeuedRows = yield* sql<{ readonly effect_id: string }>`
+          const requeuedRows = yield* sql<{ readonly effect_id: string }>`
           UPDATE orchestration_v2_effect_outbox
           SET
             status = 'pending',
@@ -1096,11 +1122,11 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             AND effect_type IN ${sql.in(REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS)}
           RETURNING effect_id
         `;
-        return {
-          requeued: requeuedRows.length,
-          cancelled: cancelledRows.length,
-        };
-      }).pipe(
+          return {
+            requeued: requeuedRows.length,
+            cancelled: cancelledRows.length,
+          };
+        },
         sql.withTransaction,
         Effect.tap(({ requeued }) => (requeued > 0 ? notifyAvailable(requeued) : Effect.void)),
         Effect.mapError(

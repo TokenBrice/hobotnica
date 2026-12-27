@@ -1423,7 +1423,7 @@ it.effect(
         UPDATE orchestration_v2_effect_outbox SET status = 'running', lease_owner = 'lost-worker'
         WHERE effect_id = ${releaseId}
       `;
-        assert.equal((yield* outbox.reconcileAfterProcessLoss).requeued, 1);
+        assert.equal((yield* outbox.reconcileAfterProcessLoss()).requeued, 1);
         assert.isTrue(yield* worker.runOnce());
         assert.equal((yield* members)[1]!.thread_id, second);
         assert.lengthOf((yield* orchestrator.getThreadProjection(parent.threadId)).subagents, 2);

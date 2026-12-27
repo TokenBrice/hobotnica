@@ -190,7 +190,7 @@ export const seedParentWithTerminalTask = (input: {
   readonly parentRunStatus?: "running" | "completed";
   readonly siblingTasks?: ReadonlyArray<{
     readonly id: NodeId;
-    readonly deliveryState: "delivered" | "claimed";
+    readonly deliveryState: "pending" | "delivered" | "claimed";
   }>;
   readonly workspaceRoot?: string;
   readonly now: DateTime.Utc;

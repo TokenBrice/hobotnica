@@ -3313,7 +3313,7 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         ]);
         if (replayed) {
           assert.isTrue(Option.isSome(yield* outbox.claimNext({ workerId: "crashed-worker" })));
-          assert.equal((yield* outbox.reconcileAfterProcessLoss).requeued, 1);
+          assert.equal((yield* outbox.reconcileAfterProcessLoss()).requeued, 1);
         }
 
         const layerExecutor = Layer.succeed(
@@ -3625,7 +3625,7 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         ]);
         assert.isTrue(Option.isSome(yield* outbox.claimNext({ workerId: "crashed-worker" })));
         assert.isTrue(Option.isSome(yield* outbox.claimNext({ workerId: "crashed-worker" })));
-        assert.deepEqual(yield* outbox.reconcileAfterProcessLoss, {
+        assert.deepEqual(yield* outbox.reconcileAfterProcessLoss(), {
           cancelled: 1,
           requeued: 1,
         });

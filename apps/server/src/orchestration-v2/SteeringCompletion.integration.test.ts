@@ -14,6 +14,7 @@ import {
   ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
+  RunId,
   RuntimeRequestId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   ScheduledTaskId,
@@ -55,6 +56,7 @@ import {
   commands,
   events as testEvents,
   providerThreadFixture,
+  runFixture,
   subagentFixture,
   turnItemFixture,
 } from "./testkit/OrchestrationBuilders.ts";
@@ -1984,6 +1986,332 @@ it.effect("hands accepted wakes the provider dropped unread to one new delivery"
       );
     }).pipe(Effect.provide(layer));
   }),
+);
+
+it.effect.each([
+  { unread: "a wake accepted late", inFlight: "wake", earlier: false },
+  { unread: "wakes accepted before and after", inFlight: "wake", earlier: true },
+  {
+    unread: "a wake accepted before, with a message in flight",
+    inFlight: "message",
+    earlier: true,
+  },
+] as const)(
+  "keeps a nested child open past its run's end until it reads $unread",
+  ({ inFlight, earlier }) =>
+    Effect.gen(function* () {
+      const steerEntered = yield* Deferred.make<void>();
+      const releaseSteer = yield* Deferred.make<void>();
+      const lateMessageId = MessageId.make(`message:nested-${inFlight}:late`);
+      const { events, started, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
+        `nested-unread-${inFlight}-${earlier}`,
+        true,
+        true,
+        Effect.void,
+        true,
+        undefined,
+        (turn) =>
+          turn.message.messageId === lateMessageId
+            ? Deferred.succeed(steerEntered, undefined).pipe(
+                Effect.andThen(Deferred.await(releaseSteer)),
+              )
+            : Effect.void,
+      );
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const threadId = yield* startFirstTurn;
+        const first = started[0]!;
+        const now = yield* DateTime.now;
+        const { thread } = yield* orchestrator.getThreadProjection(threadId);
+
+        const parentThreadId = ThreadId.make("thread:nested-grandparent");
+        const parentRunId = RunId.make("run:nested-grandparent");
+        const childTaskId = NodeId.make("task:nested-child");
+        yield* orchestrator.dispatch(
+          commands.threadCreate({
+            commandId: CommandId.make("create-grandparent"),
+            threadId: parentThreadId,
+            projectId: thread.projectId,
+            title: "Grandparent",
+            modelSelection: runSelection,
+          }),
+        );
+        const task = {
+          origin: "app_owned",
+          createdBy: "agent",
+          driver,
+          providerInstanceId: instanceId,
+          prompt: "Do background work",
+          title: "Nested task",
+          completionWake: "always",
+          startedAt: now,
+          updatedAt: now,
+        } as const;
+        yield* sink.write({
+          events: [
+            testEvents.runUpdated({
+              id: "event:nested:grandparent-run",
+              threadId: parentThreadId,
+              runId: parentRunId,
+              occurredAt: now,
+              payload: runFixture({
+                id: parentRunId,
+                threadId: parentThreadId,
+                modelSelection: runSelection,
+                userMessageId: MessageId.make("message:nested-grandparent"),
+                status: "completed",
+                requestedAt: now,
+                startedAt: now,
+                completedAt: now,
+                delegatedCompletion: { disposition: "open", nextGeneration: 1, delivery: null },
+              }),
+            }),
+            testEvents.subagentUpdated({
+              id: "event:nested:child-task",
+              runId: parentRunId,
+              nodeId: childTaskId,
+              occurredAt: now,
+              payload: subagentFixture({
+                ...task,
+                id: childTaskId,
+                threadId: parentThreadId,
+                runId: parentRunId,
+                parentNodeId: NodeId.make("node:nested-grandparent"),
+                childThreadId: threadId,
+                completionDelivery: { state: "pending", observedByRunId: null },
+                status: "running",
+              }),
+            }),
+            {
+              id: EventId.make("event:nested:child-lineage"),
+              type: "thread.metadata-updated",
+              threadId,
+              occurredAt: now,
+              payload: {
+                ...thread,
+                lineage: {
+                  parentThreadId,
+                  relationshipToParent: "subagent",
+                  rootThreadId: parentThreadId,
+                },
+                forkedFrom: { type: "node", threadId: parentThreadId, nodeId: childTaskId },
+              },
+            },
+          ],
+        });
+
+        const cohort = orchestrator
+          .getThreadRecords(threadId, ["runs"], { runIds: [first.runId] })
+          .pipe(Effect.map(({ runs }) => runs[0]!));
+        const sendWake = Effect.fnUntraced(function* () {
+          const delivery = (yield* cohort).delegatedCompletion!.delivery!;
+          yield* orchestrator.dispatch(
+            commands.messageDispatch({
+              commandId: CommandId.make(`dispatch:${delivery.messageId}`),
+              threadId,
+              messageId: delivery.messageId,
+              text: "Delegated task completed",
+              dispatchMode: { type: "queue_after_active" },
+              delegatedCompletion: {
+                parentRunId: first.runId,
+                generation: delivery.generation,
+                taskIds: delivery.taskIds,
+              },
+              createdBy: "agent",
+              creationSource: "server",
+            }),
+          );
+        });
+        const leafSettles = Effect.fnUntraced(function* (name: "earlier" | "late") {
+          const taskId = NodeId.make(`task:nested-leaf:${name}`);
+          const run = yield* cohort;
+          const generation = run.delegatedCompletion?.nextGeneration ?? 1;
+          yield* sink.write({
+            events: [
+              testEvents.runUpdated({
+                id: `event:nested:cohort-${name}`,
+                threadId,
+                runId: first.runId,
+                occurredAt: now,
+                payload: {
+                  ...run,
+                  delegatedCompletion: {
+                    disposition: "open",
+                    nextGeneration: generation + 1,
+                    delivery: {
+                      generation,
+                      messageId: MessageId.make(`message:nested-wake:${name}`),
+                      taskIds: [taskId],
+                    },
+                  },
+                },
+              }),
+              testEvents.subagentUpdated({
+                id: `event:nested:leaf-${name}`,
+                runId: first.runId,
+                nodeId: taskId,
+                occurredAt: now,
+                payload: subagentFixture({
+                  ...task,
+                  id: taskId,
+                  threadId,
+                  runId: first.runId,
+                  parentNodeId: first.rootNodeId,
+                  completionDelivery: { state: "claimed", observedByRunId: null },
+                  status: "completed",
+                  result: "done",
+                  completedAt: now,
+                }),
+              }),
+            ],
+          });
+          yield* sendWake();
+        });
+        const reportUnread = (messageId: MessageId) =>
+          Queue.offer(events, {
+            type: "steer.updated",
+            driver,
+            threadId,
+            runId: first.runId,
+            messageId,
+            status: "pending",
+          });
+        const awaitEvent = (matches: (event: OrchestrationV2DomainEvent) => boolean) =>
+          orchestrator.streamDomainEvents.pipe(
+            Stream.filter(matches),
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.forkScoped({ startImmediately: true }),
+          );
+        const endRun = Effect.fnUntraced(function* (host: typeof first) {
+          const ended = yield* awaitEvent(
+            (event) =>
+              event.type === "run.updated" &&
+              event.payload.id === host.runId &&
+              event.payload.status === "completed",
+          );
+          const turn = (yield* orchestrator.getThreadProjection(threadId)).providerTurns.find(
+            (row) => row.runAttemptId === host.attemptId,
+          )!;
+          yield* Queue.offer(events, {
+            type: "provider_turn.updated",
+            driver,
+            providerTurn: { ...turn, status: "completed", completedAt: yield* DateTime.now },
+          });
+          yield* Queue.offer(events, {
+            type: "turn.terminal",
+            driver,
+            providerThreadId: turn.providerThreadId,
+            providerTurnId: turn.id,
+            runOrdinal: host.runOrdinal,
+            status: "completed",
+            failure: null,
+            threadDisposition: "reusable",
+          });
+          yield* Fiber.join(ended);
+        });
+
+        const childHistory: string[] = [];
+        const childSettled = yield* orchestrator.streamDomainEvents.pipe(
+          Stream.tap((event) =>
+            Effect.sync(() => {
+              if (event.type === "run.updated" && event.threadId === threadId)
+                if (event.payload.status === "completed")
+                  childHistory.push(`${event.payload.userMessageId} ended`);
+              if (event.type === "subagent.updated" && event.payload.id === childTaskId)
+                childHistory.push(`task ${event.payload.status}`);
+            }),
+          ),
+          Stream.takeUntil(
+            (event) =>
+              event.type === "subagent.updated" &&
+              event.payload.id === childTaskId &&
+              event.payload.status === "completed",
+          ),
+          Stream.runDrain,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+
+        const earlierMessageId = MessageId.make("message:nested-wake:earlier");
+        if (earlier) {
+          yield* leafSettles("earlier");
+          yield* worker.drain();
+          assert.isNull((yield* cohort).delegatedCompletion?.delivery);
+          yield* reportUnread(earlierMessageId);
+        }
+        if (inFlight === "wake") {
+          yield* leafSettles("late");
+        } else {
+          yield* orchestrator.dispatch(
+            commands.messageDispatch({
+              commandId: CommandId.make("nested-message"),
+              threadId,
+              messageId: lateMessageId,
+              text: "Also check this",
+              modelSelection: runSelection,
+              dispatchMode: { type: "steer_active", targetRunId: first.runId },
+            }),
+          );
+        }
+        const steerDelivery = yield* worker.runOnce().pipe(Effect.forkScoped);
+        yield* Deferred.await(steerEntered);
+        if (inFlight === "wake") yield* reportUnread(lateMessageId);
+        yield* endRun(first);
+        assert.isTrue(yield* orchestrator.delegatedTaskResultPending(threadId));
+
+        const nextTurnRuns = (previous: typeof first) =>
+          awaitEvent(
+            (event) =>
+              event.type === "provider-turn.updated" &&
+              event.payload.status === "running" &&
+              event.payload.ordinal > previous.providerTurnOrdinal,
+          );
+        const reopened = yield* awaitEvent(
+          (event) =>
+            event.type === "run.updated" &&
+            event.payload.id === first.runId &&
+            event.payload.delegatedCompletion?.delivery?.messageId !== earlierMessageId &&
+            event.payload.delegatedCompletion?.delivery?.taskIds.includes(
+              NodeId.make("task:nested-leaf:earlier"),
+            ) === true,
+        );
+        const resent = yield* nextTurnRuns(first);
+        yield* Deferred.succeed(releaseSteer, undefined);
+        yield* Fiber.join(steerDelivery);
+        yield* worker.drain();
+        let host = first;
+        if (inFlight === "wake") {
+          yield* Fiber.join(resent);
+          host = started[1]!;
+          assert.equal(host.message.messageId, lateMessageId);
+          if (earlier) yield* endRun(host);
+        }
+        if (earlier) {
+          yield* Fiber.join(reopened);
+          const sent = yield* nextTurnRuns(host);
+          yield* sendWake();
+          yield* worker.drain();
+          yield* Fiber.join(sent);
+          host = started.at(-1)!;
+        }
+        yield* endRun(host);
+        yield* worker.drain();
+        yield* Fiber.join(childSettled);
+
+        assert.deepEqual(
+          childHistory.filter((entry, index) => childHistory.indexOf(entry) === index),
+          [...started.map((turn) => `${turn.message.messageId} ended`), "task completed"],
+        );
+        assert.lengthOf(started, 1 + (inFlight === "wake" ? 1 : 0) + (earlier ? 1 : 0));
+        const { subagents: leaves } = yield* orchestrator.getThreadProjection(threadId);
+        assert.deepEqual(
+          leaves.map((leaf) => leaf.completionDelivery?.state),
+          leaves.map(() => "delivered"),
+        );
+      }).pipe(Effect.provide(layer));
+    }),
 );
 
 // regression: #26695 cancelling a Copilot prompt to steer it kills its background agents

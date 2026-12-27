@@ -1225,7 +1225,9 @@ export const make = Effect.gen(function* () {
       yield* sql`
         DELETE FROM orchestration_v2_run_ledger WHERE run_id IN (
           SELECT run_id FROM orchestration_v2_projection_runs
-          WHERE json_extract(payload_json, '$.startedAt') IS NULL
+          WHERE CASE WHEN json_valid(payload_json)
+            THEN json_extract(payload_json, '$.startedAt') IS NULL
+            ELSE 0 END
         )
       `.pipe(
         Effect.mapError(
@@ -1260,6 +1262,7 @@ export const make = Effect.gen(function* () {
     let closedRequests = 0;
     let retiredEffects = 0;
     const resends: Array<EffectOutbox.PendingOrchestrationEffectV2> = [];
+    const unreadableThreadIds: Array<ThreadId> = [];
     const stoppedThisPass = new Map<string, RecoverySession>();
     const grouped = trigger === "shutdown" && threadIds.length > 1;
     const groupSize = grouped ? 32 : 1;
@@ -1301,7 +1304,10 @@ export const make = Effect.gen(function* () {
               }).pipe(Effect.as(undefined)),
             ),
           );
-          if (reconciled === undefined) continue;
+          if (reconciled === undefined) {
+            unreadableThreadIds.push(threadId);
+            continue;
+          }
           const { projection, result } = reconciled;
           for (const session of projection.providerSessions) {
             if (session.status !== "stopped" && session.status !== "error") {
@@ -1326,11 +1332,14 @@ export const make = Effect.gen(function* () {
       // Eventless outbox cancellations also wait for the group's durable commit.
       if (cancelledEffectIds.length > 0) yield* outbox.signalCancellations(cancelledEffectIds);
     }
-    const outboxReconciliation = yield* outbox.reconcileAfterProcessLoss.pipe(
-      Effect.mapError(
-        (cause) => new ProviderRuntimeRecoveryError({ operation: "drain-outbox", cause }),
-      ),
-    );
+    // A skipped thread's effects still say what its provider received, for the build that can read it.
+    const outboxReconciliation = yield* outbox
+      .reconcileAfterProcessLoss({ quarantinedThreadIds: unreadableThreadIds })
+      .pipe(
+        Effect.mapError(
+          (cause) => new ProviderRuntimeRecoveryError({ operation: "drain-outbox", cause }),
+        ),
+      );
     // Enqueue these resends after retiring process-bound effects so the drain cannot cancel them.
     if (resends.length > 0) {
       yield* eventSink

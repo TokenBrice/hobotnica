@@ -107,6 +107,9 @@ export function makeAcpSessionOperations(
     ...(canReportBackgroundWork
       ? { hasPendingBackgroundWork: sessionHasPendingBackgroundWork }
       : {}),
+    ...(flavor.backgroundTasksEndWithProcess === undefined
+      ? {}
+      : { backgroundTasksEndWithProcess: flavor.backgroundTasksEndWithProcess }),
     // Root-subscription probe: only T3's own trailing transcript reads. Replacement checks
     // (includeSubagents) keep the session-wide answer they used before this probe existed.
     hasPendingBackgroundWorkForThread: (providerThread, options) =>

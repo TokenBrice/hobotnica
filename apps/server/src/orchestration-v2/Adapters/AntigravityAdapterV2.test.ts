@@ -35,6 +35,8 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import { ChildProcessSpawner } from "effect/process";
 import * as TestClock from "effect/testing/TestClock";
@@ -65,6 +67,9 @@ import {
 } from "./AntigravityAdapterV2.ts";
 import { threadFixture } from "../testkit/OrchestrationBuilders.ts";
 import { layerNodePlatform } from "../../testUtils/layers.ts";
+import * as KeyedLock from "../../lib/KeyedLock.ts";
+import { makeSessionLifetime } from "../providerSession/sessionLifetime.ts";
+import type { LiveSessionEntry } from "../providerSession/sessionTypes.ts";
 
 const flavor = makeAntigravityAcpAdapterFlavor({
   instanceId: ProviderInstanceId.make("antigravity-test"),
@@ -1639,6 +1644,66 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
       );
       assert.equal(finished?.type === "turn_item.updated" && finished.turnItem.status, "completed");
       assert.lengthOf(offers, 1, "one wake is one run");
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  // The agent's reply to a finished daemon lives only in the agy process until its run starts.
+  it.effect("keeps the session past the four-hour idle cap while a wake waits for its run", () =>
+    Effect.gen(function* () {
+      const { session, command, offers, send, startTurn, throughTerminal } =
+        yield* openSessionWithRunningCommand({ IsDaemon: true, WaitMsBeforeAsync: 500 });
+      yield* startTurn(1, false);
+      yield* throughTerminal;
+      yield* send({ sessionUpdate: "tool_call_update", ...command, status: "completed" });
+      assert.lengthOf(offers, 1);
+
+      const checked = yield* Queue.unbounded<string>();
+      const runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime = {
+        ...session,
+        hasPendingBackgroundWork: session.hasPendingBackgroundWork!.pipe(
+          Effect.tap((pending) => Queue.offer(checked, pending ? "pending" : "idle")),
+        ),
+      };
+      const entry = {
+        runtime,
+        exposedRuntime: runtime,
+        scope: yield* Scope.make(),
+        attachedThreadIds: new Set(),
+        requestEventPermit: yield* Semaphore.make(1),
+        busyTurns: new Set(),
+        idleGeneration: 0,
+        idleFiber: null,
+        pinnedSinceMs: null,
+        idleThreadUnloads: new Map(),
+        mcpCredentialIdByThread: new Map(),
+        loadedProviderThreadKeyByThread: new Map(),
+      } as unknown as LiveSessionEntry;
+      const lifetime = makeSessionLifetime({
+        options: { idleTimeoutMs: 60 * 60_000 },
+        layerScope: yield* Effect.scope,
+        sessions: yield* Ref.make(new Map([[String(session.providerSessionId), entry]])),
+        threadAttachment: yield* KeyedLock.make<string>(),
+        credentials: {
+          isMcpCredentialReserved: () => false,
+          clearMcpSession: () => Effect.void,
+        },
+        subscribers: { failSubscribers: () => Effect.void },
+        records: {
+          readReleasedProviderThreads: () => Effect.succeed([]),
+          writeReleaseRecords: ({ reason }: { readonly reason: string }) =>
+            Queue.offer(checked, `released: ${reason}`),
+        },
+      } as unknown as Parameters<typeof makeSessionLifetime>[0]);
+      const idleCheckAfterAnHour = TestClock.adjust("1 hour").pipe(
+        Effect.andThen(Queue.take(checked)),
+      );
+
+      yield* lifetime.scheduleIdleRelease(session.providerSessionId);
+      const checks = yield* Effect.replicateEffect(idleCheckAfterAnHour, 6);
+      assert.deepEqual(
+        checks,
+        Array.from({ length: 6 }, () => "pending"),
+      );
     }).pipe(Effect.provide(layerSession)),
   );
 

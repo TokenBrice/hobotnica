@@ -203,7 +203,7 @@ it.effect("recovers an admitted continuation after another crash before provider
           IdAllocator.layer,
           Layer.mock(EffectOutbox.EffectOutboxV2)({
             get: () => Effect.succeedNone,
-            reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+            reconcileAfterProcessLoss: () => Effect.succeed({ requeued: 0, cancelled: 0 }),
           }),
         ),
       ),
@@ -321,7 +321,7 @@ it.effect.each([
             }),
             IdAllocator.layer,
             Layer.mock(EffectOutbox.EffectOutboxV2)({
-              reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+              reconcileAfterProcessLoss: () => Effect.succeed({ requeued: 0, cancelled: 0 }),
             }),
           ),
         ),
@@ -382,7 +382,7 @@ it.effect("lets a cut blocking delegate_task wake its parent like an async task"
           }),
           IdAllocator.layer,
           Layer.mock(EffectOutbox.EffectOutboxV2)({
-            reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+            reconcileAfterProcessLoss: () => Effect.succeed({ requeued: 0, cancelled: 0 }),
           }),
         ),
       ),
@@ -447,7 +447,7 @@ it.effect.each(["running", "waiting"])(
             IdAllocator.layer,
             Layer.mock(EffectOutbox.EffectOutboxV2)({
               listByCommandId: () => Effect.succeed([]),
-              reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+              reconcileAfterProcessLoss: () => Effect.succeed({ requeued: 0, cancelled: 0 }),
             }),
           ),
         ),
@@ -727,7 +727,7 @@ it.effect.each([
               IdAllocator.layer,
               Layer.mock(EffectOutbox.EffectOutboxV2)({
                 listByCommandId: () => Effect.succeed([]),
-                reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+                reconcileAfterProcessLoss: () => Effect.succeed({ requeued: 0, cancelled: 0 }),
               }),
             ),
           ),
@@ -886,7 +886,7 @@ it.effect("does not cancel or resume a run that completes while shutdown intent 
           }),
           IdAllocator.layer,
           Layer.mock(EffectOutbox.EffectOutboxV2)({
-            reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+            reconcileAfterProcessLoss: () => Effect.succeed({ requeued: 0, cancelled: 0 }),
           }),
         ),
       ),
@@ -1001,7 +1001,7 @@ it.effect.each([
               );
             },
             listByCommandId: () => Effect.succeed([]),
-            reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+            reconcileAfterProcessLoss: () => Effect.succeed({ requeued: 0, cancelled: 0 }),
           }),
         ),
       ),

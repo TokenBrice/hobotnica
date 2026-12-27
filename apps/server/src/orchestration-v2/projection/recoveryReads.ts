@@ -360,17 +360,22 @@ export const makeRecoveryReads = (ctx: Deps) => {
                   ) OR EXISTS (
                     SELECT 1 FROM orchestration_v2_projection_runs AS requested
                     JOIN orchestration_v2_projection_subagents AS task
-                      ON task.subagent_id = json_extract(requested.payload_json, '$.delegatedTaskId')
+                      ON task.subagent_id = CASE WHEN json_valid(requested.payload_json)
+                        THEN json_extract(requested.payload_json, '$.delegatedTaskId') END
                     WHERE requested.thread_id = child.thread_id
                       AND requested.status IN ('completed', 'interrupted', 'failed', 'cancelled', 'rolled_back')
                       AND task.child_thread_id = child.thread_id
-                      AND json_extract(task.payload_json, '$.origin') = 'app_owned'
-                      AND json_extract(task.payload_json, '$.result') IS NULL
+                      AND CASE WHEN json_valid(task.payload_json)
+                        THEN json_extract(task.payload_json, '$.origin') = 'app_owned'
+                          AND json_extract(task.payload_json, '$.result') IS NULL
+                        ELSE 0 END
                   ) OR (
                     -- The original task still waits for the latest unheld work.
                     (SELECT status FROM orchestration_v2_projection_runs
                      WHERE thread_id = child.thread_id
-                       AND NOT (status = 'queued' AND json_extract(payload_json, '$.queueHeld') IS 1)
+                       AND NOT (status = 'queued' AND CASE WHEN json_valid(payload_json)
+                         THEN json_extract(payload_json, '$.queueHeld') IS 1
+                         ELSE 0 END)
                      ORDER BY ordinal DESC LIMIT 1
                     ) IN ('completed', 'interrupted', 'failed', 'cancelled', 'rolled_back')
                     AND NOT EXISTS (
@@ -716,11 +721,12 @@ export const makeRecoveryReads = (ctx: Deps) => {
                         AND ended.status NOT IN (
                           'queued', 'preparing', 'starting', 'running', 'waiting', 'rolled_back'
                         )
-                        -- A run that never started (see neverStarted) owns no work.
-                        AND NOT (
-                          json_type(ended.payload_json, '$.startedAt') = 'null'
-                          AND json_type(ended.payload_json, '$.restartContinuationOfRunId') IS NULL
-                        )
+                        -- A run that never started (see neverStarted) owns no work. A
+                        -- malformed row is read, so its decode isolates this thread.
+                        AND NOT CASE WHEN json_valid(ended.payload_json)
+                          THEN json_type(ended.payload_json, '$.startedAt') = 'null'
+                            AND json_type(ended.payload_json, '$.restartContinuationOfRunId') IS NULL
+                          ELSE 0 END
                       ORDER BY ended.completed_at IS NULL DESC, ended.completed_at DESC,
                         ended.ordinal DESC
                       LIMIT 1
@@ -775,7 +781,8 @@ export const makeRecoveryReads = (ctx: Deps) => {
                       AND item.status IN ('pending', 'running', 'waiting')
                   )
                   OR node.node_id IN (
-                    SELECT json_extract(item.payload_json, '$.subagentId')
+                    SELECT CASE WHEN json_valid(item.payload_json)
+                      THEN json_extract(item.payload_json, '$.subagentId') END
                     FROM orchestration_v2_projection_turn_items AS item
                     WHERE item.thread_id = ${threadId} AND item.type = 'subagent'
                       AND item.status IN ('pending', 'running', 'waiting')
@@ -800,7 +807,8 @@ export const makeRecoveryReads = (ctx: Deps) => {
                       AND status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
                   )
                   OR subagent.subagent_id IN (
-                    SELECT json_extract(item.payload_json, '$.subagentId')
+                    SELECT CASE WHEN json_valid(item.payload_json)
+                      THEN json_extract(item.payload_json, '$.subagentId') END
                     FROM orchestration_v2_projection_turn_items AS item
                     WHERE item.thread_id = ${threadId} AND item.type = 'subagent'
                       AND item.status IN ('pending', 'running', 'waiting')
@@ -949,10 +957,12 @@ export const makeRecoveryReads = (ctx: Deps) => {
                   OR item.type IN ('command_execution', 'dynamic_tool', 'subagent')
                   OR (
                     item.type = 'user_input_request'
-                    AND json_extract(item.payload_json, '$.requestId') IN (
-                      SELECT runtime_request_id FROM orchestration_v2_projection_runtime_requests
-                      WHERE thread_id = ${threadId} AND status = 'pending' AND kind = 'user_input'
-                    )
+                    AND CASE WHEN json_valid(item.payload_json)
+                      THEN json_extract(item.payload_json, '$.requestId') IN (
+                        SELECT runtime_request_id FROM orchestration_v2_projection_runtime_requests
+                        WHERE thread_id = ${threadId} AND status = 'pending' AND kind = 'user_input'
+                      )
+                      ELSE 1 END
                   )
                   OR (
                     item.run_id IS NULL

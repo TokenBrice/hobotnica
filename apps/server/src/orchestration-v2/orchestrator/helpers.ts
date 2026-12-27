@@ -945,6 +945,8 @@ export const DELEGATED_CHILD_RUN_WINDOW = 20;
 export type DelegatedChildControls = ProjectionRecords<
   "runs" | "messages" | "subagents" | "providerThreads"
 > & {
+  /** Runs a result steer left unread still owes; its tasks read as delivered until it is reopened. */
+  readonly unreadResultRunIds?: ReadonlyArray<RunId>;
   /** Set when `runs` holds only what ran since this run, plus older unfinished and task runs. */
   readonly runsFloor?: OrchestrationV2Run | undefined;
 };

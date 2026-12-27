@@ -43,7 +43,7 @@ it.effect("cancels every process-bound effect a previous server process left beh
     });
     yield* enqueue("started", { type: "provider-turn.start", runId: RunId.make("run:started") });
 
-    assert.deepEqual(yield* outbox.reconcileAfterProcessLoss, { cancelled: 3, requeued: 0 });
+    assert.deepEqual(yield* outbox.reconcileAfterProcessLoss(), { cancelled: 3, requeued: 0 });
     for (const id of ["leased-response", "pending-stop", "started"]) {
       assert.equal(Option.getOrThrow(yield* outbox.get(id)).status, "cancelled", id);
     }
@@ -310,7 +310,7 @@ it.effect(
       // Queued starts outlive the process; ungated starts are retired as before.
       const ungated = yield* seat("ungated", "pooled", null);
       yield* queue("start-ungated", ungated);
-      yield* outbox.reconcileAfterProcessLoss;
+      yield* outbox.reconcileAfterProcessLoss();
       assert.equal(Option.getOrThrow(yield* outbox.get("start-s5")).status, "pending");
       assert.equal(Option.getOrThrow(yield* outbox.get("start-ungated")).status, "cancelled");
       yield* settleRun(seats[3]!.runId, "failed");

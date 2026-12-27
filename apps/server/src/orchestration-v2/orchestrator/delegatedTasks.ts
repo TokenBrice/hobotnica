@@ -176,6 +176,7 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
     taskTimeouts,
     threadDispatch,
     settleDelegatedCompletionTasks,
+    unreadResultRunIds,
     wakeGroupUpdate,
     wakeGroups,
     writeSystemEvents,
@@ -1869,8 +1870,13 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
   const readAllDelegatedChildControls = (childThreadId: ThreadId) =>
     projectionStore.getThreadRecords(
       childThreadId,
-      ["runs", "messages", "subagents", "providerThreads"],
-      { messageRoles: ["user"], delegatedTaskMessagesOnly: true },
+      ["runs", "messages", "subagents", "providerThreads", "turnItems"],
+      {
+        messageRoles: ["user"],
+        delegatedTaskMessagesOnly: true,
+        turnItemTypes: ["notification"],
+        turnItemStatuses: ["pending"],
+      },
     );
 
   const readDelegatedChildControls = Effect.fn("Orchestrator.readDelegatedChildControls")(
@@ -1889,19 +1895,26 @@ export const makeDelegatedTasks = (ctx: DelegatedTasksDeps) => {
         });
         return { ...read, messages: [...read.messages, ...messages] };
       });
+      const withUnreadResults = Effect.fnUntraced(function* <
+        A extends Parameters<typeof unreadResultRunIds>[1],
+      >(read: A) {
+        return { ...read, unreadResultRunIds: yield* unreadResultRunIds(childThreadId, read) };
+      });
       const controls: DelegatedChildControls = yield* withHeldMessages(
         yield* projectionStore.getDelegatedChildControls(childThreadId, {
           taskIds,
           windowSize: DELEGATED_CHILD_RUN_WINDOW,
         }),
-      );
+      ).pipe(Effect.flatMap(withUnreadResults));
       const progress = delegatedTaskProgress(controls);
       // The latest result may have ended before the runs read above; then read them all.
       if (
         controls.runsFloor !== undefined &&
         (progress.resultRun === undefined || !ranSince(progress.resultRun, controls.runsFloor))
       ) {
-        const all = yield* withHeldMessages(yield* readAllDelegatedChildControls(childThreadId));
+        const all = yield* withHeldMessages(
+          yield* readAllDelegatedChildControls(childThreadId),
+        ).pipe(Effect.flatMap(withUnreadResults));
         return { controls: all, progress: delegatedTaskProgress(all) };
       }
       return { controls, progress };

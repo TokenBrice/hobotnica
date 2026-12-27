@@ -68,7 +68,7 @@ it.effect("expires orphaned runtime requests before command readiness", () => {
         Layer.mock(EventSink.EventSinkV2)({ commitCommand: committed }),
         IdAllocator.layer,
         Layer.mock(EffectOutbox.EffectOutboxV2)({
-          reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+          reconcileAfterProcessLoss: () => Effect.succeed({ requeued: 0, cancelled: 0 }),
         }),
       ),
     ),
@@ -117,7 +117,7 @@ it.effect("preserves async questions across startup and shutdown", () => {
         Layer.mock(EventSink.EventSinkV2)({ commitCommand }),
         IdAllocator.layer,
         Layer.mock(EffectOutbox.EffectOutboxV2)({
-          reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+          reconcileAfterProcessLoss: () => Effect.succeed({ requeued: 0, cancelled: 0 }),
           cancelUnsettled: () => Effect.succeed([]),
           signalCancellations: () => Effect.void,
         }),
@@ -216,7 +216,7 @@ it.effect(
           }),
           IdAllocator.layer,
           Layer.mock(EffectOutbox.EffectOutboxV2)({
-            reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+            reconcileAfterProcessLoss: () => Effect.succeed({ requeued: 0, cancelled: 0 }),
           }),
         ),
       ),
@@ -295,7 +295,7 @@ it.effect("cancels a stale waiting run when no checkpoint capture can finish it"
         IdAllocator.layer,
         Layer.mock(EffectOutbox.EffectOutboxV2)({
           listByCommandId: () => Effect.succeed([]),
-          reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+          reconcileAfterProcessLoss: () => Effect.succeed({ requeued: 0, cancelled: 0 }),
         }),
       ),
     ),
@@ -404,7 +404,7 @@ it.effect(
           IdAllocator.layer,
           Layer.mock(EffectOutbox.EffectOutboxV2)({
             listByCommandId: () => Effect.succeed([]),
-            reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+            reconcileAfterProcessLoss: () => Effect.succeed({ requeued: 0, cancelled: 0 }),
           }),
         ),
       ),
@@ -649,7 +649,7 @@ it.effect.each([
                 ? ([1, 1, 1].map((attemptCount) => ({ attemptCount })) as never)
                 : [],
             ),
-          reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+          reconcileAfterProcessLoss: () => Effect.succeed({ requeued: 0, cancelled: 0 }),
         }),
       ),
     ),
@@ -814,7 +814,7 @@ it.effect(
           }),
           IdAllocator.layer,
           Layer.mock(EffectOutbox.EffectOutboxV2)({
-            reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+            reconcileAfterProcessLoss: () => Effect.succeed({ requeued: 0, cancelled: 0 }),
           }),
         ),
       ),
@@ -944,7 +944,7 @@ it.effect("cancels workflow members and child roots without run ids after restar
         }),
         IdAllocator.layer,
         Layer.mock(EffectOutbox.EffectOutboxV2)({
-          reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+          reconcileAfterProcessLoss: () => Effect.succeed({ requeued: 0, cancelled: 0 }),
         }),
       ),
     ),
@@ -1107,7 +1107,7 @@ it.effect(
           IdAllocator.layer,
           Layer.mock(EffectOutbox.EffectOutboxV2)({
             listByCommandId: () => Effect.succeed([]),
-            reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+            reconcileAfterProcessLoss: () => Effect.succeed({ requeued: 0, cancelled: 0 }),
           }),
         ),
       ),
@@ -1261,7 +1261,7 @@ it.effect(
           IdAllocator.layer,
           Layer.mock(EffectOutbox.EffectOutboxV2)({
             listByCommandId: () => Effect.succeed([]),
-            reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+            reconcileAfterProcessLoss: () => Effect.succeed({ requeued: 0, cancelled: 0 }),
           }),
         ),
       ),
@@ -1388,7 +1388,7 @@ it.effect(
           IdAllocator.layer,
           Layer.mock(EffectOutbox.EffectOutboxV2)({
             listByCommandId: () => Effect.succeed([]),
-            reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+            reconcileAfterProcessLoss: () => Effect.succeed({ requeued: 0, cancelled: 0 }),
           }),
         ),
       ),
@@ -1546,7 +1546,7 @@ it.effect("leaves delegated tasks to their own child threads after process loss"
         IdAllocator.layer,
         Layer.mock(EffectOutbox.EffectOutboxV2)({
           listByCommandId: () => Effect.succeed([]),
-          reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+          reconcileAfterProcessLoss: () => Effect.succeed({ requeued: 0, cancelled: 0 }),
         }),
       ),
     ),
@@ -1671,7 +1671,7 @@ it.effect.each(["starting", "running_unaccepted", "running_delivered"] as const)
           IdAllocator.layer,
           Layer.mock(EffectOutbox.EffectOutboxV2)({
             listByCommandId: () => Effect.succeed([]),
-            reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+            reconcileAfterProcessLoss: () => Effect.succeed({ requeued: 0, cancelled: 0 }),
           }),
         ),
       ),
@@ -1755,7 +1755,7 @@ it.effect("uses the thread provider for stale background work without provider t
         }),
         IdAllocator.layer,
         Layer.mock(EffectOutbox.EffectOutboxV2)({
-          reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+          reconcileAfterProcessLoss: () => Effect.succeed({ requeued: 0, cancelled: 0 }),
         }),
       ),
     ),

@@ -557,6 +557,8 @@ export const layer: Layer.Layer<
                   : input.event.status;
               if (
                 (item?.type !== "user_message" && item?.type !== "notification") ||
+                // A wake sent again reuses its item, which then belongs to the newer run.
+                item.runId !== input.event.runId ||
                 item.status === status ||
                 (item.status !== "pending" && item.status !== "completed")
               ) {

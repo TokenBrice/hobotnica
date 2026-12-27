@@ -112,8 +112,15 @@ default to one automatic continuation; 0 disables it; stored tasks and wave seat
   its pending notification item records that the provider has not read it. When the host run ends,
   live or across a restart, `reopenUnreadDelegatedSteers` moves what the wake carried to a new
   delivery and marks the item interrupted in the same commit. It skips results already acknowledged,
-  runs that Stop reached and closed cohorts, and recovery runs it before child results settle
-  ([`DelegatedCompletionDelivery.restart.test.ts`](../../apps/server/src/orchestration-v2/DelegatedCompletionDelivery.restart.test.ts)).
+  runs that Stop reached and closed cohorts, and recovery runs it before child results settle. A wake
+  accepted only after its host run ended stays the open delivery and is sent again. Until the unread
+  result is read, the thread's own result does not settle for its parent
+  ([`DelegatedCompletionDelivery.restart.test.ts`](../../apps/server/src/orchestration-v2/DelegatedCompletionDelivery.restart.test.ts),
+  [`SteeringCompletion.integration.test.ts`](../../apps/server/src/orchestration-v2/SteeringCompletion.integration.test.ts)).
+- **Unreadable threads keep their effects.** Startup recovery skips a thread whose rows this build
+  cannot decode. Its process-bound effects keep their status and claims, because a steer that was
+  never claimed is the evidence a later build needs to settle the run
+  ([`ProjectionRecovery.test.ts`](../../apps/server/src/orchestration-v2/ProjectionRecovery.test.ts)).
 
 ## Quota routing
 

@@ -451,8 +451,13 @@ export const makeControlReads = (ctx: Deps) => {
         Effect.gen(function* () {
           const records = yield* getThreadRecords(
             threadId,
-            ["messages", "subagents", "providerThreads"],
-            { messageRoles: ["user"], delegatedTaskMessagesOnly: true },
+            ["messages", "subagents", "providerThreads", "turnItems"],
+            {
+              messageRoles: ["user"],
+              delegatedTaskMessagesOnly: true,
+              turnItemTypes: ["notification"],
+              turnItemStatuses: ["pending"],
+            },
           );
           // Spells migration 84's order and predicate so the window walks that index.
           const windowRows = yield* sql<PayloadRow & { readonly completed_at: string | null }>`

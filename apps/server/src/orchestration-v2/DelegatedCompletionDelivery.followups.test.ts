@@ -2557,5 +2557,67 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
         );
       }),
     );
+
+    it.effect.each(["acknowledge", "dispose"] as const)(
+      "offers a result reopened behind an open wake when that wake's only task is taken by %s",
+      (resolution) =>
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+          const now = yield* DateTime.now;
+          const name = `reopened-behind-${resolution}`;
+          const threadId = ThreadId.make(`thread:${name}`);
+          const runId = RunId.make(`run:${name}`);
+          const reopenedTaskId = NodeId.make(`node:${name}-a`);
+          const takenTaskId = NodeId.make(`node:${name}-b`);
+          yield* seedParentWithTerminalTask({
+            threadId,
+            projectId: ProjectId.make(`project:${name}`),
+            runId,
+            rootNodeId: NodeId.make(`node:${name}-root`),
+            taskId: takenTaskId,
+            deliveryState: "claimed",
+            deliveryTaskIds: [takenTaskId],
+            siblingTasks: [{ id: reopenedTaskId, deliveryState: "pending" }],
+            completionWake: "always",
+            now,
+          });
+
+          const base = {
+            commandId: CommandId.make(`command:${name}`),
+            parentThreadId: threadId,
+            taskId: takenTaskId,
+          };
+          yield* orchestrator.dispatch(
+            resolution === "acknowledge"
+              ? {
+                  ...base,
+                  type: "delegated_task.completion-delivery.acknowledge",
+                  observedByRunId: runId,
+                }
+              : { ...base, type: "delegated_task.completion-delivery.dispose" },
+          );
+
+          const projection = yield* orchestrator.getThreadProjection(threadId);
+          const deliveryState = (taskId: NodeId) =>
+            projection.subagents.find((row) => row.id === taskId)?.completionDelivery?.state;
+          assert.equal(
+            deliveryState(takenTaskId),
+            resolution === "acknowledge" ? "acknowledged" : "disposed",
+          );
+          assert.equal(deliveryState(reopenedTaskId), "claimed");
+          const cohort = projection.runs.find((run) => run.id === runId)?.delegatedCompletion;
+          assert.equal(cohort?.nextGeneration, 3);
+          assert.equal(cohort?.delivery?.generation, 2);
+          assert.deepEqual(cohort?.delivery?.taskIds, [reopenedTaskId]);
+          let wake = yield* requests.take;
+          while (wake.threadId !== threadId) wake = yield* requests.take;
+          assert.deepEqual(wake.delegatedCompletion, {
+            parentRunId: runId,
+            generation: 2,
+            messageId: cohort?.delivery?.messageId,
+          });
+        }),
+    );
   },
 );

@@ -996,7 +996,7 @@ it.effect(
       yield* Effect.gen(function* () {
         const outbox = yield* EffectOutbox.EffectOutboxV2;
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-        assert.deepEqual(yield* outbox.reconcileAfterProcessLoss, { requeued: 1, cancelled: 0 });
+        assert.deepEqual(yield* outbox.reconcileAfterProcessLoss(), { requeued: 1, cancelled: 0 });
         assert.equal(yield* worker.drain(), 1);
         assert.equal(Option.getOrThrow(yield* outbox.get(effectId)).status, "pending");
         yield* TestClock.adjust("200 millis");
@@ -1012,7 +1012,7 @@ it.effect(
         const outbox = yield* EffectOutbox.EffectOutboxV2;
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
         const orchestrator = yield* Orchestrator.OrchestratorV2;
-        assert.deepEqual(yield* outbox.reconcileAfterProcessLoss, { requeued: 1, cancelled: 0 });
+        assert.deepEqual(yield* outbox.reconcileAfterProcessLoss(), { requeued: 1, cancelled: 0 });
         yield* orchestrator.dispatch({
           ...settle,
           commandId: CommandId.make("settle-durable-repeat"),

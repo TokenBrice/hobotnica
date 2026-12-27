@@ -406,6 +406,8 @@ export function delegatedTaskProgress(projection: {
   readonly providerThreads: ReadonlyArray<
     Pick<OrchestrationV2ThreadProjection["providerThreads"][number], "pendingBackgroundTasks">
   >;
+  /** Runs still owed a result whose accepted wake the provider never read. */
+  readonly unreadResultRunIds?: ReadonlyArray<OrchestrationV2Run["id"]>;
 }) {
   const terminal = (status: string) =>
     ["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(status);
@@ -425,6 +427,7 @@ export function delegatedTaskProgress(projection: {
   );
   const awaitsUserRun = workRuns.some((run) => held(run) && userRunIds.has(run.id));
   const children =
+    (projection.unreadResultRunIds?.length ?? 0) > 0 ||
     projection.subagents.some(subagentHoldsCompletion) ||
     projection.providerThreads.some((thread) =>
       backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []),

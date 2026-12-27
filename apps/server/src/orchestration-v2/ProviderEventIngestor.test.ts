@@ -1469,6 +1469,20 @@ layer("ProviderEventIngestorV2", (it) => {
         "completed",
       );
 
+      // A resent wake reuses its item in a new run, so its first run's late report is stale.
+      yield* ingest({
+        type: "steer.updated",
+        driver: CODEX_DRIVER,
+        threadId: threadEvent.threadId,
+        runId: RunId.make("run:steer-read-earlier"),
+        messageId: noticeMessageId,
+        status: "pending",
+      });
+      assert.deepInclude(
+        yield* projectionStore.getTurnItem({ threadId: threadEvent.threadId, itemId: notice.id }),
+        { status: "completed", runId },
+      );
+
       // Only a delegated result stays owed after the provider drops it; a task's question does not.
       for (const [outcome, status] of [
         ["completed", "pending"],

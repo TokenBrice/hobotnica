@@ -101,6 +101,7 @@ export const makeDelegatedRecovery = Effect.fnUntraced(function* (ctx: Delegated
     startNextQueuedRun,
     taskTimeouts,
     threadDispatch,
+    unreadResultRunIds,
     wakeGroups,
     writeSystemEvents,
   } = ctx;
@@ -293,6 +294,9 @@ export const makeDelegatedRecovery = Effect.fnUntraced(function* (ctx: Delegated
                 }),
               ),
             );
+        } else {
+          // The steer's settlement sends its unread result again and then settles this child.
+          return;
         }
       }
       yield* updateDelegatedParentTask(threadId, run.id);
@@ -648,11 +652,27 @@ export const makeDelegatedRecovery = Effect.fnUntraced(function* (ctx: Delegated
   const delegatedTaskResultPending = Effect.fn("Orchestrator.delegatedTaskResultPending")(
     function* (childThreadId: ThreadId, taskId?: NodeId) {
       if (yield* hasOutstandingDelegationBarrier(childThreadId)) return true;
-      const child = yield* projectionStore.getThreadRecords(
+      const records = yield* projectionStore.getThreadRecords(
         childThreadId,
-        ["runs", "messages", "subagents", "providerThreads", "providerTurns", "attempts"],
-        { messageRoles: ["user"] },
+        [
+          "runs",
+          "messages",
+          "subagents",
+          "providerThreads",
+          "providerTurns",
+          "attempts",
+          "turnItems",
+        ],
+        {
+          messageRoles: ["user"],
+          turnItemTypes: ["notification"],
+          turnItemStatuses: ["pending"],
+        },
       );
+      const child = {
+        ...records,
+        unreadResultRunIds: yield* unreadResultRunIds(childThreadId, records),
+      };
       if (taskId !== undefined) {
         const runs = delegatedTaskRuns(child, taskId);
         const run = delegatedTaskResultRun(runs);
