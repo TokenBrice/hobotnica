@@ -632,6 +632,7 @@ export interface ClaudeOps {
     options?: { readonly forGoalCheck?: boolean } | undefined,
   ) => Effect.Effect<boolean>;
   readonly claudeProjectsDir: Effect.Effect<string>;
+  readonly recordedSteersAtStop: (nativeThreadId: string) => Effect.Effect<ReadonlyArray<string>>;
   readonly routedCatalogFor: (live: ClaudeLiveQueryContext) => Effect.Effect<ClaudeModelCatalog>;
   readonly applySelectionLive: (
     live: ClaudeLiveQueryContext,

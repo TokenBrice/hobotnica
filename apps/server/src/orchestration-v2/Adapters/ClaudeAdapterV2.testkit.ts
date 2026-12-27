@@ -1495,6 +1495,8 @@ export const makeWakeHarnessWithOptions = (options?: {
     beforeYield: Effect.Effect<boolean> | undefined,
   ) => Effect.Effect<void>;
   readonly routeModelCatalog?: ClaudeAdapterV2Options["routeModelCatalog"];
+  // Only the adapter reads through it.
+  readonly fileSystem?: FileSystem.FileSystem;
 }) =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
@@ -1555,7 +1557,7 @@ export const makeWakeHarnessWithOptions = (options?: {
       ...(options?.modelCatalog === undefined ? {} : { modelCatalog: options.modelCatalog }),
       environment: options?.environment ?? {},
       attachmentsDir,
-      fileSystem,
+      fileSystem: options?.fileSystem ?? fileSystem,
       path: yield* Path.Path,
       random: yield* SecureRandom.SecureRandom,
       idAllocator,

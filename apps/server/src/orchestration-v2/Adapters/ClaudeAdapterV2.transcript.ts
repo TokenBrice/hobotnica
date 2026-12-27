@@ -56,6 +56,28 @@ const decodeClaudeTranscriptLine = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ type: Schema.String })),
 );
 
+const decodeClaudeAbsorbedSteer = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      type: Schema.Literal("queue-operation"),
+      operation: Schema.Literal("remove"),
+      reason: Schema.Literal("absorbed_mid_turn"),
+      commandUuid: Schema.String,
+    }),
+  ),
+);
+
+/** Uuids of the steers Claude recorded as read into the running turn. */
+export const claudeAbsorbedSteerUuids = (lines: ReadonlyArray<string>): ReadonlyArray<string> =>
+  lines.flatMap((line) =>
+    line.includes("absorbed_mid_turn")
+      ? Option.match(decodeClaudeAbsorbedSteer(line), {
+          onNone: () => [],
+          onSome: (entry) => [entry.commandUuid],
+        })
+      : [],
+  );
+
 export const isClaudeConversationLine = (line: string): boolean =>
   Option.match(decodeClaudeTranscriptLine(line), {
     onNone: () => false,

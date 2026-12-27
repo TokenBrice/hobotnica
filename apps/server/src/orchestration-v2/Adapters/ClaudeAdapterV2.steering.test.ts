@@ -13,8 +13,11 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as TestClock from "effect/testing/TestClock";
 import { makeClaudeSteering } from "./ClaudeAdapterV2.turns.ts";
 import type { ClaudeSessionContext } from "./ClaudeAdapterV2.session.ts";
 import type { ActiveClaudeTurnContext } from "./ClaudeAdapterV2.types.ts";
@@ -23,6 +26,7 @@ import { BUNDLED_CLAUDE_MODEL_CATALOG } from "../../provider/ClaudeModelCatalog.
 import { provideAdapterTestServices } from "./adapterTestServices.testkit.ts";
 import {
   claudeSdkFrame,
+  encodeJsonString,
   lastProviderTurn,
   makeAssistantTextFrame,
   makeClaudeTestTurnInput,
@@ -299,5 +303,152 @@ describe("ClaudeAdapterV2 steers around a turn's end", () => {
       assert.equal(harness.offers(), 0);
       assert.deepEqual(harness.statuses, []);
     }),
+  );
+});
+
+const TRANSCRIPT_TAIL_BYTES = 2 * 1024 * 1024;
+
+// Where Claude keeps this session's transcript, in a config directory of its own.
+const makeSavedTranscript = Effect.gen(function* () {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const configDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "claude-steer-stop-" });
+  const projectDir = path.join(configDir, "projects", "-workspace");
+  yield* fileSystem.makeDirectory(projectDir, { recursive: true });
+  const file = path.join(projectDir, `${WAKE_NATIVE_SESSION}.jsonl`);
+  yield* fileSystem.writeFileString(file, "");
+  return {
+    environment: { CLAUDE_CONFIG_DIR: configDir },
+    file,
+    write: (content: string) => fileSystem.writeFileString(file, content),
+  };
+});
+
+const removedFromQueue = (commandUuid: string, reason: string) =>
+  encodeJsonString({ type: "queue-operation", operation: "remove", commandUuid, reason });
+
+describe("ClaudeAdapterV2 steers Claude read before Stop", () => {
+  // Stop can beat the SDK echo even though the next process resumes the steer.
+  it.effect.each([true, false])(
+    "only confirms steers with a complete record (tail starts on a line boundary: %s)",
+    (atBoundary) =>
+      Effect.gen(function* () {
+        const transcript = yield* makeSavedTranscript;
+        const { harness, steer, steerStatuses, interrupt } = yield* makeSteerableTurn({
+          environment: transcript.environment,
+          close: (messages) => Queue.shutdown(messages),
+        });
+        yield* harness.offerAndWait(
+          echoing(
+            makeAssistantTextFrame({ uuid: "reviewing", text: "Reviewing." }),
+            harness.promptUuid(0),
+          ),
+        );
+        yield* steer("recorded");
+        yield* steer("queued");
+        const absorbed = removedFromQueue(harness.promptUuid(1), "absorbed_mid_turn");
+        const cancelled = removedFromQueue(harness.promptUuid(2), "cancelled");
+        const tail = `${absorbed}\n${cancelled}\n`.padEnd(TRANSCRIPT_TAIL_BYTES);
+        // A one-byte indent puts the cut inside a line whose suffix still parses as JSON.
+        yield* transcript.write(`{"type":"user"}\n${atBoundary ? "" : " "}${tail}`);
+
+        yield* interrupt;
+        assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "interrupted");
+        assert.deepEqual(steerStatuses().slice(2), [
+          `recorded:${atBoundary ? "completed" : "cancelled"}`,
+          "queued:cancelled",
+        ]);
+        const notices = harness.events.flatMap((event) =>
+          event.type === "turn_item.updated" && event.turnItem.type === "system_notice"
+            ? [event.turnItem.message ?? ""]
+            : [],
+        );
+        assert.lengthOf(notices, atBoundary ? 1 : 2);
+        assert.include(notices.at(-1), "Steer queued");
+      }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+
+  it.effect("a stalled transcript open cannot block Stop", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const transcript = yield* makeSavedTranscript;
+      const entered = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const { harness, steer, steerStatuses, interrupt } = yield* makeSteerableTurn({
+        environment: transcript.environment,
+        close: (messages) => Queue.shutdown(messages),
+        fileSystem: {
+          ...fileSystem,
+          open: (path, options) =>
+            path === transcript.file
+              ? Deferred.succeed(entered, undefined).pipe(
+                  Effect.andThen(Deferred.await(release)),
+                  Effect.uninterruptible,
+                  Effect.andThen(fileSystem.open(path, options)),
+                )
+              : fileSystem.open(path, options),
+        },
+      });
+      yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined));
+      yield* steer("unread");
+      const stop = yield* interrupt.pipe(Effect.forkChild);
+      yield* Deferred.await(entered);
+      assert.lengthOf(harness.terminalEvents(), 0);
+      yield* TestClock.adjust("500 millis");
+      assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "interrupted");
+      yield* Fiber.join(stop);
+      assert.deepEqual(steerStatuses(), ["unread:pending", "unread:cancelled"]);
+    }).pipe(Effect.scoped, provideAdapterTestServices),
+  );
+
+  it.effect.each(["closed", "live"] as const)(
+    "confirms an absorbed steer when a retry-budget stop fails the turn (%s)",
+    (mode) =>
+      Effect.gen(function* () {
+        const transcript = yield* makeSavedTranscript;
+        const interruptSent = yield* Deferred.make<void>();
+        const { harness, steer, steerStatuses } = yield* makeSteerableTurn({
+          environment: transcript.environment,
+          interrupt: Deferred.succeed(interruptSent, undefined).pipe(Effect.asVoid),
+          ...(mode === "closed"
+            ? { close: (messages: Queue.Queue<SDKMessage>) => Queue.shutdown(messages) }
+            : {}),
+        });
+        yield* steer("recorded");
+        yield* steer("queued");
+        yield* transcript.write(
+          `${removedFromQueue(harness.promptUuid(1), "absorbed_mid_turn")}\n`,
+        );
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "system",
+            subtype: "api_retry",
+            attempt: 1,
+            max_retries: 10,
+            retry_delay_ms: 600,
+            error_status: 503,
+            error: "server_error",
+            uuid: "retry-before-stop",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        yield* TestClock.adjust("10 minutes");
+        yield* Deferred.await(interruptSent);
+        if (mode === "live") {
+          yield* Queue.offer(
+            harness.sdkMessages,
+            makeResultFrame({ uuid: "stopped-result", result: "" }),
+          );
+        }
+        const terminal = yield* Queue.take(harness.terminalReceipts);
+        assert.equal(terminal.status, "failed");
+        if (terminal.status !== "failed") return;
+        assert.equal(terminal.failure.code, "api_error_503");
+        // Nothing can read the other steer once the process exits, so it runs as the next turn.
+        assert.deepEqual(steerStatuses().slice(2), [
+          "recorded:completed",
+          ...(mode === "live" ? ["queued:cancelled"] : []),
+        ]);
+      }).pipe(Effect.scoped, provideAdapterTestServices),
   );
 });

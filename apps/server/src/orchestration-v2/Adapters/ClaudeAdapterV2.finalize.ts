@@ -533,6 +533,16 @@ export function makeClaudeTurnFinalization(ctx: ClaudeSessionContext) {
     if (input.status === "completed" && input.context.appContextOffered !== undefined) {
       deliveredAppContext.set(input.context.nativeThreadId, input.context.appContextOffered);
     }
+    // Stop can close the SDK stream after Claude read a steer into the conversation but before its
+    // result echoes the uuid. A resume keeps that input.
+    if (requested.status === "interrupted" && input.context.pendingSteers.size > 0) {
+      for (const uuid of yield* ctx.ops.recordedSteersAtStop(input.context.nativeThreadId)) {
+        const steer = input.context.pendingSteers.get(uuid);
+        if (steer === undefined) continue;
+        input.context.pendingSteers.delete(uuid);
+        yield* emitSteerStatus(input.context, steer.messageId, "completed");
+      }
+    }
     // A live Claude still runs a steer queued at a completed result, and Stop drops them unread
     // with a notice below. A steer whose process exited stays pending: nothing can read it now,
     // so the orchestrator sends it as the next turn.
