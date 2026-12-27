@@ -353,6 +353,7 @@ it.effect("a cancel waits for a prompt a steer released, not only the newest one
     const third = yield* runtime.prompt(text("Three")).pipe(Effect.forkChild);
     yield* reply(secondRequest.id!, { stopReason: "cancelled" });
     assert.equal((yield* Fiber.join(second)).stopReason, "cancelled");
+    yield* TestClock.adjust("1 second");
     assert.isUndefined(stop.pollUnsafe());
     assert.equal(yield* Queue.size(outgoing), 0, "the next prompt waits for the cancel");
 
@@ -395,6 +396,7 @@ it.effect("an interrupting cancel reaches the agent before the next prompt", () 
     const next = yield* runtime
       .prompt(text("Two"))
       .pipe(Effect.forkChild({ startImmediately: true }));
+    yield* TestClock.adjust("1 second");
     yield* Deferred.succeed(releaseCancel, undefined);
     yield* Fiber.join(stop);
     assert.equal((yield* Queue.take(peer.outgoing)).method, "session/cancel");

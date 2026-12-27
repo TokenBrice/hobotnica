@@ -188,6 +188,7 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
     deliveredAppContext,
     carryoverSubagents,
     stoppedRunQuarantine,
+    interruptedToolCallIds,
     providerThreadByNativeSessionId,
     runtimeCallbackPermit,
     runtimeCallbackGeneration,
@@ -417,6 +418,10 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
                   yield* ctx.cell.scheduleDeferredFinalize(context);
                 }
                 yield* options.testHooks?.afterPromptSettledWithBackgroundWork?.() ?? Effect.void;
+                return;
+              }
+              if (status === "cancelled") {
+                yield* ctx.ops.scheduleUnrequestedCancelFinalize(context);
                 return;
               }
               yield* ctx.ops.finalizeTurn(context, status);
@@ -723,6 +728,7 @@ export function makeAcpTurnControlOps(ctx: AcpSessionContext) {
       }
       yield* Ref.set(activeTurn, context);
       yield* Ref.set(stoppedRunQuarantine, false);
+      yield* Ref.set(interruptedToolCallIds, null);
       const runningTurn = ctx.ops.providerTurnPayload(context, "running", null);
       yield* ctx.ops.emitProviderEvent({
         type: "provider_turn.updated",

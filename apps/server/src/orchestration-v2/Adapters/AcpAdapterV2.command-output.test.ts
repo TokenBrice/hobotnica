@@ -446,6 +446,8 @@ describe("AcpAdapterV2 command output", () => {
       const acp = yield* openHarness({
         flavor: { extractSubagentUpdate: extractWorker },
         onPrompt: (agent) => emitUnstoredOutput(agent).pipe(Effect.andThen(outcome)),
+        onFinalizeScheduled: (delay) =>
+          TestClock.adjust(delay).pipe(Effect.forkDetach, Effect.asVoid),
       });
       yield* acp.awaitTerminal;
       assert.equal(acp.terminalStatus(), terminalStatus);

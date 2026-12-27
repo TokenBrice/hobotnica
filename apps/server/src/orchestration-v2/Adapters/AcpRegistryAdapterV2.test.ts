@@ -2204,6 +2204,11 @@ describe("AcpRegistryAdapterV2", () => {
         settings: yield* decodeAcpRegistryAdapterSettings(settings),
         environment: {},
         makeRuntime: (input) => makeRuntime(input).pipe(Effect.map(withV2ErrorStops)),
+        // A cancel nobody asked for waits out a grace for the agent's exit.
+        testHooks: {
+          onDeferredFinalizeScheduled: (delay) =>
+            TestClock.adjust(delay).pipe(Effect.forkDetach, Effect.asVoid),
+        },
       }).pipe(Effect.provide(layerInjectedRuntimeCatalog));
       let opened = 0;
       const open = (seat: string, sessionScope?: Scope.Scope) => {

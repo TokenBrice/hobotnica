@@ -51,6 +51,7 @@ import * as Duration from "effect/Duration";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
+import * as TestClock from "effect/testing/TestClock";
 import type * as EffectAcpProtocol from "effect-acp/protocol";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as TestProviderHost from "@hobotnica/provider-testing/TestProviderHost";
@@ -694,6 +695,9 @@ export const makeInstructionCompactionHarness = Effect.fnUntraced(function* (
   let sessionUpdate: Parameters<Runtime["handleSessionUpdate"]>[0] | undefined;
   let duringNextPreparation: Effect.Effect<void, EffectAcpErrors.AcpError> = Effect.void;
   let nextPromptStopReason: "cancelled" | "refusal" | "error" | undefined;
+  let duringNextPrompt: Effect.Effect<void, EffectAcpErrors.AcpError> = Effect.void;
+  let native: Runtime | undefined;
+  let exitsAfterCancelling = false;
   const prepare = Effect.suspend(() => {
     const during = duringNextPreparation;
     duringNextPreparation = Effect.void;
@@ -717,11 +721,17 @@ export const makeInstructionCompactionHarness = Effect.fnUntraced(function* (
           handleSessionUpdate: (next) =>
             Effect.sync(() => {
               sessionUpdate = next;
+              native = runtime;
             }).pipe(Effect.andThen(runtime.handleSessionUpdate(next))),
           // Make compaction during prompt completion deterministic at the adapter boundary.
           prompt: (payload, options) =>
             runtime.prompt(payload, options).pipe(
               Effect.tap(() => runtime.drainEvents),
+              Effect.tap(() => {
+                const during = duringNextPrompt;
+                duringNextPrompt = Effect.void;
+                return during;
+              }),
               // Grok's local cancel reports `cancelled` even when the agent never saw the prompt.
               Effect.map((result) => {
                 if (nextPromptStopReason === undefined) return result;
@@ -734,6 +744,14 @@ export const makeInstructionCompactionHarness = Effect.fnUntraced(function* (
       }),
     },
     selfInvocation,
+    testHooks: {
+      onDeferredFinalizeScheduled: (delay) =>
+        (exitsAfterCancelling ? native!.notify("_test/exit", {}) : TestClock.adjust(delay)).pipe(
+          Effect.orDie,
+          Effect.forkDetach,
+          Effect.asVoid,
+        ),
+    },
   });
   const { runtime, providerThread, runtimePolicy } = yield* openAcpTestSession(adapter, {
     threadId,
@@ -742,7 +760,14 @@ export const makeInstructionCompactionHarness = Effect.fnUntraced(function* (
   const now = yield* DateTime.now;
   let ordinal = 0;
   const sessionId = "mock-session-1";
+  let lastTurnEvents: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event> = [];
   return {
+    lastTurnEvents: () => lastTurnEvents,
+    /** The agent process ends right after it answers its next prompt `cancelled`. */
+    exitAfterNextCancel: Effect.sync(() => {
+      nextPromptStopReason = "cancelled";
+      exitsAfterCancelling = true;
+    }),
     runTurn: Effect.fnUntraced(function* (messageText: string, expectedStatus = "completed") {
       yield* runtime.startTurn(
         makeTurnInput({
@@ -755,11 +780,17 @@ export const makeInstructionCompactionHarness = Effect.fnUntraced(function* (
           messageText,
         }),
       );
-      const terminal = yield* runtime.events.pipe(
-        Stream.filter((event) => event.type === "turn.terminal"),
-        Stream.runHead,
+      lastTurnEvents = Array.from(
+        yield* runtime.events.pipe(
+          Stream.takeUntil((event) => event.type === "turn.terminal"),
+          Stream.runCollect,
+        ),
       );
-      assert.equal(Option.getOrThrow(terminal).status, expectedStatus);
+      const terminal = lastTurnEvents.at(-1);
+      assert.equal(
+        terminal?.type === "turn.terminal" ? terminal.status : undefined,
+        expectedStatus,
+      );
       while (true) {
         const event = yield* Queue.take(protocolEvents);
         if (event.direction === "outgoing" && rawProtocolMethod(event) === "session/prompt") {
@@ -774,6 +805,13 @@ export const makeInstructionCompactionHarness = Effect.fnUntraced(function* (
     reportNextPromptStopped: (stopReason: "cancelled" | "refusal" | "error") =>
       Effect.sync(() => {
         nextPromptStopReason = stopReason;
+      }),
+    sessionUpdateDuringNextPrompt: (update: EffectAcpSchema.SessionUpdate) =>
+      Effect.sync(() => {
+        duringNextPrompt = Effect.suspend(() => {
+          assert.isDefined(sessionUpdate);
+          return sessionUpdate({ sessionId, update });
+        });
       }),
     sessionUpdateDuringNextPreparation: (update: EffectAcpSchema.SessionUpdate) =>
       Effect.sync(() => {

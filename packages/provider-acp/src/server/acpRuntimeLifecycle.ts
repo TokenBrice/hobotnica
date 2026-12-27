@@ -44,6 +44,7 @@ export function makeAcpRuntimeLifecycleOps(ctx: AcpSessionContext) {
     continuationPermit,
     continuationGeneration,
     stoppedRunQuarantine,
+    interruptedToolCallIds,
     wakeBuffer,
     wakeReports,
     noWakeReports,
@@ -421,6 +422,7 @@ export function makeAcpRuntimeLifecycleOps(ctx: AcpSessionContext) {
       Effect.gen(function* () {
         yield* Ref.update(continuationGeneration, (value) => value + 1);
         yield* Ref.set(stoppedRunQuarantine, false);
+        yield* Ref.set(interruptedToolCallIds, null);
         yield* Ref.set(wakeBuffer, []);
         yield* Ref.set(wakeReports, noWakeReports);
         yield* Ref.set(continuationRequested, false);

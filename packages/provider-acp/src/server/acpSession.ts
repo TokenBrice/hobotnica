@@ -712,6 +712,7 @@ export interface AcpOps {
     options?: {
       readonly childTurnsContinue?: boolean;
       readonly threadDisposition?: "reusable" | "broken";
+      readonly keepsBackgroundWork?: boolean;
     },
   ) => Effect.Effect<void>;
   readonly activateSession: (
@@ -740,6 +741,7 @@ export interface AcpOps {
   >;
   readonly scheduleDeferredFinalize: (context: ActiveAcpTurn) => Effect.Effect<void>;
   readonly schedulePostSettleHoldExpiry: (context: ActiveAcpTurn) => Effect.Effect<void>;
+  readonly scheduleUnrequestedCancelFinalize: (context: ActiveAcpTurn) => Effect.Effect<void>;
   readonly watchPromptInactivity: (
     context: ActiveAcpTurn,
     generation: number,
@@ -931,6 +933,11 @@ function* allocateAcpSessionState(
   const continuationClosed = yield* Ref.make(false);
   // Quarantine stopped-run events so they cannot wake or attach to later runs.
   const stoppedRunQuarantine = yield* Ref.make(false);
+  // Tools of a turn that a steering restart ended; their late or repeated end must not wake the thread.
+  const interruptedToolCallIds = yield* Ref.make<{
+    readonly sessionId: string;
+    readonly ids: ReadonlySet<string>;
+  } | null>(null);
   // Native subagents can outlive interrupts; carry lineage forward to finish their original turn items.
   const carryoverSubagents = yield* Ref.make<AcpCarryoverSubagents | null>(null);
   const handledBackgroundTaskIdsInActiveTurn = yield* Ref.make<ReadonlySet<string>>(new Set());
@@ -1005,6 +1012,7 @@ function* allocateAcpSessionState(
     unreadToolCalls,
     nativeLogging,
     stoppedRunQuarantine,
+    interruptedToolCallIds,
     lastCapturedProposedPlan,
     snapshot,
     textEmissionPermit,

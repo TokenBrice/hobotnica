@@ -598,7 +598,9 @@ export function makeAcpSessionOperations(
                   (hardRestart || context.promptSettled || settledSoftInterrupt) &&
                   !context.finalized
                 ) {
-                  yield* ctx.ops.finalizeTurn(context, "interrupted");
+                  yield* ctx.ops.finalizeTurn(context, "interrupted", undefined, {
+                    keepsBackgroundWork: settledSoftInterrupt,
+                  });
                 }
                 if (hardRestart) {
                   const terminate = ctx.ops.terminateInterruptRuntime();

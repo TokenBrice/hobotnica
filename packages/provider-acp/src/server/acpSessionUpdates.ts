@@ -21,6 +21,7 @@ import {
   acpRootSessionUpdateIngestsOutput,
   acpCarryoverTerminalShouldClearContinuation,
   acpIsProviderContinuationMessage,
+  acpPostSettleContinuationOfferEvidence,
 } from "./acpPostSettle.ts";
 import type { AcpOps, AcpSessionContext } from "./acpSession.ts";
 
@@ -48,11 +49,40 @@ export function makeAcpSessionUpdateOps(ctx: AcpSessionContext) {
     midTurnUnreportedCompletedTaskIds,
     suppressPostSettleMonitorPrompt,
     stoppedRunQuarantine,
+    interruptedToolCallIds,
     carryoverSubagents,
     activeSessionId,
     continuationRequested,
     advertisedCommandNames,
   } = ctx.state;
+
+  const suppressInterruptedToolWake = Effect.fnUntraced(function* (
+    notification: EffectAcpSchema.SessionNotification,
+  ) {
+    const update = notification.update;
+    if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") {
+      return false;
+    }
+    const tracked = yield* Ref.get(interruptedToolCallIds);
+    if (
+      tracked === null ||
+      tracked.sessionId !== notification.sessionId ||
+      !tracked.ids.has(update.toolCallId)
+    ) {
+      return false;
+    }
+    // An unfinished tool_call reuses the id for a new tool, whose completion may wake.
+    if (
+      update.sessionUpdate === "tool_call" &&
+      !acpPostSettleContinuationOfferEvidence(notification, flavor)
+    ) {
+      const ids = new Set(tracked.ids);
+      ids.delete(update.toolCallId);
+      yield* Ref.set(interruptedToolCallIds, { ...tracked, ids });
+      return false;
+    }
+    return true;
+  });
 
   const handleSessionUpdate = Effect.fnUntraced(function* (
     notification: EffectAcpSchema.SessionNotification,
@@ -147,6 +177,7 @@ export function makeAcpSessionUpdateOps(ctx: AcpSessionContext) {
       if (yield* Ref.get(stoppedRunQuarantine)) {
         return;
       }
+      if (yield* suppressInterruptedToolWake(notification)) return;
       const bufferOutcome = yield* ctx.ops.bufferPostSettleWake(notification);
       // Completed roots retain subscribers and can project terminals now; interrupted roots may lack runId ownership.
       const carryover = yield* Ref.get(carryoverSubagents);

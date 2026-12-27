@@ -120,13 +120,14 @@ export function makeAcpRuntimeTerminationOps(ctx: AcpSessionContext) {
             return;
           }
           // A turn held open for background work gets no more updates, and may never end by itself.
-          if (held !== null && !held.finalized) yield* ctx.ops.flushToolOutput(held);
+          if (held === null || held.finalized) return;
+          yield* ctx.ops.flushToolOutput(held);
+          if (!held.promptSettled) return;
+          const cancelledUnrequested =
+            held.promptSettledStatus === "cancelled" && !held.interrupted;
           if (
-            flavor.toolOutlivesPrompt === undefined ||
-            held === null ||
-            !held.promptSettled ||
-            held.finalized ||
-            !ctx.ops.hasDeferredBackgroundWork(held)
+            !cancelledUnrequested &&
+            (flavor.toolOutlivesPrompt === undefined || !ctx.ops.hasDeferredBackgroundWork(held))
           )
             return;
           for (const tool of held.tools.values()) {

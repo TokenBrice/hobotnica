@@ -1176,6 +1176,89 @@ describe("AcpAdapterV2", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("does not wake for the late end of tools a steering restart cancelled", () =>
+    Effect.gen(function* () {
+      type Runtime = AcpSessionRuntime.AcpSessionRuntime["Service"];
+      const instanceId = ProviderInstanceId.make("acp-test");
+      const cancelled = yield* Deferred.make<void>();
+      const toolsStarted = yield* Deferred.make<void>();
+      const offers = yield* Queue.unbounded<string>();
+      let sessionUpdate: Parameters<Runtime["handleSessionUpdate"]>[0] | undefined;
+      const tool = (
+        sessionUpdateType: "tool_call" | "tool_call_update",
+        toolCallId: string,
+        status: "in_progress" | "completed" | "failed",
+      ) =>
+        Effect.suspend(() =>
+          sessionUpdate!({
+            sessionId: "mock-session-1",
+            update: { sessionUpdate: sessionUpdateType, toolCallId, title: toolCallId, status },
+          }),
+        );
+      const adapter = yield* makeAcpAdapterV2({
+        instanceId,
+        flavor: {
+          driver: ACP_TEST_DRIVER,
+          capabilities: AcpProviderCapabilitiesV2,
+          enablePostSettleContinuation: true,
+          makeRuntime: makeMockRuntime({
+            childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
+            mockAgentPath: yield* bundledMockAgentPath,
+            wrapRuntime: (runtime) => ({
+              ...runtime,
+              handleSessionUpdate: (next) =>
+                Effect.sync(() => {
+                  sessionUpdate = next;
+                }).pipe(Effect.andThen(runtime.handleSessionUpdate(next))),
+              cancel: Deferred.succeed(cancelled, undefined).pipe(Effect.asVoid),
+              prompt: (_payload, promptOptions) =>
+                Effect.gen(function* () {
+                  if (promptOptions?.dispatched) {
+                    yield* Deferred.succeed(promptOptions.dispatched, undefined);
+                  }
+                  yield* tool("tool_call", "sched-1", "in_progress");
+                  yield* tool("tool_call", "sched-2", "in_progress");
+                  yield* Deferred.succeed(toolsStarted, undefined);
+                  yield* Deferred.await(cancelled);
+                  // An agent can end a cancelled command before its prompt returns, then again after.
+                  yield* tool("tool_call_update", "sched-2", "failed");
+                  return { stopReason: "cancelled" as const };
+                }),
+            }),
+          }),
+        },
+        selfInvocation: yield* resolveSelfInvocation(),
+        continuationRequests: {
+          offer: (request) => Queue.offer(offers, String(request.threadId)).pipe(Effect.asVoid),
+        },
+      });
+      const threadId = ThreadId.make("thread-acp-steering-restart-late-tools");
+      const { runtime, providerThread, runtimePolicy } = yield* openAcpTestSession(adapter, {
+        threadId,
+        providerSessionId: ProviderSessionId.make("provider-session-acp-steering-restart"),
+      });
+      const now = yield* DateTime.now;
+      yield* runtime.startTurn(
+        makeTurnInput({ threadId, providerThread, instanceId, runtimePolicy, now }),
+      );
+      yield* Deferred.await(toolsStarted);
+      const providerTurnId = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
+        driver: ACP_TEST_DRIVER,
+        nativeTurnId: acpScopedNativeId(instanceId, "mock-session-1:turn:1"),
+      });
+      yield* runtime.interruptTurn({ providerThread, providerTurnId });
+
+      yield* tool("tool_call_update", "sched-1", "completed");
+      yield* tool("tool_call_update", "sched-2", "failed");
+      assert.equal(yield* Queue.size(offers), 0, "cancelled tools must not wake the thread");
+
+      // A new tool reusing an id still wakes when it completes.
+      yield* tool("tool_call", "sched-1", "in_progress");
+      yield* tool("tool_call_update", "sched-1", "completed");
+      assert.equal(yield* Queue.size(offers), 1);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.live("direct Stop quarantine drops late background task mutations from the stopped run", () =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;

@@ -45,7 +45,41 @@ import {
 describe("AcpAdapterV2", () => {
   useBundledAcpAgents();
 
-  it.live.each(["cancelled", "refusal", "error"] as const)(
+  it.effect.each([
+    { ending: "stays alive", agentExits: false },
+    { ending: "exits", agentExits: true },
+  ])("settles a prompt the agent cancels when nobody stopped it (agent $ending)", (testCase) =>
+    Effect.gen(function* () {
+      const harness = yield* makeInstructionCompactionHarness({});
+      yield* harness.sessionUpdateDuringNextPrompt({
+        sessionUpdate: "tool_call",
+        toolCallId: "orphaned-tool",
+        title: "sleep 300",
+        kind: "execute",
+        status: "in_progress",
+      });
+      yield* testCase.agentExits
+        ? harness.exitAfterNextCancel
+        : harness.reportNextPromptStopped("cancelled");
+      yield* harness.runTurn("Start a long command.", testCase.agentExits ? "failed" : "cancelled");
+      const events = harness.lastTurnEvents();
+      const terminal = events.at(-1);
+      assert.equal(
+        terminal?.type === "turn.terminal" ? terminal.failure?.class : undefined,
+        testCase.agentExits ? "transport_error" : undefined,
+      );
+      const statuses = events.flatMap((event) =>
+        event.type === "turn_item.updated" &&
+        event.turnItem.nativeItemRef?.nativeId.endsWith("orphaned-tool")
+          ? [event.turnItem.status]
+          : [],
+      );
+      assert.equal(statuses[0], "running");
+      assert.equal(statuses.at(-1), testCase.agentExits ? "failed" : "interrupted");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect.each(["cancelled", "refusal", "error"] as const)(
     "reinjects ACP instructions after protocol compaction, during reinjection, prompt preparation, or while idle (%s)",
     (stopReason) =>
       Effect.gen(function* () {

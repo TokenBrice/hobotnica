@@ -33,6 +33,9 @@ const ACP_DEFERRED_FINALIZE_DEBOUNCE: Duration.Input = "3000 millis";
 // A model can stay silent this long before the first token of a reply the agent started itself.
 const ACP_OPEN_REPLY_QUIET_LIMIT: Duration.Input = "2 minutes";
 
+// An agent shutting down can answer its prompt `cancelled` just before its process exits.
+const ACP_UNREQUESTED_CANCEL_EXIT_GRACE: Duration.Input = "3 seconds";
+
 export function makeAcpTurnFinalizeOps(ctx: AcpSessionContext) {
   const { input } = ctx;
   const { driver, flavor, mcpSessions, idAllocator } = ctx.adapter;
@@ -40,6 +43,7 @@ export function makeAcpTurnFinalizeOps(ctx: AcpSessionContext) {
     continuationPermit,
     continuationGeneration,
     stoppedRunQuarantine,
+    interruptedToolCallIds,
     wakeBuffer,
     wakeReports,
     noWakeReports,
@@ -140,6 +144,7 @@ export function makeAcpTurnFinalizeOps(ctx: AcpSessionContext) {
       Effect.gen(function* () {
         yield* Ref.update(continuationGeneration, (value) => value + 1);
         yield* Ref.set(stoppedRunQuarantine, true);
+        yield* Ref.set(interruptedToolCallIds, null);
         yield* Ref.set(wakeBuffer, []);
         yield* Ref.set(wakeReports, noWakeReports);
         yield* Ref.set(continuationRequested, false);
@@ -201,6 +206,7 @@ export function makeAcpTurnFinalizeOps(ctx: AcpSessionContext) {
     options?: {
       readonly childTurnsContinue?: boolean;
       readonly threadDisposition?: "reusable" | "broken";
+      readonly keepsBackgroundWork?: boolean;
     },
   ): Effect.fn.Return<void> {
     if (context.finalized) return;
@@ -231,10 +237,25 @@ export function makeAcpTurnFinalizeOps(ctx: AcpSessionContext) {
     }
     if (settledStatus === "completed") {
       yield* terminalizeOpenForegroundTools(context);
-    } else if (settledStatus === "interrupted") {
+    } else if (settledStatus === "interrupted" || settledStatus === "cancelled") {
+      // Nothing owns a cancelled turn's open tools afterwards, not even the agent's exit.
       yield* terminalizeOpenRunOwnedItems(context, {
         terminalizeSubagents: directStopQuarantine,
       });
+      if (
+        context.interrupted &&
+        !directStopQuarantine &&
+        options?.keepsBackgroundWork !== true &&
+        ctx.cell.postSettleContinuationEnabled &&
+        ctx.cell.rootForegroundWork === undefined
+      ) {
+        // Ended tools count too: an agent can report the same end before and after its prompt returns.
+        const ids = new Set<string>();
+        for (const tool of context.tools.values()) {
+          if (ctx.ops.extractSubagentUpdate(tool) === undefined) ids.add(tool.toolCallId);
+        }
+        yield* Ref.set(interruptedToolCallIds, { sessionId: context.nativeThreadId, ids });
+      }
     }
     // A failed turn's commands, and ones that outlive the turn, get no later update here.
     yield* ctx.ops.flushToolOutput(context);
@@ -507,8 +528,38 @@ export function makeAcpDeferredFinalizeOps(ctx: AcpSessionContext) {
       }).pipe(Effect.forkIn(sessionScope), Effect.asVoid);
     },
   );
-  return { scheduleDeferredFinalize, schedulePostSettleHoldExpiry } satisfies Pick<
+
+  /** Nobody stopped this turn. If the agent exits within the grace, its exit fails the turn. */
+  const scheduleUnrequestedCancelFinalize = Effect.fn(
+    "AcpAdapterV2.scheduleUnrequestedCancelFinalize",
+  )(function* (context: ActiveAcpTurn) {
+    context.promptSettled = true;
+    context.promptSettledStatus = "cancelled";
+    const generation = context.backgroundFinalizeGeneration;
+    yield* Effect.sleep(ACP_UNREQUESTED_CANCEL_EXIT_GRACE).pipe(
+      Effect.andThen(
+        finalizeBetweenCallbacks(
+          context,
+          Effect.sync(
+            () => !context.finalized && context.backgroundFinalizeGeneration === generation,
+          ),
+        ),
+      ),
+      Effect.forkIn(sessionScope),
+    );
+    yield* (
+      options.testHooks?.onDeferredFinalizeScheduled?.(ACP_UNREQUESTED_CANCEL_EXIT_GRACE) ??
+      Effect.void
+    );
+  });
+  return {
+    scheduleDeferredFinalize,
+    schedulePostSettleHoldExpiry,
+    scheduleUnrequestedCancelFinalize,
+  } satisfies Pick<
     AcpOps,
-    "scheduleDeferredFinalize" | "schedulePostSettleHoldExpiry"
+    | "scheduleDeferredFinalize"
+    | "schedulePostSettleHoldExpiry"
+    | "scheduleUnrequestedCancelFinalize"
   >;
 }
