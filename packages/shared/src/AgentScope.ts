@@ -58,7 +58,9 @@ export const AgentScopeThreadId = Context.Reference<string | undefined>(
   { defaultValue: () => undefined },
 );
 
-export const AGENT_OOM_SCORE_ADJ = 800;
+// Stay close to the user manager's default (200) so a large detached job can
+// still be selected before the agent that launched it.
+export const AGENT_OOM_SCORE_ADJ = 300;
 
 export const RAISE_OOM_SCORE_LINE = `{ echo ${AGENT_OOM_SCORE_ADJ} >/proc/self/oom_score_adj; } 2>/dev/null`;
 

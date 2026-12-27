@@ -7,11 +7,14 @@ import { assert, describe, expect, it } from "@effect/vitest";
 import { AgentScope } from "@hobotnica/shared/AgentScope";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { symlinksSupported } from "@hobotnica/shared/testing/symlinks";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { TestClock } from "effect/testing";
 import { vi } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
@@ -32,6 +35,7 @@ const running: ScopeState = {
   loadState: "loaded",
   activeState: "active",
   result: "success",
+  oomPolicy: "stop",
   oomKills: 0,
   populated: true,
 };
@@ -50,6 +54,7 @@ describe("classifyScope", () => {
 interface FakeUnit {
   activeState: string;
   result: string;
+  oomPolicy?: string;
   controlGroup?: string;
 }
 
@@ -66,6 +71,7 @@ const withFakeSystemd = <A, E>(
   {
     oomPolicy = true,
     stopFails = false,
+    stopTimesOut = false,
     leftovers = false,
     liveOwner = false,
     noBinSh = false,
@@ -73,6 +79,7 @@ const withFakeSystemd = <A, E>(
   }: {
     readonly oomPolicy?: boolean;
     readonly stopFails?: boolean;
+    readonly stopTimesOut?: boolean;
     readonly leftovers?: boolean;
     readonly liveOwner?: boolean;
     readonly noBinSh?: boolean;
@@ -99,13 +106,21 @@ const withFakeSystemd = <A, E>(
       stderrInvalidUtf8: false,
     });
     const runner = ProcessRunner.ProcessRunner.of({
-      run: ({ args }) =>
-        Effect.sync(() => {
+      run: ({ command, args, timeout }) =>
+        Effect.gen(function* () {
           calls.push(args);
           if (!oomPolicy && args.some((arg) => arg.startsWith("--property=OOMPolicy="))) {
             return output("", 1);
           }
           const [, verb, unit = ""] = args;
+          if (stopTimesOut && verb === "stop") {
+            expect(timeout).toBe("2 seconds");
+            return yield* new ProcessRunner.ProcessTimeoutError({
+              command,
+              argumentCount: args.length,
+              timeoutMs: 2000,
+            });
+          }
           if (failingVerbs.has(verb!)) return output("", 1);
           if (stopFails && verb === "stop") {
             return {
@@ -121,6 +136,9 @@ const withFakeSystemd = <A, E>(
             state === undefined
               ? "LoadState=not-found\nActiveState=inactive\nResult=success\n"
               : `LoadState=loaded\nActiveState=${state.activeState}\nResult=${state.result}\n` +
+                  (args[3]?.includes("OOMPolicy")
+                    ? `OOMPolicy=${state.oomPolicy ?? "stop"}\n`
+                    : "") +
                   `ControlGroup=${state.controlGroup ?? ""}\n`,
           );
         }),
@@ -200,7 +218,7 @@ const launchCodex = (
   makeCodexAppServerSpawnCommand({ command: "agent", args: ["app-server"], threadId, env }).pipe(
     Effect.provideService(AgentScope, scope),
     Effect.provideService(HostProcess.Platform, "linux"),
-    Effect.map((command) => {
+    Effect.map(({ command }) => {
       assert(ChildProcess.isStandardCommand(command));
       return command;
     }),
@@ -375,7 +393,8 @@ describe("AgentScope service", () => {
   it.effect("caps agent memory and yields CPU, disk, and tasks to the server", () =>
     withFakeSystemd(({ scope, calls }) =>
       Effect.gen(function* () {
-        yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
+        const agent = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
+        expect(agent.args[1]).toContain("echo 300 >/proc/self/oom_score_adj");
         const setProperties = calls.filter(([, verb]) => verb === "set-property");
         expect(setProperties).toEqual([
           [
@@ -470,6 +489,68 @@ describe("AgentScope service", () => {
     }),
   );
 
+  it.effect("stops only this server's outstanding scopes on clean shutdown", () =>
+    Effect.gen(function* () {
+      const { calls, retired, agent, codex } = yield* withFakeSystemd(
+        ({ scope, calls, units, cgroupRoot }) =>
+          Effect.gen(function* () {
+            const retired = unitOf(yield* scope.wrap({ command: "agent", args: [], name: "t" }));
+            exitedAgent(units, cgroupRoot, retired, { populated: true, oomKills: 0 });
+            yield* scope.stop(retired);
+            yield* TestClock.adjust("15 seconds");
+            const agent = unitOf(yield* scope.wrap({ command: "agent", args: [], name: "t" }));
+            const codex = unitOf(yield* launchCodex(scope, "shared"));
+            exitedAgent(units, cgroupRoot, agent, { populated: true, oomKills: 0 });
+            yield* scope.stop(agent);
+            return { calls, retired, agent, codex };
+          }),
+        { leftovers: true, liveOwner: true },
+      );
+      expect(stopsOf(calls)).toEqual([
+        ["--user", "stop", "--no-block", retired],
+        ["--user", "stop", "--no-block", agent],
+        ["--user", "stop", agent, codex],
+      ]);
+      expect(calls.some(([, verb]) => verb === "kill")).toBe(false);
+    }),
+  );
+
+  it.effect("escalates a timed-out stop on interruption without killing surviving terminals", () =>
+    Effect.gen(function* () {
+      const running = yield* Deferred.make<{
+        readonly unit: string;
+        readonly calls: ReadonlyArray<ReadonlyArray<string>>;
+      }>();
+      const server = withFakeSystemd(
+        ({ scope, calls }) =>
+          Effect.gen(function* () {
+            const agent = yield* scope.wrap({
+              command: "agent",
+              args: [],
+              name: "t",
+              threadId: "a",
+            });
+            yield* scope.wrap({
+              command: "agent",
+              args: [],
+              name: "terminal",
+              survivesRestart: true,
+            });
+            yield* Deferred.succeed(running, { unit: unitOf(agent), calls });
+            return yield* Effect.never;
+          }),
+        { stopTimesOut: true },
+      );
+      const fiber = yield* Effect.forkChild(server);
+      const { unit, calls } = yield* Deferred.await(running);
+      yield* Fiber.interrupt(fiber);
+      expect(calls.slice(-2)).toEqual([
+        ["--user", "stop", unit],
+        ["--user", "kill", "--signal=SIGKILL", unit],
+      ]);
+    }),
+  );
+
   it.effect("stops leftover processes only in an active agent scope", () =>
     withFakeSystemd(({ scope, units, calls, cgroupRoot }) =>
       Effect.gen(function* () {
@@ -530,6 +611,18 @@ describe("AgentScope service", () => {
           }),
         { oomPolicy },
       ),
+  );
+
+  it.effect("stops a shared Codex scope after a tool in it was OOM-killed", () =>
+    withFakeSystemd(({ scope, units, calls, cgroupRoot }) =>
+      Effect.gen(function* () {
+        const unit = unitOf(yield* launchCodex(scope, "a"));
+        exitedAgent(units, cgroupRoot, unit, { populated: true, oomKills: 1 });
+        units.get(unit)!.oomPolicy = "continue";
+        yield* scope.stop(unit);
+        expect(stopsOf(calls)).toEqual([["--user", "stop", "--no-block", unit]]);
+      }),
+    ),
   );
 
   it.effect("reports failed daemon cleanup without failing session teardown", () => {

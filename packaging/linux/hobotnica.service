@@ -23,6 +23,8 @@ Environment="HOBOTNICA_HYPRLAND_FOCUS=1"
 Environment="PATH=@EXTRA_PATH@:/usr/local/bin:/usr/bin:/bin"
 # An OOM-killed helper process must not stop the server and every running agent with it.
 OOMPolicy=continue
+OOMScoreAdjust=100
+CPUWeight=1000
 Restart=on-failure
 RestartSec=2
 TimeoutStopSec=15s

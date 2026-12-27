@@ -117,6 +117,10 @@ describe("Linux production cutover packaging", () => {
         expect(rendered).toContain('Environment="HOBOTNICA_HYPRLAND_FOCUS=1"');
         expect(rendered).toContain("UMask=0077");
         expect(rendered).toContain("NoNewPrivileges=yes");
+        expect(rendered).toMatch(/^OOMScoreAdjust=100$/m);
+        expect(rendered).toMatch(/^CPUWeight=1000$/m);
+        expect(rendered).toMatch(/^TimeoutStopSec=15s$/m);
+        expect(rendered).not.toMatch(/^(MemoryLow|IOWeight)=/m);
         expect(rendered).toContain("PartOf=graphical-session.target");
         expect(rendered).toContain("WantedBy=graphical-session.target");
         expect(rendered).not.toContain("WantedBy=default.target");

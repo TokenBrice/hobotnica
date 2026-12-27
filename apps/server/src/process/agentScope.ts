@@ -11,6 +11,7 @@ import {
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import { resolveCommandPath } from "@hobotnica/shared/shell";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -51,6 +52,7 @@ export interface ScopeState {
   readonly loadState: string;
   readonly activeState: string;
   readonly result: string;
+  readonly oomPolicy: string;
   readonly oomKills: number | undefined;
   readonly populated: boolean | undefined;
 }
@@ -92,6 +94,9 @@ function parseCgroupCounter(text: string, key: string): number | undefined {
 // systemd's default 90 s stop timeout would outlast our leftover-agent wait.
 // Delegation lets rootless containers (Podman, kind) manage their own cgroups.
 const SCOPE_OPTIONS = ["--property=TimeoutStopSec=10s", "--property=Delegate=yes"];
+const SHUTDOWN_STOP_GRACE = "2 seconds";
+// Keep asynchronous stops eligible for shutdown cleanup past the scope's 10s timeout.
+const STOPPED_UNIT_RETENTION = "15 seconds";
 const STOPPING_POLL_INTERVAL = "100 millis";
 const STOPPING_POLL_ATTEMPTS = 20;
 const CLEAR_FAILED_INTERVAL = "1 second";
@@ -258,7 +263,32 @@ export const make = Effect.gen(function* () {
 
   // Layer acquisition is the startup barrier: recovery must not terminalize or
   // continue old runs while a previous server's providers can still execute.
-  yield* systemd;
+  const found = yield* systemd;
+
+  // Another server sharing this home can have agents in the same slice.
+  const launchedUnits = new Set<string>();
+  const stopLaunchedAgents = Effect.fn("agentScope.stopLaunchedAgents")(function* (
+    systemctl: string,
+  ) {
+    if (launchedUnits.size === 0) return;
+    const units = [...launchedUnits];
+    const stopped = yield* runner
+      .run({
+        command: systemctl,
+        args: ["--user", "stop", ...units],
+        timeout: SHUTDOWN_STOP_GRACE,
+      })
+      .pipe(Effect.option);
+    if (stopped._tag === "Some") return;
+    yield* run(systemctl, ["--user", "kill", "--signal=SIGKILL", ...units]);
+  });
+  if (found !== undefined) {
+    // The finalizer is uninterruptible. Run the timed commands in their own fiber
+    // so the timeout works even when a quit signal interrupted the server.
+    yield* Effect.addFinalizer(() =>
+      stopLaunchedAgents(found.systemctl).pipe(Effect.forkDetach, Effect.flatMap(Fiber.await)),
+    );
+  }
 
   // `shared` scopes serve other threads too: tracked only for OOM diagnosis on old systemd.
   const scopeByThread = new Map<string, { unit: string; oomKilled: boolean; shared: boolean }>();
@@ -268,7 +298,7 @@ export const make = Effect.gen(function* () {
       "--user",
       "show",
       unit,
-      "--property=LoadState,ActiveState,Result,ControlGroup",
+      "--property=LoadState,ActiveState,Result,OOMPolicy,ControlGroup",
     ]);
     if (shown._tag === "None" || shown.value.code !== 0) return undefined;
     const values = parseKeyValues(shown.value.stdout);
@@ -280,6 +310,7 @@ export const make = Effect.gen(function* () {
       loadState: values.get("LoadState") ?? "",
       activeState: values.get("ActiveState") ?? "",
       result: values.get("Result") ?? "",
+      oomPolicy: values.get("OOMPolicy") ?? "",
       oomKills: parseCgroupCounter(memoryEvents, "oom_kill"),
       populated: populated === undefined ? undefined : populated === 1,
     } satisfies ScopeState;
@@ -366,25 +397,34 @@ export const make = Effect.gen(function* () {
     const scope = yield* systemd;
     if (scope === undefined) return;
     const state = yield* readScope(scope.systemctl, unit);
-    if (
-      state === undefined ||
-      state.loadState !== "loaded" ||
-      state.activeState !== "active" ||
-      state.result === "oom-kill" ||
-      state.populated === false
-    )
-      return;
+    if (state === undefined) return;
+    const active =
+      state.loadState === "loaded" &&
+      state.activeState === "active" &&
+      state.result !== "oom-kill" &&
+      state.populated !== false;
     // The kernel counts OOM kills before signaling the victim. Let OOMPolicy
     // record the result before a manual stop can overwrite it; an unreadable
-    // counter cannot rule out that race. Older managers need us to stop it.
-    if (scope.supportsOomPolicy && (state.oomKills === undefined || state.oomKills > 0)) return;
-    const stopped = yield* run(scope.systemctl, ["--user", "stop", "--no-block", unit]);
-    if (stopped._tag === "None" || stopped.value.code !== 0) {
-      yield* Effect.logWarning("Could not stop an exited agent's scope", {
-        unit,
-        exitCode: stopped._tag === "Some" ? stopped.value.code : undefined,
-      });
+    // counter cannot rule out that race. Continuing scopes keep past tool
+    // kills in the counter without recording an OOM result.
+    const pendingOom =
+      scope.supportsOomPolicy &&
+      state.oomPolicy !== "continue" &&
+      (state.oomKills === undefined || state.oomKills > 0);
+    if (active && !pendingOom) {
+      const stopped = yield* run(scope.systemctl, ["--user", "stop", "--no-block", unit]);
+      if (stopped._tag === "None" || stopped.value.code !== 0) {
+        yield* Effect.logWarning("Could not stop an exited agent's scope", {
+          unit,
+          exitCode: stopped._tag === "Some" ? stopped.value.code : undefined,
+        });
+        return;
+      }
     }
+    yield* Effect.sync(() => launchedUnits.delete(unit)).pipe(
+      Effect.delay(STOPPED_UNIT_RETENTION),
+      Effect.forkIn(layerScope),
+    );
   });
 
   const kill: AgentScopeShape["kill"] = Effect.fn("AgentScope.kill")(function* (threadId) {
@@ -443,6 +483,7 @@ export const make = Effect.gen(function* () {
       if (scope === undefined) return agentScopeCommand({ command: resolved, args, shell });
       yield* scope.applyMemoryLimits;
       const unit = `hobotnica-${name}-${NodeCrypto.randomUUID().slice(0, 8)}.scope`;
+      if (survivesRestart !== true) launchedUnits.add(unit);
       // A continuing shared scope cannot attribute a tool's OOM to one thread.
       // Clear the launch thread's previous scope instead.
       const continuing = shared === true && scope.supportsOomPolicy;

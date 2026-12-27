@@ -40,6 +40,7 @@ import * as PlatformError from "effect/PlatformError";
 import { TestClock } from "effect/testing";
 import { ChildProcessSpawner } from "effect/process";
 import * as Scope from "effect/Scope";
+import { AgentScope } from "@hobotnica/shared/AgentScope";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as ProviderEventLoggers from "@hobotnica/provider-core/server/ProviderEventLoggers";
 import * as IdAllocator from "@hobotnica/provider-core/server/IdAllocator";
@@ -3467,11 +3468,54 @@ describe("CodexAdapterV2 post-settle continuation", () => {
 });
 
 describe("CodexAdapterV2 app-server process", () => {
+  it.effect("reaps the shared scope once, after the app-server exits", () => {
+    const events: Array<string> = [];
+    const factoryLayer = layerAppServerClientFactoryWithSpawn(() => {
+      const child = spawnCodexTestChild(new NodeStream.PassThrough(), new NodeStream.PassThrough());
+      child.once("exit", () => events.push("exit"));
+      return child;
+    }).pipe(
+      Layer.provide(
+        Layer.succeed(ProviderEventLoggers.ProviderEventLoggers, {
+          native: undefined,
+          canonical: undefined,
+        }),
+      ),
+      Layer.provide(NodeServices.layer),
+    );
+    return Effect.gen(function* () {
+      const factory = yield* CodexAppServerClientFactory;
+      yield* Effect.scoped(
+        factory.open({
+          instanceId: CODEX_DEFAULT_INSTANCE_ID,
+          threadId: ThreadId.make("thread-codex-scope"),
+          providerSessionId: ProviderSessionId.make("session-codex-scope"),
+          runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+          settings: DEFAULT_CODEX_SETTINGS,
+          environment: {},
+        }),
+      );
+      assert.deepStrictEqual(events, ["exit", "hobotnica-codex-test.scope"]);
+    }).pipe(
+      Effect.provide(factoryLayer),
+      Effect.provideService(AgentScope, {
+        ...AgentScope.defaultValue(),
+        wrap: ({ command, args, shared }) =>
+          Effect.succeed({
+            command,
+            args,
+            unit: shared ? "hobotnica-codex-test.scope" : undefined,
+          }),
+        stop: (unit) => Effect.sync(() => void events.push(unit)),
+      }),
+    );
+  });
+
   it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     "stops an app-server that ignores SIGTERM within its kill deadline",
     () =>
       Effect.gen(function* () {
-        const command = yield* makeCodexAppServerSpawnCommand({
+        const { command } = yield* makeCodexAppServerSpawnCommand({
           command: "/bin/sh",
           args: ["-c", "trap '' TERM; echo ready; while :; do sleep 1; done"],
         });
