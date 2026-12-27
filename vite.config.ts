@@ -205,10 +205,35 @@ export default defineConfig({
       "hobotnica/namespace-node-imports": "error",
       "hobotnica/prefer-catch-tags": "error",
       "hobotnica/prefer-effect-fn": "error",
+      "hobotnica/prefer-redacted-config": "error",
       "hobotnica/require-centered-scroll-gutter": "error",
       "hobotnica/require-suppression-reason": "error",
     },
     overrides: [
+      {
+        files: [
+          "packages/**",
+          "scripts/**",
+          "apps/server/src/{persistence,provider,sourceControl}/**",
+        ],
+        rules: { "hobotnica/no-unbounded-retry": "error" },
+      },
+      {
+        files: [
+          "scripts/**",
+          "packages/{contracts,shared,provider-acp,provider-acp-registry}/**",
+          "apps/server/src/{orchestration-v2,persistence}/**",
+        ],
+        rules: { "hobotnica/require-error-cause": "error" },
+      },
+      {
+        files: ["**/*.{test,spec,testkit}.{ts,tsx}", "**/testkit/**/*.{ts,tsx}"],
+        excludeFiles: [
+          "apps/server/src/preview/ServerBrowser.test.ts",
+          "apps/server/src/preview/ServerBrowser.browser.test.ts",
+        ],
+        rules: { "hobotnica/no-mock-soup-in-tests": "error" },
+      },
       {
         files: [
           "**/*.{test,spec,testkit}.{ts,tsx}",

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - hashes inputs with node:crypto and sizes the budget with node:os.
+// @effect-diagnostics nodeBuiltinImport:off -- hashes inputs with node:crypto and sizes the budget with node:os.
 // Runs CI's fast checks for this branch's changes: format and lint of the
 // changed files, Knip's workspace check, typecheck of the affected
 // packages and their dependents, nearby tests, and desktop tests for desktop changes.
@@ -8,6 +8,8 @@
 //   vp run check:changed                  compare against the closest merge base with any remote main
 //   vp run check:changed <ref>            compare against the merge base with <ref>
 //   vp run check:changed --exact-base <ref>  compare against <ref> itself, as the pre-push hook does
+//   vp run check:changed --compact        show failures and the summary
+//   vp run check:changed --format         format changed files before checking
 //   vp run check:changed --concurrency 1  run the steps one at a time
 //   vp run check:changed --no-fail-fast   finish every step after one fails
 //   vp run check:changed --server-suite   also run CI's server shards, transfer and browser tests
@@ -57,6 +59,53 @@ export const defaultConcurrency = (cores: number, availableBytes: number) =>
 
 export type Outcome = "pass" | "FAIL" | "TIMEOUT" | "cancelled";
 
+// Matches ANSI CSI sequences so diagnostic detection works when FORCE_COLOR=1.
+const ANSI_ESCAPE = /\u001b\[[0-9;]*m/g;
+const PRIMARY_DIAGNOSTIC_LINE = /(?:^|\s)(?:FAIL\b|×\s|✕\s|✗\s|error\s+TS\d+:)/;
+const FALLBACK_DIAGNOSTIC_LINE =
+  /(?:^|\s)(?:Error:|AssertionError|SyntaxError|TypeError|ReferenceError|ERR_[A-Z0-9_]+|error:)/;
+
+export const compactStepOutput = (output: string, maxLines = 40): string => {
+  const raw = output.trimEnd().split(/\r?\n/);
+  let first = 0;
+  while (first < raw.length && raw[first]!.trim() === "") first += 1;
+  const lines = raw.slice(first);
+  if (lines.length <= maxLines) return lines.join("\n");
+  let firstDiag = -1;
+  for (let index = 0; index < lines.length; index++) {
+    const rawLine = lines[index]!;
+    const line = rawLine.includes("\u001b[") ? rawLine.replace(ANSI_ESCAPE, "") : rawLine;
+    if (PRIMARY_DIAGNOSTIC_LINE.test(line)) {
+      firstDiag = index;
+      break;
+    }
+    if (firstDiag < 0 && FALLBACK_DIAGNOSTIC_LINE.test(line)) firstDiag = index;
+  }
+  if (firstDiag >= 0) {
+    const start = Math.min(
+      Math.max(0, firstDiag - Math.min(2, maxLines - 1)),
+      lines.length - maxLines,
+    );
+    const end = Math.min(lines.length, start + maxLines);
+    const out: Array<string> = [];
+    if (start > 0) out.push(`... (${start} earlier lines omitted)`);
+    out.push(...lines.slice(start, end));
+    if (end < lines.length) {
+      out.push(
+        `... (${lines.length - end} more lines omitted. Rerun without --compact for full output.)`,
+      );
+    }
+    return out.join("\n");
+  }
+  const head = Math.floor(maxLines / 2);
+  const tail = maxLines - head;
+  return [
+    ...lines.slice(0, head),
+    `... (${lines.length - maxLines} lines omitted. Rerun without --compact for full output.)`,
+    ...lines.slice(lines.length - tail),
+  ].join("\n");
+};
+
 export interface Step<R> {
   readonly name: string;
   readonly run: Effect.Effect<{ readonly ok: boolean; readonly output: string }, never, R>;
@@ -78,6 +127,7 @@ export const runSteps = Effect.fn("checkChanged.runSteps")(function* <R>(
     readonly timeoutSeconds: number;
     readonly deadline?: number;
     readonly failFast?: boolean;
+    readonly compact?: boolean;
   },
 ) {
   const budget = yield* Semaphore.make(options.concurrency);
@@ -112,9 +162,11 @@ export const runSteps = Effect.fn("checkChanged.runSteps")(function* <R>(
                 ? `killed at the total timeout after ${seconds.toFixed(1)}s`
                 : "not started before the total timeout"
               : `killed after ${options.timeoutSeconds}s`;
-        yield* Console.log(`\n> vp ${step.name}  ${outcome}  ${time}`);
-        const output = Option.getOrUndefined(result)?.output.trimEnd();
-        if (output) yield* Console.log(output);
+        if (!options.compact || outcome !== "pass") {
+          yield* Console.log(`\n> vp ${step.name}  ${outcome}  ${time}`);
+          const output = Option.getOrUndefined(result)?.output.trimEnd();
+          if (output) yield* Console.log(options.compact ? compactStepOutput(output) : output);
+        }
         return { name: step.name, outcome, time };
       });
       const slots = Math.min(step.weight ?? 1, options.concurrency);
@@ -131,7 +183,7 @@ export const runSteps = Effect.fn("checkChanged.runSteps")(function* <R>(
           startedAt === undefined
             ? "not started after an earlier FAIL"
             : `killed after an earlier FAIL at ${seconds.toFixed(1)}s`;
-        yield* Console.log(`\n> vp ${step.name}  ${outcome}  ${time}`);
+        if (!options.compact) yield* Console.log(`\n> vp ${step.name}  ${outcome}  ${time}`);
         return { name: step.name, outcome, time };
       });
       const raced = options.failFast
@@ -597,6 +649,32 @@ const decodeListedTests = Schema.decodeEffect(
   Schema.fromJsonString(Schema.Array(Schema.Struct({ file: Schema.String }))),
 );
 
+// A deleted source may be below a directory that was replaced by a file.
+const missingPath = (error: PlatformError.PlatformError) => {
+  const { reason } = error;
+  const cause = reason.cause;
+  return (
+    reason._tag === "NotFound" ||
+    (reason._tag === "BadResource" &&
+      typeof cause === "object" &&
+      cause !== null &&
+      "code" in cause &&
+      cause.code === "ENOTDIR")
+  );
+};
+
+const presentFiles = (
+  fs: FileSystem.FileSystem,
+  inRoot: (file: string) => string,
+  files: ReadonlyArray<string>,
+) =>
+  Effect.filter(files, (file) =>
+    fs.stat(inRoot(file)).pipe(
+      Effect.map((info) => info.type === "File"),
+      Effect.catchIf(missingPath, () => Effect.succeed(false)),
+    ),
+  );
+
 export const planChecks = Effect.fn("checkChanged.planChecks")(function* <E>(
   root: string,
   files: ReadonlyArray<string>,
@@ -610,7 +688,7 @@ export const planChecks = Effect.fn("checkChanged.planChecks")(function* <E>(
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const inRoot = (file: string) => path.join(root, file);
-  const present = yield* Effect.filter(files, (file) => fs.exists(inRoot(file)));
+  const present = yield* presentFiles(fs, inRoot, files);
   const code = present.filter((file) => CODE.test(file));
   const { affected, outputs } = decide(files, packages, false);
 
@@ -625,7 +703,12 @@ export const planChecks = Effect.fn("checkChanged.planChecks")(function* <E>(
     for (const stem of stems) prefixes.add(`${stem}.`);
     prefixesByDirectory.set(dir, prefixes);
   };
-  for (const file of code) {
+  const presentSet = new Set(code);
+  // A removed source can still have siblings. A removed test should not select any.
+  const deletedSources = files.filter(
+    (file) => CODE.test(file) && !TEST.test(file) && !presentSet.has(file),
+  );
+  for (const file of [...code, ...deletedSources]) {
     const dir = posixPath(path.dirname(file));
     const stem = path.basename(file).replace(CODE, "");
     const dot = stem.indexOf(".");
@@ -638,7 +721,7 @@ export const planChecks = Effect.fn("checkChanged.planChecks")(function* <E>(
     const prefixes = [...registeredPrefixes];
     const entries = yield* fs
       .readDirectory(inRoot(dir))
-      .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed([])));
+      .pipe(Effect.catchIf(missingPath, () => Effect.succeed([])));
     for (const entry of entries) {
       if (TEST.test(entry) && prefixes.some((prefix) => entry.startsWith(prefix))) {
         tests.add(posixPath(path.join(dir, entry)));
@@ -871,6 +954,8 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   readonly totalTimeout: Option.Option<number>;
   readonly failFast: boolean;
   readonly serverSuite: boolean;
+  readonly compact: boolean;
+  readonly format: boolean;
 }) {
   const startedAt = yield* Clock.currentTimeMillis;
   const fs = yield* FileSystem.FileSystem;
@@ -908,8 +993,8 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const inventory = changeInventory(root, base);
   // Plan and key the run from one listing, so a file created between two listings is never
   // checked without being keyed, or keyed without being checked.
-  const listed = yield* inventory.pipe(bounded("listing changes"));
-  const files = listed.files;
+  let listed = yield* inventory.pipe(bounded("listing changes"));
+  const { files } = listed;
 
   if (files.length === 0) {
     yield* Console.log(`check:changed: no changes since ${base.slice(0, 12)} (${ref}).`);
@@ -979,19 +1064,18 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
         `${type} ${size} ${Option.getOrUndefined(mtime)?.getTime()} ${(mode & 0o7777).toString(8)}`,
     });
   });
-  // Only NotFound maps to "missing"; permission or I/O errors fail the run rather than
-  // producing a cacheable digest.
+  // Permission and I/O errors must fail the run instead of producing a cacheable digest.
   const fileDigest = Effect.fnUntraced(function* (file: string) {
     const info = yield* fs.stat(file).pipe(
       Effect.asSome,
-      Effect.catchReason("PlatformError", "NotFound", () => Effect.succeedNone),
+      Effect.catchIf(missingPath, () => Effect.succeedNone),
     );
     if (Option.isNone(info)) return "missing";
     // Untracked nested repositories are listed as directories.
     if (info.value.type !== "File") return info.value.type;
     const bytes = yield* fs.readFile(file).pipe(
       Effect.asSome,
-      Effect.catchReason("PlatformError", "NotFound", () => Effect.succeedNone),
+      Effect.catchIf(missingPath, () => Effect.succeedNone),
     );
     if (Option.isNone(bytes)) return "missing";
     return NodeCrypto.createHash("sha256").update(bytes.value).digest("hex");
@@ -1021,29 +1105,41 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     const digests = new Map<string, string>();
     // Raw bytes of changed files too: .gitattributes normalizes line endings in
     // the diff, but the formatter reads the file as it is on disk.
-    for (const file of [
-      ...changes.changed,
-      ...changes.untracked,
-      ...(yield* ignoredCheckInputs(root)),
-      "node_modules/.modules.yaml",
-      "node_modules/.pnpm/lock.yaml",
-    ]) {
+    const categories = new Map<string, string>();
+    for (const file of changes.changed) categories.set(file, "tracked files");
+    for (const file of changes.untracked) categories.set(file, "untracked files");
+    for (const file of yield* ignoredCheckInputs(root)) {
+      categories.set(
+        file,
+        file.endsWith("/")
+          ? "untracked files"
+          : /(^|\/)\.generated\//.test(file)
+            ? "generated files"
+            : file.endsWith(".d.ts")
+              ? "declarations"
+              : "env files",
+      );
+    }
+    for (const file of ["node_modules/.modules.yaml", "node_modules/.pnpm/lock.yaml"]) {
+      categories.set(file, "install metadata");
+    }
+    for (const [file, category] of categories) {
       const digest = yield* fileDigest(inRoot(file));
       digests.set(file, digest);
-      hash.update(`\0${file}\0${digest}`);
+      hash.update(`\0${category}\0${file}\0${digest}`);
     }
-    return { key: hash.digest("hex"), digests } satisfies Snapshot;
+    return { key: hash.digest("hex"), digests, categories };
   });
-  const before = yield* snapshot(listed).pipe(bounded("hashing the inputs"));
-  const key = before.key;
+  let before = yield* snapshot(listed).pipe(bounded("hashing the inputs"));
   const cachePath = inRoot("node_modules/.cache/check-changed.json");
   // A missing or unreadable cache is a miss, never a failure.
   const cached = yield* fs
     .readFileString(cachePath)
     .pipe(Effect.flatMap(decodeCacheEntry), Effect.option, bounded("reading the cache"));
-  if (Option.isSome(cached) && cached.value.key === key) {
+  if (Option.isSome(cached) && cached.value.key === before.key) {
     yield* Console.log("Nothing changed since the last passing run.\n");
     for (const line of cached.value.summary) yield* Console.log(line);
+    yield* Console.log("  cache: hit");
     return 0;
   }
 
@@ -1083,6 +1179,40 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     const [executable, commandArgs] = vitePlusCommand(args, platform);
     return execCommand(executable, commandArgs, cwd);
   };
+  const stepOptions = {
+    concurrency,
+    timeoutSeconds,
+    compact: input.compact,
+    ...(deadline === undefined ? {} : { deadline }),
+    failFast: input.failFast,
+  };
+  const formatFailures: Array<{ name: string; outcome: Outcome; time: string }> = [];
+  if (input.format) {
+    const present = yield* presentFiles(fs, inRoot, files).pipe(bounded("listing files to format"));
+    if (present.length > 0) {
+      const [format] = yield* runSteps(
+        [
+          {
+            name: "format changed files",
+            run: vp(["fmt", "--no-error-on-unmatched-pattern", ...present]),
+          },
+        ],
+        stepOptions,
+      );
+      if (format && format.outcome !== "pass") {
+        if (input.failFast) return 1;
+        formatFailures.push(format);
+      }
+      // Rebuild both the plan and its cache key from the same post-format inventory.
+      listed = yield* inventory.pipe(bounded("listing changes after formatting"));
+      if (listed.files.length === 0) {
+        if (formatFailures.length > 0) return 1;
+        yield* Console.log("check:changed: no changes after formatting.");
+        return 0;
+      }
+      before = yield* snapshot(listed).pipe(bounded("hashing the formatted inputs"));
+    }
+  }
   const discoverSuiteFiles = (filters: ReadonlyArray<string>) =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -1103,7 +1233,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const packages = readWorkspace();
   const plan = yield* planChecks(
     root,
-    files,
+    listed.files,
     packages,
     concurrency,
     discoverSuiteFiles,
@@ -1146,18 +1276,15 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     : plan.ciOnly;
   const steps: Array<Step<never>> = [
     ...(plan.runPatchCheck ? [{ name: "unused patches", run: checkPatches }] : []),
-    ...[...plan.commands, ...serverSuite].map(({ args, cwd, ...command }) => ({
-      ...command,
-      run: vp(args, cwd === undefined ? root : inRoot(cwd)),
-    })),
+    ...[...plan.commands, ...serverSuite]
+      .filter(({ name }) => !formatFailures.length || name !== "format")
+      .map(({ args, cwd, ...command }) => ({
+        ...command,
+        run: vp(args, cwd === undefined ? root : inRoot(cwd)),
+      })),
   ];
 
-  const results = yield* runSteps(steps, {
-    concurrency,
-    timeoutSeconds,
-    ...(deadline === undefined ? {} : { deadline }),
-    failFast: input.failFast,
-  });
+  const results = [...formatFailures, ...(yield* runSteps(steps, stepOptions))];
 
   const summary = ["check:changed summary"];
   for (const result of results) {
@@ -1188,9 +1315,16 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     Effect.flatMap(snapshot),
     bounded("hashing the inputs after the steps"),
   );
-  if (after.key !== key) {
+  if (after.key !== before.key) {
     const moved = Object.entries(snapshotChanges(before, after));
     yield* Console.log("  files changed during the run, so its result is not cached; rerun:");
+    const categories = new Set(
+      moved.flatMap(([, paths]) =>
+        paths.map((file) => after.categories.get(file) ?? before.categories.get(file)),
+      ),
+    );
+    if (categories.size > 0)
+      yield* Console.log(`    changed inputs: ${[...categories].join(", ")}`);
     for (const [label, paths] of moved) {
       for (const file of paths) yield* Console.log(`    ${label}  ${file}`);
     }
@@ -1204,8 +1338,9 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const temp = `${cachePath}.${process.pid}`;
   yield* Effect.gen(function* () {
     yield* fs.makeDirectory(path.dirname(cachePath), { recursive: true });
-    yield* fs.writeFileString(temp, yield* encodeCacheEntry({ key, summary }));
+    yield* fs.writeFileString(temp, yield* encodeCacheEntry({ key: before.key, summary }));
     yield* fs.rename(temp, cachePath);
+    yield* Console.log("  cache: updated");
   }).pipe(
     Effect.catch((error) => Console.warn(`  pass not cached: ${error.message}`)),
     bounded("writing the pass cache"),
@@ -1219,6 +1354,16 @@ export const checkChangedCommand = Command.make(
     ref: Argument.String("ref").pipe(
       Argument.withDescription("Compare against the merge base with this ref."),
       Argument.optional,
+    ),
+    compact: Flag.Boolean("compact").pipe(
+      Flag.withDescription("Show failing and timed-out steps, the summary and cache status."),
+      Flag.withDefault(false),
+    ),
+    format: Flag.Boolean("format").pipe(
+      Flag.withDescription(
+        "Format changed files before running checks. The default only checks formatting.",
+      ),
+      Flag.withDefault(false),
     ),
     exactBase: Flag.Boolean("exact-base").pipe(
       Flag.withDescription(

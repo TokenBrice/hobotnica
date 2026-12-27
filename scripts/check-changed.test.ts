@@ -25,6 +25,7 @@ import {
   SERVER_SUITE_SHARDS,
   changeInventory,
   comparisonBase,
+  compactStepOutput,
   defaultConcurrency,
   gitLines,
   ignoredCheckInputs,
@@ -41,6 +42,38 @@ import { decide, readWorkspace } from "../.github/scripts/ci-changes.cjs";
 const GiB = 1024 ** 3;
 
 describe("check:changed", () => {
+  it("keeps the first colored diagnostic ahead of fallback errors and trims noise", () => {
+    const noise = Array.from({ length: 16 }, (_, i) => `pass ${i}`);
+    const diagnostic = "\u001b[31mFAIL\u001b[0m first.test.ts";
+    const output = [
+      "stderr Error: ignored",
+      ...noise,
+      diagnostic,
+      "AssertionError: expected 1",
+      ...noise,
+      "FAIL second.test.ts",
+    ].join("\n");
+    expect(compactStepOutput(output, 1)).toContain(diagnostic);
+    expect(compactStepOutput(output, 5)).toBe(
+      [
+        "... (15 earlier lines omitted)",
+        "pass 14",
+        "pass 15",
+        diagnostic,
+        "AssertionError: expected 1",
+        "pass 0",
+        "... (16 more lines omitted. Rerun without --compact for full output.)",
+      ].join("\n"),
+    );
+    expect(compactStepOutput(["TypeError: broken", ...noise].join("\n"), 4)).toContain(
+      "TypeError: broken",
+    );
+    expect(compactStepOutput(noise.join("\n"), 4)).toMatch(
+      /^pass 0\npass 1\n.*12 lines omitted.*\npass 14\npass 15$/,
+    );
+    expect(compactStepOutput("\nshort\r\n")).toBe("short");
+  });
+
   it("bounds the default concurrency by the scarcer of cores and available memory", () => {
     assert.strictEqual(defaultConcurrency(32, 128 * GiB), 16);
     assert.strictEqual(defaultConcurrency(32, 20 * GiB), 3);
@@ -1305,6 +1338,102 @@ it.each(["edit", "add", "untracked", "delete", "rename"])(
     if (change === "rename") expect(files).toEqual([added, file]);
   },
 );
+
+it("finds surviving siblings after a source deletion and skips removed or replaced directories", () => {
+  const sibling = "apps/server/src/foo.browser.test.ts";
+  const source = "apps/server/src/foo.part.ts";
+  const removed = "apps/server/src/removed";
+  const replaced = "apps/server/src/replaced";
+  using project = launcherFixture([
+    [source, ""],
+    [sibling, ""],
+    ["apps/server/src/fooExtra.test.ts", ""],
+    [`${removed}/gone.ts`, ""],
+    [`${replaced}/gone.ts`, ""],
+  ]);
+  for (const path of [source, removed, replaced])
+    NodeFS.rmSync(NodePath.join(project.root, path), { recursive: true });
+  project.write(replaced, "replacement");
+  const result = project.run("", { env: { HOBOTNICA_BROWSER_EXECUTABLE: "fixture" } });
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  const calls = project.calls().map(({ args }) => args);
+  expect(calls.filter(([step]) => step === "test").flatMap((args) => args.slice(4))).toEqual([
+    absoluteTest(project.root, sibling),
+  ]);
+  expect(calls.some((args) => args.includes(source))).toBe(false);
+});
+
+it("compacts failures, keeps summaries and reports passing cache writes and hits", () => {
+  using project = launcherFixture();
+  project.write(project.source, "export const value = 2;\n");
+  const options = { args: ["--compact", "--no-fail-fast"] };
+  const failure = project.run("lint", options);
+  expect(failure.status, failure.stdout + failure.stderr).toBe(1);
+  expect(failure.stdout).toContain("fixture stderr: lint");
+  expect(failure.stdout).not.toContain("fixture stdout: fmt");
+  expect(failure.stdout).toContain("pass  format");
+  expect(failure.stdout).toContain("FAIL  lint");
+  const pass = project.run("", options);
+  expect(pass.status, pass.stdout + pass.stderr).toBe(0);
+  expect(pass.stdout).not.toContain("fixture stdout:");
+  expect(pass.stdout).toContain("cache: updated");
+  expect(
+    project
+      .calls()
+      .filter(({ args }) => args[0] === "fmt")
+      .every(({ args }) => args.includes("--check")),
+  ).toBe(true);
+  project.clearCalls();
+  const hit = project.run("", options);
+  expect(hit.stdout).toContain("cache: hit");
+  expect(project.calls()).toEqual([]);
+});
+
+it("formats only present changes and plans and caches the post-format inventory", () => {
+  using project = launcherFixture([["packages/example/deleted.ts", ""]]);
+  NodeFS.rmSync(NodePath.join(project.root, "packages/example/deleted.ts"));
+  project.write(project.source, "export const value = 2;\n");
+  const added = "packages/example/added.ts";
+  const result = project.run("", {
+    args: ["--format", "--compact"],
+    env: { MUTATE: JSON.stringify({ step: "fmt", action: "create", path: added }) },
+  });
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  const calls = project.calls().map(({ args }) => args);
+  expect(calls).toContainEqual(["fmt", "--no-error-on-unmatched-pattern", project.source]);
+  expect(calls.find((args) => args[0] === "fmt" && args.includes("--check"))).toContain(added);
+  expect(calls.find((args) => args[0] === "lint")).toContain(added);
+  expect(project.run("", { args: ["--format"] }).stdout).toContain("cache: hit");
+});
+
+it("runs remaining checks after a formatter failure only with --no-fail-fast", () => {
+  using project = launcherFixture();
+  project.write(project.source, "export const value = 2;\n");
+  const early = project.run("fmt", { args: ["--format"] });
+  expect(early.status, early.stdout + early.stderr).toBe(1);
+  expect(project.calls().map(({ args }) => args[0])).toEqual(["fmt"]);
+  project.clearCalls();
+  const all = project.run("fmt", { args: ["--format", "--compact", "--no-fail-fast"] });
+  expect(all.status, all.stdout + all.stderr).toBe(1);
+  expect(all.stdout).toContain("FAIL  format changed files");
+  expect(all.stdout).toContain("pass  lint");
+  expect(project.cached()).toBe(false);
+});
+
+it("reports the changed input category without caching an ignored declaration edit", () => {
+  using project = launcherFixture();
+  project.write(project.source, "export const value = 2;\n");
+  project.write("stub-bin/placeholder", "");
+  const result = project.run("", {
+    args: ["--compact"],
+    env: {
+      MUTATE: JSON.stringify({ step: "lint", action: "create", path: "stub-bin/generated.d.ts" }),
+    },
+  });
+  expect(result.status, result.stdout + result.stderr).toBe(2);
+  expect(result.stdout).toContain("changed inputs: declarations");
+  expect(project.cached()).toBe(false);
+});
 
 it("checks changed source paths through the Windows launcher", () => {
   using project = launcherFixture();
