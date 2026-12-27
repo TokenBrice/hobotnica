@@ -3393,6 +3393,9 @@ it.effect("starts the agent of a new worktree thread only after its branch is re
         ),
         Stream.runHead,
       );
+      // Cold provider startup can outlast the answer budget without releasing the temporary branch.
+      yield* TestClock.adjust("21 seconds");
+      assert.isEmpty(yield* releaseEffects);
       yield* Deferred.succeed(allowBranchName, undefined);
       assert.isFalse(
         yield* Deferred.await(releasedAtRename),

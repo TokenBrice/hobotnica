@@ -183,8 +183,8 @@ it.effect("limits how long branch naming waits for a provider update", () =>
     });
     const blocked = yield* generate.pipe(Effect.flip, Effect.forkChild);
     yield* TestClock.adjust("20 seconds");
-    yield* Fiber.interrupt(update);
     expect((yield* Fiber.join(blocked)).detail).toBe("Timed out after 20 seconds.");
+    yield* Fiber.interrupt(update);
     expect((yield* generate).branch).toBe("named");
   }).pipe(Effect.provide(layerNodePlatform)),
 );
