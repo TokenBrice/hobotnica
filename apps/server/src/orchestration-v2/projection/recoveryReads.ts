@@ -49,6 +49,7 @@ export const makeRecoveryReads = (ctx: Deps) => {
   const getLimitRecoveryCandidates = Effect.fn("ProjectionStore.getLimitRecoveryCandidates")(
     function* (options: Parameters<ProjectionStoreV2Shape["getLimitRecoveryCandidates"]>[0]) {
       const rows = yield* sql<{
+        readonly thread_id: string;
         readonly payload_json: string;
         readonly run_id: string;
         readonly completed_at: string | null;
@@ -56,7 +57,7 @@ export const makeRecoveryReads = (ctx: Deps) => {
         readonly last_error: string | null;
         readonly next_switch_ms: number | null;
       }>`
-          SELECT t.payload_json, r.run_id, r.completed_at,
+          SELECT t.thread_id, t.payload_json, r.run_id, r.completed_at,
             ${displayJsonField("r.payload_json", "$.quotaRecovery.nextEligibleSwitchAt")} AS next_switch_ms,
             item.payload_json AS failure_payload_json,
             (
@@ -153,8 +154,21 @@ export const makeRecoveryReads = (ctx: Deps) => {
         `;
       const candidates: Array<ProjectionLimitRecoveryCandidate> = [];
       for (const row of rows) {
-        const thread = yield* decodeThreadPayload(row.payload_json);
-        const item = yield* decodeTurnItemPayload(row.failure_payload_json);
+        // One undecodable thread must not hide the others' limits.
+        const decoded = yield* Effect.all([
+          decodeThreadPayload(row.payload_json),
+          decodeTurnItemPayload(row.failure_payload_json),
+        ]).pipe(
+          Effect.tapError((cause) =>
+            Effect.logWarning("Skipped an unreadable thread during usage-limit recovery", {
+              threadId: row.thread_id,
+              cause,
+            }),
+          ),
+          Effect.option,
+        );
+        if (Option.isNone(decoded)) continue;
+        const [thread, item] = decoded.value;
         const summary = threadErrorSummary(
           item.type === "error" ? item.failure : null,
           row.last_error,

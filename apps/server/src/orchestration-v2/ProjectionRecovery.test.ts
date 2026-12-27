@@ -220,6 +220,238 @@ it.effect.each(["startup", "shutdown"] as const)(
 );
 
 it.effect.each(["startup", "shutdown"] as const)(
+  "%s recovers the other threads when some hold a row this build cannot decode",
+  (trigger) =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+      const sql = yield* SqlClient.SqlClient;
+      const now = yield* DateTime.now;
+      const unreadable = yield* createThread("a-unreadable");
+      const unreadableMessage = yield* createThread("b-unreadable-message");
+      const readable = yield* createThread("c-readable");
+      const unreadableRunId = yield* createRun(unreadable, "running");
+      const queuedRunId = yield* createRun(unreadableMessage, "queued", {
+        startedAt: null,
+        queuePosition: 1,
+      });
+      const messageId = MessageId.make(`message:${queuedRunId}`);
+      yield* projections.apply({
+        id: EventId.make(`event:${messageId}`),
+        type: "message.updated",
+        threadId: unreadableMessage,
+        runId: queuedRunId,
+        occurredAt: now,
+        payload: {
+          id: messageId,
+          threadId: unreadableMessage,
+          runId: queuedRunId,
+          nodeId: null,
+          role: "user",
+          text: "Queued work",
+          attachments: [],
+          streaming: false,
+          createdAt: now,
+          updatedAt: now,
+          createdBy: "user",
+          creationSource: "web",
+        },
+      });
+      yield* createRun(readable, "running");
+      yield* sql`
+        UPDATE orchestration_v2_projection_runs
+        SET payload_json = json_set(payload_json, '$.status', 'from-a-newer-build')
+        WHERE run_id = ${unreadableRunId}
+      `;
+      // Read only after the thread's recovery projection decoded.
+      yield* sql`
+        UPDATE orchestration_v2_projection_messages
+        SET payload_json = json_set(payload_json, '$.role', 'from-a-newer-build')
+        WHERE message_id = ${messageId}
+      `;
+      assert.deepEqual(yield* projections.getRecoveryThreadIds("runtime"), [
+        unreadable,
+        unreadableMessage,
+        readable,
+      ]);
+
+      const summary = yield* recovery.reconcile(trigger);
+
+      assert.equal(summary.terminalizedRuns, 1);
+      assert.deepEqual(yield* projections.getRecoveryThreadIds("runtime"), [
+        unreadable,
+        unreadableMessage,
+      ]);
+    }).pipe(Effect.provide(layerRecoveryTest)),
+);
+
+it.effect("a steer this build cannot decode leaves its thread for a later start", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+    const ids = yield* IdAllocator.IdAllocatorV2;
+    const sql = yield* SqlClient.SqlClient;
+    const now = yield* DateTime.now;
+    const unreadable = yield* createThread("a-unreadable-steer");
+    const readable = yield* createThread("b-readable");
+    const runId = yield* createRun(unreadable, "running");
+    yield* createRun(readable, "running");
+    const messageId = MessageId.make("message:unreadable-steer");
+    const itemId = ids.derive.userTurnItem({ messageId });
+    yield* projections.apply({
+      id: EventId.make("event:unreadable-steer"),
+      type: "turn-item.updated",
+      threadId: unreadable,
+      runId,
+      occurredAt: now,
+      payload: turnItemFixture({
+        id: itemId,
+        threadId: unreadable,
+        runId,
+        type: "user_message",
+        messageId,
+        inputIntent: "steer",
+        text: "Steer",
+        attachments: [],
+        createdBy: "user",
+        creationSource: "web",
+        nodeId: null,
+        ordinal: 1,
+        status: "completed",
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+      }),
+    });
+    yield* sql`
+      UPDATE orchestration_v2_projection_turn_items
+      SET payload_json = json_set(payload_json, '$.inputIntent', 'from-a-newer-build')
+      WHERE turn_item_id = ${itemId}
+    `;
+    const nowIso = DateTime.formatIso(now);
+    yield* sql`
+      INSERT INTO orchestration_v2_effect_outbox (
+        effect_id, command_id, thread_id, effect_type, payload_json, status,
+        available_at, created_at, updated_at
+      ) VALUES (
+        'effect:unreadable-steer', 'command:unreadable-steer', ${unreadable}, 'provider-turn.steer',
+        json_object(
+          'type', 'provider-turn.steer', 'messageId', ${messageId}, 'providerTurnId', 'turn:steered'
+        ),
+        'pending', ${nowIso}, ${nowIso}, ${nowIso}
+      )
+    `;
+
+    const summary = yield* recovery.reconcile("startup");
+
+    assert.equal(summary.terminalizedRuns, 1);
+    // Its reads come before its first write, so nothing of it was half settled.
+    assert.deepEqual(yield* projections.getRecoveryThreadIds("runtime"), [unreadable]);
+    const written = yield* sql<{ readonly stream_id: string }>`
+      SELECT DISTINCT stream_id FROM orchestration_events
+    `;
+    assert.deepEqual(written, [{ stream_id: readable }]);
+  }).pipe(Effect.provide(layerRecoveryTest)),
+);
+
+it.effect("reads the other usage limits when one limited thread cannot be decoded", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const now = yield* DateTime.now;
+    const createLimitedThread = Effect.fnUntraced(function* (name: string) {
+      const threadId = yield* createThread(name);
+      const runId = yield* createRun(threadId, "failed", {
+        completedAt: now,
+      });
+      yield* projections.apply({
+        id: EventId.make(`event:${runId}:limit`),
+        type: "turn-item.updated",
+        threadId,
+        runId,
+        occurredAt: now,
+        payload: {
+          id: TurnItemId.make(`${runId}:limit`),
+          threadId,
+          runId,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "failed",
+          title: "Usage limit reached",
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          type: "error",
+          failure: {
+            class: "usage_limit",
+            message: "Plan limit reached.",
+            resetAt: "2099-01-01T00:00:00.000Z",
+            code: "usageLimitExceeded",
+            retryable: null,
+          },
+        },
+      });
+      return threadId;
+    });
+    const unreadable = yield* createLimitedThread("a-unreadable-limit");
+    const unreadableItem = yield* createLimitedThread("b-unreadable-item");
+    const readable = yield* createLimitedThread("c-readable-limit");
+    yield* sql`
+      UPDATE orchestration_v2_projection_threads
+      SET payload_json = json_set(payload_json, '$.settledOverride', 'from-a-newer-build')
+      WHERE thread_id = ${unreadable}
+    `;
+    yield* sql`
+      UPDATE orchestration_v2_projection_turn_items
+      SET payload_json = json_set(payload_json, '$.ordinal', 'from-a-newer-build')
+      WHERE thread_id = ${unreadableItem}
+    `;
+
+    const candidates = yield* projections.getLimitRecoveryCandidates({
+      now,
+      autoSwitch: true,
+      autoResume: true,
+    });
+
+    assert.deepEqual(
+      candidates.map((candidate) => candidate.id),
+      [readable],
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a database failure in a later read still stops startup recovery", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = yield* createThread("database-failure");
+    yield* createRun(threadId, "running", {
+      activeAttemptId: RunAttemptId.make("attempt:database-failure"),
+    });
+    const recovery = yield* ProviderRuntimeRecovery.make.pipe(
+      Effect.provideService(ProjectionStore.ProjectionStoreV2, {
+        ...projections,
+        getThreadRecords: (...args) =>
+          sql`DROP TABLE orchestration_v2_projection_provider_turns`.pipe(
+            Effect.orDie,
+            Effect.andThen(projections.getThreadRecords(...args)),
+          ),
+      }),
+      Effect.provide(ServerSettings.layerTest()),
+    );
+
+    const error = yield* recovery.reconcile("startup").pipe(Effect.flip);
+
+    assert.equal(error.operation, "read-projections");
+    assert.equal(error.threadId, threadId);
+  }).pipe(Effect.provide(layerRecoveryTest)),
+);
+
+it.effect.each(["startup", "shutdown"] as const)(
   "stops a detached session and its orphaned active provider thread on %s",
   (trigger) =>
     Effect.gen(function* () {
