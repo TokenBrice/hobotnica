@@ -80,6 +80,22 @@ it.effect("releases unreferenced pipes once whether the child is lost before or 
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+// Above Node's 128 KiB PassThrough buffer (so unread output keeps sockets open until destroyed),
+// written in 32 KiB chunks so libuv's 128 KiB AF_UNIX SO_SNDBUF on Node 26.13 never deadlocks
+// waiting to free a partially consumed single-write sk_buff.
+const UNREAD_OUTPUT_BYTES = 160 * 1024;
+const UNREAD_OUTPUT_CHUNK_BYTES = 32 * 1024;
+const unreadOutputScript = (waitForStdin: boolean) => `
+  const fs = require("node:fs");
+  ${waitForStdin ? "fs.readFileSync(0);" : ""}
+  const chunk = Buffer.alloc(${UNREAD_OUTPUT_CHUNK_BYTES}, "x");
+  for (const fd of [1, 2, 3]) {
+    for (let left = ${UNREAD_OUTPUT_BYTES}; left > 0; ) {
+      left -= fs.writeSync(fd, chunk, 0, Math.min(left, chunk.length));
+    }
+  }
+`;
+
 it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
   "closes every launcher socket when large child output goes unread",
   () =>
@@ -93,16 +109,9 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
           closed.push(NodeEvents.once(socket, "close"));
         }
       });
-      // Above Node's 128 KiB PassThrough capacity (so unread sockets stay open until
-      // destroyed) yet below the 192 KiB PassThrough + Socket buffer (so writes never block).
-      const outputBytes = 160 * 1024;
       const command = ChildProcess.make(
         yield* HostProcess.ExecutablePath,
-        [
-          "-e",
-          `const fs = require("node:fs");
-           for (const fd of [1, 2, 3]) fs.writeFileSync(fd, "x".repeat(${outputBytes}));`,
-        ],
+        ["-e", unreadOutputScript(false)],
         { additionalFds: { fd3: { type: "output" } } },
       );
       for (const readBeforeClose of [false, true]) {
@@ -113,7 +122,7 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
         if (readBeforeClose) {
           for (const output of outputs) {
             expect(yield* output.pipe(Stream.decodeText(), Stream.mkString)).toHaveLength(
-              outputBytes,
+              UNREAD_OUTPUT_BYTES,
             );
           }
         }
@@ -152,22 +161,13 @@ for (const { order, reading } of [
             closed.push(NodeEvents.once(socket, "close"));
           }
         });
-        // Above Node's 128 KiB PassThrough capacity (so unread sockets stay open until
-        // destroyed) yet below the 192 KiB PassThrough + Socket buffer (so writes never block).
-        const outputBytes = 160 * 1024;
         const scope = yield* Scope.fork(yield* Effect.scope);
         const child = yield* spawner
           .spawn(
-            ChildProcess.make(
-              yield* HostProcess.ExecutablePath,
-              [
-                "-e",
-                `const fs = require("node:fs");
-               fs.readFileSync(0);
-               for (const fd of [1, 2, 3]) fs.writeFileSync(fd, "x".repeat(${outputBytes}));`,
-              ],
-              { detached: true, additionalFds: { fd3: { type: "output" } } },
-            ),
+            ChildProcess.make(yield* HostProcess.ExecutablePath, ["-e", unreadOutputScript(true)], {
+              detached: true,
+              additionalFds: { fd3: { type: "output" } },
+            }),
           )
           .pipe(Scope.provide(scope));
         yield* Effect.asVoid(child.unref);
@@ -189,7 +189,9 @@ for (const { order, reading } of [
           expect(yield* exit).toBe(0);
         }
 
-        if (reader !== undefined) expect(yield* Fiber.join(reader)).toHaveLength(outputBytes);
+        if (reader !== undefined) {
+          expect(yield* Fiber.join(reader)).toHaveLength(UNREAD_OUTPUT_BYTES);
+        }
         yield* Effect.promise(() => Promise.all(closed));
         expect(sockets).toHaveLength(4);
         for (const output of [
