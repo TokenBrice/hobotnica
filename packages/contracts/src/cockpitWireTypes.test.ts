@@ -34,6 +34,8 @@ import type {
   WireCockpitFocusRequest,
   WireCockpitUiCommand,
   WireVoiceCaptureSessionEvent,
+  WireCockpitUiInsertDictationCommand,
+  WireCockpitUiInsertDraftCommand,
   WireCockpitUiVoiceStateCommand,
   WireVoiceStatusResult,
   WireCockpitUiCommandEvent,
@@ -748,6 +750,8 @@ type _AllCompileTimeChecks = [
   _CheckCockpitFocusRequest,
   _CheckReverseCockpitFocusRequest,
   _CheckReverseLocalAuthCreateSessionRequest,
+  _CheckGoldenSections,
+  _CheckGoldenSectionKeys,
 ];
 
 interface GoldenFixtureWireView {
@@ -785,6 +789,7 @@ interface GoldenFixtureWireView {
     readonly threadUpdated: WireOrchestrationV2ShellStreamItem;
     readonly threadRemoved: WireOrchestrationV2ShellStreamItem;
     readonly synchronized: WireOrchestrationV2ShellStreamItem;
+    readonly synchronizedThrough: WireOrchestrationV2ShellStreamItem;
     readonly snapshotRequired: WireOrchestrationV2ShellStreamItem;
   };
   readonly shellHttp: {
@@ -832,6 +837,11 @@ interface GoldenFixtureWireView {
       { readonly type: "snapshot" }
     >;
     readonly subagentPage: WireOrchestrationV2GetThreadSubagentsResult;
+    readonly voiceState: WireCockpitUiVoiceStateCommand;
+    readonly voiceStatus: WireVoiceStatusResult;
+    readonly voiceCaptureEvent: WireVoiceCaptureSessionEvent;
+    readonly insertDictation: WireCockpitUiInsertDictationCommand;
+    readonly insertDraft: WireCockpitUiInsertDraftCommand;
     readonly commandOutputFrames: ReadonlyArray<WireCommandOutputFrame>;
     readonly worktreeSetupEvents: ReadonlyArray<WireWorktreeSetupEvent>;
     readonly nativeChildWork: WireOrchestrationV2GetNativeChildWorkResult;
@@ -843,6 +853,49 @@ interface GoldenFixtureWireView {
     readonly assetCreateUrl: WireAssetCreateUrlResult;
   };
 }
+
+// TypeScript widens literals in an imported JSON module and gives array elements each other's
+// missing keys as `undefined`. The decoding tests in cockpitWireFixtures.test.ts check literals.
+type JsonModuleOf<T> = unknown extends T
+  ? unknown
+  : T extends string
+    ? string
+    : T extends number
+      ? number
+      : T extends boolean
+        ? boolean
+        : T extends ReadonlyArray<infer Element>
+          ? ReadonlyArray<JsonModuleOf<Element>>
+          : T extends object
+            ? { readonly [K in keyof T]: JsonModuleOf<T[K]> }
+            : T;
+
+type _CheckGoldenSections = AssertTrue<
+  IsExact<keyof GoldenFixtureWireView, keyof typeof goldenFixture>
+>;
+type _CheckGoldenSectionKeys = AssertExtends<
+  {
+    readonly [Section in keyof GoldenFixtureWireView]: IsExact<
+      keyof GoldenFixtureWireView[Section],
+      keyof (typeof goldenFixture)[Section]
+    >;
+  },
+  Readonly<Record<keyof GoldenFixtureWireView, true>>
+>;
+
+const { voiceStatus: goldenVoiceStatus, ...auxiliaryWithoutVoiceStatus } = goldenFixture.auxiliary;
+const mismatchedGoldenFixtures: ReadonlyArray<JsonModuleOf<GoldenFixtureWireView>> = [
+  // @ts-expect-error -- A missing golden payload must not type-check.
+  { ...goldenFixture, auxiliary: auxiliaryWithoutVoiceStatus },
+  {
+    ...goldenFixture,
+    auxiliary: {
+      ...goldenFixture.auxiliary,
+      // @ts-expect-error -- A golden payload that drifted from its wire type must not type-check.
+      voiceStatus: { ...goldenVoiceStatus, devices: "Microphone" },
+    },
+  },
+];
 
 describe("cockpitWireTypes zero-Effect and golden fixture parity", () => {
   it.each([
@@ -937,7 +990,9 @@ describe("cockpitWireTypes zero-Effect and golden fixture parity", () => {
   });
 
   it("validates every orchestrationV2.golden.json section against cockpitWireTypes", () => {
-    const fixture = goldenFixture as unknown as GoldenFixtureWireView;
+    const imported: JsonModuleOf<GoldenFixtureWireView> = goldenFixture;
+    const fixture = imported as GoldenFixtureWireView;
+    expect(mismatchedGoldenFixtures).toHaveLength(2);
 
     // 1. RPC framing
     expect(fixture.rpcFraming.clientToServer.requestUnary._tag).toBe("Request");
@@ -969,6 +1024,10 @@ describe("cockpitWireTypes zero-Effect and golden fixture parity", () => {
     expect(fixture.shellStream.threadUpdated.kind).toBe("thread.updated");
     expect(fixture.shellStream.threadRemoved.kind).toBe("thread.removed");
     expect(fixture.shellStream.synchronized.kind).toBe("synchronized");
+    expect(fixture.shellStream.synchronizedThrough).toEqual({
+      kind: "synchronized",
+      throughSequence: 55,
+    });
     expect(fixture.shellStream.snapshotRequired.kind).toBe("snapshot-required");
     expect(fixture.shellHttp.snapshot.threads[0]?.activeSubagentCount).toBe(1);
     expect(fixture.shellHttp.snapshot.threads[0]?.pendingOperatorActionCount).toBe(2);
@@ -1015,6 +1074,11 @@ describe("cockpitWireTypes zero-Effect and golden fixture parity", () => {
     expect(fixture.serverConfigStream.settingsUpdated.type).toBe("settingsUpdated");
 
     // 6. Auxiliary payloads
+    expect(fixture.auxiliary.voiceState.type).toBe("voiceStateChanged");
+    expect(fixture.auxiliary.voiceStatus.devices).toHaveLength(1);
+    expect(fixture.auxiliary.voiceCaptureEvent.type).toBe("completed");
+    expect(fixture.auxiliary.insertDictation.type).toBe("insertDictation");
+    expect(fixture.auxiliary.insertDraft.type).toBe("insertDraft");
     expect(fixture.auxiliary.commandOutputFrames).toHaveLength(2);
     expect(fixture.auxiliary.subagentTelemetry.entries[0]?.lifecycle).toEqual(
       fixture.auxiliary.subagentPage.entries[0]?.lifecycle,

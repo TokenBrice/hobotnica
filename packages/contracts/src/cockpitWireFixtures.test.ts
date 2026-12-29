@@ -1963,6 +1963,80 @@ function buildCockpitWireGoldenFixtures() {
     updatedAt: T5,
   };
 
+  const turnItemFileSearch: OrchestrationV2TurnItem = {
+    ...run2ItemBase("item-r2-file-search", 2_000_027),
+    type: "file_search",
+    pattern: "OrchestrationV2TurnItem",
+    results: [
+      {
+        fileName: "packages/contracts/src/orchestrationV2.ts",
+        line: 2272,
+        column: 14,
+        preview: "export const OrchestrationV2TurnItem",
+      },
+    ],
+  };
+
+  const turnItemCompaction: OrchestrationV2TurnItem = {
+    ...run2ItemBase("item-r2-compaction", 2_000_028),
+    type: "compaction",
+    driver: CLAUDE_DRIVER,
+    summary: "Compacted the wire fixture work.",
+    beforeTokenCount: 180_000,
+    afterTokenCount: 24_000,
+  };
+
+  const turnItemHandoff: OrchestrationV2TurnItem = {
+    ...run2ItemBase("item-r2-handoff", 2_000_029),
+    type: "handoff",
+    contextHandoffId: HANDOFF_1_ID,
+    fromProviderThreadIds: [PROVIDER_THREAD_1_ID],
+    toProviderThreadId: PROVIDER_THREAD_2_ID,
+    fromProviderInstanceIds: [CODEX_INSTANCE],
+    toProviderInstanceId: CLAUDE_INSTANCE,
+    fromModelSelections: [{ instanceId: CODEX_INSTANCE, model: "gpt-5.4" }],
+    toModel: "claude-opus-5-5",
+    strategy: "full_thread_summary",
+    summary: "Codex captured the initial snapshot.",
+  };
+
+  const turnItemFork: OrchestrationV2TurnItem = {
+    ...run2ItemBase("item-r2-fork", 2_000_030),
+    type: "fork",
+    source: { type: "run", threadId: THREAD_ID, runId: RUN_1_ID },
+    targetThreadId: ThreadId.make("thread-fork-5"),
+    providerThreadId: PROVIDER_THREAD_1_ID,
+  };
+
+  const turnItemRunInterruptRequest: OrchestrationV2TurnItem = {
+    ...run2ItemBase("item-r2-interrupt-request", 2_000_031),
+    type: "run_interrupt_request",
+    message: "Stop requested.",
+    unresponsiveAt: T4,
+  };
+
+  const turnItemRunInterruptResult: OrchestrationV2TurnItem = {
+    ...run2ItemBase("item-r2-interrupt-result", 2_000_032),
+    type: "run_interrupt_result",
+    message: "The provider stopped.",
+  };
+
+  const turnItemUpdatedEvent = (
+    turnItem: OrchestrationV2TurnItem,
+    sequence: number,
+  ): OrchestrationV2ThreadStreamItem => ({
+    kind: "event",
+    sequence,
+    event: {
+      id: EventId.make(`evt-${sequence}`),
+      threadId: THREAD_ID,
+      runId: RUN_2_ID,
+      occurredAt: turnItem.updatedAt,
+      type: "turn-item.updated",
+      payload: turnItem,
+    },
+  });
+
   const eventStreamItems: Array<OrchestrationV2ThreadStreamItem> = [
     {
       kind: "event",
@@ -2211,18 +2285,7 @@ function buildCockpitWireGoldenFixtures() {
       turnItemAssistantStreaming,
       turnItemAssistantFinal,
       turnItemAssistantDedupedFinal,
-    ].map((turnItem, offset): OrchestrationV2ThreadStreamItem => ({
-      kind: "event",
-      sequence: 119 + offset,
-      event: {
-        id: EventId.make(`evt-${119 + offset}`),
-        threadId: THREAD_ID,
-        runId: RUN_2_ID,
-        occurredAt: turnItem.updatedAt,
-        type: "turn-item.updated",
-        payload: turnItem,
-      },
-    })),
+    ].map((turnItem, offset) => turnItemUpdatedEvent(turnItem, 119 + offset)),
     {
       kind: "event",
       sequence: 147,
@@ -2381,6 +2444,14 @@ function buildCockpitWireGoldenFixtures() {
         },
       },
     },
+    ...[
+      turnItemFileSearch,
+      turnItemCompaction,
+      turnItemHandoff,
+      turnItemFork,
+      turnItemRunInterruptRequest,
+      turnItemRunInterruptResult,
+    ].map((turnItem, offset) => turnItemUpdatedEvent(turnItem, 156 + offset)),
   ];
 
   const encodedSnapshotFull = toPlainJson(encodeThreadStreamItem(snapshotFullItem));
@@ -2797,6 +2868,7 @@ function buildCockpitWireGoldenFixtures() {
     acceptCompactTurnItems: true,
     acceptDedupedBodies: true,
     acceptCompactIds: true,
+    acceptRunLedgerUpdates: true,
   });
 
   const rpcClientToServer: Record<string, RpcMessage.FromClientEncoded> = {
@@ -3171,6 +3243,13 @@ function buildCockpitWireGoldenFixtures() {
   };
 }
 
+// Kept so stored items still decode, but no server code creates them.
+const RETIRED_TURN_ITEM_TYPES: ReadonlySet<OrchestrationV2TurnItem["type"]> = new Set([
+  "thread_created",
+  "link_request",
+  "feedback_request",
+]);
+
 const GOLDEN_FIXTURE_URL = new URL("./__fixtures__/orchestrationV2.golden.json", import.meta.url);
 
 describe("Stage 0.4 cockpit wire-codec golden JSON fixtures", () => {
@@ -3219,6 +3298,7 @@ describe("Stage 0.4 cockpit wire-codec golden JSON fixtures", () => {
         threadId: THREAD_ID,
         acceptBoundedSnapshot: true,
         acceptCompactIds: true,
+        acceptRunLedgerUpdates: true,
       });
 
       expect(parser.decode(JSON.stringify(c2s.ack))).toEqual([
@@ -3348,7 +3428,7 @@ describe("Stage 0.4 cockpit wire-codec golden JSON fixtures", () => {
       kind: "synchronized",
     });
 
-    // Thread stream events & coverage of every kept OrchestrationV2TurnItem variant
+    // Thread stream events & coverage of every OrchestrationV2TurnItem variant that is not retired
     expect(decodeThreadStreamItem(committed.threadStream.runLedger)).toMatchObject({
       kind: "run-ledger",
       waveRunLedgers: { "wave:wire-schema-review": { pausedCount: 1 } },
@@ -3390,25 +3470,13 @@ describe("Stage 0.4 cockpit wire-codec golden JSON fixtures", () => {
           : [],
       ),
     );
-    for (const requiredVariant of [
-      "user_message",
-      "assistant_message",
-      "reasoning",
-      "command_execution",
-      "file_change",
-      "dynamic_tool",
-      "web_search",
-      "subagent",
-      "todo_list",
-      "proposed_plan",
-      "user_input_request",
-      "secret_request",
-      "notification",
-      "system_notice",
-      "error",
-    ] as const) {
-      expect(turnItemTypes.has(requiredVariant)).toBe(true);
-    }
+    expect(turnItemTypes).toEqual(
+      new Set(
+        OrchestrationV2TurnItem.members
+          .map((member) => member.fields.type.literal)
+          .filter((type) => !RETIRED_TURN_ITEM_TYPES.has(type)),
+      ),
+    );
 
     // Forward-compatibility cases
     expect(

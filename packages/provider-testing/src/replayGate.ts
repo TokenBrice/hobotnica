@@ -6,6 +6,8 @@ export interface ProviderReplayGate {
   readonly hasReached: (label: string) => boolean;
   readonly release: (label: string) => boolean;
   readonly releaseAll: () => void;
+  /** Aborts every current and future wait with `error`; the first failure wins. */
+  readonly fail: (error: unknown) => void;
   /** Replay scenarios must advance TestClock by the recorded debounce after finish is armed. */
   readonly recordFinishArmed: (debounce: Duration.Input) => void;
   readonly finishArmedCount: () => number;
@@ -19,6 +21,7 @@ interface GateState {
   readonly resolveReached: () => void;
   readonly promise: Promise<void>;
   readonly resolve: () => void;
+  readonly reject: (error: unknown) => void;
 }
 
 export function makeProviderReplayGate(labels: ReadonlyArray<string>): ProviderReplayGate {
@@ -27,14 +30,10 @@ export function makeProviderReplayGate(labels: ReadonlyArray<string>): ProviderR
     if (states.has(label)) {
       throw new Error(`Duplicate provider replay gate label ${label}.`);
     }
-    let resolve = () => {};
-    const promise = new Promise<void>((resume) => {
-      resolve = resume;
-    });
-    let resolveReached = () => {};
-    const reachedPromise = new Promise<void>((resume) => {
-      resolveReached = resume;
-    });
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    const { promise: reachedPromise, resolve: resolveReached } = Promise.withResolvers<void>();
+    // `fail` may reject a gate nobody is holding at.
+    promise.catch(() => {});
     states.set(label, {
       reached: false,
       released: false,
@@ -42,26 +41,36 @@ export function makeProviderReplayGate(labels: ReadonlyArray<string>): ProviderR
       resolveReached,
       promise,
       resolve,
+      reject,
     });
   }
 
   const finishArmed: Array<Duration.Input> = [];
   const finishArmedWaiters: Array<() => void> = [];
+  const failure = Promise.withResolvers<never>();
+  failure.promise.catch(() => {});
 
   return {
+    fail: (error) => {
+      failure.reject(error);
+      for (const state of states.values()) state.reject(error);
+    },
     recordFinishArmed: (debounce) => {
       finishArmed.push(debounce);
       for (const wake of finishArmedWaiters.splice(0)) wake();
     },
     finishArmedCount: () => finishArmed.length,
     waitForFinishArmed: (seen) =>
-      new Promise((resolve) => {
-        const check = () => {
-          if (finishArmed.length > seen) resolve(finishArmed[finishArmed.length - 1]!);
-          else finishArmedWaiters.push(check);
-        };
-        check();
-      }),
+      Promise.race([
+        failure.promise,
+        new Promise<Duration.Input>((resolve) => {
+          const check = () => {
+            if (finishArmed.length > seen) resolve(finishArmed[finishArmed.length - 1]!);
+            else finishArmedWaiters.push(check);
+          };
+          check();
+        }),
+      ]),
     beforeEmit: (label, signal) => {
       if (label === undefined) {
         return Promise.resolve();
@@ -78,18 +87,25 @@ export function makeProviderReplayGate(labels: ReadonlyArray<string>): ProviderR
       if (signal.aborted) {
         return Promise.resolve();
       }
-      return new Promise<void>((resolve) => {
+      return new Promise<void>((resolve, reject) => {
         const stopWaiting = () => resolve();
         signal.addEventListener("abort", stopWaiting, { once: true });
-        void state.promise.then(() => {
-          signal.removeEventListener("abort", stopWaiting);
-          resolve();
-        });
+        void state.promise
+          .then(resolve, reject)
+          .finally(() => signal.removeEventListener("abort", stopWaiting));
       });
     },
     waitForReached: (label) => {
       const state = states.get(label);
-      return state === undefined ? Promise.resolve(false) : state.reachedPromise.then(() => true);
+      if (state === undefined) {
+        const registered = [...states.keys()].join(", ") || "none";
+        return Promise.reject(
+          new Error(
+            `Unregistered provider replay gate label ${label} (registered: ${registered}).`,
+          ),
+        );
+      }
+      return Promise.race([failure.promise, state.reachedPromise.then(() => true)]);
     },
     hasReached: (label) => states.get(label)?.reached ?? false,
     release: (label) => {

@@ -94,21 +94,15 @@ const decodeServerSettings = Schema.decodeSync(ServerSettings);
 const encodeServerSettings = Schema.encodeSync(ServerSettings);
 const encodedDefaultServerSettings = encodeServerSettings(DEFAULT_SERVER_SETTINGS);
 
-const disabledDefaultSlots = (
-  ...drivers: ReadonlyArray<string>
-): ContractServerSettings["providerInstances"] =>
-  Object.fromEntries(
-    drivers.map((driver) => [
-      ProviderInstanceId.make(driver),
-      { driver: ProviderDriverKind.make(driver), enabled: false },
-    ]),
-  );
+const disabledDefaultSlots: ContractServerSettings["providerInstances"] = Object.fromEntries(
+  Object.entries(
+    ProviderInstanceRegistryHydration.deriveProviderInstanceConfigMap(DEFAULT_SERVER_SETTINGS),
+  ).map(([instanceId, { driver }]) => [instanceId, { driver, enabled: false }]),
+);
 
 const defaultClaudeSettings: ClaudeSettings = Schema.decodeSync(ClaudeSettings)({});
 const decodeCodexSettings = Schema.decodeSync(CodexSettings);
 const defaultCodexSettings: CodexSettings = Schema.decodeSync(CodexSettings)({});
-
-process.env.T3CODE_CURSOR_ENABLED = "1";
 
 const encoder = new TextEncoder();
 const withBundledCompatibility = (snapshot: ServerProvider) =>
@@ -4231,7 +4225,7 @@ it.layer(
           decodeServerSettings(
             deepMerge(encodedDefaultServerSettings, {
               providerInstances: {
-                ...disabledDefaultSlots("claudeAgent", "cursor", "grok", "opencode"),
+                ...disabledDefaultSlots,
                 [ProviderInstanceId.make("codex")]: {
                   driver: ProviderDriverKind.make("codex"),
                   enabled: true,
@@ -4342,7 +4336,7 @@ it.layer(
           );
           yield* serverSettings.updateSettings({
             providerInstances: {
-              ...disabledDefaultSlots("claudeAgent", "cursor", "grok", "opencode"),
+              ...disabledDefaultSlots,
               [ProviderInstanceId.make("codex")]: {
                 driver: ProviderDriverKind.make("codex"),
                 enabled: true,
@@ -4372,7 +4366,7 @@ it.layer(
           decodeServerSettings(
             deepMerge(encodedDefaultServerSettings, {
               providerInstances: {
-                ...disabledDefaultSlots("codex", "claudeAgent", "cursor", "grok", "opencode"),
+                ...disabledDefaultSlots,
                 ghost_main: {
                   driver: "ghostDriver",
                   displayName: "A fork-only driver we don't ship",
@@ -4438,16 +4432,7 @@ it.layer(
       decodeServerSettings({
         ...encodedDefaultServerSettings,
         providerInstances: {
-          ...disabledDefaultSlots(
-            "codex",
-            "claudeAgent",
-            "cursor",
-            "grok",
-            "opencode",
-            "antigravity",
-            "pi",
-            "muse",
-          ),
+          ...disabledDefaultSlots,
           ...(instanceId ? { [instanceId]: { driver: "ghostDriver" } } : {}),
         },
       });

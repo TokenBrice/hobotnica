@@ -158,10 +158,6 @@ interface GenerateCommandError {
 
 interface GeneratedPaths {
   readonly generatedDir: string;
-  readonly upstreamSchemaPath: string;
-  readonly upstreamMetaPath: string;
-  readonly upstreamV1SchemaPath: string;
-  readonly upstreamV1MetaPath: string;
   readonly schemaOutputPath: string;
   readonly v1SchemaOutputPath: string;
   readonly metaOutputPath: string;
@@ -191,10 +187,6 @@ const getGeneratedPaths = Effect.fn("getGeneratedPaths")(function* () {
   const generatedDir = path.join(import.meta.dirname, "..", "src", "_generated");
   return {
     generatedDir,
-    upstreamSchemaPath: path.join(generatedDir, "upstream-schema.json"),
-    upstreamMetaPath: path.join(generatedDir, "upstream-meta.json"),
-    upstreamV1SchemaPath: path.join(generatedDir, "upstream-schema-v1.json"),
-    upstreamV1MetaPath: path.join(generatedDir, "upstream-meta-v1.json"),
     schemaOutputPath: path.join(generatedDir, "schema.gen.ts"),
     v1SchemaOutputPath: path.join(generatedDir, "schema-v1.gen.ts"),
     metaOutputPath: path.join(generatedDir, "meta.gen.ts"),
@@ -208,12 +200,11 @@ const ensureGeneratedDir = Effect.fn("ensureGeneratedDir")(function* () {
   yield* fs.makeDirectory(generatedDir, { recursive: true });
 });
 
+const releaseAssetUrl = (tag: string, asset: string) =>
+  `https://github.com/agentclientprotocol/agent-client-protocol/releases/download/${tag}/${asset}`;
+
 const downloadFile = Effect.fn("downloadFile")(function* (url: string, outputPath: string) {
   const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-
-  yield* fs.makeDirectory(path.dirname(outputPath), { recursive: true });
-
   const text = yield* HttpClient.get(url).pipe(
     Effect.flatMap(HttpClientResponse.filterStatusOk),
     Effect.flatMap((response) => response.text),
@@ -222,26 +213,33 @@ const downloadFile = Effect.fn("downloadFile")(function* (url: string, outputPat
   yield* fs.writeFileString(outputPath, text);
 });
 
-const downloadSchemas = Effect.fn("downloadSchemas")(function* (
-  tag: string,
-  paths: { readonly schema: string; readonly meta: string },
-) {
-  const fs = yield* FileSystem.FileSystem;
-  const baseUrl = `https://github.com/agentclientprotocol/agent-client-protocol/releases/download/${tag}`;
+const upstreamPaths = Effect.fn("upstreamPaths")(function* (directory: string) {
+  const path = yield* Path.Path;
+  return {
+    schema: path.join(directory, "upstream-schema.json"),
+    meta: path.join(directory, "upstream-meta.json"),
+    v1Schema: path.join(directory, "upstream-schema-v1.json"),
+  };
+});
 
+// A scoped temporary directory, so a failed or interrupted run leaves nothing behind.
+const downloadUpstream = Effect.fn("downloadUpstream")(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const paths = yield* upstreamPaths(
+    yield* fs.makeTempDirectoryScoped({ prefix: "effect-acp-generate-" }),
+  );
+  yield* Effect.log(
+    `Downloading ACP schema assets for ${V2_SCHEMA_RELEASE} and ${V1_SCHEMA_RELEASE}`,
+  );
   yield* Effect.all(
     [
-      downloadFile(`${baseUrl}/schema.unstable.json`, paths.schema),
-      downloadFile(`${baseUrl}/meta.unstable.json`, paths.meta),
+      downloadFile(releaseAssetUrl(V2_SCHEMA_RELEASE, "schema.unstable.json"), paths.schema),
+      downloadFile(releaseAssetUrl(V2_SCHEMA_RELEASE, "meta.unstable.json"), paths.meta),
+      downloadFile(releaseAssetUrl(V1_SCHEMA_RELEASE, "schema.unstable.json"), paths.v1Schema),
     ],
-    { concurrency: 2 },
+    { concurrency: "unbounded" },
   );
-
-  yield* Effect.addFinalizer(() =>
-    Effect.all([fs.remove(paths.schema), fs.remove(paths.meta)]).pipe(
-      Effect.ignoreCause({ log: true }),
-    ),
-  );
+  return paths;
 });
 
 const readFileString = Effect.fn("readJsonFile")(function* (filePath: string) {
@@ -570,12 +568,15 @@ function generateSchemaOutput(
       closeObjects: true,
     })
     .trim();
-  if (generated.length > 0) {
-    for (const entry of collectSchemaEntries(generated)) {
-      if (!generatedEntries.has(entry.name)) {
-        generatedEntries.set(entry.name, entry.code);
-      }
+  for (const entry of collectSchemaEntries(generated)) {
+    if (generatedEntries.has(entry.name)) {
+      throw new Error(`Schema generator emitted ${entry.name} twice for ACP ${release}`);
     }
+    generatedEntries.set(entry.name, entry.code);
+  }
+  const missingEntries = roots.filter((name) => !generatedEntries.has(name));
+  if (missingEntries.length > 0) {
+    throw new Error(`Schema generator skipped for ACP ${release}: ${missingEntries.join(", ")}`);
   }
 
   return {
@@ -593,37 +594,17 @@ function generateSchemaOutput(
 }
 
 const generateSchemas = Effect.fn("generateSchemas")(function* (skipDownload: boolean) {
-  const { upstreamMetaPath, upstreamSchemaPath, upstreamV1MetaPath, upstreamV1SchemaPath } =
-    yield* getGeneratedPaths();
-
+  const { generatedDir } = yield* getGeneratedPaths();
   yield* ensureGeneratedDir();
+  const upstream = yield* skipDownload ? upstreamPaths(generatedDir) : downloadUpstream();
 
-  if (!skipDownload) {
-    yield* Effect.log(
-      `Downloading ACP schema assets for ${V2_SCHEMA_RELEASE} and ${V1_SCHEMA_RELEASE}`,
-    );
-    yield* Effect.all(
-      [
-        downloadSchemas(V2_SCHEMA_RELEASE, {
-          schema: upstreamSchemaPath,
-          meta: upstreamMetaPath,
-        }),
-        downloadSchemas(V1_SCHEMA_RELEASE, {
-          schema: upstreamV1SchemaPath,
-          meta: upstreamV1MetaPath,
-        }),
-      ],
-      { concurrency: 2 },
-    );
-  }
-
-  const upstreamSchema = yield* readFileString(upstreamSchemaPath).pipe(
+  const upstreamSchema = yield* readFileString(upstream.schema).pipe(
     Effect.flatMap(decodeUpstreamSchema),
   );
-  const upstreamV1Schema = yield* readFileString(upstreamV1SchemaPath).pipe(
+  const upstreamV1Schema = yield* readFileString(upstream.v1Schema).pipe(
     Effect.flatMap(decodeUpstreamSchema),
   );
-  const upstreamMeta = yield* readFileString(upstreamMetaPath).pipe(Effect.flatMap(decodeMetaJson));
+  const upstreamMeta = yield* readFileString(upstream.meta).pipe(Effect.flatMap(decodeMetaJson));
   const v2Schema = generateSchemaOutput(upstreamSchema, V2_SCHEMA_RELEASE, V2_SCHEMA_ROOTS);
   const v1Schema = generateSchemaOutput(upstreamV1Schema, V1_SCHEMA_RELEASE, V1_SCHEMA_ROOTS);
 
@@ -648,7 +629,6 @@ const generateSchemas = Effect.fn("generateSchemas")(function* (skipDownload: bo
     `Generated ${v2Schema.count} ACP v2 schemas and ${v1Schema.count} ACP v1 compatibility schemas reachable from Hobotnica`,
   );
 
-  const { generatedDir } = yield* getGeneratedPaths();
   yield* Effect.service(ChildProcessSpawner.ChildProcessSpawner).pipe(
     Effect.flatMap((spawner) =>
       spawner.spawn(
@@ -674,7 +654,12 @@ const generateSchemas = Effect.fn("generateSchemas")(function* (skipDownload: bo
 const generateCommand = Command.make(
   "generate",
   {
-    skipDownload: Flag.Boolean("skip-download").pipe(Flag.withDefault(false)),
+    skipDownload: Flag.Boolean("skip-download").pipe(
+      Flag.withDescription(
+        "Read upstream-schema.json, upstream-meta.json, and upstream-schema-v1.json from src/_generated instead of downloading them. Those files are kept.",
+      ),
+      Flag.withDefault(false),
+    ),
   },
   ({ skipDownload }) => generateSchemas(skipDownload),
 ).pipe(Command.withDescription("Generate Effect ACP schemas from the pinned ACP release assets."));

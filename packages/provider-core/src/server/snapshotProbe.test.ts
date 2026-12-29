@@ -248,6 +248,40 @@ describe("spawnAndCollect", () => {
       }),
   );
 
+  it.effect("force-kills probes after one second unless the command sets its own delay", () =>
+    Effect.gen(function* () {
+      const delays: Array<unknown> = [];
+      const spawner = ChildProcessSpawner.make((command) => {
+        if (ChildProcess.isStandardCommand(command)) delays.push(command.options.forceKillAfter);
+        return Effect.succeed(
+          ChildProcessSpawner.makeHandle({
+            pid: ChildProcessSpawner.ProcessId(1),
+            exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+            exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(0) }),
+            isRunning: Effect.succeed(false),
+            kill: () => Effect.void,
+            unref: Effect.succeed(Effect.void),
+            stdin: Sink.drain,
+            stdout: Stream.empty,
+            stderr: Stream.empty,
+            all: Stream.empty,
+            getInputFd: () => Sink.drain,
+            getOutputFd: () => Stream.empty,
+          }),
+        );
+      });
+      for (const command of [
+        ChildProcess.make("fixture-cli", ["--version"]),
+        ChildProcess.make("fixture-cli", ["--version"], { forceKillAfter: "3 seconds" }),
+      ]) {
+        yield* spawnAndCollect("fixture-cli", command).pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        );
+      }
+      expect(delays).toEqual(["1 second", "3 seconds"]);
+    }),
+  );
+
   // regression: #35262 - without forceKillAfter a timed-out probe whose CLI ignores
   // SIGTERM waits for it to exit, so the caller's timeout never returns.
   it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
@@ -257,7 +291,8 @@ describe("spawnAndCollect", () => {
         const result = yield* spawnAndCollect(
           "sh",
           ChildProcess.make("sh", ["-c", 'trap "" TERM; sleep 30']),
-        ).pipe(Effect.timeoutOption("200 millis"));
+          { forceKillAfter: "50 millis" },
+        ).pipe(Effect.timeoutOption("100 millis"));
         expect(Option.isNone(result)).toBe(true);
       }).pipe(Effect.provide(NodeServices.layer)),
   );

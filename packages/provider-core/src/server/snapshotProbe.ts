@@ -12,6 +12,7 @@ import type {
   ServerProviderState,
   ServerProviderUsageLimits,
 } from "@hobotnica/contracts";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
@@ -136,24 +137,29 @@ export function providerProbeEnvironment(environment: NodeJS.ProcessEnv): NodeJS
 const PROBE_FORCE_KILL_AFTER = "1 second";
 const MAX_PROBE_OUTPUT_BYTES = 8 * 1024 * 1024;
 
-function withProbeForceKill(command: ChildProcess.Command): ChildProcess.Command {
+function withProbeForceKill(
+  command: ChildProcess.Command,
+  forceKillAfter: Duration.Input,
+): ChildProcess.Command {
   if (!ChildProcess.isStandardCommand(command) || command.options.forceKillAfter !== undefined) {
     return command;
   }
   return ChildProcess.make(command.command, command.args, {
     ...command.options,
-    forceKillAfter: PROBE_FORCE_KILL_AFTER,
+    forceKillAfter,
   });
 }
 
 export const spawnAndCollect = Effect.fn("snapshotProbe.spawnAndCollect")(function* (
   binaryPath: string,
   command: ChildProcess.Command,
-  options?: { readonly maxStdoutBytes: number },
+  options?: { readonly maxStdoutBytes?: number; readonly forceKillAfter?: Duration.Input },
 ) {
   const maxStdoutBytes = options?.maxStdoutBytes ?? MAX_PROBE_OUTPUT_BYTES;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const child = yield* spawner.spawn(withProbeForceKill(command));
+  const child = yield* spawner.spawn(
+    withProbeForceKill(command, options?.forceKillAfter ?? PROBE_FORCE_KILL_AFTER),
+  );
   const [stdout, stderr, exitCode] = yield* Effect.all(
     [
       collectUint8StreamText({ stream: child.stdout, maxBytes: maxStdoutBytes }),

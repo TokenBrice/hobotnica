@@ -1,19 +1,16 @@
 import { expect, it } from "@effect/vitest";
 import * as NodeFS from "node:fs";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@hobotnica/contracts";
 import * as HostProcess from "@hobotnica/shared/HostProcess";
-import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
-import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as ProviderLatestVersions from "./ProviderLatestVersions.ts";
@@ -38,11 +35,12 @@ import { symlinksSupported } from "@hobotnica/shared/testing/symlinks";
 const driver = (value: string) => ProviderDriverKind.make(value);
 // Shell stubs use POSIX paths; Windows temp paths cannot split on colon.
 const windowsHost = HostProcess.Platform.defaultValue() === "win32";
-const makeTempDir = (name: string) =>
-  SecureRandom.SecureRandom.pipe(
-    Effect.flatMap((random) => random.uuidV4()),
-    Effect.map((id) => NodePath.join(NodeFS.realpathSync(NodeOS.tmpdir()), `${name}-${id}`)),
+const makeTempDir = Effect.fn("makeTempDir")(function* (name: string) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  return yield* fileSystem.realPath(
+    yield* fileSystem.makeTempDirectoryScoped({ prefix: `${name}-` }),
   );
+});
 const isNativeTestCommandPath =
   (expectedPathSegment: string) =>
   (commandPath: string): boolean =>
@@ -135,13 +133,10 @@ function stdoutSpawner(
   });
 }
 
-type MiseLatestAnswer = string | { readonly stdout?: string; readonly exitCode?: number } | "hang";
-
-/** A `mise` answering `which`, `ls --json --installed [tool]`, and `latest`, recording each call. */
+/** A `mise` answering `which` and `ls --json --installed [tool]`, recording each call. */
 function miseSpawner(
   answers: {
     readonly which: string;
-    readonly latest?: MiseLatestAnswer;
     readonly installed: Record<string, ReadonlyArray<unknown>>;
   },
   spawned: Array<ReadonlyArray<string>>,
@@ -152,17 +147,10 @@ function miseSpawner(
       readonly args: ReadonlyArray<string>;
     };
     spawned.push([executable, ...args]);
-    const latest = answers.latest ?? "";
-    const hang = args[0] === "latest" && latest === "hang";
     let stdout = "";
     let exitCode = 0;
     if (args[0] === "which") {
       stdout = `${answers.which}\n`;
-    } else if (args[0] === "latest" && typeof latest === "string") {
-      stdout = latest === "hang" ? "" : `${latest}\n`;
-    } else if (args[0] === "latest" && typeof latest !== "string") {
-      stdout = latest.stdout ?? "";
-      exitCode = latest.exitCode ?? 0;
     } else if (args[0] === "ls") {
       // `mise ls --json <tool>` lists one tool's installs; without a tool, every tool's.
       // A registry short name also lists installs configured under a backend, like `npm:<pkg>`.
@@ -181,16 +169,16 @@ function miseSpawner(
     return Effect.succeed(
       ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(1),
-        exitCode: hang ? Effect.never : Effect.succeed(ChildProcessSpawner.ExitCode(exitCode)),
-        exitStatus: Effect.map(
-          hang ? Effect.never : Effect.succeed(ChildProcessSpawner.ExitCode(exitCode)),
-          (code) => ({ _tag: "Exited" as const, code }),
-        ),
-        isRunning: Effect.succeed(hang),
+        exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(exitCode)),
+        exitStatus: Effect.succeed({
+          _tag: "Exited",
+          code: ChildProcessSpawner.ExitCode(exitCode),
+        }),
+        isRunning: Effect.succeed(false),
         kill: () => Effect.void,
         unref: Effect.succeed(Effect.void),
         stdin: Sink.drain,
-        stdout: hang ? Stream.never : Stream.encodeText(Stream.make(stdout)),
+        stdout: Stream.encodeText(Stream.make(stdout)),
         stderr: Stream.empty,
         all: Stream.empty,
         getInputFd: () => Sink.drain,
@@ -271,13 +259,12 @@ function linkShim(tempDir: string, misePath: string, name: string) {
   return shimPath;
 }
 
-it.layer(
-  Layer.mergeAll(
-    NodeServices.layer,
-    NodeCrypto.layer,
-    Layer.succeed(HostProcess.Environment, { PATH: "" }),
-  ),
-)("providerMaintenance", (it) => {
+const layerTest = Layer.mergeAll(
+  NodeServices.layer,
+  Layer.succeed(HostProcess.Environment, { PATH: "" }),
+);
+
+it.layer(layerTest)("providerMaintenance", (it) => {
   it.effect("prefers the installer's own latest version over the npm registry", () =>
     resolveLatestProviderVersion({ ...manualPackageTool, latestVersion: "1.2.0" }).pipe(
       Effect.provide(ProviderLatestVersions.layer),
@@ -687,7 +674,7 @@ it.layer(
         .pipe(
           Effect.provideService(HostProcess.Platform, "linux"),
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn),
-          Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          Effect.provide(NodeServices.layer),
         );
 
       expect(capabilities.update?.lockKey === "vite-plus-global").toBe(fixture.vitePlus);
@@ -1432,41 +1419,34 @@ it.layer(
       }),
   );
 
-  it.effect.each([
-    { name: "fails", latest: { exitCode: 1 } },
-    { name: "prints nothing", latest: { stdout: "" } },
-    { name: "never answers", latest: "hang" },
-  ] as const)(
-    "reports an unknown latest version when mise latest $name",
-    (fixture) =>
+  it.effect.skipIf(!symlinksSupported || windowsHost)(
+    "reports an unknown latest version for a mise tool without asking mise or npm",
+    () =>
       Effect.gen(function* () {
         const tempDir = yield* makeTempDir("t3-mise-latest-unknown");
         const mise = miseFixture(tempDir);
+        const spawned: Array<ReadonlyArray<string>> = [];
         const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(miseToolUpdate, {
           binaryPath: mise.latestBinaryPath,
           env: { PATH: mise.miseBinDir },
         }).pipe(
           Effect.provideService(
             ChildProcessSpawner.ChildProcessSpawner,
-            miseSpawner(
-              { which: mise.binaryPath, latest: fixture.latest, installed: mise.installed() },
-              [],
-            ),
+            miseSpawner({ which: mise.binaryPath, installed: mise.installed() }, spawned),
           ),
         );
         expect(capabilities.update).toMatchObject({ args: ["upgrade", "package-tool"] });
 
-        const advisory = yield* enrichProviderSnapshotWithVersionAdvisory(
+        const enriched = yield* enrichProviderSnapshotWithVersionAdvisory(
           installedPackageToolProvider,
           capabilities,
           { enableProviderUpdateChecks: true },
-        ).pipe(Effect.forkChild);
-        yield* TestClock.adjust("1 minute");
-
-        expect((yield* Fiber.join(advisory)).versionAdvisory).toMatchObject({
+        );
+        expect(enriched.versionAdvisory).toMatchObject({
           status: "unknown",
           latestVersion: null,
         });
+        expect(spawned.map(([, subcommand]) => subcommand)).not.toContain("latest");
       }).pipe(
         Effect.provide(ProviderLatestVersions.layer),
         Effect.provideService(
@@ -1474,7 +1454,6 @@ it.layer(
           HttpClient.make(() => Effect.die("an offline mise must not fall back to npm")),
         ),
       ),
-    { skip: !symlinksSupported || windowsHost },
   );
 
   it.effect.skipIf(!symlinksSupported)("updates Yarn global installs with yarn", () =>

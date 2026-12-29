@@ -26,7 +26,8 @@
           "acceptDeferredWork": true,
           "acceptCompactTurnItems": true,
           "acceptDedupedBodies": true,
-          "acceptCompactIds": true
+          "acceptCompactIds": true,
+          "acceptRunLedgerUpdates": true
         },
         "headers": []
       },
@@ -5163,6 +5164,210 @@
             "seatIndex": 1,
             "status": "failed",
             "launchFailureReason": "The provider for this project is disabled."
+          }
+        }
+      },
+      {
+        "kind": "event",
+        "sequence": 156,
+        "event": {
+          "id": "evt-156",
+          "threadId": "thread-main-1",
+          "runId": "run-2",
+          "occurredAt": "2026-06-20T12:03:00.000Z",
+          "type": "turn-item.updated",
+          "payload": {
+            "id": "item-r2-file-search",
+            "threadId": "thread-main-1",
+            "runId": "run-2",
+            "nodeId": "node-root-2",
+            "providerThreadId": "pthread-claude-2",
+            "providerTurnId": "pturn-2",
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 2000027,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-06-20T12:02:00.000Z",
+            "completedAt": "2026-06-20T12:03:00.000Z",
+            "updatedAt": "2026-06-20T12:03:00.000Z",
+            "type": "file_search",
+            "pattern": "OrchestrationV2TurnItem",
+            "results": [
+              {
+                "fileName": "packages/contracts/src/orchestrationV2.ts",
+                "line": 2272,
+                "column": 14,
+                "preview": "export const OrchestrationV2TurnItem"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "kind": "event",
+        "sequence": 157,
+        "event": {
+          "id": "evt-157",
+          "threadId": "thread-main-1",
+          "runId": "run-2",
+          "occurredAt": "2026-06-20T12:03:00.000Z",
+          "type": "turn-item.updated",
+          "payload": {
+            "id": "item-r2-compaction",
+            "threadId": "thread-main-1",
+            "runId": "run-2",
+            "nodeId": "node-root-2",
+            "providerThreadId": "pthread-claude-2",
+            "providerTurnId": "pturn-2",
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 2000028,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-06-20T12:02:00.000Z",
+            "completedAt": "2026-06-20T12:03:00.000Z",
+            "updatedAt": "2026-06-20T12:03:00.000Z",
+            "type": "compaction",
+            "driver": "claudeAgent",
+            "summary": "Compacted the wire fixture work.",
+            "beforeTokenCount": 180000,
+            "afterTokenCount": 24000
+          }
+        }
+      },
+      {
+        "kind": "event",
+        "sequence": 158,
+        "event": {
+          "id": "evt-158",
+          "threadId": "thread-main-1",
+          "runId": "run-2",
+          "occurredAt": "2026-06-20T12:03:00.000Z",
+          "type": "turn-item.updated",
+          "payload": {
+            "id": "item-r2-handoff",
+            "threadId": "thread-main-1",
+            "runId": "run-2",
+            "nodeId": "node-root-2",
+            "providerThreadId": "pthread-claude-2",
+            "providerTurnId": "pturn-2",
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 2000029,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-06-20T12:02:00.000Z",
+            "completedAt": "2026-06-20T12:03:00.000Z",
+            "updatedAt": "2026-06-20T12:03:00.000Z",
+            "type": "handoff",
+            "contextHandoffId": "handoff-1",
+            "fromProviderThreadIds": ["pthread-codex-1"],
+            "toProviderThreadId": "pthread-claude-2",
+            "fromProviderInstanceIds": ["codex"],
+            "toProviderInstanceId": "claudeAgent",
+            "fromModelSelections": [
+              {
+                "instanceId": "codex",
+                "model": "gpt-5.4"
+              }
+            ],
+            "toModel": "claude-opus-5-5",
+            "strategy": "full_thread_summary",
+            "summary": "Codex captured the initial snapshot."
+          }
+        }
+      },
+      {
+        "kind": "event",
+        "sequence": 159,
+        "event": {
+          "id": "evt-159",
+          "threadId": "thread-main-1",
+          "runId": "run-2",
+          "occurredAt": "2026-06-20T12:03:00.000Z",
+          "type": "turn-item.updated",
+          "payload": {
+            "id": "item-r2-fork",
+            "threadId": "thread-main-1",
+            "runId": "run-2",
+            "nodeId": "node-root-2",
+            "providerThreadId": "pthread-codex-1",
+            "providerTurnId": "pturn-2",
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 2000030,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-06-20T12:02:00.000Z",
+            "completedAt": "2026-06-20T12:03:00.000Z",
+            "updatedAt": "2026-06-20T12:03:00.000Z",
+            "type": "fork",
+            "source": {
+              "type": "run",
+              "threadId": "thread-main-1",
+              "runId": "run-1"
+            },
+            "targetThreadId": "thread-fork-5"
+          }
+        }
+      },
+      {
+        "kind": "event",
+        "sequence": 160,
+        "event": {
+          "id": "evt-160",
+          "threadId": "thread-main-1",
+          "runId": "run-2",
+          "occurredAt": "2026-06-20T12:03:00.000Z",
+          "type": "turn-item.updated",
+          "payload": {
+            "id": "item-r2-interrupt-request",
+            "threadId": "thread-main-1",
+            "runId": "run-2",
+            "nodeId": "node-root-2",
+            "providerThreadId": "pthread-claude-2",
+            "providerTurnId": "pturn-2",
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 2000031,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-06-20T12:02:00.000Z",
+            "completedAt": "2026-06-20T12:03:00.000Z",
+            "updatedAt": "2026-06-20T12:03:00.000Z",
+            "type": "run_interrupt_request",
+            "message": "Stop requested.",
+            "unresponsiveAt": "2026-06-20T12:04:00.000Z"
+          }
+        }
+      },
+      {
+        "kind": "event",
+        "sequence": 161,
+        "event": {
+          "id": "evt-161",
+          "threadId": "thread-main-1",
+          "runId": "run-2",
+          "occurredAt": "2026-06-20T12:03:00.000Z",
+          "type": "turn-item.updated",
+          "payload": {
+            "id": "item-r2-interrupt-result",
+            "threadId": "thread-main-1",
+            "runId": "run-2",
+            "nodeId": "node-root-2",
+            "providerThreadId": "pthread-claude-2",
+            "providerTurnId": "pturn-2",
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 2000032,
+            "status": "completed",
+            "title": null,
+            "startedAt": "2026-06-20T12:02:00.000Z",
+            "completedAt": "2026-06-20T12:03:00.000Z",
+            "updatedAt": "2026-06-20T12:03:00.000Z",
+            "type": "run_interrupt_result",
+            "message": "The provider stopped."
           }
         }
       }
