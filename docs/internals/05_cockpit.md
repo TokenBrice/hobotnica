@@ -18,18 +18,16 @@ auth lives in [SECURITY.md](../../SECURITY.md). Wire payload budgets live in
   [`smoke-installed-artifact.ts`](../../scripts/smoke-installed-artifact.ts) fails a build whose
   sourcemaps reference Effect or a shared module outside the list. Add a shared module to the list
   in the same change that first imports it, and only if it imports nothing from Effect.
-- **Wire shapes are type-only.** The cockpit reads
-  [`cockpitWireTypes.ts`](../../packages/contracts/src/cockpitWireTypes.ts) and never decodes with
-  contracts schemas. Wire changes start in `packages/contracts` so server and cockpit stay aligned.
-- **Wire types are generated, not mirrored.** Each `Wire*` alias in
-  [`cockpitWireTypes.source.ts`](../../packages/contracts/scripts/cockpitWireTypes.source.ts) derives
-  a JSON shape from a contract schema; [`generate-cockpit-wire-types.ts`](../../scripts/generate-cockpit-wire-types.ts)
-  expands them with the TypeScript compiler API into
-  [`cockpitWireTypes.gen.ts`](../../packages/contracts/src/cockpitWireTypes.gen.ts), which has zero
-  imports and zero runtime code, so the cockpit typecheck never evaluates Effect types.
-  `cockpitWireTypes.ts` only re-exports it as types and adds the generic RPC framing by hand.
-  Never edit the generated file: `vp run generate:cockpit-wire-types` rewrites it, and
-  `check:cockpit-wire-types` fails CI and `check:changed` when it is stale.
+- **Wire types are generated and type-only.** The cockpit reads only
+  [`cockpitWireTypes.ts`](../../packages/contracts/src/cockpitWireTypes.ts) (never decoding with
+  contracts schemas); wire changes start in `packages/contracts`.
+  [`generate-cockpit-wire-types.ts`](../../scripts/generate-cockpit-wire-types.ts) expands each
+  `Wire*` alias in
+  [`cockpitWireTypes.source.ts`](../../packages/contracts/scripts/cockpitWireTypes.source.ts) into
+  zero-import [`cockpitWireTypes.gen.ts`](../../packages/contracts/src/cockpitWireTypes.gen.ts) so
+  cockpit typecheck never evaluates Effect types; `cockpitWireTypes.ts` re-exports those types with
+  manual RPC framing. Never edit the generated file: run `vp run generate:cockpit-wire-types`
+  (`check:cockpit-wire-types` fails CI and `check:changed` when stale).
 
 ## Store and hydration
 
@@ -78,10 +76,9 @@ The per-window layout stores IDs and requested width in panes. Draft content rem
 
 ## Bundle and lazy chunks
 
-- **Gzip budgets.** Entry JS stays within 175 KB, entry CSS within 15 KB, the workspace chunk
-  (`App-*`) within 35 KB JS and 3 KB CSS, and lazy `@pierre/words` within 95 KB. Enforced by
-  [`cockpit-budgets.ts`](../../scripts/lib/cockpit-budgets.ts), which also fails when either lazy
-  chunk is missing or joins the entry.
+- **Gzip budgets.** [`cockpit-budgets.ts`](../../scripts/lib/cockpit-budgets.ts) enforces entry JS
+  (175 KB), entry CSS (15 KB), workspace `App-*` (35 KB JS / 3 KB CSS), and lazy `@pierre/words`
+  (95 KB), and fails if a lazy chunk is missing or joins the entry.
 - **The entry stops at the auth gate.** `main.tsx` loads the workspace (`App.tsx`) only after
   `AuthGate` sees a signed-in session.
 - **Heavy surfaces load on demand.** [`App.tsx`](../../apps/cockpit/src/App.tsx) loads the stream
@@ -109,27 +106,8 @@ Localize interface copy at render time. Keep identifiers, drafts, agent content,
 - `data:image/` URLs in component source, a `<textarea>` without `overflow-x-hidden`, hardcoded brand
   violet or warning amber outside tokens, and any Tailwind entry other than `tokens.css`.
 
-### Motion policy
-
-`backdrop-filter`, `backdrop-blur*`, and looping animations in `Stealth` and `Tactical` remain
-permanently banned. Overdrive (`data-hud="overdrive"`) uses two explicitly audited motion tiers:
-
-1. **Finite WAAPI event impulses** through [`triggerHudImpulse()`](../../apps/cockpit/src/state/hudImpulse.ts):
-   - Compositor-only (`transform` and `opacity`), `<= 400ms` duration, `iterations: 1`, zero timers,
-     and 0% idle CPU.
-   - Triggered only on genuine state transitions (transmit launch, subagent wave fan-out, seat
-     settlement, plan step advance, pane focus switch, approval arrival, command-fan target lock,
-     triage strikes, and fault/collision events).
-2. **Overdrive-only compositor-only GPU animations** in lazy [`hud-overdrive.css`](../../apps/cockpit/src/styles/hud-overdrive.css):
-   - Loaded on demand by [`themeSync.ts`](../../apps/cockpit/src/state/themeSync.ts) only when
-     `hudIntensity === "overdrive"` (zero bytes in entry CSS for `Stealth` and `Tactical`).
-   - Enforced by [`cssAudit.test.ts`](../../apps/cockpit/src/styles/cssAudit.test.ts): every
-     `@keyframes` block may animate only `transform` and `opacity`, every style rule is scoped under
-     `[data-hud="overdrive"]`, and both `@media (prefers-reduced-motion: reduce)` (disabling all
-     animations) and `@media (forced-colors: active)` are required.
-   - Inside Constellation, the 60fps 2D Canvas loop additionally renders Overdrive photon
-     data-packets, rotating active-system compass arcs, and attention shockwave rings while visible
-     and motion is enabled.
+Overdrive motion tiers (`triggerHudImpulse()`, lazy `hud-overdrive.css`, and Constellation canvas
+effects) live in [11_cockpit-views.md](./11_cockpit-views.md#overdrive-motion-policy).
 
 ## Escape arbitration
 
@@ -145,30 +123,20 @@ first, beneath its modals and above the panel cascade. Enforced by
 ## HTML renders and local media
 
 - **Board bridge.** [`HtmlRenderFrame.tsx`](../../apps/cockpit/src/components/HtmlRenderFrame.tsx)
-  accepts window messages only when `event.source` is its own iframe. Board selection travels over a
-  `MessageChannel` port bound to the first document of each host-initiated load: the first port wins,
-  the frame pings it before marking it alive, and navigation revokes it. Message parsing,
-  sanitizing, and size caps live in [`htmlRenderBridge.ts`](../../apps/cockpit/src/state/htmlRenderBridge.ts)
+  accepts messages only when `event.source` is its own iframe and enforces first-port-wins on the
+  document-bound `MessageChannel` bridge
+  ([Interactive HTML boards](../../SECURITY.md#interactive-html-boards)). Parsing, sanitizing, and
+  size caps live in [`htmlRenderBridge.ts`](../../apps/cockpit/src/state/htmlRenderBridge.ts)
   ([`htmlRenderBridge.test.ts`](../../apps/cockpit/src/state/htmlRenderBridge.test.ts),
-  [`HtmlRenderFrame.test.tsx`](../../apps/cockpit/src/components/HtmlRenderFrame.test.tsx)). Trust
-  model: [Interactive HTML boards](../../SECURITY.md#interactive-html-boards).
+  [`HtmlRenderFrame.test.tsx`](../../apps/cockpit/src/components/HtmlRenderFrame.test.tsx)).
 - **Local media.** [`LocalMediaEmbed.tsx`](../../apps/cockpit/src/components/LocalMediaEmbed.tsx)
-  never builds media URLs itself. It batches mint requests per message (32 paths per call), caches
-  signed URLs until they expire (at most 45 minutes and 512 entries), and retries a rejected mint on
-  reconnect ([`LocalMediaEmbed.test.tsx`](../../apps/cockpit/src/components/LocalMediaEmbed.test.tsx)).
-  Only raster images are minted and rendered inline; video and audio Markdown references render as
-  clickable file-open chips without minting URLs or mounting `<video>`/`<audio>` elements.
-  Server checks: [Local media in Cockpit Markdown](../../SECURITY.md#local-media-in-cockpit-markdown).
+  batches mint requests per message (32/call), caches signed URLs until expiry (45m, 512 entries),
+  retries rejected mints on reconnect, and renders audio/video references as file-open chips without
+  minting URLs or mounting media elements
+  ([`LocalMediaEmbed.test.tsx`](../../apps/cockpit/src/components/LocalMediaEmbed.test.tsx); server
+  checks in [Local media in Cockpit Markdown](../../SECURITY.md#local-media-in-cockpit-markdown)).
 
 ## Project removal
 
-- [`RemoveProjectConfirm.tsx`](../../apps/cockpit/src/components/RemoveProjectConfirm.tsx) sends
-  `project.delete` through the store's `deleteProject`, adding `force` only when the project still
-  has threads. The store then clears the removed project's selection, drafts, and subagent caches.
-- [`ProjectService.ts`](../../apps/server/src/project/ProjectService.ts) refuses to remove the
-  "No project" scratch workspace even with `force`, deletes child threads, and sweeps once more after
-  `project.delete` commits so a launch that raced the cascade cannot orphan a thread
-  ([`ProjectService.deletion.test.ts`](../../apps/server/src/project/ProjectService.deletion.test.ts)).
-- [`ProjectMutation.ts`](../../apps/server/src/project/ProjectMutation.ts) refuses removal while the
-  project's clone is still running and discards the clone record even when the caller disconnects
-  mid-delete ([`ProjectMutation.test.ts`](../../apps/server/src/project/ProjectMutation.test.ts)).
+Cockpit delete dispatch and server removal cascade live in
+[10_workspaces-verification.md](./10_workspaces-verification.md#project-removal).

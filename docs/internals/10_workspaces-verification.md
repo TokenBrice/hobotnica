@@ -1,8 +1,8 @@
 # Workspaces and verification
 
 This doc owns the engineering mechanics of task folders, the workspace fences that keep concurrent
-operations apart, project file loading, and the data left by the removed verify gates and
-multi-repo layouts. Who may call what, and why, is in [SECURITY.md](../../SECURITY.md)
+operations apart, project file loading, project removal, and the data left by the removed verify
+gates and multi-repo layouts. Who may call what, and why, is in [SECURITY.md](../../SECURITY.md)
 ([Managed worktree mutations](../../SECURITY.md#managed-worktree-mutations)).
 
 ## Task folders
@@ -82,3 +82,16 @@ Verify gates were removed. Their stored data stays readable so upgrades never fa
   Migration `009_VerificationLogs` is unchanged.
 - **Settings keep approvals.** Stored project overrides keep unknown keys, so old `verifyGates`
   approvals in `settings.json` survive later writes untouched.
+
+## Project removal
+
+- [`RemoveProjectConfirm.tsx`](../../apps/cockpit/src/components/RemoveProjectConfirm.tsx) sends
+  `project.delete` through the store's `deleteProject`, adding `force` only when the project still
+  has threads. The store then clears the removed project's selection, drafts, and subagent caches.
+- [`ProjectService.ts`](../../apps/server/src/project/ProjectService.ts) refuses to remove the
+  "No project" scratch workspace even with `force`, deletes child threads, and sweeps once more after
+  `project.delete` commits so a launch that raced the cascade cannot orphan a thread
+  ([`ProjectService.deletion.test.ts`](../../apps/server/src/project/ProjectService.deletion.test.ts)).
+- [`ProjectMutation.ts`](../../apps/server/src/project/ProjectMutation.ts) refuses removal while the
+  project's clone is still running and discards the clone record even when the caller disconnects
+  mid-delete ([`ProjectMutation.test.ts`](../../apps/server/src/project/ProjectMutation.test.ts)).

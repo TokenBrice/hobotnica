@@ -2,9 +2,10 @@
 
 Owns the engineering invariants of the five Cockpit lenses under
 [`apps/cockpit/src/components/synaptic/`](../../apps/cockpit/src/components/synaptic)
-(Constellation, Synapse, Council, Triage, Neural Grid) and timeline scroll anchoring. Core store,
-bundle budgets, CSS rules, and Escape arbitration live in [05_cockpit.md](./05_cockpit.md);
-sanitization and trust rules live in [SECURITY.md](../../SECURITY.md).
+(Constellation, Synapse, Council, Triage, Neural Grid), Overdrive motion policy, and timeline scroll
+anchoring. Core store, bundle budgets, CSS rules, and Escape arbitration live in
+[05_cockpit.md](./05_cockpit.md); sanitization and trust rules live in
+[SECURITY.md](../../SECURITY.md).
 
 ## Constellation: canvas/SVG parity and topbar isolation
 
@@ -97,3 +98,26 @@ sanitization and trust rules live in [SECURITY.md](../../SECURITY.md).
   auto-follow on manual scroll or tool expansion, and loads up to four earlier pages when restoring
   an anchor ([`passageAnchor.test.ts`](../../apps/cockpit/src/state/passageAnchor.test.ts),
   [`useFollowBottom.test.tsx`](../../apps/cockpit/src/state/useFollowBottom.test.tsx)).
+
+## Overdrive motion policy
+
+`backdrop-filter`, `backdrop-blur*`, and looping animations in `Stealth` and `Tactical` remain
+permanently banned ([CSS and markup rules](./05_cockpit.md#css-and-markup-rules)). Overdrive
+(`data-hud="overdrive"`) uses two explicitly audited motion tiers:
+
+1. **Finite WAAPI event impulses** through [`triggerHudImpulse()`](../../apps/cockpit/src/state/hudImpulse.ts):
+   - Compositor-only (`transform` and `opacity`), `<= 400ms` duration, `iterations: 1`, zero timers,
+     and 0% idle CPU.
+   - Triggered only on genuine state transitions (transmit launch, subagent wave fan-out, seat
+     settlement, plan step advance, pane focus switch, approval arrival, command-fan target lock,
+     triage strikes, and fault/collision events).
+2. **Overdrive-only compositor-only GPU animations** in lazy [`hud-overdrive.css`](../../apps/cockpit/src/styles/hud-overdrive.css):
+   - Loaded on demand by [`themeSync.ts`](../../apps/cockpit/src/state/themeSync.ts) only when
+     `hudIntensity === "overdrive"` (zero bytes in entry CSS for `Stealth` and `Tactical`).
+   - Enforced by [`cssAudit.test.ts`](../../apps/cockpit/src/styles/cssAudit.test.ts): every
+     `@keyframes` block may animate only `transform` and `opacity`, every style rule is scoped under
+     `[data-hud="overdrive"]`, and both `@media (prefers-reduced-motion: reduce)` (disabling all
+     animations) and `@media (forced-colors: active)` are required.
+   - Inside Constellation, the 60fps 2D Canvas loop additionally renders Overdrive photon
+     data-packets, rotating active-system compass arcs, and attention shockwave rings while visible
+     and motion is enabled.
