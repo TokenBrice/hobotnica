@@ -34,20 +34,22 @@ const KEPT_ENV = new Set([
 
 // Agents inside a managed T3/Hobotnica service inherit its home and launcher context, and a live
 // run must not point tests at that service either; CI has neither.
-const SERVICE_ENV = [
+const SERVICE_ENV = new Set([
   "T3CODE_HOME",
   "HOBOTNICA_HOME",
   "HOBOTNICA_PORT",
   "HOBOTNICA_HOST",
   "T3_BOOT_SERVICE_UNIT",
   "T3_SERVICE_LAUNCHER_CONTEXT",
-];
-
-for (const key of SERVICE_ENV) delete process.env[key];
+]);
 
 // Windows environment names are case-insensitive, so Anthropic_Api_Key is still a credential.
 // oxlint-disable-next-line hobotnica/no-global-process-runtime -- Setup file for every package, the zero-Effect cockpit included, so it cannot import HostProcess.
 const envName = (key: string) => (process.platform === "win32" ? key.toUpperCase() : key);
+
+for (const key of Object.keys(process.env)) {
+  if (SERVICE_ENV.has(envName(key))) delete process.env[key];
+}
 
 if (process.env.HOBOTNICA_TEST_KEEP_PROVIDER_ENV !== "1") {
   for (const key of Object.keys(process.env)) {

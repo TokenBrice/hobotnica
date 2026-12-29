@@ -18,6 +18,14 @@ const loadWith = async (env: Record<string, string>) => {
   await import("./providerEnv.ts");
 };
 
+const pretendWindows = () => {
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+  onTestFinished(() => {
+    Object.defineProperty(process, "platform", platform);
+  });
+};
+
 describe("provider test env", () => {
   it("scrubs provider credentials and keeps the configured test browser", async () => {
     await loadWith({
@@ -51,11 +59,7 @@ describe("provider test env", () => {
   });
 
   it("matches provider names case-insensitively on Windows", async () => {
-    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
-    Object.defineProperty(process, "platform", { ...platform, value: "win32" });
-    onTestFinished(() => {
-      Object.defineProperty(process, "platform", platform);
-    });
+    pretendWindows();
     await loadWith({
       HOBOTNICA_TEST_KEEP_PROVIDER_ENV: "0",
       Anthropic_Auth_Token: "anthropic",
@@ -77,5 +81,19 @@ describe("provider test env", () => {
 
     for (const key of SERVICE_ENV) expect(process.env).not.toHaveProperty(key);
     expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe("anthropic");
+  });
+
+  it("matches managed service names case-insensitively on Windows", async () => {
+    pretendWindows();
+    await loadWith({
+      HOBOTNICA_TEST_KEEP_PROVIDER_ENV: "1",
+      Hobotnica_Home: "inherited",
+      T3_Boot_Service_Unit: "inherited",
+      Anthropic_Auth_Token: "anthropic",
+    });
+
+    expect(process.env).not.toHaveProperty("Hobotnica_Home");
+    expect(process.env).not.toHaveProperty("T3_Boot_Service_Unit");
+    expect(process.env.Anthropic_Auth_Token).toBe("anthropic");
   });
 });

@@ -6,6 +6,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import { vi } from "vite-plus/test";
 
 import setupTemplateGitRepoRoot, {
   GIT_TEMPLATE_ROOT_ENV,
@@ -30,7 +31,89 @@ const spec = {
   },
 } as const;
 
+/** Points templates at an empty directory of this test's own and returns it with a copy target. */
+const makeEmptyTemplateRoot = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const root = yield* fs.makeTempDirectoryScoped({ prefix: "template-git-repo-root-" });
+  const templateRoot = path.join(root, "templates");
+  yield* fs.makeDirectory(templateRoot);
+  yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+  vi.stubEnv(GIT_TEMPLATE_ROOT_ENV, templateRoot);
+  return { root, templateRoot };
+});
+
 it.layer(NodeServices.layer)("templateGitRepo", (it) => {
+  it.effect("reuses a template another worker left on disk and keys it by content", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { root, templateRoot } = yield* makeEmptyTemplateRoot;
+      yield* copyTemplateGitRepo(path.join(root, "first"), spec);
+      const [template, ...others] = yield* fs.readDirectory(templateRoot);
+      assert.deepStrictEqual(others, []);
+      assert.match(template!, /^[0-9a-f]{64}$/);
+
+      // Moving the root drops any path this worker remembers, so only a lookup on disk can hit.
+      const movedRoot = path.join(root, "moved");
+      yield* fs.writeFileString(path.join(templateRoot, template!, "marker.txt"), "reused\n");
+      yield* fs.rename(templateRoot, movedRoot);
+      vi.stubEnv(GIT_TEMPLATE_ROOT_ENV, movedRoot);
+      yield* copyTemplateGitRepo(path.join(root, "second"), spec);
+      assert.isTrue(yield* fs.exists(path.join(root, "second/marker.txt")));
+
+      yield* copyTemplateGitRepo(path.join(root, "third"), { ...spec, branch: "other" });
+      assert.isFalse(yield* fs.exists(path.join(root, "third/marker.txt")));
+      assert.lengthOf(yield* fs.readDirectory(movedRoot), 2);
+    }),
+  );
+
+  it.effect("uses the published template when another worker wins the race", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { root, templateRoot } = yield* makeEmptyTemplateRoot;
+      yield* copyTemplateGitRepo(path.join(root, "rival"), spec);
+      const [template] = yield* fs.readDirectory(templateRoot);
+      const published = path.join(templateRoot, template!);
+      const held = path.join(root, "held");
+      yield* fs.rename(published, held);
+      let reads = 0;
+      const racing = {
+        ...spec,
+        // The first read makes the key, the second one builds: publish the rival in between.
+        get files() {
+          reads += 1;
+          if (reads === 2) NodeFS.renameSync(held, published);
+          return spec.files;
+        },
+      };
+      yield* copyTemplateGitRepo(path.join(root, "loser"), racing);
+
+      assert.strictEqual(reads, 2);
+      assert.deepStrictEqual(yield* fs.readDirectory(templateRoot), [template]);
+      const heads = yield* Effect.forEach(["rival", "loser"], (name) =>
+        git(path.join(root, name), ["rev-parse", "HEAD"]),
+      );
+      assert.strictEqual(heads[0], heads[1]);
+      assert.strictEqual(yield* git(path.join(root, "loser"), ["status", "--porcelain"]), "");
+    }),
+  );
+
+  it.effect("leaves no partial template behind when a build fails", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { root, templateRoot } = yield* makeEmptyTemplateRoot;
+      const error = yield* copyTemplateGitRepo(path.join(root, "repo"), {
+        ...spec,
+        branch: "not a branch",
+      }).pipe(Effect.flip);
+      assert.strictEqual(error._tag, "TemplateGitRepoError");
+      assert.deepStrictEqual(yield* fs.readDirectory(templateRoot), []);
+    }),
+  );
+
   it.effect("copies an independent repository without alternates and disables maintenance", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

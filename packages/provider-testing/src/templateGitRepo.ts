@@ -1,4 +1,5 @@
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -40,8 +41,7 @@ export class TemplateGitRepoError extends Schema.TaggedError<TemplateGitRepoErro
   }
 }
 
-const templates = new Map<string, string>();
-let exitHookInstalled = false;
+let processTemplateRoot: string | undefined;
 const isTemplateGitRepoError = Schema.is(TemplateGitRepoError);
 
 const injectedTemplateRoot = (): string | undefined => {
@@ -53,26 +53,28 @@ const injectedTemplateRoot = (): string | undefined => {
   }
 };
 
-const templateBaseDir = (): { readonly dir: string; readonly ownedByGlobalSetup: boolean } => {
-  const fromGlobalSetup = injectedTemplateRoot() ?? process.env[GIT_TEMPLATE_ROOT_ENV];
-  if (fromGlobalSetup && NodeFS.existsSync(fromGlobalSetup)) {
-    return { dir: fromGlobalSetup, ownedByGlobalSetup: true };
+/** Without the global setup root, templates live in a private directory this process removes on exit. */
+const ensureProcessTemplateRoot = (): string => {
+  if (processTemplateRoot !== undefined && NodeFS.existsSync(processTemplateRoot)) {
+    return processTemplateRoot;
   }
-  return { dir: NodeOS.tmpdir(), ownedByGlobalSetup: false };
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-git-templates-"));
+  processTemplateRoot = root;
+  process.once("exit", () => {
+    try {
+      // Cleanup failures during exit must not mask the process's own exit status.
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    } catch {}
+  });
+  return root;
 };
 
-const installExitHook = () => {
-  if (exitHookInstalled) return;
-  exitHookInstalled = true;
-  process.once("exit", () => {
-    for (const templatePath of templates.values()) {
-      try {
-        // Cleanup failures during exit must not mask the process's own exit status.
-        NodeFS.rmSync(templatePath, { recursive: true, force: true });
-      } catch {}
-    }
-    templates.clear();
-  });
+const templateRoot = (): string => {
+  // providerEnv.ts strips the variable from workers, so a value here was set by the test itself.
+  const fromGlobalSetup = process.env[GIT_TEMPLATE_ROOT_ENV] ?? injectedTemplateRoot();
+  return fromGlobalSetup && NodeFS.existsSync(fromGlobalSetup)
+    ? fromGlobalSetup
+    : ensureProcessTemplateRoot();
 };
 
 const gitEnvironment = (): NodeJS.ProcessEnv => ({
@@ -111,38 +113,43 @@ const templateKey = (spec: TemplateGitRepoSpec): string =>
     ),
   });
 
-const buildTemplate = (spec: TemplateGitRepoSpec): string => {
-  const { dir, ownedByGlobalSetup } = templateBaseDir();
-  if (!ownedByGlobalSetup) installExitHook();
-  const root = NodeFS.mkdtempSync(NodePath.join(dir, "hobotnica-git-template-"));
-  try {
-    runGit(root, ["init", "-q", "-b", spec.branch ?? DEFAULT_BRANCH]);
-    runGit(root, ["config", "user.name", spec.userName ?? DEFAULT_USER_NAME]);
-    runGit(root, ["config", "user.email", spec.userEmail ?? DEFAULT_USER_EMAIL]);
-    runGit(root, ["config", "maintenance.auto", "false"]);
-    runGit(root, ["config", "gc.auto", "0"]);
-    for (const [relativePath, contents] of Object.entries(spec.files)) {
-      const filePath = NodePath.join(root, relativePath);
-      NodeFS.mkdirSync(NodePath.dirname(filePath), { recursive: true });
-      NodeFS.writeFileSync(filePath, contents);
-    }
-    runGit(root, ["add", "."]);
-    runGit(root, ["commit", "-q", "-m", spec.commitMessage ?? DEFAULT_COMMIT_MESSAGE]);
-    return root;
-  } catch (cause) {
-    try {
-      NodeFS.rmSync(root, { recursive: true, force: true });
-    } catch {}
-    throw cause;
+const buildTemplate = (root: string, spec: TemplateGitRepoSpec): void => {
+  runGit(root, ["init", "-q", "-b", spec.branch ?? DEFAULT_BRANCH]);
+  runGit(root, ["config", "user.name", spec.userName ?? DEFAULT_USER_NAME]);
+  runGit(root, ["config", "user.email", spec.userEmail ?? DEFAULT_USER_EMAIL]);
+  runGit(root, ["config", "maintenance.auto", "false"]);
+  runGit(root, ["config", "gc.auto", "0"]);
+  for (const [relativePath, contents] of Object.entries(spec.files)) {
+    const filePath = NodePath.join(root, relativePath);
+    NodeFS.mkdirSync(NodePath.dirname(filePath), { recursive: true });
+    NodeFS.writeFileSync(filePath, contents);
   }
+  runGit(root, ["add", "."]);
+  runGit(root, ["commit", "-q", "-m", spec.commitMessage ?? DEFAULT_COMMIT_MESSAGE]);
 };
 
+/**
+ * Returns the template directory for `spec`, named by content so every worker of a run shares it.
+ * Built aside and renamed into place, so a directory under its final name is always complete.
+ */
 const templatePathFor = (spec: TemplateGitRepoSpec): string => {
-  const key = templateKey(spec);
-  const existing = templates.get(key);
-  if (existing !== undefined && NodeFS.existsSync(existing)) return existing;
-  const templatePath = buildTemplate(spec);
-  templates.set(key, templatePath);
+  const root = templateRoot();
+  const hash = NodeCrypto.hash("sha256", templateKey(spec));
+  const templatePath = NodePath.join(root, hash);
+  if (NodeFS.existsSync(templatePath)) return templatePath;
+  // The random suffix keeps worker threads, which share a pid, apart.
+  const building = NodeFS.mkdtempSync(NodePath.join(root, `${hash}.${process.pid}.tmp`));
+  try {
+    buildTemplate(building, spec);
+    NodeFS.renameSync(building, templatePath);
+  } catch (cause) {
+    try {
+      NodeFS.rmSync(building, { recursive: true, force: true });
+    } catch {}
+    // Another worker published the same template first. Windows reports that as EPERM, not EEXIST.
+    if (!isTemplateGitRepoError(cause) && NodeFS.existsSync(templatePath)) return templatePath;
+    throw cause;
+  }
   return templatePath;
 };
 
@@ -175,6 +182,25 @@ export const copyTemplateGitRepo = (
         ? cause
         : new TemplateGitRepoError({
             command: "copy template git repository",
+            detail: detailOf(cause),
+          }),
+  });
+
+/**
+ * Folds every working tree change in a copied template into its initial commit, so files that differ
+ * per test need no template of their own.
+ */
+export const amendTemplateGitRepoCopy = (repo: string): Effect.Effect<void, TemplateGitRepoError> =>
+  Effect.try({
+    try: () => {
+      runGit(repo, ["add", "."]);
+      runGit(repo, ["commit", "-q", "--amend", "--no-edit"]);
+    },
+    catch: (cause) =>
+      isTemplateGitRepoError(cause)
+        ? cause
+        : new TemplateGitRepoError({
+            command: "amend template git repository copy",
             detail: detailOf(cause),
           }),
   });

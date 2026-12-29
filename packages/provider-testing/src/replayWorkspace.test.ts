@@ -7,6 +7,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { vi } from "vite-plus/test";
 
+import { GIT_TEMPLATE_ROOT_ENV } from "./globalSetupTemplateGitRepo.ts";
 import { checkpointWorkspace } from "./replayWorkspace.ts";
 
 const git = (cwd: string, args: ReadonlyArray<string>) =>
@@ -78,6 +79,46 @@ it.layer(NodeServices.layer)("checkpointWorkspace", (it) => {
         (yield* git(workspace, ["ls-files"])).trim().split("\n").join(","),
         "README.md,src/a.txt",
       );
+    }),
+  );
+
+  it.effect("shares one template between fixtures and commits their own files", () =>
+    Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const templateRoot = yield* fs.makeTempDirectoryScoped({ prefix: "replay-workspace-root-" });
+      vi.stubEnv(GIT_TEMPLATE_ROOT_ENV, templateRoot);
+      const plain = yield* checkpointWorkspace("plain");
+      const seeded = yield* checkpointWorkspace("seeded", { ".claude/settings.json": "{}\n" });
+
+      assert.lengthOf(yield* fs.readDirectory(templateRoot), 1);
+      assert.strictEqual(yield* git(plain, ["ls-files"]), "README.md\n");
+      assert.strictEqual(yield* git(seeded, ["ls-files"]), ".claude/settings.json\nREADME.md\n");
+      for (const cwd of [plain, seeded]) {
+        assert.strictEqual(yield* fs.readFileString(path.join(cwd, "README.md")), "# fixture\n");
+        assert.strictEqual(yield* git(cwd, ["status", "--porcelain"]), "");
+        assert.strictEqual((yield* git(cwd, ["rev-list", "--count", "HEAD"])).trim(), "1");
+      }
+    }),
+  );
+
+  it.effect("writes the files without a repository when initGit is false", () =>
+    Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const templateRoot = yield* fs.makeTempDirectoryScoped({ prefix: "replay-workspace-root-" });
+      vi.stubEnv(GIT_TEMPLATE_ROOT_ENV, templateRoot);
+      const cwd = yield* checkpointWorkspace(
+        "in-memory",
+        { "src/a.txt": "a\n" },
+        { initGit: false },
+      );
+
+      assert.deepStrictEqual((yield* fs.readDirectory(cwd)).toSorted(), ["README.md", "src"]);
+      assert.strictEqual(yield* fs.readFileString(path.join(cwd, "src/a.txt")), "a\n");
+      assert.deepStrictEqual(yield* fs.readDirectory(templateRoot), []);
     }),
   );
 });
