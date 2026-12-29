@@ -34,9 +34,11 @@ import {
   git,
   withGitFileProtocol,
   initRepoWithCommit,
+  useGitVcsDriverTestkit,
 } from "./GitVcsDriverCore.testkit.ts";
 import { layerNodePlatform } from "../testUtils/layers.ts";
 
+useGitVcsDriverTestkit();
 const layerTest = makeLayerTest();
 
 it.effect("lets a worktree checkout that is still working run past five minutes", () =>

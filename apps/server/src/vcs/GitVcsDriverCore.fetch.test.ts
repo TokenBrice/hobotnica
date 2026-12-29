@@ -26,9 +26,11 @@ import {
   writeTextFile,
   git,
   initRepoWithCommit,
+  useGitVcsDriverTestkit,
 } from "./GitVcsDriverCore.testkit.ts";
 import { layerNodePlatform } from "../testUtils/layers.ts";
 
+useGitVcsDriverTestkit();
 const layerTest = makeLayerTest();
 
 it.effect("retries a fetch that lost a ref update to another Git process", () =>

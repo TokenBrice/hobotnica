@@ -28,9 +28,11 @@ import {
   git,
   initRepoWithCommit,
   commitInitialRepo,
+  useGitVcsDriverTestkit,
 } from "./GitVcsDriverCore.testkit.ts";
 import { layerNodePlatform } from "../testUtils/layers.ts";
 
+useGitVcsDriverTestkit();
 const layerTest = makeLayerTest();
 
 const [, gitMajor, gitMinor] =

@@ -173,6 +173,11 @@ export const initRepoWithCommit = (
     const empty =
       !(yield* fileSystem.exists(cwd)) || (yield* fileSystem.readDirectory(cwd)).length === 0;
     if (empty) {
+      if (repoTemplate === undefined) {
+        return yield* Effect.die(
+          "useGitVcsDriverTestkit() must be called before initRepoWithCommit()",
+        );
+      }
       yield* fileSystem.copy(repoTemplate, cwd);
     } else {
       yield* commitInitialRepo(cwd);
@@ -205,16 +210,24 @@ export const commitInitialRepo = (cwd: string, initArgs: ReadonlyArray<string> =
   });
 
 // Each test owns a full copy, including the refs and object database.
-let repoTemplate: string;
-beforeAll(() =>
-  Effect.gen(function* () {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const template = yield* fileSystem.makeTempDirectoryScoped({
-      prefix: "git-vcs-driver-template-",
-    });
-    yield* commitInitialRepo(template, ["--template="]);
-    yield* fileSystem.makeDirectory(path.join(template, ".git", "hooks"));
-    repoTemplate = template;
-  }).pipe(Effect.provide(makeLayerTest())),
-);
+let repoTemplate: string | undefined;
+
+export const useGitVcsDriverTestkit = () => {
+  beforeAll(() =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const template = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "git-vcs-driver-template-",
+      });
+      yield* commitInitialRepo(template, ["--template="]);
+      yield* fileSystem.makeDirectory(path.join(template, ".git", "hooks"));
+      repoTemplate = template;
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          if (repoTemplate === template) repoTemplate = undefined;
+        }),
+      );
+    }).pipe(Effect.provide(makeLayerTest())),
+  );
+};

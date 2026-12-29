@@ -13,9 +13,11 @@ import {
   makeLayerTest,
   makeTmpDir,
   initRepoWithCommit,
+  useGitVcsDriverTestkit,
 } from "./GitVcsDriverCore.testkit.ts";
 import { layerNodePlatform } from "../testUtils/layers.ts";
 
+useGitVcsDriverTestkit();
 const layerTest = makeLayerTest();
 
 it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(

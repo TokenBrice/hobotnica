@@ -215,11 +215,6 @@ jobs:
         working-directory: apps/server
         run: vp test run --shard ${{ matrix.shard }}/${{ strategy.job-total }} --project parallel --project isolated --project serial --maxWorkers=2
 
-      - name: Check orchestration transfer budgets
-        if: matrix.shard == 4
-        working-directory: apps/server
-        run: vp test run --project transfer
-
   test_server_browser:
     name: Test Server Browser
     needs: changes
@@ -239,6 +234,10 @@ jobs:
         uses: ./.github/actions/setup-ci-deps
         with:
           save-pnpm-store: "false"
+
+      - name: Check orchestration transfer budgets
+        working-directory: apps/server
+        run: vp test run --project transfer
 
       - name: Setup Chromium
         uses: ./.github/actions/setup-chromium

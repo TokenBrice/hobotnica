@@ -27,8 +27,10 @@ import {
   git,
   initRepoWithCommit,
   commitAll,
+  useGitVcsDriverTestkit,
 } from "./GitVcsDriverCore.testkit.ts";
 
+useGitVcsDriverTestkit();
 const layerTest = makeLayerTest();
 
 it.effect("exhausts the default config lock retry budget after 11 attempts spaced by 50 ms", () =>

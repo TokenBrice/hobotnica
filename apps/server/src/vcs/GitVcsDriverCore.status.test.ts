@@ -25,8 +25,10 @@ import {
   writeTextFile,
   git,
   initRepoWithCommit,
+  useGitVcsDriverTestkit,
 } from "./GitVcsDriverCore.testkit.ts";
 
+useGitVcsDriverTestkit();
 const layerTest = makeLayerTest();
 
 it.effect.each(["root", "nested", "worktree"] as const)(

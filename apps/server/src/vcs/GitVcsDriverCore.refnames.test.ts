@@ -18,8 +18,10 @@ import {
   git,
   gitWithStdin,
   initRepoWithCommit,
+  useGitVcsDriverTestkit,
 } from "./GitVcsDriverCore.testkit.ts";
 
+useGitVcsDriverTestkit();
 const layerTest = makeLayerTest();
 
 const decodeVcsRef = Schema.decodeUnknownSync(VcsRef);

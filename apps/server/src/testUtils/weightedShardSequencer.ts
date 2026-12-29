@@ -6,15 +6,18 @@ import { BaseSequencer, type TestSpecification } from "vite-plus/test/node";
 
 import shardWeights from "./shardWeights.json" with { type: "json" };
 
-// Use the recorded median for new files.
+// Fallback duration (seconds) for newly added test files not yet recorded in shardWeights.json.
 const UNRECORDED_FILE_SECONDS = 0.6;
-const FILE_STARTUP_SECONDS = 2;
+// Parallel (`isolate: false`) files reuse the worker VM; isolated (`isolate: true`, Vitest's
+// default) files pay full worker VM cold-start overhead.
+const PARALLEL_FILE_STARTUP_SECONDS = 0.15;
+const ISOLATED_FILE_STARTUP_SECONDS = 2;
 
 const recordedSeconds: Readonly<Record<string, number>> = shardWeights;
 
 const compareStrings = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
-// Include import time (~1/3 of CI shards) in weights; derive identical splits so each file runs once.
+// Include per-file startup cost in weights; derive identical splits so each file runs once.
 export class WeightedShardSequencer extends BaseSequencer {
   override async shard(files: TestSpecification[]) {
     const { index, count } = this.ctx.config.shard ?? { index: 1, count: 1 };
@@ -22,8 +25,12 @@ export class WeightedShardSequencer extends BaseSequencer {
       .map((spec) => {
         const root = spec.project?.config?.root ?? this.ctx.config.root;
         const key = NodePath.relative(root, spec.moduleId).replaceAll("\\", "/");
+        const startupSeconds =
+          spec.project?.config?.isolate === false
+            ? PARALLEL_FILE_STARTUP_SECONDS
+            : ISOLATED_FILE_STARTUP_SECONDS;
         const seconds =
-          (FILE_STARTUP_SECONDS + (recordedSeconds[key] ?? UNRECORDED_FILE_SECONDS)) /
+          (startupSeconds + (recordedSeconds[key] ?? UNRECORDED_FILE_SECONDS)) /
           Math.max(1, spec.project?.config?.maxWorkers ?? 1);
         return { spec, key, seconds };
       })
