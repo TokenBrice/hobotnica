@@ -609,9 +609,20 @@ function* signals(model: Model): Iterable<readonly [DelegatedTaskSignal, Guards?
 it("T2 checks the canonical lifecycle graph", () => {
   const queue: Model[] = [];
   const indices = new Map<string, number>();
+  const serializedIndices = new Map<string, number>();
   const incomingEnvironment: number[][] = [];
   const incomingCancel: number[][] = [];
   const enqueue = (model: Model) => {
+    // Most edges repeat a serialized model, so sort its keys only the first time.
+    const serialized = JSON.stringify(model);
+    let index = serializedIndices.get(serialized);
+    if (index === undefined) {
+      index = enqueueCanonical(model);
+      serializedIndices.set(serialized, index);
+    }
+    return index;
+  };
+  const enqueueCanonical = (model: Model) => {
     const key = JSON.stringify(model, (_field, value: unknown) => {
       if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
       return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)));
@@ -646,19 +657,25 @@ it("T2 checks the canonical lifecycle graph", () => {
   let nextEdges = 0;
   let decisions = 0;
   let environmentEdges = 0;
+  const checkedLifecycles = new Set<string>();
   const pausedOrSettled: number[] = [];
   const settled: number[] = [];
   for (const [index, model] of queue.entries()) {
     const { lifecycle, env } = model;
-    const row = encodeDelegatedTaskLifecycle(lifecycle, {
-      ...running,
-      completedAt: lifecycle._tag === "Settled" ? at : null,
-    });
-    assert.notEqual(lifecycle._tag, "Unrecognized");
-    assert.deepEqual(auditDelegatedTaskLifecycle(row), []);
-    assert.deepEqual(decodeDelegatedTaskRow(row), lifecycle);
-    assert.ok((row.pause?.remainingContinuations ?? 0) <= 3);
-    assert.ok((row.remainingAutoContinuations ?? 0) <= 2);
+    // The stored row does not depend on the environment, so check each lifecycle once.
+    const serialized = JSON.stringify(lifecycle);
+    if (!checkedLifecycles.has(serialized)) {
+      checkedLifecycles.add(serialized);
+      const row = encodeDelegatedTaskLifecycle(lifecycle, {
+        ...running,
+        completedAt: lifecycle._tag === "Settled" ? at : null,
+      });
+      assert.notEqual(lifecycle._tag, "Unrecognized");
+      assert.deepEqual(auditDelegatedTaskLifecycle(row), []);
+      assert.deepEqual(decodeDelegatedTaskRow(row), lifecycle);
+      assert.ok((row.pause?.remainingContinuations ?? 0) <= 3);
+      assert.ok((row.remainingAutoContinuations ?? 0) <= 2);
+    }
     if (lifecycle._tag === "Paused" || lifecycle._tag === "Settled") pausedOrSettled.push(index);
     if (lifecycle._tag === "Settled") settled.push(index);
 

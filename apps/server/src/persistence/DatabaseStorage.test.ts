@@ -30,8 +30,9 @@ const freePages = Effect.map(
 
 const storageLayer = <E>(
   config: Layer.Layer<ServerConfig.ServerConfig, E, FileSystem.FileSystem | Path.Path>,
+  storage = DatabaseStorage.layer,
 ) =>
-  DatabaseStorage.layer.pipe(
+  storage.pipe(
     Layer.provide(ProjectionMaintenance.layer),
     Layer.provideMerge(SqliteTestkit.layerMemoryFreshMigrations),
     Layer.provideMerge(config),
@@ -40,19 +41,21 @@ const storageLayer = <E>(
 
 const testConfig = configTest("database-storage-");
 
-it.effect("a new database returns freed pages online without losing data", () =>
-  Effect.gen(function* () {
+it.effect("a new database returns freed pages online without losing data", () => {
+  const pagesPerPass = 256;
+  return Effect.gen(function* () {
+    assert.equal(DatabaseStorage.RECLAIM_PAGES_PER_PASS, 8192);
     const sql = yield* SqlClient.SqlClient;
     const storage = yield* DatabaseStorage.DatabaseStorage;
     assert.deepEqual(yield* sql`PRAGMA auto_vacuum`, [{ auto_vacuum: 2 }]);
     yield* sql`CREATE TABLE retained (value TEXT)`;
     yield* sql`INSERT INTO retained VALUES ('keep')`;
     yield* sql`CREATE TABLE discarded (value BLOB)`;
-    // Exceed the 8192-page (~32 MiB) per-pass budget so two passes verify the cap and full drain.
-    yield* sql`INSERT INTO discarded VALUES (zeroblob(37748736))`;
+    // Exceed the per-pass budget so two passes verify the cap and full drain.
+    yield* sql`INSERT INTO discarded VALUES (zeroblob(${(pagesPerPass + 64) * 4096}))`;
     yield* sql`DROP TABLE discarded`;
     const before = yield* freePages;
-    assert.isAbove(before, 8192);
+    assert.isAbove(before, pagesPerPass);
     const spans: Array<Tracer.NativeSpan> = [];
     const tracer = Tracer.make({
       span(options) {
@@ -62,18 +65,20 @@ it.effect("a new database returns freed pages online without losing data", () =>
       },
     });
     yield* storage.reclaim.pipe(Effect.withTracer(tracer), Effect.withTracerEnabled(true));
-    assert.equal(before - (yield* freePages), 8192);
+    assert.equal(before - (yield* freePages), pagesPerPass);
     assert.lengthOf(spans, 1);
     assert.deepEqual(
       spans.map((span) => span.name),
       ["DatabaseStorage.reclaim"],
     );
-    assert.equal(spans[0]?.attributes.get("db.reclaimed_pages"), 8192);
+    assert.equal(spans[0]?.attributes.get("db.reclaimed_pages"), pagesPerPass);
     yield* storage.reclaim;
     assert.equal(yield* freePages, 0);
     assert.deepEqual(yield* sql`SELECT value FROM retained`, [{ value: "keep" }]);
-  }).pipe(Effect.provide(storageLayer(testConfig))),
-);
+  }).pipe(
+    Effect.provide(storageLayer(testConfig, DatabaseStorage.layerWithPagesPerPass(pagesPerPass))),
+  );
+});
 
 it.effect(
   "adapts batches to writer time, releasing the writer between them and stopping on budget",

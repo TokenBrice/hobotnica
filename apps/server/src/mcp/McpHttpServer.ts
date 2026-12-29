@@ -280,19 +280,16 @@ const isUndefinedNotification = Effect.fnUntraced(function* (
 
 // Other API routes stop at 1 MiB. A valid wave carries 2 MB of briefs, which JSON escaping can
 // grow sixfold.
-export const MCP_MAX_BODY_BYTES = 16 * 1024 * 1024;
+const MCP_MAX_BODY_BYTES = 16 * 1024 * 1024;
 
 /** Reads the body, which the request caches, so an oversized one is a 413 and not a parse error. */
-const exceedsBodyLimit = (request: HttpServerRequest.HttpServerRequest) =>
+const exceedsBodyLimit = (request: HttpServerRequest.HttpServerRequest, maxBodyBytes: number) =>
   request.method !== "POST"
     ? Effect.succeed(false)
-    : Number(request.headers["content-length"]) > MCP_MAX_BODY_BYTES
+    : Number(request.headers["content-length"]) > maxBodyBytes
       ? Effect.succeed(true)
       : request.text.pipe(
-          Effect.provideService(
-            HttpIncomingMessage.MaxBodySize,
-            ByteSize.bytes(MCP_MAX_BODY_BYTES),
-          ),
+          Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(maxBodyBytes)),
           Effect.as(false),
           Effect.catch(({ reason }) =>
             Effect.succeed(reason._tag === "RequestParseError" && reason.reason === "BodyTooLarge"),
@@ -302,7 +299,7 @@ const exceedsBodyLimit = (request: HttpServerRequest.HttpServerRequest) =>
 const DISCOVERY_WAIT_NANOS = Duration.toNanosUnsafe(Duration.seconds(1));
 const DISCOVERY_LOOKUP_TIMEOUT = Duration.seconds(10);
 
-const makeMcpAuthMiddleware = Effect.gen(function* () {
+const makeMcpAuthMiddleware = Effect.fnUntraced(function* (maxBodyBytes: number) {
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
   const localAuth = yield* Effect.serviceOption(LocalAuth.LocalAuth);
   const serverEnvironment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
@@ -528,11 +525,11 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     }
     const admitted = yield* authenticateRequest(request);
     if (HttpServerResponse.isHttpServerResponse(admitted)) return admitted;
-    if (yield* exceedsBodyLimit(request)) {
+    if (yield* exceedsBodyLimit(request, maxBodyBytes)) {
       return HttpServerResponse.jsonUnsafe(
         {
           error: "body_too_large",
-          message: `An MCP request body may hold at most ${MCP_MAX_BODY_BYTES} bytes.`,
+          message: `An MCP request body may hold at most ${maxBodyBytes} bytes.`,
         },
         { status: 413, headers: { "cache-control": "no-store" } },
       );
@@ -579,11 +576,12 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       }),
     );
   }) satisfies McpAuthMiddleware;
-}).pipe(Effect.withSpan("McpHttpServer.makeAuthMiddleware"));
+}, Effect.withSpan("McpHttpServer.makeAuthMiddleware"));
 
-const layerMcpAuthMiddleware = HttpRouter.middleware<{
-  provides: McpInvocationContext.McpInvocationContext;
-}>()(makeMcpAuthMiddleware).layer;
+const layerMcpAuthMiddleware = (maxBodyBytes: number) =>
+  HttpRouter.middleware<{
+    provides: McpInvocationContext.McpInvocationContext;
+  }>()(makeMcpAuthMiddleware(maxBodyBytes)).layer;
 
 export class PreviewScreenshotSaveError extends Schema.TaggedError<PreviewScreenshotSaveError>()(
   "PreviewScreenshotSaveError",
@@ -1351,7 +1349,11 @@ export const layerPullRequestsToolkit = toolkitRegistration(
 
 const layerIssuesToolkit = toolkitRegistration(IssuesToolkit, IssuesHandlers.layer);
 
-export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE, RR>) =>
+/** Tests lower `maxBodyBytes` so they need not send 16 MiB to reach it. */
+export const layerMcpTransport = <RA, RE, RR>(
+  registrations: Layer.Layer<RA, RE, RR>,
+  { maxBodyBytes = MCP_MAX_BODY_BYTES }: { readonly maxBodyBytes?: number } = {},
+) =>
   McpServer.layerHttp({
     name: MCP_SERVER_DISPLAY_NAME,
     version: packageJson.version,
@@ -1365,7 +1367,7 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
         Layer.sync(McpToolAccess.Discovery, (): McpToolAccess.Discovery["Service"] => new Map()),
       ),
     ),
-  }).pipe(Layer.provide(layerMcpAuthMiddleware));
+  }).pipe(Layer.provide(layerMcpAuthMiddleware(maxBodyBytes)));
 
 /** Every tool the Hobotnica MCP server advertises. AgentContextBudget.test.ts measures this set. */
 export const layerTools = Layer.mergeAll(

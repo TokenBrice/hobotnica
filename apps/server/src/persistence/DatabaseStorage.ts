@@ -16,7 +16,7 @@ import { forkParked } from "../serverActivation.ts";
 import { WAL_SIZE_LIMIT_BYTES } from "./Sqlite.ts";
 
 // Routine passes cap at ~32 MiB on 4 KiB pages. Large backlogs drain until caught up.
-const RECLAIM_PAGES_PER_PASS = 8192;
+export const RECLAIM_PAGES_PER_PASS = 8192;
 const RECLAIM_MIN_BATCH_SIZE = 4;
 const RECLAIM_MAX_BATCH_SIZE = 64;
 const RECLAIM_BATCH_TARGET_MS = 4;
@@ -32,7 +32,7 @@ export class DatabaseStorage extends Context.Service<
   }
 >()("hobotnica/persistence/DatabaseStorage") {}
 
-const make = Effect.gen(function* () {
+const make = Effect.fnUntraced(function* (reclaimPagesPerPass: number) {
   const sql = yield* SqlClient.SqlClient;
   const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
   const config = yield* ServerConfig.ServerConfig;
@@ -81,7 +81,7 @@ const make = Effect.gen(function* () {
       const pages = yield* sql<{ readonly freelist_count: number }>`PRAGMA freelist_count`;
       const free = pages[0]?.freelist_count ?? 0;
       const backlog = free * pageSize >= DATABASE_COMPACTION_RECOMMENDED_BYTES;
-      const limit = backlog ? free : Math.min(free, RECLAIM_PAGES_PER_PASS);
+      const limit = backlog ? free : Math.min(free, reclaimPagesPerPass);
       const startedAt = yield* Clock.monotonicTimeNanos;
       let walCheckedAt: bigint | undefined;
       while (reclaimed < limit) {
@@ -108,7 +108,7 @@ const make = Effect.gen(function* () {
           if (yield* walOverLimit) break;
         }
       }
-      return !backlog && reclaimed >= RECLAIM_PAGES_PER_PASS;
+      return !backlog && reclaimed >= reclaimPagesPerPass;
     }).pipe(
       Effect.ensuring(
         Effect.suspend(() => Effect.annotateCurrentSpan("db.reclaimed_pages", reclaimed)),
@@ -184,4 +184,8 @@ const make = Effect.gen(function* () {
   return DatabaseStorage.of({ reclaim: Effect.asVoid(reclaimPass) });
 });
 
-export const layer = Layer.effect(DatabaseStorage, make);
+/** Tests lower the routine pass cap so they need not free 32 MiB to reach it. */
+export const layerWithPagesPerPass = (reclaimPagesPerPass: number) =>
+  Layer.effect(DatabaseStorage, make(reclaimPagesPerPass));
+
+export const layer = layerWithPagesPerPass(RECLAIM_PAGES_PER_PASS);

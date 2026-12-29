@@ -1,3 +1,4 @@
+import * as NodeHttp from "node:http";
 import type { PreviewAutomationHost } from "@hobotnica/contracts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -3284,20 +3285,24 @@ it.effect(
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+const serveEmptyMcp = (options?: Parameters<typeof McpHttpServer.layerMcpTransport>[1]) =>
+  HttpRouter.serve(
+    McpHttpServer.layerMcpTransport(Layer.empty, options).pipe(
+      Layer.provide(ServerSettings.layerTest()),
+      Layer.provide(
+        Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+          resolve: (token) => Effect.succeed(token === "valid" ? invocation : undefined),
+        }),
+      ),
+    ),
+    { disableListenLog: true, disableLogger: true },
+  ).pipe(Layer.build);
+
 it.effect("answers 413 to an /mcp body over the limit, with or without a declared length", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const layerServer = McpHttpServer.layerMcpTransport(Layer.empty).pipe(
-        Layer.provide(ServerSettings.layerTest()),
-        Layer.provide(
-          Layer.mock(McpSessionRegistry.McpSessionRegistry)({
-            resolve: (token) => Effect.succeed(token === "valid" ? invocation : undefined),
-          }),
-        ),
-      );
-      yield* HttpRouter.serve(layerServer, { disableListenLog: true, disableLogger: true }).pipe(
-        Layer.build,
-      );
+      const limit = 8_192;
+      yield* serveEmptyMcp({ maxBodyBytes: limit });
       const httpClient = yield* HttpClient.HttpClient;
       const post = (body: HttpBody.HttpBody, token = "valid") =>
         httpClient
@@ -3309,23 +3314,66 @@ it.effect("answers 413 to an /mcp body over the limit, with or without a declare
             body,
           })
           .pipe(Effect.map(({ status }) => status));
-      const initialize = (padding: number) =>
-        `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"${"x".repeat(padding)}","version":"1.0.0"}}}`;
+      const initialize = (bytes: number) => {
+        const request = (name: string) =>
+          `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"${name}","version":"1.0.0"}}}`;
+        return request("x".repeat(bytes - request("").length));
+      };
+      const declared = (bytes: number) => HttpBody.text(initialize(bytes), "application/json");
       const chunked = (bytes: number) =>
         HttpBody.stream(
-          Stream.range(1, Math.ceil(bytes / 65_536)).pipe(
-            Stream.map(() => new Uint8Array(65_536).fill(32)),
-          ),
+          Stream.fromIterable(initialize(bytes).match(/.{1,1024}/g)!).pipe(Stream.encodeText),
           "application/json",
         );
-      const limit = McpHttpServer.MCP_MAX_BODY_BYTES;
 
-      // Larger than any valid wave: 2 MB of briefs plus escaping.
-      expect(yield* post(HttpBody.text(initialize(12_000_000), "application/json"))).toBe(200);
-      expect(yield* post(HttpBody.text(initialize(limit), "application/json"))).toBe(413);
+      expect(yield* post(declared(limit))).toBe(200);
+      expect(yield* post(chunked(limit))).toBe(200);
+      expect(yield* post(declared(limit + 1))).toBe(413);
       expect(yield* post(chunked(limit + 1))).toBe(413);
       // An unusable credential is refused before its body is considered.
-      expect(yield* post(HttpBody.text(initialize(limit), "application/json"), "bad")).toBe(401);
+      expect(yield* post(declared(limit + 1), "bad")).toBe(401);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("limits an /mcp body to 16 MiB by default", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const limit = 16 * 1024 * 1024;
+      yield* serveEmptyMcp();
+      const { address } = yield* HttpServer.HttpServer;
+      if (!NetAddress.isInetAddress(address)) throw new Error("Expected a TCP test server");
+      // The declared length alone refuses the request, so no body is ever sent.
+      const refused = yield* Effect.callback<{ status: number | undefined; body: string }>(
+        (resume) => {
+          const request = NodeHttp.request(
+            {
+              host: "127.0.0.1",
+              port: address.port,
+              path: "/mcp",
+              method: "POST",
+              headers: {
+                authorization: "Bearer valid",
+                "content-type": "application/json",
+                "content-length": limit + 1,
+              },
+            },
+            (response) => {
+              let body = "";
+              response.setEncoding("utf8");
+              response.on("data", (chunk: string) => (body += chunk));
+              response.on("end", () =>
+                resume(Effect.succeed({ status: response.statusCode, body })),
+              );
+            },
+          );
+          request.on("error", (error) => resume(Effect.die(error)));
+          request.flushHeaders();
+          return Effect.sync(() => request.destroy());
+        },
+      );
+      expect(refused.status).toBe(413);
+      expect(refused.body).toContain(`at most ${limit} bytes`);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

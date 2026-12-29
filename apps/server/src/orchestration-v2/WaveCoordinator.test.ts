@@ -5502,14 +5502,10 @@ it.layer(layerTest)("durable wave coordinator", (it) => {
     }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 
+  // The seat cap with large outputs in both read modes, and outputs just over the detail excerpt.
   it.effect.each([
     { seats: 50, outputBytes: 2_000, detail: true },
-    { seats: 50, outputBytes: 40_000, detail: true },
-    { seats: 100, outputBytes: 2_000, detail: true },
     { seats: 100, outputBytes: 40_000, detail: true },
-    { seats: 50, outputBytes: 2_000, detail: false },
-    { seats: 50, outputBytes: 40_000, detail: false },
-    { seats: 100, outputBytes: 2_000, detail: false },
     { seats: 100, outputBytes: 40_000, detail: false },
   ])(
     "pages a $seats-seat wave with $outputBytes-byte outputs (detail: $detail), loading only each page",
