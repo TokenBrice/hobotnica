@@ -1,0 +1,26 @@
+# Search hygiene for ripgrep, fd, and coding agents. Git still tracks every file below.
+# Pass `rg --no-ignore` (or target a file directly) when auditing generated schemas or fixtures.
+
+# Surface tracked agent/CI/hook config normally hidden as dotdirs, keeping generated shims hidden
+!/.agents/
+!/.github/
+!/.vite-hooks/
+/.vite-hooks/_/
+
+# Vendored GitHub GraphQL SDL (76,544 lines / 1.56 MiB) and generated GraphQL operations
+/packages/source-control-github/schema/github.graphql
+/packages/source-control-github/**/*.graphql.ts
+
+# Lockfiles
+/pnpm-lock.yaml
+/apps/desktop/Cargo.lock
+
+# Release changelog (165.9 KB; searchable via `rg --no-ignore` or `git grep`)
+/CHANGELOG.md
+
+# Large protocol-generated Effect schemas (~859 KB); keeps cockpitWireTypes.gen.ts & meta.gen.ts searchable
+/packages/effect-*/src/_generated/schema*.gen.ts
+
+# Large serialized golden snapshots & NDJSON replay transcripts (up to 13 KB per line)
+**/*.golden.json
+**/*_transcript.ndjson

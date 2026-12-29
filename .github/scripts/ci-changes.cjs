@@ -16,6 +16,7 @@ const INERT = [
   /^[^/]+\.md$/,
   /^hobotnica\.json$/,
   /^LICENSE$/,
+  /^\.ignore$/,
 ];
 
 // Shared test setup and vendored cockpit dependencies affect every package.

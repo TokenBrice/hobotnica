@@ -15,6 +15,12 @@ const TEST_EXCLUDE = [
   "**/node_modules/**",
   "**/dist/**",
   "**/.{idea,git,cache,output,temp}/**",
+  "agents/**",
+  "audits/**",
+  ".generated/**",
+  "scripts/.e2e/**",
+  "release/**",
+  "apps/desktop/target/**",
 ];
 
 const TEST_CONFIG_PACKAGES = ["apps/cockpit", "apps/server"];
@@ -349,6 +355,7 @@ export default defineConfig({
       },
     ],
     options: {
+      denyWarnings: true,
       reportUnusedDisableDirectives: "error",
       typeAware: false,
       typeCheck: false,

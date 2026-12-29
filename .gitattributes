@@ -6,3 +6,6 @@
 # GitHub's GraphQL schema and the operations graphqlgen writes from it.
 packages/source-control-github/schema/** linguist-generated
 **/*.graphql.ts linguist-generated
+# Generated TypeScript and the serialized orchestration contract snapshot.
+**/*.gen.ts linguist-generated
+packages/contracts/src/__fixtures__/orchestrationV2.golden.json linguist-generated

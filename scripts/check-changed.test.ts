@@ -100,6 +100,15 @@ describe("check:changed", () => {
     }
   });
 
+  it("runs no package or desktop jobs when only the root .ignore changes", () => {
+    const packages = readWorkspace();
+    const { affected, outputs } = decide([".ignore"], packages, false);
+    assert.deepStrictEqual(affected, []);
+    assert.strictEqual(outputs.test_desktop, false);
+    // Only the root file is inert; an unknown nested one still runs every job.
+    assert.strictEqual(decide(["tools/.ignore"], packages, false).outputs.test_desktop, true);
+  });
+
   it("maps the packaging README and the desktop icon the apps read to their owners", () => {
     const packages = readWorkspace();
     assert.deepStrictEqual(decide(["packaging/linux/README.md"], packages, false).affected, [
