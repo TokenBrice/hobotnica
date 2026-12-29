@@ -34,6 +34,13 @@ const ISOLATED_COCKPIT_TESTS = [
   "src/components/synaptic/AttentionTriageView.test.tsx",
 ];
 
+// Static audits over files and plain module data need no DOM, so they skip the jsdom and React setup.
+const NODE_COCKPIT_TESTS = [
+  "src/styles/cssAudit.test.ts",
+  "src/i18n/catalog.test.ts",
+  "src/components/SettingsModal.docs.test.ts",
+];
+
 const baseSetupFiles = [...sharedTestDefaults.setupFiles, "./src/testSetup.ts"];
 
 export default defineConfig({
@@ -101,7 +108,11 @@ export default defineConfig({
         test: {
           name: "cockpit-shared",
           include: ["src/**/*.test.{ts,tsx,mts,mjs,js,cjs}"],
-          exclude: [...ISOLATED_COCKPIT_TESTS, "src/**/*.isolated.test.{ts,tsx}"],
+          exclude: [
+            ...ISOLATED_COCKPIT_TESTS,
+            ...NODE_COCKPIT_TESTS,
+            "src/**/*.isolated.test.{ts,tsx}",
+          ],
           isolate: false,
           setupFiles: [...baseSetupFiles, "./src/testSharedSetup.ts"],
         },
@@ -113,6 +124,16 @@ export default defineConfig({
           include: ["src/**/*.isolated.test.{ts,tsx}", ...ISOLATED_COCKPIT_TESTS],
           isolate: true,
           setupFiles: baseSetupFiles,
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: "cockpit-node",
+          include: NODE_COCKPIT_TESTS,
+          environment: "node",
+          isolate: false,
+          setupFiles: [],
         },
       },
     ],

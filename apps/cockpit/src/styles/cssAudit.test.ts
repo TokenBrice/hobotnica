@@ -1,45 +1,45 @@
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { parseSync, Visitor } from "vite-plus";
+import { type ESTree, parseSync, Visitor } from "vite-plus";
 import { describe, expect, it } from "vite-plus/test";
 
 const SRC_ROOT = NodePath.resolve(import.meta.dirname, "..");
 
-function collectSourceFiles(dir: string): ReadonlyArray<string> {
-  const results: string[] = [];
-  for (const entry of NodeFS.readdirSync(dir, { withFileTypes: true })) {
-    const fullPath = NodePath.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      results.push(...collectSourceFiles(fullPath));
-      continue;
-    }
-    if (/\.(?:css|ts|tsx)$/u.test(entry.name) && !/\.test\.(?:ts|tsx)$/u.test(entry.name)) {
-      results.push(fullPath);
-    }
-  }
-  return results;
+interface SourceFile {
+  readonly relative: string;
+  readonly source: string;
 }
+
+function readSourceFiles(root: string): ReadonlyArray<SourceFile> {
+  return NodeFS.readdirSync(root, { recursive: true, encoding: "utf8" })
+    .filter((file) => /\.(?:css|ts|tsx)$/u.test(file) && !/\.test\.(?:ts|tsx)$/u.test(file))
+    .toSorted()
+    .map((file) => ({
+      relative: file.replaceAll("\\", "/"),
+      source: NodeFS.readFileSync(NodePath.join(root, file), "utf8"),
+    }));
+}
+
+const COCKPIT_FILES = readSourceFiles(SRC_ROOT);
+const COCKPIT_STYLESHEETS = COCKPIT_FILES.filter((file) => file.relative.endsWith(".css"));
 
 const ALLOWED_WAAPI_ANIMATE_FILES = new Set(["state/hudImpulse.ts"]);
 
-function findDisallowedWaapiAnimateCalls(root: string): ReadonlyArray<string> {
-  return collectSourceFiles(root)
-    .filter((filePath) => /\.(?:ts|tsx)$/u.test(filePath))
-    .filter((filePath) => {
-      const relative = NodePath.relative(root, filePath).replaceAll("\\", "/");
-      return !ALLOWED_WAAPI_ANIMATE_FILES.has(relative);
-    })
-    .filter((filePath) => /\.\s*animate\s*\(/u.test(NodeFS.readFileSync(filePath, "utf8")))
-    .map((filePath) => NodePath.relative(root, filePath).replaceAll("\\", "/"))
-    .toSorted();
+function findDisallowedWaapiAnimateCalls(files: ReadonlyArray<SourceFile>): ReadonlyArray<string> {
+  return files
+    .filter(
+      ({ relative }) => /\.tsx?$/u.test(relative) && !ALLOWED_WAAPI_ANIMATE_FILES.has(relative),
+    )
+    .filter(({ source }) => /\.\s*animate\s*\(/u.test(source))
+    .map(({ relative }) => relative);
 }
 
-function findImageDataUrls(root: string): ReadonlyArray<string> {
-  return collectSourceFiles(root)
-    .filter((filePath) => filePath.endsWith(".tsx"))
-    .filter((filePath) => /data:image\//iu.test(NodeFS.readFileSync(filePath, "utf8")))
-    .map((filePath) => NodePath.relative(root, filePath).replaceAll("\\", "/"));
+function findImageDataUrls(files: ReadonlyArray<SourceFile>): ReadonlyArray<string> {
+  return files
+    .filter(({ relative }) => /\.(?:css|tsx)$/u.test(relative))
+    .filter(({ source }) => /data:image\//iu.test(source))
+    .map(({ relative }) => relative);
 }
 
 const OVERDRIVE_STYLESHEET = "styles/hud-overdrive.css";
@@ -53,41 +53,69 @@ const FORBIDDEN_PATTERNS: ReadonlyArray<{
   { label: "Tailwind backdrop-blur", regex: /\bbackdrop-blur(?:-[a-z0-9[\]]+)?\b/i },
   {
     label: "Looping Tailwind animations",
-    regex: /\banimate-(?:spin|pulse|bounce|ping)\b/i,
+    regex: /\banimate-(?:(?:spin|pulse|bounce|ping)\b|\[[^\]\s]*infinite[^\]\s]*\])/i,
   },
   { label: "CSS @keyframes", regex: /@keyframes\b/i, allowInOverdriveCss: true },
   {
     label: "Infinite CSS animation",
-    regex: /animation(?:-iteration-count)?\s*:[^;\n]*\binfinite\b/i,
+    // Stops at the end of the declaration, but reads through `${...}`; `_infinite` is Tailwind's spelling.
+    regex:
+      /animation(?:-?iteration-?count)?\s*:(?:[^;{}]|\$\{[^{}]*\})*(?<![a-z0-9-])infinite(?![a-z0-9-])/i,
     allowInOverdriveCss: true,
   },
   { label: "Baked-in origin env vars", regex: /\bVITE_(?:HTTP|WS)_URL\b/ },
   { label: "Unsafe allow-same-origin iframe sandbox", regex: /\ballow-same-origin\b/i },
 ];
 
+function findForbiddenPatterns({ relative, source }: SourceFile): ReadonlyArray<string> {
+  return FORBIDDEN_PATTERNS.filter(
+    (rule) =>
+      !(rule.allowInOverdriveCss && relative === OVERDRIVE_STYLESHEET) && rule.regex.test(source),
+  ).map((rule) => `${relative}: forbidden ${rule.label}`);
+}
+
 const OVERDRIVE_ALLOWED_KEYFRAME_PROPS = new Set(["transform", "opacity"]);
 
-function extractKeyframeBlocks(css: string): ReadonlyArray<{ name: string; body: string }> {
-  const noComments = css.replace(/\/\*[\s\S]*?\*\//gu, "");
-  const blocks: Array<{ name: string; body: string }> = [];
-  const pattern = /@keyframes\s+([a-zA-Z0-9_-]+)\s*\{/gu;
-  for (const match of noComments.matchAll(pattern)) {
-    const start = match.index + match[0].length;
-    let depth = 1;
-    let idx = start;
-    while (idx < noComments.length && depth > 0) {
-      if (noComments[idx] === "{") depth += 1;
-      else if (noComments[idx] === "}") depth -= 1;
-      idx += 1;
+function stripCssComments(css: string): string {
+  return css.replace(/\/\*[\s\S]*?\*\//gu, "");
+}
+
+/** The brace-balanced body of every block whose prelude matches; `prelude` needs the `g` flag. */
+function extractBlocks(
+  css: string,
+  prelude: RegExp,
+): ReadonlyArray<{ readonly prelude: string; readonly body: string }> {
+  const source = stripCssComments(css);
+  return [...source.matchAll(prelude)].map((match) => {
+    const open = source.indexOf("{", match.index + match[0].length);
+    if (open === -1 || source.slice(match.index + match[0].length, open).trim() !== "") {
+      throw new Error(`expected a block after ${match[0]}`);
     }
-    blocks.push({ name: match[1]!, body: noComments.slice(start, idx - 1) });
-  }
-  return blocks;
+    let depth = 1;
+    let end = open + 1;
+    while (end < source.length && depth > 0) {
+      if (source[end] === "{") depth += 1;
+      else if (source[end] === "}") depth -= 1;
+      end += 1;
+    }
+    if (depth > 0) throw new Error(`unterminated ${match[0]}`);
+    return { prelude: match[0], body: source.slice(open + 1, end - 1) };
+  });
+}
+
+const KEYFRAMES = /@keyframes\s+[\w-]+/gu;
+const REDUCED_MOTION = /@media\s*\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)/gu;
+const FORCED_COLORS = /@media\s*\(\s*forced-colors\s*:\s*active\s*\)/gu;
+
+function stopsAnimationIn(css: string, media: RegExp): boolean {
+  return extractBlocks(css, media).some(({ body }) =>
+    /(?<![\w-])animation\s*:\s*none\s*!important/u.test(body),
+  );
 }
 
 function findNonCompositorKeyframeProps(css: string): ReadonlyArray<string> {
   const bad: string[] = [];
-  for (const block of extractKeyframeBlocks(css)) {
+  for (const block of extractBlocks(css, KEYFRAMES)) {
     for (const stopMatch of block.body.matchAll(/\{([^{}]*)\}/gu)) {
       for (const decl of stopMatch[1]!.split(";")) {
         const trimmed = decl.trim();
@@ -96,7 +124,7 @@ function findNonCompositorKeyframeProps(css: string): ReadonlyArray<string> {
         if (colon === -1) continue;
         const prop = trimmed.slice(0, colon).trim().toLowerCase();
         if (!OVERDRIVE_ALLOWED_KEYFRAME_PROPS.has(prop)) {
-          bad.push(`@keyframes ${block.name}: ${prop}`);
+          bad.push(`${block.prelude}: ${prop}`);
         }
       }
     }
@@ -124,8 +152,20 @@ function splitTopLevelCommas(selectorList: string): ReadonlyArray<string> {
   return parts;
 }
 
+/** Drops functional pseudo-class arguments, which can negate the scope or make it optional. */
+function withoutPseudoArguments(selector: string): string {
+  let depth = 0;
+  let result = "";
+  for (const ch of selector) {
+    if (ch === "(") depth += 1;
+    else if (ch === ")") depth = Math.max(0, depth - 1);
+    else if (depth === 0) result += ch;
+  }
+  return result;
+}
+
 function findUnscopedOverdriveSelectors(css: string): ReadonlyArray<string> {
-  const noComments = css.replace(/\/\*[\s\S]*?\*\//gu, "");
+  const noComments = stripCssComments(css);
   const unscoped: string[] = [];
   let buf = "";
   let depth = 0;
@@ -144,7 +184,7 @@ function findUnscopedOverdriveSelectors(css: string): ReadonlyArray<string> {
       if (header.startsWith("@")) {
         if (
           /^@keyframes\b/iu.test(header) ||
-          /^@media\s*\(\s*(?:prefers-reduced-motion|forced-colors)\b/iu.test(header)
+          /^@media\s*\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)$/iu.test(header)
         ) {
           inSkippedAtRule = true;
           skippedDepth = depth;
@@ -152,12 +192,10 @@ function findUnscopedOverdriveSelectors(css: string): ReadonlyArray<string> {
         depth += 1;
         continue;
       }
-      if (depth === 0 || !inSkippedAtRule) {
-        for (const rawPart of splitTopLevelCommas(header)) {
-          const part = rawPart.trim();
-          if (part.length > 0 && !part.includes('[data-hud="overdrive"]')) {
-            unscoped.push(part);
-          }
+      for (const rawPart of splitTopLevelCommas(header)) {
+        const part = rawPart.trim();
+        if (part.length > 0 && !withoutPseudoArguments(part).includes('[data-hud="overdrive"]')) {
+          unscoped.push(part);
         }
       }
       depth += 1;
@@ -181,7 +219,7 @@ function findUnscopedOverdriveSelectors(css: string): ReadonlyArray<string> {
 }
 
 function extractCssClassSelectors(css: string): ReadonlySet<string> {
-  const noComments = css.replace(/\/\*[\s\S]*?\*\//gu, "");
+  const noComments = stripCssComments(css);
   const classes = new Set<string>();
   let buf = "";
   let quote: '"' | "'" | null = null;
@@ -221,90 +259,108 @@ function extractCssClassSelectors(css: string): ReadonlySet<string> {
   return classes;
 }
 
-const DYNAMIC_CSS_CLASS_PREFIXES: ReadonlyArray<string> = [];
-
-function escapeRegex(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+/** Whether `className` holds the class on every render path; unreadable expressions count as no. */
+function alwaysHasClass(node: ESTree.Node, className: string): boolean {
+  switch (node.type) {
+    case "Literal":
+      return typeof node.value === "string" && node.value.split(/\s+/u).includes(className);
+    case "TemplateLiteral":
+      // The placeholder keeps `overflow-x-hidden${suffix}` from reading as the whole class.
+      return node.quasis
+        .map((quasi) => quasi.value.cooked ?? "")
+        .join("\0")
+        .split(/\s+/u)
+        .includes(className);
+    case "ConditionalExpression":
+      return (
+        alwaysHasClass(node.consequent, className) && alwaysHasClass(node.alternate, className)
+      );
+    default:
+      return false;
+  }
 }
 
-function extractOpeningTags(source: string, tagName: string): ReadonlyArray<string> {
-  const tags: string[] = [];
-  const pattern = new RegExp(`<${tagName}(?=[\\s/>])`, "gu");
-  for (const match of source.matchAll(pattern)) {
-    const start = match.index;
-    let idx = start + match[0].length;
-    let braceDepth = 0;
-    let quote: '"' | "'" | "`" | null = null;
-    while (idx < source.length) {
-      const ch = source[idx];
-      if (quote !== null) {
-        if (ch === "\\") {
-          idx += 2;
-          continue;
+function auditTextareas({ relative, source }: SourceFile): {
+  readonly count: number;
+  readonly violations: ReadonlyArray<string>;
+} {
+  let count = 0;
+  const violations: string[] = [];
+  if (relative.endsWith(".tsx") && source.includes("<textarea")) {
+    const { program, errors } = parseSync(relative, source);
+    expect(errors, relative).toEqual([]);
+    new Visitor({
+      JSXOpeningElement(node) {
+        if (node.name.type !== "JSXIdentifier" || node.name.name !== "textarea") return;
+        count += 1;
+        // A later spread can replace className, so only an explicit className after it counts.
+        const attribute = node.attributes.findLast(
+          (attr) => attr.type === "JSXSpreadAttribute" || attr.name.name === "className",
+        );
+        const value = attribute?.type === "JSXAttribute" ? attribute.value : null;
+        const expression = value?.type === "JSXExpressionContainer" ? value.expression : value;
+        if (!expression || !alwaysHasClass(expression, "overflow-x-hidden")) {
+          violations.push(`${relative}: <textarea> is missing overflow-x-hidden`);
         }
-        if (ch === quote) quote = null;
-      } else if (ch === '"' || ch === "'" || ch === "`") {
-        quote = ch;
-      } else if (ch === "{") {
-        braceDepth += 1;
-      } else if (ch === "}") {
-        braceDepth = Math.max(0, braceDepth - 1);
-      } else if (ch === ">" && braceDepth === 0) {
-        tags.push(source.slice(start, idx + 1));
-        break;
-      }
-      idx += 1;
+      },
+    }).visit(program);
+  }
+  return { count, violations };
+}
+
+function findUnscopedHighlights({ relative, source }: SourceFile): ReadonlyArray<string> {
+  if (!source.includes("::highlight(")) return [];
+  const unscoped: string[] = [];
+  for (const [, list] of stripCssComments(source).matchAll(/([^{};]+)\{/gu)) {
+    for (const selector of splitTopLevelCommas(list!)) {
+      if (/::highlight\(/u.test(selector) && !/^\[[^\]]+\] ?::highlight/u.test(selector.trim()))
+        unscoped.push(`${relative}: ${selector.trim()}`);
     }
   }
-  return tags;
+  return unscoped;
 }
 
 /** The body of one `@container header <query>` block in a stylesheet. */
 function containerBlock(css: string, query: string): string {
-  const start = css.indexOf(`@container header ${query} {`);
-  if (start === -1) throw new Error(`missing @container header ${query}`);
-  const open = css.indexOf("{", start);
-  let depth = 0;
-  for (let index = open; index < css.length; index += 1) {
-    if (css[index] === "{") depth += 1;
-    if (css[index] === "}") {
-      depth -= 1;
-      if (depth === 0) return css.slice(open + 1, index);
-    }
-  }
-  throw new Error(`unterminated @container header ${query}`);
+  const prelude = `@container header ${query}`;
+  const [block] = extractBlocks(css, new RegExp(prelude.replace(/[()]/gu, "\\$&"), "gu"));
+  if (block === undefined) throw new Error(`missing ${prelude}`);
+  return block.body;
 }
 
 describe("cockpit CSS and rendering discipline audit", () => {
   it("contains zero backdrop-filter, looping CSS animations, baked origins, or allow-same-origin iframes", () => {
-    const files = collectSourceFiles(SRC_ROOT);
-    expect(files.length).toBeGreaterThan(5);
+    expect(COCKPIT_FILES.length).toBeGreaterThan(5);
+    expect(COCKPIT_FILES.flatMap(findForbiddenPatterns)).toEqual([]);
+  });
 
-    const violations: string[] = [];
-    for (const filePath of files) {
-      const content = NodeFS.readFileSync(filePath, "utf8");
-      const relative = NodePath.relative(SRC_ROOT, filePath).replaceAll("\\", "/");
-      for (const rule of FORBIDDEN_PATTERNS) {
-        if (rule.allowInOverdriveCss && relative === OVERDRIVE_STYLESHEET) continue;
-        if (rule.regex.test(content)) {
-          violations.push(`${relative}: forbidden ${rule.label}`);
-        }
-      }
-    }
+  it("flags multiline, arbitrary-value, and inline infinite animations without crossing declarations", () => {
+    const check = (source: string, relative = "components/Fixture.tsx") =>
+      findForbiddenPatterns({ relative, source });
+    const infinite = "components/Fixture.tsx: forbidden Infinite CSS animation";
+    const looping = "components/Fixture.tsx: forbidden Looping Tailwind animations";
+    expect(check(".a {\n  animation:\n    spin 1s linear\n    infinite;\n}")).toEqual([infinite]);
+    expect(check("animation-iteration-count: 1,\n    infinite;")).toEqual([infinite]);
+    expect(check('style={{ animationIterationCount: "infinite" }}')).toEqual([infinite]);
+    expect(check("style={{ animation: `spin ${speed}ms infinite` }}")).toEqual([infinite]);
+    expect(check('className="[animation:spin_1s_linear_infinite]"')).toEqual([infinite]);
+    expect(check('className="animate-[spin_1s_linear_infinite]"')).toEqual([looping]);
+    expect(check('className="animate-spin"')).toEqual([looping]);
 
-    expect(violations).toEqual([]);
+    expect(check(".a { animation: fade 1s; }\n.infinite { color: red; }")).toEqual([]);
+    expect(check(".a { animation: fade 1s }\n.infinite { color: red }")).toEqual([]);
+    expect(check('className="animate-[fade_200ms_ease-out] infinite-list"')).toEqual([]);
+    expect(check(".a { animation: spin 1s\n infinite; }", OVERDRIVE_STYLESHEET)).toEqual([]);
   });
 
   it("requires a literal iframe sandbox and limits raw HTML to reviewed sinks", () => {
     const sinks: Record<string, number> = {};
-    for (const file of collectSourceFiles(SRC_ROOT)) {
-      if (!/\.tsx?$/u.test(file)) continue;
-      const relative = NodePath.relative(SRC_ROOT, file).replaceAll("\\", "/");
-      const source = NodeFS.readFileSync(file, "utf8");
+    for (const { relative, source } of COCKPIT_FILES) {
+      if (!/\.tsx?$/u.test(relative)) continue;
       const count = source.match(/\bdangerouslySetInnerHTML\b/gu)?.length;
       if (count) sinks[relative] = count;
-      if (!file.endsWith(".tsx") || !source.includes("iframe")) continue;
-      const { program, errors } = parseSync(file, source);
+      if (!relative.endsWith(".tsx") || !source.includes("iframe")) continue;
+      const { program, errors } = parseSync(relative, source);
       expect(errors, relative).toEqual([]);
       new Visitor({
         JSXOpeningElement(node) {
@@ -328,13 +384,11 @@ describe("cockpit CSS and rendering discipline audit", () => {
 
   it("keeps Overdrive GPU animations strictly compositor-only, scoped to data-hud=overdrive, and gated on reduced-motion and forced-colors", () => {
     const overdriveCss = NodeFS.readFileSync(NodePath.join(SRC_ROOT, OVERDRIVE_STYLESHEET), "utf8");
-    expect(extractKeyframeBlocks(overdriveCss).length).toBeGreaterThan(0);
+    expect(extractBlocks(overdriveCss, KEYFRAMES).length).toBeGreaterThan(0);
     expect(findNonCompositorKeyframeProps(overdriveCss)).toEqual([]);
     expect(findUnscopedOverdriveSelectors(overdriveCss)).toEqual([]);
-    expect(overdriveCss).toMatch(
-      /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*animation\s*:\s*none\s*!important/u,
-    );
-    expect(overdriveCss).toContain("@media (forced-colors: active)");
+    expect(stopsAnimationIn(overdriveCss, REDUCED_MOTION)).toBe(true);
+    expect(stopsAnimationIn(overdriveCss, FORCED_COLORS)).toBe(true);
     // Must stay lazily loaded via themeSync.ts so Stealth/Tactical pay zero entry CSS.
     const mainSrc = NodeFS.readFileSync(NodePath.join(SRC_ROOT, "main.tsx"), "utf8");
     const tokensCss = NodeFS.readFileSync(NodePath.join(SRC_ROOT, "styles/tokens.css"), "utf8");
@@ -342,11 +396,47 @@ describe("cockpit CSS and rendering discipline audit", () => {
     expect(tokensCss).not.toContain("hud-overdrive.css");
   });
 
-  it("keeps baked image data URLs out of every cockpit component", () => {
-    expect(findImageDataUrls(SRC_ROOT)).toEqual([]);
+  it("reads each animation reset from its own media block", () => {
+    const reset = '[data-hud="overdrive"] * { animation: none !important; }';
+    const other = '[data-hud="overdrive"] * { color: red; }';
+    const css = (reduced: string, forced: string) =>
+      `@media (prefers-reduced-motion: reduce) { ${reduced} }\n@media (forced-colors: active) { ${forced} }`;
+    const stops = (source: string) => [
+      stopsAnimationIn(source, REDUCED_MOTION),
+      stopsAnimationIn(source, FORCED_COLORS),
+    ];
+    expect(stops(css(reset, reset))).toEqual([true, true]);
+    expect(stops(css(other, reset))).toEqual([false, true]);
+    expect(stops(css(reset, other))).toEqual([true, false]);
+    expect(stops(css(`/* ${reset} */`, reset))).toEqual([false, true]);
+    expect(stops(reset)).toEqual([false, false]);
   });
 
-  it("flags image data URLs in components but not in test inputs", () => {
+  it("flags Overdrive selectors that escape, negate, or make the scope optional", () => {
+    const scope = '[data-hud="overdrive"]';
+    const css = `
+      ${scope} .ok:not(:disabled), ${scope}:has(.x) .ok { opacity: 1; }
+      :not(${scope}) .negated { opacity: 1; }
+      :is(${scope}, .plain) .optional { opacity: 1; }
+      @media (prefers-reduced-motion: no-preference) { .motion { opacity: 1; } }
+      @media (forced-colors: active) { .forced { opacity: 1; } }
+      @media (prefers-reduced-motion: reduce) { .exempt { animation: none !important; } }
+      @keyframes exempt { from { opacity: 0; } }
+      .after { opacity: 1; }`;
+    expect(findUnscopedOverdriveSelectors(css)).toEqual([
+      `:not(${scope}) .negated`,
+      `:is(${scope}, .plain) .optional`,
+      ".motion",
+      ".forced",
+      ".after",
+    ]);
+  });
+
+  it("keeps baked image data URLs out of every cockpit component and stylesheet", () => {
+    expect(findImageDataUrls(COCKPIT_FILES)).toEqual([]);
+  });
+
+  it("flags image data URLs in components and stylesheets but not in test inputs", () => {
     const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-css-audit-"));
     try {
       const write = (relative: string, content: string) => {
@@ -358,10 +448,12 @@ describe("cockpit CSS and rendering discipline audit", () => {
       write("components/nested/Upper.tsx", dataUrl.replace("data:image", "DATA:IMAGE"));
       write("components/Baked.test.tsx", dataUrl);
       write("components/Clean.tsx", 'export const Icon = () => <svg viewBox="0 0 1 1" />;');
+      write("styles/baked.css", ".a { background: url(data:image/png;base64,AAAA); }");
       write("lib/notTsx.ts", 'export const url = "data:image/png;base64,AAAA";');
-      expect([...findImageDataUrls(root)].sort()).toEqual([
+      expect(findImageDataUrls(readSourceFiles(root))).toEqual([
         "components/Baked.tsx",
         "components/nested/Upper.tsx",
+        "styles/baked.css",
       ]);
     } finally {
       NodeFS.rmSync(root, { recursive: true, force: true });
@@ -369,18 +461,13 @@ describe("cockpit CSS and rendering discipline audit", () => {
   });
 
   it("audits every cockpit stylesheet, including lazy ones, and keeps tokens.css the only Tailwind entry", () => {
-    const cssFiles = collectSourceFiles(SRC_ROOT)
-      .filter((filePath) => filePath.endsWith(".css"))
-      .map((filePath) => NodePath.relative(SRC_ROOT, filePath).replaceAll("\\", "/"));
-    expect(cssFiles).toEqual(
+    expect(COCKPIT_STYLESHEETS.map(({ relative }) => relative)).toEqual(
       expect.arrayContaining(["styles/tokens.css", "styles/prose.css", "styles/diff.css"]),
     );
 
-    const tailwindEntries = cssFiles.filter((relative) =>
-      /@import\s+["']tailwindcss["']/u.test(
-        NodeFS.readFileSync(NodePath.join(SRC_ROOT, relative), "utf8"),
-      ),
-    );
+    const tailwindEntries = COCKPIT_STYLESHEETS.filter(({ source }) =>
+      /@import\s+["']tailwindcss["']/u.test(source),
+    ).map(({ relative }) => relative);
     expect(tailwindEntries).toEqual(["styles/tokens.css"]);
   });
 
@@ -407,12 +494,10 @@ describe("cockpit CSS and rendering discipline audit", () => {
     expect(tokensCss).toMatch(/--surface-rail-active:\s*#[0-9a-f]{6};/i);
 
     const violations: string[] = [];
-    for (const filePath of collectSourceFiles(SRC_ROOT)) {
-      const content = NodeFS.readFileSync(filePath, "utf8");
-      const relative = NodePath.relative(SRC_ROOT, filePath);
-      if (/#ffb900\b/i.test(content)) violations.push(`${relative}: hardcoded warning amber`);
+    for (const { relative, source } of COCKPIT_FILES) {
+      if (/#ffb900\b/i.test(source)) violations.push(`${relative}: hardcoded warning amber`);
       // Project monogram palettes may use any hue; stylesheets must derive violets from --accent-brand.
-      if (filePath.endsWith(".css") && /#a78bfa\b|167,\s*139,\s*250/i.test(content)) {
+      if (relative.endsWith(".css") && /#a78bfa\b|167,\s*139,\s*250/i.test(source)) {
         violations.push(`${relative}: hardcoded second violet`);
       }
     }
@@ -420,62 +505,60 @@ describe("cockpit CSS and rendering discipline audit", () => {
   });
 
   it("ensures every cockpit <textarea> disables horizontal overflow to prevent zoom phantom scrollbars", () => {
-    const tsxFiles = collectSourceFiles(SRC_ROOT).filter((filePath) => filePath.endsWith(".tsx"));
-    const violations: string[] = [];
-    let textareaCount = 0;
+    const audits = COCKPIT_FILES.map(auditTextareas);
+    expect(audits.reduce((total, { count }) => total + count, 0)).toBeGreaterThanOrEqual(3);
+    expect(audits.flatMap(({ violations }) => violations)).toEqual([]);
+  });
 
-    for (const filePath of tsxFiles) {
-      const content = NodeFS.readFileSync(filePath, "utf8");
-      const relative = NodePath.relative(SRC_ROOT, filePath);
-      const tags = extractOpeningTags(content, "textarea");
-      for (const tag of tags) {
-        textareaCount += 1;
-        if (!tag.includes("overflow-x-hidden")) {
-          violations.push(`${relative}: <textarea> is missing overflow-x-hidden`);
-        }
-      }
+  it("accepts overflow-x-hidden only as a class every <textarea> render path keeps", () => {
+    const violations = (attributes: string) =>
+      auditTextareas({
+        relative: "components/Fixture.tsx",
+        source: `export const Fixture = (props: Props) => <textarea ${attributes} />;`,
+      }).violations.length;
+    for (const accepted of [
+      'className="w-full overflow-x-hidden"',
+      'className={"overflow-x-hidden"}',
+      "className={`overflow-x-hidden ${props.extra}`}",
+      'className={props.on ? "a overflow-x-hidden" : "overflow-x-hidden b"}',
+      '{...props} className="overflow-x-hidden"',
+    ]) {
+      expect(violations(accepted), accepted).toBe(0);
     }
-
-    expect(textareaCount).toBeGreaterThanOrEqual(3);
-    expect(violations).toEqual([]);
+    for (const rejected of [
+      "",
+      'title="overflow-x-hidden"',
+      'className="w-full" /* overflow-x-hidden */',
+      'className="md:overflow-x-hidden"',
+      "className={`overflow-x-hidden${props.suffix}`}",
+      'className={props.on ? "overflow-x-hidden" : "w-full"}',
+      'className="overflow-x-hidden" {...props}',
+    ]) {
+      expect(violations(rejected), rejected).toBe(1);
+    }
   });
 
   it("keeps every stylesheet class selector referenced in non-test cockpit source", () => {
-    const htmlPath = NodePath.resolve(SRC_ROOT, "../index.html");
-    const sourceChunks: string[] = NodeFS.existsSync(htmlPath)
-      ? [NodeFS.readFileSync(htmlPath, "utf8")]
-      : [];
-    const cssFiles: string[] = [];
-
-    for (const filePath of collectSourceFiles(SRC_ROOT)) {
-      if (filePath.endsWith(".css")) {
-        cssFiles.push(filePath);
-      } else {
-        sourceChunks.push(NodeFS.readFileSync(filePath, "utf8"));
-      }
+    const indexHtml = NodeFS.readFileSync(NodePath.resolve(SRC_ROOT, "../index.html"), "utf8");
+    const tokens = new Set(indexHtml.match(/[\w-]+/gu));
+    for (const { relative, source } of COCKPIT_FILES) {
+      if (relative.endsWith(".css")) continue;
+      for (const [token] of source.matchAll(/[\w-]+/gu)) tokens.add(token);
     }
 
-    const nonTestSource = sourceChunks.join("\n");
-    const unused: string[] = [];
-    for (const cssPath of cssFiles.toSorted()) {
-      const relative = NodePath.relative(SRC_ROOT, cssPath).replaceAll("\\", "/");
-      const classes = extractCssClassSelectors(NodeFS.readFileSync(cssPath, "utf8"));
-      for (const cls of [...classes].toSorted()) {
-        if (DYNAMIC_CSS_CLASS_PREFIXES.some((prefix) => cls.startsWith(prefix))) continue;
-        const tokenRe = new RegExp(`(?<![a-zA-Z0-9_-])${escapeRegex(cls)}(?![a-zA-Z0-9_-])`, "u");
-        if (!tokenRe.test(nonTestSource)) {
-          unused.push(`${relative}: .${cls}`);
-        }
-      }
-    }
-
+    const unused = COCKPIT_STYLESHEETS.flatMap(({ relative, source }) =>
+      [...extractCssClassSelectors(source)]
+        .filter((cls) => !tokens.has(cls))
+        .toSorted()
+        .map((cls) => `${relative}: .${cls}`),
+    );
     expect(unused).toEqual([]);
   });
 
   it("restricts WAAPI .animate() calls to state/hudImpulse.ts across non-test cockpit source", () => {
     const hudImpulse = NodeFS.readFileSync(NodePath.join(SRC_ROOT, "state/hudImpulse.ts"), "utf8");
     expect(/\.\s*animate\s*\(/u.test(hudImpulse)).toBe(true);
-    expect(findDisallowedWaapiAnimateCalls(SRC_ROOT)).toEqual([]);
+    expect(findDisallowedWaapiAnimateCalls(COCKPIT_FILES)).toEqual([]);
   });
 
   it("flags .animate() calls outside state/hudImpulse.ts while ignoring test files", () => {
@@ -490,7 +573,7 @@ describe("cockpit CSS and rendering discipline audit", () => {
       write("components/Optional.ts", "export const run = (el?: HTMLElement) => el?.animate([]);");
       write("components/Rogue.test.tsx", "el.animate([]);");
       write("components/Clean.tsx", "export const Clean = () => <div />;");
-      expect(findDisallowedWaapiAnimateCalls(root)).toEqual([
+      expect(findDisallowedWaapiAnimateCalls(readSourceFiles(root))).toEqual([
         "components/Optional.ts",
         "components/Rogue.tsx",
       ]);
@@ -501,9 +584,9 @@ describe("cockpit CSS and rendering discipline audit", () => {
 
   it("preserves non-color visual differentiation under forced-colors for observatory lone signals and silent pips", () => {
     const css = NodeFS.readFileSync(NodePath.join(SRC_ROOT, "styles/synaptic-council.css"), "utf8");
-    const forcedIdx = css.indexOf("@media (forced-colors: active)");
-    expect(forcedIdx).toBeGreaterThan(-1);
-    const forcedBlock = css.slice(forcedIdx);
+    const forcedBlock = extractBlocks(css, FORCED_COLORS)
+      .map(({ body }) => body)
+      .join("\n");
     expect(forcedBlock).toMatch(/\.syn-obs-card-lone\s*\{[^}]*border-style:\s*dashed;/s);
     expect(forcedBlock).toMatch(
       /\.syn-obs-card-lone\[data-lone-blocker="true"\]\s*\{[^}]*border-style:\s*double;/s,
@@ -630,18 +713,13 @@ describe("tactical composer CTA stylesheet", () => {
   });
 
   it("scopes every ::highlight rule to an element that is painting matches", () => {
-    const unscoped: string[] = [];
-    for (const file of NodeFS.readdirSync(STYLES)) {
-      if (!file.endsWith(".css")) continue;
-      const css = NodeFS.readFileSync(NodePath.join(STYLES, file), "utf8");
-      for (const [, list] of css.replace(/\/\*[\s\S]*?\*\//gu, "").matchAll(/([^{};]+)\{/gu)) {
-        for (const selector of splitTopLevelCommas(list!)) {
-          if (/::highlight\(/u.test(selector) && !/^\[[^\]]+\] ?::highlight/u.test(selector.trim()))
-            unscoped.push(`${file}: ${selector.trim()}`);
-        }
-      }
-    }
-    expect(unscoped).toEqual([]);
+    expect(COCKPIT_STYLESHEETS.flatMap(findUnscopedHighlights)).toEqual([]);
+    expect(
+      findUnscopedHighlights({
+        relative: "components/nested/find.css",
+        source: "[data-find-active] ::highlight(a), ::highlight(b) { color: red; }",
+      }),
+    ).toEqual(["components/nested/find.css: ::highlight(b)"]);
   });
 
   it("keeps chamfer clipping off interactive composer controls and supports stealth, focus, reduced-motion, and forced-colors", () => {
