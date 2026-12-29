@@ -2,12 +2,15 @@
 // The check job runs this read-only; tag-and-dispatch acts on its outputs.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 
 const SEMVER =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const SHA = /^[0-9a-f]{40}$/;
 const DESKTOP_JOB = "Test Desktop";
 const DESKTOP_HISTORY_LIMIT = 200;
+const MAX_BUFFER = 16 * 1024 * 1024;
+export const RELEASES_JQ = "[.[] | {tag_name, draft, prerelease}]";
 // Changes to these paths make CI run Test Desktop (see ci-changes.cjs).
 const DESKTOP_INPUTS = ["apps/desktop", "rust-toolchain.toml", ".github/workflows/ci.yml"];
 
@@ -111,7 +114,7 @@ export function decideAutoRelease(state) {
   if (!parseSemver(mainVersion)) return fail("check-versions failed at the tip of main.");
   if (version !== mainVersion)
     return skip(`${sha} has version ${version}, but main is at ${mainVersion}.`);
-  if (!state.isAncestor()) return skip(`${sha} is not on main.`);
+  if (!state.isAncestor(sha)) return skip(`${sha} is not on main.`);
 
   const tag = `v${version}`;
   const release = state.release(tag);
@@ -119,8 +122,11 @@ export function decideAutoRelease(state) {
     return fail(`Release ${tag} exists as a draft; publish or delete it before releasing.`);
   if (release) return { action: "noop", reason: `Release ${tag} is already published.` };
 
-  // An existing tag is released as is, so desktop CI must vouch for its commit.
+  // An existing tag is released as is, so it must be on main and desktop CI must vouch for it.
   const tagCommit = state.tagCommit(tag);
+  if (tagCommit && tagCommit !== sha && !state.isAncestor(tagCommit)) {
+    return fail(`Existing tag ${tag} (${tagCommit}) does not point to an ancestor of main.`);
+  }
   const target = tagCommit ?? sha;
   const desktop = decideDesktop(target === sha ? state.desktopTriggering() : "skipped", () =>
     state.desktopHistory(target),
@@ -151,7 +157,13 @@ export function releaseOutputs(decision) {
 }
 
 function run(command, args, options = {}) {
-  return NodeChildProcess.spawnSync(command, args, { encoding: "utf8", ...options });
+  const result = NodeChildProcess.spawnSync(command, args, {
+    encoding: "utf8",
+    maxBuffer: MAX_BUFFER,
+    ...options,
+  });
+  if (result.error) throw result.error;
+  return result;
 }
 
 function gh(path, { allowMissing = false } = {}) {
@@ -161,10 +173,22 @@ function gh(path, { allowMissing = false } = {}) {
   throw new Error(`gh api ${path} failed: ${result.stderr.trim()}`);
 }
 
-function ghPages(path, key) {
-  const result = run("gh", ["api", "--paginate", "--slurp", path]);
+export function ghPages(path, key = null, jq = null, runner = run) {
+  const args = ["api", "--paginate"];
+  if (jq) args.push("--jq", jq);
+  else args.push("--slurp");
+  args.push(path);
+  const result = runner("gh", args);
+  if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`gh api ${path} failed: ${result.stderr.trim()}`);
-  return JSON.parse(result.stdout).flatMap((page) => (key ? page[key] : page));
+  const pages = jq
+    ? result.stdout
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((line) => JSON.parse(line))
+    : JSON.parse(result.stdout);
+  return pages.flatMap((page) => (key ? page[key] : page));
 }
 
 function git(dir, args) {
@@ -173,8 +197,28 @@ function git(dir, args) {
   return result.stdout.trim();
 }
 
-const isAncestorIn = (dir, ancestor, descendant) =>
-  run("git", ["-C", dir, "merge-base", "--is-ancestor", ancestor, descendant]).status === 0;
+export function isAncestorIn(dir, ancestor, descendant, runner = run) {
+  const result = runner("git", ["-C", dir, "merge-base", "--is-ancestor", ancestor, descendant]);
+  if (result.error) throw result.error;
+  if (result.status === 0) return true;
+  if (result.status === 1) return false;
+  throw new Error(
+    `git merge-base --is-ancestor ${ancestor} ${descendant} failed: ${result.stderr?.trim() || `exit ${result.status ?? result.signal}`}`,
+  );
+}
+
+export function checkVersionsFromMain(mainDir, targetDir, env = process.env, runner = run) {
+  const verifier = NodePath.resolve(mainDir, "scripts/check-versions.ts");
+  const resolvedTarget = NodePath.resolve(targetDir);
+  const result = runner(process.execPath, [verifier, "--root", resolvedTarget], {
+    cwd: mainDir,
+    // Candidate files are read as data by main's trusted verifier; GH_TOKEN is still stripped.
+    env: { PATH: env.PATH ?? "" },
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) console.error(result.stdout, result.stderr);
+  return result.status === 0 ? result.stdout.trim() : null;
+}
 
 function liveState(env) {
   const repo = env.GITHUB_REPOSITORY;
@@ -220,20 +264,15 @@ function liveState(env) {
   }
   const sha = trigger.headSha;
   let releases;
-  const listReleases = () => (releases ??= ghPages(`repos/${repo}/releases?per_page=100`));
+  const listReleases = () =>
+    (releases ??= ghPages(`repos/${repo}/releases?per_page=100`, null, RELEASES_JQ));
 
   return {
     trigger,
     version(ref) {
-      const result = run(process.execPath, ["scripts/check-versions.ts"], {
-        cwd: ref === "head" ? candidateDir : mainDir,
-        // Candidate code never sees GH_TOKEN.
-        env: { PATH: env.PATH ?? "" },
-      });
-      if (result.status !== 0) console.error(result.stdout, result.stderr);
-      return result.status === 0 ? result.stdout.trim() : null;
+      return checkVersionsFromMain(mainDir, ref === "head" ? candidateDir : mainDir, env);
     },
-    isAncestor: () => isAncestorIn(mainDir, sha, "HEAD"),
+    isAncestor: (commit = sha) => isAncestorIn(mainDir, commit, "HEAD"),
     release(tag) {
       const release = listReleases().find((candidate) => candidate.tag_name === tag);
       return release ? { isDraft: release.draft } : null;
@@ -261,11 +300,32 @@ function liveState(env) {
 }
 
 if (import.meta.main) {
-  const decision = decideAutoRelease(liveState(process.env));
-  console.log(`${decision.action}: ${decision.reason}`);
-  const outputs = Object.entries(releaseOutputs(decision)).map(([key, value]) => `${key}=${value}`);
-  if (process.env.GITHUB_OUTPUT)
-    NodeFS.appendFileSync(process.env.GITHUB_OUTPUT, `${outputs.join("\n")}\n`);
-  console.log(outputs.join("\n"));
-  if (decision.action === "fail") process.exitCode = 1;
+  const [flag, arg] = process.argv.slice(2);
+  if (flag === "--is-latest") {
+    if (!arg) {
+      console.error("Usage: node .github/scripts/auto-release.mjs --is-latest <tag>");
+      process.exitCode = 1;
+    } else {
+      const repo = process.env.GITHUB_REPOSITORY;
+      if (!repo) throw new Error("GITHUB_REPOSITORY is required for --is-latest");
+      const releases = ghPages(`repos/${repo}/releases?per_page=100`, null, RELEASES_JQ).map(
+        (release) => ({
+          tagName: release.tag_name,
+          isDraft: release.draft,
+          isPrerelease: release.prerelease,
+        }),
+      );
+      console.log(String(isLatestRelease(arg.replace(/^v/, ""), releases)));
+    }
+  } else {
+    const decision = decideAutoRelease(liveState(process.env));
+    console.log(`${decision.action}: ${decision.reason}`);
+    const outputs = Object.entries(releaseOutputs(decision)).map(
+      ([key, value]) => `${key}=${value}`,
+    );
+    if (process.env.GITHUB_OUTPUT)
+      NodeFS.appendFileSync(process.env.GITHUB_OUTPUT, `${outputs.join("\n")}\n`);
+    console.log(outputs.join("\n"));
+    if (decision.action === "fail") process.exitCode = 1;
+  }
 }

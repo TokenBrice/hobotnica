@@ -3,8 +3,6 @@ node_modules/
 .pnpm-store/
 # A worktree may link .repos instead of holding the directory.
 /.repos
-.bun
-.turbo
 .vite-plus
 
 # Build outputs
@@ -13,12 +11,9 @@ apps/server/.dist-??????/
 apps/desktop/target
 apps/desktop/gen/schemas
 packages/*/dist
-build/
+/build/
 *.tsbuildinfo
-/.generated/
-release/
-!/.agents/skills/release/
-release-mock/
+/release/
 
 # Local runtime state and environment files
 .hobotnica
@@ -33,8 +28,6 @@ release-mock/
 __screenshots__/
 scripts/.e2e/
 .github/pr-assets/
-.gstack/
-.plans/
 /audits/
 .idea/
 .DS_Store

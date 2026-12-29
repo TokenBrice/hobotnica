@@ -52,7 +52,7 @@ jobs:
             echo "Choose a valid v-prefixed release tag or provide one in the tag input." >&2
             exit 1
           fi
-          commit=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${tag}" --jq .sha)
+          commit=$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/${tag}" --jq .sha)
           if [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]]; then
             echo "Could not resolve tag $tag to a commit SHA." >&2
             exit 1
@@ -75,12 +75,11 @@ jobs:
 
       - name: Verify release versions
         id: verify
-        working-directory: candidate
         env:
           TAG: ${{ steps.resolve.outputs.tag }}
           COMMIT: ${{ steps.resolve.outputs.commit }}
         run: |
-          node scripts/check-versions.ts "${TAG#v}"
+          node scripts/check-versions.ts --root candidate "${TAG#v}"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
 
@@ -92,33 +91,42 @@ jobs:
     permissions:
       contents: write
     concurrency:
-      group: release-${{ needs.gate.outputs.tag }}
+      group: release-publish
+      cancel-in-progress: false
     env:
       TAG: ${{ needs.gate.outputs.tag }}
     steps:
+      - name: Checkout trusted scripts from main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
       - name: Checkout verified release commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.gate.outputs.commit }}
+          path: candidate
           persist-credentials: false
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install: "false"
+          save-pnpm-store: "false"
 
       - name: Extract release notes
         env:
           GH_TOKEN: ${{ github.token }}
           VERIFIED_COMMIT: ${{ needs.gate.outputs.commit }}
         run: |
-          remote_commit=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${TAG}" --jq .sha)
+          remote_commit=$(gh api "repos/${GITHUB_REPOSITORY}/commits/refs/tags/${TAG}" --jq .sha)
           if [[ "$remote_commit" != "$VERIFIED_COMMIT" ]]; then
             echo "Release tag $TAG changed during CI verification ($remote_commit != $VERIFIED_COMMIT)." >&2
             exit 1
           fi
           NOTES_FILE="$RUNNER_TEMP/hobotnica-release-notes.md"
-          awk -v heading="## [${TAG#v}]" '
-            active && /^## / { exit }
-            active { print }
-            index($0, heading " - ") == 1 || $0 == heading { active = 1 }
-          ' CHANGELOG.md > "$NOTES_FILE"
-          grep -q '[^[:space:]]' "$NOTES_FILE"
+          node scripts/check-versions.ts --root candidate --extract-notes "${TAG#v}" > "$NOTES_FILE"
 
       - name: Publish GitHub Release
         env:
@@ -136,12 +144,17 @@ jobs:
           VERSION="${TAG#v}"
           CORE_AND_PRE="${VERSION%%+*}"
           flags=()
-          # LATEST is empty on a tag push, which keeps GitHub's default; a
-          # prerelease can never be latest.
           if [[ "$CORE_AND_PRE" == *-* ]]; then
             flags+=(--prerelease)
-          elif [[ "$LATEST" == "true" ]]; then
-            flags+=(--latest)
+          else
+            COMPUTED_LATEST=$(node .github/scripts/auto-release.mjs --is-latest "$TAG")
+            if [[ "$LATEST" == "false" ]]; then
+              COMPUTED_LATEST="false"
+            fi
+            if [[ "$COMPUTED_LATEST" == "true" ]]; then
+              flags+=(--latest)
+            else
+              flags+=(--latest=false)
+            fi
           fi
-          if [[ "$LATEST" == "false" ]]; then flags+=(--latest=false); fi
           gh release create "$TAG" --verify-tag --title "Hobotnica $TAG" --notes-file "$RUNNER_TEMP/hobotnica-release-notes.md" "${flags[@]}"

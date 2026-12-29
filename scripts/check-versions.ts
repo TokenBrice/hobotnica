@@ -1,5 +1,8 @@
 // @effect-diagnostics nodeBuiltinImport:off globalConsole:off - Standalone Node release check invoked before workspace dependencies are installed.
 import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+
+const defaultRoot = NodePath.resolve(import.meta.dirname, "..");
 
 export const jsonManifests = [
   "apps/server/package.json",
@@ -13,13 +16,13 @@ export const cargoManifestVersion =
   /(^\[package\]\r?\n(?:(?!\[)[^\r\n]*\r?\n)*?version\s*=\s*")([^"\r\n]+)(")/m;
 export const cargoLockVersion =
   /(^\[\[package\]\]\r?\nname = "hobotnica-desktop"\r?\nversion = ")([^"\r\n]+)(")/m;
-export const readSource = (path: string) =>
-  NodeFS.readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+export const readSource = (path: string, rootDir = defaultRoot) =>
+  NodeFS.readFileSync(NodePath.join(rootDir, path), "utf8");
 
 const semver =
-  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 const releaseSemver =
-  /^(0|[1-9]\d*)\.([0-9])\.([0-9])(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+  /^(0|[1-9]\d*)\.([0-9])\.([0-9])(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 
 export function isSemver(version: unknown): version is string {
   if (typeof version !== "string" || version !== version.trim()) return false;
@@ -59,8 +62,8 @@ export function changelogReleaseVersions(changelog: string) {
   ).filter((version) => version !== "Unreleased");
 }
 
-export function readChangelogVersion() {
-  return changelogReleaseVersions(readSource("CHANGELOG.md"))[0];
+export function readChangelogVersion(rootDir = defaultRoot) {
+  return changelogReleaseVersions(readSource("CHANGELOG.md", rootDir))[0];
 }
 
 export function changelogLinks(changelog: string) {
@@ -73,6 +76,8 @@ export function changelogLinks(changelog: string) {
 }
 
 const unreleasedLink = /^(\S+)\/compare\/v(\S+?)\.\.\.HEAD$/;
+const footerLink = /^\[[^\]\r\n]+\]:[ \t]*\S/;
+const markdownHeading = /^#{1,6}(?:\s|$)/;
 
 export function unreleasedLinkBase(changelog: string) {
   return unreleasedLink.exec(changelogLinks(changelog).get("Unreleased") ?? "")?.[2];
@@ -89,15 +94,34 @@ export function releaseLinkVersion(changelog: string, version: string) {
   return previous === undefined ? /\/releases\/tag\/v(\S+)$/.exec(target)?.[1] : undefined;
 }
 
-// Matches the notes release.yml publishes: the lines under the release heading
-// up to the next ## heading.
-export function hasReleaseNotes(changelog: string, version: string) {
+// Extracts the release notes body under `## [version]` up to the next `## `
+// heading or footer reference link, requiring at least one non-subheading line.
+export function extractReleaseNotes(changelog: string, version: string): string | null {
   const heading = `## [${version}]`;
-  const lines = changelog.split(/\r?\n/);
-  const start = lines.findIndex((line) => line === heading || line.startsWith(`${heading} - `));
-  if (start === -1) return false;
-  const end = lines.findIndex((line, index) => index > start && line.startsWith("## "));
-  return lines.slice(start + 1, end === -1 ? undefined : end).some((line) => /\S/.test(line));
+  const lines = changelog.replaceAll("\r\n", "\n").replaceAll("\r", "\n").split("\n");
+  const start = lines.findIndex(
+    (line) => line.trimEnd() === heading || line.startsWith(`${heading} - `),
+  );
+  if (start === -1) return null;
+  const end = lines.findIndex(
+    (line, index) => index > start && (line.startsWith("## ") || footerLink.test(line)),
+  );
+  const section = lines.slice(start + 1, end === -1 ? undefined : end);
+  let first = 0;
+  while (first < section.length && !/\S/.test(section[first]!)) first += 1;
+  let last = section.length - 1;
+  while (last >= first && !/\S/.test(section[last]!)) last -= 1;
+  if (first > last) return null;
+  const trimmed = section.slice(first, last + 1);
+  if (!trimmed.some((line) => /\S/.test(line) && !markdownHeading.test(line.trim()))) {
+    return null;
+  }
+  return `${trimmed.join("\n")}\n`;
+}
+
+// Matches the notes release.yml publishes via extractReleaseNotes.
+export function hasReleaseNotes(changelog: string, version: string) {
+  return extractReleaseNotes(changelog, version) !== null;
 }
 
 // Moves the [Unreleased] notes under a new release heading and points the
@@ -122,10 +146,16 @@ export function releaseChangelog(changelog: string, version: string, date: strin
     /^(\[Unreleased\]:[ \t]*)\S+/m,
     (_match, label: string) => `${label}${repo}/compare/v${version}...HEAD`,
   );
-  if (!links.has(version)) {
-    const target = previous
-      ? `${repo}/compare/v${previous}...v${version}`
-      : `${repo}/releases/tag/v${version}`;
+  const target = previous
+    ? `${repo}/compare/v${previous}...v${version}`
+    : `${repo}/releases/tag/v${version}`;
+  if (links.has(version)) {
+    const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    updated = updated.replace(
+      new RegExp(`^(\\[${escaped}\\]:[ \\t]*)\\S+`, "m"),
+      (_match, label: string) => `${label}${target}`,
+    );
+  } else {
     updated = updated.replace(
       /^\[Unreleased\]:[^\r\n]*/m,
       (line) => `${line}\n[${version}]: ${target}`,
@@ -134,55 +164,113 @@ export function releaseChangelog(changelog: string, version: string, date: strin
   return updated;
 }
 
-if (import.meta.main) {
-  const rows = [
-    ...jsonManifests.map((file) => ({
-      file,
-      version: JSON.parse(readSource(file)).version as unknown,
-    })),
-    { file: cargoManifest, version: cargoManifestVersion.exec(readSource(cargoManifest))?.[2] },
-    {
-      file: `${cargoLock} (hobotnica-desktop)`,
-      version: cargoLockVersion.exec(readSource(cargoLock))?.[2],
-    },
-    { file: "CHANGELOG.md (latest release)", version: readChangelogVersion() },
-  ];
-  const [tagVersion, ...extra] = process.argv.slice(2);
-  const expected = tagVersion ?? rows[0]?.version;
-  const changelog = readSource("CHANGELOG.md");
-  rows.push(
-    {
-      file: `CHANGELOG.md ([${String(expected)}] compare link)`,
-      version: isSemver(expected) ? releaseLinkVersion(changelog, expected) : undefined,
-    },
-    { file: "CHANGELOG.md ([Unreleased] compare base)", version: unreleasedLinkBase(changelog) },
-    {
-      file: `CHANGELOG.md ([${String(expected)}] release notes)`,
-      version: isSemver(expected) && hasReleaseNotes(changelog, expected) ? expected : undefined,
-    },
-  );
-  if (
-    extra.length > 0 ||
-    !isReleaseVersion(expected) ||
-    rows.some(({ version }) => version !== expected)
-  ) {
-    console.error(
-      `Expected every release version to match ${String(expected)}, be a valid single-digit minor/patch SemVer, and have release notes.`,
-    );
-    if (isSemver(expected) && !isReleaseVersion(expected)) {
-      console.error(
-        `Minor and patch versions must be single digits (0-9); roll over ${expected} to ${rolloverVersion(expected)}.`,
-      );
+function parseArgs(argv: ReadonlyArray<string>) {
+  let rootDir = defaultRoot;
+  let extractNotesVersion: string | undefined;
+  const positional: Array<string> = [];
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index]!;
+    if (arg === "--root") {
+      const value = argv[index + 1];
+      if (!value || value.startsWith("-")) throw new Error("--root requires a directory path");
+      rootDir = NodePath.resolve(value);
+      index += 1;
+    } else if (arg === "--extract-notes") {
+      const value = argv[index + 1];
+      if (!value || value.startsWith("-")) throw new Error("--extract-notes requires a version");
+      extractNotesVersion = value;
+      index += 1;
+    } else if (arg.startsWith("-")) {
+      throw new Error(`Unknown option: ${arg}`);
+    } else {
+      positional.push(arg);
     }
-    console.table(
-      rows.map(({ file, version }) => ({
-        file,
-        version: version ?? "(missing)",
-        matches: isReleaseVersion(version) && version === expected,
-      })),
-    );
+  }
+  if (!NodeFS.existsSync(rootDir) || !NodeFS.statSync(rootDir).isDirectory()) {
+    throw new Error(`Root directory does not exist: ${rootDir}`);
+  }
+  return { rootDir, extractNotesVersion, positional };
+}
+
+if (import.meta.main) {
+  let parsed: ReturnType<typeof parseArgs>;
+  try {
+    parsed = parseArgs(process.argv.slice(2));
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
-  } else {
-    console.log(expected);
+    parsed = { rootDir: defaultRoot, extractNotesVersion: undefined, positional: [] };
+  }
+  if (process.exitCode !== 1 && parsed.extractNotesVersion !== undefined) {
+    if (parsed.positional.length > 0) {
+      console.error("Unexpected positional arguments with --extract-notes.");
+      process.exitCode = 1;
+    } else {
+      const notes = extractReleaseNotes(
+        readSource("CHANGELOG.md", parsed.rootDir),
+        parsed.extractNotesVersion,
+      );
+      if (notes === null) {
+        console.error(`CHANGELOG.md has no release notes for ${parsed.extractNotesVersion}.`);
+        process.exitCode = 1;
+      } else {
+        process.stdout.write(notes);
+      }
+    }
+  } else if (process.exitCode !== 1) {
+    const { rootDir, positional } = parsed;
+    const rows = [
+      ...jsonManifests.map((file) => ({
+        file,
+        version: JSON.parse(readSource(file, rootDir)).version as unknown,
+      })),
+      {
+        file: cargoManifest,
+        version: cargoManifestVersion.exec(readSource(cargoManifest, rootDir))?.[2],
+      },
+      {
+        file: `${cargoLock} (hobotnica-desktop)`,
+        version: cargoLockVersion.exec(readSource(cargoLock, rootDir))?.[2],
+      },
+      { file: "CHANGELOG.md (latest release)", version: readChangelogVersion(rootDir) },
+    ];
+    const [tagVersion, ...extra] = positional;
+    const expected = tagVersion ?? rows[0]?.version;
+    const changelog = readSource("CHANGELOG.md", rootDir);
+    rows.push(
+      {
+        file: `CHANGELOG.md ([${String(expected)}] compare link)`,
+        version: isSemver(expected) ? releaseLinkVersion(changelog, expected) : undefined,
+      },
+      { file: "CHANGELOG.md ([Unreleased] compare base)", version: unreleasedLinkBase(changelog) },
+      {
+        file: `CHANGELOG.md ([${String(expected)}] release notes)`,
+        version: isSemver(expected) && hasReleaseNotes(changelog, expected) ? expected : undefined,
+      },
+    );
+    if (
+      extra.length > 0 ||
+      !isReleaseVersion(expected) ||
+      rows.some(({ version }) => version !== expected)
+    ) {
+      console.error(
+        `Expected every release version to match ${String(expected)}, be a valid single-digit minor/patch SemVer, and have release notes.`,
+      );
+      if (isSemver(expected) && !isReleaseVersion(expected)) {
+        console.error(
+          `Minor and patch versions must be single digits (0-9); roll over ${expected} to ${rolloverVersion(expected)}.`,
+        );
+      }
+      console.table(
+        rows.map(({ file, version }) => ({
+          file,
+          version: version ?? "(missing)",
+          matches: isReleaseVersion(version) && version === expected,
+        })),
+      );
+      process.exitCode = 1;
+    } else {
+      console.log(expected);
+    }
   }
 }

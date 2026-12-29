@@ -10,9 +10,13 @@
   "typescript.preferences.autoImportFileExcludePatterns": [".repos/**"],
   "javascript.preferences.autoImportFileExcludePatterns": [".repos/**"],
   "files.watcherExclude": {
-    ".repos/**": true
+    ".repos/**": true,
+    "**/.hobotnica/**": true,
+    "agents/**": true
   },
   "search.exclude": {
-    ".repos/**": true
+    ".repos/**": true,
+    "**/.hobotnica/**": true,
+    "agents/**": true
   }
 }

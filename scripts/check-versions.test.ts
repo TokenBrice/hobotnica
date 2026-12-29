@@ -7,6 +7,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   cargoLock,
   cargoManifest,
+  extractReleaseNotes,
   hasReleaseNotes,
   isReleaseVersion,
   jsonManifests,
@@ -81,6 +82,12 @@ describe("releaseChangelog", () => {
       )
       .replace(`[1.3.0]: ${repo}/compare/v1.2.3...v1.3.0\n`, "");
     expect(releaseChangelog(unlinked, "1.3.0", "2027-01-01")).toBe(released);
+
+    const malformed = released.replace(
+      `[1.3.0]: ${repo}/compare/v1.2.3...v1.3.0`,
+      `[1.3.0]: ${repo}/compare/v0.0.0...v1.3.0`,
+    );
+    expect(releaseChangelog(malformed, "1.3.0", "2027-01-01")).toBe(released);
   });
 
   it("links a first release to its tag", () => {
@@ -103,8 +110,8 @@ describe("releaseChangelog", () => {
   });
 });
 
-describe("hasReleaseNotes", () => {
-  it("requires non-blank notes under the release heading", () => {
+describe("extractReleaseNotes and hasReleaseNotes", () => {
+  it("requires non-subheading notes and stops before next heading or footer links", () => {
     expect(hasReleaseNotes(changelogFor("0.2.8"), "0.2.8")).toBe(true);
     expect(hasReleaseNotes(changelogFor("0.2.8"), "0.0.1")).toBe(true);
     expect(hasReleaseNotes(changelogFor("0.2.8"), "9.9.9")).toBe(false);
@@ -112,6 +119,23 @@ describe("hasReleaseNotes", () => {
     expect(hasReleaseNotes(empty, "0.2.8")).toBe(false);
     expect(hasReleaseNotes("## [0.2.8]\n\n- Notes.\n", "0.2.8")).toBe(true);
     expect(hasReleaseNotes("## [0.2.8]\r\n\r\n## [0.2.7]\r\n- Notes.\r\n", "0.2.8")).toBe(false);
+    expect(extractReleaseNotes("## [0.2.8]\r\n\r\n### Fixed\r\n\r\n- Bug.\r\n", "0.2.8")).toBe(
+      "### Fixed\n\n- Bug.\n",
+    );
+    // Rejects subheading-only sections.
+    expect(
+      extractReleaseNotes("## [0.2.8] - 2026-12-01\n\n### Added\n\n### Fixed\n", "0.2.8"),
+    ).toBe(null);
+    // Stops before footer reference definitions and rejects footer-only sections.
+    expect(
+      extractReleaseNotes(`## [0.2.8]\n\n[0.2.8]: ${repo}/releases/tag/v0.2.8\n`, "0.2.8"),
+    ).toBe(null);
+    expect(
+      extractReleaseNotes(
+        `## [0.0.1] - 2026-01-01\r\n\r\n- First release.\r\n\r\n[0.0.1]: ${repo}/releases/tag/v0.0.1\r\n`,
+        "0.0.1",
+      ),
+    ).toBe("- First release.\n");
   });
 });
 
@@ -164,6 +188,8 @@ describe("single-digit minor/patch rollover", () => {
     expect(rolloverVersion("0.10.0")).toBe("1.0.0");
     expect(rolloverVersion("0.10.3")).toBe("1.0.0");
     expect(rolloverVersion("0.5.10-rc.1")).toBe("0.6.0-rc.1");
+    expect(rolloverVersion("1.2.10-rc.1+build.7")).toBe("1.3.0-rc.1+build.7");
+    expect(rolloverVersion("0.4.9+meta.1")).toBe("0.4.9+meta.1");
     expect(rolloverVersion("0.4.9")).toBe("0.4.9");
   });
 });
@@ -256,6 +282,61 @@ it("validates release tags and bumps the manifests and changelog together", () =
     const overflowCheck = run("scripts/check-versions.ts", "0.4.10");
     expect(overflowCheck.status).toBe(1);
     expect(overflowCheck.stderr).toContain("roll over 0.4.10 to 0.5.0");
+  } finally {
+    NodeFS.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+it("validates and extracts notes from --root without executing candidate scripts", () => {
+  const temp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-root-check-"));
+  try {
+    const candidate = NodePath.join(temp, "candidate");
+    const files = [...jsonManifests, cargoManifest, cargoLock, "CHANGELOG.md"];
+    for (const file of files) {
+      const target = NodePath.join(candidate, file);
+      NodeFS.mkdirSync(NodePath.dirname(target), { recursive: true });
+      NodeFS.copyFileSync(new URL(`../${file}`, import.meta.url), target);
+    }
+    const version = readChangelogVersion()!;
+    NodeFS.writeFileSync(NodePath.join(candidate, "CHANGELOG.md"), changelogFor(version));
+    // Poison candidate's own script; main's trusted verifier must ignore it.
+    NodeFS.mkdirSync(NodePath.join(candidate, "scripts"), { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(candidate, "scripts/check-versions.ts"),
+      'console.log("9.9.9"); process.exit(0);\n',
+    );
+    const trustedScript = NodePath.resolve(import.meta.dirname, "check-versions.ts");
+
+    const ok = NodeChildProcess.spawnSync(
+      process.execPath,
+      [trustedScript, "--root", candidate, version],
+      { encoding: "utf8" },
+    );
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(ok.stdout.trim()).toBe(version);
+
+    const mismatch = NodeChildProcess.spawnSync(
+      process.execPath,
+      [trustedScript, "--root", candidate, "9.9.9"],
+      { encoding: "utf8" },
+    );
+    expect(mismatch.status).toBe(1);
+
+    const notes = NodeChildProcess.spawnSync(
+      process.execPath,
+      [trustedScript, "--root", candidate, "--extract-notes", version],
+      { encoding: "utf8" },
+    );
+    expect(notes.status, notes.stderr).toBe(0);
+    expect(notes.stdout).toBe("- Current release.\n");
+
+    const missingRoot = NodeChildProcess.spawnSync(
+      process.execPath,
+      [trustedScript, "--root", NodePath.join(temp, "does-not-exist")],
+      { encoding: "utf8" },
+    );
+    expect(missingRoot.status).toBe(1);
+    expect(missingRoot.stderr).toContain("Root directory does not exist");
   } finally {
     NodeFS.rmSync(temp, { recursive: true, force: true });
   }

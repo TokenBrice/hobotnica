@@ -1,13 +1,11 @@
-// Dev container for Hobotnica. Mirrors CI (ubuntu-24.04, Node 26)
+// Dev container for Hobotnica. Mirrors CI (ubuntu-24.04, Node 26.13.1)
 // and the setup in docs/operations/00_development.md: global `vp`, `vp i`.
 {
   "name": "Hobotnica",
   "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
   "features": {
-    // nodeGypDependencies (default true) brings python3/make/g++, which Linux
-    // needs for node-pty's node-gyp fallback.
     "ghcr.io/devcontainers/features/node:2": {
-      "version": "26"
+      "version": "26.13.1"
     },
     "ghcr.io/devcontainers/features/github-cli:1": {},
     "ghcr.io/devcontainers/features/rust:1": {}
@@ -54,10 +52,13 @@
         // burns CPU and file handles.
         "files.watcherExclude": {
           "**/.repos/**": true,
-          "**/.hobotnica/**": true
+          "**/.hobotnica/**": true,
+          "agents/**": true
         },
         "search.exclude": {
-          "**/.repos": true
+          "**/.repos/**": true,
+          "**/.hobotnica/**": true,
+          "agents/**": true
         }
       }
     }

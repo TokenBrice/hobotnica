@@ -7,6 +7,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 const offline = "i --frozen-lockfile --offline --prefer-offline -- --yes";
 const standard = "i --frozen-lockfile -- --yes";
+const configHooks = "config --no-agent";
 const contractLink = "packages/provider-acp/node_modules/@hobotnica/contracts";
 
 function write(path: string, content: string, mode?: number) {
@@ -14,10 +15,23 @@ function write(path: string, content: string, mode?: number) {
   NodeFS.writeFileSync(path, content, { mode });
 }
 
-function fixture(root: string) {
+function fixtureEnv(root: string, baseEnv: NodeJS.ProcessEnv = process.env) {
+  const sanitized = Object.fromEntries(
+    Object.entries(baseEnv).filter(
+      ([name]) => !/^(?:pnpm|npm)_config_/i.test(name) && name !== "PNPM_HOME",
+    ),
+  );
+  return {
+    ...sanitized,
+    pnpm_config_store_dir: NodePath.join(root, "store"),
+    pnpm_config_cache_dir: NodePath.join(root, "cache"),
+  };
+}
+
+function fixture(root: string, baseEnv: NodeJS.ProcessEnv = process.env) {
   const parent = NodePath.join(root, "parent");
   const worktree = NodePath.join(root, "worktree");
-  const env = { ...process.env, pnpm_config_cache_dir: NodePath.join(root, "pnpm-metadata") };
+  const env = fixtureEnv(root, baseEnv);
   NodeFS.mkdirSync(env.pnpm_config_cache_dir);
   for (const checkout of [parent, worktree]) {
     write(
@@ -76,6 +90,11 @@ const setupPid = Number(fs.readFileSync('.hobotnica/setup-running', 'utf8'));
 assert.ok(!fs.existsSync('.hobotnica/setup-done'));
 assert.ok(!fs.existsSync('.hobotnica/setup-failed'));
 fs.appendFileSync('install-calls', args.join(' ') + '\n');
+if (args[0] === 'config' && args.includes('--no-agent')) {
+  fs.mkdirSync('.vite-hooks/_', { recursive: true });
+  fs.writeFileSync('.vite-hooks/_/pre-push', '#!/bin/sh\n', { mode: 0o755 });
+  process.exit(0);
+}
 if (args.includes('--offline')) {
   if (process.env.FIXTURE_MODE === 'cancelled') {
     process.on('SIGTERM', () => process.exit(0));
@@ -245,6 +264,47 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("setup-worktree
     expect(
       NodeFS.readFileSync(NodePath.join(worktree, ".hobotnica/setup-failed"), "utf8"),
     ).toContain("Cancelled by SIGTERM.");
+  });
+
+  it("isolates fixture installs from inherited pnpm/npm store config", () => {
+    using temp = NodeFS.mkdtempDisposableSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-setup-"));
+    const { parent, worktree, run } = fixture(temp.path, {
+      ...process.env,
+      pnpm_config_store_dir: "/nonexistent/foreign-pnpm-store",
+      npm_config_store_dir: "/nonexistent/foreign-npm-store",
+      PNPM_HOME: "/nonexistent/pnpm-home",
+    });
+
+    const result = run("matching lockfile");
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.calls).toEqual([offline]);
+    const modulesYaml = JSON.parse(
+      NodeFS.readFileSync(NodePath.join(worktree, "node_modules/.modules.yaml"), "utf8"),
+    );
+    const parentModulesYaml = JSON.parse(
+      NodeFS.readFileSync(NodePath.join(parent, "node_modules/.modules.yaml"), "utf8"),
+    );
+    expect(modulesYaml.storeDir).toContain(NodePath.join(temp.path, "store"));
+    expect(parentModulesYaml.storeDir).toContain(NodePath.join(temp.path, "store"));
+  });
+
+  it("materializes missing .vite-hooks/_/pre-push shims via vp config --no-agent", () => {
+    using temp = NodeFS.mkdtempDisposableSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-setup-"));
+    const { worktree, run } = fixture(temp.path);
+    write(NodePath.join(worktree, ".vite-hooks/pre-push"), "#!/bin/sh\n", 0o755);
+
+    const first = run("matching lockfile");
+
+    expect(first.status, first.stderr).toBe(0);
+    expect(first.calls).toEqual([offline, configHooks]);
+    expect(NodeFS.existsSync(NodePath.join(worktree, ".vite-hooks/_/pre-push"))).toBe(true);
+
+    NodeFS.rmSync(NodePath.join(worktree, "install-calls"));
+    const second = run("matching lockfile");
+
+    expect(second.status, second.stderr).toBe(0);
+    expect(second.calls).toEqual([offline]);
   });
 
   it("requires HOBOTNICA_PROJECT_ROOT and ignores legacy T3CODE_PROJECT_ROOT", () => {

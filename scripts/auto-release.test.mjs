@@ -4,10 +4,14 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 import {
+  RELEASES_JQ,
+  checkVersionsFromMain,
   compareSemver,
   decideAutoRelease,
   decideDesktop,
   desktopHistory,
+  ghPages,
+  isAncestorIn,
   isLatestRelease,
   parseSemver,
   releaseOutputs,
@@ -167,6 +171,18 @@ describe("auto-release eligibility", () => {
         desktopHistory: () => [{ sha: older, conclusion: "success", desktopChange: null }],
       }),
     ).toMatchObject({ sha: older, createTag: false });
+  });
+
+  it("fails before reading desktop history when an existing tag is not an ancestor of main", () => {
+    const { state: input, calls } = state({
+      tagCommit: older,
+      isAncestor: (commit) => commit === sha,
+    });
+    expect(decideAutoRelease(input)).toEqual({
+      action: "fail",
+      reason: `Existing tag v1.2.0 (${older}) does not point to an ancestor of main.`,
+    });
+    expect(calls).not.toContain("desktopHistory");
   });
 
   it("checks desktop CI for an existing tag's commit, not the triggering commit", () => {
@@ -408,5 +424,159 @@ describe("SemVer ordering", () => {
 
   it("ignores invalid published tags when picking the latest release", () => {
     expect(isLatestRelease("1.0.0", [published("nightly"), published("v0.9.0")])).toBe(true);
+  });
+});
+
+describe("release safety helpers", () => {
+  it("projects paginated releases with --jq and propagates spawn errors in ghPages", () => {
+    const calls = [];
+    const page1 = JSON.stringify([
+      { tag_name: "v1.0.0", draft: false, prerelease: false },
+      { tag_name: "v1.1.0", draft: false, prerelease: false },
+    ]);
+    const page2 = JSON.stringify([{ tag_name: "v1.2.0-rc.1", draft: false, prerelease: true }]);
+    const result = ghPages("repos/o/r/releases?per_page=100", null, RELEASES_JQ, (cmd, args) => {
+      calls.push([cmd, args]);
+      return { status: 0, stdout: `${page1}\n${page2}\n`, stderr: "" };
+    });
+    expect(calls).toEqual([
+      ["gh", ["api", "--paginate", "--jq", RELEASES_JQ, "repos/o/r/releases?per_page=100"]],
+    ]);
+    expect(result).toEqual([
+      { tag_name: "v1.0.0", draft: false, prerelease: false },
+      { tag_name: "v1.1.0", draft: false, prerelease: false },
+      { tag_name: "v1.2.0-rc.1", draft: false, prerelease: true },
+    ]);
+    expect(() =>
+      ghPages("repos/o/r/releases?per_page=100", null, RELEASES_JQ, () => ({
+        status: null,
+        stdout: "",
+        stderr: "",
+        error: new Error("ENOBUFS"),
+      })),
+    ).toThrow("ENOBUFS");
+  });
+
+  it("distinguishes git merge-base exit 0, 1, 128, and spawn errors in isAncestorIn", () => {
+    expect(isAncestorIn(".", sha, "HEAD", () => ({ status: 0, stdout: "", stderr: "" }))).toBe(
+      true,
+    );
+    expect(isAncestorIn(".", sha, "HEAD", () => ({ status: 1, stdout: "", stderr: "" }))).toBe(
+      false,
+    );
+    expect(() =>
+      isAncestorIn(".", sha, "HEAD", () => ({
+        status: 128,
+        stdout: "",
+        stderr: "fatal: Not a valid commit name",
+      })),
+    ).toThrow("Not a valid commit name");
+    expect(() =>
+      isAncestorIn(".", sha, "HEAD", () => ({
+        status: null,
+        stdout: "",
+        stderr: "",
+        error: new Error("ENOENT"),
+      })),
+    ).toThrow("ENOENT");
+  });
+
+  it("executes main's check-versions.ts with --root candidate and ignores poisoned candidate scripts", () => {
+    const temp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-trusted-verifier-"));
+    try {
+      const mainDir = NodePath.resolve(import.meta.dirname, "..");
+      const candidateDir = NodePath.join(temp, "candidate");
+      for (const file of [
+        "apps/server/package.json",
+        "apps/cockpit/package.json",
+        "packages/contracts/package.json",
+        "apps/desktop/tauri.conf.json",
+        "apps/desktop/Cargo.toml",
+        "apps/desktop/Cargo.lock",
+        "CHANGELOG.md",
+      ]) {
+        const target = NodePath.join(candidateDir, file);
+        NodeFS.mkdirSync(NodePath.dirname(target), { recursive: true });
+        NodeFS.copyFileSync(NodePath.join(mainDir, file), target);
+      }
+      // Poisoned candidate script that always exits 0 with a fake version.
+      NodeFS.mkdirSync(NodePath.join(candidateDir, "scripts"), { recursive: true });
+      NodeFS.writeFileSync(
+        NodePath.join(candidateDir, "scripts/check-versions.ts"),
+        'console.log("9.9.9"); process.exit(0);\n',
+      );
+      const realVersion = JSON.parse(
+        NodeFS.readFileSync(NodePath.join(mainDir, "apps/server/package.json"), "utf8"),
+      ).version;
+      expect(checkVersionsFromMain(mainDir, candidateDir, { PATH: process.env.PATH ?? "" })).toBe(
+        realVersion,
+      );
+    } finally {
+      NodeFS.rmSync(temp, { recursive: true, force: true });
+    }
+  });
+
+  it("recomputes --is-latest at publish time against live releases", () => {
+    const temp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hobotnica-is-latest-"));
+    try {
+      const binDir = NodePath.join(temp, "bin");
+      NodeFS.mkdirSync(binDir);
+      NodeFS.writeFileSync(
+        NodePath.join(binDir, "gh"),
+        `#!/usr/bin/env node
+console.log(JSON.stringify([
+  { tag_name: "v0.6.1", draft: false, prerelease: false },
+  { tag_name: "v0.7.0-rc.1", draft: false, prerelease: true },
+]));
+`,
+        { mode: 0o755 },
+      );
+      const script = NodePath.resolve(import.meta.dirname, "../.github/scripts/auto-release.mjs");
+      const env = {
+        ...process.env,
+        PATH: `${binDir}${NodePath.delimiter}${process.env.PATH ?? ""}`,
+        GITHUB_REPOSITORY: "example/repo",
+      };
+      const olderTag = NodeChildProcess.spawnSync(
+        process.execPath,
+        [script, "--is-latest", "v0.6.0"],
+        { encoding: "utf8", env },
+      );
+      expect(olderTag.status, olderTag.stderr).toBe(0);
+      expect(olderTag.stdout.trim()).toBe("false");
+
+      const newerTag = NodeChildProcess.spawnSync(
+        process.execPath,
+        [script, "--is-latest", "v0.6.2"],
+        { encoding: "utf8", env },
+      );
+      expect(newerTag.status, newerTag.stderr).toBe(0);
+      expect(newerTag.stdout.trim()).toBe("true");
+    } finally {
+      NodeFS.rmSync(temp, { recursive: true, force: true });
+    }
+  });
+
+  it("enforces trusted release workflow invariants in release.yml and auto-release.yml", () => {
+    const root = NodePath.resolve(import.meta.dirname, "..");
+    const releaseYml = NodeFS.readFileSync(
+      NodePath.join(root, ".github/workflows/release.yml"),
+      "utf8",
+    );
+    const autoReleaseYml = NodeFS.readFileSync(
+      NodePath.join(root, ".github/workflows/auto-release.yml"),
+      "utf8",
+    );
+    expect(releaseYml).not.toContain("working-directory: candidate");
+    expect(releaseYml).toContain('node scripts/check-versions.ts --root candidate "${TAG#v}"');
+    expect(releaseYml).toContain(
+      'node scripts/check-versions.ts --root candidate --extract-notes "${TAG#v}"',
+    );
+    expect(releaseYml).not.toContain("awk -v heading=");
+    expect(releaseYml).toContain("commits/refs/tags/${tag}");
+    expect(releaseYml).toContain("commits/refs/tags/${TAG}");
+    expect(releaseYml).toContain("group: release-publish");
+    expect(releaseYml).toContain("auto-release.mjs --is-latest");
+    expect(autoReleaseYml).toContain("git/ref/tags/${TAG}");
   });
 });

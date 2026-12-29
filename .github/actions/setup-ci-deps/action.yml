@@ -19,7 +19,7 @@ runs:
       id: vp
       shell: bash
       run: |
-        echo "version=$(sed -nE 's/^  vite-plus: ([0-9][^ ]*)$/\1/p' pnpm-workspace.yaml)" >> "$GITHUB_OUTPUT"
+        echo "version=$(sed -nE 's/^  vite-plus: ["'\'']?([0-9][^"'\'' ]*)["'\'']?$/\1/p' pnpm-workspace.yaml)" >> "$GITHUB_OUTPUT"
         echo "node=$(jq -r '.engines.node' package.json)" >> "$GITHUB_OUTPUT"
         echo "pnpm=$(jq -r '.packageManager' package.json)" >> "$GITHUB_OUTPUT"
 
@@ -40,9 +40,11 @@ runs:
     - name: Use cached Vite+
       if: steps.vp_cache.outputs.cache-hit == 'true'
       shell: bash
+      env:
+        NODE_VERSION: ${{ steps.vp.outputs.node }}
       run: |
         echo "$HOME/.vite-plus/bin" >> "$GITHUB_PATH"
-        "$HOME/.vite-plus/bin/vp" env use "${{ steps.vp.outputs.node }}"
+        "$HOME/.vite-plus/bin/vp" env use "$NODE_VERSION"
 
     # vp gives each Node.js download attempt 10 minutes by default, so one
     # stalled stream holds the job that long. It retries 3 times and resumes
@@ -111,7 +113,7 @@ runs:
       run: vp install --frozen-lockfile
 
     - name: Save lockfile verification
-      if: inputs.install == 'true' && steps.pnpm_verified.outputs.cache-hit != 'true'
+      if: inputs.install == 'true' && inputs.save-pnpm-store == 'true' && steps.pnpm_verified.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.pnpm_store.outputs.verified }}

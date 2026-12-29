@@ -1,8 +1,8 @@
+import * as HostProcess from "@hobotnica/shared/HostProcess";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import * as NodeProcess from "node:process";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { writeCheckChangedProject } from "./testFixtures/checkChangedProject.ts";
@@ -48,12 +48,12 @@ function project() {
   NodeFS.chmodSync(NodePath.join(hooks, "pre-push"), 0o755);
   const env = {
     ...Object.fromEntries(
-      Object.entries(NodeProcess.env).filter(
+      Object.entries(process.env).filter(
         ([name]) => !name.startsWith("GIT_") && !["HUSKY", "VP_GIT_HOOKS"].includes(name),
       ),
     ),
-    PATH: `${bin}${NodePath.delimiter}${NodeProcess.env.PATH}`,
-    NODE: NodeProcess.execPath,
+    PATH: `${bin}${NodePath.delimiter}${process.env.PATH}`,
+    NODE: process.execPath,
     VP_RECORD: record,
     RECORDS: records,
     CHECK_CHANGED_CONCURRENCY: "4",
@@ -109,8 +109,10 @@ function project() {
         const { args } = JSON.parse(NodeFS.readFileSync(NodePath.join(records, file), "utf8"));
         return args[0] === "fmt" ? args.slice(3) : [];
       }),
-    hook: (input: string) =>
-      run("sh", ["-e", NodePath.join(hooks, "pre-push"), "origin", remote], input),
+    hook: (input: string, extraEnv: Record<string, string> = {}) =>
+      run("sh", [NodePath.join(hooks, "pre-push"), "origin", remote], input, extraEnv),
+    bin,
+    dir,
     remoteMain: () =>
       run("git", [
         "--git-dir",
@@ -128,7 +130,7 @@ function project() {
 }
 
 // The hook needs sh.
-describe.skipIf(NodeProcess.platform === "win32")(".vite-hooks/pre-push", () => {
+describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(".vite-hooks/pre-push", () => {
   it("checks a first push against the empty tree and later ones against the remote's commit", () => {
     const repo = project();
     const first = repo.commit("one");
@@ -286,6 +288,31 @@ describe.skipIf(NodeProcess.platform === "win32")(".vite-hooks/pre-push", () => 
     NodeFS.writeFileSync(NodePath.join(repo.work, "patch"), "");
     const result = repo.hook(input);
     expect(result.status, result.stderr).toBe(0);
+    expect(repo.calls()).toEqual([]);
+  });
+
+  it("fails closed when git status fails even when invoked without sh -e", () => {
+    const repo = project();
+    const head = repo.commit("one");
+    const stubBin = NodePath.join(repo.dir, "fail-git-bin");
+    NodeFS.mkdirSync(stubBin);
+    const realGit = NodeChildProcess.execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    NodeFS.writeFileSync(
+      NodePath.join(stubBin, "git"),
+      `#!/bin/sh
+if [ "$1" = "status" ]; then
+  echo "fatal: simulated git status failure" >&2
+  exit 128
+fi
+exec "${realGit}" "$@"
+`,
+      { mode: 0o755 },
+    );
+    const result = repo.hook(`refs/heads/main ${head} refs/heads/main ${ZERO}\n`, {
+      PATH: `${stubBin}${NodePath.delimiter}${repo.bin}${NodePath.delimiter}${process.env.PATH}`,
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("simulated git status failure");
     expect(repo.calls()).toEqual([]);
   });
 
